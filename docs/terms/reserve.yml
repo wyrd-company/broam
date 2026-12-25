@@ -1,4 +1,4 @@
 $schema: https://refinery.systems/ontology/term
 title: Reserve
 description: >-
-  The last part of each weekly [pool](pool.yml), 10% unless a person sets another value, that only an [override](override.yml) may use.
+  The last part of each weekly [pool](pool.yml), 10% unless a person sets another value, that only an [override](override.yml) may use. What is charged under overrides comes out of it, so the other [budgets](budget.yml) keep their slices.

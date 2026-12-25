@@ -1,6 +1,6 @@
 # Broam
 
-Broam budgets AI provider subscription usage for agent work in T3 Code. It is one service that divides each provider's week between owners and types of work, and opens and closes gates that decide whether work may start or continue. A hook in each coding agent asks it before a turn begins, Xolotl measures and refuses requests for it, and a Kiroshi plugin is its screen.
+Broam budgets AI provider subscription usage for agent work in T3 Code. It is one service that divides each provider's week between owners and types of work, and opens and closes gates that decide whether work may start or continue. Xolotl measures requests and refuses a blocked conversation's, a hook in each coding agent asks before a turn begins, and a Kiroshi plugin is its screen.
 
 ## Why this exists
 
@@ -14,13 +14,14 @@ Broam budgets AI provider subscription usage for agent work in T3 Code. It is on
 - A gate never cuts off a turn halfway.
 - Every measured request counts once, in exactly one budget.
 - A missing reading is shown as unknown, never as zero.
-- While Broam is down, nothing new is refused.
+- While Broam is down, nothing new is refused. What it left behind ends within 15 seconds.
 
 ## Glossary
 
 - [Budget](docs/terms/budget.yml): what an owner may use of each weekly pool.
 - [Gate](docs/terms/gate.yml): the decision whether a budget's work may start or continue on a pool.
 - [Held reset](docs/terms/held-reset.yml): a granted reset that starts only when someone claims it.
+- [Hold](docs/terms/hold.yml): a mark in the gateway that refuses a blocked conversation's requests.
 - [Operator](docs/terms/operator.yml): a person who works through agents and is accountable for them.
 - [Override](docs/terms/override.yml): a person's recorded act that lets one thread continue past a closed gate.
 - [Owner](docs/terms/owner.yml): the product or epic that a thread's usage is for.

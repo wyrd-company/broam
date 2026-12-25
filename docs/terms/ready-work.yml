@@ -1,4 +1,4 @@
 $schema: https://refinery.systems/ontology/term
 title: Ready work
 description: >-
-  Work a person has marked to start by itself when a [pool](pool.yml) is on course to reset with usage left over.
+  Work a person has marked to start by itself when a [pool](pool.yml) is on course to reset with usage left over. Each release gives it an allowance to spend past its [budget](budget.yml).

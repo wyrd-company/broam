@@ -1,4 +1,4 @@
 $schema: https://refinery.systems/ontology/term
 title: Turn
 description: >-
-  What a coding agent does in a [thread](thread.yml) from one prompt until it stops, over as many model requests as that takes. Broam decides about a turn before it begins and never stops one that it admitted. T3 Code calls it a run.
+  What a coding agent does in a [thread](thread.yml) from one prompt until it stops, over as many model requests as that takes. T3 Code records each turn as a run with an ID. Broam decides about a turn before it begins and never stops one that it admitted.

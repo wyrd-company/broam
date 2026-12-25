@@ -3,7 +3,7 @@ relationships:
   models:
     - broam
 description: >-
-  Usage budgeting divides provider pools that refill between owners and types of work, and decides from measured usage which work may start or continue. Broam owns pools, budgets, type caps, thread labels, turn decisions, starts, overrides and ready work. T3 Code owns threads and their runs. The gateway, Xolotl, owns requests and provider accounts. A person changes budgets, caps, the reserve, overrides, ready marks and promotions. Automation asks to start work, labels threads and submits estimates.
+  Usage budgeting divides provider pools that refill between owners and types of work, and decides from measured usage which work may start or continue. Broam owns pools, budgets, type caps, thread labels, turn decisions, holds, starts, overrides and ready work. T3 Code owns threads and their runs. The gateway, Xolotl, owns requests and provider accounts. A person changes budgets, caps, the reserve, overrides, ready marks and promotions. Automation asks to start work, labels threads and submits estimates.
 aggregates:
   - name: Pool
     description: >-
@@ -30,12 +30,12 @@ aggregates:
         description: The provider reports a reset waiting to be claimed.
   - name: Budget
     description: >-
-      One owner's slice of each weekly pool it has a share of. Slices never overlap. An epic's share is taken out of its product's share, or out of Unassigned when its product has none, so the slices and the reserve always add up to 100%. Every request is charged to exactly one budget in each pool it draws on, the one belonging to the thread's owner, or else to the owner's product, or else to Unassigned. A product's page shows its own slice and its epics' slices, and their sum.
+      One owner's slice of each weekly pool it has a share of. Slices never overlap. An epic's share is taken out of its product's share, or out of Unassigned when its product has none, so the slices and the reserve always add up to 100%. A product's share contains its epics' shares and is never smaller than their sum. Every request is charged to exactly one budget in each pool it draws on, the one belonging to the thread's owner, or else to the owner's product, or else to Unassigned. A product's page shows its own slice and its epics' slices, and their sum.
     commands:
       - name: Set Share
-        description: A person gives an owner a share of a pool, or changes it. It is refused when the budget it is taken from has too little left to give, and the refusal says how much there is.
+        description: A person gives an owner a share of a pool, or changes it. A product's first share takes over the shares its epics already have. A share is refused when what it is taken from has too little left to give, or when it is less than the epics inside it already have, and the refusal says the least and the most it can be.
       - name: Remove Share
-        description: A person returns an owner's share to the budget it was taken from, with what was charged to it.
+        description: A person returns an owner's share to the budget it was taken from, with what was charged to it. When a product's share goes, its epics keep theirs, taken from Unassigned.
       - name: Submit Estimate
         description: Planning states the work an epic needs from each provider, by work type.
     events:
@@ -71,19 +71,19 @@ aggregates:
         description: A thread's charges in the current period moved to another owner and work type in one step. The pool's total and every other period are unchanged.
   - name: Turn
     description: >-
-      One turn of a thread, from the prompt that begins it to its end. The decision is made once, before the turn's first request. An admitted turn is never stopped, and neither is background work it leaves running. A prompt that arrives while a turn is open belongs to that turn.
+      One turn of a thread, which T3 Code records as a run with an ID. Broam decides about each run once and never stops one it admitted. A message passed to a run in progress belongs to that run. A blocked thread's conversation is on hold in the gateway whenever the thread has no admitted run in progress, so a turn that begins without being announced is refused too. Holds are a lease that Broam renews, and they end by themselves when it stops.
     commands:
       - name: Begin Turn
         description: The coding agent's prompt hook names the thread and its session, before anything is sent.
-      - name: End Turn
-        description: The coding agent's stop hook or T3 Code reports that the turn is over, whichever comes first.
+      - name: Hold Conversation
+        description: A blocker appeared while the thread was idle, or its run ended while it was blocked. The gateway takes the hold up only if the conversation has been quiet since.
     events:
       - name: Turn Admitted
-        description: Nothing blocks the thread. A held thread is no longer held.
+        description: Nothing blocks the thread. Its conversation is not on hold until this run has ended.
       - name: Turn Refused
-        description: Something blocks the thread. The conversation's first request is refused, and the thread is held with its reasons and its reopening time.
+        description: Something blocks the thread. The run's first request is refused, and the thread is held with its reasons and its reopening time.
       - name: Thread Released
-        description: Nothing blocks a held thread any more. Broam continues it in its place in the order.
+        description: Nothing blocks a held thread any more. Broam ends its hold and continues it in its place in the order.
   - name: Gate
     description: >-
       The state of one budget on one weekly pool, for people to read and automation to follow. It is closed while the pool or the budget blocks the budget's work. It is narrowed while the pool is forecast to run out and the budget is among those furthest ahead of an even pace. Otherwise it is open. The decision about one start or turn looks at every pool its model draws on.
@@ -94,32 +94,32 @@ aggregates:
       - name: Gate Opened
         description: Waiting starts are admitted and held threads continue, in the order they began to wait.
       - name: Gate Narrowed
-        description: Automation runs one thread at a time for this budget on this pool. Threads that are running carry on.
+        description: The budget has one place for automation on this pool. A start or an automated run takes it when it is admitted, and gives it up when it ends. Runs in progress carry on.
       - name: Gate Closed
         description: No automation starts, and each thread is held when its next turn begins.
   - name: Start
     description: >-
-      A piece of automated work asking to begin, and the reservation it holds once admitted. The caller's request ID makes it one start however often it is sent. A reservation counts only against other starts. It shrinks by what the thread uses and ends with the thread's first turn, or after ten minutes when no thread is attached.
+      A piece of automated work asking to begin, and the reservation it holds once admitted. The caller's request ID makes it one start however often it is sent. An admitted start names the thread, the command and the message that will carry it, so T3 Code begins its work once and its first turn is known exactly. A reservation counts only against other starts. It shrinks by what the run uses and ends with it, or after ten minutes when no run has begun.
     commands:
       - name: Request Start
-        description: Automation names the owner, the work type, the models it can use in order of preference, and the thread it works for when there is one.
-      - name: Attach Thread
-        description: Automation names the thread it started or reused, which takes the start's label.
+        description: Automation names the owner, the work type, the models it can use in order of preference, the thread it reuses if any, and the thread it works for when there is one.
       - name: Withdraw Start
         description: Automation gives up waiting or did not start after all.
     events:
       - name: Start Admitted
-        description: The first named model that nothing blocks is chosen, and its expected usage is reserved.
+        description: The first named model that nothing blocks is chosen, its expected usage is reserved, and it takes the place of a narrowed budget, all in one step.
       - name: Start Waiting
         description: Every named model is blocked. The answer states the reasons and the earliest time one of them is free.
+      - name: Start Begun
+        description: The run that carries the start's IDs has begun, and its thread has the start's label.
       - name: Reservation Ended
         description: What was still reserved is free again.
   - name: Override
     description: >-
-      A person's permission for one thread, and the threads it starts, to use more than its limits allow until the pools reset. It holds the percentage the person chose, or no limit, on each weekly pool the thread's model draws on, and who chose it. The use it covers is what those threads are charged after it was granted, and it counts against their budgets, which then show as overspent. Another override on the same thread adds to the first. No override passes a provider's own limit.
+      A person's permission for one thread, and the threads T3 Code records as started from it, to use more than their limits allow until the pools reset. It holds the percentage the person chose, or no limit, on each weekly pool the thread's model draws on, and who chose it. What those threads are charged after it was granted draws it down, comes out of the pool's reserve, and counts against their budgets, which then show as overspent. Another override on the same thread adds to the first. No override passes a provider's own limit.
     commands:
       - name: Grant Override
-        description: A person signed in to Kiroshi chooses an amount for a thread.
+        description: A person signed in to Kiroshi chooses an amount for a thread. Each press has its own ID, and repeating it returns the same grant.
       - name: Withdraw Override
         description: A person ends an override before it is used up.
     events:
@@ -129,18 +129,18 @@ aggregates:
         description: The amount is used, the period ended or a person withdrew it. The threads it covered are decided like any other from their next turn.
   - name: Ready Item
     description: >-
-      An owner's work, or one workflow, that a person has marked to use what a pool would leave over. It is charged to its owner's budget, and a full budget does not block it. Each time it is let go is one release with its own ID.
+      An owner's work, or one workflow, that a person has marked to use what a pool would leave over. Each release is an allowance of its expected usage, with its own ID, that lets the item's threads past their budget and a narrowed gate. It is charged to its owner's budget and never touches the reserve.
     commands:
       - name: Mark Ready
         description: A person names the work, the providers it may use and its place in the order.
       - name: Unmark Ready
         description: A person takes the work out of the order.
       - name: Claim Release
-        description: The workspace asks to start the released work with the release's ID. The first claim makes one start, and every repeat gets that same start.
+        description: The workspace asks for a start with the release's ID as its request ID.
     events:
       - name: Ready Work Released
-        description: A pool is forecast to end with more than its reserve unused, and this item is next. Its expected usage counts in the forecast from here.
+        description: A pool is forecast to end with more than its reserve unused, and this item is next. What the release has not yet spent counts in the forecast for the items after it.
+      - name: Release Spent
+        description: The allowance is used. The item's threads are decided like any other from their next turn, and the item can be released again.
       - name: Release Lapsed
         description: No workspace claimed the release within ten minutes. The item returns to its place, and the page says so.
-      - name: Ready Work Held
-        description: The forecast is back on target. The item's threads are held when their next turn begins.
