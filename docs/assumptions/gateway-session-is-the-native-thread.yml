@@ -1,0 +1,11 @@
+$schema: https://refinery.systems/ontology/assumption
+description: >-
+  The identifier each coding agent sends the gateway for its conversation is the one T3 Code records as the thread's native session, for a new thread, a resumed one and one that has switched models.
+end-descendant-type: spike
+evidence:
+  - >-
+      Claude Code sends `x-claude-code-session-id`, and Codex sends `session-id` and `thread-id`, on every request, across model switches and compactions, as Xolotl's session design measured. That T3 Code records the same values has not been checked.
+  - >-
+      The Antigravity command line's identifier is read from the request body and has not been compared with T3 Code's record.
+  - >-
+      For one thread of each coding agent, the digest computed from T3 Code's record equals the session key on Xolotl's rows. A coding agent for which it does not is measured by workspace and cannot be held until its identifier is known.

@@ -1,0 +1,7 @@
+$schema: https://refinery.systems/ontology/assumption
+description: >-
+  Each provider subscription is one account, so each of its limits is one pool.
+end-descendant-type: technical-design
+evidence:
+  - >-
+      The gateway can hold several accounts of one provider and choose between them for each request. With a second account, two limits with different reset times would stand behind one budget, and the pool would need an account in its identity.

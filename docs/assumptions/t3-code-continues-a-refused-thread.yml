@@ -1,0 +1,11 @@
+$schema: https://refinery.systems/ontology/assumption
+description: >-
+  T3 Code records a gateway refusal as a usage limit with its reset time, and accepts Broam's request to continue the thread before that time.
+end-descendant-type: spike
+evidence:
+  - >-
+      Read in T3 Code's source and not run. Its Claude adapter reads `(reset after 1h 2m 3s)` and its Codex adapter reads `try again at 8:44 AM` as reset times.
+  - >-
+      A `message.dispatch` with `manualContinuationOfRunId` is accepted for a run that failed on a usage limit while it is the thread's latest executed run, whatever the reset time. `usageLimitContinuationOfRunId` is ignored before the reset time.
+  - >-
+      One refused thread for each coding agent, continued early through the client library, proves it.
