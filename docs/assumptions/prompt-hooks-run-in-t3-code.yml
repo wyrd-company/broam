@@ -1,11 +1,11 @@
 $schema: https://refinery.systems/ontology/assumption
 description: >-
-  Inside T3 Code, Claude Code and Codex run their prompt and stop hooks for each turn of a thread, with the thread's ID in the hook's environment.
+  Inside T3 Code, Claude Code and Codex run their prompt hook before the first request of each new conversation, with the thread's ID in the hook's environment, and T3 Code has recorded the turn's run by then.
 end-descendant-type: spike
 evidence:
   - >-
-      Measured outside T3 Code only, one prompt for each process, as the [turn spike](../spikes/where-a-turn-begins.yml) records. A `SessionStart` hook that reads `T3CODE_THREAD_ID` already works for both inside T3 Code.
+      Measured outside T3 Code only, as the [turn spike](../spikes/where-a-turn-begins.yml) records. A `SessionStart` hook that reads `T3CODE_THREAD_ID` already works for both inside T3 Code.
   - >-
-      T3 Code keeps one process running across turns and can pass a message to a running turn. Whether the hook also runs for that message is not known, and the design does not depend on it, because a prompt that arrives while a turn is open belongs to that turn.
+      T3 Code's source records a run before it hands the prompt to the coding agent. The order was read and not observed from a hook.
   - >-
-      One thread of each coding agent, with three turns and a message typed during the second, proves it.
+      One thread of each coding agent, with three turns and a message typed during the second, proves it. When a hook does not run, the conversation's first turn goes ahead and its later turns are held.

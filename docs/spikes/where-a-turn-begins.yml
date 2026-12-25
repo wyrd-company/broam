@@ -33,16 +33,21 @@ findings:
     verdict: Confirmed for both
     notes: >-
       With the session refused while the hook was still running, the turn's only request was refused, and the next turn was admitted in the same conversation. Both coding agents reported the refusal as they did without a hook.
-  the-stop-hook-marks-the-end:
-    verdict: Runs after an admitted turn, and not after a refused one
+  codex-can-begin-a-turn-without-the-hook:
+    verdict: Two cases found
     notes: >-
-      `Stop` ran after each admitted turn. Neither coding agent ran it after a refused turn.
+      A turn started with no input sent a model request without the hook, and so did a compaction. T3 Code continues a Codex thread that way when the prompt was already delivered, including after a usage limit. An independent review measured both through the Codex app server.
+  the-stop-hook-does-not-mark-the-end:
+    verdict: Unsuitable
+    notes: >-
+      `Stop` ran after each admitted turn and not after a refused one. A stop hook can also send a turn back to work, so a turn can go on after it. T3 Code's run, with its own ID, is the record of a turn's end.
   content-does-not-mark-a-turn:
     verdict: Unsuitable
     notes: >-
       A compaction in the middle of a turn sends a request that looks like a new prompt, so a rule on content could stop a turn halfway. This was reasoned from the measured compaction requests in Xolotl's session design and not run.
 conclusion: >-
-  The prompt hook is the turn boundary. It reports the thread and the session to Broam and waits for the decision, and Broam places any refusal before the hook returns.
+  The prompt hook decides the first turn of a new conversation, which nothing else sees in time. It does not run for every turn, so a conversation whose thread is blocked is also kept on hold in the gateway, which sees every request.
 next-steps:
-  - Run the hooks inside T3 Code, with a message typed while a turn is running.
-  - Find out whether the Antigravity command line's `PreInvocation` hook can end a run with a reason, and what T3 Code makes of it.
+  - Run the hook inside T3 Code, with a message typed while a turn is running.
+  - Continue a held Codex thread inside T3 Code, and see that the gateway refuses it.
+  - Refuse an Antigravity conversation in the forward proxy, and see what the command line and T3 Code make of it.
