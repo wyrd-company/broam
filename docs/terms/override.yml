@@ -1,0 +1,4 @@
+$schema: https://refinery.systems/ontology/term
+title: Override
+description: >-
+  A person's recorded act that lets one [thread](thread.yml), and the threads it starts, continue past a closed [gate](gate.yml) by an amount the person chooses.

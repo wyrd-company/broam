@@ -1,0 +1,4 @@
+$schema: https://refinery.systems/ontology/term
+title: Operator
+description: >-
+  A person who works through agents and is accountable for what they do. Broam knows an operator by the account they sign in with.

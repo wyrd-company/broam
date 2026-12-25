@@ -1,0 +1,4 @@
+$schema: https://refinery.systems/ontology/term
+title: Budget
+description: >-
+  What an [owner](owner.yml) may use of each weekly [pool](pool.yml), as a [share](share.yml) of that pool. A person sets it.

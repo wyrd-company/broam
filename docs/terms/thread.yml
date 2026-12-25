@@ -1,0 +1,4 @@
+$schema: https://refinery.systems/ontology/term
+title: Thread
+description: >-
+  One conversation with a coding agent in T3 Code. Broam measures, labels and gates work by thread.

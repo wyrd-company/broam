@@ -1,0 +1,4 @@
+$schema: https://refinery.systems/ontology/term
+title: Reserve
+description: >-
+  The last part of each weekly [pool](pool.yml), 10% unless a person sets another value, that only an [override](override.yml) may use.

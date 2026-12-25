@@ -1,0 +1,4 @@
+$schema: https://refinery.systems/ontology/term
+title: Owner
+description: >-
+  What a [thread](thread.yml)'s usage is for: a product, or an epic inside a product. An owner is written as a path, such as `storefront` or `storefront/checkout-epic`, and usage by an epic is also usage by its product.

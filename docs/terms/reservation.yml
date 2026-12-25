@@ -1,0 +1,4 @@
+$schema: https://refinery.systems/ontology/term
+title: Reservation
+description: >-
+  The usage a piece of work is expected to need, held against its [budget](budget.yml) from the moment it is admitted, so that two starts cannot claim the same room.

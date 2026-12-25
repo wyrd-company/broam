@@ -1,0 +1,4 @@
+$schema: https://refinery.systems/ontology/term
+title: Period
+description: >-
+  The time from one reset of a [pool](pool.yml) to the next. Everything Broam counts against a pool starts again at zero when its period does. A period ends early when the provider resets the pool ahead of its date.

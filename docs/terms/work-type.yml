@@ -1,0 +1,4 @@
+$schema: https://refinery.systems/ontology/term
+title: Work type
+description: >-
+  The kind of work a [thread](thread.yml) does, whatever its [owner](owner.yml): building, review, orchestration, dependency updates or another type a person defines.
