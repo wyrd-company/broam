@@ -1,0 +1,127 @@
+$schema: https://refinery.systems/ontology/domain-model
+relationships:
+  models:
+    - broam
+description: >-
+  Usage budgeting divides provider pools that refill between owners and types of work, and decides from measured usage which work may start or continue. Broam owns pools, budgets, type caps, thread labels, gates, reservations, overrides and ready work. T3 Code owns threads and their turns. The gateway, Xolotl, owns requests and provider accounts. A person changes budgets, caps, the reserve, overrides, ready marks and promotions. Automation asks to start work, labels threads and submits estimates.
+aggregates:
+  - name: Pool
+    description: >-
+      One provider limit and its current period. A weekly pool holds shares and a reserve. A short pool, such as a five-hour window, holds neither and only opens or closes. Used is a percentage or unknown. A rise in used is divided between the requests finished since the last rise in proportion to their work, and the part that work cannot explain is counted as outside use, so the budgets and the outside use always add up to the reading. Work per percent is learned from those rises.
+    commands:
+      - name: Record Reading
+        description: Takes the provider's used percentage and reset time, with the time they were read. A failed read records unknown.
+      - name: Record Usage
+        description: Takes one finished request, with its thread's session, its model and its tokens. A request already recorded changes nothing.
+      - name: Set Reserve
+        description: A person sets the part of the pool only overrides may use.
+      - name: Record Promotion
+        description: A person states that the provider multiplies its limit until a date, so the forecast expects the drop back.
+    events:
+      - name: Usage Recorded
+        description: A request's work is counted for its thread, budget and work type.
+      - name: Pool Reset
+        description: Used fell, or the reset time passed. A new period starts, and every budget, cap and override counts from zero.
+      - name: Reading Lost
+        description: The pool's used percentage is unknown. Its gates keep their last state until a reading returns.
+      - name: Forecast Changed
+        description: The pool's expected end of period moved across the line between running out, landing and leaving usage over.
+      - name: Reset Held
+        description: The provider reports a reset waiting to be claimed.
+  - name: Budget
+    description: >-
+      One owner's shares. An epic's budget lies inside its product's, so usage by the epic counts against both, and both must have room. The top-level shares of a pool and its reserve never add up to more than 100%, and Unassigned holds the rest. An owner without a share of a pool draws on its nearest ancestor that has one, and otherwise on Unassigned.
+    commands:
+      - name: Set Share
+        description: A person gives an owner a share of a pool, or changes it. It is refused when the pool has too little unallotted.
+      - name: Remove Share
+        description: A person returns an owner's share of a pool to Unassigned.
+      - name: Submit Estimate
+        description: Planning states the work an epic needs from each provider, by work type.
+    events:
+      - name: Budget Changed
+        description: A share was set or removed, by whom and when. The gates that depend on it are decided again.
+      - name: Estimate Submitted
+        description: An epic's page shows how far its budget falls short of its estimate.
+  - name: Type Cap
+    description: >-
+      One work type's shares across every owner. Usage it counts is also counted by a budget, and work passes only when both have room.
+    commands:
+      - name: Set Cap
+        description: A person sets or changes the share of a pool that a work type may use.
+      - name: Remove Cap
+        description: A person lifts a work type's limit on a pool.
+    events:
+      - name: Cap Changed
+        description: A cap was set, changed or removed, by whom and when.
+  - name: Thread Label
+    description: >-
+      A thread's owner, work type and operator. Each comes from the first of these that sets it: the thread, the thread that started it, its thread group, its T3 Code project, its workspace. A label applies to usage recorded after it is set, and a person can apply one to the period so far.
+    commands:
+      - name: Label Thread
+        description: Sets the owner, work type or operator of one thread.
+      - name: Label Source
+        description: A person sets what a thread group, a T3 Code project or a workspace gives the threads in it.
+      - name: Relabel Period
+        description: A person moves a thread's usage in the current period to the owner and work type it now has.
+    events:
+      - name: Thread Labelled
+        description: A thread's owner, work type or operator changed.
+      - name: Usage Relabelled
+        description: Usage moved from one budget to another. The totals did not change.
+  - name: Gate
+    description: >-
+      The state of one budget on one weekly pool. It is closed when the budget's used share has reached its share, when the pool is down to its reserve, or when a short pool of the same account is full. It is narrowed when the pool is forecast to run out before its reset and this budget is among those furthest ahead of an even pace. Otherwise it is open. A closed gate states its reason and when it reopens.
+    commands:
+      - name: Decide Gate
+        description: Works out the state again after any event that could change it.
+    events:
+      - name: Gate Opened
+        description: Waiting starts are admitted and held threads continue, in the order they began to wait.
+      - name: Gate Narrowed
+        description: The budget starts no more automation on the pool while it has a thread running there that automation started. Threads that are running carry on.
+      - name: Gate Closed
+        description: No automation starts, and each thread is held once its current turn ends.
+  - name: Start
+    description: >-
+      A piece of automated work asking to begin, and the reservation it holds once admitted. The reservation is an estimate from finished threads of the same work type and model. It shrinks by what the thread uses and ends with the thread's first run, or after ten minutes when no thread is attached.
+    commands:
+      - name: Request Start
+        description: Automation names the owner, the work type and the models it can use, in order of preference.
+      - name: Attach Thread
+        description: Automation names the thread it started, which takes the start's labels.
+      - name: Withdraw Start
+        description: Automation gives up waiting or did not start after all.
+    events:
+      - name: Start Admitted
+        description: The first named model whose gate has room is chosen, and its expected usage is reserved.
+      - name: Start Waiting
+        description: No named model's gate has room. The answer states the reason and the earliest reopening time.
+      - name: Reservation Ended
+        description: What was still reserved is free again.
+  - name: Override
+    description: >-
+      A person's permission for one thread, and the threads it starts, to use more of a pool than its gate allows. It holds the amount the person chose, as a percentage of the pool or without a limit, and who chose it. Its use counts against the thread's budget, which then shows as overspent. Another override on the same thread adds to the first. An override passes a share, a cap and the reserve, and never a provider's own limit.
+    commands:
+      - name: Grant Override
+        description: A signed-in person chooses an amount for a thread and pool.
+      - name: Withdraw Override
+        description: A person ends an override before it is used up.
+    events:
+      - name: Override Granted
+        description: The thread continues at once.
+      - name: Override Ended
+        description: The amount is used, the pool reset or a person withdrew it. The thread is held again once its current turn ends.
+  - name: Ready Item
+    description: >-
+      An owner's work, or one workflow, that a person has marked to use what a pool would leave over. Ready work counts against its owner's budget but its share does not hold it back. Only the pool's forecast does.
+    commands:
+      - name: Mark Ready
+        description: A person names the work, the providers it may use and its place in the order.
+      - name: Unmark Ready
+        description: A person takes the work out of the order.
+    events:
+      - name: Ready Work Released
+        description: A pool is forecast to end with more than its reserve unused, and this item is next. The workspace starts it.
+      - name: Ready Work Held
+        description: The forecast is back on target. Running items finish their turn and wait.
