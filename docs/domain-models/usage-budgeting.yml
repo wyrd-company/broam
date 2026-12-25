@@ -76,7 +76,7 @@ aggregates:
       - name: Begin Turn
         description: The coding agent's prompt hook names the thread and its session, before anything is sent.
       - name: Hold Conversation
-        description: A blocker appeared while the thread was idle, or its run ended while it was blocked. The gateway takes the hold up only if the conversation has been quiet since.
+        description: A blocker appeared while the thread was idle, or its run ended while it was blocked. The gateway takes the hold up only if the conversation has been quiet since. A turn that got there first is admitted.
     events:
       - name: Turn Admitted
         description: Nothing blocks the thread. Its conversation is not on hold until this run has ended.
@@ -129,7 +129,7 @@ aggregates:
         description: The amount is used, the period ended or a person withdrew it. The threads it covered are decided like any other from their next turn.
   - name: Ready Item
     description: >-
-      An owner's work, or one workflow, that a person has marked to use what a pool would leave over. Each release is an allowance of its expected usage, with its own ID, that lets the item's threads past their budget and a narrowed gate. It is charged to its owner's budget and never touches the reserve.
+      An owner's work, or one workflow, that a person has marked to use what a pool would leave over. Each release is an allowance of up to 2% of the pool, with its own ID, that lets the item's threads past their budget and a narrowed gate. It is charged to its owner's budget and never touches the reserve.
     commands:
       - name: Mark Ready
         description: A person names the work, the providers it may use and its place in the order.
@@ -143,4 +143,4 @@ aggregates:
       - name: Release Spent
         description: The allowance is used. The item's threads are decided like any other from their next turn, and the item can be released again.
       - name: Release Lapsed
-        description: No workspace claimed the release within ten minutes. The item returns to its place, and the page says so.
+        description: Ten minutes passed with none of the item's threads running. What was unspent is free again, and the item keeps its place.

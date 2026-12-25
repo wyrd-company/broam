@@ -28,7 +28,7 @@ features:
   hold-automation: >-
     Holds a workflow or an epic's next task at a closed gate, moves it to another provider that has room, and lets it go when a gate opens.
   hold-conversations: >-
-    Refuses the next turn of a Claude Code or Codex thread whose gate is closed, however the turn begins, with the reason and the time it reopens, and continues the thread when it does. An Antigravity thread is held from its second turn.
+    Refuses the next turn of a Claude Code or Codex thread whose gate is closed, however the turn begins, with the reason and the time it reopens, and continues the thread when it does. An Antigravity thread is held once its first turn, and any messages queued by then, have run.
   override-a-gate: >-
     Lets a person continue a thread at once and choose how much more it may use, from 1% of the week to no limit until the reset.
   follow-resets-and-promotions: >-
@@ -41,7 +41,7 @@ features:
     Compares an epic's estimate with its budget before it starts, and shows its building, review and orchestration apart while it runs.
 exclusions:
   - >-
-      The first turn of a new Antigravity conversation, which begins before anything can tell Broam about it. Automation that uses Antigravity is held where it starts.
+      The first turn of a new Antigravity conversation and the messages queued behind it, which begin before anything can tell Broam about them. Automation that asks for a start is held before it uses Antigravity.
   - >-
       Approval requests. People set budgets, and gates act on them.
   - >-
