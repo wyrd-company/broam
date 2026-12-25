@@ -83,7 +83,7 @@ aggregates:
       - name: Turn Refused
         description: Something blocks the thread. The run's first request is refused, and the thread is held, with its reasons and its reopening time, until a later run is admitted.
       - name: Thread Released
-        description: A thread is held and nothing blocks it, whichever became true first. Broam ends its hold and continues its latest run, in its place in the order.
+        description: A thread is held and nothing blocks it, whichever became true first. Broam ends its hold and continues its latest executed run, in its place in the order. Messages in its queue do not count as that run.
   - name: Gate
     description: >-
       The state of one budget on one weekly pool, for people to read and automation to follow. It is closed while the pool or the budget blocks the budget's work. It is narrowed while the pool is forecast to run out and the budget is among those furthest ahead of an even pace. Otherwise it is open. The decision about one start or turn looks at every pool its model draws on.
@@ -136,7 +136,7 @@ aggregates:
       - name: Unmark Ready
         description: A person takes the work out of the order.
       - name: Launch Item
-        description: The workspace asks for a start with the item's launch ID as its request ID.
+        description: The workspace asks for a start with the item's launch ID as its request ID and every model the item may use.
     events:
       - name: Ready Work Released
         description: A pool is forecast to end with more than its reserve unused, and this item is next. What the release has not yet spent counts in the forecast for the items after it.
