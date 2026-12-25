@@ -1,0 +1,4 @@
+$schema: https://refinery.systems/ontology/term
+title: Held reset
+description: >-
+  A reset that a provider has granted and that starts only when someone claims it, usually before a date.

@@ -1,0 +1,9 @@
+$schema: https://refinery.systems/ontology/assumption
+description: >-
+  A provider's used percentage rises in proportion to the list price of the requests it served, closely enough to share a reading between them and to learn how much work one percent buys.
+end-descendant-type: spike
+evidence:
+  - >-
+      Unproven. No provider publishes how it counts subscription usage.
+  - >-
+      Two weeks of readings beside the measured work prove it when the work behind each five points of rise stays within a quarter of the pool's median between promotions. A larger spread that follows the mix of models means each model needs its own weight.

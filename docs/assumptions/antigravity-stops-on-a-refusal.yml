@@ -1,0 +1,11 @@
+$schema: https://refinery.systems/ontology/assumption
+description: >-
+  The Antigravity command line stops on a refusal from the gateway's forward proxy, T3 Code can continue the thread afterwards, and the session the proxy reads from a request is the thread's native session in T3 Code.
+end-descendant-type: spike
+evidence:
+  - >-
+      None of the three has been observed. The proxy already answers a request itself, with a 503 when its spool is full and a 403 for a key that lost its access. It reads the session from the request's body, today while the request is already on its way.
+  - >-
+      The command line has hooks of its own, but T3 Code runs it in a private home that does not load a person's hooks, as [T3 Code issue 28116](https://github.com/pingdotgg/t3code/issues/28116) reports. The design uses no hook for it.
+  - >-
+      The design's promise to hold Antigravity conversations rests on this. One refused Antigravity thread proves the three together. If any of them fails, Antigravity is measured and held only where automation asks for a start, and the issue's requirement has to change with the design.

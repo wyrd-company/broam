@@ -1,0 +1,56 @@
+$schema: https://refinery.systems/ontology/spike
+objective: >-
+  Find a refusal that stops each coding agent at once, shows the person why, and tells T3 Code when to continue.
+background:
+  current-design: >-
+    Requests from Claude Code and Codex pass through the gateway, Xolotl, so it can refuse the next turn of one conversation. T3 Code reads a reset time from the failure a provider reports, holds the thread, and offers to continue it.
+  problems:
+    - >-
+        A coding agent retries some failures without telling anyone, so a thread that is refused can look busy.
+ideas:
+  - HTTP 429 with a rate limit error, with and without a `retry-after` header
+  - HTTP 429 in the form of the provider's own usage limit
+  - HTTP 400 and 403
+environment:
+  location: Containers with no network, each running one coding agent against a local stand-in for the gateway with a dummy key.
+  tools:
+    - Claude Code 2.1.358
+    - Codex 0.180.0
+findings:
+  claude-code-stops-on-a-timed-refusal:
+    verdict: Stops at once and shows the reason
+    measurements:
+      requests: 1
+      seconds: 1
+    notes: >-
+      A 429 `rate_limit_error` with `retry-after` stops Claude Code after one request, in under a second, and it prints the refusal's message. `x-should-retry` changes nothing.
+  claude-code-retries-an-untimed-refusal:
+    verdict: Stops only after three minutes of retries
+    measurements:
+      requests: 11
+      seconds: 181
+    notes: >-
+      The same refusal without `retry-after` makes Claude Code send 11 requests over 181 seconds before it stops and prints the message.
+  codex-waits-silently-on-a-timed-refusal:
+    verdict: Does not stop
+    measurements:
+      requests: 1
+    notes: >-
+      A 429 with `retry-after` makes Codex send one request and then wait with no visible failure. It was still waiting after three minutes, when the run was stopped.
+  codex-stops-on-its-own-usage-limit:
+    verdict: Stops at once with the right time and its own wording
+    measurements:
+      requests: 1
+      seconds: 1
+    notes: >-
+      A 429 of type `usage_limit_reached` with `resets_at` stops Codex in one second. It states the right time, in words that say the person hit their usage limit with the provider. The refusal's own message is not shown.
+  codex-hides-or-mangles-the-rest:
+    verdict: Unsuitable
+    notes: >-
+      A 429 without `retry-after` stops Codex at once and drops the message. A 403 makes it send six requests in seven seconds and print the message with the request's address. A 400 stops it at once and prints the refusal's raw body.
+conclusion: >-
+  Claude Code is refused with a 429 `rate_limit_error` that carries `retry-after`, and Codex with a 429 `usage_limit_reached` that carries `resets_at`. The reason a Codex thread is held reaches the person through the thread's details in Kiroshi, because Codex does not show it.
+next-steps:
+  - Refuse a turn in the middle of a long conversation.
+  - Refuse a thread inside T3 Code, and continue it early.
+  - Find out what the Antigravity command line does with a refusal.

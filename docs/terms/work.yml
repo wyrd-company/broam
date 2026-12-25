@@ -1,0 +1,4 @@
+$schema: https://refinery.systems/ontology/term
+title: Work
+description: >-
+  How much a model request did, measured as its tokens at the provider's public list prices. Work compares requests with each other. It is not what a subscription costs.

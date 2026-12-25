@@ -1,0 +1,45 @@
+version: "3"
+
+# The same task name means the same thing in every repository. CI, hooks, and
+# docs call these tasks; the commands that run them live only here.
+
+vars:
+  RUMDL: uvx --no-build --exclude-newer '3 days' --from rumdl==0.4.2 rumdl
+  RYL: uvx --no-build --exclude-newer '3 days' --from ryl==0.30.1 ryl
+
+tasks:
+  default:
+    desc: List the tasks
+    cmds:
+      - task --list
+    silent: true
+
+  test:
+    desc: Run the full test suite
+    cmds:
+      - node --test scripts/
+
+  lint:
+    desc: Check Markdown and YAML and their formatting, changing nothing
+    cmds:
+      - "{{.RUMDL}} check ."
+      - "{{.RYL}} check ."
+      - "{{.RYL}} format --check ."
+
+  lint:commit-msg:
+    desc: Check a commit message follows Conventional Commits
+    # The commit-msg hook passes the path of the message file as CLI_ARGS.
+    cmds:
+      - node scripts/check-commit-message.mjs {{.CLI_ARGS}}
+
+  format:
+    desc: Rewrite Markdown and YAML files to the repository's formatting
+    cmds:
+      - "{{.RUMDL}} fmt ."
+      - "{{.RYL}} format ."
+
+  check:
+    desc: Run everything CI runs, before pushing
+    cmds:
+      - task: lint
+      - task: test

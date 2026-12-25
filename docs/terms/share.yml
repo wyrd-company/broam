@@ -1,0 +1,4 @@
+$schema: https://refinery.systems/ontology/term
+title: Share
+description: >-
+  The part of one weekly [pool](pool.yml) that a [budget](budget.yml) or a [type cap](type-cap.yml) allows, as a percentage of that pool's [period](period.yml). A share of one pool is never converted into a share of another.

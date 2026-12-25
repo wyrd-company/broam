@@ -1,0 +1,4 @@
+$schema: https://refinery.systems/ontology/term
+title: Hold
+description: >-
+  A mark in the gateway that refuses the requests of one conversation while its [thread](thread.yml) is blocked and has no admitted [turn](turn.yml) in progress. Broam renews its holds every few seconds, and they end by themselves when it stops. A thread whose turn was refused is held.

@@ -1,0 +1,4 @@
+$schema: https://refinery.systems/ontology/term
+title: Unassigned
+description: >-
+  The [budget](budget.yml) that holds the part of each weekly [pool](pool.yml) that no other budget has a [share](share.yml) of. Threads with no [owner](owner.yml), and threads whose owner and its product have no share of a pool, draw on it.

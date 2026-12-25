@@ -1,0 +1,7 @@
+$schema: https://refinery.systems/ontology/assumption
+description: >-
+  Only a person can use their own signed-in Kiroshi session. Agents run where they cannot read it, and reach Kiroshi only with a thread session.
+end-descendant-type: risk
+evidence:
+  - >-
+      The Kiroshi Controller keeps sessions and outside credentials in its own store. The assumption fails when a Controller runs under an account that agents also use, such as combined mode inside their dev container. An agent there could read a session and act as that person.

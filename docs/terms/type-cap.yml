@@ -1,0 +1,4 @@
+$schema: https://refinery.systems/ontology/term
+title: Type cap
+description: >-
+  A limit on one [work type](work-type.yml) across every [owner](owner.yml), as a [share](share.yml) of each weekly [pool](pool.yml). It is a second limit on usage that a [budget](budget.yml) already counts.
