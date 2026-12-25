@@ -129,7 +129,7 @@ aggregates:
         description: The amount is used, the period ended or a person withdrew it. The threads it covered are decided like any other from their next turn.
   - name: Ready Item
     description: >-
-      An owner's work, or one workflow, that a person has marked to use what a pool would leave over. Each release is an allowance of up to 2% of the pool, with its own ID, that lets the item's threads past their budget and a narrowed gate. It is charged to its owner's budget and never touches the reserve.
+      An owner's work, or one workflow, that a person has marked to use what a pool would leave over. Each release is an allowance of up to 2% of the pool, with its own ID, that lets the item's threads past their budget and a narrowed gate. It is charged to its owner's budget and never touches the reserve. An item has at most one start at a time, and a release while its work is going on adds to its allowance and launches nothing.
     commands:
       - name: Mark Ready
         description: A person names the work, the providers it may use and its place in the order.
@@ -143,4 +143,4 @@ aggregates:
       - name: Release Spent
         description: The allowance is used. The item's threads are decided like any other from their next turn, and the item can be released again.
       - name: Release Lapsed
-        description: Ten minutes passed with none of the item's threads running. What was unspent is free again, and the item keeps its place.
+        description: Ten minutes passed with none of the item's threads running. What was unspent is free again, and a start that had not begun is withdrawn.
