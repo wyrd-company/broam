@@ -1,6 +1,6 @@
 # Broam
 
-Broam budgets AI provider subscription usage for agent work in T3 Code. It is one service that divides each provider's week between owners and types of work, and opens and closes gates that decide whether work may start or continue. Xolotl measures and refuses requests for it, and a Kiroshi plugin is its screen.
+Broam budgets AI provider subscription usage for agent work in T3 Code. It is one service that divides each provider's week between owners and types of work, and opens and closes gates that decide whether work may start or continue. A hook in each coding agent asks it before a turn begins, Xolotl measures and refuses requests for it, and a Kiroshi plugin is its screen.
 
 ## Why this exists
 
@@ -31,6 +31,7 @@ Broam budgets AI provider subscription usage for agent work in T3 Code. It is on
 - [Reserve](docs/terms/reserve.yml): the last part of a pool, which only an override may use.
 - [Share](docs/terms/share.yml): a budget's or type cap's percentage of one pool.
 - [Thread](docs/terms/thread.yml): one conversation with a coding agent in T3 Code.
+- [Turn](docs/terms/turn.yml): what a coding agent does from one prompt until it stops.
 - [Type cap](docs/terms/type-cap.yml): a limit on one work type across every owner.
 - [Unassigned](docs/terms/unassigned.yml): the budget that holds whatever no other budget has a share of.
 - [Work](docs/terms/work.yml): a request's tokens at list price, used only to compare requests.
