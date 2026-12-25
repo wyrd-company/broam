@@ -1,0 +1,48 @@
+$schema: https://refinery.systems/ontology/spike
+objective: >-
+  Find a point at the start of every turn where Broam can decide before the first model request is sent, for a new conversation and a continued one.
+background:
+  current-design: >-
+    A turn makes many model requests, and the gateway sees requests, not turns. T3 Code reports when a run starts and ends, but the coding agent does not wait for anyone to read that report.
+  problems:
+    - >-
+        A refusal placed from outside after a turn ends can arrive when the next turn is already running, and stop it halfway.
+    - >-
+        A new conversation has no session to refuse until it has begun.
+ideas:
+  - The prompt hook that coding agents run before they send a prompt, which waits for its command to finish
+  - Telling a turn's first request from the others by its content, in the gateway
+environment:
+  location: Containers with no network, each running one coding agent against a local stand-in for the gateway with a dummy key. The hook reported to the stand-in, which refused the session when told to.
+  tools:
+    - Claude Code 2.1.358
+    - Codex 0.180.0
+findings:
+  the-hook-runs-first:
+    verdict: Confirmed for both
+    measurements:
+      claude-code-milliseconds-from-hook-to-first-request: [62, 31, 43, 42]
+      codex-milliseconds-from-hook-to-first-request: [32, 28, 19, 31]
+    notes: >-
+      `UserPromptSubmit` ran and finished before the first request of every turn, in a new conversation and a resumed one.
+  the-hook-names-the-gateway-session:
+    verdict: Confirmed for both
+    notes: >-
+      The hook's `session_id` is the value Claude Code sends as `x-claude-code-session-id`, and the value Codex sends as both `session-id` and `thread-id`. The hook's process also had `T3CODE_THREAD_ID` from the coding agent's environment, so one report joins thread and session.
+  a-refusal-set-by-the-hook-lands-on-the-first-request:
+    verdict: Confirmed for both
+    notes: >-
+      With the session refused while the hook was still running, the turn's only request was refused, and the next turn was admitted in the same conversation. Both coding agents reported the refusal as they did without a hook.
+  the-stop-hook-marks-the-end:
+    verdict: Runs after an admitted turn, and not after a refused one
+    notes: >-
+      `Stop` ran after each admitted turn. Neither coding agent ran it after a refused turn.
+  content-does-not-mark-a-turn:
+    verdict: Unsuitable
+    notes: >-
+      A compaction in the middle of a turn sends a request that looks like a new prompt, so a rule on content could stop a turn halfway. This was reasoned from the measured compaction requests in Xolotl's session design and not run.
+conclusion: >-
+  The prompt hook is the turn boundary. It reports the thread and the session to Broam and waits for the decision, and Broam places any refusal before the hook returns.
+next-steps:
+  - Run the hooks inside T3 Code, with a message typed while a turn is running.
+  - Find out whether the Antigravity command line's `PreInvocation` hook can end a run with a reason, and what T3 Code makes of it.

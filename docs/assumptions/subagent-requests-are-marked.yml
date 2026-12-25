@@ -1,0 +1,9 @@
+$schema: https://refinery.systems/ontology/assumption
+description: >-
+  The gateway can tell a subagent's request from its conversation's own, so a refusal leaves background work running.
+end-descendant-type: spike
+evidence:
+  - >-
+      Claude Code sends `x-claude-code-agent-id` on a subagent's requests, under the conversation's session, as Xolotl's session design measured.
+  - >-
+      Codex sends `session-id` and `thread-id`, which are equal for a conversation's own requests. What a native Codex child sends has not been observed. The assumption holds when either value differs from its parent's.

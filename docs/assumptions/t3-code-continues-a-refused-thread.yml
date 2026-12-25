@@ -4,8 +4,8 @@ description: >-
 end-descendant-type: spike
 evidence:
   - >-
-      Read in T3 Code's source and not run. Its Claude adapter reads `(reset after 1h 2m 3s)` and its Codex adapter reads `try again at 8:44 AM` as reset times.
+      Read in T3 Code's source and not run. Its Claude adapter takes the reset time from the text `(reset after 1h 2m 3s)` in the refusal's message, not from the `retry-after` header, and its Codex adapter reads `try again at 8:44 AM`, which Codex writes from `resets_at`.
   - >-
-      A `message.dispatch` with `manualContinuationOfRunId` is accepted for a run that failed on a usage limit while it is the thread's latest executed run, whatever the reset time. `usageLimitContinuationOfRunId` is ignored before the reset time.
+      A `message.dispatch` with `manualContinuationOfRunId` is accepted for a run that failed on a usage limit while it is the thread's latest executed run, whatever the reset time. `usageLimitContinuationOfRunId`, which T3 Code's automatic resume uses, is ignored before the reset time.
   - >-
       One refused thread for each coding agent, continued early through the client library, proves it.

@@ -1,0 +1,11 @@
+$schema: https://refinery.systems/ontology/assumption
+description: >-
+  The Antigravity command line's `PreInvocation` hook can end a run before its first model request and show the reason, and T3 Code can continue the thread afterwards.
+end-descendant-type: spike
+evidence:
+  - >-
+      The installed command line's hook definitions include a conversation ID and an invocation number in the hook's input, and a way to stop the run in its result. None of it has been run.
+  - >-
+      T3 Code continues a run that was interrupted or that failed on a usage limit. How it records a run that a hook ended is not known.
+  - >-
+      The proxy that carries Antigravity's requests reads a session from each request's body. Whether it equals the conversation ID the hook reports is not known. Until it is, Antigravity usage is charged to the workspace, its automation is gated where it starts, and its conversations are not held.
