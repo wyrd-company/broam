@@ -136,7 +136,7 @@ aggregates:
       - name: Unmark Ready
         description: A person takes the work out of the order.
       - name: Launch Item
-        description: The workspace asks for a start with the item's launch ID as its request ID and every model the item may use.
+        description: The workspace asks for a start with the item's launch ID as its request ID and every model the item may use. Only a model whose weekly pools all have an open allowance for the item can be chosen.
     events:
       - name: Ready Work Released
         description: A pool is forecast to end with more than its reserve unused, and this item is next. What the release has not yet spent counts in the forecast for the items after it.
