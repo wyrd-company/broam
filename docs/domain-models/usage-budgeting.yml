@@ -81,9 +81,9 @@ aggregates:
       - name: Turn Admitted
         description: Nothing blocks the thread. Its conversation is not on hold until this run has ended.
       - name: Turn Refused
-        description: Something blocks the thread. The run's first request is refused, and the thread is held with its reasons and its reopening time.
+        description: Something blocks the thread. The run's first request is refused, and the thread is held, with its reasons and its reopening time, until a later run is admitted.
       - name: Thread Released
-        description: Nothing blocks a held thread any more. Broam ends its hold and continues it in its place in the order.
+        description: A thread is held and nothing blocks it, whichever became true first. Broam ends its hold and continues its latest run, in its place in the order.
   - name: Gate
     description: >-
       The state of one budget on one weekly pool, for people to read and automation to follow. It is closed while the pool or the budget blocks the budget's work. It is narrowed while the pool is forecast to run out and the budget is among those furthest ahead of an even pace. Otherwise it is open. The decision about one start or turn looks at every pool its model draws on.
@@ -129,18 +129,18 @@ aggregates:
         description: The amount is used, the period ended or a person withdrew it. The threads it covered are decided like any other from their next turn.
   - name: Ready Item
     description: >-
-      An owner's work, or one workflow, that a person has marked to use what a pool would leave over. Each release is an allowance of up to 2% of the pool, with its own ID, that lets the item's threads past their budget and a narrowed gate. It is charged to its owner's budget and never touches the reserve. An item has at most one start at a time, and a release while its work is going on adds to its allowance and launches nothing.
+      An owner's work, or one workflow, that a person has marked to use what a pool would leave over. Each release is an allowance of up to 2% of the pool that lets the item's threads past their budget and a narrowed gate. It is charged to its owner's budget and never touches the reserve. An item keeps one launch ID until a run that carries it has begun, so its work is launched once however often it is released. A release while its threads are held or running adds to their allowance and launches nothing.
     commands:
       - name: Mark Ready
         description: A person names the work, the providers it may use and its place in the order.
       - name: Unmark Ready
         description: A person takes the work out of the order.
-      - name: Claim Release
-        description: The workspace asks for a start with the release's ID as its request ID.
+      - name: Launch Item
+        description: The workspace asks for a start with the item's launch ID as its request ID.
     events:
       - name: Ready Work Released
         description: A pool is forecast to end with more than its reserve unused, and this item is next. What the release has not yet spent counts in the forecast for the items after it.
       - name: Release Spent
         description: The allowance is used. The item's threads are decided like any other from their next turn, and the item can be released again.
-      - name: Release Lapsed
-        description: Ten minutes passed with none of the item's threads running. What was unspent is free again, and a start that had not begun is withdrawn.
+      - name: Allowance Ended
+        description: Ten minutes passed with none of the item's threads running. What was unspent is free again.
