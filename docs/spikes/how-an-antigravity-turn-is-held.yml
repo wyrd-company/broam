@@ -22,7 +22,7 @@ findings:
   the-hook-ends-a-turn-before-its-first-request:
     verdict: Confirmed in T3 Code
     notes: >-
-      `PreInvocation` ran before the first request of a new thread and of later turns, with `T3CODE_THREAD_ID` in its environment. Its answer `"terminationBehavior": "terminate"` ended the turn. The stand-in received no request for it, and T3 Code recorded no model for the run.
+      `PreInvocation` ran before the first request of a new thread and of later turns, with `T3CODE_THREAD_ID` in its environment. Its answer `"terminationBehavior": "terminate"` ended the turn. The stand-in received no request for the turn, and T3 Code recorded no model for the run. Inside T3 Code, every new conversation also asks a smaller model for its title before the hook runs, once, whether or not its turn is held.
   the-queue-waits-with-the-thread:
     verdict: Confirmed in T3 Code
     notes: >-
@@ -62,5 +62,5 @@ findings:
 conclusion: >-
   The hook holds an Antigravity turn by itself, from the first turn of a new thread, and the gateway refuses nothing. A turn that background work begins is let through with a note that ends it after one request, because ending it starts it again. The hook has to be named in the profile that T3 Code runs the command line with, or in the `.agents` folder of the folder that the thread works in.
 next-steps:
-  - Continue a held Antigravity thread early, through T3 Code.
+  - Give the note to ten threads that background work wakes, with the real model, and count those that stop after one request.
   - Compare the session that the forward proxy reads with the number made from the conversation's ID.

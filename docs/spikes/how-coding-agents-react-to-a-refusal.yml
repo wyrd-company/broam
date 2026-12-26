@@ -52,4 +52,3 @@ conclusion: >-
   Claude Code is refused with a 429 `rate_limit_error` that carries `retry-after`, and Codex with a 429 `usage_limit_reached` that carries `resets_at`. The reason a Codex thread is held reaches the person through the thread's details in Kiroshi, because Codex does not show it.
 next-steps:
   - Refuse a turn in the middle of a long conversation.
-  - Refuse a thread inside T3 Code, and continue it early.

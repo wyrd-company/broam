@@ -28,7 +28,7 @@ findings:
   the-hook-names-the-gateway-session:
     verdict: Confirmed for both
     notes: >-
-      The hook's `session_id` is the value Claude Code sends as `x-claude-code-session-id`, and the value Codex sends as both `session-id` and `thread-id`. The hook's process also had `T3CODE_THREAD_ID` from the coding agent's environment, so one report joins thread and session.
+      The hook's `session_id` is the value Claude Code sends as `x-claude-code-session-id`, and the value Codex sends as both `session-id` and `thread-id`. The hook's process has the coding agent's environment, so it knew the thread because the test had set `T3CODE_THREAD_ID` there. T3 Code does not set it there for Codex, as the [T3 Code spike](how-holds-work-inside-t3-code.yml) found.
   a-refusal-set-by-the-hook-lands-on-the-first-request:
     verdict: Confirmed for both
     notes: >-
@@ -47,6 +47,3 @@ findings:
       A compaction in the middle of a turn sends a request that looks like a new prompt, so a rule on content could stop a turn halfway. This was reasoned from the measured compaction requests in Xolotl's session design and not run.
 conclusion: >-
   The prompt hook decides the first turn of a new conversation, which nothing else sees in time. It does not run for every turn, so a conversation whose thread is blocked is also kept on hold in the gateway, which sees every request.
-next-steps:
-  - Run the hook inside T3 Code, with a message typed while a turn is running.
-  - Continue a held Codex thread inside T3 Code, and see that the gateway refuses it.
