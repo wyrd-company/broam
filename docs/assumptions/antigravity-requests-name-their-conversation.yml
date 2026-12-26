@@ -1,0 +1,9 @@
+$schema: https://refinery.systems/ontology/assumption
+description: >-
+  The session that the gateway's forward proxy reads from an Antigravity request is the number made from the conversation's ID, so what the request used can be matched to its thread.
+end-descendant-type: spike
+evidence:
+  - >-
+      Antigravity stores that number beside each request, as the [Antigravity spike](../spikes/how-an-antigravity-turn-is-held.yml) found. The forward proxy reads `request.sessionId`, and nobody has compared the two.
+  - >-
+      One Antigravity thread through the forward proxy proves it, when the digest the gateway records is the one Broam works out. If it fails, Antigravity threads are still held, and their usage is charged to their workspace.

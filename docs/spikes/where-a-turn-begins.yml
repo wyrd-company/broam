@@ -50,4 +50,3 @@ conclusion: >-
 next-steps:
   - Run the hook inside T3 Code, with a message typed while a turn is running.
   - Continue a held Codex thread inside T3 Code, and see that the gateway refuses it.
-  - Refuse an Antigravity conversation in the forward proxy, and see what the command line and T3 Code make of it.

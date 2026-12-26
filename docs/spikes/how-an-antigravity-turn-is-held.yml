@@ -1,0 +1,54 @@
+$schema: https://refinery.systems/ontology/spike
+objective: >-
+  Find a way to stop an Antigravity turn before its first model request, in T3 Code, and to match what the turn uses to its thread.
+background:
+  current-design: >-
+    T3 Code runs the Antigravity command line with a profile of its own. Its model requests can pass through the gateway's forward proxy, which reads a session from each.
+  problems:
+    - >-
+        The command line speaks to its provider in its own protocol, so a refusal in the gateway would have to imitate the provider there.
+    - >-
+        A person's own Antigravity hooks do not load in that profile, as [T3 Code issue 28116](https://github.com/pingdotgg/t3code/issues/28116) reports.
+ideas:
+  - The `PreInvocation` hook, which can add to a turn or end it
+  - A hook that asks the model to end its turn at once
+  - A refusal in the forward proxy
+environment:
+  location: T3 Code 0.1.18 with real Antigravity threads, and the same command line on its own against a local stand-in for the provider with a dummy key.
+  tools:
+    - Antigravity command line 1.6.4
+    - T3 Code 0.1.18
+findings:
+  the-hook-ends-a-turn-before-its-first-request:
+    verdict: Confirmed in T3 Code
+    notes: >-
+      `PreInvocation` ran before the first request of a new thread and of later turns, with `T3CODE_THREAD_ID` in its environment. Its answer `"terminationBehavior": "terminate"` ended the turn. The stand-in received no request for it, and T3 Code recorded no model for the run.
+  the-queue-waits-with-the-thread:
+    verdict: Confirmed in T3 Code
+    notes: >-
+      A message queued behind a held turn stayed in the queue. T3 Code keeps a queue waiting behind any usage limit.
+  the-wording-decides-what-t3-code-records:
+    verdict: Confirmed in T3 Code
+    notes: >-
+      With the text `Error 429, Message: <reason>. Resets in 4h10m0s, Status: RESOURCE_EXHAUSTED` in the hook's `errorMessage`, T3 Code recorded a usage limit and showed the reason. Its source reads the reset time from the same text. With plain words it showed that an error had stopped the turn.
+  the-held-message-stays-in-the-conversation:
+    verdict: Confirmed in T3 Code
+    notes: >-
+      After the hold ended, the next message ran, and the model answered the held message as well.
+  a-hook-runs-more-than-once-in-a-turn:
+    verdict: Confirmed in T3 Code
+    notes: >-
+      The hook runs before every request, with `invocationNum` 0 for the first. When a subagent finished, the number started again at 0 inside the same run of T3 Code.
+  a-subagent-has-a-conversation-of-its-own:
+    verdict: Confirmed in T3 Code
+    notes: >-
+      The hook ran for a native subagent too, in the same thread, with the subagent's own `conversationId` and the parent's as `rootConversationId`. In the thread's own turn the two are equal.
+  a-request-carries-a-number-made-from-the-conversation:
+    verdict: Confirmed in what Antigravity stores, not on the wire
+    notes: >-
+      Antigravity stores a `sessionID` beside each request, and it is a number and not the conversation's ID. In all but about one in eighty of the stored conversations that were compared, it was the 64-bit FNV-1a hash of the conversation's ID, written as a signed decimal. The rest carried a number that was not their own, beside it or in its place. A subagent's was made from its own conversation's ID.
+conclusion: >-
+  The hook holds an Antigravity turn by itself, from the first turn of a new thread, and the gateway refuses nothing. The hook has to be named in the profile that T3 Code runs the command line with, or in the `.agents` folder of the folder that the thread works in.
+next-steps:
+  - Continue a held Antigravity thread early, through T3 Code.
+  - Compare the session that the forward proxy reads with the number made from the conversation's ID.
