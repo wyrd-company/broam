@@ -71,12 +71,12 @@ aggregates:
         description: A thread's charges in the current period moved to another owner and work type in one step. The pool's total and every other period are unchanged.
   - name: Turn
     description: >-
-      One turn of a thread, which T3 Code records as a run with an ID. Broam decides about each run once and never stops one it admitted. A message passed to a run in progress belongs to that run. An Antigravity turn always announces itself. A Claude Code or Codex turn can begin without that, so a blocked thread's conversation with either is on hold in the gateway whenever the thread has no admitted run in progress. Holds are a lease that Broam renews, and they end by themselves when it stops.
+      One turn of a thread, which T3 Code records as a run with an ID. Broam decides about each run once and never stops one it admitted. A message passed to a run in progress belongs to that run. An Antigravity turn always announces itself, and a Claude Code turn does unless it is a compaction. A Codex turn can begin without that, so a blocked thread's Codex conversation is on hold in the gateway whenever the thread has no admitted run in progress. A Claude Code conversation goes on hold when a blocked turn announces itself. Holds are a lease that Broam renews, and they end by themselves when it stops.
     commands:
       - name: Begin Turn
         description: The coding agent's hook names the conversation, before anything is sent, and the thread unless it is Codex's, whose thread is found by the conversation. A subagent's conversation is recorded as its thread's and is not decided.
       - name: Hold Conversation
-        description: A blocker appeared while the thread was idle, or its run ended while it was blocked. The gateway takes the hold up only if the conversation has been quiet since. A turn that got there first is admitted.
+        description: A turn announced itself while its thread was blocked, or a Codex thread became blocked while idle or was blocked when its run ended. For Codex the gateway takes the hold up only if the conversation has been quiet since, and otherwise a turn got there first and is admitted. For Claude Code it takes the hold up once no request of the conversation is in flight, because one that ended after the last run can belong to no turn.
     events:
       - name: Turn Admitted
         description: Nothing blocks the thread. Its conversation is not on hold until this run has ended.
