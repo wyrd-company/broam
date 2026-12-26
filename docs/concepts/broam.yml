@@ -30,7 +30,7 @@ features:
   hold-automation: >-
     Holds a workflow or an epic's next task at a closed gate, moves it to another provider that has room, and lets it go when a gate opens.
   hold-conversations: >-
-    Refuses the next turn of a Claude Code, Codex or Antigravity thread whose gate is closed, however the turn begins, with the reason and the time it reopens, and continues the thread when it does.
+    Refuses the next turn of a Claude Code, Codex or Antigravity thread whose gate is closed, however the turn begins, with the reason and the time it reopens, and continues the thread when it does. An Antigravity thread that its own background work wakes is asked to stop instead, after one short request.
   ask-before-sending: >-
     Keeps a message in Kiroshi's composer when its thread would be held, and lets the person override the gate or send the message to wait.
   override-a-gate: >-

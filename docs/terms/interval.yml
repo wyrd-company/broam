@@ -1,4 +1,4 @@
 $schema: https://refinery.systems/ontology/term
 title: Interval
 description: >-
-  Five minutes of measured usage, added up for each conversation and model once the five minutes are over. An interval never changes after that. [Work](work.yml) is charged one interval at a time.
+  Five minutes of measured usage, added up for each conversation and model once the five minutes are over. An interval never changes after that. Charges are worked out again as each one arrives.
