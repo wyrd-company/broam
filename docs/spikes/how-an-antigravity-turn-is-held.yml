@@ -39,6 +39,18 @@ findings:
     verdict: Confirmed in T3 Code
     notes: >-
       The hook runs before every request, with `invocationNum` 0 for the first. When a subagent finished, the number started again at 0 inside the same run of T3 Code.
+  background-work-wakes-the-conversation:
+    verdict: Confirmed in T3 Code
+    notes: >-
+      When a background command finished after its turn had ended, Antigravity began a turn by itself. In both trials T3 Code opened a run for it, with a notification in place of a message, about half a second before the hook ran with `invocationNum` 0.
+  ending-a-wake-starts-it-again:
+    verdict: Unsuitable
+    notes: >-
+      When the hook ended such a turn, Antigravity began it again every 0.4 seconds, 38 times until the hook let it through. Each time added a warning to the thread.
+  a-note-ends-a-wake-after-one-request:
+    verdict: Confirmed in T3 Code, once
+    notes: >-
+      The hook let the wake through with an `ephemeralMessage` that asked the model to start nothing, use no tools and end its turn with one line on what it would do next. The thread had been told to run three commands on waking. It ran none, answered in one request that it would run them when the budget reopened, and stopped.
   a-subagent-has-a-conversation-of-its-own:
     verdict: Confirmed in T3 Code
     notes: >-
@@ -48,7 +60,7 @@ findings:
     notes: >-
       Antigravity stores a `sessionID` beside each request, and it is a number and not the conversation's ID. In all but about one in eighty of the stored conversations that were compared, it was the 64-bit FNV-1a hash of the conversation's ID, written as a signed decimal. The rest carried a number that was not their own, beside it or in its place. A subagent's was made from its own conversation's ID.
 conclusion: >-
-  The hook holds an Antigravity turn by itself, from the first turn of a new thread, and the gateway refuses nothing. The hook has to be named in the profile that T3 Code runs the command line with, or in the `.agents` folder of the folder that the thread works in.
+  The hook holds an Antigravity turn by itself, from the first turn of a new thread, and the gateway refuses nothing. A turn that background work begins is let through with a note that ends it after one request, because ending it starts it again. The hook has to be named in the profile that T3 Code runs the command line with, or in the `.agents` folder of the folder that the thread works in.
 next-steps:
   - Continue a held Antigravity thread early, through T3 Code.
   - Compare the session that the forward proxy reads with the number made from the conversation's ID.

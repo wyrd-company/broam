@@ -8,4 +8,4 @@ evidence:
   - >-
       T3 Code's source records a run before it hands the prompt to the coding agent. In one Antigravity thread the run was recorded as started 0.6 seconds before its hook ran. The order was not observed for Claude Code or Codex.
   - >-
-      One thread of each coding agent, with three turns and a message typed during the second, proves it. When a hook does not run, the conversation's first turn goes ahead and its later turns are held.
+      One thread of each coding agent, with three turns and a message typed during the second, proves it. When a hook of theirs does not run, the conversation's first turn goes ahead and the gateway holds its later turns.
