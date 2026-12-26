@@ -85,7 +85,7 @@ aggregates:
       - name: Turn Paused
         description: Background work woke a blocked Antigravity thread. The run is admitted with a note that asks the model to end its turn at once, and the thread is held until a later run is admitted.
       - name: Thread Released
-        description: A thread is held and nothing blocks it, whichever became true first. Broam ends its hold and continues its latest executed run, or tells an Antigravity thread to carry on, in its place in the order. Messages in its queue do not count as that run.
+        description: A thread is held and nothing blocks it, whichever became true first. Broam ends its hold and continues its latest executed run, or tells the thread to carry on when T3 Code cannot continue that run, in its place in the order. Messages in its queue do not count as that run.
   - name: Gate
     description: >-
       The state of one budget on one weekly pool, for people to read and automation to follow. It is closed while the pool or the budget blocks the budget's work. It is narrowed while the pool is forecast to run out and the budget is among those furthest ahead of an even pace. Otherwise it is open. The decision about one start or turn looks at every pool its model draws on.
