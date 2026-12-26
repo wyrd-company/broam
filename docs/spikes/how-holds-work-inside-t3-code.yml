@@ -44,27 +44,41 @@ findings:
   t3-code-asks-for-suggestions:
     verdict: Requests that belong to no turn
     notes: >-
-      By default T3 Code has Claude Code and Codex suggest the person's next message after a turn. Claude Code sends that request in the conversation's own session, with no header that names it as one, while the run ends or after. With Claude Haiku 4.5 it lacked the `claude-code-20250219` beta flag that the conversation's other requests carried, in 12 of 12, which a release of Claude Code can change. Claude Code drops the request when a new turn begins. Codex forks the conversation for it. The fork carries the conversation's `session-id` with a `thread-id` of its own, runs the prompt hook, and is no thread's native session.
+      By default T3 Code has Claude Code and Codex suggest the person's next message after a turn. Claude Code sends that request in the conversation's own session, with no header that names it as one, while the run ends or after. With Claude Haiku 4.5, 35 of 35 suggestions lacked the `claude-code-20250219` beta flag, and so did the requests of a compaction, so the flag does not tell them apart. Claude Code drops the request when a new turn begins. Codex forks the conversation for it. The fork carries the conversation's `session-id` with a `thread-id` of its own, runs the prompt hook, and is no thread's native session.
   a-quiet-time-lets-claude-code-past-its-hold:
     verdict: Unsuitable for a hold that Claude Code's hook asks for
     measurements:
-      rejected-with-the-end-of-the-last-run-as-the-quiet-time: 9 of 9
-      taken-up-when-only-requests-in-flight-count: 9 of 9
+      blocked-turns-that-went-through-with-a-quiet-time: 9 of 9
+      blocked-turns-refused-when-only-requests-in-flight-count: 9 of 9
+      refused-when-the-gateway-saw-the-dropped-suggestion-late: 4 of 4
+      milliseconds-from-a-dropped-suggestion-to-the-hook: 36 to 79
     notes: >-
-      The suggestion ended after the run did, so the conversation did not look quiet since then. That was so when a queued message moved on, when background work finished during the suggestion, and when it finished later. A dropped suggestion was over 27 to 71 milliseconds before the hook began, so none was in flight when the hook asked.
-  an-idle-hold-is-taken-up-after-the-suggestion:
-    verdict: Confirmed for Claude Code
+      The stand-in took each hold up, or did not, by the rule under test. The quiet time was the end of the last run. The suggestion had ended after it each time, when a queued message moved on, when background work finished during the suggestion, and when it finished later. When a turn began during a suggestion, Claude Code dropped the suggestion before it ran the hook, in 24 of 24. In four more trials the stand-in was made to see that 250 milliseconds late, which was 164 to 212 milliseconds after the hook had begun. It then waited up to 142 milliseconds before it took the hold up.
+  a-retried-idle-hold-cuts-a-wake-off:
+    verdict: Unsuitable for Claude Code, and not needed for Codex
     measurements:
-      taken-up: 3 of 3
-      seconds-after-the-run-ended: 4.2
+      claude-code-turns-cut-off-with-a-retried-hold: 3 of 3
+      claude-code-turns-that-ended-without-an-idle-hold: 3 of 3
+      codex-idle-holds-taken-up-at-the-first-try: 3 of 3
     notes: >-
-      A hold on an idle conversation was called busy while the suggestion was in flight. Sent again each second, with the time of the last answer as its quiet time, it was taken up about a second after the suggestion ended.
+      A background command woke Claude Code, the hook admitted the turn, and the thread was blocked at once. The hold on the conversation was sent again while T3 Code's run for the turn was not visible, each time with the time of the last answer as its quiet time. The driver kept the run out of sight for 2.5 seconds. The hold was taken up while a tool ran, and the turn's second request was refused. A Codex suggestion belongs to another conversation, so it did not make the idle conversation busy.
+  claude-code-compacts-without-the-hook:
+    verdict: One kind of turn without the hook
+    measurements:
+      compactions-without-the-hook: 2 of 2
+      custom-commands-with-the-hook: 2 of 2
+      skills-with-the-hook: 2 of 2
+      timers-with-the-hook: 2 of 2
+    notes: >-
+      A `/compact` message made Claude Code send its requests without running the hook. T3 Code sends the same message to an idle thread itself when its idle compaction is on. The hook ran for a custom command, for a skill, for a continuation without a message, and for each turn that a background command, a subagent or a timer of Claude Code's own began.
   background-work-wakes-claude-code-before-its-run:
-    verdict: Confirmed for background commands
+    verdict: Confirmed for background commands and timers
     measurements:
-      wakes-without-a-run: 6 of 6
+      wakes-by-a-background-command-without-a-run: 6 of 6
+      wakes-by-a-timer-without-a-run: 2 of 2
+      milliseconds-from-the-hook-to-the-run: 230 to 295
     notes: >-
-      When a background command finished after the turn, Claude Code began a turn by itself and ran the hook. T3 Code had no run in progress then, and opened one about 0.3 seconds after the hook had begun. When the turn before was still open in T3 Code, the wake belonged to its run. A finished subagent woke it with a run in one trial and without one in another. For Codex the run was there first. A refused wake sent one request, was recorded as a run that failed on a usage limit, and did not begin again.
+      When a background command finished after the turn, or a timer ran out, Claude Code began a turn by itself and ran the hook. T3 Code had no run in progress then, and created one after the hook had been answered. When the turn before was still open in T3 Code, the wake belonged to its run. When a finished subagent woke it, T3 Code had the run in three trials and not in a fourth. For Codex the run was there first. A refused wake sent one request, was recorded as a run that failed on a usage limit, and did not begin again.
   a-refusal-shows-as-a-usage-limit:
     verdict: Confirmed for all three
     notes: >-
@@ -75,7 +89,7 @@ findings:
       claude-code: 3 of 3
       codex: 4 of 4
     notes: >-
-      A `message.dispatch` with `manualContinuationOfRunId` for the refused run was accepted an hour before its reset time, and the coding agent answered the held message. The messages in the queue followed by themselves. While the thread was still blocked, the continuation was refused again. T3 Code rejected a continuation of any run but the latest one. Codex continued without running its hook.
+      A `message.dispatch` with `manualContinuationOfRunId` for the refused run was accepted an hour before its reset time, and the coding agent answered the held message. The messages in the queue followed by themselves. While the thread was still blocked, the continuation was refused again. T3 Code's dispatch validation takes a continuation only for the thread's latest executed run, and it rejected one for an older refused run of each coding agent. Codex continued without running its hook.
   antigravity-continues-only-with-a-message:
     verdict: A continuation fails, a message works
     measurements:
@@ -86,9 +100,9 @@ findings:
   a-subagent-keeps-working-while-its-parent-is-held:
     verdict: Confirmed for Claude Code and Codex
     measurements:
-      claude-code: 1 of 1
+      claude-code: 4 of 4
       codex: 2 of 2
     notes: >-
       A native Codex child sends its parent's `session-id`, a `thread-id` of its own, and its parent's in `x-codex-parent-thread-id`. A conversation's own requests carry the same value in both. Claude Code marks a subagent's with `x-claude-code-agent-id`. With the parent on hold, the child's next request went through, and the parent's turn that its result began was refused.
 conclusion: >-
-  All three can be held and continued early inside T3 Code. Broam finds a Codex thread by its conversation, lets a hook through whose conversation belongs to no thread, judges the hold that Claude Code's hook asks for only by the requests in flight, and continues an Antigravity thread with a message.
+  All three can be held and continued early inside T3 Code. Broam finds a Codex thread by its conversation, lets a hook through whose conversation belongs to no thread, holds an idle conversation of Codex and never one of Claude Code, judges the hold that Claude Code's hook asks for only by the requests in flight, and continues an Antigravity thread with a message.
