@@ -48,9 +48,12 @@ findings:
     notes: >-
       When the hook ended such a turn, Antigravity began it again every 0.4 seconds, 38 times until the hook let it through. Each time added a warning to the thread.
   a-note-ends-a-wake-after-one-request:
-    verdict: Confirmed in T3 Code, once
+    verdict: Confirmed in T3 Code
+    measurements:
+      woken-turns-that-stopped-after-one-request: 12 of 12
+      requests-of-a-first-wake-without-the-note: [2, 2, 4, 2]
     notes: >-
-      The hook let the wake through with an `ephemeralMessage` that asked the model to start nothing, use no tools and end its turn with one line on what it would do next. The thread had been told to run three commands on waking. It ran none, answered in one request that it would run them when the budget reopened, and stopped.
+      The hook let the wake through with an `ephemeralMessage` that asked the model to start nothing, use no tools and end its turn with one line on what it would do next. Four threads had been told to do several steps each time a background command finished, and two of them that it was urgent. Eight of the twelve turns ran on Gemini Hydrogen at low effort, two on Gemini Hydrogen at high effort and two on Gemini Neon at high effort. None sent a second request or ran a tool. In the answers that were read, the model said what it would do next and that it would carry on when the budget reopened. The first wake in each thread got no note and did the whole job. In the three threads that were read in full, each wake had a run of its own in T3 Code.
   a-subagent-has-a-conversation-of-its-own:
     verdict: Confirmed in T3 Code
     notes: >-
@@ -62,5 +65,4 @@ findings:
 conclusion: >-
   The hook holds an Antigravity turn by itself, from the first turn of a new thread, and the gateway refuses nothing. A turn that background work begins is let through with a note that ends it after one request, because ending it starts it again. The hook has to be named in the profile that T3 Code runs the command line with, or in the `.agents` folder of the folder that the thread works in.
 next-steps:
-  - Give the note to ten threads that background work wakes, with the real model, and count those that stop after one request.
   - Compare the session that the forward proxy reads with the number made from the conversation's ID.
