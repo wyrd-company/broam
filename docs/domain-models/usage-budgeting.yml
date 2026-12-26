@@ -74,7 +74,7 @@ aggregates:
       One turn of a thread, which T3 Code records as a run with an ID. Broam decides about each run once and never stops one it admitted. A message passed to a run in progress belongs to that run. An Antigravity turn always announces itself. A Claude Code or Codex turn can begin without that, so a blocked thread's conversation with either is on hold in the gateway whenever the thread has no admitted run in progress. Holds are a lease that Broam renews, and they end by themselves when it stops.
     commands:
       - name: Begin Turn
-        description: The coding agent's hook names the thread and its conversation, before anything is sent. A subagent's conversation is recorded as its thread's and is not decided.
+        description: The coding agent's hook names the conversation, before anything is sent, and the thread unless it is Codex's, whose thread is found by the conversation. A subagent's conversation is recorded as its thread's and is not decided.
       - name: Hold Conversation
         description: A blocker appeared while the thread was idle, or its run ended while it was blocked. The gateway takes the hold up only if the conversation has been quiet since. A turn that got there first is admitted.
     events:
@@ -85,7 +85,7 @@ aggregates:
       - name: Turn Paused
         description: Background work woke a blocked Antigravity thread. The run is admitted with a note that asks the model to end its turn at once, and the thread is held until a later run is admitted.
       - name: Thread Released
-        description: A thread is held and nothing blocks it, whichever became true first. Broam ends its hold and continues its latest executed run, or tells a paused thread to carry on, in its place in the order. Messages in its queue do not count as that run.
+        description: A thread is held and nothing blocks it, whichever became true first. Broam ends its hold and continues its latest executed run, or tells an Antigravity thread to carry on, in its place in the order. Messages in its queue do not count as that run.
   - name: Gate
     description: >-
       The state of one budget on one weekly pool, for people to read and automation to follow. It is closed while the pool or the budget blocks the budget's work. It is narrowed while the pool is forecast to run out and the budget is among those furthest ahead of an even pace. Otherwise it is open. The decision about one start or turn looks at every pool its model draws on.
