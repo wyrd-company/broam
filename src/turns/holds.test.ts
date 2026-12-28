@@ -72,11 +72,13 @@ suite("the conversations on hold", () => {
     assert.equal(ids[1], ids[2]);
   });
 
-  test("carry the time their hook waits until, which a hold of Codex no longer needs once it is up", async () => {
-    await holds.ask(asking("claude"));
-    await holds.ask(asking("codex", { agent: "codex", quietSince: NOW - 500 }));
+  test("carry the time their hook waits until, and that nobody waits any more once they are up", async () => {
+    const asked = [holds.ask(asking("claude", { waitsUntil: NOW + 1500 })), holds.ask(asking("codex", { agent: "codex", quietSince: NOW - 500, waitsUntil: NOW + 1500 }))];
+    await Promise.all(asked);
+    assert.deepEqual(sent.at(-1)!.map(({ quietSince, waitsUntil }) => [quietSince, waitsUntil]), [[null, NOW + 1500], [NOW - 500, NOW + 1500]]);
+    // A gateway that lost them does not take Claude Code's up again, and Codex's only when it has been quiet.
     await holds.send();
-    assert.deepEqual(sent.at(-1)!.map(({ quietSince, waitsUntil }) => [quietSince, waitsUntil !== null]), [[null, true], [NOW - 500, false]]);
+    assert.deepEqual(sent.at(-1)!.map(({ quietSince, waitsUntil }) => [quietSince, waitsUntil]), [[null, NOW], [NOW - 500, null]]);
   });
 
   test("are sent again after a failure while the hook waits, and settle later when it does not any more", async () => {

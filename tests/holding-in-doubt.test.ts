@@ -71,6 +71,23 @@ suite("when Broam cannot tell, a turn goes ahead", { concurrency: 6 }, () => {
     assert.ok(broam.serving.said.some((text) => text.includes("went ahead: Xolotl did not take up its hold in time")), broam.serving.said.join("\n"));
   }));
 
+  test("Xolotl loses a hold of Claude Code right after its hook went, and does not take it up again in the middle of the turn", Holding.with(async (broam, desk) => {
+    const { holds } = broam.serving.xolotl;
+    await broam.close();
+    desk.open("lost", "claude-code");
+    // The answer to the hook takes its time, so that Xolotl can start again before the first request.
+    holds.answersAfter = 300;
+    const run = desk.send("lost", { requests: [20, 20], tool: 400 });
+    await until(() => holds.held.length > 0);
+    holds.age(16_000);
+    holds.answersAfter = 0;
+    await until(() => desk.run("lost", run).hasWorked === true);
+    // Another conversation is put on hold meanwhile, and the whole set goes out again.
+    desk.open("other", "claude-code");
+    await desk.over("other", desk.send("other"));
+    assert.equal((await desk.over("lost", run)).status, "completed");
+  }));
+
   test("a budget that closes while Xolotl lets a conversation go keeps its thread held", Holding.with(async (broam, desk) => {
     const { holds } = broam.serving.xolotl;
     await broam.close();
