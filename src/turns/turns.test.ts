@@ -10,7 +10,7 @@ import { TurnStore } from "../store/turn-store.ts";
 import { Turns } from "./turns.ts";
 import type { GoOn, Hold, RunRead, ThreadRead, ThreadSeen } from "./types.ts";
 
-const AGENTS: Record<string, CodingAgent> = { claudeAgent: "claude-code", codex: "codex", antigravity: "antigravity" };
+const AGENTS: Record<string, CodingAgent> = { claudeAgent: "claude-code", claude_work: "claude-code", codex: "codex", antigravity: "antigravity" };
 const BLOCKED: Decision = { reasons: [{ kind: "budget", text: "Checkout has used its 40% of Claude's week", pool: "claude/7d" }], reopens: { at: new Date(Date.now() + 3_600_000).toISOString(), about: false } };
 const OPEN: Decision = { reasons: [], reopens: null };
 
@@ -74,7 +74,7 @@ suite("a turn", () => {
           reading.now--;
           return threads.get(id) ?? null;
         },
-        instances: [],
+        instances: Object.keys(AGENTS).map((instance) => ({ instance, name: instance, provider: "claude" as const })),
         goOn: async (one) => {
           sent.push(one);
           return { refused: await takes(one) };
@@ -103,7 +103,7 @@ suite("a turn", () => {
   const over = (id: string, rest: Partial<RunRead> = {}): RunRead => run(id, { isOver: true, endedAt: Date.now(), ...rest });
   const has = (id: string, present: RunRead | null, last: RunRead | null = null, workspace = "box"): void => {
     const { instance, model } = present ?? last ?? run("none");
-    threads.set(id, { thread: { workspace, id, project: "shop", title: id, parent: null, group: null, latestRun: null, latestRunAt: null }, model: { instance, model }, present, last, conversations: [present, last].flatMap((one) => (one?.conversation ? [{ id: one.conversation, isOwn: true }] : [])), runsAfter: () => [], limited: [last].filter((one) => one?.limit != null) as RunRead[], isQueueHeld: false, isGone: false });
+    threads.set(id, { thread: { workspace, id, project: "shop", title: id, parent: null, group: null, latestRun: null, latestRunAt: null }, model: { instance, model }, present, last, conversations: [present, last].flatMap((one) => (one?.conversation ? [{ id: one.conversation, isOwn: true }] : [])), run: (one) => [present, last].find((there) => there?.id === one) ?? null, limited: [last].filter((one) => one?.limit != null) as RunRead[], isQueueHeld: false, isGone: false });
   };
   const seen = (id: string): ThreadSeen => {
     const { thread: { latestRun: _, latestRunAt: __, ...thread }, model, present, last, isQueueHeld } = threads.get(id)!;
@@ -154,26 +154,47 @@ suite("a turn", () => {
     try {
       turns.heard("box", [], true);
       has("one", run("1"));
-      threads.set("one", { ...threads.get("one")!, runsAfter: () => [threads.get("one")!.present!] });
       turns.heard("box", [seen("one")]);
       await turns.renew();
-      assert.deepEqual(store.turnsAsked("box"), []);
+      assert.deepEqual(store.asking("box"), []);
       const since = Math.floor(Date.now() / 1000);
       mock.timers.tick(60_000);
       await turns.renew();
       await sleep(20);
-      assert.deepEqual({ ...store.turnsAsked("box")[0] }, { instance: "claudeAgent", unasked: 1, since });
+      assert.deepEqual({ ...store.asking("box")[0] }, { instance: "claudeAgent", unasked: 1, since });
       // What was in progress when Broam came can have begun while it was away.
       has("two", run("2"));
-      threads.set("two", { ...threads.get("two")!, runsAfter: () => [threads.get("two")!.present!] });
       turns.heard("box", [seen("one"), seen("two")], true);
       mock.timers.tick(60_000);
       await turns.renew();
       await sleep(20);
-      assert.equal(store.turnsAsked("box")[0]!.unasked, 1);
+      assert.equal(store.asking("box")[0]!.unasked, 1);
+      // It is over, and T3 Code says only that its thread is there no more.
+      has("three", run("3"));
+      turns.heard("box", [seen("three")]);
+      has("three", null, over("3", { hasWorked: true }));
+      turns.heard("box", [], false, ["three"]);
+      await sleep(20);
+      assert.equal(store.asking("box")[0]!.unasked, 2);
     } finally {
       mock.timers.reset();
     }
+  });
+
+  test("asks for the provider instance of its thread, also in a subagent, and for all of its coding agent while that is not known", async () => {
+    const holding = (): string[] => turns.instancesOf("box").filter(({ state }) => state === "holding").map(({ instance }) => instance);
+    isLimited = false;
+    has("one", run("1"));
+    turns.heard("box", [seen("one")]);
+    await ask({ conversation: "subagent", "root-conversation": "c" });
+    assert.deepEqual(holding(), ["claudeAgent"]);
+    // The thread was set to another provider since.
+    await ask({ "coding-agent": "codex" });
+    assert.deepEqual(holding(), ["claudeAgent", "codex"]);
+    await ask({ trial: true });
+    assert.deepEqual(holding(), []);
+    await ask({ thread: "new" });
+    assert.deepEqual(holding(), ["claudeAgent", "claude_work"]);
   });
 
   test("is held no later than half a second before its hook stops waiting, counted from when the question came", async () => {

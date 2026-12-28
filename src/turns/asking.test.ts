@@ -2,292 +2,285 @@ import assert from "node:assert/strict";
 import { afterEach, beforeEach, mock, suite, test } from "node:test";
 
 import type { CodingAgent } from "../interface/http-api.generated.ts";
-import { sessionDigest } from "../sources/sessions.ts";
 import { TurnStore } from "../store/turn-store.ts";
 import { Asking } from "./asking.ts";
 import type { RunRead, ThreadRead, ThreadSeen } from "./types.ts";
 
 const NOW = Date.UTC(2027, 2, 1, 9);
 const SECOND = 1000;
-const AGENTS: Record<string, CodingAgent> = { claudeAgent: "claude-code", codex: "codex" };
+const MINUTE = 60 * SECOND;
+const AGENTS: Record<string, CodingAgent> = { claudeAgent: "claude-code", claude_work: "claude-code", codex: "codex" };
+const INSTANCES = Object.keys(AGENTS).map((instance) => ({ instance, name: instance, provider: "claude" as const }));
 
-suite("a run", () => {
+suite("a provider instance", () => {
   let store: TurnStore;
   let asking: Asking;
-  let runs: RunRead[];
-  let reads: number;
+  /** What T3 Code has of each run. */
+  let runs: Map<string, Partial<RunRead>>;
+  let reads: string[];
   /** What happens while T3 Code's answer is on its way. */
   let whileRead: () => void;
+  const make = (): Asking => new Asking({
+    store,
+    server: () => ({ agentOf: (instance) => AGENTS[instance] ?? null, instances: INSTANCES }),
+    read: async (_workspace, thread) => {
+      reads.push(thread);
+      whileRead();
+      return { run: (id: string) => runs.get(id) ?? null } as unknown as ThreadRead;
+    },
+  });
 
   beforeEach(() => {
     mock.timers.enable({ apis: ["Date"], now: NOW });
-    [store, runs, reads, whileRead] = [new TurnStore(null), [], 0, () => undefined];
-    asking = new Asking({
-      store,
-      server: () => ({ agentOf: (instance) => AGENTS[instance] ?? null, instances: [{ instance: "claudeAgent", name: "Claude", provider: "claude" }] }),
-      read: async () => {
-        reads++;
-        const found = [...runs];
-        whileRead();
-        return { runsAfter: (time: number) => found.filter(({ began }) => began > time) } as unknown as ThreadRead;
-      },
-    });
+    [store, runs, reads, whileRead] = [new TurnStore(null), new Map(), [], () => undefined];
+    asking = make();
   });
   afterEach(() => {
     mock.timers.reset();
     store.close();
   });
 
-  /** T3 Code's clock is an hour ahead. */
-  const AHEAD = 3_600_000;
-  const begins = (rest: Partial<RunRead> = {}): RunRead => {
-    const run = { id: `run-${Date.now()}`, isOver: false, askedAt: Date.now() + AHEAD, began: Date.now() + AHEAD, endedAt: null, limit: null, isFailed: false, isStopped: false, instance: "claudeAgent", model: "m", conversation: "c", message: "m", isWake: false, isPrompt: true, continues: null, hasWorked: true, canResume: true, ...rest };
-    runs.push(run);
-    asking.saw(shown(run));
-    return run;
+  const shown = (thread: string, active: string | null, rest: Partial<ThreadSeen> = {}): ThreadSeen => ({ workspace: "box", id: thread, model: { instance: "claudeAgent", model: "m" }, active, isGone: false, ...rest }) as unknown as ThreadSeen;
+  const begins = async (run: string, rest: Partial<RunRead> = {}, thread = "one"): Promise<void> => {
+    runs.set(run, { id: run, isOver: false, instance: "claudeAgent", isPrompt: true, hasWorked: true, limit: null, ...rest });
+    await asking.heard(shown(thread, run), false);
   };
-  const shown = (one: RunRead, instance = "claudeAgent"): ThreadSeen => ({ workspace: "box", id: "one", model: { instance, model: "m" }, active: one.isOver ? null : one.id, latest: one }) as unknown as ThreadSeen;
-  const over = (one: RunRead): RunRead => (runs[runs.indexOf(one)] = { ...one, isOver: true, endedAt: Date.now() + AHEAD });
-  /** The hook asks. T3 Code says for which run, when Broam asks it. */
-  const asks = (instance: string | null = null, run: RunRead | null = null): void => {
-    const session = sessionDigest("claude-code", "c");
-    asking.asked("box", session, instance, Date.now());
-    if (run !== null) asking.isFor("box", session, Date.now(), run);
+  const ends = async (run: string, thread = "one"): Promise<void> => {
+    runs.set(run, { ...runs.get(run), isOver: true });
+    await asking.heard(shown(thread, null), false);
   };
-  const state = (): unknown[] => asking.of("box").map(({ state, unasked, since }) => [state, unasked, since])[0]!;
+  const asks = (instance: string | null = "claudeAgent", agent: CodingAgent = "claude-code"): void => asking.asked("box", agent, instance, Date.now());
+  const states = (): string[] => asking.of("box").map(({ state, unasked }) => (unasked === 0 ? state : `${state} ${unasked}`));
 
-  test("counts once it has been going for a minute, and only once", async () => {
-    const run = begins();
-    mock.timers.tick(59 * SECOND);
-    await asking.judge(shown(run));
-    assert.deepEqual([state(), reads], [["waiting", 0, null], 0]);
-    mock.timers.tick(SECOND);
-    await asking.judge(shown(run));
-    assert.deepEqual(state(), ["not-asking", 1, NOW / 1000]);
-    asking.saw(shown(run));
-    await asking.judge(shown(run));
-    await asking.judge(shown(over(run)));
-    assert.deepEqual([state(), reads], [["not-asking", 1, NOW / 1000], 1]);
-  });
-
-  test("counts at once when its hook asks and its thread is known, and otherwise when it is over", async () => {
-    asks("claudeAgent");
-    assert.deepEqual(state(), ["holding", 0, null]);
-    asking.forget("box");
-    assert.deepEqual(state(), ["waiting", 0, null]);
-    mock.timers.tick(10 * SECOND);
+  test("holds as soon as a hook asks, and for as long as one asked within a minute before a run", async () => {
+    assert.deepEqual(states(), ["waiting", "waiting", "waiting"]);
     asks();
-    mock.timers.tick(200);
-    const run = begins();
-    assert.deepEqual(state(), ["waiting", 0, null]);
+    assert.deepEqual(states(), ["holding", "waiting", "waiting"]);
+    mock.timers.tick(MINUTE);
+    await begins("1");
     mock.timers.tick(SECOND);
-    await asking.judge(shown(over(run)));
-    assert.deepEqual(state(), ["holding", 0, null]);
+    await ends("1");
+    assert.deepEqual([states()[0], reads], ["holding", []], "nothing is read for it");
+    mock.timers.tick(SECOND);
+    await begins("2");
+    await ends("2");
+    assert.deepEqual([states()[0], reads], ["not-asking 1", ["one"]]);
+    const [{ since }] = asking.of("box") as [{ since: number }, ...unknown[]];
+    assert.equal(since, (NOW + MINUTE + 2 * SECOND) / 1000);
+    mock.timers.tick(SECOND);
+    await begins("3");
+    await ends("3");
+    assert.deepEqual([states()[0], asking.of("box")[0]!.since], ["not-asking 2", since], "since the first of them");
+    // One that began earlier can be over later.
+    asks();
+    assert.equal(states()[0], "holding");
+    mock.timers.tick(2 * MINUTE);
+    const first = Date.now() / 1000;
+    await begins("4");
+    mock.timers.tick(SECOND);
+    await begins("5", {}, "two");
+    await ends("5", "two");
+    await ends("4");
+    assert.deepEqual([states()[0], asking.of("box")[0]!.since], ["not-asking 2", first]);
   });
 
-  test("that another one hid is counted with it, each by the question that was for it", async () => {
-    const first = begins();
-    mock.timers.tick(5);
-    asks(null, first);
-    mock.timers.tick(300);
-    over(first);
-    const second = begins();
-    const since = Date.now();
-    mock.timers.tick(500);
-    await asking.judge(shown(over(second)));
-    assert.deepEqual(state(), ["not-asking", 1, Math.floor(since / 1000)]);
-    // The first of two that did not ask says since when.
-    mock.timers.tick(5 * SECOND);
-    over(begins());
-    mock.timers.tick(SECOND);
-    await asking.judge(shown(over(begins())));
-    assert.deepEqual(state(), ["not-asking", 3, Math.floor(since / 1000)]);
-  });
-
-  test("changes nothing as long as a question can have been its own", async () => {
-    const first = over(begins());
-    asks("claudeAgent");
-    mock.timers.tick(SECOND);
-    // T3 Code has the next one by the time Broam looks, so nobody knows which of the two asked.
-    const second = begins();
-    await asking.judge(shown(first));
-    assert.deepEqual(state(), ["holding", 0, null]);
-    mock.timers.tick(SECOND);
-    await asking.judge(shown(over(second)));
-    assert.deepEqual(state(), ["holding", 0, null]);
-    // Broam looked, and this one was not there yet. What was asked before then was not for it.
-    mock.timers.tick(SECOND);
-    const third = begins();
-    await asking.judge(shown(over(third)));
-    assert.deepEqual(state(), ["not-asking", 1, Math.floor((third.began - AHEAD) / 1000)]);
-  });
-
-  test("behind others in a queue is in doubt only as long as an older question can have been its own", async () => {
-    const [first, second] = [over(begins()), ((asks("claudeAgent"), mock.timers.tick(SECOND)), begins())];
-    await asking.judge(shown(first));
-    mock.timers.tick(SECOND);
-    const [ended, third] = [over(second), (mock.timers.tick(1), begins())];
-    await asking.judge(shown(ended));
-    assert.deepEqual(state(), ["holding", 0, null], "the one question can have been for either of two");
-    mock.timers.tick(SECOND);
-    const last = over(third);
+  test("shows a run that did not ask once that is over or has been going for a minute, and once only", async () => {
+    await begins("1");
+    mock.timers.tick(MINUTE - 1);
+    await asking.tick();
+    assert.equal(states()[0], "waiting");
     mock.timers.tick(1);
-    begins();
-    await asking.judge(shown(last));
-    assert.deepEqual(state(), ["not-asking", 1, Math.floor((third.began - AHEAD) / 1000)]);
+    await asking.tick();
+    assert.equal(states()[0], "not-asking 1");
+    mock.timers.tick(MINUTE);
+    await asking.tick();
+    await asking.heard(shown("one", "1", { title: "Renamed" }), false);
+    await ends("1");
+    assert.deepEqual([states()[0], reads.length], ["not-asking 1", 1]);
+    // The next one begins right as the one before it ends, and T3 Code tells only of that.
+    await begins("2");
+    runs.set("2", { ...runs.get("2"), isOver: true });
+    await begins("3");
+    assert.equal(states()[0], "not-asking 2");
   });
 
-  test("counts only once it is over or has been going for a minute, also when T3 Code has it with the one before", async () => {
-    const first = over(begins({ isPrompt: false }));
-    mock.timers.tick(5);
-    // Its hook has not asked yet.
-    const second = { ...first, id: "second", isOver: false, isPrompt: true, began: Date.now() + AHEAD };
-    runs.push(second);
-    whileRead = () => asking.saw(shown(second));
-    await asking.judge(shown(first));
-    assert.deepEqual(state(), ["waiting", 0, null]);
+  test("holds when a hook asks at any time until the run is over, whichever thread's it is", async () => {
+    await begins("1");
+    mock.timers.tick(30 * SECOND);
+    asks();
+    await ends("1");
+    assert.equal(states()[0], "holding");
+    // T3 Code tells of a run only after the question of another thread that began later.
+    mock.timers.tick(2 * MINUTE);
+    asks();
+    mock.timers.tick(3 * SECOND);
+    await begins("late");
+    await ends("late");
+    assert.deepEqual([states()[0], reads], ["holding", []]);
+    // It asks while Broam reads the thread.
+    mock.timers.tick(2 * MINUTE);
+    await begins("2");
+    whileRead = () => asks();
+    await ends("2");
+    assert.deepEqual([states()[0], reads.length], ["holding", 1]);
   });
 
-  test("has asked when its hook does so while Broam reads the one before", async () => {
-    const first = over(begins());
-    let second: RunRead | undefined;
-    whileRead = () => {
-      mock.timers.tick(5);
-      second = begins();
-      asks();
-    };
-    await asking.judge(shown(first));
-    whileRead = () => undefined;
-    mock.timers.tick(SECOND);
-    await asking.judge(shown(over(second!)));
-    assert.deepEqual(state(), ["holding", 0, null]);
+  test("counts a question whose thread is not known for every one of its coding agent", async () => {
+    asks(null);
+    assert.deepEqual(states(), ["holding", "holding", "waiting"]);
+    mock.timers.tick(2 * MINUTE);
+    asks(null, "codex");
+    // The run was another instance's than the one that its thread was set to.
+    await begins("1", { instance: "codex" });
+    await ends("1");
+    assert.deepEqual([states(), reads.length], [["holding", "holding", "holding"], 1]);
+    await begins("2", { instance: "claude_work" });
+    await ends("2");
+    assert.deepEqual(states(), ["holding", "not-asking 1", "holding"]);
   });
 
-  test("that can have begun while Broam was away changes nothing, also when the next one is counted", async () => {
-    runs.push({ ...begins(), id: "unseen", began: Date.now() + AHEAD - 1 });
-    runs.splice(0, 1);
-    mock.timers.tick(SECOND);
-    await asking.judge(shown(over(begins({ isPrompt: false }))));
-    assert.deepEqual(state(), ["waiting", 0, null]);
-  });
-
-  test("that began before the setup command ran says nothing of the hook that is there now", async () => {
-    const run = begins();
-    mock.timers.tick(SECOND);
-    asking.forget("box");
-    mock.timers.tick(SECOND);
-    await asking.judge(shown(over(run)));
-    assert.deepEqual(state(), ["waiting", 0, null]);
-  });
-
-  test("changes nothing when it runs no hook, never began, or can have begun while Broam was away", async () => {
-    asks("claudeAgent");
-    for (const rest of [{ isPrompt: false }, { conversation: null }, { hasWorked: false }, { instance: "cursor" }]) {
-      mock.timers.tick(10 * SECOND);
-      await asking.judge(shown(over(begins(rest))));
+  test("changes nothing for a run that asks nothing, did nothing, or can have begun while Broam was away", async () => {
+    for (const [index, rest] of [{ isPrompt: false }, { hasWorked: false }].entries()) {
+      await begins(`${index}`, rest);
+      await ends(`${index}`);
     }
-    const before = reads;
-    mock.timers.tick(10 * SECOND);
-    const unseen = { ...runs[0]!, id: "unseen", began: Date.now() + AHEAD };
-    runs.push(unseen);
-    await asking.judge(shown(unseen));
-    await asking.judge(shown(over(begins()), "cursor"));
-    assert.equal(reads, before, "nothing is read for these");
-    assert.deepEqual(state(), ["holding", 0, null]);
+    // Its thread is archived before the hook can have asked.
+    await begins("archived");
+    await asking.heard(shown("one", "archived", { isGone: true }), false);
+    // T3 Code has it no more.
+    await begins("gone");
+    runs.clear();
+    await asking.heard(shown("one", "gone", { isGone: true }), false);
+    // It was there when Broam began to follow the server, and T3 Code tells of it once more.
+    runs.set("before", { id: "before", isOver: false, instance: "claudeAgent", isPrompt: true, hasWorked: true, limit: null });
+    await asking.heard(shown("one", "before"), true);
+    await asking.heard(shown("one", "before", { title: "Renamed" }), false);
+    mock.timers.tick(2 * MINUTE);
+    await asking.tick();
+    await ends("before");
+    // Broam does not know its coding agent.
+    await asking.heard(shown("one", "other", { model: { instance: "cursor", model: "m" } }), false);
+    await asking.heard(shown("one", null, { model: { instance: "cursor", model: "m" } }), false);
+    assert.deepEqual([states()[0], reads.length], ["waiting", 4]);
     // One that its provider refused has begun.
-    mock.timers.tick(10 * SECOND);
-    await asking.judge(shown(over(begins({ hasWorked: false, limit: { message: "", resetsAt: null } }))));
-    assert.deepEqual(state().slice(0, 2), ["not-asking", 2], "with the one before, which was not looked at");
+    await begins("limited", { hasWorked: false, limit: { message: "", resetsAt: null } });
+    await ends("limited");
+    assert.equal(states()[0], "not-asking 1");
+    // Broam hears of the end only as the thread is archived.
+    await begins("last");
+    runs.set("last", { ...runs.get("last"), isOver: true });
+    await asking.heard(shown("one", "last", { isGone: true }), false);
+    assert.equal(states()[0], "not-asking 2");
   });
 
-  test("that began before the latest one that counts changes nothing, however late T3 Code tells of it", async () => {
-    // The soonest news of a run says how far T3 Code's clock is from Broam's.
-    await asking.judge(shown(over(begins({ conversation: "another" }))));
-    mock.timers.tick(SECOND);
-    const began = Date.now() + AHEAD;
-    mock.timers.tick(30 * SECOND);
-    asks("claudeAgent");
-    mock.timers.tick(30 * SECOND);
-    await asking.judge(shown(over(begins({ conversation: "another", began }))));
-    assert.deepEqual(state(), ["holding", 0, null]);
+  test("waits again after the setup command until a hook asks or a run a minute later does not, also after a restart", async () => {
+    asks();
+    await begins("1");
+    mock.timers.tick(2 * MINUTE);
+    asking.setUp("box");
+    await ends("1");
+    assert.deepEqual(states(), ["waiting", "waiting", "waiting"]);
+    asking = make();
+    mock.timers.tick(MINUTE);
+    await begins("2");
+    await ends("2");
+    assert.equal(states()[0], "waiting");
+    mock.timers.tick(1);
+    await begins("3");
+    await ends("3");
+    assert.equal(states()[0], "not-asking 1");
+    asking = make();
+    assert.equal(states()[0], "not-asking 1");
   });
 
-  test("shows its provider instance as not asking only when that is so, whatever is late and whatever the clocks say", async () => {
-    let warnings = 0;
-    for (let seed = 1; seed <= 300; seed++) warnings += await timeline(seed);
-    assert.ok(warnings > 100, `${warnings}`);
+  test("shows as not asking when that is so and only then, whatever is late and whatever the server's clock says", async () => {
+    const warned = { rightly: 0, atOnce: 0 };
+    for (let seed = 1; seed <= 300; seed++) await timeline(seed, warned);
+    assert.ok(warned.rightly > 300 && warned.atOnce > 300, JSON.stringify(warned));
   });
 });
 
+/** What really happens in a turn. */
 interface Turn {
   readonly id: string;
+  readonly thread: string;
   readonly began: number;
   readonly ended: number;
-  readonly thread: string;
-  readonly asked: boolean;
+  /** Whether a hook runs before it, when there is one. */
+  readonly isPrompt: boolean;
 }
 
-/** Plays two threads whose hook is there or not, tells Broam of it late, and looks at every moment whether what it shows is so. Gives how often it warned. */
-async function timeline(seed: number): Promise<number> {
+/** Plays two threads while their hook comes and goes, the setup command runs and Broam starts again. T3 Code tells of everything late, by less than a minute. After each event, what Broam shows is compared with what really happened. */
+async function timeline(seed: number, warned: { rightly: number; atOnce: number }): Promise<void> {
   let random = seed;
   const upTo = (most: number): number => Math.floor(((random = (random * 48_271) % 2_147_483_647) / 2_147_483_647) * most);
-  const ahead = [0, 3_600_000, -3_600_000, 700, -700][upTo(5)]!;
-  /** Whether Broam reads the thread when its hook asks. It does not while no budget is set. */
-  const isRead = upTo(2) === 0;
-  const lateBy = [50, 2000, 20_000][upTo(3)]!;
+  const ahead = [0, 60 * MINUTE, -60 * MINUTE, 700, -700][upTo(5)]!;
+  const lateBy = [50, 2 * SECOND, MINUTE - 100][upTo(3)]!;
+  const start = Date.now();
   const store = new TurnStore(null);
   const turns: Turn[] = [];
-  const readOf = ({ id, began, ended }: Turn): RunRead => ({ id, isOver: ended <= Date.now(), began: began + ahead, instance: "claudeAgent", conversation: id.split(" ")[0]!, isPrompt: true, hasWorked: true, limit: null }) as unknown as RunRead;
-  const asking = new Asking({
+  const runOf = ({ id, began, ended, isPrompt }: Turn): RunRead => ({ id, isOver: ended <= Date.now(), began: began + ahead, instance: "claudeAgent", isPrompt, hasWorked: true, limit: null }) as unknown as RunRead;
+  const make = (): Asking => new Asking({
     store,
-    server: () => ({ agentOf: () => "claude-code", instances: [{ instance: "claudeAgent", name: "Claude", provider: "claude" }] }),
-    read: async (_workspace, thread) => ({ runsAfter: (time: number) => turns.filter((one) => one.thread === thread && one.began <= Date.now()).map(readOf).filter(({ began }) => began > time) }) as unknown as ThreadRead,
+    server: () => ({ agentOf: () => "claude-code", instances: INSTANCES.slice(0, 1) }),
+    read: async () => ({ run: (id: string) => turns.filter((one) => one.id === id && one.began <= Date.now()).map(runOf)[0] ?? null }) as unknown as ThreadRead,
   });
+  let asking = make();
   const events: { readonly at: number; readonly does: () => unknown }[] = [];
-  const start = Date.now();
-  let isThere = true;
-  /** The turns that asked and whose provider instance Broam knows. */
+  const seen = (thread: string, active: string | null): ThreadSeen => ({ workspace: "box", id: thread, model: { instance: "claudeAgent", model: "m" }, active, isGone: false }) as unknown as ThreadSeen;
+
+  // The hook is there or not. While it is, each ordinary turn asks right after it began.
+  const changes = Array.from({ length: 4 }, () => start + upTo(12 * MINUTE)).toSorted((one, other) => one - other);
+  const isThere = (at: number): boolean => changes.filter((change) => change <= at).length % 2 === 0;
+  /** When a hook asked or the setup command ran. */
+  const signs: number[] = [];
+  /** When Broam last began to follow the server. What T3 Code told before that is in its list. */
+  let follows = start;
+  /** The ordinary turns of which Broam has heard that they are over, or which it has seen for a minute. */
   const known = new Set<Turn>();
-  /** When each thread's news arrive. None overtakes another. */
-  const told = new Map<string, number>();
-  const tells = (thread: string, at: number, does: () => unknown): void => {
-    // The first news comes at once, and says how far the clocks are apart.
-    const arrives = Math.max(at + 20 + (events.length === 0 ? 0 : upTo(lateBy)), (told.get(thread) ?? 0) + 1);
-    told.set(thread, arrives);
-    events.push({ at: arrives, does });
-  };
   for (const thread of ["a", "b"]) {
-    for (let count = 0, at = start + upTo(5000); count < 12; count++) {
-      if (upTo(4) === 0) isThere = !isThere;
-      const turn: Turn = { id: `${thread} ${count}`, thread, began: at, ended: at + 200 + upTo(8000), asked: isThere };
+    let tells = 0;
+    /** T3 Code's news of one thread come in their order. */
+    const tell = (at: number, does: () => unknown): void => {
+      const arrives = Math.max(at + 20 + upTo(lateBy), tells + 1);
+      tells = arrives;
+      events.push({ at: arrives, does: () => (at >= follows ? does() : undefined) });
+    };
+    for (let count = 0, at = start + upTo(MINUTE); count < 14; count++) {
+      const turn: Turn = { id: `${thread} ${count}`, thread, began: at, ended: at + 200 + upTo([5 * SECOND, 30 * SECOND, 3 * MINUTE][upTo(3)]!), isPrompt: upTo(5) > 0 };
       turns.push(turn);
-      const seen = (): ThreadSeen => ({ workspace: "box", id: thread, model: { instance: "claudeAgent", model: "m" }, active: readOf(turn).isOver ? null : turn.id, latest: readOf(turn) }) as unknown as ThreadSeen;
-      const running = { ...seen(), active: turn.id, latest: { ...readOf(turn), isOver: false } } as ThreadSeen;
-      tells(thread, at, () => asking.saw(running));
-      if (turn.asked) {
-        events.push({ at: at + 100, does: () => {
-          const session = sessionDigest("claude-code", thread);
-          const isKnown = upTo(3) > 0;
-          asking.asked("box", session, isKnown ? "claudeAgent" : null, Date.now());
-          if (isKnown) known.add(turn);
-          if (isRead) asking.isFor("box", session, Date.now(), readOf(turn));
-        } });
-      }
-      tells(thread, turn.ended, () => (turn.asked && known.add(turn), asking.judge(seen())));
+      let isSeen = false;
+      tell(at, () => ((isSeen = true), asking.heard(seen(thread, turn.id), false)));
+      if (turn.isPrompt && isThere(at)) events.push({ at: at + 1 + upTo(100), does: () => (signs.push(Date.now()), asking.asked("box", "claude-code", upTo(3) === 0 ? null : "claudeAgent", Date.now())) });
+      tell(turn.ended, async () => {
+        await asking.heard(seen(thread, null), false);
+        if (isSeen && turn.isPrompt && turn.began >= follows) known.add(turn);
+      });
       // The next message was in the queue, or comes later.
-      at = turn.ended + [1, 1, 3000][upTo(3)]!;
+      at = turn.ended + [1, 1, 20 * SECOND, 2 * MINUTE][upTo(4)]!;
     }
   }
-  let warnings = 0;
+  if (upTo(2) === 0) events.push({ at: start + upTo(10 * MINUTE), does: () => (signs.push(Date.now()), asking.setUp("box")) });
+  if (upTo(2) === 0) events.push({ at: start + upTo(10 * MINUTE), does: async () => {
+    [asking, follows] = [make(), Date.now()];
+    for (const thread of ["a", "b"]) await asking.heard(seen(thread, turns.find((one) => one.thread === thread && one.began <= Date.now() && one.ended > Date.now())?.id ?? null), true);
+  } });
+
   for (const { at, does } of events.toSorted((one, other) => one.at - other.at)) {
     mock.timers.setTime(at);
     await does();
-    const { state } = asking.of("box")[0]!;
-    if (state !== "not-asking") continue;
-    warnings++;
-    const lastAsked = Math.max(...[...known].map(({ began }) => began));
-    assert.ok(turns.some((one) => !one.asked && one.began <= Date.now() && one.began >= lastAsked - 100), `seed ${seed}: at ${at - start} Broam warns, and the latest turn has asked (${ahead} ms ahead, ${lateBy} ms late, ${isRead ? "read" : "not read"})`);
+    const { state, unasked } = asking.of("box")[0]!;
+    const isWarning = state === "not-asking";
+    const last = Math.max(-Infinity, ...signs);
+    const says = `seed ${seed}, after ${(at - start) / SECOND} s, with a clock that is ${ahead / SECOND} s ahead and news up to ${lateBy / SECOND} s late`;
+    // It counts only turns that really began after the last question.
+    const since = turns.filter(({ began, isPrompt }) => isPrompt && began <= at && began > last).length;
+    assert.ok(unasked <= since, `${says}: it counts ${unasked} turns, and ${since} began after the last question`);
+    // It does warn after the first ordinary turn that began more than a minute after the last question.
+    const isDue = [...known].some(({ began }) => began > last + MINUTE);
+    if (isDue) assert.ok(isWarning, `${says}: it does not warn, and the hook has been silent for longer than a minute`);
+    warned.rightly += Number(isWarning);
+    warned.atOnce += Number(isDue);
   }
   store.close();
-  return warnings;
 }

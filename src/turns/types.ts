@@ -73,8 +73,8 @@ export interface ThreadRead {
   readonly present: RunRead | null;
   /** The latest run that is over. T3 Code continues this one, and no message that waits in the queue changes that. */
   readonly last: RunRead | null;
-  /** The runs that began after a time, by T3 Code's clock and in their order, as far back as it gives them with the newest part of the thread. */
-  readonly runsAfter: (time: Milliseconds) => readonly RunRead[];
+  /** The run with an ID, or `null` when T3 Code has it no more. */
+  readonly run: (id: string) => RunRead | null;
   /** The runs that ended on a usage limit, in the order in which they began. */
   readonly limited: readonly RunRead[];
   /** Whether T3 Code holds messages in the queue until somebody lets them follow. */

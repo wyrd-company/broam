@@ -146,18 +146,18 @@ export class Turns {
   /** Whether a turn may begin. It answers before the hook stops waiting, and lets the turn begin when it is not decided by then. */
   async begin(workspace: string, question: TurnRequest, arrived: Milliseconds = Date.now()): Promise<TurnAnswer> {
     if (question.trial === true) {
-      this.#instances.forget(workspace);
+      this.#instances.setUp(workspace);
       return BEGIN;
     }
     const { "coding-agent": agent, conversation, "root-conversation": root = conversation, thread } = question;
     const session = sessionDigest(agent, conversation);
+    const shown = this.#seen.get(keyOf(workspace, thread ?? this.#parts.known.threadOf(workspace, session) ?? ""));
+    this.#instances.asked(workspace, agent, shown !== undefined && this.#agentOf(shown) === agent ? shown.model.instance : null, arrived);
     if (root !== conversation) {
       // A subagent's use is its thread's, and it is never refused.
       if (thread !== undefined) this.#parts.meet(workspace, thread, session, null);
       return BEGIN;
     }
-    const shown = this.#seen.get(keyOf(workspace, thread ?? this.#parts.known.threadOf(workspace, session) ?? ""));
-    this.#instances.asked(workspace, session, shown !== undefined && this.#agentOf(shown) === agent ? shown.model.instance : null, arrived);
     if (!this.#parts.isLimited(workspace) || !this.#parts.isCurrent()) return BEGIN;
     // The hook says how long it waits and not until when. Its clock could be ahead, and a hold be taken up after it has let its turn go.
     const until = arrived + Math.min(question["waits-for"], HOOK_WAITS) - ON_THE_WAY;
@@ -191,7 +191,6 @@ export class Turns {
     if (found === null) return BEGIN;
     const { thread, present: run, last } = found;
     this.#meet(found, session);
-    if (run !== null) this.#instances.isFor(workspace, session, askedAt, run);
     // A hook that asked before its run was there can have been for one that has ended since.
     if (last !== null && store.decided(workspace, last.id) === null) this.#join(workspace, thread.id, last, session);
     const keep = (verdict: Verdict): void => this.#keep(workspace, thread.id, run, { session, askedAt }, verdict);
@@ -338,7 +337,9 @@ export class Turns {
   heard(workspace: string, seen: readonly ThreadSeen[], isWhole = false, gone: readonly string[] = []): void {
     const leave = (id: string): void => {
       const before = this.#seen.get(keyOf(workspace, id));
-      if (before !== undefined) this.#seen.set(keyOf(workspace, id), { ...before, isGone: true });
+      if (before === undefined) return;
+      this.#seen.set(keyOf(workspace, id), { ...before, isGone: true });
+      this.#findAsking([{ ...before, isGone: true }], false);
     };
     if (isWhole) {
       const there = new Set(seen.map(({ id }) => id));
@@ -354,14 +355,12 @@ export class Turns {
       this.#met.delete(key);
     }
     if (changed.length > 0) this.#take(changed, isWhole);
-    // What is in progress when Broam begins to follow a server can have begun while it was away.
-    if (!isWhole) changed.forEach((one) => this.#instances.saw(one));
-    this.#findAsking(changed);
+    this.#findAsking(changed, isWhole);
     if (isWhole || gone.length > 0 || changed.some(({ isGone }) => isGone)) this.review();
   }
 
-  #findAsking(threads: Iterable<ThreadSeen>): void {
-    for (const seen of threads) this.#run(this.#instances.judge(seen), "Broam does not know whether a turn asked");
+  #findAsking(threads: Iterable<ThreadSeen>, isWhole: boolean): void {
+    for (const seen of threads) this.#run(this.#instances.heard(seen, isWhole), "Broam does not know whether a turn asked");
   }
 
   /** Whether each provider instance of a workspace asks before its turns. */
@@ -505,7 +504,7 @@ export class Turns {
   /** Sends the holds again, and tries once more to go on with what could not go on. It is called every five seconds. */
   async renew(): Promise<void> {
     // T3 Code says nothing when a run has been going for a minute.
-    this.#findAsking([...this.#seen.values()].filter(({ active }) => active !== null));
+    this.#run(this.#instances.tick(), "Broam does not know whether a turn asked");
     const isCurrent = this.#parts.isCurrent();
     this.#behind(isCurrent ? "" : "What Broam knows is too old to decide by. Until it has caught up, every turn goes ahead and no held thread goes on.");
     if (!isCurrent) return;

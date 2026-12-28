@@ -43,7 +43,7 @@ export class KiroshiStandIn {
   /** A call as Kiroshi sends it for a signed-in person. `changed` is what is different in it. */
   signed(action: string, payload: unknown = {}, changed: Record<string, unknown> = {}): { readonly method: "POST"; readonly headers: Record<string, string>; readonly body: string } {
     const caller = { origin: "person", place: "controller", pluginId: "wyrd.broam", user: { issuer: "https://id.example.com", subject: "248289761001", name: "Ana Lee" } };
-    const body = JSON.stringify({ connection: "wyrd.broam.service", sentAt: new Date().toISOString(), caller, action, payload, ...changed });
+    const body = JSON.stringify({ connection: "wyrd.broam.service", sentAt: new Date(Date.now()).toISOString(), caller, action, payload, ...changed });
     const signature = sign(null, Buffer.from(`kiroshi-connection-call-v1\n${body}`), this.#keys.privateKey).toString("base64url");
     return { method: "POST", headers: { "content-type": "application/json", "kiroshi-signing-key": this.fingerprint, "kiroshi-signature": signature }, body };
   }

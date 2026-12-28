@@ -21,7 +21,7 @@ CREATE TABLE IF NOT EXISTS wait (
 CREATE TABLE IF NOT EXISTS hold (id TEXT PRIMARY KEY, workspace TEXT NOT NULL, thread TEXT NOT NULL, state TEXT NOT NULL, gone_at INTEGER, hold TEXT NOT NULL) STRICT;
 CREATE INDEX IF NOT EXISTS hold_of_thread ON hold (workspace, thread);
 CREATE INDEX IF NOT EXISTS hold_there ON hold (state) WHERE state <> 'gone';
--- Whether the latest turn of a provider instance asked. "at" is when it began, in milliseconds. "unasked" is how many went ahead since the last one that asked, and "since" when the first of them began.
+-- When a hook of a provider instance asked last, in milliseconds, how many turns went ahead without asking since, and when the first of them began. The row without an instance has when the setup command ran.
 CREATE TABLE IF NOT EXISTS asking (
   workspace TEXT NOT NULL, instance TEXT NOT NULL, at INTEGER NOT NULL, unasked INTEGER NOT NULL, since INTEGER,
   PRIMARY KEY (workspace, instance)
@@ -104,22 +104,32 @@ export class TurnStore {
     this.#db.run("UPDATE hold SET state = ?, gone_at = ? WHERE id = ?", goneAt === null ? "ending" : "gone", goneAt, id);
   }
 
-  // Whether the turns of each provider instance ask.
+  // Whether the hooks of each provider instance ask.
 
-  /** Counts a turn of a provider instance that asked or did not. One that began before the latest that is counted changes nothing. */
-  countTurn(workspace: string, instance: string, at: Milliseconds, isAsked: boolean): void {
-    this.#db.run(
-      `INSERT INTO asking VALUES (?1, ?2, ?3, ?4, ?5) ON CONFLICT DO UPDATE SET at = excluded.at, unasked = iif(excluded.unasked = 0, 0, unasked + 1), since = iif(excluded.unasked = 0, NULL, coalesce(since, excluded.since)) WHERE excluded.at >= at`,
-      workspace, instance, at, isAsked ? 0 : 1, isAsked ? null : Math.floor(at / 1000),
-    );
+  hookAsked(workspace: string, instance: string, at: Milliseconds): void {
+    this.#db.run("INSERT INTO asking VALUES (?, ?, ?, 0, NULL) ON CONFLICT DO UPDATE SET at = excluded.at, unasked = 0, since = NULL", workspace, instance, at);
   }
 
-  turnsAsked(workspace: string): { readonly instance: string; readonly unasked: number; readonly since: Seconds | null }[] {
+  /** Forgets what is known of a workspace's provider instances, and keeps when that was. */
+  setupRan(workspace: string, at: Milliseconds): void {
+    this.#db.transaction(() => {
+      this.#db.run("DELETE FROM asking WHERE workspace = ?", workspace);
+      this.#db.run("INSERT INTO asking VALUES (?, '', ?, 0, NULL)", workspace, at);
+    });
+  }
+
+  /** Counts a turn that did not ask, by when it began. */
+  wentAhead(workspace: string, instance: string, began: Seconds): void {
+    this.#db.run("INSERT INTO asking VALUES (?, ?, 0, 1, ?) ON CONFLICT DO UPDATE SET unasked = unasked + 1, since = min(coalesce(since, excluded.since), excluded.since)", workspace, instance, began);
+  }
+
+  /** When a hook of a provider instance asked last, or the setup command ran since. */
+  lastAsked(workspace: string, instance: string): Milliseconds {
+    return this.#db.get("SELECT coalesce(max(at), 0) AS at FROM asking WHERE workspace = ? AND instance IN (?, '')", workspace, instance)!["at"] as Milliseconds;
+  }
+
+  asking(workspace: string): { readonly instance: string; readonly unasked: number; readonly since: Seconds | null }[] {
     return this.#db.all("SELECT instance, unasked, since FROM asking WHERE workspace = ?", workspace) as unknown as { instance: string; unasked: number; since: Seconds | null }[];
-  }
-
-  forgetTurnsAsked(workspace: string): void {
-    this.#db.run("DELETE FROM asking WHERE workspace = ?", workspace);
   }
 
   /** Forgets what was decided before a time, and the holds that were gone by then of threads of which nothing waits. */

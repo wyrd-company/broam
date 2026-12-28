@@ -121,7 +121,7 @@ function readOf(workspace: string, projection: Projection): ThreadRead {
     model: { instance: thread.modelSelection.instanceId, model: thread.modelSelection.model },
     present: present === undefined ? null : runOf(present),
     last: last === null ? null : runOf(last),
-    runsAfter: (time) => runs.filter(({ status, startedAt }) => status !== "queued" && startedAt !== null && Date.parse(startedAt) > time).toSorted((one, other) => one.startedAt!.localeCompare(other.startedAt!)).map(runOf),
+    run: (id) => runs.filter((one) => one.id === id).map(runOf)[0] ?? null,
     limited: runs.filter(({ status }) => status === FAILED).map(runOf).filter(({ limit }) => limit !== null),
     isQueueHeld: runs.some(({ status, queueHeld }) => status === "queued" && queueHeld === true),
     conversations: providerThreads.flatMap(({ id, nativeThreadRef }) => (nativeThreadRef?.nativeId ? [{ id: nativeThreadRef.nativeId, isOwn: own.has(id) }] : [])),
