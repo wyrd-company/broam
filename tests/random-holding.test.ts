@@ -92,9 +92,9 @@ async function play(random: Random, broam: Holding, desk: Desk): Promise<void> {
     "Xolotl does not answer": () => (serving.xolotl.isSilent = true),
     "Xolotl starts again": () => holds.age(16_000),
     "T3 Code starts again": (id) => isIdle(id) && desk.restart(id),
-    // A machine starts again: Broam is away for a while, and T3 Code goes on by itself with what waited. When Xolotl does not record what it refuses meanwhile, nothing says so once another run has followed.
+    // A machine starts again: Broam is away for a while, and T3 Code goes on by itself with what waited. When Xolotl does not record what it refuses meanwhile, or its clock says that this was before the run, nothing says so once another run has followed.
     "Broam is away while T3 Code starts again and resumes by itself": async () => {
-      holds.recordsRefusals = true;
+      [holds.recordsRefusals, holds.behind] = [true, 0];
       await serving.halt();
       holds.age(16_000);
       const waiting = threads.filter((one) => isLimited(one.id));
