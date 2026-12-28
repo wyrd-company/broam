@@ -193,6 +193,8 @@ proposed-design:
 
     What the command installed says nothing about whether a turn asks. So Broam shows each provider instance of a workspace by what it has seen. It counts a run when its hook asks, or when T3 Code has reported it as running for a minute, or as ended after it ran, and no hook has asked for it. Without a question it counts only one that carries a message, and no command such as `/context`, because Claude Code runs its own commands without the hook. A run that is still queued or starting, or was cancelled before it ran, counts in none of the states, so a message that waits behind a running turn changes nothing.
 
+    Not asking is a warning that a person acts on, so a run counts as one that did not ask only when that is sure. A question that T3 Code says was for a run is that run's. Whatever was asked by the time Broam reads the thread was for a run that T3 Code has by then. As long as a question can have been for one of several runs, none of them counts, and the warning comes with a later one. When Broam heard of a run says nothing about it. Which turn is the latest one follows from T3 Code's time, less how far the server's clock is ahead of Broam's, which the soonest news of a run shows.
+
     | State | When | What the page says to do |
     |---|---|---|
     | Waiting | No run has counted since the setup command last ran for the workspace, or since the instance was added | |
