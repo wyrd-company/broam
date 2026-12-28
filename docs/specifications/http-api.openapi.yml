@@ -339,7 +339,8 @@ paths:
         required: true
         description: The `start` of the first answer.
         schema:
-          type: string
+          $ref: '#/components/schemas/StartId'
+        example: start-5c1f
     get:
       operationId: readStart
       tags:
@@ -905,17 +906,24 @@ components:
                   at: '2027-03-08T12:30:00Z'
                   about: false
     PeopleAnswer:
-      description: The result, or why there is none.
+      description: The result, or why there is none. The name of each example with a result is the action that it answers.
       content:
         application/json:
           schema:
             $ref: '#/components/schemas/PeopleAnswer'
           examples:
-            result:
+            shares.save:
               summary: A share was saved
               value:
                 result:
                   undo-until: '2027-03-07T10:10:00Z'
+            turn.check:
+              summary: The message can go
+              value:
+                result:
+                  blocked: null
+                  estimated: false
+                  read-at: '2027-03-07T09:58:10Z'
             refused:
               summary: A share that is too large
               value:
@@ -1559,9 +1567,9 @@ components:
           description: |-
             What each provider that could do the epic would take for the whole of it, by work type. The lines of two providers are never added up.
 
-            A line belongs to its provider, its work type and the pools that its model draws on. Without a model, those are the pools that every model of the provider draws on. Lines that come to the same in all three are added up, `usd` and `finished-usd` each, so two models of one family are two lines or one. A line counts on each of its pools.
+            A line belongs to its provider, its work type and the pools that its model draws on. Without a model, those are the pools that every model of the provider draws on. Lines that come to the same in all three are added up, `usd` and `finished-usd` each, so the work of two models of one family can be one line or two. A line counts on each of its pools.
 
-            What is left of a line is `usd` less `finished-usd`, and never less than zero.
+            What is left of a line, once it is added up, is `usd` less `finished-usd`, and never less than zero.
           items:
             type: object
             required:

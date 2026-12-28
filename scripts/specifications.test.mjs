@@ -89,6 +89,25 @@ suite("the HTTP API", () => {
     }
   });
 
+  test("shows an example of every parameter, and it fits", () => {
+    const parameters = Object.entries(api.paths).flatMap(([path, item]) => [...(item.parameters ?? []), ...Object.values(item).flatMap((operation) => operation.parameters ?? [])].map((parameter) => [`${path} ${parameter.name}`, parameter]));
+    assert.notEqual(parameters.length, 0);
+    for (const [where, { schema, example }] of parameters) {
+      assert.notEqual(example, undefined, `${where} has no example`);
+      for (const value of [example, schema.default].filter((value) => value !== undefined)) fits(rebased(closed(schema), "http-api"), value, where);
+    }
+  });
+
+  test("shows answers to a person that are what their action gives", () => {
+    const answers = examplesOf(api.components.responses.PeopleAnswer.content["application/json"]).filter(([, { result }]) => result !== undefined);
+    assert.notEqual(answers.length, 0);
+    for (const [name, { result }] of answers) {
+      const action = actions.find((one) => one.action === name);
+      assert.ok(action, `${name} is no action, so nothing says what its result is`);
+      fits(rebased(closed(action.result), "http-api"), result, name);
+    }
+  });
+
   test("shows an example of what every action takes and gives", () => {
     for (const { action, payload, result } of actions) {
       for (const part of [payload, result]) assert.notEqual(resolve(part).examples?.length ?? 0, 0, `${action}: ${part.$ref} has no example`);

@@ -277,9 +277,9 @@ export interface EstimateRequest {
   /**
    * What each provider that could do the epic would take for the whole of it, by work type. The lines of two providers are never added up.
    *
-   * A line belongs to its provider, its work type and the pools that its model draws on. Without a model, those are the pools that every model of the provider draws on. Lines that come to the same in all three are added up, `usd` and `finished-usd` each, so two models of one family are two lines or one. A line counts on each of its pools.
+   * A line belongs to its provider, its work type and the pools that its model draws on. Without a model, those are the pools that every model of the provider draws on. Lines that come to the same in all three are added up, `usd` and `finished-usd` each, so the work of two models of one family can be one line or two. A line counts on each of its pools.
    *
-   * What is left of a line is `usd` less `finished-usd`, and never less than zero.
+   * What is left of a line, once it is added up, is `usd` less `finished-usd`, and never less than zero.
    */
   readonly work: readonly {
     readonly provider: KnownProvider;
