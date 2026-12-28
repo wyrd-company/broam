@@ -5,3 +5,5 @@ end-descendant-type: risk
 evidence:
   - >-
       The Kiroshi Controller keeps sessions and outside credentials in its own store. The assumption fails when a Controller runs under an account that agents also use, such as combined mode inside their dev container. An agent there could read a session and act as that person, or read the key that signs the Controller's calls and act as anyone.
+  - >-
+      It also fails on a person's own computer when agents run there under that person's account. Kiroshi gives a signed-in browser or T3 Code a session that the account can read, so an agent could act as that person in Kiroshi, as in anything else they are signed in to. Broam does not ask for more, because it keeps agents from changing budgets by accident or as an easy way out. Someone who minds gives the agents an account of their own.
