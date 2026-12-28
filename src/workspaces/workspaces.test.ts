@@ -27,13 +27,14 @@ test("a session that takes long to end does not put an older address in the plac
     return { address, follow: async () => undefined, close } as unknown as T3Code;
   };
   const silent = { good: () => undefined, bad: () => undefined, plain: () => undefined };
-  const workspaces = new Workspaces(store, {} as Xolotl, { takeLimits: () => undefined, follow: () => undefined, isLimited: () => false }, silent, now, connect);
+  const unused = { saveProjects: () => undefined, saveThreads: () => undefined, saveSessions: () => undefined, takeLimits: () => undefined, join: () => undefined, renewSession: () => false };
+  const workspaces = new Workspaces(store, { ...unused, workspaceOf: (name) => store.workspaceOf(name, now()) }, {} as Xolotl, { isLimited: () => false }, silent, now, connect);
   workspaces.start();
   assert.deepEqual(open(), ["http://one:3773"]);
 
-  assert.equal(workspaces.authenticate("two"), "env-1");
-  assert.equal(workspaces.authenticate("three"), "env-1");
-  assert.equal(workspaces.authenticate("two"), null);
+  assert.equal(await workspaces.authenticate("two"), "env-1");
+  assert.equal(await workspaces.authenticate("three"), "env-1");
+  assert.equal(await workspaces.authenticate("two"), null);
   // The first connection ends long after both changes were asked for. The others end as soon as they are asked to.
   await new Promise(setImmediate);
   for (let turn = 0; turn < 20; turn++) {

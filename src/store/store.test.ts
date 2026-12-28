@@ -10,7 +10,9 @@ import { NOTHING } from "../../tests/running.ts";
 import { MONDAY, used } from "../../tests/told.ts";
 import type { EndedPeriod } from "../pools/measure.ts";
 import { DAY, INTERVAL, WEEK, type Interval, type Seconds } from "../pools/types.ts";
-import { OtherVersionError, Store, type Joining, type LimitReading, type Thread } from "./store.ts";
+import { OtherVersionError } from "./database.ts";
+import { TurnStore } from "./turn-store.ts";
+import { Store, type Joining, type LimitReading, type Thread } from "./store.ts";
 
 const START = MONDAY;
 const CLAUDE = { provider: "claude", account: "claude-1", window: "7d" } as const;
@@ -123,14 +125,24 @@ suite("what was measured", () => {
   });
 });
 
-test("one process has the file, and only its own account can read it", () => {
+test("one process has the folder, only its own account can read it, and only one connection writes what was measured", () => {
   inFolder((folder) => {
-    const store = new Store(folder);
-    assert.equal(statSync(join(folder, "broam.db")).mode & 0o777, 0o600);
-    const other = spawnSync(process.execPath, ["--input-type=module", "-e", `import { Store } from ${JSON.stringify(new URL("store.ts", import.meta.url).href)}; new Store(${JSON.stringify(folder)});`], { encoding: "utf8" });
+    const [turns, store] = [new TurnStore(folder), new Store(folder)];
+    for (const name of ["broam.db", "turns.db"]) assert.equal(statSync(join(folder, name)).mode & 0o777, 0o600);
+    const other = spawnSync(process.execPath, ["--input-type=module", "-e", `import { TurnStore } from ${JSON.stringify(new URL("turn-store.ts", import.meta.url).href)}; new TurnStore(${JSON.stringify(folder)});`], { encoding: "utf8" });
     assert.notEqual(other.status, 0);
     assert.match(other.stderr, /database is locked/u);
-    store.close();
+
+    // Whoever reads sees what is written, and waits for no change that is under way.
+    const reader = new Store(folder, "read");
+    store.setState("started-at", 1);
+    store.transaction(() => {
+      store.setState("started-at", 2);
+      assert.equal(reader.state("started-at"), 1);
+    });
+    assert.equal(reader.state("started-at"), 2);
+    assert.throws(() => reader.setState("started-at", 3), /readonly/u);
+    for (const one of [reader, store, turns]) one.close();
   });
 });
 

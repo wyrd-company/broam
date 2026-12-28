@@ -24,6 +24,9 @@ export interface Decision {
   readonly reopens: Reopening | null;
 }
 
+/** What a decision reads of where everything stands. */
+export type Stands = Omit<Standing, "workOf" | "measured">;
+
 /** How full a short pool is before no more turns begin, so that those in progress can end. */
 const NEARLY_FULL = 95;
 
@@ -41,7 +44,7 @@ const usedAll = (who: string, share: number, limit: Limit, beside = ""): string 
 
 type On = PoolNow & { readonly resetsAt: Seconds };
 /** Everything that blocks work on one pool, in the order in which a person is told. */
-function blockersOn(pool: On, { division }: Standing, budget: BudgetId, isReserved = false): Blocker[] {
+function blockersOn(pool: On, { division }: Stands, budget: BudgetId, isReserved = false): Blocker[] {
   const { id, limit, kind, used, reserve, reserveLeft: left } = pool;
   const found: Blocker[] = [];
   const add = (blocker: Blocker["kind"], text: string): void => void found.push({ kind: blocker, text, pool: id });
@@ -68,13 +71,13 @@ function typeBlocker({ id, limit, types }: PoolNow, type: WorkType): Blocker[] {
 const canBlock = (pool: PoolNow): pool is On => pool.kind !== "other" && pool.resetsAt !== null;
 
 /** Each blocker clears when its pool resets, so the last of them says when nothing blocks any more. */
-function decided(reasons: readonly Blocker[], { pools }: Standing): Decision {
+function decided(reasons: readonly Blocker[], { pools }: Stands): Decision {
   if (reasons.length === 0) return { reasons, reopens: null };
   return { reasons, reopens: { at: new Date(Math.max(...reasons.map(({ pool }) => pools.get(pool)!.resetsAt!)) * 1000).toISOString().replace(".000Z", "Z"), about: false } };
 }
 
 /** The pools that a model draws on. */
-export const drawnOn = ({ pools }: Standing, provider: KnownProvider, model: string | null, corrections: Corrections): PoolNow[] => {
+export const drawnOn = ({ pools }: Stands, provider: KnownProvider, model: string | null, corrections: Corrections): PoolNow[] => {
   const all = [...pools.values()];
   const limits = all.map(({ limit }) => limit);
   return all.filter(({ limit }) => limit.provider === provider && drawsOn(limit, model, limits, corrections));
@@ -84,7 +87,7 @@ export const drawnOn = ({ pools }: Standing, provider: KnownProvider, model: str
  * Says what blocks a start or a turn, on every pool that its model draws on, and when nothing will. Nothing else in
  * Broam decides that: gates are what it says of one budget on one pool, and the page, the hook and the composer show it.
  */
-export function decide(standing: Standing, { owner, "work-type": type, provider, model, isHeld, isReserved = false }: Asked, corrections: Corrections): Decision {
+export function decide(standing: Stands, { owner, "work-type": type, provider, model, isHeld, isReserved = false }: Asked, corrections: Corrections): Decision {
   if (!standing.isLimited || !isHeld) return { reasons: [], reopens: null };
   const budget = budgetFor(standing.division, owner);
   const reasons = drawnOn(standing, provider, model, corrections).filter(canBlock).flatMap((pool) => [...blockersOn(pool, standing, budget, isReserved), ...(type === null ? [] : typeBlocker(pool, type))]);
@@ -92,14 +95,14 @@ export function decide(standing: Standing, { owner, "work-type": type, provider,
 }
 
 /** The gate of a budget on a weekly pool: closed while the pool or the budget blocks the budget's work. */
-export function gateOf(standing: Standing, budget: BudgetId, id: PoolId): Gate {
+export function gateOf(standing: Stands, budget: BudgetId, id: PoolId): Gate {
   const pool = standing.pools.get(id)!;
   const { reasons, reopens } = decided(standing.isLimited && canBlock(pool) ? blockersOn(pool, standing, budget) : [], standing);
   return { budget, pool: id, state: reasons.length === 0 ? "open" : "closed", reasons, reopens };
 }
 
 /** Whether a type cap blocks its work on a weekly pool, and until when. */
-export function capGateOf(standing: Standing, type: WorkType, id: PoolId): { readonly state: "open" | "closed"; readonly reopens: Reopening | null } {
+export function capGateOf(standing: Stands, type: WorkType, id: PoolId): { readonly state: "open" | "closed"; readonly reopens: Reopening | null } {
   const pool = standing.pools.get(id)!;
   const { reasons, reopens } = decided(standing.isLimited && canBlock(pool) ? typeBlocker(pool, type) : [], standing);
   return { state: reasons.length === 0 ? "open" : "closed", reopens };

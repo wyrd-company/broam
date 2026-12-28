@@ -1,0 +1,138 @@
+import type { Blocker, CodingAgent, Reopening } from "../interface/http-api.generated.ts";
+import type { Seconds } from "../pools/types.ts";
+import type { Thread } from "../store/store.ts";
+
+/** A time in Unix milliseconds. What a hold is judged by is as exact as T3 Code and the hook give it. */
+export type Milliseconds = number;
+
+/** A provider instance of a T3 Code server, and one of its models. */
+export interface Model {
+  readonly instance: string;
+  readonly model: string;
+}
+
+/** The usage limit that a run ended on. */
+export interface LimitReached {
+  /** What the coding agent or its provider said. */
+  readonly message: string;
+  readonly resetsAt: Seconds | null;
+}
+
+/** A run that T3 Code has begun to work on. One that waits in the queue is none. */
+export interface Run {
+  readonly id: string;
+  readonly isOver: boolean;
+  /** When T3 Code created it, which for a queued one is before it began. */
+  readonly askedAt: Milliseconds;
+  /** `null` while it is in progress. */
+  readonly endedAt: Milliseconds | null;
+  readonly limit: LimitReached | null;
+}
+
+/** What T3 Code's list says of a thread, and tells again with each change. */
+export interface ThreadSeen extends Omit<Thread, "latestRun" | "latestRunAt"> {
+  /** What it is set to, and what its next run uses when nothing else is named. */
+  readonly model: Model;
+  /** The run in progress. */
+  readonly active: string | null;
+  /** The latest one that T3 Code shows. It is `null` when that one waits in the queue, because then another one is about to begin. */
+  readonly latest: Run | null;
+  /** Whether it was archived or deleted. */
+  readonly isGone: boolean;
+}
+
+/** A run as the whole thread has it. */
+export interface RunRead extends Run, Model {
+  /** The ID that the coding agent gives the run's conversation, or `null` while T3 Code does not know it. */
+  readonly conversation: string | null;
+  /** The message that began it. */
+  readonly message: string;
+  /** Whether background work began it, so that it has a notification in the place of a message. */
+  readonly isWake: boolean;
+  /** Whether it has done something already. */
+  readonly hasWorked: boolean;
+  /** Whether its coding agent can go on with it without a message. */
+  readonly canResume: boolean;
+}
+
+/** A thread as it is at one moment. */
+export interface ThreadRead {
+  readonly thread: Thread;
+  readonly model: Model;
+  readonly present: RunRead | null;
+  /** The latest run that is over. T3 Code continues this one, and no message that waits in the queue changes that. */
+  readonly last: RunRead | null;
+  /** The conversations that its coding agents have or had, and whether the thread's own runs use them or a subagent. */
+  readonly conversations: readonly { readonly id: string; readonly isOwn: boolean }[];
+  readonly isGone: boolean;
+}
+
+/** What Broam sends to go on with a thread. T3 Code runs a command ID once, so sending it again is harmless. */
+export interface GoOn {
+  readonly thread: string;
+  readonly command: string;
+  readonly message: string;
+  readonly text: string;
+  /** The run that it continues without a message. */
+  readonly continues: string | null;
+}
+
+/** Broam's decision about a run. `paused` is one that background work began and that was let through with a note to end at once. */
+export interface Decided {
+  readonly workspace: string;
+  readonly thread: string;
+  readonly run: string;
+  readonly decision: "admitted" | "refused" | "paused";
+  readonly at: Seconds;
+  /** Why it was admitted although something blocked it, or although nobody could tell. `null` otherwise. */
+  readonly why: string | null;
+  /** Since when its thread is held, or `null` for one that is admitted. */
+  readonly since: Seconds | null;
+  /** What blocked it, and until when. Empty and `null` for one that is admitted. */
+  readonly reasons: readonly Blocker[];
+  readonly reopens: Reopening | null;
+  /** How far Broam is with going on after it. `asked` is a continuation that T3 Code refused, after which a message is tried. */
+  readonly continued: "asked" | "sent" | "refused" | null;
+}
+
+/** A conversation of Claude Code or Codex that Broam wants the gateway to refuse. */
+export interface Hold {
+  readonly id: string;
+  readonly workspace: string;
+  readonly thread: string;
+  readonly agent: CodingAgent;
+  /** The name by which Xolotl knows the conversation. */
+  readonly session: string;
+  /** Every client key of its workspace. Its coding agent uses one of them, and a hold for another refuses nothing. */
+  readonly clients: readonly string[];
+  /** By which model it is decided whether it is blocked. */
+  readonly model: string | null;
+  readonly reason: string;
+  readonly reopensAt: Seconds;
+  /** Since when Broam believes that the conversation is quiet. A request that ended later has begun a turn. */
+  readonly quietSince: Milliseconds | null;
+  /** When the hook that asked for it stops waiting. */
+  readonly waitsUntil: Milliseconds | null;
+  readonly askedAt: Milliseconds;
+  /** Whether Xolotl has taken it up. */
+  readonly isUp: boolean;
+}
+
+/** What the gateway or the hook tells a conversation, by which Broam knows its own refusal in what T3 Code reports. */
+export interface Told {
+  readonly workspace: string;
+  readonly thread: string;
+  readonly session: string;
+  readonly reason: string;
+  readonly reopensAt: Seconds;
+  readonly since: Milliseconds;
+  /** `null` for a hold that stands. */
+  readonly until: Milliseconds | null;
+}
+
+/** A request that Xolotl refused because of a hold. */
+export interface Refusal {
+  readonly id: number;
+  readonly session: string;
+  readonly at: Milliseconds;
+}

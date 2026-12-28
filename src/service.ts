@@ -6,29 +6,28 @@ import { createAdaptorServer } from "@hono/node-server";
 
 import { inOrder } from "./api/division.ts";
 import { Kiroshi } from "./api/kiroshi.ts";
-import { peopleActions } from "./api/people.ts";
 import { api } from "./api/server.ts";
 import { time } from "./api/words.ts";
+import { Background, type Answer } from "./background/background.ts";
+import type { Stands } from "./background/tasks.ts";
 import type { Loaded } from "./configuration/configuration.ts";
 import { trust } from "./configuration/authorities.ts";
 import { ConfigurationError } from "./configuration/configuration.ts";
 import { readSecret, SecretError } from "./configuration/secrets.ts";
 import type { Configuration } from "./configuration/service.ts";
-import { Budgets, COVERING, isSound } from "./budgets/budgets.ts";
-import { Changes } from "./changes/changes.ts";
 import { gateOf } from "./decisions/decisions.ts";
-import { nextReset, Standings } from "./decisions/standing.ts";
+import { pastResets } from "./decisions/standing.ts";
 import type { Secret } from "./interface/configuration.generated.ts";
-import { Labels } from "./labels/labels.ts";
+import type { PeopleAnswer } from "./interface/http-api.generated.ts";
 import { consoleLog, onChange, type Log } from "./log.ts";
 import { kindOf, nameOf, providerName, windowNameOf } from "./pools/limits.ts";
-import { Pools } from "./pools/pools.ts";
 import { poolId, type Seconds } from "./pools/types.ts";
 import { Xolotl, XolotlError, type AccountNow } from "./sources/xolotl.ts";
-import { OtherVersionError, Store } from "./store/store.ts";
+import { OtherVersionError } from "./store/database.ts";
+import { Store } from "./store/store.ts";
+import { TurnStore } from "./store/turn-store.ts";
 import { VERSION } from "./version.ts";
-import { purposesOf, whose } from "./workspaces/whose.ts";
-import { Workspaces } from "./workspaces/workspaces.ts";
+import { Workspaces, type Writer } from "./workspaces/workspaces.ts";
 
 /** How often Broam asks for what is new, and how soon again after a failure. */
 const EVERY = 60_000;
@@ -40,69 +39,63 @@ export interface Options {
   readonly now?: () => Seconds;
   /** Whether it asks for what is new by itself. A test asks with `look` in its own time. */
   readonly runs?: boolean;
+  /** Whether what takes long has a thread of its own. */
+  readonly isApart?: boolean;
 }
 
-/** `broam serve`: everything put together. */
+const clock = (): Seconds => Math.floor(Date.now() / 1000);
+
+/** `broam serve`: everything put together. Hooks are answered here, and what takes long is done in the background. */
 export class Service {
   readonly #configuration: Configuration;
   readonly #log: Log;
   readonly #runs: boolean;
+  readonly #background: Background;
   readonly #store: Store;
+  readonly #turnStore: TurnStore;
   readonly #xolotl: Xolotl;
   readonly #kiroshi: Kiroshi;
-  readonly #pools: Pools;
   readonly #workspaces: Workspaces;
-  readonly #labels: Labels;
-  readonly #standings: Standings;
   readonly #server: Server;
   readonly #stop = new AbortController();
   #loops: Promise<unknown> = Promise.resolve();
 
-  private constructor({ value: configuration, originOf }: Loaded<Configuration>, { log = consoleLog, now = () => Math.floor(Date.now() / 1000), runs = true }: Options) {
+  private constructor({ value: configuration, originOf }: Loaded<Configuration>, turnStore: TurnStore, background: Background, actions: readonly string[], { log = consoleLog, now = clock, runs = true }: Options) {
     this.#configuration = configuration;
     this.#log = log;
     this.#runs = runs;
-    this.#store = openStore(configuration["state-dir"]);
+    this.#background = background;
+    this.#turnStore = turnStore;
+    const store = new Store(configuration["state-dir"], "read");
+    this.#store = store;
     this.#xolotl = new Xolotl(configuration.xolotl.url, () => readSecret(configuration.xolotl.key, configuration.vault, originOf(["xolotl", "key"]).folder));
     this.#kiroshi = new Kiroshi(configuration.kiroshi.url);
-    const store = this.#store;
-    const budgets = new Budgets(store);
-    const labels = new Labels(store, () => budgets.now().covers, now);
-    this.#labels = labels;
-    const pools = new Pools(store, this.#xolotl, configuration.pools, purposesOf(store, labels), now);
-    this.#pools = pools;
-    this.#standings = new Standings({ pools, budgets, labels, whoseOf: () => whose(store), clock: now });
-    this.#workspaces = new Workspaces(store, this.#xolotl, { takeLimits: (workspace, there) => pools.takeLimits(workspace, there), follow: () => labels.follow(), isLimited: () => budgets.limitedSince() !== null }, log, now);
-    const standings = this.#standings;
+    const failed = (error: unknown): void => log.bad("Broam", error instanceof XolotlError ? error.message : String((error as Error).stack ?? error));
+
+    /** Where everything stands at this moment, which a reset can have changed since it was worked out. */
+    const standing = (): Stands => pastResets(background.stands, now());
+    const writer: Writer = {
+      saveProjects: (...given) => background.ask("saveProjects", ...given),
+      saveThreads: (...given) => background.ask("saveThreads", ...given),
+      saveSessions: (...given) => background.ask("saveSessions", ...given),
+      takeLimits: (...given) => background.ask("takeLimits", ...given),
+      join: (...given) => background.ask("join", ...given),
+      workspaceOf: (...given) => background.ask("workspaceOf", ...given),
+      renewSession: (...given) => background.ask("renewSession", ...given),
+    };
+    this.#workspaces = new Workspaces(store, writer, this.#xolotl, { isLimited: () => background.stands.isLimited }, log, now);
     const app = api({
       workspaces: this.#workspaces,
       kiroshi: this.#kiroshi,
-      failed: (error) => log.bad("Broam", error instanceof XolotlError ? error.message : String((error as Error).stack ?? error)),
+      failed,
       gates: () => {
-        const { now: standing } = standings;
-        const weekly = [...standing.pools.values()].filter(({ kind }) => kind === "weekly");
-        return { at: time(now()), gates: inOrder(standing.division).flatMap((budget) => weekly.map(({ id }) => gateOf(standing, budget, id))) };
+        const stands = standing();
+        const weekly = [...stands.pools.values()].filter(({ kind }) => kind === "weekly");
+        return { at: time(now()), gates: inOrder(stands.division).flatMap((budget) => weekly.map(({ id }) => gateOf(stands, budget, id))) };
       },
-      label: (workspace, thread, parts) => {
-        labels.say(workspace, thread, parts, { workspace });
-        standings.refresh();
-        return labels.labelOf(workspace, thread);
-      },
-      actions: peopleActions({
-        store,
-        budgets,
-        labels,
-        standings,
-        changes: new Changes(store, {
-          isSound: () => isSound(budgets.now()),
-          follow: (change, action) => labels.follow(change, COVERING.includes(action)),
-          nextReset: () => nextReset(standings.now),
-          lastWeekEnd: () => pools.lastWeekEnd(),
-          isChangedSince: (change) => labels.history().isChangedSince(change),
-        }, now),
-        drawn: () => ({ now: now(), corrections: configuration.pools }),
-        known: () => ({ workspaces: this.#workspaces.all(), projects: store.projects(), threads: store.threads(), threadGroups: store.threadGroups(), heldResets: store.heldResets(), xolotlSilentSince: store.state("xolotl-silent-since") }),
-      }),
+      label: (...given) => background.ask("label", ...given),
+      actions: new Set(actions),
+      act: async (action, payload, call, address) => (await background.ask("act", action, payload, call, address, { workspaces: this.#workspaces.all() })) as PeopleAnswer,
     });
     this.#server = createAdaptorServer({ fetch: app.fetch }) as Server;
   }
@@ -112,8 +105,22 @@ export class Service {
     const { value, originOf } = loaded;
     if (value["ca-file"] !== undefined) trust(value["ca-file"], originOf(["ca-file"]).name);
     for (const path of [["xolotl", "key"], ["nats", "credentials"]]) await tryPart(loaded, path, options.log ?? consoleLog);
-    const service = new Service(loaded, options);
-    await service.#start();
+    // Whoever has this file has the folder.
+    const turnStore = opened(value["state-dir"], () => new TurnStore(value["state-dir"]));
+    const { now = clock, isApart = true } = options;
+    const background = await Background.start({ configuration: value, keyFolder: originOf(["xolotl", "key"]).folder }, now, isApart).catch((error: unknown) => {
+      turnStore.close();
+      return opened(value["state-dir"], () => {
+        throw error;
+      });
+    });
+    const service = new Service(loaded, turnStore, background, await background.ask("actions"), options);
+    try {
+      await service.#start();
+    } catch (error) {
+      await service.stop();
+      throw error;
+    }
     return service;
   }
 
@@ -129,11 +136,7 @@ export class Service {
     await once(this.#server, "listening").catch((error: unknown) => {
       throw new ConfigurationError([`listen-address: Broam cannot listen on ${listen} (${(error as NodeJS.ErrnoException).code}).`]);
     });
-    // A stop can have come between a thread and what it is for.
-    this.#labels.follow();
     this.#workspaces.start();
-    // What is recorded is worked out before anyone can ask.
-    this.#pass();
     const joined = this.#store.workspaces();
     this.#log.plain("Workspaces", joined.length === 0 ? `none has joined. In each one, run:\n${SETUP} <Broam's address>` : joined.map(({ name }) => name).join(", "));
     this.#log.plain("Events", this.#configuration.nats === undefined ? "off, because nats is not set" : "this version of Broam publishes none yet");
@@ -146,21 +149,22 @@ export class Service {
     this.#server.closeAllConnections();
     await this.#workspaces.stop();
     await this.#loops;
+    await this.#background.stop();
     this.#store.close();
+    this.#turnStore.close();
   }
 
   /** Asks every system for what is new and works out where the pools stand, once. */
   async look(): Promise<void> {
-    const read = await this.#pools.read().then(() => null, (error: unknown) => ({ error }));
+    const read = await this.#background.ask("read").then(() => null, (error: unknown) => ({ error }));
     await this.#workspaces.look();
-    this.#pass();
+    await this.#pass();
     if (read !== null) throw read.error;
   }
 
   /** Works out where the pools stand, and then what every budget has of them. */
-  #pass(): void {
-    this.#pools.pass();
-    this.#standings.refresh();
+  #pass(): Promise<Answer<"pass">> {
+    return this.#background.ask("pass");
   }
 
   async #repeat(milliseconds: number, work: () => Promise<void>): Promise<void> {
@@ -186,7 +190,7 @@ export class Service {
     while (!this.#stop.signal.aborted) {
       let wait = EVERY;
       try {
-        const accounts = await this.#pools.read();
+        const accounts = await this.#background.ask("read");
         key ??= (await this.#xolotl.self()) ?? "that it was given";
         good(`${this.#xolotl.url}, with the key ${key}`);
         const limits = accounts.flatMap(({ readings }) => readings.map((one) => `${one.account} ${poolId(one)}`)).join();
@@ -204,13 +208,8 @@ export class Service {
       // While Xolotl is silent, what is carried forward from the work so far still changes with the time.
       if (performance.now() - passedAt >= EVERY) {
         passedAt = performance.now();
-        try {
-          this.#pass();
-          failed("");
-        } catch (error) {
-          failed(String((error as Error).stack ?? error));
-        }
-        leftOut(this.#pools.latest.accountsLeftOut.map(({ provider, accounts }) => `${accounts} more ${providerName(provider)} ${accounts === 1 ? "account was" : "accounts were"} used this week than the one that Broam measures. What went through ${accounts === 1 ? "it" : "them"} counts in no figure.`).join("\n"));
+        const { accountsLeftOut } = await this.#pass().then((done) => (failed(""), done), (error: unknown) => (failed(String((error as Error).stack ?? error)), { accountsLeftOut: [] }));
+        leftOut(accountsLeftOut.map(({ provider, accounts }) => `${accounts} more ${providerName(provider)} ${accounts === 1 ? "account was" : "accounts were"} used this week than the one that Broam measures. What went through ${accounts === 1 ? "it" : "them"} counts in no figure.`).join("\n"));
       }
       await this.#sleep(wait);
     }
@@ -244,9 +243,10 @@ function limitsOf(accounts: readonly AccountNow[]): string {
   return lines.length === 0 ? "Xolotl has no Claude or Codex account" : lines.join("\n");
 }
 
-function openStore(folder: string): Store {
+/** Opens something in the state folder, and says what a person has to do when that is not possible. */
+function opened<Opened>(folder: string, open: () => Opened): Opened {
   try {
-    return new Store(folder);
+    return open();
   } catch (error) {
     if (error instanceof OtherVersionError) throw new ConfigurationError([`state-dir: ${error.message}\nBroam has no release yet, and does not convert a store. Move that file away, or name another folder. Broam then measures the present week again, and every workspace has to run the setup command once more.`]);
     const { message, code } = error as NodeJS.ErrnoException;

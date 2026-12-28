@@ -20,14 +20,19 @@ export interface Parts {
   readonly changes: Changes;
   readonly standings: Standings;
   readonly drawn: () => Omit<Drawn, "standing" | "covers">;
-  readonly known: () => Omit<Known, keyof Drawn | "address" | "workTypes">;
+  readonly front: () => Front;
+}
+
+/** What is known where the servers are followed. */
+export interface Front {
+  readonly workspaces: Known["workspaces"];
 }
 
 /** More than this is left over, by the forecast, before a new budget is offered a part of it. */
 const WORTH = 2;
 
 /** What a person can read and change, by the action. */
-export function peopleActions({ store, budgets, labels, changes, standings, drawn, known }: Parts): Actions {
+export function peopleActions({ store, budgets, labels, changes, standings, drawn, front }: Parts): Actions {
   const by = ({ caller: { user } }: SignedCall): Person => ({ issuer: user.issuer, subject: user.subject, name: user.name });
   const now = (): Drawn => ({ ...drawn(), standing: standings.now, covers: budgets.now().covers });
   const there = (): There => ({
@@ -59,7 +64,7 @@ export function peopleActions({ store, budgets, labels, changes, standings, draw
   const added = (budget: NewBudget): ReturnType<typeof withNewBudget> => withNewBudget(budgets.now(), budget, there());
 
   return {
-    overview: (_payload, _call, address) => overview({ ...now(), ...known(), workTypes: store.workTypes(), address }),
+    overview: (_payload, _call, address) => overview({ ...now(), workspaces: front().workspaces, projects: store.projects(), threads: store.threads(), threadGroups: store.threadGroups(), heldResets: store.heldResets(), xolotlSilentSince: store.state("xolotl-silent-since"), workTypes: store.workTypes(), address }),
     threads: ({ threads }): ThreadList => {
       const { division } = standings.now;
       const isKnown = new Set(store.threads().map(({ workspace, id }) => JSON.stringify([workspace, id])));

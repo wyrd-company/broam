@@ -2,7 +2,6 @@ import { Hono, type Context } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import type { z } from "zod";
 
-import { Refused } from "../budgets/budgets.ts";
 import { apiValidator, payloadValidators } from "../interface/definitions.ts";
 import type { ErrorAnswer, GateList, JoinRequest, Label, LabelRequest, PeopleActions, PeopleAnswer, SignedCall, TurnAnswer, TurnRequest } from "../interface/http-api.generated.ts";
 import { XolotlError } from "../sources/xolotl.ts";
@@ -15,10 +14,13 @@ export type Actions = { readonly [Action in keyof PeopleActions]?: (payload: Peo
 export interface Parts {
   readonly workspaces: Workspaces;
   readonly kiroshi: Kiroshi;
-  readonly actions: Actions;
+  /** The actions that this version of Broam has. */
+  readonly actions: ReadonlySet<string>;
+  /** Does one of them for a person, once the call and its payload are checked. */
+  readonly act: (action: string, payload: unknown, call: SignedCall, address: string) => Promise<PeopleAnswer>;
   readonly gates: () => GateList;
   /** Changes what a thread of a workspace says it is for, and gives what it is for then. */
-  readonly label: (workspace: string, thread: string, parts: LabelRequest) => Label;
+  readonly label: (workspace: string, thread: string, parts: LabelRequest) => Promise<Label>;
   readonly failed: (error: unknown) => void;
 }
 
@@ -40,7 +42,7 @@ function addressOf(context: Context): string {
 }
 
 /** Broam's HTTP API, as docs/specifications/http-api.openapi.yml defines it. */
-export function api({ workspaces, kiroshi, actions, gates, label, failed }: Parts): Hono {
+export function api({ workspaces, kiroshi, actions, act: perform, gates, label, failed }: Parts): Hono {
   const app = new Hono();
   app.use(bodyLimit({ maxSize: 1024 * 1024, onError: (context) => failure(context, 400, "invalid-request", "The body is larger than 1 MiB.") }));
   app.onError((error, context) => {
@@ -64,24 +66,24 @@ export function api({ workspaces, kiroshi, actions, gates, label, failed }: Part
   });
 
   /** The workspace whose token a request carries, or `null`. */
-  const workspaceOf = (context: Context): string | null => {
+  const workspaceOf = async (context: Context): Promise<string | null> => {
     const token = /^Bearer (\S+)$/iu.exec(context.req.header("authorization") ?? "")?.[1];
     return token === undefined ? null : workspaces.authenticate(token);
   };
   const unknownToken = (context: Context): Response => failure(context, 401, "unknown-token", "Broam does not know this token. Run broam-hook setup again.");
 
-  app.get("/v1/gates", (context) => (workspaceOf(context) === null ? unknownToken(context) : context.json(gates())));
+  app.get("/v1/gates", async (context) => ((await workspaceOf(context)) === null ? unknownToken(context) : context.json(gates())));
 
   app.put("/v1/threads/:thread/label", async (context) => {
-    const workspace = workspaceOf(context);
+    const workspace = await workspaceOf(context);
     if (workspace === null) return unknownToken(context);
     const request = labelRequest.safeParse(await bodyOf(context));
     if (!request.success) return failure(context, 400, "invalid-request", firstProblem(request.error));
-    return context.json(label(workspace, context.req.param("thread"), request.data));
+    return context.json(await label(workspace, context.req.param("thread"), request.data));
   });
 
   app.post("/v1/turns", async (context) => {
-    if (workspaceOf(context) === null) return unknownToken(context);
+    if ((await workspaceOf(context)) === null) return unknownToken(context);
     const request = turnRequest.safeParse(await bodyOf(context));
     if (!request.success) return failure(context, 400, "invalid-request", firstProblem(request.error));
     // This version of Broam decides what would block a turn, and does not hold one yet.
@@ -93,21 +95,15 @@ export function api({ workspaces, kiroshi, actions, gates, label, failed }: Part
     app.post(path, async (context) => {
       const body = Buffer.from(await context.req.arrayBuffer());
       const call = await kiroshi.check(context.req.header("kiroshi-signing-key"), context.req.header("kiroshi-signature"), body);
-      return context.json(("code" in call ? { refused: call } : act(call, addressOf(context))) satisfies PeopleAnswer);
+      return context.json(("code" in call ? { refused: call } : await act(call, addressOf(context))) satisfies PeopleAnswer);
     });
   }
 
-  function act(call: SignedCall, address: string): PeopleAnswer {
-    const action = Object.hasOwn(actions, call.action) ? (actions[call.action as keyof Actions] as (payload: unknown, call: SignedCall, address: string) => object) : undefined;
-    if (action === undefined) return { refused: { code: "invalid-call", message: `This Broam has no action ${call.action}.` } };
+  async function act(call: SignedCall, address: string): Promise<PeopleAnswer> {
+    if (!actions.has(call.action)) return { refused: { code: "invalid-call", message: `This Broam has no action ${call.action}.` } };
     const payload = payloads.get(call.action)!.safeParse(call.payload);
     if (!payload.success) return { refused: { code: "invalid-call", message: firstProblem(payload.error) } };
-    try {
-      return { result: action(payload.data, call, address) as Readonly<Record<string, unknown>> };
-    } catch (error) {
-      if (error instanceof Refused) return { refused: error.refusal };
-      throw error;
-    }
+    return perform(call.action, payload.data, call, address);
   }
   return app;
 }

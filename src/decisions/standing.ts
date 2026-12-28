@@ -124,6 +124,8 @@ interface Parts {
   readonly labels: Labels;
   readonly whoseOf: () => WhoseOf;
   readonly clock: () => Seconds;
+  /** What has to look again when something can have changed. */
+  readonly refreshed?: () => void;
 }
 
 /**
@@ -165,6 +167,7 @@ export class Standings {
   /** Works it out again, after a pass or a change. */
   refresh(): void {
     this.#now = this.work();
+    this.#parts.refreshed?.();
   }
 
   /** Works it out from what is set at this moment, and keeps nothing. */

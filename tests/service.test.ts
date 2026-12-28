@@ -53,7 +53,7 @@ suite("Broam with stand-ins for Xolotl, Kiroshi and T3 Code", () => {
     rmSync(folder, { recursive: true, force: true });
   });
 
-  const start = (options: { readonly runs?: boolean } = {}): Promise<Service> => Service.start(loadService({ arguments: ["--config", join(folder, "config.yml")], environment: {}, folder, home: folder }), { log, now: () => clock.now, runs: false, ...options });
+  const start = (options: { readonly runs?: boolean } = {}): Promise<Service> => Service.start(loadService({ arguments: ["--config", join(folder, "config.yml")], environment: {}, folder, home: folder }), { log, now: () => clock.now, runs: false, isApart: false, ...options });
 
   /** Asks Broam, and checks that its answer is as the definition has it. */
   const ask = async <Body>(path: string, body: unknown, headers: Record<string, string> = {}): Promise<{ readonly status: number; readonly body: Body }> => {
@@ -320,8 +320,8 @@ suite("Broam with stand-ins for Xolotl, Kiroshi and T3 Code", () => {
     assert.equal((await read()).workspaces[0]!["unreachable-since"], new Date(since * 1000).toISOString().replace(".000", ""));
     assert.ok(said.some((line) => line.startsWith("✗ Workspaces build-box at ")));
     await box.start();
-    await broam.look();
-    assert.equal((await read()).workspaces[0]!["unreachable-since"], null);
+    // On a busy machine a connection from before can seem to be there for a little longer.
+    await until(async () => (await broam.look(), (await read()).workspaces[0]!["unreachable-since"] === null));
   });
 
   test("it says what it reached and what it did not, and goes on trying", async () => {

@@ -1,8 +1,8 @@
 import { createHash, randomBytes } from "node:crypto";
 
+import type { Tasks } from "../background/tasks.ts";
 import type { ErrorAnswer, JoinAnswer, JoinRequest } from "../interface/http-api.generated.ts";
 import { onChange, type Log } from "../log.ts";
-import type { Pools } from "../pools/pools.ts";
 import { INTERVAL, WEEK, type Seconds } from "../pools/types.ts";
 import { describe, pair, T3Code, type Followed } from "../sources/t3code.ts";
 import type { Xolotl } from "../sources/xolotl.ts";
@@ -21,10 +21,12 @@ export interface JoinRefusal {
 
 const digestOf = (token: string): string => createHash("sha256").update(token).digest("hex");
 
+/** What is written about workspaces. It can be done by another thread, and is done in the order in which it is asked for. */
+type Later<Methods> = { readonly [Name in keyof Methods]: Methods[Name] extends (...given: infer Given) => infer Result ? (...given: Given) => Result | Promise<Result> : never };
+export interface Writer extends Later<Pick<Tasks, "saveProjects" | "saveThreads" | "saveSessions" | "takeLimits" | "join" | "workspaceOf" | "renewSession">> {}
+
 /** What the rest of Broam does with what a workspace has, and knows. */
-export interface Others extends Pick<Pools, "takeLimits"> {
-  /** Threads are new or have moved, so that they can be for something else now. */
-  readonly follow: () => void;
+export interface Others {
   /** Whether a person has set a limit yet. */
   readonly isLimited: () => boolean;
 }
@@ -32,6 +34,7 @@ export interface Others extends Pick<Pools, "takeLimits"> {
 /** The workspaces that have joined: whose they are, and what their T3 Code servers have. */
 export class Workspaces {
   readonly #store: Store;
+  readonly #writer: Writer;
   readonly #xolotl: Xolotl;
   readonly #others: Others;
   readonly #log: Log;
@@ -45,8 +48,10 @@ export class Workspaces {
   readonly #changes = new Map<string, Promise<void>>();
   #isStopped = false;
 
-  constructor(store: Store, xolotl: Xolotl, others: Others, log: Log, now: () => Seconds, connect = ({ id, address }: Workspace): T3Code => new T3Code(store, id, address)) {
+  /** `store` is only read. */
+  constructor(store: Store, writer: Writer, xolotl: Xolotl, others: Others, log: Log, now: () => Seconds, connect = ({ id, address }: Workspace): T3Code => new T3Code({ session: (number) => store.session(number), sessionOf: (workspace) => store.sessionOf(workspace), renewSession: (...given) => writer.renewSession(...given) }, id, address)) {
     this.#store = store;
+    this.#writer = writer;
     this.#xolotl = xolotl;
     this.#others = others;
     this.#log = log;
@@ -70,8 +75,11 @@ export class Workspaces {
   }
 
   /** The workspace that a token belongs to, or `null`. The first use of a new token puts what came with it into effect. */
-  authenticate(token: string): string | null {
-    const found = this.#store.workspaceOf(digestOf(token), this.#now());
+  async authenticate(token: string): Promise<string | null> {
+    // Every hook asks this, and hardly ever is a token new.
+    const known = this.#store.isKnown(digestOf(token));
+    if (known === null || !known.isNew) return known?.id ?? null;
+    const found = await this.#writer.workspaceOf(digestOf(token));
     if (found?.isNew) this.#changes.set(found.id, this.#change(found.id, this.#changes.get(found.id)));
     return found?.id ?? null;
   }
@@ -116,7 +124,7 @@ export class Workspaces {
     const token = `brm_${randomBytes(32).toString("base64url")}`;
     const isFirst = !this.#store.workspaces().some(({ id }) => id === server.id);
     const clients = [...new Set(keys.map((key) => key["client-id"]))];
-    this.#store.join({ workspace: server.id, name: server.name, address, clients, token: digestOf(token), session }, this.#now());
+    await this.#writer.join({ workspace: server.id, name: server.name, address, clients, token: digestOf(token), session });
     const workspace = this.#store.workspaces().find(({ id }) => id === server.id)!;
     if (isFirst) this.#follow(workspace);
     this.#log.good("Workspaces", `${server.name} has joined${isFirst ? "" : " again"}, with ${listed(clients)}, at ${address}${isFirst ? "" : ". It takes effect when its new token is first used"}`);
@@ -134,9 +142,9 @@ export class Workspaces {
     const stop = new AbortController();
     this.#followed.set(id, { server, stop });
     const report = ({ projects = [], threads = [], antigravity }: Followed): void => {
-      this.#store.saveProjects(projects);
-      if (this.#store.saveThreads(threads)) this.#others.follow();
-      if (antigravity !== undefined) this.#others.takeLimits(id, antigravity);
+      // Nobody waits for what is written.
+      const writes = [projects.length > 0 && this.#writer.saveProjects(projects), threads.length > 0 && this.#writer.saveThreads(threads), antigravity !== undefined && this.#writer.takeLimits(id, antigravity)];
+      void Promise.all(writes).catch((error: unknown) => this.#failed(id, error));
     };
     this.#failures.set(id, onChange((text) => this.#log.bad("Workspaces", `${name} at ${address}: ${text}`)));
     void server.follow(report, (error) => this.#failed(id, error), stop.signal);
@@ -179,7 +187,7 @@ export class Workspaces {
     if (!this.#store.hasUnknownSession(id, from)) return;
     const threads = this.#store.threadsToRead(id, Math.max(from, (this.#store.oldestInterval() ?? 0) - INTERVAL));
     const read = async (): Promise<void> => {
-      for (let thread = threads.shift(); thread !== undefined; thread = threads.shift()) this.#store.saveSessions(id, thread.id, thread.run, await server.sessionsOf(thread.id));
+      for (let thread = threads.shift(); thread !== undefined; thread = threads.shift()) await this.#writer.saveSessions(id, thread.id, thread.run, await server.sessionsOf(thread.id));
     };
     await Promise.all(Array.from({ length: READERS }, read));
   }

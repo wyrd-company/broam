@@ -1,12 +1,12 @@
-import { createHash } from "node:crypto";
-import { chmodSync, mkdirSync } from "node:fs";
+import { mkdirSync } from "node:fs";
 import { join } from "node:path";
-import { DatabaseSync, type SQLInputValue, type SQLOutputValue, type StatementSync } from "node:sqlite";
+import type { SQLInputValue, SQLOutputValue } from "node:sqlite";
 
 import type { KnownProvider } from "../interface/http-api.generated.ts";
 import { summed, type Charge, type EndedPeriod, type Learned, type MeasuredPeriod } from "../pools/measure.ts";
 import type { Beginning } from "../pools/periods.ts";
 import { DAY, HOUR, type Interval, type Limit, type Reading, type Seconds, type Usage, type UsageIn } from "../pools/types.ts";
+import { Database, type Access, type Row } from "./database.ts";
 
 const SCHEMA = `
 -- An interval of measured usage that is over. One that is here is never taken again.
@@ -91,12 +91,6 @@ CREATE TABLE IF NOT EXISTS label_event (
 CREATE INDEX IF NOT EXISTS label_event_of_change ON label_event (change) WHERE change IS NOT NULL;
 CREATE TABLE IF NOT EXISTS state (name TEXT PRIMARY KEY, value INTEGER) STRICT;
 `;
-
-/** Which tables a store has. It follows from their definition, so that no change of them can be forgotten here. */
-const VERSION = createHash("sha256").update(SCHEMA).digest().readUInt32BE() >>> 1;
-
-/** A store that another version of Broam made. */
-export class OtherVersionError extends Error {}
 
 export interface HeldReset {
   readonly provider: Limit["provider"];
@@ -218,61 +212,32 @@ const HELD_BY_XOLOTL: ReadonlySet<string> = new Set(["claude", "codex"]);
 /** What stands for an account where nothing said which it was. Such use counts with the measured account when Xolotl holds none for the provider. */
 const unnamedAs = ({ provider, account }: Pick<Limit, "provider" | "account">): string => (HELD_BY_XOLOTL.has(provider) ? account : "");
 
-type Row = Record<string, SQLOutputValue>;
-
-/** The only module that knows of SQLite. One process owns the file: a second one fails to open it. */
+/** What was measured, what people set, and what T3 Code's servers have. One connection writes it, and others can read it meanwhile. */
 export class Store {
-  readonly #db: DatabaseSync;
-  readonly #statements = new Map<string, StatementSync>();
+  readonly #db: Database;
 
-  constructor(folder: string | null) {
+  constructor(folder: string | null, access: Exclude<Access, "alone"> = "write") {
     if (folder !== null) mkdirSync(folder, { recursive: true, mode: 0o700 });
-    const file = folder === null ? ":memory:" : join(folder, "broam.db");
-    this.#db = new DatabaseSync(file);
-    // The file holds the sessions of T3 Code servers.
-    if (folder !== null) chmodSync(file, 0o600);
-    this.#db.exec("PRAGMA locking_mode = EXCLUSIVE; PRAGMA foreign_keys = ON;");
-    const isNew = this.#get("SELECT count(*) AS tables FROM sqlite_schema")!["tables"] === 0;
-    if (!isNew && this.#get("PRAGMA user_version")!["user_version"] !== VERSION) {
-      this.#db.close();
-      throw new OtherVersionError(`${file} was made by another version of Broam.`);
-    }
-    this.#db.exec("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;");
-    this.transaction(() => {
-      this.#db.exec(SCHEMA);
-      this.#db.exec(`PRAGMA user_version = ${VERSION}`);
-    });
+    this.#db = new Database(folder === null ? null : join(folder, "broam.db"), SCHEMA, access);
   }
 
   close(): void {
     this.#db.close();
   }
 
-  #prepared(sql: string): StatementSync {
-    return this.#statements.getOrInsertComputed(sql, () => this.#db.prepare(sql));
-  }
   #run(sql: string, ...values: SQLInputValue[]): number {
-    return Number(this.#prepared(sql).run(...values).changes);
+    return this.#db.run(sql, ...values);
   }
   #all(sql: string, ...values: SQLInputValue[]): Row[] {
-    return this.#prepared(sql).all(...values).map((row) => ({ ...row }));
+    return this.#db.all(sql, ...values);
   }
   #get(sql: string, ...values: SQLInputValue[]): Row | undefined {
-    return this.#prepared(sql).get(...values);
+    return this.#db.get(sql, ...values);
   }
 
   /** Does all of it or nothing. */
   transaction<Result>(work: () => Result): Result {
-    if (this.#db.isTransaction) return work();
-    this.#db.exec("BEGIN IMMEDIATE");
-    try {
-      const result = work();
-      this.#db.exec("COMMIT");
-      return result;
-    } catch (error) {
-      this.#db.exec("ROLLBACK");
-      throw error;
-    }
+    return this.#db.transaction(work);
   }
 
   // What was measured. Nothing of it is kept in memory here, so that what a caller reads is what was committed.
@@ -329,7 +294,7 @@ export class Store {
     const names = new Set([account, unnamedAs({ provider, account })]);
     for (const name of names) {
       // One account at a time comes in the order of the index. SQLite would have to sort two.
-      for (const row of this.#prepared("SELECT * FROM usage WHERE provider = ? AND account = ? AND start >= ? AND start < ? ORDER BY start, rowid").iterate(provider, name, since, Math.min(until, Number.MAX_SAFE_INTEGER))) {
+      for (const row of this.#db.prepared("SELECT * FROM usage WHERE provider = ? AND account = ? AND start >= ? AND start < ? ORDER BY start, rowid").iterate(provider, name, since, Math.min(until, Number.MAX_SAFE_INTEGER))) {
         found.push({
           interval: row["start"] as number,
           account: name,
@@ -553,6 +518,12 @@ export class Store {
     this.#fillAccounts(workspace);
   }
 
+  /** The workspace that a token belongs to, and whether the token is one that was not used yet and takes the place of another. */
+  isKnown(token: string): { readonly id: string; readonly isNew: boolean } | null {
+    const found = this.#get("SELECT workspace, EXISTS (SELECT 1 FROM joining AS older WHERE older.workspace = joining.workspace AND older.number < joining.number) AS isNew FROM joining WHERE token = ?", token);
+    return found === undefined ? null : { id: found["workspace"] as string, isNew: found["isNew"] === 1 };
+  }
+
   /** The workspace that a token belongs to, and whether this is the first use of it that put what came with it in the place of what was. */
   workspaceOf(token: string, now: Seconds): { readonly id: string; readonly isNew: boolean } | null {
     return this.transaction(() => {
@@ -654,13 +625,7 @@ export class Store {
 
   /** Does something, gives what came of it, and leaves everything as it was. */
   tried<Result>(work: () => Result): Result {
-    if (this.#db.isTransaction) throw new Error("What is only tried cannot be a part of something else.");
-    this.#db.exec("BEGIN IMMEDIATE");
-    try {
-      return work();
-    } finally {
-      this.#db.exec("ROLLBACK");
-    }
+    return this.#db.tried(work);
   }
 
   change(id: string): Change | null {
@@ -739,7 +704,7 @@ export class Store {
 
   /** Everything that says what threads are for, in the order in which it happened, or only some kinds of it. */
   labelEvents<Kind extends KnownEvent["kind"]>(...kinds: readonly Kind[]): (Extract<KnownEvent, { kind: Kind }> & { readonly at: Seconds })[] {
-    return this.#prepared("SELECT at, kind, workspace, thread, part, value, whole, change FROM label_event WHERE ?1 = '[]' OR kind IN (SELECT value FROM json_each(?1)) ORDER BY number").all(JSON.stringify(kinds)).map((row) => {
+    return this.#db.prepared("SELECT at, kind, workspace, thread, part, value, whole, change FROM label_event WHERE ?1 = '[]' OR kind IN (SELECT value FROM json_each(?1)) ORDER BY number").all(JSON.stringify(kinds)).map((row) => {
       const { at, kind, workspace, thread, part, value, whole, change } = row;
       if (kind === "covered") return { at, kind, source: part, budget: value, isWhole: whole === 1, change };
       if (kind === "placed") return { at, kind, workspace, thread, place: JSON.parse(value as string) as Place };

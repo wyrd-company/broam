@@ -1,0 +1,147 @@
+import { peopleActions, type Front } from "../api/people.ts";
+import { Budgets, COVERING, isSound, Refused } from "../budgets/budgets.ts";
+import { Changes } from "../changes/changes.ts";
+import { readSecret } from "../configuration/secrets.ts";
+import type { Configuration } from "../configuration/service.ts";
+import type { Stands as Decidable } from "../decisions/decisions.ts";
+import { nextReset, Standings } from "../decisions/standing.ts";
+import type { Label, LabelRequest, PeopleActions, Refusal, SignedCall } from "../interface/http-api.generated.ts";
+import { Labels, type Covers } from "../labels/labels.ts";
+import { Pools, type Measured } from "../pools/pools.ts";
+import type { Seconds } from "../pools/types.ts";
+import type { AccountsThere } from "../sources/t3code.ts";
+import { Xolotl, type AccountNow } from "../sources/xolotl.ts";
+import { Store, type Joining, type Project, type Thread } from "../store/store.ts";
+import { purposesOf, whose } from "../workspaces/whose.ts";
+
+/** What the thread in the background is started with. */
+export interface Setup {
+  readonly configuration: Configuration;
+  /** The folder that a relative path of the key for Xolotl starts at. */
+  readonly keyFolder: string;
+}
+
+/** What a decision about a turn or a gate reads. It is all that leaves the background of what was worked out there. */
+export interface Stands extends Decidable {
+  readonly covers: Covers;
+}
+
+/**
+ * Everything that takes long: reading and adding up what was used, dividing it, and what people read and change. It is
+ * the only part of Broam that writes what was measured and set.
+ */
+export class Tasks {
+  /** The time by which a task goes, which comes with it. */
+  now: Seconds;
+  readonly #store: Store;
+  readonly #pools: Pools;
+  readonly #labels: Labels;
+  readonly #standings: Standings;
+  readonly #actions: ReturnType<typeof peopleActions>;
+  #front: Front = { workspaces: [] };
+
+  constructor({ configuration, keyFolder }: Setup, now: Seconds, stands: (stands: Stands) => void) {
+    this.now = now;
+    const time = (): Seconds => this.now;
+    const store = new Store(configuration["state-dir"]);
+    const xolotl = new Xolotl(configuration.xolotl.url, () => readSecret(configuration.xolotl.key, configuration.vault, keyFolder));
+    const budgets = new Budgets(store);
+    const labels = new Labels(store, () => budgets.now().covers, time);
+    const pools = new Pools(store, xolotl, configuration.pools, purposesOf(store, labels), time);
+    const standings = new Standings({ pools, budgets, labels, whoseOf: () => whose(store), clock: time, refreshed: () => {
+      const { workOf: _, measured: __, ...standing } = standings.now;
+      stands({ ...standing, covers: budgets.now().covers });
+    } });
+    // A stop can have come between a thread and what it is for.
+    labels.follow();
+    [this.#store, this.#pools, this.#labels, this.#standings] = [store, pools, labels, standings];
+    this.#actions = peopleActions({
+      store,
+      budgets,
+      labels,
+      standings,
+      changes: new Changes(store, {
+        isSound: () => isSound(budgets.now()),
+        follow: (change, action) => labels.follow(change, COVERING.includes(action)),
+        nextReset: () => nextReset(standings.now),
+        lastWeekEnd: () => pools.lastWeekEnd(),
+        isChangedSince: (change) => labels.history().isChangedSince(change),
+      }, time),
+      drawn: () => ({ now: this.now, corrections: configuration.pools }),
+      front: () => this.#front,
+    });
+  }
+  close(): void {
+    this.#store.close();
+  }
+
+  /** Asks Xolotl for everything since the last time. */
+  read(): Promise<readonly AccountNow[]> {
+    return this.#pools.read();
+  }
+
+  /** Works out where the pools stand, and then what every budget has of them. */
+  pass(): Pick<Measured, "accountsLeftOut"> {
+    this.#pools.pass();
+    this.#standings.refresh();
+    return { accountsLeftOut: this.#pools.latest.accountsLeftOut };
+  }
+
+  takeLimits(workspace: string, there: AccountsThere): void {
+    this.#pools.takeLimits(workspace, there);
+  }
+
+  // What comes from the T3 Code servers and the workspaces.
+
+  saveProjects(projects: readonly Project[]): void {
+    this.#store.saveProjects(projects);
+  }
+
+  /** Keeps threads, and since when each is for something else. */
+  saveThreads(threads: readonly Thread[]): void {
+    if (this.#store.saveThreads(threads)) this.#labels.follow();
+  }
+
+  saveSessions(workspace: string, thread: string, run: string, sessions: readonly string[]): void {
+    this.#store.saveSessions(workspace, thread, run, sessions);
+  }
+
+  join(joining: Joining): void {
+    this.#store.join(joining, this.now);
+  }
+
+  /** The workspace that a token belongs to. The first use of a new one puts what came with it into effect. */
+  workspaceOf(token: string): ReturnType<Store["workspaceOf"]> {
+    return this.#store.workspaceOf(token, this.now);
+  }
+
+  renewSession(number: number, previous: string, renewed: string): boolean {
+    return this.#store.renewSession(number, previous, renewed);
+  }
+
+  // What agents and people ask.
+
+  /** Changes what a thread of a workspace says it is for, and gives what it is for then. */
+  label(workspace: string, thread: string, parts: LabelRequest): Label {
+    this.#labels.say(workspace, thread, parts, { workspace });
+    this.#standings.refresh();
+    return this.#labels.labelOf(workspace, thread);
+  }
+
+  /** The actions that this version of Broam has. */
+  actions(): readonly string[] {
+    return Object.keys(this.#actions);
+  }
+
+  /** What a person's call gives, or why it is refused. `front` is what is known where the servers are followed. */
+  act(name: string, payload: unknown, call: SignedCall, address: string, front: Front): { readonly result: object } | { readonly refused: Refusal } {
+    this.#front = front;
+    try {
+      const action = this.#actions[name as keyof PeopleActions] as (payload: unknown, call: SignedCall, address: string) => object;
+      return { result: action(payload, call, address) };
+    } catch (error) {
+      if (error instanceof Refused) return { refused: error.refusal };
+      throw error;
+    }
+  }
+}

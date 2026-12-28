@@ -46,7 +46,7 @@ export class Serving {
 
   async restart(): Promise<void> {
     await this.broam?.stop();
-    this.broam = await Service.start(loadService({ arguments: ["--config", join(this.#folder, "config.yml")], environment: {}, folder: this.#folder, home: this.#folder }), { log: silent, now: () => this.clock.now, runs: false });
+    this.broam = await Service.start(loadService({ arguments: ["--config", join(this.#folder, "config.yml")], environment: {}, folder: this.#folder, home: this.#folder }), { log: silent, now: () => this.clock.now, runs: false, isApart: false });
   }
 
   /** Every week that is settled, as Broam's file has it. Broam starts again after that. */
