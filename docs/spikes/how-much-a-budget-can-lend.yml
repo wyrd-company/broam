@@ -15,7 +15,7 @@ ideas:
   - The same, times the square of that part
 environment:
   location: >-
-    A replay of several weeks of one installation's requests to two providers, hour by hour, sorted into budgets. The shares were a person's rough guess, partly right, partly even and off by up to half, drawn many times. Demand was scaled to below, around and well above a whole week, and the most that an hour can use was varied. The installation's figures are private, so this document says how the rules compare.
+    A replay of several weeks of one installation's requests to two providers, hour by hour, sorted into budgets. The shares were a person's rough guess, partly right, partly even and off by up to half, drawn many times. Demand was scaled to below, around and well above a whole week, and the most that an hour can use was varied. In each hour every budget past its share took at most what it had waiting, and the one that had borrowed least for the size of its share was served first. The installation's figures are private, so this document says how the rules compare.
   tools:
     - Python 3
 findings:
