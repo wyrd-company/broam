@@ -10,6 +10,7 @@ import { DAY, INTERVAL, MINUTE, WEEK, type Seconds } from "../src/pools/types.ts
 import { Service } from "../src/service.ts";
 import { sessionDigest } from "../src/sources/sessions.ts";
 import { Store, type SettledPeriod } from "../src/store/store.ts";
+import { TurnStore } from "../src/store/turn-store.ts";
 import { assertDefined, assertResult } from "./definition.ts";
 import { KiroshiStandIn } from "./stand-ins/kiroshi.ts";
 import { T3CodeStandIn, type StandInThread } from "./stand-ins/t3code.ts";
@@ -87,6 +88,11 @@ export class Serving {
     const periods = store.periodsOf({ provider: "claude", account: "claude-1", window });
     store.close();
     return periods;
+  }
+
+  /** What Broam keeps of turns. It has to be halted, because it has that file alone. */
+  turns(): TurnStore {
+    return new TurnStore(join(this.#folder, "data"));
   }
 
   async stop(): Promise<void> {
