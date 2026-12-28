@@ -114,7 +114,7 @@ export class GoingOn {
     store.keepWait({ ...after, state: "left" });
   }
 
-  /** Has the queue of a thread follow a run that Broam did not send. T3 Code holds it since a run was refused, and lets it follow only what a person sends. */
+  /** Has the queue of a thread follow a run that Broam did not send. T3 Code holds one that waited while it started again, and lets it follow only what a person sends. */
   async #letFollow(after: Wait): Promise<void> {
     const { workspace, thread, run } = after;
     const { store, patience } = this.#parts;

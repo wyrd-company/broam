@@ -92,7 +92,7 @@ suite("when Broam cannot tell, a turn goes ahead", { concurrency: 6 }, () => {
   }));
 
   for (const agent of GATED) {
-    test(`T3 Code resumes a thread of ${agent} before Broam does, and its queue follows all the same`, Holding.with(async (broam, desk) => {
+    for (const isRestarted of [false, true]) test(`T3 Code resumes a thread of ${agent} before Broam does${isRestarted ? ", after it started again" : ""}, and its queue follows`, Holding.with(async (broam, desk) => {
       const { box } = broam.serving;
       await broam.close();
       desk.open("first", agent);
@@ -100,19 +100,21 @@ suite("when Broam cannot tell, a turn goes ahead", { concurrency: 6 }, () => {
       const queued = desk.send("first");
       await desk.over("first", held);
       await broam.isHeld("first");
+      if (isRestarted) desk.restart("first");
       // Broam has the conversation let go, and what it sends then is lost.
       box.loses = "message";
       await broam.open();
       await until(() => !broam.isOnHold("first", agent));
       const resumed = desk.resumeItself("first");
       assert.equal((await desk.over("first", resumed)).status, "completed");
-      assert.equal(desk.run("first", queued).status, "queued");
+      // T3 Code lets it follow by itself, unless it started again meanwhile.
+      if (isRestarted) assert.equal(desk.run("first", queued).status, "queued");
       box.loses = null;
       assert.equal((await desk.over("first", queued)).status, "completed");
       await sleep(300);
-      assert.deepEqual([...desk.commands.keys()], [`broam:queue:${resumed}`], "nothing is sent for the run that was resumed");
+      assert.deepEqual([...desk.commands.keys()], isRestarted ? [`broam:queue:${resumed}`] : [], "nothing is sent for the run that was resumed");
       assert.deepEqual(desk.story("first"), ["refused", "completed", "completed"]);
-      assert.deepEqual(await broam.heldNames(), []);
+      await broam.isHeld("first", false);
     }));
 
     test(`a limit of the provider's own is no refusal of Broam's in ${agent}, right after one that was`, Holding.with(async (broam, desk) => {
@@ -135,16 +137,14 @@ suite("when Broam cannot tell, a turn goes ahead", { concurrency: 6 }, () => {
     const { box } = broam.serving;
     await broam.close();
     desk.open("needs", "antigravity");
-    const held = desk.send("needs");
-    const queued = desk.send("needs");
-    await desk.over("needs", held);
+    await desk.over("needs", desk.send("needs"));
     await broam.isHeld("needs");
     box.loses = "message";
     await broam.open();
     const tried = desk.resumeItself("needs");
     assert.equal((await desk.over("needs", tried)).status, "failed");
     box.loses = null;
-    assert.equal((await desk.over("needs", queued)).status, "completed");
+    await until(() => desk.story("needs").at(-1) === "completed");
     assert.deepEqual([...desk.commands.keys()], [`broam:message:${tried}`]);
   }));
 

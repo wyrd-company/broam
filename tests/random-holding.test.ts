@@ -74,6 +74,7 @@ async function play(random: Random, broam: Holding, desk: Desk): Promise<void> {
     "Xolotl records no refusal": () => (holds.recordsRefusals = false),
     "Xolotl does not answer": () => (serving.xolotl.isSilent = true),
     "Xolotl starts again": () => holds.age(16_000),
+    "T3 Code starts again": (id) => isIdle(id) && desk.restart(id),
     "T3 Code is slow": () => (box.delay = one(100, 700, 2300)),
     "what Broam sends is lost": () => (box.loses = one("message", "answer")),
     "all is well again": calm,

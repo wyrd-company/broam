@@ -101,6 +101,13 @@ export class Desk {
     const thread = this.#threads.get(id)!;
     return this.#add(thread, `message-${randomUUID()}`, { continues: latestExecuted(thread.runs)!.id });
   }
+  /** T3 Code starts again while a thread is idle. Every message that waits is held from then on, until a person sends something or lets the queue go on. */
+  restart(id: string): void {
+    const thread = this.#threads.get(id)!;
+    const last = latestExecuted(thread.runs);
+    this.#holdQueue(thread, last?.failure?.message ?? "T3 Code started again");
+    this.#show(id);
+  }
   /** A person lets the queue go on. */
   resumeQueue(id: string): void {
     this.#take({ type: "queue.resume", commandId: randomUUID(), threadId: id, messageId: "", text: "", creationSource: "web" });
@@ -185,12 +192,16 @@ export class Desk {
 
   #end(thread: Thread, run: Mutable<StandInRun>, failure?: NonNullable<StandInRun["failure"]>): void {
     Object.assign(run, { status: failure === undefined ? "completed" : "failed", endedAt: Date.now(), ...(failure === undefined ? {} : { failure }) });
+    // The queue waits behind a usage limit for as long as that run is the latest. An error of the provider holds it until somebody lets it go on.
     const waiting = thread.runs.filter(({ status }) => status === "queued");
-    // What a queue is held for stays, until something lets it go on.
-    if (failure !== undefined) for (const one of waiting) if (!one.isHeld) Object.assign(one, { isHeld: true, heldBy: failure.message });
-    const next = failure === undefined ? waiting.find(({ isHeld }) => !isHeld) : undefined;
+    if (failure?.class === "provider_error") this.#holdQueue(thread, failure.message);
+    const next = failure?.class === "usage_limit" ? undefined : waiting.find(({ isHeld }) => !isHeld);
     this.#show(thread.id);
     if (next !== undefined) this.#start(thread, next);
+  }
+
+  #holdQueue(thread: Thread, by: string): void {
+    for (const one of thread.runs) if (one.status === "queued" && !one.isHeld) Object.assign(one, { isHeld: true, heldBy: by });
   }
 
   /** Takes what a client sends, once for each command ID. */
