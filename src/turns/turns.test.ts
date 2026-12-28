@@ -388,6 +388,18 @@ suite("a turn", () => {
     back.resolve();
     await sleep(30);
     assert.equal(sent.length, 1);
+    // The same, when that goes while Broam reads the thread.
+    const again = Promise.withResolvers<void>();
+    [isBlocked, reading.takes, reads.length] = [false, 30, 0];
+    await turns.renew();
+    await until(() => reads.length === 2);
+    connected = again.promise;
+    await sleep(50);
+    isBlocked = true;
+    again.resolve();
+    await sleep(50);
+    assert.equal(sent.length, 1);
+    reading.takes = 0;
 
     // Somebody else goes on with it.
     isBlocked = false;

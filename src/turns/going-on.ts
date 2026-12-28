@@ -112,6 +112,8 @@ export class GoingOn {
     await server.connect(patience());
     const found = await server.read(thread, patience());
     if (found === null || found.isGone) return null;
+    // It can have gone again meanwhile, and what is sent then goes out when it is back.
+    await server.connect(patience());
     return { found, isBlocked: !isCurrent() || blockers()(workspace, thread, server.agentOf(found.model.instance), found.model.model).reasons.length > 0 };
   }
 
