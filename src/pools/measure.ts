@@ -1,6 +1,6 @@
 import { drawsOn, type Corrections } from "./limits.ts";
 import { periodsOf, type Period } from "./periods.ts";
-import { INTERVAL, MINUTE, type Interval, type Limit, type Promotion, type Reading, type Seconds, type Usage } from "./types.ts";
+import { endOf, MINUTE, type Interval, type Limit, type Promotion, type Reading, type Seconds, type Usage } from "./types.ts";
 
 /** What one session did with one model in one interval, and what that is of the pool. */
 export interface Charge {
@@ -65,7 +65,6 @@ const sum = (values: Iterable<number>): number => {
   for (const value of values) total += value;
   return total;
 };
-const endOf = (interval: Pick<Interval, "start">): Seconds => interval.start + INTERVAL;
 
 function median(values: readonly number[]): number {
   const sorted = values.toSorted((one, other) => one - other);

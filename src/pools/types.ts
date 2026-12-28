@@ -47,6 +47,7 @@ export interface Interval {
   readonly start: Seconds;
   readonly usage: readonly Usage[];
 }
+export const endOf = ({ start }: Pick<Interval, "start">): Seconds => start + INTERVAL;
 
 /** A person's statement that a provider multiplies a limit by `factor` until a time. */
 export interface Promotion {
