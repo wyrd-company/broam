@@ -183,6 +183,8 @@ export class Turns {
     if (found === null) return BEGIN;
     const { thread, present: run, last } = found;
     this.#meet(found, session);
+    // A hook that asked before its run was there can have been for one that has ended since.
+    if (last !== null && store.decided(workspace, last.id) === null) this.#join(workspace, thread.id, last, session);
     const keep = (verdict: Verdict): void => this.#keep(workspace, thread.id, run, { session, askedAt }, verdict);
     const before = run === null ? this.#joining(workspace, thread.id, session) : (store.decided(workspace, run.id) ?? this.#join(workspace, thread.id, run, session));
     /** Keeps what became of the run once the gateway has answered. T3 Code can have said meanwhile how it ended. */

@@ -683,6 +683,18 @@ suite("a turn", () => {
     assert.equal(decision("2"), "refused");
   });
 
+  test("that background work began keeps its hook's answer, however late T3 Code tells of it", async () => {
+    has("one", null, over("1"));
+    await sleep(2);
+    await ask();
+    // It begins, is refused and ends, and a person's follows once the budget is open. T3 Code's list has told of neither.
+    await sleep(2);
+    has("one", run("3"), over("2", { limit: LIMIT }));
+    isBlocked = false;
+    await ask();
+    assert.deepEqual([decision("2"), decision("3")], ["refused", "admitted"]);
+  });
+
   test("that was refused is found after a restart, also behind another one when a queue waits", async () => {
     gateway = () => new Promise(() => undefined);
     const began = Date.now();
