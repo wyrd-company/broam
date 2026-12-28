@@ -1,5 +1,6 @@
 import { Budgets, COVERING, isSound } from "../src/budgets/budgets.ts";
 import { Counting } from "../src/budgets/counting.ts";
+import { workedBefore } from "../src/budgets/waiting.ts";
 import { Changes } from "../src/changes/changes.ts";
 import { nextReset, Standings, type Going } from "../src/decisions/standing.ts";
 import { Labels } from "../src/labels/labels.ts";
@@ -22,9 +23,10 @@ export function wired(store: Store, source: Pick<Xolotl, "accounts" | "intervals
   const budgets = new Budgets(store);
   const labels = new Labels(store, () => budgets.now().covers, now);
   const purposes = purposesOf(store, labels);
-  const counting = new Counting(store, { budgets, purposes, waiting: (pool) => standings.waiting(pool) });
+  const before = workedBefore(store);
+  const counting = new Counting(store, { budgets, purposes, held: () => labels.withLabels(going().held), workedBefore: before });
   const pools = new Pools(store, source, [], purposes, counting, now);
-  const standings: Standings = new Standings({ pools, budgets, labels, store, whoseOf: () => whose(store), going, corrections: [], clock: now });
+  const standings: Standings = new Standings({ pools, budgets, labels, store, workedBefore: before, whoseOf: () => whose(store), going, corrections: [], clock: now });
   const changes = new Changes(store, { isSound: () => isSound(budgets.now()), follow: (change, action) => labels.follow(change, COVERING.includes(action)), nextReset: () => nextReset(standings.now), lastWeekEnd: () => pools.lastWeekEnd(), isChangedSince: (change) => labels.history().isChangedSince(change) }, now);
   return { store, budgets, labels, pools, standings, changes };
 }

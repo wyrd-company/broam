@@ -5,6 +5,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { until } from "../../tests/until.ts";
 import type { Decision } from "../decisions/decisions.ts";
 import type { CodingAgent, TurnAnswer, TurnRequest } from "../interface/http-api.generated.ts";
+import { sessionDigest } from "../sources/sessions.ts";
 import type { HoldStatus } from "../sources/xolotl.ts";
 import { TurnStore } from "../store/turn-store.ts";
 import { Turns, unseen } from "./turns.ts";
@@ -18,7 +19,7 @@ suite("a turn", () => {
   let store: TurnStore;
   let turns: Turns;
   let isBlocked: boolean;
-  /** What can be borrowed when the budget is on a loan, before what runs have claimed. Each is expected to use 0.5. */
+  /** What can be borrowed when the budget is on a loan, before what runs have claimed. Each is expected to use 0.75. */
   let room: number | null;
   /** What is said of a turn that something blocks. */
   let blocked: Decision;
@@ -98,7 +99,7 @@ suite("a turn", () => {
       blockers: () => (workspace, thread, agent) => {
         if (room === null || agent === null) return isBlocked && agent !== null ? blocked : OPEN;
         const others = turns.claims().filter((claim) => claim.endedAt !== null || claim.workspace !== workspace || claim.thread !== thread);
-        return others.reduce((left, { parts }) => left - parts["claude/7d"]!, room) > 0 ? { ...OPEN, loans: { "claude/7d": 0.5 } } : BLOCKED;
+        return others.reduce((left, { parts }) => left - parts["claude/7d"]!, room) > 0 ? { ...OPEN, loans: { "claude/7d": 0.75 } } : BLOCKED;
       },
       log: { good: () => undefined, bad: (_system, text) => void said.push(text), plain: () => undefined },
       now: () => Math.floor(Date.now() / 1000),
@@ -431,7 +432,7 @@ suite("a turn", () => {
   const held = async (...ids: readonly (readonly [string, string])[]): Promise<void> => {
     for (const [id, workspace] of ids) {
       has(id, null, over(`${id}-1`, { limit: LIMIT }), workspace);
-      store.decide({ workspace, thread: id, run: `${id}-1`, decision: "refused", at: 0, why: null, clearSince: null }, { workspace, thread: id, run: `${id}-1`, began: 0, state: "waiting", since: since++, reasons: [], reopens: null });
+      store.decide({ workspace, thread: id, run: `${id}-1`, decision: "refused", at: 0, why: null, clearSince: null }, { workspace, thread: id, run: `${id}-1`, began: 0, state: "waiting", since: since++, reasons: [], reopens: null, model: null });
       turns.heard(workspace, [seen(id)]);
     }
     [isBlocked, reads.length] = [false, 0];
@@ -739,7 +740,7 @@ suite("a turn", () => {
     await until(() => store.holds().some(({ state }) => state === "up"));
     // By its clock, whatever begins in the next moment began while the hold still stood.
     await sleep(300);
-    store.decide({ workspace: "box", thread: "one", run: "1", decision: "refused", at: 0, why: null, clearSince: null }, { workspace: "box", thread: "one", run: "1", began: 0, state: "waiting", since: 0, reasons: [], reopens: null });
+    store.decide({ workspace: "box", thread: "one", run: "1", decision: "refused", at: 0, why: null, clearSince: null }, { workspace: "box", thread: "one", run: "1", began: 0, state: "waiting", since: 0, reasons: [], reopens: null, model: null });
     has("one", null, over("1", { ...at(), limit: LIMIT }));
     turns.heard("box", [seen("one")]);
     isBlocked = false;
@@ -980,7 +981,7 @@ suite("a turn", () => {
     assert.deepEqual([released.length, store.wait("box", "one")], [1, null]);
   });
 
-  test("on a loan takes its room before anything else is decided, so that no two take the same", async () => {
+  test("on a loan sets aside its room before anything else is decided: the last point is for two of 0.75 that are asked for at once, and a third waits", async () => {
     has("one", run("1"));
     has("two", run("2", { conversation: "c2" }));
     has("three", run("3", { conversation: "c3" }));
@@ -993,14 +994,19 @@ suite("a turn", () => {
     gateway = async () => (await sleep(100), "held");
     await Promise.all([ask(), ask({ thread: "two", conversation: "c2" }), ask({ thread: "three", conversation: "c3" })]);
     assert.deepEqual([decision("4"), decision("2"), decision("3")], ["admitted", "admitted", "refused"]);
-    assert.deepEqual(turns.claims().map(({ thread, run: of, isRunning }) => [thread, of, isRunning]), [["one", "4", true], ["two", "2", true]]);
+    assert.deepEqual(turns.claims().map(({ thread, run: of, isRunning }) => [thread, of, isRunning]), [["one", "4", false], ["two", "2", false]], "T3 Code has not shown their runs yet");
+    turns.heard("box", [seen("one"), seen("two")]);
+    assert.deepEqual(turns.claims().map(({ isRunning }) => isRunning), [true, true]);
+    gone.add("box");
+    assert.deepEqual(turns.claims().map(({ isRunning }) => isRunning), [false, false], "nobody can say what a server does that is gone");
+    gone.clear();
 
     // What it was expected to use is free again once that is measured, and a restart changes nothing about it.
     has("two", null, over("2", { conversation: "c2" }));
     turns.heard("box", [seen("two")]);
     await turns.stop();
     turns = make();
-    assert.equal(turns.claims().length, 2);
+    assert.deepEqual(turns.claims().map(({ isRunning }) => isRunning), [false, false], "their server has not shown anything since the restart");
     through = Math.floor(Date.now() / 1000) + 600;
     assert.deepEqual(turns.claims().map(({ thread }) => thread), ["one"]);
     // It was deleted while Broam was away.
@@ -1053,18 +1059,57 @@ suite("a turn", () => {
     assert.deepEqual([reopens(), turns.held()[0]!.after.since], [{ ...later, about: true }, store.wait("box", "one")!.since]);
   });
 
+  test("that waits for a time that is an estimate says so in every text, and leaves the times that others read as they are", async () => {
+    const at = Math.floor(Date.now() / 1000) + 7200;
+    const time = `${new Date(at * 1000).toISOString().slice(0, 16).replace("T", " ")} UTC`;
+    const says = async (about: boolean): Promise<string[]> => {
+      blocked = { ...BLOCKED, reopens: { at: new Date(at * 1000).toISOString(), about } };
+      const id = String(about);
+      has("claude", run(`claude-${id}`));
+      await ask({ thread: "claude" });
+      const codex = { instance: "codex", conversation: `idle-${id}` };
+      has(`idle-${id}`, null, over(`codex-${id}`, codex));
+      turns.heard("box", [seen(`idle-${id}`)]);
+      await until(() => holds.some(({ session }) => session === sessionDigest("codex", codex.conversation)));
+      const antigravity = (rest: Partial<RunRead>): void => has("anti", run(`${JSON.stringify(rest)}-${id}`, { instance: "antigravity", ...rest }));
+      antigravity({});
+      const refused = await ask({ "coding-agent": "antigravity", thread: "anti", conversation: id });
+      antigravity({ isWake: true });
+      const paused = await ask({ "coding-agent": "antigravity", thread: "anti", conversation: `${id}-wake` });
+      const texts = [...holds.slice(-2).map(({ reason }) => reason), (refused as { refusal: string }).refusal, (paused as { note: string }).note];
+      assert.deepEqual(holds.slice(-2).map(({ reopensAt }) => reopensAt), [at, at]);
+      assert.match(texts[2]!, /^Error 429, Message: .+\. Resets in [12]h\d+m\d+s, Status: RESOURCE_EXHAUSTED$/u);
+      turns.review();
+      return texts;
+    };
+    for (const text of await says(true)) assert.ok(text.includes(`about ${time}`), text);
+    for (const text of await says(false)) assert.ok(!text.includes("about"), text);
+    // What the gateway shows of a hold that is up follows, and so does the way back.
+    const up = (): string => store.holds().find(({ hold }) => hold.session === sessionDigest("claude-code", "c"))!.hold.reason;
+    blocked = { ...BLOCKED, reopens: { at: new Date(at * 1000).toISOString(), about: true } };
+    turns.review();
+    assert.equal(up(), `Checkout has used its 40% of Claude's week. Opens about ${time}`);
+    blocked = BLOCKED;
+    turns.review();
+    assert.equal(up(), "Checkout has used its 40% of Claude's week");
+  });
+
   test("that is held counts for what is lent also after a restart, before its server has shown it", async () => {
     has("one", run("1"));
     await ask();
     has("one", null, over("1", { limit: LIMIT }));
     turns.heard("box", [seen("one")]);
-    const one = { workspace: "box", thread: "one", provider: "claude" };
-    assert.deepEqual(turns.going().held, [{ ...one, model: "claude-opus-5-6", goesOn: true }]);
+    const one = { workspace: "box", thread: "one", provider: "claude", model: "claude-opus-5-6" };
+    assert.deepEqual(turns.going().held, [{ ...one, goesOn: true }]);
     await turns.stop();
     turns = make();
-    assert.deepEqual([turns.held(), turns.going().held, unseen(store.waits())], [[], [{ ...one, model: null, goesOn: false }], [{ ...one, model: null, goesOn: false }]]);
+    assert.deepEqual([turns.held(), turns.going().held, unseen(store.waits())], [[], [{ ...one, goesOn: false }], [{ ...one, goesOn: false }]]);
     turns.heard("box", [seen("one")], true);
-    assert.deepEqual(turns.going().held, [{ ...one, model: "claude-opus-5-6", goesOn: true }]);
+    assert.deepEqual(turns.going().held, [{ ...one, goesOn: true }]);
+    // One that Broam has gone on with waits for nothing.
+    store.moveWait(store.wait("box", "one")!, { ...store.wait("box", "one")!, state: "sent" });
+    assert.deepEqual(unseen(store.waits()), []);
+    store.moveWait(store.wait("box", "one")!, { ...store.wait("box", "one")!, state: "waiting" });
     // One that was archived meanwhile is not in the list.
     await turns.stop();
     turns = make();

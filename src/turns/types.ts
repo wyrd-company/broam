@@ -133,6 +133,8 @@ export interface Waits {
   readonly since: Seconds;
   readonly reasons: readonly Blocker[];
   readonly reopens: Reopening | null;
+  /** The model that it is set to, which says what it is expected to use. */
+  readonly model: string | null;
 }
 
 /**

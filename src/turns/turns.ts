@@ -1,7 +1,8 @@
 import { setTimeout as sleep } from "node:timers/promises";
 
 import type { Decision } from "../decisions/decisions.ts";
-import type { Going, GoingClaim, Held } from "../decisions/standing.ts";
+import type { Held } from "../budgets/waiting.ts";
+import type { Going, GoingClaim } from "../decisions/standing.ts";
 import type { CodingAgent, KnownProvider, TurnAnswer, TurnRequest } from "../interface/http-api.generated.ts";
 import { onChange, type Log } from "../log.ts";
 import { WEEK, type Seconds } from "../pools/types.ts";
@@ -15,7 +16,7 @@ import { Claims } from "./claims.ts";
 import { GoingOn, idsAfter, type Waiting } from "./going-on.ts";
 import { Holds } from "./holds.ts";
 import type { Decided, Milliseconds, Run, ThreadRead, ThreadSeen, Wait, Waits } from "./types.ts";
-import { pauseNote, reasonOf, refusalOf } from "./words.ts";
+import { pauseNote, reasonOf, refusalOf, toldOf } from "./words.ts";
 
 /** How long a hook waits at most, whatever it says. */
 const HOOK_WAITS = 2000;
@@ -76,7 +77,7 @@ export interface HeldThread extends Waiting {
 }
 
 /** Threads that wait, as far as Broam wrote that down, before their server has shown them again. */
-export const unseen = (waits: readonly Wait[]): Held[] => waits.flatMap(({ workspace, thread, reasons: [first] }) => (first === undefined ? [] : [{ workspace, thread, provider: first.pool.split("/")[0] as KnownProvider, model: null, goesOn: false }]));
+export const unseen = (waits: readonly Wait[]): Held[] => waits.flatMap(({ workspace, thread, state, model, reasons: [first] }) => (first === undefined || state === "sent" ? [] : [{ workspace, thread, provider: first.pool.split("/")[0] as KnownProvider, model, goesOn: false }]));
 
 /** A decision about a turn whose run T3 Code has not shown yet. */
 type Unjoined = Omit<Decided, "run"> & { readonly waits: Waits | null; readonly session: string; readonly askedAt: Milliseconds };
@@ -230,11 +231,11 @@ export class Turns {
       if (before?.decision !== "admitted" || before.clearSince === null) keep({ decision: "admitted", why, clearSince: Date.now() });
       return BEGIN;
     };
-    const decision = blockers()(workspace, thread.id, agent, question.model ?? (run ?? found.model).model);
+    const model = question.model ?? (run ?? found.model).model;
+    const decision = blockers()(workspace, thread.id, agent, model);
     const { reasons, reopens } = decision;
-    const reason = reasonOf(reasons);
-    const reopensAt = reopens === null ? now() : Math.ceil(Date.parse(reopens.at) / 1000);
-    const pause: TurnAnswer = { action: "begin", note: pauseNote(reason, reopensAt) };
+    const told = toldOf(decision, now());
+    const pause: TurnAnswer = { action: "begin", note: pauseNote(decision) };
 
     if (before?.decision === "admitted") return admit(before.why);
     if (before?.decision === "paused" && reasons.length > 0) return pause;
@@ -250,18 +251,18 @@ export class Turns {
     if (run !== null && last !== null && this.#isOwn(run.message, last.id) && ["refused", "paused"].includes(store.decided(workspace, last.id)?.decision ?? "")) return admit(null);
 
     if (Date.now() >= until) return admit("the decision came too late");
-    const waits: Waits = { reasons, reopens, since: this.#waitsSince(workspace, thread.id) };
+    const waits: Waits = { reasons, reopens, model, since: this.#waitsSince(workspace, thread.id) };
     if (agent === "antigravity") {
       if (run === null || run.isWake) {
         // Antigravity begins a turn that its own background work began again when a hook ends it.
         keep({ decision: "paused", waits });
         return pause;
       }
-      keep({ decision: "refused", why: reason, waits });
-      return { action: "refuse", refusal: refusalOf(reason, reopensAt, now()) };
+      keep({ decision: "refused", why: told.reason, waits });
+      return { action: "refuse", refusal: refusalOf(told, now()) };
     }
     const became = await this.#holds.ask({
-      workspace, thread: thread.id, agent, session, clients: this.#clientsOf(workspace), model: question.model ?? (run ?? found.model).model, reason, reopensAt,
+      workspace, thread: thread.id, agent, session, clients: this.#clientsOf(workspace), model, ...told,
       // Codex can compact its conversation before its hook asks. Claude Code sends requests between two turns, so nothing says since when it is quiet.
       quietSince: agent === "codex" ? Math.min(askedAt, run === null ? Infinity : this.#beganOf(workspace, thread.id, run)) : null,
       waitsUntil: until,
@@ -443,7 +444,7 @@ export class Turns {
       if (run.limit === null || (decided.why !== null && !run.limit.message.includes(decided.why))) this.#settle({ ...decided, decision: "admitted", why: "it went on although it was refused" }, run.began, null);
     } else if (run.limit !== null && this.#canBeRefused(workspace, thread, agent, run)) {
       const { reasons, reopens } = blockers();
-      this.#settle({ workspace, thread, run: run.id, decision: "refused", at: this.#parts.now(), why: null, clearSince: null }, run.began, { reasons, reopens, since: this.#waitsSince(workspace, thread) });
+      this.#settle({ workspace, thread, run: run.id, decision: "refused", at: this.#parts.now(), why: null, clearSince: null }, run.began, { reasons, reopens, model: this.#seen.get(keyOf(workspace, thread))?.model.model ?? null, since: this.#waitsSince(workspace, thread) });
     }
   }
 
@@ -518,15 +519,17 @@ export class Turns {
     const known = blockers();
     for (const hold of this.#holds.all()) {
       if (!hold.isUp) continue;
-      const { reasons, reopens } = known(hold.workspace, hold.thread, hold.agent, hold.model);
+      const decision = known(hold.workspace, hold.thread, hold.agent, hold.model);
       const isGone = this.#seen.get(keyOf(hold.workspace, hold.thread))?.isGone ?? false;
-      if (reasons.length === 0 || isGone) this.#run(this.#holds.end(hold.session), "A hold does not end");
-      else this.#holds.tell(hold.session, reasonOf(reasons), Math.ceil(Date.parse(reopens!.at) / 1000));
+      if (decision.reasons.length === 0 || isGone) this.#run(this.#holds.end(hold.session), "A hold does not end");
+      else this.#holds.tell(hold.session, toldOf(decision, this.#parts.now()));
     }
     for (const { seen, after } of this.held()) {
-      const { reasons, reopens } = known(seen.workspace, seen.id, this.#agentOf(seen), seen.model.model);
+      const { model } = seen.model;
+      const { reasons, reopens } = known(seen.workspace, seen.id, this.#agentOf(seen), model);
       // When it reopens can change while the reason stays, as with a loan, whose time is an estimate.
-      if (reasons.length > 0 && (reasonOf(reasons) !== reasonOf(after.reasons) || reopens?.at !== after.reopens?.at || reopens?.about !== after.reopens?.about)) this.#parts.store.moveWait(after, { ...after, reasons, reopens });
+      const isSame = reasonOf(reasons) === reasonOf(after.reasons) && reopens?.at === after.reopens?.at && reopens?.about === after.reopens?.about && model === after.model;
+      if (reasons.length > 0 && !isSame) this.#parts.store.moveWait(after, { ...after, reasons, reopens, model });
     }
     for (const seen of this.#seen.values()) {
       this.#lookBack(seen);
@@ -554,9 +557,9 @@ export class Turns {
     return { held: [...held, ...unseen(this.#parts.store.waits().filter(({ workspace, thread }) => !this.#listed.has(workspace) && !this.#seen.has(keyOf(workspace, thread))))], claims: this.claims() };
   }
 
-  /** What runs that go on a loan have set aside, each with whether its run goes on as far as its server shows now. */
+  /** What runs that go on a loan have set aside, each with whether its run is going on. Only T3 Code can show that, so it is not so for one that Broam sent and nobody has seen, nor while its server is gone. */
   claims(): GoingClaim[] {
-    return this.#claims.live().map((claim) => ({ ...claim, isRunning: claim.endedAt === null && this.#parts.server(claim.workspace)?.isConnected === true }));
+    return this.#claims.live().map((claim) => ({ ...claim, isRunning: claim.run !== null && this.#parts.server(claim.workspace)?.isConnected === true && this.#seen.get(keyOf(claim.workspace, claim.thread))?.active === claim.run }));
   }
 
   forget(): void {
@@ -608,9 +611,9 @@ export class Turns {
     const { last } = read;
     // Its latest run can have been another coding agent's. Codex then begins a conversation, and runs its hook for that.
     if (last === null || last.conversation === null || server!.agentOf(last.instance) !== "codex") return leave(Infinity);
-    const { reasons, reopens } = this.#parts.blockers()(workspace, id, "codex", model.model);
-    if (reasons.length === 0) return;
-    const became = await this.#holds.ask({ workspace, thread: id, agent: "codex", session: sessionDigest("codex", last.conversation), clients: this.#clientsOf(workspace), model: model.model, reason: reasonOf(reasons), reopensAt: Math.ceil(Date.parse(reopens!.at) / 1000), quietSince, waitsUntil: null });
+    const decision = this.#parts.blockers()(workspace, id, "codex", model.model);
+    if (decision.reasons.length === 0) return;
+    const became = await this.#holds.ask({ workspace, thread: id, agent: "codex", session: sessionDigest("codex", last.conversation), clients: this.#clientsOf(workspace), model: model.model, ...toldOf(decision, this.#parts.now()), quietSince, waitsUntil: null });
     // A turn has begun there. It is looked at again once that one has ended, or later when T3 Code does not show it, as when it compacts a conversation by itself.
     if (became !== "held") leave(BUSY_FOR);
   }

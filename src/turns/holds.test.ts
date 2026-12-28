@@ -138,7 +138,7 @@ suite("the conversations on hold", () => {
 
   test("tell what is so now with the next set, and are there again after a restart", async () => {
     await holds.ask(asking("a"));
-    holds.tell("a", "Claude is down to its reserve, 10%", NOW / 1000 + 60);
+    holds.tell("a", { reason: "Claude is down to its reserve, 10%", reopensAt: NOW / 1000 + 60 });
     const again = new Holds(store, gateway);
     await again.send();
     assert.deepEqual(sent.at(-1)!.map(({ id, reason, reopensAt }) => [id, reason, reopensAt]), [[sent[0]![0]!.id, "Claude is down to its reserve, 10%", NOW / 1000 + 60]]);

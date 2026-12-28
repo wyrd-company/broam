@@ -52,6 +52,8 @@ export type WhoseOf = (charge: Pick<Charge, "workspace" | "session">) => { reado
 
 /** What is known of what the measured work is for. */
 export interface Purposes {
+  /** Reads whose the work was. */
+  readonly whoseOf: () => WhoseOf;
   /** Reads when what the work is for changed. */
   readonly changes: () => ChangesOf;
   /** Reads what work was for as far as was known at a time. */
@@ -326,7 +328,7 @@ export class Pools {
       };
       return { start, from, end, asOf };
     });
-    this.#counting.count(limit, weeks, recorded.through);
+    this.#counting.count(limit, weeks, recorded.through, { limits, corrections: this.#corrections });
   }
 
   /** Writes a period for good, with what its work was for as it was known when it ended, and what paid for it. */

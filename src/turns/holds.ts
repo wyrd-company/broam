@@ -3,6 +3,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import type { HoldStatus, Xolotl } from "../sources/xolotl.ts";
 import type { TurnStore } from "../store/turn-store.ts";
 import type { Hold, Milliseconds } from "./types.ts";
+import type { Told } from "./words.ts";
 
 /** How long Xolotl keeps a hold that it does not receive again. */
 const LEASE = 15_000;
@@ -83,7 +84,7 @@ export class Holds {
   }
 
   /** Changes what a conversation on hold is told. It goes out with the next set. */
-  tell(session: string, reason: string, reopensAt: number): void {
+  tell(session: string, { reason, reopensAt }: Told): void {
     const hold = this.#holds.get(session);
     if (hold?.isUp && (hold.reason !== reason || hold.reopensAt !== reopensAt)) this.#keep({ ...hold, reason, reopensAt });
   }

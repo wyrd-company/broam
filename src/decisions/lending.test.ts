@@ -2,17 +2,18 @@ import assert from "node:assert/strict";
 import { suite, test } from "node:test";
 
 import { close } from "../../tests/running.ts";
-import { asked, at, CLAUDE, divided, limit, poolOf, standing, type Around, type Used } from "../../tests/standing.ts";
+import { asked, at, CLAUDE, divided, done, limit, poolOf, standing, type Around, type Used } from "../../tests/standing.ts";
 import { MONDAY } from "../../tests/told.ts";
 import type { Budgets } from "../budgets/budgets.ts";
-import { UNASSIGNED } from "../budgets/division.ts";
+import { UNASSIGNED, withShare } from "../budgets/division.ts";
+import type { Held } from "../budgets/waiting.ts";
 import { History, type Labels } from "../labels/labels.ts";
 import { DAY, HOUR, MINUTE, WEEK, type Seconds } from "../pools/types.ts";
 import { Store } from "../store/store.ts";
 import type { Claim } from "../turns/types.ts";
 import type { Borrower } from "./borrowers.ts";
 import { behindLine, decide, furthestBehind, gateOf, openNow } from "./decisions.ts";
-import { asTimePasses, Standings, type GoingClaim, type Held, type SliceNow, type Standing } from "./standing.ts";
+import { asTimePasses, Standings, type GoingClaim, type SliceNow, type Standing } from "./standing.ts";
 
 const POOL = "claude/7d";
 /** The part of the week that has passed, as what is left of it. */
@@ -220,21 +221,51 @@ suite("who gets the turn to borrow", () => {
     assert.deepEqual(stand(89.5), ["b", null]);
   });
 
-  test("a claim shrinks by what its run is charged from the interval on in which it began", () => {
+  test("one that has no share on one of its pools gets no turn on the other either, and waits for the reset", () => {
+    const FABLE = limit("claude", "7d-fable");
+    const none = done(withShare(divided({ a: 20, b: 20 }), { kind: "budget", budget: "a" }, "claude/7d-fable", 0));
+    const pools = [poolOf(CLAUDE, { resetsIn: left(0.8), by: { a: 20, b: 21 } }), poolOf(FABLE, { resetsIn: left(0.7) })];
+    const model = "claude-fable-5-2";
+    for (const borrowers of [{}, { [POOL]: turn("a"), "claude/7d-fable": turn("a") }]) {
+      const stand = standing(none, pools, { held: [waits("a", { model }), waits("b")], borrowers });
+      assert.deepEqual([...stand.pools.values()].map((pool) => pool.lending!.borrower), ["b", null]);
+      const { reasons, reopens, loans } = decide(stand, asked("a", { model }), []);
+      assert.deepEqual([reasons.map(({ pool }) => pool), loans, reopens], [[POOL, "claude/7d-fable"], {}, { at: at(left(0.7)), about: false }]);
+    }
+    // Its own turn on the first one is still of use to work that draws on that alone.
+    assert.equal(lending(standing(none, pools, { held: [waits("a")] })).borrower, "a");
+    // Whatever says that it has the turn where it has no share, nothing is lent to it there.
+    const stand = standing(none, pools);
+    const wrong = { ...stand, pools: new Map([...stand.pools].map(([id, pool]) => [id, { ...pool, lending: { ...pool.lending!, borrower: "a", can: 5 } }])) };
+    assert.deepEqual(decide(wrong, asked("a", { model }), []).reasons.map(({ pool }) => pool), ["claude/7d-fable"]);
+  });
+
+  test("a claim shrinks only by what its own run can have been charged: from the first interval on that begins after it", () => {
     const pool = poolOf(CLAUDE, { resetsIn: left(0.5), by: { a: 30, b: 5 } });
     const charge = (interval: Seconds, percent: number, session = "a#runs"): (typeof pool.charges)[number] => ({ interval, workspace: "box", client: "box", session, model: null, work: percent, percent });
-    const now = (at: Seconds): number => {
-      const stand = standing(divided({ a: 30, b: 20 }, {}, [UNASSIGNED]), [{ ...pool, charges: [charge(MONDAY - 15 * MINUTE, 0.3), charge(MONDAY - 10 * MINUTE, 0.2), charge(MONDAY - 5 * MINUTE, 0.1), charge(MONDAY - 5 * MINUTE, 3, "b")] }], { borrowers: { [POOL]: turn("a") }, claims: [claim("a", 1, { at })] });
-      return openNow(stand.pools.get(POOL)!, stand, "a");
+    const now = (charges: typeof pool.charges, ...claims: readonly GoingClaim[]): number => {
+      const stand = standing(divided({ a: 30, b: 20 }, {}, [UNASSIGNED]), [{ ...pool, charges }], { borrowers: { [POOL]: turn("a") }, claims });
+      return 2.5 - openNow(stand.pools.get(POOL)!, stand, "a");
     };
-    close(now(MONDAY - 1), 1.6);
-    close(now(MONDAY - 6 * MINUTE), 1.8);
-    close(now(MONDAY - 11 * MINUTE), 2.1);
-    close(now(MONDAY - HOUR), 2.1);
-    // The run before it in the same thread is not measured to its end yet, and has a claim of its own.
-    const both = [claim("a", 0.4, { run: "0", at: MONDAY - HOUR, endedAt: MONDAY }), claim("a", 1, { at: MONDAY - 1 })];
-    const stand = standing(divided({ a: 30, b: 20 }, {}, [UNASSIGNED]), [{ ...pool, charges: [charge(MONDAY - 15 * MINUTE, 0.3), charge(MONDAY - 5 * MINUTE, 0.1)] }], { borrowers: { [POOL]: turn("a") }, claims: both });
-    close(openNow(stand.pools.get(POOL)!, stand, "a"), 2.5 - 0.9);
+    const charges = [charge(MONDAY - 15 * MINUTE, 0.3), charge(MONDAY - 10 * MINUTE, 0.2), charge(MONDAY - 5 * MINUTE, 0.1), charge(MONDAY - 5 * MINUTE, 3, "b")];
+    close(now(charges, claim("a", 1, { at: MONDAY - 1 })), 1);
+    close(now(charges, claim("a", 1, { at: MONDAY - 5 * MINUTE })), 1);
+    close(now(charges, claim("a", 1, { at: MONDAY - 5 * MINUTE - 1 })), 0.9);
+    close(now(charges, claim("a", 1, { at: MONDAY - 11 * MINUTE })), 0.7);
+    close(now(charges, claim("a", 1, { at: MONDAY - HOUR })), 0.4);
+    // The run before did 0.75 in the interval in which the next one of the thread began, and its own claim is not over yet.
+    close(now([charge(MONDAY - 5 * MINUTE, 0.75)], claim("a", 0.75, { run: "0", at: MONDAY - 6 * MINUTE, endedAt: MONDAY - 2 * MINUTE }), claim("a", 0.75, { at: MONDAY - 2 * MINUTE })), 0.75);
+  });
+
+  test("the last point of a loan is for two runs that need 0.75, and a third waits", () => {
+    // The pool is at 89, so 1 is left above its reserve.
+    const stand = (...claims: readonly GoingClaim[]): Standing => stands({ shares: { a: 30, b: 20 }, passed: 0.8, keeps: [UNASSIGNED], week: { by: { a: 30, b: 5 }, used: 89 }, borrowers: { [POOL]: turn("a") }, expected: new Map([[JSON.stringify([null, "claude-opus-5-6"]), 0.75]]), claims });
+    const claims = ["a#1", "a#2"].map((thread) => claim("a", 0.75, { thread }));
+    const next = (...before: readonly GoingClaim[]): unknown => {
+      const { reasons, loans } = decide(stand(...before), asked("a"), []);
+      return [reasons.map(({ kind }) => kind), loans];
+    };
+    assert.deepEqual([next(), next(claims[0]!), next(...claims)], [[[], { [POOL]: 0.75 }], [[], { [POOL]: 0.75 }], [["budget"], {}]]);
   });
 
   test("is remembered over a restart, and a preview changes nothing about it", () => {
@@ -245,7 +276,7 @@ suite("who gets the turn to borrow", () => {
       pools: { get latest() { return { at: MONDAY, through: MONDAY, pools: [poolOf(CLAUDE, { resetsIn: left(0.5), by: { a: 30 + loan, b: 5 } })], models: [], accountsLeftOut: [] }; } },
       budgets: { now: () => ({ division: divided({ a: 30, b: 20 }, {}, [UNASSIGNED]), covers: new Map() }), limitedSince: () => 0 } as unknown as Budgets,
       labels: { history: () => new History(["a", "b"].map((owner) => ({ kind: "said", workspace: "box", thread: owner, part: "owner", value: owner, at: 0 }))) } as unknown as Labels,
-      store, whoseOf: () => ({ session }) => ({ workspace: "box", thread: session }), going: () => ({ held: [], claims: [] }), corrections: [], clock: () => MONDAY,
+      store, workedBefore: () => [], whoseOf: () => ({ session }) => ({ workspace: "box", thread: session }), going: () => ({ held: [], claims: [] }), corrections: [], clock: () => MONDAY,
     });
     const open = (standings: Standings): string => gateOf(standings.now, "a", POOL).state;
     const first = make();

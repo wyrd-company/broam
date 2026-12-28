@@ -3,7 +3,7 @@ import { coursesOf, elapsed, isFirstDay, sumsOf, type BudgetOf, type Courses } f
 import type { MeasuredPeriod, PoolState } from "../pools/measure.ts";
 import { DAY } from "../pools/types.ts";
 import { inOrder, sliceOn, type Division } from "./division.ts";
-import { NEARLY } from "./payments.ts";
+import { isUsedUp, NEARLY } from "./payments.ts";
 
 // What each budget is on course for on one weekly pool, what it lends, and what the others borrowed. Every number is a
 // percentage of that pool. This is the only place that works these out: whatever is written down for an interval and
@@ -56,6 +56,9 @@ export function weigh(state: Pick<PoolState, "present" | "used"> | null, previou
   }));
   return { own, courses };
 }
+
+/** Whether a loan is what a budget needs to go on, and can be had: it has used its share, and has one. A budget without a share on a pool borrows nothing there, and waits for the reset. */
+export const mayBorrow = ({ share, ordinary }: Pick<Own, "share" | "ordinary">): boolean => share > 0 && isUsedUp({ share, ordinary });
 
 /** What every budget has borrowed, of those that did. */
 export const loansOf = (own: Weighed["own"]): Percents => new Map([...own].flatMap(([id, one]) => (borrowedOf(one) > 0 ? [[id, borrowedOf(one)]] : [])));

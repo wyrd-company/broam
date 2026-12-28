@@ -91,6 +91,16 @@ suite("whose turn it is to borrow", () => {
     assert.equal(looks.who(given, 6 * MINUTE), "stuck", "what was passed over is forgotten once somebody has used the turn");
   });
 
+  test("something that was sent and never became a run keeps the turn for five minutes after it was given, and no longer", () => {
+    const looks = new Looks();
+    const pools = [pool({ a: 0, b: 0.5 })];
+    assert.equal(looks.who({ pools, works: [work("a"), work("b")] }), "a");
+    // Broam goes on with the thread at once, so it is not held any more, and nobody ever sees its run.
+    const sent = { pools, works: [work("b")], claims: [run("a", { isRunning: false })] };
+    for (let minute = 1; minute < 5; minute++) assert.equal(looks.who(sent), "a", `minute ${minute}`);
+    assert.equal(looks.who(sent), "b", "the claim lives for five more minutes, and its room stays set aside");
+  });
+
   test("a run that ended before its budget got the turn is no use of it", () => {
     const looks = new Looks();
     const works = [work("a"), work("b")];

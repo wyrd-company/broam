@@ -13,6 +13,7 @@ import { Store, type PaidBack } from "../store/store.ts";
 import { Budgets, withLending, withNewBudget, withoutOne, withShares, type Budgeting, type There } from "./budgets.ts";
 import { Counting, withPaid, type OpenWeek } from "./counting.ts";
 import { UNASSIGNED } from "./division.ts";
+import type { HeldFor } from "./waiting.ts";
 
 const POOL = "claude/7d";
 const THERE: There = { pools: new Map([[POOL, "Claude"]]), sources: new Set() };
@@ -24,7 +25,7 @@ suite("each interval of a week is counted once", () => {
   let counting: Counting;
   /** What each owner used in each interval, and what was used from outside by then. */
   let used: { readonly interval: Seconds; readonly owner: string; readonly percent: number; readonly outside?: number }[];
-  let waiting: ReadonlyMap<string, number>;
+  let held: readonly HeldFor[];
   let now: Seconds;
   let changes: number;
   /** What an override paid. Nobody can give one yet. */
@@ -33,10 +34,10 @@ suite("each interval of a week is counted once", () => {
   let ownerAt: (session: string | null, time: Seconds) => string | null;
 
   beforeEach(() => {
-    [store, used, waiting, now, changes, overridden] = [new Store(null), [], new Map(), MONDAY, 0, []];
+    [store, used, held, now, changes, overridden] = [new Store(null), [], [], MONDAY, 0, []];
     budgets = new Budgets(store);
     ownerAt = (session) => session;
-    counting = new Counting(store, { budgets, purposes: { changes: () => () => [], asOf: (time) => ({ session }) => ({ owner: ownerAt(session, time), "work-type": null, operator: null }) }, waiting: () => waiting });
+    counting = new Counting(store, { budgets, purposes: { whoseOf: () => ({ session }) => ({ workspace: "box", thread: session }), changes: () => () => [], asOf: (time) => ({ session }) => ({ owner: ownerAt(session, time), "work-type": null, operator: null }) }, held: () => held, workedBefore: () => [] });
   });
   const change = (made: (before: Budgeting) => Parameters<Budgets["settingsFor"]>[0]): void => {
     const id = `change-${++changes}`;
@@ -53,8 +54,10 @@ suite("each interval of a week is counted once", () => {
     return { start, end: null, resetsAt: start + WEEK, from: start, to, divided: charges.reduce((sum, { percent }) => sum + percent, outside), before: 0, outside, charges, workPerPercent: 1 };
   };
   const week = (start = MONDAY, end: Seconds | null = null): OpenWeek => ({ start, from: start, end, asOf: (to) => ({ period: period(to, start), used: period(to, start).divided }) });
+  /** Threads of a budget that are held. Each is expected to use half a percent. */
+  const waits = (owner: string, count: number): HeldFor[] => Array.from({ length: count }, (_, index) => ({ workspace: "box", thread: `${owner}-${index}`, provider: "claude", model: null, goesOn: true, label: { owner: { value: owner, from: "thread" }, "work-type": { value: null, from: null }, operator: { value: null, from: null } } }));
   /** Has everything counted until a time. */
-  const count = (to: Seconds, weeks: readonly OpenWeek[] = [week()]): void => counting.count(CLAUDE, weeks, to);
+  const count = (to: Seconds, weeks: readonly OpenWeek[] = [week()]): void => counting.count(CLAUDE, weeks, to, { limits: [CLAUDE], corrections: [] });
   /** Has owners bring their use to some figures in the interval that ends at a time. */
   const use = (to: Seconds, figures: Record<string, number>, outside?: number): void => {
     for (const [owner, percent] of Object.entries(figures)) used.push({ interval: to - INTERVAL, owner, percent: percent - used.reduce((sum, one) => (one.owner === owner ? sum + one.percent : sum), 0), ...(outside === undefined ? {} : { outside }) });
@@ -147,11 +150,11 @@ suite("each interval of a week is counted once", () => {
     now = MONDAY + 48 * HOUR;
     count(now);
     assert.deepEqual(parts(), {});
-    waiting = new Map([["b", 30]]);
+    held = waits("b", 60);
     use(now + INTERVAL, { a: 24 });
     count((now += INTERVAL));
     assert.deepEqual(parts(), { [UNASSIGNED]: 1 }, "all that B has left is waited for");
-    waiting = new Map();
+    held = [];
     use(now + INTERVAL, { a: 25, [UNASSIGNED]: 45 });
     count((now += INTERVAL));
     assert.deepEqual(parts(), { [UNASSIGNED]: 1, b: 1 }, "Unassigned's pace takes it past its own share by now");

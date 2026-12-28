@@ -45,6 +45,12 @@ export class Labels {
     return (workspace, thread) => history.present({ workspace, thread });
   }
 
+  /** Some threads, each with what it is for now. */
+  withLabels<One extends { readonly workspace: string; readonly thread: string }>(threads: readonly One[]): (One & { readonly label: Label })[] {
+    const history = this.history();
+    return threads.map((one) => ({ ...one, label: history.present(one) }));
+  }
+
   /** The label of one thread, as an answer gives it. */
   labelOf(workspace: string, thread: string): Label {
     return this.present()(workspace, thread);

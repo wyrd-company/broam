@@ -1,11 +1,13 @@
 import { budgetFor, epicsOf, UNASSIGNED } from "../budgets/division.ts";
+import { mayBorrow } from "../budgets/lending.ts";
 import { isDownToReserve, isUsedUp, NEARLY } from "../budgets/payments.ts";
+import { expectedOf } from "../budgets/waiting.ts";
 import type { Blocker, BudgetId, Gate, KnownProvider, PoolId, Reopening, WorkType } from "../interface/http-api.generated.ts";
 import { elapsed } from "../pools/forecast.ts";
 import { drawsOn, nameOf, windowNameOf, type Corrections } from "../pools/limits.ts";
 import type { Limit, Seconds } from "../pools/types.ts";
 import type { Claim } from "../turns/types.ts";
-import { expectedOf, remainsOf } from "./claims.ts";
+import { remainsOf } from "./claims.ts";
 import type { PoolNow, Standing } from "./standing.ts";
 
 /** A start or a turn, by what decides whether it may go on. */
@@ -53,8 +55,8 @@ export const budgetName = ({ budgets }: Standing["division"], budget: BudgetId):
 const usedAll = (who: string, share: number, limit: Limit, more = ""): string => (share === 0 ? `${who} has no share of ${its(limit, "week")}${more}` : `${who} has used its ${tenth(share)} of ${its(limit, "week")}${more}`);
 
 /** What a budget can borrow of a pool at this moment. Only the one whose turn it is can, and what runs have claimed is gone. */
-export function openNow({ id, lending, charged }: PoolNow, standing: Pick<Stands, "claims">, budget: BudgetId, own?: Asked["thread"]): number {
-  if (lending === null || lending.borrower !== budget) return 0;
+export function openNow({ id, lending, charged, slices }: PoolNow, standing: Pick<Stands, "claims">, budget: BudgetId, own?: Asked["thread"]): number {
+  if (lending === null || lending.borrower !== budget || !mayBorrow(slices.get(budget)!)) return 0;
   const others = standing.claims.filter(({ endedAt, workspace, thread }) => endedAt !== null || workspace !== own?.workspace || thread !== own.thread);
   return Math.max(0, lending.can - others.reduce((sum, claim) => sum + remainsOf(claim, id, charged), 0));
 }
@@ -127,12 +129,13 @@ export function decide(standing: Stands, asked: Asked, corrections: Corrections)
 
 const usedUpOn = <Of extends PoolNow>(pools: readonly Of[], budget: BudgetId): Of[] => pools.filter(({ kind, slices }) => kind === "weekly" && isUsedUp(slices.get(budget)!));
 
-/** The pools on which some work waits for its budget to borrow. `null` when something else blocks it on any pool, so that a loan would change nothing. */
+/** The pools on which some work waits for its budget to borrow. `null` when it is blocked on any pool by something that no loan can change, so that a turn to borrow would be of no use to it. */
 export function loansFor(standing: Stands, { owner, "work-type": type, provider, model }: Omit<Asked, "isHeld">, corrections: Corrections): PoolId[] | null {
   const budget = budgetFor(standing.division, owner);
   const pools = drawnOn(standing, provider, model, corrections).filter(canBlock);
   const isBlocked = pools.some((pool) => blockersOn(pool, standing, budget).some(({ kind }) => kind !== "budget") || (type !== null && typeBlocker(pool, type).length > 0));
-  return isBlocked ? null : usedUpOn(pools, budget).map(({ id }) => id);
+  const usedUp = usedUpOn(pools, budget);
+  return isBlocked || !usedUp.every(({ slices }) => mayBorrow(slices.get(budget)!)) ? null : usedUp.map(({ id }) => id);
 }
 
 /**

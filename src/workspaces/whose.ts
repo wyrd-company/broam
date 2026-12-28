@@ -18,6 +18,7 @@ export function whose(store: Pick<Store, "threadSessions">): WhoseOf {
 
 /** Finds what measured use is for, by whose it is. */
 export const purposesOf = (store: Pick<Store, "threadSessions">, labels: Pick<Labels, "history">): Purposes => ({
+  whoseOf: () => whose(store),
   changes: () => {
     const [history, whoseOf] = [labels.history(), whose(store)];
     return (charge) => history.changes(whoseOf(charge));

@@ -21,7 +21,7 @@ export interface Work {
   readonly budget: BudgetId;
   readonly pools: readonly PoolId[];
 }
-/** A run that went on a loan, and may still be on it. */
+/** What a run on a loan has set aside, with whether that run is known to go on. A claim keeps its room from when it is made, and only a run that goes on keeps the turn. */
 type Used = Pick<Claim, "budget" | "parts" | "endedAt"> & { readonly isRunning: boolean };
 interface Lendable {
   readonly id: PoolId;
@@ -58,7 +58,10 @@ export function borrowersOf({ pools, works, claims, before, now }: { readonly po
     turns.set(id, used.length === 0 ? last : { ...last, usedAt: Math.max(...used) });
   }
   const has = (id: PoolId, budget: BudgetId): boolean => turns.get(id)?.budget === budget;
-  const kept = new Set([...turns].filter(([id, { budget, since, usedAt }]) => now < (usedAt ?? -Infinity) + PAUSE || (now < since + PAUSE && works.some((work) => work.budget === budget && work.pools.includes(id) && work.pools.every((one) => has(one, budget))))).map(([id]) => id));
+  /** Whether something is about to use a turn: a run that nobody has seen yet, or a thread that goes on with it. */
+  const isAboutTo = (id: PoolId, by: BudgetId): boolean =>
+    claims.some(({ budget, parts, endedAt, isRunning }) => budget === by && parts[id] !== undefined && endedAt === null && !isRunning) || works.some(({ budget, pools: needs }) => budget === by && needs.includes(id) && needs.every((one) => has(one, by)));
+  const kept = new Set([...turns].filter(([id, { budget, since, usedAt }]) => now < (usedAt ?? -Infinity) + PAUSE || (now < since + PAUSE && isAboutTo(id, budget))).map(([id]) => id));
 
   /** Those that had the turn on a pool and did not use it, with the one that has it now. */
   const passedOn = (id: PoolId): readonly BudgetId[] => {

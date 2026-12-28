@@ -1,25 +1,22 @@
 import type { Budgets } from "../budgets/budgets.ts";
 import { byBudget, NOTHING_NOTED } from "../budgets/counting.ts";
 import { budgetFor, capOn, inOrder, reserveOn, type Division } from "../budgets/division.ts";
-import { borrowedOf, canBorrow, comesBack, inProportion, lendersOf, lentOf, loansOf, shareOut, STEP, totalOf, weigh, type Percents, type Weighed } from "../budgets/lending.ts";
-import { isDownToReserve, isUsedUp, reserveLeft } from "../budgets/payments.ts";
+import { borrowedOf, canBorrow, comesBack, inProportion, lendersOf, lentOf, loansOf, mayBorrow, shareOut, STEP, totalOf, weigh, type Percents, type Weighed } from "../budgets/lending.ts";
+import { isDownToReserve, reserveLeft } from "../budgets/payments.ts";
 import { roundedParts, tenth } from "../budgets/tenths.ts";
-import type { BudgetId, Label, Percent, PoolId, Share, WorkType } from "../interface/http-api.generated.ts";
+import { expectedIn, waitingOn, type Expected, type Held, type HeldFor, type WorkedBefore } from "../budgets/waiting.ts";
+import type { BudgetId, Percent, PoolId, Share, WorkType } from "../interface/http-api.generated.ts";
 import type { History, Labels } from "../labels/labels.ts";
 import { forecastOf, lasting, type Forecast } from "../pools/forecast.ts";
-import { drawsOn, kindOf, type Corrections, type LimitKind } from "../pools/limits.ts";
+import { kindOf, type Corrections, type LimitKind } from "../pools/limits.ts";
 import type { Charge, MeasuredPeriod } from "../pools/measure.ts";
 import type { Measured, Pool, Pools, WhoseOf } from "../pools/pools.ts";
-import { endOf, intervalAt, intervalFrom, WEEK, type Limit, type Seconds } from "../pools/types.ts";
-import type { Purpose, Store, ThreadWork } from "../store/store.ts";
+import { endOf, intervalAt, intervalFrom, type Limit, type Seconds } from "../pools/types.ts";
+import type { Purpose, Store } from "../store/store.ts";
 import type { Claim } from "../turns/types.ts";
 import { borrowersOf, type Borrower, type Work as WaitingWork } from "./borrowers.ts";
-import { claimKey, expectedOf, liveClaims, remainsOf } from "./claims.ts";
+import { claimKey, isOfClaim, liveClaims, remainsOf } from "./claims.ts";
 import { loansFor } from "./decisions.ts";
-import { medianWork } from "./expected.ts";
-
-/** How far back threads say what the next one is expected to use. */
-const EXPECTED_FROM = 4 * WEEK;
 
 /** What a budget has of a weekly pool beside its epics, and what it used of that. */
 export interface SliceNow {
@@ -74,7 +71,7 @@ export interface PoolNow {
   /** `null` for a pool that is not weekly, or whose period has not begun. */
   readonly lending: Lending | null;
   /** What a run is expected to use, by its work type and model, where that is known. */
-  readonly expected: ReadonlyMap<string, number>;
+  readonly expected: Expected;
   /** What each run that claimed something was charged since. */
   readonly charged: ReadonlyMap<string, number>;
   /** What of its use is no budget's, as a page shows it. */
@@ -105,15 +102,6 @@ export interface Standing {
   readonly workOf: (charge: Work) => ReturnType<WhoseOf> & { readonly purpose: Purpose };
 }
 
-/** A thread that is held. */
-export interface Held {
-  readonly workspace: string;
-  readonly thread: string;
-  readonly provider: Limit["provider"];
-  readonly model: string | null;
-  /** Whether Broam goes on with it by itself once nothing blocks it, as far as its last look at it showed. */
-  readonly goesOn: boolean;
-}
 /** A claim with whether its run goes on, as far as its server shows that now. */
 export type GoingClaim = Claim & { readonly isRunning: boolean };
 /** What is known where turns are decided. */
@@ -130,8 +118,8 @@ export interface Known {
   readonly history: History;
   readonly whoseOf: WhoseOf;
   readonly going: Going;
-  /** What threads have worked for each type of work and model, in US dollars. */
-  readonly expected: (pool: Pool) => ReadonlyMap<string, number>;
+  /** What a run is expected to use of a pool. */
+  readonly expected: (pool: Pool) => Expected;
   readonly borrowers: ReadonlyMap<PoolId, Borrower>;
   readonly corrections: Corrections;
 }
@@ -143,7 +131,7 @@ interface Around extends Pick<Known, "division" | "expected" | "corrections" | "
   readonly claims: readonly GoingClaim[];
   readonly limits: readonly Limit[];
   /** The held threads, each with what it is for. */
-  readonly held: readonly (Held & { readonly label: Label })[];
+  readonly held: readonly HeldFor[];
 }
 /** A pool before it is settled whose turn it is to borrow there. `toLend` is what that depends on, where something can be lent at all. */
 interface Divided {
@@ -179,7 +167,7 @@ export function standingOf({ measured, history, going, borrowers, ...known }: Kn
   const pools = lendable.map(({ pool, own: all, can, claimed }) => ({
     id: pool.id,
     left: can - claimed,
-    waiting: [...all].filter(([, one]) => one.share > 0 && isUsedUp(one)).map(([budget, one]) => ({ budget, load: (borrowedOf(one) + claimedOn(pool, budget)) / one.share })),
+    waiting: [...all].filter(([, one]) => mayBorrow(one)).map(([budget, one]) => ({ budget, load: (borrowedOf(one) + claimedOn(pool, budget)) / one.share })),
   }));
   const next = borrowersOf({ pools, works, claims: own, before: borrowers, now: at });
   const lending = new Map(lendable.map(({ pool, can, ...rest }) => {
@@ -208,9 +196,8 @@ function dividedOf(pool: Pool, { division, expected, corrections, limitedSince, 
     if (type !== null) types.set(type, (types.get(type) ?? 0) + charge.percent);
   }
 
-  const workPerPercent = present?.workPerPercent ?? null;
-  const expects = new Map(workPerPercent === null ? [] : [...expected(pool)].map(([key, work]) => [key, work / workPerPercent]));
-  const { own, courses } = weigh(state, previous, budgetOf, division, id, waitingOn({ limit, expected: expects }, held, division, limits, corrections));
+  const expects = expected(pool);
+  const { own, courses } = weigh(state, previous, budgetOf, division, id, waitingOn(limit, expects, held, division, limits, corrections));
 
   // Until somebody has set a limit, nothing stops at a share, and so nothing is borrowed.
   const lenders = isLimited ? lendersOf(loansOf(own), byBudget(division, noted.parts)) : new Map<BudgetId, Percents>();
@@ -243,17 +230,6 @@ function dividedOf(pool: Pool, { division, expected, corrections, limitedSince, 
   };
 }
 
-/** What the threads that are held are expected to use of a pool, by their budget. */
-function waitingOn({ limit, expected }: Pick<PoolNow, "limit" | "expected">, held: readonly (Held & { readonly label: Label })[], division: Division, limits: readonly Limit[], corrections: Corrections): Percents {
-  const waiting = new Map<BudgetId, number>();
-  for (const { provider, model, label } of held) {
-    if (provider !== limit.provider || !drawsOn(limit, model, limits, corrections)) continue;
-    const budget = budgetFor(division, label.owner.value);
-    waiting.set(budget, (waiting.get(budget) ?? 0) + expectedOf(expected, label["work-type"].value, model));
-  }
-  return waiting;
-}
-
 /**
  * About when enough can be borrowed for a budget to open, if every budget goes on at its pace. What each leaves unused
  * then stays the same, and only the part of it that is lent grows. `null` when that is not before the reset, or when
@@ -270,7 +246,7 @@ function opensAt({ own, present, above, forecast, claimed, now }: NonNullable<Di
   return at < resetsAt && opens < resetsAt && above - more - claimed >= STEP ? opens : null;
 }
 
-/** What the runs that claimed something were charged since. */
+/** What the runs that claimed something were charged since, as far as nobody else can have used it. */
 function chargedTo(claims: readonly Claim[], charges: readonly Charge[], whoseOf: WhoseOf): ReadonlyMap<string, number> {
   const since = Math.min(...claims.map(({ at }) => intervalAt(at)));
   const own = Map.groupBy(claims, ({ workspace, thread }) => `${workspace}\n${thread}`);
@@ -278,7 +254,7 @@ function chargedTo(claims: readonly Claim[], charges: readonly Charge[], whoseOf
   for (let index = charges.length - 1; index >= 0 && charges[index]!.interval >= since; index--) {
     const { interval, percent } = charges[index]!;
     const { workspace, thread } = whoseOf(charges[index]!);
-    for (const claim of own.get(`${workspace}\n${thread}`) ?? []) if (interval >= intervalAt(claim.at)) charged.set(claimKey(claim), (charged.get(claimKey(claim)) ?? 0) + percent);
+    for (const claim of own.get(`${workspace}\n${thread}`) ?? []) if (isOfClaim(claim, interval)) charged.set(claimKey(claim), (charged.get(claimKey(claim)) ?? 0) + percent);
   }
   return charged;
 }
@@ -314,7 +290,8 @@ interface Parts {
   readonly pools: Pick<Pools, "latest">;
   readonly budgets: Budgets;
   readonly labels: Labels;
-  readonly store: Pick<Store, "workOfThreads" | "borrowers" | "keepBorrower">;
+  readonly store: Pick<Store, "borrowers" | "keepBorrower">;
+  readonly workedBefore: WorkedBefore;
   readonly whoseOf: () => WhoseOf;
   /** What is known now where turns are decided. */
   readonly going: () => Going;
@@ -355,9 +332,7 @@ export function asTimePasses<Stands extends Pick<Standing, "pools"> & Partial<Pi
 export class Standings {
   readonly #parts: Parts;
   #now: Standing;
-  /** What threads have worked, by what was measured last, because it changes with that alone. The settled weeks are read once for each that is settled. */
-  #expected: { readonly of: Measured; readonly byPool: Map<PoolId, ReadonlyMap<string, number>> } | undefined;
-  readonly #settled = new Map<PoolId, { readonly start: Seconds | null; readonly works: readonly ThreadWork[] }>();
+  #expected: { readonly of: Measured; readonly byPool: Map<PoolId, Expected> } | undefined;
   #borrowers: ReadonlyMap<PoolId, Borrower>;
 
   constructor(parts: Parts) {
@@ -390,25 +365,9 @@ export class Standings {
     return asTimePasses(standingOf({ ...known, expected: (pool) => this.#expectedOf(pool, known) }), clock());
   }
 
-  /** What the threads that are held now are expected to use of a pool, by their budget. */
-  waiting(id: PoolId): Percents {
-    const { labels, going, corrections } = this.#parts;
-    const { pools, division } = this.#now;
-    const [pool, history] = [pools.get(id), labels.history()];
-    return pool === undefined ? new Map() : waitingOn(pool, going().held.map((one) => ({ ...one, label: history.present(one) })), division, [...pools.values()].map(({ limit }) => limit), corrections);
-  }
-
-  #expectedOf(pool: Pool, { measured, history, whoseOf }: Pick<Known, "measured" | "history" | "whoseOf">): ReadonlyMap<string, number> {
+  /** What runs are expected to use changes only with what was measured. */
+  #expectedOf(pool: Pool, { measured, history, whoseOf }: Pick<Known, "measured" | "history" | "whoseOf">): Expected {
     if (this.#expected?.of !== measured) this.#expected = { of: measured, byPool: new Map() };
-    return this.#expected.byPool.getOrInsertComputed(pool.id, () => {
-      const start = pool.state?.present?.start ?? null;
-      let settled = this.#settled.get(pool.id);
-      if (settled === undefined || settled.start !== start) this.#settled.set(pool.id, (settled = { start, works: this.#parts.store.workOfThreads(pool.limit, measured.at - EXPECTED_FROM) }));
-      const present = (pool.state?.present?.charges ?? []).flatMap((charge): ThreadWork[] => {
-        const { workspace, thread } = whoseOf(charge);
-        return workspace === null || thread === null ? [] : [{ type: history.at({ workspace, thread }, charge.interval)["work-type"], model: charge.model, workspace, thread, work: charge.work, latest: charge.interval }];
-      });
-      return medianWork([...settled.works, ...present], measured.at);
-    });
+    return this.#expected.byPool.getOrInsertComputed(pool.id, () => expectedIn(pool.limit, pool.state?.present ?? null, this.#parts.workedBefore, whoseOf, (charge) => history.at(whoseOf(charge), charge.interval)["work-type"]));
   }
 }

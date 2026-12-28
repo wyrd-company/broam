@@ -4,8 +4,7 @@ import { test } from "node:test";
 import { MONDAY } from "../../tests/told.ts";
 import { DAY, HOUR, WEEK, type Seconds } from "../pools/types.ts";
 import { Store, type ThreadWork } from "../store/store.ts";
-import { expectedKey, expectedOf } from "./claims.ts";
-import { medianWork } from "./expected.ts";
+import { expectedKey, expectedOf, medianWork } from "./waiting.ts";
 
 const OPUS = "claude-opus-5-6";
 const worked = (thread: string, work: number, rest: Partial<ThreadWork> = {}): ThreadWork => ({ type: "review", model: OPUS, workspace: "box", thread, work, latest: MONDAY - 2 * DAY, ...rest });
