@@ -89,7 +89,7 @@ export type Operator = string;
 export interface ErrorAnswer {
   readonly error: {
     /** What is wrong. The list can grow. For one that you do not know, go by the status and show the message. */
-    readonly code: "invalid-request" | "unknown-token" | "unknown-start" | "unknown-provider-instance" | "launch-taken" | "model-needed" | "unknown-client-key" | "client-key-taken" | "server-unreachable" | "pairing-refused" | "xolotl-unreachable";
+    readonly code: "invalid-request" | "unknown-token" | "unknown-start" | "unknown-provider-instance" | "launch-taken" | "launch-over" | "launch-mismatch" | "model-needed" | "unknown-client-key" | "client-key-taken" | "server-unreachable" | "pairing-refused" | "xolotl-unreachable";
     /** The same in words for a person, with what to do. */
     readonly message: string;
     /** With `server-unreachable`, each address that Broam tried. */
@@ -163,7 +163,7 @@ export interface GoOn {
 }
 
 export interface StartRequest {
-  /** Your ID for this piece of work, the same each time you ask for it. It is your workspace's own, and two workspaces can use the same one. For ready work it is the launch ID, which only one workspace gets. T3 Code takes it as a `clientRequestId`. */
+  /** Your ID for this piece of work, the same each time you ask for it. It is your workspace's own, and two workspaces can use the same one. T3 Code takes it as a `clientRequestId`. */
   readonly "request-id": string;
   readonly owner: Owner;
   readonly "work-type": WorkType;
@@ -175,6 +175,8 @@ export interface StartRequest {
   readonly "for-thread"?: ThreadId;
   /** Whether an agent in `for-thread` creates the thread with T3 Code's own tool for delegates. An override of `for-thread` then covers the start too. */
   readonly delegated?: boolean;
+  /** For ready work, the `launch-id` of the event `broam.ready.released`. The work then begins only when it is admitted, and may use what was released for it. */
+  readonly "launch-id"?: string;
   /** The name of the workflow that asks, the same in every run. Broam offers the workflows that it has seen this way as ready work, with their owner and workspace. Leave it out when an agent asks. */
   readonly workflow?: string;
 }

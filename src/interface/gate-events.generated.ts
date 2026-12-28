@@ -13,13 +13,13 @@ export interface GateEvent {
   readonly gate: Gate;
 }
 
-/** Work that a person marked as ready may begin, because a pool would otherwise reset with usage left over. The workspace that has this work asks `POST /v1/starts` with `launch-id` as the request ID, the `owner`, and every model that the work may use, and begins it when it is admitted. When Broam answers that another workspace has the start, it stops. Nothing is published when the work already has threads that are held or running, because those go on. */
+/** Work that a person marked as ready may begin, because a pool would otherwise reset with usage left over. The workspace that has this work asks `POST /v1/starts` with the `launch-id`, the `owner`, the workflow when `item` is one, and every model that the work may use. It begins the work only when that is admitted. When Broam does not answer, or answers that another workspace has the launch, it begins nothing. Broam offers the work again later. Nothing is published when the work already has threads that are held or running, because those go on. */
 export interface ReadyEvent {
   readonly id: EventId;
   readonly type: "broam.ready.released";
   /** When it was released. */
   readonly at: Time;
-  /** The request ID for the start. It stays the same for every release of the item until a run that carries it has begun. */
+  /** What the start names as its `launch-id`, and the first time as its request ID too. It stays the same for every release of the item until a run of it has begun. */
   readonly "launch-id": string;
   /** The owner whose budget the work is charged to. Name it in the start. */
   readonly owner: Owner;
@@ -56,7 +56,7 @@ export type EventId = string;
 /**
  * What Broam publishes over NATS JetStream when its configuration names a server. The subject of a message is the event's `type`, its data is the event as JSON, and its header `Nats-Msg-Id` is the event's `id`. Broam creates the stream `BROAM` for the subjects `broam.>`.
  *
- * An event tells its reader to look, and is no order. It can come late, more than once and after a newer one, so read `GET /v1/gates` before you act on a gate, and ask for a start before you begin work. Doing the same twice is harmless then: a start is one start for each request ID, and a launch ID is one.
+ * An event tells its reader to look, and is no order. It can come late, more than once and after a newer one, so read `GET /v1/gates` before you act on a gate, and begin nothing that Broam has not admitted. Doing the same twice is harmless then: a start is one start for each request ID, and a launch ID belongs to one workspace.
  *
  * Ignore an event of a `type` that you do not know, and a member that you do not know. A change that would break a reader gets a `type` of its own.
  */

@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/wyrd-company/broam/blob/main/docs/specifications/gate-events.schema.v1.json",
   "title": "Broam gate events",
-  "description": "What Broam publishes over NATS JetStream when its configuration names a server. The subject of a message is the event's `type`, its data is the event as JSON, and its header `Nats-Msg-Id` is the event's `id`. Broam creates the stream `BROAM` for the subjects `broam.>`.\n\nAn event tells its reader to look, and is no order. It can come late, more than once and after a newer one, so read `GET /v1/gates` before you act on a gate, and ask for a start before you begin work. Doing the same twice is harmless then: a start is one start for each request ID, and a launch ID is one.\n\nIgnore an event of a `type` that you do not know, and a member that you do not know. A change that would break a reader gets a `type` of its own.",
+  "description": "What Broam publishes over NATS JetStream when its configuration names a server. The subject of a message is the event's `type`, its data is the event as JSON, and its header `Nats-Msg-Id` is the event's `id`. Broam creates the stream `BROAM` for the subjects `broam.>`.\n\nAn event tells its reader to look, and is no order. It can come late, more than once and after a newer one, so read `GET /v1/gates` before you act on a gate, and begin nothing that Broam has not admitted. Doing the same twice is harmless then: a start is one start for each request ID, and a launch ID belongs to one workspace.\n\nIgnore an event of a `type` that you do not know, and a member that you do not know. A change that would break a reader gets a `type` of its own.",
   "oneOf": [
     {
       "$ref": "#/$defs/GateEvent"
@@ -83,7 +83,7 @@
     },
     "ReadyEvent": {
       "type": "object",
-      "description": "Work that a person marked as ready may begin, because a pool would otherwise reset with usage left over. The workspace that has this work asks `POST /v1/starts` with `launch-id` as the request ID, the `owner`, and every model that the work may use, and begins it when it is admitted. When Broam answers that another workspace has the start, it stops. Nothing is published when the work already has threads that are held or running, because those go on.",
+      "description": "Work that a person marked as ready may begin, because a pool would otherwise reset with usage left over. The workspace that has this work asks `POST /v1/starts` with the `launch-id`, the `owner`, the workflow when `item` is one, and every model that the work may use. It begins the work only when that is admitted. When Broam does not answer, or answers that another workspace has the launch, it begins nothing. Broam offers the work again later. Nothing is published when the work already has threads that are held or running, because those go on.",
       "required": [
         "id",
         "type",
@@ -106,8 +106,8 @@
         "launch-id": {
           "type": "string",
           "minLength": 1,
-          "maxLength": 256,
-          "description": "The request ID for the start. It stays the same for every release of the item until a run that carries it has begun."
+          "maxLength": 200,
+          "description": "What the start names as its `launch-id`, and the first time as its request ID too. It stays the same for every release of the item until a run of it has begun."
         },
         "owner": {
           "description": "The owner whose budget the work is charged to. Name it in the start.",
@@ -259,6 +259,12 @@
       "minLength": 1,
       "description": "The event's ID, the same however often it is sent."
     },
+    "Time": {
+      "type": "string",
+      "format": "date-time",
+      "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d{1,9})?Z$",
+      "description": "A time in UTC, as RFC 3339 writes it."
+    },
     "Gate": {
       "type": "object",
       "description": "Whether one budget's work may start or continue on one weekly pool.",
@@ -308,26 +314,6 @@
       },
       "description": "The product or epic that work is for, as a path, such as `storefront` or `storefront/checkout-epic`. `GET /v1/gates` lists the owners that have a budget. One without a budget is fine, and nothing has to be registered. The work of an epic then counts in its product's budget, and otherwise in Unassigned."
     },
-    "PoolId": {
-      "type": "string",
-      "pattern": "^[a-z]+/\\S+$",
-      "description": "One limit of one provider, as the provider and the name of its usage window, such as `claude/7d`, `claude/7d-fable` or `antigravity/gemini-weekly`. `GET /v1/gates` and `overview` list those there are."
-    },
-    "Provider": {
-      "type": "string",
-      "enum": [
-        "claude",
-        "codex",
-        "antigravity"
-      ],
-      "description": "A provider subscription. The list can grow. Show one that you do not know by the name that comes with it."
-    },
-    "Time": {
-      "type": "string",
-      "format": "date-time",
-      "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d{1,9})?Z$",
-      "description": "A time in UTC, as RFC 3339 writes it."
-    },
     "WorkspaceRef": {
       "type": "object",
       "required": [
@@ -343,6 +329,35 @@
           "description": "The name of its T3 Code server."
         }
       }
+    },
+    "Provider": {
+      "type": "string",
+      "enum": [
+        "claude",
+        "codex",
+        "antigravity"
+      ],
+      "description": "A provider subscription. The list can grow. Show one that you do not know by the name that comes with it."
+    },
+    "PoolId": {
+      "type": "string",
+      "pattern": "^[a-z]+/\\S+$",
+      "description": "One limit of one provider, as the provider and the name of its usage window, such as `claude/7d`, `claude/7d-fable` or `antigravity/gemini-weekly`. `GET /v1/gates` and `overview` list those there are."
+    },
+    "BudgetId": {
+      "type": "string",
+      "maxLength": 201,
+      "pattern": "^[a-z0-9]+(?:[._-][a-z0-9]+)*(?:/[a-z0-9]+(?:[._-][a-z0-9]+)*)?$",
+      "description": "Which budget it is. It is the path of the budget's owner, or `unassigned`, and stays when the budget gets another name."
+    },
+    "GateState": {
+      "type": "string",
+      "enum": [
+        "open",
+        "narrowed",
+        "closed"
+      ],
+      "description": "`closed`: no automation starts, and a thread is held at its next turn. `narrowed`: one piece of automated work at a time, and people as usual. `open`: as usual."
     },
     "Blocker": {
       "type": "object",
@@ -373,21 +388,6 @@
           "$ref": "#/$defs/PoolId"
         }
       }
-    },
-    "BudgetId": {
-      "type": "string",
-      "maxLength": 201,
-      "pattern": "^[a-z0-9]+(?:[._-][a-z0-9]+)*(?:/[a-z0-9]+(?:[._-][a-z0-9]+)*)?$",
-      "description": "Which budget it is. It is the path of the budget's owner, or `unassigned`, and stays when the budget gets another name."
-    },
-    "GateState": {
-      "type": "string",
-      "enum": [
-        "open",
-        "narrowed",
-        "closed"
-      ],
-      "description": "`closed`: no automation starts, and a thread is held at its next turn. `narrowed`: one piece of automated work at a time, and people as usual. `open`: as usual."
     },
     "Reopening": {
       "type": "object",

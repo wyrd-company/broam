@@ -210,15 +210,20 @@ paths:
         2. **`admitted`:** start the work with the `model` of the answer and its three IDs. With `t3c`, that is `t3c thread start --thread-id <thread-id>` for a new thread, or `t3c thread start --thread <thread-id>` for one that the request named, each with `--provider <provider-instance> --model <model> --command-id <command-id> --message-id <message-id>`. T3 Code runs a command ID once, so a repeat after a lost answer joins the same run.
         3. **`waiting`:** ask `GET /v1/starts/{start}?wait=50` again and again until it is admitted. Waiting is a decision and not a failure. A start whose caller has not asked for ten minutes stops waiting, and asking again puts it back.
 
-        **When Broam cannot be reached, the work starts anyway:** when this first request has no answer within five seconds, twice, or when no later one has an answer for two minutes. The caller then takes the first model that it listed and IDs of its own.
+        **When Broam cannot be reached, ordinary work starts anyway:** when this first request has no answer within five seconds, twice, or when no later one has an answer for two minutes. The caller then takes the first model that it listed and IDs of its own. Ready work never does this.
 
         **Begin within ten minutes.** The usage that is set aside for an admitted start is free again when no run has begun by then. The run can still begin, and is decided like any other.
 
         **For a delegate** that an agent starts with T3 Code's own tool, send `delegated` and `for-thread`, and pass the request ID as the tool's `clientRequestId`. The answer has no IDs then, because T3 Code makes the delegate's.
 
-        **For ready work,** the request ID is the `launch-id` of the event `broam.ready.released`. The first workspace that asks with a launch ID gets the start. When it waits, wait like for any other, or stop asking: the next release of the item is announced again, with the same launch ID.
+        **For ready work,** which an event `broam.ready.released` announces, send its `launch-id` and `owner`, and its `workflow` when the item is one. **It begins only when it is admitted.** When Broam does not answer, give up, because another workspace may have the same event and nothing else keeps the two from doing the work twice. Broam offers the item again later.
 
-        **When T3 Code refuses the command for good,** such as for an ID that is taken, which `t3c` reports with the exit code 11, ask for a new start with a new request ID.
+        - The first workspace that asks with a launch ID has the launch, until a run of it has begun. Any other gets the error `launch-taken` and stops.
+        - Take the launch ID as the first request ID too, so that an event that comes twice asks for the same start.
+        - Broam admits it only when the owner, the workflow and its workspace are those of the item, and only with a model of a provider that the item may use.
+        - While it waits, wait like for any other, or stop asking. The next release is announced with the same launch ID.
+
+        **When T3 Code refuses the command for good,** such as for an ID that is taken, which `t3c` reports with the exit code 11, ask again with a new request ID. The new start takes the place of the one before, and its answer has IDs of its own. For ready work, send the same `launch-id` with it, and make the new request ID from that, such as `<launch-id>-2`. The workspace keeps the launch and what the item may use.
       requestBody:
         required: true
         content:
@@ -259,6 +264,19 @@ paths:
                   models:
                     - provider-instance: claudeAgent
                       model: claude-opus-5-6
+              ready-work:
+                summary: Ready work that an event announced
+                value:
+                  request-id: launch-41b7
+                  launch-id: launch-41b7
+                  owner: storefront
+                  work-type: review
+                  workflow: accessibility-pass
+                  models:
+                    - provider-instance: codex
+                      model: gpt-6.2-sol
+                    - provider-instance: claudeAgent
+                      model: claude-opus-5-6
               same-thread:
                 summary: More work in a thread that exists
                 value:
@@ -277,25 +295,43 @@ paths:
         '401':
           $ref: '#/components/responses/UnknownToken'
         '409':
-          description: Another workspace asked with this launch ID first and has the start. Stop.
+          description: The launch is not this workspace's to begin. Stop, and begin nothing.
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorAnswer'
-              example:
-                error:
-                  code: launch-taken
-                  message: The workspace docs-box already starts this ready work.
+              examples:
+                launch-taken:
+                  summary: Another workspace asked first
+                  value:
+                    error:
+                      code: launch-taken
+                      message: The workspace docs-box already starts this ready work.
+                launch-over:
+                  summary: Nothing waits under this launch ID, because its work has begun in another start or a person took it out
+                  value:
+                    error:
+                      code: launch-over
+                      message: This ready work has begun already, or a person took it out of the order.
         '422':
-          description: T3 Code has no provider instance of that name in this workspace.
+          description: The request names something that does not go with this workspace or with the ready work. Correct it.
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorAnswer'
-              example:
-                error:
-                  code: unknown-provider-instance
-                  message: This workspace has no provider instance "codex-2". It has claudeAgent, codex and antigravity.
+              examples:
+                unknown-provider-instance:
+                  summary: T3 Code has no provider instance of that name in this workspace
+                  value:
+                    error:
+                      code: unknown-provider-instance
+                      message: This workspace has no provider instance "codex-2". It has claudeAgent, codex and antigravity.
+                launch-mismatch:
+                  summary: The owner or the workflow is not the item's, or the item may use none of the named providers
+                  value:
+                    error:
+                      code: launch-mismatch
+                      message: This ready work may use only Claude, and the request names no model of it.
   /v1/starts/{start}:
     parameters:
       - name: start
@@ -1052,6 +1088,8 @@ components:
                 - unknown-start
                 - unknown-provider-instance
                 - launch-taken
+                - launch-over
+                - launch-mismatch
                 - model-needed
                 - unknown-client-key
                 - client-key-taken
@@ -1216,7 +1254,7 @@ components:
           type: string
           minLength: 1
           maxLength: 256
-          description: Your ID for this piece of work, the same each time you ask for it. It is your workspace's own, and two workspaces can use the same one. For ready work it is the launch ID, which only one workspace gets. T3 Code takes it as a `clientRequestId`.
+          description: Your ID for this piece of work, the same each time you ask for it. It is your workspace's own, and two workspaces can use the same one. T3 Code takes it as a `clientRequestId`.
         owner:
           $ref: '#/components/schemas/Owner'
         work-type:
@@ -1237,6 +1275,11 @@ components:
           type: boolean
           default: false
           description: Whether an agent in `for-thread` creates the thread with T3 Code's own tool for delegates. An override of `for-thread` then covers the start too.
+        launch-id:
+          type: string
+          minLength: 1
+          maxLength: 200
+          description: For ready work, the `launch-id` of the event `broam.ready.released`. The work then begins only when it is admitted, and may use what was released for it.
         workflow:
           type: string
           minLength: 1
