@@ -4,6 +4,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
+import { DatabaseSync } from "node:sqlite";
 import { loadService } from "../src/configuration/service.ts";
 import type { JoinAnswer, PeopleActions, Refusal } from "../src/interface/http-api.generated.ts";
 import { DAY, INTERVAL, MINUTE, WEEK, type Seconds } from "../src/pools/types.ts";
@@ -91,6 +92,14 @@ export class Serving {
     const periods = store.periodsOf({ provider: "claude", account: "claude-1", window });
     store.close();
     return periods;
+  }
+
+  /** How many T3 Code sessions Broam currently keeps for a workspace in `broam.db`. */
+  sessionsOf(workspace: string): number {
+    const db = new DatabaseSync(join(this.#folder, "data", "broam.db"), { readOnly: true });
+    const count = db.prepare("SELECT count(*) AS count FROM joining WHERE workspace = ?").get(workspace)!["count"] as number;
+    db.close();
+    return count;
   }
 
   /** What Broam keeps of turns. It has to be halted, because it has that file alone. */

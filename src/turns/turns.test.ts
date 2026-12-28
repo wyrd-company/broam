@@ -1347,4 +1347,25 @@ suite("a turn", () => {
     assert.match(paused.note ?? "", /^This thread has to wait/u, "paused wake keeps pause note");
     assert.deepEqual(await ask(anti), paused, "already paused wake keeps pause note");
   });
+
+  test("of a removed workspace leaves no run in progress, no held thread, no claim and no hold behind", async () => {
+    // One held thread on hold, and one running thread on a loan.
+    has("held", run("1", { conversation: "c-held" }));
+    await ask({ thread: "held", conversation: "c-held" });
+    has("held", null, over("1", { conversation: "c-held", limit: LIMIT }));
+    turns.heard("box", [seen("held")]);
+    assert.deepEqual([turns.held().length, holds.length], [1, 1]);
+
+    room = 1;
+    has("busy", run("2", { conversation: "c-busy" }));
+    turns.heard("box", [seen("held"), seen("busy")]);
+    await ask({ thread: "busy", conversation: "c-busy" });
+    assert.deepEqual([turns.runningOf("box"), turns.claims().map(({ thread }) => thread)], [["2"], ["busy"]]);
+
+    gone.add("box");
+    turns.remove("box");
+    assert.deepEqual([turns.runningOf("box"), turns.held()], [[], []]);
+    assert.deepEqual(turns.claims().map(({ endedAt, isRunning }) => [endedAt !== null, isRunning]), [[true, false]]);
+    await until(() => store.holds().length === 0);
+  });
 });
