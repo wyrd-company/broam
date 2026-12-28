@@ -66,7 +66,7 @@ export type EventId = string;
 /**
  * What Broam publishes over NATS JetStream when its configuration names a server. The subject of a message is the event's `type`, its data is the event as JSON, and its header `Nats-Msg-Id` is the event's `id`. Broam creates the stream `BROAM` for the subjects `broam.>`.
  *
- * An event tells its reader to look, and is no order. It can come late, more than once and after a newer one, so read `GET /v1/gates` before you act on a gate, and begin nothing that Broam has not admitted. Doing the same twice is harmless then: a start is one start for each request ID, and a launch ID belongs to one workspace.
+ * An event tells its reader to look, and is no order. It can come late, more than once and after a newer one, so read `GET /v1/gates` before you act on a gate, and begin nothing that Broam has not admitted. Doing the same twice is harmless then: a start is one start for each request ID, and a launch belongs to the first workspace that may begin it.
  *
  * More types can come. Ignore an event of a type that you do not know, and a member that you do not know. A change that would break a reader gets a type of its own.
  */

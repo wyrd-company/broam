@@ -218,9 +218,10 @@ paths:
 
         **For ready work,** which an event `broam.ready.released` announces, send its `launch-id` and `owner`, and its `workflow` when the item is one. **It begins only when it is admitted.** When Broam does not answer, give up, because another workspace may have the same event and nothing else keeps the two from doing the work twice. Broam offers the item again later.
 
-        - The first workspace that asks with a launch ID has the launch, until a run of it has begun. Any other gets the error `launch-taken` and stops.
+        - Only a workspace that has the work asks. For a workflow, that is the one that the event names.
+        - Broam first checks the request against the item: the owner, the workflow and its workspace when the item is a workflow, and that a named model is of a provider that the item may use when a person named those. One that does not pass gets the error `launch-mismatch`. A request that is refused, for this or anything else, takes nothing, so the launch stays free for the workspace that has the work.
+        - The first workspace whose request passes has the launch, admitted or waiting, until a run of it has begun. Any other gets the error `launch-taken` and stops.
         - Take the launch ID as the first request ID too, so that an event that comes twice asks for the same start.
-        - Broam admits it only when the owner, the workflow and its workspace are those of the item, and only with a model of a provider that the item may use.
         - While it waits, wait like for any other, or stop asking. The next release is announced with the same launch ID.
 
         **When T3 Code refuses the command for good,** such as for an ID that is taken, which `t3c` reports with the exit code 11, ask again with a new request ID. The new start takes the place of the one before, and its answer has IDs of its own. For ready work, send the same `launch-id` with it, and make the new request ID from that, such as `<launch-id>-2`. The workspace keeps the launch and what the item may use.
@@ -302,7 +303,7 @@ paths:
                 $ref: '#/components/schemas/ErrorAnswer'
               examples:
                 launch-taken:
-                  summary: Another workspace asked first
+                  summary: Another workspace that may begin it asked first
                   value:
                     error:
                       code: launch-taken
@@ -327,7 +328,7 @@ paths:
                       code: unknown-provider-instance
                       message: This workspace has no provider instance "codex-2". It has claudeAgent, codex and antigravity.
                 launch-mismatch:
-                  summary: The owner or the workflow is not the item's, or the item may use none of the named providers
+                  summary: The owner, the workflow or the workspace is not the item's, or the item may use none of the named providers. The launch is not taken by this
                   value:
                     error:
                       code: launch-mismatch
