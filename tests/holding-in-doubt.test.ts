@@ -24,7 +24,7 @@ suite("when Broam cannot tell, a turn goes ahead", { concurrency: 6 }, () => {
       const run = desk.send("late", { requests: [20, 20], tool: 1200 });
       await until(() => desk.run("late", run).hasWorked === true);
       const waited = Date.now() - began;
-      assert.ok(waited > 1900 && waited < 4000, `the hook waited ${waited} ms`);
+      assert.ok(waited > 1400 && waited < 4000, `the hook waited ${waited} ms`);
       [box.delay, xolotl.holds.delay] = [0, 0];
       // Something reports back to the turn, and its hook asks again.
       await desk.steer("late");
@@ -54,6 +54,135 @@ suite("when Broam cannot tell, a turn goes ahead", { concurrency: 6 }, () => {
       assert.deepEqual(await broam.heldNames(), []);
     }));
   }
+
+  test("a hold of Claude Code that the gateway takes up after the hook went is taken off before the turn's next request", Holding.with(async (broam, desk) => {
+    const { holds } = broam.serving.xolotl;
+    await broam.close();
+    desk.open("late", "claude-code");
+    // The hook has a second left. The gateway answers after that, by a clock that is behind.
+    [desk.startsFor, holds.delay, holds.behind] = [1000, 1500, 5000];
+    const run = desk.send("late", { requests: [20, 20], tool: 2500 });
+    await until(() => holds.held.length > 0);
+    assert.equal(desk.run("late", run).hasWorked, true, "its first request was through by then");
+    [desk.startsFor, holds.delay] = [0, 0];
+    assert.equal((await desk.over("late", run)).status, "completed");
+    assert.deepEqual(holds.held, []);
+    assert.deepEqual(await broam.heldNames(), []);
+    assert.ok(broam.serving.said.some((text) => text.includes("went ahead: Xolotl did not take up its hold in time")), broam.serving.said.join("\n"));
+  }));
+
+  test("a budget that closes while Xolotl lets a conversation go keeps its thread held", Holding.with(async (broam, desk) => {
+    const { holds } = broam.serving.xolotl;
+    await broam.close();
+    desk.open("waits", "codex");
+    await desk.over("waits", desk.send("waits"));
+    await broam.isHeld("waits");
+    holds.delay = 700;
+    await broam.open();
+    await until(() => holds.sets.length > 0);
+    await sleep(200);
+    await broam.close();
+    holds.delay = 0;
+    await until(() => broam.isOnHold("waits", "codex"), 12_000);
+    await sleep(500);
+    assert.deepEqual([desk.story("waits"), desk.dispatched], [["refused"], []]);
+    assert.deepEqual(await broam.heldNames(), ["waits"]);
+    await broam.open();
+    await until(() => desk.story("waits").join() === "refused,completed");
+  }));
+
+  for (const agent of GATED) {
+    for (const isRestarted of [false, true]) test(`T3 Code resumes a thread of ${agent} before Broam does${isRestarted ? ", after it started again" : ""}, and its queue follows`, Holding.with(async (broam, desk) => {
+      const { box } = broam.serving;
+      await broam.close();
+      desk.open("first", agent);
+      const held = desk.send("first");
+      const queued = desk.send("first");
+      await desk.over("first", held);
+      await broam.isHeld("first");
+      if (isRestarted) desk.restart("first");
+      // Broam has the conversation let go, and what it sends then is lost.
+      box.loses = "message";
+      await broam.open();
+      await until(() => !broam.isOnHold("first", agent));
+      const resumed = desk.resumeItself("first");
+      assert.equal((await desk.over("first", resumed)).status, "completed");
+      // T3 Code lets it follow by itself, unless it started again meanwhile.
+      if (isRestarted) assert.equal(desk.run("first", queued).status, "queued");
+      box.loses = null;
+      assert.equal((await desk.over("first", queued)).status, "completed");
+      await sleep(300);
+      assert.deepEqual([...desk.commands.keys()], isRestarted ? [`broam:queue:${resumed}`] : [], "nothing is sent for the run that was resumed");
+      assert.deepEqual(desk.story("first"), ["refused", "completed", "completed"]);
+      await broam.isHeld("first", false);
+    }));
+
+    test(`a limit of the provider's own is no refusal of Broam's in ${agent}, right after one that was`, Holding.with(async (broam, desk) => {
+      await broam.close();
+      desk.open("both", agent);
+      const held = desk.send("both");
+      const queued = desk.send("both", { isLimited: true });
+      await desk.over("both", held);
+      await broam.isHeld("both");
+      await broam.open();
+      assert.equal((await desk.over("both", queued)).failure?.class, "usage_limit");
+      await sleep(6000);
+      assert.deepEqual(desk.story("both"), ["refused", "completed", "refused"]);
+      assert.deepEqual([...desk.commands.keys()], [`broam:resume:${held}`]);
+      assert.deepEqual(await broam.heldNames(), []);
+    }));
+  }
+
+  test("T3 Code tries to resume an Antigravity thread, which needs a message, and Broam still goes on with it", Holding.with(async (broam, desk) => {
+    const { box } = broam.serving;
+    await broam.close();
+    desk.open("needs", "antigravity");
+    await desk.over("needs", desk.send("needs"));
+    await broam.isHeld("needs");
+    box.loses = "message";
+    await broam.open();
+    const tried = desk.resumeItself("needs");
+    assert.equal((await desk.over("needs", tried)).status, "failed");
+    box.loses = null;
+    await until(() => desk.story("needs").at(-1) === "completed");
+    assert.deepEqual([...desk.commands.keys()], [`broam:message:${tried}`]);
+  }));
+
+  test("a turn that is let through in doubt while its conversation is still on hold is Broam's refusal, also without a record of it", Holding.with(async (broam, desk) => {
+    const { box, xolotl } = broam.serving;
+    await broam.close();
+    desk.open("doubt", "claude-code");
+    await desk.over("doubt", desk.send("doubt"));
+    await broam.isHeld("doubt");
+    xolotl.holds.recordsRefusals = false;
+    box.delay = 2300;
+    const run = desk.send("doubt");
+    assert.equal((await desk.over("doubt", run)).failure?.class, "usage_limit");
+    box.delay = 0;
+    await broam.isHeld("doubt");
+    await broam.open();
+    await until(() => desk.story("doubt").join() === "refused,refused,completed");
+    assert.deepEqual([...desk.commands.keys()], [`broam:resume:${run}`]);
+  }));
+
+  test("Broam ends after Xolotl had a hold and before it knows that, and is away for longer than the hold", Holding.with(async (broam, desk) => {
+    const { holds } = broam.serving.xolotl;
+    await broam.close();
+    desk.open("lost", "claude-code");
+    holds.answersAfter = 4000;
+    const run = desk.send("lost");
+    await until(() => holds.held.length > 0);
+    await broam.serving.halt();
+    assert.equal((await desk.over("lost", run)).failure?.class, "usage_limit");
+    // Sixteen seconds go by for the gateway.
+    holds.age(16_000);
+    [holds.answersAfter, holds.behind] = [0, -16_000];
+    await broam.serving.restart();
+    await broam.isHeld("lost");
+    await broam.open();
+    await until(() => desk.story("lost").join() === "refused,completed");
+    assert.deepEqual([...desk.commands.keys()], [`broam:resume:${run}`]);
+  }));
 
   test("Broam stops, and everything that it held is free 15 seconds later", Holding.with(async (broam, desk) => {
     const { xolotl } = broam.serving;
@@ -167,7 +296,7 @@ suite("when Broam cannot tell, a turn goes ahead", { concurrency: 6 }, () => {
     desk.open("new", "codex");
     const run = desk.send("new");
     assert.equal((await desk.over("new", run)).failure?.class, "usage_limit");
-    const fork = { "coding-agent": "codex", conversation: randomUUID(), model: "gpt-6.2-sol", "waits-until": new Date(Date.now() + 2000).toISOString() };
+    const fork = { "coding-agent": "codex", conversation: randomUUID(), model: "gpt-6.2-sol", "waits-for": 2000 };
     const began = Date.now();
     assert.deepEqual(await broam.serving.automation("POST", "/v1/turns", fork), { action: "begin" });
     assert.ok(Date.now() - began < 1000);

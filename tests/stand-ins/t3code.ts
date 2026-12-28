@@ -40,8 +40,9 @@ export interface StandInRun {
   readonly isWake?: boolean;
   /** The run that it continues without a message. */
   readonly continues?: string;
-  /** Whether it waits in the queue behind a run that failed. */
+  /** Whether it waits in the queue behind a run that failed, and what that failed with. */
   readonly isHeld?: boolean;
+  readonly heldBy?: string;
   /** Whether its coding agent has done something. */
   readonly hasWorked?: boolean;
   readonly failure?: { readonly class: string; readonly message: string; readonly resetsAt: number | null };
@@ -49,6 +50,7 @@ export interface StandInRun {
 
 /** What a client sends to go on with a thread. */
 export interface Dispatched {
+  readonly type: "message.dispatch" | "queue.resume";
   readonly commandId: string;
   readonly threadId: string;
   readonly messageId: string;
@@ -221,7 +223,7 @@ export class T3CodeStandIn {
         if (this.loses === "message") return client.terminate();
         const refused = this.onDispatch(payload);
         if (this.loses === "answer") return client.terminate();
-        const failure = { _tag: "OrchestrationV2DispatchCommandError", commandId: payload.commandId, commandType: "message.dispatch", message: refused, detail: refused };
+        const failure = { _tag: "OrchestrationV2DispatchCommandError", commandId: payload.commandId, commandType: payload.type, message: refused, detail: refused };
         send({ _tag: "Exit", requestId: id, exit: refused === null ? { _tag: "Success", value: { sequence: ++this.#sequence } } : { _tag: "Failure", cause: [{ _tag: "Fail", error: failure }] } });
         continue;
       } else {

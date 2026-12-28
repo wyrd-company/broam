@@ -41,7 +41,7 @@ test("a provider instance shows whether its latest turn asked", Holding.with(asy
   await turn("claude-code");
   await are("not-asking 2", "holding", "holding");
   const [claude] = (await serving.person("overview", {})).workspaces[0]!["coding-agents"];
-  assert.equal(Date.parse(claude!.since!), Math.floor(startedAt! / 1000) * 1000);
+  assert.ok(Math.abs(Date.parse(claude!.since!) - startedAt!) <= 2000);
 
   // What began while Broam was away changes nothing either.
   desk.asksElsewhere.set("codex", null);
@@ -56,7 +56,7 @@ test("a provider instance shows whether its latest turn asked", Holding.with(asy
   await are("holding", "not-asking 1", "holding");
 
   // After another setup it is not known yet.
-  await serving.automation("POST", "/v1/turns", { "coding-agent": "codex", conversation: "broam-hook-setup", "waits-until": new Date().toISOString(), trial: true });
+  await serving.automation("POST", "/v1/turns", { "coding-agent": "codex", conversation: "broam-hook-setup", "waits-for": 2000, trial: true });
   await are("waiting", "waiting", "waiting");
 
   // A turn that is refused has asked, and going on with it says nothing.

@@ -15,16 +15,16 @@ const present = <Members extends object>(members: Members): { [Name in keyof Mem
 
 /**
  * What to ask Broam: the IDs that the coding agent gave its hook, and nothing else of it, so that a prompt never leaves
- * the machine. It is `null` when there is nothing to ask, as before a later request of an Antigravity turn.
+ * the machine. How long the hook still waits is added when it is sent. It is `null` when there is nothing to ask, as
+ * before a later request of an Antigravity turn.
  */
-export function questionOf(moment: Moment, agent: CodingAgent, input: Input, environment: Readonly<Record<string, string | undefined>>, until: number): TurnRequest | TurnEndRequest | null {
+export function questionOf(moment: Moment, agent: CodingAgent, input: Input, environment: Readonly<Record<string, string | undefined>>): Omit<TurnRequest | TurnEndRequest, "waits-for"> | null {
   const isAntigravity = agent === "antigravity";
   const conversation = textIn(input, isAntigravity ? "conversationId" : "session_id");
   if (conversation === undefined || (isAntigravity && input["invocationNum"] !== 0)) return null;
   return {
     "coding-agent": agent,
     conversation,
-    "waits-until": new Date(until).toISOString(),
     ...present({
       "root-conversation": isAntigravity ? textIn(input, "rootConversationId") : undefined,
       // One Codex process serves every thread, so what its environment says is not about this one.

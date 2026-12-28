@@ -9,18 +9,20 @@ const LEASE = 15_000;
 /** How soon a hook's hold is sent again after a failure, while the hook still waits. */
 const AGAIN = 200;
 
-type Kept = Pick<TurnStore, "holds" | "keepHold" | "dropHold" | "lastRefusal" | "addRefusals">;
+type Kept = Pick<TurnStore, "holds" | "keepHold" | "endHold" | "lastRefusal" | "addRefusals">;
+type Asked = Omit<Hold, "id" | "told" | "askedAt" | "isUp">;
 
 /** The conversations on hold in the gateway. Broam sends it the whole set, one request at a time, so that what Xolotl has is always what was sent last. */
 export class Holds {
   readonly #store: Kept;
   readonly #xolotl: Pick<Xolotl, "hold">;
   readonly #refused: (refusals: readonly Refusal[]) => void;
-  readonly #holds: Map<string, Hold>;
+  /** The holds that Broam wants, by the conversation. */
+  readonly #holds = new Map<string, Hold>();
   /** Who waits to hear what became of a hold, by the conversation. */
   readonly #asking = new Map<string, { readonly id: string; readonly settle: (status: HoldStatus) => void }>();
-  /** Until when a hold that Broam ended can still stand in the gateway, by the conversation. */
-  readonly #ending = new Map<string, Milliseconds>();
+  /** The holds that Broam ended and that can still stand in the gateway, each with until when. */
+  readonly #ending = new Map<string, { readonly hold: Hold; readonly until: Milliseconds }>();
   /** The request that is under way, and the one that comes after it. */
   #now: Promise<void> = Promise.resolve();
   #next: Promise<void> | undefined;
@@ -31,33 +33,43 @@ export class Holds {
     this.#store = store;
     this.#xolotl = xolotl;
     this.#refused = refused;
-    this.#holds = new Map(store.holds().map((hold) => [hold.session, hold]));
+    for (const { hold, state } of store.holds()) {
+      if (state === "up") this.#holds.set(hold.session, hold);
+      // The hook of one that was only asked for is gone, and its turn can have begun.
+      else this.#end(hold, Date.now());
+    }
   }
 
+  /** Sends nothing more, and leaves nobody waiting. */
   stop(): void {
     this.#isStopped = true;
+    for (const { settle } of this.#asking.values()) settle("late");
   }
 
   all(): Hold[] {
     return [...this.#holds.values()];
   }
 
-  of(session: string): Hold | undefined {
-    return this.#holds.get(session);
+  /** Whether the gateway can have a hold for a thread, so that it could refuse what the thread does. */
+  has(workspace: string, thread: string): boolean {
+    const isIts = (hold: Hold): boolean => hold.workspace === workspace && hold.thread === thread;
+    return this.all().some(isIts) || [...this.#ending.values()].some(({ hold, until }) => isIts(hold) && until > Date.now());
   }
 
   /**
    * Asks the gateway to hold a conversation, and says what became of it. While the hook that asks for it waits, a
    * request that fails is sent again. After that the next set still names it, so that Broam learns whether it stands.
    */
-  async ask(hold: Omit<Hold, "id" | "askedAt" | "isUp">): Promise<HoldStatus> {
+  async ask(hold: Asked): Promise<HoldStatus> {
+    if (this.#isStopped) return "late";
     const before = this.#holds.get(hold.session);
     // A conversation that is on hold keeps its hold. An ID that Xolotl has rejected is never sent again.
-    const asked: Hold = { ...hold, id: before?.isUp ? before.id : crypto.randomUUID(), askedAt: Date.now(), isUp: false };
+    const [id, told] = before?.isUp ? [before.id, before.told] : [crypto.randomUUID(), []];
+    if (before !== undefined && before.id !== id) this.#end(before, this.#sentAt);
+    const asked: Hold = { ...hold, id, told: [...new Set([...told, hold.reopensAt])], askedAt: Date.now(), isUp: false };
     const { promise, resolve } = Promise.withResolvers<HoldStatus>();
     this.#asking.get(hold.session)?.settle("late");
-    this.#ending.delete(hold.session);
-    this.#asking.set(hold.session, { id: asked.id, settle: resolve });
+    this.#asking.set(hold.session, { id, settle: resolve });
     this.#keep(asked);
     void this.#insist(asked);
     return promise;
@@ -74,18 +86,17 @@ export class Holds {
   /** Changes what a conversation on hold is told. It goes out with the next set. */
   tell(session: string, reason: string, reopensAt: number): void {
     const hold = this.#holds.get(session);
-    if (hold?.isUp && (hold.reason !== reason || hold.reopensAt !== reopensAt)) this.#keep({ ...hold, reason, reopensAt });
+    if (hold?.isUp && (hold.reason !== reason || hold.reopensAt !== reopensAt)) this.#keep({ ...hold, reason, reopensAt, told: [...new Set([...hold.told, reopensAt])] });
   }
 
   /** Ends a conversation's hold, and says whether the gateway lets it go on by now. */
   async end(session: string): Promise<boolean> {
-    if (this.#holds.has(session)) {
-      this.#ending.set(session, this.#sentAt + LEASE);
-      this.#drop(session, "late");
-    }
-    if (!this.#ending.has(session)) return true;
+    const hold = this.#holds.get(session);
+    if (hold !== undefined) this.#drop(hold, "late");
+    const isEnding = (): boolean => [...this.#ending.values()].some(({ hold: { session: of }, until }) => of === session && until > Date.now());
+    if (!isEnding()) return !this.#holds.has(session);
     await this.send().catch(() => undefined);
-    return (this.#ending.get(session) ?? 0) <= Date.now();
+    return !isEnding() && !this.#holds.has(session);
   }
 
   /** Sends the whole set. Whoever asks while a request is under way waits for the one that comes after it. */
@@ -102,40 +113,57 @@ export class Holds {
   async #send(): Promise<void> {
     if (this.#isStopped) return;
     const sent = this.all();
+    const ended = [...this.#ending.keys()];
     this.#sentAt = Date.now();
     const { settled, refusals } = await this.#xolotl.hold(sent, this.#store.lastRefusal());
     if (this.#isStopped) return;
-    for (const session of this.#ending.keys()) if (!sent.some((hold) => hold.session === session)) this.#ending.delete(session);
+    // What a hold refused is known before anything goes on because it is gone.
+    if (refusals.length > 0) {
+      this.#store.addRefusals(refusals);
+      this.#refused(refusals);
+    }
+    for (const id of ended) {
+      this.#ending.delete(id);
+      this.#store.endHold(id, Date.now());
+    }
+    let isTooLate = false;
     for (const one of sent) {
       const { id, session } = one;
       const hold = this.#holds.get(session);
       // Another hold can have taken its place meanwhile, or none.
       if (hold?.id !== id) continue;
       const status = settled.get(id) ?? "late";
-      if (status !== "held") {
+      if (status === "held" && !hold.isUp && hold === one && hold.waitsUntil !== null && Date.now() >= hold.waitsUntil) {
+        // Its hook can have let the turn go before the gateway took it up, and it would stop the turn halfway.
+        isTooLate = true;
+        this.#drop(hold, "late");
+      } else if (status !== "held") {
         // What was asked for since is still to be answered.
-        if (hold === one) this.#drop(session, status);
+        if (hold === one) this.#drop(hold, status);
       } else if (!hold.isUp) {
         // The hook has done its part. A hold of Codex goes on by its quiet time, which also tells a new turn from an old one should it lapse.
         this.#keep({ ...hold, isUp: true, waitsUntil: hold.quietSince === null ? hold.waitsUntil : null });
         this.#settle(session, id, status);
       }
     }
-    if (refusals.length === 0) return;
-    this.#store.addRefusals(refusals);
-    this.#refused(refusals);
+    if (isTooLate) void this.send().catch(() => undefined);
   }
 
   #keep(hold: Hold): void {
     this.#holds.set(hold.session, hold);
-    this.#store.keepHold(hold, Date.now());
+    this.#store.keepHold(hold);
   }
 
-  #drop(session: string, status: HoldStatus): void {
-    const id = this.#holds.get(session)?.id;
-    this.#holds.delete(session);
-    this.#store.dropHold(session, Date.now());
-    if (id !== undefined) this.#settle(session, id, status);
+  #drop(hold: Hold, status: HoldStatus): void {
+    this.#holds.delete(hold.session);
+    this.#end(hold, this.#sentAt);
+    this.#settle(hold.session, hold.id, status);
+  }
+
+  /** Leaves a hold out from the next set on. The gateway is known to be without it once it has answered that. */
+  #end(hold: Hold, sentAt: Milliseconds): void {
+    this.#ending.set(hold.id, { hold, until: sentAt + LEASE });
+    this.#store.endHold(hold.id, null);
   }
 
   #settle(session: string, id: string, status: HoldStatus): void {

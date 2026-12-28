@@ -86,11 +86,12 @@ export function api({ workspaces, kiroshi, turns, actions, act: perform, gates, 
   });
 
   app.post("/v1/turns", async (context) => {
+    const arrived = Date.now();
     const workspace = await workspaceOf(context);
     if (workspace === null) return unknownToken(context);
     const request = turnRequest.safeParse(await bodyOf(context));
     if (!request.success) return failure(context, 400, "invalid-request", firstProblem(request.error));
-    return context.json(await turns.begin(workspace, request.data));
+    return context.json(await turns.begin(workspace, request.data, arrived));
   });
 
   app.post("/v1/turn-ends", async (context) => {

@@ -8,7 +8,7 @@ import type { CodingAgent, TurnAnswer, TurnRequest } from "../interface/http-api
 import type { HoldStatus } from "../sources/xolotl.ts";
 import { TurnStore } from "../store/turn-store.ts";
 import { Turns } from "./turns.ts";
-import type { GoOn, Hold, RunRead, ThreadRead, ThreadSeen } from "./types.ts";
+import type { GoOn, Hold, Refusal, RunRead, ThreadRead, ThreadSeen } from "./types.ts";
 
 const AGENTS: Record<string, CodingAgent> = { claudeAgent: "claude-code", codex: "codex", antigravity: "antigravity" };
 const BLOCKED: Decision = { reasons: [{ kind: "budget", text: "Checkout has used its 40% of Claude's week", pool: "claude/7d" }], reopens: { at: new Date(Date.now() + 3_600_000).toISOString(), about: false } };
@@ -26,27 +26,37 @@ suite("a turn", () => {
   let reading: { now: number; most: number; takes: number };
   let holds: Hold[];
   let gateway: (set: readonly Hold[]) => Promise<HoldStatus>;
+  /** Starts Broam's part of turns, also once more on the same store. */
+  let make: () => Turns;
+  /** What the gateway says that it refused. */
+  let refusals: Refusal[];
   let sent: GoOn[];
+  /** When the connection to T3 Code is there. */
+  let connected: Promise<void>;
+  /** Why T3 Code does not take one of them, or `null`. */
+  let takes: (one: GoOn) => string | null | Promise<string | null>;
+  /** The commands that had T3 Code let a queue go on. */
+  let released: string[];
   let said: string[];
 
   beforeEach(() => {
     threads.clear();
-    [store, isBlocked, isLimited, isCurrent, reads, reading, holds, sent, said] = [new TurnStore(null), true, true, true, [], { now: 0, most: 0, takes: 0 }, [], [], []];
+    [store, isBlocked, isLimited, isCurrent, reads, reading, holds, refusals, sent, released, said] = [new TurnStore(null), true, true, true, [], { now: 0, most: 0, takes: 0 }, [], [], [], [], []];
     gateway = async () => "held";
-    turns = new Turns({
+    [takes, connected] = [() => null, Promise.resolve()];
+    make = () => new Turns({
       store,
       known: { thread: () => undefined, threadOf: () => null, workspaces: () => [{ id: "box", name: "box", address: "", held: true, joinedAt: 0, clients: ["agents/box"] }] },
       meet: () => undefined,
       xolotl: {
-        hold: async (set) => {
+        hold: async (set, after) => {
           holds.push(...set.filter(({ isUp }) => !isUp));
           const status = await gateway(set);
-          return { settled: new Map(set.map(({ id }) => [id, status])), refusals: [] };
+          return { settled: new Map(set.map(({ id }) => [id, status])), refusals: refusals.filter(({ id }) => id > after) };
         },
       },
       server: () => ({
         agentOf: (instance) => AGENTS[instance] ?? null,
-        instances: [],
         read: async (id) => {
           reads.push(id);
           reading.most = Math.max(reading.most, ++reading.now);
@@ -54,8 +64,16 @@ suite("a turn", () => {
           reading.now--;
           return threads.get(id) ?? null;
         },
+        instances: [],
+        connect: () => connected,
         goOn: async (one) => {
           sent.push(one);
+          return { refused: await takes(one) };
+        },
+        resumeQueue: async (thread, command) => {
+          released.push(command);
+          const found = threads.get(thread);
+          if (found !== undefined) threads.set(thread, { ...found, isQueueHeld: false });
           return { refused: null };
         },
       }),
@@ -65,23 +83,24 @@ suite("a turn", () => {
       log: { good: () => undefined, bad: (_system, text) => void said.push(text), plain: () => undefined },
       now: () => Math.floor(Date.now() / 1000),
     });
+    turns = make();
   });
   afterEach(async () => {
     await turns.stop();
     store.close();
   });
 
-  const run = (id: string, rest: Partial<RunRead> = {}): RunRead => ({ id, isOver: false, askedAt: Date.now(), startedAt: Date.now(), endedAt: null, limit: null, instance: "claudeAgent", model: "claude-opus-5-6", conversation: "c", message: `message of ${id}`, isWake: false, isPrompt: true, hasWorked: false, canResume: true, ...rest });
+  const run = (id: string, rest: Partial<RunRead> = {}): RunRead => ({ id, isOver: false, askedAt: Date.now(), began: Date.now(), endedAt: null, limit: null, isFailed: rest.limit != null, isStopped: false, instance: "claudeAgent", model: "claude-opus-5-6", conversation: "c", message: `message of ${id}`, isWake: false, isPrompt: true, continues: null, hasWorked: false, canResume: true, ...rest });
   const over = (id: string, rest: Partial<RunRead> = {}): RunRead => run(id, { isOver: true, endedAt: Date.now(), ...rest });
   const has = (id: string, present: RunRead | null, last: RunRead | null = null): void => {
     const { instance, model } = present ?? last ?? run("none");
-    threads.set(id, { thread: { workspace: "box", id, project: "shop", title: id, parent: null, group: null, latestRun: null, latestRunAt: null }, model: { instance, model }, present, last, conversations: [present, last].flatMap((one) => (one?.conversation ? [{ id: one.conversation, isOwn: true }] : [])), runsAfter: () => [], isGone: false });
+    threads.set(id, { thread: { workspace: "box", id, project: "shop", title: id, parent: null, group: null, latestRun: null, latestRunAt: null }, model: { instance, model }, present, last, conversations: [present, last].flatMap((one) => (one?.conversation ? [{ id: one.conversation, isOwn: true }] : [])), runsAfter: () => [], isQueueHeld: false, isGone: false });
   };
   const seen = (id: string): ThreadSeen => {
     const { thread: { latestRun: _, latestRunAt: __, ...thread }, model, present, last } = threads.get(id)!;
     return { ...thread, model, active: present?.id ?? null, latest: present ?? last, isGone: false };
   };
-  const ask = (rest: Partial<TurnRequest> = {}): Promise<TurnAnswer> => turns.begin("box", { "coding-agent": "claude-code", conversation: "c", thread: "one", "waits-until": new Date(Date.now() + 300).toISOString(), ...rest });
+  const ask = (rest: Partial<TurnRequest> = {}): Promise<TurnAnswer> => turns.begin("box", { "coding-agent": "claude-code", conversation: "c", thread: "one", "waits-for": 800, ...rest });
   const decision = (id: string): string | undefined => store.decided("box", id)?.decision;
 
   test("is let through at once where nothing can be blocked, and for the trial of the setup", async () => {
@@ -122,14 +141,13 @@ suite("a turn", () => {
     mock.timers.enable({ apis: ["Date"], now: Date.now() });
     try {
       turns.heard("box", [], true);
-      mock.timers.tick(1);
       has("one", run("1"));
       threads.set("one", { ...threads.get("one")!, runsAfter: () => [threads.get("one")!.present!] });
       turns.heard("box", [seen("one")]);
       await turns.renew();
       assert.deepEqual(store.turnsAsked("box"), []);
+      const since = Math.floor(Date.now() / 1000);
       mock.timers.tick(60_000);
-      const since = Math.floor((Date.now() - 60_000) / 1000);
       await turns.renew();
       await sleep(20);
       assert.deepEqual({ ...store.turnsAsked("box")[0] }, { instance: "claudeAgent", unasked: 1, since });
@@ -138,12 +156,32 @@ suite("a turn", () => {
     }
   });
 
-  test("whose hook's clock is ahead is held no later than its hook can wait", async () => {
+  test("is held no later than half a second before its hook stops waiting, counted from when the question came", async () => {
     has("one", run("1"));
-    const now = Date.now();
-    await ask({ "waits-until": new Date(now + 600_000).toISOString() });
-    assert.ok(holds[0]!.waitsUntil! <= Date.now() + 2000);
+    const came = Date.now() - 100;
+    await turns.begin("box", { "coding-agent": "claude-code", conversation: "c", thread: "one", "waits-for": 1900 }, came);
+    assert.equal(holds[0]!.waitsUntil, came + 1400);
     assert.equal(decision("1"), "refused");
+    // Nothing is asked of the gateway for a hook that is about to go.
+    has("one", run("2"), over("1"));
+    assert.deepEqual(await ask({ "waits-for": 400 }), { action: "begin" });
+    await sleep(20);
+    assert.deepEqual([holds.length, decision("2")], [1, "admitted"]);
+  });
+
+  test("of Codex is quiet since Broam saw its run, whatever its server's clock says", async () => {
+    const ahead = 3_600_000;
+    has("one", null, over("0", { instance: "codex" }));
+    turns.heard("box", [seen("one")]);
+    await until(() => holds.length === 1);
+    assert.ok(Math.abs(holds[0]!.quietSince! - Date.now()) < 200);
+    has("one", run("1", { instance: "codex", askedAt: Date.now() + ahead }), over("0", { instance: "codex", endedAt: Date.now() + ahead }));
+    turns.heard("box", [seen("one")]);
+    const saw = Date.now();
+    await sleep(30);
+    gateway = async () => "held";
+    await turns.begin("box", { "coding-agent": "codex", conversation: "c", "waits-for": 1900 });
+    assert.ok(Math.abs(holds.at(-1)!.quietSince! - saw) < 20, `${holds.at(-1)!.quietSince! - saw}`);
   });
 
   test("that had begun before its hook asked is let through, and so is what Broam sent to go on after the last one", async () => {
@@ -313,6 +351,208 @@ suite("a turn", () => {
     await turns.renew();
     await until(() => sent.length > 0);
     assert.deepEqual(sent.map(({ command, continues }) => [command, continues]), [["broam:resume:1", "1"]]);
+  });
+
+  test("that Broam sent and that is refused before Broam hears that it was taken keeps its thread waiting", async () => {
+    has("one", run("1"));
+    await ask();
+    has("one", null, over("1", { limit: { message: "", resetsAt: null } }));
+    turns.heard("box", [seen("one")]);
+    isBlocked = false;
+    const answer = Promise.withResolvers<null>();
+    takes = () => answer.promise;
+    await turns.renew();
+    await until(() => sent.length === 1);
+    // The run begins, and somebody closes the budget before the next one.
+    isBlocked = true;
+    await sleep(2);
+    has("one", run("2"), over("1"));
+    await ask();
+    assert.equal(decision("2"), "refused");
+    answer.resolve(null);
+    await sleep(20);
+    assert.deepEqual([store.wait("box", "one")?.run, store.wait("box", "one")?.state], ["2", "waiting"]);
+  });
+
+  test("that was held gets no message in the place of a continuation when something blocks it by then, or another run came", async () => {
+    const held = async (id: string, before: RunRead | null = null): Promise<void> => {
+      isBlocked = true;
+      has("one", run(id), before);
+      await ask();
+      has("one", null, over(id, { limit: { message: "", resetsAt: null } }));
+      turns.heard("box", [seen("one")]);
+      isBlocked = false;
+    };
+    await held("1");
+    takes = () => {
+      isBlocked = true;
+      return "no";
+    };
+    await turns.renew();
+    await sleep(30);
+    assert.deepEqual([sent.length, turns.held().length], [1, 1]);
+    // Something blocks it while the connection to T3 Code is gone.
+    const back = Promise.withResolvers<void>();
+    [isBlocked, connected] = [false, back.promise];
+    await turns.renew();
+    await sleep(30);
+    isBlocked = true;
+    back.resolve();
+    await sleep(30);
+    assert.equal(sent.length, 1);
+
+    // Somebody else goes on with it.
+    isBlocked = false;
+    takes = () => {
+      has("one", run("2"), over("1", { limit: { message: "", resetsAt: null } }));
+      return "This thread can no longer be resumed from that run.";
+    };
+    await turns.renew();
+    await sleep(30);
+    assert.deepEqual(sent.map(({ command }) => command), ["broam:resume:1", "broam:resume:1"]);
+
+    // T3 Code takes neither of the two, and a person's run follows later.
+    await held("3", over("2"));
+    takes = () => "no";
+    await turns.renew();
+    await until(() => sent.length === 4);
+    for (let round = 0; round < 2; round++) await turns.renew();
+    await sleep(20);
+    assert.deepEqual([sent.length, store.wait("box", "one")?.state], [4, "left"]);
+    has("one", run("4"), over("3"));
+    threads.set("one", { ...threads.get("one")!, isQueueHeld: true });
+    turns.heard("box", [seen("one")]);
+    await until(() => store.wait("box", "one") === null);
+    assert.deepEqual(released, ["broam:queue:4"]);
+  });
+
+  test("that began or was let through while the gateway could still have a hold counts as Broam's refusal when it ends on that hold's time", async () => {
+    // The budget opens while the hook waits for its hold, and T3 Code tells something of the thread.
+    const slow = Promise.withResolvers<HoldStatus>();
+    gateway = () => slow.promise;
+    has("one", run("1"));
+    turns.heard("box", [seen("one")]);
+    const asked = ask({ "waits-for": 1500 });
+    await sleep(20);
+    isBlocked = false;
+    threads.set("one", { ...threads.get("one")!, thread: { ...threads.get("one")!.thread, title: "Checkout" } });
+    turns.heard("box", [seen("one")]);
+    assert.equal(decision("1"), undefined, "its hook has not been answered");
+    slow.resolve("held");
+    await asked;
+    assert.equal(decision("1"), "refused");
+
+    // Nothing blocks the next one, but Xolotl does not say that the hold has ended.
+    gateway = async () => Promise.reject(new Error("no answer"));
+    has("one", run("2"), over("1", { limit: { message: "", resetsAt: null } }));
+    await ask();
+    assert.deepEqual([decision("2"), store.decided("box", "2")?.why === null], ["admitted", false]);
+    has("one", null, over("2", { limit: { message: "", resetsAt: Math.ceil(Date.parse(BLOCKED.reopens!.at) / 1000) } }));
+    turns.heard("box", [seen("one")]);
+    assert.deepEqual([decision("2"), store.wait("box", "one")?.run], ["refused", "2"]);
+
+    // One that it did let go met its provider, also when that says the same time.
+    gateway = async () => "held";
+    await turns.renew();
+    has("one", run("3"), over("2"));
+    await ask();
+    has("one", null, over("3", { limit: { message: "", resetsAt: Math.ceil(Date.parse(BLOCKED.reopens!.at) / 1000) } }));
+    turns.heard("box", [seen("one")]);
+    assert.equal(decision("3"), "admitted");
+  });
+
+  test("that the gateway refused is joined to that by its hold and its own time, whatever the clocks say, and only once", async () => {
+    const limit = { message: "", resetsAt: null };
+    // It is let through because its hold was late, and refused before that was off. Its server's clock is an hour ahead.
+    const ahead = 3_600_000;
+    gateway = async () => (await sleep(400), "held");
+    const times = { askedAt: Date.now() + ahead, began: Date.now() + ahead };
+    has("one", run("1", times));
+    turns.heard("box", [seen("one")]);
+    await ask({ "waits-for": 700 });
+    await until(() => decision("1") === "admitted");
+    refusals = [{ id: 1, hold: holds.at(-1)!.id, at: Date.now() }];
+    has("one", null, over("1", { ...times, endedAt: Date.now() + ahead, limit }));
+    turns.heard("box", [seen("one")]);
+    assert.equal(decision("1"), "admitted", "nobody knows yet that it was refused");
+    gateway = async () => "held";
+    await turns.renew();
+    assert.equal(decision("1"), "refused");
+
+    // The next one meets its provider's limit a moment later.
+    isBlocked = false;
+    await turns.renew();
+    has("one", run("2"), over("1"));
+    await ask();
+    has("one", null, over("2", { limit }));
+    turns.heard("box", [seen("one")]);
+    assert.equal(decision("2"), "admitted");
+
+    // One waited in the queue while the gateway refused another. Broam was away, and hears of both when it is over.
+    has("one", null, over("3", { askedAt: Date.now() - 20_000, began: Date.now() - 1000, limit }));
+    store.addRefusals([{ id: 2, hold: holds.at(-1)!.id, at: Date.now() - 15_000 }]);
+    turns.heard("box", [seen("one")]);
+    assert.equal(decision("3"), undefined);
+  });
+
+  test("that a hold refused which Broam did not know to stand is found by it, also when another run followed", async () => {
+    // Broam ended while it asked for the hold. Somebody went on with the thread, and T3 Code started again, before it was back.
+    gateway = () => new Promise(() => undefined);
+    has("one", run("1"));
+    void ask({ "waits-for": 1500 });
+    await until(() => holds.length === 1);
+    await turns.stop();
+    await sleep(2);
+    refusals = [{ id: 1, hold: holds[0]!.id, at: Date.now() }];
+    [gateway, isBlocked] = [async () => "held", false];
+    turns = make();
+    has("one", null, over("2", { continues: "1" }));
+    threads.set("one", { ...threads.get("one")!, isQueueHeld: true });
+    turns.heard("box", [seen("one")], true);
+    assert.equal(decision("1"), undefined);
+    await turns.renew();
+    await until(() => released.length === 1);
+    assert.deepEqual([decision("1"), released, store.wait("box", "one")], ["refused", ["broam:queue:2"], null]);
+  });
+
+  test("that is refused after another keeps its thread waiting since the first", async () => {
+    has("one", run("1"));
+    await ask();
+    store.keepWait({ ...store.wait("box", "one")!, since: 1000 });
+    has("one", run("2"), over("1", { limit: { message: "", resetsAt: null } }));
+    await ask();
+    assert.deepEqual([store.wait("box", "one")?.run, store.wait("box", "one")?.since], ["2", 1000]);
+  });
+
+  test("that follows a refused one leaves the queue to whoever stopped it, and to the next one when it failed", async () => {
+    has("one", run("1"));
+    await ask();
+    has("one", null, over("1", { limit: { message: "", resetsAt: null } }));
+    turns.heard("box", [seen("one")]);
+    isBlocked = false;
+    isCurrent = false;
+    const follows = async (rest: Partial<RunRead>): Promise<void> => {
+      await sleep(2);
+      has("one", null, over(`${Math.random()}`, rest));
+      threads.set("one", { ...threads.get("one")!, isQueueHeld: true });
+      turns.heard("box", [seen("one")]);
+      isCurrent = true;
+      await turns.renew();
+      await sleep(20);
+    };
+    await follows({ isFailed: true });
+    assert.deepEqual([released, store.wait("box", "one")?.state], [[], "passed"]);
+    await follows({});
+    assert.deepEqual([released.length, store.wait("box", "one")], [1, null]);
+
+    isBlocked = true;
+    has("one", run("5"));
+    await ask();
+    has("one", null, over("5", { limit: { message: "", resetsAt: null } }));
+    turns.heard("box", [seen("one")]);
+    isBlocked = false;
+    await follows({ isStopped: true });
+    assert.deepEqual([released.length, store.wait("box", "one")], [1, null]);
   });
 
   test("that was held goes on once, and a paused one that nothing blocks any more counts as let through", async () => {

@@ -136,7 +136,7 @@ export interface TurnRequest {
   readonly thread?: ThreadId;
   /** The model of the turn, when the coding agent tells its hook. Broam otherwise reads it from T3 Code. */
   readonly model?: string;
-  readonly "waits-until": WaitsUntil;
+  readonly "waits-for": WaitsFor;
   /** Whether this is the question of `broam-hook setup` that shows that the hook works. Broam answers `begin` at once, and keeps nothing of it but that the token is in use. */
   readonly trial?: boolean;
 }
@@ -144,8 +144,8 @@ export interface TurnRequest {
 /** The conversation's own ID, exactly as the coding agent gives it to its hook, because Broam works out from it the session that Xolotl knows. A trial can send any text. */
 export type ConversationId = string;
 
-/** When the hook stops waiting for the answer, two seconds after it began, with milliseconds. A decision that comes later has no effect on the turn. */
-export type WaitsUntil = Time;
+/** For how many milliseconds the hook still waits for the answer. The hook stops two seconds after it began, and counts what is left at the moment it sends the question, so that no clock has to agree with another. A decision that comes later has no effect on the turn. */
+export type WaitsFor = number;
 
 /** What the hook does. */
 export type TurnAnswer = LetBegin | RefuseTurn;
@@ -171,7 +171,7 @@ export interface TurnEndRequest {
   readonly "root-conversation"?: ConversationId;
   /** As in `POST /v1/turns`. */
   readonly thread?: ThreadId;
-  readonly "waits-until": WaitsUntil;
+  readonly "waits-for": WaitsFor;
 }
 
 /** What the hook does. */

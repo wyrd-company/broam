@@ -54,8 +54,12 @@ export class Desk {
   readonly hooks: string[] = [];
   /** How long T3 Code takes to know the conversation of a new Codex thread. */
   learnsLate = 0;
+  /** How much of its two seconds a hook needs before it can ask. */
+  startsFor = 0;
   /** Whether the coding agents start the real hook command. It takes long to start, so most tests call what is in it. */
   startsCommand = false;
+  /** Whether such a command took too long to start, so that its turn went ahead. */
+  isTooBusy = false;
   /** The coding agents whose hook asks at another address than Broam's, or is gone when that is `null`. */
   readonly asksElsewhere = new Map<Agent, string | null>();
   readonly #box: T3CodeStandIn;
@@ -101,6 +105,22 @@ export class Desk {
     const thread = this.#threads.get(id)!;
     return this.#add(thread, `message-${randomUUID()}`, { continues: latestExecuted(thread.runs)!.id });
   }
+  /** T3 Code starts again while a thread is idle. Every message that waits is held from then on, until a person sends something or lets the queue go on. */
+  restart(id: string): void {
+    const thread = this.#threads.get(id)!;
+    const last = latestExecuted(thread.runs);
+    this.#holdQueue(thread, last?.failure?.message ?? "T3 Code started again");
+    this.#show(id);
+  }
+  /** A person lets the queue go on. */
+  resumeQueue(id: string): void {
+    this.#take({ type: "queue.resume", commandId: randomUUID(), threadId: id, messageId: "", text: "", creationSource: "web" });
+  }
+  /** T3 Code resumes a thread by itself once its limit is said to be over. It lets nothing follow that waits in the queue. */
+  resumeItself(id: string): string {
+    const thread = this.#threads.get(id)!;
+    return this.#add(thread, `limit-resume-${randomUUID()}`, { continues: latestExecuted(thread.runs)!.id }, {}, false);
+  }
   /** A message that a person sends into the turn in progress. The coding agent runs its hook for it as well. */
   async steer(id: string): Promise<void> {
     await this.#hook("begin", this.#threads.get(id)!, "", 0);
@@ -109,7 +129,7 @@ export class Desk {
   /** Background work begins a turn. T3 Code shows its run a while after the hook of Claude Code, and before Antigravity's. */
   async wake(id: string, script: Script = {}, appears = 250): Promise<string> {
     const thread = this.#threads.get(id)!;
-    const run = this.#newRun(thread, `wake-${randomUUID()}`, { isWake: true, status: "running", startedAt: Date.now(), conversation: thread.conversation });
+    const run = this.#newRun(thread, `wake-${randomUUID()}`, { isWake: true, status: "running", startedAt: Date.now() });
     this.#scripts.set(run.id, script);
     const show = (): void => {
       thread.runs.push(Object.assign(run, { askedAt: Date.now() }));
@@ -176,11 +196,16 @@ export class Desk {
 
   #end(thread: Thread, run: Mutable<StandInRun>, failure?: NonNullable<StandInRun["failure"]>): void {
     Object.assign(run, { status: failure === undefined ? "completed" : "failed", endedAt: Date.now(), ...(failure === undefined ? {} : { failure }) });
+    // The queue waits behind a usage limit for as long as that run is the latest. An error of the provider holds it until somebody lets it go on.
     const waiting = thread.runs.filter(({ status }) => status === "queued");
-    if (failure !== undefined) for (const one of waiting) one.isHeld = true;
-    const next = failure === undefined ? waiting.find(({ isHeld }) => !isHeld) : undefined;
+    if (failure?.class === "provider_error") this.#holdQueue(thread, failure.message);
+    const next = failure?.class === "usage_limit" ? undefined : waiting.find(({ isHeld }) => !isHeld);
     this.#show(thread.id);
     if (next !== undefined) this.#start(thread, next);
+  }
+
+  #holdQueue(thread: Thread, by: string): void {
+    for (const one of thread.runs) if (one.status === "queued" && !one.isHeld) Object.assign(one, { isHeld: true, heldBy: by });
   }
 
   /** Takes what a client sends, once for each command ID. */
@@ -191,6 +216,17 @@ export class Desk {
     const thread = this.#threads.get(sent.threadId)!;
     const source = sent.manualContinuationOfRunId;
     const last = latestExecuted(thread.runs);
+    if (sent.type === "queue.resume") {
+      const refused = last?.failure?.class === "usage_limit" ? "Continue the limited thread before resuming its queue." : null;
+      this.commands.set(sent.commandId, refused);
+      if (refused === null) {
+        for (const one of thread.runs) if (one.isHeld) one.isHeld = false;
+        const next = thread.runs.find(({ status }) => status === "queued");
+        this.#show(thread.id);
+        if (next !== undefined && !thread.runs.some(({ status }) => status === "running")) this.#start(thread, next);
+      }
+      return refused;
+    }
     const isRefused = source !== undefined && (last?.id !== source || last.failure?.class !== "usage_limit");
     const answer = isRefused ? "This thread can no longer be resumed from that run." : null;
     this.commands.set(sent.commandId, answer);
@@ -217,17 +253,20 @@ export class Desk {
     return answer;
   }
 
-  #command(moment: Moment, agent: Agent, input: object, environment: Record<string, string>): Promise<string> {
-    const child = spawn(process.execPath, [HOOK, moment, agent], { env: { PATH: process.env["PATH"], HOME: this.#hookAt.home, ...environment }, stdio: ["pipe", "pipe", "ignore"] });
+  async #command(moment: Moment, agent: Agent, input: object, environment: Record<string, string>): Promise<string> {
+    const child = spawn(process.execPath, [HOOK, moment, agent], { env: { PATH: process.env["PATH"], HOME: this.#hookAt.home, ...environment }, stdio: ["pipe", "pipe", "pipe"] });
     child.stdin.end(JSON.stringify(input));
-    return read(child.stdout);
+    const [output, said] = await Promise.all([read(child.stdout), read(child.stderr)]);
+    if (/did not answer in time/u.test(said)) this.isTooBusy = true;
+    return output;
   }
 
   async #call(moment: Moment, agent: Agent, input: object, environment: Record<string, string>): Promise<string> {
-    const until = Date.now() + WAITS;
-    const question = questionOf(moment, agent, input as Record<string, unknown>, environment, until);
+    const waits = WAITS - this.startsFor;
+    await sleep(this.startsFor);
+    const question = questionOf(moment, agent, input as Record<string, unknown>, environment);
     if (question === null) return goesOn(agent);
-    const asked = fetch(`${this.asksElsewhere.get(agent) ?? this.#hookAt.broam}/v1/${moment === "begin" ? "turns" : "turn-ends"}`, { method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${this.#hookAt.token}` }, body: JSON.stringify(question), signal: AbortSignal.timeout(WAITS) });
+    const asked = fetch(`${this.asksElsewhere.get(agent) ?? this.#hookAt.broam}/v1/${moment === "begin" ? "turns" : "turn-ends"}`, { method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${this.#hookAt.token}` }, body: JSON.stringify({ ...question, "waits-for": waits }), signal: AbortSignal.timeout(waits) });
     return asked.then(async (answer) => printed(moment, agent, answer.status === 200 ? await answer.json() : null)).catch(() => goesOn(agent));
   }
 
@@ -244,9 +283,8 @@ export class Desk {
     // Claude Code drops the request for a suggestion before it runs its hook.
     thread.suggestion?.abort();
     if (compacts) assert.equal((await this.#ask(thread, 5)).status, 200);
-    // Codex goes on with a run without running its hook, and Claude Code its own commands.
+    // Codex goes on with a run without running its hook, and Claude Code runs none for its own commands.
     if ((thread.agent === "claude-code" && !run.text?.startsWith("/")) || (thread.agent === "codex" && run.continues === undefined)) await this.#hook("begin", thread, run.id, 0);
-    if (isLimited) return this.#end(thread, run, { class: "usage_limit", message: "You've reached your weekly limit", resetsAt: Date.now() + 3_600_000 });
     for (const takes of requests) {
       const answer = await this.#ask(thread, takes);
       if (answer.status === 429) {
@@ -254,6 +292,7 @@ export class Desk {
         if (thread.agent === "claude-code") this.said.set(run.id, `API Error: Request rejected (429) · ${refusal.error["message"]}`);
         return this.#end(thread, run, reported(thread.agent, refusal));
       }
+      if (isLimited) return this.#end(thread, run, { class: "usage_limit", message: "You've reached your weekly limit", resetsAt: Date.now() + 3_600_000 });
       run.hasWorked = true;
       this.#show(thread.id);
       await sleep(tool);
