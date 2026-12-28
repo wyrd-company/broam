@@ -1,0 +1,40 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { Ajv2020 } from "ajv/dist/2020.js";
+import addFormats from "ajv-formats";
+import { parse } from "yaml";
+
+type Json = Record<string, any>;
+const api = parse(readFileSync(new URL("../docs/specifications/http-api.openapi.yml", import.meta.url), "utf8")) as Json;
+
+/** The definition with every object closed and only the values there are, because Broam may not say what it does not define. */
+function closed(schema: any): any {
+  if (Array.isArray(schema)) return schema.map(closed);
+  if (typeof schema !== "object" || schema === null) return schema;
+  if (schema.anyOf?.length === 2 && schema.anyOf[0].enum !== undefined && schema.anyOf[1].type === "string") return schema.anyOf[0];
+  const copy = Object.fromEntries(Object.entries(schema).map(([key, value]) => [key, ["example", "examples", "const", "enum", "default"].includes(key) ? value : closed(value)]));
+  return copy["type"] === "object" && copy["properties"] !== undefined ? { additionalProperties: false, ...copy } : copy;
+}
+const ajv = new Ajv2020({ strict: false, allErrors: true });
+(addFormats as unknown as (ajv: Ajv2020) => void)(ajv);
+const rebased = (schema: Json): Json => JSON.parse(JSON.stringify(closed(schema)).replaceAll("#/components/schemas/", "api#/$defs/")) as Json;
+ajv.addSchema({ $id: "api", $defs: JSON.parse(JSON.stringify(closed(api["components"].schemas)).replaceAll("#/components/schemas/", "#/$defs/")) as Json });
+const resolve = (part: Json): Json => (part["$ref"] === undefined ? part : (part["$ref"] as string).split("/").slice(1).reduce((at, name) => at[name], api));
+
+/** Fails when an answer is not as the definition has it for its operation. */
+export function assertDefined(method: string, path: string, status: number, body: unknown): void {
+  const response = api["paths"][path]?.[method.toLowerCase()]?.responses[status];
+  assert.ok(response, `${method} ${path} has no answer ${status}`);
+  assertFits(resolve(response)["content"]["application/json"].schema, body, `${method} ${path} ${status}`);
+}
+
+/** Fails when what an action gave is not as the definition has it. */
+export function assertResult(action: string, result: unknown): void {
+  const call = api["components"].schemas.PeopleCall.oneOf.find((one: Json) => one["properties"].action.const === action);
+  assertFits(call["x-result"], result, action);
+}
+
+function assertFits(schema: Json, value: unknown, what: string): void {
+  const validate = ajv.compile(rebased(schema));
+  assert.ok(validate(value), `${what}: ${validate.errors?.map(({ instancePath, message, params }) => `${instancePath} ${message} ${JSON.stringify(params)}`).join("\n")}`);
+}

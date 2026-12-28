@@ -1,5 +1,6 @@
 {
   "name": "broam",
+  "version": "0.0.0",
   "private": true,
   "description": "Subscription usage management system that works with T3 Code",
   "license": "Apache-2.0",

@@ -4,18 +4,22 @@ import type { PastPeriod, Store } from "../store/store.ts";
 import type { Corrections } from "./limits.ts";
 import { measure, type Charge, type PoolState } from "./measure.ts";
 import { periodsOf } from "./periods.ts";
-import { intervalAt, intervalFrom, poolId, WEEK, type Limit, type Seconds } from "./types.ts";
+import { intervalAt, intervalFrom, poolId, WEEK, type Limit, type Reading, type Seconds } from "./types.ts";
 
 /** How long intervals and readings are kept. After that, only what each thread was charged is. */
 const KEPT = 5 * WEEK;
 /** For how long a pool's state is as good as new when nothing was recorded since. */
 const FRESH = 5;
 
+/** The order in which a page shows the providers. */
+const ORDER = ["claude", "codex", "antigravity"];
+
 export interface Pool {
   readonly id: PoolId;
   readonly limit: Limit;
   /** `null` for a limit without a length, which has no periods. Its latest reading is all there is. */
   readonly state: PoolState | null;
+  readonly latest: Reading | null;
 }
 
 /** Whose a charge is: a thread's, or a client key's outside any thread. */
@@ -93,12 +97,13 @@ export class Pools {
     const at = this.#now();
     const { revision } = this.#store;
     if (this.#latest?.revision === revision && Math.abs(at - this.#latest.at) < FRESH) return this.#latest.pools;
-    const limits = this.#store.limits();
+    const limits = this.#store.limits().toSorted((one, other) => ORDER.indexOf(one.provider) - ORDER.indexOf(other.provider));
     const intervals = this.#store.intervals();
     const pools = limits.map((limit): Pool => {
       const { length } = limit;
-      const state = length === null ? null : measure({ ...limit, length }, limits, this.#corrections, { readings: this.#store.readingsOf(limit), intervals }, at);
-      return { id: poolId(limit), limit, state };
+      const readings = this.#store.readingsOf(limit);
+      const state = length === null ? null : measure({ ...limit, length }, limits, this.#corrections, { readings, intervals }, at);
+      return { id: poolId(limit), limit, state, latest: readings.at(-1) ?? null };
     });
     this.#latest = { revision, at, pools };
     return pools;

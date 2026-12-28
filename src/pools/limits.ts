@@ -41,6 +41,7 @@ export function drawsOn(limit: Limit, model: string | null, limits: readonly Lim
 export const isShortOf = (short: Limit, weekly: Limit): boolean => short.provider === weekly.provider && [null, familyOf(weekly)].includes(familyOf(short));
 
 const PROVIDERS: Record<KnownProvider, string> = { claude: "Claude", codex: "Codex", antigravity: "Antigravity" };
+export const providerName = (provider: KnownProvider): string => PROVIDERS[provider];
 const capitalized = (word: string): string => word.charAt(0).toUpperCase() + word.slice(1);
 
 /** What a page calls the limits of one family, such as "Claude", "Claude Fable" or "Gemini". */

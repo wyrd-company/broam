@@ -33,7 +33,7 @@ tasks:
     cmds:
       - node scripts/generate-types.mjs --check
       - pnpm exec tsc
-      - node --test scripts/ src/
+      - node --test scripts/ src/ tests/
 
   audit:
     desc: Look the installed packages up in the list of known vulnerabilities

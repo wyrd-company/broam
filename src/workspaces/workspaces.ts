@@ -1,0 +1,164 @@
+import { createHash, randomBytes } from "node:crypto";
+
+import type { ErrorAnswer, JoinAnswer, JoinRequest } from "../interface/http-api.generated.ts";
+import type { Log } from "../log.ts";
+import { INTERVAL, WEEK, type Seconds } from "../pools/types.ts";
+import { describe, pair, T3Code, type Followed } from "../sources/t3code.ts";
+import type { Xolotl } from "../sources/xolotl.ts";
+import type { Store, Workspace } from "../store/store.ts";
+import { VERSION } from "../version.ts";
+
+/** How far back a thread can have run whose conversations are still of use. */
+const LOOK_BACK = 5 * WEEK;
+/** How many threads of one server are read at once. */
+const READERS = 3;
+
+export interface JoinRefusal {
+  readonly status: 403 | 409 | 422;
+  readonly error: ErrorAnswer["error"];
+}
+
+const digestOf = (token: string): string => createHash("sha256").update(token).digest("hex");
+
+/** The workspaces that have joined: whose they are, and what their T3 Code servers have. */
+export class Workspaces {
+  readonly #store: Store;
+  readonly #xolotl: Xolotl;
+  readonly #log: Log;
+  readonly #now: () => Seconds;
+  readonly #followed = new Map<string, { readonly server: T3Code; readonly stop: AbortController }>();
+  readonly #unreachableSince = new Map<string, Seconds>();
+
+  constructor(store: Store, xolotl: Xolotl, log: Log, now: () => Seconds) {
+    this.#store = store;
+    this.#xolotl = xolotl;
+    this.#log = log;
+    this.#now = now;
+  }
+
+  /** Follows the servers of the workspaces that have joined before. */
+  start(): void {
+    for (const workspace of this.#store.workspaces()) this.#follow(workspace);
+  }
+
+  async stop(): Promise<void> {
+    await Promise.all([...this.#followed.keys()].map((id) => this.#unfollow(id)));
+  }
+
+  all(): (Workspace & { readonly unreachableSince: Seconds | null })[] {
+    return this.#store.workspaces().map((workspace) => ({ ...workspace, unreachableSince: this.#unreachableSince.get(workspace.id) ?? null }));
+  }
+
+  /** The workspace that a token belongs to, or `null`. The first use of a new token brings its session into use. */
+  async authenticate(token: string): Promise<string | null> {
+    const found = this.#store.workspaceOf(digestOf(token));
+    if (found === null) return null;
+    if (found.isNew) {
+      const workspace = this.#store.workspaces().find(({ id }) => id === found.id)!;
+      await this.#unfollow(found.id);
+      this.#follow(workspace);
+    }
+    return found.id;
+  }
+
+  /** Has a workspace join, or join again. Nothing is changed when it is refused. */
+  async join(request: JoinRequest): Promise<JoinAnswer | JoinRefusal> {
+    const { server, addresses } = request;
+    const keys: { readonly sha256: string; readonly "client-id": string }[] = [];
+    for (const { sha256, "coding-agents": agents } of request["client-keys"]) {
+      const client = await this.#xolotl.clientOf(sha256.toLowerCase());
+      if (client === null) return { status: 403, error: { code: "unknown-client-key", message: `Xolotl does not know the key that ${listed(agents.map((agent) => AGENTS[agent]))} ${agents.length === 1 ? "uses" : "use"} here.` } };
+      keys.push({ sha256, "client-id": client });
+    }
+    const taken = this.#taken(server.id, keys);
+    if (taken !== null) return taken;
+
+    const tried: { readonly address: string; readonly result: string }[] = [];
+    let address: string | undefined;
+    for (const candidate of addresses) {
+      const there = await describe(candidate);
+      if (there?.id === server.id) {
+        address = candidate;
+        break;
+      }
+      tried.push({ address: candidate, result: there === null ? "No answer" : "Another server answers there" });
+    }
+    if (address === undefined) return { status: 422, error: { code: "server-unreachable", message: "Broam cannot reach this T3 Code server.", tried } };
+    const session = await pair(address, request["pairing-code"]);
+    if (session === null) return { status: 422, error: { code: "pairing-refused", message: "The T3 Code server refused the pairing code. Run the command again." } };
+
+    // Another server may have joined with the key while this one was asked.
+    const takenMeanwhile = this.#taken(server.id, keys);
+    if (takenMeanwhile !== null) return takenMeanwhile;
+    const token = `brm_${randomBytes(32).toString("base64url")}`;
+    const isNew = !this.#followed.has(server.id);
+    this.#store.join({ id: server.id, name: server.name, address, joinedAt: this.#now(), clients: [...new Set(keys.map((key) => key["client-id"]))] }, digestOf(token), session);
+    const workspace = this.#store.workspaces().find(({ id }) => id === server.id)!;
+    if (isNew) this.#follow(workspace);
+    this.#log.good("Workspaces", `${server.name} has joined${isNew ? "" : " again"}, with ${listed(workspace.clients)}, at ${address}`);
+    return { "broam-version": VERSION, workspace: { id: server.id, name: server.name }, address, "client-keys": keys, held: workspace.held, "limits-set": false, token };
+  }
+
+  #taken(server: string, keys: readonly { readonly "client-id": string }[]): JoinRefusal | null {
+    for (const { "client-id": client } of keys) {
+      const owner = this.#store.workspaces().find(({ id, clients }) => id !== server && clients.includes(client));
+      if (owner !== undefined) return { status: 409, error: { code: "client-key-taken", message: `The Xolotl key ${client} already belongs to the server "${owner.name}". If that one is gone, remove it on the budget page and run this again.` } };
+    }
+    return null;
+  }
+
+  #follow({ id, name, address }: Workspace): void {
+    const server = new T3Code(this.#store, id, address);
+    const stop = new AbortController();
+    this.#followed.set(id, { server, stop });
+    const report = ({ projects = [], threads = [], limits = [] }: Followed): void => {
+      this.#store.saveProjects(projects);
+      this.#store.saveThreads(threads);
+      this.#store.recordReadings(limits, true);
+    };
+    void server.follow(report, (error) => this.#log.bad("Workspaces", `${name} at ${address}: ${(error as Error).message}`), stop.signal);
+  }
+
+  async #unfollow(id: string): Promise<void> {
+    const followed = this.#followed.get(id);
+    this.#followed.delete(id);
+    followed?.stop.abort();
+    await followed?.server.close();
+  }
+
+  /** Looks after every workspace: whether its server answers, its limits, and whose the conversations are that no thread has yet. */
+  async look(): Promise<void> {
+    await Promise.all(this.#store.workspaces().map(async (workspace) => {
+      const server = this.#followed.get(workspace.id)?.server;
+      if (server === undefined) return;
+      const state = await server.check();
+      const since = this.#unreachableSince.get(workspace.id);
+      if (state === "there") {
+        if (since !== undefined) this.#log.good("Workspaces", `${workspace.name} answers again`);
+        this.#unreachableSince.delete(workspace.id);
+        await server.refreshLimits();
+        await this.#findSessions(workspace, server);
+      } else if (since === undefined) {
+        this.#unreachableSince.set(workspace.id, this.#now());
+        this.#log.bad("Workspaces", state === "silent" ? `${workspace.name} at ${workspace.address} does not answer. New turns there go ahead. Trying again every minute` : `${workspace.name} at ${workspace.address} does not accept Broam's session any more. Run the setup command there again`);
+      }
+    }));
+  }
+
+  /** Reads the conversations of the threads that ran, when Xolotl has measured one that no thread is known to have. */
+  async #findSessions({ id, clients }: Workspace, server: T3Code): Promise<void> {
+    const known = new Set(this.#store.threadSessions().filter(({ workspace }) => workspace === id).map(({ session }) => session));
+    const own = new Set(clients);
+    const from = this.#now() - LOOK_BACK;
+    const isUnknown = this.#store.intervals().some(({ start, usage }) => start >= from && usage.some(({ client, session }) => client !== null && own.has(client) && session !== null && !known.has(session)));
+    if (!isUnknown) return;
+    const threads = this.#store.threadsToRead(id, Math.max(from, (this.#store.intervals()[0]?.start ?? 0) - INTERVAL));
+    const read = async (): Promise<void> => {
+      for (let thread = threads.shift(); thread !== undefined; thread = threads.shift()) this.#store.saveSessions(id, thread.id, thread.run, await server.sessionsOf(thread.id));
+    };
+    await Promise.all(Array.from({ length: READERS }, read));
+  }
+}
+
+const AGENTS = { "claude-code": "Claude Code", codex: "Codex", antigravity: "Antigravity" } as const;
+const listed = (names: readonly string[]): string => new Intl.ListFormat("en-GB", { type: "conjunction" }).format(names);

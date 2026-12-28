@@ -1,0 +1,275 @@
+import assert from "node:assert/strict";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { after, afterEach, before, beforeEach, suite, test } from "node:test";
+
+import { loadService } from "../src/configuration/service.ts";
+import type { JoinAnswer, Overview, PeopleAnswer } from "../src/interface/http-api.generated.ts";
+import type { Log } from "../src/log.ts";
+import { DAY, HOUR, INTERVAL, MINUTE, WEEK } from "../src/pools/types.ts";
+import { Service } from "../src/service.ts";
+import { sessionDigest } from "../src/sources/sessions.ts";
+import { assertDefined, assertResult } from "./definition.ts";
+import { KiroshiStandIn } from "./stand-ins/kiroshi.ts";
+import { T3CodeStandIn } from "./stand-ins/t3code.ts";
+import { XolotlStandIn } from "./stand-ins/xolotl.ts";
+import { until } from "./until.ts";
+
+/** A Monday at 09:00:00 UTC. */
+const MONDAY = Date.UTC(2027, 2, 1, 9) / 1000;
+const sha256 = (key: string): string => createHash("sha256").update(key).digest("hex");
+
+suite("Broam with stand-ins for Xolotl, Kiroshi and T3 Code", () => {
+  const kiroshi = new KiroshiStandIn();
+  const clock = { now: MONDAY };
+  let xolotl: XolotlStandIn;
+  let box: T3CodeStandIn;
+  let folder: string;
+  let broam: Service;
+  const said: string[] = [];
+  const log: Log = { good: (system, text) => void said.push(`✓ ${system} ${text}`), bad: (system, text) => void said.push(`✗ ${system} ${text}`), plain: (system, text) => void said.push(`- ${system} ${text}`) };
+
+  before(() => kiroshi.start());
+  after(() => kiroshi.stop());
+  beforeEach(async () => {
+    clock.now = MONDAY;
+    said.length = 0;
+    folder = mkdtempSync(join(tmpdir(), "broam-service-"));
+    xolotl = await XolotlStandIn.start(() => clock.now);
+    xolotl.keys.set("xol_box", "agents/build-box");
+    xolotl.keys.set("xol_other", "agents/other");
+    box = await new T3CodeStandIn("build-box").start();
+    writeFileSync(join(folder, "key"), `${xolotl.key}\n`);
+    writeFileSync(join(folder, "config.yml"), `xolotl:\n  url: ${xolotl.url}\n  key: {file: key}\nkiroshi:\n  url: ${kiroshi.url}\nlisten-address: 127.0.0.1:0\nstate-dir: data\n`);
+    broam = await start();
+  });
+  afterEach(async () => {
+    await broam.stop();
+    await Promise.all([xolotl.stop(), box.stop()]);
+    rmSync(folder, { recursive: true, force: true });
+  });
+
+  const start = (options: { readonly runs?: boolean } = {}): Promise<Service> => Service.start(loadService({ arguments: ["--config", join(folder, "config.yml")], environment: {}, folder, home: folder }), { log, now: () => clock.now, runs: false, ...options });
+
+  /** Asks Broam, and checks that its answer is as the definition has it. */
+  const ask = async <Body>(path: string, body: unknown, headers: Record<string, string> = {}): Promise<{ readonly status: number; readonly body: Body }> => {
+    const answer = await fetch(`${broam.url}${path}`, { method: "POST", headers: { "content-type": "application/json", ...headers }, body: JSON.stringify(body) });
+    const read = (await answer.json()) as Body;
+    assertDefined("POST", path, answer.status, read);
+    return { status: answer.status, body: read };
+  };
+  const joining = (server: T3CodeStandIn, changed: Record<string, unknown> = {}): Record<string, unknown> => ({ server: { id: server.id, name: server.name }, addresses: [server.url], "pairing-code": server.pairingCode(), "client-keys": [{ sha256: sha256("xol_box"), "coding-agents": ["claude-code", "codex"] }], ...changed });
+  const join_ = async (server: T3CodeStandIn, changed?: Record<string, unknown>): Promise<JoinAnswer> => {
+    const { status, body } = await ask<JoinAnswer>("/v1/workspaces", joining(server, changed));
+    assert.equal(status, 200, JSON.stringify(body));
+    return body;
+  };
+  const trial = (token: string): Promise<{ readonly status: number }> => ask("/v1/turns", { "coding-agent": "claude-code", conversation: "broam-hook-setup", "waits-until": new Date().toISOString(), trial: true }, { authorization: `Bearer ${token}` });
+  const people = async (call: ReturnType<KiroshiStandIn["signed"]>, path = "/v1/people", headers: Record<string, string> = {}): Promise<PeopleAnswer> => {
+    const answer = await fetch(`${broam.url}${path}`, { ...call, headers: { ...call.headers, ...headers } });
+    const body = (await answer.json()) as PeopleAnswer;
+    assertDefined("POST", path, answer.status, body);
+    return body;
+  };
+  const read = async (): Promise<Overview> => {
+    const answer = await people(kiroshi.signed("overview"));
+    assert.ok("result" in answer, JSON.stringify(answer));
+    assertResult("overview", answer.result);
+    return answer.result as unknown as Overview;
+  };
+  const refusedCode = (answer: PeopleAnswer): string | undefined => ("refused" in answer ? answer.refused.code : undefined);
+
+  /** Claude's week as Xolotl reads it: whole percents, a minute before each interval ends. */
+  const readClaude = (used: number, at = clock.now): void => void xolotl.reads.push({ at, provider: "claude", windows: [{ name: "5h", used: Math.min(100, used * 3), resetsAt: at + 2 * HOUR, length: 5 * HOUR }, { name: "7d", used, resetsAt: MONDAY + WEEK, length: WEEK }], heldResets: [{ expiresAt: MONDAY + 2 * WEEK, count: 1 }] });
+  /** Work at a percent an hour until a time: two thirds of it in one thread, a quarter of the rest in a terminal, and the others' by a key that has not joined. */
+  const work = (to: number): void => {
+    for (let at = clock.now; at < to; at += INTERVAL) {
+      xolotl.log.push({ at, client: "agents/build-box", session: sessionDigest("claude-code", "conversation-1"), price: 6 });
+      xolotl.log.push({ at: at + 1, client: "agents/build-box", session: "f".repeat(32), price: 2 });
+      xolotl.log.push({ at: at + 2, client: "agents/laptop", session: "e".repeat(32), price: 1 });
+      readClaude(Math.floor((at + INTERVAL - MONDAY) / HOUR + 1e-9), at + INTERVAL - MINUTE);
+    }
+    clock.now = to;
+  };
+
+  test("a person sees every pool with its use, its age, its reset and its forecast, divided by project", async () => {
+    box.projects.set("shop", "Storefront");
+    box.setThread({ id: "t1", project: "shop", ranAt: MONDAY, group: { id: "g-checkout", name: "Checkout" }, conversations: [{ driver: "claudeAgent", id: "conversation-1" }] });
+    await join_(box);
+    work(MONDAY + 2 * DAY);
+    await broam.look();
+    await until(async () => (await broam.look(), (await read()).workspaces[0]!.projects[0]?.used.length === 1));
+
+    const page = await read();
+    const [claude] = page.division.pools;
+    assert.deepEqual({ id: claude!.id, name: claude!.name, used: claude!.used, estimated: claude!.estimated, "read-at": claude!["read-at"], "began-at": claude!["began-at"], "resets-at": claude!["resets-at"], "even-pace": claude!["even-pace"], outside: claude!.outside, "not-divided": claude!["not-divided"] }, {
+      id: "claude/7d", name: "Claude", used: 48, estimated: false, "read-at": "2027-03-03T08:59:00Z", "began-at": "2027-03-01T09:00:00Z", "resets-at": "2027-03-08T09:00:00Z", "even-pace": 28.6, outside: 0, "not-divided": 0,
+    });
+    assert.ok(Math.abs(claude!.forecast! - 168) < 3);
+    assert.ok(Math.abs(Date.parse(claude!["reaches-reserve-at"]!) / 1000 - (MONDAY + 100 * HOUR)) < 2 * HOUR);
+    assert.deepEqual(claude!.short.map(({ id, name, used }) => [id, name, used]), [["claude/5h", "5-hour limit", 100]]);
+
+    const own = page.division.budgets.map(({ id, pools }) => [id, pools[0]!.own.used, pools[0]!.own.state]);
+    assert.deepEqual(own, [["unassigned", 48 - claude!["before-measuring"], "open"]]);
+    const usedBy = (uses: readonly { readonly used: number }[]): number => uses[0]?.used ?? 0;
+    const { projects, "without-thread": terminal } = page.workspaces[0]!;
+    assert.deepEqual(projects.map(({ name }) => name), ["Storefront"]);
+    assert.ok(Math.abs(usedBy(projects[0]!.used) - 32) < 0.6 && Math.abs(usedBy(terminal) - 10.7) < 0.6, JSON.stringify([projects, terminal]));
+    assert.deepEqual(page.unjoined.map((one) => one["client-id"]), ["agents/laptop"]);
+    assert.ok(Math.abs(usedBy(page.unjoined[0]!.used) - 5.3) < 0.6);
+    assert.deepEqual(page["thread-groups"], [{ id: "g-checkout", name: "Checkout", "covered-by": null }]);
+    assert.deepEqual(page.resets, [{ provider: { id: "claude", name: "Claude" }, count: 1, "expires-at": "2027-03-15T09:00:00Z", "claim-by": null, because: null, pool: null }]);
+    assert.equal(page["join-command"], `npx @wyrd-company/broam-hook setup ${broam.url}`);
+  });
+
+  test("a pool that has never been read is unknown, and not zero", async () => {
+    assert.deepEqual((await read()).division.pools, []);
+    xolotl.reads.push({ at: MONDAY - 1, provider: "codex", windows: [{ name: "7d", used: 12, resetsAt: MONDAY - 1, length: WEEK }] });
+    xolotl.log.push({ at: MONDAY, provider: "codex", model: "gpt-6.2-sol", price: 3 });
+    clock.now += INTERVAL + 1;
+    await broam.look();
+    const [codex] = (await read()).division.pools;
+    assert.deepEqual([codex!.name, codex!.used, codex!.estimated, codex!.forecast, codex!.outside], ["Codex", null, true, null, null], "its week ended, and nothing tells what was used since");
+  });
+
+  test("a stop of an hour changes nothing that a person sees once Broam is back", async () => {
+    await join_(box);
+    work(MONDAY + 7 * HOUR);
+    await broam.look();
+    work(MONDAY + 8 * HOUR + 10 * MINUTE);
+    await broam.look();
+    const { at: _at, "join-command": _command, ...before } = await read();
+    await broam.stop();
+    rmSync(join(folder, "data"), { recursive: true });
+    broam = await start();
+
+    clock.now = MONDAY;
+    await join_(box);
+    // This one ran for seven hours, was stopped for one, and came back.
+    clock.now = MONDAY + 7 * HOUR;
+    await broam.look();
+    await broam.stop();
+    clock.now = MONDAY + 8 * HOUR + 10 * MINUTE;
+    broam = await start();
+    await broam.look();
+    const { at: _later, "join-command": _other, ...after_ } = await read();
+    assert.deepEqual(after_, before);
+    const pool = after_.division.pools.find(({ id }) => id === "claude/7d")!;
+    assert.equal(Math.round(((pool.outside ?? 0) + pool["before-measuring"] + pool["not-divided"] + after_.division.budgets[0]!.pools.find((one) => one.pool === pool.id)!.used) * 10) / 10, pool.used);
+  });
+
+  test("the same server joins again, and its hook goes on working when the answer is lost", async () => {
+    const first = await join_(box);
+    assert.deepEqual({ ...first, token: "" }, { "broam-version": "0.0.0", workspace: { id: box.id, name: "build-box" }, address: box.url, "client-keys": [{ sha256: sha256("xol_box"), "client-id": "agents/build-box" }], held: true, "limits-set": false, token: "" });
+    assert.equal((await trial(first.token)).status, 200);
+
+    const lost = await join_(box);
+    assert.equal((await trial(first.token)).status, 200, "nobody has used the second token");
+    const third = await join_(box);
+    assert.equal((await trial(lost.token)).status, 401);
+    assert.equal((await trial(first.token)).status, 200);
+    assert.equal((await trial(third.token)).status, 200);
+    assert.equal((await trial(first.token)).status, 401);
+    assert.equal((await read()).workspaces.length, 1);
+
+    // The new session is in use: what the server has since is there.
+    box.setThread({ id: "t9", project: "later", ranAt: clock.now });
+    await until(async () => (await read()).workspaces[0]!.projects.some(({ id }) => id === "later"));
+  });
+
+  test("a refused join says why, and changes nothing", async () => {
+    const other = await new T3CodeStandIn("old-build-box").start();
+    const refused = async (server: T3CodeStandIn, changed: Record<string, unknown>): Promise<{ readonly status: number; readonly error: { readonly code: string; readonly message: string; readonly tried?: unknown } }> => {
+      const { status, body } = await ask<{ error: { code: string; message: string } }>("/v1/workspaces", joining(server, changed));
+      return { status, error: body.error };
+    };
+    try {
+      await join_(other);
+      const before = await read();
+      assert.deepEqual(await refused(box, { "client-keys": [{ sha256: sha256("xol_nobody"), "coding-agents": ["claude-code", "codex"] }] }), { status: 403, error: { code: "unknown-client-key", message: "Xolotl does not know the key that Claude Code and Codex use here." } });
+      const code = box.pairingCode();
+      const taken = await refused(box, { "pairing-code": code });
+      assert.deepEqual([taken.status, taken.error.code], [409, "client-key-taken"]);
+      assert.match(taken.error.message, /agents\/build-box already belongs to the server "old-build-box"/u);
+      assert.ok(box.pairingCodes.has(code), "the code was not used");
+      const free = { "client-keys": [{ sha256: sha256("xol_other"), "coding-agents": ["codex"] }] };
+      assert.deepEqual(await refused(box, { ...free, addresses: ["http://127.0.0.1:9", other.url] }), { status: 422, error: { code: "server-unreachable", message: "Broam cannot reach this T3 Code server.", tried: [{ address: "http://127.0.0.1:9", result: "No answer" }, { address: other.url, result: "Another server answers there" }] } });
+      assert.equal((await refused(box, { ...free, "pairing-code": "WRONG" })).error.code, "pairing-refused");
+      xolotl.isSilent = true;
+      assert.deepEqual([(await refused(box, free)).status, (await refused(box, free)).error.code], [503, "xolotl-unreachable"]);
+      xolotl.isSilent = false;
+      assert.deepEqual((await ask("/v1/workspaces", { server: 1 })).status, 400);
+      assert.deepEqual({ ...(await read()), at: "" }, { ...before, at: "" });
+    } finally {
+      await other.stop();
+    }
+  });
+
+  test("a call is taken at the bare address too, and none that Kiroshi did not sign for a person", async () => {
+    assert.ok("result" in (await people(kiroshi.signed("overview"), "/")));
+    const signed = kiroshi.signed("overview");
+    assert.equal(refusedCode(await people({ ...signed, headers: { "content-type": "application/json" } })), "unknown-kiroshi");
+    assert.equal(refusedCode(await people({ ...signed, body: signed.body.replace("Ana", "Bob") })), "unknown-kiroshi");
+    assert.equal(refusedCode(await people(kiroshi.signed("shares.save"))), "invalid-call");
+    assert.equal(refusedCode(await people(kiroshi.signed("constructor"))), "invalid-call");
+    assert.equal((await fetch(`${broam.url}/`)).status, 404);
+    assert.equal(await (await fetch(`${broam.url}/healthz`)).text(), "ok");
+    const proxied = await people(kiroshi.signed("overview"), "/", { "x-forwarded-proto": "https", "x-forwarded-host": "broam.example.com" });
+    assert.ok("result" in proxied);
+    assert.equal(proxied.result["join-command"], "npx @wyrd-company/broam-hook setup https://broam.example.com");
+  });
+
+  test("Antigravity's limits come from the workspaces, and are asked for again", async () => {
+    box.limits = { readAt: MONDAY, windows: [{ id: "gemini-weekly", minutes: 7 * 24 * 60, used: 15, resetsAt: MONDAY + 3 * DAY }, { id: "3p-weekly", minutes: 7 * 24 * 60, used: 0 }] };
+    await join_(box);
+    await until(async () => (await read()).division.pools.length === 2);
+    const [others, gemini] = (await read()).division.pools;
+    assert.deepEqual([gemini!.name, gemini!.used, gemini!["before-measuring"], gemini!["resets-at"]], ["Gemini", 15, 15, "2027-03-04T09:00:00Z"]);
+    assert.deepEqual([others!.name, others!.used, others!["began-at"], others!["even-pace"], others!.forecast], ["Antigravity, other models", 0, null, null, null]);
+    await broam.look();
+    assert.equal(box.limitsAsked, 1);
+  });
+
+  test("a server that stops answering is named with the time, and its work goes on being measured", async () => {
+    await join_(box);
+    await broam.look();
+    await box.stop();
+    const since = (clock.now += MINUTE);
+    await broam.look();
+    assert.equal((await read()).workspaces[0]!["unreachable-since"], new Date(since * 1000).toISOString().replace(".000", ""));
+    assert.ok(said.some((line) => line.startsWith("✗ Workspaces build-box at ")));
+    await box.start();
+    await broam.look();
+    assert.equal((await read()).workspaces[0]!["unreachable-since"], null);
+  });
+
+  test("it says what it reached and what it did not, and goes on trying", async () => {
+    await broam.stop();
+    said.length = 0;
+    readClaude(34);
+    clock.now += 1;
+    xolotl.keys.set(xolotl.key, "broam/broam");
+    kiroshi.isSilent = true;
+    broam = await start({ runs: true });
+    await until(() => said.length >= 5);
+    assert.deepEqual(said.toSorted(), [
+      "- Events off, because nats is not set",
+      "- Workspaces none has joined. In each one, run:\nnpx @wyrd-company/broam-hook setup <Broam's address>",
+      `✓ Limits Claude: 5-hour limit 100%, week 34%`,
+      `✓ Xolotl ${xolotl.url}, with the key broam/broam`,
+      `✗ Kiroshi ${kiroshi.url} does not answer.\nNobody can change a budget until it does.\nTrying again every 5 seconds.`,
+    ].toSorted());
+    kiroshi.isSilent = false;
+  });
+
+  test("an empty secret stops it, and says which and where", async () => {
+    await broam.stop();
+    writeFileSync(join(folder, "key"), "");
+    await assert.rejects(start(), new RegExp(`config\\.yml, xolotl\\.key:\\n${folder}/key is empty\\.`, "u"));
+    writeFileSync(join(folder, "key"), xolotl.key);
+    broam = await start();
+    await assert.rejects(start(), /state-dir: another Broam uses /u);
+  });
+});
