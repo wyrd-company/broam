@@ -119,7 +119,7 @@ export class Desk {
   /** T3 Code resumes a thread by itself once its limit is said to be over. It lets nothing follow that waits in the queue. */
   resumeItself(id: string): string {
     const thread = this.#threads.get(id)!;
-    return this.#add(thread, `limit-resume-${randomUUID()}`, { continues: latestExecuted(thread.runs)!.id }, {}, false);
+    return this.#add(thread, `limit-resume-${randomUUID()}`, { continues: latestExecuted(thread.runs)!.id, text: "Continue where you left off." }, {}, false);
   }
   /** A message that a person sends into the turn in progress. The coding agent runs its hook for it as well. */
   async steer(id: string): Promise<void> {
@@ -129,7 +129,7 @@ export class Desk {
   /** Background work begins a turn. T3 Code shows its run a while after the hook of Claude Code, and before Antigravity's. */
   async wake(id: string, script: Script = {}, appears = 250): Promise<string> {
     const thread = this.#threads.get(id)!;
-    const run = this.#newRun(thread, `wake-${randomUUID()}`, { isWake: true, status: "running", startedAt: Date.now() });
+    const run = this.#newRun(thread, `wake-${randomUUID()}`, { isWake: true, status: "running", startedAt: Date.now(), conversation: thread.conversation });
     this.#scripts.set(run.id, script);
     const show = (): void => {
       thread.runs.push(Object.assign(run, { askedAt: Date.now() }));

@@ -93,15 +93,18 @@ suite("a run", () => {
     assert.deepEqual(state(), ["not-asking", 3, Math.floor(since / 1000)]);
   });
 
-  test("is judged by the questions of its own time alone, also when others came since", async () => {
-    const first = over(begins());
+  test("is judged by the questions of its own time alone", async () => {
+    // One from long before, for a run that nobody saw.
     asks();
+    mock.timers.tick(5 * SECOND);
+    const first = begins();
     mock.timers.tick(2 * SECOND);
+    over(first);
     const later = begins();
     mock.timers.tick(SECOND);
     asks();
-    await asking.judge(shown(first));
-    assert.deepEqual(state(), ["holding", 0, null], "the later one is not looked at yet");
+    await asking.judge(shown(runs[0]!));
+    assert.equal(state()[0], "not-asking", "what was asked since is the later one's, which is not looked at yet");
     await asking.judge(shown(over(later)));
     assert.deepEqual(state(), ["holding", 0, null]);
     mock.timers.tick(100);

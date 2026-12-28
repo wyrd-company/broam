@@ -37,7 +37,7 @@ test("a provider instance shows whether its latest turn asked", Holding.with(asy
   await are("not-asking 1", "holding", "holding");
   // What runs no hook, or begins without a message, is not counted with the next one.
   await turn("claude-code", "/context");
-  await desk.over("claude-code", await desk.wake("claude-code"));
+  await desk.over("claude-code", await desk.wake("claude-code", { tool: 500 }));
   await turn("claude-code");
   await are("not-asking 2", "holding", "holding");
   const [claude] = (await serving.person("overview", {})).workspaces[0]!["coding-agents"];
@@ -64,8 +64,10 @@ test("a provider instance shows whether its latest turn asked", Holding.with(asy
   desk.open("held", "codex");
   await desk.over("held", desk.send("held"));
   await are("waiting", "holding", "waiting");
+  await desk.over("held", desk.resumeItself("held"));
+  await are("waiting", "holding", "waiting");
   desk.asksElsewhere.set("codex", null);
   await broam.open();
-  await until(() => desk.story("held").join() === "refused,completed");
+  await until(() => desk.story("held").join() === "refused,refused,completed");
   await are("waiting", "holding", "waiting");
 }));

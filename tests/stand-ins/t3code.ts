@@ -286,9 +286,10 @@ export class T3CodeStandIn {
       providerThreadId: run.conversation === null ? null : `provider-thread-${run.conversation}`, userMessageId: run.message, rootNodeId: `node-${run.id}`, activeAttemptId: null, status: run.status,
       requestedAt: time(run.askedAt), startedAt: time(run.startedAt), completedAt: time(run.endedAt), checkpointId: null, contextHandoffId: null, ...(run.isHeld ? { queueHeld: true } : {}), ...(run.continues === undefined ? {} : { manualContinuationOfRunId: run.continues }),
     }));
-    const messages = thread.runs.map(({ id: runId, message: id, text = "do it", isWake, continues, askedAt }) => ({
-      createdBy: "user", creationSource: "web", id, threadId: thread.id, runId, nodeId: null, role: "user", text, attachments: [], streaming: false, createdAt: time(askedAt), updatedAt: time(askedAt),
-      ...(isWake || continues !== undefined ? { notification: { source: { kind: isWake ? "command" : "system" }, outcome: "updated", summary: isWake ? "Background activity updated" : "Resumed thread" } } : {}),
+    const messages = thread.runs.map(({ id: runId, message: id, text, isWake, continues, askedAt }) => ({
+      createdBy: "user", creationSource: "web", id, threadId: thread.id, runId, nodeId: null, role: "user", text: text ?? "do it", attachments: [], streaming: false, createdAt: time(askedAt), updatedAt: time(askedAt),
+      // T3 Code's own resume has a message that looks like a person's.
+      ...(isWake || (continues !== undefined && text === undefined) ? { notification: { source: { kind: isWake ? "command" : "system" }, outcome: "updated", summary: isWake ? "Background activity updated" : "Resumed thread" } } : {}),
     }));
     const turnItems = thread.runs.flatMap(({ id: runId, hasWorked, failure }, index) => [
       // T3 Code makes the folder of a new thread ready before its coding agent begins.
