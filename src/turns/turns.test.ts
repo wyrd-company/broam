@@ -1026,7 +1026,7 @@ suite("a turn", () => {
     await turns.renew();
     await until(() => sent.length === 2);
     await sleep(50);
-    assert.deepEqual([sent.length, turns.held().length, turns.claims().map(({ run: of }) => of)], [2, 1, [null, null]]);
+    assert.deepEqual([sent.length, turns.held().length, turns.claims().map(({ run: of, isRunning }) => [of, isRunning])], [2, 1, [[null, false], [null, false]]], "their room is set aside, and nobody has seen their runs");
     // Their runs begin, and end without having used anything.
     const left = turns.held()[0]!.seen;
     for (const { thread } of [...sent]) {

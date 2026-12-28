@@ -4,7 +4,7 @@ import { test } from "node:test";
 import { MONDAY } from "../../tests/told.ts";
 import { DAY, HOUR, WEEK, type Seconds } from "../pools/types.ts";
 import { Store, type ThreadWork } from "../store/store.ts";
-import { expectedKey, expectedOf, medianWork } from "./waiting.ts";
+import { expectedKey, expectedOf, medianWork, workedBefore } from "./waiting.ts";
 
 const OPUS = "claude-opus-5-6";
 const worked = (thread: string, work: number, rest: Partial<ThreadWork> = {}): ThreadWork => ({ type: "review", model: OPUS, workspace: "box", thread, work, latest: MONDAY - 2 * DAY, ...rest });
@@ -38,4 +38,21 @@ test("what threads did in the settled weeks is found by what it was for then, of
   settle(MONDAY - 2 * WEEK, null);
   settle(MONDAY - 3 * WEEK, 1, "claude-2");
   assert.deepEqual(store.workOfThreads(limit, MONDAY - 4 * WEEK), [{ type: "review", model: OPUS, workspace: "box", thread: "one", work: 10, latest: MONDAY - WEEK - HOUR }]);
+});
+
+test("what the settled weeks say is read once for each week, and again when the one before is settled during it", () => {
+  const limit = { provider: "claude", account: "claude-1", window: "7d", length: WEEK } as const;
+  const asked: Seconds[] = [];
+  let settled = MONDAY - WEEK;
+  const before = workedBefore({
+    settledUntil: () => ({ beginning: { at: settled, readFrom: settled, ended: { resetsAt: settled, used: 0 } }, learned: null }),
+    workOfThreads: (_limit, since) => (asked.push(since), []),
+  });
+  before(limit, MONDAY);
+  before(limit, MONDAY);
+  settled = MONDAY;
+  before(limit, MONDAY);
+  before(limit, MONDAY + WEEK);
+  // Three settled weeks and the present one.
+  assert.deepEqual(asked, [MONDAY - 3 * WEEK, MONDAY - 3 * WEEK, MONDAY - 2 * WEEK]);
 });

@@ -12,8 +12,8 @@ interface Parts {
 }
 
 /**
- * What runs that go on a loan have set aside, so that no two take the same room. A claim is made in the step that lets
- * its run begin, before anything else can be decided.
+ * What runs that go on a loan have set aside, so that none is given room that another one has claimed. A claim is made
+ * in the step that lets its run begin, before anything else can be decided.
  */
 export class Claims {
   readonly #parts: Parts;

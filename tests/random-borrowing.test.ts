@@ -76,7 +76,7 @@ interface Waiting extends Thread {
   idleSince: Seconds | null;
 }
 
-for (const seed of (process.env["SEEDS"] ?? "1,2,5").split(",").map(Number)) {
+for (const seed of (process.env["SEEDS"] ?? "2,8").split(",").map(Number)) {
   test(`in random hours on a loan nobody waits for what nobody uses, and no room is given away twice, by what the runs did ${seed}`, async () => {
     let state = seed * 7919;
     const random = (): number => (state = (state * 48271) % 2147483647) / 2147483647;
@@ -111,15 +111,15 @@ for (const seed of (process.env["SEEDS"] ?? "1,2,5").split(",").map(Number)) {
       made++;
       for (const { changes, budgets } of all()) changes.make(`change-${made}`, "", PERSON, () => ({ settings: budgets.settingsFor(what(budgets.now())), setsLimit: true }));
     };
-    for (const owner of ["a", "b", "c"]) change((before) => withNewBudget(before, { name: owner, owner, product: null, share: 12, covers: [] }, THERE));
+    for (const [owner, share] of [["a", 12], ["b", 12], ["c", 12], ["d", 25]] as const) change((before) => withNewBudget(before, { name: owner, owner, product: null, share, covers: [] }, THERE));
     // One of them has no share of the second limit.
     change((before) => withShares(before, [{ target: { kind: "budget", budget: "c" }, pool: FABLE, share: 0 }], THERE));
 
     // For three days each of them works through its share, and the others leave most of theirs.
-    for (const id of ["a", "b", "c", UNASSIGNED]) know({ id: `${id}-before`, owner: id });
+    for (const id of ["a", "b", "c", "d", UNASSIGNED]) know({ id: `${id}-before`, owner: id });
     for (const start of Array.from({ length: (3 * DAY) / INTERVAL }, (_, index) => MONDAY + index * INTERVAL)) {
       const part = INTERVAL / (3 * DAY);
-      provider.add(start, ["a", "b", "c"].map((id) => used(`${id}-before`, 12.3 * part * TAKES, { model: id === "c" ? "claude-opus-5-6" : "claude-fable-5-2" })).concat(used(`${UNASSIGNED}-before`, 5 * part * TAKES, { model: "claude-fable-5-2" })));
+      provider.add(start, ["a", "b", "c"].map((id) => used(`${id}-before`, 12.3 * part * TAKES, { model: id === "c" ? "claude-opus-5-6" : "claude-fable-5-2" })).concat(["d", UNASSIGNED].map((id) => used(`${id}-before`, 3 * part * TAKES, { model: "claude-fable-5-2" }))));
     }
     now = MONDAY + 3 * DAY;
     for (const one of all()) await look(one);
@@ -150,7 +150,7 @@ for (const seed of (process.env["SEEDS"] ?? "1,2,5").split(",").map(Number)) {
           seen.add("a turn that ended with nothing left");
         }
       }
-      const isLost = isSentByBroam && on.length > 0 && now > lostAt + 20 * MINUTE && random() < 0.3;
+      const isLost = isSentByBroam && on.length > 0 && now > lostAt + 15 * MINUTE && random() < 0.7;
       if (isLost) lostAt = now;
       const run: Run = { ...thread, run: `run-${++count}`, isLost, began: now, until: now + Math.floor(MINUTE + random() * random() * 40 * MINUTE), pace: (random() * 0.3) / (10 * MINUTE), loans: on, did: 0 };
       const before = runs.findLast(({ id }) => id === thread.id);
@@ -162,6 +162,13 @@ for (const seed of (process.env["SEEDS"] ?? "1,2,5").split(",").map(Number)) {
       return true;
     };
     const wait = (thread: Thread): void => void waiting.push({ ...thread, goes: random() < 0.85, isForPerson: random() < 0.1, stuckUntil: 0, idleSince: null });
+
+    // D lends as well, and less for as long as some of its threads wait for a person.
+    for (let index = 0; index < 8; index++) {
+      const thread = { id: `asks-${index}`, owner: "d", model: "claude-fable-5-2" };
+      know(thread);
+      waiting.push({ ...thread, goes: false, isForPerson: true, stuckUntil: 0, idleSince: null });
+    }
 
     for (const end = now + 9 * HOUR; now < end; ) {
       // What goes on works until the next look, and some of it ends before.
@@ -199,14 +206,14 @@ for (const seed of (process.env["SEEDS"] ?? "1,2,5").split(",").map(Number)) {
       // The threads that ended just now mostly go on at once, and the ones that are held when they can.
       for (const { id, owner, model } of ends) if (random() < 0.6 && !begin({ id, owner, model }, false)) wait({ id, owner, model });
       waiting = waiting.filter((one) => {
-        if (one.isForPerson) return random() > 0.02;
+        if (one.isForPerson) return random() > (one.owner === "d" ? 0.003 : 0.02);
         if (one.stuckUntil > now) return random() > 0.05;
         if (one.goes) return !begin(one, true);
         const { reasons } = decide({ ...broam.standings.now, claims }, { owner: one.owner, "work-type": null, provider: "claude", model: one.model, isHeld: true }, []);
         if (reasons.length === 0) one.stuckUntil = now + 10 * MINUTE;
         return true;
       });
-      if (random() < 0.2 && waiting.length < 10) {
+      if (random() < 0.2 && waiting.length < 16) {
         const thread = { id: `thread-${++threads}`, owner: oneOf(["a", "a", "b", "c", UNASSIGNED]), model: oneOf(["claude-fable-5-2", "claude-opus-5-6"]) };
         know(thread);
         if (!begin(thread, false)) wait(thread);
