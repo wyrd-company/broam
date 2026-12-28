@@ -26,11 +26,18 @@ export interface Program {
   readonly schema: JsonSchema;
   /** `BROAM` for the service, whose file `BROAM_CONFIG` names. */
   readonly prefix: string;
-  /** The file that is read when none is named. It can be missing. */
+  /** The file for the whole machine, which is read when none is named. It can be missing. */
   readonly file: string;
+  /** A file below the user's configuration folder that is read as well then, and whose values win. */
+  readonly userFile?: string;
   /** Names of the environment that other programs use for the same settings, the first of them first. */
   readonly aliases: Readonly<Record<string, (value: string) => { readonly path: readonly string[]; readonly value: unknown }>>;
 }
+
+const address = (value: string) => ({ path: ["vault", "address"], value });
+const token = (value: string) => ({ path: ["vault", "auth"], value: { mode: "token", token: { value } } });
+/** What other programs call the settings of an OpenBao server. */
+export const VAULT_ALIASES: Program["aliases"] = { BAO_ADDR: address, VAULT_ADDR: address, BAO_TOKEN: token, VAULT_TOKEN: token };
 
 export interface Given {
   readonly arguments: readonly string[];
@@ -81,8 +88,8 @@ function problemsOf(schema: JsonSchema, issues: readonly z.core.$ZodIssue[], ori
 export function load<Value>(program: Program, given: Given): Loaded<Value> {
   const { schema, prefix } = program;
   const settings = settingsOf(schema, prefix);
-  const file = fileSource(program, given, flagsOf(settings, given));
-  const sources = [file, environmentSource(program, settings, given), flagSource(settings, given)].filter((source) => source !== null);
+  const files = fileSources(program, given, flagsOf(settings, given));
+  const sources = [...files, environmentSource(program, settings, given), flagSource(settings, given)].filter((source) => source !== null);
 
   const alone = validator(partial(schema));
   const problems = sources.flatMap(({ values, originOf }) => problemsOf(schema, alone.safeParse(values).error?.issues ?? [], originOf));
@@ -109,7 +116,7 @@ export function load<Value>(program: Program, given: Given): Loaded<Value> {
   const vault = merged["vault"];
   if (isMapping(vault) && vault["auth"] !== undefined && vault["address"] !== vaultOfSignIn) delete vault["auth"];
 
-  const last = file?.originOf([]) ?? { name: program.file, folder: given.folder };
+  const last = files.at(-1)?.originOf([]) ?? { name: usualFiles(program, given).at(-1)!, folder: given.folder };
   const originOf = (path: readonly PropertyKey[]): Origin => {
     for (let length = path.length; length > 0; length--) {
       const origin = origins.get(path.slice(0, length).join("."));
@@ -148,14 +155,24 @@ function flagsOf(settings: readonly Setting[], given: Given): Record<string, str
   }
 }
 
-function fileSource({ file: usual, prefix }: Program, { environment, folder }: Given, flags: Record<string, string | undefined>): Source | null {
-  const named = flags["config"] ?? environment[`${prefix}_CONFIG`];
-  const file = named === undefined ? usual : resolve(folder, named);
+/** The files that are read when none is named, the one whose values win last. */
+function usualFiles({ file, userFile }: Program, { environment, home }: Pick<Given, "environment" | "home">): string[] {
+  if (userFile === undefined) return [file];
+  const own = environment["XDG_CONFIG_HOME"] ?? "";
+  return [file, join(isAbsolute(own) ? own : join(home, ".config"), userFile)];
+}
+
+function fileSources(program: Program, given: Given, flags: Record<string, string | undefined>): Source[] {
+  const named = flags["config"] ?? given.environment[`${program.prefix}_CONFIG`];
+  return named === undefined ? usualFiles(program, given).flatMap((file) => fileSource(file, false) ?? []) : [fileSource(resolve(given.folder, named), true)!];
+}
+
+function fileSource(file: string, isNamed: boolean): Source | null {
   let text: string;
   try {
     text = readFileSync(file, "utf8");
   } catch (error) {
-    if (named === undefined && (error as NodeJS.ErrnoException).code === "ENOENT") return null;
+    if (!isNamed && (error as NodeJS.ErrnoException).code === "ENOENT") return null;
     throw new ConfigurationError([`${file} cannot be read (${(error as NodeJS.ErrnoException).code}).`]);
   }
   const origin = { name: file, folder: dirname(file) };

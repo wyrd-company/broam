@@ -1,12 +1,13 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type RequestListener } from "node:http";
 import { once } from "node:events";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, suite, test } from "node:test";
 
-import { ConfigurationError, type Given } from "./configuration.ts";
+import { ConfigurationError, load, type Given } from "./configuration.ts";
+import { HOOK } from "./hook.ts";
 import { readSecret, SecretError } from "./secrets.ts";
 import { loadService, SERVICE } from "./service.ts";
 import { settingsOf } from "./settings.ts";
@@ -92,6 +93,23 @@ suite("the configuration of the service", () => {
     assert.ok(settings.some(({ variable, flag }) => variable === "BROAM_NATS_CREDENTIALS_VAULT_PATH" && flag === "nats-credentials-vault-path"));
     assert.ok(settings.filter(({ variable }) => variable.endsWith("_VALUE")).every(({ flag }) => flag === null));
     assert.ok(!settings.some(({ path }) => path[0] === "pools"));
+  });
+});
+
+suite("the configuration of the hook", () => {
+  test("is what the user's file says over the one for the whole machine", () => {
+    const machine = file("broam-url: https://broam.example.com\nca-file: ca.pem\ntoken: {file: shared}\n", "machine.yml");
+    mkdirSync(join(folder, "home/.config/broam"), { recursive: true });
+    mkdirSync(join(folder, "xdg/broam"), { recursive: true });
+    file("token: {file: ~/token}\n", "home/.config/broam/hook.yml");
+    file("token: {value: brm_1}\n", "xdg/broam/hook.yml");
+    const read = (environment: Record<string, string> = {}) => load(({ ...HOOK, file: machine }), given({ home: join(folder, "home"), environment }));
+    assert.deepEqual(read().value, { "broam-url": "https://broam.example.com", "ca-file": join(folder, "ca.pem"), token: { file: join(folder, "home/token") } });
+    assert.equal(read().originOf(["token"]).name, join(folder, "home/.config/broam/hook.yml"));
+    assert.deepEqual((read({ XDG_CONFIG_HOME: join(folder, "xdg") }).value as { token: unknown }).token, { value: "brm_1" });
+    assert.deepEqual((read({ XDG_CONFIG_HOME: "relative" }).value as { token: unknown }).token, { file: join(folder, "home/token") });
+    // A file that is named takes the place of both.
+    assert.throws(() => read({ BROAM_HOOK_CONFIG: file("token: {value: brm_2}\n", "named.yml") }), (error: unknown) => error instanceof ConfigurationError && /named\.yml, broam-url: is missing/u.test(error.problems[0]!));
   });
 });
 

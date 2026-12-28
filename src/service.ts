@@ -1,9 +1,7 @@
 import { once } from "node:events";
-import { readFileSync } from "node:fs";
 import type { Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { setTimeout as sleep } from "node:timers/promises";
-import { getCACertificates, setDefaultCACertificates } from "node:tls";
 import { createAdaptorServer } from "@hono/node-server";
 
 import { inOrder } from "./api/division.ts";
@@ -12,6 +10,7 @@ import { peopleActions } from "./api/people.ts";
 import { api } from "./api/server.ts";
 import { time } from "./api/words.ts";
 import type { Loaded } from "./configuration/configuration.ts";
+import { trust } from "./configuration/authorities.ts";
 import { ConfigurationError } from "./configuration/configuration.ts";
 import { readSecret, SecretError } from "./configuration/secrets.ts";
 import type { Configuration } from "./configuration/service.ts";
@@ -252,15 +251,6 @@ function openStore(folder: string): Store {
     if (error instanceof OtherVersionError) throw new ConfigurationError([`state-dir: ${error.message}\nBroam has no release yet, and does not convert a store. Move that file away, or name another folder. Broam then measures the present week again, and every workspace has to run the setup command once more.`]);
     const { message, code } = error as NodeJS.ErrnoException;
     throw new ConfigurationError([/locked/u.test(message) ? `state-dir: another Broam uses ${folder}.` : `state-dir: Broam cannot use ${folder} (${code}: ${message}).`]);
-  }
-}
-
-/** Trusts the authorities in a file besides those that the system and Node.js trust. */
-function trust(file: string, setBy: string): void {
-  try {
-    setDefaultCACertificates([...new Set([...getCACertificates("default"), ...getCACertificates("system"), readFileSync(file, "utf8")])]);
-  } catch (error) {
-    throw new ConfigurationError([`${setBy}, ca-file:\n${file} holds no certificate that Broam can read (${(error as NodeJS.ErrnoException).code}).`]);
   }
 }
 

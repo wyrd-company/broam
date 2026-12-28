@@ -3,6 +3,8 @@ import { readFileSync } from "node:fs";
 import { parse } from "yaml";
 import { z } from "zod";
 
+import hook from "../../docs/specifications/configuration.hook.schema.v1.json" with { type: "json" };
+
 export interface JsonSchema {
   readonly $ref?: string;
   readonly $defs?: Readonly<Record<string, JsonSchema>>;
@@ -18,6 +20,9 @@ export interface JsonSchema {
 const read = (name: string): string => readFileSync(new URL(`../../docs/specifications/${name}`, import.meta.url), "utf8");
 
 export const serviceConfiguration = (): JsonSchema => JSON.parse(read("configuration.service.schema.v1.json")) as JsonSchema;
+
+/** It is imported and not read, because the hook command is one file. */
+export const hookConfiguration = (): JsonSchema => hook as JsonSchema;
 
 export const validator = <Value>(schema: JsonSchema): z.ZodType<Value> => z.fromJSONSchema(schema as Parameters<typeof z.fromJSONSchema>[0]) as z.ZodType<Value>;
 

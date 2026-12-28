@@ -1,0 +1,61 @@
+#!/usr/bin/env node
+import { homedir } from "node:os";
+import { text } from "node:stream/consumers";
+
+import { trust } from "../configuration/authorities.ts";
+import { loadHook } from "../configuration/hook.ts";
+import { readSecret } from "../configuration/secrets.ts";
+import type { CodingAgent } from "../interface/http-api.generated.ts";
+import { VERSION } from "../version.ts";
+import { AGENTS, goesOn, printed, questionOf, WAITS, type Moment } from "./hook.ts";
+
+const HELP = `Usage: broam-hook begin|end ${AGENTS.join("|")} [options]
+
+Asks Broam whether a turn may begin or end. A coding agent runs it as its hook and gives it what it knows of the turn on standard input. Without an answer in ${WAITS / 1000} seconds the turn goes ahead.
+
+Example: broam-hook begin claude-code
+
+  -c, --config <file>  The configuration file, in place of /etc/broam/hook.yml and ~/.config/broam/hook.yml.
+  -h, --help           Show this.
+  --version            Show the version.`;
+
+const PATHS: Record<Moment, string> = { begin: "v1/turns", end: "v1/turn-ends" };
+
+async function ask(moment: Moment, agent: CodingAgent, given: readonly string[], until: number): Promise<string> {
+  const { environment, input } = { environment: process.env, input: JSON.parse(await text(process.stdin)) as Record<string, unknown> };
+  const question = questionOf(moment, agent, input, environment, until);
+  if (question === null) return goesOn(agent);
+  const { value: settings, originOf } = loadHook({ arguments: given, environment, folder: process.cwd(), home: homedir() });
+  if (settings["ca-file"] !== undefined) trust(settings["ca-file"], originOf(["ca-file"]).name);
+  const token = await readSecret(settings.token, settings.vault, originOf(["token"]).folder);
+  const address = `${settings["broam-url"].replace(/\/+$/u, "")}/${PATHS[moment]}`;
+  const answer = await fetch(address, { method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${token}` }, body: JSON.stringify(question), redirect: "error" });
+  if (answer.status !== 200) throw new Error(`${address} answered with status ${answer.status}.`);
+  return printed(moment, agent, await answer.json());
+}
+
+function main([moment, agent, ...given]: readonly string[]): void {
+  if (moment === "--version") return console.log(VERSION);
+  if (moment === undefined || ["-h", "--help"].includes(moment)) return console.log(HELP);
+  if ((moment !== "begin" && moment !== "end") || !AGENTS.some((one) => one === agent)) {
+    // Never 2, with which Claude Code would drop the person's prompt.
+    process.exitCode = 1;
+    return console.error(HELP);
+  }
+  void run(moment, agent as CodingAgent, given);
+}
+
+/** Prints what the coding agent has to do, in time, and ends, also when something that was asked still goes on. */
+async function run(moment: Moment, agent: CodingAgent, given: readonly string[]): Promise<void> {
+  const until = Math.floor(performance.timeOrigin) + WAITS;
+  const late = new Promise<never>((_, reject) => setTimeout(() => reject(new Error("Broam did not answer in time.")), until - Date.now()));
+  const output = await Promise.race([ask(moment, agent, given, until), late]).catch((error: unknown) => {
+    console.error(`broam-hook: the turn goes ahead without Broam. ${whyOf(error)}`);
+    return goesOn(agent);
+  });
+  process.stdout.write(output === "" ? "" : `${output}\n`, () => process.exit(0));
+}
+
+const whyOf = (error: unknown): string => (error instanceof Error ? (error.cause === undefined ? error.message : `${error.message}: ${whyOf(error.cause)}`) : String(error));
+
+main(process.argv.slice(2));
