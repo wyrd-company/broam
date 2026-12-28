@@ -1,0 +1,318 @@
+import assert from "node:assert/strict";
+import { afterEach, beforeEach, suite, test } from "node:test";
+import { setTimeout as sleep } from "node:timers/promises";
+
+import { until } from "../../tests/until.ts";
+import type { Decision } from "../decisions/decisions.ts";
+import type { CodingAgent, TurnAnswer, TurnRequest } from "../interface/http-api.generated.ts";
+import type { HoldStatus } from "../sources/xolotl.ts";
+import { TurnStore } from "../store/turn-store.ts";
+import { Turns } from "./turns.ts";
+import type { GoOn, Hold, RunRead, ThreadRead, ThreadSeen } from "./types.ts";
+
+const AGENTS: Record<string, CodingAgent> = { claudeAgent: "claude-code", codex: "codex", antigravity: "antigravity" };
+const BLOCKED: Decision = { reasons: [{ kind: "budget", text: "Checkout has used its 40% of Claude's week", pool: "claude/7d" }], reopens: { at: new Date(Date.now() + 3_600_000).toISOString(), about: false } };
+const OPEN: Decision = { reasons: [], reopens: null };
+
+suite("a turn", () => {
+  let store: TurnStore;
+  let turns: Turns;
+  let isBlocked: boolean;
+  let isLimited: boolean;
+  let isCurrent: boolean;
+  const threads = new Map<string, ThreadRead>();
+  let reads: string[];
+  /** How many threads are being read, and the most that ever were. */
+  let reading: { now: number; most: number; takes: number };
+  let holds: Hold[];
+  let gateway: (set: readonly Hold[]) => Promise<HoldStatus>;
+  let sent: GoOn[];
+  let said: string[];
+
+  beforeEach(() => {
+    threads.clear();
+    [store, isBlocked, isLimited, isCurrent, reads, reading, holds, sent, said] = [new TurnStore(null), true, true, true, [], { now: 0, most: 0, takes: 0 }, [], [], []];
+    gateway = async () => "held";
+    turns = new Turns({
+      store,
+      known: { thread: () => undefined, threadOf: () => null, workspaces: () => [{ id: "box", name: "box", address: "", held: true, joinedAt: 0, clients: ["agents/box"] }] },
+      meet: () => undefined,
+      xolotl: {
+        hold: async (set) => {
+          holds.push(...set.filter(({ isUp }) => !isUp));
+          const status = await gateway(set);
+          return { settled: new Map(set.map(({ id }) => [id, status])), refusals: [] };
+        },
+      },
+      server: () => ({
+        agentOf: (instance) => AGENTS[instance] ?? null,
+        read: async (id) => {
+          reads.push(id);
+          reading.most = Math.max(reading.most, ++reading.now);
+          await sleep(reading.takes);
+          reading.now--;
+          return threads.get(id) ?? null;
+        },
+        goOn: async (one) => {
+          sent.push(one);
+          return { refused: null };
+        },
+      }),
+      isLimited: () => isLimited,
+      isCurrent: () => isCurrent,
+      blockers: () => (_workspace, _thread, agent) => (isBlocked && agent !== null ? BLOCKED : OPEN),
+      log: { good: () => undefined, bad: (_system, text) => void said.push(text), plain: () => undefined },
+      now: () => Math.floor(Date.now() / 1000),
+    });
+  });
+  afterEach(async () => {
+    await turns.stop();
+    store.close();
+  });
+
+  const run = (id: string, rest: Partial<RunRead> = {}): RunRead => ({ id, isOver: false, askedAt: Date.now(), endedAt: null, limit: null, instance: "claudeAgent", model: "claude-opus-5-6", conversation: "c", message: `message of ${id}`, isWake: false, hasWorked: false, canResume: true, ...rest });
+  const over = (id: string, rest: Partial<RunRead> = {}): RunRead => run(id, { isOver: true, endedAt: Date.now(), ...rest });
+  const has = (id: string, present: RunRead | null, last: RunRead | null = null): void => {
+    const { instance, model } = present ?? last ?? run("none");
+    threads.set(id, { thread: { workspace: "box", id, project: "shop", title: id, parent: null, group: null, latestRun: null, latestRunAt: null }, model: { instance, model }, present, last, conversations: [present, last].flatMap((one) => (one?.conversation ? [{ id: one.conversation, isOwn: true }] : [])), isGone: false });
+  };
+  const seen = (id: string): ThreadSeen => {
+    const { thread: { latestRun: _, latestRunAt: __, ...thread }, model, present, last } = threads.get(id)!;
+    return { ...thread, model, active: present?.id ?? null, latest: present ?? last, isGone: false };
+  };
+  const ask = (rest: Partial<TurnRequest> = {}): Promise<TurnAnswer> => turns.begin("box", { "coding-agent": "claude-code", conversation: "c", thread: "one", "waits-until": new Date(Date.now() + 300).toISOString(), ...rest });
+  const decision = (id: string): string | undefined => store.decided("box", id)?.decision;
+
+  test("is let through at once where nothing can be blocked, and for the trial of the setup", async () => {
+    has("one", run("1"));
+    assert.deepEqual(await ask({ trial: true }), { action: "begin" });
+    isLimited = false;
+    assert.deepEqual(await ask(), { action: "begin" });
+    assert.deepEqual([reads, holds], [[], []]);
+  });
+
+  test("is let through while what Broam knows is far behind, and nothing is held or goes on until it is not", async () => {
+    has("one", run("1"));
+    await ask();
+    has("one", null, over("1", { limit: { message: "", resetsAt: null } }));
+    turns.heard("box", [seen("one")]);
+    assert.equal(turns.held().length, 1);
+    [isCurrent, isBlocked] = [false, false];
+    const before = holds.length;
+    let sets = 0;
+    gateway = async () => (sets++, "held");
+    turns.review();
+    await turns.renew();
+    await sleep(20);
+    await turns.renew();
+    assert.deepEqual([sets, sent], [0, []]);
+    assert.equal(said.filter((text) => /too old to decide by/u.test(text)).length, 1, "it says so once");
+    isBlocked = true;
+    has("one", run("2"), over("1"));
+    assert.deepEqual(await ask(), { action: "begin" });
+    assert.equal(holds.length, before);
+    [isCurrent, isBlocked] = [true, false];
+    has("one", null, over("1", { limit: { message: "", resetsAt: null } }));
+    await turns.renew();
+    await until(() => sent.length === 1);
+  });
+
+  test("whose hook's clock is ahead is held no later than its hook can wait", async () => {
+    has("one", run("1"));
+    const now = Date.now();
+    await ask({ "waits-until": new Date(now + 600_000).toISOString() });
+    assert.ok(holds[0]!.waitsUntil! <= Date.now() + 2000);
+    assert.equal(decision("1"), "refused");
+  });
+
+  test("that had begun before its hook asked is let through, and so is what Broam sent to go on after the last one", async () => {
+    has("one", run("1", { hasWorked: true }));
+    await ask();
+    assert.equal(decision("1"), "admitted");
+
+    has("one", run("2"));
+    await ask();
+    has("one", run("3", { message: "broam:resume:2:message" }), over("2"));
+    await ask();
+    assert.deepEqual([decision("2"), decision("3")], ["refused", "admitted"]);
+    // Something else ran first, so Broam's message is decided like any other.
+    has("one", run("4", { message: "broam:message:2:message" }), over("3"));
+    await ask();
+    assert.equal(decision("4"), "refused");
+    // Nobody else can pass by naming it so.
+    has("one", run("6", { message: "broam:message:5:message" }), over("5"));
+    await ask();
+    assert.equal(decision("6"), "refused");
+  });
+
+  test("that began while nothing blocked it, or while Broam was away, goes on when its hook asks again", async () => {
+    isBlocked = false;
+    has("one", run("1"));
+    has("two", run("2"));
+    turns.heard("box", [seen("one")]);
+    isBlocked = true;
+    await ask();
+    turns.heard("box", [seen("one"), seen("two")], true);
+    await ask({ thread: "two", conversation: "c2" });
+    assert.deepEqual([decision("1"), decision("2"), holds], ["admitted", "admitted", []]);
+    // One that begins while something blocks it is its hook's to ask for.
+    has("three", run("3"));
+    turns.heard("box", [seen("three")]);
+    assert.equal(decision("3"), undefined);
+  });
+
+  test("that background work begins gets its hook's answer for its run, once that is there", async () => {
+    has("one", null, over("1"));
+    isBlocked = false;
+    await ask();
+    isBlocked = true;
+    has("one", run("2"), over("1"));
+    turns.heard("box", [seen("one")]);
+    assert.equal(decision("2"), "admitted");
+  });
+
+  test("that the gateway did not refuse is no refusal, whatever Broam asked for", async () => {
+    gateway = async () => "busy";
+    has("one", run("1", { instance: "codex" }));
+    turns.heard("box", [seen("one")]);
+    await ask({ "coding-agent": "codex" });
+    assert.equal(decision("1"), "admitted");
+
+    gateway = async () => "held";
+    has("one", run("2"), over("1"));
+    await ask();
+    assert.equal(decision("2"), "refused");
+    // It ran to its end, so the hold was for a conversation that its requests did not name.
+    has("one", null, over("2"));
+    turns.heard("box", [seen("one")]);
+    assert.deepEqual([decision("2"), turns.held()], ["admitted", []]);
+  });
+
+  test("of Antigravity goes ahead when its refusal did not arrive, or would come too late", async () => {
+    const antigravity = { "coding-agent": "antigravity", "root-conversation": "c" } as const;
+    has("one", run("1", { instance: "antigravity" }));
+    assert.equal((await ask(antigravity)).action, "refuse");
+    assert.deepEqual(await ask(antigravity), { action: "begin" });
+    assert.equal(decision("1"), "admitted");
+    has("one", run("2", { instance: "antigravity" }), over("1"));
+    // The answer of T3 Code comes just after the hook has stopped waiting.
+    reading.takes = 320;
+    assert.deepEqual(await ask(antigravity), { action: "begin" });
+    await sleep(40);
+    assert.equal(decision("2"), "admitted");
+  });
+
+  test("whose hold is settled long after its hook went lets no other turn through", async () => {
+    has("one", null, over("1"));
+    const late = Promise.withResolvers<HoldStatus>();
+    gateway = () => late.promise;
+    const began = Date.now();
+    assert.deepEqual(await ask(), { action: "begin" });
+    assert.ok(Date.now() - began < 1000, "the hook has its answer in time");
+    // By now the run that it was for has come and gone.
+    const { now } = Date;
+    try {
+      Date.now = () => now() + 60_000;
+      late.resolve("late");
+      await sleep(10);
+      gateway = async () => "held";
+      has("one", run("3"), over("2"));
+      turns.heard("box", [seen("one")]);
+      await ask();
+      assert.equal(decision("3"), "refused");
+    } finally {
+      Date.now = now;
+    }
+  });
+
+  test("of Codex can begin without a hook, so idle conversations are held, and a few are read at a time", async () => {
+    for (let index = 0; index < 20; index++) has(`codex-${index}`, null, over(`run-${index}`, { instance: "codex", conversation: `conversation-${index}` }));
+    // It was Claude Code's until now. Codex will begin a conversation there, and run its hook for that.
+    has("moved", null, over("run-moved"));
+    threads.set("moved", { ...threads.get("moved")!, model: { instance: "codex", model: "gpt-6.2-sol" } });
+    reading.takes = 5;
+    const all = [...threads.keys()].map(seen);
+    turns.heard("box", all, true);
+    await until(() => new Set(holds.map(({ thread }) => thread)).size === 20);
+    assert.ok(reading.most <= 3, `${reading.most} were read at once`);
+    assert.deepEqual([...new Set(holds.map(({ waitsUntil }) => waitsUntil))], [null]);
+    await until(() => reads.includes("moved"));
+    await sleep(20);
+    reads.length = 0;
+    turns.review();
+    await sleep(50);
+    assert.deepEqual(reads, [], "what is on hold, and what has nothing to hold, is not read again");
+  });
+
+  test("that began in an idle conversation leaves it alone until it has ended", async () => {
+    gateway = async () => "busy";
+    has("one", null, over("1", { instance: "codex" }));
+    turns.heard("box", [seen("one")]);
+    await until(() => holds.length === 1);
+    await sleep(20);
+    turns.review();
+    await sleep(20);
+    assert.equal(holds.length, 1);
+    gateway = async () => "held";
+    has("one", null, over("2", { instance: "codex" }));
+    turns.heard("box", [seen("one")]);
+    await until(() => holds.length === 2);
+    assert.notEqual(holds[0]!.id, holds[1]!.id);
+  });
+
+  test("that was held goes on once nothing blocks it and the gateway lets it through", async () => {
+    has("one", run("1"));
+    await ask();
+    has("one", null, over("1", { limit: { message: "", resetsAt: null } }));
+    turns.heard("box", [seen("one")]);
+    reads.length = 0;
+    await turns.renew();
+    await sleep(20);
+    assert.deepEqual([reads, sent], [[], []], "nobody looks at it while it is blocked");
+
+    // Xolotl does not say that the hold has ended, and could still refuse what goes on.
+    isBlocked = false;
+    gateway = async () => Promise.reject(new Error("no answer"));
+    turns.review();
+    await turns.renew().catch(() => undefined);
+    await sleep(20);
+    assert.deepEqual(sent, []);
+    // Something blocks it again while Broam reads it.
+    gateway = async () => "held";
+    reading.takes = 30;
+    reads.length = 0;
+    const renewed = turns.renew();
+    await until(() => reads.length > 0);
+    isBlocked = true;
+    await renewed;
+    await sleep(50);
+    assert.deepEqual(sent, []);
+
+    isBlocked = false;
+    await turns.renew();
+    await until(() => sent.length > 0);
+    assert.deepEqual(sent.map(({ command, continues }) => [command, continues]), [["broam:resume:1", "1"]]);
+  });
+
+  test("that was held goes on once, and a paused one that nothing blocks any more counts as let through", async () => {
+    has("one", run("1", { instance: "antigravity", isWake: true }));
+    const antigravity = { "coding-agent": "antigravity", "root-conversation": "c" } as const;
+    assert.match(JSON.stringify(await ask(antigravity)), /Start nothing/u);
+    assert.equal(decision("1"), "paused");
+    isBlocked = false;
+    assert.deepEqual(await ask(antigravity), { action: "begin" });
+    assert.equal(decision("1"), "admitted");
+
+    isBlocked = true;
+    has("one", run("2", { instance: "antigravity" }), over("1"));
+    assert.match(JSON.stringify(await ask(antigravity)), /RESOURCE_EXHAUSTED/u);
+    has("one", null, over("2", { instance: "antigravity", canResume: false, limit: { message: "Checkout has used its 40% of Claude's week. Resets in 1h0m0s", resetsAt: null } }));
+    turns.heard("box", [seen("one")]);
+    assert.deepEqual(turns.held().map(({ after: { run: id } }) => id), ["2"]);
+    isBlocked = false;
+    for (let round = 0; round < 3; round++) await turns.renew();
+    await until(() => sent.length > 0);
+    await turns.renew();
+    assert.deepEqual(sent.map(({ command, continues }) => [command, continues]), [["broam:message:2", null]]);
+  });
+});

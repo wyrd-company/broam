@@ -298,12 +298,12 @@ suite("dividing the week, as a person and an agent do it", () => {
     broam.clock.now += 30;
     await broam.broam.look();
     assert.equal((await division()).pools[0]!.used, 0);
-    assert.deepEqual(await broam.settled(), [], "it is over and not settled");
+    assert.deepEqual(broam.settled(), [], "it is over and not settled");
     assert.deepEqual((await broam.asked("change.undo", { "change-id": randomUUID(), undo: edit })).refused, { code: "cannot-undo", message: "A week in which this was changed is over." });
 
     broam.clock.now += INTERVAL;
     await broam.broam.look();
-    const [week] = await broam.settled();
+    const [week] = broam.settled();
     assert.deepEqual([...new Set(week!.charges.map(({ owner }) => owner))], ["beta"]);
     near(week!.charges.reduce((sum, { percent }) => sum + percent, 0), 8);
   });

@@ -29,7 +29,7 @@ The interfaces and the configuration are defined in `docs/specifications/`, in O
 node src/main.ts serve --config ./config.yml
 ```
 
-`docs/user/examples/config-minimal.yml` has what Broam needs, and `node src/main.ts --help` every option.
+`docs/user/examples/config-minimal.yml` has what Broam needs, and `node src/main.ts --help` every option. The hook that a coding agent runs is `node src/hook/main.ts`, with its settings in `~/.config/broam/hook.yml`.
 
 ## Checking a change
 

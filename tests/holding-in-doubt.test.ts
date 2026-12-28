@@ -1,0 +1,209 @@
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import { setTimeout as sleep } from "node:timers/promises";
+import { suite, test } from "node:test";
+
+import { Holding } from "./holding.ts";
+import { until } from "./until.ts";
+
+const AGENTS = ["claude-code", "codex", "antigravity"] as const;
+const GATED = ["claude-code", "codex"] as const;
+
+suite("when Broam cannot tell, a turn goes ahead", { concurrency: 6 }, () => {
+  for (const agent of AGENTS) {
+    test(`a decision that comes late stops nothing in ${agent}`, Holding.with(async (broam, desk) => {
+      const { xolotl, box, said } = broam.serving;
+      desk.open("late", agent);
+      await desk.over("late", desk.send("late"));
+      await broam.close();
+      if (agent === "codex") await until(() => broam.isOnHold("late", agent));
+      if (agent === "codex") xolotl.holds.age(16_000);
+      if (agent === "antigravity") box.delay = 2300;
+      else xolotl.holds.delay = 2300;
+      const began = Date.now();
+      const run = desk.send("late", { requests: [20, 20], tool: 1200 });
+      await until(() => desk.run("late", run).hasWorked === true);
+      const waited = Date.now() - began;
+      assert.ok(waited > 1900 && waited < 4000, `the hook waited ${waited} ms`);
+      [box.delay, xolotl.holds.delay] = [0, 0];
+      // Something reports back to the turn, and its hook asks again.
+      await desk.steer("late");
+      assert.equal((await desk.over("late", run)).status, "completed");
+      assert.deepEqual(await broam.heldNames(), []);
+      assert.ok(said.some((text) => text.startsWith("Turns: A turn of the thread late went ahead: ")), said.join("\n"));
+      // The one after it is decided in time.
+      assert.equal((await desk.over("late", desk.send("late"))).failure?.class, "usage_limit");
+    }));
+
+    test(`going on in ${agent} begins one run, whatever is lost on the way`, Holding.with(async (broam, desk) => {
+      await broam.close();
+      desk.open("lost", agent);
+      await desk.over("lost", desk.send("lost"));
+      await broam.isHeld("lost");
+      const { box } = broam.serving;
+      box.loses = "message";
+      await broam.open();
+      await until(() => broam.serving.said.some((text) => /The thread lost does not go on yet/u.test(text)));
+      box.loses = "answer";
+      await until(() => desk.dispatched.length > 0, 12_000);
+      await broam.serving.restart();
+      box.loses = null;
+      await until(() => desk.story("lost").at(-1) === "completed");
+      await sleep(300);
+      assert.deepEqual([desk.story("lost"), desk.commands.size], [["refused", "completed"], 1]);
+      assert.deepEqual(await broam.heldNames(), []);
+    }));
+  }
+
+  test("Broam stops, and everything that it held is free 15 seconds later", Holding.with(async (broam, desk) => {
+    const { xolotl } = broam.serving;
+    desk.open("idle", "codex");
+    await desk.over("idle", desk.send("idle"));
+    await broam.close();
+    for (const agent of GATED) desk.open(agent, agent);
+    for (const agent of GATED) await desk.over(agent, desk.send(agent));
+    await until(() => broam.isOnHold("idle", "codex"));
+    await broam.serving.halt();
+    xolotl.holds.age(2000);
+    for (const id of [...GATED, "idle"]) assert.equal((await desk.over(id, desk.send(id))).failure?.class, "usage_limit", id);
+    desk.open("new", "claude-code");
+    assert.equal((await desk.over("new", desk.send("new"))).status, "completed", "nothing new is refused");
+    xolotl.holds.age(14_000);
+    for (const id of [...GATED, "idle"]) assert.equal((await desk.over(id, desk.send(id))).status, "completed", id);
+    // Turns that began while it was away are left alone when it is back, and the next ones are decided.
+    const long = desk.send("claude-code", { requests: [20, 20], tool: 1500 });
+    await broam.serving.restart();
+    await until(() => broam.isOnHold("idle", "codex"));
+    await desk.steer("claude-code");
+    assert.equal((await desk.over("claude-code", long)).status, "completed");
+    assert.equal((await desk.over("claude-code", desk.send("claude-code"))).failure?.class, "usage_limit");
+  }));
+
+  test("a restart ends no hold and forgets no thread that is held", Holding.with(async (broam, desk) => {
+    await broam.close();
+    for (const agent of AGENTS) desk.open(agent, agent);
+    for (const agent of AGENTS) await desk.over(agent, desk.send(agent));
+    await until(async () => (await broam.heldNames()).length === 3);
+    const before = await broam.held();
+    await broam.serving.restart();
+    await until(async () => (await broam.heldNames()).length === 3);
+    assert.deepEqual(await broam.held(), before);
+    assert.ok(GATED.every((agent) => broam.isOnHold(agent, agent)));
+    await broam.open();
+    await until(() => AGENTS.every((agent) => desk.story(agent).join() === "refused,completed"));
+  }));
+
+  test("T3 Code does not answer", Holding.with(async (broam, desk) => {
+    desk.open("one", "claude-code");
+    await desk.over("one", desk.send("one"));
+    await broam.close();
+    broam.serving.box.delay = 5000;
+    const run = desk.send("one");
+    assert.equal((await desk.over("one", run)).status, "completed");
+    assert.ok(broam.serving.said.some((text) => /The turn|A turn of the thread one went ahead: T3 Code did not say which run it was/u.test(text)), broam.serving.said.join("\n"));
+  }));
+
+  test("Xolotl does not answer, and nothing is held until it does", Holding.with(async (broam, desk) => {
+    const { xolotl, said } = broam.serving;
+    desk.open("idle", "codex");
+    await desk.over("idle", desk.send("idle"));
+    await broam.close();
+    await until(() => broam.isOnHold("idle", "codex"));
+    xolotl.isSilent = true;
+    xolotl.holds.age(15_000);
+    for (const [id, agent] of [["idle", "codex"], ["new", "claude-code"]] as const) {
+      if (id === "new") desk.open(id, agent);
+      assert.equal((await desk.over(id, desk.send(id))).status, "completed", id);
+    }
+    await until(() => said.some((text) => text.startsWith("Holds: No conversation is on hold.")));
+    xolotl.isSilent = false;
+    await until(() => broam.isOnHold("idle", "codex"), 12_000);
+    assert.equal(broam.isOnHold("new", "claude-code"), false);
+    assert.deepEqual(await broam.heldNames(), []);
+  }));
+
+  test("Broam knows its own refusal when Xolotl could not record it, and leaves the provider's alone", Holding.with(async (broam, desk) => {
+    const { xolotl } = broam.serving;
+    xolotl.holds.recordsRefusals = false;
+    for (const agent of GATED) desk.open(agent, agent);
+    for (const agent of GATED) await desk.over(agent, desk.send(agent));
+    desk.open("limited", "codex");
+    await desk.over("limited", desk.send("limited", { isLimited: true }));
+    desk.open("also", "claude-code");
+    await desk.over("also", desk.send("also", { isLimited: true }));
+    await broam.close();
+    for (const agent of GATED) await desk.over(agent, desk.send(agent));
+    // These begin while Broam is away, and no hook reaches it.
+    await broam.serving.halt();
+    const refused = [];
+    for (const agent of GATED) refused.push(desk.send(agent));
+    for (const [index, agent] of GATED.entries()) assert.equal((await desk.over(agent, refused[index]!)).failure?.class, "usage_limit");
+    await broam.serving.restart();
+    await until(async () => (await broam.heldNames()).length === 2);
+    await broam.open();
+    await until(() => GATED.every((agent) => desk.story(agent).at(-1) === "completed"));
+    assert.deepEqual(desk.dispatched.map(({ manualContinuationOfRunId }) => manualContinuationOfRunId).sort(), refused.sort());
+    assert.deepEqual([desk.story("limited"), desk.story("also")], [["refused"], ["refused"]]);
+  }));
+
+  test("a Codex turn that compacted before its hook goes on", Holding.with(async (broam, desk) => {
+    desk.open("compacts", "codex");
+    await desk.over("compacts", desk.send("compacts"));
+    broam.serving.xolotl.holds.delay = 400;
+    await broam.close();
+    // The conversation is not on hold yet when the turn begins.
+    const run = desk.send("compacts", { compacts: true });
+    await sleep(150);
+    broam.serving.xolotl.holds.delay = 0;
+    const { status } = await desk.over("compacts", run);
+    assert.equal(status, "completed");
+    await until(() => broam.isOnHold("compacts", "codex"));
+    assert.deepEqual(await broam.heldNames(), []);
+  }));
+
+  test("a Codex conversation that T3 Code knows late is held, and one that it does not know is let through", Holding.with(async (broam, desk) => {
+    await broam.close();
+    desk.learnsLate = 700;
+    desk.open("new", "codex");
+    const run = desk.send("new");
+    assert.equal((await desk.over("new", run)).failure?.class, "usage_limit");
+    const fork = { "coding-agent": "codex", conversation: randomUUID(), model: "gpt-6.2-sol", "waits-until": new Date(Date.now() + 2000).toISOString() };
+    const began = Date.now();
+    assert.deepEqual(await broam.serving.automation("POST", "/v1/turns", fork), { action: "begin" });
+    assert.ok(Date.now() - began < 1000);
+  }));
+
+  test("a thread that was archived does not go on, and its conversation is free", Holding.with(async (broam, desk) => {
+    await broam.close();
+    desk.open("gone", "codex");
+    await desk.over("gone", desk.send("gone"));
+    await broam.isHeld("gone");
+    desk.archive("gone");
+    await broam.isHeld("gone", false);
+    await until(() => !broam.isOnHold("gone", "codex"));
+    await broam.open();
+    await sleep(300);
+    assert.deepEqual(desk.dispatched, []);
+  }));
+
+  test("a continuation that T3 Code refuses is followed by one message, and by nothing when that is refused too", Holding.with(async (broam, desk) => {
+    const { box } = broam.serving;
+    await broam.close();
+    for (const id of ["message", "nothing"]) {
+      desk.open(id, "claude-code");
+      await desk.over(id, desk.send(id));
+      await broam.isHeld(id);
+    }
+    const take = box.onDispatch;
+    const sent: string[] = [];
+    box.onDispatch = (one) => {
+      sent.push(one.commandId.split(":")[1]!);
+      return one.manualContinuationOfRunId !== undefined || one.threadId === "nothing" ? "This thread can no longer be resumed from that run." : take(one);
+    };
+    await broam.open();
+    await until(() => desk.story("message").at(-1) === "completed");
+    await until(() => broam.serving.said.some((text) => /T3 Code does not go on with the thread nothing/u.test(text)));
+    await sleep(5500);
+    assert.deepEqual(sent, ["resume", "message", "resume", "message"]);
+  }));
+});

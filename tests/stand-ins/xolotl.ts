@@ -2,6 +2,9 @@ import { createHash } from "node:crypto";
 import { once } from "node:events";
 import { createServer, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
+import { json } from "node:stream/consumers";
+
+import { HoldsStandIn } from "./holds.ts";
 
 const INTERVAL = 300;
 
@@ -41,6 +44,8 @@ export class XolotlStandIn {
   /** How far back the log goes. */
   availableFrom = 0;
   isSilent = false;
+  /** The conversations on hold, and the requests that coding agents send. */
+  readonly holds = new HoldsStandIn((key) => this.keys.get(key));
   /** Whether Xolotl has an account at a time. */
   isThere: (account: string, at: number) => boolean = () => true;
   url = "";
@@ -50,8 +55,12 @@ export class XolotlStandIn {
   private constructor(now: () => number) {
     this.#now = now;
     this.#server = createServer((request, response) => {
+      // A coding agent can reach it also when Broam cannot.
+      if (request.method === "POST") return void this.holds.serve(request, response);
       if (this.isSilent) return void request.socket.destroy();
-      this.#answer(new URL(request.url ?? "/", "http://xolotl"), request.headers.authorization, response);
+      const url = new URL(request.url ?? "/", "http://xolotl");
+      if (request.method === "PUT" && url.pathname === "/admin/holds" && request.headers.authorization === `Bearer ${this.key}`) return void json(request).then((body) => this.holds.put(body, Number(url.searchParams.get("refusals_after")), response));
+      this.#answer(url, request.headers.authorization, response);
     });
   }
 

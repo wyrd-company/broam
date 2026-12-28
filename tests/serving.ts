@@ -6,8 +6,7 @@ import { join } from "node:path";
 
 import { loadService } from "../src/configuration/service.ts";
 import type { JoinAnswer, PeopleActions, Refusal } from "../src/interface/http-api.generated.ts";
-import type { Log } from "../src/log.ts";
-import { INTERVAL, MINUTE, WEEK, type Seconds } from "../src/pools/types.ts";
+import { DAY, INTERVAL, MINUTE, WEEK, type Seconds } from "../src/pools/types.ts";
 import { Service } from "../src/service.ts";
 import { sessionDigest } from "../src/sources/sessions.ts";
 import { Store, type SettledPeriod } from "../src/store/store.ts";
@@ -18,50 +17,80 @@ import { XolotlStandIn } from "./stand-ins/xolotl.ts";
 import { MONDAY } from "./told.ts";
 import { until } from "./until.ts";
 
-const silent: Log = { good: () => undefined, bad: () => undefined, plain: () => undefined };
-
-/** Broam with stand-ins for everything around it, on a clock that the test holds, and one workspace that has joined. Every answer is checked against the definition. */
+/** Broam with stand-ins for everything around it, on a clock that the test holds or on the real one, and one workspace that has joined. Every answer is checked against the definition. */
 export class Serving {
-  readonly clock = { now: MONDAY };
+  /** With the real clock, Broam also asks for what is new by itself. */
+  readonly clock: { now: Seconds };
+  readonly #isLive: boolean;
+  #isRunning = false;
+  /** What Broam logged. */
+  readonly said: string[] = [];
   readonly kiroshi = new KiroshiStandIn();
   readonly box = new T3CodeStandIn("build-box");
   xolotl!: XolotlStandIn;
   broam!: Service;
   token = "";
+  readonly #log = { good: () => undefined, bad: (system: string, text: string) => void this.said.push(`${system}: ${text}`), plain: () => undefined };
   readonly #folder = mkdtempSync(join(tmpdir(), "broam-serving-"));
   readonly #used = new Map<string, number>();
 
-  static async start(): Promise<Serving> {
-    const serving = new Serving();
+  private constructor(isLive: boolean) {
+    this.#isLive = isLive;
+    this.clock = isLive ? { get now() { return Math.floor(Date.now() / 1000); } } : { now: MONDAY };
+  }
+
+  static async start(isLive = false): Promise<Serving> {
+    const serving = new Serving(isLive);
     await Promise.all([serving.kiroshi.start(), serving.box.start()]);
     serving.xolotl = await XolotlStandIn.start(() => serving.clock.now);
     serving.xolotl.keys.set("xol_box", "agents/build-box");
-    writeFileSync(join(serving.#folder, "config.yml"), `xolotl:\n  url: ${serving.xolotl.url}\n  key: {file: key}\nkiroshi:\n  url: ${serving.kiroshi.url}\nlisten-address: 127.0.0.1:0\nstate-dir: data\n`);
+    serving.#configure("127.0.0.1:0");
     writeFileSync(join(serving.#folder, "key"), serving.xolotl.key);
+    if (isLive) serving.#beginWeeks();
     await serving.restart();
+    // A hook finds Broam where it was, also after a restart.
+    if (isLive) serving.#configure(serving.broam.url.replace("http://", ""));
     serving.token = (await serving.join()).token;
     await serving.automation("POST", "/v1/turns", { "coding-agent": "claude-code", conversation: "broam-hook-setup", "waits-until": new Date().toISOString(), trial: true });
     return serving;
   }
 
-  async restart(): Promise<void> {
-    await this.broam?.stop();
-    this.broam = await Service.start(loadService({ arguments: ["--config", join(this.#folder, "config.yml")], environment: {}, folder: this.#folder, home: this.#folder }), { log: silent, now: () => this.clock.now, runs: false, isApart: false });
+  #configure(listen: string): void {
+    writeFileSync(join(this.#folder, "config.yml"), `xolotl:\n  url: ${this.xolotl.url}\n  key: {file: key}\nkiroshi:\n  url: ${this.kiroshi.url}\nlisten-address: ${listen}\nstate-dir: data\n`);
   }
 
-  /** Every week that is settled, as Broam's file has it. Broam starts again after that. */
-  async settled(window = "7d"): Promise<SettledPeriod[]> {
-    await this.broam.stop();
-    const store = new Store(join(this.#folder, "data"));
+  /** Every provider's week is under way, and three days are left of it. */
+  #beginWeeks(): void {
+    const { now } = this.clock;
+    const resetsAt = now + 3 * DAY + 17;
+    for (const provider of ["claude", "codex"]) this.xolotl.reads.push({ at: now - 60, provider, windows: [{ name: "7d", used: 10, resetsAt, length: WEEK }] });
+    this.box.limits = { readAt: now - 60, windows: [{ id: "gemini-weekly", minutes: WEEK / MINUTE, used: 10, resetsAt }] };
+  }
+
+  /** Stops Broam alone. `restart` brings it back. */
+  async halt(): Promise<void> {
+    if (this.#isRunning) await this.broam.stop();
+    this.#isRunning = false;
+  }
+
+  async restart(): Promise<void> {
+    await this.halt();
+    this.broam = await Service.start(loadService({ arguments: ["--config", join(this.#folder, "config.yml")], environment: {}, folder: this.#folder, home: this.#folder }), { log: this.#log, now: () => this.clock.now, runs: this.#isLive, isApart: this.#isLive });
+    this.#isRunning = true;
+    // A connection from before is not used again once it is known to have ended.
+    await until(() => fetch(`${this.broam.url}/healthz`).then(({ ok }) => ok, () => false));
+  }
+
+  /** Every week that is settled, as Broam's file has it. */
+  settled(window = "7d"): SettledPeriod[] {
+    const store = new Store(join(this.#folder, "data"), "read");
     const periods = store.periodsOf({ provider: "claude", account: "claude-1", window });
     store.close();
-    this.broam = undefined as never;
-    await this.restart();
     return periods;
   }
 
   async stop(): Promise<void> {
-    await this.broam.stop();
+    await this.halt();
     await Promise.all([this.xolotl.stop(), this.box.stop(), this.kiroshi.stop()]);
     rmSync(this.#folder, { recursive: true, force: true });
   }

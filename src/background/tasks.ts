@@ -38,7 +38,7 @@ export class Tasks {
   readonly #labels: Labels;
   readonly #standings: Standings;
   readonly #actions: ReturnType<typeof peopleActions>;
-  #front: Front = { workspaces: [] };
+  #front: Front = { workspaces: [], held: [] };
 
   constructor({ configuration, keyFolder }: Setup, now: Seconds, stands: (stands: Stands) => void) {
     this.now = now;
@@ -106,6 +106,12 @@ export class Tasks {
     this.#store.saveSessions(workspace, thread, run, sessions);
   }
 
+  /** Keeps whose a conversation is, as its hook showed. `thread` is one that nothing has shown before. */
+  meet(workspace: string, id: string, session: string, thread: Thread | null): void {
+    if (thread !== null && this.#store.thread(workspace, id) === undefined) this.saveThreads([thread]);
+    this.#store.saveSession(workspace, session, id);
+  }
+
   join(joining: Joining): void {
     this.#store.join(joining, this.now);
   }
@@ -133,7 +139,7 @@ export class Tasks {
     return Object.keys(this.#actions);
   }
 
-  /** What a person's call gives, or why it is refused. `front` is what is known where the servers are followed. */
+  /** What a person's call gives, or why it is refused. `front` is what is known where the servers are followed and turns are decided. */
   act(name: string, payload: unknown, call: SignedCall, address: string, front: Front): { readonly result: object } | { readonly refused: Refusal } {
     this.#front = front;
     try {

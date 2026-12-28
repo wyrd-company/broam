@@ -5,7 +5,7 @@ import { MONDAY } from "../../tests/told.ts";
 import type { Source } from "../interface/http-api.generated.ts";
 import { DAY, HOUR, INTERVAL, MINUTE, type Seconds } from "../pools/types.ts";
 import { Store, type Thread } from "../store/store.ts";
-import { Labels, sourceKey, sourceOf } from "./labels.ts";
+import { labelNow, Labels, sourceKey, sourceOf } from "./labels.ts";
 
 const BY = { workspace: "box" };
 
@@ -27,7 +27,12 @@ suite("what threads are for", () => {
   const PROJECT = { kind: "project", workspace: "box", project: "shop" } as const;
   const WORKSPACE = { kind: "workspace", workspace: "box" } as const;
   const GROUP = { kind: "thread-group", "thread-group": "g" } as const;
-  const owner = (id: string): unknown => Object.values(labels.labelOf("box", id).owner);
+  const owner = (id: string): unknown => {
+    const label = labels.labelOf("box", id);
+    // Whoever decides about one thread works its label out from what is so now, and gets the same.
+    assert.deepEqual(labelNow("box", id, { covers, place: (...of) => store.thread(...of), said: (...of) => store.saidOf(...of) }), label);
+    return Object.values(label.owner);
+  };
   /** What a thread was for in an interval. `end` is that of its pool's week when it is over, and what was known then counts. */
   const ownerAt = (id: string | null, at: Seconds, end?: Seconds): string | null => labels.history(end).at({ workspace: "box", thread: id }, at).owner;
 

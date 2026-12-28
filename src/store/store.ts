@@ -89,6 +89,7 @@ CREATE TABLE IF NOT EXISTS label_event (
   by TEXT
 ) STRICT;
 CREATE INDEX IF NOT EXISTS label_event_of_change ON label_event (change) WHERE change IS NOT NULL;
+CREATE INDEX IF NOT EXISTS label_said ON label_event (workspace, thread, part, number) WHERE kind = 'said';
 CREATE TABLE IF NOT EXISTS state (name TEXT PRIMARY KEY, value INTEGER) STRICT;
 `;
 
@@ -583,6 +584,10 @@ export class Store {
     return this.#all("SELECT workspace, id, project, title, parent, thread_group AS \"group\" FROM thread") as unknown as KnownThread[];
   }
 
+  thread(workspace: string, id: string): KnownThread | undefined {
+    return this.#get("SELECT workspace, id, project, title, parent, thread_group AS \"group\" FROM thread WHERE workspace = ? AND id = ?", workspace, id) as KnownThread | undefined;
+  }
+
   /** The groups that threads are in. */
   threadGroups(): { readonly id: string; readonly name: string }[] {
     return this.#all("SELECT DISTINCT thread_group.id, name FROM thread_group JOIN thread ON thread_group = thread_group.id ORDER BY name, thread_group.id") as unknown as { id: string; name: string }[];
@@ -605,6 +610,16 @@ export class Store {
       }
       this.#run("UPDATE thread SET sessions_read_for = ? WHERE workspace = ? AND id = ?", run, workspace, thread);
     });
+  }
+
+  /** Keeps whose a conversation is, as its hook says, unless that is known. A thread that Broam has not seen has none yet. */
+  saveSession(workspace: string, session: string, thread: string): void {
+    this.#run("INSERT INTO thread_session SELECT workspace, ?, id FROM thread WHERE workspace = ? AND id = ? ON CONFLICT DO NOTHING", session, workspace, thread);
+  }
+
+  /** The thread that is known to have a conversation. */
+  threadOf(workspace: string, session: string): string | null {
+    return (this.#get("SELECT thread FROM thread_session WHERE workspace = ? AND session = ?", workspace, session)?.["thread"] as string | undefined) ?? null;
   }
 
   /** Whether a workspace had a conversation since a time that none of its threads is known to have. */
@@ -710,6 +725,11 @@ export class Store {
       if (kind === "placed") return { at, kind, workspace, thread, place: JSON.parse(value as string) as Place };
       return { at, kind, workspace, thread, part, value };
     }) as unknown as ReturnType<typeof this.labelEvents<Kind>>;
+  }
+
+  /** What was last said of a part of one thread's label, or `undefined` when nothing was, or it was taken away. */
+  saidOf(workspace: string, thread: string, part: LabelPart): string | undefined {
+    return (this.#get("SELECT value FROM label_event WHERE workspace = ? AND thread = ? AND part = ? AND kind = 'said' ORDER BY number DESC LIMIT 1", workspace, thread, part)?.["value"] as string | null | undefined) ?? undefined;
   }
 
   /** Every work type that a thread was ever said to have. */

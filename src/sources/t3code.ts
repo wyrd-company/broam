@@ -1,31 +1,111 @@
 import { createHash } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
-import { generateDpopKey, memoryCredentialStore, T3AuthError, T3Client, T3DecodeError, T3HttpError, T3NotFoundError, type CredentialStore, type StoredCredentials } from "@wyrd-company/t3code-lib";
+import { generateDpopKey, memoryCredentialStore, T3AuthError, T3Client, T3DecodeError, T3HttpError, T3NotFoundError, T3RpcError, type CredentialStore, type StoredCredentials } from "@wyrd-company/t3code-lib";
 
+import type { CodingAgent } from "../interface/http-api.generated.ts";
 import type { Seconds } from "../pools/types.ts";
 import type { LimitReading, Project, Store, Thread } from "../store/store.ts";
+import type { GoOn, LimitReached, Milliseconds, RunRead, ThreadRead, ThreadSeen } from "../turns/types.ts";
 import { DRIVERS, sessionDigest } from "./sessions.ts";
 
-/** What Broam needs of a T3 Code server: to read its threads, and later to continue them. */
+/** What Broam needs of a T3 Code server: to read its threads, and to continue them. */
 const SCOPES: ("orchestration:read" | "orchestration:operate")[] = ["orchestration:read", "orchestration:operate"];
 
 type Shell = Awaited<ReturnType<T3Client["shell"]["snapshot"]>>;
 type ProviderStatus = Awaited<ReturnType<T3Client["server"]["providers"]>>[number];
+type ThreadId = Parameters<T3Client["threads"]["detail"]>[0];
+type Projection = Awaited<ReturnType<T3Client["threads"]["projection"]>>;
 
 const seconds = (time: string): Seconds => Math.floor(Date.parse(time) / 1000);
 
-const threadOf = (workspace: string, shell: Shell["threads"][number]): Thread => ({
+/** What the list and the thread itself have in common. */
+type Described = Pick<Shell["threads"][number], "id" | "projectId" | "title" | "lineage" | "group">;
+const describedOf = (workspace: string, { id, projectId: project, title, lineage, group }: Described): Omit<Thread, "latestRun" | "latestRunAt"> => ({
   workspace,
-  id: shell.id,
-  project: shell.projectId,
-  title: shell.title,
+  id,
+  project,
+  title,
   // A fork is a conversation of its own, and not work that its parent started.
-  parent: shell.lineage.relationshipToParent === "fork" ? null : shell.lineage.parentThreadId,
-  group: shell.group ? { id: shell.group.id, name: shell.group.name } : null,
+  parent: lineage.relationshipToParent === "fork" ? null : lineage.parentThreadId,
+  group: group ? { id: group.id, name: group.name } : null,
+});
+
+const threadOf = (workspace: string, shell: Shell["threads"][number]): Thread => ({
+  ...describedOf(workspace, shell),
   // T3 Code knows the conversation of a run only some time after it began, so the thread is looked at again when it is over.
   latestRun: shell.latestRunId === null ? null : `${shell.latestRunId}${shell.activeRunId === null ? "" : " in progress"}`,
   latestRunAt: shell.latestRunId === null ? null : seconds(shell.latestRunRequestedAt ?? shell.updatedAt),
 });
+
+const ACTIVE: readonly string[] = ["preparing", "starting", "running", "waiting"];
+interface Failure {
+  readonly class?: string | null | undefined;
+  readonly message?: string | null | undefined;
+  readonly resetAt?: string | null | undefined;
+}
+const limitOf = ({ class: kind, message, resetAt }: Failure): LimitReached | null => (kind === "usage_limit" ? { message: message ?? "", resetsAt: resetAt == null ? null : seconds(resetAt) } : null);
+
+const seenOf = (workspace: string, shell: Shell["threads"][number]): ThreadSeen => ({
+  ...describedOf(workspace, shell),
+  model: { instance: shell.modelSelection.instanceId, model: shell.modelSelection.model },
+  active: shell.activeRunId,
+  latest:
+    shell.latestRunId === null || shell.status === "queued"
+      ? null
+      : {
+          id: shell.latestRunId,
+          isOver: !ACTIVE.includes(shell.status),
+          askedAt: Date.parse(shell.latestRunRequestedAt ?? shell.updatedAt),
+          endedAt: ACTIVE.includes(shell.status) ? null : Date.parse(shell.latestRunCompletedAt ?? shell.updatedAt),
+          limit: shell.status === "failed" ? limitOf({ class: shell.lastErrorClass, message: shell.lastError, resetAt: shell.usageLimitResetAt }) : null,
+        },
+  isGone: shell.archivedAt !== null || shell.deletedAt !== null,
+});
+
+/** The run that T3 Code would continue: the one that ended last. One that was taken out of the queue never ran. */
+function lastRun(runs: Projection["runs"]): Projection["runs"][number] | null {
+  const endOf = (run: Projection["runs"][number]): Milliseconds => Date.parse(run.completedAt ?? run.requestedAt);
+  const ran = runs.filter((run) => run.status !== "queued" && !ACTIVE.includes(run.status) && !(run.status === "cancelled" && run.startedAt === null));
+  return ran.toSorted((one, other) => endOf(one) - endOf(other) || one.ordinal - other.ordinal).at(-1) ?? null;
+}
+
+function readOf(workspace: string, projection: Projection): ThreadRead {
+  const { thread, runs, turnItems, messages, providerThreads, providerSessions } = projection;
+  const runOf = (run: Projection["runs"][number]): RunRead => {
+    const conversation = providerThreads.find(({ id }) => id === run.providerThreadId);
+    const session = conversation?.providerSessionId == null ? providerSessions.findLast((one) => one.providerInstanceId === run.providerInstanceId) : providerSessions.find(({ id }) => id === conversation.providerSessionId);
+    const items = turnItems.filter((item) => item.runId === run.id);
+    const { failure } = (run.status !== "failed" ? undefined : items.findLast((item) => item.type === "error" && item.nodeId === run.rootNodeId)) as { readonly failure?: Failure } | undefined ?? {};
+    const isOver = !ACTIVE.includes(run.status);
+    return {
+      id: run.id,
+      isOver,
+      askedAt: Date.parse(run.requestedAt),
+      endedAt: isOver ? Date.parse(run.completedAt ?? run.requestedAt) : null,
+      limit: failure === undefined ? null : limitOf(failure),
+      instance: run.modelSelection.instanceId,
+      model: run.modelSelection.model,
+      conversation: conversation?.nativeThreadRef?.nativeId ?? null,
+      message: run.userMessageId,
+      isWake: run.manualContinuationOfRunId === undefined && (messages.some(({ id, notification }) => id === run.userMessageId && notification !== undefined) || (items.some(({ type }) => type === "notification") && !items.some(({ type }) => type === "user_message"))),
+      // What T3 Code itself writes into a run, such as that its folder is ready, belongs to no turn of the provider.
+      hasWorked: items.some(({ providerTurnId }) => providerTurnId !== null),
+      canResume: session?.capabilities.turns.supportsNativeResume === true,
+    };
+  };
+  const present = runs.filter(({ status }) => ACTIVE.includes(status)).toSorted((one, other) => one.ordinal - other.ordinal).at(-1);
+  const last = lastRun(runs);
+  const own = new Set(runs.map(({ providerThreadId }) => providerThreadId));
+  const latest = present ?? last;
+  return {
+    thread: { ...describedOf(workspace, thread), latestRun: null, latestRunAt: latest === null ? null : seconds(latest.requestedAt) },
+    model: { instance: thread.modelSelection.instanceId, model: thread.modelSelection.model },
+    present: present === undefined ? null : runOf(present),
+    last: last === null ? null : runOf(last),
+    conversations: providerThreads.flatMap(({ id, nativeThreadRef }) => (nativeThreadRef?.nativeId ? [{ id: nativeThreadRef.nativeId, isOwn: own.has(id) }] : [])),
+    isGone: thread.archivedAt !== null || thread.deletedAt !== null,
+  };
+}
 
 /** A name for the Google account that an Antigravity is signed in to. It says nothing about whose it is. */
 const accountOf = ({ auth }: ProviderStatus): string => `antigravity-${auth.email === undefined ? "unnamed" : createHash("sha256").update(auth.email.toLowerCase()).digest("hex").slice(0, 10)}`;
@@ -65,6 +145,12 @@ export interface AccountsThere {
 export interface Followed {
   readonly projects?: readonly Project[];
   readonly threads?: readonly Thread[];
+  /** The same threads, by what is done in them now. */
+  readonly seen?: readonly ThreadSeen[];
+  /** Whether these are all threads that are not archived, as they are when Broam begins to follow. */
+  readonly isWhole?: boolean;
+  /** The threads that were archived or deleted. */
+  readonly gone?: readonly string[];
   readonly antigravity?: AccountsThere;
 }
 
@@ -75,6 +161,8 @@ export class T3Code {
   readonly #client: T3Client;
   /** The provider instances whose limits Broam reads here. */
   #limited: readonly ProviderStatus["instanceId"][] = [];
+  /** T3 Code's driver of each provider instance. One that nothing has said yet has the name of its driver, as every first one has. */
+  #drivers: ReadonlyMap<string, string> = new Map();
 
   /** Follows a workspace's server with the session that is in effect now. */
   constructor(store: Sessions, workspace: string, address: string) {
@@ -99,15 +187,17 @@ export class T3Code {
   }
 
   async #followThreads(report: (followed: Followed) => void, stop: AbortSignal): Promise<void> {
+    const both = (threads: Shell["threads"]): Pick<Followed, "threads" | "seen"> => ({ threads: threads.map((thread) => threadOf(this.workspace, thread)), seen: threads.map((thread) => seenOf(this.workspace, thread)) });
     const project = ({ id, title }: Shell["projects"][number]): Project => ({ workspace: this.workspace, id, name: title });
     // The stream leaves out what was archived before it began, and that can have been used this week.
     const archived = await this.#client.shell.archivedSnapshot(stop);
-    report({ projects: archived.projects.map(project), threads: archived.threads.map((thread) => threadOf(this.workspace, thread)) });
+    report({ projects: archived.projects.map(project), ...both(archived.threads) });
     for await (const item of this.#client.shell.watch({ signal: stop })) {
       // A snapshot of project identities alone holds no threads that are new.
       if (item.kind === "snapshot" && item.resolvedRepositoryIdentityRoots === undefined) {
-        report({ projects: item.snapshot.projects.map(project), threads: item.snapshot.threads.map((thread) => threadOf(this.workspace, thread)) });
-      } else if (item.kind === "thread.updated") report({ threads: [threadOf(this.workspace, item.thread)] });
+        report({ projects: item.snapshot.projects.map(project), ...both(item.snapshot.threads), isWhole: true });
+      } else if (item.kind === "thread.updated") report(both([item.thread]));
+      else if (item.kind === "thread.removed" && item.location === "active") report({ gone: [item.threadId] });
       else if (item.kind === "project.updated") report({ projects: [project(item.project)] });
     }
   }
@@ -118,6 +208,7 @@ export class T3Code {
       if (!("type" in event)) continue;
       const providers: readonly ProviderStatus[] | null = event.type === "snapshot" ? event.config.providers : event.type === "providerStatuses" ? event.payload.providers : null;
       if (providers === null) continue;
+      this.#drivers = new Map(providers.map(({ instanceId, driver }) => [instanceId, driver]));
       const own = providers.filter(({ driver, enabled }) => driver === "antigravity" && enabled);
       this.#limited = own.map(({ instanceId }) => instanceId);
       // Without a reading, the server has not found out yet which account it is.
@@ -139,9 +230,52 @@ export class T3Code {
     return state.authenticated ? "there" : "refused";
   }
 
+  /** The coding agent of a provider instance, or `null` for one that Broam does not know. */
+  agentOf(instance: string): CodingAgent | null {
+    return DRIVERS[this.#drivers.get(instance) ?? instance]?.agent ?? null;
+  }
+
+  /** A thread as it is now, or `null` when the server has none with this ID. */
+  async read(thread: string, signal: AbortSignal): Promise<ThreadRead | null> {
+    try {
+      // Only the newest part of the conversation comes with it, so that a long one takes no longer.
+      const { projection } = await this.#client.routes.call("orchestration.threadBoundedSnapshot", { params: { threadId: thread as ThreadId }, query: {} }, signal);
+      return readOf(this.workspace, projection);
+    } catch (error) {
+      if (error instanceof T3NotFoundError) return null;
+      throw error;
+    }
+  }
+
+  /** Goes on with a thread, and says whether T3 Code took it or why not. It fails when there is no answer. */
+  async goOn({ thread, command, message, text, continues }: GoOn, signal: AbortSignal): Promise<{ readonly refused: string | null }> {
+    const { dispatcher } = this.#client.threads;
+    type Dispatched = Extract<Parameters<typeof dispatcher.dispatch>[0], { type: "message.dispatch" }>;
+    const sent: Dispatched = {
+      type: "message.dispatch",
+      commandId: command as Dispatched["commandId"],
+      threadId: thread as ThreadId,
+      messageId: message as Dispatched["messageId"],
+      text,
+      attachments: [],
+      createdBy: "user",
+      // Only what comes from a person's own application lets the queue behind it go on.
+      creationSource: "web",
+      dispatchMode: { type: "start_immediately" },
+      ...(continues === null ? {} : { manualContinuationOfRunId: continues as NonNullable<Dispatched["manualContinuationOfRunId"]> }),
+    };
+    try {
+      await dispatcher.dispatch(sent, signal);
+      return { refused: null };
+    } catch (error) {
+      if (error instanceof T3RpcError && error.is("OrchestrationV2DispatchCommandError")) return { refused: error.record.detail ?? error.record.message };
+      throw error;
+    }
+  }
+
   /** The sessions by which Xolotl knows a thread's conversations. A thread that is gone, or that this version cannot read, has none. */
   async sessionsOf(thread: string): Promise<string[]> {
-    const detail = await this.#client.threads.detail(thread as Parameters<T3Client["threads"]["detail"]>[0], AbortSignal.timeout(30_000)).catch((error: unknown) => {
+    const detail = await this.#client.threads.detail(thread as ThreadId, AbortSignal.timeout(30_000)).catch((error: unknown) => {
       if (error instanceof T3NotFoundError || error instanceof T3DecodeError) return null;
       throw error;
     });

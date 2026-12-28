@@ -1,0 +1,300 @@
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import { text as read } from "node:stream/consumers";
+import { setTimeout as sleep } from "node:timers/promises";
+
+import { goesOn, printed, questionOf, WAITS, type Moment } from "../../src/hook/hook.ts";
+import { until } from "../until.ts";
+import { latestExecuted, type Dispatched, type StandInRun, type StandInThread, type T3CodeStandIn } from "./t3code.ts";
+
+const HOOK = new URL("../../src/hook/main.ts", import.meta.url).pathname;
+export type Agent = "claude-code" | "codex" | "antigravity";
+const MODELS = { "claude-code": { instance: "claudeAgent", model: "claude-opus-5-6" }, codex: { instance: "codex", model: "gpt-6.2-sol" }, antigravity: { instance: "antigravity", model: "gemini-3.8-flash" } } as const;
+
+/** What a coding agent does in one turn. */
+export interface Script {
+  /** How long the provider takes for each of its requests, in milliseconds. */
+  readonly requests?: readonly number[];
+  /** How long a tool runs between two of them. */
+  readonly tool?: number;
+  /** How long the request takes with which T3 Code asks for a suggestion once the turn is over. */
+  readonly suggests?: number;
+  /** Whether it begins with a compaction, before its hook. */
+  readonly compacts?: boolean;
+  /** Whether the provider refuses its first request, by its own limit. */
+  readonly isLimited?: boolean;
+}
+type Mutable<Value> = { -readonly [Name in keyof Value]: Value[Name] };
+interface Thread extends Pick<StandInThread, "project" | "parent"> {
+  readonly id: string;
+  readonly agent: Agent;
+  readonly conversation: string;
+  runs: Mutable<StandInRun>[];
+  isArchived: boolean;
+  suggestion: AbortController | undefined;
+}
+
+/**
+ * Stands in for T3 Code's work on its threads, with the coding agents that it runs: a message begins a run or waits in
+ * the queue, the coding agent runs its hook and then sends its requests to the gateway, and a refusal ends the run as
+ * each of them reports it. It follows what the trials in T3 Code showed.
+ */
+export class Desk {
+  /** The notes that each model was given, by the run. */
+  readonly notes = new Map<string, string>();
+  /** What Claude Code said in the conversation of a run that was refused, by the run. T3 Code shows it there and not as the reason of the failure. */
+  readonly said = new Map<string, string>();
+  /** The requests that Antigravity sent to its provider, by the run. */
+  readonly antigravity: string[] = [];
+  /** What came of each command that a client sent, by its ID. */
+  readonly commands = new Map<string, string | null>();
+  readonly dispatched: Dispatched[] = [];
+  /** How often each hook ran, as "<moment> <thread>". */
+  readonly hooks: string[] = [];
+  /** How long T3 Code takes to know the conversation of a new Codex thread. */
+  learnsLate = 0;
+  /** Whether the coding agents start the real hook command. It takes long to start, so most tests call what is in it. */
+  startsCommand = false;
+  readonly #box: T3CodeStandIn;
+  readonly #hookAt: { readonly home: string; readonly broam: string; readonly token: string };
+  readonly #gateway: string;
+  readonly #threads = new Map<string, Thread>();
+  readonly #scripts = new Map<string, Script>();
+  readonly #turns = new Set<Promise<void>>();
+
+  /** `hook` says where the settings of the hook are and what they say, and `gateway` is Xolotl's address. */
+  constructor(box: T3CodeStandIn, hook: { readonly home: string; readonly broam: string; readonly token: string }, gateway: string) {
+    this.#box = box;
+    this.#hookAt = hook;
+    this.#gateway = gateway;
+    box.onDispatch = (sent) => this.#take(sent);
+  }
+
+  open(id: string, agent: Agent, rest: Pick<StandInThread, "project" | "parent"> = {}): void {
+    this.#threads.set(id, { id, agent, conversation: randomUUID(), runs: [], isArchived: false, suggestion: undefined, ...rest });
+    this.#show(id);
+  }
+
+  runs(id: string): readonly StandInRun[] {
+    return this.#threads.get(id)!.runs;
+  }
+  run(id: string, run: string): StandInRun {
+    return this.runs(id).find((one) => one.id === run)!;
+  }
+  conversation(id: string): string {
+    return this.#threads.get(id)!.conversation;
+  }
+  archive(id: string): void {
+    this.#threads.get(id)!.isArchived = true;
+    this.#show(id);
+  }
+
+  /** A person sends a message. It begins a run, or waits in the queue for the one in progress. */
+  send(id: string, script: Script = {}): string {
+    return this.#add(this.#threads.get(id)!, `message-${randomUUID()}`, {}, script);
+  }
+  /** A person presses Continue. */
+  resume(id: string): string {
+    const thread = this.#threads.get(id)!;
+    return this.#add(thread, `message-${randomUUID()}`, { continues: latestExecuted(thread.runs)!.id });
+  }
+  /** A message that a person sends into the turn in progress. The coding agent runs its hook for it as well. */
+  async steer(id: string): Promise<void> {
+    await this.#hook("begin", this.#threads.get(id)!, "", 0);
+  }
+
+  /** Background work begins a turn. T3 Code shows its run a while after the hook of Claude Code, and before Antigravity's. */
+  async wake(id: string, script: Script = {}, appears = 250): Promise<string> {
+    const thread = this.#threads.get(id)!;
+    const run = this.#newRun(thread, `wake-${randomUUID()}`, { isWake: true, status: "running", startedAt: Date.now() });
+    this.#scripts.set(run.id, script);
+    const show = (): void => {
+      thread.runs.push(Object.assign(run, { askedAt: Date.now() }));
+      this.#show(id);
+    };
+    if (thread.agent === "antigravity") show();
+    else setTimeout(show, appears);
+    this.#track(this.#turn(thread, run));
+    await until(() => thread.runs.includes(run));
+    return run.id;
+  }
+
+  /** Waits until a run is over, and gives it. */
+  async over(id: string, run: string, milliseconds = 15_000): Promise<StandInRun> {
+    await until(() => (this.run(id, run)?.endedAt ?? null) !== null, milliseconds);
+    return this.run(id, run);
+  }
+  /** Waits until everything that was begun is over. */
+  async settle(): Promise<void> {
+    while (this.#turns.size > 0) await Promise.all(this.#turns);
+  }
+
+  /** The runs that began, each with how it ended. A failure on a limit is "refused" with its message. */
+  story(id: string): string[] {
+    return this.runs(id).map(({ status, failure }) => (failure === undefined ? status : failure.class === "usage_limit" ? "refused" : failure.message));
+  }
+
+  #newRun(thread: Thread, message: string, rest: Partial<StandInRun> = {}): Mutable<StandInRun> {
+    return { id: `run-${thread.id}-${randomUUID().slice(0, 8)}`, status: "queued", askedAt: Date.now(), startedAt: null, endedAt: null, model: MODELS[thread.agent], conversation: null, message, ...rest };
+  }
+
+  #add(thread: Thread, message: string, rest: Partial<StandInRun> = {}, script: Script = {}, isPersons = true): string {
+    const run = this.#newRun(thread, message, rest);
+    this.#scripts.set(run.id, script);
+    const isBusy = thread.runs.some(({ status }) => status === "running");
+    // What a person sends from T3 Code's own application lets the queue behind a failed run go on, and nothing else does.
+    if (isPersons) for (const one of thread.runs) if (one.isHeld) one.isHeld = false;
+    thread.runs.push(run);
+    if (isBusy) this.#show(thread.id);
+    else this.#start(thread, run);
+    return run.id;
+  }
+
+  #start(thread: Thread, run: Mutable<StandInRun>): void {
+    Object.assign(run, { status: "running", startedAt: Date.now() });
+    // A run that waited takes its place after those that began before it.
+    thread.runs = [...thread.runs.filter((one) => one !== run), run];
+    const isNew = !thread.runs.some(({ conversation }) => conversation !== null);
+    const know = (): void => {
+      run.conversation = thread.conversation;
+      this.#show(thread.id);
+    };
+    if (isNew && thread.agent === "codex" && this.learnsLate > 0) {
+      this.#show(thread.id);
+      setTimeout(know, this.learnsLate);
+    } else know();
+    this.#track(this.#turn(thread, run));
+  }
+
+  #track(turn: Promise<void>): void {
+    const own = turn.finally(() => this.#turns.delete(own));
+    this.#turns.add(own);
+  }
+
+  #end(thread: Thread, run: Mutable<StandInRun>, failure?: NonNullable<StandInRun["failure"]>): void {
+    Object.assign(run, { status: failure === undefined ? "completed" : "failed", endedAt: Date.now(), ...(failure === undefined ? {} : { failure }) });
+    const waiting = thread.runs.filter(({ status }) => status === "queued");
+    if (failure !== undefined) for (const one of waiting) one.isHeld = true;
+    const next = failure === undefined ? waiting.find(({ isHeld }) => !isHeld) : undefined;
+    this.#show(thread.id);
+    if (next !== undefined) this.#start(thread, next);
+  }
+
+  /** Takes what a client sends, once for each command ID. */
+  #take(sent: Dispatched): string | null {
+    this.dispatched.push(sent);
+    const before = this.commands.get(sent.commandId);
+    if (before !== undefined) return before;
+    const thread = this.#threads.get(sent.threadId)!;
+    const source = sent.manualContinuationOfRunId;
+    const last = latestExecuted(thread.runs);
+    const isRefused = source !== undefined && (last?.id !== source || last.failure?.class !== "usage_limit");
+    const answer = isRefused ? "This thread can no longer be resumed from that run." : null;
+    this.commands.set(sent.commandId, answer);
+    if (!isRefused) this.#add(thread, sent.messageId, source === undefined ? {} : { continues: source }, {}, sent.creationSource === "web");
+    return answer;
+  }
+
+  #show(id: string): void {
+    const { project = "shop", parent, agent, runs, conversation, isArchived } = this.#threads.get(id)!;
+    const isKnown = runs.some((run) => run.conversation !== null);
+    this.#box.setThread({ id, project, title: id, runs: runs.map((run) => ({ ...run })), isArchived, model: MODELS[agent], conversations: isKnown ? [{ driver: MODELS[agent].instance, id: conversation }] : [], ...(parent === undefined ? {} : { parent }) });
+  }
+
+  /** Runs the hook as the coding agent does, and gives what it printed. */
+  async #hook(moment: Moment, { id, agent, conversation }: Thread, run: string, invocation: number): Promise<any> {
+    this.hooks.push(`${moment} ${id}`);
+    const input = agent === "antigravity" ? { conversationId: conversation, rootConversationId: conversation, invocationNum: invocation, modelName: MODELS[agent].model, lastUserInput: "do it" } : { session_id: conversation, hook_event_name: moment === "begin" ? "UserPromptSubmit" : "Stop", prompt: "do it", ...(agent === "codex" ? { model: MODELS[agent].model } : {}) };
+    const environment: Record<string, string> = agent === "codex" ? {} : { T3CODE_THREAD_ID: id };
+    const output = await (this.startsCommand ? this.#command(moment, agent, input, environment) : this.#call(moment, agent, input, environment));
+    const answer = output.trim() === "" ? {} : JSON.parse(output);
+    const note = answer.hookSpecificOutput?.additionalContext ?? answer.injectSteps?.[0]?.ephemeralMessage;
+    if (note !== undefined) this.notes.set(run, note);
+    return answer;
+  }
+
+  #command(moment: Moment, agent: Agent, input: object, environment: Record<string, string>): Promise<string> {
+    const child = spawn(process.execPath, [HOOK, moment, agent], { env: { PATH: process.env["PATH"], HOME: this.#hookAt.home, ...environment }, stdio: ["pipe", "pipe", "ignore"] });
+    child.stdin.end(JSON.stringify(input));
+    return read(child.stdout);
+  }
+
+  async #call(moment: Moment, agent: Agent, input: object, environment: Record<string, string>): Promise<string> {
+    const until = Date.now() + WAITS;
+    const question = questionOf(moment, agent, input as Record<string, unknown>, environment, until);
+    if (question === null) return goesOn(agent);
+    const asked = fetch(`${this.#hookAt.broam}/v1/${moment === "begin" ? "turns" : "turn-ends"}`, { method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${this.#hookAt.token}` }, body: JSON.stringify(question), signal: AbortSignal.timeout(WAITS) });
+    return asked.then(async (answer) => printed(moment, agent, answer.status === 200 ? await answer.json() : null)).catch(() => goesOn(agent));
+  }
+
+  /** Sends one request in the conversation. */
+  async #ask({ agent, conversation }: Thread, takes: number, signal?: AbortSignal): Promise<Response> {
+    const isClaude = agent === "claude-code";
+    const headers: Record<string, string> = isClaude ? { "x-claude-code-session-id": conversation } : { "session-id": conversation, "thread-id": conversation };
+    return fetch(`${this.#gateway}/${isClaude ? "claude/v1/messages" : "codex/v1/responses"}`, { method: "POST", headers: { authorization: "Bearer xol_box", "x-takes": String(takes), ...headers }, ...(signal === undefined ? {} : { signal }) });
+  }
+
+  async #turn(thread: Thread, run: Mutable<StandInRun>): Promise<void> {
+    const { requests = [20], tool = 0, suggests = 0, compacts = false, isLimited = false } = this.#scripts.get(run.id) ?? {};
+    if (thread.agent === "antigravity") return this.#antigravity(thread, run, requests, tool);
+    // Claude Code drops the request for a suggestion before it runs its hook.
+    thread.suggestion?.abort();
+    if (compacts) assert.equal((await this.#ask(thread, 5)).status, 200);
+    // Codex goes on with a run without running its hook.
+    if (thread.agent === "claude-code" || run.continues === undefined) await this.#hook("begin", thread, run.id, 0);
+    if (isLimited) return this.#end(thread, run, { class: "usage_limit", message: "You've reached your weekly limit", resetsAt: Date.now() + 3_600_000 });
+    for (const takes of requests) {
+      const answer = await this.#ask(thread, takes);
+      if (answer.status === 429) {
+        const refusal = (await answer.json()) as { readonly error: Record<string, unknown> };
+        if (thread.agent === "claude-code") this.said.set(run.id, `API Error: Request rejected (429) · ${refusal.error["message"]}`);
+        return this.#end(thread, run, reported(thread.agent, refusal));
+      }
+      run.hasWorked = true;
+      this.#show(thread.id);
+      await sleep(tool);
+    }
+    await this.#hook("end", thread, run.id, 0);
+    if (suggests > 0) {
+      thread.suggestion = new AbortController();
+      void this.#ask(thread, suggests, thread.suggestion.signal).catch(() => undefined);
+      // The request is under way before T3 Code shows that the run is over.
+      await sleep(20);
+    }
+    this.#end(thread, run);
+  }
+
+  async #antigravity(thread: Thread, run: Mutable<StandInRun>, requests: readonly number[], tool: number): Promise<void> {
+    if (run.continues !== undefined) return this.#end(thread, run, { class: "validation_error", message: "This provider cannot resume without a new message", resetsAt: null });
+    for (;;) {
+      const answer = await this.#hook("begin", thread, run.id, 0);
+      if (answer.terminationBehavior !== "terminate") break;
+      const said = answer.injectSteps[0].errorMessage.userMessage as string;
+      const [, message, h, m, s] = /^Error 429, Message: (.+ Resets in (\d+)h(\d+)m(\d+)s), Status: RESOURCE_EXHAUSTED$/u.exec(said) ?? assert.fail(`T3 Code reads no limit in: ${said}`);
+      if (!run.isWake) return this.#end(thread, run, { class: "usage_limit", message: message!, resetsAt: Date.now() + (Number(h) * 3600 + Number(m) * 60 + Number(s)) * 1000 });
+      // Background work begins a turn again when a hook ends it.
+      await sleep(100);
+    }
+    for (const [index, takes] of requests.entries()) {
+      this.antigravity.push(run.id);
+      await sleep(takes);
+      run.hasWorked = true;
+      this.#show(thread.id);
+      await this.#hook("end", thread, run.id, index);
+      await sleep(tool);
+    }
+    this.#end(thread, run);
+  }
+}
+
+/** How T3 Code reports a run that the gateway refused. */
+function reported(agent: Agent, { error }: { readonly error: Record<string, unknown> }): NonNullable<StandInRun["failure"]> {
+  if (agent === "claude-code") {
+    const [, h, m, s] = /\(reset after (\d+)h (\d+)m (\d+)s\)/u.exec(String(error["message"]))!;
+    return { class: "usage_limit", message: "Claude API rate limit reached. Try again later.", resetsAt: Date.now() + (Number(h) * 3600 + Number(m) * 60 + Number(s)) * 1000 };
+  }
+  // Codex hides the reason, and names the time in whole minutes.
+  const at = Math.ceil(Number(error["resets_at"]) / 60) * 60_000;
+  return { class: "usage_limit", message: `You've hit your usage limit. Try again at ${new Date(at).toISOString().slice(11, 16)}.`, resetsAt: at };
+}

@@ -4,6 +4,7 @@ import { z } from "zod";
 import type { KnownProvider } from "../interface/http-api.generated.ts";
 import type { Interval, Seconds } from "../pools/types.ts";
 import type { HeldReset, LimitReading, Used } from "../store/store.ts";
+import type { Hold, Refusal } from "../turns/types.ts";
 import { below, whyNoAnswer } from "./reach.ts";
 
 const Window = z.object({ name: z.string(), used_percent: z.number(), resets_at: z.int().nullable(), window_secs: z.int().nullable(), fetched_at: z.int() });
@@ -33,6 +34,10 @@ const IntervalPage = z.object({
   ),
 });
 const Accounts = z.array(Account.extend({ held_resets: z.array(z.object({ expires_at: z.int().nullable(), count: z.int() })).nullable() }));
+const HoldsAnswer = z.object({
+  holds: z.array(z.object({ id: z.string(), status: z.enum(["held", "busy", "late"]) })),
+  refusals: z.array(z.object({ id: z.int(), session_key: z.string(), refused_at_ms: z.int() })),
+});
 const KeyLookup = z.object({ client_id: z.string().nullable() });
 const Failure = z.object({ error: z.object({ message: z.string() }) });
 
@@ -65,6 +70,22 @@ export interface IntervalRead {
   readonly accounts: readonly AccountReadings[];
 }
 
+/**
+ * What became of a hold. `held`: the conversation's requests are refused from now on. `busy`: a turn has begun there.
+ * `late`: the hook that asked for it no longer waits, or the hold had ended. Xolotl has forgotten the last two.
+ */
+export type HoldStatus = "held" | "busy" | "late";
+/** Which settles the hold when it stands for several client keys: a turn that has begun under any of them goes on. */
+const STRONGEST: readonly HoldStatus[] = ["busy", "late", "held"];
+/** A change of holds is answered once every hook that asks for one has stopped waiting, which takes two seconds. */
+const HOLD_TIMEOUT = 5000;
+
+interface Request {
+  readonly method?: "GET" | "PUT";
+  readonly body?: string;
+  readonly timeout?: number;
+}
+
 /** What Broam asks of Xolotl. */
 export class Xolotl {
   readonly url: string;
@@ -91,6 +112,19 @@ export class Xolotl {
     return accounts.flatMap((account) => accountOf(account).map((own) => ({ ...own, heldResets: account.held_resets?.map(({ expires_at: expiresAt, count }) => ({ expiresAt, count })) ?? null })));
   }
 
+  /** Puts exactly these conversations on hold and ends every other hold. Gives what became of each, by its ID, and what was refused since the last refusal that is known. */
+  async hold(holds: readonly Hold[], after: number): Promise<{ readonly settled: ReadonlyMap<string, HoldStatus>; readonly refusals: readonly Refusal[] }> {
+    // A conversation is one of a client key, and which of its workspace's keys it has is not known before its first request.
+    const all = holds.flatMap((hold) => hold.clients.map((client, index) => ({ hold, sent: { id: `${hold.id}:${index}`, client_id: client, session_key: hold.session, reason: hold.reason, reopens_at: hold.reopensAt, quiet_since_ms: hold.quietSince, wait_until_ms: hold.waitsUntil } })));
+    const { holds: became, refusals } = await this.#ask(`/admin/holds?refusals_after=${after}`, HoldsAnswer, { method: "PUT", body: JSON.stringify({ holds: all.map(({ sent }) => sent) }), timeout: HOLD_TIMEOUT });
+    const statuses = new Map(became.map(({ id, status }) => [id, status]));
+    const settled = Map.groupBy(all, ({ hold }) => hold.id);
+    return {
+      settled: new Map([...settled].map(([id, own]) => [id, STRONGEST.find((status) => own.some(({ sent }) => (statuses.get(sent.id) ?? "late") === status))!])),
+      refusals: refusals.map(({ id, session_key: session, refused_at_ms: at }) => ({ id, session, at })),
+    };
+  }
+
   /** What Xolotl calls the client key with a SHA-256, or `null` when it has none. */
   async clientOf(sha256: string): Promise<string | null> {
     return (await this.#ask(`/admin/key-lookup/${sha256}`, KeyLookup)).client_id;
@@ -107,14 +141,14 @@ export class Xolotl {
     return this.#key;
   }
 
-  async #ask<Answer>(path: string, schema: z.ZodType<Answer>): Promise<Answer> {
+  async #ask<Answer>(path: string, schema: z.ZodType<Answer>, request: Request = {}): Promise<Answer> {
     const key = await this.#currentKey();
-    let answer = await this.#fetch(path, key);
+    let answer = await this.#fetch(path, key, request);
     if (answer.status === 401 || answer.status === 403) {
       // Somebody may have replaced the key since it was read.
       this.#key = undefined;
       const again = await this.#currentKey();
-      if (again !== key) answer = await this.#fetch(path, again);
+      if (again !== key) answer = await this.#fetch(path, again, request);
     }
     if (answer.status === 401) throw new XolotlError("refused", `${this.url} does not know this key. Copy it again from OpenBao, where Xolotl keeps it. If it is not there, make it: xolotl keys issue`);
     const body: unknown = await answer.json().catch(() => null);
@@ -124,9 +158,9 @@ export class Xolotl {
     return read.data;
   }
 
-  async #fetch(path: string, key: string): Promise<Response> {
+  async #fetch(path: string, key: string, { timeout = 30_000, body, method = "GET" }: Request): Promise<Response> {
     try {
-      return await fetch(below(this.url, path), { headers: { authorization: `Bearer ${key}` }, redirect: "error", signal: AbortSignal.timeout(30_000) });
+      return await fetch(below(this.url, path), { method, headers: { authorization: `Bearer ${key}`, ...(body === undefined ? {} : { "content-type": "application/json" }) }, redirect: "error", signal: AbortSignal.timeout(timeout), ...(body === undefined ? {} : { body }) });
     } catch (error) {
       throw new XolotlError("silent", whyNoAnswer(this.url, error), error);
     }

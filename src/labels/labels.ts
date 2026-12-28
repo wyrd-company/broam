@@ -97,6 +97,31 @@ export class Labels {
   }
 }
 
+/** What is so now, for one thread at a time. */
+export interface Facts {
+  readonly covers: Covers;
+  readonly place: (workspace: string, thread: string) => Place | undefined;
+  /** What was last said of a part of a thread's label, or `undefined` when nothing is said of it. */
+  readonly said: (workspace: string, thread: string, part: LabelPart) => string | undefined;
+}
+
+/** What a thread is for now, by the same rules, without everything that ever happened to every thread. */
+export function labelNow(workspace: string, thread: string, { covers, place, said }: Facts): Label {
+  const events: (KnownEvent & { readonly at: Seconds })[] = [...covers].map(([source, budget]) => ({ at: 0, kind: "covered", source, budget, isWhole: false, change: null }));
+  const seen = new Set<string>();
+  for (let id: string | null = thread; id !== null && !seen.has(id); ) {
+    const [there, at]: [Place | undefined, string] = [place(workspace, id), id];
+    seen.add(id);
+    if (there !== undefined) events.push({ at: 0, kind: "placed", workspace, thread: at, place: there });
+    for (const part of LABEL_PARTS) {
+      const value = said(workspace, at, part);
+      if (value !== undefined) events.push({ at: 0, kind: "said", workspace, thread: at, part, value });
+    }
+    id = there?.parent ?? null;
+  }
+  return new History(events).present({ workspace, thread });
+}
+
 /** From when a question is asked: by the events before this one. */
 interface AsOf {
   /** What a thread said and where it was. */

@@ -93,7 +93,7 @@ findings:
       claude-code-and-antigravity-failures-that-show-the-reason: 17 of 17
       codex-failures-that-name-the-hold-s-reopening-time-within-a-minute: 8 of 8
     notes: >-
-      Codex rounds the time up to a whole minute.
+      Codex rounds the time up to a whole minute. For Claude Code the reason is the last message in the conversation. The failure itself, as T3 Code's list of threads gives it, says only that a rate limit was reached, with its time to the second.
   two-trials-are-left-out-of-the-counts:
     verdict: Limits of what the counts show
     notes: >-

@@ -3,8 +3,9 @@ import { bodyLimit } from "hono/body-limit";
 import type { z } from "zod";
 
 import { apiValidator, payloadValidators } from "../interface/definitions.ts";
-import type { ErrorAnswer, GateList, JoinRequest, Label, LabelRequest, PeopleActions, PeopleAnswer, SignedCall, TurnAnswer, TurnRequest } from "../interface/http-api.generated.ts";
+import type { ErrorAnswer, GateList, JoinRequest, Label, LabelRequest, PeopleActions, PeopleAnswer, SignedCall, TurnEndAnswer, TurnEndRequest, TurnRequest } from "../interface/http-api.generated.ts";
 import { XolotlError } from "../sources/xolotl.ts";
+import type { Turns } from "../turns/turns.ts";
 import type { Workspaces } from "../workspaces/workspaces.ts";
 import type { Kiroshi } from "./kiroshi.ts";
 
@@ -14,6 +15,7 @@ export type Actions = { readonly [Action in keyof PeopleActions]?: (payload: Peo
 export interface Parts {
   readonly workspaces: Workspaces;
   readonly kiroshi: Kiroshi;
+  readonly turns: Pick<Turns, "begin">;
   /** The actions that this version of Broam has. */
   readonly actions: ReadonlySet<string>;
   /** Does one of them for a person, once the call and its payload are checked. */
@@ -29,6 +31,7 @@ const failure = (context: Context, status: Status, code: ErrorAnswer["error"]["c
 
 const joinRequest = apiValidator<JoinRequest>("JoinRequest");
 const turnRequest = apiValidator<TurnRequest>("TurnRequest");
+const turnEndRequest = apiValidator<TurnEndRequest>("TurnEndRequest");
 const labelRequest = apiValidator<LabelRequest>("LabelRequest");
 const payloads = payloadValidators();
 
@@ -42,7 +45,7 @@ function addressOf(context: Context): string {
 }
 
 /** Broam's HTTP API, as docs/specifications/http-api.openapi.yml defines it. */
-export function api({ workspaces, kiroshi, actions, act: perform, gates, label, failed }: Parts): Hono {
+export function api({ workspaces, kiroshi, turns, actions, act: perform, gates, label, failed }: Parts): Hono {
   const app = new Hono();
   app.use(bodyLimit({ maxSize: 1024 * 1024, onError: (context) => failure(context, 400, "invalid-request", "The body is larger than 1 MiB.") }));
   app.onError((error, context) => {
@@ -83,11 +86,19 @@ export function api({ workspaces, kiroshi, actions, act: perform, gates, label, 
   });
 
   app.post("/v1/turns", async (context) => {
-    if ((await workspaceOf(context)) === null) return unknownToken(context);
+    const workspace = await workspaceOf(context);
+    if (workspace === null) return unknownToken(context);
     const request = turnRequest.safeParse(await bodyOf(context));
     if (!request.success) return failure(context, 400, "invalid-request", firstProblem(request.error));
-    // This version of Broam decides what would block a turn, and does not hold one yet.
-    return context.json({ action: "begin" } satisfies TurnAnswer);
+    return context.json(await turns.begin(workspace, request.data));
+  });
+
+  app.post("/v1/turn-ends", async (context) => {
+    if ((await workspaceOf(context)) === null) return unknownToken(context);
+    const request = turnEndRequest.safeParse(await bodyOf(context));
+    if (!request.success) return failure(context, 400, "invalid-request", firstProblem(request.error));
+    // Only the turn that answers a question ends in another way, and this version of Broam asks none.
+    return context.json({ action: "end" } satisfies TurnEndAnswer);
   });
 
   // Kiroshi posts to the address that its owner entered, which has no path.

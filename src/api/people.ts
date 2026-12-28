@@ -5,10 +5,11 @@ import { boundsOf, budgetFor, UNASSIGNED } from "../budgets/division.ts";
 import type { Changes } from "../changes/changes.ts";
 import { budgetName, capGateOf, gateOf } from "../decisions/decisions.ts";
 import type { Standing, Standings } from "../decisions/standing.ts";
-import type { BudgetAdded, BudgetId, BudgetRemoved, Changed as Made, Effect, GateChange, NewBudget, SignedCall, ThreadLabelPayload, ThreadList } from "../interface/http-api.generated.ts";
+import type { BudgetAdded, BudgetId, BudgetRemoved, Changed as Made, Effect, GateChange, Label, NewBudget, SignedCall, ThreadLabelPayload, ThreadList } from "../interface/http-api.generated.ts";
 import { sourceKey, type Labels } from "../labels/labels.ts";
 import { nameOf } from "../pools/limits.ts";
 import type { Person, Store } from "../store/store.ts";
+import type { HeldThread } from "../turns/turns.ts";
 import { divisionView, inOrder, type Drawn } from "./division.ts";
 import { overview, typesOf, type Known } from "./overview.ts";
 import type { Actions } from "./server.ts";
@@ -23,9 +24,11 @@ export interface Parts {
   readonly front: () => Front;
 }
 
-/** What is known where the servers are followed. */
+/** What is known where the servers are followed and turns are decided. */
 export interface Front {
   readonly workspaces: Known["workspaces"];
+  /** The threads that are held, in the order in which they go on. */
+  readonly held: readonly HeldThread[];
 }
 
 /** More than this is left over, by the forecast, before a new budget is offered a part of it. */
@@ -61,18 +64,24 @@ export function peopleActions({ store, budgets, labels, changes, standings, draw
       const budget = changed.budget ?? null;
       return { division: divisionView({ ...drawn(), standing: after, covers: changed.covers }), budget, changes: changed.changes, notes: changed.notes, opens, closes, offers: budget === null ? [] : offersFor(after, budget, changed) };
     });
+  /** The held threads with what they are for now. */
+  const heldThreads = (): Known["held"] => {
+    const present = labels.present();
+    return front().held.map(({ seen, after }) => ({ seen, after, label: present(seen.workspace, seen.id) as Label }));
+  };
   const added = (budget: NewBudget): ReturnType<typeof withNewBudget> => withNewBudget(budgets.now(), budget, there());
 
   return {
-    overview: (_payload, _call, address) => overview({ ...now(), workspaces: front().workspaces, projects: store.projects(), threads: store.threads(), threadGroups: store.threadGroups(), heldResets: store.heldResets(), xolotlSilentSince: store.state("xolotl-silent-since"), workTypes: store.workTypes(), address }),
+    overview: (_payload, _call, address) => overview({ ...now(), workspaces: front().workspaces, projects: store.projects(), threads: store.threads(), threadGroups: store.threadGroups(), heldResets: store.heldResets(), xolotlSilentSince: store.state("xolotl-silent-since"), workTypes: store.workTypes(), held: heldThreads(), address }),
     threads: ({ threads }): ThreadList => {
       const { division } = standings.now;
       const isKnown = new Set(store.threads().map(({ workspace, id }) => JSON.stringify([workspace, id])));
       const present = labels.present();
+      const isHeld = new Set(front().held.map(({ after }) => JSON.stringify([after.workspace, after.thread])));
       return {
         threads: threads.filter(({ workspace, thread }) => isKnown.has(JSON.stringify([workspace, thread]))).map((thread) => {
           const label = present(thread.workspace, thread.thread);
-          return { thread, budget: budgetFor(division, label.owner.value), "work-type": label["work-type"].value, held: false };
+          return { thread, budget: budgetFor(division, label.owner.value), "work-type": label["work-type"].value, held: isHeld.has(JSON.stringify([thread.workspace, thread.thread])) };
         }),
         budgets: inOrder(division).map((id) => ({ id, name: budgetName(division, id) })),
         "work-types": typesOf({ workTypes: store.workTypes(), standing: standings.now }),

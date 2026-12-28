@@ -1,0 +1,85 @@
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+import type { HeldThread } from "../src/interface/http-api.generated.ts";
+import { sessionDigest } from "../src/sources/sessions.ts";
+import { Serving } from "./serving.ts";
+import { Desk, type Agent } from "./stand-ins/desk.ts";
+import { until } from "./until.ts";
+
+/** Broam on the real clock with a T3 Code whose coding agents work, and one budget that a test opens and closes. */
+export class Holding {
+  readonly serving: Serving;
+  readonly desk: Desk;
+  readonly #home: string;
+
+  private constructor(serving: Serving, home: string) {
+    this.serving = serving;
+    this.#home = home;
+    this.desk = new Desk(serving.box, { home, broam: serving.broam.url, token: serving.token }, serving.xolotl.url);
+  }
+
+  static async start(): Promise<Holding> {
+    const serving = await Serving.start(true);
+    const home = mkdtempSync(join(tmpdir(), "broam-holding-"));
+    const holding = new Holding(serving, home);
+    mkdirSync(join(home, ".config/broam"), { recursive: true });
+    writeFileSync(join(home, ".config/broam/hook.yml"), `broam-url: ${serving.broam.url}\ntoken: {value: ${serving.token}}\n`);
+    // What T3 Code says of Antigravity comes after the first look.
+    await until(async () => (await serving.broam.look(), (await serving.person("overview", {})).division.pools.length === 3));
+    await serving.change("budget.add", { budget: { name: "Storefront", product: null, share: 10, covers: [{ kind: "workspace", workspace: serving.box.id }] } });
+    return holding;
+  }
+
+  /** Runs a test with a Broam of its own. */
+  static with(work: (broam: Holding, desk: Desk) => Promise<void>): () => Promise<void> {
+    return async () => {
+      const broam = await Holding.start();
+      try {
+        await work(broam, broam.desk);
+      } finally {
+        await broam.stop();
+      }
+    };
+  }
+
+  async stop(): Promise<void> {
+    await this.desk.settle();
+    await this.serving.stop();
+    rmSync(this.#home, { recursive: true, force: true });
+  }
+
+  /** Takes everything from the budget, so that it blocks every turn from now on. */
+  async close(): Promise<void> {
+    await this.#share(0);
+  }
+  /** Gives it something, so that nothing blocks a turn. */
+  async open(): Promise<void> {
+    await this.#share(10);
+  }
+  async #share(share: number): Promise<void> {
+    await this.serving.change("shares.save", { changes: [{ target: { kind: "budget", budget: "storefront" }, pool: null, share }] });
+  }
+
+  /** The threads that a person sees as held. */
+  async held(): Promise<readonly HeldThread[]> {
+    return (await this.serving.person("overview", {}))["held-threads"];
+  }
+  async heldNames(): Promise<string[]> {
+    return (await this.held()).map(({ thread }) => thread.thread);
+  }
+  async isHeld(id: string, isHeld = true): Promise<void> {
+    await until(async () => (await this.heldNames()).includes(id) === isHeld);
+  }
+
+  /** The requests that a thread's conversation sent to the gateway, each by what became of it. */
+  asked(id: string, agent: Agent): string[] {
+    const session = sessionDigest(agent, this.desk.conversation(id));
+    return this.serving.xolotl.holds.asked.filter((one) => one.session === session).map(({ isRefused }) => (isRefused ? "refused" : "answered"));
+  }
+  /** Whether the gateway refuses a thread's conversation now. */
+  isOnHold(id: string, agent: Agent): boolean {
+    return this.serving.xolotl.holds.held.includes(sessionDigest(agent, this.desk.conversation(id)));
+  }
+}

@@ -11,6 +11,9 @@ export const DRIVERS: Readonly<Record<string, { readonly agent: CodingAgent; rea
   antigravity: { agent: "antigravity", provider: "antigravity" },
 };
 
+/** The provider that a coding agent uses. */
+export const providerOf = (agent: CodingAgent): KnownProvider => Object.values(DRIVERS).find((one) => one.agent === agent)!.provider;
+
 /** The number that Antigravity sends in place of a conversation's ID: its 64-bit FNV-1a hash, as a signed decimal. */
 function antigravityNumber(conversation: string): string {
   let hash = 0xcbf29ce484222325n;

@@ -28,7 +28,7 @@ test("a session that takes long to end does not put an older address in the plac
   };
   const silent = { good: () => undefined, bad: () => undefined, plain: () => undefined };
   const unused = { saveProjects: () => undefined, saveThreads: () => undefined, saveSessions: () => undefined, takeLimits: () => undefined, join: () => undefined, renewSession: () => false };
-  const workspaces = new Workspaces(store, { ...unused, workspaceOf: (name) => store.workspaceOf(name, now()) }, {} as Xolotl, { isLimited: () => false }, silent, now, connect);
+  const workspaces = new Workspaces(store, { ...unused, workspaceOf: (name) => store.workspaceOf(name, now()) }, {} as Xolotl, { heard: () => undefined, isLimited: () => false }, silent, now, connect);
   workspaces.start();
   assert.deepEqual(open(), ["http://one:3773"]);
 

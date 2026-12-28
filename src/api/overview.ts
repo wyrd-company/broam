@@ -1,9 +1,11 @@
+import { budgetFor } from "../budgets/division.ts";
 import { typeName } from "../decisions/decisions.ts";
-import type { Overview, Source, UsedByPool, Workspace as WorkspaceView } from "../interface/http-api.generated.ts";
+import type { HeldThread as HeldView, Label, Overview, Source, UsedByPool, Workspace as WorkspaceView } from "../interface/http-api.generated.ts";
 import { sourceKey } from "../labels/labels.ts";
-import { drawsOn, kindOf, providerName } from "../pools/limits.ts";
+import { drawsOn, kindOf, nameOf, providerName } from "../pools/limits.ts";
 import type { Seconds } from "../pools/types.ts";
 import type { HeldReset, Project, Thread, Workspace } from "../store/store.ts";
+import type { HeldThread } from "../turns/turns.ts";
 import { divisionView, type Drawn } from "./division.ts";
 import { tenth, time, timeOrNull } from "./words.ts";
 
@@ -15,6 +17,8 @@ export interface Known extends Drawn {
   /** Every work type that a thread was ever said to have. */
   readonly workTypes: readonly string[];
   readonly heldResets: readonly HeldReset[];
+  /** The threads that are held, in the order in which they go on, each with what it is for. */
+  readonly held: readonly (HeldThread & { readonly label: Label })[];
   readonly xolotlSilentSince: Seconds | null;
   /** The address that the call came to. */
   readonly address: string;
@@ -83,7 +87,7 @@ export function overview(known: Known): Overview {
     })),
     "thread-groups": known.threadGroups.map(({ id, name }) => ({ id, name, "covered-by": coveredBy({ kind: "thread-group", "thread-group": id }) })),
     unjoined: unjoined.names().map((client) => ({ "client-id": client, used: unjoined.of(client) })),
-    "held-threads": [],
+    "held-threads": known.held.flatMap((one) => heldView(known, one)),
     ready: [],
     workflows: [],
     resets: known.heldResets.map(({ provider, expiresAt, count }) => ({ provider: { id: provider, name: providerName(provider) }, count, "expires-at": timeOrNull(expiresAt), "claim-by": null, because: null, pool: null })),
@@ -96,6 +100,13 @@ export function overview(known: Known): Overview {
 
 /** Every work type that Broam has seen or that has a cap, in the order in which a page names them. */
 export const typesOf = ({ workTypes, standing }: Pick<Known, "workTypes" | "standing">): string[] => [...new Set([...workTypes, ...standing.division.caps.keys()])].sort((one, other) => typeName(one).localeCompare(typeName(other), "en"));
+
+/** A held thread as the page lists it. One that nothing blocks any more is about to go on, and has nothing to show. */
+function heldView({ standing }: Pick<Known, "standing">, { seen, after: { reasons, reopens, since }, label }: Known["held"][number]): HeldView[] {
+  const pool = standing.pools.get(reasons[0]?.pool ?? "");
+  if (pool === undefined || reopens === null) return [];
+  return [{ thread: { workspace: seen.workspace, thread: seen.id }, title: seen.title, budget: budgetFor(standing.division, label.owner.value), "work-type": label["work-type"].value, pool: { id: pool.id, provider: pool.limit.provider, name: nameOf(pool.limit) }, since: time(since!), reasons, reopens, need: null }];
+}
 
 const key = (workspace: string, part: string): string => `${workspace}/${part}`;
 

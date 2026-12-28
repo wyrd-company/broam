@@ -7,6 +7,7 @@ import { INTERVAL, WEEK, type Seconds } from "../pools/types.ts";
 import { describe, pair, T3Code, type Followed } from "../sources/t3code.ts";
 import type { Xolotl } from "../sources/xolotl.ts";
 import type { Store, Workspace } from "../store/store.ts";
+import type { Turns } from "../turns/turns.ts";
 import { VERSION } from "../version.ts";
 
 /** How far back a thread can have run whose conversations are still of use. */
@@ -27,6 +28,8 @@ export interface Writer extends Later<Pick<Tasks, "saveProjects" | "saveThreads"
 
 /** What the rest of Broam does with what a workspace has, and knows. */
 export interface Others {
+  /** Something is done in threads now, or no longer. */
+  readonly heard: Turns["heard"];
   /** Whether a person has set a limit yet. */
   readonly isLimited: () => boolean;
 }
@@ -72,6 +75,11 @@ export class Workspaces {
 
   all(): (Workspace & { readonly unreachableSince: Seconds | null })[] {
     return this.#store.workspaces().map((workspace) => ({ ...workspace, unreachableSince: this.#unreachableSince.get(workspace.id) ?? null }));
+  }
+
+  /** The T3 Code server that Broam follows for a workspace. */
+  server(id: string): T3Code | undefined {
+    return this.#followed.get(id)?.server;
   }
 
   /** The workspace that a token belongs to, or `null`. The first use of a new token puts what came with it into effect. */
@@ -141,10 +149,11 @@ export class Workspaces {
     const server = this.#connect(workspace);
     const stop = new AbortController();
     this.#followed.set(id, { server, stop });
-    const report = ({ projects = [], threads = [], antigravity }: Followed): void => {
-      // Nobody waits for what is written.
+    const report = ({ projects = [], threads = [], seen = [], isWhole, gone, antigravity }: Followed): void => {
+      // Nobody waits for what is written, and what threads do is taken at once.
       const writes = [projects.length > 0 && this.#writer.saveProjects(projects), threads.length > 0 && this.#writer.saveThreads(threads), antigravity !== undefined && this.#writer.takeLimits(id, antigravity)];
       void Promise.all(writes).catch((error: unknown) => this.#failed(id, error));
+      this.#others.heard(id, seen, isWhole, gone);
     };
     this.#failures.set(id, onChange((text) => this.#log.bad("Workspaces", `${name} at ${address}: ${text}`)));
     void server.follow(report, (error) => this.#failed(id, error), stop.signal);

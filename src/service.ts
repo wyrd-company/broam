@@ -15,23 +15,30 @@ import { trust } from "./configuration/authorities.ts";
 import { ConfigurationError } from "./configuration/configuration.ts";
 import { readSecret, SecretError } from "./configuration/secrets.ts";
 import type { Configuration } from "./configuration/service.ts";
-import { gateOf } from "./decisions/decisions.ts";
+import { decide, gateOf, type Decision } from "./decisions/decisions.ts";
 import { pastResets } from "./decisions/standing.ts";
 import type { Secret } from "./interface/configuration.generated.ts";
 import type { PeopleAnswer } from "./interface/http-api.generated.ts";
+import { labelNow } from "./labels/labels.ts";
 import { consoleLog, onChange, type Log } from "./log.ts";
 import { kindOf, nameOf, providerName, windowNameOf } from "./pools/limits.ts";
-import { poolId, type Seconds } from "./pools/types.ts";
+import { MINUTE, poolId, type Seconds } from "./pools/types.ts";
+import { providerOf } from "./sources/sessions.ts";
 import { Xolotl, XolotlError, type AccountNow } from "./sources/xolotl.ts";
 import { OtherVersionError } from "./store/database.ts";
-import { Store } from "./store/store.ts";
+import { Store, type LabelPart } from "./store/store.ts";
 import { TurnStore } from "./store/turn-store.ts";
+import { Turns, type Blockers } from "./turns/turns.ts";
 import { VERSION } from "./version.ts";
 import { Workspaces, type Writer } from "./workspaces/workspaces.ts";
 
 /** How often Broam asks for what is new, and how soon again after a failure. */
 const EVERY = 60_000;
 const AGAIN = 5000;
+/** How often Broam sends Xolotl the conversations on hold, which Xolotl keeps for 15 seconds. */
+const RENEWS = 5000;
+/** How old what the background worked out can be before Broam acts as if it had stopped. It is worked out every minute. */
+const BEHIND = 10 * MINUTE;
 const SETUP = "npx @wyrd-company/broam-hook setup";
 
 export interface Options {
@@ -56,6 +63,7 @@ export class Service {
   readonly #xolotl: Xolotl;
   readonly #kiroshi: Kiroshi;
   readonly #workspaces: Workspaces;
+  readonly #turns: Turns;
   readonly #server: Server;
   readonly #stop = new AbortController();
   #loops: Promise<unknown> = Promise.resolve();
@@ -74,6 +82,32 @@ export class Service {
 
     /** Where everything stands at this moment, which a reset can have changed since it was worked out. */
     const standing = (): Stands => pastResets(background.stands, now());
+    /** The workspaces that budgets hold, once there is a limit. */
+    const heldToBudgets = (): Set<string> => new Set(background.stands.isLimited ? store.workspaces().flatMap(({ id, held }) => (held ? [id] : [])) : []);
+    const blockers = (): Blockers => {
+      const held = heldToBudgets();
+      if (held.size === 0) return () => NOTHING;
+      const stands = standing();
+      const facts = { covers: stands.covers, place: (workspace: string, id: string) => this.#turns.thread(workspace, id), said: (workspace: string, id: string, part: LabelPart) => store.saidOf(workspace, id, part) };
+      return (workspace, thread, agent, model) => {
+        if (agent === null) return NOTHING;
+        const { owner, "work-type": type } = labelNow(workspace, thread, facts);
+        return decide(stands, { owner: owner.value, "work-type": type.value, provider: providerOf(agent), model, isHeld: held.has(workspace) }, configuration.pools);
+      };
+    };
+    this.#turns = new Turns({
+      store: turnStore,
+      known: store,
+      meet: (...met) => void background.ask("meet", ...met).catch(failed),
+      xolotl: this.#xolotl,
+      server: (workspace) => this.#workspaces.server(workspace),
+      isLimited: (workspace) => heldToBudgets().has(workspace),
+      isCurrent: () => now() - background.stands.at < BEHIND,
+      blockers,
+      log,
+      now,
+    });
+    background.changed = () => this.#turns.review();
     const writer: Writer = {
       saveProjects: (...given) => background.ask("saveProjects", ...given),
       saveThreads: (...given) => background.ask("saveThreads", ...given),
@@ -83,10 +117,11 @@ export class Service {
       workspaceOf: (...given) => background.ask("workspaceOf", ...given),
       renewSession: (...given) => background.ask("renewSession", ...given),
     };
-    this.#workspaces = new Workspaces(store, writer, this.#xolotl, { isLimited: () => background.stands.isLimited }, log, now);
+    this.#workspaces = new Workspaces(store, writer, this.#xolotl, { heard: (...said) => this.#turns.heard(...said), isLimited: () => background.stands.isLimited }, log, now);
     const app = api({
       workspaces: this.#workspaces,
       kiroshi: this.#kiroshi,
+      turns: this.#turns,
       failed,
       gates: () => {
         const stands = standing();
@@ -95,7 +130,7 @@ export class Service {
       },
       label: (...given) => background.ask("label", ...given),
       actions: new Set(actions),
-      act: async (action, payload, call, address) => (await background.ask("act", action, payload, call, address, { workspaces: this.#workspaces.all() })) as PeopleAnswer,
+      act: async (action, payload, call, address) => (await background.ask("act", action, payload, call, address, { workspaces: this.#workspaces.all(), held: this.#turns.held() })) as PeopleAnswer,
     });
     this.#server = createAdaptorServer({ fetch: app.fetch }) as Server;
   }
@@ -140,13 +175,14 @@ export class Service {
     const joined = this.#store.workspaces();
     this.#log.plain("Workspaces", joined.length === 0 ? `none has joined. In each one, run:\n${SETUP} <Broam's address>` : joined.map(({ name }) => name).join(", "));
     this.#log.plain("Events", this.#configuration.nats === undefined ? "off, because nats is not set" : "this version of Broam publishes none yet");
-    if (this.#runs) this.#loops = Promise.all([this.#askKiroshi(), this.#askXolotl(), this.#repeat(EVERY, () => this.#workspaces.look())]);
+    if (this.#runs) this.#loops = Promise.all([this.#askKiroshi(), this.#askXolotl(), this.#repeat(EVERY, () => this.#workspaces.look()), this.#renew()]);
   }
 
   async stop(): Promise<void> {
     this.#stop.abort();
     this.#server.close();
     this.#server.closeAllConnections();
+    await this.#turns.stop();
     await this.#workspaces.stop();
     await this.#loops;
     await this.#background.stop();
@@ -162,9 +198,19 @@ export class Service {
     if (read !== null) throw read.error;
   }
 
-  /** Works out where the pools stand, and then what every budget has of them. */
-  #pass(): Promise<Answer<"pass">> {
+  /** Works out where the pools stand, then what every budget has of them, and then what that blocks. */
+  async #pass(): Promise<Answer<"pass">> {
+    this.#turns.forget();
     return this.#background.ask("pass");
+  }
+
+  /** Keeps the holds alive. While Xolotl does not answer, it holds nobody, and `askXolotl` has said so. */
+  async #renew(): Promise<void> {
+    const failed = onChange((text) => this.#log.bad("Holds", text));
+    while (!this.#stop.signal.aborted) {
+      await this.#turns.renew().then(() => failed(""), (error: unknown) => failed(error instanceof XolotlError || error instanceof SecretError ? `No conversation is on hold. ${error.message}` : String((error as Error).stack ?? error)));
+      await this.#sleep(RENEWS);
+    }
   }
 
   async #repeat(milliseconds: number, work: () => Promise<void>): Promise<void> {
@@ -229,6 +275,8 @@ export class Service {
     }
   }
 }
+
+const NOTHING: Decision = { reasons: [], reopens: null };
 
 /** What the accounts that Broam measures have. */
 function limitsOf(accounts: readonly AccountNow[]): string {

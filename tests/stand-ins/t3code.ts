@@ -3,6 +3,7 @@ import { once } from "node:events";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { text } from "node:stream/consumers";
+import { setTimeout as sleep } from "node:timers/promises";
 import { WebSocketServer, type WebSocket } from "ws";
 
 export interface StandInThread {
@@ -16,12 +17,75 @@ export interface StandInThread {
   readonly isRunning?: boolean;
   /** The conversations that its coding agents had, by T3 Code's driver. */
   readonly conversations?: readonly { readonly driver: string; readonly id: string }[];
+  /** What it is set to. Without it, Claude's. */
+  readonly model?: { readonly instance: string; readonly model: string };
+  /** Its runs, in the order in which they were asked for. With them, `ranAt` and `isRunning` say nothing. */
+  readonly runs?: readonly StandInRun[];
+  readonly isArchived?: boolean;
 }
+
+/** A run as T3 Code keeps it. Its times are in Unix milliseconds. */
+export interface StandInRun {
+  readonly id: string;
+  readonly status: "queued" | "running" | "completed" | "failed" | "interrupted" | "cancelled";
+  readonly askedAt: number;
+  readonly startedAt: number | null;
+  readonly endedAt: number | null;
+  readonly model: { readonly instance: string; readonly model: string };
+  /** The ID of its coding agent's conversation, or `null` before T3 Code knows it. */
+  readonly conversation: string | null;
+  readonly message: string;
+  /** Whether background work began it. */
+  readonly isWake?: boolean;
+  /** The run that it continues without a message. */
+  readonly continues?: string;
+  /** Whether it waits in the queue behind a run that failed. */
+  readonly isHeld?: boolean;
+  /** Whether its coding agent has done something. */
+  readonly hasWorked?: boolean;
+  readonly failure?: { readonly class: string; readonly message: string; readonly resetsAt: number | null };
+}
+
+/** What a client sends to go on with a thread. */
+export interface Dispatched {
+  readonly commandId: string;
+  readonly threadId: string;
+  readonly messageId: string;
+  readonly text: string;
+  readonly creationSource: string;
+  readonly manualContinuationOfRunId?: string;
+}
+
+/** The run that T3 Code would continue: one in progress, or the one that ended last. */
+export const latestExecuted = (runs: readonly StandInRun[]): StandInRun | undefined => {
+  const end = ({ endedAt }: StandInRun): number => endedAt ?? Infinity;
+  return runs.filter(({ status, startedAt }) => status !== "queued" && !(status === "cancelled" && startedAt === null)).toSorted((one, other) => end(one) - end(other)).at(-1);
+};
 
 export interface StandInLimits {
   readonly readAt: number;
   readonly windows: readonly { readonly id: string; readonly minutes: number; readonly used: number; readonly resetsAt?: number }[];
 }
+
+const CLAUDE = { instance: "claudeAgent", model: "claude-opus-5-6" };
+
+/** What T3 Code says that a coding agent can do. Antigravity cannot go on without a message. */
+const capabilitiesOf = (instance: string): unknown => {
+  const all = (names: string): Record<string, unknown> => Object.fromEntries(names.split(" ").map((name) => [name, true]));
+  return {
+    sessions: all("supportsMultipleProviderThreadsPerSession supportsModelSwitchInSession supportsProviderSwitchingViaHandoff supportsRuntimeModeSwitchInSession pendingRequestsSurviveRestart"),
+    threads: all("canCreateEmptyThread canReadThreadSnapshot canRollbackThread canForkThread canForkFromTurn canForkFromSubagentThread exposesNativeThreadId"),
+    turns: { ...all("exposesNativeTurnId emitsTurnStarted emitsTurnCompleted supportsInterrupt supportsActiveSteering supportsSteeringByInterruptRestart supportsQueuedMessages"), supportsNativeResume: instance !== "antigravity", terminalStatusQuality: "strong" },
+    streaming: all("streamsAssistantText streamsReasoning streamsToolOutput streamsPlanText emitsMessageCompleted"),
+    tools: all("exposesToolItemIds emitsToolStarted emitsToolCompleted emitsToolOutput supportsMcpTools supportsDynamicToolCallbacks"),
+    approvals: all("supportsCommandApproval supportsFileReadApproval supportsFileChangeApproval supportsApplyPatchApproval approvalsHaveNativeRequestIds approvalCallbacksAreLiveOnly approvalsCanOriginateFromSubagents"),
+    planning: all("emitsPlanUpdated emitsTodoList emitsProposedPlan supportsStructuredQuestions planDeltasHaveItemIds"),
+    subagents: all("supportsSubagents exposesSubagentThreadIds emitsSubagentLifecycle canWaitForSubagents canCloseSubagents canForkSubagentThread"),
+    context: { ...all("acceptsSystemContext acceptsDeveloperContext acceptsSyntheticUserContext canGenerateSummaries canConsumeHandoffSummaries supportsDeltaHandoff supportsFullThreadHandoff"), maxRecommendedHandoffChars: null },
+    checkpointing: all("appCanCheckpointFilesystem supportsNestedCheckpointScopes providerCanRollbackConversation providerRollbackReturnsSnapshot providerCanReadConversationSnapshot"),
+    identity: { nativeThreadIds: "strong", nativeTurnIds: "strong", nativeItemIds: "strong", nativeRequestIds: "strong" },
+  };
+};
 
 const iso = (seconds: number): string => new Date(seconds * 1000).toISOString();
 
@@ -35,6 +99,12 @@ export class T3CodeStandIn {
   /** The sessions that the server accepts, by their token. */
   readonly sessions = new Set<string>();
   readonly detailsRead: string[] = [];
+  /** Takes what a client sends to a thread, and gives why T3 Code refuses it, or `null`. */
+  onDispatch: (sent: Dispatched) => string | null = () => "this stand-in takes no messages";
+  /** What is lost on the way when a client sends something: that itself, or the answer to it. */
+  loses: "message" | "answer" | null = null;
+  /** How long it takes to give a thread. */
+  delay = 0;
   /** How often it was asked to read its limits again. */
   limitsAsked = 0;
   limits: StandInLimits | undefined;
@@ -127,14 +197,17 @@ export class T3CodeStandIn {
       this.#tickets.add(ticket);
       return send(200, { ticket, expiresAt: iso(Date.now() / 1000 + 300) });
     }
-    const thread = this.threads.get(/^\/api\/orchestration\/threads\/([^/]+)$/u.exec(pathname)?.[1] ?? "");
+    const [, id, bounded] = /^\/api\/orchestration\/threads\/([^/]+)(\/bounded)?$/u.exec(pathname) ?? [];
+    if (this.delay > 0) await sleep(this.delay);
+    const thread = this.threads.get(decodeURIComponent(id ?? ""));
     if (thread === undefined) return send(404, { error: "not_found" });
+    if (bounded !== undefined) return send(200, { snapshotSequence: this.#sequence, projection: this.#projection(thread), historyCursor: null, hasMoreHistory: false, latestLocalTurnOrdinal: null });
     this.detailsRead.push(thread.id);
     send(200, { snapshotSequence: this.#sequence, projection: this.#projection(thread) });
   }
 
   #receive(client: WebSocket, data: string): void {
-    for (const envelope of [JSON.parse(data)].flat() as { _tag: string; id: string; tag: string }[]) {
+    for (const envelope of [JSON.parse(data)].flat() as { _tag: string; id: string; tag: string; payload: Dispatched }[]) {
       const send = (value: unknown): void => client.send(JSON.stringify(value));
       if (envelope._tag === "Ping") send({ _tag: "Pong" });
       if (envelope._tag !== "Request") continue;
@@ -142,7 +215,15 @@ export class T3CodeStandIn {
       const chunk = (value: unknown): void => send({ _tag: "Chunk", requestId: id, values: [value] });
       if (tag === "orchestration.subscribeShell") chunk({ kind: "snapshot", snapshot: this.#snapshot() });
       else if (tag === "subscribeServerConfig") chunk(this.#providerStatuses());
-      else {
+      else if (tag === "orchestration.dispatchCommand") {
+        const { payload } = envelope;
+        if (this.loses === "message") return client.terminate();
+        const refused = this.onDispatch(payload);
+        if (this.loses === "answer") return client.terminate();
+        const failure = { _tag: "OrchestrationV2DispatchCommandError", commandId: payload.commandId, commandType: "message.dispatch", message: refused, detail: refused };
+        send({ _tag: "Exit", requestId: id, exit: refused === null ? { _tag: "Success", value: { sequence: ++this.#sequence } } : { _tag: "Failure", cause: [{ _tag: "Fail", error: failure }] } });
+        continue;
+      } else {
         if (tag === "server.refreshProviders") this.limitsAsked++;
         const value = tag === "orchestration.getArchivedShellSnapshot" ? { schemaVersion: 2, snapshotSequence: this.#sequence, projects: [], threads: [] } : { providers: [] };
         send({ _tag: "Exit", requestId: id, exit: { _tag: "Success", value } });
@@ -160,17 +241,30 @@ export class T3CodeStandIn {
     return { id, title: this.projects.get(id), workspaceRoot: `/srv/${id}`, defaultModelSelection: null, scripts: [], createdAt: iso(0), updatedAt: iso(0) };
   }
 
-  #shell({ id, project = "project-1", title = id, parent, group, ranAt, isRunning = false }: StandInThread): Record<string, unknown> {
+  #shell({ id, project = "project-1", title = id, parent, group, ranAt, isRunning = false, model = CLAUDE, runs, isArchived = false }: StandInThread): Record<string, unknown> {
     return {
       createdBy: "user", creationSource: "web", id, projectId: project, title, group: group ?? null,
-      providerInstanceId: "claudeAgent", modelSelection: { instanceId: "claudeAgent", model: "claude-opus-5-6" },
+      providerInstanceId: model.instance, modelSelection: { instanceId: model.instance, model: model.model },
       runtimeMode: "auto", interactionMode: "default", branch: null, worktreePath: null,
       lineage: { parentThreadId: parent ?? null, relationshipToParent: parent === undefined ? null : "subagent", rootThreadId: parent ?? id },
       forkedFrom: null, activeProviderThreadId: null,
       latestRunId: ranAt === undefined ? null : `run-${id}-${ranAt}`, latestRunRequestedAt: ranAt === undefined ? null : iso(ranAt),
       activeRunId: isRunning ? `run-${id}-${ranAt}` : null, status: ranAt === undefined ? "idle" : isRunning ? "running" : "completed",
       pendingRuntimeRequest: null, latestVisibleMessage: null, latestUserMessageAt: null, hasActionableProposedPlan: false,
-      itemCount: 0, visibleItemCount: 0, createdAt: iso(0), updatedAt: iso(ranAt ?? 0), archivedAt: null, settledOverride: null, settledAt: null, deletedAt: null,
+      itemCount: 0, visibleItemCount: 0, createdAt: iso(0), updatedAt: iso(ranAt ?? 0), archivedAt: isArchived ? iso(0) : null, settledOverride: null, settledAt: null, deletedAt: null,
+      ...(runs === undefined ? {} : this.#latest(runs)),
+    };
+  }
+
+  /** What the list says of a thread's runs. A run that failed on a limit stays the latest while others wait behind it. */
+  #latest(runs: readonly StandInRun[]): Record<string, unknown> {
+    const last = latestExecuted(runs);
+    const latest = last?.failure?.class === "usage_limit" ? last : runs.findLast(({ isHeld }) => !isHeld);
+    const time = (at: number | null | undefined): string | null => (at == null ? null : new Date(at).toISOString());
+    return {
+      latestRunId: latest?.id ?? null, latestRunRequestedAt: time(latest?.askedAt), latestRunStartedAt: time(latest?.startedAt), latestRunCompletedAt: time(latest?.endedAt),
+      activeRunId: runs.find(({ status }) => status === "running")?.id ?? null, status: latest?.status ?? "idle",
+      lastError: latest?.failure?.message ?? null, lastErrorClass: latest?.failure?.class ?? null, usageLimitResetAt: time(latest?.failure?.resetsAt),
     };
   }
 
@@ -181,7 +275,26 @@ export class T3CodeStandIn {
       nativeThreadRef: { driver, nativeId: id, strength: "strong" }, nativeConversationHeadRef: null, status: "idle",
       firstRunOrdinal: null, lastRunOrdinal: null, handoffIds: [], forkedFrom: null, createdAt: iso(0), updatedAt: iso(0),
     }));
-    return { thread: this.#shell(thread), ...none, providerThreads, updatedAt: iso(0) };
+    if (thread.runs === undefined) return { thread: this.#shell(thread), ...none, providerThreads, updatedAt: iso(0) };
+    const time = (at: number | null): string | null => (at === null ? null : new Date(at).toISOString());
+    const base = { threadId: thread.id, nodeId: null, providerThreadId: null, providerTurnId: null, nativeItemRef: null, parentItemId: null, ordinal: 1, title: null, startedAt: null, completedAt: null, updatedAt: iso(0) };
+    const runs = thread.runs.map((run, index) => ({
+      id: run.id, threadId: thread.id, ordinal: index + 1, providerInstanceId: run.model.instance, modelSelection: { instanceId: run.model.instance, model: run.model.model },
+      providerThreadId: run.conversation === null ? null : `provider-thread-${run.conversation}`, userMessageId: run.message, rootNodeId: `node-${run.id}`, activeAttemptId: null, status: run.status,
+      requestedAt: time(run.askedAt), startedAt: time(run.startedAt), completedAt: time(run.endedAt), checkpointId: null, contextHandoffId: null, ...(run.isHeld ? { queueHeld: true } : {}), ...(run.continues === undefined ? {} : { manualContinuationOfRunId: run.continues }),
+    }));
+    const messages = thread.runs.map(({ id: runId, message: id, isWake, continues, askedAt }) => ({
+      createdBy: "user", creationSource: "web", id, threadId: thread.id, runId, nodeId: null, role: "user", text: "", attachments: [], streaming: false, createdAt: time(askedAt), updatedAt: time(askedAt),
+      ...(isWake || continues !== undefined ? { notification: { source: { kind: isWake ? "command" : "system" }, outcome: "updated", summary: isWake ? "Background activity updated" : "Resumed thread" } } : {}),
+    }));
+    const turnItems = thread.runs.flatMap(({ id: runId, hasWorked, failure }, index) => [
+      // T3 Code makes the folder of a new thread ready before its coding agent begins.
+      ...(index === 0 ? [{ ...base, id: `ready-${runId}`, runId, status: "completed", type: "command_execution", title: "Workspace ready", input: "Preparing workspace", exitCode: 0 }] : []),
+      ...(hasWorked ? [{ ...base, id: `item-${runId}`, runId, providerTurnId: `turn-${runId}`, status: "completed", type: "reasoning", text: "", streaming: false }] : []),
+      ...(failure === undefined ? [] : [{ ...base, id: `error-${runId}`, runId, nodeId: `node-${runId}`, status: "failed", type: "error", failure: { class: failure.class, message: failure.message, code: null, retryable: null, resetAt: time(failure.resetsAt) } }]),
+    ]);
+    const providerSessions = [...new Set(thread.runs.map(({ model }) => model.instance))].map((instance) => ({ id: `session-${instance}`, driver: instance, providerInstanceId: instance, status: "ready", cwd: "/srv", model: null, capabilities: capabilitiesOf(instance), createdAt: iso(0), updatedAt: iso(0), lastError: null }));
+    return { thread: this.#shell(thread), ...none, providerThreads, runs, messages, turnItems, providerSessions, updatedAt: iso(0) };
   }
 
   #providerStatuses(): unknown {
