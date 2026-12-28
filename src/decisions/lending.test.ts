@@ -240,6 +240,13 @@ suite("who gets the turn to borrow", () => {
     assert.deepEqual(decide(wrong, asked("a", { model }), []).reasons.map(({ pool }) => pool), ["claude/7d-fable"]);
   });
 
+  test("a run that ended and was measured since the last look still used the turn until it ended", () => {
+    const given = { shares: { a: 10, b: 20, c: 50 }, passed: 0.8, week: { by: { a: 12, b: 21, c: 9 } }, held: [waits("a")], borrowers: { [POOL]: turn("b", { usedAt: MONDAY - 6 * MINUTE }) } };
+    const stand = stands({ ...given, claims: [claim("b", 1, { endedAt: MONDAY - 1, isRunning: false })] });
+    assert.deepEqual([lending(stand).borrower, stand.borrowers.get(POOL)!.usedAt, stand.claims], ["b", MONDAY - 1, []]);
+    assert.equal(lending(stands(given)).borrower, "a");
+  });
+
   test("a claim shrinks only by what its own run can have been charged: from the first interval on that begins after it", () => {
     const pool = poolOf(CLAUDE, { resetsIn: left(0.5), by: { a: 30, b: 5 } });
     const charge = (interval: Seconds, percent: number, session = "a#runs"): (typeof pool.charges)[number] => ({ interval, workspace: "box", client: "box", session, model: null, work: percent, percent });

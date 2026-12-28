@@ -160,7 +160,8 @@ export function standingOf({ measured, history, going, borrowers, ...known }: Kn
     const pools = goesOn ? loansFor(before, asked, corrections) : null;
     return pools === null || pools.length === 0 ? [] : [{ budget: budgetFor(division, asked.owner), pools }];
   });
-  const own = claims.map((claim) => ({ ...claim, budget: budgetFor(division, claim.budget) }));
+  const underBudgetsNow = (all: readonly GoingClaim[]): GoingClaim[] => all.map((claim) => ({ ...claim, budget: budgetFor(division, claim.budget) }));
+  const own = underBudgetsNow(claims);
   const claimedOn = ({ id, charged }: Pick<PoolNow, "id" | "charged">, budget?: BudgetId): number => own.filter((claim) => budget === undefined || claim.budget === budget).reduce((sum, claim) => sum + remainsOf(claim, id, charged), 0);
 
   const lendable = divided.flatMap(({ pool, toLend }) => (toLend === null ? [] : [{ pool, ...toLend, can: canBorrow(toLend.own, toLend.above), claimed: claimedOn(pool) }]));
@@ -169,7 +170,8 @@ export function standingOf({ measured, history, going, borrowers, ...known }: Kn
     left: can - claimed,
     waiting: [...all].filter(([, one]) => mayBorrow(one)).map(([budget, one]) => ({ budget, load: (borrowedOf(one) + claimedOn(pool, budget)) / one.share })),
   }));
-  const next = borrowersOf({ pools, works, claims: own, before: borrowers, now: at });
+  // A run can have ended and been measured since the last look. Its claim sets nothing aside any more, and still says when the turn was used.
+  const next = borrowersOf({ pools, works, claims: underBudgetsNow(going.claims), before: borrowers, now: at });
   const lending = new Map(lendable.map(({ pool, can, ...rest }) => {
     const { turn, isKept, first } = next.get(pool.id)!;
     const opens = first === null || isKept ? null : opensAt({ ...rest, forecast: pool.forecast, now: at });
