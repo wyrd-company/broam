@@ -2,19 +2,66 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/wyrd-company/broam/blob/main/docs/specifications/gate-events.schema.v1.json",
   "title": "Broam gate events",
-  "description": "What Broam publishes over NATS JetStream when its configuration names a server. The subject of a message is the event's `type`, its data is the event as JSON, and its header `Nats-Msg-Id` is the event's `id`. Broam creates the stream `BROAM` for the subjects `broam.>`.\n\nAn event tells its reader to look, and is no order. It can come late, more than once and after a newer one, so read `GET /v1/gates` before you act on a gate, and begin nothing that Broam has not admitted. Doing the same twice is harmless then: a start is one start for each request ID, and a launch ID belongs to one workspace.\n\nIgnore an event of a `type` that you do not know, and a member that you do not know. A change that would break a reader gets a `type` of its own.",
+  "description": "What Broam publishes over NATS JetStream when its configuration names a server. The subject of a message is the event's `type`, its data is the event as JSON, and its header `Nats-Msg-Id` is the event's `id`. Broam creates the stream `BROAM` for the subjects `broam.>`.\n\nAn event tells its reader to look, and is no order. It can come late, more than once and after a newer one, so read `GET /v1/gates` before you act on a gate, and begin nothing that Broam has not admitted. Doing the same twice is harmless then: a start is one start for each request ID, and a launch ID belongs to one workspace.\n\nMore types can come. Ignore an event of a type that you do not know, and a member that you do not know. A change that would break a reader gets a type of its own.",
   "oneOf": [
     {
-      "$ref": "#/$defs/GateEvent"
+      "$ref": "#/$defs/KnownEvent"
     },
     {
-      "$ref": "#/$defs/ReadyEvent"
-    },
-    {
-      "$ref": "#/$defs/ResetEvent"
+      "$ref": "#/$defs/OtherEvent"
     }
   ],
   "$defs": {
+    "KnownEvent": {
+      "description": "An event to act on. Its `type` says which it is.",
+      "oneOf": [
+        {
+          "$ref": "#/$defs/GateEvent"
+        },
+        {
+          "$ref": "#/$defs/ReadyEvent"
+        },
+        {
+          "$ref": "#/$defs/ResetEvent"
+        }
+      ]
+    },
+    "OtherEvent": {
+      "type": "object",
+      "description": "An event of a type that came later. Ignore it.",
+      "required": [
+        "id",
+        "type",
+        "at"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/EventId"
+        },
+        "type": {
+          "type": "string",
+          "not": {
+            "enum": [
+              "broam.gate.opened",
+              "broam.gate.narrowed",
+              "broam.gate.closed",
+              "broam.ready.released",
+              "broam.reset.due"
+            ]
+          }
+        },
+        "at": {
+          "$ref": "#/$defs/Time"
+        }
+      },
+      "examples": [
+        {
+          "id": "event-2001",
+          "type": "broam.week.began",
+          "at": "2027-03-10T09:00:20Z"
+        }
+      ]
+    },
     "GateEvent": {
       "type": "object",
       "description": "The gate of one budget on one weekly pool has changed. Waiting starts are admitted and held threads go on by themselves, so nothing has to be started again because of it.",
@@ -114,7 +161,7 @@
           "$ref": "#/$defs/Owner"
         },
         "item": {
-          "description": "What may begin. For a `kind` that you do not know, do nothing.",
+          "description": "What may begin.",
           "oneOf": [
             {
               "type": "object",
@@ -229,7 +276,7 @@
           "$ref": "#/$defs/Time"
         },
         "provider": {
-          "$ref": "#/$defs/Provider"
+          "$ref": "#/$defs/ProviderRef"
         },
         "because": {
           "enum": [
@@ -270,7 +317,10 @@
           "id": "event-1063",
           "type": "broam.reset.due",
           "at": "2027-03-08T18:00:00Z",
-          "provider": "claude",
+          "provider": {
+            "id": "claude",
+            "name": "Claude"
+          },
           "because": "runs-out",
           "claim-by": "2027-03-09T16:00:00Z",
           "expires-at": "2027-03-12T00:00:00Z",
@@ -400,14 +450,22 @@
         }
       }
     },
-    "Provider": {
-      "type": "string",
-      "enum": [
-        "claude",
-        "codex",
-        "antigravity"
+    "ProviderRef": {
+      "type": "object",
+      "description": "A provider with what to call it.",
+      "required": [
+        "id",
+        "name"
       ],
-      "description": "A provider subscription. The list can grow. Show one that you do not know by the name that comes with it."
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/Provider"
+        },
+        "name": {
+          "type": "string",
+          "description": "What a page calls it, such as \"Claude\"."
+        }
+      }
     },
     "PoolId": {
       "type": "string",
@@ -439,16 +497,22 @@
       ],
       "properties": {
         "kind": {
-          "type": "string",
-          "enum": [
-            "provider-limit",
-            "short-pool",
-            "reserve",
-            "type-cap",
-            "budget",
-            "narrowed"
+          "anyOf": [
+            {
+              "enum": [
+                "provider-limit",
+                "short-pool",
+                "reserve",
+                "type-cap",
+                "budget",
+                "narrowed"
+              ]
+            },
+            {
+              "type": "string"
+            }
           ],
-          "description": "`provider-limit`: the provider's own limit is reached. `short-pool`: a pool shorter than a day is nearly full. `reserve`: the pool is down to its reserve. `type-cap`: the work type has used its share. `budget`: the budget has used its share and cannot borrow. `narrowed`: other automated work has the budget's one place. The list can grow. For one that you do not know, `text` says what there is to say."
+          "description": "`provider-limit`: the provider's own limit is reached. `short-pool`: a pool shorter than a day is nearly full. `reserve`: the pool is down to its reserve. `type-cap`: the work type has used its share. `budget`: the budget has used its share and cannot borrow. `narrowed`: other automated work has the budget's one place. More can come, and `text` says each in words."
         },
         "text": {
           "type": "string",
@@ -480,6 +544,21 @@
       "type": "string",
       "minLength": 1,
       "description": "Which workspace it is. It is the environment ID of its T3 Code server, which Kiroshi gives a plugin as `environmentId`."
+    },
+    "Provider": {
+      "description": "A provider subscription, as Broam names it. More can come, and `name` beside it says what to call one.",
+      "anyOf": [
+        {
+          "enum": [
+            "claude",
+            "codex",
+            "antigravity"
+          ]
+        },
+        {
+          "type": "string"
+        }
+      ]
     }
   }
 }

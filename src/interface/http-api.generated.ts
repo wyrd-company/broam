@@ -21,8 +21,18 @@ export type BudgetId = string;
 /** The kind of work, such as `building`, `review`, `orchestration` or `dependency-updates`. A new one needs no setting up. A page shows it with its hyphens as spaces and its first letter as a capital. */
 export type WorkType = Slug;
 
-/** A provider subscription. The list can grow. Show one that you do not know by the name that comes with it. */
-export type Provider = "claude" | "codex" | "antigravity";
+/** A provider subscription, as Broam names it. More can come, and `name` beside it says what to call one. */
+export type Provider = "claude" | "codex" | "antigravity" | (string & {});
+
+/** A provider subscription that Broam can be told about. */
+export type KnownProvider = "claude" | "codex" | "antigravity";
+
+/** A provider with what to call it. */
+export interface ProviderRef {
+  readonly id: Provider;
+  /** What a page calls it, such as "Claude". */
+  readonly name: string;
+}
 
 /** The coding agent that runs the hook. */
 export type CodingAgent = "claude-code" | "codex" | "antigravity";
@@ -49,8 +59,8 @@ export type GateState = "open" | "narrowed" | "closed";
 
 /** One thing that blocks a start or a turn. */
 export interface Blocker {
-  /** `provider-limit`: the provider's own limit is reached. `short-pool`: a pool shorter than a day is nearly full. `reserve`: the pool is down to its reserve. `type-cap`: the work type has used its share. `budget`: the budget has used its share and cannot borrow. `narrowed`: other automated work has the budget's one place. The list can grow. For one that you do not know, `text` says what there is to say. */
-  readonly kind: "provider-limit" | "short-pool" | "reserve" | "type-cap" | "budget" | "narrowed";
+  /** `provider-limit`: the provider's own limit is reached. `short-pool`: a pool shorter than a day is nearly full. `reserve`: the pool is down to its reserve. `type-cap`: the work type has used its share. `budget`: the budget has used its share and cannot borrow. `narrowed`: other automated work has the budget's one place. More can come, and `text` says each in words. */
+  readonly kind: "provider-limit" | "short-pool" | "reserve" | "type-cap" | "budget" | "narrowed" | (string & {});
   /** The reason in words for a person, without a full stop. */
   readonly text: string;
   readonly pool: PoolId;
@@ -104,8 +114,8 @@ export type Operator = string;
 
 export interface ErrorAnswer {
   readonly error: {
-    /** What is wrong. The list can grow. For one that you do not know, go by the status and show the message. */
-    readonly code: "invalid-request" | "unknown-token" | "unknown-start" | "unknown-provider-instance" | "launch-taken" | "launch-over" | "launch-mismatch" | "model-needed" | "unknown-client-key" | "client-key-taken" | "server-unreachable" | "pairing-refused" | "xolotl-unreachable";
+    /** What is wrong. More can come. For one that you do not know, go by the status and show the message. */
+    readonly code: "invalid-request" | "unknown-token" | "unknown-start" | "unknown-provider-instance" | "launch-taken" | "launch-over" | "launch-mismatch" | "model-needed" | "unknown-client-key" | "client-key-taken" | "server-unreachable" | "pairing-refused" | "xolotl-unreachable" | (string & {});
     /** The same in words for a person, with what to do. */
     readonly message: string;
     /** Comes with `server-unreachable`, and with nothing else. Each address that Broam tried. */
@@ -137,7 +147,7 @@ export type ConversationId = string;
 /** When the hook stops waiting for the answer, two seconds after it began, with milliseconds. A decision that comes later has no effect on the turn. */
 export type WaitsUntil = Time;
 
-/** What the hook does. For an `action` that it does not know, it lets the turn go. */
+/** What the hook does. */
 export type TurnAnswer = LetBegin | RefuseTurn;
 
 /** Let the turn go ahead. */
@@ -164,7 +174,7 @@ export interface TurnEndRequest {
   readonly "waits-until": WaitsUntil;
 }
 
-/** What the hook does. For an `action` that it does not know, it lets the turn end. */
+/** What the hook does. */
 export type TurnEndAnswer = LetEnd | GoOn | RefuseTurn;
 
 export interface LetEnd {
@@ -266,7 +276,7 @@ export interface EstimateRequest {
   readonly "finished-tasks"?: number;
   /** One line for each provider and work type. Every provider that could do the epic has the whole of it, so the lines of two providers are not added up. */
   readonly work: readonly {
-    readonly provider: Provider;
+    readonly provider: KnownProvider;
     /** A model that would do it. Needed for a provider whose limits are each for a family of models, as Antigravity's are. For another it adds the limits of the model's own family. */
     readonly model?: ModelName;
     readonly "work-type": WorkType;
@@ -434,7 +444,7 @@ export type PeopleAnswer = {
 /** Why nothing was read or changed. */
 export interface Refusal {
   /**
-   * What it is. The list can grow. For one that you do not know, show the message.
+   * What it is. More can come. For one that you do not know, show the message.
    *
    * | Code | When |
    * |---|---|
@@ -450,7 +460,7 @@ export interface Refusal {
    * | `no-price` | The thread has no requests yet, so an answer could not be turned into a percentage |
    * | `cannot-undo` | The time is over, something newer changed the same thing, or it is a kind of change that cannot be put back |
    */
-  readonly code: "unknown-kiroshi" | "cannot-check" | "other-caller" | "not-a-person" | "wrong-time" | "invalid-call" | "share-too-large" | "share-too-small" | "budget-exists" | "not-found" | "provider-limit" | "no-weekly-pool" | "not-held" | "no-room" | "no-price" | "cannot-undo";
+  readonly code: "unknown-kiroshi" | "cannot-check" | "other-caller" | "not-a-person" | "wrong-time" | "invalid-call" | "share-too-large" | "share-too-small" | "budget-exists" | "not-found" | "provider-limit" | "no-weekly-pool" | "not-held" | "no-room" | "no-price" | "cannot-undo" | (string & {});
   /** The same in words for a person. */
   readonly message: string;
   /** Comes with `share-too-large` and `share-too-small`, and with nothing else. */
@@ -897,7 +907,7 @@ export interface ReadyItem {
   /** What a page calls it. */
   readonly name: string;
   /** The providers that it may use, or `null` for all. */
-  readonly providers: readonly Provider[] | null;
+  readonly providers: readonly ProviderRef[] | null;
   /** `next`: the next release is its. `waiting`: others come first. `released`: it may begin, and has not yet. `running`: it works on its release. `not-picked-up`: no workspace began it, and Broam tries again at `next-try-at`. */
   readonly state: "waiting" | "next" | "released" | "running" | "not-picked-up";
   /** Its latest release that has not ended, or that was not picked up. `null` otherwise. */
@@ -917,7 +927,7 @@ export interface Release {
 }
 
 export interface HeldReset {
-  readonly provider: Provider;
+  readonly provider: ProviderRef;
   /** How many resets expire at that time. */
   readonly count: number;
   /** `null` when they do not expire. */
@@ -1331,7 +1341,7 @@ export interface ReadyAddPayload {
   readonly "change-id": ChangeId;
   readonly item: ReadyWork;
   /** The providers that it may use. Without it, all. */
-  readonly providers?: readonly Provider[];
+  readonly providers?: readonly KnownProvider[];
 }
 
 export interface ReadyAdded {

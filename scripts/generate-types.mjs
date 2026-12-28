@@ -7,7 +7,7 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 
-import { gateEvents, hookConfiguration, httpApi, peopleActions, ROOT, serviceConfiguration } from "./specifications.mjs";
+import { gateEvents, hookConfiguration, httpApi, isOpen, peopleActions, ROOT, serviceConfiguration } from "./specifications.mjs";
 
 const PRIMITIVES = { string: "string", number: "number", integer: "number", boolean: "boolean", null: "null" };
 const literal = (value) => JSON.stringify(value);
@@ -46,6 +46,8 @@ function typeOf(schema, indent = "") {
     if (schema.oneOf !== undefined) parts.push(`(${union(schema.oneOf.map((part) => typeOf(part, indent)))})`);
     return parts.join(" & ");
   }
+  // Values that can grow: those there are, for an editor to offer, and any other text.
+  if (isOpen(schema)) return `${typeOf(schema.anyOf[0])} | (string & {})`;
   const choices = schema.oneOf ?? schema.anyOf;
   if (choices !== undefined) return union(choices.map((choice) => typeOf(choice, indent)));
   if (schema.properties !== undefined) return `{\n${members(schema, `${indent}  `)}${indent}}`;

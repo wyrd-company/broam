@@ -15,7 +15,7 @@ info:
     ## Rules for every call
 
     - **A member that you do not know:** ignore it. Broam does the same with what it is sent. So a member can be added without a break, and a misspelled optional member has no effect and no error.
-    - **A value that you do not know** in a list of values: its description says what to do. A list whose description says nothing does not grow.
+    - **A value that Broam may add to later,** such as the `kind` of a reason, is defined as the values there are now and any other text. Take any text there. When you do not know it, show the words that come with it, which are always there. Every other list of values is closed, and so is every list in what Broam is sent.
     - **A change that would break a caller** gets a new path or a new action, and the old one stays.
     - **`null`** means that there is none, or that it is not known, as the member's description says. It is never zero. An optional member that is missing has the meaning that its description gives.
     - **Names** of members and values are in kebab-case. Only the envelope of a person's call has names of another form, because Kiroshi signs it.
@@ -55,7 +55,7 @@ paths:
       description: |-
         The hook asks this before the first model request of a turn. It is the `UserPromptSubmit` hook of Claude Code and Codex, and the `PreInvocation` hook of Antigravity, which asks only when its `invocationNum` is 0 and otherwise prints `{}`.
 
-        **The hook never stops a turn by itself.** It waits two seconds from when it began. When it has no answer by then, when the answer has another status than 200 or an `action` that it does not know, and when anything else fails, it does what it does for `begin` without a `note`, and the turn goes ahead. It always exits with 0.
+        **The hook never stops a turn by itself.** It waits two seconds from when it began. When it has no answer by then, when the answer has another status than 200 or is not as its schema says, and when anything else fails, it does what it does for `begin` without a `note`, and the turn goes ahead. It always exits with 0.
 
         Broam may answer `begin` for a thread that is blocked. For Claude Code and Codex it always does: it has put the conversation on hold in Xolotl by then, which refuses the turn's first request in the form of a provider limit.
 
@@ -151,7 +151,7 @@ paths:
 
         The answer is `end`, except once after a question that a person had asked of the agent. The turn then ends in a refusal, so that T3 Code holds the thread and its queue.
 
-        The hook sends the same members as before the turn, but no model, and waits as long. A subagent's turn is answered `end`. Without an answer, and for an `action` that it does not know, it does what it does for `end`. It always exits with 0.
+        The hook sends the same members as before the turn, but no model, and waits as long. A subagent's turn is answered `end`. Without an answer that is as its schema says, it does what it does for `end`. It always exits with 0.
 
         What the hook prints for each answer, as one line of JSON:
 
@@ -957,12 +957,32 @@ components:
       $ref: '#/components/schemas/Slug'
       description: The kind of work, such as `building`, `review`, `orchestration` or `dependency-updates`. A new one needs no setting up. A page shows it with its hyphens as spaces and its first letter as a capital.
     Provider:
+      description: A provider subscription, as Broam names it. More can come, and `name` beside it says what to call one.
+      anyOf:
+        - enum:
+            - claude
+            - codex
+            - antigravity
+        - type: string
+    KnownProvider:
       type: string
       enum:
         - claude
         - codex
         - antigravity
-      description: A provider subscription. The list can grow. Show one that you do not know by the name that comes with it.
+      description: A provider subscription that Broam can be told about.
+    ProviderRef:
+      type: object
+      description: A provider with what to call it.
+      required:
+        - id
+        - name
+      properties:
+        id:
+          $ref: '#/components/schemas/Provider'
+        name:
+          type: string
+          description: What a page calls it, such as "Claude".
     CodingAgent:
       type: string
       enum:
@@ -1012,15 +1032,16 @@ components:
         - pool
       properties:
         kind:
-          type: string
-          enum:
-            - provider-limit
-            - short-pool
-            - reserve
-            - type-cap
-            - budget
-            - narrowed
-          description: '`provider-limit`: the provider''s own limit is reached. `short-pool`: a pool shorter than a day is nearly full. `reserve`: the pool is down to its reserve. `type-cap`: the work type has used its share. `budget`: the budget has used its share and cannot borrow. `narrowed`: other automated work has the budget''s one place. The list can grow. For one that you do not know, `text` says what there is to say.'
+          anyOf:
+            - enum:
+                - provider-limit
+                - short-pool
+                - reserve
+                - type-cap
+                - budget
+                - narrowed
+            - type: string
+          description: '`provider-limit`: the provider''s own limit is reached. `short-pool`: a pool shorter than a day is nearly full. `reserve`: the pool is down to its reserve. `type-cap`: the work type has used its share. `budget`: the budget has used its share and cannot borrow. `narrowed`: other automated work has the budget''s one place. More can come, and `text` says each in words.'
         text:
           type: string
           description: The reason in words for a person, without a full stop.
@@ -1158,22 +1179,23 @@ components:
             - message
           properties:
             code:
-              type: string
-              enum:
-                - invalid-request
-                - unknown-token
-                - unknown-start
-                - unknown-provider-instance
-                - launch-taken
-                - launch-over
-                - launch-mismatch
-                - model-needed
-                - unknown-client-key
-                - client-key-taken
-                - server-unreachable
-                - pairing-refused
-                - xolotl-unreachable
-              description: What is wrong. The list can grow. For one that you do not know, go by the status and show the message.
+              anyOf:
+                - enum:
+                    - invalid-request
+                    - unknown-token
+                    - unknown-start
+                    - unknown-provider-instance
+                    - launch-taken
+                    - launch-over
+                    - launch-mismatch
+                    - model-needed
+                    - unknown-client-key
+                    - client-key-taken
+                    - server-unreachable
+                    - pairing-refused
+                    - xolotl-unreachable
+                - type: string
+              description: What is wrong. More can come. For one that you do not know, go by the status and show the message.
             message:
               type: string
               description: The same in words for a person, with what to do.
@@ -1238,7 +1260,7 @@ components:
       description: When the hook stops waiting for the answer, two seconds after it began, with milliseconds. A decision that comes later has no effect on the turn.
       $ref: '#/components/schemas/Time'
     TurnAnswer:
-      description: What the hook does. For an `action` that it does not know, it lets the turn go.
+      description: What the hook does.
       oneOf:
         - $ref: '#/components/schemas/LetBegin'
         - $ref: '#/components/schemas/RefuseTurn'
@@ -1290,7 +1312,7 @@ components:
         waits-until:
           $ref: '#/components/schemas/WaitsUntil'
     TurnEndAnswer:
-      description: What the hook does. For an `action` that it does not know, it lets the turn end.
+      description: What the hook does.
       oneOf:
         - $ref: '#/components/schemas/LetEnd'
         - $ref: '#/components/schemas/GoOn'
@@ -1528,7 +1550,7 @@ components:
               - usd
             properties:
               provider:
-                $ref: '#/components/schemas/Provider'
+                $ref: '#/components/schemas/KnownProvider'
               model:
                 description: A model that would do it. Needed for a provider whose limits are each for a family of models, as Antigravity's are. For another it adds the limits of the model's own family.
                 $ref: '#/components/schemas/ModelName'
@@ -1760,26 +1782,27 @@ components:
         - message
       properties:
         code:
-          type: string
-          enum:
-            - unknown-kiroshi
-            - cannot-check
-            - other-caller
-            - not-a-person
-            - wrong-time
-            - invalid-call
-            - share-too-large
-            - share-too-small
-            - budget-exists
-            - not-found
-            - provider-limit
-            - no-weekly-pool
-            - not-held
-            - no-room
-            - no-price
-            - cannot-undo
+          anyOf:
+            - enum:
+                - unknown-kiroshi
+                - cannot-check
+                - other-caller
+                - not-a-person
+                - wrong-time
+                - invalid-call
+                - share-too-large
+                - share-too-small
+                - budget-exists
+                - not-found
+                - provider-limit
+                - no-weekly-pool
+                - not-held
+                - no-room
+                - no-price
+                - cannot-undo
+            - type: string
           description: |-
-            What it is. The list can grow. For one that you do not know, show the message.
+            What it is. More can come. For one that you do not know, show the message.
 
             | Code | When |
             |---|---|
@@ -2248,15 +2271,15 @@ components:
             - id: ready-2
               item: {kind: workflow, workspace: 3e1f0a52-7c4b-4d19-8a26-5b9d0c7e4f11, workflow: accessibility-pass}
               name: accessibility-pass
-              providers: [claude, codex]
+              providers: [{id: claude, name: Claude}, {id: codex, name: Codex}]
               state: next
               release: null
               next-try-at: null
           workflows:
             - {workspace: {id: 3e1f0a52-7c4b-4d19-8a26-5b9d0c7e4f11, name: build-box}, workflow: accessibility-pass, owner: storefront}
           resets:
-            - {provider: codex, count: 1, expires-at: '2027-03-19T00:00:00Z', claim-by: null, because: null, pool: null}
-            - {provider: claude, count: 1, expires-at: '2027-03-12T00:00:00Z', claim-by: '2027-03-09T16:00:00Z', because: runs-out, pool: claude/7d}
+            - {provider: {id: codex, name: Codex}, count: 1, expires-at: '2027-03-19T00:00:00Z', claim-by: null, because: null, pool: null}
+            - {provider: {id: claude, name: Claude}, count: 1, expires-at: '2027-03-12T00:00:00Z', claim-by: '2027-03-09T16:00:00Z', because: runs-out, pool: claude/7d}
           overrides:
             - id: override-31
               thread: {workspace: 3e1f0a52-7c4b-4d19-8a26-5b9d0c7e4f11, thread: thread-4c02}
@@ -3088,7 +3111,7 @@ components:
           anyOf:
             - type: array
               items:
-                $ref: '#/components/schemas/Provider'
+                $ref: '#/components/schemas/ProviderRef'
             - type: 'null'
         state:
           enum:
@@ -3145,7 +3168,7 @@ components:
         - pool
       properties:
         provider:
-          $ref: '#/components/schemas/Provider'
+          $ref: '#/components/schemas/ProviderRef'
         count:
           type: integer
           minimum: 1
@@ -4275,7 +4298,7 @@ components:
           minItems: 1
           description: The providers that it may use. Without it, all.
           items:
-            $ref: '#/components/schemas/Provider'
+            $ref: '#/components/schemas/KnownProvider'
       examples:
         - change-id: 5c6d7e8f-9012-4b3c-9d4e-5f6a7b8c9d0e
           item: {kind: workflow, workspace: 3e1f0a52-7c4b-4d19-8a26-5b9d0c7e4f11, workflow: accessibility-pass}

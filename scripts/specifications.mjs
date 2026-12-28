@@ -22,3 +22,6 @@ export const peopleActions = (api) =>
     payload: call.properties.payload,
     result: call["x-result"],
   }));
+
+/** Whether a schema is a list of values that can grow: the values there are, and any other text. */
+export const isOpen = ({ anyOf }) => anyOf?.length === 2 && anyOf[0].enum !== undefined && anyOf[1].type === "string";

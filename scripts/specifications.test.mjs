@@ -9,7 +9,7 @@ import { Validator } from "@seriousme/openapi-schema-validator";
 import Ajv2020 from "ajv/dist/2020.js";
 import addFormats from "ajv-formats";
 
-import { gateEvents, hookConfiguration, httpApi, peopleActions, read, readYaml, ROOT, serviceConfiguration } from "./specifications.mjs";
+import { gateEvents, hookConfiguration, httpApi, isOpen, peopleActions, read, readYaml, ROOT, serviceConfiguration } from "./specifications.mjs";
 
 const api = httpApi();
 const events = gateEvents();
@@ -17,12 +17,13 @@ const service = serviceConfiguration();
 const hook = hookConfiguration();
 
 /**
- * The schema with every object closed. A definition lets a reader ignore a member that it does not
- * know, so a misspelled member in an example would pass there.
+ * The schema with every object closed, and every list of values that can grow. A definition lets a
+ * reader take a member or a value that came later, so a misspelled one in an example would pass there.
  */
 function closed(schema) {
   if (Array.isArray(schema)) return schema.map(closed);
   if (typeof schema !== "object" || schema === null) return schema;
+  if (isOpen(schema)) return schema.anyOf[0];
   const copy = Object.fromEntries(Object.entries(schema).map(([key, value]) => [key, ["example", "examples", "const", "enum", "default"].includes(key) ? value : closed(value)]));
   return copy.type === "object" && copy.properties !== undefined ? { additionalProperties: false, ...copy } : copy;
 }
@@ -30,9 +31,10 @@ function closed(schema) {
 const ajv = new Ajv2020({ strict: true, strictTypes: false, allErrors: true });
 addFormats(ajv);
 ajv.addVocabulary(["x-result", "discriminator", "example"]);
-/** A schema of the API, with its references leading into the schemas as they are kept below. */
-const rebased = (schema, base = "http-api") => JSON.parse(JSON.stringify(closed(schema)).replaceAll("#/components/schemas/", `${base}#/$defs/`));
-ajv.addSchema({ $id: "http-api", $defs: rebased(api.components.schemas, "") });
+/** A schema of the API, with its references leading into the schemas that are kept under a name below. */
+const rebased = (schema, base) => JSON.parse(JSON.stringify(schema).replaceAll("#/components/schemas/", `${base}#/$defs/`));
+ajv.addSchema({ $id: "http-api", $defs: rebased(closed(api.components.schemas), "") });
+ajv.addSchema({ $id: "http-api-as-read", $defs: rebased(api.components.schemas, "") });
 
 /** What is wrong with a value, by a schema. */
 function errors(schema, value) {
@@ -40,8 +42,10 @@ function errors(schema, value) {
   return validate(value) ? [] : validate.errors.map(({ instancePath, message, params }) => `${instancePath || "/"} ${message} ${JSON.stringify(params)}`);
 }
 const fits = (schema, value, what) => assert.deepEqual(errors(schema, value), [], what);
-const httpSchema = (name) => rebased({ $ref: `#/components/schemas/${name}` });
-const eventSchema = closed(events);
+const httpSchema = (name) => ({ $ref: `http-api#/$defs/${name}` });
+/** The schema as a reader has it, who takes what came later. */
+const asRead = (name) => ({ $ref: `http-api-as-read#/$defs/${name}` });
+const { $id: _eventsId, ...eventSchema } = closed(events);
 
 const resolve = (part) => (part?.$ref === undefined ? part : part.$ref.split("/").slice(1).reduce((at, key) => at[key], api));
 /** The example or the examples of a media type or a parameter, by name. */
@@ -64,6 +68,7 @@ function bodies() {
 
 const schemas = Object.entries(api.components.schemas);
 const actions = peopleActions(api);
+const eventKinds = [...events.$defs.KnownEvent.oneOf, events.oneOf[1]].map(({ $ref }) => [$ref.split("/").at(-1), events.$defs[$ref.split("/").at(-1)]]);
 const settings = {
   "docs/user/examples/config.yml": service,
   "docs/user/examples/config-minimal.yml": service,
@@ -80,7 +85,7 @@ suite("the HTTP API", () => {
     for (const { where, media } of bodies()) {
       const examples = examplesOf(media);
       assert.notEqual(examples.length, 0, `${where} has no example`);
-      for (const [name, value] of examples) fits(rebased(media.schema), value, `${where}, ${name}`);
+      for (const [name, value] of examples) fits(rebased(closed(media.schema), "http-api"), value, `${where}, ${name}`);
     }
   });
 
@@ -123,15 +128,16 @@ suite("the HTTP API", () => {
 
 suite("the gate events", () => {
   test("have examples that fit them", () => {
-    for (const { $ref } of events.oneOf) {
-      const { examples = [] } = events.$defs[$ref.split("/").at(-1)];
-      assert.notEqual(examples.length, 0, `${$ref} has no example`);
-      for (const value of examples) fits(eventSchema, value, `an example of ${$ref}`);
+    for (const [name, { examples = [] }] of eventKinds) {
+      assert.notEqual(examples.length, 0, `${name} has no example`);
+      for (const value of examples) fits(eventSchema, value, `an example of ${name}`);
     }
   });
 
-  test("are each of one kind only", () => {
-    assert.notDeepEqual(errors(eventSchema, { id: "event-1", type: "broam.gate.moved", at: "2027-03-07T09:12:40Z" }), []);
+  test("hold each event to its type", () => {
+    const [closing] = events.$defs.GateEvent.examples;
+    const [due] = events.$defs.ResetEvent.examples;
+    for (const wrong of [{ ...closing, gate: undefined }, { ...closing, type: "broam.reset.due" }, { ...due, pool: null }]) assert.notDeepEqual(errors(events, JSON.parse(JSON.stringify(wrong))), [], JSON.stringify(wrong));
   });
 });
 
@@ -227,7 +233,7 @@ test("an answer has what its state needs, and nothing that contradicts it", () =
   ];
   for (const [name, right, wrong] of cases) {
     fits(httpSchema(name), right, name);
-    for (const value of wrong(right)) assert.notDeepEqual(errors(httpSchema(name), value), [], `${name} takes ${JSON.stringify(value)}`);
+    for (const value of wrong(right)) assert.notDeepEqual(errors(asRead(name), value), [], `${name} takes ${JSON.stringify(value)}`);
   }
 });
 
@@ -239,6 +245,70 @@ test("a start in a thread that exists goes on in that thread", () => {
     const answer = values(api.components.responses.Start).find((value) => value["request-id"] === request["request-id"]);
     assert.equal(answer?.["thread-id"], request.thread);
   }
+});
+
+suite("what can come later", () => {
+  /** Every schema within a schema, itself included, with the references of the API followed once each. */
+  function* within(schema, seen = new Set()) {
+    if (typeof schema !== "object" || schema === null) return;
+    if (!Array.isArray(schema)) yield schema;
+    if (typeof schema.$ref === "string") {
+      if (seen.has(schema.$ref)) return;
+      seen.add(schema.$ref);
+      const name = schema.$ref.split("/").at(-1);
+      yield* within(api.components.schemas[name] ?? events.$defs[name], seen);
+    }
+    for (const [key, value] of Object.entries(schema)) if (!["examples", "x-result"].includes(key)) yield* within(value, seen);
+  }
+  const target = (schema) => (schema.$ref === undefined ? schema : (api.components.schemas[schema.$ref.split("/").at(-1)] ?? events.$defs[schema.$ref.split("/").at(-1)]));
+  const sent = bodies().filter(({ where }) => where.includes(" request ")).map(({ media }) => media.schema);
+  const answered = [...bodies().filter(({ where }) => !where.includes(" request ")).map(({ media }) => media.schema), ...actions.map(({ result }) => result), events];
+
+  test("has words beside every value that can grow", () => {
+    let found = 0;
+    for (const { properties, required } of answered.flatMap((schema) => [...within(schema)])) {
+      for (const [name, property] of Object.entries(properties ?? {})) {
+        for (const value of [property, property.items ?? {}]) {
+          if (!isOpen(target(value))) continue;
+          found += 1;
+          assert.ok(["text", "message", "name"].some((words) => required.includes(words)), `${name} can grow, and nothing beside it says it in words`);
+        }
+      }
+    }
+    assert.ok(found > 5, `only ${found} values that can grow`);
+  });
+
+  test("is never in what Broam is sent", () => {
+    for (const schema of sent.flatMap((body) => [...within(body)])) assert.ok(!isOpen(schema), JSON.stringify(schema));
+    for (const schema of answered.flatMap((body) => [...within(body)])) assert.notEqual(schema.$ref, "#/components/schemas/KnownProvider");
+  });
+
+  test("fits the definition that a reader has today", () => {
+    const later = (name, value, change) => fits(asRead(name), change(structuredClone(value)), name);
+    const { errorAnswer, refused } = { errorAnswer: api.components.responses.UnknownToken.content["application/json"].example, refused: api.components.responses.PeopleAnswer.content["application/json"].examples["other-kiroshi"].value };
+    const [overview] = api.components.schemas.Overview.examples;
+    later("ErrorAnswer", errorAnswer, (it) => { it.error.code = "too-early"; return it; });
+    later("PeopleAnswer", refused, (it) => { it.refused.code = "not-today"; return it; });
+    later("Overview", overview, (it) => {
+      it.division.pools[0].provider = "cursor";
+      it.division.budgets[1].pools[0].own.reasons[0].kind = "weather";
+      it.resets[0].provider = { id: "cursor", name: "Cursor" };
+      it["held-threads"][0].pool.provider = "cursor";
+      it.weather = "fine";
+      return it;
+    });
+    const [closing] = structuredClone(events.$defs.GateEvent.examples);
+    closing.gate.reasons[0].kind = "weather";
+    closing.gate.weather = "fine";
+    fits(events, closing);
+    fits(events, { id: "event-1", type: "broam.gate.moved", at: "2027-03-07T09:12:40Z", gate: null });
+  });
+
+  test("is refused in what Broam is sent", () => {
+    const estimate = { work: [{ provider: "cursor", "work-type": "building", usd: 1 }] };
+    const [ready] = structuredClone(api.components.schemas.ReadyAddPayload.examples);
+    for (const [name, value, member] of [["EstimateRequest", estimate, /provider/u], ["ReadyAddPayload", { ...ready, providers: ["cursor"] }, /providers/u], ["TurnRequest", { "coding-agent": "cursor", conversation: "c", "waits-until": "2027-03-05T16:00:02.000Z" }, /coding-agent/u]]) assert.match(errors(asRead(name), value).join("\n"), member);
+  });
 });
 
 test("the technical design's example of a start fits the API", () => {
@@ -258,7 +328,7 @@ test("every example fits its generated type", () => {
   }
   for (const [name, { examples = [] }] of schemas) for (const value of examples) example(`http.${name}`, value);
   for (const { action, payload, result } of actions) for (const [part, side] of [[payload, "payload"], [result, "result"]]) for (const value of resolve(part).examples) example(`http.PeopleActions[${JSON.stringify(action)}]["${side}"]`, value);
-  for (const { $ref } of events.oneOf) for (const value of events.$defs[$ref.split("/").at(-1)].examples) example("events.BroamEvent", value);
+  for (const [name, { examples }] of eventKinds) for (const value of examples) for (const type of [name, "BroamEvent"]) example(`events.${type}`, value);
   for (const [file, schema] of Object.entries(settings)) example(`configuration.${schema === hook ? "Hook" : "Service"}Configuration`, readYaml(file));
   assert.ok(values.length > 100, `only ${values.length} examples`);
 
