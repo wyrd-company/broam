@@ -4,4 +4,4 @@ description: >-
 end-descendant-type: risk
 evidence:
   - >-
-      The Kiroshi Controller keeps sessions and outside credentials in its own store. The assumption fails when a Controller runs under an account that agents also use, such as combined mode inside their dev container. An agent there could read a session and act as that person.
+      The Kiroshi Controller keeps sessions and outside credentials in its own store. The assumption fails when a Controller runs under an account that agents also use, such as combined mode inside their dev container. An agent there could read a session and act as that person, or read the key that signs the Controller's calls and act as anyone.
