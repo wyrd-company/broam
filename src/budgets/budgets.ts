@@ -109,7 +109,8 @@ export function withNewBudget(before: Budgeting, wanted: NewBudget, there: There
     budget,
     division: own.division,
     covers: covering(before.covers, budget, wanted.covers, there),
-    named: [...(reserve?.named ?? []), shareName(target, null), ...own.named, ...wanted.covers.map((source) => `${COVER}${sourceKey(source)}`)],
+    // What was set of a budget with this ID that is gone is not this one's.
+    named: [...(reserve?.named ?? []), shareName(target, null), `${KEEPS}${budget}`, ...own.named, ...wanted.covers.map((source) => `${COVER}${sourceKey(source)}`)],
     changes: set.map((change) => ({ ...change, left: leftFor(own.division, change) })),
     notes: [...toldOf(own.division, notes, there), ...own.notes],
   };
@@ -132,6 +133,15 @@ export function withEditedBudget({ division, covers }: Budgeting, budget: Budget
   return { division: { ...division, budgets: new Map(division.budgets).set(budget, { ...own, name: named(name) }) }, covers: covering(covers, budget, sources, there), named: [`${BUDGET}${budget}`, ...sources.map((source) => `${COVER}${sourceKey(source)}`)] };
 }
 
+/** Has a budget keep its share, or lend what it is not on course to use. */
+export function withLending({ division, covers }: Budgeting, budget: BudgetId, lends: boolean): Pick<Changed, "division" | "covers" | "named"> {
+  if (budget !== UNASSIGNED && !division.budgets.has(budget)) throw new Refused("not-found", "There is no such budget any more.");
+  const keeps = new Set(division.keeps);
+  if (lends) keeps.delete(budget);
+  else keeps.add(budget);
+  return { division: { ...division, keeps }, covers, named: [`${KEEPS}${budget}`] };
+}
+
 /** Takes a budget away, with what it covers. `into` is the budget that what it was charged counts in from now on. */
 export function withoutOne({ division, covers }: Budgeting, budget: BudgetId): Budgeting & { readonly into: BudgetId } {
   if (!division.budgets.has(budget)) throw new Refused("not-found", "There is no such budget any more.");
@@ -148,6 +158,7 @@ const BUDGET = "budget:";
 const SHARE = "share:";
 const COVER = "cover:";
 const CAP = "cap:";
+const KEEPS = "keeps:";
 const shareName = (target: ShareTarget, pool: PoolId | null): string => `${SHARE}${target.kind === "reserve" ? "reserve" : target.kind === "budget" ? `${BUDGET}${target.budget}` : `${CAP}${target["work-type"]}`}${pool === null ? "" : `@${pool}`}`;
 
 function settingsOf({ division, covers }: Budgeting): Map<string, unknown> {
@@ -163,6 +174,7 @@ function settingsOf({ division, covers }: Budgeting): Map<string, unknown> {
   share("reserve", division.reserve);
   for (const [type, cap] of division.caps) share(`${CAP}${type}`, cap);
   for (const [key, budget] of covers) settings.set(`${COVER}${key}`, budget);
+  for (const budget of division.keeps) settings.set(`${KEEPS}${budget}`, true);
   return settings;
 }
 
@@ -174,11 +186,13 @@ function budgetingFrom(settings: ReadonlyMap<string, unknown>): Budgeting {
   }
   const sharesFor = (target: string, unset = 0): Shares => ({ share: (settings.get(`${SHARE}${target}`) as Share | undefined) ?? unset, only: only.get(target) ?? new Map() });
   const under = (prefix: string): string[] => [...settings.keys()].filter((name) => name.startsWith(prefix) && !name.includes("@")).map((name) => name.slice(prefix.length));
+  const ids = under(BUDGET);
   return {
     division: {
       reserve: sharesFor("reserve", UNDIVIDED.reserve.share),
-      budgets: new Map(under(BUDGET).map((id) => [id, { name: settings.get(`${BUDGET}${id}`) as string, ...sharesFor(`${BUDGET}${id}`) }])),
+      budgets: new Map(ids.map((id) => [id, { name: settings.get(`${BUDGET}${id}`) as string, ...sharesFor(`${BUDGET}${id}`) }])),
       caps: new Map(under(`${SHARE}${CAP}`).map((type) => [type, sharesFor(`${CAP}${type}`)])),
+      keeps: new Set(under(KEEPS).filter((budget) => budget === UNASSIGNED || ids.includes(budget))),
     },
     covers: new Map([...settings].filter(([name]) => name.startsWith(COVER)).map(([name, budget]) => [name.slice(COVER.length), budget as BudgetId])),
   };

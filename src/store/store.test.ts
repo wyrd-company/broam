@@ -100,7 +100,7 @@ suite("what was measured", () => {
     const ended: EndedPeriod = { period: { ...period, charges: [{ ...charge, interval: START }, { ...charge, interval: START + INTERVAL }] }, isConfirmed: true, next: { at: START + WEEK, readFrom: START + WEEK, ended: { resetsAt: START + WEEK, used: 5 } }, learned: { since: START, stretches: [10], low: [] } };
     const purpose = { owner: "storefront", "work-type": "review", operator: null };
     store.settle(CLAUDE, ended, () => purpose);
-    assert.deepEqual(store.periodsOf(CLAUDE), [{ ...period, charges: [{ ...charge, ...purpose, interval: START + INTERVAL, work: 2, percent: 4 }] }]);
+    assert.deepEqual(store.periodsOf(CLAUDE), [{ ...period, charges: [{ ...charge, ...purpose, interval: START + INTERVAL, work: 2, percent: 4, paid: 0 }] }]);
     assert.deepEqual(store.settledUntil(CLAUDE), { beginning: ended.next, learned: ended.learned });
     assert.throws(() => store.settle(CLAUDE, ended, () => purpose), /UNIQUE/u);
     assert.equal(store.periodsOf(CLAUDE)[0]!.charges.length, 1);

@@ -1,6 +1,7 @@
 import { Budgets, COVERING, isSound } from "../src/budgets/budgets.ts";
+import { Counting } from "../src/budgets/counting.ts";
 import { Changes } from "../src/changes/changes.ts";
-import { nextReset, Standings } from "../src/decisions/standing.ts";
+import { nextReset, Standings, type Going } from "../src/decisions/standing.ts";
 import { Labels } from "../src/labels/labels.ts";
 import { Pools } from "../src/pools/pools.ts";
 import type { Seconds } from "../src/pools/types.ts";
@@ -17,11 +18,13 @@ export interface Wired {
   readonly changes: Changes;
 }
 /** Everything that measures, divides and decides, put together on a store as the service does. */
-export function wired(store: Store, source: Pick<Xolotl, "accounts" | "intervals">, now: () => Seconds): Wired {
+export function wired(store: Store, source: Pick<Xolotl, "accounts" | "intervals">, now: () => Seconds, going: () => Going = () => ({ held: [], claims: [] })): Wired {
   const budgets = new Budgets(store);
   const labels = new Labels(store, () => budgets.now().covers, now);
-  const pools = new Pools(store, source, [], purposesOf(store, labels), now);
-  const standings = new Standings({ pools, budgets, labels, whoseOf: () => whose(store), clock: now });
+  const purposes = purposesOf(store, labels);
+  const counting = new Counting(store, { budgets, purposes, waiting: (pool) => standings.waiting(pool) });
+  const pools = new Pools(store, source, [], purposes, counting, now);
+  const standings: Standings = new Standings({ pools, budgets, labels, store, whoseOf: () => whose(store), going, corrections: [], clock: now });
   const changes = new Changes(store, { isSound: () => isSound(budgets.now()), follow: (change, action) => labels.follow(change, COVERING.includes(action)), nextReset: () => nextReset(standings.now), lastWeekEnd: () => pools.lastWeekEnd(), isChangedSince: (change) => labels.history().isChangedSince(change) }, now);
   return { store, budgets, labels, pools, standings, changes };
 }

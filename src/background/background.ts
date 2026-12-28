@@ -2,6 +2,7 @@ import { once } from "node:events";
 import { Worker } from "node:worker_threads";
 
 import { SecretError } from "../configuration/secrets.ts";
+import type { Going } from "../decisions/standing.ts";
 import type { Seconds } from "../pools/types.ts";
 import { XolotlError } from "../sources/xolotl.ts";
 import { OtherVersionError } from "../store/database.ts";
@@ -74,8 +75,8 @@ export class Background {
     [this.#send, this.#end] = [send, end];
   }
 
-  /** Starts it. With `isApart` false it works in this thread, which a test can wait for without starting another. */
-  static async start(setup: Setup, now: () => Seconds, isApart = true): Promise<Background> {
+  /** Starts it, with what loans depend on as it was written down last. With `isApart` false it works in this thread, which a test can wait for without starting another. */
+  static async start(setup: Setup, now: () => Seconds, isApart = true, going: Going = { held: [], claims: [] }): Promise<Background> {
     const background = new Background(now, (hear) => {
       if (!isApart) {
         const tasks = new Tasks(setup, now(), (stands) => hear(structuredClone({ stands })));
@@ -99,7 +100,7 @@ export class Background {
     });
     try {
       // Until everything that is recorded was worked out, nothing would seem to be blocked.
-      await background.ask("pass");
+      await background.ask("pass", { workspaces: [], held: [], going });
     } catch (error) {
       await background.#end().catch(() => undefined);
       throw error;

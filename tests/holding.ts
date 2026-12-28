@@ -34,8 +34,8 @@ export class Holding {
     return { box, desk: new Desk(box, { home: this.#home, broam: serving.broam.url, token }, serving.xolotl.url, `xol_${name}`) };
   }
 
-  static async start(): Promise<Holding> {
-    const serving = await Serving.start(true);
+  static async start(prepare?: (serving: Serving) => void): Promise<Holding> {
+    const serving = await Serving.start(true, prepare);
     const home = mkdtempSync(join(tmpdir(), "broam-holding-"));
     const holding = new Holding(serving, home);
     mkdirSync(join(home, ".config/broam"), { recursive: true });
@@ -47,9 +47,9 @@ export class Holding {
   }
 
   /** Runs a test with a Broam of its own. */
-  static with(work: (broam: Holding, desk: Desk) => Promise<void>): () => Promise<void> {
+  static with(work: (broam: Holding, desk: Desk) => Promise<void>, prepare?: (serving: Serving) => void): () => Promise<void> {
     return async () => {
-      const broam = await Holding.start();
+      const broam = await Holding.start(prepare);
       try {
         await work(broam, broam.desk);
       } finally {

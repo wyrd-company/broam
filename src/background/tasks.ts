@@ -1,5 +1,6 @@
 import { peopleActions, type Front } from "../api/people.ts";
 import { Budgets, COVERING, isSound, Refused } from "../budgets/budgets.ts";
+import { Counting } from "../budgets/counting.ts";
 import { Changes } from "../changes/changes.ts";
 import { readSecret } from "../configuration/secrets.ts";
 import type { Configuration } from "../configuration/service.ts";
@@ -38,7 +39,7 @@ export class Tasks {
   readonly #labels: Labels;
   readonly #standings: Standings;
   readonly #actions: ReturnType<typeof peopleActions>;
-  #front: Front = { workspaces: [], held: [] };
+  #front: Front = { workspaces: [], held: [], going: { held: [], claims: [] } };
 
   constructor({ configuration, keyFolder }: Setup, now: Seconds, stands: (stands: Stands) => void) {
     this.now = now;
@@ -47,8 +48,10 @@ export class Tasks {
     const xolotl = new Xolotl(configuration.xolotl.url, () => readSecret(configuration.xolotl.key, configuration.vault, keyFolder));
     const budgets = new Budgets(store);
     const labels = new Labels(store, () => budgets.now().covers, time);
-    const pools = new Pools(store, xolotl, configuration.pools, purposesOf(store, labels), time);
-    const standings = new Standings({ pools, budgets, labels, whoseOf: () => whose(store), clock: time, refreshed: () => {
+    const purposes = purposesOf(store, labels);
+    const counting = new Counting(store, { budgets, purposes, waiting: (pool) => standings.waiting(pool) });
+    const pools = new Pools(store, xolotl, configuration.pools, purposes, counting, time);
+    const standings: Standings = new Standings({ pools, budgets, labels, store, whoseOf: () => whose(store), going: () => this.#front.going, corrections: configuration.pools, clock: time, refreshed: () => {
       const { workOf: _, measured: __, ...standing } = standings.now;
       stands({ ...standing, covers: budgets.now().covers });
     } });
@@ -80,8 +83,9 @@ export class Tasks {
     return this.#pools.read();
   }
 
-  /** Works out where the pools stand, and then what every budget has of them. */
-  pass(): Pick<Measured, "accountsLeftOut"> {
+  /** Works out where the pools stand, and then what every budget has of them. `front` is what is known where the servers are followed and turns are decided. */
+  pass(front?: Front): Pick<Measured, "accountsLeftOut"> {
+    this.#front = front ?? this.#front;
     this.#pools.pass();
     this.#standings.refresh();
     return { accountsLeftOut: this.#pools.latest.accountsLeftOut };
@@ -139,7 +143,7 @@ export class Tasks {
     return Object.keys(this.#actions);
   }
 
-  /** What a person's call gives, or why it is refused. `front` is what is known where the servers are followed and turns are decided. */
+  /** What a person's call gives, or why it is refused. */
   act(name: string, payload: unknown, call: SignedCall, address: string, front: Front): { readonly result: object } | { readonly refused: Refusal } {
     this.#front = front;
     try {

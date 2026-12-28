@@ -1,15 +1,17 @@
 import { setTimeout as sleep } from "node:timers/promises";
 
 import type { Decision } from "../decisions/decisions.ts";
-import type { CodingAgent, TurnAnswer, TurnRequest } from "../interface/http-api.generated.ts";
+import type { Going, GoingClaim, Held } from "../decisions/standing.ts";
+import type { CodingAgent, KnownProvider, TurnAnswer, TurnRequest } from "../interface/http-api.generated.ts";
 import { onChange, type Log } from "../log.ts";
 import { WEEK, type Seconds } from "../pools/types.ts";
-import { sessionDigest } from "../sources/sessions.ts";
+import { providerOf, sessionDigest } from "../sources/sessions.ts";
 import type { T3Code } from "../sources/t3code.ts";
 import type { HoldStatus, Xolotl } from "../sources/xolotl.ts";
 import type { KnownThread, Store, Thread } from "../store/store.ts";
 import type { TurnStore } from "../store/turn-store.ts";
 import { Asking, type InstanceSeen } from "./asking.ts";
+import { Claims } from "./claims.ts";
 import { GoingOn, idsAfter, type Waiting } from "./going-on.ts";
 import { Holds } from "./holds.ts";
 import type { Decided, Milliseconds, Run, ThreadRead, ThreadSeen, Wait, Waits } from "./types.ts";
@@ -56,6 +58,8 @@ export interface Parts {
   readonly isLimited: (workspace: string) => boolean;
   /** Whether what is known is current. When it is far behind, Broam holds nobody and goes on with nothing, as if it had stopped. */
   readonly isCurrent: () => boolean;
+  /** Until when what was used is measured. */
+  readonly through: () => Seconds;
   /** Reads what is known now, and says what blocks a turn of a thread. Nothing blocks a coding agent that Broam does not know. */
   readonly blockers: () => Blockers;
   readonly log: Log;
@@ -64,7 +68,15 @@ export interface Parts {
 export type Blockers = (workspace: string, thread: string, agent: CodingAgent | null, model: string | null) => Decision;
 
 /** A thread that is held, with what is remembered of it. */
-export type HeldThread = Waiting;
+export interface HeldThread extends Waiting {
+  /** `null` when Broam does not know the coding agent that it is set to. */
+  readonly agent: CodingAgent | null;
+  /** Whether Broam goes on with it by itself once its budget is open. */
+  readonly goesOn: boolean;
+}
+
+/** Threads that wait, as far as Broam wrote that down, before their server has shown them again. */
+export const unseen = (waits: readonly Wait[]): Held[] => waits.flatMap(({ workspace, thread, reasons: [first] }) => (first === undefined ? [] : [{ workspace, thread, provider: first.pool.split("/")[0] as KnownProvider, model: null, goesOn: false }]));
 
 /** A decision about a turn whose run T3 Code has not shown yet. */
 type Unjoined = Omit<Decided, "run"> & { readonly waits: Waits | null; readonly session: string; readonly askedAt: Milliseconds };
@@ -83,9 +95,12 @@ type Verdict = Pick<Decided, "decision"> & { readonly why?: string | null; reado
 export class Turns {
   readonly #parts: Parts;
   readonly #holds: Holds;
+  readonly #claims: Claims;
   readonly #goingOn: GoingOn;
   readonly #instances: Asking;
   readonly #seen = new Map<string, ThreadSeen>();
+  /** The workspaces whose server has given all of its threads since Broam started. */
+  readonly #listed = new Set<string>();
   /** The threads that a hook has shown before their server did. */
   readonly #met = new Map<string, Thread>();
   /** When Broam first saw the latest run of each thread. */
@@ -113,7 +128,8 @@ export class Turns {
     this.#behind = onChange((text) => parts.log.bad("Turns", text));
     this.#instances = new Asking({ store: parts.store, server: parts.server, read: async (workspace, id) => (await parts.server(workspace)?.read(id, this.#patience())) ?? null });
     this.#holds = new Holds(parts.store, parts.xolotl);
-    this.#goingOn = new GoingOn({ ...parts, holds: this.#holds, sends: ({ workspace, thread, run }, clearSince) => void this.#sent.set(keyOf(workspace, thread), { after: run, clearSince }), shown: (workspace, thread) => this.#seen.get(keyOf(workspace, thread)), stop: this.#stop.signal, wrong: (text) => this.#wrong(text) });
+    this.#claims = new Claims(parts);
+    this.#goingOn = new GoingOn({ ...parts, holds: this.#holds, claims: this.#claims, sends: ({ workspace, thread, run }, clearSince) => void this.#sent.set(keyOf(workspace, thread), { after: run, clearSince }), shown: (workspace, thread) => this.#seen.get(keyOf(workspace, thread)), stop: this.#stop.signal, wrong: (text) => this.#wrong(text) });
   }
 
   #wrong(text: string): void {
@@ -183,7 +199,10 @@ export class Turns {
     } catch (error) {
       const thread = question.thread ?? this.#parts.known.threadOf(workspace, session);
       if (thread === null) return BEGIN;
-      const { reasons } = blockers()(workspace, thread, agent, question.model ?? this.#seen.get(keyOf(workspace, thread))?.model.model ?? null);
+      const seen = this.#seen.get(keyOf(workspace, thread));
+      const decision = blockers()(workspace, thread, agent, question.model ?? seen?.model.model ?? null);
+      const { reasons } = decision;
+      this.#claims.make({ workspace, thread, run: seen?.active ?? null, after: seen?.latest?.id ?? null }, decision);
       const isClear = !this.#holds.has(workspace, thread);
       this.#keep(workspace, thread, null, { session, askedAt }, { decision: "admitted", why: reasons.length > 0 ? `T3 Code did not say which run it was (${(error as Error).message})` : isClear ? null : STILL_ON_HOLD, clearSince: isClear ? Date.now() : null });
       return BEGIN;
@@ -211,7 +230,8 @@ export class Turns {
       if (before?.decision !== "admitted" || before.clearSince === null) keep({ decision: "admitted", why, clearSince: Date.now() });
       return BEGIN;
     };
-    const { reasons, reopens } = blockers()(workspace, thread.id, agent, question.model ?? (run ?? found.model).model);
+    const decision = blockers()(workspace, thread.id, agent, question.model ?? (run ?? found.model).model);
+    const { reasons, reopens } = decision;
     const reason = reasonOf(reasons);
     const reopensAt = reopens === null ? now() : Math.ceil(Date.parse(reopens.at) / 1000);
     const pause: TurnAnswer = { action: "begin", note: pauseNote(reason, reopensAt) };
@@ -221,7 +241,10 @@ export class Turns {
     // A refusal that arrives ends its run, so the first one was lost or came too late. A hold stands, and needs no second one.
     if (before?.decision === "refused") return agent === "antigravity" ? admit("its refusal did not arrive") : BEGIN;
 
-    if (reasons.length === 0) return admit(null);
+    if (reasons.length === 0) {
+      this.#claims.make({ workspace, thread: thread.id, run: run?.id ?? null, after: last?.id ?? null }, decision);
+      return admit(null);
+    }
     // It began before Broam was asked, or it is what Broam itself sent to go on with the thread.
     if (run?.hasWorked) return admit(BEGAN_UNSEEN);
     if (run !== null && last !== null && this.#isOwn(run.message, last.id) && ["refused", "paused"].includes(store.decided(workspace, last.id)?.decision ?? "")) return admit(null);
@@ -339,6 +362,7 @@ export class Turns {
       const before = this.#seen.get(keyOf(workspace, id));
       if (before === undefined) return;
       this.#seen.set(keyOf(workspace, id), { ...before, isGone: true });
+      this.#claims.follow({ ...before, isGone: true });
       this.#findAsking([{ ...before, isGone: true }], false);
     };
     if (isWhole) {
@@ -353,6 +377,11 @@ export class Turns {
       if (run !== undefined && this.#saw.get(key)?.run !== run) this.#saw.set(key, { run, at: Date.now() });
       this.#seen.set(key, one);
       this.#met.delete(key);
+      this.#claims.follow(one);
+    }
+    if (isWhole) {
+      this.#listed.add(workspace);
+      this.#claims.keepOnly(workspace, new Set(seen.map(({ id }) => id)));
     }
     if (changed.length > 0) this.#take(changed, isWhole);
     this.#findAsking(changed, isWhole);
@@ -387,7 +416,11 @@ export class Turns {
     const run = latest?.id === active ? latest : null;
     if (agent === null || this.#parts.store.decided(workspace, active) !== null || (run !== null && this.#join(workspace, id, run) !== null)) return;
     // It began while nothing blocked it or while Broam was away. Otherwise its hook is about to ask, or the gateway can have refused it.
-    if (isWhole || (run !== null && !this.#canBeRefused(workspace, id, agent, run) && known()(workspace, id, agent, seen.model.model).reasons.length === 0)) this.#parts.store.decide({ workspace, thread: id, run: active, decision: "admitted", at: this.#parts.now(), why: isWhole ? BEGAN_UNSEEN : null, clearSince: isWhole ? null : Date.now() });
+    if (!isWhole && (run === null || this.#canBeRefused(workspace, id, agent, run))) return;
+    const decision = known()(workspace, id, agent, seen.model.model);
+    if (!isWhole && decision.reasons.length > 0) return;
+    this.#claims.make({ workspace, thread: id, run: active, after: null }, decision);
+    this.#parts.store.decide({ workspace, thread: id, run: active, decision: "admitted", at: this.#parts.now(), why: isWhole ? BEGAN_UNSEEN : null, clearSince: isWhole ? null : Date.now() });
   }
 
   #takeOver(seen: ThreadSeen, run: Run, known: () => Blockers): void {
@@ -492,7 +525,7 @@ export class Turns {
     }
     for (const { seen, after } of this.held()) {
       const { reasons, reopens } = known(seen.workspace, seen.id, this.#agentOf(seen), seen.model.model);
-      // When it reopens can change while the reason stays, as with a reset that the provider corrects.
+      // When it reopens can change while the reason stays, as with a loan, whose time is an estimate.
       if (reasons.length > 0 && (reasonOf(reasons) !== reasonOf(after.reasons) || reopens?.at !== after.reopens?.at || reopens?.about !== after.reopens?.about)) this.#parts.store.moveWait(after, { ...after, reasons, reopens });
     }
     for (const seen of this.#seen.values()) {
@@ -515,7 +548,19 @@ export class Turns {
     await this.#holds.send();
   }
 
+  /** What loans depend on: every thread that is held, also one whose server is still to show it, and what runs have set aside. */
+  going(): Going {
+    const held = this.held().flatMap(({ seen, agent, goesOn }): Held[] => (agent === null ? [] : [{ workspace: seen.workspace, thread: seen.id, provider: providerOf(agent), model: seen.model.model, goesOn }]));
+    return { held: [...held, ...unseen(this.#parts.store.waits().filter(({ workspace, thread }) => !this.#listed.has(workspace) && !this.#seen.has(keyOf(workspace, thread))))], claims: this.claims() };
+  }
+
+  /** What runs that go on a loan have set aside, each with whether its run goes on as far as its server shows now. */
+  claims(): GoingClaim[] {
+    return this.#claims.live().map((claim) => ({ ...claim, isRunning: claim.endedAt === null && this.#parts.server(claim.workspace)?.isConnected === true }));
+  }
+
   forget(): void {
+    this.#claims.forget();
     this.#parts.store.forget(this.#parts.now() - KEPT);
   }
 
@@ -577,7 +622,7 @@ export class Turns {
       if (seen === undefined || seen.isGone || seen.active !== null || !seen.latest?.isOver) return [];
       const { latest, isQueueWaiting } = seen;
       const isHeld = after.state === "passed" ? isQueueWaiting && !latest.isFailed && latest.id !== after.run : after.state !== "sent" && latest.id === after.run;
-      return isHeld ? [{ seen, after }] : [];
+      return isHeld ? [{ seen, after, agent: this.#agentOf(seen), goesOn: this.#goingOn.goesOn(after) }] : [];
     });
   }
 }

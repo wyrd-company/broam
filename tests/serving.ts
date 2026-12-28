@@ -40,7 +40,8 @@ export class Serving {
     this.clock = isLive ? { get now() { return Math.floor(Date.now() / 1000); } } : { now: MONDAY };
   }
 
-  static async start(isLive = false): Promise<Serving> {
+  /** `prepare` puts in what was before Broam starts for the first time. */
+  static async start(isLive = false, prepare: (serving: Serving) => void = () => undefined): Promise<Serving> {
     const serving = new Serving(isLive);
     await Promise.all([serving.kiroshi.start(), serving.box.start()]);
     serving.xolotl = await XolotlStandIn.start(() => serving.clock.now);
@@ -48,6 +49,7 @@ export class Serving {
     serving.#configure("127.0.0.1:0");
     writeFileSync(join(serving.#folder, "key"), serving.xolotl.key);
     if (isLive) serving.#beginWeeks();
+    prepare(serving);
     await serving.restart();
     // A hook finds Broam where it was, also after a restart.
     if (isLive) serving.#configure(serving.broam.url.replace("http://", ""));

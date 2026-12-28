@@ -12,6 +12,8 @@ export interface Division {
   readonly budgets: ReadonlyMap<BudgetId, Shares & { readonly name: string }>;
   /** A second limit on use that budgets already count, so nothing is taken from anything for one. */
   readonly caps: ReadonlyMap<WorkType, Shares>;
+  /** The budgets that a person set to keep their share. Every other lends what it is not on course to use. */
+  readonly keeps: ReadonlySet<BudgetId>;
 }
 
 export type Note = Effect["notes"][number];
@@ -29,7 +31,7 @@ export interface OutOfBounds {
 export const UNASSIGNED = "unassigned";
 export const RESERVE = { kind: "reserve" } as const;
 /** Before a person has set anything, only the reserve is kept back. */
-export const UNDIVIDED: Division = { reserve: { share: 10, only: new Map() }, budgets: new Map(), caps: new Map() };
+export const UNDIVIDED: Division = { reserve: { share: 10, only: new Map() }, budgets: new Map(), caps: new Map(), keeps: new Set() };
 
 // Shares are tenths of a percent. They are added up as whole tenths, so that nothing is lost and equal shares are equal.
 const tenths = (share: Share): number => Math.round(share * 10);
@@ -195,7 +197,8 @@ export function withoutBudget(division: Division, id: BudgetId): Division {
       if (there !== division.budgets.get(epic)!.share) next = withOnly(next, { kind: "budget", budget: epic }, pool, there);
     }
   }
-  const budgets = new Map(next.budgets);
+  const [budgets, keeps] = [new Map(next.budgets), new Set(next.keeps)];
   budgets.delete(id);
-  return { ...next, budgets };
+  keeps.delete(id);
+  return { ...next, budgets, keeps };
 }

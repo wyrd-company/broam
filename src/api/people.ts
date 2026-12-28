@@ -1,10 +1,11 @@
 import { randomUUID } from "node:crypto";
 
-import { withEditedBudget, withNewBudget, withoutOne, withShares, Refused, type Budgets, type Changed, type There } from "../budgets/budgets.ts";
+import { withEditedBudget, withLending, withNewBudget, withoutOne, withShares, Refused, type Budgets, type Changed, type There } from "../budgets/budgets.ts";
 import { boundsOf, budgetFor, inOrder, UNASSIGNED } from "../budgets/division.ts";
+import { isUsedUp } from "../budgets/payments.ts";
 import type { Changes } from "../changes/changes.ts";
 import { budgetName, capGateOf, gateOf } from "../decisions/decisions.ts";
-import type { Standing, Standings } from "../decisions/standing.ts";
+import type { Going, Standing, Standings } from "../decisions/standing.ts";
 import type { BudgetAdded, BudgetId, BudgetRemoved, Changed as Made, Effect, GateChange, Label, NewBudget, SignedCall, ThreadLabelPayload, ThreadList } from "../interface/http-api.generated.ts";
 import { sourceKey, type Labels } from "../labels/labels.ts";
 import { nameOf } from "../pools/limits.ts";
@@ -29,6 +30,8 @@ export interface Front {
   readonly workspaces: Known["workspaces"];
   /** The threads that are held, in the order in which they go on. */
   readonly held: readonly HeldThread[];
+  /** What loans depend on. */
+  readonly going: Going;
 }
 
 /** More than this is left over, by the forecast, before a new budget is offered a part of it. */
@@ -37,7 +40,9 @@ const WORTH = 2;
 /** What a person can read and change, by the action. */
 export function peopleActions({ store, budgets, labels, changes, standings, drawn, front }: Parts): Actions {
   const by = ({ caller: { user } }: SignedCall): Person => ({ issuer: user.issuer, subject: user.subject, name: user.name });
-  const now = (): Drawn => ({ ...drawn(), standing: standings.now, covers: budgets.now().covers });
+  /** Where everything stands, with what runs have set aside by now. Those come between two refreshes. */
+  const current = (): Standing => ({ ...standings.now, claims: front().going.claims });
+  const now = (): Drawn => ({ ...drawn(), standing: current(), covers: budgets.now().covers });
   const there = (): There => ({
     pools: new Map([...standings.now.pools.values()].filter(({ kind }) => kind === "weekly").map(({ id, limit }) => [id, nameOf(limit)])),
     sources: new Set([
@@ -56,7 +61,7 @@ export function peopleActions({ store, budgets, labels, changes, standings, draw
   /** Makes a change that is not kept, and says what it did. So a preview can never say something else than what a save then does. */
   const preview = (action: string, setsLimit: boolean, change: () => Changed & { readonly budget?: BudgetId }): Effect =>
     store.tried(() => {
-      const before = standings.now;
+      const before = current();
       const changed = change();
       changes.make(randomUUID(), action, { issuer: "", subject: "", name: null }, () => ({ settings: budgets.settingsFor(changed), setsLimit }));
       const after = standings.work();
@@ -67,7 +72,7 @@ export function peopleActions({ store, budgets, labels, changes, standings, draw
   /** The held threads with what they are for now. */
   const heldThreads = (): Known["held"] => {
     const present = labels.present();
-    return front().held.map(({ seen, after }) => ({ seen, after, label: present(seen.workspace, seen.id) as Label }));
+    return front().held.map((one) => ({ ...one, label: present(one.seen.workspace, one.seen.id) as Label }));
   };
   const added = (budget: NewBudget): ReturnType<typeof withNewBudget> => withNewBudget(budgets.now(), budget, there());
 
@@ -101,6 +106,7 @@ export function peopleActions({ store, budgets, labels, changes, standings, draw
         const changed = withoutOne(budgets.now(), budget);
         return { answer: { "counts-in": { id: changed.into, name: budgetName(changed.division, changed.into) } }, settings: budgets.settingsFor(changed) };
       }),
+    "lending.save": ({ "change-id": id, budget, lends }, call) => make<Made>(id, "lending.save", call, () => ({ settings: budgets.settingsFor(withLending(budgets.now(), budget, lends)) })),
     "thread.label": (payload, call) => make<Made>(payload["change-id"], "thread.label", call, () => label(payload, by(call))),
     "change.undo": ({ "change-id": id, undo }, call) => {
       const answer = changes.undo(id, undo, by(call));
@@ -134,11 +140,11 @@ function gatesBetween(before: Standing, after: Standing): Pick<Effect, "opens" |
   return { opens, closes };
 }
 
-/** Where a new budget has used its share already, one that keeps it open: what it used, with what the pool would leave over. */
+/** Where a new budget has used its share already, one that keeps it open without a loan: what it used, with what the pool would leave over if nobody borrowed. */
 function offersFor(after: Standing, budget: BudgetId, changed: Changed): Effect["offers"] {
   return [...after.pools.values()].flatMap(({ id: pool, kind, slices, reserve, forecast }) => {
-    if (kind !== "weekly" || forecast === null || !gateOf(after, budget, pool).reasons.some((reason) => reason.kind === "budget")) return [];
-    const over = 100 - reserve - forecast.pool.forecast;
+    if (kind !== "weekly" || forecast === null || !isUsedUp(slices.get(budget)!)) return [];
+    const over = 100 - reserve - forecast.pool.forecast + forecast.borrowing;
     const { ordinary } = slices.get(budget)!;
     const share = Math.floor(Math.min(boundsOf(changed.division, { kind: "budget", budget }, pool).most, ordinary + over));
     return over > WORTH && share > ordinary ? [{ pool, share }] : [];

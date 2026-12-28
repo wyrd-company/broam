@@ -2,7 +2,7 @@ import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 
 import type { Seconds } from "../pools/types.ts";
-import type { Decided, Hold, Milliseconds, Wait } from "../turns/types.ts";
+import type { Claim, Decided, Hold, Milliseconds, Wait } from "../turns/types.ts";
 import { Database, type Row } from "./database.ts";
 
 const SCHEMA = `
@@ -21,6 +21,11 @@ CREATE TABLE IF NOT EXISTS wait (
 CREATE TABLE IF NOT EXISTS hold (id TEXT PRIMARY KEY, workspace TEXT NOT NULL, thread TEXT NOT NULL, state TEXT NOT NULL, gone_at INTEGER, hold TEXT NOT NULL) STRICT;
 CREATE INDEX IF NOT EXISTS hold_of_thread ON hold (workspace, thread);
 CREATE INDEX IF NOT EXISTS hold_there ON hold (state) WHERE state <> 'gone';
+-- What is set aside for each run that goes on a loan. "run" is NULL until T3 Code shows it, and "after" is the thread's latest run before it. "parts" is JSON: {pool: percent}.
+CREATE TABLE IF NOT EXISTS claim (
+  workspace TEXT NOT NULL, thread TEXT NOT NULL, run TEXT, after TEXT, at INTEGER NOT NULL, ended_at INTEGER, budget TEXT NOT NULL, parts TEXT NOT NULL
+) STRICT;
+CREATE UNIQUE INDEX IF NOT EXISTS claim_of_run ON claim (workspace, thread, coalesce(run, ''));
 -- When a hook of a provider instance asked last, in milliseconds, how many turns went ahead without asking since, and when the first of them began. The row without an instance has when the setup command ran.
 CREATE TABLE IF NOT EXISTS asking (
   workspace TEXT NOT NULL, instance TEXT NOT NULL, at INTEGER NOT NULL, unasked INTEGER NOT NULL, since INTEGER,
@@ -102,6 +107,20 @@ export class TurnStore {
   /** Says that Broam has ended a hold, or with a time that the gateway has not got it any more. */
   endHold(id: string, goneAt: Milliseconds | null): void {
     this.#db.run("UPDATE hold SET state = ?, gone_at = ? WHERE id = ?", goneAt === null ? "ending" : "gone", goneAt, id);
+  }
+
+  // What runs that go on a loan have set aside.
+
+  claims(): Claim[] {
+    return this.#db.all("SELECT workspace, thread, run, after, at, ended_at AS endedAt, budget, parts FROM claim ORDER BY at, rowid").map((row) => ({ ...(row as unknown as Claim), parts: JSON.parse(row["parts"] as string) as Claim["parts"] }));
+  }
+
+  /** Puts a claim in the place of another one, or of none. Without `to`, that one is gone. */
+  moveClaim(from: Pick<Claim, "workspace" | "thread" | "run">, to?: Claim): void {
+    this.#db.transaction(() => {
+      this.#db.run("DELETE FROM claim WHERE workspace = ? AND thread = ? AND run IS ?", from.workspace, from.thread, from.run);
+      if (to !== undefined) this.#db.run("INSERT OR REPLACE INTO claim VALUES (?, ?, ?, ?, ?, ?, ?, ?)", to.workspace, to.thread, to.run, to.after, to.at, to.endedAt, to.budget, JSON.stringify(to.parts));
+    });
   }
 
   // Whether the hooks of each provider instance ask.

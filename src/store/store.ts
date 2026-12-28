@@ -2,7 +2,8 @@ import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import type { SQLInputValue, SQLOutputValue } from "node:sqlite";
 
-import type { KnownProvider } from "../interface/http-api.generated.ts";
+import type { Borrower } from "../decisions/borrowers.ts";
+import type { BudgetId, KnownProvider, PoolId } from "../interface/http-api.generated.ts";
 import { summed, type Charge, type EndedPeriod, type Learned, type MeasuredPeriod } from "../pools/measure.ts";
 import type { Beginning } from "../pools/periods.ts";
 import { DAY, HOUR, type Interval, type Limit, type Reading, type Seconds, type Usage, type UsageIn } from "../pools/types.ts";
@@ -49,9 +50,25 @@ CREATE TABLE IF NOT EXISTS period (
 CREATE TABLE IF NOT EXISTS period_charge (
   provider TEXT NOT NULL, account TEXT NOT NULL, window TEXT NOT NULL, end INTEGER NOT NULL,
   latest INTEGER NOT NULL, workspace TEXT, client TEXT, session TEXT, model TEXT, owner TEXT, work_type TEXT, operator TEXT, work REAL NOT NULL, percent REAL NOT NULL,
+  -- What of "percent" an allowance paid, and not the budget's share or a loan.
+  paid REAL NOT NULL,
   FOREIGN KEY (provider, account, window, end) REFERENCES period ON DELETE CASCADE
 ) STRICT;
 CREATE INDEX IF NOT EXISTS charge_of_period ON period_charge (provider, account, window, end);
+-- Each interval of a weekly pool's open period as it stood when the interval was counted: in which period, how much of the pool was used, what all budgets together had borrowed, and who could lend what that grew by, as JSON: {budget: percent}. It is kept until the period is settled, because nobody can tell later who could lend then.
+CREATE TABLE IF NOT EXISTS counted (
+  provider TEXT NOT NULL, account TEXT NOT NULL, window TEXT NOT NULL, interval INTEGER NOT NULL,
+  period_start INTEGER NOT NULL, measured_from INTEGER NOT NULL, used REAL NOT NULL, loans REAL NOT NULL, lent TEXT NOT NULL,
+  PRIMARY KEY (provider, account, window, interval)
+) STRICT, WITHOUT ROWID;
+-- What the allowance of a budget that had lent paid of a charge in an interval of an open period. It is never less later, also when the charge is.
+CREATE TABLE IF NOT EXISTS paid (
+  provider TEXT NOT NULL, account TEXT NOT NULL, window TEXT NOT NULL, interval INTEGER NOT NULL,
+  client TEXT, session TEXT, model TEXT, budget TEXT NOT NULL, percent REAL NOT NULL
+) STRICT;
+CREATE INDEX IF NOT EXISTS paid_of_pool ON paid (provider, account, window, interval);
+-- The budget that may borrow on each weekly pool, as JSON: {budget, since, usedAt, passed: [budget]}.
+CREATE TABLE IF NOT EXISTS borrower (pool TEXT PRIMARY KEY, borrower TEXT NOT NULL) STRICT;
 CREATE TABLE IF NOT EXISTS workspace (id TEXT PRIMARY KEY, held INTEGER NOT NULL, joined_at INTEGER NOT NULL) STRICT;
 -- Each time that a workspace joined, with the digest of its token and everything that came with it. The first that is left is in effect. The first use of a token deletes those before it, and puts what came with it into effect.
 CREATE TABLE IF NOT EXISTS joining (
@@ -205,6 +222,35 @@ export interface Account {
 
 type Pool = Pick<Limit, "provider" | "account" | "window">;
 
+/** An interval of a weekly pool's open period as it stood when it was counted. */
+export interface Counted {
+  readonly interval: Seconds;
+  /** The period that it was counted in, by its start, and from when that was measured. */
+  readonly start: Seconds;
+  readonly from: Seconds;
+  /** How much of the pool was used once it was over. */
+  readonly used: number;
+  /** What all budgets together had borrowed then. */
+  readonly loans: number;
+  /** Who lent what that had grown by since the interval before. */
+  readonly lent: ReadonlyMap<BudgetId, number>;
+}
+/** What a thread worked with one model for one type of work, in US dollars at list price. */
+export interface ThreadWork {
+  readonly type: string | null;
+  readonly model: string | null;
+  readonly workspace: string;
+  readonly thread: string;
+  readonly work: number;
+  /** The last interval in which it did. */
+  readonly latest: Seconds;
+}
+/** What the allowance of a budget that had lent paid of one charge. */
+export interface PaidBack extends Pick<Charge, "interval" | "client" | "session" | "model"> {
+  readonly budget: BudgetId;
+  readonly percent: number;
+}
+
 /** A use as Xolotl gives it: `account` is `null` where Xolotl holds none for the provider. Whose it is, the store finds. */
 export type Used = Omit<Usage, "account" | "workspace"> & { readonly account: string | null };
 /** The providers whose accounts Xolotl holds, so that a request without one was not made from a subscription. */
@@ -239,6 +285,11 @@ export class Store {
   /** Does all of it or nothing. */
   transaction<Result>(work: () => Result): Result {
     return this.#db.transaction(work);
+  }
+
+  /** Whether something is under way that can still be taken back. */
+  get isTransaction(): boolean {
+    return this.#db.isTransaction;
   }
 
   // What was measured. Nothing of it is kept in memory here, so that what a caller reads is what was committed.
@@ -332,7 +383,7 @@ export class Store {
   /** Ends the measuring of an account that is gone. Its settled periods stay, and with them what everyone used in them. */
   endAccount({ provider, id }: Account): void {
     this.transaction(() => {
-      for (const table of ["reading", "usage_limit"]) this.#run(`DELETE FROM ${table} WHERE provider = ? AND account = ?`, provider, id);
+      for (const table of ["reading", "usage_limit", "counted", "paid"]) this.#run(`DELETE FROM ${table} WHERE provider = ? AND account = ?`, provider, id);
       // When it comes back, or when nothing says whose something was, what is settled must not count again.
       this.#run("DELETE FROM usage WHERE provider = ? AND account IN (?, ?)", provider, id, unnamedAs({ provider, account: id }));
       this.#run("DELETE FROM held_reset WHERE provider = ?", provider);
@@ -419,18 +470,67 @@ export class Store {
       const keys = Map.groupBy(this.#all("SELECT client, workspace, until FROM client_key WHERE since < ?", end), ({ client }) => client);
       const workspaceOf = ({ client, workspace, interval }: Charge): string | null => (keys.get(client)?.some((key) => key["workspace"] === workspace && (key["until"] === null || (key["until"] as number) > interval)) ? workspace : null);
       const settled = charges.map((charge): SettledCharge => ({ ...charge, workspace: workspaceOf(charge), ...purposeOf(charge) }));
-      for (const { interval, workspace, client, session, model, owner, "work-type": type, operator, work, percent } of summed(settled, (one) => `${one.owner}\n${one["work-type"]}\n${one.operator}`)) {
-        this.#run("INSERT INTO period_charge VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", provider, account, window, end, interval, workspace, client, session, model, owner, type, operator, work, percent);
+      for (const { interval, workspace, client, session, model, owner, "work-type": type, operator, work, percent, paid = 0 } of summed(settled, (one) => `${one.owner}\n${one["work-type"]}\n${one.operator}`)) {
+        this.#run("INSERT INTO period_charge VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", provider, account, window, end, interval, workspace, client, session, model, owner, type, operator, work, percent, paid);
       }
+      this.#uncount({ provider, account, window }, "<", end!);
       this.#run("UPDATE usage_limit SET beginning = ?, learned = ? WHERE provider = ? AND account = ? AND window = ?", next === null ? null : JSON.stringify(next), learned === null ? null : JSON.stringify(learned), provider, account, window);
     });
+  }
+
+  // What is written down for each interval of an open period of a weekly pool.
+
+  /** The intervals that were counted, in their order. */
+  counted({ provider, account, window }: Pool): Counted[] {
+    return this.#all("SELECT interval, period_start AS start, measured_from AS \"from\", used, loans, lent FROM counted WHERE provider = ? AND account = ? AND window = ? ORDER BY interval", provider, account, window).map((row) => ({ ...(row as unknown as Counted), lent: new Map(Object.entries(JSON.parse(row["lent"] as string) as Record<BudgetId, number>)) }));
+  }
+
+  /** What allowances paid, in the order of the intervals. */
+  paidBack({ provider, account, window }: Pool): PaidBack[] {
+    return this.#all("SELECT interval, client, session, model, budget, percent FROM paid WHERE provider = ? AND account = ? AND window = ? ORDER BY interval, rowid", provider, account, window) as unknown as PaidBack[];
+  }
+
+  keepCounted({ provider, account, window }: Pool, { interval, start, from, used, loans, lent }: Counted, paid: readonly PaidBack[]): void {
+    this.transaction(() => {
+      this.#run("INSERT INTO counted VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", provider, account, window, interval, start, from, used, loans, JSON.stringify(Object.fromEntries(lent)));
+      for (const { client, session, model, budget, percent } of paid) this.#run("INSERT INTO paid VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", provider, account, window, interval, client, session, model, budget, percent);
+    });
+  }
+
+  /** Forgets what was written down from an interval on, so that it is counted again. */
+  uncountFrom(pool: Pool, interval: Seconds): void {
+    this.#uncount(pool, ">=", interval);
+  }
+  #uncount({ provider, account, window }: Pool, which: "<" | ">=", interval: Seconds): void {
+    this.transaction(() => {
+      for (const table of ["counted", "paid"]) this.#run(`DELETE FROM ${table} WHERE provider = ? AND account = ? AND window = ? AND interval ${which} ?`, provider, account, window, interval);
+    });
+  }
+
+  /** The budget that may borrow on each pool. */
+  borrowers(): Map<PoolId, Borrower> {
+    return new Map(this.#all("SELECT pool, borrower FROM borrower").map(({ pool, borrower }) => [pool as PoolId, JSON.parse(borrower as string) as Borrower]));
+  }
+  keepBorrower(pool: PoolId, borrower: Borrower | null): void {
+    if (borrower === null) this.#run("DELETE FROM borrower WHERE pool = ?", pool);
+    else this.#run("INSERT INTO borrower VALUES (?, ?) ON CONFLICT DO UPDATE SET borrower = excluded.borrower", pool, JSON.stringify(borrower));
+  }
+
+  /** What each thread worked in the settled periods of a pool that ended after a time, for each type of work and model, whichever account that was. */
+  workOfThreads({ provider, window }: Pick<Limit, "provider" | "window">, since: Seconds): ThreadWork[] {
+    return this.#all(
+      `SELECT work_type AS type, model, charge.workspace, thread, sum(work) AS work, max(latest) AS latest FROM period_charge AS charge
+       JOIN period USING (provider, account, window, end) JOIN thread_session USING (workspace, session)
+       WHERE provider = ? AND window = ? AND end > ? AND work_per_percent IS NOT NULL GROUP BY work_type, model, charge.workspace, thread`,
+      provider, window, since,
+    ) as unknown as ThreadWork[];
   }
 
   /** The settled periods of a pool, the latest first. */
   periodsOf({ provider, account, window }: Pool, limit = -1): SettledPeriod[] {
     return this.#all("SELECT start, end, resets_at AS resetsAt, measured_from AS \"from\", measured_to AS \"to\", used AS divided, before, outside, work_per_percent AS workPerPercent FROM period WHERE provider = ? AND account = ? AND window = ? ORDER BY end DESC LIMIT ?", provider, account, window, limit).map((row) => ({
       ...(row as unknown as MeasuredPeriod),
-      charges: this.#all('SELECT latest AS interval, workspace, client, session, model, owner, work_type AS "work-type", operator, work, percent FROM period_charge WHERE provider = ? AND account = ? AND window = ? AND end = ? ORDER BY rowid', provider, account, window, row["end"]!) as unknown as SettledCharge[],
+      charges: this.#all('SELECT latest AS interval, workspace, client, session, model, owner, work_type AS "work-type", operator, work, percent, paid FROM period_charge WHERE provider = ? AND account = ? AND window = ? AND end = ? ORDER BY rowid', provider, account, window, row["end"]!) as unknown as SettledCharge[],
     }));
   }
 
@@ -455,7 +555,7 @@ export class Store {
         // A pool with no settled period yet needs everything since its first reading.
         const since = Math.min(until, this.settledUntil(limit).beginning?.at ?? (readings["first"] as number | null) ?? until);
         this.#run("DELETE FROM reading WHERE provider = ? AND account = ? AND window = ? AND at < ?", provider, account, window, isGone ? until : since);
-        if (isGone) this.#run("DELETE FROM usage_limit WHERE provider = ? AND account = ? AND window = ?", provider, account, window);
+        if (isGone) for (const table of ["usage_limit", "counted", "paid"]) this.#run(`DELETE FROM ${table} WHERE provider = ? AND account = ? AND window = ?`, provider, account, window);
         else needed.set(provider, Math.min(needed.get(provider) ?? until, since));
       }
       for (const { provider } of this.#all("SELECT DISTINCT provider FROM usage")) this.#run("DELETE FROM usage WHERE provider = ? AND start < ?", provider!, needed.get(provider as string) ?? until);

@@ -1,12 +1,13 @@
 import { boundsOf, epicsOf, inOrder, productOf, RESERVE, shareOf, shareOn, sharesOf, sliceOn, UNASSIGNED } from "../budgets/division.ts";
-import { roundedParts, tenth } from "../budgets/tenths.ts";
-import { capGateOf, gateOf } from "../decisions/decisions.ts";
+import { isUsedUp } from "../budgets/payments.ts";
+import { tenth } from "../budgets/tenths.ts";
+import { remainsOf } from "../decisions/claims.ts";
+import { capGateOf, gateOf, openNow } from "../decisions/decisions.ts";
 import type { PoolNow, Standing } from "../decisions/standing.ts";
-import type { Budget, BudgetId, BudgetOnPool, Percent, Pool as PoolView, PoolId, ShareTarget, Slice, Division as View, Window } from "../interface/http-api.generated.ts";
+import type { Budget, BudgetId, BudgetOnPool, Loan, Percent, Pool as PoolView, PoolId, ShareTarget, Slice, Division as View, Window } from "../interface/http-api.generated.ts";
 import { sourceOf, type Covers } from "../labels/labels.ts";
 import { elapsed, poolReaches, reaches, type Course } from "../pools/forecast.ts";
 import { drawsOn, isShortOf, kindOf, nameOf, providerName, windowNameOf, type Corrections } from "../pools/limits.ts";
-import type { MeasuredPeriod, PoolState } from "../pools/measure.ts";
 import type { Pool } from "../pools/pools.ts";
 import type { Seconds } from "../pools/types.ts";
 import { tenthOrNull, timeOrNull } from "./words.ts";
@@ -35,11 +36,7 @@ export function divisionView({ now, corrections, standing, covers }: Drawn): Vie
   const views = weekly.map((pool) => {
     const stands = standing.pools.get(pool.id)!;
     const present = pool.state?.present ?? null;
-    const { outside, before, notDivided } = partsOf(pool.state, present, stands.used);
-    // All parts are rounded together, so that what a page shows adds up as well.
-    const rounded = roundedParts(stands.used ?? 0, [...ids.map((id) => stands.slices.get(id)!.used), outside ?? 0, before, notDivided]);
-    const [shownOutside, shownBefore, shownNotDivided] = rounded.slice(ids.length);
-    const slices = new Map(ids.map((id, index) => [id, sliceView(standing, stands, id, rounded[index]!, present === null ? null : elapsed(present, now))]));
+    const slices = new Map(ids.map((id) => [id, sliceView(standing, stands, id, present === null ? null : elapsed(present, now))]));
     const { forecast, reserve } = stands;
     const view: PoolView = {
       id: pool.id,
@@ -55,9 +52,9 @@ export function divisionView({ now, corrections, standing, covers }: Drawn): Vie
       forecast: tenthOrNull(forecast?.pool.forecast ?? null),
       "above-reserve": forecast === null ? null : tenth(100 - reserve - forecast.pool.forecast),
       "reaches-reserve-at": timeOrNull(forecast === null ? null : poolReaches(forecast, 100 - reserve)),
-      outside: outside === null ? null : shownOutside!,
-      "before-measuring": shownBefore!,
-      "not-divided": shownNotDivided!,
+      outside: stands.shown.outside,
+      "before-measuring": stands.shown.before,
+      "not-divided": stands.shown.notDivided,
       short: short.filter(({ limit }) => isShortOf(limit, pool.limit)).map(windowView),
       promotion: null,
       "is-new": stands.isNew,
@@ -82,7 +79,7 @@ export function divisionView({ now, corrections, standing, covers }: Drawn): Vie
         share: shareOn(division, id, null),
         ...(isLeft ? { least: null, most: null } : bounds(target, null)),
         "share-beside-epics": sliceOn(division, id, null),
-        lends: true,
+        lends: !division.keeps.has(id),
         covers: [...covers].filter(([, budget]) => budget === id).map(([key]) => sourceOf(key)),
         estimate: null,
         pools: views.map(({ id: pool, slices }): BudgetOnPool => {
@@ -120,13 +117,14 @@ export function divisionView({ now, corrections, standing, covers }: Drawn): Vie
 }
 
 /** What a budget has of a pool beside its epics, and how it stands there. */
-function sliceView(standing: Standing, { id: pool, slices, forecast }: PoolNow, budget: BudgetId, used: Percent, passed: number | null): Slice {
-  const { share } = slices.get(budget)!;
+function sliceView(standing: Standing, pool: PoolNow, budget: BudgetId, passed: number | null): Slice {
+  const { slices, forecast } = pool;
+  const { share, ordinary, back, shown } = slices.get(budget)!;
   const course = forecast === null ? null : (forecast.budgets.get(budget) ?? NONE);
-  const { state, reasons, reopens } = gateOf(standing, budget, pool);
+  const { state, reasons, reopens } = gateOf(standing, budget, pool.id);
   return {
     share,
-    used,
+    used: shown.used,
     line: passed === null ? null : tenth(share * passed),
     forecast: tenthOrNull(course?.forecast ?? null),
     leaves: course === null ? null : tenth(Math.max(0, share - course.forecast)),
@@ -134,20 +132,22 @@ function sliceView(standing: Standing, { id: pool, slices, forecast }: PoolNow, 
     reasons,
     reopens,
     // A rounded reading can put a budget that is on its line a little past it.
-    "runs-out-at": timeOrNull(course === null || course.heading <= share + 1 ? null : reaches(course, share, forecast!)),
-    loan: null,
-    lent: 0,
-    "back-from-reserve": 0,
+    "runs-out-at": timeOrNull(course === null || course.heading - course.used + course.ordinary <= share + 1 ? null : reaches({ used: ordinary, pace: course.pace }, share, forecast!)),
+    loan: loanView(standing, pool, budget),
+    lent: shown.lent,
+    "back-from-reserve": Math.min(shown.lent, tenth(back)),
   };
+}
+
+/** What a budget borrows once it has used its share. */
+function loanView({ isLimited, claims }: Standing, pool: PoolNow, budget: BudgetId): Loan | null {
+  const slice = pool.slices.get(budget)!;
+  if (!isLimited || pool.lending === null || !isUsedUp(slice)) return null;
+  const open = openNow(pool, { claims }, budget);
+  const claimed = claims.reduce((sum, claim) => sum + remainsOf(claim, pool.id, pool.charged), 0);
+  return { borrowed: slice.shown.borrowed, from: [...slice.shown.from], "open-now": tenth(open), "by-the-reset": tenth(Math.max(open, slice.byReset - claimed)) };
 }
 
 function windowView({ id, limit, state, latest }: Pool): Window {
   return { id, name: windowNameOf(limit), used: tenthOrNull(state === null ? (latest?.used ?? null) : state.used), "resets-at": timeOrNull(state === null ? (latest?.resetsAt ?? null) : (state.present?.resetsAt ?? null)) };
-}
-
-/** What a pool's use is made of beside the charges. The use of a week that has not begun is nobody's. */
-function partsOf(state: PoolState | null, present: MeasuredPeriod | null, used: number | null): { readonly outside: number | null; readonly before: number; readonly notDivided: number } {
-  if (used === null) return { outside: null, before: 0, notDivided: 0 };
-  if (state === null || present === null) return { outside: 0, before: 0, notDivided: used };
-  return { outside: present.outside, before: present.before, notDivided: state.notDivided };
 }

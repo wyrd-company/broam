@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 
+import { NOTHING_NOTED } from "../src/budgets/counting.ts";
 import type { MeasuredPeriod, PoolState } from "../src/pools/measure.ts";
 import { Pools } from "../src/pools/pools.ts";
 import { INTERVAL, type Limit, type Seconds } from "../src/pools/types.ts";
@@ -11,6 +12,9 @@ import type { Told } from "./told.ts";
 /** What work is for that nothing says anything of. */
 export const NOTHING = { owner: null, "work-type": null, operator: null };
 
+/** Where nobody has set a budget. */
+export const NOBODY_LENDS = { count: () => undefined, noted: () => NOTHING_NOTED };
+
 export interface Running {
   readonly pools: Pools;
   readonly store: Store;
@@ -18,7 +22,7 @@ export interface Running {
 }
 export function running(xolotl: XolotlStandIn | Pick<Xolotl, "accounts" | "intervals">, now: () => Seconds, store = new Store(null)): Running {
   const source = xolotl instanceof XolotlStandIn ? new Xolotl(xolotl.url, async () => xolotl.key) : xolotl;
-  const pools = new Pools(store, source, [], { changes: () => () => [], asOf: () => () => NOTHING }, now);
+  const pools = new Pools(store, source, [], { changes: () => () => [], asOf: () => () => NOTHING }, NOBODY_LENDS, now);
   return { store, pools, look: async () => (await pools.read(), pools.pass()) };
 }
 export const stateOf = ({ pools }: Running, id = "claude/7d"): PoolState => pools.latest.pools.find((pool) => pool.id === id)?.state ?? assert.fail(`${id} is not there`);

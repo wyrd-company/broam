@@ -21,8 +21,9 @@ suite("the background", () => {
   for (const isApart of [true, false]) {
     test(`says what is wrong as if it were here, ${isApart ? "from a thread of its own" : "in this thread"}`, () =>
       inFolder(async (folder) => {
-        const background = await Background.start(setup(folder), () => 1000, isApart);
-        assert.deepEqual([background.stands.isLimited, background.stands.pools.size], [false, 0]);
+        const claim = { workspace: "box", thread: "one", run: "1", after: null, at: 900, endedAt: null, budget: "shop", parts: { "claude/7d": 0.5 }, isRunning: false };
+        const background = await Background.start(setup(folder), () => 1000, isApart, { held: [], claims: [claim] });
+        assert.deepEqual([background.stands.isLimited, background.stands.pools.size, background.stands.claims], [false, 0, [claim]], "what was set aside before a stop counts from the first pass on");
         await assert.rejects(background.ask("read"), (error: unknown) => error instanceof XolotlError && error.kind === "silent" && /does not answer/u.test(error.message));
         // Whoever only reads sees what was written, once the background has said that it is.
         await background.ask("saveProjects", [{ workspace: "none", id: "p", name: "Shop" }]).catch((error: unknown) => assert.match((error as Error).message, /FOREIGN KEY/u));

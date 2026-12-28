@@ -48,7 +48,10 @@ suite("dividing the week, as a person and an agent do it", () => {
     assert.equal(preview.budget, "storefront");
     near(used(preview.division)["storefront"], 24);
     near(used(preview.division)["unassigned"], 12);
-    assert.deepEqual(preview.closes, [{ target: target("storefront"), pool: CLAUDE, until: { at: "2027-03-08T09:00:00Z", about: false } }]);
+    // It has used 4 points more than its share, and Unassigned is on course to leave 68 - 12 x 3.5 = 26. Of that, 5 points are lent once the root of 5/26 of the week has passed, about 74 hours after it began.
+    const [closed, ...others] = preview.closes;
+    assert.deepEqual([closed!.target, closed!.pool, closed!.until!.about, others], [target("storefront"), CLAUDE, true, []]);
+    near((Date.parse(closed!.until!.at) / 1000 - MONDAY) / HOUR, 73.7);
     assert.deepEqual(preview.changes.map(({ target: of, from, to, left }) => [of.kind, from, to, left!.share]), [["reserve", 10, 12, 68], ["budget", null, 20, 68]]);
     const [offer] = preview.offers;
     assert.ok(offer!.share > 24 && offer!.share <= 68, JSON.stringify(offer));
@@ -60,7 +63,7 @@ suite("dividing the week, as a person and an agent do it", () => {
     assert.deepEqual(after.division, preview.division, "a preview says what a save then does");
     assert.deepEqual([after["limits-set"], after.workspaces[0]!.projects.map((project) => project["covered-by"])], [true, [null, "storefront"]]);
     const { gates } = await broam.automation<GateList>("GET", "/v1/gates");
-    assert.deepEqual(gates.map(({ budget: of, state, reasons, reopens }) => [of, state, reasons.map(({ text }) => text), reopens?.at]), [["storefront", "closed", ["Storefront has used its 20% of Claude's week"], "2027-03-08T09:00:00Z"], ["unassigned", "open", [], undefined]]);
+    assert.deepEqual(gates.map(({ budget: of, state, reasons, reopens }) => [of, state, reasons.map(({ text }) => text), reopens?.at]), [["storefront", "closed", ["Storefront has used its 20% of Claude's week"], closed!.until!.at], ["unassigned", "open", [], undefined]]);
     assert.equal((await broam.join())["limits-set"], true);
 
     // The share that was offered keeps it open.
@@ -351,6 +354,7 @@ suite("dividing the week, as a person and an agent do it", () => {
     await broam.work(MONDAY + HOUR, { one: 0.01 });
     await broam.change("budget.add", { budget: budget("Billing", 20) });
     await broam.change("budget.add", { budget: budget("Storefront", 5, { covers: [shop()] }) });
+    for (const id of ["billing", "unassigned"]) await broam.change("lending.save", { budget: id, lends: false });
     broam.clock.now = MONDAY + WEEK - 12 * HOUR;
     await broam.work(MONDAY + WEEK - INTERVAL, { one: 0.5 });
     const gates = async (): Promise<unknown> => (await broam.automation<GateList>("GET", "/v1/gates")).gates.map(({ budget: of, state, reopens }) => [of, state, reopens?.at ?? null]);

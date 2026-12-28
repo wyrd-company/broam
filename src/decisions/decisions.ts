@@ -1,8 +1,11 @@
 import { budgetFor, epicsOf, UNASSIGNED } from "../budgets/division.ts";
-import { isDownToReserve, isUsedUp } from "../budgets/payments.ts";
+import { isDownToReserve, isUsedUp, NEARLY } from "../budgets/payments.ts";
 import type { Blocker, BudgetId, Gate, KnownProvider, PoolId, Reopening, WorkType } from "../interface/http-api.generated.ts";
+import { elapsed } from "../pools/forecast.ts";
 import { drawsOn, nameOf, windowNameOf, type Corrections } from "../pools/limits.ts";
 import type { Limit, Seconds } from "../pools/types.ts";
+import type { Claim } from "../turns/types.ts";
+import { expectedOf, remainsOf } from "./claims.ts";
 import type { PoolNow, Standing } from "./standing.ts";
 
 /** A start or a turn, by what decides whether it may go on. */
@@ -16,6 +19,8 @@ export interface Asked {
   readonly isHeld: boolean;
   /** Whether it is the run of an admitted start whose reservation lives. The room for it is set aside, so its budget does not block it. */
   readonly isReserved?: boolean;
+  /** The thread that it is a turn of. What is set aside for that turn already does not stand in its own way. */
+  readonly thread?: Pick<Claim, "workspace" | "thread">;
 }
 
 export interface Decision {
@@ -23,6 +28,10 @@ export interface Decision {
   readonly reasons: readonly Blocker[];
   /** When nothing will, or `null` when nothing does. */
   readonly reopens: Reopening | null;
+  /** The budget that it falls in. `null` where nothing is decided. */
+  readonly budget: BudgetId | null;
+  /** What it is expected to use of each pool on which it goes on a loan. Whoever lets it begin sets that aside in the same step. */
+  readonly loans: Readonly<Record<PoolId, number>>;
 }
 
 /** What a decision reads of where everything stands. */
@@ -41,11 +50,19 @@ function its(limit: Limit, what = ""): string {
 export const typeName = (type: WorkType): string => `${type.charAt(0).toUpperCase()}${type.slice(1)}`.replaceAll("-", " ");
 export const budgetName = ({ budgets }: Standing["division"], budget: BudgetId): string => (budget === UNASSIGNED ? "Unassigned" : (budgets.get(budget)?.name ?? budget));
 
-const usedAll = (who: string, share: number, limit: Limit, beside = ""): string => (share === 0 ? `${who} has no share of ${its(limit, "week")}${beside}` : `${who} has used its ${tenth(share)} of ${its(limit, "week")}${beside}`);
+const usedAll = (who: string, share: number, limit: Limit, more = ""): string => (share === 0 ? `${who} has no share of ${its(limit, "week")}${more}` : `${who} has used its ${tenth(share)} of ${its(limit, "week")}${more}`);
+
+/** What a budget can borrow of a pool at this moment. Only the one whose turn it is can, and what runs have claimed is gone. */
+export function openNow({ id, lending, charged }: PoolNow, standing: Pick<Stands, "claims">, budget: BudgetId, own?: Asked["thread"]): number {
+  if (lending === null || lending.borrower !== budget) return 0;
+  const others = standing.claims.filter(({ endedAt, workspace, thread }) => endedAt !== null || workspace !== own?.workspace || thread !== own.thread);
+  return Math.max(0, lending.can - others.reduce((sum, claim) => sum + remainsOf(claim, id, charged), 0));
+}
 
 type On = PoolNow & { readonly resetsAt: Seconds };
 /** Everything that blocks work on one pool, in the order in which a person is told. */
-function blockersOn(pool: On, { division }: Stands, budget: BudgetId, isReserved = false): Blocker[] {
+function blockersOn(pool: On, standing: Stands, budget: BudgetId, { isReserved = false, thread }: Pick<Asked, "isReserved" | "thread"> = {}): Blocker[] {
+  const { division } = standing;
   const { id, limit, kind, used, reserve, reserveLeft: left } = pool;
   const found: Blocker[] = [];
   const add = (blocker: Blocker["kind"], text: string): void => void found.push({ kind: blocker, text, pool: id });
@@ -56,10 +73,13 @@ function blockersOn(pool: On, { division }: Stands, budget: BudgetId, isReserved
     return found;
   }
   if (isFull) add("provider-limit", `${its(limit, "own limit")} is reached`);
-  // Without a reserve, only the provider's own limit is left to stop anything.
-  if (reserve > 0 && isDownToReserve(pool)) add("reserve", left === 0 ? `${its(limit, `reserve of ${tenth(reserve)}`)} is used up` : `${its(limit)} is down to its reserve, ${tenth(reserve)}`);
   const slice = pool.slices.get(budget)!;
-  if (!isReserved && isUsedUp(slice)) add("budget", usedAll(budgetName(division, budget), slice.share, limit, epicsOf(division, budget).length === 0 ? "" : " beside its epics"));
+  // Without a reserve, only the provider's own limit is left to stop anything. A budget that lent has a part of it.
+  if (reserve > 0 && isDownToReserve(pool) && slice.back <= NEARLY) add("reserve", left === 0 ? `${its(limit, `reserve of ${tenth(reserve)}`)} is used up` : `${its(limit)} is down to its reserve, ${tenth(reserve)}`);
+  if (!isReserved && isUsedUp(slice) && openNow(pool, standing, budget, thread) <= NEARLY) {
+    const { borrowed, from } = slice.shown;
+    add("budget", usedAll(budgetName(division, budget), slice.share, limit, `${epicsOf(division, budget).length === 0 ? "" : " beside its epics"}${slice.share > 0 && borrowed > 0 && from.length > 0 ? ` and ${tenth(borrowed)} borrowed` : ""}`));
+  }
   return found;
 }
 
@@ -71,10 +91,15 @@ function typeBlocker({ id, limit, types }: PoolNow, type: WorkType): Blocker[] {
 /** A pool can block when its period has begun, and when it is a week or a short one. */
 const canBlock = (pool: PoolNow): pool is On => pool.kind !== "other" && pool.resetsAt !== null;
 
-/** Each blocker clears when its pool resets, so the last of them says when nothing blocks any more. */
-function decided(reasons: readonly Blocker[], { pools }: Stands): Decision {
+/** Each blocker clears when its pool resets, and that of the budget that borrows next by when enough is lent. The last of them says when nothing blocks any more. */
+function decided(reasons: readonly Blocker[], { pools }: Stands, budget: BudgetId | null): Pick<Decision, "reasons" | "reopens"> {
   if (reasons.length === 0) return { reasons, reopens: null };
-  return { reasons, reopens: { at: new Date(Math.max(...reasons.map(({ pool }) => pools.get(pool)!.resetsAt!)) * 1000).toISOString().replace(".000Z", "Z"), about: false } };
+  const clears = reasons.map(({ kind, pool: id }) => {
+    const { lending, resetsAt } = pools.get(id)!;
+    return kind === "budget" && lending !== null && lending.next !== null && lending.next.budget === budget ? { at: lending.next.at, about: true } : { at: resetsAt!, about: false };
+  });
+  const { at, about } = clears.reduce((last, one) => (one.at > last.at ? one : last));
+  return { reasons, reopens: { at: new Date(at * 1000).toISOString().replace(".000Z", "Z"), about } };
 }
 
 /** The pools that a model draws on. */
@@ -84,27 +109,62 @@ export const drawnOn = ({ pools }: Stands, provider: KnownProvider, model: strin
   return all.filter(({ limit }) => limit.provider === provider && drawsOn(limit, model, limits, corrections));
 };
 
+export const NOTHING: Decision = { reasons: [], reopens: null, budget: null, loans: {} };
+
 /**
  * Says what blocks a start or a turn, on every pool that its model draws on, and when nothing will. Nothing else in
  * Broam decides that: gates are what it says of one budget on one pool, and the page, the hook and the composer show it.
  */
-export function decide(standing: Stands, { owner, "work-type": type, provider, model, isHeld, isReserved = false }: Asked, corrections: Corrections): Decision {
-  if (!standing.isLimited || !isHeld) return { reasons: [], reopens: null };
+export function decide(standing: Stands, asked: Asked, corrections: Corrections): Decision {
+  const { owner, "work-type": type, provider, model, isHeld } = asked;
+  if (!standing.isLimited || !isHeld) return NOTHING;
   const budget = budgetFor(standing.division, owner);
-  const reasons = drawnOn(standing, provider, model, corrections).filter(canBlock).flatMap((pool) => [...blockersOn(pool, standing, budget, isReserved), ...(type === null ? [] : typeBlocker(pool, type))]);
-  return decided(reasons, standing);
+  const pools = drawnOn(standing, provider, model, corrections).filter(canBlock);
+  const reasons = pools.flatMap((pool) => [...blockersOn(pool, standing, budget, asked), ...(type === null ? [] : typeBlocker(pool, type))]);
+  if (reasons.length > 0) return { ...decided(reasons, standing, budget), budget, loans: {} };
+  return { ...NOTHING, budget, loans: Object.fromEntries(usedUpOn(pools, budget).map(({ id, expected }) => [id, expectedOf(expected, type, model)])) };
+}
+
+const usedUpOn = <Of extends PoolNow>(pools: readonly Of[], budget: BudgetId): Of[] => pools.filter(({ kind, slices }) => kind === "weekly" && isUsedUp(slices.get(budget)!));
+
+/** The pools on which some work waits for its budget to borrow. `null` when something else blocks it on any pool, so that a loan would change nothing. */
+export function loansFor(standing: Stands, { owner, "work-type": type, provider, model }: Omit<Asked, "isHeld">, corrections: Corrections): PoolId[] | null {
+  const budget = budgetFor(standing.division, owner);
+  const pools = drawnOn(standing, provider, model, corrections).filter(canBlock);
+  const isBlocked = pools.some((pool) => blockersOn(pool, standing, budget).some(({ kind }) => kind !== "budget") || (type !== null && typeBlocker(pool, type).length > 0));
+  return isBlocked ? null : usedUpOn(pools, budget).map(({ id }) => id);
+}
+
+/**
+ * How far a budget is behind its line for a model, in percent of a pool: what it could have used by now at an even pace,
+ * without what it used and what live reservations and claims of its own set aside. A model can draw on several weekly
+ * pools, and then the one counts where that is least. It is negative for a budget that is ahead.
+ */
+export function behindLine(standing: Stands, budget: BudgetId, provider: KnownProvider, model: string | null, corrections: Corrections): number {
+  const distances = drawnOn(standing, provider, model, corrections).filter(({ kind }) => kind === "weekly").map(({ id, slices, beganAt, resetsAt, charged }) => {
+    const { share, ordinary } = slices.get(budget)!;
+    const claimed = standing.claims.filter((claim) => budgetFor(standing.division, claim.budget) === budget).reduce((sum, claim) => sum + remainsOf(claim, id, charged), 0);
+    return share * (beganAt === null || resetsAt === null ? 0 : elapsed({ start: beganAt, resetsAt }, standing.at)) - ordinary - claimed;
+  });
+  return distances.length === 0 ? 0 : Math.min(...distances);
+}
+
+/** Of some models, the first one on the provider where a budget is furthest behind its line. Whoever asks has left out those that something blocks. */
+export function furthestBehind<One extends { readonly provider: KnownProvider; readonly model: string | null }>(standing: Stands, budget: BudgetId, models: readonly One[], corrections: Corrections): One | null {
+  const first = models.filter((one, index) => models.findIndex(({ provider }) => provider === one.provider) === index).map((one) => ({ one, behind: behindLine(standing, budget, one.provider, one.model, corrections) }));
+  return first.length === 0 ? null : first.reduce((best, next) => (next.behind > best.behind + NEARLY ? next : best)).one;
 }
 
 /** The gate of a budget on a weekly pool: closed while the pool or the budget blocks the budget's work. */
 export function gateOf(standing: Stands, budget: BudgetId, id: PoolId): Gate {
   const pool = standing.pools.get(id)!;
-  const { reasons, reopens } = decided(standing.isLimited && canBlock(pool) ? blockersOn(pool, standing, budget) : [], standing);
+  const { reasons, reopens } = decided(standing.isLimited && canBlock(pool) ? blockersOn(pool, standing, budget) : [], standing, budget);
   return { budget, pool: id, state: reasons.length === 0 ? "open" : "closed", reasons, reopens };
 }
 
 /** Whether a type cap blocks its work on a weekly pool, and until when. */
 export function capGateOf(standing: Stands, type: WorkType, id: PoolId): { readonly state: "open" | "closed"; readonly reopens: Reopening | null } {
   const pool = standing.pools.get(id)!;
-  const { reasons, reopens } = decided(standing.isLimited && canBlock(pool) ? typeBlocker(pool, type) : [], standing);
+  const { reasons, reopens } = decided(standing.isLimited && canBlock(pool) ? typeBlocker(pool, type) : [], standing, null);
   return { state: reasons.length === 0 ? "open" : "closed", reopens };
 }

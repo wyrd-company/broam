@@ -1,0 +1,157 @@
+import type { BudgetId, PoolId } from "../interface/http-api.generated.ts";
+import { ordinaryOf, type BudgetOf } from "../pools/forecast.ts";
+import { between, summed, type Charge, type MeasuredPeriod } from "../pools/measure.ts";
+import type { Purposes } from "../pools/pools.ts";
+import { DAY, INTERVAL, intervalAt, intervalFrom, poolId, type Limit, type Seconds } from "../pools/types.ts";
+import type { Counted, PaidBack, Store } from "../store/store.ts";
+import type { Budgets } from "./budgets.ts";
+import { budgetFor, reserveOn, type Division } from "./division.ts";
+import { borrowedOf, comesBack, inProportion, lendersOf, lentOf, loansOf, totalOf, weigh, type Percents, type Weighed } from "./lending.ts";
+import { isDownToReserve, NEARLY, pay, reserveLeft } from "./payments.ts";
+
+/** An open period of a weekly pool, or one that is over and not settled. */
+export interface OpenWeek {
+  readonly start: Seconds;
+  /** From when it is measured. */
+  readonly from: Seconds;
+  readonly end: Seconds | null;
+  /** The period as it stood at the end of one of its intervals, by what was read until then, with what the pool had used. It is `null` as long as nobody could see that it had begun. */
+  readonly asOf: (end: Seconds) => { readonly period: MeasuredPeriod | null; readonly used: number };
+}
+
+/** What was written down of the loans on a weekly pool in one period. */
+export interface Noted {
+  /** What each budget lent as the loans grew. What it has lent now is the present loans, divided by these parts. */
+  readonly parts: Percents;
+  /** What each budget's allowance as a lender that came back has paid, and of which charges. */
+  readonly back: Percents;
+  readonly paid: readonly PaidBack[];
+}
+export const NOTHING_NOTED: Noted = { parts: new Map(), back: new Map(), paid: [] };
+
+interface Known {
+  readonly budgets: Pick<Budgets, "now" | "limitedSince">;
+  readonly purposes: Purposes;
+  /** What the work that waits in each budget is expected to use of a pool. */
+  readonly waiting: (pool: PoolId) => Percents;
+}
+
+/** Marks what allowances paid of some charges, each of one interval. */
+export function withPaid<One extends Charge>(charges: readonly One[], paid: readonly PaidBack[]): readonly One[] {
+  if (paid.length === 0) return charges;
+  const keyOf = ({ interval, client, session, model }: Pick<Charge, "interval" | "client" | "session" | "model">): string => JSON.stringify([interval, client, session, model]);
+  const parts = new Map<string, number>();
+  for (const one of paid) parts.set(keyOf(one), (parts.get(keyOf(one)) ?? 0) + one.percent);
+  const intervals = new Set(paid.map(({ interval }) => interval));
+  return charges.map((charge) => {
+    const part = intervals.has(charge.interval) ? parts.get(keyOf(charge)) : undefined;
+    return part === undefined ? charge : { ...charge, paid: Math.min(part, charge.percent) };
+  });
+}
+
+/**
+ * Writes down once, for each interval of a weekly pool's open period, what nobody can tell later: who could lend what
+ * the loans grew by, and what a lender that came back was paid from the reserve. A period's charges are worked out
+ * again with every reading, and who waited then is not kept. So each interval is counted by the period as it stood at
+ * the interval's end, whenever that happens, and an interval that turns out to belong to another period is counted
+ * again there.
+ */
+export class Counting {
+  readonly #store: Pick<Store, "transaction" | "counted" | "paidBack" | "keepCounted" | "uncountFrom">;
+  readonly #known: Known;
+
+  constructor(store: Pick<Store, "transaction" | "counted" | "paidBack" | "keepCounted" | "uncountFrom">, known: Known) {
+    this.#store = store;
+    this.#known = known;
+  }
+
+  /** What was written down for one period, by the intervals that were counted in it. */
+  noted(limit: Limit, { start, from }: Pick<MeasuredPeriod, "start" | "from">): Noted {
+    const own = this.#store.counted(limit).filter((one) => one.start === start && one.from === from);
+    const intervals = new Set(own.map(({ interval }) => interval));
+    const paid = this.#store.paidBack(limit).filter(({ interval }) => intervals.has(interval));
+    return { parts: sumsOf(own.flatMap(({ lent }) => [...lent])), back: sumsOf(paid.map(({ budget, percent }) => [budget, percent])), paid };
+  }
+
+  /** Counts every interval of some periods, the oldest first, that is over by a time and was not counted in its period yet. */
+  count(limit: Limit, weeks: readonly OpenWeek[], through: Seconds): void {
+    const { budgets, purposes, waiting } = this.#known;
+    const limitedSince = budgets.limitedSince();
+    if (limitedSince === null) return this.#store.uncountFrom(limit, 0);
+    const pool = poolId(limit);
+    // All of this is the same for each interval, and takes long to read.
+    const facts = { limit, pool, division: budgets.now().division, waiting: waiting(pool), apart: between(purposes.changes()) };
+    const known = weeks.map((week) => ({ ...week, purposeOf: purposes.asOf(week.end ?? Infinity) }));
+    this.#store.transaction(() => {
+      const all = this.#store.counted(limit);
+      const isIn = ({ interval, start, from }: Counted, week: OpenWeek): boolean => start === week.start && from === week.from && interval >= week.from && (week.end === null || interval < week.end);
+      const wrong = all.findIndex((one) => !weeks.some((week) => isIn(one, week)));
+      if (wrong !== -1) this.#store.uncountFrom(limit, all[wrong]!.interval);
+      const counted = wrong === -1 ? all : all.slice(0, wrong);
+      for (const week of known) {
+        const own = counted.filter((one) => isIn(one, week));
+        // Nothing is lent before a day was measured. What is borrowed by then is nobody's.
+        const first = Math.max(intervalFrom(week.from), intervalFrom(week.from + DAY) - 2 * INTERVAL, intervalAt(limitedSince));
+        for (let interval = own.length === 0 ? first : own.at(-1)!.interval + INTERVAL; interval + INTERVAL <= through && (week.end === null || interval < week.end); interval += INTERVAL) own.push(this.#countOne(interval, own, week, facts));
+      }
+    });
+  }
+
+  #countOne(interval: Seconds, before: readonly Counted[], { start, from, asOf, purposeOf }: OpenWeek & { readonly purposeOf: ReturnType<Purposes["asOf"]> }, { limit, pool, division, waiting, apart }: Facts): Counted {
+    const { period, used } = asOf(interval + INTERVAL);
+    const budgetOf: BudgetOf = (charge) => budgetFor(division, purposeOf(charge).owner);
+    const stand = (charges: readonly Charge[]): Weighed["own"] => weigh({ present: period && { ...period, charges: summed(charges, apart) }, used }, null, budgetOf, division, pool, waiting).own;
+
+    const paid = this.#store.paidBack(limit).filter((one) => one.interval >= from && one.interval < interval);
+    const charges = withPaid(period?.charges ?? [], paid);
+    let own = stand(charges);
+    const last = before.at(-1);
+    const back = last === undefined ? [] : backIn(charges.filter((charge) => charge.interval === interval), { own, last, division, pool, budgetOf, parts: sumsOf(before.flatMap(({ lent }) => [...lent])), back: sumsOf(paid.map((one) => [one.budget, one.percent])) });
+    if (back.length > 0) own = stand(withPaid(charges, back));
+    const loans = totalOf(loansOf(own));
+    const growth = loans - (last?.loans ?? 0);
+    const one: Counted = { interval, start, from, used, loans, lent: growth > NEARLY ? inProportion(growth, new Map([...own].map(([id, { lends }]) => [id, lends]))) : new Map() };
+    this.#store.keepCounted(limit, one, back);
+    return one;
+  }
+}
+
+/** What does not change from one interval to the next. */
+interface Facts {
+  readonly limit: Limit;
+  readonly pool: PoolId;
+  readonly division: Division;
+  readonly waiting: Percents;
+  readonly apart: (charge: Charge) => string;
+}
+
+const sumsOf = (parts: Iterable<readonly [BudgetId, number]>): Percents => {
+  const sums = new Map<BudgetId, number>();
+  for (const [id, part] of parts) sums.set(id, (sums.get(id) ?? 0) + part);
+  return sums;
+};
+/** Has what was written down of a budget that is gone count for the one that has its share and its charges now. */
+export const byBudget = (division: Division, parts: Percents): Percents => sumsOf([...parts].map(([id, part]) => [budgetFor(division, id), part]));
+
+/** What the allowances of lenders pay of the charges of an interval that began with the pool down to its reserve. */
+function backIn(charges: readonly Charge[], { own, last, division, pool, budgetOf, parts, back }: { readonly own: Weighed["own"]; readonly last: Counted; readonly division: Division; readonly pool: PoolId; readonly budgetOf: BudgetOf } & Pick<Noted, "parts" | "back">): PaidBack[] {
+  const reserve = reserveOn(division, pool);
+  const left = reserveLeft({ reserve, drawn: totalOf(back), used: last.used });
+  if (left <= NEARLY || !isDownToReserve({ used: last.used, reserveLeft: left })) return [];
+  const charged = sumsOf(charges.map((charge) => [budgetOf(charge), ordinaryOf(charge)]));
+  const earlier = new Map([...own].map(([id, { share, ordinary }]) => [id, { share, ordinary: Math.max(0, ordinary - (charged.get(id) ?? 0)) }]));
+  const lent = lentOf(lendersOf(new Map([...earlier].map(([id, one]) => [id, borrowedOf(one)])), byBudget(division, parts)));
+  const had = byBudget(division, back);
+  const pays = new Map([...charged].map(([id, charge]) => {
+    const { share, ordinary } = earlier.get(id)!;
+    return [id, pay(charge, { returning: comesBack({ share, ordinary, lent: lent.get(id) ?? 0, back: had.get(id) ?? 0, left: Infinity }), share, ordinary }).returning] as const;
+  }));
+  // Together they get no more than is left of the reserve.
+  const part = Math.min(1, left / totalOf(pays));
+  return charges.flatMap((charge): PaidBack[] => {
+    const budget = budgetOf(charge);
+    const percent = charged.get(budget)! > 0 ? (pays.get(budget)! * part * ordinaryOf(charge)) / charged.get(budget)! : 0;
+    const { interval, client, session, model } = charge;
+    return percent > 0 ? [{ interval, client, session, model, budget, percent }] : [];
+  });
+}

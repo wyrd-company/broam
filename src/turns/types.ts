@@ -1,4 +1,4 @@
-import type { Blocker, CodingAgent, Reopening } from "../interface/http-api.generated.ts";
+import type { Blocker, BudgetId, CodingAgent, PoolId, Reopening } from "../interface/http-api.generated.ts";
 import type { Seconds } from "../pools/types.ts";
 import type { Thread } from "../store/store.ts";
 
@@ -107,6 +107,25 @@ export interface Decided {
   readonly why: string | null;
   /** Since when its conversation was off hold as it was let through, as far as Broam knew. `null` when nobody could tell. */
   readonly clearSince: Milliseconds | null;
+}
+
+/**
+ * What a run that goes on a loan is expected to use, set aside for it when it is admitted. It shrinks by what the run is
+ * charged, and ends once the interval in which the run ended is counted, or after ten minutes when none has begun.
+ */
+export interface Claim {
+  readonly workspace: string;
+  readonly thread: string;
+  /** `null` until T3 Code shows the run. */
+  readonly run: string | null;
+  /** The latest run of the thread when it was made. The next one is the claim's. */
+  readonly after: string | null;
+  readonly at: Seconds;
+  readonly endedAt: Seconds | null;
+  /** The budget that borrows. */
+  readonly budget: BudgetId;
+  /** Percent of each pool on which it goes on a loan. */
+  readonly parts: Readonly<Record<PoolId, number>>;
 }
 
 /** Why a thread waits, since when and until when. */

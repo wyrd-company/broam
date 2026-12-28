@@ -7,19 +7,22 @@ import type { Decision } from "../decisions/decisions.ts";
 import type { CodingAgent, TurnAnswer, TurnRequest } from "../interface/http-api.generated.ts";
 import type { HoldStatus } from "../sources/xolotl.ts";
 import { TurnStore } from "../store/turn-store.ts";
-import { Turns } from "./turns.ts";
+import { Turns, unseen } from "./turns.ts";
 import type { GoOn, Hold, RunRead, ThreadRead, ThreadSeen } from "./types.ts";
 
 const AGENTS: Record<string, CodingAgent> = { claudeAgent: "claude-code", claude_work: "claude-code", codex: "codex", antigravity: "antigravity" };
-const BLOCKED: Decision = { reasons: [{ kind: "budget", text: "Checkout has used its 40% of Claude's week", pool: "claude/7d" }], reopens: { at: new Date(Date.now() + 3_600_000).toISOString(), about: false } };
-const OPEN: Decision = { reasons: [], reopens: null };
+const BLOCKED: Decision = { reasons: [{ kind: "budget", text: "Checkout has used its 40% of Claude's week", pool: "claude/7d" }], reopens: { at: new Date(Date.now() + 3_600_000).toISOString(), about: false }, budget: "checkout", loans: {} };
+const OPEN: Decision = { reasons: [], reopens: null, budget: "checkout", loans: {} };
 
 suite("a turn", () => {
   let store: TurnStore;
   let turns: Turns;
   let isBlocked: boolean;
+  /** What can be borrowed when the budget is on a loan, before what runs have claimed. Each is expected to use 0.5. */
+  let room: number | null;
   /** What is said of a turn that something blocks. */
   let blocked: Decision;
+  let through: number;
   let isLimited: boolean;
   let isCurrent: boolean;
   /** Whether T3 Code does not answer when it is asked for a thread. */
@@ -49,7 +52,7 @@ suite("a turn", () => {
     long.clear();
     [store, isBlocked, isLimited, isCurrent, reads, reading, holds, sent, released, said] = [new TurnStore(null), true, true, true, [], { now: 0, most: 0, takes: 0 }, [], [], [], []];
     gateway = async () => "held";
-    blocked = BLOCKED;
+    [room, through, blocked] = [null, 0, BLOCKED];
     takes = () => null;
     gone.clear();
     make = () => new Turns({
@@ -91,7 +94,12 @@ suite("a turn", () => {
       }),
       isLimited: () => isLimited,
       isCurrent: () => isCurrent,
-      blockers: () => (_workspace, _thread, agent) => (isBlocked && agent !== null ? blocked : OPEN),
+      through: () => through,
+      blockers: () => (workspace, thread, agent) => {
+        if (room === null || agent === null) return isBlocked && agent !== null ? blocked : OPEN;
+        const others = turns.claims().filter((claim) => claim.endedAt !== null || claim.workspace !== workspace || claim.thread !== thread);
+        return others.reduce((left, { parts }) => left - parts["claude/7d"]!, room) > 0 ? { ...OPEN, loans: { "claude/7d": 0.5 } } : BLOCKED;
+      },
       log: { good: () => undefined, bad: (_system, text) => void said.push(text), plain: () => undefined },
       now: () => Math.floor(Date.now() / 1000),
     });
@@ -972,6 +980,63 @@ suite("a turn", () => {
     assert.deepEqual([released.length, store.wait("box", "one")], [1, null]);
   });
 
+  test("on a loan takes its room before anything else is decided, so that no two take the same", async () => {
+    has("one", run("1"));
+    has("two", run("2", { conversation: "c2" }));
+    has("three", run("3", { conversation: "c3" }));
+    // The first conversation is still on hold, and the gateway takes its time to let it go.
+    await ask();
+    has("one", null, over("1", { limit: LIMIT }));
+    turns.heard("box", [seen("one")]);
+    has("one", run("4"), over("1", { limit: LIMIT }));
+    room = 1;
+    gateway = async () => (await sleep(100), "held");
+    await Promise.all([ask(), ask({ thread: "two", conversation: "c2" }), ask({ thread: "three", conversation: "c3" })]);
+    assert.deepEqual([decision("4"), decision("2"), decision("3")], ["admitted", "admitted", "refused"]);
+    assert.deepEqual(turns.claims().map(({ thread, run: of, isRunning }) => [thread, of, isRunning]), [["one", "4", true], ["two", "2", true]]);
+
+    // What it was expected to use is free again once that is measured, and a restart changes nothing about it.
+    has("two", null, over("2", { conversation: "c2" }));
+    turns.heard("box", [seen("two")]);
+    await turns.stop();
+    turns = make();
+    assert.equal(turns.claims().length, 2);
+    through = Math.floor(Date.now() / 1000) + 600;
+    assert.deepEqual(turns.claims().map(({ thread }) => thread), ["one"]);
+    // It was deleted while Broam was away.
+    turns.heard("box", [], true);
+    assert.deepEqual(turns.claims(), []);
+  });
+
+  test("that goes on after it was held takes its room as well, in whichever workspace, and gives it back when T3 Code does not take it", async () => {
+    for (const [id, workspace] of [["one", "box"], ["two", "tower"], ["three", "laptop"]] as const) {
+      has(id, run(id, { conversation: id }), null, workspace);
+      await turns.begin(workspace, { "coding-agent": "claude-code", conversation: id, thread: id, "waits-for": 800 });
+      has(id, null, over(id, { conversation: id, limit: LIMIT }), workspace);
+      turns.heard(workspace, [seen(id)]);
+    }
+    assert.equal(turns.held().length, 3);
+    room = 1;
+    await turns.renew();
+    await until(() => sent.length === 2);
+    await sleep(50);
+    assert.deepEqual([sent.length, turns.held().length, turns.claims().map(({ run: of }) => of)], [2, 1, [null, null]]);
+    // Their runs begin, and end without having used anything.
+    const left = turns.held()[0]!.seen;
+    for (const { thread } of [...sent]) {
+      const { workspace } = threads.get(thread)!.thread;
+      has(thread, null, over(`${thread}-2`, { conversation: thread }), workspace);
+      turns.heard(workspace, [seen(thread)]);
+    }
+    assert.deepEqual(turns.claims().map(({ endedAt }) => endedAt !== null), [true, true]);
+    takes = () => "This thread can no longer be resumed from that run.";
+    through = Math.floor(Date.now() / 1000) + 600;
+    await turns.renew();
+    await until(() => store.wait(left.workspace, left.id)?.state === "left");
+    assert.deepEqual(turns.claims(), []);
+    assert.equal(turns.held()[0]!.goesOn, false, "a person has to go on with it");
+  });
+
   test("that is held shows when it can go on by what is known now, also while the reason stays the same", async () => {
     has("one", run("1"));
     await ask();
@@ -986,6 +1051,48 @@ suite("a turn", () => {
     blocked = { ...BLOCKED, reopens: { ...later, about: true } };
     turns.review();
     assert.deepEqual([reopens(), turns.held()[0]!.after.since], [{ ...later, about: true }, store.wait("box", "one")!.since]);
+  });
+
+  test("that is held counts for what is lent also after a restart, before its server has shown it", async () => {
+    has("one", run("1"));
+    await ask();
+    has("one", null, over("1", { limit: LIMIT }));
+    turns.heard("box", [seen("one")]);
+    const one = { workspace: "box", thread: "one", provider: "claude" };
+    assert.deepEqual(turns.going().held, [{ ...one, model: "claude-opus-5-6", goesOn: true }]);
+    await turns.stop();
+    turns = make();
+    assert.deepEqual([turns.held(), turns.going().held, unseen(store.waits())], [[], [{ ...one, model: null, goesOn: false }], [{ ...one, model: null, goesOn: false }]]);
+    turns.heard("box", [seen("one")], true);
+    assert.deepEqual(turns.going().held, [{ ...one, model: "claude-opus-5-6", goesOn: true }]);
+    // One that was archived meanwhile is not in the list.
+    await turns.stop();
+    turns = make();
+    turns.heard("box", [], true);
+    assert.deepEqual(turns.going().held, []);
+  });
+
+  test("that does not go on although nothing blocks it is not counted on for a while", async () => {
+    has("one", run("1"));
+    await ask();
+    has("one", null, over("1", { limit: LIMIT }));
+    turns.heard("box", [seen("one")]);
+    assert.equal(turns.held()[0]!.goesOn, true);
+    gone.add("box");
+    assert.equal(turns.held()[0]!.goesOn, false, "its server is gone");
+    gone.clear();
+    assert.equal(turns.held()[0]!.goesOn, true);
+    isBlocked = false;
+    isSilent = true;
+    await turns.renew();
+    await until(() => !turns.held()[0]!.goesOn);
+    gone.add("box");
+    isSilent = false;
+    await turns.renew();
+    assert.equal(turns.held()[0]!.goesOn, false);
+    gone.clear();
+    await turns.renew();
+    await until(() => sent.length === 1);
   });
 
   test("that was held goes on once, and a paused one that nothing blocks any more counts as let through", async () => {

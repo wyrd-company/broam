@@ -5,6 +5,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { createAdaptorServer } from "@hono/node-server";
 
 import { Kiroshi } from "./api/kiroshi.ts";
+import type { Front } from "./api/people.ts";
 import { api } from "./api/server.ts";
 import { time } from "./api/words.ts";
 import { Background, type Answer } from "./background/background.ts";
@@ -15,8 +16,8 @@ import { trust } from "./configuration/authorities.ts";
 import { ConfigurationError } from "./configuration/configuration.ts";
 import { readSecret, SecretError } from "./configuration/secrets.ts";
 import type { Configuration } from "./configuration/service.ts";
-import { decide, gateOf, type Decision } from "./decisions/decisions.ts";
-import { pastResets } from "./decisions/standing.ts";
+import { decide, gateOf, NOTHING } from "./decisions/decisions.ts";
+import { asTimePasses } from "./decisions/standing.ts";
 import type { Secret } from "./interface/configuration.generated.ts";
 import type { PeopleAnswer } from "./interface/http-api.generated.ts";
 import { labelNow } from "./labels/labels.ts";
@@ -28,7 +29,7 @@ import { Xolotl, XolotlError, type AccountNow } from "./sources/xolotl.ts";
 import { OtherVersionError } from "./store/database.ts";
 import { Store, type LabelPart } from "./store/store.ts";
 import { TurnStore } from "./store/turn-store.ts";
-import { Turns, type Blockers } from "./turns/turns.ts";
+import { Turns, unseen, type Blockers } from "./turns/turns.ts";
 import { VERSION } from "./version.ts";
 import { Workspaces, type Writer } from "./workspaces/workspaces.ts";
 
@@ -80,8 +81,11 @@ export class Service {
     this.#kiroshi = new Kiroshi(configuration.kiroshi.url);
     const failed = (error: unknown): void => log.bad("Broam", error instanceof XolotlError ? error.message : String((error as Error).stack ?? error));
 
-    /** Where everything stands at this moment, which a reset can have changed since it was worked out. */
-    const standing = (): Stands => pastResets(background.stands, now());
+    /** Where everything stands at this moment, which a reset can have changed since it was worked out, and what has been set aside by now. */
+    const standing = (): Stands => {
+      const [stands, turns] = [asTimePasses(background.stands, now()), this.#turns];
+      return { ...stands, get claims() { return turns.claims(); } };
+    };
     /** The workspaces that budgets hold, once there is a limit. */
     const heldToBudgets = (): Set<string> => new Set(background.stands.isLimited ? store.workspaces().flatMap(({ id, held }) => (held ? [id] : [])) : []);
     const blockers = (): Blockers => {
@@ -92,7 +96,7 @@ export class Service {
       return (workspace, thread, agent, model) => {
         if (agent === null) return NOTHING;
         const { owner, "work-type": type } = labelNow(workspace, thread, facts);
-        return decide(stands, { owner: owner.value, "work-type": type.value, provider: providerOf(agent), model, isHeld: held.has(workspace) }, configuration.pools);
+        return decide(stands, { owner: owner.value, "work-type": type.value, provider: providerOf(agent), model, isHeld: held.has(workspace), thread: { workspace, thread } }, configuration.pools);
       };
     };
     this.#turns = new Turns({
@@ -103,6 +107,7 @@ export class Service {
       server: (workspace) => this.#workspaces.server(workspace),
       isLimited: (workspace) => heldToBudgets().has(workspace),
       isCurrent: () => now() - background.stands.at < BEHIND,
+      through: () => background.stands.through,
       blockers,
       log,
       now,
@@ -130,7 +135,7 @@ export class Service {
       },
       label: (...given) => background.ask("label", ...given),
       actions: new Set(actions),
-      act: async (action, payload, call, address) => (await background.ask("act", action, payload, call, address, { workspaces: this.#workspaces.all().map((one) => ({ ...one, instances: this.#turns.instancesOf(one.id) })), held: this.#turns.held() })) as PeopleAnswer,
+      act: async (action, payload, call, address) => (await background.ask("act", action, payload, call, address, this.#front())) as PeopleAnswer,
     });
     this.#server = createAdaptorServer({ fetch: app.fetch }) as Server;
   }
@@ -143,7 +148,9 @@ export class Service {
     // Whoever has this file has the folder.
     const turnStore = opened(value["state-dir"], () => new TurnStore(value["state-dir"]));
     const { now = clock, isApart = true } = options;
-    const background = await Background.start({ configuration: value, keyFolder: originOf(["xolotl", "key"]).folder }, now, isApart).catch((error: unknown) => {
+    // What waited and ran before a stop counts from the first pass on, which also takes up the time of the stop.
+    const going = { held: unseen(turnStore.waits()), claims: turnStore.claims().map((claim) => ({ ...claim, isRunning: false })) };
+    const background = await Background.start({ configuration: value, keyFolder: originOf(["xolotl", "key"]).folder }, now, isApart, going).catch((error: unknown) => {
       turnStore.close();
       return opened(value["state-dir"], () => {
         throw error;
@@ -201,7 +208,12 @@ export class Service {
   /** Works out where the pools stand, then what every budget has of them, and then what that blocks. */
   async #pass(): Promise<Answer<"pass">> {
     this.#turns.forget();
-    return this.#background.ask("pass");
+    return this.#background.ask("pass", this.#front());
+  }
+
+  /** What is known here, for what is worked out in the background. */
+  #front(): Front {
+    return { workspaces: this.#workspaces.all().map((one) => ({ ...one, instances: this.#turns.instancesOf(one.id) })), held: this.#turns.held(), going: this.#turns.going() };
   }
 
   /** Keeps the holds alive. While Xolotl does not answer, it holds nobody, and `askXolotl` has said so. */
@@ -275,8 +287,6 @@ export class Service {
     }
   }
 }
-
-const NOTHING: Decision = { reasons: [], reopens: null };
 
 /** What the accounts that Broam measures have. */
 function limitsOf(accounts: readonly AccountNow[]): string {
