@@ -3,7 +3,7 @@ relationships:
   models:
     - broam
 description: >-
-  Usage budgeting divides provider pools that refill between owners and types of work, and decides from measured usage which work may start or continue. Broam owns pools, budgets, type caps, thread labels, turn decisions, holds, starts, overrides and ready work. T3 Code owns threads and their runs. The gateway, Xolotl, owns requests and provider accounts. A person changes budgets, caps, the reserve, overrides, ready marks and promotions. Automation asks to start work, labels threads and submits estimates.
+  Usage budgeting divides provider pools that refill between owners and types of work, and decides from measured usage which work may start or continue. Broam owns pools, budgets, type caps, thread labels, turn decisions, holds, starts, overrides and ready work. T3 Code owns threads and their runs. The gateway, Xolotl, owns requests and provider accounts. A person changes budgets, caps, the reserve, overrides, ready marks and promotions. For some minutes they can put back what a change to budgets, caps, the reserve, ready marks, promotions or workspaces replaced. Automation asks to start work, labels threads and submits estimates.
 aggregates:
   - name: Pool
     description: >-
@@ -41,7 +41,7 @@ aggregates:
       - name: Set Lending
         description: A person sets whether a budget lends what it is not on course to use, or keeps its share. Every budget lends until then, Unassigned included.
       - name: Submit Estimate
-        description: Planning states the work an epic needs from each provider, by work type.
+        description: Planning states the work an epic needs from each provider, by work type, and names a model where a provider has a pool for each family. The epic states it again as tasks finish, with the part of it that they covered.
     events:
       - name: Budget Changed
         description: A share was set or removed, or lending was turned on or off, by whom and when. The owner's use so far in the period moves with it.
@@ -112,7 +112,7 @@ aggregates:
       A piece of automated work asking to begin, and the reservation it holds once admitted. The caller's request ID makes it one start however often it is sent. An admitted start names the thread, the command and the message that will carry it, so T3 Code begins its work once and its first turn is known exactly. A reservation counts against other starts, and against every run that would go on a loan, but never against its own run. It shrinks by what the run is charged and ends when the interval in which the run ended has been counted, or after ten minutes when no run has begun.
     commands:
       - name: Request Start
-        description: Automation names the owner, the work type, the models it can use, the thread it reuses if any, and the thread it works for when there is one.
+        description: Automation names the owner, the work type, the models it can use, the thread it reuses if any, the thread it works for when there is one, and the workflow when it is one.
       - name: Withdraw Start
         description: Automation gives up waiting or did not start after all.
     events:
@@ -146,11 +146,11 @@ aggregates:
       An owner's work, or one workflow, that a person has marked to use what a pool would leave over. Each release is an allowance of up to 2% of the pool that lets the item's threads past their budget and a narrowed gate. It is charged to its owner's budget and never touches the reserve. An item keeps one launch ID until a run that carries it has begun, so its work is launched once however often it is released. A release while its threads are held or running adds to their allowance and launches nothing.
     commands:
       - name: Mark Ready
-        description: A person names the work, the providers it may use and its place in the order.
+        description: A person names an owner, or a workflow that has asked for a start before, the providers it may use and its place in the order.
       - name: Unmark Ready
         description: A person takes the work out of the order.
       - name: Launch Item
-        description: The workspace asks for a start with the item's launch ID as its request ID and every model the item may use. Only a model whose weekly pools all have an open allowance for the item can be chosen.
+        description: A workspace asks for a start with the item's launch ID as its request ID and every model the item may use. The first that asks has the start. Only a model whose weekly pools all have an open allowance for the item can be chosen.
     events:
       - name: Ready Work Released
         description: A pool is forecast to end with more than its reserve unused, and this item is next. What the release has not yet spent counts in the forecast for the items after it.
