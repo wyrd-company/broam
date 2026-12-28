@@ -19,11 +19,20 @@ tasks:
     cmds:
       - pnpm install --frozen-lockfile
 
+  generate:
+    desc: Write the types of the interfaces and the configuration from docs/specifications/
+    deps:
+      - install
+    cmds:
+      - node scripts/generate-types.mjs
+
   test:
     desc: Run the full test suite
     deps:
       - install
     cmds:
+      - node scripts/generate-types.mjs --check
+      - pnpm exec tsc
       - node --test scripts/
 
   audit:

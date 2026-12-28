@@ -21,6 +21,8 @@ Create a branch from `main` and write commit messages in [Conventional Commits](
 
 Design documents are in `docs/`, one YAML file each. A change that contradicts one changes that document in the same pull request.
 
+The interfaces and the configuration are defined in `docs/specifications/`, in OpenAPI and JSON Schema. The types in `src/interface/` are generated from them. After you change a definition, run `task generate` and commit what it writes.
+
 ## Checking a change
 
 ```sh

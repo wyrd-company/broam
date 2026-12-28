@@ -1,11 +1,15 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { suite, test } from "node:test";
 
 import { Validator } from "@seriousme/openapi-schema-validator";
 import Ajv2020 from "ajv/dist/2020.js";
 import addFormats from "ajv-formats";
 
-import { gateEvents, hookConfiguration, httpApi, peopleActions, readYaml, serviceConfiguration } from "./specifications.mjs";
+import { gateEvents, hookConfiguration, httpApi, peopleActions, read, readYaml, ROOT, serviceConfiguration } from "./specifications.mjs";
 
 const api = httpApi();
 const events = gateEvents();
@@ -199,4 +203,43 @@ test("the technical design's example of a start fits the API", () => {
   const [, line, , body] = /```http\n(.*)\n([\s\S]*?)\n\n([\s\S]*?)```/u.exec(text);
   assert.equal(line, "POST /v1/starts");
   fits(httpSchema("StartRequest"), JSON.parse(body));
+});
+
+test("every example fits its generated type", () => {
+  const values = [];
+  const example = (type, value) => values.push([type, value]);
+  for (const { where, media } of bodies()) {
+    const name = media.schema.$ref?.split("/").at(-1);
+    if (name !== undefined) for (const [, value] of examplesOf(media)) example(`http.${name}`, value);
+    else assert.match(where, /text\/plain/u);
+  }
+  for (const [name, { examples = [] }] of schemas) for (const value of examples) example(`http.${name}`, value);
+  for (const { action, payload, result } of actions) for (const [part, side] of [[payload, "payload"], [result, "result"]]) for (const value of resolve(part).examples) example(`http.PeopleActions[${JSON.stringify(action)}]["${side}"]`, value);
+  for (const { $ref } of events.oneOf) for (const value of events.$defs[$ref.split("/").at(-1)].examples) example("events.BroamEvent", value);
+  for (const [file, schema] of Object.entries(settings)) example(`configuration.${schema === hook ? "Hook" : "Service"}Configuration`, readYaml(file));
+  assert.ok(values.length > 100, `only ${values.length} examples`);
+
+  const folder = mkdtempSync(join(tmpdir(), "broam-types-"));
+  try {
+    symlinkSync(join(ROOT, "src"), join(folder, "src"));
+    symlinkSync(join(ROOT, "node_modules"), join(folder, "node_modules"));
+    writeFileSync(join(folder, "package.json"), '{"type": "module"}');
+    writeFileSync(join(folder, "examples.ts"), [
+      'import type * as http from "./src/interface/http-api.generated.ts";',
+      'import type * as events from "./src/interface/gate-events.generated.ts";',
+      'import type * as configuration from "./src/interface/configuration.generated.ts";',
+      ...values.map(([type, value], index) => `export const example${index}: ${type} = ${JSON.stringify(value)};`),
+      "// The type that a wrong value has to fail against, so that a check that sees nothing fails.",
+      "// @ts-expect-error",
+      'export const wrong: http.StartRequest = { "request-id": "a", owner: "b", "work-type": "c", models: [{ model: "d" }] };',
+    ].join("\n"));
+    const { extends: _, include: __, ...config } = JSON.parse(read("tsconfig.json"));
+    writeFileSync(join(folder, "tsconfig.json"), JSON.stringify({ ...config, files: ["examples.ts"] }));
+    execFileSync(process.execPath, [join(ROOT, "node_modules/typescript/bin/tsc"), "-p", folder], { encoding: "utf8", stdio: "pipe" });
+  } catch (error) {
+    if (error.stdout === undefined) throw error;
+    assert.fail(error.stdout);
+  } finally {
+    rmSync(folder, { recursive: true, force: true });
+  }
 });
