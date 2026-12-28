@@ -114,17 +114,19 @@ suite("workspaces", () => {
     assert.equal(store.sessionOf("env-1"), "session-1b");
   });
 
-  test("a thread's conversations are read once for each run, and one belongs to the first thread that had it", () => {
+  test("a thread's conversations are read once for each run, and one that it shares with its child is its own", () => {
     const store = new Store(null);
     store.join(workspace, "digest-1", "session-1");
-    const thread = (id: string, latestRun: string | null, latestRunAt: Seconds | null): Thread => ({ workspace: "env-1", id, project: "shop", title: id, parent: null, group: null, latestRun, latestRunAt });
+    const thread = (id: string, latestRun: string | null, latestRunAt: Seconds | null, parent: string | null = null): Thread => ({ workspace: "env-1", id, project: "shop", title: id, parent, group: null, latestRun, latestRunAt });
     store.saveThreads([thread("old", "run-1", START - 40 * DAY), thread("new", "run-2", START), thread("idle", null, null)]);
     assert.deepEqual(store.threadsToRead("env-1", START - 7 * DAY), [{ id: "new", run: "run-2" }]);
     store.saveSessions("env-1", "new", "run-2", ["one", "two"]);
     assert.deepEqual(store.threadsToRead("env-1", START - 7 * DAY), []);
     store.saveThreads([thread("new", "run-3", START + 60)]);
     assert.equal(store.threadsToRead("env-1", START - 7 * DAY).length, 1);
-    store.saveSessions("env-1", "idle", "run-4", ["two", "three"]);
-    assert.deepEqual(Object.fromEntries(store.threadSessions().map(({ session, thread: owner }) => [session, owner])), { one: "new", two: "new", three: "idle" });
+    store.saveThreads([thread("child", "run-4", START + 60, "new")]);
+    store.saveSessions("env-1", "child", "run-4", ["two", "three", "four"]);
+    store.saveSessions("env-1", "new", "run-5", ["four"]);
+    assert.deepEqual(Object.fromEntries(store.threadSessions().map(({ session, thread: owner }) => [session, owner])), { one: "new", two: "new", three: "child", four: "new" });
   });
 });

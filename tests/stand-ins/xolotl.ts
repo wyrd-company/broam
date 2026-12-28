@@ -1,0 +1,124 @@
+import { createHash } from "node:crypto";
+import { once } from "node:events";
+import { createServer, type Server, type ServerResponse } from "node:http";
+import type { AddressInfo } from "node:net";
+
+const INTERVAL = 300;
+
+/** A request as Xolotl logs it. */
+export interface Logged {
+  readonly at: number;
+  readonly client?: string | null;
+  readonly session?: string | null;
+  readonly provider?: string;
+  readonly model?: string | null;
+  readonly tokens?: number;
+  /** US dollars at list price, or `null` for a model without a price. */
+  readonly price?: number | null;
+}
+
+/** What a provider said of an account's windows, by when Xolotl read it. */
+export interface Read {
+  readonly at: number;
+  readonly provider: string;
+  readonly windows: readonly { readonly name: string; readonly used: number; readonly resetsAt: number | null; readonly length: number | null }[];
+  readonly heldResets?: readonly { readonly expiresAt: number | null; readonly count: number }[];
+}
+
+/** Stands in for Xolotl's budget endpoints, as its API reference describes them, on a clock that the test holds. */
+export class XolotlStandIn {
+  readonly log: Logged[] = [];
+  readonly reads: Read[] = [];
+  /** What Xolotl calls each client key. */
+  readonly keys = new Map<string, string>();
+  /** The path of every request that was answered. */
+  readonly asked: string[] = [];
+  /** The key with the `budget` scope. */
+  key = "xol_budget";
+  /** How far back the log goes. */
+  availableFrom = 0;
+  isSilent = false;
+  url = "";
+  readonly #now: () => number;
+  readonly #server: Server;
+
+  private constructor(now: () => number) {
+    this.#now = now;
+    this.#server = createServer((request, response) => {
+      if (this.isSilent) return void request.socket.destroy();
+      this.#answer(new URL(request.url ?? "/", "http://xolotl"), request.headers.authorization, response);
+    });
+  }
+
+  static async start(now: () => number): Promise<XolotlStandIn> {
+    const standIn = new XolotlStandIn(now);
+    standIn.#server.listen(0, "127.0.0.1");
+    await once(standIn.#server, "listening");
+    standIn.url = `http://127.0.0.1:${(standIn.#server.address() as AddressInfo).port}`;
+    return standIn;
+  }
+
+  async stop(): Promise<void> {
+    this.#server.closeAllConnections();
+    this.#server.close();
+    await once(this.#server, "close");
+  }
+
+  #answer(url: URL, authorization: string | undefined, response: ServerResponse): void {
+    const send = (status: number, body: unknown): void => void response.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(body));
+    this.asked.push(url.pathname);
+    const token = authorization?.replace("Bearer ", "") ?? "";
+    if (token !== this.key) {
+      const client = this.keys.get(token);
+      return client === undefined ? send(401, { error: { message: "invalid client key" } }) : send(403, { error: { message: `key ${client} lacks the budget scope` } });
+    }
+    if (url.pathname === "/admin/usage/accounts") return send(200, this.#accounts(this.#now() + 1, true));
+    if (url.pathname === "/admin/usage/intervals") return send(200, this.#intervals(Number(url.searchParams.get("since"))));
+    const digest = /^\/admin\/key-lookup\/([0-9a-f]{64})$/u.exec(url.pathname)?.[1];
+    if (digest === undefined) return send(404, { error: { message: "not found" } });
+    const client = [...this.keys].find(([key]) => createHash("sha256").update(key).digest("hex") === digest)?.[1] ?? null;
+    send(200, { status: client === null ? "unknown" : "known", client_id: client });
+  }
+
+  #accounts(before: number, isLatest: boolean): unknown[] {
+    return ["claude", "codex"].flatMap((provider) => {
+      const last = this.reads.findLast((read) => read.provider === provider && read.at < before);
+      if (last === undefined) return [];
+      // Each window as it was last read, which a later read without it does not change.
+      const names = new Set(this.reads.slice(-50).concat(last).flatMap((read) => (read.provider === provider ? read.windows.map(({ name }) => name) : [])));
+      const windows = [...names].flatMap((name) => {
+        const read = this.reads.findLast((one) => one.provider === provider && one.at < before && one.windows.some((window) => window.name === name));
+        const window = read?.windows.find((one) => one.name === name);
+        return window === undefined ? [] : [{ name, used_percent: window.used, resets_at: window.resetsAt, window_secs: window.length, fetched_at: read!.at }];
+      });
+      const heldResets = last.heldResets?.map(({ expiresAt, count }) => ({ expires_at: expiresAt, count })) ?? null;
+      return [{ account_id: `${provider}-1`, provider, windows, ...(isLatest ? { held_resets: heldResets } : {}) }];
+    });
+  }
+
+  #intervals(since: number): unknown {
+    const from = Math.max(since, this.availableFrom);
+    const through = Math.min(Math.floor(this.#now() / INTERVAL) * INTERVAL, from + 288 * INTERVAL);
+    const intervals = [];
+    const log = Map.groupBy(this.log.filter(({ at }) => at >= from && at < through), ({ at }) => Math.floor(at / INTERVAL) * INTERVAL);
+    for (let start = from; start < through; start += INTERVAL) {
+      const groups = Map.groupBy(log.get(start) ?? [], ({ client = "agents/box", session = "s", provider = "claude", model = "claude-opus-5-6" }) => JSON.stringify([client, session, provider, model]));
+      const usage = [...groups].map(([group, rows]) => {
+        const [client_id, session_key, provider, model] = JSON.parse(group) as (string | null)[];
+        const priced = rows.filter(({ price }) => price !== null);
+        const unpriced = rows.length - priced.length;
+        return {
+          client_id, session_key, provider, model, account_id: `${provider}-1`,
+          requests: rows.length,
+          input_tokens: rows.reduce((sum, { tokens = 1000 }) => sum + tokens, 0),
+          output_tokens: 0, cached_tokens: 0, cache_write_tokens: null,
+          api_equivalent_cost: priced.length === 0 ? null : priced.reduce((sum, { price }) => sum + (price ?? 1), 0),
+          priced_requests: priced.length,
+          unpriced_requests: unpriced,
+        };
+      });
+      intervals.push({ starts_at: start, ends_at: start + INTERVAL, usage, accounts: this.#accounts(start + INTERVAL, false) });
+    }
+    return { available_from: this.availableFrom, next_since: Math.max(through, from), intervals };
+  }
+}

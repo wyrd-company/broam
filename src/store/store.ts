@@ -104,6 +104,10 @@ export class Store {
   readonly #statements = new Map<string, StatementSync>();
   /** All intervals, in their order. They are read once and kept, because every calculation needs all of them. */
   readonly #intervals: Interval[] = [];
+  /** The limits that are in the file with their length, so that a reading seldom has to write one. */
+  #found: Set<string> | undefined;
+  /** Goes up whenever intervals or readings change, so that what follows from them is worked out once. */
+  revision = 0;
 
   constructor(folder: string | null) {
     if (folder !== null) mkdirSync(folder, { recursive: true, mode: 0o700 });
@@ -165,17 +169,21 @@ export class Store {
     if (!isNew) return false;
     const before = this.#intervals.findLastIndex(({ start }) => start < interval.start);
     this.#intervals.splice(before + 1, 0, interval);
+    this.revision++;
     return true;
   }
 
   /** Keeps readings. One taken since the last interval is kept until an interval brings a later one, so that a time in which Broam was stopped leaves no other record than one in which it ran. */
   recordReadings(readings: readonly LimitReading[], isKept: boolean): void {
+    this.#found ??= new Set(this.limits().map(({ provider, window, length }) => `${provider}/${window}/${length}`));
+    const found = this.#found;
     this.transaction(() => {
       for (const { provider, window, length, at, used, resetsAt } of readings) {
-        this.#run("INSERT INTO usage_limit VALUES (?, ?, ?) ON CONFLICT DO UPDATE SET length = coalesce(excluded.length, length)", provider, window, length);
+        if (!found.has(`${provider}/${window}/${length}`)) this.#run("INSERT INTO usage_limit VALUES (?, ?, ?) ON CONFLICT DO UPDATE SET length = coalesce(excluded.length, length)", provider, window, length);
+        found.add(`${provider}/${window}/${length}`);
         if (isKept) this.#run("DELETE FROM reading WHERE provider = ? AND window = ? AND kept = 0 AND at <= ?", provider, window, at);
         else if (this.#get("SELECT 1 FROM reading WHERE provider = ? AND window = ? AND kept = 1 AND at >= ?", provider, window, at) !== undefined) continue;
-        this.#run("INSERT INTO reading VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING", provider, window, at, used, resetsAt, isKept ? 1 : 0);
+        this.revision += this.#run("INSERT INTO reading VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING", provider, window, at, used, resetsAt, isKept ? 1 : 0);
       }
     });
   }
@@ -222,6 +230,7 @@ export class Store {
     this.#run("DELETE FROM interval WHERE start < ?", until);
     const kept = this.#intervals.findIndex(({ start }) => start >= until);
     this.#intervals.splice(0, kept === -1 ? this.#intervals.length : kept);
+    this.revision++;
   }
 
   // How far Xolotl's intervals were read, and since when it has been silent.
@@ -328,10 +337,16 @@ export class Store {
     return this.#all("SELECT id, latest_run AS run FROM thread WHERE workspace = ? AND latest_run_at >= ? AND latest_run IS NOT sessions_read_for ORDER BY latest_run_at DESC", workspace, since) as unknown as { id: string; run: string }[];
   }
 
-  /** Keeps the sessions of a thread's conversations. A session stays with the first thread that had it, so that a child does not take its parent's. */
+  /** Keeps the sessions of a thread's conversations, beside those it had before. A session that a thread shares with its child is the thread's. */
   saveSessions(workspace: string, thread: string, run: string, sessions: readonly string[]): void {
     this.transaction(() => {
-      for (const session of sessions) this.#run("INSERT INTO thread_session VALUES (?, ?, ?) ON CONFLICT DO NOTHING", workspace, session, thread);
+      for (const session of sessions) {
+        this.#run(
+          `INSERT INTO thread_session VALUES (?, ?, ?) ON CONFLICT DO UPDATE SET thread = excluded.thread
+           WHERE excluded.thread = (SELECT parent FROM thread WHERE thread.workspace = thread_session.workspace AND thread.id = thread_session.thread)`,
+          workspace, session, thread,
+        );
+      }
       this.#run("UPDATE thread SET sessions_read_for = ? WHERE workspace = ? AND id = ?", run, workspace, thread);
     });
   }
