@@ -11,6 +11,8 @@ suite("what pays for a charge", () => {
     assert.deepEqual(pay(5, { override: 2, share: 20, ordinary: 18 }), { ...NOTHING, override: 2, share: 2, loan: 1 });
     assert.deepEqual(pay(1, { returning: 2.25, share: 20, ordinary: 17.5 }), { ...NOTHING, returning: 1 });
     assert.deepEqual(pay(1, { release: 2, share: 20, ordinary: 20 }), { ...NOTHING, release: 1 });
+    assert.deepEqual(pay(1, { override: 1, release: 1, returning: 1, share: 20, ordinary: 0 }), { ...NOTHING, override: 1 });
+    assert.deepEqual(pay(1, { release: 1, returning: 1, share: 20, ordinary: 0 }), { ...NOTHING, release: 1 });
   });
 
   test("a share that is used up pays nothing, and one that was lowered below its use pays nothing back", () => {
