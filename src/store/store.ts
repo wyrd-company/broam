@@ -70,6 +70,20 @@ CREATE TABLE IF NOT EXISTS thread (
   PRIMARY KEY (workspace, id)
 ) STRICT;
 CREATE TABLE IF NOT EXISTS thread_session (workspace TEXT NOT NULL, session TEXT NOT NULL, thread TEXT NOT NULL, PRIMARY KEY (workspace, session), FOREIGN KEY (workspace, thread) REFERENCES thread ON DELETE CASCADE) STRICT;
+-- Each change that a person made, once: who made it and when, what it was answered, and what it replaced for as long as it can be undone.
+CREATE TABLE IF NOT EXISTS change (id TEXT PRIMARY KEY, action TEXT NOT NULL, at INTEGER NOT NULL, issuer TEXT NOT NULL, subject TEXT NOT NULL, name TEXT, answer TEXT NOT NULL, replaced TEXT, undone_by TEXT) STRICT;
+CREATE INDEX IF NOT EXISTS change_undoable ON change (at) WHERE replaced IS NOT NULL;
+-- What people set, as JSON: one row for each thing that is changed and undone by itself, with the change that it comes from. What was taken away is NULL.
+CREATE TABLE IF NOT EXISTS setting (name TEXT PRIMARY KEY, value TEXT, change TEXT NOT NULL) STRICT;
+-- What was said of threads themselves, by whom and when. The latest of each part of a label counts. A thread can be labelled before Broam has seen it.
+CREATE TABLE IF NOT EXISTS label (number INTEGER PRIMARY KEY, workspace TEXT NOT NULL, thread TEXT NOT NULL, part TEXT NOT NULL, value TEXT, at INTEGER NOT NULL, by TEXT NOT NULL) STRICT;
+CREATE INDEX IF NOT EXISTS label_of_thread ON label (workspace, thread, part, number);
+-- What each thread was for, wherever that came from, and from which interval on. The first counts for what was before it as well. An empty thread is what a workspace used outside of any. "change" is the one of a person that it follows from.
+CREATE TABLE IF NOT EXISTS label_since (number INTEGER PRIMARY KEY, workspace TEXT NOT NULL, thread TEXT NOT NULL, part TEXT NOT NULL, since INTEGER NOT NULL, value TEXT, change TEXT) STRICT;
+CREATE INDEX IF NOT EXISTS label_since_of_thread ON label_since (workspace, thread, part, number);
+CREATE INDEX IF NOT EXISTS label_since_of_change ON label_since (change) WHERE change IS NOT NULL;
+-- What a person moved: a thread's intervals of one pool from a time until another, and what they are for since.
+CREATE TABLE IF NOT EXISTS relabelled (number INTEGER PRIMARY KEY, workspace TEXT NOT NULL, thread TEXT NOT NULL, pool TEXT NOT NULL, since INTEGER NOT NULL, until INTEGER NOT NULL, part TEXT NOT NULL, value TEXT) STRICT;
 CREATE TABLE IF NOT EXISTS state (name TEXT PRIMARY KEY, value INTEGER) STRICT;
 `;
 
@@ -101,6 +115,8 @@ export interface Thread {
   readonly latestRunAt: Seconds | null;
 }
 
+export type KnownThread = Pick<Thread, "workspace" | "id" | "project" | "title" | "parent"> & { readonly group: string | null };
+
 export interface Project {
   readonly workspace: string;
   readonly id: string;
@@ -127,6 +143,50 @@ export interface Joining {
   readonly token: string;
   /** Its T3 Code session, as its client wrote it. */
   readonly session: string;
+}
+
+/** A person as Kiroshi signed them in. */
+export interface Person {
+  readonly issuer: string;
+  readonly subject: string;
+  readonly name: string | null;
+}
+
+/** A change that a person made. */
+export interface Change {
+  readonly id: string;
+  readonly action: string;
+  readonly at: Seconds;
+  readonly by: Person;
+  readonly answer: Readonly<Record<string, unknown>>;
+  /** What it replaced, or `null` for one that cannot be undone, or no longer. */
+  readonly replaced: readonly Replaced[] | null;
+  readonly undoneBy: string | null;
+}
+
+/** A setting as it was before a change, with the change that it came from. `null` for one that was not there. */
+export interface Replaced {
+  readonly name: string;
+  readonly before: { readonly value: unknown; readonly change: string } | null;
+}
+
+export const LABEL_PARTS = ["owner", "work-type", "operator"] as const;
+export type LabelPart = (typeof LABEL_PARTS)[number];
+
+/** One part of what a thread was for, from an interval on. */
+export interface LabelSince {
+  readonly workspace: string;
+  /** Empty for what a workspace used outside of any thread. */
+  readonly thread: string;
+  readonly part: LabelPart;
+  readonly since: Seconds;
+  readonly value: string | null;
+}
+
+/** One part of what a thread's use of a pool is for between two times, because a person moved it. */
+export interface Relabelled extends LabelSince {
+  readonly pool: string;
+  readonly until: Seconds;
 }
 
 /** An account that Broam measures, and since when. */
@@ -502,10 +562,12 @@ export class Store {
     return this.#all("SELECT * FROM project ORDER BY name, id") as unknown as Project[];
   }
 
-  /** Threads are kept when T3 Code deletes them, because what they used stays charged to them. */
-  saveThreads(threads: readonly Thread[]): void {
-    this.transaction(() => {
+  /** Keeps threads, and says whether one is new or can be for something else now. They stay when T3 Code deletes them, because what they used stays charged to them. */
+  saveThreads(threads: readonly Thread[]): boolean {
+    return this.transaction(() => {
+      let isMoved = false;
       for (const { workspace, id, project, title, parent, group, latestRun, latestRunAt } of threads) {
+        isMoved ||= this.#get("SELECT 1 FROM thread WHERE workspace = ? AND id = ? AND project = ? AND parent IS ? AND thread_group IS ?", workspace, id, project, parent, group?.id ?? null) === undefined;
         if (group !== null) this.#run("INSERT INTO thread_group VALUES (?, ?) ON CONFLICT DO UPDATE SET name = excluded.name", group.id, group.name);
         this.#run(
           `INSERT INTO thread VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL)
@@ -513,11 +575,13 @@ export class Store {
           workspace, id, project, title, parent, group?.id ?? null, latestRun, latestRunAt,
         );
       }
+      return isMoved;
     });
   }
 
-  threads(): Omit<Thread, "group" | "latestRun" | "latestRunAt">[] {
-    return this.#all("SELECT workspace, id, project, title, parent FROM thread") as unknown as Omit<Thread, "group" | "latestRun" | "latestRunAt">[];
+  /** Every thread, with the ID of its group. */
+  threads(): KnownThread[] {
+    return this.#all("SELECT workspace, id, project, title, parent, thread_group AS \"group\" FROM thread") as unknown as KnownThread[];
   }
 
   /** The groups that threads are in. */
@@ -556,5 +620,103 @@ export class Store {
 
   threadSessions(): { readonly workspace: string; readonly session: string; readonly thread: string }[] {
     return this.#all("SELECT * FROM thread_session") as unknown as { workspace: string; session: string; thread: string }[];
+  }
+
+  // What people changed.
+
+  /** Does something, gives what came of it, and leaves everything as it was. */
+  tried<Result>(work: () => Result): Result {
+    if (this.#db.isTransaction) throw new Error("What is only tried cannot be a part of something else.");
+    this.#db.exec("BEGIN IMMEDIATE");
+    try {
+      return work();
+    } finally {
+      this.#db.exec("ROLLBACK");
+    }
+  }
+
+  change(id: string): Change | null {
+    const row = this.#get("SELECT * FROM change WHERE id = ?", id);
+    if (row === undefined) return null;
+    const { action, at, issuer, subject, name, answer, replaced, undone_by: undoneBy } = row;
+    return { id, action, at, by: { issuer, subject, name }, answer: JSON.parse(answer as string), replaced: replaced === null ? null : JSON.parse(replaced as string), undoneBy } as Change;
+  }
+
+  addChange({ id, action, at, by, answer, replaced }: Omit<Change, "undoneBy">): void {
+    this.#run("INSERT INTO change VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL)", id, action, at, by.issuer, by.subject, by.name, JSON.stringify(answer), replaced === null ? null : JSON.stringify(replaced));
+  }
+
+  /** Whether a change of one of these kinds was made and still stands. */
+  hasChange(actions: readonly string[]): boolean {
+    return this.#get("SELECT 1 FROM change WHERE undone_by IS NULL AND action IN (SELECT value FROM json_each(?)) LIMIT 1", JSON.stringify(actions)) !== undefined;
+  }
+
+  /** Everything that is set, by its name, in the order in which it was first set. */
+  settings(): Map<string, unknown> {
+    return new Map(this.#all("SELECT name, value FROM setting WHERE value IS NOT NULL ORDER BY rowid").map(({ name, value }) => [name as string, JSON.parse(value as string) as unknown]));
+  }
+
+  #setting(name: string): Replaced["before"] {
+    const row = this.#get("SELECT value, change FROM setting WHERE name = ?", name);
+    return row === undefined ? null : { value: JSON.parse((row["value"] as string | null) ?? "null") as unknown, change: row["change"] as string };
+  }
+
+  #set(name: string, value: unknown, change: string): void {
+    this.#run("INSERT INTO setting VALUES (?, ?, ?) ON CONFLICT DO UPDATE SET value = excluded.value, change = excluded.change", name, value === null ? null : JSON.stringify(value), change);
+  }
+
+  /** Sets some settings for a change, `null` to take one away, and gives what each was before. */
+  changeSettings(settings: ReadonlyMap<string, unknown>, change: string): Replaced[] {
+    return [...settings].map(([name, value]) => {
+      const before = this.#setting(name);
+      this.#set(name, value, change);
+      return { name, before };
+    });
+  }
+
+  /** Puts back what a change replaced, with what followed from it for the labels, and says whether it did. It changes nothing when something newer had set the same. */
+  putBack({ id, replaced }: Change, by: string): boolean {
+    if (replaced === null || replaced.some(({ name }) => this.#setting(name)?.change !== id)) return false;
+    for (const { name, before } of replaced) {
+      if (before === null) this.#run("DELETE FROM setting WHERE name = ?", name);
+      else this.#set(name, before.value, before.change);
+    }
+    this.#run("DELETE FROM label_since WHERE change = ?", id);
+    this.#run("UPDATE change SET undone_by = ?, replaced = NULL WHERE id = ?", by, id);
+    return true;
+  }
+
+  /** Forgets what the changes from before a time replaced. */
+  forgetReplaced(before: Seconds): void {
+    this.#run("UPDATE change SET replaced = NULL WHERE replaced IS NOT NULL AND at < ?", before);
+  }
+
+  // What threads are for.
+
+  /** Says a part of a label of a thread itself. `by` is the person, or the workspace whose token was used. */
+  addLabel(workspace: string, thread: string, part: LabelPart, value: string | null, at: Seconds, by: Person | { readonly workspace: string }): void {
+    this.#run("INSERT INTO label (workspace, thread, part, value, at, by) VALUES (?, ?, ?, ?, ?, ?)", workspace, thread, part, value, at, JSON.stringify(by));
+  }
+
+  /** What was last said of each thread itself. */
+  labels(): Omit<LabelSince, "since">[] {
+    return this.#all("SELECT workspace, thread, part, value FROM label WHERE number IN (SELECT max(number) FROM label GROUP BY workspace, thread, part) AND value IS NOT NULL") as unknown as Omit<LabelSince, "since">[];
+  }
+
+  addLabelSince({ workspace, thread, part, since, value }: LabelSince, change: string | null): void {
+    this.#run("INSERT INTO label_since (workspace, thread, part, since, value, change) VALUES (?, ?, ?, ?, ?, ?)", workspace, thread, part, since, value, change);
+  }
+
+  /** What every thread was for since when, in the order of time. */
+  labelsSince(): LabelSince[] {
+    return this.#all("SELECT workspace, thread, part, since, value FROM label_since ORDER BY number") as unknown as LabelSince[];
+  }
+
+  relabel({ workspace, thread, pool, since, until, part, value }: Relabelled): void {
+    this.#run("INSERT INTO relabelled (workspace, thread, pool, since, until, part, value) VALUES (?, ?, ?, ?, ?, ?, ?)", workspace, thread, pool, since, until, part, value);
+  }
+
+  relabelled(): Relabelled[] {
+    return this.#all("SELECT workspace, thread, pool, since, until, part, value FROM relabelled ORDER BY number") as unknown as Relabelled[];
   }
 }
