@@ -65,6 +65,8 @@ export const latestExecuted = (runs: readonly StandInRun[]): StandInRun | undefi
 };
 
 interface Shown {
+  readonly id: string;
+  readonly activeRunId: string | null;
   readonly latestRunId: string | null;
   readonly status: string;
 }
@@ -114,11 +116,15 @@ export class T3CodeStandIn {
   delay = 0;
   /** How long each question for a thread is on its way, and then its answer, which says what was so in between. */
   readTakes: () => readonly [number, number] = () => [this.delay, 0];
+  /** Is told of each question for a thread once its answer is made, and keeps that for as long as what it gives. */
+  onRead: (thread: string) => Promise<void> | undefined = () => undefined;
   /** How long it takes until a change of its list arrives. A later one never comes first. */
   listTakes: () => number = () => 0;
   readonly #onTheWay: { readonly at: number; readonly send: () => void }[] = [];
   /** The runs that its list has shown to somebody once they were over, each with when. */
   readonly toldOf = new Map<string, number>();
+  /** The run that its list named last to somebody for each thread, and since when. */
+  readonly named = new Map<string, { readonly run: string; readonly at: number }>();
   /** How often it was asked to read its limits again. */
   limitsAsked = 0;
   limits: StandInLimits | undefined;
@@ -239,6 +245,7 @@ export class T3CodeStandIn {
     if (bounded !== undefined) {
       const answer = { snapshotSequence: this.#sequence, projection: this.#projection(thread), historyCursor: null, hasMoreHistory: false, latestLocalTurnOrdinal: null };
       if (after > 0) await sleep(after);
+      await this.onRead(thread.id);
       return send(200, answer);
     }
     this.detailsRead.push(thread.id);
@@ -254,7 +261,11 @@ export class T3CodeStandIn {
       const chunk = (value: unknown): void => {
         if (client.readyState !== client.OPEN) return;
         const { snapshot, thread } = value as { readonly snapshot?: { readonly threads: readonly Shown[] }; readonly thread?: Shown };
-        for (const { latestRunId, status } of snapshot?.threads ?? (thread === undefined ? [] : [thread])) if (latestRunId !== null && status !== "running" && status !== "queued" && !this.toldOf.has(latestRunId)) this.toldOf.set(latestRunId, Date.now());
+        for (const { id: of, activeRunId, latestRunId, status } of snapshot?.threads ?? (thread === undefined ? [] : [thread])) {
+          const run = activeRunId ?? latestRunId;
+          if (run !== null && this.named.get(of)?.run !== run) this.named.set(of, { run, at: Date.now() });
+          if (latestRunId !== null && status !== "running" && status !== "queued" && !this.toldOf.has(latestRunId)) this.toldOf.set(latestRunId, Date.now());
+        }
         send({ _tag: "Chunk", requestId: id, values: [value] });
       };
       if (tag === "orchestration.subscribeShell") {
