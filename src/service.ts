@@ -175,7 +175,7 @@ export class Service {
     const joined = this.#store.workspaces();
     this.#log.plain("Workspaces", joined.length === 0 ? `none has joined. In each one, run:\n${SETUP} <Broam's address>` : joined.map(({ name }) => name).join(", "));
     this.#log.plain("Events", this.#configuration.nats === undefined ? "off, because nats is not set" : "this version of Broam publishes none yet");
-    if (this.#runs) this.#loops = Promise.all([this.#askKiroshi(), this.#askXolotl(), this.#repeat(EVERY, () => this.#workspaces.look()), this.#renew()]);
+    if (this.#runs) this.#loops = Promise.all([this.#askKiroshi(), this.#askXolotl(), this.#repeat(EVERY, async () => void this.#workspaces.look()), this.#renew()]);
   }
 
   async stop(): Promise<void> {
