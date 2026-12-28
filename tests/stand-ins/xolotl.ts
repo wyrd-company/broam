@@ -59,7 +59,7 @@ export class XolotlStandIn {
       if (request.method === "POST") return void this.holds.serve(request, response);
       if (this.isSilent) return void request.socket.destroy();
       const url = new URL(request.url ?? "/", "http://xolotl");
-      if (request.method === "PUT" && url.pathname === "/admin/holds" && request.headers.authorization === `Bearer ${this.key}`) return void json(request).then((body) => this.holds.put(body, Number(url.searchParams.get("refusals_after")), response));
+      if (request.method === "PUT" && url.pathname === "/admin/holds" && request.headers.authorization === `Bearer ${this.key}`) return void json(request).then((body) => this.holds.put(body, response));
       this.#answer(url, request.headers.authorization, response);
     });
   }

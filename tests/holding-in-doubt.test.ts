@@ -4,6 +4,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { suite, test } from "node:test";
 
 import { Holding } from "./holding.ts";
+import { PROVIDERS_OWN } from "./stand-ins/desk.ts";
 import { until } from "./until.ts";
 
 const AGENTS = ["claude-code", "codex", "antigravity"] as const;
@@ -192,13 +193,12 @@ suite("when Broam cannot tell, a turn goes ahead", { concurrency: 6 }, () => {
       await broam.isHeld("queue", false);
     }));
 
-    test(`a refusal that Xolotl reports late says nothing of a run of ${agent} that began after it`, Holding.with(async (broam, desk) => {
-      const { holds } = broam.serving.xolotl;
+    test(`a run of ${agent} that met its provider's limit behind one that was refused is left alone, however late T3 Code tells of both`, Holding.with(async (broam, desk) => {
       await broam.close();
       desk.open("after", agent);
       const held = desk.send("after");
       desk.send("after", { isLimited: true });
-      holds.recordsAfter = 1500;
+      broam.serving.box.listTakes = () => 1500;
       await desk.over("after", held);
       await broam.isHeld("after");
       await broam.open();
@@ -209,13 +209,27 @@ suite("when Broam cannot tell, a turn goes ahead", { concurrency: 6 }, () => {
     }));
   }
 
-  test("a turn that is let through in doubt while its conversation is still on hold is Broam's refusal, also without a record of it", Holding.with(async (broam, desk) => {
+  test("a continuation that Codex begins without its hook and that is refused goes on, however late T3 Code tells of it", Holding.with(async (broam, desk) => {
     const { box, xolotl } = broam.serving;
+    await broam.close();
+    desk.open("retry", "codex");
+    await desk.over("retry", desk.send("retry"));
+    await broam.isHeld("retry");
+    box.listTakes = () => 1500;
+    const retry = desk.resume("retry");
+    assert.equal((await desk.over("retry", retry)).failure?.class, "usage_limit");
+    await broam.open();
+    await until(() => xolotl.holds.held.length === 0);
+    await until(() => desk.story("retry").join() === "refused,refused,completed", 10_000);
+    assert.deepEqual([...desk.commands.keys()], [`broam:resume:${retry}`]);
+  }));
+
+  test("a turn that is let through in doubt while its conversation is still on hold is Broam's refusal", Holding.with(async (broam, desk) => {
+    const { box } = broam.serving;
     await broam.close();
     desk.open("doubt", "claude-code");
     await desk.over("doubt", desk.send("doubt"));
     await broam.isHeld("doubt");
-    xolotl.holds.recordsRefusals = false;
     box.delay = 2300;
     const run = desk.send("doubt");
     assert.equal((await desk.over("doubt", run)).failure?.class, "usage_limit");
@@ -312,9 +326,24 @@ suite("when Broam cannot tell, a turn goes ahead", { concurrency: 6 }, () => {
     assert.deepEqual(await broam.heldNames(), []);
   }));
 
-  test("Broam knows its own refusal when Xolotl could not record it, and leaves the provider's alone", Holding.with(async (broam, desk) => {
-    const { xolotl } = broam.serving;
-    xolotl.holds.recordsRefusals = false;
+  test("a limit of the provider's own is tried once more where a hold can have been the reason, and then left alone", Holding.with(async (broam, desk) => {
+    const { holds } = broam.serving.xolotl;
+    await broam.close();
+    for (const agent of GATED) desk.limited.add(agent);
+    // The hold comes when the hook has let the turn go, which meets its provider before that.
+    holds.takes = () => [1600, 0];
+    const runs = GATED.map((agent) => (desk.open(agent, agent), desk.send(agent)));
+    for (const [index, agent] of GATED.entries()) assert.equal((await desk.over(agent, runs[index]!)).failure?.message, PROVIDERS_OWN);
+    for (const agent of GATED) await broam.isHeld(agent);
+    holds.takes = () => [0, 0];
+    await broam.open();
+    for (const agent of GATED) await until(() => desk.story(agent).length === 2);
+    await sleep(7000);
+    assert.deepEqual(GATED.map((agent) => desk.story(agent).join()), GATED.map(() => "refused,refused"));
+    assert.deepEqual([[...desk.commands.keys()].sort(), await broam.heldNames()], [runs.map((run) => `broam:resume:${run}`).sort(), []]);
+  }));
+
+  test("Broam knows its own refusal, and leaves the provider's alone", Holding.with(async (broam, desk) => {
     for (const agent of GATED) desk.open(agent, agent);
     for (const agent of GATED) await desk.over(agent, desk.send(agent));
     desk.open("limited", "codex");

@@ -4,7 +4,7 @@ import { z } from "zod";
 import type { KnownProvider } from "../interface/http-api.generated.ts";
 import type { Interval, Seconds } from "../pools/types.ts";
 import type { HeldReset, LimitReading, Used } from "../store/store.ts";
-import type { Hold, Refusal } from "../turns/types.ts";
+import type { Hold } from "../turns/types.ts";
 import { below, whyNoAnswer } from "./reach.ts";
 
 const Window = z.object({ name: z.string(), used_percent: z.number(), resets_at: z.int().nullable(), window_secs: z.int().nullable(), fetched_at: z.int() });
@@ -34,10 +34,9 @@ const IntervalPage = z.object({
   ),
 });
 const Accounts = z.array(Account.extend({ held_resets: z.array(z.object({ expires_at: z.int().nullable(), count: z.int() })).nullable() }));
-const HoldsAnswer = z.object({
-  holds: z.array(z.object({ id: z.string(), status: z.enum(["held", "busy", "late"]) })),
-  refusals: z.array(z.object({ id: z.int(), hold_id: z.string(), refused_at_ms: z.int() })),
-});
+const HoldsAnswer = z.object({ holds: z.array(z.object({ id: z.string(), status: z.enum(["held", "busy", "late"]) })) });
+/** Xolotl also lists the requests that it refused after one of them. Broam does not need them, and none comes after this one. */
+const NO_REFUSALS = Number.MAX_SAFE_INTEGER;
 const KeyLookup = z.object({ client_id: z.string().nullable() });
 const Failure = z.object({ error: z.object({ message: z.string() }) });
 
@@ -112,17 +111,14 @@ export class Xolotl {
     return accounts.flatMap((account) => accountOf(account).map((own) => ({ ...own, heldResets: account.held_resets?.map(({ expires_at: expiresAt, count }) => ({ expiresAt, count })) ?? null })));
   }
 
-  /** Puts exactly these conversations on hold and ends every other hold. Gives what became of each, by its ID, and what was refused since the last refusal that is known. */
-  async hold(holds: readonly Hold[], after: number): Promise<{ readonly settled: ReadonlyMap<string, HoldStatus>; readonly refusals: readonly Refusal[] }> {
+  /** Puts exactly these conversations on hold and ends every other hold. Gives what became of each, by its ID. */
+  async hold(holds: readonly Hold[]): Promise<ReadonlyMap<string, HoldStatus>> {
     // A conversation is one of a client key, and which of its workspace's keys it has is not known before its first request.
     const all = holds.flatMap((hold) => hold.clients.map((client, index) => ({ hold, sent: { id: `${hold.id}:${index}`, client_id: client, session_key: hold.session, reason: hold.reason, reopens_at: hold.reopensAt, quiet_since_ms: hold.quietSince, wait_until_ms: hold.waitsUntil } })));
-    const { holds: became, refusals } = await this.#ask(`/admin/holds?refusals_after=${after}`, HoldsAnswer, { method: "PUT", body: JSON.stringify({ holds: all.map(({ sent }) => sent) }), timeout: HOLD_TIMEOUT });
+    const { holds: became } = await this.#ask(`/admin/holds?refusals_after=${NO_REFUSALS}`, HoldsAnswer, { method: "PUT", body: JSON.stringify({ holds: all.map(({ sent }) => sent) }), timeout: HOLD_TIMEOUT });
     const statuses = new Map(became.map(({ id, status }) => [id, status]));
     const settled = Map.groupBy(all, ({ hold }) => hold.id);
-    return {
-      settled: new Map([...settled].map(([id, own]) => [id, STRONGEST.find((status) => own.some(({ sent }) => (statuses.get(sent.id) ?? "late") === status))!])),
-      refusals: refusals.map(({ id, hold_id: hold, refused_at_ms: at }) => ({ id, hold: hold.slice(0, hold.lastIndexOf(":")), at })),
-    };
+    return new Map([...settled].map(([id, own]) => [id, STRONGEST.find((status) => own.some(({ sent }) => (statuses.get(sent.id) ?? "late") === status))!]));
   }
 
   /** What Xolotl calls the client key with a SHA-256, or `null` when it has none. */

@@ -42,6 +42,8 @@ export interface ThreadSeen extends Omit<Thread, "latestRun" | "latestRunAt"> {
   readonly active: string | null;
   /** The latest one that T3 Code shows. It is `null` when that one waits in the queue, because then another one is about to begin. */
   readonly latest: Run | null;
+  /** Whether messages wait in the queue of an idle thread, as they do behind a limit or when T3 Code holds them. It says nothing while a run is in progress. */
+  readonly isQueueWaiting: boolean;
   /** Whether it was archived or deleted. */
   readonly isGone: boolean;
 }
@@ -69,6 +71,8 @@ export interface ThreadRead {
   readonly present: RunRead | null;
   /** The latest run that is over. T3 Code continues this one, and no message that waits in the queue changes that. */
   readonly last: RunRead | null;
+  /** The runs that ended on a usage limit, in the order in which they began. */
+  readonly limited: readonly RunRead[];
   /** Whether T3 Code holds messages in the queue until somebody lets them follow. */
   readonly isQueueHeld: boolean;
   /** The conversations that its coding agents have or had, and whether the thread's own runs use them or a subagent. */
@@ -95,6 +99,8 @@ export interface Decided {
   readonly at: Seconds;
   /** Why it was admitted although something blocked it, or although nobody could tell. For a refusal of Antigravity, what it was told. `null` otherwise. */
   readonly why: string | null;
+  /** Since when its conversation was off hold as it was let through, as far as Broam knew. `null` when nobody could tell. */
+  readonly clearSince: Milliseconds | null;
 }
 
 /** Why a thread waits, since when and until when. */
@@ -122,8 +128,6 @@ export interface Hold {
   readonly id: string;
   readonly workspace: string;
   readonly thread: string;
-  /** The run that it was asked for last, and when that began. `null` for an idle conversation, and for a turn whose run is not there yet. */
-  readonly run: { readonly id: string; readonly began: Milliseconds } | null;
   readonly agent: CodingAgent;
   /** The name by which Xolotl knows the conversation. */
   readonly session: string;
@@ -133,21 +137,12 @@ export interface Hold {
   readonly model: string | null;
   readonly reason: string;
   readonly reopensAt: Seconds;
-  /** Every reopening time that it told so far. */
-  readonly told: readonly Seconds[];
   /** Since when Broam believes that the conversation is quiet. A request that ended later has begun a turn. */
   readonly quietSince: Milliseconds | null;
   /** When the hook that asked for it stops waiting. */
   readonly waitsUntil: Milliseconds | null;
+  /** When it was asked for first. Nothing was refused because of it before that. */
   readonly askedAt: Milliseconds;
   /** Whether Xolotl has taken it up. */
   readonly isUp: boolean;
-}
-
-/** A request that Xolotl refused because of a hold. */
-export interface Refusal {
-  readonly id: number;
-  /** The ID of the hold. */
-  readonly hold: string;
-  readonly at: Milliseconds;
 }
