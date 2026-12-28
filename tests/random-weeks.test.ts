@@ -153,7 +153,7 @@ for (const seed of [8, 13]) {
     const { budgets, labels, pools, standings, changes } = wired(store, asXolotl(weeks(random), () => now), () => now);
     store.join({ workspace: "box", name: "build-box", address: "http://box", clients: ["agents/box"], token: "t", session: "{}" }, now);
     store.saveThreads(THREADS.map((thread) => ({ ...thread, workspace: "box", title: thread.id, group: null, latestRun: "run", latestRunAt: now })));
-    for (const { id } of THREADS) store.saveSessions("box", id, "run", [id]);
+    for (const { id } of THREADS) store.saveSessions("box", id, "run", [id], now);
     labels.follow();
 
     const count = new Count();

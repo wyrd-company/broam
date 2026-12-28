@@ -80,7 +80,7 @@ for (const seed of [1, 2]) {
         "a conversation turns out to be a thread's": () => {
           const [workspace, thread] = [oneOf(joined()), oneOf(THREADS)];
           if (!broam.store.threads().some((one) => one.workspace === workspace && one.id === thread)) throw new Refused("not-found", "it is not there");
-          broam.store.saveSessions(workspace!, thread, "run", [oneOf([thread, "terminal"])]);
+          broam.store.saveSessions(workspace!, thread, "run", [oneOf([thread, "terminal"])], now);
         },
         "a workspace joins, or joins again with other keys": () => {
           const [workspace, clients] = [oneOf(WORKSPACES), ["agents/one", "agents/two"].filter(() => random() < 0.6)];

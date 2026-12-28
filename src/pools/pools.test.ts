@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { after, suite, test } from "node:test";
 
-import { asXolotl, charged, close, running, stateOf, total } from "../../tests/running.ts";
+import { asXolotl, charged, close, running, stateOf, total, workedOut } from "../../tests/running.ts";
 import { XolotlStandIn } from "../../tests/stand-ins/xolotl.ts";
 import { MONDAY, told, used, type Told } from "../../tests/told.ts";
 import type { AccountsThere } from "../sources/t3code.ts";
@@ -99,7 +99,7 @@ suite("reading Xolotl", () => {
       if (minute < 20 || minute >= 80) await stopped.look();
       if (minute === 79) assert.notDeepEqual(stateOf(stopped), stateOf(ran), "the stop has to be seen while it lasts");
     }
-    assert.deepEqual(stopped.pools.latest, ran.pools.latest);
+    assert.deepEqual(workedOut(stopped), workedOut(ran));
     const state = stateOf(ran);
     assert.equal(state.used, 8);
     close(total(state.present!) + state.notDivided, 8);
@@ -436,10 +436,12 @@ suite("a pass", () => {
     for (const [index, { start, end, divided }] of all.toReversed().entries()) assert.deepEqual([start, end, divided], [MONDAY + index * WEEK, MONDAY + (index + 1) * WEEK, 84]);
     assert.ok(stateOf(broam).present!.workPerPercent! > 9);
     broam.pools.pass();
-    const before = { settled: broam.store.periodsOf(CLAUDE), latest: broam.pools.latest };
+    const before = { settled: broam.store.periodsOf(CLAUDE), latest: workedOut(broam) };
+    const present = stateOf(broam).present!.start;
+    assert.deepEqual(before.latest.pools[0]!.before.map((week) => [week.end, week.works.every(({ interval }) => interval < week.end && interval >= week.end - WEEK)]), [present - 2 * WEEK, present - WEEK, present].map((end) => [end, true]), "three weeks, each with its own work");
     broam.pools.pass();
     broam.pools.pass();
-    assert.deepEqual({ settled: broam.store.periodsOf(CLAUDE), latest: broam.pools.latest }, before);
+    assert.deepEqual({ settled: broam.store.periodsOf(CLAUDE), latest: workedOut(broam) }, before);
   });
 
   test("settles a period by what is still there after a stop, and not by a reading that came between two intervals", async () => {
@@ -457,7 +459,7 @@ suite("a pass", () => {
     now = MONDAY + DAY + 11 * MINUTE;
     await Promise.all([there.look(), away.look()]);
     assert.equal(there.store.periodsOf(CLAUDE)[0]!.end, MONDAY + DAY + 4 * MINUTE);
-    assert.deepEqual([there.store.periodsOf(CLAUDE), there.pools.latest], [away.store.periodsOf(CLAUDE), away.pools.latest]);
+    assert.deepEqual([there.store.periodsOf(CLAUDE), workedOut(there)], [away.store.periodsOf(CLAUDE), workedOut(away)]);
   });
 
   test("settles a period only once a reading has shown where the next one began, or after a day without one", async () => {
@@ -472,13 +474,17 @@ suite("a pass", () => {
       now = reset + 8 * MINUTE;
       await steady.look();
       assert.deepEqual([steady.store.periodsOf(CLAUDE), stateOf(steady).present!.start], [[], reset], "it is over and not settled yet");
+      const works = (): unknown => workedOut(steady).pools[0]!.before.map(({ works: all }) => all.map(({ session, work }) => [session, work]));
+      const open = works();
+      assert.deepEqual([workedOut(steady).pools[0]!.before.map((week) => week.end), open], [[reset], [[["a", 288]]]], "what was done in it counts all the same");
       now = reset + DAY + 8 * MINUTE;
       await steady.look();
       assert.equal(steady.store.periodsOf(CLAUDE).length, 1);
+      if (end === reset) assert.deepEqual(works(), open);
       for (; now < MONDAY + 4 * DAY; now += HOUR) await steady.look();
       await Promise.all([steady.look(), away.look()]);
       assert.deepEqual(steady.store.periodsOf(CLAUDE).map((one) => one.end), [end]);
-      assert.deepEqual([away.store.periodsOf(CLAUDE), away.pools.latest], [steady.store.periodsOf(CLAUDE), steady.pools.latest]);
+      assert.deepEqual([away.store.periodsOf(CLAUDE), workedOut(away)], [steady.store.periodsOf(CLAUDE), workedOut(steady)]);
     }
   });
 
@@ -527,7 +533,7 @@ suite("a pass", () => {
 test("a week is known to have ended as soon as a reading is there that says so, and one that nobody uses never ends", () => {
   let now = MONDAY + DAY;
   const { pools, store } = running({ accounts: async () => [], intervals: async (since) => ({ next: since, intervals: [] }) }, () => now);
-  const say = (provider: "claude" | "codex", percent: number, resetsAt: Seconds): void => store.recordReadings([{ provider, account: `${provider}-1`, window: "7d", length: WEEK, at: now, used: percent, resetsAt }], false);
+  const say = (provider: "claude" | "codex", percent: number, resetsAt: Seconds): void => store.recordReadings([{ provider, account: `${provider}-1`, window: "7d", length: WEEK, at: now, used: percent, resetsAt }], false, now);
   say("claude", 40, MONDAY + WEEK);
   // While nobody has used it, each reading names a reset a week ahead.
   for (let minute = 0; minute < 30; minute++, now += MINUTE) say("codex", 0, now + WEEK);

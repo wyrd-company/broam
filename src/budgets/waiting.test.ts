@@ -3,8 +3,9 @@ import { test } from "node:test";
 
 import { MONDAY } from "../../tests/told.ts";
 import { DAY, HOUR, WEEK, type Seconds } from "../pools/types.ts";
-import { Store, type ThreadWork } from "../store/store.ts";
-import { expectedKey, expectedOf, medianWork, workedBefore } from "./waiting.ts";
+import type { MeasuredPeriod } from "../pools/measure.ts";
+import type { WhoseOf } from "../pools/pools.ts";
+import { expectedIn, expectedKey, expectedOf, medianWork, type PastWeek, type ThreadWork } from "./waiting.ts";
 
 const OPUS = "claude-opus-5-6";
 const worked = (thread: string, work: number, rest: Partial<ThreadWork> = {}): ThreadWork => ({ type: "review", model: OPUS, workspace: "box", thread, work, latest: MONDAY - 2 * DAY, ...rest });
@@ -23,36 +24,14 @@ test("a run is expected to use what the finished threads of its kind did in the 
   assert.notEqual(expectedKey(null, null), expectedKey("null", null));
 });
 
-test("what threads did in the settled weeks is found by what it was for then, of the last weeks and with a known price", () => {
-  const store = new Store(null);
-  store.join({ workspace: "box", name: "box", address: "", clients: ["key"], token: "t", session: "{}" }, 0);
-  store.saveThreads([{ workspace: "box", id: "one", project: "p", title: "", parent: null, group: null, latestRun: null, latestRunAt: null }]);
-  store.saveSessions("box", "one", "run", ["s1", "s2"]);
-  const limit = { provider: "claude", account: "claude-1", window: "7d", length: WEEK } as const;
-  const settle = (end: Seconds, workPerPercent: number | null, account = "claude-1"): void => {
-    const charge = (session: string, work: number) => ({ interval: end - HOUR, workspace: "box", client: "key", session, model: OPUS, work, percent: work });
-    store.settle({ ...limit, account }, { isConfirmed: true, next: null, learned: null, period: { start: end - WEEK, end, resetsAt: end, from: end - WEEK, to: end, divided: 5, before: 0, outside: 0, workPerPercent, charges: [charge("s1", 2), charge("s2", 3), charge("nobody", 50)] } }, () => ({ owner: null, "work-type": "review", operator: null }));
-  };
-  settle(MONDAY - 5 * WEEK, 1);
-  settle(MONDAY - WEEK, 1);
-  settle(MONDAY - 2 * WEEK, null);
-  settle(MONDAY - 3 * WEEK, 1, "claude-2");
-  assert.deepEqual(store.workOfThreads(limit, MONDAY - 4 * WEEK), [{ type: "review", model: OPUS, workspace: "box", thread: "one", work: 10, latest: MONDAY - WEEK - HOUR }]);
-});
-
-test("what the settled weeks say is read once for each week, and again when the one before is settled during it", () => {
-  const limit = { provider: "claude", account: "claude-1", window: "7d", length: WEEK } as const;
-  const asked: Seconds[] = [];
-  let settled = MONDAY - WEEK;
-  const before = workedBefore({
-    settledUntil: () => ({ beginning: { at: settled, readFrom: settled, ended: { resetsAt: settled, used: 0 } }, learned: null }),
-    workOfThreads: (_limit, since) => (asked.push(since), []),
-  });
-  before(limit, MONDAY);
-  before(limit, MONDAY);
-  settled = MONDAY;
-  before(limit, MONDAY);
-  before(limit, MONDAY + WEEK);
-  // Three settled weeks and the present one.
-  assert.deepEqual(asked, [MONDAY - 3 * WEEK, MONDAY - 3 * WEEK, MONDAY - 2 * WEEK]);
+test("the weeks before count for three weeks, whoever settled them, by the threads that are known", () => {
+  const work = (session: string, percent: number): PastWeek["works"][number] => ({ interval: MONDAY - 2 * DAY, workspace: "box", session, model: OPUS, work: percent, "work-type": "review" });
+  const week: MeasuredPeriod = { start: MONDAY, end: null, resetsAt: MONDAY + WEEK, from: MONDAY, to: MONDAY + 2 * DAY, divided: 1, before: 0, outside: 0, workPerPercent: 2, charges: [{ interval: MONDAY, workspace: "box", client: null, session: "f", model: OPUS, work: 8, percent: 4 }] };
+  const says = (end: Seconds, whoseOf: WhoseOf = ({ session }) => ({ workspace: "box", thread: session })): number => expectedOf(expectedIn(week, [{ end, works: ["a", "b", "c", "d"].map((session, index) => work(session, index + 1)) }], whoseOf, () => "review"), "review", OPUS);
+  assert.equal(says(MONDAY), 1.5, "the one in the middle did 3 dollars, which are 1.5 percent now");
+  assert.equal(says(MONDAY - 3 * WEEK + 1), 1.5);
+  assert.equal(says(MONDAY - 3 * WEEK), 0.5);
+  assert.equal(says(MONDAY + 3 * DAY), 0.5, "it is not over yet");
+  assert.equal(says(MONDAY, ({ session }) => ({ workspace: "box", thread: session === "a" ? null : session })), 0.5, "nobody knows whose one of them was");
+  assert.equal(says(MONDAY, () => ({ workspace: "box", thread: "one" })), 0.5, "all of them are one thread's");
 });

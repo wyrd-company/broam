@@ -6,7 +6,7 @@ import type { Borrower } from "../decisions/borrowers.ts";
 import type { BudgetId, KnownProvider, PoolId } from "../interface/http-api.generated.ts";
 import { summed, type Charge, type EndedPeriod, type Learned, type MeasuredPeriod } from "../pools/measure.ts";
 import type { Beginning } from "../pools/periods.ts";
-import { DAY, HOUR, type Interval, type Limit, type Reading, type Seconds, type Usage, type UsageIn } from "../pools/types.ts";
+import { DAY, endOf, HOUR, INTERVAL, type Interval, type Limit, type Reading, type Seconds, type Usage, type UsageIn } from "../pools/types.ts";
 import { Database, type Access, type Row } from "./database.ts";
 
 const SCHEMA = `
@@ -24,18 +24,21 @@ CREATE TABLE IF NOT EXISTS measured_model (hour INTEGER NOT NULL, provider TEXT 
 CREATE TABLE IF NOT EXISTS measured_session (workspace TEXT NOT NULL, client TEXT NOT NULL, session TEXT NOT NULL, latest INTEGER NOT NULL, PRIMARY KEY (workspace, client, session)) STRICT, WITHOUT ROWID;
 -- The account of each provider that Broam measures, and since when. Limits and readings are kept of these alone.
 CREATE TABLE IF NOT EXISTS account (provider TEXT PRIMARY KEY, id TEXT NOT NULL, since INTEGER NOT NULL) STRICT;
--- The accounts from which a workspace uses a provider that Xolotl holds no account of, as its T3 Code server last said.
-CREATE TABLE IF NOT EXISTS workspace_account (workspace TEXT NOT NULL REFERENCES workspace ON DELETE CASCADE, provider TEXT NOT NULL, account TEXT NOT NULL, PRIMARY KEY (workspace, provider, account)) STRICT, WITHOUT ROWID;
+-- The accounts from which a workspace uses a provider that Xolotl holds no account of, as its T3 Code server said, and from when until when it did.
+CREATE TABLE IF NOT EXISTS workspace_account (workspace TEXT NOT NULL REFERENCES workspace ON DELETE CASCADE, provider TEXT NOT NULL, account TEXT NOT NULL, since INTEGER NOT NULL, until INTEGER) STRICT;
+CREATE INDEX IF NOT EXISTS account_of_workspace ON workspace_account (workspace, provider);
 CREATE TABLE IF NOT EXISTS usage_limit (
   provider TEXT NOT NULL, account TEXT NOT NULL, window TEXT NOT NULL, length INTEGER,
   -- Where the last settled period left off, as JSON: {at, readFrom, ended: {resetsAt, used}}, and what was learned until then: {since, stretches: [number], low: [{since, to, figure}]}.
   beginning TEXT, learned TEXT,
+  -- When a reading that is kept first showed it with its length, and until when its intervals were gone through, each once.
+  known INTEGER, reached INTEGER,
   PRIMARY KEY (provider, account, window)
 ) STRICT;
--- A reading that is not "kept" was taken since the last interval. The one that comes with the next interval takes its place.
+-- A reading that is not "kept" was taken since the last interval. The one that comes with the next interval takes its place. "known" is when Broam could have it first: before the end of the interval that it came with, or when a T3 Code server said it.
 CREATE TABLE IF NOT EXISTS reading (
   provider TEXT NOT NULL, account TEXT NOT NULL, window TEXT NOT NULL, at INTEGER NOT NULL,
-  used REAL NOT NULL, resets_at INTEGER, kept INTEGER NOT NULL,
+  used REAL NOT NULL, resets_at INTEGER, kept INTEGER NOT NULL, known INTEGER NOT NULL,
   PRIMARY KEY (provider, account, window, at)
 ) STRICT, WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS reading_not_kept ON reading (provider, account, window, at) WHERE kept = 0;
@@ -86,7 +89,8 @@ CREATE TABLE IF NOT EXISTS thread (
   latest_run TEXT, latest_run_at INTEGER, sessions_read_for TEXT,
   PRIMARY KEY (workspace, id)
 ) STRICT;
-CREATE TABLE IF NOT EXISTS thread_session (workspace TEXT NOT NULL, session TEXT NOT NULL, thread TEXT NOT NULL, PRIMARY KEY (workspace, session), FOREIGN KEY (workspace, thread) REFERENCES thread ON DELETE CASCADE) STRICT;
+-- Whose each conversation is, and since when that is known. The last that is known of one counts.
+CREATE TABLE IF NOT EXISTS thread_session (workspace TEXT NOT NULL, session TEXT NOT NULL, thread TEXT NOT NULL, since INTEGER NOT NULL, PRIMARY KEY (workspace, session, thread), FOREIGN KEY (workspace, thread) REFERENCES thread ON DELETE CASCADE) STRICT;
 -- Each change that a person made, once: who made it and when, whether it set a limit, what it was answered, and what it replaced for as long as it can be undone.
 CREATE TABLE IF NOT EXISTS change (id TEXT PRIMARY KEY, action TEXT NOT NULL, at INTEGER NOT NULL, issuer TEXT NOT NULL, subject TEXT NOT NULL, name TEXT, sets_limit INTEGER NOT NULL, answer TEXT NOT NULL, replaced TEXT, undone_by TEXT) STRICT;
 CREATE INDEX IF NOT EXISTS change_undoable ON change (at) WHERE replaced IS NOT NULL;
@@ -235,15 +239,12 @@ export interface Counted {
   /** Who lent what that had grown by since the interval before. */
   readonly lent: ReadonlyMap<BudgetId, number>;
 }
-/** What a thread worked with one model for one type of work, in US dollars at list price. */
-export interface ThreadWork {
-  readonly type: string | null;
-  readonly model: string | null;
+/** Whose a conversation is, and since when that is known. */
+export interface KnownSession {
   readonly workspace: string;
+  readonly session: string;
   readonly thread: string;
-  readonly work: number;
-  /** The last interval in which it did. */
-  readonly latest: Seconds;
+  readonly since: Seconds;
 }
 /** What the allowance of a budget that had lent paid of one charge. */
 export interface PaidBack extends Pick<Charge, "interval" | "client" | "session" | "model"> {
@@ -287,11 +288,6 @@ export class Store {
     return this.#db.transaction(work);
   }
 
-  /** Whether something is under way that can still be taken back. */
-  get isTransaction(): boolean {
-    return this.#db.isTransaction;
-  }
-
   // What was measured. Nothing of it is kept in memory here, so that what a caller reads is what was committed.
 
   /** Keeps a closed interval. One that is there already changes nothing. */
@@ -303,7 +299,7 @@ export class Store {
       for (const one of usage) {
         const { client, provider, session, model } = one;
         const workspace = client === null ? null : owners.getOrInsertComputed(client, () => this.#ownerAt(client, start));
-        const account = one.account ?? (workspace === null ? "" : accounts.getOrInsertComputed(`${workspace}/${provider}`, () => this.#accountFrom(workspace, provider)));
+        const account = one.account ?? (workspace === null ? "" : accounts.getOrInsertComputed(`${workspace}/${provider}`, () => this.#accountFrom(workspace, provider, start)));
         this.#run("INSERT INTO usage VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", start, provider, account, workspace, client, session, model, one.requests, one.tokens, one.price, one.unpricedTokens);
         if (model !== null) this.#run("INSERT INTO measured_model VALUES (?, ?, ?, ?, ?) ON CONFLICT DO UPDATE SET requests = requests + excluded.requests, unpriced_tokens = unpriced_tokens + excluded.unpriced_tokens", start - (start % HOUR), provider, model, one.requests, one.unpricedTokens);
         if (client !== null && session !== null) this.#run("INSERT INTO measured_session VALUES (?, ?, ?, ?) ON CONFLICT DO UPDATE SET latest = max(latest, excluded.latest)", workspace ?? "", client, session, start);
@@ -318,38 +314,55 @@ export class Store {
     return (owner?.["workspace"] as string | undefined) ?? null;
   }
 
-  /** The account from which a workspace uses a provider, where its T3 Code server is all that can tell. With several, it is the one that is measured when that is among them. */
-  #accountFrom(workspace: string, provider: string): string {
-    const accounts = this.#all("SELECT account FROM workspace_account WHERE workspace = ? AND provider = ? ORDER BY account", workspace, provider).map(({ account }) => account as string);
+  /** The account from which a workspace used a provider by the end of an interval, where its T3 Code server is all that can tell. What was used before that was known is taken to be of the first. With several, it is the one that is measured when that is among them. */
+  #accountFrom(workspace: string, provider: string, start: Seconds): string {
+    const at = endOf({ start }) - 1;
+    const rows = this.#all("SELECT account, since FROM workspace_account WHERE workspace = ? AND provider = ? AND (until IS NULL OR until > ?) ORDER BY since, account", workspace, provider, at) as unknown as { account: string; since: Seconds }[];
+    const accounts = rows.filter(({ since }) => since <= Math.max(at, rows[0]!.since)).map(({ account }) => account);
     const measured = this.accountOf(provider as KnownProvider)?.id;
     return measured !== undefined && accounts.includes(measured) ? measured : (accounts[0] ?? "");
   }
 
   /** Keeps readings. One taken since the last interval is kept until an interval brings a later one, so that a time in which Broam was stopped leaves no other record than one in which it ran. */
-  recordReadings(readings: readonly LimitReading[], isKept: boolean): void {
+  recordReadings(readings: readonly LimitReading[], isKept: boolean, known: Seconds): void {
     this.transaction(() => {
       for (const { provider, account, window, length, at, used, resetsAt } of readings) {
         this.#run("INSERT INTO usage_limit (provider, account, window, length) VALUES (?, ?, ?, ?) ON CONFLICT DO UPDATE SET length = excluded.length WHERE excluded.length IS NOT NULL AND length IS NOT excluded.length", provider, account, window, length);
+        if (isKept && length !== null) this.#run("UPDATE usage_limit SET known = ?1 WHERE provider = ?2 AND account = ?3 AND window = ?4 AND (known IS NULL OR known > ?1)", known, provider, account, window);
         if (isKept) this.#run("DELETE FROM reading INDEXED BY reading_not_kept WHERE provider = ? AND account = ? AND window = ? AND kept = 0 AND at <= ?", provider, account, window, at);
         else if (this.#get("SELECT 1 FROM reading WHERE provider = ? AND account = ? AND window = ? AND at >= ? AND kept = 1", provider, account, window, at) !== undefined) continue;
-        this.#run("INSERT INTO reading VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING", provider, account, window, at, used, resetsAt, isKept ? 1 : 0);
+        this.#run("INSERT INTO reading VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING", provider, account, window, at, used, resetsAt, isKept ? 1 : 0, known);
       }
     });
   }
 
-  /** What a provider's models did from a time until another through one account, in the order of the intervals. For a provider whose accounts Xolotl does not hold, that includes what nothing says the account of. */
+  /**
+   * What a provider's models did from a time until another through one account, in the order of the intervals. For a
+   * provider whose accounts Xolotl does not hold, that includes what nothing says the account of, and also what was
+   * another account's although nothing said so at the time, with when that became known.
+   */
   usageOf({ provider, account }: Pick<Limit, "provider" | "account">, since: Seconds, until: Seconds = Infinity): UsageIn[] {
     // The same few names stand in very many rows, so each is kept once.
     const known = new Map<string, string>();
     const once = <Name extends SQLOutputValue | undefined>(name: Name): Name => (typeof name === "string" ? (known.getOrInsert(name, name) as Name) : name);
     const found: UsageIn[] = [];
-    const names = new Set([account, unnamedAs({ provider, account })]);
-    for (const name of names) {
-      // One account at a time comes in the order of the index. SQLite would have to sort two.
-      for (const row of this.#db.prepared("SELECT * FROM usage WHERE provider = ? AND account = ? AND start >= ? AND start < ? ORDER BY start, rowid").iterate(provider, name, since, Math.min(until, Number.MAX_SAFE_INTEGER))) {
-        found.push({
+    const numbers = new Map<UsageIn, number>();
+    const to = Math.min(until, Number.MAX_SAFE_INTEGER);
+    // One account at a time comes in the order of the index. SQLite would have to sort two.
+    const of = (name: string): Iterable<Row> => this.#db.prepared("SELECT rowid AS number, * FROM usage WHERE provider = ? AND account = ? AND start >= ? AND start < ? ORDER BY start, rowid").iterate(provider, name, since, to);
+    const isHeld = HELD_BY_XOLOTL.has(provider);
+    const later = (): Iterable<Row> => this.#db.prepared(
+      `SELECT * FROM (
+         SELECT rowid AS number, *, max(
+           coalesce((SELECT min(since) FROM client_key AS key WHERE key.client = usage.client AND key.workspace = usage.workspace AND (until IS NULL OR until > start)), 0),
+           coalesce((SELECT min(since) FROM workspace_account AS own WHERE own.workspace = usage.workspace AND own.provider = usage.provider AND (until IS NULL OR until >= start + ${INTERVAL})), 0)) AS named
+         FROM usage WHERE provider = ? AND account NOT IN (?, '') AND start >= ? AND start < ?) WHERE named > start`,
+    ).iterate(provider, account, since, to);
+    for (const rows of isHeld ? [() => of(account)] : [() => of(account), () => of(""), later]) {
+      for (const row of rows()) {
+        const one: UsageIn = {
           interval: row["start"] as number,
-          account: name,
+          account: once(row["account"]) as string,
           workspace: once(row["workspace"]) as string | null,
           client: once(row["client"]) as string | null,
           session: once(row["session"]) as string | null,
@@ -359,10 +372,14 @@ export class Store {
           tokens: row["tokens"] as number,
           price: row["price"] as number,
           unpricedTokens: row["unpriced_tokens"] as number,
-        });
+          ...(row["named"] === undefined ? {} : { named: row["named"] as number }),
+        };
+        found.push(one);
+        if (!isHeld) numbers.set(one, row["number"] as number);
       }
     }
-    return names.size === 1 ? found : found.sort((one, other) => one.interval - other.interval);
+    // They come in the order in which they were kept, also when the account of some was filled in since, so that they add up to the same.
+    return isHeld ? found : found.sort((one, other) => one.interval - other.interval || numbers.get(one)! - numbers.get(other)!);
   }
 
   /** How many accounts of a provider worked since a time beside one of them. */
@@ -391,11 +408,11 @@ export class Store {
     });
   }
 
-  /** From which accounts a workspace uses a provider, as its T3 Code server says now. What was used before that was known is taken to be of the first. */
-  setAccountsOf(workspace: string, provider: KnownProvider, accounts: readonly string[]): void {
+  /** From which accounts a workspace uses a provider, as its T3 Code server says now. */
+  setAccountsOf(workspace: string, provider: KnownProvider, accounts: readonly string[], now: Seconds): void {
     this.transaction(() => {
-      this.#run("DELETE FROM workspace_account WHERE workspace = ? AND provider = ?", workspace, provider);
-      for (const account of accounts) this.#run("INSERT INTO workspace_account VALUES (?, ?, ?)", workspace, provider, account);
+      this.#run("UPDATE workspace_account SET until = ? WHERE workspace = ? AND provider = ? AND until IS NULL AND account NOT IN (SELECT value FROM json_each(?))", now, workspace, provider, JSON.stringify(accounts));
+      for (const account of accounts) this.#run("INSERT INTO workspace_account SELECT ?1, ?2, ?3, ?4, NULL WHERE NOT EXISTS (SELECT 1 FROM workspace_account WHERE workspace = ?1 AND provider = ?2 AND account = ?3 AND until IS NULL)", workspace, provider, account, now);
       if (accounts.length > 0) this.#fillAccounts(workspace);
     });
   }
@@ -403,13 +420,15 @@ export class Store {
   /** Says of what a workspace used which account it was of, where nothing said it yet. */
   #fillAccounts(workspace: string): void {
     for (const { provider } of this.#all("SELECT DISTINCT provider FROM workspace_account WHERE workspace = ?", workspace)) {
-      if (this.#run("UPDATE usage SET account = ? WHERE provider = ? AND account = '' AND workspace = ?", this.#accountFrom(workspace, provider as string), provider!, workspace) > 0) this.#noteFilled();
+      const starts = this.#all("SELECT DISTINCT start FROM usage WHERE provider = ? AND account = '' AND workspace = ?", provider!, workspace) as unknown as { start: Seconds }[];
+      for (const { start } of starts) this.#run("UPDATE usage SET account = ? WHERE provider = ? AND account = '' AND start = ? AND workspace = ?", this.#accountFrom(workspace, provider as string, start), provider!, start, workspace);
+      if (starts.length > 0) this.#noteFilled();
     }
   }
 
   /** The accounts of a provider that any T3 Code server names now. */
   accountsNamed(provider: KnownProvider): string[] {
-    return this.#all("SELECT DISTINCT account FROM workspace_account WHERE provider = ? ORDER BY account", provider).map(({ account }) => account as string);
+    return this.#all("SELECT DISTINCT account FROM workspace_account WHERE provider = ? AND until IS NULL ORDER BY account", provider).map(({ account }) => account as string);
   }
 
   /** Counts how often something was filled in that was measured before, so that whoever read it knows to read it again. */
@@ -435,6 +454,20 @@ export class Store {
   /** The readings of a pool since a time, in the order in which they were taken: only those that stay, or also those since the last interval. */
   readingsOf({ provider, account, window }: Pool, since: Seconds = 0, which: "all" | "kept" = "all"): Reading[] {
     return this.#all("SELECT at, used, resets_at AS resetsAt FROM reading WHERE provider = ? AND account = ? AND window = ? AND at >= ? AND kept >= ? ORDER BY at", provider, account, window, since, which === "kept" ? 1 : 0) as unknown as Reading[];
+  }
+
+  /** The readings of a pool since a time that stay, each with when it was known. */
+  knownReadings({ provider, account, window }: Pool, since: Seconds): (Reading & { readonly known: Seconds })[] {
+    return this.#all("SELECT at, used, resets_at AS resetsAt, known FROM reading WHERE provider = ? AND account = ? AND window = ? AND at >= ? AND kept = 1 ORDER BY at", provider, account, window, since) as unknown as (Reading & { known: Seconds })[];
+  }
+
+  /** When a pool was known first, and until when its intervals were gone through. */
+  knownSince({ provider, account, window }: Pool): { readonly known: Seconds | null; readonly reached: Seconds | null } {
+    return this.#get("SELECT known, reached FROM usage_limit WHERE provider = ? AND account = ? AND window = ?", provider, account, window) as unknown as { known: Seconds | null; reached: Seconds | null };
+  }
+
+  setReached({ provider, account, window }: Pool, reached: Seconds): void {
+    this.#run("UPDATE usage_limit SET reached = ? WHERE provider = ? AND account = ? AND window = ?", reached, provider, account, window);
   }
 
   /** When a pool was read for the first time, by the readings that are kept. */
@@ -463,14 +496,10 @@ export class Store {
 
   /** Writes a period that is over, once, with what each charge was for and where the next period goes on from. Nothing of it is worked out again. */
   settle({ provider, account, window }: Pool, { period, next, learned }: EndedPeriod, purposeOf: (charge: Charge) => Purpose): void {
-    const { start, end, resetsAt, from, to, divided, before, outside, workPerPercent, charges } = period;
+    const { start, end, resetsAt, from, to, divided, before, outside, workPerPercent } = period;
     this.transaction(() => {
       this.#run("INSERT INTO period VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", provider, account, window, start, end, resetsAt, from, to, divided, before, outside, workPerPercent);
-      // What nobody had the key for then is nobody's, also when a workspace has joined with it since.
-      const keys = Map.groupBy(this.#all("SELECT client, workspace, until FROM client_key WHERE since < ?", end), ({ client }) => client);
-      const workspaceOf = ({ client, workspace, interval }: Charge): string | null => (keys.get(client)?.some((key) => key["workspace"] === workspace && (key["until"] === null || (key["until"] as number) > interval)) ? workspace : null);
-      const settled = charges.map((charge): SettledCharge => ({ ...charge, workspace: workspaceOf(charge), ...purposeOf(charge) }));
-      for (const { interval, workspace, client, session, model, owner, "work-type": type, operator, work, percent, paid = 0 } of summed(settled, (one) => `${one.owner}\n${one["work-type"]}\n${one.operator}`)) {
+      for (const { interval, workspace, client, session, model, owner, "work-type": type, operator, work, percent, paid = 0 } of this.settledCharges(period, purposeOf)) {
         this.#run("INSERT INTO period_charge VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", provider, account, window, end, interval, workspace, client, session, model, owner, type, operator, work, percent, paid);
       }
       this.#uncount({ provider, account, window }, "<", end!);
@@ -516,14 +545,30 @@ export class Store {
     else this.#run("INSERT INTO borrower VALUES (?, ?) ON CONFLICT DO UPDATE SET borrower = excluded.borrower", pool, JSON.stringify(borrower));
   }
 
-  /** What each thread worked in the settled periods of a pool that ended after a time, for each type of work and model, whichever account that was. */
-  workOfThreads({ provider, window }: Pick<Limit, "provider" | "window">, since: Seconds): ThreadWork[] {
-    return this.#all(
-      `SELECT work_type AS type, model, charge.workspace, thread, sum(work) AS work, max(latest) AS latest FROM period_charge AS charge
-       JOIN period USING (provider, account, window, end) JOIN thread_session USING (workspace, session)
-       WHERE provider = ? AND window = ? AND end > ? AND work_per_percent IS NOT NULL GROUP BY work_type, model, charge.workspace, thread`,
-      provider, window, since,
-    ) as unknown as ThreadWork[];
+  /** The settled periods of a pool that ended after a time, whichever account that was, and whose work says what one percent takes. */
+  settledEnds({ provider, window }: Pick<Limit, "provider" | "window">, since: Seconds): { readonly account: string; readonly end: Seconds }[] {
+    return this.#all("SELECT account, end FROM period WHERE provider = ? AND window = ? AND end > ? AND work_per_percent IS NOT NULL ORDER BY end, account", provider, window, since) as unknown as { account: string; end: Seconds }[];
+  }
+  /** What was done in one settled period. */
+  workIn({ provider, account, window }: Pool, end: Seconds): Pick<SettledCharge, "interval" | "workspace" | "session" | "model" | "work" | "work-type">[] {
+    return this.#all('SELECT latest AS interval, workspace, session, model, work, work_type AS "work-type" FROM period_charge WHERE provider = ? AND account = ? AND window = ? AND end = ? ORDER BY rowid', provider, account, window, end) as unknown as SettledCharge[];
+  }
+
+  /** The charges of a period that is over as they are written when it is settled, each with what it was for. */
+  settledCharges({ end, charges }: MeasuredPeriod, purposeOf: (charge: Charge) => Purpose): SettledCharge[] {
+    const workspaceOf = this.workspacesBy()(end!);
+    return summed(charges.map((charge): SettledCharge => ({ ...charge, workspace: workspaceOf === null ? charge.workspace : workspaceOf(charge), ...purposeOf(charge) })), (one) => `${one.owner}\n${one["work-type"]}\n${one.operator}`);
+  }
+
+  /** Whose what was used with a key is, as it was known at a time. What nobody had the key for then is nobody's, also when a workspace has joined with it since. Where none has, it gives `null`. */
+  workspacesBy(): (time: Seconds) => ((use: Pick<Charge, "client" | "workspace" | "interval">) => string | null) | null {
+    const keys = this.#all("SELECT client, workspace, since, until FROM client_key") as unknown as { client: string; workspace: string; since: Seconds; until: Seconds | null }[];
+    const latest = keys.reduce((last, { since }) => Math.max(last, since), 0);
+    return (time) => {
+      if (latest < time) return null;
+      const then = Map.groupBy(keys.filter(({ since }) => since < time), ({ client }) => client);
+      return ({ client, workspace, interval }) => (client !== null && then.get(client)?.some((key) => key.workspace === workspace && (key.until === null || key.until > interval)) ? workspace : null);
+    };
   }
 
   /** The settled periods of a pool, the latest first. */
@@ -698,14 +743,13 @@ export class Store {
     return this.#all("SELECT id, latest_run AS run FROM thread WHERE workspace = ? AND latest_run_at >= ? AND latest_run IS NOT sessions_read_for ORDER BY latest_run_at DESC", workspace, since) as unknown as { id: string; run: string }[];
   }
 
-  /** Keeps the sessions of a thread's conversations, beside those it had before. A session that a thread shares with its child is the thread's. */
-  saveSessions(workspace: string, thread: string, run: string, sessions: readonly string[]): void {
+  /** Keeps the sessions of a thread's conversations, beside those it had before, and since when that is known. A session that a thread shares with its child is the thread's. */
+  saveSessions(workspace: string, thread: string, run: string, sessions: readonly string[], since: Seconds): void {
     this.transaction(() => {
       for (const session of sessions) {
         this.#run(
-          `INSERT INTO thread_session VALUES (?, ?, ?) ON CONFLICT DO UPDATE SET thread = excluded.thread
-           WHERE excluded.thread = (SELECT parent FROM thread WHERE thread.workspace = thread_session.workspace AND thread.id = thread_session.thread)`,
-          workspace, session, thread,
+          `INSERT INTO thread_session SELECT ?1, ?2, ?3, ?4 WHERE coalesce((SELECT parent FROM thread WHERE workspace = ?1 AND id = ?5) = ?3, ?5 IS NULL) ON CONFLICT DO NOTHING`,
+          workspace, session, thread, since, this.threadOf(workspace, session),
         );
       }
       this.#run("UPDATE thread SET sessions_read_for = ? WHERE workspace = ? AND id = ?", run, workspace, thread);
@@ -713,13 +757,13 @@ export class Store {
   }
 
   /** Keeps whose a conversation is, as its hook says, unless that is known. A thread that Broam has not seen has none yet. */
-  saveSession(workspace: string, session: string, thread: string): void {
-    this.#run("INSERT INTO thread_session SELECT workspace, ?, id FROM thread WHERE workspace = ? AND id = ? ON CONFLICT DO NOTHING", session, workspace, thread);
+  saveSession(workspace: string, session: string, thread: string, since: Seconds): void {
+    if (this.threadOf(workspace, session) === null) this.#run("INSERT INTO thread_session SELECT workspace, ?, id, ? FROM thread WHERE workspace = ? AND id = ?", session, since, workspace, thread);
   }
 
   /** The thread that is known to have a conversation. */
   threadOf(workspace: string, session: string): string | null {
-    return (this.#get("SELECT thread FROM thread_session WHERE workspace = ? AND session = ?", workspace, session)?.["thread"] as string | undefined) ?? null;
+    return (this.#get("SELECT thread FROM thread_session WHERE workspace = ? AND session = ? ORDER BY since DESC, rowid DESC LIMIT 1", workspace, session)?.["thread"] as string | undefined) ?? null;
   }
 
   /** Whether a workspace had a conversation since a time that none of its threads is known to have. */
@@ -732,8 +776,9 @@ export class Store {
     );
   }
 
-  threadSessions(): { readonly workspace: string; readonly session: string; readonly thread: string }[] {
-    return this.#all("SELECT * FROM thread_session") as unknown as { workspace: string; session: string; thread: string }[];
+  /** Whose every conversation is, in the order in which that became known. A later one takes the place of an earlier one. */
+  threadSessions(): KnownSession[] {
+    return this.#all("SELECT * FROM thread_session ORDER BY since, rowid") as unknown as KnownSession[];
   }
 
   // What people changed.

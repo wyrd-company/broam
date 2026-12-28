@@ -1,15 +1,15 @@
 import type { BudgetId, PoolId } from "../interface/http-api.generated.ts";
 import { ordinaryOf, type BudgetOf } from "../pools/forecast.ts";
-import { between, summed, type Charge, type MeasuredPeriod } from "../pools/measure.ts";
+import { summed, type Charge, type MeasuredPeriod } from "../pools/measure.ts";
 import type { Corrections } from "../pools/limits.ts";
-import type { Purposes, WhoseOf } from "../pools/pools.ts";
+import type { KnownAt } from "../pools/pools.ts";
 import { DAY, INTERVAL, intervalAt, intervalFrom, poolId, type Limit, type Seconds } from "../pools/types.ts";
 import type { Counted, PaidBack, Store } from "../store/store.ts";
 import type { Budgets } from "./budgets.ts";
 import { budgetFor, reserveOn, type Division } from "./division.ts";
 import { borrowedOf, comesBack, inProportion, lendersOf, lentOf, loansOf, totalOf, weigh, type Percents, type Weighed } from "./lending.ts";
 import { isDownToReserve, NEARLY, pay, reserveLeft } from "./payments.ts";
-import { expectedIn, waitingOn, type HeldFor, type WorkedBefore } from "./waiting.ts";
+import { expectedIn, waitingOn, type HeldFor, type PastWeek } from "./waiting.ts";
 
 /** An open period of a weekly pool, or one that is over and not settled. */
 export interface OpenWeek {
@@ -17,8 +17,10 @@ export interface OpenWeek {
   /** From when it is measured. */
   readonly from: Seconds;
   readonly end: Seconds | null;
-  /** The period as it stood at the end of one of its intervals, by what was read until then, with what the pool had used. It is `null` as long as nobody could see that it had begun. */
-  readonly asOf: (end: Seconds) => { readonly period: MeasuredPeriod | null; readonly used: number };
+  /** The period as it stood at the end of one of its intervals, by what was read until then, with what the pool had used and the limits that were found by then. It is `null` as long as nobody could see that it had begun. */
+  readonly asOf: (end: Seconds) => { readonly period: MeasuredPeriod | null; readonly used: number; readonly limits: readonly Limit[] };
+  /** Reads what was done in the weeks before it. */
+  readonly before: () => readonly PastWeek[];
 }
 
 /** What was written down of the loans on a weekly pool in one period. */
@@ -33,10 +35,16 @@ export const NOTHING_NOTED: Noted = { parts: new Map(), back: new Map(), paid: [
 
 interface Known {
   readonly budgets: Pick<Budgets, "now" | "limitedSince">;
-  readonly purposes: Purposes;
   /** The threads that are held now. */
   readonly held: () => readonly HeldFor[];
-  readonly workedBefore: WorkedBefore;
+}
+
+/** Counts the intervals of one pool. */
+export interface Counter {
+  /** The interval that it begins with. */
+  readonly first: Seconds;
+  /** Counts every interval of some periods, the oldest first, that is over by a time and was not counted in its period yet. */
+  readonly count: (weeks: readonly OpenWeek[], through: Seconds) => void;
 }
 
 /** Marks what allowances paid of some charges, each of one interval. */
@@ -57,7 +65,8 @@ export function withPaid<One extends Charge>(charges: readonly One[], paid: read
  * the loans grew by, and what a lender that came back was paid from the reserve. A period's charges are worked out
  * again with every reading, and who waited then is not kept. So each interval is counted by the period as it stood at
  * the interval's end, whenever that happens, and an interval that turns out to belong to another period is counted
- * again there.
+ * again there. What is written depends on what was known by that end, on the shares and on what waits, and never on when
+ * it is counted, together with what, or on what is settled by then. So everything else is handed to it, as it was then.
  */
 export class Counting {
   readonly #store: Pick<Store, "transaction" | "counted" | "paidBack" | "keepCounted" | "uncountFrom">;
@@ -76,37 +85,46 @@ export class Counting {
     return { parts: sumsOf(own.flatMap(({ lent }) => [...lent])), back: sumsOf(paid.map(({ budget, percent }) => [budget, percent])), paid };
   }
 
-  /** Counts every interval of some periods, the oldest first, that is over by a time and was not counted in its period yet. */
-  count(limit: Limit, weeks: readonly OpenWeek[], through: Seconds, found: Pick<Facts, "limits" | "corrections">): void {
-    const { budgets, purposes, held } = this.#known;
+  /** Reads what is the same for each interval of a pool, and gives what counts them. `null` while nobody has set a limit, and then nothing stays written down. */
+  counter(limit: Limit, knownAt: KnownAt, corrections: Corrections): Counter | null {
+    const { budgets, held } = this.#known;
     const limitedSince = budgets.limitedSince();
-    if (limitedSince === null) return this.#store.uncountFrom(limit, 0);
-    const pool = poolId(limit);
-    // All of this is the same for each interval, and takes long to read.
-    const facts = { ...found, limit, pool, division: budgets.now().division, held: held(), whoseOf: purposes.whoseOf(), apart: between(purposes.changes()) };
-    const known = weeks.map((week) => ({ ...week, purposeOf: purposes.asOf(week.end ?? Infinity) }));
-    this.#store.transaction(() => {
-      const all = this.#store.counted(limit);
-      const isIn = ({ interval, start, from }: Counted, week: OpenWeek): boolean => start === week.start && from === week.from && interval >= week.from && (week.end === null || interval < week.end);
-      const wrong = all.findIndex((one) => !weeks.some((week) => isIn(one, week)));
-      if (wrong !== -1) this.#store.uncountFrom(limit, all[wrong]!.interval);
-      const counted = wrong === -1 ? all : all.slice(0, wrong);
-      for (const week of known) {
+    if (limitedSince === null) {
+      this.#store.uncountFrom(limit, 0);
+      return null;
+    }
+    const first = intervalAt(limitedSince);
+    const facts = { corrections, limit, pool: poolId(limit), division: budgets.now().division, held: held(), knownAt };
+    let counted = this.#store.counted(limit);
+    const isIn = ({ interval, start, from }: Counted, week: OpenWeek): boolean => start === week.start && from === week.from && interval >= week.from && (week.end === null || interval < week.end);
+    const count: Counter["count"] = (weeks, through) => this.#store.transaction(() => {
+      const wrong = counted.findIndex((one) => !weeks.some((week) => isIn(one, week)));
+      if (wrong !== -1) {
+        this.#store.uncountFrom(limit, counted[wrong]!.interval);
+        counted = counted.slice(0, wrong);
+      }
+      for (const week of weeks) {
         const own = counted.filter((one) => isIn(one, week));
         // Nothing is lent before a day was measured. What is borrowed by then is nobody's.
-        const first = Math.max(intervalFrom(week.from), intervalFrom(week.from + DAY) - 2 * INTERVAL, intervalAt(limitedSince));
-        for (let interval = own.length === 0 ? first : own.at(-1)!.interval + INTERVAL; interval + INTERVAL <= through && (week.end === null || interval < week.end); interval += INTERVAL) own.push(this.#countOne(interval, own, week, facts));
+        const begins = Math.max(intervalFrom(week.from), intervalFrom(week.from + DAY) - 2 * INTERVAL, first);
+        for (let interval = own.length === 0 ? begins : own.at(-1)!.interval + INTERVAL; interval + INTERVAL <= through && (week.end === null || interval < week.end); interval += INTERVAL) {
+          const one = this.#countOne(interval, own, week, facts);
+          own.push(one);
+          counted.push(one);
+        }
       }
     });
+    return { first, count };
   }
 
-  #countOne(interval: Seconds, before: readonly Counted[], { start, from, asOf, purposeOf }: OpenWeek & { readonly purposeOf: ReturnType<Purposes["asOf"]> }, { limit, pool, division, held, whoseOf, apart, limits, corrections }: Facts): Counted {
-    const { period, used } = asOf(interval + INTERVAL);
+  #countOne(interval: Seconds, before: readonly Counted[], { start, from, asOf, before: weeksBefore }: OpenWeek, { limit, pool, division, held, knownAt, corrections }: Facts): Counted {
+    const { period, used, limits } = asOf(interval + INTERVAL);
+    const { whoseOf, apart, purposeOf } = knownAt(interval + INTERVAL);
     const budgetOf: BudgetOf = (charge) => budgetFor(division, purposeOf(charge).owner);
     const stand = (all: readonly Charge[]): Weighed["own"] => {
       const present = period && { ...period, charges: summed(all, apart) };
       // What waits is expected to use what threads had used by then.
-      const waiting = held.length === 0 ? new Map() : waitingOn(limit, expectedIn(limit, present, this.#known.workedBefore, whoseOf, (charge) => purposeOf(charge)["work-type"]), held, division, limits, corrections);
+      const waiting = held.length === 0 ? new Map() : waitingOn(limit, expectedIn(present, weeksBefore(), whoseOf, (charge) => purposeOf(charge)["work-type"]), held, division, limits, corrections);
       return weigh({ present, used }, null, budgetOf, division, pool, waiting).own;
     };
 
@@ -130,10 +148,7 @@ interface Facts {
   readonly pool: PoolId;
   readonly division: Division;
   readonly held: readonly HeldFor[];
-  readonly whoseOf: WhoseOf;
-  readonly apart: (charge: Charge) => string;
-  /** Every limit that was found, and how a person corrected what draws on them. */
-  readonly limits: readonly Limit[];
+  readonly knownAt: KnownAt;
   readonly corrections: Corrections;
 }
 

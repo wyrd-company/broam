@@ -53,8 +53,8 @@ export interface Interval<Use = Usage> {
   readonly start: Seconds;
   readonly usage: readonly Use[];
 }
-/** A use with the interval that it belongs to, by its start. */
-export type UsageIn = Usage & { readonly interval: Seconds };
+/** A use with the interval that it belongs to, by its start. `named` is when it became known that it was another account's, where nothing had said so. */
+export type UsageIn = Usage & { readonly interval: Seconds; readonly named?: Seconds };
 
 /** A person's statement that a provider multiplies a limit by `factor` until a time. */
 export interface Promotion {

@@ -1,7 +1,6 @@
 import { peopleActions, type Front } from "../api/people.ts";
 import { Budgets, COVERING, isSound, Refused } from "../budgets/budgets.ts";
 import { Counting } from "../budgets/counting.ts";
-import { workedBefore } from "../budgets/waiting.ts";
 import { Changes } from "../changes/changes.ts";
 import { readSecret } from "../configuration/secrets.ts";
 import type { Configuration } from "../configuration/service.ts";
@@ -50,10 +49,9 @@ export class Tasks {
     const budgets = new Budgets(store);
     const labels = new Labels(store, () => budgets.now().covers, time);
     const purposes = purposesOf(store, labels);
-    const before = workedBefore(store);
-    const counting = new Counting(store, { budgets, purposes, held: () => labels.withLabels(this.#front.going.held), workedBefore: before });
+    const counting = new Counting(store, { budgets, held: () => labels.withLabels(this.#front.going.held) });
     const pools = new Pools(store, xolotl, configuration.pools, purposes, counting, time);
-    const standings: Standings = new Standings({ pools, budgets, labels, store, workedBefore: before, whoseOf: () => whose(store), going: () => this.#front.going, corrections: configuration.pools, clock: time, refreshed: () => {
+    const standings: Standings = new Standings({ pools, budgets, labels, store, whoseOf: () => whose(store), going: () => this.#front.going, corrections: configuration.pools, clock: time, refreshed: () => {
       const { workOf: _, measured: __, ...standing } = standings.now;
       stands({ ...standing, covers: budgets.now().covers });
     } });
@@ -109,13 +107,13 @@ export class Tasks {
   }
 
   saveSessions(workspace: string, thread: string, run: string, sessions: readonly string[]): void {
-    this.#store.saveSessions(workspace, thread, run, sessions);
+    this.#store.saveSessions(workspace, thread, run, sessions, this.now);
   }
 
   /** Keeps whose a conversation is, as its hook showed. `thread` is one that nothing has shown before. */
   meet(workspace: string, id: string, session: string, thread: Thread | null): void {
     if (thread !== null && this.#store.thread(workspace, id) === undefined) this.saveThreads([thread]);
-    this.#store.saveSession(workspace, session, id);
+    this.#store.saveSession(workspace, session, id, this.now);
   }
 
   join(joining: Joining): void {

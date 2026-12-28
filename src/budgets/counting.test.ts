@@ -8,6 +8,7 @@ import { decide, gateOf } from "../decisions/decisions.ts";
 import { standingOf, type Standing } from "../decisions/standing.ts";
 import { History } from "../labels/labels.ts";
 import type { Charge, MeasuredPeriod } from "../pools/measure.ts";
+import type { KnownAt } from "../pools/pools.ts";
 import { HOUR, INTERVAL, MINUTE, WEEK, type Seconds } from "../pools/types.ts";
 import { Store, type PaidBack } from "../store/store.ts";
 import { Budgets, withLending, withNewBudget, withoutOne, withShares, type Budgeting, type There } from "./budgets.ts";
@@ -33,11 +34,14 @@ suite("each interval of a week is counted once", () => {
   /** Whom a session's work was for, as far as was known at a time. */
   let ownerAt: (session: string | null, time: Seconds) => string | null;
 
+  let knownAt: KnownAt;
+
   beforeEach(() => {
     [store, used, held, now, changes, overridden] = [new Store(null), [], [], MONDAY, 0, []];
     budgets = new Budgets(store);
     ownerAt = (session) => session;
-    counting = new Counting(store, { budgets, purposes: { whoseOf: () => ({ session }) => ({ workspace: "box", thread: session }), changes: () => () => [], asOf: (time) => ({ session }) => ({ owner: ownerAt(session, time), "work-type": null, operator: null }) }, held: () => held, workedBefore: () => [] });
+    knownAt = (time) => ({ whoseOf: ({ session }) => ({ workspace: "box", thread: session }), apart: () => "", purposeOf: ({ session }) => ({ owner: ownerAt(session, time), "work-type": null, operator: null }) });
+    counting = new Counting(store, { budgets, held: () => held });
   });
   const change = (made: (before: Budgeting) => Parameters<Budgets["settingsFor"]>[0]): void => {
     const id = `change-${++changes}`;
@@ -53,11 +57,11 @@ suite("each interval of a week is counted once", () => {
     const outside = Math.max(0, ...used.filter(({ interval }) => interval >= start && interval < to).map((one) => one.outside ?? 0));
     return { start, end: null, resetsAt: start + WEEK, from: start, to, divided: charges.reduce((sum, { percent }) => sum + percent, outside), before: 0, outside, charges, workPerPercent: 1 };
   };
-  const week = (start = MONDAY, end: Seconds | null = null): OpenWeek => ({ start, from: start, end, asOf: (to) => ({ period: period(to, start), used: period(to, start).divided }) });
+  const week = (start = MONDAY, end: Seconds | null = null): OpenWeek => ({ start, from: start, end, asOf: (to) => ({ period: period(to, start), used: period(to, start).divided, limits: [CLAUDE] }), before: () => [] });
   /** Threads of a budget that are held. Each is expected to use half a percent. */
   const waits = (owner: string, count: number): HeldFor[] => Array.from({ length: count }, (_, index) => ({ workspace: "box", thread: `${owner}-${index}`, provider: "claude", model: null, goesOn: true, label: { owner: { value: owner, from: "thread" }, "work-type": { value: null, from: null }, operator: { value: null, from: null } } }));
   /** Has everything counted until a time. */
-  const count = (to: Seconds, weeks: readonly OpenWeek[] = [week()]): void => counting.count(CLAUDE, weeks, to, { limits: [CLAUDE], corrections: [] });
+  const count = (to: Seconds, weeks: readonly OpenWeek[] = [week()]): void => counting.counter(CLAUDE, knownAt, [])?.count(weeks, to);
   /** Has owners bring their use to some figures in the interval that ends at a time. */
   const use = (to: Seconds, figures: Record<string, number>, outside?: number): void => {
     for (const [owner, percent] of Object.entries(figures)) used.push({ interval: to - INTERVAL, owner, percent: percent - used.reduce((sum, one) => (one.owner === owner ? sum + one.percent : sum), 0), ...(outside === undefined ? {} : { outside }) });
@@ -68,7 +72,7 @@ suite("each interval of a week is counted once", () => {
     const present = period(to);
     const noted = counting.noted(CLAUDE, present);
     const charges = withPaid(present.charges, [...noted.paid, ...overridden]);
-    const pool = { id: POOL, limit: CLAUDE, latest: null, previous: null, endedAt: null, firstReadAt: null, charges, noted, state: { status: "begun", used: present.divided, estimated: false, readAt: to, notDivided: 0, present: { ...present, charges } } } as const;
+    const pool = { id: POOL, limit: CLAUDE, latest: null, previous: null, endedAt: null, firstReadAt: null, charges, noted, before: () => [], state: { status: "begun", used: present.divided, estimated: false, readAt: to, notDivided: 0, present: { ...present, charges } } } as const;
     return standingOf({ measured: { at: to, through: to, pools: [pool], models: [], accountsLeftOut: [] }, limitedSince: budgets.limitedSince(), division: budgets.now().division, history: new History([...new Set(used.map(({ owner }) => owner))].map((owner) => ({ kind: "said", workspace: "box", thread: owner, part: "owner", value: owner, at: 0 }))), whoseOf: ({ session }) => ({ workspace: "box", thread: session }), going: { held: [], claims: [] }, expected: () => new Map(), borrowers: new Map(), corrections: [] });
   };
   const lends = (stand: Standing): number => stand.pools.get(POOL)!.lending!.can;
@@ -233,13 +237,13 @@ suite("each interval of a week is counted once", () => {
     budget("b", 20);
     use(MONDAY + 40 * HOUR, { a: 21, b: 1 });
     const end = MONDAY + 41 * HOUR;
-    ownerAt = (session, time) => (time === end ? session : "b");
+    ownerAt = (session, time) => (time <= end ? session : "b");
     count(MONDAY + 42 * HOUR, [week(MONDAY, end)]);
     assert.deepEqual(store.counted(CLAUDE).at(-1)!.loans, 1);
     ownerAt = () => "b";
     store.uncountFrom(CLAUDE, 0);
     count(MONDAY + 42 * HOUR, [week(MONDAY, end)]);
-    assert.deepEqual(store.counted(CLAUDE).at(-1)!.loans, 2, "it is asked for the end of the week");
+    assert.deepEqual(store.counted(CLAUDE).at(-1)!.loans, 2, "only what was known by the end of each interval counts");
   });
 
   suite("whenever that happens", () => {

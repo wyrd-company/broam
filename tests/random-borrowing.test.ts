@@ -101,7 +101,7 @@ for (const seed of (process.env["SEEDS"] ?? "2,8").split(",").map(Number)) {
     const know = ({ id, owner }: Pick<Thread, "id" | "owner">): void => {
       for (const { store, labels } of all()) {
         store.saveThreads([{ workspace: "box", id, project: "p", title: id, parent: null, group: null, latestRun: "run", latestRunAt: now }]);
-        store.saveSessions("box", id, "run", [id]);
+        store.saveSessions("box", id, "run", [id], now);
         labels.say("box", id, { owner }, PERSON);
       }
     };

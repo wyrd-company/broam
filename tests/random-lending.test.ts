@@ -136,7 +136,7 @@ for (const seed of (process.env["SEEDS"] ?? "3,4").split(",").map(Number)) {
         const thread = `${owner}#${++threads}`;
         for (const { store, labels } of all) {
           store.saveThreads([{ workspace: "box", id: thread, project: "p", title: thread, parent: null, group: null, latestRun: "run", latestRunAt: now }]);
-          store.saveSessions("box", thread, "run", [thread]);
+          store.saveSessions("box", thread, "run", [thread], now);
           labels.say("box", thread, { owner }, PERSON);
         }
         if (!begin(owner, thread)) held.push({ workspace: "box", thread, provider: "claude", model: "claude-opus-5-6", goesOn: true, owner });

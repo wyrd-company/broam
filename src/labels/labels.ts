@@ -95,11 +95,20 @@ export class Labels {
 
   /** What everything was for in each interval, as far as it is known, or was at a time. */
   history(until = Infinity): History {
+    return this.histories()(until);
+  }
+
+  /** Reads what happened, and gives what follows from as much of it as was known at a time. */
+  histories(): (until: Seconds) => History {
     const now = this.#store.labelEventsNow();
     if (now === null || this.#kept?.now !== now) this.#kept = { now, events: this.#store.labelEvents(), histories: new Map() };
     const { events, histories } = this.#kept;
-    const count = events.findLastIndex(({ at: time }) => time < until) + 1;
-    return histories.getOrInsertComputed(count, () => new History(events.slice(0, count)));
+    return (until) => {
+      const count = events.findLastIndex(({ at: time }) => time < until) + 1;
+      // Each takes room for every thread, and only a few are asked for in turn: now, one interval, and the end of a week.
+      if (!histories.has(count) && histories.size > 3) histories.delete(histories.keys().next().value!);
+      return histories.getOrInsertComputed(count, () => new History(events.slice(0, count)));
+    };
   }
 }
 

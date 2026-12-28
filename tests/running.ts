@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
 
 import { NOTHING_NOTED } from "../src/budgets/counting.ts";
+import type { PastWeek } from "../src/budgets/waiting.ts";
 import type { MeasuredPeriod, PoolState } from "../src/pools/measure.ts";
-import { Pools } from "../src/pools/pools.ts";
+import { Pools, type Measured, type Pool } from "../src/pools/pools.ts";
 import { INTERVAL, type Limit, type Seconds } from "../src/pools/types.ts";
 import { Xolotl, type AccountReadings } from "../src/sources/xolotl.ts";
 import { Store } from "../src/store/store.ts";
@@ -13,7 +14,7 @@ import type { Told } from "./told.ts";
 export const NOTHING = { owner: null, "work-type": null, operator: null };
 
 /** Where nobody has set a budget. */
-export const NOBODY_LENDS = { count: () => undefined, noted: () => NOTHING_NOTED };
+export const NOBODY_LENDS = { counter: () => null, noted: () => NOTHING_NOTED };
 
 export interface Running {
   readonly pools: Pools;
@@ -22,10 +23,12 @@ export interface Running {
 }
 export function running(xolotl: XolotlStandIn | Pick<Xolotl, "accounts" | "intervals">, now: () => Seconds, store = new Store(null)): Running {
   const source = xolotl instanceof XolotlStandIn ? new Xolotl(xolotl.url, async () => xolotl.key) : xolotl;
-  const pools = new Pools(store, source, [], { whoseOf: () => ({ workspace }) => ({ workspace, thread: null }), changes: () => () => [], asOf: () => () => NOTHING }, NOBODY_LENDS, now);
+  const pools = new Pools(store, source, [], () => () => ({ whoseOf: ({ workspace }) => ({ workspace, thread: null }), apart: () => "", purposeOf: () => NOTHING }), NOBODY_LENDS, now);
   return { store, pools, look: async () => (await pools.read(), pools.pass()) };
 }
 export const stateOf = ({ pools }: Running, id = "claude/7d"): PoolState => pools.latest.pools.find((pool) => pool.id === id)?.state ?? assert.fail(`${id} is not there`);
+/** Everything that the last pass worked out, with the weeks before, which are read only when something asks. */
+export const workedOut = ({ pools: { latest } }: Pick<Running, "pools">): Omit<Measured, "pools"> & { readonly pools: readonly (Omit<Pool, "before"> & { readonly before: readonly PastWeek[] })[] } => ({ ...latest, pools: latest.pools.map((pool) => ({ ...pool, before: pool.before() })) });
 export const charged = ({ charges }: MeasuredPeriod): number => charges.reduce((sum, { percent }) => sum + percent, 0);
 export const total = (period: MeasuredPeriod): number => period.before + (period.outside ?? 0) + charged(period);
 export const close = (actual: number, expected: number, within = 0.001): void => assert.ok(Math.abs(actual - expected) <= within, `${actual} is not within ${within} of ${expected}`);

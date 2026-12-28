@@ -28,8 +28,13 @@ suite("the background", () => {
         // Whoever only reads sees what was written, once the background has said that it is.
         await background.ask("saveProjects", [{ workspace: "none", id: "p", name: "Shop" }]).catch((error: unknown) => assert.match((error as Error).message, /FOREIGN KEY/u));
         await background.ask("join", { workspace: "box", name: "box", address: "http://box", clients: ["agents/box"], token: "t", session: "{}" });
+        const thread = { workspace: "box", project: "p", parent: null, group: null, latestRun: "r", latestRunAt: 900 };
+        await background.ask("saveThreads", [{ ...thread, id: "one", title: "One" }]);
+        await background.ask("saveSessions", "box", "one", "r", ["read"]);
+        await background.ask("meet", "box", "two", "shown", { ...thread, id: "two", title: "Two" });
         const reader = new Store(folder, "read");
         assert.deepEqual(reader.workspaces().map(({ id }) => id), ["box"]);
+        assert.deepEqual(reader.threadSessions().map(({ session, thread: owner, since }) => [session, owner, since]), [["read", "one", 1000], ["shown", "two", 1000]]);
         reader.close();
         await background.stop();
       }));

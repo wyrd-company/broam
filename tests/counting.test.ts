@@ -11,7 +11,7 @@ import { MONDAY, told, used, type Told } from "./told.ts";
 import { wired, type Wired } from "./wired.ts";
 
 const LIMIT = { provider: "claude", account: "claude-1", window: "7d", length: WEEK } as const satisfies Limit;
-const THERE: There = { pools: new Map([["claude/7d", "Claude"]]), sources: new Set() };
+const THERE: There = { pools: new Map([["claude/7d", "Claude"]]), sources: new Set([JSON.stringify(["workspace", "box"])]) };
 const PERSON: Person = { issuer: "https://id.example.com", subject: "1", name: "Ana Lee" };
 /** US dollars that one percent takes. */
 const TAKES = 14;
@@ -24,20 +24,25 @@ const WAITS = Array.from({ length: 12 }, (_, index) => `wait-${index}`);
 /** What waits all the time: reviews of Docs, which so lends less than it leaves, and something that nobody knows anything of. */
 const GOING: Going = { held: [...WAITS.map((thread) => ({ workspace: "box", thread, provider: "claude", model: "claude-opus-5-6", goesOn: false }) as const), { workspace: "box", thread: "tools", provider: "claude", model: "claude-new-1", goesOn: true }], claims: [] };
 
-/** Budgets on a store, with the label of each of their threads. */
-function dividedFor(broam: Wired, now: Seconds): void {
+/** Budgets on a store, with the label of each of their threads. Some conversations are taken for those of a child of the thread at first, and one budget can cover the whole workspace. */
+function dividedFor(broam: Wired, now: Seconds, late: readonly string[] = [], covers: string | null = null): void {
   broam.store.join({ workspace: "box", name: "build-box", address: "http://box", clients: ["agents/box"], token: "t", session: "{}" }, now);
   for (const owner of OWNERS) {
     broam.store.saveThreads([{ workspace: "box", id: owner, project: "p", title: owner, parent: null, group: null, latestRun: "run", latestRunAt: now }]);
-    broam.store.saveSessions("box", owner, "run", [owner]);
+    broam.store.saveSessions("box", owner, "run", [owner], now);
     broam.labels.say("box", owner, { owner }, PERSON);
   }
   for (const review of [...Object.keys(REVIEWS), ...WAITS]) {
     broam.store.saveThreads([{ workspace: "box", id: review, project: "p", title: review, parent: null, group: null, latestRun: "run", latestRunAt: now }]);
-    broam.store.saveSessions("box", review, "run", [review]);
     broam.labels.say("box", review, { owner: "docs", "work-type": "review" }, PERSON);
+    const child = `${review}-child`;
+    if (late.includes(review)) {
+      broam.store.saveThreads([{ workspace: "box", id: child, project: "p", title: child, parent: review, group: null, latestRun: "run", latestRunAt: now }]);
+      broam.labels.say("box", child, { owner: "docs", "work-type": "tests" }, PERSON);
+    }
+    broam.store.saveSessions("box", late.includes(review) ? child : review, "run", [review], now);
   }
-  for (const [owner, [share]] of Object.entries(BUDGETS)) broam.changes.make(owner, "", PERSON, () => ({ settings: broam.budgets.settingsFor(withNewBudget(broam.budgets.now(), { name: owner, owner, product: null, share, covers: [] }, THERE)), setsLimit: true }));
+  for (const [owner, [share]] of Object.entries(BUDGETS)) broam.changes.make(owner, "", PERSON, () => ({ settings: broam.budgets.settingsFor(withNewBudget(broam.budgets.now(), { name: owner, owner, product: null, share, covers: owner === covers ? [{ kind: "workspace", workspace: "box" }] : [] }, THERE)), setsLimit: true }));
 }
 
 /** Six days of one account whose provider resets ahead of its date, while nobody can read it for half a day. In both weeks the pool comes down to its reserve, and budgets that lent go on. */
@@ -58,6 +63,7 @@ const pass = async ({ pools }: Wired): Promise<void> => {
   await pools.read();
   pools.pass();
 };
+const rows = (store: Store): unknown => [store.counted(LIMIT).map(({ lent, ...one }) => ({ ...one, lent: [...lent] })), store.paidBack(LIMIT), store.periodsOf(LIMIT)];
 /** What allowances paid in the weeks that are settled. */
 const paidIn = (store: Store): number => store.periodsOf(LIMIT).flatMap(({ charges }) => charges).reduce((sum, { paid = 0 }) => sum + paid, 0);
 
@@ -68,7 +74,6 @@ test("what is written down for each interval is the same however it came in, wit
   const steady = wired(often, source, () => now, () => GOING);
   const rare = wired(seldom, source, () => now, () => GOING);
   for (const broam of [steady, rare, wired(restarted, source, () => now, () => GOING)]) dividedFor(broam, now);
-  const rows = (store: Store): unknown => [store.counted(LIMIT).map(({ lent, ...one }) => ({ ...one, lent: [...lent] })), store.paidBack(LIMIT), store.periodsOf(LIMIT)];
   const starts = new Set<Seconds>();
   let cameBack = 0;
   const back = (): number => often.paidBack(LIMIT).reduce((sum, { percent }) => sum + percent, 0);
@@ -109,6 +114,83 @@ test("what is written down for each interval is the same however it came in, wit
   assert.ok(cameBack > 0.5 && back() > 0.5, `lenders came back in both weeks, with ${cameBack} and ${back()}`);
   close(paidIn(often), cameBack, 0.2);
   assert.ok(often.periodsOf(LIMIT).length > 0 && often.counted(LIMIT).every(({ start }) => start === RESET), "the week before is settled, and what was written down for it is gone");
+});
+
+test("one pass that finds a week over and more than a day of the next one gone expects of what waits what the week before showed", async () => {
+  // The reviews that say what those that wait will take were all done in the first week.
+  const [reset, end] = [MONDAY + 2.5 * DAY, MONDAY + 4 * DAY];
+  const paces = { shop: 0.09, "shop/one": 0.03, docs: 0.003, tools: 0.002, [UNASSIGNED]: 0.004 };
+  const story = told({
+    from: MONDAY, to: end, weeks: [{ start: MONDAY }, { start: reset }], takes: () => TAKES,
+    work: (start) => [...Object.entries(paces).map(([owner, pace]) => used(owner, pace * TAKES)), ...(start >= MONDAY + HOUR && start < MONDAY + 2 * HOUR ? Object.entries(REVIEWS).map(([session, percent]) => used(session, (percent / 12) * TAKES)) : [])],
+  });
+  let now = MONDAY;
+  const source = asXolotl(new Map([[LIMIT, story]]), () => now);
+  const [often, seldom] = [new Store(null), new Store(null)];
+  const [steady, rare] = [wired(often, source, () => now, () => GOING), wired(seldom, source, () => now, () => GOING)];
+  for (const broam of [steady, rare]) dividedFor(broam, now);
+  for (now = MONDAY + HOUR; now <= end; now += HOUR) {
+    await pass(steady);
+    if (now === reset - HOUR || now === end) await pass(rare);
+  }
+  assert.deepEqual([often.periodsOf(LIMIT).length, often.counted(LIMIT)[0]!.start], [1, reset]);
+  assert.ok(often.counted(LIMIT).at(-1)!.loans > 1);
+  assert.deepEqual(rows(seldom), rows(often));
+});
+
+test("while nobody can read a new week for a day, it is counted by itself and by the week before as that was known then", async () => {
+  const reset = MONDAY + 1.5 * DAY;
+  const paces = { shop: 0.09, "shop/one": 0.03, docs: 0.003, tools: 0.002, [UNASSIGNED]: 0.004 };
+  const story = told({
+    from: MONDAY, to: reset + 1.5 * DAY, weeks: [{ start: reset - WEEK }, { start: reset }], takes: () => TAKES, isRead: (at) => at < reset || at > reset + DAY + 3 * HOUR,
+    work: (start) => [...Object.entries(paces).map(([owner, pace]) => used(owner, pace * TAKES)), ...(start >= MONDAY + HOUR && start < MONDAY + 2 * HOUR ? Object.entries(REVIEWS).map(([session, percent]) => used(session, (percent / 12) * TAKES)) : [])],
+  });
+  // Without two of the reviews there are too few to say what those that wait will take.
+  const lent = await Promise.all([[], ["review-3", "review-4"]].map(async (late) => {
+    let now = MONDAY;
+    const source = asXolotl(new Map([[LIMIT, story]]), () => now);
+    const [often, seldom] = [new Store(null), new Store(null)];
+    const [steady, rare] = [wired(often, source, () => now, () => GOING), wired(seldom, source, () => now, () => GOING)];
+    for (const broam of [steady, rare]) dividedFor(broam, now, late);
+    for (now = MONDAY + 2 * HOUR; now < reset + DAY; now += HOUR) await pass(steady);
+    now = reset - HOUR;
+    await pass(rare);
+    // Whose they were becomes known right after the first intervals of the new week were counted, and before the rare one looks again.
+    now = reset + DAY + 60;
+    await pass(steady);
+    for (const { store } of [steady, rare]) for (const review of late) store.saveSessions("box", review, "run", [review], now);
+    now = reset + DAY + HOUR;
+    for (const broam of [steady, rare]) await pass(broam);
+    assert.deepEqual(rows(seldom), rows(often));
+    // The last interval of the first day is the first in which something can be lent. The week before is settled right after it.
+    const last = often.counted(LIMIT).find(({ interval }) => interval === reset + DAY - INTERVAL)!;
+    assert.deepEqual([often.periodsOf(LIMIT).length, last.start], [1, reset]);
+    close(last.used, 0.129 * 288, 0.5);
+    return last.lent.get("docs")! / [...last.lent.values()].reduce((sum, part) => sum + part, 0);
+  }));
+  assert.ok(lent[0]! > lent[1]! + 0.05, `${lent}`);
+});
+
+test("what was used with a key counts as the workspace's from when it is known to have it", async () => {
+  const [joins, end] = [MONDAY + 1.6 * DAY, MONDAY + 2.4 * DAY];
+  const story = told({ from: MONDAY, to: end, weeks: [{ start: MONDAY }], takes: () => TAKES, work: () => [used("shop", 0.03 * TAKES), used("stray", 0.06 * TAKES, { client: "agents/new" })] });
+  let now = MONDAY;
+  const source = asXolotl(new Map([[LIMIT, story]]), () => now);
+  const [often, seldom] = [new Store(null), new Store(null)];
+  const [steady, rare] = [wired(often, source, () => now), wired(seldom, source, () => now)];
+  for (const broam of [steady, rare]) dividedFor(broam, now, [], "tools");
+  for (now = MONDAY + HOUR; now <= end; now += HOUR) {
+    if (now > joins && now <= joins + HOUR) for (const { store } of [steady, rare]) {
+      store.join({ workspace: "box", name: "build-box", address: "http://box", clients: ["agents/box", "agents/new"], token: "t2", session: "{}" }, now);
+      store.workspaceOf("t2", now);
+    }
+    await pass(steady);
+    if (now === MONDAY + 26 * HOUR || now + HOUR > end) await pass(rare);
+  }
+  assert.deepEqual(rows(seldom), rows(often));
+  // It was nobody's, and so Unassigned's, and then what the workspace's budget borrows.
+  const loans = often.counted(LIMIT).map((one) => one.loans);
+  assert.ok(Math.max(...loans.slice(0, 100)) < 10 && loans.at(-1)! > 25, `${loans.at(0)} and ${loans.at(-1)}`);
 });
 
 test("an account that is gone has everything counted before its week is settled", async () => {

@@ -4,7 +4,7 @@ import { budgetFor, capOn, inOrder, reserveOn, type Division } from "../budgets/
 import { borrowedOf, canBorrow, comesBack, inProportion, lendersOf, lentOf, loansOf, mayBorrow, shareOut, STEP, totalOf, weigh, type Percents, type Weighed } from "../budgets/lending.ts";
 import { isDownToReserve, reserveLeft } from "../budgets/payments.ts";
 import { roundedParts, tenth } from "../budgets/tenths.ts";
-import { expectedIn, waitingOn, type Expected, type Held, type HeldFor, type WorkedBefore } from "../budgets/waiting.ts";
+import { expectedIn, waitingOn, type Expected, type Held, type HeldFor } from "../budgets/waiting.ts";
 import type { BudgetId, Percent, PoolId, Share, WorkType } from "../interface/http-api.generated.ts";
 import type { History, Labels } from "../labels/labels.ts";
 import { forecastOf, lasting, type Forecast } from "../pools/forecast.ts";
@@ -293,7 +293,6 @@ interface Parts {
   readonly budgets: Budgets;
   readonly labels: Labels;
   readonly store: Pick<Store, "borrowers" | "keepBorrower">;
-  readonly workedBefore: WorkedBefore;
   readonly whoseOf: () => WhoseOf;
   /** What is known now where turns are decided. */
   readonly going: () => Going;
@@ -370,6 +369,6 @@ export class Standings {
   /** What runs are expected to use changes only with what was measured. */
   #expectedOf(pool: Pool, { measured, history, whoseOf }: Pick<Known, "measured" | "history" | "whoseOf">): Expected {
     if (this.#expected?.of !== measured) this.#expected = { of: measured, byPool: new Map() };
-    return this.#expected.byPool.getOrInsertComputed(pool.id, () => expectedIn(pool.limit, pool.state?.present ?? null, this.#parts.workedBefore, whoseOf, (charge) => history.at(whoseOf(charge), charge.interval)["work-type"]));
+    return this.#expected.byPool.getOrInsertComputed(pool.id, () => expectedIn(pool.state?.present ?? null, pool.before(), whoseOf, (charge) => history.at(whoseOf(charge), charge.interval)["work-type"]));
   }
 }

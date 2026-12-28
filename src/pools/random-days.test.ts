@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 
-import { asXolotl, close, running, total, type Running } from "../../tests/running.ts";
+import { asXolotl, close, running, total, workedOut, type Running } from "../../tests/running.ts";
 import { MONDAY, told, used, type Told } from "../../tests/told.ts";
 import { Store, type SettledPeriod } from "../store/store.ts";
 import type { Charge } from "./measure.ts";
@@ -127,7 +127,7 @@ for (const seed of [1, 2, 3, 4]) {
       await broken.look();
       assert.ok(interruptions > 3, `it was interrupted ${interruptions} times`);
       assert.deepEqual(settled(broken), settled(steady));
-      assert.deepEqual(broken.pools.latest, steady.pools.latest);
+      assert.deepEqual(workedOut(broken), workedOut(steady));
       broken.store.close();
       check(steady, stories, isThere, joined);
     } finally {
