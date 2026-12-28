@@ -18,6 +18,8 @@ suite("a turn", () => {
   let store: TurnStore;
   let turns: Turns;
   let isBlocked: boolean;
+  /** What is said of a turn that something blocks. */
+  let blocked: Decision;
   let isLimited: boolean;
   let isCurrent: boolean;
   /** Whether T3 Code does not answer when it is asked for a thread. */
@@ -47,6 +49,7 @@ suite("a turn", () => {
     long.clear();
     [store, isBlocked, isLimited, isCurrent, reads, reading, holds, sent, released, said] = [new TurnStore(null), true, true, true, [], { now: 0, most: 0, takes: 0 }, [], [], [], []];
     gateway = async () => "held";
+    blocked = BLOCKED;
     takes = () => null;
     gone.clear();
     make = () => new Turns({
@@ -88,7 +91,7 @@ suite("a turn", () => {
       }),
       isLimited: () => isLimited,
       isCurrent: () => isCurrent,
-      blockers: () => (_workspace, _thread, agent) => (isBlocked && agent !== null ? BLOCKED : OPEN),
+      blockers: () => (_workspace, _thread, agent) => (isBlocked && agent !== null ? blocked : OPEN),
       log: { good: () => undefined, bad: (_system, text) => void said.push(text), plain: () => undefined },
       now: () => Math.floor(Date.now() / 1000),
     });
@@ -967,6 +970,22 @@ suite("a turn", () => {
     isBlocked = false;
     await follows({ isStopped: true });
     assert.deepEqual([released.length, store.wait("box", "one")], [1, null]);
+  });
+
+  test("that is held shows when it can go on by what is known now, also while the reason stays the same", async () => {
+    has("one", run("1"));
+    await ask();
+    has("one", null, over("1", { limit: LIMIT }));
+    turns.heard("box", [seen("one")]);
+    const reopens = (): unknown => turns.held()[0]!.after.reopens;
+    assert.deepEqual(reopens(), BLOCKED.reopens);
+    const later = { at: new Date(Date.now() + 7_200_000).toISOString(), about: false };
+    blocked = { ...BLOCKED, reopens: later };
+    turns.review();
+    assert.deepEqual(reopens(), later);
+    blocked = { ...BLOCKED, reopens: { ...later, about: true } };
+    turns.review();
+    assert.deepEqual([reopens(), turns.held()[0]!.after.since], [{ ...later, about: true }, store.wait("box", "one")!.since]);
   });
 
   test("that was held goes on once, and a paused one that nothing blocks any more counts as let through", async () => {

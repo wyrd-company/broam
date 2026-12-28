@@ -492,7 +492,8 @@ export class Turns {
     }
     for (const { seen, after } of this.held()) {
       const { reasons, reopens } = known(seen.workspace, seen.id, this.#agentOf(seen), seen.model.model);
-      if (reasons.length > 0 && reasonOf(reasons) !== reasonOf(after.reasons)) this.#parts.store.moveWait(after, { ...after, reasons, reopens });
+      // When it reopens can change while the reason stays, as with a reset that the provider corrects.
+      if (reasons.length > 0 && (reasonOf(reasons) !== reasonOf(after.reasons) || reopens?.at !== after.reopens?.at || reopens?.about !== after.reopens?.about)) this.#parts.store.moveWait(after, { ...after, reasons, reopens });
     }
     for (const seen of this.#seen.values()) {
       this.#lookBack(seen);
