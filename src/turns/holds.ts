@@ -141,8 +141,8 @@ export class Holds {
         // What was asked for since is still to be answered.
         if (hold === one) this.#drop(hold, status);
       } else if (!hold.isUp) {
-        // The hook has done its part. A hold of Codex goes on by its quiet time, which also tells a new turn from an old one should it lapse.
-        this.#keep({ ...hold, isUp: true, waitsUntil: hold.quietSince === null ? hold.waitsUntil : null });
+        // The hook has done its part, and nobody waits any more. Should Xolotl lose the hold, it is not to take it up again in the middle of a turn. One of Codex goes on by its quiet time, which tells a new turn from an old one.
+        this.#keep({ ...hold, isUp: true, waitsUntil: hold.quietSince === null ? Date.now() : null });
         this.#settle(session, id, status);
       }
     }
