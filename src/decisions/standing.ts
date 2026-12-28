@@ -38,6 +38,9 @@ export interface PoolNow {
   readonly isNew: boolean;
 }
 
+/** What says whose a charge is and when it was made. */
+type Work = Pick<Charge, "workspace" | "session" | "interval">;
+
 /** Everything that a decision depends on, at one time. It is worked out after each pass and each change, and whoever decides or answers reads it. */
 export interface Standing {
   readonly at: Seconds;
@@ -46,7 +49,7 @@ export interface Standing {
   readonly division: Division;
   readonly pools: ReadonlyMap<PoolId, PoolNow>;
   /** Whose a charge of a pool is, and what it was for. */
-  readonly workOf: (pool: PoolId, charge: Charge) => ReturnType<WhoseOf> & { readonly purpose: Purpose };
+  readonly workOf: (pool: PoolId, charge: Work) => ReturnType<WhoseOf> & { readonly purpose: Purpose };
 }
 
 export interface Known {
@@ -76,9 +79,9 @@ export function standingOf({ measured, limitedSince, division, history, whoseOf 
     const isNew = limitedSince !== null && firstReadAt !== null && firstReadAt > limitedSince;
     if (kind !== "weekly") return { id, limit, kind, used, resetsAt, reserve: 0, reserveLeft: null, slices: new Map(), types: new Map(), forecast: null, isNew };
 
-    const purposes = new Map<object, Purpose>();
-    const purposeOf = (charge: Parameters<WhoseOf>[0] & Pick<Charge, "interval">): Purpose => purposes.getOrInsertComputed(charge, () => workOf(id, charge as Charge).purpose);
-    const budgetOf = (charge: Parameters<typeof purposeOf>[0]): BudgetId => budgetFor(division, purposeOf(charge).owner);
+    const purposes = new Map<Work, Purpose>();
+    const purposeOf = (charge: Work): Purpose => purposes.getOrInsertComputed(charge, () => workOf(id, charge).purpose);
+    const budgetOf = (charge: Work): BudgetId => budgetFor(division, purposeOf(charge).owner);
     const charged = new Map<BudgetId, number>();
     const types = new Map<WorkType, number>([...division.caps.keys()].map((type) => [type, 0]));
     for (const charge of state?.present?.charges ?? []) {

@@ -7,7 +7,7 @@ import { budgetName, capGateOf, gateOf } from "../decisions/decisions.ts";
 import type { Standing, Standings } from "../decisions/standing.ts";
 import type { BudgetAdded, BudgetId, BudgetRemoved, Changed as Made, Effect, GateChange, NewBudget, PoolId, SignedCall, ThreadLabelPayload, ThreadList } from "../interface/http-api.generated.ts";
 import { sourceKey, type Labels } from "../labels/labels.ts";
-import { nameOf } from "../pools/limits.ts";
+import { kindOf, nameOf } from "../pools/limits.ts";
 import type { Seconds } from "../pools/types.ts";
 import type { Person, Store } from "../store/store.ts";
 import { divisionView, inOrder, type Drawn } from "./division.ts";
@@ -106,7 +106,7 @@ export function peopleActions({ store, budgets, labels, changes, standings, draw
 }
 
 /** The first interval of each weekly pool's present period. */
-const presentPeriods = ({ measured }: Pick<Drawn, "measured">): Map<PoolId, Seconds> => new Map(measured.pools.flatMap(({ id, state }) => (state?.present ? [[id, Math.min(state.present.start, state.present.from)] as const] : [])));
+const presentPeriods = ({ measured }: Pick<Drawn, "measured">): Map<PoolId, Seconds> => new Map(measured.pools.flatMap(({ id, limit, state }) => (kindOf(limit) === "weekly" && state?.present ? [[id, Math.min(state.present.start, state.present.from)] as const] : [])));
 
 /** Which gates are closed in one state and not in the other, each way. */
 function gatesBetween(before: Standing, after: Standing): Pick<Effect, "opens" | "closes"> {
