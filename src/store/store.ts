@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { DatabaseSync, type SQLInputValue, type SQLOutputValue, type StatementSync } from "node:sqlite";
 
 import type { KnownProvider } from "../interface/http-api.generated.ts";
-import { summed, type Charge, type EndedPeriod, type Learned, type MeasuredPeriod } from "../pools/measure.ts";
+import { summed, type ChangesOf, type Charge, type EndedPeriod, type Learned, type MeasuredPeriod } from "../pools/measure.ts";
 import type { Beginning } from "../pools/periods.ts";
 import { HOUR, type Interval, type Limit, type Reading, type Seconds, type Usage, type UsageIn } from "../pools/types.ts";
 
@@ -39,7 +39,7 @@ CREATE TABLE IF NOT EXISTS reading (
 ) STRICT, WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS reading_not_kept ON reading (provider, account, window, at) WHERE kept = 0;
 CREATE TABLE IF NOT EXISTS held_reset (provider TEXT NOT NULL, expires_at INTEGER, count INTEGER NOT NULL) STRICT;
--- A period that is over and settled. It is written once, with what each conversation was charged in it.
+-- A period that is over and settled. It is written once, with what each conversation was charged in it, apart where what it was for changed. "latest" is the last interval of each part.
 CREATE TABLE IF NOT EXISTS period (
   provider TEXT NOT NULL, account TEXT NOT NULL, window TEXT NOT NULL, start INTEGER NOT NULL, end INTEGER NOT NULL,
   resets_at INTEGER NOT NULL, measured_from INTEGER NOT NULL, measured_to INTEGER NOT NULL,
@@ -428,11 +428,11 @@ export class Store {
   }
 
   /** Writes a period that is over, once, with where the next goes on from. Nothing before that is worked out again. */
-  settle({ provider, account, window }: Pool, { period, next, learned }: EndedPeriod): void {
+  settle({ provider, account, window }: Pool, { period, next, learned }: EndedPeriod, changesOf?: ChangesOf): void {
     const { start, end, resetsAt, from, to, divided, before, outside, workPerPercent, charges } = period;
     this.transaction(() => {
       this.#run("INSERT INTO period VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", provider, account, window, start, end, resetsAt, from, to, divided, before, outside, workPerPercent);
-      for (const { interval, workspace, client, session, model, work, percent } of summed(charges)) this.#run("INSERT INTO period_charge VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", provider, account, window, end, interval, workspace, client, session, model, work, percent);
+      for (const { interval, workspace, client, session, model, work, percent } of summed(charges, changesOf)) this.#run("INSERT INTO period_charge VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", provider, account, window, end, interval, workspace, client, session, model, work, percent);
       this.#run("UPDATE usage_limit SET beginning = ?, learned = ? WHERE provider = ? AND account = ? AND window = ?", next === null ? null : JSON.stringify(next), learned === null ? null : JSON.stringify(learned), provider, account, window);
     });
   }
@@ -646,9 +646,9 @@ export class Store {
     this.#run("INSERT INTO change VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL)", id, action, at, by.issuer, by.subject, by.name, JSON.stringify(answer), replaced === null ? null : JSON.stringify(replaced));
   }
 
-  /** Whether a change of one of these kinds was made and still stands. */
-  hasChange(actions: readonly string[]): boolean {
-    return this.#get("SELECT 1 FROM change WHERE undone_by IS NULL AND action IN (SELECT value FROM json_each(?)) LIMIT 1", JSON.stringify(actions)) !== undefined;
+  /** When the first change of one of these kinds was made that still stands, or `null`. */
+  firstChange(actions: readonly string[]): Seconds | null {
+    return this.#get("SELECT min(at) AS at FROM change WHERE undone_by IS NULL AND action IN (SELECT value FROM json_each(?))", JSON.stringify(actions))!["at"] as number | null;
   }
 
   /** Everything that is set, by its name, in the order in which it was first set. */
@@ -701,6 +701,11 @@ export class Store {
   /** What was last said of each thread itself. */
   labels(): Omit<LabelSince, "since">[] {
     return this.#all("SELECT workspace, thread, part, value FROM label WHERE number IN (SELECT max(number) FROM label GROUP BY workspace, thread, part) AND value IS NOT NULL") as unknown as Omit<LabelSince, "since">[];
+  }
+
+  /** Every work type that a thread was ever said to have. */
+  workTypes(): string[] {
+    return this.#all("SELECT DISTINCT value FROM label WHERE part = 'work-type' AND value IS NOT NULL ORDER BY value").map(({ value }) => value as string);
   }
 
   addLabelSince({ workspace, thread, part, since, value }: LabelSince, change: string | null): void {
