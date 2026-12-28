@@ -408,12 +408,12 @@ export class Turns {
       // T3 Code has not shown its run yet.
       if (at > (latest.endedAt ?? Infinity)) continue;
       const hold = store.hold(refusal.hold)!;
-      const isLatest = at > (this.#began.get(latest.id) ?? latest.began);
+      const run = at > (this.#began.get(latest.id) ?? latest.began) ? latest : at >= hold.askedAt ? hold.run : null;
+      const isLatest = run?.id === latest.id;
       if (isLatest && !latest.isOver) {
         isRefused = true;
         continue;
       }
-      const run = isLatest ? latest : at >= hold.askedAt ? hold.run : null;
       const decided = run === null ? null : store.decided(workspace, run.id);
       // What is known of it already stays, and so does that it went on.
       if (run === null || decided?.decision === "refused" || this.#isSure(decided) || (isLatest && latest.limit === null)) store.joinRefusal(refusal, run?.id ?? null);

@@ -552,6 +552,28 @@ suite("a turn", () => {
     assert.deepEqual([decision("3"), store.openRefusals("box", "one"), sent], ["admitted", [], []]);
   });
 
+  test("that is asked for under a hold that stands is not refused by what that refused before", async () => {
+    const limit = { message: "", resetsAt: null };
+    has("one", run("1"));
+    await ask();
+    const at = Date.now();
+    await sleep(5);
+    has("one", null, over("1", { limit }));
+    turns.heard("box", [seen("one")]);
+    // Xolotl does not answer for the next one in time, which goes ahead and meets its provider's own limit.
+    gateway = async () => Promise.reject(new Error("no answer"));
+    has("one", run("2"), over("1"));
+    turns.heard("box", [seen("one")]);
+    await ask();
+    const { hold } = store.holds().find(({ hold: { run: of } }) => of?.id === "2")!;
+    assert.equal(hold.id, holds[0]!.id);
+    has("one", null, over("2", { limit }));
+    turns.heard("box", [seen("one")]);
+    [gateway, refusals] = [async () => "held", [{ id: 1, hold: hold.id, at }]];
+    await turns.renew();
+    assert.deepEqual([store.openRefusals("box", "one"), decision("2")], [[], "admitted"]);
+  });
+
   test("that the gateway refused is found by that after a restart, also when Broam had only kept what it said", async () => {
     gateway = () => new Promise(() => undefined);
     const began = Date.now();
@@ -654,6 +676,23 @@ suite("a turn", () => {
     await until(() => store.wait("box", "two") !== null);
     await sleep(20);
     assert.deepEqual([decision("2"), store.wait("box", "two")?.run], ["refused", "2"]);
+  });
+
+  test("that was refused before Broam heard from T3 Code that it is in progress is judged once it is over", async () => {
+    gateway = () => new Promise(() => undefined);
+    has("one", run("1"));
+    void ask({ "waits-for": 1500 });
+    await until(() => holds.length === 1);
+    await turns.stop();
+    await sleep(2);
+    store.addRefusals([{ id: 1, hold: holds[0]!.id, at: Date.now() }]);
+    await sleep(2);
+    [gateway, turns] = [async () => "held", make()];
+    turns.heard("box", [seen("one")]);
+    assert.deepEqual([decision("1"), store.openRefusals("box", "one").length], [undefined, 1]);
+    has("one", null, over("1", { limit: { message: "", resetsAt: null } }));
+    turns.heard("box", [seen("one")]);
+    assert.deepEqual([decision("1"), store.openRefusals("box", "one").length], ["refused", 0]);
   });
 
   test("that began while Broam read its idle conversation is not put on hold", async () => {
