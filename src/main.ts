@@ -41,6 +41,8 @@ async function main([command, ...given]: readonly string[]): Promise<number> {
     const { promise: stopped, resolve } = Promise.withResolvers<void>();
     for (const signal of ["SIGINT", "SIGTERM"] as const) process.once(signal, () => resolve());
     await stopped;
+    // A request that is under way can take longer than whoever stops Broam waits.
+    setTimeout(() => process.exit(0), 5000).unref();
     await service.stop();
     return 0;
   } catch (error) {

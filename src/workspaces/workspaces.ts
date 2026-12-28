@@ -1,7 +1,7 @@
 import { createHash, randomBytes } from "node:crypto";
 
 import type { ErrorAnswer, JoinAnswer, JoinRequest } from "../interface/http-api.generated.ts";
-import type { Log } from "../log.ts";
+import { onChange, type Log } from "../log.ts";
 import { INTERVAL, WEEK, type Seconds } from "../pools/types.ts";
 import { describe, pair, T3Code, type Followed } from "../sources/t3code.ts";
 import type { Xolotl } from "../sources/xolotl.ts";
@@ -28,6 +28,8 @@ export class Workspaces {
   readonly #now: () => Seconds;
   readonly #followed = new Map<string, { readonly server: T3Code; readonly stop: AbortController }>();
   readonly #unreachableSince = new Map<string, Seconds>();
+  /** What was last wrong with each server, so that it is said once. */
+  readonly #failures = new Map<string, (text: string) => void>();
 
   constructor(store: Store, xolotl: Xolotl, log: Log, now: () => Seconds) {
     this.#store = store;
@@ -116,7 +118,12 @@ export class Workspaces {
       this.#store.saveThreads(threads);
       this.#store.recordReadings(limits, true);
     };
-    void server.follow(report, (error) => this.#log.bad("Workspaces", `${name} at ${address}: ${(error as Error).message}`), stop.signal);
+    this.#failures.set(id, onChange((text) => this.#log.bad("Workspaces", `${name} at ${address}: ${text}`)));
+    void server.follow(report, (error) => this.#failed(id, error), stop.signal);
+  }
+
+  #failed(id: string, error: unknown): void {
+    this.#failures.get(id)?.(error instanceof Error ? error.message : String(error));
   }
 
   async #unfollow(id: string): Promise<void> {
@@ -136,8 +143,9 @@ export class Workspaces {
       if (state === "there") {
         if (since !== undefined) this.#log.good("Workspaces", `${workspace.name} answers again`);
         this.#unreachableSince.delete(workspace.id);
-        await server.refreshLimits();
-        await this.#findSessions(workspace, server);
+        // One server's failure keeps nothing from the others, and is tried again a minute later.
+        await server.refreshLimits().catch((error: unknown) => this.#failed(workspace.id, error));
+        await this.#findSessions(workspace, server).catch((error: unknown) => this.#failed(workspace.id, error));
       } else if (since === undefined) {
         this.#unreachableSince.set(workspace.id, this.#now());
         this.#log.bad("Workspaces", state === "silent" ? `${workspace.name} at ${workspace.address} does not answer. New turns there go ahead. Trying again every minute` : `${workspace.name} at ${workspace.address} does not accept Broam's session any more. Run the setup command there again`);

@@ -68,6 +68,7 @@ export interface Thread {
   readonly title: string;
   readonly parent: string | null;
   readonly group: { readonly id: string; readonly name: string } | null;
+  /** Which run is the latest, and whether it is in progress. Another value means that there can be a conversation that was not there before. */
   readonly latestRun: string | null;
   readonly latestRunAt: Seconds | null;
 }

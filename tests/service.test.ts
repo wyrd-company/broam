@@ -124,6 +124,21 @@ suite("Broam with stand-ins for Xolotl, Kiroshi and T3 Code", () => {
     assert.equal(page["join-command"], `npx @wyrd-company/broam-hook setup ${broam.url}`);
   });
 
+  test("a thread that was read before its conversation was known gets its use once its run is over", async () => {
+    await join_(box);
+    const thread = { id: "t1", project: "shop", ranAt: MONDAY };
+    box.setThread({ ...thread, isRunning: true });
+    work(MONDAY + 2 * HOUR);
+    await until(async () => (await broam.look(), box.detailsRead.length > 0));
+    await broam.look();
+    assert.deepEqual(box.detailsRead, ["t1"]);
+    const inProject = async (): Promise<number> => (await read()).workspaces[0]!.projects.find(({ id }) => id === "shop")?.used[0]?.used ?? 0;
+    assert.equal(await inProject(), 0);
+    box.setThread({ ...thread, conversations: [{ driver: "claudeAgent", id: "conversation-1" }] });
+    await until(async () => (await broam.look(), (await inProject()) > 0));
+    assert.deepEqual(box.detailsRead, ["t1", "t1"]);
+  });
+
   test("a pool that has never been read is unknown, and not zero", async () => {
     assert.deepEqual((await read()).division.pools, []);
     xolotl.reads.push({ at: MONDAY - 1, provider: "codex", windows: [{ name: "7d", used: 12, resetsAt: MONDAY - 1, length: WEEK }] });

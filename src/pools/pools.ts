@@ -1,5 +1,5 @@
 import type { PoolId } from "../interface/http-api.generated.ts";
-import { XolotlError, type AccountReadings, type Xolotl } from "../sources/xolotl.ts";
+import type { AccountReadings, Xolotl } from "../sources/xolotl.ts";
 import type { PastPeriod, Store } from "../store/store.ts";
 import type { Corrections } from "./limits.ts";
 import { measure, type Charge, type PoolState } from "./measure.ts";
@@ -52,7 +52,7 @@ export class Pools {
       this.#store.setState("xolotl-silent-since", null);
       return accounts;
     } catch (error) {
-      if (error instanceof XolotlError && this.#store.state("xolotl-silent-since") === null) this.#store.setState("xolotl-silent-since", this.#now());
+      if (this.#store.state("xolotl-silent-since") === null) this.#store.setState("xolotl-silent-since", this.#now());
       throw error;
     }
   }

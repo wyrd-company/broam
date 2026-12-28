@@ -1,5 +1,5 @@
 import { setTimeout as sleep } from "node:timers/promises";
-import { generateDpopKey, memoryCredentialStore, T3AuthError, T3Client, T3HttpError, type CredentialStore, type StoredCredentials } from "@wyrd-company/t3code-lib";
+import { generateDpopKey, memoryCredentialStore, T3AuthError, T3Client, T3DecodeError, T3HttpError, T3NotFoundError, type CredentialStore, type StoredCredentials } from "@wyrd-company/t3code-lib";
 
 import type { Seconds } from "../pools/types.ts";
 import type { LimitReading, Project, Store, Thread } from "../store/store.ts";
@@ -21,7 +21,8 @@ const threadOf = (workspace: string, shell: Shell["threads"][number]): Thread =>
   // A fork is a conversation of its own, and not work that its parent started.
   parent: shell.lineage.relationshipToParent === "fork" ? null : shell.lineage.parentThreadId,
   group: shell.group ? { id: shell.group.id, name: shell.group.name } : null,
-  latestRun: shell.latestRunId,
+  // T3 Code knows the conversation of a run only some time after it began, so the thread is looked at again when it is over.
+  latestRun: shell.latestRunId === null ? null : `${shell.latestRunId}${shell.activeRunId === null ? "" : " in progress"}`,
   latestRunAt: shell.latestRunId === null ? null : seconds(shell.latestRunRequestedAt ?? shell.updatedAt),
 });
 
@@ -108,7 +109,7 @@ export class T3Code {
 
   /** Has the server read its Antigravity limits again when its last reading is five minutes old. The new one comes to who follows it. */
   async refreshLimits(): Promise<void> {
-    for (const instanceId of this.#limited) await this.#client.server.refreshProviders({ instanceId, limitsOnly: true });
+    for (const instanceId of this.#limited) await this.#client.server.refreshProviders({ instanceId, limitsOnly: true }, AbortSignal.timeout(30_000));
   }
 
   /** `silent`: the server that joined does not answer at its address. `refused`: it does, and does not take Broam's session. */
@@ -119,10 +120,13 @@ export class T3Code {
     return state.authenticated ? "there" : "refused";
   }
 
-  /** The sessions by which Xolotl knows a thread's conversations. */
+  /** The sessions by which Xolotl knows a thread's conversations. A thread that is gone, or that this version cannot read, has none. */
   async sessionsOf(thread: string): Promise<string[]> {
-    const { projection } = await this.#client.threads.detail(thread as Parameters<T3Client["threads"]["detail"]>[0], AbortSignal.timeout(30_000));
-    return projection.providerThreads.flatMap(({ driver, nativeThreadRef }) => {
+    const detail = await this.#client.threads.detail(thread as Parameters<T3Client["threads"]["detail"]>[0], AbortSignal.timeout(30_000)).catch((error: unknown) => {
+      if (error instanceof T3NotFoundError || error instanceof T3DecodeError) return null;
+      throw error;
+    });
+    return (detail?.projection.providerThreads ?? []).flatMap(({ driver, nativeThreadRef }) => {
       const agent = DRIVERS[driver]?.agent;
       return agent === undefined || !nativeThreadRef?.nativeId ? [] : [sessionDigest(agent, nativeThreadRef.nativeId)];
     });

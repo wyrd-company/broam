@@ -13,6 +13,7 @@ export interface StandInThread {
   readonly group?: { readonly id: string; readonly name: string };
   /** When its latest run was asked for, in Unix seconds. */
   readonly ranAt?: number;
+  readonly isRunning?: boolean;
   /** The conversations that its coding agents had, by T3 Code's driver. */
   readonly conversations?: readonly { readonly driver: string; readonly id: string }[];
 }
@@ -152,7 +153,7 @@ export class T3CodeStandIn {
     return { id, title: this.projects.get(id), workspaceRoot: `/srv/${id}`, defaultModelSelection: null, scripts: [], createdAt: iso(0), updatedAt: iso(0) };
   }
 
-  #shell({ id, project = "project-1", title = id, parent, group, ranAt }: StandInThread): Record<string, unknown> {
+  #shell({ id, project = "project-1", title = id, parent, group, ranAt, isRunning = false }: StandInThread): Record<string, unknown> {
     return {
       createdBy: "user", creationSource: "web", id, projectId: project, title, group: group ?? null,
       providerInstanceId: "claudeAgent", modelSelection: { instanceId: "claudeAgent", model: "claude-opus-5-6" },
@@ -160,7 +161,7 @@ export class T3CodeStandIn {
       lineage: { parentThreadId: parent ?? null, relationshipToParent: parent === undefined ? null : "subagent", rootThreadId: parent ?? id },
       forkedFrom: null, activeProviderThreadId: null,
       latestRunId: ranAt === undefined ? null : `run-${id}-${ranAt}`, latestRunRequestedAt: ranAt === undefined ? null : iso(ranAt),
-      activeRunId: null, status: ranAt === undefined ? "idle" : "completed",
+      activeRunId: isRunning ? `run-${id}-${ranAt}` : null, status: ranAt === undefined ? "idle" : isRunning ? "running" : "completed",
       pendingRuntimeRequest: null, latestVisibleMessage: null, latestUserMessageAt: null, hasActionableProposedPlan: false,
       itemCount: 0, visibleItemCount: 0, createdAt: iso(0), updatedAt: iso(ranAt ?? 0), archivedAt: null, settledOverride: null, settledAt: null, deletedAt: null,
     };
