@@ -110,7 +110,15 @@ proposed-design:
 
     A workspace that has joined is gated. A person can set it to be measured only, and then every turn and start there is admitted, or remove it. No workspace can do either, and `broam-hook remove` takes the hook out without removing the workspace from Broam. A workspace that has not joined is measured by its client key, as one figure, and never blocked.
 
-    An agent works under the workspace's own account, so it can take a hook out of that account's folder. Broam does not prevent that and makes it visible: a run that carries a message and that no hook announced marks its workspace as one where the hook is missing. A hook installed for the whole machine takes an administrator to remove.
+    What the command installed says nothing about whether a turn asks. So Broam shows each provider instance of a workspace by what it has seen:
+
+    | State | When | What the page says to do |
+    |---|---|---|
+    | Waiting | Its hook has not asked yet | Send a message in one of its threads. If it stays, approve the hook in Codex, or run the command again for an instance added since |
+    | Holding | Its hook asked for its latest run that carries a message | |
+    | Not asking | A run that carries a message began, and its hook had asked for an earlier one | Run the command again |
+
+    A run is judged by whether Broam was asked, and not by why it was not. So the last state covers a hook that is gone, one that was changed, and one that is there and never reaches Broam. A run that began while Broam was away changes no state. An agent works under the workspace's own account and can silence its hook. Broam does not prevent that. It shows it.
   beginning-a-turn: |-
     `broam-hook` runs as the coding agent's hook: `UserPromptSubmit` in Claude Code and Codex, and `PreInvocation` in Antigravity, where it asks only for the first request of a turn. It sends `POST /v1/turns` with the conversation, the thread when the coding agent gives it, the coding agent, the model when the hook has it, and the time it stops waiting, which is two seconds away. Codex gives no thread, so Broam looks its conversation up in what it has read from T3 Code, and for a new conversation in the threads with a run in progress. A conversation that belongs to no thread is let through: T3 Code has Codex suggest the person's next message in a fork of the conversation, and the hook runs there too. Broam reads the thread's present run from T3 Code. A run it has admitted is admitted again, so a message passed to a running turn, or a subagent that reports back to it, changes nothing. For a new run it lists the blockers. When there are none, it records the run as admitted, takes the conversation out of the holds in Xolotl and answers. When there are some, it refuses the run in the way its coding agent needs, and once that has taken effect it records the thread as held, with the reasons and the reopening time. T3 Code then holds the thread and its queue as it does for a provider's limit. When Broam has no decision by the time the hook stops waiting, or cannot reach Xolotl or T3 Code before it, the run is admitted and Broam records why.
 
@@ -242,15 +250,15 @@ proposed-design:
   distribution: |-
     One container image runs `broam serve` as a non-root user with the state directory as a volume. It runs once for all workspaces, because provider limits are shared by all of them. The Kiroshi Controller that people sign in to runs outside the workspaces, as the [Kiroshi session assumption](../assumptions/kiroshi-sessions-stay-with-people.yml) requires.
 
-    An npm package, `@wyrd-company/broam-hook`, holds the hook as one file with no dependencies, and the `setup` and `remove` commands. `npx @wyrd-company/broam-hook setup <Broam's address>` keeps a copy of the file in the user's data folder, so a turn never waits for npm, and adds the hook to each of the three coding agents that is installed:
+    An npm package, `@wyrd-company/broam-hook`, holds the hook as one file with no dependencies, and the `setup` and `remove` commands. `npx @wyrd-company/broam-hook setup <Broam's address>` keeps a copy of the file in the user's data folder, so a turn never waits for npm, and installs the hook for every provider instance of the three coding agents that the T3 Code server has:
 
-    | Coding agent | Where the hook goes | Without an administrator |
+    | Coding agent | For the whole machine | Without an administrator |
     |---|---|---|
-    | Claude Code | A file of its own in `managed-settings.d`, in Claude Code's folder for the whole machine (`/etc/claude-code` on Linux) | `~/.claude/settings.json`, which works as well, except for a T3 Code provider instance with a home of its own |
-    | Codex | `/etc/codex/hooks.json` | `~/.codex/hooks.json`. Codex skips it, without saying so, until the person trusts it with `/hooks`, and the command says that |
-    | Antigravity | `config/hooks.json` in each profile that T3 Code runs it with | The same |
+    | Claude Code | A file of its own in `managed-settings.d`, in Claude Code's folder for the whole machine (`/etc/claude-code` on Linux) | `settings.json` in the home of each instance, which is `~/.claude` unless T3 Code gives it another. The hook runs from there too |
+    | Codex | `/etc/codex/hooks.json` | `hooks.json` in the home of each instance, which is `~/.codex` unless T3 Code gives it another. Codex skips it, without saying so, until the person trusts it with `/hooks` in that home |
+    | Antigravity | Not used | `config/hooks.json` in the profile that T3 Code keeps for each instance |
 
-    The first two are where the [hook installation spike](../spikes/where-a-hook-is-installed.yml) found that no approval is needed, and the command asks for an administrator's password once for both. It adds its own entry and leaves the others as they are. An installation that already manages these files puts the same entries there itself, and the command then leaves them alone. `broam-hook remove` takes out what `setup` put in.
+    The command prefers the whole machine because Codex then runs the hook without an approval, as the [hook installation spike](../spikes/where-a-hook-is-installed.yml) found, and because one file covers every instance, also one that is added later. It asks for an administrator's password once for both coding agents. It names each instance that it installed for, and what that instance still needs. It adds its own entry and leaves the others as they are. An installation that already manages these files puts the same entries there itself, and the command then leaves them alone. `broam-hook remove` takes out what `setup` put in.
 
     **Trying a release before it is published.** The plugin and the image can each be published as a preview, by a workflow that a person starts and that needs no change intent. A preview has a prerelease of the coming version, such as `0.1.0-preview.1`, and goes to GitHub's registries alone. The plugin goes to GitHub's npm registry, where Kiroshi lists it once an owner has added the organization as a source, which is part of [Kiroshi's plan](https://github.com/wyrd-company/kiroshi/issues/84). It has the tag `latest` there, because Kiroshi lists the version with that tag, and npm itself has its own tags and never sees it. The image goes to the registry that its releases use, and never as `latest`. The hook package has no preview: npm reads a whole scope from one registry, so a preview would need a registry setting and a token in every workspace that tries it. A trial runs the packed file instead, as `npx ./<file> setup <Broam's address>`.
   testing: >-

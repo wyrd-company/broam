@@ -23,11 +23,11 @@ findings:
   claude-code-runs-both:
     verdict: Confirmed
     notes: >-
-      A `UserPromptSubmit` hook ran from `~/.claude/settings.json`, and from a file of its own in `/etc/claude-code/managed-settings.d/`. The second also ran with `CLAUDE_CONFIG_DIR` set to another folder, as T3 Code sets it for a provider instance with a home of its own. T3 Code leaves the user's settings out for such an instance.
+      A `UserPromptSubmit` hook ran from `~/.claude/settings.json`, and from a file of its own in `/etc/claude-code/managed-settings.d/`. T3 Code gives a provider instance with a home of its own that folder as `CLAUDE_CONFIG_DIR`. With it set, the hook ran from the `settings.json` in that folder and from the machine's, and the one in `~/.claude` did not run.
   codex-skips-the-users-own:
     verdict: Confirmed
     notes: >-
-      A `UserPromptSubmit` hook in `/etc/codex/hooks.json` ran. The same file in `~/.codex/` did not, the turn went ahead, and nothing in the output said so. Codex's [documentation](https://learn.chatgpt.com/docs/hooks) asks a person to review and trust a hook from the user's folder, and trusts one from the system's folder.
+      A `UserPromptSubmit` hook in `/etc/codex/hooks.json` ran. The same file in `~/.codex/` did not, the turn went ahead, and nothing in the output said so. It was the same in a folder that `CODEX_HOME` named, as T3 Code sets it for a provider instance with a home of its own. Codex's [documentation](https://learn.chatgpt.com/docs/hooks) asks a person to review and trust a hook from the user's folder, and trusts one from the system's folder.
   antigravity-runs-its-profiles:
     verdict: Confirmed earlier
     notes: >-
@@ -37,7 +37,7 @@ findings:
     notes: >-
       `t3 auth session issue` made a token that expires after 30 days. `t3 auth pairing create` made a code that works for minutes and carried only the two scopes it was asked for, `orchestration:read` and `orchestration:operate`. A session paired with a key of its own can be renewed for as long as it is used, by T3 Code's own contract. The renewal was read in the source and not run.
 conclusion: >-
-  Installing for the whole machine works for Claude Code and Codex without an approval, and is the only place where Codex does not skip the hook. Antigravity takes it from its profile. The command falls back to the user's folder without an administrator, and then has to say that Codex waits for an approval. It pairs Broam with T3 Code by a one-time code.
+  Installing for the whole machine works for Claude Code and Codex without an approval, for every provider instance at once, and is the only place where Codex does not skip the hook. Antigravity takes it from its profile. Without an administrator the command has to install into the home of each provider instance, and to say that Codex waits for an approval. It pairs Broam with T3 Code by a one-time code.
 next-steps:
   - >-
       Join a computer that has the T3 Code Desktop app and no `t3` command.
