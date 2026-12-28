@@ -19,6 +19,7 @@ CREATE TABLE IF NOT EXISTS reading (
   used REAL NOT NULL, resets_at INTEGER, kept INTEGER NOT NULL,
   PRIMARY KEY (provider, window, at)
 ) STRICT, WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS reading_not_kept ON reading (provider, window, at) WHERE kept = 0;
 CREATE TABLE IF NOT EXISTS held_reset (provider TEXT NOT NULL, expires_at INTEGER, count INTEGER NOT NULL) STRICT;
 CREATE TABLE IF NOT EXISTS period (
   provider TEXT NOT NULL, window TEXT NOT NULL, start INTEGER NOT NULL, end INTEGER NOT NULL,
@@ -117,8 +118,16 @@ export class Store {
     if (folder !== null) chmodSync(file, 0o600);
     this.#db.exec("PRAGMA locking_mode = EXCLUSIVE; PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA foreign_keys = ON;");
     this.#db.exec(SCHEMA);
-    const usage = Map.groupBy(this.#all("SELECT * FROM usage ORDER BY start, rowid"), ({ start }) => start as number);
-    for (const { start } of this.#all("SELECT start FROM interval ORDER BY start")) this.#intervals.push({ start: start as number, usage: (usage.get(start as number) ?? []).map(usageOf) });
+    const usage = new Map<Seconds, Usage[]>();
+    for (const { start } of this.#all("SELECT start FROM interval ORDER BY start")) {
+      const own: Usage[] = [];
+      usage.set(start as number, own);
+      this.#intervals.push({ start: start as number, usage: own });
+    }
+    // The same few names stand in very many rows, so each is kept once.
+    const names = new Map<string, string>();
+    const once = <Name extends SQLOutputValue>(name: Name): Name => (typeof name === "string" ? (names.getOrInsert(name, name) as Name) : name);
+    for (const row of this.#prepared("SELECT * FROM usage ORDER BY rowid").iterate()) usage.get(row["start"] as number)!.push(usageOf(row, once));
   }
 
   close(): void {
@@ -181,8 +190,8 @@ export class Store {
       for (const { provider, window, length, at, used, resetsAt } of readings) {
         if (!found.has(`${provider}/${window}/${length}`)) this.#run("INSERT INTO usage_limit VALUES (?, ?, ?) ON CONFLICT DO UPDATE SET length = coalesce(excluded.length, length)", provider, window, length);
         found.add(`${provider}/${window}/${length}`);
-        if (isKept) this.#run("DELETE FROM reading WHERE provider = ? AND window = ? AND kept = 0 AND at <= ?", provider, window, at);
-        else if (this.#get("SELECT 1 FROM reading WHERE provider = ? AND window = ? AND kept = 1 AND at >= ?", provider, window, at) !== undefined) continue;
+        if (isKept) this.#run("DELETE FROM reading INDEXED BY reading_not_kept WHERE provider = ? AND window = ? AND kept = 0 AND at <= ?", provider, window, at);
+        else if (this.#get("SELECT 1 FROM reading WHERE provider = ? AND window = ? AND at >= ? AND kept = 1", provider, window, at) !== undefined) continue;
         this.revision += this.#run("INSERT INTO reading VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING", provider, window, at, used, resetsAt, isKept ? 1 : 0);
       }
     });
@@ -356,15 +365,13 @@ export class Store {
   }
 }
 
-function usageOf(row: Row): Usage {
-  return {
-    client: row["client"] as string | null,
-    session: row["session"] as string | null,
-    provider: row["provider"] as string,
-    model: row["model"] as string | null,
-    requests: row["requests"] as number,
-    tokens: row["tokens"] as number,
-    price: row["price"] as number,
-    unpricedTokens: row["unpriced_tokens"] as number,
-  };
-}
+const usageOf = (row: Row, once: <Name extends SQLOutputValue>(name: Name) => Name): Usage => ({
+  client: once(row["client"]!) as string | null,
+  session: once(row["session"]!) as string | null,
+  provider: once(row["provider"]!) as string,
+  model: once(row["model"]!) as string | null,
+  requests: row["requests"] as number,
+  tokens: row["tokens"] as number,
+  price: row["price"] as number,
+  unpricedTokens: row["unpriced_tokens"] as number,
+});

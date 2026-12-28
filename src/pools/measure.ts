@@ -80,13 +80,24 @@ const intervalsOf = (period: Period, intervals: readonly Interval[]): readonly I
 
 /** The work behind each use of a pool in some intervals. A model without a price counts at the average price of its provider's other tokens there. */
 function workOf(intervals: readonly Interval[], limit: Limit, draws: (usage: Usage) => boolean): Work[] {
-  const usages = intervals.flatMap(({ start, usage }) => usage.filter(({ provider }) => provider === limit.provider).map((one) => ({ interval: start, ...one })));
-  const pricedTokens = sum(usages.map(({ tokens, unpricedTokens }) => tokens - unpricedTokens));
-  const average = pricedTokens === 0 ? 0 : sum(usages.map(({ price }) => price)) / pricedTokens;
-  return usages
-    .filter(draws)
-    .map(({ interval, client, session, model, price, unpricedTokens }) => ({ interval, client, session, model, work: price + unpricedTokens * average }))
-    .filter(({ work }) => work > 0);
+  let price = 0;
+  let pricedTokens = 0;
+  const own: { readonly interval: Seconds; readonly usage: Usage }[] = [];
+  for (const { start: interval, usage: all } of intervals) {
+    for (const usage of all) {
+      if (usage.provider !== limit.provider) continue;
+      price += usage.price;
+      pricedTokens += usage.tokens - usage.unpricedTokens;
+      if (draws(usage)) own.push({ interval, usage });
+    }
+  }
+  const average = pricedTokens === 0 ? 0 : price / pricedTokens;
+  const work: Work[] = [];
+  for (const { interval, usage } of own) {
+    const amount = usage.price + usage.unpricedTokens * average;
+    if (amount > 0) work.push({ interval, client: usage.client, session: usage.session, model: usage.model, work: amount });
+  }
+  return work;
 }
 
 /** The latest of the readings that were taken by a time. */
@@ -150,7 +161,7 @@ function divide(period: Period, intervals: readonly Interval[], work: readonly W
   const to = intervals.length === 0 ? period.from.at : endOf(intervals.at(-1)!);
   const figures = rates.map((rate) => ({ since: rate.since, figure: figureOf(rate) }));
   /** What some work is of the pool, by what one percent took when it was done. Until that is known, only the proportions are right. */
-  const explained = work.map((one) => ({ ...one, percent: one.work / (figures.findLast(({ since }) => since <= one.interval)?.figure ?? 1) }));
+  const explained = ({ interval, work: amount }: Work): number => amount / (figures.findLast(({ since }) => since <= interval)?.figure ?? 1);
 
   const last = period.readings.at(-1);
   const estimated = last === undefined || at - last.at > READING_LOST;
@@ -158,13 +169,13 @@ function divide(period: Period, intervals: readonly Interval[], work: readonly W
   let used: number | null = last?.used ?? (work.length === 0 ? period.from.used : null);
   let divided = Math.min(readingBy(period.readings, to)?.used ?? period.from.used, used ?? Infinity);
   if (estimated && figures.length > 0) {
-    used = Math.min(100, since.used + sum(explained.filter(({ interval }) => interval >= since.at).map(({ percent }) => percent)));
+    used = Math.min(100, since.used + sum(work.filter(({ interval }) => interval >= since.at).map(explained)));
     divided = used;
   }
 
   const before = Math.min(period.from.used, divided);
   const rise = divided - before;
-  const explainedRise = sum(explained.map(({ percent }) => percent));
+  const explainedRise = sum(work.map(explained));
   let outside: number | null = 0;
   if (work.length === 0) outside = rise;
   else if (figures.length === 0) outside = null;
@@ -181,7 +192,7 @@ function divide(period: Period, intervals: readonly Interval[], work: readonly W
     divided,
     before,
     outside,
-    charges: explained.map((one) => ({ ...one, percent: one.percent * share })),
+    charges: work.map((one) => ({ interval: one.interval, client: one.client, session: one.session, model: one.model, work: one.work, percent: explained(one) * share })),
     workPerPercent: figures.at(-1)?.figure ?? null,
   };
   return { measured, used, estimated, notDivided: used === null ? 0 : used - divided };
