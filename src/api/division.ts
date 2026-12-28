@@ -1,4 +1,5 @@
-import { boundsOf, epicsOf, productOf, RESERVE, shareOf, shareOn, sharesOf, sliceOn, UNASSIGNED, type Division } from "../budgets/division.ts";
+import { boundsOf, epicsOf, inOrder, productOf, RESERVE, shareOf, shareOn, sharesOf, sliceOn, UNASSIGNED } from "../budgets/division.ts";
+import { roundedParts, tenth } from "../budgets/tenths.ts";
 import { capGateOf, gateOf } from "../decisions/decisions.ts";
 import type { PoolNow, Standing } from "../decisions/standing.ts";
 import type { Budget, BudgetId, BudgetOnPool, Percent, Pool as PoolView, PoolId, ShareTarget, Slice, Division as View, Window } from "../interface/http-api.generated.ts";
@@ -8,7 +9,7 @@ import { drawsOn, isShortOf, kindOf, nameOf, providerName, windowNameOf, type Co
 import type { MeasuredPeriod, PoolState } from "../pools/measure.ts";
 import type { Pool } from "../pools/pools.ts";
 import type { Seconds } from "../pools/types.ts";
-import { roundedParts, tenth, tenthOrNull, timeOrNull } from "./words.ts";
+import { tenthOrNull, timeOrNull } from "./words.ts";
 
 /** Everything that the page's division is made of. */
 export interface Drawn {
@@ -18,13 +19,7 @@ export interface Drawn {
   readonly covers: Covers;
 }
 
-/** Each product with its epics after it, then the epics whose product has no budget, and Unassigned last. */
-export function inOrder(division: Division): BudgetId[] {
-  const outermost = [...division.budgets.keys()].filter((id) => productOf(division, id) === null);
-  return [...outermost.filter((id) => !id.includes("/")).flatMap((id) => [id, ...epicsOf(division, id)]), ...outermost.filter((id) => id.includes("/")), UNASSIGNED];
-}
-
-const NONE: Course = { used: 0, pace: 0, heading: 0, forecast: 0 };
+const NONE: Course = { used: 0, ordinary: 0, pace: 0, heading: 0, forecast: 0 };
 const sum = (percents: readonly Percent[]): Percent => tenth(percents.reduce((total, percent) => total + percent, 0));
 
 /** How every week is divided, with what follows from it: as it is, or as a change would make it. */

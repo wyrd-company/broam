@@ -4,12 +4,12 @@ import type { AddressInfo } from "node:net";
 import { setTimeout as sleep } from "node:timers/promises";
 import { createAdaptorServer } from "@hono/node-server";
 
-import { inOrder } from "./api/division.ts";
 import { Kiroshi } from "./api/kiroshi.ts";
 import { api } from "./api/server.ts";
 import { time } from "./api/words.ts";
 import { Background, type Answer } from "./background/background.ts";
 import type { Stands } from "./background/tasks.ts";
+import { inOrder } from "./budgets/division.ts";
 import type { Loaded } from "./configuration/configuration.ts";
 import { trust } from "./configuration/authorities.ts";
 import { ConfigurationError } from "./configuration/configuration.ts";

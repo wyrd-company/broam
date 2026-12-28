@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 
 import { withEditedBudget, withNewBudget, withoutOne, withShares, Refused, type Budgets, type Changed, type There } from "../budgets/budgets.ts";
-import { boundsOf, budgetFor, UNASSIGNED } from "../budgets/division.ts";
+import { boundsOf, budgetFor, inOrder, UNASSIGNED } from "../budgets/division.ts";
 import type { Changes } from "../changes/changes.ts";
 import { budgetName, capGateOf, gateOf } from "../decisions/decisions.ts";
 import type { Standing, Standings } from "../decisions/standing.ts";
@@ -10,7 +10,7 @@ import { sourceKey, type Labels } from "../labels/labels.ts";
 import { nameOf } from "../pools/limits.ts";
 import type { Person, Store } from "../store/store.ts";
 import type { HeldThread } from "../turns/turns.ts";
-import { divisionView, inOrder, type Drawn } from "./division.ts";
+import { divisionView, type Drawn } from "./division.ts";
 import { overview, typesOf, type Known } from "./overview.ts";
 import type { Actions } from "./server.ts";
 

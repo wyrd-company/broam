@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { roundedParts } from "./words.ts";
+import { roundedParts } from "./tenths.ts";
 
 test("the parts of a pool's use, each rounded to a tenth, add up to its use", () => {
   assert.deepEqual(roundedParts(10, [10 / 3, 10 / 3, 10 / 3]), [3.4, 3.3, 3.3]);

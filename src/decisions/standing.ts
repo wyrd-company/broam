@@ -1,9 +1,9 @@
 import type { Budgets } from "../budgets/budgets.ts";
 import { budgetFor, capOn, reserveOn, sliceOn, UNASSIGNED, type Division } from "../budgets/division.ts";
-import { pay, reserveLeft } from "../budgets/payments.ts";
+import { isDownToReserve, pay, reserveLeft } from "../budgets/payments.ts";
 import type { BudgetId, PoolId, Share, WorkType } from "../interface/http-api.generated.ts";
 import type { History, Labels } from "../labels/labels.ts";
-import { forecastOf, type Forecast } from "../pools/forecast.ts";
+import { coursesOf, forecastOf, sumsOf, type Forecast } from "../pools/forecast.ts";
 import { kindOf, type LimitKind } from "../pools/limits.ts";
 import type { Charge } from "../pools/measure.ts";
 import type { Measured, Pool, Pools, WhoseOf } from "../pools/pools.ts";
@@ -64,10 +64,6 @@ export interface Known {
   readonly whoseOf: WhoseOf;
 }
 
-/** Shares are compared with sums of many small parts. */
-const NEARLY = 1e-9;
-export const isUsedUp = ({ share, ordinary }: Pick<SliceNow, "share" | "ordinary">): boolean => ordinary >= share - NEARLY;
-
 /** Divides what every pool measured between the budgets, by what the work was for. */
 export function standingOf({ measured, limitedSince, division, history, whoseOf }: Known): Standing {
   const isLimited = limitedSince !== null;
@@ -103,14 +99,12 @@ export function standingOf({ measured, limitedSince, division, history, whoseOf 
       return [budget, { share, used: charged.get(budget) ?? 0, ordinary: paid.share + paid.loan }] as const;
     }));
     const isDown = isDownToReserve({ used, reserveLeft: left });
-    const forecast = state === null ? null : forecastOf(state, previous, budgetOf, (budget) => (!isLimited ? Infinity : isDown ? 0 : slices.get(budget)!.share));
+    const courses = state === null ? null : coursesOf(state, sumsOf(state.present?.charges ?? [], budgetOf), previous, budgetOf);
+    const forecast = courses === null ? null : forecastOf(courses, (budget) => (!isLimited ? Infinity : isDown ? 0 : slices.get(budget)!.share));
     return { id, limit, kind, used, resetsAt, reserve, reserveLeft: left, slices, types: new Map([...types].map(([type, sum]) => [type, { cap: capOn(division, type, id), used: sum }])), forecast, isNew };
   });
   return { at: measured.at, measured, isLimited, division, pools: new Map(pools.map((pool) => [pool.id, pool])), workOf };
 }
-
-/** Whether nothing is left of a weekly pool but its reserve, or what of that is not drawn yet. */
-export const isDownToReserve = ({ used, reserveLeft: left }: Pick<PoolNow, "used" | "reserveLeft">): boolean => used !== null && left !== null && used >= 100 - left - NEARLY;
 
 /** When the first of the weeks that go on will end, or `null` when none does. */
 export function nextReset({ pools }: Pick<Standing, "pools">): Seconds | null {

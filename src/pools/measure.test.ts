@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { suite, test } from "node:test";
 
 import { MONDAY, told, used, type Told } from "../../tests/told.ts";
-import { forecastOf, poolReaches, reaches } from "./forecast.ts";
+import { coursesOf, forecastOf, poolReaches, reaches, sumsOf, type Courses, type Forecast } from "./forecast.ts";
 import { measure, summed, type MeasuredPeriod, type PoolState } from "./measure.ts";
 import { DAY, HOUR, INTERVAL, MINUTE, WEEK, type Promotion, type Reading, type Seconds, type Usage } from "./types.ts";
 
@@ -18,7 +18,12 @@ function at(told: Told, now: Seconds): Seen {
   return { ...state, past: ended.map(({ period }) => period) };
 }
 /** Where the pool lands, with the last period that ended for its first day. */
-const landing = (state: Seen, budgetOf = everything, promotions: readonly Promotion[] = []): ReturnType<typeof forecastOf> => forecastOf(state, state.past.at(-1) ?? null, budgetOf, undefined, promotions);
+const landing = (state: Seen, budgetOf = everything, promotions: readonly Promotion[] = []): Forecast | null => {
+  const courses = coursesOf(state, sumsOf(state.present?.charges ?? [], budgetOf), state.past.at(-1) ?? null, budgetOf, promotions);
+  return courses === null ? null : forecastOf(courses);
+};
+/** Each session as a budget, without a period before. */
+const bySession = (state: Seen): Courses => coursesOf(state, sumsOf(present(state).charges, ({ session }) => session!), null, ({ session }) => session!)!;
 const present = (state: PoolState): MeasuredPeriod => state.present ?? assert.fail(`the pool is ${state.status}`);
 const chargedTo = (period: MeasuredPeriod, session: string): number => period.charges.reduce((sum, one) => (one.session === session ? sum + one.percent : sum), 0);
 const total = (period: MeasuredPeriod): number => period.before + (period.outside ?? 0) + period.charges.reduce((sum, { percent }) => sum + percent, 0);
@@ -544,7 +549,7 @@ suite("a forecast", () => {
   test("a budget that is closed until the reset grows no further, and its own pace still says when that is", () => {
     const recorded = told({ from: MONDAY, to: MONDAY + 2 * DAY, weeks: [{ start: MONDAY }], work: () => [used("a", 10 / 12), used("b", 5 / 12)] });
     const state = at(recorded, MONDAY + 2 * DAY);
-    const forecast = forecastOf(state, null, ({ session }) => session!, (budget) => (budget === "a" ? 60 : 10))!;
+    const forecast = forecastOf(bySession(state), (budget) => (budget === "a" ? 60 : 10));
     const [a, b] = [forecast.budgets.get("a")!, forecast.budgets.get("b")!];
     close(a.heading, 3.5 * a.used, 0.1);
     assert.equal(a.forecast, 60);
@@ -557,7 +562,7 @@ suite("a forecast", () => {
     const recorded = told({ from: MONDAY, to: MONDAY + 2 * DAY, weeks: [{ start: MONDAY }], work: () => [used("a", 10 / 12), used("b", 5 / 12)] });
     const state = at(recorded, MONDAY + 2 * DAY); // "a" uses a percent an hour, and "b" half of one
     const reached = (closes: (budget: string) => number, level = 90): number | null => {
-      const found = poolReaches(forecastOf(state, null, ({ session }) => session!, closes)!, level);
+      const found = poolReaches(forecastOf(bySession(state), closes), level);
       return found === null ? null : (found - MONDAY) / HOUR;
     };
     close(reached(() => Infinity)!, 60, 1);

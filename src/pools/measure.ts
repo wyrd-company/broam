@@ -15,6 +15,8 @@ export interface Charge {
   readonly work: number;
   /** Percent of the pool's period. */
   readonly percent: number;
+  /** The part of `percent` that an allowance paid, and not its budget's share or a loan. Absent where none did. */
+  readonly paid?: number;
 }
 
 /** One period of a pool, divided. `before`, `outside` and the charges add up to `divided`. */
@@ -312,7 +314,7 @@ export function between(changesOf: ChangesOf): (charge: Charge) => string {
 
 /** Adds up the charges of each workspace, client key, session and model, apart where `apart` names them differently. */
 export function summed<One extends Charge>(charges: readonly One[], apart: (charge: One) => string = () => ""): One[] {
-  const sums = new Map<string, One & { interval: Seconds; work: number; percent: number }>();
+  const sums = new Map<string, One & { interval: Seconds; work: number; percent: number; paid?: number }>();
   for (const charge of charges) {
     const key = `${charge.workspace}\n${charge.client}\n${charge.session}\n${charge.model}\n${apart(charge)}`;
     const sum = sums.get(key);
@@ -321,6 +323,7 @@ export function summed<One extends Charge>(charges: readonly One[], apart: (char
       sum.interval = Math.max(sum.interval, charge.interval);
       sum.work += charge.work;
       sum.percent += charge.percent;
+      if (charge.paid !== undefined) sum.paid = (sum.paid ?? 0) + charge.paid;
     }
   }
   return [...sums.values()];

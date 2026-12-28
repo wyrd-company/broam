@@ -1,4 +1,5 @@
 import { budgetFor } from "../budgets/division.ts";
+import { tenth } from "../budgets/tenths.ts";
 import { typeName } from "../decisions/decisions.ts";
 import type { HeldThread as HeldView, Label, Overview, Source, UsedByPool, Workspace as WorkspaceView } from "../interface/http-api.generated.ts";
 import { sourceKey } from "../labels/labels.ts";
@@ -8,7 +9,7 @@ import type { HeldReset, Project, Thread, Workspace } from "../store/store.ts";
 import type { InstanceSeen } from "../turns/asking.ts";
 import type { HeldThread } from "../turns/turns.ts";
 import { divisionView, type Drawn } from "./division.ts";
-import { tenth, time, timeOrNull } from "./words.ts";
+import { time, timeOrNull } from "./words.ts";
 
 export interface Known extends Drawn {
   readonly workspaces: readonly (Workspace & { readonly unreachableSince: Seconds | null; readonly instances: readonly InstanceSeen[] })[];

@@ -25,5 +25,13 @@ export function pay(charge: number, { override = 0, release = 0, returning = 0, 
   return { override: take(override), release: take(release), returning: take(returning), share: take(share - ordinary), loan: left };
 }
 
+/** Shares are compared with sums of many small parts. */
+export const NEARLY = 1e-9;
+/** Whether a budget's ordinary use has reached its share, or a work type's use its cap. */
+export const isUsedUp = ({ share, ordinary }: Pick<Payers, "share" | "ordinary">): boolean => ordinary >= share - NEARLY;
+
+/** Whether nothing is left of a weekly pool but its reserve, or what of that is not drawn yet. */
+export const isDownToReserve = ({ used, reserveLeft: left }: { readonly used: number | null; readonly reserveLeft: number | null }): boolean => used !== null && left !== null && used >= 100 - left - NEARLY;
+
 /** What is really left of a pool's reserve: what overrides and lenders have not drawn, and never more than the pool itself has left. */
 export const reserveLeft = ({ reserve, drawn, used }: { readonly reserve: number; readonly drawn: number; readonly used: number }): number => Math.max(0, Math.min(reserve - drawn, 100 - used));

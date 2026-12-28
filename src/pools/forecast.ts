@@ -5,7 +5,9 @@ import { DAY, type Promotion, type Seconds } from "./types.ts";
 export interface Course {
   /** Percent used so far. */
   readonly used: number;
-  /** Percent of the pool's period for each second. */
+  /** The part of that which its share and loans paid. For everything together and for outside use, all of it. */
+  readonly ordinary: number;
+  /** What it uses in that way, in percent of the pool's period for each second. */
   readonly pace: number;
   /** Percent used at the reset if nothing closed before. */
   readonly heading: number;
@@ -24,52 +26,75 @@ export interface Forecast {
   readonly outside: Course;
 }
 
+/** Where everything would come to if nothing closed. */
+export interface Courses extends Pick<Forecast, "from" | "resetsAt" | "promotion"> {
+  readonly budgets: ReadonlyMap<string, Omit<Course, "forecast">>;
+  readonly outside: Course;
+  /** What was used before Broam measured the period. */
+  readonly before: number;
+  /** What the pool used in all, as it was read last. */
+  readonly used: number;
+}
+
 /** Which budget a charge falls in. */
 export type BudgetOf = (charge: Pick<Charge, "workspace" | "session" | "interval">) => string;
 
-/** What was worked in a period, in US dollars at list price, for each budget and outside. */
-interface Paces {
-  readonly budgets: ReadonlyMap<string, number>;
-  readonly outside: number;
-}
+/** The part of a charge that its budget's share and loans paid. */
+export const ordinaryOf = ({ percent, paid = 0 }: Pick<Charge, "percent" | "paid">): number => Math.max(0, percent - paid);
 
-/** The work for each second of a period since it is measured. */
-function pacesOf(period: MeasuredPeriod, budgetOf: BudgetOf): Paces {
-  const seconds = period.to - period.from;
-  const budgets = new Map<string, number>();
-  if (seconds <= 0) return { budgets, outside: 0 };
-  for (const charge of period.charges) budgets.set(budgetOf(charge), (budgets.get(budgetOf(charge)) ?? 0) + charge.work / seconds);
-  return { budgets, outside: ((period.outside ?? 0) * (period.workPerPercent ?? 0)) / seconds };
+/** What a budget used in a period: all of it, the part that its share and loans paid, and the work behind that part, in US dollars at list price. */
+export interface Sum {
+  readonly used: number;
+  readonly ordinary: number;
+  readonly work: number;
 }
+export function sumsOf(charges: readonly Charge[], budgetOf: BudgetOf): ReadonlyMap<string, Sum> {
+  const sums = new Map<string, { -readonly [Key in keyof Sum]: number }>();
+  for (const charge of charges) {
+    const sum = sums.getOrInsertComputed(budgetOf(charge), () => ({ used: 0, ordinary: 0, work: 0 }));
+    sum.used += charge.percent;
+    sum.ordinary += ordinaryOf(charge);
+    sum.work += charge.paid ? (charge.work * ordinaryOf(charge)) / charge.percent : charge.work;
+  }
+  return sums;
+}
+const NO_USE: Sum = { used: 0, ordinary: 0, work: 0 };
 
 /**
- * Where a pool lands at its reset when every budget goes on as it does. `null` while nothing is known about how much one
- * percent takes. In a period's first day the paces are those of the period before it, by what `budgetOf` says of its charges now. `closesAt` gives what a budget can
- * use before it is closed until the reset, and it grows no further then.
+ * Where every budget would come to at the reset if it went on as it does and nothing closed, by what each used so far.
+ * `null` while nothing is known about how much one percent takes. In a period's first day the paces are those of the
+ * period before it, by what `budgetOf` says of its charges now.
  */
-export function forecastOf(state: PoolState, previous: MeasuredPeriod | null, budgetOf: BudgetOf, closesAt: (budget: string) => number = () => Infinity, promotions: readonly Promotion[] = []): Forecast | null {
+export function coursesOf(state: Pick<PoolState, "present" | "used">, sums: ReadonlyMap<string, Sum>, previous: MeasuredPeriod | null, budgetOf: BudgetOf, promotions: readonly Promotion[] = []): Courses | null {
   const period = state.present;
   const workPerPercent = period?.workPerPercent ?? null;
   if (period === null || workPerPercent === null) return null;
   // Work of a period in which nothing had a price is in tokens, and gives no pace in dollars.
-  const before = isFirstDay(period) ? previous : null;
-  const paces = pacesOf(before !== null && before.to > before.from && before.workPerPercent !== null ? before : period, budgetOf);
+  const isBefore = isFirstDay(period) && previous !== null && previous.to > previous.from && previous.workPerPercent !== null;
+  const paced = isBefore ? previous : period;
+  const paces = isBefore ? sumsOf(previous.charges, budgetOf) : sums;
+  const seconds = paced.to - paced.from;
 
   const promotion = promotions.find(({ until }) => until > period.to && until < period.resetsAt) ?? null;
   const left = Math.max(0, lasting({ promotion }, period.to, period.resetsAt));
-  const course = (used: number, work: number, most = Infinity): Course => {
-    const heading = used + (work / workPerPercent) * left;
-    return { used, pace: work / workPerPercent, heading, forecast: Math.min(heading, Math.max(used, most)) };
+  /** `work` is what the pace comes from. */
+  const course = ({ used, ordinary }: Pick<Sum, "used" | "ordinary">, work: number): Omit<Course, "forecast"> => {
+    const pace = seconds <= 0 ? 0 : work / seconds / workPerPercent;
+    return { used, ordinary, pace, heading: used + pace * left };
   };
-  const charged = new Map<string, number>();
-  for (const charge of period.charges) charged.set(budgetOf(charge), (charged.get(budgetOf(charge)) ?? 0) + charge.percent);
-  const budgets = new Map([...new Set([...charged.keys(), ...paces.budgets.keys()])].map((budget) => [budget, course(charged.get(budget) ?? 0, paces.budgets.get(budget) ?? 0, closesAt(budget))] as const));
+  const budgets = new Map([...new Set([...sums.keys(), ...paces.keys()])].map((budget) => [budget, course(sums.get(budget) ?? NO_USE, (paces.get(budget) ?? NO_USE).work)] as const));
+  const used = period.outside ?? 0;
+  const outside = course({ used, ordinary: used }, (paced.outside ?? 0) * (paced.workPerPercent ?? 0));
+  return { from: period.to, resetsAt: period.resetsAt, promotion, budgets, outside: { ...outside, forecast: outside.heading }, before: period.before, used: state.used ?? 0 };
+}
 
-  const outside = course(period.outside ?? 0, paces.outside);
+/** Where a pool lands at its reset. `closesAt` gives how far a budget's ordinary use can grow before the budget is closed until the reset, and it grows no further then. */
+export function forecastOf({ budgets: courses, before, used, ...rest }: Courses, closesAt: (budget: string) => number = () => Infinity): Forecast {
+  const { outside } = rest;
+  const budgets = new Map([...courses].map(([budget, course]) => [budget, { ...course, forecast: Math.min(course.heading, Math.max(course.used, closesAt(budget) + (course.used - course.ordinary))) }] as const));
   const all = [...budgets.values(), outside];
-  const total = (of: (one: Course) => number): number => all.reduce((sum, one) => sum + of(one), period.before);
-  const pool = { used: total(({ used }) => used), pace: all.reduce((sum, { pace }) => sum + pace, 0), forecast: Math.max(total(({ forecast }) => forecast), state.used ?? 0) };
-  return { from: period.to, resetsAt: period.resetsAt, promotion, pool, budgets, outside };
+  const total = (of: (one: Course) => number): number => all.reduce((sum, one) => sum + of(one), before);
+  return { ...rest, budgets, pool: { used: total((one) => one.used), pace: all.reduce((sum, { pace }) => sum + pace, 0), forecast: Math.max(total(({ forecast }) => forecast), used) } };
 }
 
 /** Whether too little of a period has passed for its own pace to say anything. */
@@ -105,7 +130,7 @@ export function poolReaches(forecast: Forecast, level: number): Seconds | null {
 }
 
 /** The seconds between two times, with those after a promotion counted as often as they take more. */
-const lasting = ({ promotion }: Pick<Forecast, "promotion">, from: Seconds, to: Seconds): number => to - from + (promotion === null ? 0 : Math.max(0, to - Math.max(from, promotion.until)) * (promotion.factor - 1));
+export const lasting = ({ promotion }: Pick<Forecast, "promotion">, from: Seconds, to: Seconds): number => to - from + (promotion === null ? 0 : Math.max(0, to - Math.max(from, promotion.until)) * (promotion.factor - 1));
 
 /** The part of a period that has passed, from 0 to 1. */
 export const elapsed = ({ start, resetsAt }: Pick<MeasuredPeriod, "start" | "resetsAt">, now: Seconds): number => Math.min(1, Math.max(0, (now - start) / (resetsAt - start)));

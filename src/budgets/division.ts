@@ -43,6 +43,11 @@ export function productOf({ budgets }: Division, id: BudgetId): BudgetId | null 
   return epic !== undefined && budgets.has(product!) ? product! : null;
 }
 export const epicsOf = ({ budgets }: Division, product: BudgetId): BudgetId[] => [...budgets.keys()].filter((id) => id.startsWith(`${product}/`));
+/** Each product with its epics after it, then the epics whose product has no budget, and Unassigned last. */
+export function inOrder(division: Division): BudgetId[] {
+  const all = outermost(division);
+  return [...all.filter((id) => !id.includes("/")).flatMap((id) => [id, ...epicsOf(division, id)]), ...all.filter((id) => id.includes("/")), UNASSIGNED];
+}
 const outermost = (division: Division): BudgetId[] => [...division.budgets.keys()].filter((id) => productOf(division, id) === null);
 
 /** The budget that an owner's work falls in: its own, or else its product's, or else Unassigned. */

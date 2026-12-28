@@ -1,8 +1,9 @@
 import { budgetFor, epicsOf, UNASSIGNED } from "../budgets/division.ts";
+import { isDownToReserve, isUsedUp } from "../budgets/payments.ts";
 import type { Blocker, BudgetId, Gate, KnownProvider, PoolId, Reopening, WorkType } from "../interface/http-api.generated.ts";
 import { drawsOn, nameOf, windowNameOf, type Corrections } from "../pools/limits.ts";
 import type { Limit, Seconds } from "../pools/types.ts";
-import { isDownToReserve, isUsedUp, type PoolNow, type Standing } from "./standing.ts";
+import type { PoolNow, Standing } from "./standing.ts";
 
 /** A start or a turn, by what decides whether it may go on. */
 export interface Asked {
