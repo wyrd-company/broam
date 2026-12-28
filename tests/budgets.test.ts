@@ -262,6 +262,9 @@ suite("dividing the week, as a person and an agent do it", () => {
     assert.ok(used(page)["storefront"]! <= 1.5);
     const [storefront] = page.budgets;
     assert.ok(Math.abs(storefront!.pools[0]!.own.forecast! - 42) < 3, `${storefront!.pools[0]!.own.forecast}`);
+    // A budget that comes on that day is forecast by what it covers, and not by who had it then.
+    await broam.change("budget.add", { budget: budget("Docs", 45, { covers: [docs()] }) });
+    assert.deepEqual((await division()).budgets.map(({ id, pools: [claude] }) => [id, Math.round(claude!.own.forecast! / 10)]), [["storefront", 4], ["docs", 4], ["unassigned", 0]]);
     // What the week before was for does not change any more with a later label, and the present one does.
     await broam.automation<Label>("PUT", "/v1/threads/{thread}/label", { owner: "docs" }, { thread: "one" });
     broam.clock.now += INTERVAL;

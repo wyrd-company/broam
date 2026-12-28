@@ -48,7 +48,7 @@ export interface Standing {
   readonly isLimited: boolean;
   readonly division: Division;
   readonly pools: ReadonlyMap<PoolId, PoolNow>;
-  /** Whose a charge of a pool's present period is, and what it was for. */
+  /** Whose a charge of a pool is, and what it was for, by what budgets cover now. */
   readonly workOf: (pool: PoolId, charge: Work) => ReturnType<WhoseOf> & { readonly purpose: Purpose };
 }
 
@@ -81,7 +81,7 @@ export function standingOf({ measured, limitedSince, division, history, whoseOf 
 
     const purposes = new Map<Work, Purpose>();
     const purposeOf = (charge: Work): Purpose => purposes.getOrInsertComputed(charge, () => workOf(id, charge).purpose);
-    const budgetOf = (charge: Work, { end }: { readonly end: Seconds | null } = { end: null }): BudgetId => budgetFor(division, end === null ? purposeOf(charge).owner : history.at(id, whoseOf(charge), charge.interval, end).owner);
+    const budgetOf = (charge: Work): BudgetId => budgetFor(division, purposeOf(charge).owner);
     const charged = new Map<BudgetId, number>();
     const types = new Map<WorkType, number>([...division.caps.keys()].map((type) => [type, 0]));
     for (const charge of state?.present?.charges ?? []) {

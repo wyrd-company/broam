@@ -164,7 +164,7 @@ export class History {
     this.#moved = Map.groupBy(moved, ({ workspace, thread }) => at(workspace, thread));
   }
 
-  /** What work was for, as far as one pool is concerned. `end` is when the pool's period ended, or `null` for the present one. */
+  /** What work was for, as far as one pool is concerned. `end` is when the pool's period ended, so that it keeps what covered the work then. With `null`, what budgets cover now counts. */
   at(pool: PoolId, { workspace, thread }: Worker, interval: Seconds, end: Seconds | null): Purpose {
     const key = at(workspace ?? "", thread ?? OUTSIDE);
     const rows = this.#since.get(key);
