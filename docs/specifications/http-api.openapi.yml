@@ -424,7 +424,7 @@ paths:
       description: |-
         Sets the owner, the work type or the operator of one thread of the workspace. An agent may label its own threads. A workspace sets the operator when one is registered for the thread.
 
-        A member that is left out stays as it is. `null` takes away what the thread itself has, and the thread that started it, its thread group, its T3 Code project or its workspace gives it again. Broam keeps a label for a thread that it has not seen yet.
+        A member that is left out stays as it is. `null` takes away what the thread itself has, and the thread that started it, its thread group, its T3 Code project or its workspace gives it again. `unassigned` as the owner sets that the thread belongs to none. Broam keeps a label for a thread that it has not seen yet.
 
         The first label a thread gets counts for everything it has used. A later one counts from the next interval on. Only a person can move what was used before.
       parameters:
@@ -459,9 +459,15 @@ paths:
               schema:
                 $ref: '#/components/schemas/Label'
               example:
-                owner: storefront/checkout-epic
-                work-type: orchestration
-                operator: ana
+                owner:
+                  value: storefront/checkout-epic
+                  from: thread
+                work-type:
+                  value: orchestration
+                  from: thread
+                operator:
+                  value: ana
+                  from: parent-thread
         '400':
           $ref: '#/components/responses/InvalidRequest'
         '401':
@@ -1066,26 +1072,75 @@ components:
             - type: 'null'
     Label:
       type: object
+      description: What a thread is for, and where each part of that comes from.
       required:
         - owner
         - work-type
         - operator
       properties:
         owner:
-          description: '`null` when nothing says what the thread is for.'
-          anyOf:
-            - $ref: '#/components/schemas/Owner'
-            - type: 'null'
+          type: object
+          required:
+            - value
+            - from
+          properties:
+            value:
+              description: The owner. `unassigned` when someone set the thread to belong to none, and `null` when nothing says it.
+              anyOf:
+                - $ref: '#/components/schemas/OwnerLabel'
+                - type: 'null'
+            from:
+              $ref: '#/components/schemas/LabelSource'
         work-type:
-          description: '`null` when nothing says it.'
-          anyOf:
-            - $ref: '#/components/schemas/WorkType'
-            - type: 'null'
+          type: object
+          required:
+            - value
+            - from
+          properties:
+            value:
+              description: '`null` when nothing says it.'
+              anyOf:
+                - $ref: '#/components/schemas/WorkType'
+                - type: 'null'
+            from:
+              $ref: '#/components/schemas/LabelSource'
         operator:
-          description: '`null` when nobody is registered for the thread.'
-          anyOf:
-            - $ref: '#/components/schemas/Operator'
-            - type: 'null'
+          type: object
+          required:
+            - value
+            - from
+          properties:
+            value:
+              description: '`null` when nobody is registered.'
+              anyOf:
+                - $ref: '#/components/schemas/Operator'
+                - type: 'null'
+            from:
+              $ref: '#/components/schemas/LabelSource'
+      examples:
+        - owner:
+            value: storefront
+            from: project
+          work-type:
+            value: review
+            from: thread
+          operator:
+            value: null
+            from: null
+    LabelSource:
+      description: 'Which of these says it, the first that does: the `thread` itself, the `parent-thread` that started it, its `thread-group`, its `project` or its `workspace`. `null` when none does. Only what the thread itself says is taken away with `null`.'
+      enum:
+        - thread
+        - parent-thread
+        - thread-group
+        - project
+        - workspace
+        - null
+    OwnerLabel:
+      description: An owner, or `unassigned` for a thread that belongs to none, whatever its project or anything else gives it.
+      anyOf:
+        - $ref: '#/components/schemas/Owner'
+        - const: unassigned
     Operator:
       type: string
       minLength: 1
@@ -1433,7 +1488,7 @@ components:
       properties:
         owner:
           anyOf:
-            - $ref: '#/components/schemas/Owner'
+            - $ref: '#/components/schemas/OwnerLabel'
             - type: 'null'
         work-type:
           anyOf:
@@ -3319,7 +3374,7 @@ components:
       examples:
         - thread: {workspace: 3e1f0a52-7c4b-4d19-8a26-5b9d0c7e4f11, thread: thread-8b71}
           model: {provider-instance: claudeAgent, model: claude-opus-5-6}
-          label: {owner: storefront/checkout-epic, work-type: review, operator: ana}
+          label: {owner: {value: storefront/checkout-epic, from: thread-group}, work-type: {value: review, from: thread}, operator: {value: ana, from: thread}}
           budget: {id: storefront/checkout-epic, name: Checkout}
           state: held
           running: false
@@ -3345,7 +3400,7 @@ components:
           release: null
         - thread: {workspace: 3e1f0a52-7c4b-4d19-8a26-5b9d0c7e4f11, thread: thread-51aa}
           model: {provider-instance: codex, model: gpt-6.2-sol}
-          label: {owner: null, work-type: null, operator: null}
+          label: {owner: {value: unassigned, from: thread}, work-type: {value: null, from: null}, operator: {value: null, from: null}}
           budget: {id: unassigned, name: Unassigned}
           state: free
           running: true
@@ -3663,22 +3718,20 @@ components:
           read-at: '2027-03-07T09:58:10Z'
     ThreadLabelPayload:
       type: object
-      description: Sets both, so send what the thread has for the one that the person did not change.
+      description: Changes what a thread itself says it is for. Send only what the person changed. A member that is left out stays as it is, so what the thread has from its project goes on coming from there.
       required:
         - change-id
         - thread
-        - budget
-        - work-type
         - whole-period
       properties:
         change-id:
           $ref: '#/components/schemas/ChangeId'
         thread:
           $ref: '#/components/schemas/ThreadRef'
-        budget:
-          description: The budget to count it in. With `unassigned` it counts in none, also when its project is covered. `null` takes away what the thread itself has, so that the thread that started it, its thread group, its project or its workspace decides.
+        owner:
+          description: The ID of the budget to count it in, or another owner. With `unassigned` it counts in none, also when its project is covered. `null` takes away what the thread itself has.
           anyOf:
-            - $ref: '#/components/schemas/BudgetId'
+            - $ref: '#/components/schemas/OwnerLabel'
             - type: 'null'
         work-type:
           description: '`null` takes away what the thread itself has.'
@@ -3687,12 +3740,19 @@ components:
             - type: 'null'
         whole-period:
           type: boolean
-          description: Whether what it used in the present periods moves too. Otherwise the label counts from the next interval on.
+          description: Whether what it used in the present periods moves to what it is for now, also when nothing else changes. Otherwise a change counts from the next interval on.
       examples:
         - change-id: 9f3a2c10-6f1c-4b62-8f0e-0c7f5b1d2e34
-          thread: {workspace: 3e1f0a52-7c4b-4d19-8a26-5b9d0c7e4f11, thread: thread-8b71}
-          budget: storefront/checkout-epic
+          thread:
+            workspace: 3e1f0a52-7c4b-4d19-8a26-5b9d0c7e4f11
+            thread: thread-8b71
           work-type: building
+          whole-period: false
+        - change-id: 9f3a2c10-6f1c-4b62-8f0e-0c7f5b1d2e35
+          thread:
+            workspace: 3e1f0a52-7c4b-4d19-8a26-5b9d0c7e4f11
+            thread: thread-8b71
+          owner: unassigned
           whole-period: true
     OverrideGrantPayload:
       type: object

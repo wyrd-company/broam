@@ -74,14 +74,30 @@ export interface Gate {
   readonly reopens: Reopening | null;
 }
 
+/** What a thread is for, and where each part of that comes from. */
 export interface Label {
-  /** `null` when nothing says what the thread is for. */
-  readonly owner: Owner | null;
-  /** `null` when nothing says it. */
-  readonly "work-type": WorkType | null;
-  /** `null` when nobody is registered for the thread. */
-  readonly operator: Operator | null;
+  readonly owner: {
+    /** The owner. `unassigned` when someone set the thread to belong to none, and `null` when nothing says it. */
+    readonly value: OwnerLabel | null;
+    readonly from: LabelSource;
+  };
+  readonly "work-type": {
+    /** `null` when nothing says it. */
+    readonly value: WorkType | null;
+    readonly from: LabelSource;
+  };
+  readonly operator: {
+    /** `null` when nobody is registered. */
+    readonly value: Operator | null;
+    readonly from: LabelSource;
+  };
 }
+
+/** Which of these says it, the first that does: the `thread` itself, the `parent-thread` that started it, its `thread-group`, its `project` or its `workspace`. `null` when none does. Only what the thread itself says is taken away with `null`. */
+export type LabelSource = "thread" | "parent-thread" | "thread-group" | "project" | "workspace" | null;
+
+/** An owner, or `unassigned` for a thread that belongs to none, whatever its project or anything else gives it. */
+export type OwnerLabel = Owner | "unassigned";
 
 /** The handle by which a workspace knows a person, such as `ana`. */
 export type Operator = string;
@@ -236,7 +252,7 @@ export interface GateList {
 }
 
 export interface LabelRequest {
-  readonly owner?: Owner | null;
+  readonly owner?: OwnerLabel | null;
   readonly "work-type"?: WorkType | null;
   readonly operator?: Operator | null;
 }
@@ -1113,15 +1129,15 @@ export interface TurnCheck {
   readonly "read-at": Time | null;
 }
 
-/** Sets both, so send what the thread has for the one that the person did not change. */
+/** Changes what a thread itself says it is for. Send only what the person changed. A member that is left out stays as it is, so what the thread has from its project goes on coming from there. */
 export interface ThreadLabelPayload {
   readonly "change-id": ChangeId;
   readonly thread: ThreadRef;
-  /** The budget to count it in. With `unassigned` it counts in none, also when its project is covered. `null` takes away what the thread itself has, so that the thread that started it, its thread group, its project or its workspace decides. */
-  readonly budget: BudgetId | null;
+  /** The ID of the budget to count it in, or another owner. With `unassigned` it counts in none, also when its project is covered. `null` takes away what the thread itself has. */
+  readonly owner?: OwnerLabel | null;
   /** `null` takes away what the thread itself has. */
-  readonly "work-type": WorkType | null;
-  /** Whether what it used in the present periods moves too. Otherwise the label counts from the next interval on. */
+  readonly "work-type"?: WorkType | null;
+  /** Whether what it used in the present periods moves to what it is for now, also when nothing else changes. Otherwise a change counts from the next interval on. */
   readonly "whole-period": boolean;
 }
 
