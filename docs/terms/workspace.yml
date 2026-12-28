@@ -1,0 +1,4 @@
+$schema: https://refinery.systems/ontology/term
+title: Workspace
+description: >-
+  One T3 Code server with the coding agents beside it. A workspace that has joined Broam is held to budgets, unless a person set it to be measured only.

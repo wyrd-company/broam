@@ -1,4 +1,4 @@
 $schema: https://refinery.systems/ontology/term
 title: Operator
 description: >-
-  A person who works through agents and is accountable for what they do. Broam knows an operator by the account they sign in with.
+  A person who works through agents and is accountable for what they do. Kiroshi tells Broam who they are when they change something, and a [workspace](workspace.yml) names the operator of each of its threads by a handle of its own.

@@ -1,0 +1,9 @@
+$schema: https://refinery.systems/ontology/assumption
+description: >-
+  A provider's window for one family of models has that family's word in its name, and so do the models that draw on it. Every other window covers all of its provider's models.
+end-descendant-type: technical-design
+evidence:
+  - >-
+      Xolotl names Claude's account windows `5h` and `7d`, and builds the name of a window for one family from the family that Claude reports, such as `7d-fable`. It names a Codex window by its length. T3 Code reports Antigravity's windows in two groups, one for Gemini and one for Claude and GPT models. This was read in the source of both, and no window was matched to the models that draw on it.
+  - >-
+      It fails when a provider names a window for something other than a family, or changes which models draw on one without changing its name. The page then shows the window as matching no model in use, or a thread is held by a pool it does not draw on. The configuration can correct a match.

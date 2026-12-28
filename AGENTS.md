@@ -38,6 +38,7 @@ Broam budgets AI provider subscription usage for agent work in T3 Code. It is on
 - [Unassigned](docs/terms/unassigned.yml): the budget that holds whatever no other budget has a share of.
 - [Work](docs/terms/work.yml): a request's tokens at list price, used only to compare requests.
 - [Work type](docs/terms/work-type.yml): the kind of work a thread does, whatever its owner.
+- [Workspace](docs/terms/workspace.yml): one T3 Code server with the coding agents beside it.
 
 ## Orient
 
