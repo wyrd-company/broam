@@ -7,6 +7,9 @@ import type { Blockers } from "./turns.ts";
 import type { ThreadRead, ThreadSeen, Wait } from "./types.ts";
 import { CARRY_ON, RESUME } from "./words.ts";
 
+/** How long after Broam looked at a thread what it sends can still go out. Without an answer by then it looks again, and sends the same once more. */
+const AT_ONCE = 2000;
+
 /** The IDs of what goes on after a run. They follow from the run alone, so that sending it again after a lost answer or a restart begins nothing twice. */
 export const idsAfter = (run: string, kind: "resume" | "message"): { readonly command: string; readonly message: string } => ({ command: `broam:${kind}:${run}`, message: `broam:${kind}:${run}:message` });
 
@@ -19,7 +22,7 @@ export interface Waiting {
 export interface Parts {
   readonly store: Pick<TurnStore, "waits" | "keepWait" | "forgetWait" | "decided">;
   readonly holds: Pick<Holds, "end">;
-  readonly server: (workspace: string) => Pick<T3Code, "read" | "goOn" | "resumeQueue" | "agentOf"> | undefined;
+  readonly server: (workspace: string) => Pick<T3Code, "connect" | "read" | "goOn" | "resumeQueue" | "agentOf"> | undefined;
   readonly shown: (workspace: string, thread: string) => ThreadSeen | undefined;
   readonly isCurrent: () => boolean;
   readonly blockers: () => Blockers;
@@ -35,8 +38,8 @@ export class GoingOn {
   readonly #parts: Parts;
   /** What was tried in this round, by the run that it follows from. */
   readonly #tried = new Set<string>();
-  /** The runs after which T3 Code did not let the queue go on. Another run has to follow first. */
-  readonly #refused = new Set<string>();
+  /** The runs after which the queue cannot follow. Another run has to come first. */
+  readonly #isOut = new Set<string>();
   #isAtWork = false;
 
   constructor(parts: Parts) {
@@ -77,7 +80,7 @@ export class GoingOn {
         const { workspace, id, latest, active, model } = seen;
         if (this.#tried.has(`${after.state} ${latest!.id}`)) return false;
         // The queue follows a run that was let through. One that is in progress is known to be only once it is decided.
-        if (after.state === "passed") return latest!.isOver ? !latest!.isFailed && !this.#refused.has(latest!.id) : store.decided(workspace, latest!.id)?.decision === "admitted" && !this.#refused.has(latest!.id);
+        if (after.state === "passed") return !this.#isOut.has(latest!.id) && (latest!.isOver || store.decided(workspace, latest!.id)?.decision === "admitted");
         return after.state === "waiting" && active === null && latest!.isOver && latest!.id === after.run && known(workspace, id, server(workspace)?.agentOf(model.instance) ?? null, model.model).reasons.length === 0;
       });
   }
@@ -89,6 +92,7 @@ export class GoingOn {
     if (server === undefined) return;
     /** The thread, when T3 Code would still go on with this run, and nothing blocks it now. It is read again before each thing that is sent. */
     const ready = async (): Promise<ThreadRead | null> => {
+      await server.connect(patience());
       const found = await server.read(thread, patience());
       if (found === null || found.isGone || found.present !== null || found.last?.id !== run) return null;
       return blockers()(workspace, thread, server.agentOf(found.model.instance), found.model.model).reasons.length === 0 ? found : null;
@@ -103,7 +107,7 @@ export class GoingOn {
     // A coding agent that cannot resume needs a message, and so does a wake that was paused, because it did not fail.
     for (const kind of last.canResume && last.limit !== null ? (["resume", "message"] as const) : (["message"] as const)) {
       if ((await ready()) === null) return;
-      const { refused } = await server.goOn({ thread, ...idsAfter(run, kind), text: kind === "resume" ? RESUME : CARRY_ON, continues: kind === "resume" ? run : null }, patience());
+      const { refused } = await server.goOn({ thread, ...idsAfter(run, kind), text: kind === "resume" ? RESUME : CARRY_ON, continues: kind === "resume" ? run : null }, AbortSignal.any([patience(), AbortSignal.timeout(AT_ONCE)]));
       if (refused === null) return store.keepWait({ ...after, state: "sent" });
       if (kind === "message") this.#parts.log.bad("Turns", `T3 Code does not go on with the thread ${thread}: ${refused}`);
     }
@@ -111,16 +115,24 @@ export class GoingOn {
   }
 
   /** Has the queue of a thread follow a run that Broam did not send. T3 Code holds it since a run was refused, and lets it follow only what a person sends. */
-  async #letFollow({ workspace, thread, run }: Wait): Promise<void> {
+  async #letFollow(after: Wait): Promise<void> {
+    const { workspace, thread, run } = after;
     const { store, patience } = this.#parts;
     const server = this.#parts.server(workspace);
     const found = await server?.read(thread, patience());
     const passed = found?.present ?? found?.last;
-    if (passed == null || passed.id === run || passed.isFailed) return;
+    if (passed == null || passed.id === run) return;
+    if (passed.isFailed) {
+      this.#isOut.add(passed.id);
+      // T3 Code tries to resume every coding agent. Where that needs a message it fails at once, and the thread waits as before.
+      if (passed.continues === run && !passed.hasWorked && passed.limit === null) store.keepWait({ ...after, run: passed.id, began: passed.began, state: "waiting" });
+      return;
+    }
+    // Whoever stopped a run decides about the queue.
     if (!found!.isQueueHeld || passed.isStopped) return store.forgetWait(workspace, thread);
     const { refused } = await server!.resumeQueue(thread, `broam:queue:${passed.id}`, patience());
     if (refused === null) return store.forgetWait(workspace, thread);
-    this.#refused.add(passed.id);
+    this.#isOut.add(passed.id);
     this.#parts.log.bad("Turns", `T3 Code does not let the queue of the thread ${thread} go on: ${refused}`);
   }
 }

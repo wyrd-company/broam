@@ -39,8 +39,9 @@ export interface StandInRun {
   readonly isWake?: boolean;
   /** The run that it continues without a message. */
   readonly continues?: string;
-  /** Whether it waits in the queue behind a run that failed. */
+  /** Whether it waits in the queue behind a run that failed, and what that failed with. */
   readonly isHeld?: boolean;
+  readonly heldBy?: string;
   /** Whether its coding agent has done something. */
   readonly hasWorked?: boolean;
   readonly failure?: { readonly class: string; readonly message: string; readonly resetsAt: number | null };

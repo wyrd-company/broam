@@ -136,6 +136,7 @@ suite("the conversations on hold", () => {
     await pass(1000);
     holds.stop();
     assert.equal(await asked, "late");
+    assert.equal(await holds.ask(asking("b")), "late");
   });
 
   test("tell what is so now with the next set, and are there again after a restart", async () => {

@@ -98,6 +98,7 @@ function readOf(workspace: string, projection: Projection): ThreadRead {
       conversation: conversation?.nativeThreadRef?.nativeId ?? null,
       message: run.userMessageId,
       isWake: run.manualContinuationOfRunId === undefined && (messages.some(({ id, notification }) => id === run.userMessageId && notification !== undefined) || (items.some(({ type }) => type === "notification") && !items.some(({ type }) => type === "user_message"))),
+      continues: run.manualContinuationOfRunId ?? run.usageLimitContinuationOfRunId ?? run.restartContinuationOfRunId ?? null,
       // What T3 Code itself writes into a run, such as that its folder is ready, belongs to no turn of the provider.
       hasWorked: items.some(({ providerTurnId }) => providerTurnId !== null),
       canResume: session?.capabilities.turns.supportsNativeResume === true,
@@ -244,6 +245,11 @@ export class T3Code {
   /** The coding agent of a provider instance, or `null` for one that Broam does not know. */
   agentOf(instance: string): CodingAgent | null {
     return DRIVERS[this.#drivers.get(instance) ?? instance]?.agent ?? null;
+  }
+
+  /** Waits until commands can be sent. Without that, one that is sent while the connection is gone goes out whenever it is back. */
+  async connect(signal: AbortSignal): Promise<void> {
+    await this.#client.connect(signal);
   }
 
   /** A thread as it is now, or `null` when the server has none with this ID. */

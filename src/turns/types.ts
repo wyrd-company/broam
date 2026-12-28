@@ -54,6 +54,8 @@ export interface RunRead extends Run, Model {
   readonly message: string;
   /** Whether background work began it, so that it has a notification in the place of a message. */
   readonly isWake: boolean;
+  /** The run that it goes on with, without a message of its own. */
+  readonly continues: string | null;
   /** Whether it has done something already. */
   readonly hasWorked: boolean;
   /** Whether its coding agent can go on with it without a message. */

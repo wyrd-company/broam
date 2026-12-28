@@ -22,7 +22,7 @@ export class Holds {
   /** Who waits to hear what became of a hold, by the conversation. */
   readonly #asking = new Map<string, { readonly id: string; readonly settle: (status: HoldStatus) => void }>();
   /** The holds that Broam ended and that can still stand in the gateway, each with until when. */
-  readonly #ending = new Map<string, { readonly session: string; readonly until: Milliseconds }>();
+  readonly #ending = new Map<string, { readonly hold: Hold; readonly until: Milliseconds }>();
   /** The request that is under way, and the one that comes after it. */
   #now: Promise<void> = Promise.resolve();
   #next: Promise<void> | undefined;
@@ -50,11 +50,18 @@ export class Holds {
     return [...this.#holds.values()];
   }
 
+  /** Whether the gateway can have a hold for a thread, so that it could refuse what the thread does. */
+  has(workspace: string, thread: string): boolean {
+    const isIts = (hold: Hold): boolean => hold.workspace === workspace && hold.thread === thread;
+    return this.all().some(isIts) || [...this.#ending.values()].some(({ hold, until }) => isIts(hold) && until > Date.now());
+  }
+
   /**
    * Asks the gateway to hold a conversation, and says what became of it. While the hook that asks for it waits, a
    * request that fails is sent again. After that the next set still names it, so that Broam learns whether it stands.
    */
   async ask(hold: Asked): Promise<HoldStatus> {
+    if (this.#isStopped) return "late";
     const before = this.#holds.get(hold.session);
     // A conversation that is on hold keeps its hold. An ID that Xolotl has rejected is never sent again.
     const [id, told] = before?.isUp ? [before.id, before.told] : [crypto.randomUUID(), []];
@@ -86,7 +93,7 @@ export class Holds {
   async end(session: string): Promise<boolean> {
     const hold = this.#holds.get(session);
     if (hold !== undefined) this.#drop(hold, "late");
-    const isEnding = (): boolean => [...this.#ending.values()].some((one) => one.session === session && one.until > Date.now());
+    const isEnding = (): boolean => [...this.#ending.values()].some(({ hold: { session: of }, until }) => of === session && until > Date.now());
     if (!isEnding()) return !this.#holds.has(session);
     await this.send().catch(() => undefined);
     return !isEnding() && !this.#holds.has(session);
@@ -154,9 +161,9 @@ export class Holds {
   }
 
   /** Leaves a hold out from the next set on. The gateway is known to be without it once it has answered that. */
-  #end({ id, session }: Hold, sentAt: Milliseconds): void {
-    this.#ending.set(id, { session, until: sentAt + LEASE });
-    this.#store.endHold(id, null);
+  #end(hold: Hold, sentAt: Milliseconds): void {
+    this.#ending.set(hold.id, { hold, until: sentAt + LEASE });
+    this.#store.endHold(hold.id, null);
   }
 
   #settle(session: string, id: string, status: HoldStatus): void {

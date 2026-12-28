@@ -11,7 +11,7 @@ import type { KnownThread, Store, Thread } from "../store/store.ts";
 import type { TurnStore } from "../store/turn-store.ts";
 import { GoingOn, idsAfter, type Waiting } from "./going-on.ts";
 import { Holds } from "./holds.ts";
-import type { Decided, Milliseconds, Run, Refusal, ThreadRead, ThreadSeen, Wait, Waits } from "./types.ts";
+import type { Decided, Hold, Milliseconds, Run, Refusal, ThreadRead, ThreadSeen, Wait, Waits } from "./types.ts";
 import { pauseNote, reasonOf, refusalOf } from "./words.ts";
 
 /** How long a hook waits at most, whatever it says. */
@@ -40,6 +40,7 @@ const KEPT = 5 * WEEK;
 
 const BEGIN: TurnAnswer = { action: "begin" };
 const BEGAN_UNSEEN = "it had begun before Broam saw it";
+const STILL_ON_HOLD = "nothing blocks it, but Xolotl did not say that its conversation is off hold";
 const WHY: Record<Exclude<HoldStatus, "held">, string> = {
   busy: "another turn of its conversation had begun",
   late: "Xolotl did not take up its hold in time",
@@ -53,7 +54,7 @@ export interface Parts {
   readonly meet: (workspace: string, id: string, session: string, thread: Thread | null) => void;
   readonly xolotl: Pick<Xolotl, "hold">;
   /** The T3 Code server of a workspace. */
-  readonly server: (workspace: string) => Pick<T3Code, "read" | "goOn" | "resumeQueue" | "agentOf"> | undefined;
+  readonly server: (workspace: string) => Pick<T3Code, "connect" | "read" | "goOn" | "resumeQueue" | "agentOf"> | undefined;
   /** Whether anything can block a turn in a workspace. */
   readonly isLimited: (workspace: string) => boolean;
   /** Whether what is known is current. When it is far behind, Broam holds nobody and goes on with nothing, as if it had stopped. */
@@ -154,6 +155,9 @@ export class Turns {
       asked = { until, answer: this.#decide(workspace, question, session, arrived, until) };
       this.#asking.set(session, asked);
       const own = asked;
+      // Broam does not close its store under a question.
+      const decided = own.answer.catch(() => undefined).finally(() => this.#work.delete(decided));
+      this.#work.add(decided);
       void own.answer.finally(() => this.#asking.get(session) === own && this.#asking.delete(session)).catch(() => undefined);
     }
     return Promise.race([asked.answer, sleep(Math.max(0, until - Date.now()), BEGIN, { ref: false })]);
@@ -178,7 +182,8 @@ export class Turns {
     const keep = (decision: Decided["decision"], why: string | null = null, waits: Waits | null = null): void => this.#keep(workspace, thread.id, run, { session, askedAt }, decision, why, waits);
     /** Lets the run begin, also in the gateway. */
     const go = async (): Promise<TurnAnswer> => {
-      await this.#holds.end(session);
+      const isFree = await this.#holds.end(session);
+      if (!isFree && run !== null && this.#isSure(store.decided(workspace, run.id))) keep("admitted", STILL_ON_HOLD);
       return BEGIN;
     };
     const admit = (why: string | null): Promise<TurnAnswer> => {
@@ -218,6 +223,8 @@ export class Turns {
       quietSince: agent === "codex" ? (this.#began.get(run?.id ?? "") ?? askedAt) : null,
       waitsUntil: until,
     });
+    // Whether it came in time is not known when Broam stops here. It is found out after the restart, as after a crash.
+    if (this.#stop.signal.aborted) return BEGIN;
     if (became === "held") keep("refused", null, waits);
     // It can have refused the run already, although it is not known to have come in time.
     else if (run === null || store.decided(workspace, run.id)?.decision !== "refused") keep("admitted", WHY[became]);
@@ -342,8 +349,8 @@ export class Turns {
     const { workspace, id, latest } = seen;
     const agent = this.#agentOf(seen);
     if (agent === null || this.#parts.store.decided(workspace, run) !== null || (latest?.id === run && this.#join(workspace, id, latest) !== null)) return;
-    // It began while nothing blocked it or while Broam was away. Otherwise its hook is about to ask.
-    if (isWhole || known()(workspace, id, agent, seen.model.model).reasons.length === 0) this.#parts.store.decide({ workspace, thread: id, run, decision: "admitted", at: this.#parts.now(), why: isWhole ? BEGAN_UNSEEN : null });
+    // It began while nothing blocked it or while Broam was away. Otherwise its hook is about to ask, or the gateway may still refuse it.
+    if (isWhole || (!this.#holds.has(workspace, id) && known()(workspace, id, agent, seen.model.model).reasons.length === 0)) this.#parts.store.decide({ workspace, thread: id, run, decision: "admitted", at: this.#parts.now(), why: isWhole ? BEGAN_UNSEEN : null });
   }
 
   #takeOver(seen: ThreadSeen, run: Run, known: () => Blockers): void {
@@ -369,11 +376,19 @@ export class Turns {
     // What the gateway refused up to its end was for it or for one before it, so none of that says anything of a later one.
     const refusals = store.openRefusals(workspace, id).filter(({ at }) => at <= (endedAt ?? Infinity) + SLACK);
     const isRefused = decided?.decision === "refused" || refusals.some(({ at, hold }) => at >= began - SLACK || store.hold(hold)?.run?.id === run);
-    if (isRefused || decided === null) store.joinRefusals(refusals, run);
-    if (isRefused || decided !== null) return isRefused;
     // Xolotl can fail to record a refusal, and T3 Code's report is then all there is. It says no reason, but a time that is the hold's: counted from now by Claude Code, and rounded up to a minute by Codex.
     const late = agent === "codex" ? 60 : CLAUDE_COUNTS;
-    return limit!.resetsAt !== null && store.holdsOf(workspace, id, began - SLACK).some(({ askedAt, told }) => askedAt <= (endedAt ?? Infinity) + SLACK && told.some((reopensAt) => limit!.resetsAt! >= reopensAt - CLAUDE_COUNTS && limit!.resetsAt! <= reopensAt + late));
+    const isToldBy = ({ told }: Hold): boolean => told.some((reopensAt) => limit!.resetsAt !== null && limit!.resetsAt >= reopensAt - CLAUDE_COUNTS && limit!.resetsAt <= reopensAt + late);
+    // One that was let through because nothing blocked it met its provider. Of one that was let through in doubt nobody knows that.
+    const isSure = this.#isSure(decided);
+    const isOurs = isRefused || (!isSure && store.holdsOf(workspace, id, began - SLACK).some((hold) => hold.askedAt <= (endedAt ?? Infinity) + SLACK && isToldBy(hold)));
+    if (isOurs || !isSure) store.joinRefusals(refusals, run);
+    return isOurs;
+  }
+
+  /** Whether a run was let through because nothing blocked it, and not because nobody could tell. */
+  #isSure(decided: Decided | null): boolean {
+    return decided?.decision === "admitted" && decided.why === null;
   }
 
   /** Joins what the gateway refused to the runs that it was for. */
@@ -404,8 +419,8 @@ export class Turns {
     const { store } = this.#parts;
     const wait = store.wait(workspace, id);
     if (wait === null || !this.#isLater(latest, wait)) return;
-    // T3 Code lets the queue follow what Broam sent. Whoever stopped a run decides about the queue.
-    if (wait.state === "sent" || latest.isStopped) store.forgetWait(workspace, id);
+    // T3 Code lets the queue follow what Broam sent.
+    if (wait.state === "sent") store.forgetWait(workspace, id);
     else if (wait.state !== "passed") store.keepWait({ ...wait, state: "passed" });
   }
 

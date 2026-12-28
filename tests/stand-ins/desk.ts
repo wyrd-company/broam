@@ -101,6 +101,10 @@ export class Desk {
     const thread = this.#threads.get(id)!;
     return this.#add(thread, `message-${randomUUID()}`, { continues: latestExecuted(thread.runs)!.id });
   }
+  /** A person lets the queue go on. */
+  resumeQueue(id: string): void {
+    this.#take({ type: "queue.resume", commandId: randomUUID(), threadId: id, messageId: "", text: "", creationSource: "web" });
+  }
   /** T3 Code resumes a thread by itself once its limit is said to be over. It lets nothing follow that waits in the queue. */
   resumeItself(id: string): string {
     const thread = this.#threads.get(id)!;
@@ -182,7 +186,8 @@ export class Desk {
   #end(thread: Thread, run: Mutable<StandInRun>, failure?: NonNullable<StandInRun["failure"]>): void {
     Object.assign(run, { status: failure === undefined ? "completed" : "failed", endedAt: Date.now(), ...(failure === undefined ? {} : { failure }) });
     const waiting = thread.runs.filter(({ status }) => status === "queued");
-    if (failure !== undefined) for (const one of waiting) one.isHeld = true;
+    // What a queue is held for stays, until something lets it go on.
+    if (failure !== undefined) for (const one of waiting) if (!one.isHeld) Object.assign(one, { isHeld: true, heldBy: failure.message });
     const next = failure === undefined ? waiting.find(({ isHeld }) => !isHeld) : undefined;
     this.#show(thread.id);
     if (next !== undefined) this.#start(thread, next);
@@ -262,7 +267,6 @@ export class Desk {
     if (compacts) assert.equal((await this.#ask(thread, 5)).status, 200);
     // Codex goes on with a run without running its hook.
     if (thread.agent === "claude-code" || run.continues === undefined) await this.#hook("begin", thread, run.id, 0);
-    if (isLimited) return this.#end(thread, run, { class: "usage_limit", message: "You've reached your weekly limit", resetsAt: Date.now() + 3_600_000 });
     for (const takes of requests) {
       const answer = await this.#ask(thread, takes);
       if (answer.status === 429) {
@@ -270,6 +274,7 @@ export class Desk {
         if (thread.agent === "claude-code") this.said.set(run.id, `API Error: Request rejected (429) · ${refusal.error["message"]}`);
         return this.#end(thread, run, reported(thread.agent, refusal));
       }
+      if (isLimited) return this.#end(thread, run, { class: "usage_limit", message: "You've reached your weekly limit", resetsAt: Date.now() + 3_600_000 });
       run.hasWorked = true;
       this.#show(thread.id);
       await sleep(tool);
