@@ -152,16 +152,16 @@ suite("when Broam cannot tell, a turn goes ahead", { concurrency: 6 }, () => {
   }
 
   test("T3 Code tries to resume an Antigravity thread, which needs a message, and Broam still goes on with it", Holding.with(async (broam, desk) => {
-    const { box } = broam.serving;
     await broam.close();
     desk.open("needs", "antigravity");
     await desk.over("needs", desk.send("needs"));
     await broam.isHeld("needs");
-    box.loses = "message";
-    await broam.open();
     const tried = desk.resumeItself("needs");
     assert.equal((await desk.over("needs", tried)).status, "failed");
-    box.loses = null;
+    // It is no longer held while Broam has not looked at that one.
+    await sleep(200);
+    await broam.isHeld("needs");
+    await broam.open();
     await until(() => desk.story("needs").at(-1) === "completed");
     assert.deepEqual([...desk.commands.keys()], [`broam:message:${tried}`]);
   }));
