@@ -14,6 +14,7 @@ const SCOPES: ("orchestration:read" | "orchestration:operate")[] = ["orchestrati
 type Shell = Awaited<ReturnType<T3Client["shell"]["snapshot"]>>;
 type ProviderStatus = Awaited<ReturnType<T3Client["server"]["providers"]>>[number];
 type ThreadId = Parameters<T3Client["threads"]["detail"]>[0];
+type Dispatched = Parameters<T3Client["threads"]["dispatcher"]["dispatch"]>[0];
 type Projection = Awaited<ReturnType<T3Client["threads"]["projection"]>>;
 
 const seconds = (time: string): Seconds => Math.floor(Date.parse(time) / 1000);
@@ -45,6 +46,9 @@ interface Failure {
 }
 const limitOf = ({ class: kind, message, resetAt }: Failure): LimitReached | null => (kind === "usage_limit" ? { message: message ?? "", resetsAt: resetAt == null ? null : seconds(resetAt) } : null);
 
+const FAILED = "failed";
+const STOPPED: readonly string[] = ["interrupted", "cancelled", "rolled_back"];
+
 const seenOf = (workspace: string, shell: Shell["threads"][number]): ThreadSeen => ({
   ...describedOf(workspace, shell),
   model: { instance: shell.modelSelection.instanceId, model: shell.modelSelection.model },
@@ -56,8 +60,11 @@ const seenOf = (workspace: string, shell: Shell["threads"][number]): ThreadSeen 
           id: shell.latestRunId,
           isOver: !ACTIVE.includes(shell.status),
           askedAt: Date.parse(shell.latestRunRequestedAt ?? shell.updatedAt),
+          began: Date.parse(shell.latestRunStartedAt ?? shell.latestRunRequestedAt ?? shell.updatedAt),
           endedAt: ACTIVE.includes(shell.status) ? null : Date.parse(shell.latestRunCompletedAt ?? shell.updatedAt),
-          limit: shell.status === "failed" ? limitOf({ class: shell.lastErrorClass, message: shell.lastError, resetAt: shell.usageLimitResetAt }) : null,
+          isFailed: shell.status === FAILED,
+          isStopped: STOPPED.includes(shell.status),
+          limit: shell.status === FAILED ? limitOf({ class: shell.lastErrorClass, message: shell.lastError, resetAt: shell.usageLimitResetAt }) : null,
         },
   isGone: shell.archivedAt !== null || shell.deletedAt !== null,
 });
@@ -81,6 +88,9 @@ function readOf(workspace: string, projection: Projection): ThreadRead {
       id: run.id,
       isOver,
       askedAt: Date.parse(run.requestedAt),
+      began: Date.parse(run.startedAt ?? run.requestedAt),
+      isFailed: run.status === FAILED,
+      isStopped: STOPPED.includes(run.status),
       endedAt: isOver ? Date.parse(run.completedAt ?? run.requestedAt) : null,
       limit: failure === undefined ? null : limitOf(failure),
       instance: run.modelSelection.instanceId,
@@ -102,6 +112,7 @@ function readOf(workspace: string, projection: Projection): ThreadRead {
     model: { instance: thread.modelSelection.instanceId, model: thread.modelSelection.model },
     present: present === undefined ? null : runOf(present),
     last: last === null ? null : runOf(last),
+    isQueueHeld: runs.some(({ status, queueHeld }) => status === "queued" && queueHeld === true),
     conversations: providerThreads.flatMap(({ id, nativeThreadRef }) => (nativeThreadRef?.nativeId ? [{ id: nativeThreadRef.nativeId, isOwn: own.has(id) }] : [])),
     isGone: thread.archivedAt !== null || thread.deletedAt !== null,
   };
@@ -249,23 +260,32 @@ export class T3Code {
 
   /** Goes on with a thread, and says whether T3 Code took it or why not. It fails when there is no answer. */
   async goOn({ thread, command, message, text, continues }: GoOn, signal: AbortSignal): Promise<{ readonly refused: string | null }> {
-    const { dispatcher } = this.#client.threads;
-    type Dispatched = Extract<Parameters<typeof dispatcher.dispatch>[0], { type: "message.dispatch" }>;
-    const sent: Dispatched = {
+    type Message = Extract<Dispatched, { type: "message.dispatch" }>;
+    const sent: Message = {
       type: "message.dispatch",
-      commandId: command as Dispatched["commandId"],
+      commandId: command as Message["commandId"],
       threadId: thread as ThreadId,
-      messageId: message as Dispatched["messageId"],
+      messageId: message as Message["messageId"],
       text,
       attachments: [],
       createdBy: "user",
       // Only what comes from a person's own application lets the queue behind it go on.
       creationSource: "web",
       dispatchMode: { type: "start_immediately" },
-      ...(continues === null ? {} : { manualContinuationOfRunId: continues as NonNullable<Dispatched["manualContinuationOfRunId"]> }),
+      ...(continues === null ? {} : { manualContinuationOfRunId: continues as NonNullable<Message["manualContinuationOfRunId"]> }),
     };
+    return this.#dispatch(sent, signal);
+  }
+
+  /** Has T3 Code let the queue of a thread go on, which it holds after a run that failed. Says whether it took that or why not. */
+  async resumeQueue(thread: string, command: string, signal: AbortSignal): Promise<{ readonly refused: string | null }> {
+    return this.#dispatch({ type: "queue.resume", commandId: command as Dispatched["commandId"], threadId: thread as ThreadId }, signal);
+  }
+
+  /** Sends a command, which T3 Code runs once for its ID. It fails when there is no answer. */
+  async #dispatch(command: Dispatched, signal: AbortSignal): Promise<{ readonly refused: string | null }> {
     try {
-      await dispatcher.dispatch(sent, signal);
+      await this.#client.threads.dispatcher.dispatch(command, signal);
       return { refused: null };
     } catch (error) {
       if (error instanceof T3RpcError && error.is("OrchestrationV2DispatchCommandError")) return { refused: error.record.detail ?? error.record.message };

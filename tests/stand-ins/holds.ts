@@ -40,6 +40,8 @@ export class HoldsStandIn {
   recordsRefusals = true;
   /** How long it takes before it looks at a set, as on a slow network. */
   delay = 0;
+  /** How long it takes to answer once it has done what a set asks. */
+  answersAfter = 0;
   /** How far its clock is behind. */
   behind = 0;
   /** What each set held, by the session. */
@@ -79,6 +81,7 @@ export class HoldsStandIn {
     for (const [conversation, { id }] of this.#holds) if (!listed.has(id)) this.#holds.delete(conversation);
     for (const id of this.#waiting) if (!listed.has(id)) this.#waiting.delete(id);
     const became = await Promise.all(holds.map(async (hold) => ({ id: hold.id, status: await this.#take(conversationOf(hold), hold) })));
+    if (this.answersAfter > 0) await sleep(this.answersAfter);
     send(200, { holds: became, refusals: this.#refusals.filter((one) => (one as { id: number }).id > after).slice(0, 500) });
   }
 

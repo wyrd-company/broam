@@ -24,9 +24,14 @@ export interface Run {
   readonly isOver: boolean;
   /** When T3 Code created it, which for a queued one is before it began. */
   readonly askedAt: Milliseconds;
+  /** When T3 Code began it, which for one that waited in the queue is long after it was created. */
+  readonly began: Milliseconds;
   /** `null` while it is in progress. */
   readonly endedAt: Milliseconds | null;
   readonly limit: LimitReached | null;
+  /** Whether it ended without being completed: because of an error, or because somebody stopped it. */
+  readonly isFailed: boolean;
+  readonly isStopped: boolean;
 }
 
 /** What T3 Code's list says of a thread, and tells again with each change. */
@@ -62,6 +67,8 @@ export interface ThreadRead {
   readonly present: RunRead | null;
   /** The latest run that is over. T3 Code continues this one, and no message that waits in the queue changes that. */
   readonly last: RunRead | null;
+  /** Whether T3 Code holds messages in the queue until somebody lets them follow. */
+  readonly isQueueHeld: boolean;
   /** The conversations that its coding agents have or had, and whether the thread's own runs use them or a subagent. */
   readonly conversations: readonly { readonly id: string; readonly isOwn: boolean }[];
   readonly isGone: boolean;
@@ -84,15 +91,28 @@ export interface Decided {
   readonly run: string;
   readonly decision: "admitted" | "refused" | "paused";
   readonly at: Seconds;
-  /** Why it was admitted although something blocked it, or although nobody could tell. `null` otherwise. */
+  /** Why it was admitted although something blocked it, or although nobody could tell. For a refusal of Antigravity, what it was told. `null` otherwise. */
   readonly why: string | null;
-  /** Since when its thread is held, or `null` for one that is admitted. */
-  readonly since: Seconds | null;
-  /** What blocked it, and until when. Empty and `null` for one that is admitted. */
+}
+
+/** Why a thread waits, since when and until when. */
+export interface Waits {
+  readonly since: Seconds;
   readonly reasons: readonly Blocker[];
   readonly reopens: Reopening | null;
-  /** How far Broam is with going on after it. `asked` is a continuation that T3 Code refused, after which a message is tried. */
-  readonly continued: "asked" | "sent" | "refused" | null;
+}
+
+/**
+ * What Broam remembers of a thread from when one of its runs was refused until nothing of it waits any more. The design
+ * has what moves it from one state to the next, in `remembering-a-held-thread`.
+ */
+export interface Wait extends Waits {
+  readonly workspace: string;
+  readonly thread: string;
+  /** The run after which it waits, and when T3 Code began that, by its own clock. */
+  readonly run: string;
+  readonly began: Milliseconds;
+  readonly state: "waiting" | "sent" | "left" | "passed";
 }
 
 /** A conversation of Claude Code or Codex that Broam wants the gateway to refuse. */
@@ -100,6 +120,8 @@ export interface Hold {
   readonly id: string;
   readonly workspace: string;
   readonly thread: string;
+  /** The run that it was asked for last, and when that began. `null` for an idle conversation, and for a turn whose run is not there yet. */
+  readonly run: { readonly id: string; readonly began: Milliseconds } | null;
   readonly agent: CodingAgent;
   /** The name by which Xolotl knows the conversation. */
   readonly session: string;
@@ -109,6 +131,8 @@ export interface Hold {
   readonly model: string | null;
   readonly reason: string;
   readonly reopensAt: Seconds;
+  /** Every reopening time that it told so far. */
+  readonly told: readonly Seconds[];
   /** Since when Broam believes that the conversation is quiet. A request that ended later has begun a turn. */
   readonly quietSince: Milliseconds | null;
   /** When the hook that asked for it stops waiting. */
@@ -118,21 +142,10 @@ export interface Hold {
   readonly isUp: boolean;
 }
 
-/** What the gateway or the hook tells a conversation, by which Broam knows its own refusal in what T3 Code reports. */
-export interface Told {
-  readonly workspace: string;
-  readonly thread: string;
-  readonly session: string;
-  readonly reason: string;
-  readonly reopensAt: Seconds;
-  readonly since: Milliseconds;
-  /** `null` for a hold that stands. */
-  readonly until: Milliseconds | null;
-}
-
 /** A request that Xolotl refused because of a hold. */
 export interface Refusal {
   readonly id: number;
-  readonly session: string;
+  /** The ID of the hold. */
+  readonly hold: string;
   readonly at: Milliseconds;
 }

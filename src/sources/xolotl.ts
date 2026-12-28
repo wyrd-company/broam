@@ -36,7 +36,7 @@ const IntervalPage = z.object({
 const Accounts = z.array(Account.extend({ held_resets: z.array(z.object({ expires_at: z.int().nullable(), count: z.int() })).nullable() }));
 const HoldsAnswer = z.object({
   holds: z.array(z.object({ id: z.string(), status: z.enum(["held", "busy", "late"]) })),
-  refusals: z.array(z.object({ id: z.int(), session_key: z.string(), refused_at_ms: z.int() })),
+  refusals: z.array(z.object({ id: z.int(), hold_id: z.string(), refused_at_ms: z.int() })),
 });
 const KeyLookup = z.object({ client_id: z.string().nullable() });
 const Failure = z.object({ error: z.object({ message: z.string() }) });
@@ -121,7 +121,7 @@ export class Xolotl {
     const settled = Map.groupBy(all, ({ hold }) => hold.id);
     return {
       settled: new Map([...settled].map(([id, own]) => [id, STRONGEST.find((status) => own.some(({ sent }) => (statuses.get(sent.id) ?? "late") === status))!])),
-      refusals: refusals.map(({ id, session_key: session, refused_at_ms: at }) => ({ id, session, at })),
+      refusals: refusals.map(({ id, hold_id: hold, refused_at_ms: at }) => ({ id, hold: hold.slice(0, hold.lastIndexOf(":")), at })),
     };
   }
 

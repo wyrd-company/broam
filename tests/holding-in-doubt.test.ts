@@ -71,6 +71,85 @@ suite("when Broam cannot tell, a turn goes ahead", { concurrency: 6 }, () => {
     assert.ok(broam.serving.said.some((text) => text.includes("went ahead: Xolotl did not take up its hold in time")), broam.serving.said.join("\n"));
   }));
 
+  test("a budget that closes while Xolotl lets a conversation go keeps its thread held", Holding.with(async (broam, desk) => {
+    const { holds } = broam.serving.xolotl;
+    await broam.close();
+    desk.open("waits", "codex");
+    await desk.over("waits", desk.send("waits"));
+    await broam.isHeld("waits");
+    holds.delay = 700;
+    await broam.open();
+    await until(() => holds.sets.length > 0);
+    await sleep(200);
+    await broam.close();
+    holds.delay = 0;
+    await until(() => broam.isOnHold("waits", "codex"), 12_000);
+    await sleep(500);
+    assert.deepEqual([desk.story("waits"), desk.dispatched], [["refused"], []]);
+    assert.deepEqual(await broam.heldNames(), ["waits"]);
+    await broam.open();
+    await until(() => desk.story("waits").join() === "refused,completed");
+  }));
+
+  for (const agent of GATED) {
+    test(`T3 Code resumes a thread of ${agent} before Broam does, and its queue follows all the same`, Holding.with(async (broam, desk) => {
+      const { box } = broam.serving;
+      await broam.close();
+      desk.open("first", agent);
+      const held = desk.send("first");
+      const queued = desk.send("first");
+      await desk.over("first", held);
+      await broam.isHeld("first");
+      // Broam has the conversation let go, and what it sends then is lost.
+      box.loses = "message";
+      await broam.open();
+      await until(() => !broam.isOnHold("first", agent));
+      const resumed = desk.resumeItself("first");
+      assert.equal((await desk.over("first", resumed)).status, "completed");
+      assert.equal(desk.run("first", queued).status, "queued");
+      box.loses = null;
+      assert.equal((await desk.over("first", queued)).status, "completed");
+      await sleep(300);
+      assert.deepEqual([...desk.commands.keys()], [`broam:queue:${resumed}`], "nothing is sent for the run that was resumed");
+      assert.deepEqual(desk.story("first"), ["refused", "completed", "completed"]);
+      assert.deepEqual(await broam.heldNames(), []);
+    }));
+
+    test(`a limit of the provider's own is no refusal of Broam's in ${agent}, right after one that was`, Holding.with(async (broam, desk) => {
+      await broam.close();
+      desk.open("both", agent);
+      const held = desk.send("both");
+      const queued = desk.send("both", { isLimited: true });
+      await desk.over("both", held);
+      await broam.isHeld("both");
+      await broam.open();
+      assert.equal((await desk.over("both", queued)).failure?.class, "usage_limit");
+      await sleep(6000);
+      assert.deepEqual(desk.story("both"), ["refused", "completed", "refused"]);
+      assert.deepEqual([...desk.commands.keys()], [`broam:resume:${held}`]);
+      assert.deepEqual(await broam.heldNames(), []);
+    }));
+  }
+
+  test("Broam ends after Xolotl had a hold and before it knows that, and is away for longer than the hold", Holding.with(async (broam, desk) => {
+    const { holds } = broam.serving.xolotl;
+    await broam.close();
+    desk.open("lost", "claude-code");
+    holds.answersAfter = 4000;
+    const run = desk.send("lost");
+    await until(() => holds.held.length > 0);
+    await broam.serving.halt();
+    assert.equal((await desk.over("lost", run)).failure?.class, "usage_limit");
+    // Sixteen seconds go by for the gateway.
+    holds.age(16_000);
+    [holds.answersAfter, holds.behind] = [0, -16_000];
+    await broam.serving.restart();
+    await broam.isHeld("lost");
+    await broam.open();
+    await until(() => desk.story("lost").join() === "refused,completed");
+    assert.deepEqual([...desk.commands.keys()], [`broam:resume:${run}`]);
+  }));
+
   test("Broam stops, and everything that it held is free 15 seconds later", Holding.with(async (broam, desk) => {
     const { xolotl } = broam.serving;
     desk.open("idle", "codex");

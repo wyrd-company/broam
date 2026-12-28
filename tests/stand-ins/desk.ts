@@ -101,6 +101,11 @@ export class Desk {
     const thread = this.#threads.get(id)!;
     return this.#add(thread, `message-${randomUUID()}`, { continues: latestExecuted(thread.runs)!.id });
   }
+  /** T3 Code resumes a thread by itself once its limit is said to be over. It lets nothing follow that waits in the queue. */
+  resumeItself(id: string): string {
+    const thread = this.#threads.get(id)!;
+    return this.#add(thread, `limit-resume-${randomUUID()}`, { continues: latestExecuted(thread.runs)!.id }, {}, false);
+  }
   /** A message that a person sends into the turn in progress. The coding agent runs its hook for it as well. */
   async steer(id: string): Promise<void> {
     await this.#hook("begin", this.#threads.get(id)!, "", 0);
@@ -191,6 +196,17 @@ export class Desk {
     const thread = this.#threads.get(sent.threadId)!;
     const source = sent.manualContinuationOfRunId;
     const last = latestExecuted(thread.runs);
+    if (sent.type === "queue.resume") {
+      const refused = last?.failure?.class === "usage_limit" ? "Continue the limited thread before resuming its queue." : null;
+      this.commands.set(sent.commandId, refused);
+      if (refused === null) {
+        for (const one of thread.runs) if (one.isHeld) one.isHeld = false;
+        const next = thread.runs.find(({ status }) => status === "queued");
+        this.#show(thread.id);
+        if (next !== undefined && !thread.runs.some(({ status }) => status === "running")) this.#start(thread, next);
+      }
+      return refused;
+    }
     const isRefused = source !== undefined && (last?.id !== source || last.failure?.class !== "usage_limit");
     const answer = isRefused ? "This thread can no longer be resumed from that run." : null;
     this.commands.set(sent.commandId, answer);

@@ -7,7 +7,7 @@ import { Holds } from "./holds.ts";
 import type { Hold, Refusal } from "./types.ts";
 
 const NOW = Date.UTC(2027, 2, 5, 16);
-const asking = (session: string, rest: Partial<Hold> = {}): Omit<Hold, "id" | "askedAt" | "isUp"> => ({ workspace: "env-1", thread: `thread of ${session}`, agent: "claude-code", session, clients: ["agents/box"], model: null, reason: "Checkout has used its 40% of Claude's week", reopensAt: NOW / 1000 + 3600, quietSince: null, waitsUntil: Date.now() + 2000, ...rest });
+const asking = (session: string, rest: Partial<Hold> = {}): Omit<Hold, "id" | "told" | "askedAt" | "isUp"> => ({ workspace: "env-1", thread: `thread of ${session}`, run: { id: `run of ${session}`, began: NOW }, agent: "claude-code", session, clients: ["agents/box"], model: null, reason: "Checkout has used its 40% of Claude's week", reopensAt: NOW / 1000 + 3600, quietSince: null, waitsUntil: Date.now() + 2000, ...rest });
 
 suite("the conversations on hold", () => {
   let store: TurnStore;
@@ -39,7 +39,7 @@ suite("the conversations on hold", () => {
     mock.timers.enable({ apis: ["Date", "setTimeout"], now: NOW });
     [store, sent, after, answers, refusals] = [new TurnStore(null), [], [], [], []];
     told.length = 0;
-    holds = new Holds(store, gateway, (some) => told.push(...some.map(({ session }) => session)));
+    holds = new Holds(store, gateway, (some) => told.push(...some.map(({ id }) => String(id))));
   });
   afterEach(() => {
     mock.timers.reset();
@@ -127,7 +127,7 @@ suite("the conversations on hold", () => {
     await pass(200);
     assert.equal(await holds.end("b"), true);
     assert.equal(await holds.end("never held"), true);
-    assert.equal(sent.length, 6, "nothing is sent for one that is not there");
+    assert.equal(sent.length, 5, "nothing is sent for one that is not there");
   });
 
   test("leave nobody waiting when Broam stops", async () => {
@@ -145,32 +145,43 @@ suite("the conversations on hold", () => {
     await again.send();
     assert.deepEqual(sent.at(-1)!.map(({ id, reason, reopensAt }) => [id, reason, reopensAt]), [[sent[0]![0]!.id, "Claude is down to its reserve, 10%", NOW / 1000 + 60]]);
     // What a conversation was told before is still known, for a report that comes late.
-    assert.deepEqual(store.toldTo("env-1", "thread of a", NOW, NOW).map(({ reason, until }) => [reason, until === null]), [["Checkout has used its 40% of Claude's week", false], ["Claude is down to its reserve, 10%", true]]);
+    assert.deepEqual(store.holdsOf("env-1", "thread of a", NOW)[0]!.told, [NOW / 1000 + 3600, NOW / 1000 + 60]);
   });
 
-  test("that Broam stopped before it knew of are known after the restart, with what they refused meanwhile", async () => {
+  test("that Broam had asked for when it ended are not sent again, and what they refused is known with their run", async () => {
     answers.push(() => new Promise(() => undefined));
     void holds.ask(asking("a"));
     await settled();
-    assert.deepEqual(store.toldTo("env-1", "thread of a", NOW, NOW), []);
-    await pass(1000);
-    refusals = [{ id: 1, session: "a", at: NOW + 500 }];
-    await new Holds(store, gateway, (some) => told.push(...some.map(({ session }) => session))).send();
-    assert.equal(sent[1]![0]!.id, sent[0]![0]!.id);
-    assert.deepEqual(told, ["a"]);
-    assert.equal(store.toldTo("env-1", "thread of a", NOW + 500, NOW + 500).length, 1);
+    const [{ id }] = sent[0] as [Hold];
+    // It was written before it was sent.
+    assert.deepEqual([store.holds().map(({ state }) => state), store.hold(id)?.run?.id], [["asked"], "run of a"]);
+    await pass(20_000);
+    refusals = [{ id: 1, hold: id, at: NOW + 500 }];
+    const again = new Holds(store, gateway, (some) => told.push(...some.map((one) => `${one.hold === id}`)));
+    assert.equal(await again.end("a"), true);
+    assert.deepEqual([sent[1], told, store.holds()], [[], ["true"], []]);
+    assert.deepEqual(store.openRefusals("env-1", "thread of a").length, 1);
   });
 
-  test("bring each refusal once, also after a restart", async () => {
+  test("that Broam ended without an answer can still stand after a restart", async () => {
     await holds.ask(asking("a"));
-    refusals = [{ id: 7, session: "a", at: NOW }, { id: 9, session: "a", at: NOW + 1 }];
+    answers.push(down);
+    assert.equal(await holds.end("a"), false);
+    const again = new Holds(store, gateway, () => undefined);
+    answers.push(down);
+    assert.equal(await again.end("a"), false);
+    assert.equal(await again.end("a"), true);
+    assert.deepEqual(store.holds(), []);
+  });
+
+  test("bring each refusal once, also after a restart, and before anybody knows that they are gone", async () => {
+    await holds.ask(asking("a"));
+    const [{ id }] = holds.all() as [Hold];
+    refusals = [{ id: 7, hold: id, at: NOW }, { id: 9, hold: id, at: NOW + 1 }];
+    const before: number[] = [];
+    await holds.end("a").then(() => before.push(told.length));
     await holds.send();
-    await holds.send();
-    await new Holds(store, gateway, (some) => told.push(...some.map(({ session }) => session))).send();
-    assert.deepEqual([told, after], [["a", "a"], [0, 0, 9, 9]]);
-    assert.equal(store.wasRefused(["a"], NOW + 1, NOW + 5), true);
-    assert.equal(store.wasRefused(["a", "b"], NOW + 2, NOW + 5), false);
-    store.forget(NOW / 1000 + 60);
-    assert.equal(store.lastRefusal(), 9, "the last one says where to go on");
+    await new Holds(store, gateway, (some) => told.push(...some.map((one) => String(one.id)))).send();
+    assert.deepEqual([told, after, before], [["7", "9"], [0, 0, 9, 9], [2]]);
   });
 });

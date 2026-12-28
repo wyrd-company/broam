@@ -48,6 +48,7 @@ export interface StandInRun {
 
 /** What a client sends to go on with a thread. */
 export interface Dispatched {
+  readonly type: "message.dispatch" | "queue.resume";
   readonly commandId: string;
   readonly threadId: string;
   readonly messageId: string;
@@ -220,7 +221,7 @@ export class T3CodeStandIn {
         if (this.loses === "message") return client.terminate();
         const refused = this.onDispatch(payload);
         if (this.loses === "answer") return client.terminate();
-        const failure = { _tag: "OrchestrationV2DispatchCommandError", commandId: payload.commandId, commandType: "message.dispatch", message: refused, detail: refused };
+        const failure = { _tag: "OrchestrationV2DispatchCommandError", commandId: payload.commandId, commandType: payload.type, message: refused, detail: refused };
         send({ _tag: "Exit", requestId: id, exit: refused === null ? { _tag: "Success", value: { sequence: ++this.#sequence } } : { _tag: "Failure", cause: [{ _tag: "Fail", error: failure }] } });
         continue;
       } else {
