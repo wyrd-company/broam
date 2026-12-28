@@ -34,6 +34,7 @@ export class HoldsStandIn {
   readonly asked: Asked[] = [];
   /** How long the answers take, which a coding agent can say for one of its requests. */
   readonly #conversations = new Map<string, Conversation>();
+  #sender = 0;
   #holds = new Map<string, Hold & { readonly receivedAt: number }>();
   /** The holds that wait for a request to end. One that a later set leaves out waits no longer. */
   #waiting = new Set<string>();
@@ -51,6 +52,11 @@ export class HoldsStandIn {
 
   constructor(clientOf: (key: string) => string | undefined) {
     this.#clientOf = clientOf;
+  }
+
+  /** Whoever sent the holds has stopped, and what was still on its way with that does not arrive. */
+  left(): void {
+    this.#sender++;
   }
 
   /** Has the holds been received so much longer ago, so that a test does not wait for them to end. */
@@ -71,7 +77,9 @@ export class HoldsStandIn {
 
   async put(body: unknown, response: ServerResponse): Promise<void> {
     const [before, later] = this.takes();
+    const sender = this.#sender;
     if (before > 0) await sleep(before);
+    if (sender !== this.#sender) return void response.destroy();
     const { holds } = body as { readonly holds: readonly Hold[] };
     const send = (status: number, answer: unknown): void => void response.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(answer));
     const conversationOf = ({ client_id: client, session_key: session }: Hold): string => `${client} ${session}`;

@@ -71,6 +71,7 @@ export class Serving {
   /** Stops Broam alone. `restart` brings it back. */
   async halt(): Promise<void> {
     if (this.#isRunning) await this.broam.stop();
+    this.xolotl.holds.left();
     this.#isRunning = false;
   }
 
