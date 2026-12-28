@@ -126,7 +126,7 @@ aggregates:
         description: What was still reserved is free again.
   - name: Override
     description: >-
-      A person's permission for one thread, and the threads T3 Code records as started from it, to use more than their limits allow until the pools reset. It holds the percentage the person chose, or no limit, on each weekly pool the thread's model draws on, and who chose it. What those threads are charged for the intervals that end after it was granted draws it down, never goes back to it, comes out of the pool's reserve, and counts against their budgets, which then show as overspent. Another override on the same thread adds to the first. No override passes a provider's own limit. Before choosing, a person can have the agent say what the thread's last message will take.
+      A person's permission for one thread, and the threads T3 Code records as started from it, to use more than their limits allow until the pools reset. It holds the percentage the person chose, or no limit, on each weekly pool the thread's model draws on, and who chose it. What it pays of those threads' charges, in the intervals that end after it was granted, draws it down, never goes back to it and comes out of the pool's reserve. The charges still belong to their budgets, which can then show more than their shares. Another override on the same thread adds to the first. No override passes a provider's own limit. Before choosing, a person can have the agent say what the thread's last message will take.
     commands:
       - name: Grant Override
         description: A person signed in to Kiroshi chooses an amount for a thread and the model it uses. The thread can be a draft that has not begun. Each press has its own ID, and repeating it returns the same grant.
