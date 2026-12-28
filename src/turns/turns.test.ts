@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { afterEach, beforeEach, suite, test } from "node:test";
+import { afterEach, beforeEach, mock, suite, test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 
 import { until } from "../../tests/until.ts";
@@ -22,8 +22,8 @@ suite("a turn", () => {
   let isCurrent: boolean;
   /** Whether T3 Code does not answer when it is asked for a thread. */
   let isSilent: boolean;
-  /** What happens while Broam waits for the answer about a thread. */
-  let whileRead: () => void;
+  /** The threads for which T3 Code's answer takes longer than Broam waits. */
+  const long = new Set<string>();
   const threads = new Map<string, ThreadRead>();
   let reads: string[];
   /** How many threads are being read, and the most that ever were. */
@@ -33,8 +33,8 @@ suite("a turn", () => {
   /** Starts Broam's part of turns, also once more on the same store. */
   let make: () => Turns;
   let sent: GoOn[];
-  /** When the connection to T3 Code is there. */
-  let connected: Promise<void>;
+  /** The workspaces whose server is gone. */
+  const gone = new Set<string>();
   /** Why T3 Code does not take one of them, or `null`. */
   let takes: (one: GoOn) => string | null | Promise<string | null>;
   /** The commands that had T3 Code let a queue go on. */
@@ -43,10 +43,12 @@ suite("a turn", () => {
 
   beforeEach(() => {
     threads.clear();
-    [isSilent, whileRead] = [false, () => undefined];
+    isSilent = false;
+    long.clear();
     [store, isBlocked, isLimited, isCurrent, reads, reading, holds, sent, released, said] = [new TurnStore(null), true, true, true, [], { now: 0, most: 0, takes: 0 }, [], [], [], []];
     gateway = async () => "held";
-    [takes, connected] = [() => null, Promise.resolve()];
+    takes = () => null;
+    gone.clear();
     make = () => new Turns({
       store,
       known: { thread: () => undefined, threadOf: () => null, workspaces: () => [{ id: "box", name: "box", address: "", held: true, joinedAt: 0, clients: ["agents/box"] }] },
@@ -58,19 +60,20 @@ suite("a turn", () => {
           return new Map(set.map(({ id }) => [id, status]));
         },
       },
-      server: () => ({
+      server: (workspace) => ({
+        get isConnected() {
+          return !gone.has(workspace);
+        },
         agentOf: (instance) => AGENTS[instance] ?? null,
-        read: async (id) => {
+        read: async (id, signal) => {
           reads.push(id);
+          if (long.has(id)) await sleep(60_000, undefined, { signal });
           if (isSilent) throw new Error("no answer");
           reading.most = Math.max(reading.most, ++reading.now);
           await sleep(reading.takes);
           reading.now--;
-          const found = threads.get(id) ?? null;
-          whileRead();
-          return found;
+          return threads.get(id) ?? null;
         },
-        connect: () => connected,
         goOn: async (one) => {
           sent.push(one);
           return { refused: await takes(one) };
@@ -97,9 +100,9 @@ suite("a turn", () => {
 
   const run = (id: string, rest: Partial<RunRead> = {}): RunRead => ({ id, isOver: false, askedAt: Date.now(), began: Date.now(), endedAt: null, limit: null, isFailed: rest.limit != null, isStopped: false, instance: "claudeAgent", model: "claude-opus-5-6", conversation: "c", message: `message of ${id}`, isWake: false, continues: null, hasWorked: false, canResume: true, ...rest });
   const over = (id: string, rest: Partial<RunRead> = {}): RunRead => run(id, { isOver: true, endedAt: Date.now(), ...rest });
-  const has = (id: string, present: RunRead | null, last: RunRead | null = null): void => {
+  const has = (id: string, present: RunRead | null, last: RunRead | null = null, workspace = "box"): void => {
     const { instance, model } = present ?? last ?? run("none");
-    threads.set(id, { thread: { workspace: "box", id, project: "shop", title: id, parent: null, group: null, latestRun: null, latestRunAt: null }, model: { instance, model }, present, last, conversations: [present, last].flatMap((one) => (one?.conversation ? [{ id: one.conversation, isOwn: true }] : [])), limited: [last].filter((one) => one?.limit != null) as RunRead[], isQueueHeld: false, isGone: false });
+    threads.set(id, { thread: { workspace, id, project: "shop", title: id, parent: null, group: null, latestRun: null, latestRunAt: null }, model: { instance, model }, present, last, conversations: [present, last].flatMap((one) => (one?.conversation ? [{ id: one.conversation, isOwn: true }] : [])), limited: [last].filter((one) => one?.limit != null) as RunRead[], isQueueHeld: false, isGone: false });
   };
   const seen = (id: string): ThreadSeen => {
     const { thread: { latestRun: _, latestRunAt: __, ...thread }, model, present, last, isQueueHeld } = threads.get(id)!;
@@ -363,29 +366,56 @@ suite("a turn", () => {
     assert.deepEqual(sent.map(({ command, continues }) => [command, continues]), [["broam:resume:1", "1"]]);
   });
 
-  test("that was held goes on by an answer about its thread that is young, and otherwise not before the next round", async () => {
-    has("one", run("1"));
-    await ask();
-    has("one", null, over("1", { limit: LIMIT }));
-    turns.heard("box", [seen("one")]);
-    isBlocked = false;
-    const { now } = Date;
-    let [late, slow] = [0, Infinity];
-    try {
-      Date.now = () => now() + late;
-      whileRead = () => void (slow-- > 0 && (late += 2100));
-      reads.length = 0;
-      turns.review();
-      await until(() => said.some((text) => /takes too long/u.test(text)));
-      assert.deepEqual([reads.length, sent], [3, []]);
-      // The third answer comes in time, and so does the one right before the thread goes on.
-      [slow, reads.length] = [2, 0];
-      await turns.renew();
-      await until(() => sent.length === 1);
-      assert.equal(reads.length, 4);
-    } finally {
-      Date.now = now;
+  /** Has threads that are held in this order, each in a workspace, and opens the budget without telling anybody. */
+  const held = async (...ids: readonly (readonly [string, string])[]): Promise<void> => {
+    for (const [index, [id, workspace]] of ids.entries()) {
+      has(id, null, over(`${id}-1`, { limit: LIMIT }), workspace);
+      store.decide({ workspace, thread: id, run: `${id}-1`, decision: "refused", at: 0, why: null, clearSince: null }, { workspace, thread: id, run: `${id}-1`, began: 0, state: "waiting", since: index, reasons: [], reopens: null });
+      turns.heard(workspace, [seen(id)]);
     }
+    [isBlocked, reads.length] = [false, 0];
+  };
+  /** Has twenty seconds of patience go by in one. */
+  const hurry = (): (() => void) => {
+    const { timeout } = AbortSignal;
+    const { mock: hurried } = mock.method(AbortSignal, "timeout", (milliseconds: number) => timeout.call(AbortSignal, milliseconds / 20));
+    return () => hurried.restore();
+  };
+
+  test("that was held goes on by an answer that comes at once, and one that takes long keeps the next ones waiting for three looks", async () => {
+    const calm = hurry();
+    try {
+      long.add("one");
+      await held(["one", "box"], ["two", "box"], ["three", "box"]);
+      turns.review();
+      // The next round is due long before this one is done, and does not begin in the middle of it.
+      const due = setInterval(() => void turns.renew(), 20);
+      await until(() => sent.length === 2);
+      clearInterval(due);
+      assert.deepEqual([reads, sent.map(({ thread }) => thread)], [["one", "one", "one", "two", "two", "three", "three"], ["two", "three"]]);
+      assert.ok(said.some((text) => /takes too long to say how the thread one stands/u.test(text)));
+      long.clear();
+      await sleep(20);
+      assert.equal(sent.length, 2, "it has another turn in the next round");
+      await turns.renew();
+      await until(() => sent.length === 3);
+    } finally {
+      calm();
+    }
+  });
+
+  test("that was held goes on at once although an older one waits for a server that is gone or slow", async () => {
+    long.add("slow");
+    gone.add("laptop");
+    await held(["away", "laptop"], ["slow", "tower"], ["two", "box"]);
+    turns.review();
+    await until(() => sent.length === 1, 500);
+    assert.deepEqual([sent[0]!.thread, reads.filter((id) => id !== "slow")], ["two", ["two", "two"]], "nobody asks a server that is gone");
+    // Its threads have not had their turn, so they need not wait for the next round.
+    gone.clear();
+    turns.review();
+    await until(() => sent.length === 2, 500);
+    assert.equal(sent[1]!.thread, "away");
   });
 
   test("that Broam sent and that is refused before Broam hears that it was taken keeps its thread waiting", async () => {
@@ -410,7 +440,7 @@ suite("a turn", () => {
   });
 
   test("that was held gets no message in the place of a continuation when something blocks it by then, or another run came", async () => {
-    const held = async (id: string, before: RunRead | null = null): Promise<void> => {
+    const isHeld = async (id: string, before: RunRead | null = null): Promise<void> => {
       isBlocked = true;
       has("one", run(id), before);
       await ask();
@@ -418,7 +448,7 @@ suite("a turn", () => {
       turns.heard("box", [seen("one")]);
       isBlocked = false;
     };
-    await held("1");
+    await isHeld("1");
     takes = () => {
       isBlocked = true;
       return "no";
@@ -426,26 +456,14 @@ suite("a turn", () => {
     await turns.renew();
     await sleep(30);
     assert.deepEqual([sent.length, turns.held().length], [1, 1]);
-    // Something blocks it while the connection to T3 Code is gone.
-    const back = Promise.withResolvers<void>();
-    [isBlocked, connected] = [false, back.promise];
-    await turns.renew();
-    await sleep(30);
-    isBlocked = true;
-    back.resolve();
-    await sleep(30);
-    assert.equal(sent.length, 1);
-    // The same, when that goes while Broam reads the thread.
-    const again = Promise.withResolvers<void>();
+    // The connection to T3 Code goes while Broam reads the thread, and what is sent then goes out when it is back.
     [isBlocked, reading.takes, reads.length] = [false, 30, 0];
     await turns.renew();
     await until(() => reads.length === 2);
-    connected = again.promise;
-    await sleep(50);
-    isBlocked = true;
-    again.resolve();
+    gone.add("box");
     await sleep(50);
     assert.equal(sent.length, 1);
+    gone.clear();
     reading.takes = 0;
 
     // Somebody else goes on with it, and is done before T3 Code refuses what Broam sends.
@@ -459,7 +477,7 @@ suite("a turn", () => {
     assert.deepEqual(sent.map(({ command }) => command), ["broam:resume:1", "broam:resume:1"]);
 
     // T3 Code takes neither of the two, and a person's run follows later.
-    await held("3", over("2"));
+    await isHeld("3", over("2"));
     takes = () => "no";
     await turns.renew();
     await until(() => sent.length === 4);
@@ -660,7 +678,8 @@ suite("a turn", () => {
     const freed = Promise.withResolvers<HoldStatus>();
     gateway = () => freed.promise;
     turns.review();
-    await until(() => reads.length === 1);
+    await sleep(20);
+    assert.equal(reads.length, 1);
     has("one", null, refused);
     freed.resolve("held");
     await until(() => reads.length === 2);

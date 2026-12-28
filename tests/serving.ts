@@ -102,8 +102,9 @@ export class Serving {
     rmSync(this.#folder, { recursive: true, force: true });
   }
 
-  join(): Promise<JoinAnswer> {
-    return this.automation("POST", "/v1/workspaces", { server: { id: this.box.id, name: this.box.name }, addresses: [this.box.url], "pairing-code": this.box.pairingCode(), "client-keys": [{ sha256: createHash("sha256").update("xol_box").digest("hex"), "coding-agents": ["claude-code", "codex"] }] });
+  /** Has a server join, with the key that its coding agents use at the gateway. */
+  join(box = this.box, key = "xol_box"): Promise<JoinAnswer> {
+    return this.automation("POST", "/v1/workspaces", { server: { id: box.id, name: box.name }, addresses: [box.url], "pairing-code": box.pairingCode(), "client-keys": [{ sha256: createHash("sha256").update(key).digest("hex"), "coding-agents": ["claude-code", "codex"] }] });
   }
 
   /** Asks as something in the workspace. `path` is that of the definition, and `parts` fill it in. */

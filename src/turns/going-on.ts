@@ -7,10 +7,8 @@ import type { Blockers } from "./turns.ts";
 import type { Milliseconds, RunRead, ThreadRead, ThreadSeen, Wait } from "./types.ts";
 import { CARRY_ON, RESUME } from "./words.ts";
 
-/** How long a command can take. Without an answer by then Broam looks at the thread again, and sends the same once more. */
+/** How long T3 Code can take to say how a thread stands, and to take a command. A person can go on with the thread meanwhile, and a slow T3 Code still has to get its threads continued. */
 const AT_ONCE = 2000;
-/** How old a look at a thread can be when something is sent because of it, counted from the question. A person can go on with the thread meanwhile, and a slow T3 Code still has to get its threads continued. */
-const YOUNG = 2000;
 /** How often Broam looks at a thread before it leaves it to the next round. */
 const LOOKS = 3;
 
@@ -23,7 +21,7 @@ export interface Waiting {
   readonly after: Wait;
 }
 
-type Server = Pick<T3Code, "connect" | "read" | "goOn" | "resumeQueue" | "agentOf">;
+type Server = Pick<T3Code, "isConnected" | "read" | "goOn" | "resumeQueue" | "agentOf">;
 
 export interface Parts {
   readonly store: Pick<TurnStore, "waits" | "moveWait">;
@@ -34,8 +32,6 @@ export interface Parts {
   readonly sends: (after: Wait, clearSince: Milliseconds) => void;
   readonly isCurrent: () => boolean;
   readonly blockers: () => Blockers;
-  /** How long T3 Code can take, and whether Broam stops. */
-  readonly patience: () => AbortSignal;
   readonly stop: AbortSignal;
   readonly wrong: (text: string) => void;
   readonly log: Log;
@@ -44,48 +40,60 @@ export interface Parts {
 /** Goes on with the threads that wait, as soon as nothing blocks them, and lets their queue follow. */
 export class GoingOn {
   readonly #parts: Parts;
-  /** What was tried in this round, by the run that it follows from. */
-  readonly #tried = new Set<string>();
-  #isAtWork = false;
+  /** What had its turn in the present round of each workspace, by the run that it follows from. */
+  readonly #tried = new Map<string, Set<string>>();
+  /** The workspaces whose round is under way. */
+  readonly #atWork = new Set<string>();
 
   constructor(parts: Parts) {
     this.#parts = parts;
   }
 
-  /** Begins another round, in which everything can be tried once more. */
+  /** Has whatever did not go on have another turn in the next round. One that is under way is done first. It is called every five seconds. */
   again(): void {
     this.#tried.clear();
   }
 
-  /** Goes on with one thread after another, in the order in which they began to wait. */
+  /** Goes on with what can, in every workspace at once, so that none waits for another. */
   async work(): Promise<void> {
-    if (this.#isAtWork || !this.#parts.isCurrent()) return;
-    this.#isAtWork = true;
+    if (!this.#parts.isCurrent()) return;
+    const waiting = new Set(this.#parts.store.waits().map(({ workspace }) => workspace));
+    await Promise.all([...waiting].filter((workspace) => !this.#atWork.has(workspace)).map((workspace) => this.#workIn(workspace)));
+  }
+
+  /** Goes on with one thread of a workspace after another, in the order in which they began to wait. */
+  async #workIn(workspace: string): Promise<void> {
+    const tried = this.#tried.getOrInsertComputed(workspace, () => new Set());
+    this.#atWork.add(workspace);
     try {
-      for (let next = this.#next(); next !== undefined && !this.#parts.stop.aborted; next = this.#next()) {
+      for (let next = this.#next(workspace, tried); next !== undefined && !this.#parts.stop.aborted; next = this.#next(workspace, tried)) {
         const { seen, after } = next;
-        // Whatever comes of it, it is tried again only in the next round.
-        this.#tried.add(`${after.state} ${seen.latest!.id}`);
+        // Whatever comes of it, it has another turn only in the next round.
+        tried.add(`${after.state} ${seen.latest!.id}`);
         await (after.state === "passed" ? this.#letFollow(after, seen.latest!.id) : this.#goOn(after)).catch((error: unknown) => this.#parts.wrong(`The thread ${seen.title} does not go on yet: ${(error as Error).message}`));
       }
     } finally {
-      this.#isAtWork = false;
+      this.#atWork.delete(workspace);
     }
   }
 
-  #next(): Waiting | undefined {
-    const { store, shown, server } = this.#parts;
+  #next(workspace: string, tried: ReadonlySet<string>): Waiting | undefined {
+    const { store, shown } = this.#parts;
+    const server = this.#parts.server(workspace);
+    // A server that is gone costs its round nothing. Its threads have their turn once it is back.
+    if (!server?.isConnected) return undefined;
     const known = this.#parts.blockers();
     return store
       .waits()
+      .filter((after) => after.workspace === workspace)
       .flatMap((after) => {
-        const seen = shown(after.workspace, after.thread);
+        const seen = shown(workspace, after.thread);
         return seen === undefined || seen.isGone || seen.latest === null ? [] : [{ seen, after }];
       })
       .find(({ seen, after }) => {
-        const { workspace, id, latest, active, isQueueWaiting, model } = seen;
-        if (active !== null || !latest!.isOver || this.#tried.has(`${after.state} ${latest!.id}`)) return false;
-        const isOpen = (): boolean => known(workspace, id, server(workspace)?.agentOf(model.instance) ?? null, model.model).reasons.length === 0;
+        const { id, latest, active, isQueueWaiting, model } = seen;
+        if (active !== null || !latest!.isOver || tried.has(`${after.state} ${latest!.id}`)) return false;
+        const isOpen = (): boolean => known(workspace, id, server.agentOf(model.instance), model.model).reasons.length === 0;
         // What failed can be T3 Code's own resume, which nothing has to be open for. Behind anything else its queue is let go.
         if (after.state === "passed") return latest!.id !== after.run && (latest!.isFailed || (isQueueWaiting && isOpen()));
         return after.state === "waiting" && latest!.id === after.run && isOpen();
@@ -98,24 +106,25 @@ export class GoingOn {
    * thread by now, or when Broam has fallen behind and cannot tell.
    */
   async #look({ workspace, thread }: Wait, run: string, server: Server): Promise<{ readonly found: ThreadRead; readonly last: RunRead; readonly isBlocked: boolean } | null> {
-    const { patience, blockers, isCurrent, shown } = this.#parts;
-    for (let left = LOOKS; left > 0; left--) {
-      await server.connect(patience());
-      const asked = Date.now();
-      const found = await server.read(thread, patience());
+    const { blockers, isCurrent, shown } = this.#parts;
+    for (let left = LOOKS; left > 0 && server.isConnected; left--) {
+      const isYoung = this.#atOnce();
+      const found = await server.read(thread, isYoung).catch((error: unknown) => {
+        if (!isYoung.aborted) throw error;
+      });
+      if (found === undefined) continue;
       if (found === null || found.isGone || found.present !== null || found.last?.id !== run) return null;
-      // A connection that went meanwhile takes longer to come back than a look stays young.
-      await server.connect(patience());
       const seen = shown(workspace, thread);
-      if (seen === undefined || seen.active !== null || seen.latest?.id !== run) return null;
-      if (Date.now() - asked <= YOUNG) return { found, last: found.last, isBlocked: !isCurrent() || blockers()(workspace, thread, server.agentOf(found.model.instance), found.model.model).reasons.length > 0 };
+      // A connection that went meanwhile takes longer to come back than this, so one that is there was there all the time.
+      if (!server.isConnected || seen === undefined || seen.active !== null || seen.latest?.id !== run) return null;
+      return { found, last: found.last, isBlocked: !isCurrent() || blockers()(workspace, thread, server.agentOf(found.model.instance), found.model.model).reasons.length > 0 };
     }
-    this.#parts.wrong(`T3 Code takes too long to say how the thread ${thread} stands. Broam tries again.`);
+    if (server.isConnected) this.#parts.wrong(`T3 Code takes too long to say how the thread ${thread} stands. Broam tries again.`);
     return null;
   }
 
   #atOnce(): AbortSignal {
-    return AbortSignal.any([this.#parts.patience(), AbortSignal.timeout(AT_ONCE)]);
+    return AbortSignal.any([this.#parts.stop, AbortSignal.timeout(AT_ONCE)]);
   }
 
   async #goOn(after: Wait): Promise<void> {

@@ -50,7 +50,7 @@ export interface Parts {
   readonly meet: (workspace: string, id: string, session: string, thread: Thread | null) => void;
   readonly xolotl: Pick<Xolotl, "hold">;
   /** The T3 Code server of a workspace. */
-  readonly server: (workspace: string) => Pick<T3Code, "connect" | "read" | "goOn" | "resumeQueue" | "agentOf"> | undefined;
+  readonly server: (workspace: string) => Pick<T3Code, "isConnected" | "read" | "goOn" | "resumeQueue" | "agentOf"> | undefined;
   /** Whether anything can block a turn in a workspace. */
   readonly isLimited: (workspace: string) => boolean;
   /** Whether what is known is current. When it is far behind, Broam holds nobody and goes on with nothing, as if it had stopped. */
@@ -110,7 +110,7 @@ export class Turns {
     this.#parts = parts;
     this.#behind = onChange((text) => parts.log.bad("Turns", text));
     this.#holds = new Holds(parts.store, parts.xolotl);
-    this.#goingOn = new GoingOn({ ...parts, holds: this.#holds, sends: ({ workspace, thread, run }, clearSince) => void this.#sent.set(keyOf(workspace, thread), { after: run, clearSince }), shown: (workspace, thread) => this.#seen.get(keyOf(workspace, thread)), patience: () => this.#patience(), stop: this.#stop.signal, wrong: (text) => this.#wrong(text) });
+    this.#goingOn = new GoingOn({ ...parts, holds: this.#holds, sends: ({ workspace, thread, run }, clearSince) => void this.#sent.set(keyOf(workspace, thread), { after: run, clearSince }), shown: (workspace, thread) => this.#seen.get(keyOf(workspace, thread)), stop: this.#stop.signal, wrong: (text) => this.#wrong(text) });
   }
 
   #wrong(text: string): void {
