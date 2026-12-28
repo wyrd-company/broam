@@ -9,8 +9,11 @@ export interface Setting {
   readonly isList: boolean;
 }
 
-const target = (schema: JsonSchema, root: JsonSchema): JsonSchema => (schema.$ref === undefined ? schema : { ...root.$defs?.[schema.$ref.split("/").at(-1)!], ...withoutRef(schema) });
-const withoutRef = ({ $ref: _, ...rest }: JsonSchema): JsonSchema => rest;
+/** The schema that a reference leads to, with what stands beside the reference. `form` is what the first says of every value like it. */
+function target({ $ref, ...beside }: JsonSchema, root: JsonSchema): JsonSchema {
+  const shared = $ref === undefined ? undefined : root.$defs?.[$ref.split("/").at(-1)!];
+  return shared === undefined ? beside : { ...shared, form: shared.description, ...beside };
+}
 
 /** Every setting that a schema has, but for a list of objects, which is in the file alone. */
 export function settingsOf(schema: JsonSchema, prefix: string): Setting[] {

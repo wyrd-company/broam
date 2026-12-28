@@ -58,13 +58,13 @@ suite("the configuration of the service", () => {
   const mistakes: Record<string, readonly [string | (() => Given), RegExp]> = {
     "a misspelled setting": [`${MINIMAL}listen-adress: 0.0.0.0:80\n`, /config\.yml: there is no setting "listen-adress" here\.$/u],
     "a missing key": ["xolotl:\n  url: https://x.example.com\nkiroshi:\n  url: https://k.example.com\n", /config\.yml, xolotl\.key: is missing\. A client key whose policy has the `budget` scope/u],
-    "a secret with two sources": [MINIMAL.replace("    file: xolotl-key", "    file: xolotl-key\n    value: x"), /xolotl\.key: is not one of the forms that it can have\./u],
-    "an address without https": [MINIMAL.replace("https://kiroshi", "kiroshi"), /kiroshi\.url: is not as it has to be\. The address of the Kiroshi Controller/u],
+    "a secret with two sources": [MINIMAL.replace("    file: xolotl-key", "    file: xolotl-key\n    value: x"), /xolotl\.key: is not as it has to be\. Where a secret is read from\. Name exactly one source\.$/u],
+    "an address without https": [MINIMAL.replace("https://kiroshi", "kiroshi"), /kiroshi\.url: is not as it has to be\. The address of the Kiroshi Controller.* For example https:\/\/kiroshi\.example\.com$/u],
     "a provider that Broam does not know": [`${MINIMAL}pools:\n  - {provider: grok, window: 7d, models: ["*"]}\n`, /pools\.0\.provider: has to be claude, codex, antigravity\./u],
     "text that is not YAML": ["xolotl: [", /config\.yml is not YAML that Broam can read/u],
     "a named file that is not there": [() => given({ arguments: ["--config", "none.yml"] }), /none\.yml cannot be read \(ENOENT\)\.$/u],
     "a flag that is none": [() => given({ arguments: ["--xolotl-key-value", "x"] }), /Unknown option '--xolotl-key-value'/u],
-    "a part of a secret in a variable": [() => withFile(MINIMAL, { environment: { BROAM_XOLOTL_KEY_TIMEOUT: "5s" } }), /^BROAM_XOLOTL_KEY_TIMEOUT, xolotl\.key: is not one of the forms/u],
+    "a part of a secret in a variable": [() => withFile(MINIMAL, { environment: { BROAM_XOLOTL_KEY_TIMEOUT: "5s" } }), /^BROAM_XOLOTL_KEY_TIMEOUT, xolotl\.key: is not as it has to be/u],
     "a list that is no list": [() => withFile(MINIMAL, { environment: { BROAM_XOLOTL_KEY_COMMAND: "helper key" } }), /^BROAM_XOLOTL_KEY_COMMAND: has to be a JSON array/u],
   };
   for (const [name, [from, expected]] of Object.entries(mistakes)) {

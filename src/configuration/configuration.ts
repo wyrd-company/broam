@@ -63,16 +63,17 @@ function put(values: Record<string, unknown>, path: readonly string[], value: un
 function problemsOf(schema: JsonSchema, issues: readonly z.core.$ZodIssue[], originOf: Source["originOf"]): string[] {
   return issues.flatMap((issue) => {
     const about = described(schema, issue.path);
+    const example = Array.isArray(about["examples"]) ? ` For example ${String(about["examples"][0])}` : "";
     const expected = about.description === undefined ? "" : ` ${about.description}`;
     const say = (path: readonly PropertyKey[], text: string): string => `${originOf(path).name}${path.length === 0 ? "" : `, ${path.join(".")}`}: ${text}`;
     if (issue.code === "unrecognized_keys") return issue.keys.map((key) => say(issue.path, `there is no setting "${key}" here.`));
     if (issue.code === "invalid_type" && issue.input === undefined && /undefined/u.test(issue.message)) return [say(issue.path, `is missing.${expected}`)];
     if (issue.code === "invalid_union") {
       const missing = issue.errors.length > 0 && issue.errors.every((errors) => errors.some((error) => error.path.length === 0 && /undefined/u.test(error.message)));
-      return [say(issue.path, `${missing ? "is missing" : "is not one of the forms that it can have"}.${expected}`)];
+      return [say(issue.path, missing ? `is missing.${expected}` : `is not as it has to be. ${typeof about["form"] === "string" ? about["form"] : about.description}`)];
     }
     if (issue.code === "invalid_value") return [say(issue.path, `has to be ${issue.values.map(String).join(", ")}.${expected}`)];
-    return [say(issue.path, `is not as it has to be.${expected}`)];
+    return [say(issue.path, `is not as it has to be.${expected}${example}`)];
   });
 }
 
