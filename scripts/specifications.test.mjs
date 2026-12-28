@@ -9,6 +9,7 @@ import { Validator } from "@seriousme/openapi-schema-validator";
 import Ajv2020 from "ajv/dist/2020.js";
 import addFormats from "ajv-formats";
 
+import { isKnownEvent } from "../src/interface/gate-events.ts";
 import { gateEvents, hookConfiguration, httpApi, isOpen, peopleActions, read, readYaml, ROOT, serviceConfiguration } from "./specifications.mjs";
 
 const api = httpApi();
@@ -161,6 +162,10 @@ suite("the gate events", () => {
       assert.notEqual(examples.length, 0, `${name} has no example`);
       for (const value of examples) fits(eventSchema, value, `an example of ${name}`);
     }
+  });
+
+  test("keep those that a reader knows apart from later ones", () => {
+    for (const [name, { examples }] of eventKinds) for (const event of examples) assert.equal(isKnownEvent(event), name !== "OtherEvent", event.type);
   });
 
   test("hold each event to its type", () => {
@@ -370,7 +375,10 @@ test("every example fits its generated type", () => {
       'import type * as http from "./src/interface/http-api.generated.ts";',
       'import type * as events from "./src/interface/gate-events.generated.ts";',
       'import type * as configuration from "./src/interface/configuration.generated.ts";',
+      'import { isKnownEvent } from "./src/interface/gate-events.ts";',
       ...values.map(([type, value], index) => `export const example${index}: ${type} = ${JSON.stringify(value)};`),
+      "// A handler that takes one kind of event, and ignores the others and any that came later.",
+      'export const launch = (event: events.BroamEvent): string | null => (isKnownEvent(event) && event.type === "broam.ready.released" ? event["launch-id"] : null);',
       "// The type that a wrong value has to fail against, so that a check that sees nothing fails.",
       "// @ts-expect-error",
       'export const wrong: http.StartRequest = { "request-id": "a", owner: "b", "work-type": "c", models: [{ model: "d" }] };',

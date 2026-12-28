@@ -68,6 +68,6 @@ export type EventId = string;
  *
  * An event tells its reader to look, and is no order. It can come late, more than once and after a newer one, so read `GET /v1/gates` before you act on a gate, and begin nothing that Broam has not admitted. Doing the same twice is harmless then: a start is one start for each request ID, and a launch belongs to the first workspace that may begin it.
  *
- * More types can come. Ignore an event of a type that you do not know, and a member that you do not know. A change that would break a reader gets a type of its own.
+ * More types can come. Look at `type` before anything else, or subscribe only to the subjects that you handle, and ignore an event of a type that you do not know, and a member that you do not know. A change that would break a reader gets a type of its own.
  */
 export type BroamEvent = KnownEvent | OtherEvent;
