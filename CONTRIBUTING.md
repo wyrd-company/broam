@@ -6,12 +6,13 @@ Use [GitHub Issues](https://github.com/wyrd-company/broam/issues) to report a bu
 
 ## Setting up
 
-Open the repository in its Dev Container ([.devcontainer/devcontainer.json](.devcontainer/devcontainer.json)), which installs Node.js, [Task](https://taskfile.dev/), [uv](https://docs.astral.sh/uv/) and [Lefthook](https://lefthook.dev/), and activates the git hooks.
+Open the repository in its Dev Container ([.devcontainer/devcontainer.json](.devcontainer/devcontainer.json)), which installs Node.js, pnpm, [Task](https://taskfile.dev/), [uv](https://docs.astral.sh/uv/) and [Lefthook](https://lefthook.dev/), activates the git hooks and installs the locked packages.
 
-To set up without the Dev Container, install Task, uv, Lefthook and Node.js 26.14.0 or newer, then run:
+To set up without the Dev Container, install Task, uv, Lefthook, Node.js 26.14.0 or newer and the pnpm version in [package.json](package.json), then run:
 
 ```sh
 lefthook install
+pnpm install --frozen-lockfile
 ```
 
 ## Making a change

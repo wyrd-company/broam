@@ -14,10 +14,22 @@ tasks:
       - task --list
     silent: true
 
+  install:
+    desc: Install the locked packages
+    cmds:
+      - pnpm install --frozen-lockfile
+
   test:
     desc: Run the full test suite
+    deps:
+      - install
     cmds:
       - node --test scripts/
+
+  audit:
+    desc: Look the installed packages up in the list of known vulnerabilities
+    cmds:
+      - pnpm audit
 
   lint:
     desc: Check Markdown and YAML and their formatting, changing nothing
@@ -43,3 +55,4 @@ tasks:
     cmds:
       - task: lint
       - task: test
+      - node scripts/check-licenses.mjs

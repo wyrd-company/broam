@@ -29,4 +29,6 @@ jobs:
         with:
           version: '0.13.12'
           enable-cache: false
+      - name: Install pinned pnpm
+        run: npm install --global --allow-scripts=pnpm "$(node -p 'require("./package.json").packageManager')"
       - run: task check
