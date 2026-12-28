@@ -4,7 +4,6 @@ import { suite, test } from "node:test";
 import type { CodingAgent } from "../interface/http-api.generated.ts";
 import { printed, questionOf, type Moment } from "./hook.ts";
 
-const UNTIL = Date.UTC(2027, 2, 5, 16, 0, 2, 17);
 const PROMPT = "Rewrite the checkout";
 /** What each coding agent gives its hook, as they did when they were tried. */
 const CLAUDE = { session_id: "c-1", transcript_path: "/home/ana/.claude/c-1.jsonl", cwd: "/work", hook_event_name: "UserPromptSubmit", prompt: PROMPT };
@@ -14,21 +13,20 @@ const HERE = { T3CODE_THREAD_ID: "thread-1", HOME: "/home/ana" };
 
 suite("the hook of a coding agent", () => {
   test("asks with the IDs that it was given, and with nothing else", () => {
-    const ask = (moment: Moment, agent: CodingAgent, input: Record<string, unknown>, environment: Record<string, string> = HERE) => questionOf(moment, agent, input, environment, UNTIL);
-    const until = { "waits-until": "2027-03-05T16:00:02.017Z" };
-    assert.deepEqual(ask("begin", "claude-code", CLAUDE), { "coding-agent": "claude-code", conversation: "c-1", thread: "thread-1", ...until });
-    assert.deepEqual(ask("begin", "claude-code", CLAUDE, {}), { "coding-agent": "claude-code", conversation: "c-1", ...until });
+    const ask = (moment: Moment, agent: CodingAgent, input: Record<string, unknown>, environment: Record<string, string> = HERE) => questionOf(moment, agent, input, environment);
+    assert.deepEqual(ask("begin", "claude-code", CLAUDE), { "coding-agent": "claude-code", conversation: "c-1", thread: "thread-1" });
+    assert.deepEqual(ask("begin", "claude-code", CLAUDE, {}), { "coding-agent": "claude-code", conversation: "c-1" });
     // What Codex has in its environment is of the process that serves every thread.
-    assert.deepEqual(ask("begin", "codex", CODEX), { "coding-agent": "codex", conversation: "x-1", model: "gpt-6.2-sol", ...until });
-    assert.deepEqual(ask("begin", "antigravity", { ...ANTIGRAVITY, conversationId: "a-2" }), { "coding-agent": "antigravity", conversation: "a-2", "root-conversation": "a-1", thread: "thread-1", model: "gemini-3.8-flash", ...until });
-    assert.deepEqual(ask("end", "codex", CODEX), { "coding-agent": "codex", conversation: "x-1", ...until });
-    assert.deepEqual(ask("end", "antigravity", ANTIGRAVITY), { "coding-agent": "antigravity", conversation: "a-1", "root-conversation": "a-1", thread: "thread-1", ...until });
+    assert.deepEqual(ask("begin", "codex", CODEX), { "coding-agent": "codex", conversation: "x-1", model: "gpt-6.2-sol" });
+    assert.deepEqual(ask("begin", "antigravity", { ...ANTIGRAVITY, conversationId: "a-2" }), { "coding-agent": "antigravity", conversation: "a-2", "root-conversation": "a-1", thread: "thread-1", model: "gemini-3.8-flash" });
+    assert.deepEqual(ask("end", "codex", CODEX), { "coding-agent": "codex", conversation: "x-1" });
+    assert.deepEqual(ask("end", "antigravity", ANTIGRAVITY), { "coding-agent": "antigravity", conversation: "a-1", "root-conversation": "a-1", thread: "thread-1" });
   });
 
   test("asks nothing before a later request of an Antigravity turn, or without a conversation", () => {
-    assert.equal(questionOf("begin", "antigravity", { ...ANTIGRAVITY, invocationNum: 1 }, HERE, UNTIL), null);
-    assert.equal(questionOf("end", "antigravity", { ...ANTIGRAVITY, invocationNum: 1 }, HERE, UNTIL), null);
-    assert.equal(questionOf("begin", "claude-code", { prompt: PROMPT }, HERE, UNTIL), null);
+    assert.equal(questionOf("begin", "antigravity", { ...ANTIGRAVITY, invocationNum: 1 }, HERE), null);
+    assert.equal(questionOf("end", "antigravity", { ...ANTIGRAVITY, invocationNum: 1 }, HERE), null);
+    assert.equal(questionOf("begin", "claude-code", { prompt: PROMPT }, HERE), null);
   });
 
   test("prints each answer as its coding agent wants it", () => {

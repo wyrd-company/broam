@@ -99,6 +99,22 @@ suite("the conversations on hold", () => {
     assert.equal(await late, "late");
   });
 
+  test("that the gateway took up after the hook went are taken off at once", async () => {
+    const slow = Promise.withResolvers<Record<string, HoldStatus>>();
+    answers.push(() => slow.promise);
+    const asked = holds.ask(asking("a", { waitsUntil: NOW + 1000 }));
+    await pass(1000);
+    slow.resolve({ a: "held" });
+    assert.equal(await asked, "late");
+    await settled();
+    assert.deepEqual([sent.length, sent[1], holds.all()], [2, [], []]);
+    // One that was up by then stays, whatever became of its hook.
+    await holds.ask(asking("b", { waitsUntil: Date.now() + 1000 }));
+    await pass(5000);
+    await holds.send();
+    assert.deepEqual(holds.all().map(({ session, isUp }) => [session, isUp]), [["b", true]]);
+  });
+
   test("have ended once the gateway says so, or 15 seconds after it was last told of them", async () => {
     await holds.ask(asking("a"));
     assert.equal(await holds.end("a"), true);
@@ -112,6 +128,14 @@ suite("the conversations on hold", () => {
     assert.equal(await holds.end("b"), true);
     assert.equal(await holds.end("never held"), true);
     assert.equal(sent.length, 6, "nothing is sent for one that is not there");
+  });
+
+  test("leave nobody waiting when Broam stops", async () => {
+    answers.push(...Array.from({ length: 20 }, () => down));
+    const asked = holds.ask(asking("a", { quietSince: NOW, waitsUntil: null }));
+    await pass(1000);
+    holds.stop();
+    assert.equal(await asked, "late");
   });
 
   test("tell what is so now with the next set, and are there again after a restart", async () => {

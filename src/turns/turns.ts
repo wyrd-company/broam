@@ -15,6 +15,8 @@ import { CARRY_ON, pauseNote, reasonOf, refusalOf, RESUME } from "./words.ts";
 
 /** How long a hook waits at most, whatever it says. */
 const HOOK_WAITS = 2000;
+/** How much sooner than its hook Broam gives up: for the question to get here and be taken, for the answer to get back, and for how far Xolotl's clock can be from Broam's. */
+const ON_THE_WAY = 500;
 /** How long T3 Code can take for anything that no hook waits for. */
 const PATIENCE = 30_000;
 /** How long after a hook asked without a run T3 Code can show the run that it was for. */
@@ -88,6 +90,8 @@ export class Turns {
   readonly #seen = new Map<string, ThreadSeen>();
   /** The threads that a hook has shown before their server did. */
   readonly #met = new Map<string, Thread>();
+  /** When Broam first saw each run in progress, by its own clock, because a server's can be another. */
+  readonly #began = new Map<string, Milliseconds>();
   /** The questions that are being decided, by the conversation. */
   readonly #asking = new Map<string, { readonly until: Milliseconds; readonly answer: Promise<TurnAnswer> }>();
   readonly #unjoined = new Map<string, Unjoined>();
@@ -145,7 +149,7 @@ export class Turns {
   // A hook asks.
 
   /** Whether a turn may begin. It answers before the hook stops waiting, and lets the turn begin when it is not decided by then. */
-  async begin(workspace: string, question: TurnRequest): Promise<TurnAnswer> {
+  async begin(workspace: string, question: TurnRequest, arrived: Milliseconds = Date.now()): Promise<TurnAnswer> {
     if (question.trial === true) return BEGIN;
     const { "coding-agent": agent, conversation, "root-conversation": root = conversation, thread } = question;
     const session = sessionDigest(agent, conversation);
@@ -155,11 +159,11 @@ export class Turns {
       return BEGIN;
     }
     if (!this.#parts.isLimited(workspace) || !this.#parts.isCurrent()) return BEGIN;
-    // A hook whose clock is ahead would otherwise have a hold taken up after it has let its turn go.
-    const until = Math.min(Date.parse(question["waits-until"]), Date.now() + HOOK_WAITS);
+    // The hook says how long it waits and not until when. Its clock could be ahead, and a hold be taken up after it has let its turn go.
+    const until = arrived + Math.min(question["waits-for"], HOOK_WAITS) - ON_THE_WAY;
     let asked = this.#asking.get(session);
     if (asked === undefined || asked.until < Date.now()) {
-      asked = { until, answer: this.#decide(workspace, question, session, until) };
+      asked = { until, answer: this.#decide(workspace, question, session, arrived, until) };
       this.#asking.set(session, asked);
       const own = asked;
       void own.answer.finally(() => this.#asking.get(session) === own && this.#asking.delete(session)).catch(() => undefined);
@@ -167,10 +171,9 @@ export class Turns {
     return Promise.race([asked.answer, sleep(Math.max(0, until - Date.now()), BEGIN, { ref: false })]);
   }
 
-  async #decide(workspace: string, question: TurnRequest, session: string, until: Milliseconds): Promise<TurnAnswer> {
+  async #decide(workspace: string, question: TurnRequest, session: string, askedAt: Milliseconds, until: Milliseconds): Promise<TurnAnswer> {
     const { store, blockers, now } = this.#parts;
     const { "coding-agent": agent } = question;
-    const askedAt = Date.now();
     let found: ThreadRead | null;
     try {
       found = await this.#find(workspace, question, session, AbortSignal.timeout(Math.max(1, until - Date.now())));
@@ -210,6 +213,7 @@ export class Turns {
     if (run?.hasWorked) return admit(BEGAN_UNSEEN);
     if (run !== null && last !== null && this.#isOwn(run.message, last.id) && store.decided(workspace, last.id)?.since != null) return admit(null);
 
+    if (Date.now() >= until) return admit("the decision came too late");
     const held = { reasons, reopens, since: store.heldSince(workspace, thread.id) ?? now() };
     if (agent === "antigravity") {
       if (run === null || run.isWake) {
@@ -217,15 +221,14 @@ export class Turns {
         keep({ decision: "paused", ...held });
         return pause;
       }
-      if (Date.now() >= until) return admit("the decision came too late");
       keep({ decision: "refused", ...held });
       store.addTold({ workspace, thread: thread.id, session, reason, reopensAt, since: Date.now(), until: Date.now() });
       return { action: "refuse", refusal: refusalOf(reason, reopensAt, now()) };
     }
     const became = await this.#holds.ask({
       workspace, thread: thread.id, agent, session, clients: this.#clientsOf(workspace), model: question.model ?? (run ?? found.model).model, reason, reopensAt,
-      // A queued run is created while the one before it still sends. Claude Code sends requests between two turns, so nothing says since when it is quiet.
-      quietSince: agent === "codex" ? Math.max(run?.askedAt ?? 0, last?.endedAt ?? 0) : null,
+      // Codex can compact its conversation before its hook asks. Claude Code sends requests between two turns, so nothing says since when it is quiet.
+      quietSince: agent === "codex" ? (this.#began.get(run?.id ?? "") ?? askedAt) : null,
       waitsUntil: until,
     });
     keep(became === "held" ? { decision: "refused", ...held } : { decision: "admitted", why: WHY[became] });
@@ -312,6 +315,9 @@ export class Turns {
     gone.forEach(leave);
     const changed = isWhole ? seen : seen.filter((one) => JSON.stringify(this.#seen.get(keyOf(workspace, one.id))) !== JSON.stringify(one));
     for (const one of changed) {
+      const before = this.#seen.get(keyOf(workspace, one.id))?.active;
+      if (before != null && before !== one.active) this.#began.delete(before);
+      if (one.active !== null && !this.#began.has(one.active)) this.#began.set(one.active, Date.now());
       this.#seen.set(keyOf(workspace, one.id), one);
       this.#met.delete(keyOf(workspace, one.id));
     }
@@ -445,6 +451,8 @@ export class Turns {
 
   async #holdThis(key: string, { workspace, id, model, latest }: ThreadSeen): Promise<void> {
     const server = this.#parts.server(workspace);
+    // No run is in progress when the server answers this, so whatever ends later has begun a turn.
+    const quietSince = Date.now();
     const read = await server?.read(id, this.#patience());
     if (read == null || read.isGone || read.present !== null) return;
     const leave = (milliseconds: number): void => void this.#left.set(key, { run: latest!.id, until: Date.now() + milliseconds });
@@ -453,7 +461,7 @@ export class Turns {
     if (last === null || last.conversation === null || server!.agentOf(last.instance) !== "codex") return leave(Infinity);
     const { reasons, reopens } = this.#parts.blockers()(workspace, id, "codex", model.model);
     if (reasons.length === 0) return;
-    const became = await this.#holds.ask({ workspace, thread: id, agent: "codex", session: sessionDigest("codex", last.conversation), clients: this.#clientsOf(workspace), model: model.model, reason: reasonOf(reasons), reopensAt: Math.ceil(Date.parse(reopens!.at) / 1000), quietSince: last.endedAt!, waitsUntil: null });
+    const became = await this.#holds.ask({ workspace, thread: id, agent: "codex", session: sessionDigest("codex", last.conversation), clients: this.#clientsOf(workspace), model: model.model, reason: reasonOf(reasons), reopensAt: Math.ceil(Date.parse(reopens!.at) / 1000), quietSince, waitsUntil: null });
     // A turn has begun there. It is looked at again once that one has ended, or later when T3 Code does not show it, as when it compacts a conversation by itself.
     if (became !== "held") leave(BUSY_FOR);
   }

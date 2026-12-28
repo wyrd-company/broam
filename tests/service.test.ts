@@ -68,7 +68,7 @@ suite("Broam with stand-ins for Xolotl, Kiroshi and T3 Code", () => {
     assert.equal(status, 200, JSON.stringify(body));
     return body;
   };
-  const trial = (token: string): Promise<{ readonly status: number }> => ask("/v1/turns", { "coding-agent": "claude-code", conversation: "broam-hook-setup", "waits-until": new Date().toISOString(), trial: true }, { authorization: `Bearer ${token}` });
+  const trial = (token: string): Promise<{ readonly status: number }> => ask("/v1/turns", { "coding-agent": "claude-code", conversation: "broam-hook-setup", "waits-for": 2000, trial: true }, { authorization: `Bearer ${token}` });
   const people = async (call: ReturnType<KiroshiStandIn["signed"]>, path = "/v1/people", headers: Record<string, string> = {}): Promise<PeopleAnswer> => {
     const answer = await fetch(`${broam.url}${path}`, { ...call, headers: { ...call.headers, ...headers } });
     const body = (await answer.json()) as PeopleAnswer;

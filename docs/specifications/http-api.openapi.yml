@@ -90,14 +90,14 @@ paths:
                   coding-agent: claude-code
                   conversation: 5b0c8f0e-6a51-4d0e-9d3f-7f1f3c1e2a90
                   thread: 0f3a3c52-6a3e-4b8e-8f8e-1f6f2f0a7c11
-                  waits-until: '2027-03-05T16:00:02.000Z'
+                  waits-for: 1840
               codex:
                 summary: Codex, which does not know its thread
                 value:
                   coding-agent: codex
                   conversation: 0c5d7e19-2a4b-7f03-9e6c-1b8a4d2f6c30
                   model: gpt-6.2-sol
-                  waits-until: '2027-03-05T16:00:02.000Z'
+                  waits-for: 1840
               antigravity-subagent:
                 summary: A subagent of Antigravity, which is never refused
                 value:
@@ -106,13 +106,13 @@ paths:
                   root-conversation: c6a1d9c3-54c7-4c43-9a63-2f0f6d3e9b77
                   thread: 9d0a6c1e-2c0f-4f1c-8a4d-5f3c7b2e1d60
                   model: gemini-3.8-flash
-                  waits-until: '2027-03-05T16:00:02.000Z'
+                  waits-for: 1840
               trial:
                 summary: The trial question of broam-hook setup
                 value:
                   coding-agent: claude-code
                   conversation: broam-hook-setup
-                  waits-until: '2027-03-05T16:00:02.000Z'
+                  waits-for: 1840
                   trial: true
       responses:
         '200':
@@ -171,7 +171,7 @@ paths:
                 value:
                   coding-agent: codex
                   conversation: 0c5d7e19-2a4b-7f03-9e6c-1b8a4d2f6c30
-                  waits-until: '2027-03-05T16:04:31.500Z'
+                  waits-for: 1840
       responses:
         '200':
           description: What the hook does.
@@ -1279,7 +1279,7 @@ components:
       required:
         - coding-agent
         - conversation
-        - waits-until
+        - waits-for
       properties:
         coding-agent:
           $ref: '#/components/schemas/CodingAgent'
@@ -1295,8 +1295,8 @@ components:
           description: The model of the turn, when the coding agent tells its hook. Broam otherwise reads it from T3 Code.
           type: string
           minLength: 1
-        waits-until:
-          $ref: '#/components/schemas/WaitsUntil'
+        waits-for:
+          $ref: '#/components/schemas/WaitsFor'
         trial:
           type: boolean
           default: false
@@ -1305,9 +1305,11 @@ components:
       type: string
       minLength: 1
       description: The conversation's own ID, exactly as the coding agent gives it to its hook, because Broam works out from it the session that Xolotl knows. A trial can send any text.
-    WaitsUntil:
-      description: When the hook stops waiting for the answer, two seconds after it began, with milliseconds. A decision that comes later has no effect on the turn.
-      $ref: '#/components/schemas/Time'
+    WaitsFor:
+      type: integer
+      minimum: 0
+      maximum: 2000
+      description: For how many milliseconds the hook still waits for the answer. The hook stops two seconds after it began, and counts what is left at the moment it sends the question, so that no clock has to agree with another. A decision that comes later has no effect on the turn.
     TurnAnswer:
       description: What the hook does.
       oneOf:
@@ -1346,7 +1348,7 @@ components:
       required:
         - coding-agent
         - conversation
-        - waits-until
+        - waits-for
       properties:
         coding-agent:
           $ref: '#/components/schemas/CodingAgent'
@@ -1358,8 +1360,8 @@ components:
         thread:
           description: As in `POST /v1/turns`.
           $ref: '#/components/schemas/ThreadId'
-        waits-until:
-          $ref: '#/components/schemas/WaitsUntil'
+        waits-for:
+          $ref: '#/components/schemas/WaitsFor'
     TurnEndAnswer:
       description: What the hook does.
       oneOf:

@@ -167,7 +167,7 @@ suite("a thread whose budget is used", { concurrency: 6 }, () => {
     await desk.over("wakes", desk.send("wakes"));
     // A subagent of that turn goes on, and its hook is never refused.
     await broam.close();
-    const subagent = { "coding-agent": "antigravity", conversation: "subagent-1", "root-conversation": desk.conversation("wakes"), thread: "wakes", model: "gemini-3.8-flash", "waits-until": new Date(Date.now() + 2000).toISOString() };
+    const subagent = { "coding-agent": "antigravity", conversation: "subagent-1", "root-conversation": desk.conversation("wakes"), thread: "wakes", model: "gemini-3.8-flash", "waits-for": 2000 };
     assert.deepEqual(await broam.serving.automation("POST", "/v1/turns", subagent), { action: "begin" });
 
     const wake = await desk.wake("wakes");

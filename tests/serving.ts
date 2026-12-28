@@ -51,7 +51,7 @@ export class Serving {
     // A hook finds Broam where it was, also after a restart.
     if (isLive) serving.#configure(serving.broam.url.replace("http://", ""));
     serving.token = (await serving.join()).token;
-    await serving.automation("POST", "/v1/turns", { "coding-agent": "claude-code", conversation: "broam-hook-setup", "waits-until": new Date().toISOString(), trial: true });
+    await serving.automation("POST", "/v1/turns", { "coding-agent": "claude-code", conversation: "broam-hook-setup", "waits-for": 2000, trial: true });
     return serving;
   }
 

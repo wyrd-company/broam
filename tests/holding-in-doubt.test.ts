@@ -24,7 +24,7 @@ suite("when Broam cannot tell, a turn goes ahead", { concurrency: 6 }, () => {
       const run = desk.send("late", { requests: [20, 20], tool: 1200 });
       await until(() => desk.run("late", run).hasWorked === true);
       const waited = Date.now() - began;
-      assert.ok(waited > 1900 && waited < 4000, `the hook waited ${waited} ms`);
+      assert.ok(waited > 1400 && waited < 4000, `the hook waited ${waited} ms`);
       [box.delay, xolotl.holds.delay] = [0, 0];
       // Something reports back to the turn, and its hook asks again.
       await desk.steer("late");
@@ -54,6 +54,22 @@ suite("when Broam cannot tell, a turn goes ahead", { concurrency: 6 }, () => {
       assert.deepEqual(await broam.heldNames(), []);
     }));
   }
+
+  test("a hold of Claude Code that the gateway takes up after the hook went is taken off before the turn's next request", Holding.with(async (broam, desk) => {
+    const { holds } = broam.serving.xolotl;
+    await broam.close();
+    desk.open("late", "claude-code");
+    // The hook has a second left. The gateway answers after that, by a clock that is behind.
+    [desk.startsFor, holds.delay, holds.behind] = [1000, 1500, 5000];
+    const run = desk.send("late", { requests: [20, 20], tool: 2500 });
+    await until(() => holds.held.length > 0);
+    assert.equal(desk.run("late", run).hasWorked, true, "its first request was through by then");
+    [desk.startsFor, holds.delay] = [0, 0];
+    assert.equal((await desk.over("late", run)).status, "completed");
+    assert.deepEqual(holds.held, []);
+    assert.deepEqual(await broam.heldNames(), []);
+    assert.ok(broam.serving.said.some((text) => text.includes("went ahead: Xolotl did not take up its hold in time")), broam.serving.said.join("\n"));
+  }));
 
   test("Broam stops, and everything that it held is free 15 seconds later", Holding.with(async (broam, desk) => {
     const { xolotl } = broam.serving;
@@ -167,7 +183,7 @@ suite("when Broam cannot tell, a turn goes ahead", { concurrency: 6 }, () => {
     desk.open("new", "codex");
     const run = desk.send("new");
     assert.equal((await desk.over("new", run)).failure?.class, "usage_limit");
-    const fork = { "coding-agent": "codex", conversation: randomUUID(), model: "gpt-6.2-sol", "waits-until": new Date(Date.now() + 2000).toISOString() };
+    const fork = { "coding-agent": "codex", conversation: randomUUID(), model: "gpt-6.2-sol", "waits-for": 2000 };
     const began = Date.now();
     assert.deepEqual(await broam.serving.automation("POST", "/v1/turns", fork), { action: "begin" });
     assert.ok(Date.now() - began < 1000);

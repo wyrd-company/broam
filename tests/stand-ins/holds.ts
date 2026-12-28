@@ -40,6 +40,8 @@ export class HoldsStandIn {
   recordsRefusals = true;
   /** How long it takes before it looks at a set, as on a slow network. */
   delay = 0;
+  /** How far its clock is behind. */
+  behind = 0;
   /** What each set held, by the session. */
   readonly sets: string[][] = [];
   readonly #clientOf: (key: string) => string | undefined;
@@ -84,7 +86,7 @@ export class HoldsStandIn {
     const up = (): "held" => (this.#holds.set(conversation, { ...hold, receivedAt: Date.now() }), "held");
     if (this.#standing(conversation)?.id === hold.id) return up();
     const { quiet_since_ms: quiet, wait_until_ms: until } = hold;
-    const isLate = (): boolean => until !== null && Date.now() >= until;
+    const isLate = (): boolean => until !== null && Date.now() - this.behind >= until;
     const now = (): Conversation => this.#conversations.get(conversation) ?? { inFlight: 0, endedAt: 0 };
     if (isLate()) return "late";
     if (quiet === null) {

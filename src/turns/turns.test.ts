@@ -80,7 +80,7 @@ suite("a turn", () => {
     const { thread: { latestRun: _, latestRunAt: __, ...thread }, model, present, last } = threads.get(id)!;
     return { ...thread, model, active: present?.id ?? null, latest: present ?? last, isGone: false };
   };
-  const ask = (rest: Partial<TurnRequest> = {}): Promise<TurnAnswer> => turns.begin("box", { "coding-agent": "claude-code", conversation: "c", thread: "one", "waits-until": new Date(Date.now() + 300).toISOString(), ...rest });
+  const ask = (rest: Partial<TurnRequest> = {}): Promise<TurnAnswer> => turns.begin("box", { "coding-agent": "claude-code", conversation: "c", thread: "one", "waits-for": 800, ...rest });
   const decision = (id: string): string | undefined => store.decided("box", id)?.decision;
 
   test("is let through at once where nothing can be blocked, and for the trial of the setup", async () => {
@@ -117,12 +117,32 @@ suite("a turn", () => {
     await until(() => sent.length === 1);
   });
 
-  test("whose hook's clock is ahead is held no later than its hook can wait", async () => {
+  test("is held no later than half a second before its hook stops waiting, counted from when the question came", async () => {
     has("one", run("1"));
-    const now = Date.now();
-    await ask({ "waits-until": new Date(now + 600_000).toISOString() });
-    assert.ok(holds[0]!.waitsUntil! <= Date.now() + 2000);
+    const came = Date.now() - 100;
+    await turns.begin("box", { "coding-agent": "claude-code", conversation: "c", thread: "one", "waits-for": 1900 }, came);
+    assert.equal(holds[0]!.waitsUntil, came + 1400);
     assert.equal(decision("1"), "refused");
+    // Nothing is asked of the gateway for a hook that is about to go.
+    has("one", run("2"), over("1"));
+    assert.deepEqual(await ask({ "waits-for": 400 }), { action: "begin" });
+    await sleep(20);
+    assert.deepEqual([holds.length, decision("2")], [1, "admitted"]);
+  });
+
+  test("of Codex is quiet since Broam saw its run, whatever its server's clock says", async () => {
+    const ahead = 3_600_000;
+    has("one", null, over("0", { instance: "codex" }));
+    turns.heard("box", [seen("one")]);
+    await until(() => holds.length === 1);
+    assert.ok(Math.abs(holds[0]!.quietSince! - Date.now()) < 200);
+    has("one", run("1", { instance: "codex", askedAt: Date.now() + ahead }), over("0", { instance: "codex", endedAt: Date.now() + ahead }));
+    turns.heard("box", [seen("one")]);
+    const saw = Date.now();
+    await sleep(30);
+    gateway = async () => "held";
+    await turns.begin("box", { "coding-agent": "codex", conversation: "c", "waits-for": 1900 });
+    assert.ok(Math.abs(holds.at(-1)!.quietSince! - saw) < 20, `${holds.at(-1)!.quietSince! - saw}`);
   });
 
   test("that had begun before its hook asked is let through, and so is what Broam sent to go on after the last one", async () => {

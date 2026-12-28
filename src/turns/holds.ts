@@ -34,8 +34,10 @@ export class Holds {
     this.#holds = new Map(store.holds().map((hold) => [hold.session, hold]));
   }
 
+  /** Sends nothing more, and leaves nobody waiting. */
   stop(): void {
     this.#isStopped = true;
+    for (const { settle } of this.#asking.values()) settle("late");
   }
 
   all(): Hold[] {
@@ -106,13 +108,19 @@ export class Holds {
     const { settled, refusals } = await this.#xolotl.hold(sent, this.#store.lastRefusal());
     if (this.#isStopped) return;
     for (const session of this.#ending.keys()) if (!sent.some((hold) => hold.session === session)) this.#ending.delete(session);
+    let isTooLate = false;
     for (const one of sent) {
       const { id, session } = one;
       const hold = this.#holds.get(session);
       // Another hold can have taken its place meanwhile, or none.
       if (hold?.id !== id) continue;
       const status = settled.get(id) ?? "late";
-      if (status !== "held") {
+      if (status === "held" && !hold.isUp && hold === one && hold.waitsUntil !== null && Date.now() >= hold.waitsUntil) {
+        // Its hook can have let the turn go before the gateway took it up, and it would stop the turn halfway.
+        isTooLate = true;
+        this.#ending.set(session, this.#sentAt + LEASE);
+        this.#drop(session, "late");
+      } else if (status !== "held") {
         // What was asked for since is still to be answered.
         if (hold === one) this.#drop(session, status);
       } else if (!hold.isUp) {
@@ -121,6 +129,7 @@ export class Holds {
         this.#settle(session, id, status);
       }
     }
+    if (isTooLate) void this.send().catch(() => undefined);
     if (refusals.length === 0) return;
     this.#store.addRefusals(refusals);
     this.#refused(refusals);

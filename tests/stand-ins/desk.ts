@@ -54,6 +54,8 @@ export class Desk {
   readonly hooks: string[] = [];
   /** How long T3 Code takes to know the conversation of a new Codex thread. */
   learnsLate = 0;
+  /** How much of its two seconds a hook needs before it can ask. */
+  startsFor = 0;
   /** Whether the coding agents start the real hook command. It takes long to start, so most tests call what is in it. */
   startsCommand = false;
   readonly #box: T3CodeStandIn;
@@ -221,10 +223,11 @@ export class Desk {
   }
 
   async #call(moment: Moment, agent: Agent, input: object, environment: Record<string, string>): Promise<string> {
-    const until = Date.now() + WAITS;
-    const question = questionOf(moment, agent, input as Record<string, unknown>, environment, until);
+    const waits = WAITS - this.startsFor;
+    await sleep(this.startsFor);
+    const question = questionOf(moment, agent, input as Record<string, unknown>, environment);
     if (question === null) return goesOn(agent);
-    const asked = fetch(`${this.#hookAt.broam}/v1/${moment === "begin" ? "turns" : "turn-ends"}`, { method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${this.#hookAt.token}` }, body: JSON.stringify(question), signal: AbortSignal.timeout(WAITS) });
+    const asked = fetch(`${this.#hookAt.broam}/v1/${moment === "begin" ? "turns" : "turn-ends"}`, { method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${this.#hookAt.token}` }, body: JSON.stringify({ ...question, "waits-for": waits }), signal: AbortSignal.timeout(waits) });
     return asked.then(async (answer) => printed(moment, agent, answer.status === 200 ? await answer.json() : null)).catch(() => goesOn(agent));
   }
 

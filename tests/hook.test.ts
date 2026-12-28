@@ -73,10 +73,10 @@ suite("the hook command", () => {
     assert.deepEqual(asked.map(({ path, authorization }) => [path, authorization]), [["/v1/turns", "Bearer brm_secret"], ["/v1/turn-ends", "Bearer brm_secret"]]);
 
     const question = apiValidator<TurnRequest>("TurnRequest").parse(JSON.parse(asked[0]!.body));
-    assert.deepEqual(Object.keys(question).sort(), ["coding-agent", "conversation", "thread", "trial", "waits-until"]);
+    assert.deepEqual(Object.keys(question).sort(), ["coding-agent", "conversation", "thread", "trial", "waits-for"]);
     assert.ok(asked.every(({ body }) => !/moonshot|checkout/iu.test(body)));
     // It waits two seconds from when it began, and not from when it asked.
-    const until = Date.parse(question["waits-until"]);
+    const until = asked[0]!.at + question["waits-for"];
     assert.ok(until >= before + 1990 && until < asked[0]!.at + 2000, `${until - before} ${asked[0]!.at - before}`);
   });
 
