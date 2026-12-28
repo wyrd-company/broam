@@ -90,7 +90,7 @@ CREATE TABLE IF NOT EXISTS override_pool (
 CREATE INDEX IF NOT EXISTS override_of_pool ON override_pool (provider, account, window);
 -- The budget that may borrow on each weekly pool, as JSON: {budget, since, usedAt, passed: [budget]}.
 CREATE TABLE IF NOT EXISTS borrower (pool TEXT PRIMARY KEY, borrower TEXT NOT NULL) STRICT;
-CREATE TABLE IF NOT EXISTS workspace (id TEXT PRIMARY KEY, held INTEGER NOT NULL, joined_at INTEGER NOT NULL) STRICT;
+CREATE TABLE IF NOT EXISTS workspace (id TEXT PRIMARY KEY, joined_at INTEGER NOT NULL, removed_at INTEGER) STRICT;
 -- Each time that a workspace joined, with the digest of its token and everything that came with it. The first that is left is in effect. The first use of a token deletes those before it, and puts what came with it into effect.
 CREATE TABLE IF NOT EXISTS joining (
   number INTEGER PRIMARY KEY AUTOINCREMENT, workspace TEXT NOT NULL REFERENCES workspace ON DELETE CASCADE,
@@ -163,6 +163,16 @@ export interface Project {
   readonly workspace: string;
   readonly id: string;
   readonly name: string;
+}
+
+export const WORKSPACE_HELD = (workspace: string): string => `workspace:${workspace}:held`;
+export const WORKSPACE_REMOVED = (workspace: string): string => `workspace:${workspace}:removed`;
+
+/** What is kept for as long as removing a workspace can be undone. */
+export interface RemovedWorkspace {
+  readonly at: Seconds;
+  /** The client keys that the workspace held at that moment. */
+  readonly clients: readonly string[];
 }
 
 export interface Workspace {
@@ -468,6 +478,7 @@ export class Store {
   /** From which accounts a workspace uses a provider, as its T3 Code server says now. */
   setAccountsOf(workspace: string, provider: KnownProvider, accounts: readonly string[], now: Seconds): void {
     this.transaction(() => {
+      if (!this.isJoined(workspace)) return;
       this.#run("UPDATE workspace_account SET until = ? WHERE workspace = ? AND provider = ? AND until IS NULL AND account NOT IN (SELECT value FROM json_each(?))", now, workspace, provider, JSON.stringify(accounts));
       for (const account of accounts) this.#run("INSERT INTO workspace_account SELECT ?1, ?2, ?3, ?4, NULL WHERE NOT EXISTS (SELECT 1 FROM workspace_account WHERE workspace = ?1 AND provider = ?2 AND account = ?3 AND until IS NULL)", workspace, provider, account, now);
       if (accounts.length > 0) this.#fillAccounts(workspace);
@@ -483,9 +494,9 @@ export class Store {
     }
   }
 
-  /** The accounts of a provider that any T3 Code server names now. */
+  /** The accounts of a provider that any joined T3 Code server names now. */
   accountsNamed(provider: KnownProvider): string[] {
-    return this.#all("SELECT DISTINCT account FROM workspace_account WHERE provider = ? AND until IS NULL ORDER BY account", provider).map(({ account }) => account as string);
+    return this.#all("SELECT DISTINCT account FROM workspace_account JOIN workspace ON workspace.id = workspace_account.workspace WHERE workspace.removed_at IS NULL AND provider = ? AND until IS NULL ORDER BY account", provider).map(({ account }) => account as string);
   }
 
   /** Counts how often something was filled in that was measured before, so that whoever read it knows to read it again. */
@@ -726,18 +737,32 @@ export class Store {
 
   workspaces(): Workspace[] {
     const clients = Map.groupBy(this.#all("SELECT client, workspace FROM client_key WHERE until IS NULL ORDER BY client"), ({ workspace }) => workspace as string);
-    return this.#all("SELECT id, name, address, held, joined_at AS joinedAt FROM workspace JOIN joining ON number = (SELECT min(number) FROM joining WHERE workspace = workspace.id) ORDER BY name, id").map((row) => ({
+    const settings = this.settings();
+    return this.#all("SELECT id, name, address, joined_at AS joinedAt FROM workspace JOIN joining ON number = (SELECT min(number) FROM joining WHERE workspace = workspace.id) WHERE workspace.removed_at IS NULL ORDER BY name, id").map((row) => ({
       ...(row as unknown as Workspace),
-      held: row["held"] === 1,
+      held: (settings.get(WORKSPACE_HELD(row["id"] as string)) as boolean | undefined) ?? true,
       clients: (clients.get(row["id"] as string) ?? []).map(({ client }) => client as string),
     }));
+  }
+
+  /** Whether a workspace is currently joined. */
+  isJoined(workspace: string): boolean {
+    return this.#get("SELECT 1 FROM workspace WHERE id = ? AND removed_at IS NULL", workspace) !== undefined;
+  }
+
+  /** The workspaces that are joined, or removed recently enough that they can still be put back. */
+  keptWorkspaces(): Set<string> {
+    return new Set(this.#all("SELECT id FROM workspace WHERE removed_at IS NULL OR EXISTS (SELECT 1 FROM joining WHERE joining.workspace = workspace.id)").map(({ id }) => id as string));
   }
 
   /** The workspace that has one of these client keys, or that has asked for it and not used its new token yet, when it is another than this one. */
   ownerOf(clients: readonly string[], workspace: string): { readonly client: string; readonly name: string } | null {
     for (const client of clients) {
       const owner = this.#get(
-        `SELECT name FROM joining WHERE workspace <> ?1 AND (EXISTS (SELECT 1 FROM json_each(clients) WHERE value = ?2) OR workspace = (SELECT workspace FROM client_key WHERE client = ?2 AND until IS NULL)) ORDER BY number LIMIT 1`,
+        `SELECT joining.name FROM joining JOIN workspace ON workspace.id = joining.workspace
+         WHERE workspace.removed_at IS NULL AND joining.workspace <> ?1
+           AND (EXISTS (SELECT 1 FROM json_each(joining.clients) WHERE value = ?2) OR joining.workspace = (SELECT workspace FROM client_key WHERE client = ?2 AND until IS NULL))
+         ORDER BY joining.number LIMIT 1`,
         workspace, client,
       );
       if (owner !== undefined) return { client, name: owner["name"] as string };
@@ -745,10 +770,18 @@ export class Store {
     return null;
   }
 
-  /** Has a workspace join. What a first one brings is in effect at once. One that has joined before keeps everything as it is until its new token is first used. */
+  /** Has a workspace join. What a first one brings, or one that joins again after being removed, is in effect at once. One that is joined already keeps everything as it is until its new token is first used. */
   join({ workspace, name, address, clients, token, session }: Joining, now: Seconds): void {
     this.transaction(() => {
-      const isFirst = this.#run("INSERT INTO workspace VALUES (?, 1, ?) ON CONFLICT DO NOTHING", workspace, now) === 1;
+      const before = this.#get("SELECT removed_at FROM workspace WHERE id = ?", workspace);
+      const isFirst = before === undefined || before["removed_at"] !== null;
+      if (before === undefined) {
+        this.#run("INSERT INTO workspace VALUES (?, ?, NULL)", workspace, now);
+      } else if (before["removed_at"] !== null) {
+        this.#run("UPDATE workspace SET joined_at = ?, removed_at = NULL WHERE id = ?", now, workspace);
+        this.#run("DELETE FROM joining WHERE workspace = ?", workspace);
+        this.#run("DELETE FROM setting WHERE name IN (?, ?)", WORKSPACE_REMOVED(workspace), WORKSPACE_HELD(workspace));
+      }
       this.#run("INSERT INTO joining (workspace, token, name, address, session, clients) VALUES (?, ?, ?, ?, ?, ?)", workspace, token, name, address, session, JSON.stringify(clients));
       if (isFirst) this.#giveKeys(workspace, clients, now);
     });
@@ -768,14 +801,19 @@ export class Store {
 
   /** The workspace that a token belongs to, and whether the token is one that was not used yet and takes the place of another. */
   isKnown(token: string): { readonly id: string; readonly isNew: boolean } | null {
-    const found = this.#get("SELECT workspace, EXISTS (SELECT 1 FROM joining AS older WHERE older.workspace = joining.workspace AND older.number < joining.number) AS isNew FROM joining WHERE token = ?", token);
+    const found = this.#get(
+      `SELECT joining.workspace, EXISTS (SELECT 1 FROM joining AS older WHERE older.workspace = joining.workspace AND older.number < joining.number) AS isNew
+       FROM joining JOIN workspace ON workspace.id = joining.workspace
+       WHERE workspace.removed_at IS NULL AND joining.token = ?`,
+      token,
+    );
     return found === undefined ? null : { id: found["workspace"] as string, isNew: found["isNew"] === 1 };
   }
 
   /** The workspace that a token belongs to, and whether this is the first use of it that put what came with it in the place of what was. */
   workspaceOf(token: string, now: Seconds): { readonly id: string; readonly isNew: boolean } | null {
     return this.transaction(() => {
-      const found = this.#get("SELECT workspace, number, clients FROM joining WHERE token = ?", token);
+      const found = this.#get("SELECT joining.workspace, joining.number, joining.clients FROM joining JOIN workspace ON workspace.id = joining.workspace WHERE workspace.removed_at IS NULL AND joining.token = ?", token);
       if (found === undefined) return null;
       const id = found["workspace"] as string;
       const isNew = this.#run("DELETE FROM joining WHERE workspace = ? AND number < ?", id, found["number"]!) > 0;
@@ -786,27 +824,27 @@ export class Store {
 
   /** The T3 Code session of a workspace that is in effect: which it is, and as its client wrote it. */
   sessionOf(workspace: string): { readonly number: number; readonly session: string } | null {
-    return (this.#get("SELECT number, session FROM joining WHERE workspace = ? ORDER BY number LIMIT 1", workspace) as unknown as { number: number; session: string } | undefined) ?? null;
+    return (this.#get("SELECT joining.number, joining.session FROM joining JOIN workspace ON workspace.id = joining.workspace WHERE workspace.removed_at IS NULL AND joining.workspace = ? ORDER BY joining.number LIMIT 1", workspace) as unknown as { number: number; session: string } | undefined) ?? null;
   }
 
-  /** One session by its number, or `null` when another is in its place. */
+  /** One session by its number, or `null` when another is in its place or its workspace was removed. */
   session(number: number): string | null {
-    return (this.#get("SELECT session FROM joining WHERE number = ?", number)?.["session"] as string | undefined) ?? null;
+    return (this.#get("SELECT joining.session FROM joining JOIN workspace ON workspace.id = joining.workspace WHERE workspace.removed_at IS NULL AND joining.number = ?", number)?.["session"] as string | undefined) ?? null;
   }
 
   /** Puts a renewed session in the place of the one it was made from, and says whether that was still there. */
   renewSession(number: number, previous: string, renewed: string): boolean {
-    return this.#run("UPDATE joining SET session = ? WHERE number = ? AND session = ?", renewed, number, previous) === 1;
+    return this.#run("UPDATE joining SET session = ? WHERE number = ? AND session = ? AND EXISTS (SELECT 1 FROM workspace WHERE id = joining.workspace AND removed_at IS NULL)", renewed, number, previous) === 1;
   }
 
   saveProjects(projects: readonly Project[]): void {
     this.transaction(() => {
-      for (const { workspace, id, name } of projects) this.#run("INSERT INTO project VALUES (?, ?, ?) ON CONFLICT DO UPDATE SET name = excluded.name", workspace, id, name);
+      for (const { workspace, id, name } of projects) if (this.isJoined(workspace)) this.#run("INSERT INTO project VALUES (?, ?, ?) ON CONFLICT DO UPDATE SET name = excluded.name", workspace, id, name);
     });
   }
 
   projects(): Project[] {
-    return this.#all("SELECT * FROM project ORDER BY name, id") as unknown as Project[];
+    return this.#all("SELECT project.workspace, project.id, project.name FROM project JOIN workspace ON workspace.id = project.workspace WHERE workspace.removed_at IS NULL ORDER BY project.name, project.id") as unknown as Project[];
   }
 
   /** Keeps threads, and says whether one is new or can be for something else now. They stay when T3 Code deletes them, because what they used stays charged to them. */
@@ -814,6 +852,7 @@ export class Store {
     return this.transaction(() => {
       let isMoved = false;
       for (const { workspace, id, project, title, parent, group, latestRun, latestRunAt, model } of threads) {
+        if (!this.isJoined(workspace)) continue;
         isMoved ||= this.#get("SELECT 1 FROM thread WHERE workspace = ? AND id = ? AND project = ? AND parent IS ? AND thread_group IS ?", workspace, id, project, parent, group?.id ?? null) === undefined;
         if (group !== null) this.#run("INSERT INTO thread_group VALUES (?, ?) ON CONFLICT DO UPDATE SET name = excluded.name", group.id, group.name);
         this.#run(
@@ -836,9 +875,9 @@ export class Store {
     return row === undefined ? undefined : knownThreadOf(row);
   }
 
-  /** The groups that threads are in. */
+  /** The groups that threads of joined workspaces are in. */
   threadGroups(): { readonly id: string; readonly name: string }[] {
-    return this.#all("SELECT DISTINCT thread_group.id, name FROM thread_group JOIN thread ON thread_group = thread_group.id ORDER BY name, thread_group.id") as unknown as { id: string; name: string }[];
+    return this.#all("SELECT DISTINCT thread_group.id, name FROM thread_group JOIN thread ON thread_group = thread_group.id JOIN workspace ON workspace.id = thread.workspace WHERE workspace.removed_at IS NULL ORDER BY name, thread_group.id") as unknown as { id: string; name: string }[];
   }
 
   /** The threads that ran since a time and whose conversations were not read since, the latest first. */
@@ -849,6 +888,7 @@ export class Store {
   /** Keeps the sessions of a thread's conversations, beside those it had before, and since when that is known. A session that a thread shares with its child is the thread's. */
   saveSessions(workspace: string, thread: string, run: string, sessions: readonly string[], since: Seconds): void {
     this.transaction(() => {
+      if (!this.isJoined(workspace)) return;
       for (const session of sessions) {
         this.#run(
           `INSERT INTO thread_session SELECT ?1, ?2, ?3, ?4 WHERE coalesce((SELECT parent FROM thread WHERE workspace = ?1 AND id = ?5) = ?3, ?5 IS NULL) ON CONFLICT DO NOTHING`,
@@ -861,6 +901,7 @@ export class Store {
 
   /** Keeps whose a conversation is, as its hook says, unless that is known. A thread that Broam has not seen has none yet. */
   saveSession(workspace: string, session: string, thread: string, since: Seconds): void {
+    if (!this.isJoined(workspace)) return;
     if (this.threadOf(workspace, session) === null) this.#run("INSERT INTO thread_session SELECT workspace, ?, id, ? FROM thread WHERE workspace = ? AND id = ?", session, since, workspace, thread);
   }
 
@@ -926,25 +967,63 @@ export class Store {
     return [...settings].map(([name, value]) => {
       const before = this.#setting(name);
       this.#set(name, value, change);
+      if (name.startsWith("workspace:") && name.endsWith(":removed") && value !== null) {
+        const workspace = name.slice("workspace:".length, -":removed".length);
+        const { at } = value as RemovedWorkspace;
+        this.#run("UPDATE workspace SET removed_at = ? WHERE id = ?", at, workspace);
+        this.#run("UPDATE client_key SET until = ? WHERE workspace = ? AND until IS NULL", at, workspace);
+      }
       return { name, before };
     });
   }
 
-  /** Puts back what a change replaced, with what followed from it for the labels, and says whether it did. It changes nothing when something newer had set the same. */
-  putBack({ id, replaced }: Change, by: string): boolean {
-    if (replaced === null || replaced.some(({ name }) => this.#setting(name)?.change !== id)) return false;
+  /** Puts back what a change replaced, with what followed from it for the labels, and says whether it did. It changes nothing when something newer had set the same or took what it needs. */
+  putBack({ id, replaced }: Change, by: string): "ok" | "changed" | "taken" {
+    if (replaced === null || replaced.some(({ name }) => this.#setting(name)?.change !== id)) return "changed";
+    const removed = replaced.find(({ name }) => name.startsWith("workspace:") && name.endsWith(":removed"));
+    const restore = removed === undefined ? null : { workspace: removed.name.slice("workspace:".length, -":removed".length), state: this.#setting(removed.name)?.value as RemovedWorkspace | null };
+    if (restore !== null && restore.state !== null) {
+      const { workspace, state: { at, clients } } = restore;
+      if (this.#get("SELECT 1 FROM joining WHERE workspace = ? LIMIT 1", workspace) === undefined) return "taken";
+      if (this.ownerOf(clients, workspace) !== null) return "taken";
+      if (clients.length > 0 && this.#get("SELECT 1 FROM client_key WHERE client IN (SELECT value FROM json_each(?)) AND workspace <> ? AND (until IS NULL OR until > ?)", JSON.stringify(clients), workspace, at) !== undefined) return "taken";
+    }
     for (const { name, before } of replaced) {
       if (before === null) this.#run("DELETE FROM setting WHERE name = ?", name);
       else this.#set(name, before.value, before.change);
     }
+    if (restore !== null && restore.state !== null) {
+      const { workspace, state: { at, clients } } = restore;
+      this.#run("UPDATE workspace SET removed_at = NULL WHERE id = ?", workspace);
+      if (clients.length > 0) {
+        this.#run("UPDATE client_key SET until = NULL WHERE workspace = ? AND until = ? AND client IN (SELECT value FROM json_each(?))", workspace, at, JSON.stringify(clients));
+        for (const client of clients) {
+          const filled = this.#run("UPDATE usage SET workspace = ? WHERE client = ? AND workspace IS NULL AND start >= ?", workspace, client, at);
+          this.#run("UPDATE OR REPLACE measured_session SET workspace = ? WHERE client = ? AND workspace = '' AND latest >= ?", workspace, client, at);
+          if (filled > 0) this.#noteFilled();
+        }
+        this.#fillAccounts(workspace);
+      }
+    }
     this.#run("DELETE FROM label_event WHERE change = ?", id);
     this.#run("UPDATE change SET undone_by = ?, replaced = NULL WHERE id = ?", by, id);
-    return true;
+    return "ok";
   }
 
-  /** Forgets what the changes from before a time replaced. */
+  /** Forgets what the changes from before a time replaced, and deletes the T3 Code sessions of removed workspaces whose undo time is over. */
   forgetReplaced(before: Seconds): void {
-    this.#run("UPDATE change SET replaced = NULL WHERE replaced IS NOT NULL AND at < ?", before);
+    this.transaction(() => {
+      this.#run("UPDATE change SET replaced = NULL WHERE replaced IS NOT NULL AND at < ?", before);
+      this.#run(
+        `DELETE FROM joining WHERE workspace IN (
+           SELECT id FROM workspace WHERE removed_at IS NOT NULL
+             AND NOT EXISTS (
+               SELECT 1 FROM setting JOIN change ON change.id = setting.change
+               WHERE setting.name = 'workspace:' || workspace.id || ':removed' AND change.replaced IS NOT NULL
+             )
+         )`,
+      );
+    });
   }
 
   // What threads are for.

@@ -12,7 +12,7 @@ import type { EndedPeriod } from "../pools/measure.ts";
 import { DAY, INTERVAL, WEEK, type Interval, type Seconds } from "../pools/types.ts";
 import { OtherVersionError } from "./database.ts";
 import { TurnStore } from "./turn-store.ts";
-import { Store, type Joining, type LimitReading, type Thread } from "./store.ts";
+import { Store, WORKSPACE_HELD, WORKSPACE_REMOVED, type Joining, type LimitReading, type Thread } from "./store.ts";
 
 const START = MONDAY;
 const CLAUDE = { provider: "claude", account: "claude-1", window: "7d" } as const;
@@ -378,5 +378,55 @@ suite("workspaces", () => {
     assert.deepEqual(store.thread("env-1", "t1")?.model, { instance: "claudeAgent", model: "claude-opus-5-6" });
     store.saveThreads([{ workspace: "env-1", id: "t1", project: "shop", title: "One", parent: null, group: null, latestRun: null, latestRunAt: null }]);
     assert.deepEqual(store.thread("env-1", "t1")?.model, { instance: "claudeAgent", model: "claude-opus-5-6" });
+  });
+
+  test("removing a workspace keeps its session only while undoable, frees its keys, and undoes cleanly unless taken or rejoined", () => {
+    inFolder((folder) => {
+      const store = new Store(folder);
+      const by = { issuer: "https://id.example.com", subject: "1", name: "Ana" };
+      const rows = (): number => {
+        const db = new DatabaseSync(join(folder, "broam.db"), { readOnly: true });
+        const count = db.prepare("SELECT count(*) AS count FROM joining WHERE workspace = 'env-1'").get()!["count"] as number;
+        db.close();
+        return count;
+      };
+      store.join(joining("one"), START);
+      const holdReplaced = store.changeSettings(new Map([[WORKSPACE_HELD("env-1"), false]]), "h1");
+      store.addChange({ id: "h1", action: "workspace.hold", at: START, by, setsLimit: false, answer: {}, replaced: holdReplaced });
+      assert.equal(store.workspaces()[0]!.held, false);
+      store.recordInterval({ start: START, usage: [used("a", 1)] });
+
+      const removedAt = START + INTERVAL;
+      const removeReplaced = store.changeSettings(new Map<string, unknown>([[WORKSPACE_REMOVED("env-1"), { at: removedAt, clients: ["agents/box"] }], [WORKSPACE_HELD("env-1"), null]]), "r1");
+      store.addChange({ id: "r1", action: "workspace.remove", at: removedAt, by, setsLimit: false, answer: {}, replaced: removeReplaced });
+      assert.deepEqual([store.workspaces(), store.isKnown("one"), store.sessionOf("env-1"), store.ownerOf(["agents/box"], "env-2")], [[], null, null, null]);
+      assert.equal(rows(), 1, "the T3 Code session stays while the removal can be undone");
+      // Usage during removal is unjoined.
+      store.recordInterval({ start: removedAt, usage: [used("b", 1)] });
+      assert.deepEqual(store.usageOf(CLAUDE, 0).map(({ workspace }) => workspace), ["env-1", null]);
+      assert.equal(store.putBack(store.change("h1")!, "u-h1"), "changed", "cannot undo hold while removed");
+
+      // Undo puts everything back, including held=false and usage from during the gap.
+      assert.equal(store.putBack(store.change("r1")!, "u-r1"), "ok");
+      assert.deepEqual([store.workspaces().map(({ id, held, clients }) => [id, held, clients]), store.isKnown("one")?.id, sessionOf(store)], [[["env-1", false, ["agents/box"]]], "env-1", "session of one"]);
+      assert.deepEqual(store.usageOf(CLAUDE, 0).map(({ workspace }) => workspace), ["env-1", "env-1"]);
+
+      // Remove again, and another server takes its key -> undo is refused as taken.
+      const remove2At = START + 2 * INTERVAL;
+      const remove2Replaced = store.changeSettings(new Map<string, unknown>([[WORKSPACE_REMOVED("env-1"), { at: remove2At, clients: ["agents/box"] }], [WORKSPACE_HELD("env-1"), null]]), "r2");
+      store.addChange({ id: "r2", action: "workspace.remove", at: remove2At, by, setsLimit: false, answer: {}, replaced: remove2Replaced });
+      store.join(joining("other", { workspace: "env-2", name: "other" }), remove2At + 10);
+      assert.equal(store.putBack(store.change("r2")!, "u-r2"), "taken");
+
+      // Once the undo window expires, the removed workspace's T3 Code session is deleted from the store.
+      store.forgetReplaced(remove2At + 1);
+      assert.equal(rows(), 0, "the T3 Code session is deleted once undo has expired");
+
+      // Re-joining after removal starts fresh as held=true and replaces the old state.
+      store.join(joining("fresh", { clients: ["agents/other"] }), remove2At + 100);
+      assert.deepEqual(store.workspaces().find(({ id }) => id === "env-1")?.held, true);
+      assert.equal(store.isKnown("fresh")?.id, "env-1");
+      store.close();
+    });
   });
 });

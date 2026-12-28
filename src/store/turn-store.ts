@@ -151,11 +151,24 @@ export class TurnStore {
     return this.#db.all("SELECT instance, unasked, since FROM asking WHERE workspace = ?", workspace) as unknown as { instance: string; unasked: number; since: Seconds | null }[];
   }
 
-  /** Forgets what was decided before a time, and the holds that were gone by then of threads of which nothing waits. */
-  forget(before: Seconds): void {
+  /** Forgets what was decided before a time, the holds that were gone by then of threads of which nothing waits, and everything of workspaces that are gone for good. */
+  forget(before: Seconds, kept?: ReadonlySet<string>): void {
     this.#db.transaction(() => {
       this.#db.run("DELETE FROM turn WHERE at < ?", before);
       this.#db.run("DELETE FROM hold WHERE state = 'gone' AND gone_at < ? AND NOT EXISTS (SELECT 1 FROM wait WHERE wait.workspace = hold.workspace AND wait.thread = hold.thread)", before * 1000);
+      if (kept !== undefined) {
+        const list = JSON.stringify([...kept]);
+        for (const table of ["turn", "wait", "asking"]) this.#db.run(`DELETE FROM ${table} WHERE workspace NOT IN (SELECT value FROM json_each(?))`, list);
+        this.#db.run("DELETE FROM hold WHERE state = 'gone' AND workspace NOT IN (SELECT value FROM json_each(?))", list);
+      }
+    });
+  }
+
+  /** Forgets everything remembered of a workspace that joined again after it had been removed. */
+  forgetWorkspace(workspace: string): void {
+    this.#db.transaction(() => {
+      for (const table of ["turn", "wait", "asking"]) this.#db.run(`DELETE FROM ${table} WHERE workspace = ?`, workspace);
+      this.#db.run("DELETE FROM hold WHERE state = 'gone' AND workspace = ?", workspace);
     });
   }
 }

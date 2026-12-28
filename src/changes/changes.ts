@@ -72,9 +72,15 @@ export class Changes {
       // A reset can also have come ahead of its date.
       if ((until < change.at + UNDOABLE && until <= this.#now()) || this.#around.lastWeekEnd() > change.at) refuse("A week in which this was changed is over.");
       if (this.#around.isChangedSince(undone)) refuse("A thread that this covers was labelled or moved since.");
-      if (!this.#store.putBack(change, id)) refuse("Something newer changed the same.");
-      if (!this.#around.isSound()) refuse("It does not fit any more. Something newer took what it would need.");
+      const back = this.#store.putBack(change, id);
+      if (back === "changed") refuse("Something newer changed the same.");
+      if (back === "taken" || !this.#around.isSound()) refuse("It does not fit any more. Something newer took what it would need.");
       return {};
     });
+  }
+
+  /** Forgets what expired changes replaced, and deletes the T3 Code sessions of removed workspaces whose undo time is over. */
+  forget(): void {
+    this.#store.forgetReplaced(this.#now() - UNDOABLE);
   }
 }
