@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 
-import { withEditedBudget, withLending, withNewBudget, withoutOne, withShares, Refused, type Budgets, type Changed, type There } from "../budgets/budgets.ts";
+import { withEditedBudget, withLending, withNewBudget, withoutOne, withoutWorkspace, withShares, Refused, type Budgets, type Changed, type There } from "../budgets/budgets.ts";
 import { boundsOf, budgetFor, inOrder, UNASSIGNED } from "../budgets/division.ts";
 import { isUsedUp } from "../budgets/payments.ts";
 import type { Changes } from "../changes/changes.ts";
@@ -9,7 +9,7 @@ import type { Going, Standing, Standings } from "../decisions/standing.ts";
 import type { BudgetAdded, BudgetId, BudgetRemoved, Changed as Made, Effect, GateChange, Label, NewBudget, OverrideGrantPayload, OverrideGranted, OverrideWithdrawPayload, SignedCall, ThreadLabelPayload, ThreadList } from "../interface/http-api.generated.ts";
 import { sourceKey, type Labels } from "../labels/labels.ts";
 import { nameOf } from "../pools/limits.ts";
-import type { Person, Store } from "../store/store.ts";
+import { WORKSPACE_HELD, WORKSPACE_REMOVED, type Person, type Store } from "../store/store.ts";
 import type { HeldThread } from "../turns/turns.ts";
 import { divisionView, type Drawn } from "./division.ts";
 import { overrideView, presentOverrides, providerForInstance, threadView, turnCheckView } from "./overrides.ts";
@@ -125,6 +125,20 @@ export function peopleActions({ store, budgets, labels, changes, standings, draw
     "thread.label": (payload, call) => make<Made>(payload["change-id"], "thread.label", call, () => label(payload, by(call))),
     "override.grant": (payload, call) => make<OverrideGranted>(payload["change-id"], "override.grant", call, () => grantOverride(payload, by(call))),
     "override.withdraw": (payload, call) => make<Made>(payload["change-id"], "override.withdraw", call, () => withdrawOverride(payload)),
+    "workspace.hold": ({ "change-id": id, workspace, held }, call) =>
+      make<Made>(id, "workspace.hold", call, () => {
+        if (!store.isJoined(workspace)) throw new Refused("not-found", "This environment has not joined Broam.");
+        return { settings: new Map([[WORKSPACE_HELD(workspace), held]]) };
+      }),
+    "workspace.remove": ({ "change-id": id, workspace }, call) =>
+      make<Made>(id, "workspace.remove", call, () => {
+        const found = store.workspaces().find(({ id: of }) => of === workspace);
+        if (found === undefined) throw new Refused("not-found", "This environment has not joined Broam.");
+        const settings = budgets.settingsFor(withoutWorkspace(budgets.now(), workspace));
+        settings.set(WORKSPACE_REMOVED(workspace), { at: drawn().now, clients: found.clients });
+        settings.set(WORKSPACE_HELD(workspace), null);
+        return { settings };
+      }),
     "change.undo": ({ "change-id": id, undo }, call) => {
       const answer = changes.undo(id, undo, by(call));
       standings.refresh();

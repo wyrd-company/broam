@@ -56,6 +56,11 @@ export class Holds {
     return this.all().some(isIts) || [...this.#ending.values()].some(({ hold, until }) => isIts(hold) && until > Date.now());
   }
 
+  /** Whether the gateway can have a hold for a conversation. */
+  hasSession(session: string): boolean {
+    return this.#holds.has(session) || [...this.#ending.values()].some(({ hold, until }) => hold.session === session && until > Date.now());
+  }
+
   /**
    * Asks the gateway to hold a conversation, and says what became of it. While the hook that asks for it waits, a
    * request that fails is sent again. After that the next set still names it, so that Broam learns whether it stands.
@@ -97,6 +102,18 @@ export class Holds {
     if (!isEnding()) return !this.#holds.has(session);
     await this.send().catch(() => undefined);
     return !isEnding() && !this.#holds.has(session);
+  }
+
+  /** Ends every hold of a workspace, also one that is still being asked for, in one request to the gateway. */
+  async endWorkspace(workspace: string): Promise<void> {
+    let dropped = false;
+    for (const hold of this.all()) {
+      if (hold.workspace !== workspace) continue;
+      this.#drop(hold, "late");
+      dropped = true;
+    }
+    const isEnding = [...this.#ending.values()].some(({ hold, until }) => hold.workspace === workspace && until > Date.now());
+    if (dropped || isEnding) await this.send().catch(() => undefined);
   }
 
   /** Sends the whole set. Whoever asks while a request is under way waits for the one that comes after it. */

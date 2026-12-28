@@ -184,7 +184,13 @@ export class Turns {
       if (thread !== undefined) this.#parts.meet(workspace, thread, session, null);
       return BEGIN;
     }
-    if (!this.#parts.isLimited(workspace) || !this.#parts.isCurrent()) return BEGIN;
+    if (!this.#parts.isLimited(workspace) || !this.#parts.isCurrent()) {
+      if (this.#holds.hasSession(session)) {
+        const until = arrived + Math.min(question["waits-for"], HOOK_WAITS) - ON_THE_WAY;
+        await Promise.race([this.#holds.end(session), sleep(Math.max(0, until - Date.now()), undefined, { ref: false })]);
+      }
+      return BEGIN;
+    }
     // The hook says how long it waits and not until when. Its clock could be ahead, and a hold be taken up after it has let its turn go.
     const until = arrived + Math.min(question["waits-for"], HOOK_WAITS) - ON_THE_WAY;
     let asked = this.#asking.get(session);
@@ -417,6 +423,32 @@ export class Turns {
     return this.#instances.of(workspace);
   }
 
+  /** The runs in progress that Broam currently keeps for a workspace. */
+  runningOf(workspace: string): string[] {
+    return this.#instances.runningOf(workspace);
+  }
+
+  /** Ends every hold of a workspace that is set to be measured only. */
+  unhold(workspace: string): void {
+    this.#run(this.#holds.endWorkspace(workspace), "A hold does not end");
+  }
+
+  /** Ends everything in memory for a workspace that was removed: its runs in progress, claims, held threads in view and holds in the gateway. */
+  remove(workspace: string): void {
+    this.heard(workspace, [], true);
+    this.#listed.delete(workspace);
+    for (const map of [this.#seen, this.#met, this.#saw, this.#sent, this.#lookedBack, this.#unjoined, this.#toPlace, this.#left]) {
+      for (const key of map.keys()) if (key.startsWith(`${workspace}\n`)) map.delete(key);
+    }
+    this.#goingOn.remove(workspace);
+    this.#run(this.#holds.endWorkspace(workspace), "A hold does not end");
+  }
+
+  /** Forgets what was remembered in the turn store of a workspace that joined again after it had been removed. */
+  forgetWorkspace(workspace: string): void {
+    this.#parts.store.forgetWorkspace(workspace);
+  }
+
   /** Follows from what threads do now what their latest runs were, and what has to be done. */
   #take(threads: readonly ThreadSeen[], isWhole = false): void {
     const known = once(this.#parts.blockers);
@@ -573,8 +605,9 @@ export class Turns {
 
   /** What loans depend on: every thread that is held, also one whose server is still to show it, and what runs have set aside. */
   going(): Going {
-    const held = this.held().flatMap(({ seen, agent, goesOn }): Held[] => (agent === null ? [] : [{ workspace: seen.workspace, thread: seen.id, provider: providerOf(agent), model: seen.model.model, goesOn }]));
-    return { held: [...held, ...unseen(this.#parts.store.waits().filter(({ workspace, thread }) => !this.#listed.has(workspace) && !this.#seen.has(keyOf(workspace, thread))))], claims: this.claims() };
+    const joined = new Set(this.#parts.known.workspaces().map(({ id }) => id));
+    const held = this.held().flatMap(({ seen, agent, goesOn }): Held[] => (agent === null ? [] : [{ workspace: seen.workspace, thread: seen.id, provider: providerOf(agent), model: seen.model.model, goesOn: goesOn && this.#parts.isLimited(seen.workspace) }]));
+    return { held: [...held, ...unseen(this.#parts.store.waits().filter(({ workspace, thread }) => joined.has(workspace) && !this.#listed.has(workspace) && !this.#seen.has(keyOf(workspace, thread))))], claims: this.claims() };
   }
 
   /** What runs that go on a loan have set aside, each with whether its run is going on. Only T3 Code can show that, so it is not so for one that Broam sent and nobody has seen, nor while its server is gone. */
@@ -582,9 +615,9 @@ export class Turns {
     return this.#claims.live().map((claim) => ({ ...claim, isRunning: claim.run !== null && this.#parts.server(claim.workspace)?.isConnected === true && this.#seen.get(keyOf(claim.workspace, claim.thread))?.active === claim.run }));
   }
 
-  forget(): void {
+  forget(kept?: ReadonlySet<string>): void {
     this.#claims.forget();
-    this.#parts.store.forget(this.#parts.now() - KEPT);
+    this.#parts.store.forget(this.#parts.now() - KEPT, kept);
   }
 
   /** Puts the conversation of a blocked and idle Codex thread on hold, because Codex can begin a turn without its hook. */
@@ -633,9 +666,11 @@ export class Turns {
     if (last === null || last.conversation === null || server!.agentOf(last.instance) !== "codex") return leave(Infinity);
     const decision = this.#parts.blockers()(workspace, id, "codex", model.model);
     if (decision.reasons.length === 0) return;
-    const became = await this.#holds.ask({ workspace, thread: id, agent: "codex", session: sessionDigest("codex", last.conversation), clients: this.#clientsOf(workspace), model: model.model, ...toldOf(decision, this.#parts.now()), quietSince, waitsUntil: null });
-    // A turn has begun there. It is looked at again once that one has ended, or later when T3 Code does not show it, as when it compacts a conversation by itself.
+    const session = sessionDigest("codex", last.conversation);
+    const became = await this.#holds.ask({ workspace, thread: id, agent: "codex", session, clients: this.#clientsOf(workspace), model: model.model, ...toldOf(decision, this.#parts.now()), quietSince, waitsUntil: null });
+    // A turn has begun there, or the workspace/budget opened while asking for the hold.
     if (became !== "held") leave(BUSY_FOR);
+    else if (this.#parts.blockers()(workspace, id, "codex", model.model).reasons.length === 0) this.#run(this.#holds.end(session), "A hold does not end");
   }
 
   /** The threads that have a run in progress now. */

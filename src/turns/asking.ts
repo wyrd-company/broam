@@ -97,4 +97,9 @@ export class Asking {
       return { ...one, state: !known.has(one.instance) ? "waiting" : unasked === 0 ? "holding" : "not-asking", unasked, since };
     });
   }
+
+  /** The runs in progress that Broam currently keeps for a workspace. */
+  runningOf(workspace: string): string[] {
+    return [...this.#running.values()].filter((one) => one.workspace === workspace).map(({ run }) => run);
+  }
 }

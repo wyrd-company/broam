@@ -122,7 +122,7 @@ export class Service {
       workspaceOf: (...given) => background.ask("workspaceOf", ...given),
       renewSession: (...given) => background.ask("renewSession", ...given),
     };
-    this.#workspaces = new Workspaces(store, writer, this.#xolotl, { heard: (...said) => this.#turns.heard(...said), isLimited: () => background.stands.isLimited }, log, now);
+    this.#workspaces = new Workspaces(store, writer, this.#xolotl, { heard: (...said) => this.#turns.heard(...said), isLimited: () => background.stands.isLimited, rejoined: (id) => this.#turns.forgetWorkspace(id) }, log, now);
     const app = api({
       workspaces: this.#workspaces,
       kiroshi: this.#kiroshi,
@@ -135,7 +135,11 @@ export class Service {
       },
       label: (...given) => background.ask("label", ...given),
       actions: new Set(actions),
-      act: async (action, payload, call, address) => (await background.ask("act", action, payload, call, address, this.#front())) as PeopleAnswer,
+      act: async (action, payload, call, address) => {
+        const answer = (await background.ask("act", action, payload, call, address, this.#front())) as PeopleAnswer;
+        if ("result" in answer && (action === "workspace.hold" || action === "workspace.remove" || action === "change.undo")) await this.#syncWorkspaces();
+        return answer;
+      },
     });
     this.#server = createAdaptorServer({ fetch: app.fetch }) as Server;
   }
@@ -180,6 +184,11 @@ export class Service {
     });
     this.#workspaces.start();
     const joined = this.#store.workspaces();
+    const joinedIds = new Set(joined.map(({ id }) => id));
+    // A crash right after removing a workspace can have left holds or claims of it behind.
+    const gone = new Set([...this.#turnStore.holds().map(({ hold }) => hold.workspace), ...this.#turnStore.claims().map(({ workspace }) => workspace)].filter((id) => !joinedIds.has(id)));
+    for (const id of gone) this.#turns.remove(id);
+    if (gone.size > 0) await this.#background.ask("refresh", this.#front());
     this.#log.plain("Workspaces", joined.length === 0 ? `none has joined. In each one, run:\n${SETUP} <Broam's address>` : joined.map(({ name }) => name).join(", "));
     this.#log.plain("Events", this.#configuration.nats === undefined ? "off, because nats is not set" : "this version of Broam publishes none yet");
     if (this.#runs) this.#loops = Promise.all([this.#askKiroshi(), this.#askXolotl(), this.#repeat(EVERY, async () => void this.#workspaces.look()), this.#renew()]);
@@ -207,8 +216,16 @@ export class Service {
 
   /** Works out where the pools stand, then what every budget has of them, and then what that blocks. */
   async #pass(): Promise<Answer<"pass">> {
-    this.#turns.forget();
-    return this.#background.ask("pass", this.#front());
+    const done = await this.#background.ask("pass", this.#front());
+    this.#turns.forget(this.#store.keptWorkspaces());
+    return done;
+  }
+
+  /** Brings what is followed, on hold, running and borrowing into line with what is set about workspaces. */
+  async #syncWorkspaces(): Promise<void> {
+    for (const id of this.#workspaces.sync()) this.#turns.remove(id);
+    for (const { id, held } of this.#store.workspaces()) if (!held) this.#turns.unhold(id);
+    await this.#background.ask("refresh", this.#front());
   }
 
   /** What is known here, for what is worked out in the background. */

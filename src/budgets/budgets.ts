@@ -1,5 +1,5 @@
 import type { BudgetId, Effect, NewBudget, PoolId, Refusal, Share, ShareChange, ShareTarget, Source } from "../interface/http-api.generated.ts";
-import { sourceKey, type Covers } from "../labels/labels.ts";
+import { sourceKey, sourceOf, type Covers } from "../labels/labels.ts";
 import type { Seconds } from "../pools/types.ts";
 import type { Store } from "../store/store.ts";
 import { budgetFor, isWhole, RESERVE, shareOf, sharesOf, sliceOn, takenFrom, UNASSIGNED, UNDIVIDED, withBudget, withoutBudget, withShare, type Division, type Note, type OutOfBounds, type Shares } from "./division.ts";
@@ -147,6 +147,17 @@ export function withoutOne({ division, covers }: Budgeting, budget: BudgetId): B
   if (!division.budgets.has(budget)) throw new Refused("not-found", "There is no such budget any more.");
   const next = withoutBudget(division, budget);
   return { division: next, covers: new Map([...covers].filter(([, by]) => by !== budget)), into: budgetFor(next, budget) };
+}
+
+/** Takes a workspace and its projects out of what every budget covers. */
+export function withoutWorkspace({ division, covers }: Budgeting, workspace: string): Budgeting {
+  return {
+    division,
+    covers: new Map([...covers].filter(([key]) => {
+      const source = sourceOf(key);
+      return source.kind === "thread-group" || source.workspace !== workspace;
+    })),
+  };
 }
 
 /** Whether everything fits, and every source is covered by a budget that is there. */

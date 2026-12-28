@@ -32,6 +32,8 @@ export interface Others {
   readonly heard: Turns["heard"];
   /** Whether a person has set a limit yet. */
   readonly isLimited: () => boolean;
+  /** A workspace that had been removed joined again as a fresh one. */
+  readonly rejoined?: (workspace: string) => void;
 }
 
 /** The workspaces that have joined: whose they are, and what their T3 Code servers have. */
@@ -95,12 +97,46 @@ export class Workspaces {
     return found?.id ?? null;
   }
 
+  /** Follows every workspace that has joined and is not followed yet, and stops following any that was removed. Returns the IDs that were removed. */
+  sync(): string[] {
+    const joined = new Map(this.#store.workspaces().map((workspace) => [workspace.id, workspace]));
+    const removed: string[] = [];
+    for (const id of [...this.#followed.keys()]) {
+      if (joined.has(id)) continue;
+      removed.push(id);
+      const followed = this.#followed.get(id)!;
+      this.#followed.delete(id);
+      this.#unreachableSince.delete(id);
+      this.#failures.delete(id);
+      followed.stop.abort();
+      const closing = this.#close(id, followed.server, this.#changes.get(id));
+      this.#changes.set(id, closing);
+      void closing.finally(() => this.#changes.get(id) === closing && this.#changes.delete(id));
+    }
+    for (const [id, workspace] of joined) {
+      if (this.#followed.has(id) || this.#isStopped) continue;
+      const pending = this.#changes.get(id);
+      if (pending === undefined) this.#follow(workspace);
+      else {
+        const following = this.#change(id, pending);
+        this.#changes.set(id, following);
+        void following.finally(() => this.#changes.get(id) === following && this.#changes.delete(id));
+      }
+    }
+    return removed;
+  }
+
   /** Follows a workspace's server as it is in effect when the change before this one is done, so that the last change wins whatever takes longest. */
   async #change(id: string, before: Promise<void> | undefined): Promise<void> {
     await before;
     await this.#unfollow(id).catch((error: unknown) => this.#failed(id, error));
     const workspace = this.#store.workspaces().find((one) => one.id === id);
     if (workspace !== undefined && !this.#isStopped) this.#follow(workspace);
+  }
+
+  async #close(id: string, server: T3Code, before: Promise<void> | undefined): Promise<void> {
+    await before;
+    await server.close().catch((error: unknown) => this.#failed(id, error));
   }
 
   /** Has a workspace join, or join again. Nothing is changed when it is refused. */
@@ -137,7 +173,16 @@ export class Workspaces {
     const clients = [...new Set(keys.map((key) => key["client-id"]))];
     await this.#writer.join({ workspace: server.id, name: server.name, address, clients, token: digestOf(token), session });
     const workspace = this.#store.workspaces().find(({ id }) => id === server.id)!;
-    if (isFirst) this.#follow(workspace);
+    if (isFirst) {
+      this.#others.rejoined?.(server.id);
+      const pending = this.#changes.get(server.id);
+      if (pending === undefined) this.#follow(workspace);
+      else {
+        const following = this.#change(server.id, pending);
+        this.#changes.set(server.id, following);
+        void following.finally(() => this.#changes.get(server.id) === following && this.#changes.delete(server.id));
+      }
+    }
     this.#log.good("Workspaces", `${server.name} has joined${isFirst ? "" : " again"}, with ${listed(clients)}, at ${address}${isFirst ? "" : ". It takes effect when its new token is first used"}`);
     return { "broam-version": VERSION, workspace: { id: server.id, name: server.name }, address, "client-keys": keys, held: workspace.held, "limits-set": this.#others.isLimited(), token };
   }
@@ -153,6 +198,7 @@ export class Workspaces {
     const stop = new AbortController();
     this.#followed.set(id, { server, stop });
     const report = ({ projects = [], threads = [], seen = [], isWhole, gone, antigravity }: Followed): void => {
+      if (stop.signal.aborted) return;
       // Nobody waits for what is written, and what threads do is taken at once.
       const writes = [projects.length > 0 && this.#writer.saveProjects(projects), threads.length > 0 && this.#writer.saveThreads(threads), antigravity !== undefined && this.#writer.takeLimits(id, antigravity)];
       void Promise.all(writes).catch((error: unknown) => this.#failed(id, error));
@@ -186,6 +232,7 @@ export class Workspaces {
     const server = this.#followed.get(workspace.id)?.server;
     if (server === undefined) return;
     const state = await server.check();
+    if (this.#followed.get(workspace.id)?.server !== server) return;
     const since = this.#unreachableSince.get(workspace.id);
     if (state === "there") {
       if (since !== undefined) this.#log.good("Workspaces", `${workspace.name} answers again`);

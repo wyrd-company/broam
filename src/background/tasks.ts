@@ -7,7 +7,7 @@ import type { Configuration } from "../configuration/service.ts";
 import type { Stands as Decidable } from "../decisions/decisions.ts";
 import { nextReset, Standings } from "../decisions/standing.ts";
 import type { Label, LabelRequest, PeopleActions, Refusal, SignedCall } from "../interface/http-api.generated.ts";
-import { Labels, type Covers } from "../labels/labels.ts";
+import { Labels, sourceOf, type Covers } from "../labels/labels.ts";
 import { Pools, type Measured } from "../pools/pools.ts";
 import type { Seconds } from "../pools/types.ts";
 import type { AccountsThere } from "../sources/t3code.ts";
@@ -37,6 +37,7 @@ export class Tasks {
   readonly #store: Store;
   readonly #pools: Pools;
   readonly #labels: Labels;
+  readonly #changes: Changes;
   readonly #standings: Standings;
   readonly #actions: ReturnType<typeof peopleActions>;
   #front: Front = { workspaces: [], held: [], running: [], going: { held: [], claims: [] } };
@@ -57,19 +58,26 @@ export class Tasks {
     } });
     // A stop can have come between a thread and what it is for.
     labels.follow();
-    [this.#store, this.#pools, this.#labels, this.#standings] = [store, pools, labels, standings];
+    const changes = new Changes(store, {
+      isSound: () => {
+        const now = budgets.now();
+        return isSound(now) && [...now.covers.keys()].every((key) => {
+          const source = sourceOf(key);
+          return source.kind === "thread-group" || store.isJoined(source.workspace);
+        });
+      },
+      follow: (change, action) => labels.follow(change, COVERING.includes(action)),
+      nextReset: () => nextReset(standings.now),
+      lastWeekEnd: () => pools.lastWeekEnd(),
+      isChangedSince: (change) => labels.history().isChangedSince(change),
+    }, time);
+    [this.#store, this.#pools, this.#labels, this.#changes, this.#standings] = [store, pools, labels, changes, standings];
     this.#actions = peopleActions({
       store,
       budgets,
       labels,
       standings,
-      changes: new Changes(store, {
-        isSound: () => isSound(budgets.now()),
-        follow: (change, action) => labels.follow(change, COVERING.includes(action)),
-        nextReset: () => nextReset(standings.now),
-        lastWeekEnd: () => pools.lastWeekEnd(),
-        isChangedSince: (change) => labels.history().isChangedSince(change),
-      }, time),
+      changes,
       drawn: () => ({ now: this.now, corrections: configuration.pools }),
       front: () => this.#front,
     });
@@ -85,10 +93,17 @@ export class Tasks {
 
   /** Works out where the pools stand, and then what every budget has of them. `front` is what is known where the servers are followed and turns are decided. */
   pass(front?: Front): Pick<Measured, "accountsLeftOut"> {
-    this.#front = front ?? this.#front;
+    if (front !== undefined) this.#front = { ...front, going: { ...front.going, held: front.going.held.filter(({ workspace }) => this.#store.isJoined(workspace)) } };
+    this.#changes.forget();
     this.#pools.pass();
     this.#standings.refresh();
     return { accountsLeftOut: this.#pools.latest.accountsLeftOut };
+  }
+
+  /** Works out what every budget has of the pools again with what changed in the front, such as a workspace that was held, measured only or removed. */
+  refresh(front: Front): void {
+    this.#front = { ...front, going: { ...front.going, held: front.going.held.filter(({ workspace }) => this.#store.isJoined(workspace)) } };
+    this.#standings.refresh();
   }
 
   takeLimits(workspace: string, there: AccountsThere): void {

@@ -64,6 +64,12 @@ export class GoingOn {
     this.#tried.clear();
   }
 
+  /** Forgets what was tried or stuck for a workspace that was removed. */
+  remove(workspace: string): void {
+    this.#tried.delete(workspace);
+    for (const key of this.#stuck.keys()) if (key.startsWith(`${workspace}\n`)) this.#stuck.delete(key);
+  }
+
   /** Whether Broam goes on with a thread by itself once its budget is open, as far as the last look at it showed. */
   goesOn({ workspace, run, state }: Pick<Wait, "workspace" | "run" | "state">): boolean {
     return (state === "waiting" || state === "passed") && this.#parts.server(workspace)?.isConnected === true && (this.#stuck.get(`${workspace}\n${run}`) ?? 0) <= Date.now();
