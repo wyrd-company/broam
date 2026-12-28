@@ -2,8 +2,11 @@ import assert from "node:assert/strict";
 import { setTimeout as sleep } from "node:timers/promises";
 import { suite, test } from "node:test";
 
+import { sessionDigest } from "../src/sources/sessions.ts";
+import type { TurnStore } from "../src/store/turn-store.ts";
 import { Holding } from "./holding.ts";
-import { PROVIDER_FAILED, type Agent, type Desk } from "./stand-ins/desk.ts";
+import type { Serving } from "./serving.ts";
+import { PROVIDER_FAILED, PROVIDERS_OWN, type Agent, type Desk } from "./stand-ins/desk.ts";
 import { latestExecuted } from "./stand-ins/t3code.ts";
 import { until } from "./until.ts";
 
@@ -12,7 +15,8 @@ const SEQUENCES = Number(process.env["SEQUENCES"] ?? 4);
 const EVENTS = 45;
 const FIRST = Number(process.env["SEED"] ?? 1);
 const AGENTS = ["claude-code", "codex", "antigravity"] as const;
-const PROVIDERS_OWN = "You've reached your weekly limit";
+/** How Broam's reason begins, which Antigravity's hook gives and T3 Code shows. */
+const HELD = "Storefront has no share of";
 
 type Random = () => number;
 function randomOf(seed: number): Random {
@@ -50,8 +54,25 @@ async function play(random: Random, broam: Holding, desk: Desk): Promise<void> {
   };
   const wrong: string[] = [];
   const calm = (): void => {
-    [holds.delay, holds.answersAfter, holds.recordsAfter, holds.behind, holds.recordsRefusals, box.delay, box.loses, serving.xolotl.isSilent] = [0, 0, 0, 0, true, 0, null, false];
+    [holds.delay, holds.answersAfter, holds.behind, box.loses, serving.xolotl.isSilent] = [0, 0, 0, null, false];
+    [slow.list, slow.question, slow.answer] = [0, 0, 0];
+    desk.limited.clear();
   };
+  /** Does something while Broam is away. What T3 Code told it right before it stopped can be unread, and is not told. */
+  const away = async (work: () => unknown): Promise<void> => {
+    const read = Date.now() - 250;
+    await serving.halt();
+    for (const [run, at] of box.toldOf) if (at > read) box.toldOf.delete(run);
+    await work();
+    await serving.restart();
+  };
+  // Each message on its way takes a time of its own, up to what its channel takes at most now.
+  const slow = { list: 0, question: 0, answer: 0 };
+  const chance = randomOf(random() * 1e9);
+  const takes = (most: number): number => Math.floor(chance() * most);
+  box.listTakes = () => takes(slow.list);
+  box.readTakes = () => [takes(slow.question), takes(slow.answer)];
+  holds.takes = () => [takes(holds.delay), takes(holds.answersAfter)];
 
   const events: Record<string, (id: string, agent: Agent) => unknown> = {
     "the budget closes": async () => {
@@ -62,19 +83,38 @@ async function play(random: Random, broam: Holding, desk: Desk): Promise<void> {
       closedAt = null;
       await broam.open();
     },
+    "the budget opens for a moment": async () => {
+      closedAt = null;
+      await broam.open();
+      await sleep(one(0, 20, 100, 400, 1000));
+      await broam.close();
+      closedAt = Date.now();
+    },
     "a person sends a message": (id) => desk.send(id, { requests: Array.from({ length: one(1, 2, 3) }, () => one(5, 20, 60)), tool: one(0, 40, 200) }),
     "a person sends another": (id) => desk.send(id),
     "a person sends two, of which the second waits": (id) => [desk.send(id), desk.send(id)],
     "a person sends two, of which the second meets the provider's own limit": (id) => [desk.send(id), desk.send(id, { isLimited: true })],
-    // The first is refused, and Xolotl says so only when the second has met its provider.
+    // The first is refused, and the news of that arrives when the second has met its provider.
     "the budget closes and opens around the first of two": async (id) => {
       await broam.close();
       closedAt = Date.now();
       if (!isIdle(id)) return;
-      holds.recordsAfter = one(600, 1200, 2500);
+      slow.list = one(0, 600, 1200, 2500);
       const first = desk.send(id);
       desk.send(id, { isLimited: true });
       await desk.over(id, first);
+      closedAt = null;
+      await broam.open();
+    },
+    // What a person begins is refused without a hook in Codex, and the news of that arrives when the budget is open.
+    "a person presses Continue while it is held, and the budget opens": async (id) => {
+      await broam.close();
+      closedAt = Date.now();
+      if (!isLimited(id)) return;
+      await sleep(one(0, 100, 700));
+      if (!isLimited(id)) return;
+      slow.list = one(300, 1500);
+      await desk.over(id, desk.resume(id));
       closedAt = null;
       await broam.open();
     },
@@ -87,33 +127,28 @@ async function play(random: Random, broam: Holding, desk: Desk): Promise<void> {
     "Xolotl is slow": () => (holds.delay = one(100, 400, 900, 2200)),
     "Xolotl answers late": () => (holds.answersAfter = one(100, 400, 900, 2200)),
     "Xolotl's clock is another": () => (holds.behind = one(-300, 300)),
-    "Xolotl reports what it refused late": () => (holds.recordsAfter = one(300, 1500, 6000)),
-    "Xolotl records no refusal": () => (holds.recordsRefusals = false),
     "Xolotl does not answer": () => (serving.xolotl.isSilent = true),
     "Xolotl starts again": () => holds.age(16_000),
     "T3 Code starts again": (id) => isIdle(id) && desk.restart(id),
-    // A machine starts again: Broam is away for a while, and T3 Code goes on by itself with what waited. When Xolotl does not record what it refuses meanwhile, or its clock says that this was before the run, nothing says so once another run has followed.
-    "Broam is away while T3 Code starts again and resumes by itself": async () => {
-      [holds.recordsRefusals, holds.behind] = [true, 0];
-      await serving.halt();
-      holds.age(16_000);
-      const waiting = threads.filter((one) => isLimited(one.id));
-      for (const one of waiting) desk.restart(one.id);
-      await Promise.all(waiting.map((one) => desk.over(one.id, desk.resumeItself(one.id))));
-      await serving.restart();
-    },
-    "T3 Code is slow": () => (box.delay = one(100, 700, 2300)),
+    // A machine starts again: Broam is away for a while, and T3 Code goes on by itself with what waited.
+    "Broam is away while T3 Code starts again and resumes by itself": () =>
+      away(async () => {
+        holds.age(16_000);
+        const waiting = threads.filter((one) => isLimited(one.id));
+        for (const one of waiting) desk.restart(one.id);
+        await Promise.all(waiting.map((one) => desk.over(one.id, desk.resumeItself(one.id))));
+      }),
+    "the connection to T3 Code is lost": () => box.disconnect(),
+    "T3 Code tells late what changes": () => (slow.list = one(100, 700, 2500)),
+    "T3 Code is slow": () => (slow.question = one(100, 700, 2300)),
+    "T3 Code answers late": () => (slow.answer = one(100, 700, 2300)),
+    "a provider refuses everything": (_id, agent) => desk.limited.add(agent),
     "what Broam sends is lost": () => (box.loses = one("message", "answer")),
     "all is well again": calm,
-    "Broam starts again": () => serving.restart(),
-    "Broam is away for longer than a hold": async () => {
-      await serving.halt();
-      holds.age(16_000);
-      await sleep(100);
-      await serving.restart();
-    },
+    "Broam starts again": () => away(() => undefined),
+    "Broam is away for longer than a hold": () => away(() => (holds.age(16_000), sleep(100))),
   };
-  const often = ["Broam is away while T3 Code starts again and resumes by itself", "a person sends two, of which the second waits", "a person sends two, of which the second meets the provider's own limit", "the budget closes and opens around the first of two", "the budget closes", "the budget opens", "a person sends a message", "a person sends another", "a person presses Continue", "T3 Code resumes by itself", "all is well again"];
+  const often = ["Broam is away while T3 Code starts again and resumes by itself", "a person sends two, of which the second waits", "a person sends two, of which the second meets the provider's own limit", "the budget closes and opens around the first of two", "a person presses Continue while it is held, and the budget opens", "T3 Code tells late what changes", "the budget opens for a moment", "the budget closes", "the budget opens", "a person sends a message", "a person sends another", "a person presses Continue", "T3 Code resumes by itself", "all is well again"];
   const names = [...Object.keys(events), ...often, ...often];
   const story: string[] = [];
   const began = Date.now();
@@ -145,7 +180,7 @@ async function play(random: Random, broam: Holding, desk: Desk): Promise<void> {
     assert.deepEqual(wrong, []);
     for (const { id } of threads) {
       const runs = desk.runs(id);
-      assert.deepEqual(runs.filter(({ hasWorked, status, failure }) => hasWorked && status !== "completed" && failure?.message !== PROVIDER_FAILED), [], `${id}: a turn that had begun was stopped`);
+      assert.deepEqual(runs.filter(({ hasWorked, status, failure }) => hasWorked && status !== "completed" && failure?.message !== PROVIDER_FAILED && failure?.message !== PROVIDERS_OWN), [], `${id}: a turn that had begun was stopped`);
       for (const { id: run } of runs) {
         const after = runs.filter(({ continues, message, status }) => status === "completed" && (continues === run || message === `broam:message:${run}:message`));
         assert.ok(after.length <= 1, `${id}: it went on twice after ${run}`);
@@ -155,11 +190,11 @@ async function play(random: Random, broam: Holding, desk: Desk): Promise<void> {
       await serving.halt();
       const kept = serving.turns();
       const waits = kept.waits();
-      // What the provider itself refused is left to a person. One that Broam had on hold can meet the provider as the budget opens, and is tried once more.
-      const wasHeld = (id: string, run: string): boolean => kept.holdsOf(serving.box.id, id, 0).some((hold) => hold.run?.id === run);
-      const wentOn = threads.flatMap(({ id }) => desk.runs(id).filter(({ id: run, failure }) => failure?.message === PROVIDERS_OWN && ["resume", "message"].some((kind) => desk.commands.has(`broam:${kind}:${run}`)) && !wasHeld(id, run)).map(({ id: run }) => run));
-      kept.close();
-      assert.deepEqual(wentOn, [], "Broam went on after what the provider refused");
+      try {
+        if (round === 0) compare(kept, serving, desk, threads);
+      } finally {
+        kept.close();
+      }
       if (waits.length === 0) break;
       assert.ok(round < 3, `it is still remembered that these wait: ${waits.map(({ thread, state, run }) => `${thread} ${state} after ${run}`).join(", ")}`);
       await serving.restart();
@@ -168,4 +203,35 @@ async function play(random: Random, broam: Holding, desk: Desk): Promise<void> {
   } catch (error) {
     throw new Error(`${(error as Error).message}\n${told()}`);
   }
+}
+
+/** Compares what Broam wrote about every run with what became of it, as the gateway, the hooks and the providers know it. */
+function compare(kept: TurnStore, { box, xolotl }: Serving, desk: Desk, threads: readonly { readonly id: string; readonly agent: Agent }[]): void {
+  const wrong: string[] = [];
+  for (const { id, agent } of threads) {
+    const session = sessionDigest(agent, desk.conversation(id));
+    const holds = kept.holdsOf(box.id, id, 0);
+    for (const { at } of xolotl.holds.asked.filter((one) => one.session === session && one.isRefused)) {
+      if (!kept.holdsOf(box.id, id, at).some(({ askedAt }) => askedAt <= at)) wrong.push(`${id}: Broam did not know of the hold that refused a request at ${at}`);
+    }
+    for (const { id: run, startedAt, endedAt, failure, continues, hasWorked } of desk.runs(id).filter(({ startedAt }) => startedAt !== null)) {
+      const decided = kept.decided(box.id, run);
+      const isRefused = xolotl.holds.asked.some((one) => one.run === run && one.isRefused) || (failure?.message.startsWith(HELD) ?? false);
+      const says = `${run} ${isRefused ? "was refused" : "was not refused"}, and Broam has it as ${decided?.decision ?? "nothing"}`;
+      // T3 Code also resumes a coding agent that needs a message. That does nothing, and the thread waits after it as before.
+      const didNothing = continues !== undefined && failure !== undefined && failure.class !== "usage_limit" && !hasWorked;
+      if (["resume", "message"].some((kind) => desk.commands.has(`broam:${kind}:${run}`)) && !didNothing && !["refused", "paused"].includes(decided?.decision ?? "")) wrong.push(`Broam went on after ${says}`);
+      if (desk.commands.has(`broam:queue:${run}`) && failure !== undefined) wrong.push(`Broam let the queue follow ${run}, which failed`);
+      // Accepted: T3 Code never told Broam how it ended, because something else ran before Broam was back, or right after it. Nothing depends on it then, or Broam would have looked.
+      if (!box.toldOf.has(run)) continue;
+      if (isRefused && decided?.decision !== "refused") wrong.push(says);
+      else if (!isRefused && decided?.decision === "refused") {
+        // Accepted: its provider refused it while a hold could have, as far as Broam knew. It is tried once more.
+        const { clearSince } = decided;
+        const couldBe = holds.some(({ id: hold, askedAt }) => askedAt <= endedAt! && (clearSince === null ? kept.holdsOf(box.id, id, startedAt!).some((one) => one.id === hold) : askedAt >= clearSince));
+        if (failure?.message !== PROVIDERS_OWN || !couldBe) wrong.push(says);
+      }
+    }
+  }
+  assert.deepEqual(wrong, []);
 }

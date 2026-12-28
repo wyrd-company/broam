@@ -5,9 +5,9 @@ import type { Decided, Hold, Wait } from "../turns/types.ts";
 import { TurnStore } from "./turn-store.ts";
 
 const AT = Date.UTC(2027, 2, 5, 16) / 1000;
-const decided = (run: string, rest: Partial<Decided> = {}): Decided => ({ workspace: "env-1", thread: "one", run, decision: "refused", at: AT, why: null, ...rest });
+const decided = (run: string, rest: Partial<Decided> = {}): Decided => ({ workspace: "env-1", thread: "one", run, decision: "refused", at: AT, why: null, clearSince: null, ...rest });
 const wait = (run: string, rest: Partial<Wait> = {}): Wait => ({ workspace: "env-1", thread: "one", run, began: AT * 1000, state: "waiting", since: AT, reasons: [{ kind: "budget", text: "Checkout has used its 40% of Claude's week", pool: "claude/7d" }], reopens: { at: "2027-03-10T09:00:00Z", about: false }, ...rest });
-const hold = (id: string, rest: Partial<Hold> = {}): Hold => ({ id, workspace: "env-1", thread: "one", run: null, agent: "codex", session: `session of ${id}`, clients: ["agents/box"], model: null, reason: "no", reopensAt: AT, told: [AT], quietSince: null, waitsUntil: null, askedAt: 0, isUp: true, ...rest });
+const hold = (id: string, rest: Partial<Hold> = {}): Hold => ({ id, workspace: "env-1", thread: "one", agent: "codex", session: `session of ${id}`, clients: ["agents/box"], model: null, reason: "no", reopensAt: AT, quietSince: null, waitsUntil: null, askedAt: 0, isUp: true, ...rest });
 
 suite("what is kept of turns", () => {
   test("a thread waits after the run that was refused last, and no longer once that was let through", () => {
@@ -35,28 +35,13 @@ suite("what is kept of turns", () => {
     assert.equal(store.holdsOf("env-1", "one", AT * 1000).length, 4);
     store.keepWait(wait("1"));
     store.forget(AT + 1);
-    assert.equal(store.hold("gone")?.id, "gone");
+    assert.equal(store.holdsOf("env-1", "one", 0).some(({ id }) => id === "gone"), true);
     store.moveWait(wait("1", { state: "sent" }), null);
     store.moveWait(wait("0"), wait("2"));
     assert.equal(store.wait("env-1", "one")?.run, "1", "what was meant for another one changes nothing");
     store.moveWait(wait("1"), null);
     store.forget(AT + 1);
-    assert.equal(store.hold("gone"), null);
-    assert.equal(store.hold("up")?.id, "up");
-  });
-
-  test("a refusal says something of one run alone", () => {
-    const store = new TurnStore(null);
-    store.keepHold(hold("a"));
-    store.keepHold(hold("b", { thread: "two" }));
-    store.addRefusals([{ id: 7, hold: "a", at: 1 }, { id: 8, hold: "b", at: 2 }, { id: 9, hold: "a", at: 3 }]);
-    store.addRefusals([{ id: 9, hold: "a", at: 3 }]);
-    assert.deepEqual(store.openRefusals("env-1", "one").map(({ id }) => id), [7, 9]);
-    store.joinRefusal({ id: 7, hold: "a", at: 1 }, null);
-    assert.deepEqual(store.openRefusals("env-1", "one").map(({ id, hold: of, at }) => [id, of, at]), [[9, "a", 3]]);
-    store.decide(decided("1"), wait("1"), { id: 9, hold: "a", at: 3 });
-    assert.deepEqual([store.openRefusals("env-1", "one"), store.openRefusals("env-1", "two").length], [[], 1]);
-    store.forget(AT);
-    assert.equal(store.lastRefusal(), 9, "the last one says where to go on");
+    assert.equal(store.holdsOf("env-1", "one", 0).some(({ id }) => id === "gone"), false);
+    assert.equal(store.holdsOf("env-1", "one", 0).some(({ id }) => id === "up"), true);
   });
 });

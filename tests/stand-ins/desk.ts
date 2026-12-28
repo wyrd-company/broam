@@ -10,6 +10,7 @@ import { latestExecuted, type Dispatched, type StandInRun, type StandInThread, t
 
 const HOOK = new URL("../../src/hook/main.ts", import.meta.url).pathname;
 export const PROVIDER_FAILED = "The provider closed the connection";
+export const PROVIDERS_OWN = "You've reached your weekly limit";
 export type Agent = "claude-code" | "codex" | "antigravity";
 const MODELS = { "claude-code": { instance: "claudeAgent", model: "claude-opus-5-6" }, codex: { instance: "codex", model: "gpt-6.2-sol" }, antigravity: { instance: "antigravity", model: "gemini-3.8-flash" } } as const;
 
@@ -61,6 +62,8 @@ export class Desk {
   startsFor = 0;
   /** Whether the coding agents start the real hook command. It takes long to start, so most tests call what is in it. */
   startsCommand = false;
+  /** The coding agents whose providers refuse everything, by their own limits. */
+  readonly limited = new Set<Agent>();
   /** Whether such a command took too long to start, so that its turn went ahead. */
   isTooBusy = false;
   /** The coding agents whose hook asks at another address than Broam's, or is gone when that is `null`. */
@@ -278,29 +281,30 @@ export class Desk {
     return asked.then(async (answer) => printed(moment, agent, answer.status === 200 ? await answer.json() : null)).catch(() => goesOn(agent));
   }
 
-  /** Sends one request in the conversation. */
-  async #ask({ agent, conversation }: Thread, takes: number, signal?: AbortSignal): Promise<Response> {
+  /** Sends one request in the conversation, for a run or for none. */
+  async #ask({ agent, conversation }: Thread, run: StandInRun | null, takes: number, signal?: AbortSignal): Promise<Response> {
     const isClaude = agent === "claude-code";
     const headers: Record<string, string> = isClaude ? { "x-claude-code-session-id": conversation } : { "session-id": conversation, "thread-id": conversation };
-    return fetch(`${this.#gateway}/${isClaude ? "claude/v1/messages" : "codex/v1/responses"}`, { method: "POST", headers: { authorization: "Bearer xol_box", "x-takes": String(takes), ...headers }, ...(signal === undefined ? {} : { signal }) });
+    return fetch(`${this.#gateway}/${isClaude ? "claude/v1/messages" : "codex/v1/responses"}`, { method: "POST", headers: { authorization: "Bearer xol_box", "x-takes": String(takes), ...(run === null ? {} : { "x-run": run.id }), ...headers }, ...(signal === undefined ? {} : { signal }) });
   }
 
   async #turn(thread: Thread, run: Mutable<StandInRun>): Promise<void> {
-    const { requests = [20], tool = 0, suggests = 0, compacts = false, isLimited = false, fails = false } = this.#scripts.get(run.id) ?? {};
-    if (thread.agent === "antigravity") return this.#antigravity(thread, run, requests, tool);
+    const { requests = [20], tool = 0, suggests = 0, compacts = false, fails = false, ...script } = this.#scripts.get(run.id) ?? {};
+    const isLimited = (): boolean => script.isLimited === true || this.limited.has(thread.agent);
+    if (thread.agent === "antigravity") return this.#antigravity(thread, run, requests, tool, isLimited);
     // Claude Code drops the request for a suggestion before it runs its hook.
     thread.suggestion?.abort();
-    if (compacts) assert.equal((await this.#ask(thread, 5)).status, 200);
+    if (compacts) assert.equal((await this.#ask(thread, run, 5)).status, 200);
     // Codex goes on with a run without running its hook, and Claude Code runs none for its own commands.
     if ((thread.agent === "claude-code" && !run.text?.startsWith("/")) || (thread.agent === "codex" && run.continues === undefined)) await this.#hook("begin", thread, run.id, 0);
     for (const takes of requests) {
-      const answer = await this.#ask(thread, takes);
+      const answer = await this.#ask(thread, run, takes);
       if (answer.status === 429) {
         const refusal = (await answer.json()) as { readonly error: Record<string, unknown> };
         if (thread.agent === "claude-code") this.said.set(run.id, `API Error: Request rejected (429) · ${refusal.error["message"]}`);
         return this.#end(thread, run, reported(thread.agent, refusal));
       }
-      if (isLimited) return this.#end(thread, run, { class: "usage_limit", message: "You've reached your weekly limit", resetsAt: Date.now() + 3_600_000 });
+      if (isLimited()) return this.#end(thread, run, { class: "usage_limit", message: PROVIDERS_OWN, resetsAt: Date.now() + 3_600_000 });
       run.hasWorked = true;
       this.#show(thread.id);
       if (fails) return this.#end(thread, run, { class: "provider_error", message: PROVIDER_FAILED, resetsAt: null });
@@ -309,14 +313,14 @@ export class Desk {
     await this.#hook("end", thread, run.id, 0);
     if (suggests > 0) {
       thread.suggestion = new AbortController();
-      void this.#ask(thread, suggests, thread.suggestion.signal).catch(() => undefined);
+      void this.#ask(thread, null, suggests, thread.suggestion.signal).catch(() => undefined);
       // The request is under way before T3 Code shows that the run is over.
       await sleep(20);
     }
     this.#end(thread, run);
   }
 
-  async #antigravity(thread: Thread, run: Mutable<StandInRun>, requests: readonly number[], tool: number): Promise<void> {
+  async #antigravity(thread: Thread, run: Mutable<StandInRun>, requests: readonly number[], tool: number, isLimited: () => boolean): Promise<void> {
     if (run.continues !== undefined) return this.#end(thread, run, { class: "validation_error", message: "This provider cannot resume without a new message", resetsAt: null });
     for (;;) {
       const answer = await this.#hook("begin", thread, run.id, 0);
@@ -330,6 +334,7 @@ export class Desk {
     for (const [index, takes] of requests.entries()) {
       this.antigravity.push(run.id);
       await sleep(takes);
+      if (isLimited()) return this.#end(thread, run, { class: "usage_limit", message: PROVIDERS_OWN, resetsAt: Date.now() + 3_600_000 });
       run.hasWorked = true;
       this.#show(thread.id);
       await this.#hook("end", thread, run.id, index);

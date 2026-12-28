@@ -65,6 +65,11 @@ export const latestExecuted = (runs: readonly StandInRun[]): StandInRun | undefi
   return runs.filter(({ status, startedAt }) => status !== "queued" && !(status === "cancelled" && startedAt === null)).toSorted((one, other) => end(one) - end(other)).at(-1);
 };
 
+interface Shown {
+  readonly latestRunId: string | null;
+  readonly status: string;
+}
+
 export interface StandInLimits {
   readonly readAt: number;
   readonly windows: readonly { readonly id: string; readonly minutes: number; readonly used: number; readonly resetsAt?: number }[];
@@ -108,6 +113,13 @@ export class T3CodeStandIn {
   loses: "message" | "answer" | null = null;
   /** How long it takes to give a thread. */
   delay = 0;
+  /** How long each question for a thread is on its way, and then its answer, which says what was so in between. */
+  readTakes: () => readonly [number, number] = () => [this.delay, 0];
+  /** How long it takes until a change of its list arrives. A later one never comes first. */
+  listTakes: () => number = () => 0;
+  readonly #onTheWay: { readonly at: number; readonly send: () => void }[] = [];
+  /** The runs that its list has shown to somebody once they were over, each with when. */
+  readonly toldOf = new Map<string, number>();
   /** How often it was asked to read its limits again. */
   limitsAsked = 0;
   limits: StandInLimits | undefined;
@@ -176,7 +188,27 @@ export class T3CodeStandIn {
   }
 
   #tell(tag: string, value: unknown): void {
-    for (const follower of this.#following) if (follower.tag === tag) follower.send(value);
+    for (const follower of this.#following.filter((one) => one.tag === tag)) this.#arrive(() => void (this.#following.includes(follower) && follower.send(value)));
+  }
+
+  #arrive(send: () => void): void {
+    const takes = this.listTakes();
+    if (takes === 0 && this.#onTheWay.length === 0) return send();
+    this.#onTheWay.push({ at: Date.now() + takes, send });
+    if (this.#onTheWay.length === 1) void this.#deliver();
+  }
+  async #deliver(): Promise<void> {
+    for (let next = this.#onTheWay[0]; next !== undefined; next = this.#onTheWay[0]) {
+      await sleep(Math.max(0, next.at - Date.now()));
+      next.send();
+      this.#onTheWay.shift();
+    }
+  }
+
+  /** Loses the connection of everybody who follows. They come back by themselves. */
+  disconnect(): void {
+    this.#following.length = 0;
+    for (const client of this.#sockets.clients) client.terminate();
   }
 
   async #answer(request: IncomingMessage, response: ServerResponse): Promise<void> {
@@ -201,10 +233,15 @@ export class T3CodeStandIn {
       return send(200, { ticket, expiresAt: iso(Date.now() / 1000 + 300) });
     }
     const [, id, bounded] = /^\/api\/orchestration\/threads\/([^/]+)(\/bounded)?$/u.exec(pathname) ?? [];
-    if (this.delay > 0) await sleep(this.delay);
+    const [before, after] = this.readTakes();
+    if (before > 0) await sleep(before);
     const thread = this.threads.get(decodeURIComponent(id ?? ""));
     if (thread === undefined) return send(404, { error: "not_found" });
-    if (bounded !== undefined) return send(200, { snapshotSequence: this.#sequence, projection: this.#projection(thread), historyCursor: null, hasMoreHistory: false, latestLocalTurnOrdinal: null });
+    if (bounded !== undefined) {
+      const answer = { snapshotSequence: this.#sequence, projection: this.#projection(thread), historyCursor: null, hasMoreHistory: false, latestLocalTurnOrdinal: null };
+      if (after > 0) await sleep(after);
+      return send(200, answer);
+    }
     this.detailsRead.push(thread.id);
     send(200, { snapshotSequence: this.#sequence, projection: this.#projection(thread) });
   }
@@ -215,9 +252,17 @@ export class T3CodeStandIn {
       if (envelope._tag === "Ping") send({ _tag: "Pong" });
       if (envelope._tag !== "Request") continue;
       const { id, tag } = envelope;
-      const chunk = (value: unknown): void => send({ _tag: "Chunk", requestId: id, values: [value] });
-      if (tag === "orchestration.subscribeShell") chunk({ kind: "snapshot", snapshot: this.#snapshot() });
-      else if (tag === "subscribeServerConfig") chunk(this.#providerStatuses());
+      const chunk = (value: unknown): void => {
+        if (client.readyState !== client.OPEN) return;
+        const { snapshot, thread } = value as { readonly snapshot?: { readonly threads: readonly Shown[] }; readonly thread?: Shown };
+        for (const { latestRunId, status } of snapshot?.threads ?? (thread === undefined ? [] : [thread])) if (latestRunId !== null && status !== "running" && status !== "queued" && !this.toldOf.has(latestRunId)) this.toldOf.set(latestRunId, Date.now());
+        send({ _tag: "Chunk", requestId: id, values: [value] });
+      };
+      if (tag === "orchestration.subscribeShell") {
+        // Whoever begins to follow gets the list first, and then what changes.
+        const snapshot = this.#snapshot();
+        this.#arrive(() => chunk({ kind: "snapshot", snapshot }));
+      } else if (tag === "subscribeServerConfig") chunk(this.#providerStatuses());
       else if (tag === "orchestration.dispatchCommand") {
         const { payload } = envelope;
         if (this.loses === "message") return client.terminate();
@@ -269,6 +314,7 @@ export class T3CodeStandIn {
     return {
       latestRunId: latest?.id ?? null, latestRunRequestedAt: time(latest?.askedAt), latestRunStartedAt: time(latest?.startedAt), latestRunCompletedAt: time(latest?.endedAt),
       activeRunId: runs.find(({ status }) => status === "running")?.id ?? null, status: latest?.status ?? "idle",
+      ...(runs.some(({ status }) => status === "running" || status === "queued") ? { handoffBlocked: true } : {}),
       lastError: latest?.failure?.message ?? null, lastErrorClass: latest?.failure?.class ?? null, usageLimitResetAt: time(latest?.failure?.resetsAt),
     };
   }

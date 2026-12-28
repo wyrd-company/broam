@@ -2,21 +2,20 @@ import { setTimeout as sleep } from "node:timers/promises";
 
 import type { HoldStatus, Xolotl } from "../sources/xolotl.ts";
 import type { TurnStore } from "../store/turn-store.ts";
-import type { Hold, Milliseconds, Refusal } from "./types.ts";
+import type { Hold, Milliseconds } from "./types.ts";
 
 /** How long Xolotl keeps a hold that it does not receive again. */
 const LEASE = 15_000;
 /** How soon a hook's hold is sent again after a failure, while the hook still waits. */
 const AGAIN = 200;
 
-type Kept = Pick<TurnStore, "holds" | "keepHold" | "endHold" | "lastRefusal" | "addRefusals">;
-type Asked = Omit<Hold, "id" | "told" | "askedAt" | "isUp">;
+type Kept = Pick<TurnStore, "holds" | "keepHold" | "endHold">;
+type Asked = Omit<Hold, "id" | "askedAt" | "isUp">;
 
 /** The conversations on hold in the gateway. Broam sends it the whole set, one request at a time, so that what Xolotl has is always what was sent last. */
 export class Holds {
   readonly #store: Kept;
   readonly #xolotl: Pick<Xolotl, "hold">;
-  readonly #refused: (refusals: readonly Refusal[]) => void;
   /** The holds that Broam wants, by the conversation. */
   readonly #holds = new Map<string, Hold>();
   /** Who waits to hear what became of a hold, by the conversation. */
@@ -30,10 +29,9 @@ export class Holds {
   #sentAt: Milliseconds = Date.now();
   #isStopped = false;
 
-  constructor(store: Kept, xolotl: Pick<Xolotl, "hold">, refused: (refusals: readonly Refusal[]) => void) {
+  constructor(store: Kept, xolotl: Pick<Xolotl, "hold">) {
     this.#store = store;
     this.#xolotl = xolotl;
-    this.#refused = refused;
     for (const { hold, state } of store.holds()) {
       if (state === "up") this.#holds.set(hold.session, hold);
       // The hook of one that was only asked for is gone, and its turn can have begun.
@@ -65,9 +63,9 @@ export class Holds {
     if (this.#isStopped) return "late";
     const before = this.#holds.get(hold.session);
     // A conversation that is on hold keeps its hold. An ID that Xolotl has rejected is never sent again.
-    const [id, told] = before?.isUp ? [before.id, before.told] : [crypto.randomUUID(), []];
+    const { id, askedAt } = before?.isUp ? before : { id: crypto.randomUUID() as string, askedAt: Date.now() };
     if (before !== undefined && before.id !== id) this.#end(before, this.#sentAt);
-    const asked: Hold = { ...hold, id, told: [...new Set([...told, hold.reopensAt])], askedAt: Date.now(), isUp: false };
+    const asked: Hold = { ...hold, id, askedAt, isUp: false };
     const { promise, resolve } = Promise.withResolvers<HoldStatus>();
     this.#asking.get(hold.session)?.settle("late");
     this.#asking.set(hold.session, { id, settle: resolve });
@@ -87,7 +85,7 @@ export class Holds {
   /** Changes what a conversation on hold is told. It goes out with the next set. */
   tell(session: string, reason: string, reopensAt: number): void {
     const hold = this.#holds.get(session);
-    if (hold?.isUp && (hold.reason !== reason || hold.reopensAt !== reopensAt)) this.#keep({ ...hold, reason, reopensAt, told: [...new Set([...hold.told, reopensAt])] });
+    if (hold?.isUp && (hold.reason !== reason || hold.reopensAt !== reopensAt)) this.#keep({ ...hold, reason, reopensAt });
   }
 
   /** Ends a conversation's hold, and says whether the gateway lets it go on by now. */
@@ -116,13 +114,8 @@ export class Holds {
     const sent = this.all();
     const ended = [...this.#ending.keys()];
     this.#sentAt = Date.now();
-    const { settled, refusals } = await this.#xolotl.hold(sent, this.#store.lastRefusal());
+    const settled = await this.#xolotl.hold(sent);
     if (this.#isStopped) return;
-    // What a hold refused is known before anything goes on because it is gone.
-    if (refusals.length > 0) {
-      this.#store.addRefusals(refusals);
-      this.#refused(refusals);
-    }
     for (const id of ended) {
       this.#ending.delete(id);
       this.#store.endHold(id, Date.now());

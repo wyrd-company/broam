@@ -2,13 +2,13 @@ import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 
 import type { Seconds } from "../pools/types.ts";
-import type { Decided, Hold, Milliseconds, Refusal, Wait } from "../turns/types.ts";
+import type { Decided, Hold, Milliseconds, Wait } from "../turns/types.ts";
 import { Database, type Row } from "./database.ts";
 
 const SCHEMA = `
--- What was decided about each run: "admitted", "refused" or "paused".
+-- What was decided about each run: "admitted", "refused" or "paused", and since when its conversation was off hold then, in milliseconds.
 CREATE TABLE IF NOT EXISTS turn (
-  workspace TEXT NOT NULL, run TEXT NOT NULL, thread TEXT NOT NULL, decision TEXT NOT NULL, at INTEGER NOT NULL, why TEXT,
+  workspace TEXT NOT NULL, run TEXT NOT NULL, thread TEXT NOT NULL, decision TEXT NOT NULL, at INTEGER NOT NULL, why TEXT, clearSince INTEGER,
   PRIMARY KEY (workspace, run)
 ) STRICT, WITHOUT ROWID;
 -- What is remembered of a thread of which something waits: "waiting", "sent", "left" or "passed", after a run that began at a time in milliseconds. "reasons" and "reopens" are JSON, as an answer gives them.
@@ -17,13 +17,10 @@ CREATE TABLE IF NOT EXISTS wait (
   since INTEGER NOT NULL, reasons TEXT NOT NULL, reopens TEXT,
   PRIMARY KEY (workspace, thread)
 ) STRICT, WITHOUT ROWID;
--- The conversations that Broam has or had on hold in the gateway. "state" is "asked", "up", "ending" while the gateway can still have it, or "gone" at a time in milliseconds. "hold" is JSON: {id, workspace, thread, run, agent, session, clients: [text], model, reason, reopensAt, told: [number], quietSince, waitsUntil, askedAt, isUp}.
+-- The conversations that Broam has or had on hold in the gateway. "state" is "asked", "up", "ending" while the gateway can still have it, or "gone" at a time in milliseconds. "hold" is JSON: {id, workspace, thread, agent, session, clients: [text], model, reason, reopensAt, quietSince, waitsUntil, askedAt, isUp}.
 CREATE TABLE IF NOT EXISTS hold (id TEXT PRIMARY KEY, workspace TEXT NOT NULL, thread TEXT NOT NULL, state TEXT NOT NULL, gone_at INTEGER, hold TEXT NOT NULL) STRICT;
 CREATE INDEX IF NOT EXISTS hold_of_thread ON hold (workspace, thread);
 CREATE INDEX IF NOT EXISTS hold_there ON hold (state) WHERE state <> 'gone';
--- The requests that the gateway refused because of a hold, by its own number, each with when in milliseconds and the run that it was joined to. That is empty when there is none.
-CREATE TABLE IF NOT EXISTS refusal (id INTEGER PRIMARY KEY, hold TEXT NOT NULL, at INTEGER NOT NULL, run TEXT) STRICT;
-CREATE INDEX IF NOT EXISTS refusal_unused ON refusal (hold) WHERE run IS NULL;
 -- Whether the latest turn of a provider instance asked. "at" is when it began, in milliseconds. "unasked" is how many went ahead since the last one that asked, and "since" when the first of them began.
 CREATE TABLE IF NOT EXISTS asking (
   workspace TEXT NOT NULL, instance TEXT NOT NULL, at INTEGER NOT NULL, unasked INTEGER NOT NULL, since INTEGER,
@@ -52,11 +49,10 @@ export class TurnStore {
     return row === undefined ? null : ({ ...row } as unknown as Decided);
   }
 
-  /** Keeps what was decided about a run, in the place of what was, and with it what its thread waits for after it, unless it waits after a later one, and the refusal that says so. */
-  decide({ workspace, run, thread, decision, at, why }: Decided, wait: Wait | null = null, by: Refusal | null = null): void {
+  /** Keeps what was decided about a run, in the place of what was, and with it what its thread waits for after it, unless it waits after a later one. */
+  decide({ workspace, run, thread, decision, at, why, clearSince }: Decided, wait: Wait | null = null): void {
     this.#db.transaction(() => {
-      if (by !== null) this.joinRefusal(by, run);
-      this.#db.run("INSERT INTO turn VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT DO UPDATE SET decision = excluded.decision, at = excluded.at, why = excluded.why", workspace, run, thread, decision, at, why);
+      this.#db.run("INSERT INTO turn VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO UPDATE SET decision = excluded.decision, at = excluded.at, why = excluded.why, clearSince = excluded.clearSince", workspace, run, thread, decision, at, why, clearSince);
       if (wait !== null) {
         if ((this.wait(workspace, thread)?.began ?? 0) <= wait.began) this.keepWait(wait);
       } else this.#db.run("DELETE FROM wait WHERE workspace = ? AND thread = ? AND run = ?", workspace, thread, run);
@@ -87,22 +83,16 @@ export class TurnStore {
     });
   }
 
-  // Holds, and what the gateway refused because of them.
+  // Holds.
 
   /** The holds that the gateway has or can still have. */
   holds(): { readonly hold: Hold; readonly state: "asked" | "up" | "ending" }[] {
     return this.#db.all("SELECT hold, state FROM hold WHERE state <> 'gone'").map(({ hold, state }) => ({ hold: JSON.parse(hold as string) as Hold, state: state as "asked" | "up" | "ending" }));
   }
 
-  /** The holds that a thread had until a time or later. */
+  /** The holds of a thread that Broam did not know to be gone at a time, also those that it asked for since. */
   holdsOf(workspace: string, thread: string, until: Milliseconds): Hold[] {
     return this.#db.all("SELECT hold FROM hold WHERE workspace = ? AND thread = ? AND coalesce(gone_at, ?3) >= ?3", workspace, thread, until).map(({ hold }) => JSON.parse(hold as string) as Hold);
-  }
-
-  /** The hold with an ID, also one that is gone. */
-  hold(id: string): Hold | null {
-    const row = this.#db.get("SELECT hold FROM hold WHERE id = ?", id);
-    return row === undefined ? null : (JSON.parse(row["hold"] as string) as Hold);
   }
 
   keepHold(hold: Hold): void {
@@ -112,28 +102,6 @@ export class TurnStore {
   /** Says that Broam has ended a hold, or with a time that the gateway has not got it any more. */
   endHold(id: string, goneAt: Milliseconds | null): void {
     this.#db.run("UPDATE hold SET state = ?, gone_at = ? WHERE id = ?", goneAt === null ? "ending" : "gone", goneAt, id);
-  }
-
-  /** Keeps what the gateway refused since the last refusal that is known. */
-  addRefusals(refusals: readonly Refusal[]): void {
-    this.#db.transaction(() => {
-      for (const { id, hold, at } of refusals) this.#db.run("INSERT INTO refusal VALUES (?, ?, ?, NULL) ON CONFLICT DO NOTHING", id, hold, at);
-    });
-  }
-
-  /** The gateway's number of the last refusal that is known. */
-  lastRefusal(): number {
-    return this.#db.get("SELECT coalesce(max(id), 0) AS id FROM refusal")!["id"] as number;
-  }
-
-  /** What the gateway refused a thread, as far as it was not joined to a run yet, oldest first. */
-  openRefusals(workspace: string, thread: string): Refusal[] {
-    return this.#db.all("SELECT refusal.id, refusal.hold, refusal.at FROM refusal JOIN hold ON hold.id = refusal.hold WHERE refusal.run IS NULL AND workspace = ? AND thread = ? ORDER BY refusal.id", workspace, thread) as unknown as Refusal[];
-  }
-
-  /** Joins a refusal to the run that it was for, or to none, so that it says nothing of another. */
-  joinRefusal({ id }: Refusal, run: string | null): void {
-    this.#db.run("UPDATE refusal SET run = ? WHERE id = ?", run ?? "", id);
   }
 
   // Whether the turns of each provider instance ask.
@@ -159,7 +127,6 @@ export class TurnStore {
     this.#db.transaction(() => {
       this.#db.run("DELETE FROM turn WHERE at < ?", before);
       this.#db.run("DELETE FROM hold WHERE state = 'gone' AND gone_at < ? AND NOT EXISTS (SELECT 1 FROM wait WHERE wait.workspace = hold.workspace AND wait.thread = hold.thread)", before * 1000);
-      this.#db.run("DELETE FROM refusal WHERE at < ? AND id < (SELECT max(id) FROM refusal)", before * 1000);
     });
   }
 }

@@ -66,6 +66,8 @@ const seenOf = (workspace: string, shell: Shell["threads"][number]): ThreadSeen 
           isStopped: STOPPED.includes(shell.status),
           limit: shell.status === FAILED ? limitOf({ class: shell.lastErrorClass, message: shell.lastError, resetAt: shell.usageLimitResetAt }) : null,
         },
+  // What blocks a handoff to another server is a run in progress or a message in the queue, also one that is held.
+  isQueueWaiting: shell.handoffBlocked === true,
   isGone: shell.archivedAt !== null || shell.deletedAt !== null,
 });
 
@@ -117,6 +119,7 @@ function readOf(workspace: string, projection: Projection): ThreadRead {
     present: present === undefined ? null : runOf(present),
     last: last === null ? null : runOf(last),
     runsAfter: (time) => runs.filter(({ status, startedAt }) => status !== "queued" && startedAt !== null && Date.parse(startedAt) > time).toSorted((one, other) => one.startedAt!.localeCompare(other.startedAt!)).map(runOf),
+    limited: runs.filter(({ status }) => status === FAILED).map(runOf).filter(({ limit }) => limit !== null),
     isQueueHeld: runs.some(({ status, queueHeld }) => status === "queued" && queueHeld === true),
     conversations: providerThreads.flatMap(({ id, nativeThreadRef }) => (nativeThreadRef?.nativeId ? [{ id: nativeThreadRef.nativeId, isOwn: own.has(id) }] : [])),
     isGone: thread.archivedAt !== null || thread.deletedAt !== null,
