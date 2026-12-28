@@ -1,55 +1,29 @@
 import assert from "node:assert/strict";
 import { suite, test } from "node:test";
 
+import { MONDAY, told, used, type Told } from "../../tests/told.ts";
 import { forecastOf, reaches } from "./forecast.ts";
-import { measure, type MeasuredPeriod, type PoolState, type Recorded } from "./measure.ts";
-import { DAY, HOUR, INTERVAL, MINUTE, WEEK, type Interval, type Reading, type Seconds, type Usage } from "./types.ts";
+import { measure, summed, type MeasuredPeriod, type PoolState } from "./measure.ts";
+import { DAY, HOUR, INTERVAL, MINUTE, WEEK, type Promotion, type Reading, type Seconds, type Usage } from "./types.ts";
 
 const WEEKLY = { provider: "claude", window: "7d", length: WEEK } as const;
-/** A Monday at 09:00:00 UTC, on the boundary of an interval. */
-const MONDAY = Date.UTC(2027, 2, 1, 9) / 1000;
+/** A pool with the periods that ended before the present one. */
+type Seen = PoolState & { readonly past: readonly MeasuredPeriod[] };
 
-const used = (session: string, price: number, rest: Partial<Usage> = {}): Usage => ({ client: "agents/box", session, provider: "claude", model: "claude-opus-5-6", requests: 1, tokens: price * 1000, price, unpricedTokens: 0, ...rest });
-
-interface Story {
-  readonly from: Seconds;
-  readonly to: Seconds;
-  /** When the provider resets, on its date or ahead of it, each with the reset it names from then on. The first is the period that `from` is in. */
-  readonly weeks: readonly { readonly start: Seconds; readonly resetsAt?: Seconds; readonly used?: number }[];
-  /** What each interval holds, by its start. */
-  readonly work?: (start: Seconds) => readonly Usage[];
-  /** Percent used in an interval that never passed Xolotl. */
-  readonly outside?: (start: Seconds) => number;
-  /** US dollars that one percent takes, at a time. */
-  readonly takes?: (at: Seconds) => number;
-  /** Whether the provider can be read at a time. */
-  readonly isRead?: (at: Seconds) => boolean;
+/** What was told by a time, worked out at once. */
+function at(told: Told, now: Seconds): Seen {
+  const through = Math.floor(now / INTERVAL) * INTERVAL;
+  const usage = told.intervals.filter(({ start }) => start + INTERVAL <= now).flatMap(({ start, usage }) => usage.filter(({ provider }) => provider === WEEKLY.provider).map((one) => ({ interval: start, ...one })));
+  const { ended, state } = measure(WEEKLY, [WEEKLY], [], { beginning: null, learned: null, readings: told.readings.filter((one) => one.at <= now), usage, through, promotions: told.promotions ?? [] }, now);
+  return { ...state, past: ended.map(({ period }) => period) };
 }
-
-/** A made-up provider: it counts exactly, reports whole percents, and is read a minute before each interval ends. */
-function told({ from, to, weeks, work = () => [], outside = () => 0, takes = () => 10, isRead = () => true }: Story): Recorded {
-  const readings: Reading[] = [];
-  const intervals: Interval[] = [];
-  let level = 0;
-  let week = -1;
-  for (let start = from; start < to; start += INTERVAL) {
-    const at = start + INTERVAL - MINUTE;
-    while (weeks[week + 1] !== undefined && weeks[week + 1]!.start <= at) level = weeks[++week]!.used ?? 0;
-    const usage = work(start);
-    level += usage.reduce((sum, { price }) => sum + price, 0) / takes(start) + outside(start);
-    intervals.push({ start, usage });
-    const present = weeks[week]!;
-    if (isRead(at)) readings.push({ at, used: Math.min(100, Math.floor(level + 1e-9)), resetsAt: present.resetsAt ?? present.start + WEEK });
-  }
-  return { readings, intervals };
-}
-
-const at = (recorded: Recorded, now: Seconds): PoolState => measure(WEEKLY, [WEEKLY], [], { ...recorded, readings: recorded.readings.filter((one) => one.at <= now), intervals: recorded.intervals.filter(({ start }) => start + INTERVAL <= now) }, now);
+/** Where the pool lands, with the last period that ended for its first day. */
+const landing = (state: Seen, budgetOf = everything, promotions: readonly Promotion[] = []): ReturnType<typeof forecastOf> => forecastOf(state, () => state.past.at(-1) ?? null, budgetOf, promotions);
 const present = (state: PoolState): MeasuredPeriod => state.present ?? assert.fail(`the pool is ${state.status}`);
 const chargedTo = (period: MeasuredPeriod, session: string): number => period.charges.reduce((sum, one) => (one.session === session ? sum + one.percent : sum), 0);
 const total = (period: MeasuredPeriod): number => period.before + (period.outside ?? 0) + period.charges.reduce((sum, { percent }) => sum + percent, 0);
 const close = (actual: number, expected: number, within = 0.001): void => assert.ok(Math.abs(actual - expected) <= within, `${actual} is not within ${within} of ${expected}`);
-const everything = (): string => "unassigned";
+const everything = (_charge: { readonly session: string | null }): string => "unassigned";
 
 /** One percent an hour, $10 each, by one session. */
 const steady = (session: string, dollars = 10 / 12) => (): Usage[] => [used(session, dollars)];
@@ -102,6 +76,27 @@ suite("a pool's charges", () => {
     assert.equal(chargedTo(period, "c"), 0);
   });
 
+  test("count every token the same where nothing has a price, and say nothing then of what was used outside", () => {
+    const work = (): Usage[] => [used("a", 0, { tokens: 1000, unpricedTokens: 1000 }), used("b", 0, { tokens: 3000, unpricedTokens: 3000 })];
+    const recorded = told({ from: MONDAY, to: MONDAY + 3 * HOUR, weeks: [{ start: MONDAY }], work, outside: () => 1 / 3 });
+    const state = at(recorded, MONDAY + 3 * HOUR);
+    const period = present(state);
+    assert.equal(state.used, 12);
+    close(chargedTo(period, "a"), 3);
+    close(chargedTo(period, "b"), 9);
+    assert.deepEqual([period.outside, period.workPerPercent, landing(state)], [null, null, null]);
+  });
+
+  test("do not mix tokens without a price into what a percent is known to take", () => {
+    const reset = MONDAY + 2 * DAY;
+    const work = (start: Seconds): Usage[] => (start < reset ? steady("a")() : [used("b", 0, { tokens: 1000, unpricedTokens: 1000 })]);
+    const recorded = told({ from: MONDAY, to: reset + 2 * DAY, weeks: [{ start: reset - WEEK }, { start: reset }], work, outside: (start) => (start < reset ? 0 : 1 / 12) });
+    const state = at(recorded, reset + 2 * DAY);
+    close(chargedTo(present(state), "b"), 48, 1);
+    assert.equal(present(state).outside, null);
+    close(state.past[0]!.workPerPercent!, 10, 0.5);
+  });
+
   test("show the rise since the last interval as not divided yet", () => {
     const recorded = told({ from: MONDAY, to: MONDAY + HOUR, weeks: [{ start: MONDAY }], work: () => [used("a", 10)] });
     const state = at({ ...recorded, readings: [...recorded.readings, { at: MONDAY + HOUR + 2 * MINUTE, used: 14, resetsAt: MONDAY + WEEK }] }, MONDAY + HOUR + 3 * MINUTE);
@@ -136,7 +131,7 @@ suite("outside use", () => {
     assert.equal(present(state).outside, null);
     assert.equal(present(state).workPerPercent, null);
     close(chargedTo(present(state), "a"), 4);
-    assert.equal(forecastOf(state, everything), null);
+    assert.equal(landing(state), null);
   });
 
   test("is all of the rise of a period with no work yet", () => {
@@ -151,7 +146,7 @@ suite("outside use", () => {
     for (let now = MONDAY + DAY; now < MONDAY + WEEK - HOUR; now += 5 * HOUR + INTERVAL) {
       const state = at(recorded, now);
       assert.equal(present(state).outside, 0);
-      const forecast = forecastOf(state, everything) ?? assert.fail("there is no forecast");
+      const forecast = landing(state) ?? assert.fail("there is no forecast");
       close(forecast.pool.forecast, 100, 1);
       assert.ok(forecast.budgets.get("unassigned")!.forecast < 101, "a rounded reading must not show that the week runs out");
     }
@@ -190,6 +185,19 @@ suite("the periods of a pool", () => {
     close(chargedTo(period, "a"), 23, 1);
   });
 
+  test("end at their last reading, also when the provider could not be read before the reset", () => {
+    const reset = MONDAY + 2 * DAY + 2 * MINUTE;
+    const work = (start: Seconds): Usage[] => [used(start + INTERVAL > reset && start < reset ? "crossing" : "a", 10 / 12)];
+    const recorded = told({ from: MONDAY, to: reset + 2 * HOUR, weeks: [{ start: reset - WEEK }, { start: reset }], work, isRead: (time) => time < reset - 3 * HOUR || time > reset + HOUR });
+    const lastRead = recorded.readings.findLast(({ at: time }) => time < reset)!.used;
+    for (const now of [reset + 10 * MINUTE, reset + 2 * HOUR]) {
+      const [ended] = at(recorded, now).past;
+      assert.equal(ended!.divided, lastRead, "what is carried forward is for a pool that is still open");
+      close(total(ended!), lastRead);
+      assert.ok(chargedTo(ended!, "crossing") > 0, "its last interval has its part of that");
+    }
+  });
+
   test("do not end when a reading falls by one point, which can be rounding", () => {
     const recorded = told({ from: MONDAY, to: MONDAY + DAY, weeks: [{ start: MONDAY }], work: steady("a") });
     const readings = recorded.readings.map((reading, index) => (index % 40 === 39 ? { ...reading, used: Math.max(0, reading.used - 1) } : reading));
@@ -225,6 +233,32 @@ suite("the periods of a pool", () => {
     close(chargedTo(present(state), "a"), 24);
   });
 
+  test("start at the reset when work was measured since, whatever reset is named later", () => {
+    const reset = MONDAY + DAY;
+    const recorded = told({ from: MONDAY, to: reset + 4 * HOUR, weeks: [{ start: reset - WEEK }, { start: reset }], work: (start) => (start === reset || start >= reset + HOUR ? [used("a", 1)] : []) });
+    // The provider still says zero after the first work, and then names a week that began ten minutes after the reset.
+    const readings = recorded.readings.filter(({ at: time }) => time < reset).concat([{ at: reset + 4 * MINUTE, used: 0, resetsAt: reset + WEEK + 4 * MINUTE }, { at: reset + 14 * MINUTE, used: 0, resetsAt: reset + WEEK + 10 * MINUTE }]);
+    for (const now of [reset + 12 * MINUTE, reset + 16 * MINUTE]) {
+      const period = present(at({ ...recorded, readings }, now));
+      assert.equal(period.start, reset);
+      assert.deepEqual(period.charges.map(({ interval }) => interval), [reset]);
+    }
+  });
+
+  test("keep the first request of a week that began with it, also when the reset is named a little late", () => {
+    const reset = MONDAY + DAY;
+    const firstUse = reset + 2 * DAY;
+    const recorded = told({ from: MONDAY, to: firstUse + 2 * HOUR, weeks: [{ start: reset - WEEK }, { start: reset }], work: (start) => (start >= firstUse ? [used("a", 10 / 12)] : []) });
+    // The request came in the first two minutes of its interval, and the week is said to have begun up to 160 seconds later.
+    for (const late of [2 * MINUTE, 7 * MINUTE]) {
+      const readings = recorded.readings.filter(({ at: time }) => time < reset || time > firstUse).map((reading) => (reading.at < reset ? reading : { ...reading, resetsAt: firstUse + late + WEEK }));
+      const period = present(at({ ...recorded, readings }, firstUse + 2 * HOUR));
+      assert.equal(period.start, firstUse + late);
+      assert.equal(period.charges[0]!.interval, firstUse);
+      assert.equal(period.charges.length, 24);
+    }
+  });
+
   test("start with the first use when nobody uses the pool for two days after its reset", () => {
     const reset = MONDAY + WEEK;
     const firstUse = reset + 2 * DAY;
@@ -242,7 +276,7 @@ suite("the periods of a pool", () => {
     close(period.start, firstUse, INTERVAL);
     assert.equal(period.resetsAt, firstUse + WEEK);
     // One percent an hour for the whole week, and not for a week that began two days earlier.
-    close(forecastOf(state, everything)!.pool.pace * HOUR, 1, 0.05);
+    close(landing(state)!.pool.pace * HOUR, 1, 0.05);
     assert.equal(state.past.length, 1, "each reading of an unused week names another reset, which begins no period");
   });
 });
@@ -296,7 +330,7 @@ suite("a changed allowance", () => {
     close(chargedTo(period, "b"), 24, 1);
     assert.equal(period.outside, 0);
     // One percent took $10 for two days and takes $20 now, at $10 an hour.
-    close(forecastOf(state, everything)!.pool.forecast, 72 + 0.5 * 72, 2);
+    close(landing(state)!.pool.forecast, 72 + 0.5 * 72, 2);
   });
 
   test("is found within fifteen points when the provider takes it back", () => {
@@ -322,6 +356,16 @@ suite("a changed allowance", () => {
     close(present(at(withEnd, MONDAY + 3 * DAY)).workPerPercent!, 10, 1);
   });
 
+  test("is not found when a stretch used only from outside stands between those that say so", () => {
+    // Five points of rise in each of these hours, on this much work.
+    const story = [50, 50, 25, 0, 25, 25];
+    const recorded = told({ from: MONDAY, to: MONDAY + story.length * HOUR, weeks: [{ start: MONDAY }], work: (start) => { const work = story[(start - MONDAY) / HOUR]; return work ? [used("a", work)] : []; }, takes: () => 1e9, outside: (start) => (Number.isInteger((start - MONDAY) / HOUR) ? 5 : 0) });
+    const period = present(at(recorded, MONDAY + story.length * HOUR));
+    assert.equal(period.workPerPercent, 10);
+    const confirmed = present(at(told({ from: MONDAY, to: MONDAY + 5 * HOUR, weeks: [{ start: MONDAY }], work: (start) => { const work = [50, 50, 25, 25, 25][(start - MONDAY) / HOUR]; return work ? [used("a", work)] : []; }, takes: () => 1e9, outside: (start) => (Number.isInteger((start - MONDAY) / HOUR) ? 5 : 0) }), MONDAY + 5 * HOUR));
+    assert.equal(confirmed.workPerPercent, 5);
+  });
+
   test("is not found in a stretch that differs by less than a quarter", () => {
     const recorded = told({ from: MONDAY, to: MONDAY + 2 * DAY, weeks: [{ start: MONDAY }], work: steady("a"), takes: (time) => (Math.floor((time - MONDAY) / (7 * HOUR)) % 2 === 0 ? 10 : 11.5) });
     close(present(at(recorded, MONDAY + 2 * DAY)).workPerPercent!, 10.7, 0.8);
@@ -337,7 +381,7 @@ suite("a pool that Broam meets late", () => {
     assert.equal(period.before, 50);
     close(chargedTo(period, "a"), 23, 1);
     // Its pace is that of the day it was measured, and not of the four days since the week began.
-    close(forecastOf(state, everything)!.budgets.get("unassigned")!.pace * HOUR, 1, 0.1);
+    close(landing(state)!.budgets.get("unassigned")!.pace * HOUR, 1, 0.1);
   });
 
   test("has not begun while its readings name no reset, and is charged from its start once one does", () => {
@@ -346,7 +390,7 @@ suite("a pool that Broam meets late", () => {
     const readings = recorded.readings.map((reading) => (reading.at < begins + HOUR ? { ...reading, resetsAt: null } : reading));
     const waiting = at({ ...recorded, readings }, begins - HOUR);
     assert.deepEqual({ status: waiting.status, used: waiting.used, present: waiting.present }, { status: "not-begun", used: 0, present: null });
-    assert.equal(forecastOf(waiting, everything), null);
+    assert.equal(landing(waiting), null);
     const period = present(at({ ...recorded, readings }, MONDAY + 12 * HOUR));
     assert.equal(period.start, begins);
     assert.equal(period.before, 0);
@@ -364,16 +408,16 @@ suite("a forecast", () => {
   });
 
   test("takes the paces of the period before during the first day, and its own after that", () => {
-    const early = forecastOf(at(twoWeeks, MONDAY + WEEK + 10 * HOUR), everything)!;
+    const early = landing(at(twoWeeks, MONDAY + WEEK + 10 * HOUR))!;
     close(early.pool.forecast, (0.5 * (WEEK - 10 * HOUR)) / HOUR, 1);
-    const later = forecastOf(at(twoWeeks, MONDAY + WEEK + 30 * HOUR), everything)!;
+    const later = landing(at(twoWeeks, MONDAY + WEEK + 30 * HOUR))!;
     close(later.pool.pace * HOUR, 20 / 30, 0.05);
   });
 
   test("adds up the budgets and outside use, each at its own pace", () => {
     const recorded = told({ from: MONDAY, to: MONDAY + 2 * DAY, weeks: [{ start: MONDAY }], work: () => [used("a", 10 / 12), used("b", 5 / 12)], outside: (start) => (start === MONDAY + 40 * HOUR ? 4 : 0) });
     const state = at(recorded, MONDAY + 2 * DAY);
-    const forecast = forecastOf(state, ({ session }) => session ?? "none")!;
+    const forecast = landing(state, ({ session }) => session ?? "none")!;
     const outside = present(state).outside!;
     close(forecast.pool.forecast, forecast.budgets.get("a")!.forecast + forecast.budgets.get("b")!.forecast + (outside * WEEK) / (2 * DAY), 0.1);
     close(forecast.budgets.get("a")!.forecast, 2 * forecast.budgets.get("b")!.forecast);
@@ -392,7 +436,7 @@ suite("a forecast", () => {
   test("expects the drop back when a promotion ends before the reset", () => {
     const promotion = { factor: 2, until: MONDAY + 4 * DAY };
     const recorded = told({ from: MONDAY, to: MONDAY + 2 * DAY, weeks: [{ start: MONDAY }], work: steady("a"), takes: () => 20 });
-    const forecast = forecastOf(at(recorded, MONDAY + 2 * DAY), everything, [promotion])!;
+    const forecast = landing(at(recorded, MONDAY + 2 * DAY), everything, [promotion])!;
     close(forecast.pool.forecast, 24 + 24 + 72, 2);
   });
 });

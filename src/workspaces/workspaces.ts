@@ -30,6 +30,9 @@ export class Workspaces {
   readonly #unreachableSince = new Map<string, Seconds>();
   /** What was last wrong with each server, so that it is said once. */
   readonly #failures = new Map<string, (text: string) => void>();
+  /** The change of each workspace's session that is under way, or was the last. */
+  readonly #changes = new Map<string, Promise<void>>();
+  #isStopped = false;
 
   constructor(store: Store, xolotl: Xolotl, log: Log, now: () => Seconds) {
     this.#store = store;
@@ -44,6 +47,8 @@ export class Workspaces {
   }
 
   async stop(): Promise<void> {
+    this.#isStopped = true;
+    await Promise.all(this.#changes.values());
     await Promise.all([...this.#followed.keys()].map((id) => this.#unfollow(id)));
   }
 
@@ -51,16 +56,19 @@ export class Workspaces {
     return this.#store.workspaces().map((workspace) => ({ ...workspace, unreachableSince: this.#unreachableSince.get(workspace.id) ?? null }));
   }
 
-  /** The workspace that a token belongs to, or `null`. The first use of a new token brings its session into use. */
-  async authenticate(token: string): Promise<string | null> {
-    const found = this.#store.workspaceOf(digestOf(token));
-    if (found === null) return null;
-    if (found.isNew) {
-      const workspace = this.#store.workspaces().find(({ id }) => id === found.id)!;
-      await this.#unfollow(found.id);
-      this.#follow(workspace);
-    }
-    return found.id;
+  /** The workspace that a token belongs to, or `null`. The first use of a new token puts what came with it into effect. */
+  authenticate(token: string): string | null {
+    const found = this.#store.workspaceOf(digestOf(token), this.#now());
+    if (found?.isNew) this.#changes.set(found.id, this.#change(found.id, this.#changes.get(found.id)));
+    return found?.id ?? null;
+  }
+
+  /** Follows a workspace's server as it is in effect when the change before this one is done, so that the last change wins whatever takes longest. */
+  async #change(id: string, before: Promise<void> | undefined): Promise<void> {
+    await before;
+    await this.#unfollow(id).catch((error: unknown) => this.#failed(id, error));
+    const workspace = this.#store.workspaces().find((one) => one.id === id);
+    if (workspace !== undefined && !this.#isStopped) this.#follow(workspace);
   }
 
   /** Has a workspace join, or join again. Nothing is changed when it is refused. */
@@ -93,20 +101,18 @@ export class Workspaces {
     const takenMeanwhile = this.#taken(server.id, keys);
     if (takenMeanwhile !== null) return takenMeanwhile;
     const token = `brm_${randomBytes(32).toString("base64url")}`;
-    const isNew = !this.#followed.has(server.id);
-    this.#store.join({ id: server.id, name: server.name, address, joinedAt: this.#now(), clients: [...new Set(keys.map((key) => key["client-id"]))] }, digestOf(token), session);
+    const isFirst = !this.#store.workspaces().some(({ id }) => id === server.id);
+    const clients = [...new Set(keys.map((key) => key["client-id"]))];
+    this.#store.join({ workspace: server.id, name: server.name, address, clients, token: digestOf(token), session }, this.#now());
     const workspace = this.#store.workspaces().find(({ id }) => id === server.id)!;
-    if (isNew) this.#follow(workspace);
-    this.#log.good("Workspaces", `${server.name} has joined${isNew ? "" : " again"}, with ${listed(workspace.clients)}, at ${address}`);
+    if (isFirst) this.#follow(workspace);
+    this.#log.good("Workspaces", `${server.name} has joined${isFirst ? "" : " again"}, with ${listed(clients)}, at ${address}${isFirst ? "" : ". It takes effect when its new token is first used"}`);
     return { "broam-version": VERSION, workspace: { id: server.id, name: server.name }, address, "client-keys": keys, held: workspace.held, "limits-set": false, token };
   }
 
   #taken(server: string, keys: readonly { readonly "client-id": string }[]): JoinRefusal | null {
-    for (const { "client-id": client } of keys) {
-      const owner = this.#store.workspaces().find(({ id, clients }) => id !== server && clients.includes(client));
-      if (owner !== undefined) return { status: 409, error: { code: "client-key-taken", message: `The Xolotl key ${client} already belongs to the server "${owner.name}". If that one is gone, remove it on the budget page and run this again.` } };
-    }
-    return null;
+    const owner = this.#store.ownerOf(keys.map((key) => key["client-id"]), server);
+    return owner === null ? null : { status: 409, error: { code: "client-key-taken", message: `The Xolotl key ${owner.client} already belongs to the server "${owner.name}". If that one is gone, remove it on the budget page and run this again.` } };
   }
 
   #follow({ id, name, address }: Workspace): void {
@@ -154,13 +160,10 @@ export class Workspaces {
   }
 
   /** Reads the conversations of the threads that ran, when Xolotl has measured one that no thread is known to have. */
-  async #findSessions({ id, clients }: Workspace, server: T3Code): Promise<void> {
-    const known = new Set(this.#store.threadSessions().filter(({ workspace }) => workspace === id).map(({ session }) => session));
-    const own = new Set(clients);
+  async #findSessions({ id }: Workspace, server: T3Code): Promise<void> {
     const from = this.#now() - LOOK_BACK;
-    const isUnknown = this.#store.intervals().some(({ start, usage }) => start >= from && usage.some(({ client, session }) => client !== null && own.has(client) && session !== null && !known.has(session)));
-    if (!isUnknown) return;
-    const threads = this.#store.threadsToRead(id, Math.max(from, (this.#store.intervals()[0]?.start ?? 0) - INTERVAL));
+    if (!this.#store.hasUnknownSession(id, from)) return;
+    const threads = this.#store.threadsToRead(id, Math.max(from, (this.#store.oldestInterval() ?? 0) - INTERVAL));
     const read = async (): Promise<void> => {
       for (let thread = threads.shift(); thread !== undefined; thread = threads.shift()) this.#store.saveSessions(id, thread.id, thread.run, await server.sessionsOf(thread.id));
     };

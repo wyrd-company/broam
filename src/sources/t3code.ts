@@ -39,11 +39,11 @@ const limitsOf = (status: ProviderStatus): LimitReading[] =>
         resetsAt: resetsAt === undefined ? null : seconds(resetsAt),
       }));
 
-/** The session of a workspace's T3 Code server, kept in the store. Its token is of no use without its key, which is there as well. */
-const keptSession = (store: Store, workspace: string): CredentialStore => ({
-  load: async () => JSON.parse(store.sessionOf(workspace) ?? "{}") as StoredCredentials,
+/** One session of a workspace's T3 Code server, kept in the store. Its token is of no use without its key, which is there as well. When another session has taken its place, there is none. */
+const keptSession = (store: Store, number: number): CredentialStore => ({
+  load: async () => JSON.parse(store.session(number) ?? "{}") as StoredCredentials,
   save: async () => Promise.reject(new Error("Broam gets a new session only when its workspace joins again.")),
-  saveRenewal: async (previous, renewed) => store.renewSession(workspace, JSON.stringify(previous), JSON.stringify(renewed)),
+  saveRenewal: async (previous, renewed) => store.renewSession(number, JSON.stringify(previous), JSON.stringify(renewed)),
   clear: async () => undefined,
 });
 
@@ -61,10 +61,11 @@ export class T3Code {
   /** The provider instances whose limits Broam reads here. */
   #limited: readonly ProviderStatus["instanceId"][] = [];
 
+  /** Follows a workspace's server with the session that is in effect now. */
   constructor(store: Store, workspace: string, address: string) {
     this.workspace = workspace;
     this.address = address;
-    this.#client = T3Client.create({ baseUrl: address, credentials: keptSession(store, workspace), renewPairingSessions: true, clientLabel: "Broam" });
+    this.#client = T3Client.create({ baseUrl: address, credentials: keptSession(store, store.sessionOf(workspace)?.number ?? 0), renewPairingSessions: true, clientLabel: "Broam" });
   }
 
   /** Reports what the server has and each change of it, until it is stopped. After a failure it begins again, and says why. */

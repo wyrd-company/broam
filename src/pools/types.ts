@@ -27,6 +27,8 @@ export interface Reading {
 
 /** What one session did with one model in one interval. */
 export interface Usage {
+  /** The subscription account that Xolotl sent the requests with, or `null` for requests that it only passed on. */
+  readonly account: string | null;
   /** What Xolotl calls the client key, or `null` for a request without one. */
   readonly client: string | null;
   /** Xolotl's digest of the conversation, or `null` for a request that names none. */
@@ -47,7 +49,8 @@ export interface Interval {
   readonly start: Seconds;
   readonly usage: readonly Usage[];
 }
-export const endOf = ({ start }: Pick<Interval, "start">): Seconds => start + INTERVAL;
+/** A use with the interval that it belongs to, by its start. */
+export type UsageIn = Usage & { readonly interval: Seconds };
 
 /** A person's statement that a provider multiplies a limit by `factor` until a time. */
 export interface Promotion {

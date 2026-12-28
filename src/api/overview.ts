@@ -1,16 +1,15 @@
 import type { Budget, BudgetOnPool, Overview, Percent, Pool as PoolView, Time, UsedByPool, Window, Workspace as WorkspaceView } from "../interface/http-api.generated.ts";
-import { elapsed, forecastOf, reaches, type BudgetOf, type Forecast } from "../pools/forecast.ts";
+import { elapsed, reaches, type BudgetOf } from "../pools/forecast.ts";
 import { drawsOn, isShortOf, kindOf, nameOf, providerName, windowNameOf, type Corrections } from "../pools/limits.ts";
 import type { MeasuredPeriod, PoolState } from "../pools/measure.ts";
-import type { Pool, WhoseOf } from "../pools/pools.ts";
-import { WEEK, type Interval, type Seconds } from "../pools/types.ts";
+import type { Measured, Pool, WhoseOf } from "../pools/pools.ts";
+import type { Seconds } from "../pools/types.ts";
 import type { HeldReset, Project, Thread, Workspace } from "../store/store.ts";
 
 export interface Known {
   readonly now: Seconds;
-  readonly pools: readonly Pool[];
+  readonly measured: Measured;
   readonly corrections: Corrections;
-  readonly intervals: readonly Interval[];
   readonly whoseOf: WhoseOf;
   readonly workspaces: readonly (Workspace & { readonly unreachableSince: Seconds | null })[];
   readonly projects: readonly Project[];
@@ -24,7 +23,7 @@ export interface Known {
 
 /** Until a person divides the week, all of it is one budget's, and nothing is kept back. */
 const UNASSIGNED = "unassigned";
-const budgetOf: BudgetOf = () => UNASSIGNED;
+export const budgetOf: BudgetOf = () => UNASSIGNED;
 const SHARE = 100;
 const RESERVE = 0;
 
@@ -60,7 +59,8 @@ class Uses {
 
 /** Everything on the budget page, as far as this version of Broam has it. */
 export function overview(known: Known): Overview {
-  const { now, pools, whoseOf, workspaces, projects, threads } = known;
+  const { now, measured, whoseOf, workspaces, projects, threads } = known;
+  const { pools } = measured;
   const limits = pools.map(({ limit }) => limit);
   const weekly = pools.filter(({ limit }) => kindOf(limit) === "weekly");
   const short = pools.filter(({ limit }) => kindOf(limit) === "short");
@@ -82,10 +82,9 @@ export function overview(known: Known): Overview {
     }
   }
 
-  const views = weekly.map((pool) => {
-    const forecast = pool.state === null ? null : forecastOf(pool.state, budgetOf);
-    return poolView(pool, forecast, now, short.filter(({ limit }) => isShortOf(limit, pool.limit)), models.some(({ provider, model }) => provider === pool.limit.provider && drawsOn(pool.limit, model, limits, known.corrections)));
-  });
+  const views = weekly.map((pool) =>
+    poolView(pool, now, short.filter(({ limit }) => isShortOf(limit, pool.limit)), models.some(({ provider, model }) => provider === pool.limit.provider && drawsOn(pool.limit, model, limits, known.corrections))),
+  );
   const others = pools.filter((pool) => kindOf(pool.limit) === "other" || (short.includes(pool) && !weekly.some(({ limit }) => isShortOf(pool.limit, limit))));
 
   return {
@@ -121,6 +120,7 @@ export function overview(known: Known): Overview {
     workflows: [],
     resets: known.heldResets.map(({ provider, expiresAt, count }) => ({ provider: { id: provider, name: providerName(provider) }, count, "expires-at": timeOrNull(expiresAt), "claim-by": null, because: null, pool: null })),
     overrides: [],
+    "accounts-left-out": measured.accountsLeftOut.map(({ provider, accounts }) => ({ provider: { id: provider, name: providerName(provider) }, accounts })),
     operators: operators.names().map((operator) => ({ operator: null, used: operators.of(operator) })),
     models: models.filter((one) => !one["draws-on-a-pool"] || !one["has-a-price"]).map(({ provider: _, ...one }) => one),
   };
@@ -133,7 +133,7 @@ function windowView({ id, limit, state, latest }: Pool): Window {
 }
 
 /** What Broam says of a weekly pool, and of the one budget on it. */
-function poolView({ id, limit, state }: Pool, forecast: Forecast | null, now: Seconds, short: readonly Pool[], hasModels: boolean): { readonly pool: PoolView; readonly budget: BudgetOnPool } {
+function poolView({ id, limit, state, forecast }: Pool, now: Seconds, short: readonly Pool[], hasModels: boolean): { readonly pool: PoolView; readonly budget: BudgetOnPool } {
   const present = state?.present ?? null;
   const used = state?.used ?? null;
   const charged = present?.charges.reduce((sum, { percent }) => sum + percent, 0) ?? 0;
@@ -202,19 +202,7 @@ function partsOf(state: PoolState | null, present: MeasuredPeriod | null, used: 
 const unassigned = (pools: readonly BudgetOnPool[]): Budget => ({ id: UNASSIGNED, name: "Unassigned", product: null, share: SHARE, least: null, most: null, "share-beside-epics": SHARE, lends: true, covers: [], estimate: null, pools });
 
 /** The models of the last seven days, each with whether a limit covers it and whether it has a price. */
-function modelsInUse({ now, intervals, pools, corrections }: Known): { readonly provider: string; readonly model: string; readonly requests: number; readonly "draws-on-a-pool": boolean; readonly "has-a-price": boolean }[] {
-  const uses = new Map<string, { provider: string; model: string; requests: number; hasPrice: boolean }>();
-  for (const { start, usage } of intervals) {
-    if (start < now - WEEK) continue;
-    for (const { provider, model, requests, unpricedTokens } of usage) {
-      if (model === null) continue;
-      const use = uses.getOrInsertComputed(key(provider, model), () => ({ provider, model, requests: 0, hasPrice: true }));
-      use.requests += requests;
-      if (unpricedTokens > 0) use.hasPrice = false;
-    }
-  }
+function modelsInUse({ measured: { models, pools }, corrections }: Known): { readonly provider: string; readonly model: string; readonly requests: number; readonly "draws-on-a-pool": boolean; readonly "has-a-price": boolean }[] {
   const limits = pools.map(({ limit }) => limit);
-  return [...uses.values()]
-    .toSorted((one, other) => other.requests - one.requests)
-    .map(({ provider, model, requests, hasPrice }) => ({ provider, model, requests, "draws-on-a-pool": limits.some((limit) => limit.provider === provider && drawsOn(limit, model, limits, corrections)), "has-a-price": hasPrice }));
+  return models.map(({ provider, model, requests, hasPrice }) => ({ provider, model, requests, "draws-on-a-pool": limits.some((limit) => limit.provider === provider && drawsOn(limit, model, limits, corrections)), "has-a-price": hasPrice }));
 }

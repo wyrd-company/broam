@@ -22,7 +22,7 @@ export interface Forecast {
 }
 
 /** Which budget a charge falls in. */
-export type BudgetOf = (charge: Charge) => string;
+export type BudgetOf = (charge: Pick<Charge, "client" | "session" | "interval">) => string;
 
 /** What was worked in a period, in US dollars at list price, for each budget and outside. */
 interface Paces {
@@ -41,15 +41,15 @@ function pacesOf(period: MeasuredPeriod, budgetOf: BudgetOf): Paces {
 
 /**
  * Where a pool lands at its reset when every budget goes on as it does. `null` while nothing is known about how much one
- * percent takes. In a period's first day the paces are those of the period before it.
+ * percent takes. In a period's first day the paces are those of the period before it, which `settled` gives.
  */
-export function forecastOf(state: PoolState, budgetOf: BudgetOf, promotions: readonly Promotion[] = []): Forecast | null {
+export function forecastOf(state: PoolState, settled: () => MeasuredPeriod | null, budgetOf: BudgetOf, promotions: readonly Promotion[] = []): Forecast | null {
   const period = state.present;
   const workPerPercent = period?.workPerPercent ?? null;
   if (period === null || workPerPercent === null) return null;
-  const before = state.past.at(-1);
-  const isFirstDay = period.to - period.start < DAY && before !== undefined && before.to > before.from;
-  const paces = pacesOf(isFirstDay ? before : period, budgetOf);
+  // Work of a period in which nothing had a price is in tokens, and gives no pace in dollars.
+  const before = period.to - period.start < DAY ? settled() : null;
+  const paces = pacesOf(before !== null && before.to > before.from && before.workPerPercent !== null ? before : period, budgetOf);
 
   const promotion = promotions.find(({ until }) => until > period.to && until < period.resetsAt) ?? null;
   const after = promotion === null ? 0 : period.resetsAt - promotion.until;

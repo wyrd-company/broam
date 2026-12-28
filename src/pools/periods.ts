@@ -1,4 +1,14 @@
-import { INTERVAL, type Reading, type Seconds } from "./types.ts";
+import { INTERVAL, intervalAt, type Reading, type Seconds } from "./types.ts";
+
+/** Where a pool's open period is worked out from. What was before it is settled and stays as it is. */
+export interface Beginning {
+  /** When the period before it ended. */
+  readonly at: Seconds;
+  /** Whether the provider named no reset then, because nobody had used the pool since. */
+  readonly isWaiting: boolean;
+  /** The reset that the period before it ended at, or would have. A reading that still names it is stale. */
+  readonly endedReset: Seconds;
+}
 
 /** The time between two resets of a pool. */
 export interface Period {
@@ -7,9 +17,9 @@ export interface Period {
   readonly resetsAt: Seconds | null;
   /** When it ended, or `null` for the present one. */
   readonly end: Seconds | null;
-  /** Since when Broam measures it, and what was used before that. */
+  /** From when on intervals count in it, and what was used before that. */
   readonly from: Pick<Reading, "at" | "used">;
-  /** The readings that were taken in it, in their order. */
+  /** The readings that were accepted in it, in their order. */
   readonly readings: readonly Reading[];
 }
 
@@ -21,18 +31,26 @@ export interface Timeline {
 
 type Open = { -readonly [Key in keyof Period]: Period[Key] } & { readings: Reading[] };
 
+/** The first interval since a time in which work was measured that draws on the pool, or `null`. */
+export type FirstWork = (since: Seconds) => Seconds | null;
+
 /** A provider can name one reset a little differently each time. */
 const same = (one: Seconds | null, other: Seconds | null): boolean => one !== null && other !== null && Math.abs(one - other) < INTERVAL;
 
-/** Divides a pool's readings into its periods, as they stand at a time. The readings are in the order in which they were taken. */
-export function periodsOf(readings: readonly Reading[], length: Seconds, now: Seconds): Timeline {
+/** Divides a pool's readings since a beginning into its periods, as they stand at a time. The readings are in the order in which they were taken. */
+export function periodsOf(beginning: Beginning | null, readings: readonly Reading[], length: Seconds, now: Seconds, firstWork: FirstWork): Timeline {
   const periods: Period[] = [];
-  let present: Open | null = null;
+  const begin = (start: Seconds, taken: Reading[] = [], resetsAt: Seconds | null = null, from: Period["from"] = { at: start, used: 0 }): Open => ({ start, resetsAt, end: null, from, readings: taken });
+  let present: Open | null = beginning === null || beginning.isWaiting ? null : begin(beginning.at);
   let notBegun: Reading | null = null;
+  let endedReset = beginning?.endedReset ?? null;
+  /** Since when nobody is known to have used the pool. */
+  let unusedSince = beginning?.isWaiting ? beginning.at : null;
 
-  const begin = (start: Seconds, resetsAt: Seconds | null, taken: Reading[]): Open => ({ start, resetsAt, end: null, from: { at: start, used: 0 }, readings: taken });
   const end = (at: Seconds): void => {
-    if (present !== null) periods.push({ ...present, end: at });
+    if (present === null) return;
+    periods.push({ ...present, end: at });
+    endedReset = present.resetsAt;
     present = null;
   };
   /** Ends the present period when its reset has come, and begins the next with it. */
@@ -40,46 +58,58 @@ export function periodsOf(readings: readonly Reading[], length: Seconds, now: Se
     const reset = present?.resetsAt ?? null;
     if (reset === null || time < reset) return;
     end(reset);
-    present = begin(reset, null, []);
+    present = begin(reset);
+  };
+  /** Begins a week that the provider counts from its first use. That request is in the interval that the week began in, or in the one before it when the reset is named a little late. */
+  const beginLate = (reading: Reading, since: Seconds): Open => {
+    const start = reading.resetsAt! - length;
+    const near = Math.max(since, intervalAt(start) - INTERVAL);
+    return begin(start, [reading], reading.resetsAt, { at: Math.max(since, Math.min(intervalAt(start), firstWork(near) ?? Infinity)), used: 0 });
   };
 
   for (const reading of readings) {
     if (reading.at > now) break;
+    if (beginning !== null && reading.at < beginning.at) continue;
     reach(reading.at);
     const { at, used, resetsAt } = reading;
     const open = present as Open | null;
 
     if (open === null) {
-      if (resetsAt === null) notBegun = reading;
-      else if (resetsAt <= at) present = begin(resetsAt, null, []);
+      if (resetsAt === null) {
+        notBegun = reading;
+        unusedSince ??= at;
+      } else if (resetsAt <= at) {
+        // The first reading there is, of a period that is over.
+        if (unusedSince === null) present = begin(resetsAt);
+      }
       // A pool that Broam saw before its week began has been measured from the start. Any other begins with its first reading.
-      else if (notBegun === null) present = { ...begin(resetsAt - length, resetsAt, [reading]), from: { at, used } };
-      else present = begin(resetsAt - length, resetsAt, [reading]);
+      else if (unusedSince === null) present = begin(resetsAt - length, [reading], resetsAt, { at, used });
+      else present = beginLate(reading, periods.at(-1)?.end ?? beginning?.at ?? unusedSince);
       continue;
     }
 
     const last = open.readings.at(-1);
+    const hasFallen = last !== undefined && used < last.used - 1;
     if (resetsAt === null) {
-      if (open.resetsAt === null) present = null;
-      else if (last !== undefined && used < last.used - 1) end(at);
-      else {
+      if (open.resetsAt !== null && !hasFallen) {
         open.readings.push(reading);
         continue;
       }
+      if (open.resetsAt === null) present = null;
+      else end(at);
       notBegun = reading;
+      unusedSince = at;
       continue;
     }
 
-    const ended = periods.at(-1)?.resetsAt ?? null;
-    const isStale = at < open.start || resetsAt <= at || resetsAt - open.start < INTERVAL || (open.resetsAt !== null && same(resetsAt, ended) && !same(open.resetsAt, ended));
+    const isStale = at < open.start || resetsAt <= at || resetsAt - open.start < INTERVAL || (open.resetsAt !== null && same(resetsAt, endedReset) && !same(open.resetsAt, endedReset));
     if (isStale) continue;
 
-    if (last !== undefined && used < last.used - 1) {
+    if (hasFallen) {
       end(at);
-      present = begin(at, resetsAt, [reading]);
-    } else if (resetsAt - length - open.start >= INTERVAL && open.readings.every((earlier) => earlier.used === 0)) {
-      // Nobody has used it since the reset, so the provider's week began later.
-      present = begin(resetsAt - length, resetsAt, [reading]);
+      present = begin(at, [reading], resetsAt);
+    } else if (resetsAt - length - open.start >= INTERVAL && isUnused(open, resetsAt - length, firstWork)) {
+      present = beginLate(reading, periods.at(-1)?.end ?? beginning?.at ?? open.start);
     } else {
       open.resetsAt = resetsAt;
       open.readings.push(reading);
@@ -87,4 +117,10 @@ export function periodsOf(readings: readonly Reading[], length: Seconds, now: Se
   }
   reach(now);
   return { periods: present === null ? periods : [...periods, present], notBegun: present === null ? notBegun : null };
+}
+
+/** Whether nothing was used in a period before a time: no reading above zero, and no measured work but that of the first request, which began the week. */
+function isUnused(open: Open, until: Seconds, firstWork: FirstWork): boolean {
+  const work = firstWork(open.from.at);
+  return open.readings.every(({ used }) => used === 0) && (work === null || work >= intervalAt(until) - INTERVAL);
 }

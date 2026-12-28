@@ -1992,6 +1992,7 @@ components:
         - workspaces
         - thread-groups
         - unjoined
+        - accounts-left-out
         - held-threads
         - ready
         - workflows
@@ -2106,6 +2107,20 @@ components:
           description: The overrides of the present periods, the newest first.
           items:
             $ref: '#/components/schemas/Override'
+        accounts-left-out:
+          type: array
+          description: The providers of which Xolotl has more accounts than the one that Broam measures, with how many of the others were used in the present week. What went through those counts in no figure here. Empty when there are none.
+          items:
+            type: object
+            required:
+              - provider
+              - accounts
+            properties:
+              provider:
+                $ref: '#/components/schemas/ProviderRef'
+              accounts:
+                type: integer
+                minimum: 1
         operators:
           type: array
           description: The use of each person's threads.
@@ -2347,6 +2362,8 @@ components:
               state: used
               pools:
                 - {pool: {id: claude/7d, provider: claude, name: Claude}, used: 1, until: '2027-03-10T09:00:00Z'}
+          accounts-left-out:
+            - {provider: {id: codex, name: Codex}, accounts: 1}
           operators:
             - {operator: ana, used: [{pool: claude/7d, used: 44}]}
             - {operator: ben, used: [{pool: claude/7d, used: 21.9}]}

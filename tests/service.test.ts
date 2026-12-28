@@ -187,9 +187,72 @@ suite("Broam with stand-ins for Xolotl, Kiroshi and T3 Code", () => {
     for (const { token } of [first, lost]) assert.equal((await trial(token)).status, 401);
     assert.equal((await read()).workspaces.length, 1);
 
-    // The new session is in use: what the server has since is there.
+    // The new session is in effect: what the server has since is there.
     box.setThread({ id: "t9", project: "later", ranAt: clock.now });
     await until(async () => (await read()).workspaces[0]!.projects.some(({ id }) => id === "later"));
+  });
+
+  test("a second join with another key changes nothing until its token is used, also for another server", async () => {
+    const other = await new T3CodeStandIn("other-box").start();
+    const withKey = (key: string): Record<string, unknown> => ({ "client-keys": [{ sha256: sha256(key), "coding-agents": ["codex"] }] });
+    try {
+      const first = await join_(box);
+      work(MONDAY + 5 * HOUR);
+      await broam.look();
+      const seen = async (): Promise<{ readonly without: number; readonly unjoined: readonly string[]; readonly clients: readonly string[] }> => {
+        const page = await read();
+        return { without: page.workspaces.find(({ id }) => id === box.id)!["without-thread"].find(({ pool }) => pool === "claude/7d")?.used ?? 0, unjoined: page.unjoined.map((one) => one["client-id"]), clients: page.workspaces.find(({ id }) => id === box.id)!["client-ids"] };
+      };
+      const before = await seen();
+      assert.ok(before.without > 3);
+      assert.deepEqual([before.unjoined, before.clients], [["agents/laptop"], ["agents/build-box"]]);
+
+      const second = await join_(box, withKey("xol_other"));
+      assert.deepEqual(await seen(), before);
+      assert.equal((await ask("/v1/workspaces", joining(other))).status, 409, "the key of the token that still works");
+      assert.equal((await ask("/v1/workspaces", joining(other, withKey("xol_other")))).status, 409, "the key that waits with the new token");
+      assert.equal((await trial(first.token)).status, 200);
+
+      clock.now += MINUTE;
+      assert.equal((await trial(second.token)).status, 200);
+      assert.deepEqual(await seen(), { ...before, clients: ["agents/other"] }, "what was used with the first key stays where it was");
+      assert.equal((await ask("/v1/workspaces", joining(other))).status, 200, "the first key is free now");
+      assert.deepEqual(await seen(), { ...before, clients: ["agents/other"] });
+    } finally {
+      await other.stop();
+    }
+  });
+
+  test("two new tokens that are used at once leave the server of the later one followed, and only that", async () => {
+    const [first, second, third] = [await new T3CodeStandIn("build-box", box.id).start(), await new T3CodeStandIn("build-box", box.id).start(), await new T3CodeStandIn("build-box", box.id).start()];
+    try {
+      await join_(first);
+      await until(() => first.connected > 0);
+      const tokens = [(await join_(second)).token, (await join_(third)).token];
+      const answers = await Promise.all(tokens.map((token) => trial(token)));
+      assert.deepEqual(answers.map(({ status }) => status), [200, 200]);
+      third.setThread({ id: "t1", project: "newest", ranAt: clock.now });
+      await until(async () => (await read()).workspaces[0]!.projects.some(({ id }) => id === "newest"));
+      assert.equal((await read()).workspaces[0]!.address, third.url);
+      await until(() => first.connected === 0 && second.connected === 0);
+      await broam.stop();
+      await until(() => third.connected === 0);
+      broam = await start();
+    } finally {
+      await Promise.all([first.stop(), second.stop(), third.stop()]);
+    }
+  });
+
+  test("the accounts that are left out are named", async () => {
+    await join_(box);
+    work(MONDAY + HOUR);
+    xolotl.log.push({ at: MONDAY + 60, account: "claude-2", session: "z", price: 500 });
+    xolotl.reads.push({ at: MONDAY + 60, account: "claude-2", provider: "claude", windows: [{ name: "7d", used: 90, resetsAt: MONDAY + WEEK, length: WEEK }] });
+    xolotl.reads.sort((one, other) => one.at - other.at);
+    await broam.look();
+    const page = await read();
+    assert.deepEqual(page["accounts-left-out"], [{ provider: { id: "claude", name: "Claude" }, accounts: 1 }]);
+    assert.equal(page.division.pools[0]!.used, 1);
   });
 
   test("a refused join says why, and changes nothing", async () => {
@@ -237,12 +300,13 @@ suite("Broam with stand-ins for Xolotl, Kiroshi and T3 Code", () => {
   test("Antigravity's limits come from the workspaces, and are asked for again", async () => {
     box.limits = { readAt: MONDAY, windows: [{ id: "gemini-weekly", minutes: 7 * 24 * 60, used: 15, resetsAt: MONDAY + 3 * DAY }, { id: "3p-weekly", minutes: 7 * 24 * 60, used: 0 }] };
     await join_(box);
-    await until(async () => (await read()).division.pools.length === 2);
+    await until(async () => (await broam.look(), (await read()).division.pools.length === 2));
     const [others, gemini] = (await read()).division.pools;
     assert.deepEqual([gemini!.name, gemini!.used, gemini!["before-measuring"], gemini!["resets-at"]], ["Gemini", 15, 15, "2027-03-04T09:00:00Z"]);
     assert.deepEqual([others!.name, others!.used, others!["began-at"], others!["even-pace"], others!.forecast], ["Antigravity, other models", 0, null, null, null]);
+    const asked = box.limitsAsked;
     await broam.look();
-    assert.equal(box.limitsAsked, 1);
+    assert.equal(box.limitsAsked, asked + 1);
   });
 
   test("a server that stops answering is named with the time, and its work goes on being measured", async () => {

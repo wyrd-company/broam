@@ -8,6 +8,8 @@ const INTERVAL = 300;
 /** A request as Xolotl logs it. */
 export interface Logged {
   readonly at: number;
+  /** The subscription account that it went through. Without one, the provider's only one. */
+  readonly account?: string;
   readonly client?: string | null;
   readonly session?: string | null;
   readonly provider?: string;
@@ -21,6 +23,7 @@ export interface Logged {
 export interface Read {
   readonly at: number;
   readonly provider: string;
+  readonly account?: string;
   readonly windows: readonly { readonly name: string; readonly used: number; readonly resetsAt: number | null; readonly length: number | null }[];
   readonly heldResets?: readonly { readonly expiresAt: number | null; readonly count: number }[];
 }
@@ -81,18 +84,19 @@ export class XolotlStandIn {
   }
 
   #accounts(before: number, isLatest: boolean): unknown[] {
-    return ["claude", "codex"].flatMap((provider) => {
-      const last = this.reads.findLast((read) => read.provider === provider && read.at < before);
+    const nameOf = ({ provider, account = `${provider}-1` }: Read): string => account;
+    return [...new Set(this.reads.filter(({ provider }) => ["claude", "codex"].includes(provider)).map(nameOf))].sort().flatMap((account) => {
+      const last = this.reads.findLast((read) => nameOf(read) === account && read.at < before);
       if (last === undefined) return [];
       // Each window as it was last read, which a later read without it does not change.
-      const names = new Set(this.reads.slice(-50).concat(last).flatMap((read) => (read.provider === provider ? read.windows.map(({ name }) => name) : [])));
+      const names = new Set(this.reads.slice(-50).concat(last).flatMap((read) => (nameOf(read) === account ? read.windows.map(({ name }) => name) : [])));
       const windows = [...names].flatMap((name) => {
-        const read = this.reads.findLast((one) => one.provider === provider && one.at < before && one.windows.some((window) => window.name === name));
+        const read = this.reads.findLast((one) => nameOf(one) === account && one.at < before && one.windows.some((window) => window.name === name));
         const window = read?.windows.find((one) => one.name === name);
         return window === undefined ? [] : [{ name, used_percent: window.used, resets_at: window.resetsAt, window_secs: window.length, fetched_at: read!.at }];
       });
       const heldResets = last.heldResets?.map(({ expiresAt, count }) => ({ expires_at: expiresAt, count })) ?? null;
-      return [{ account_id: `${provider}-1`, provider, windows, ...(isLatest ? { held_resets: heldResets } : {}) }];
+      return [{ account_id: account, provider: last.provider, windows, ...(isLatest ? { held_resets: heldResets } : {}) }];
     });
   }
 
@@ -102,13 +106,13 @@ export class XolotlStandIn {
     const intervals = [];
     const log = Map.groupBy(this.log.filter(({ at }) => at >= from && at < through), ({ at }) => Math.floor(at / INTERVAL) * INTERVAL);
     for (let start = from; start < through; start += INTERVAL) {
-      const groups = Map.groupBy(log.get(start) ?? [], ({ client = "agents/box", session = "s", provider = "claude", model = "claude-opus-5-6" }) => JSON.stringify([client, session, provider, model]));
+      const groups = Map.groupBy(log.get(start) ?? [], ({ client = "agents/box", session = "s", provider = "claude", model = "claude-opus-5-6", account = /googleapis/u.test(provider) ? null : `${provider}-1` }) => JSON.stringify([client, session, provider, model, account]));
       const usage = [...groups].map(([group, rows]) => {
-        const [client_id, session_key, provider, model] = JSON.parse(group) as (string | null)[];
+        const [client_id, session_key, provider, model, account_id] = JSON.parse(group) as (string | null)[];
         const priced = rows.filter(({ price }) => price !== null);
         const unpriced = rows.length - priced.length;
         return {
-          client_id, session_key, provider, model, account_id: `${provider}-1`,
+          client_id, session_key, provider, model, account_id,
           requests: rows.length,
           input_tokens: rows.reduce((sum, { tokens = 1000 }) => sum + tokens, 0),
           output_tokens: 0, cached_tokens: 0, cache_write_tokens: null,

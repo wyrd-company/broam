@@ -66,6 +66,11 @@ export class T3CodeStandIn {
     return this;
   }
 
+  /** How many clients are connected. */
+  get connected(): number {
+    return this.#sockets.clients.size;
+  }
+
   /** Stops answering. `start` brings it back at the same address. */
   async stop(): Promise<void> {
     this.#following.length = 0;

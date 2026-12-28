@@ -22,7 +22,7 @@ suite("a T3 Code server", () => {
     server.projects.set("shop", "Shop");
     server.threads.set("t1", { id: "t1", project: "shop", title: "Address form", group: { id: "g-checkout", name: "Checkout" }, ranAt: AT, conversations: [{ driver: "claudeAgent", id: "conversation-1" }, { driver: "codex", id: "conversation-2" }, { driver: "cursor", id: "conversation-3" }] });
     const session = (await pair(server.url, server.pairingCode())) ?? assert.fail("the code was refused");
-    store.join({ id: server.id, name: server.name, address: server.url, joinedAt: AT, clients: ["agents/box"] }, "digest", session);
+    store.join({ workspace: server.id, name: server.name, address: server.url, clients: ["agents/box"], token: "digest", session }, AT);
     client = new T3Code(store, server.id, server.url);
     void client.follow(({ projects = [], threads = [], limits = [] }: Followed) => {
       for (const project of projects) seen.projects.set(project.id, project);

@@ -1,15 +1,15 @@
 import { drawsOn, type Corrections } from "./limits.ts";
-import { periodsOf, type Period } from "./periods.ts";
-import { endOf, MINUTE, type Interval, type Limit, type Promotion, type Reading, type Seconds, type Usage } from "./types.ts";
+import { periodsOf, type Beginning, type FirstWork, type Period } from "./periods.ts";
+import { INTERVAL, intervalFrom, MINUTE, type Limit, type Promotion, type Reading, type Seconds, type UsageIn } from "./types.ts";
 
-/** What one session did with one model in one interval, and what that is of the pool. */
+/** What one session did with one model in one interval, and what that is of the pool. Several of one session can be added up. */
 export interface Charge {
-  /** The interval, by its start. */
+  /** The interval, by its start. When several are added up, the last of them. */
   readonly interval: Seconds;
   readonly client: string | null;
   readonly session: string | null;
   readonly model: string | null;
-  /** Tokens at list price, in US dollars. */
+  /** Tokens at list price, in US dollars. Where nothing in the period had a price, it is tokens. */
   readonly work: number;
   /** Percent of the pool's period. */
   readonly percent: number;
@@ -24,14 +24,14 @@ export interface MeasuredPeriod {
   /** The time that `charges` and `outside` are about: from when Broam measured the period until the end of its last interval. */
   readonly from: Seconds;
   readonly to: Seconds;
-  /** What the provider's reading was at `to`, or what is carried forward from measured work. */
+  /** What the provider's reading was at `to`, or what is carried forward from measured work. Of a period that is over, its last reading. */
   readonly divided: number;
   /** What was used before Broam measured the period. */
   readonly before: number;
   /** What measured work does not explain. `null` while nothing is known about how much one percent takes. */
   readonly outside: number | null;
   readonly charges: readonly Charge[];
-  /** The work behind one percent as it was at `to`, in US dollars. `null` until the first five points of rise. */
+  /** The work behind one percent as it was at `to`, in US dollars. `null` until the first five points of rise, and where nothing had a price. */
   readonly workPerPercent: number | null;
 }
 
@@ -48,7 +48,46 @@ export interface PoolState {
   /** What the pool rose since the last interval, and is not divided yet. */
   readonly notDivided: number;
   readonly present: MeasuredPeriod | null;
-  readonly past: readonly MeasuredPeriod[];
+}
+
+/** What the work so far has shown about how much one percent takes, for the next period to go on from. */
+export interface Learned {
+  /** Since when it has been so. */
+  readonly since: Seconds;
+  /** The work behind one percent in each of the last fifty points of rise, five at a time. */
+  readonly stretches: readonly number[];
+  /** The latest stretches, as long as each says that one percent takes less by more than a quarter. */
+  readonly low: readonly Stretch[];
+}
+
+/** Five points of rise: when they began and ended, and what one percent of them took. */
+export interface Stretch {
+  readonly since: Seconds;
+  readonly to: Seconds;
+  readonly figure: number;
+}
+
+/** A period that is over. Once a reading has confirmed the next, nothing changes it any more. */
+export interface EndedPeriod {
+  readonly period: MeasuredPeriod;
+  readonly isConfirmed: boolean;
+  /** What the next period is worked out from. */
+  readonly next: Beginning;
+  readonly learned: Learned | null;
+}
+
+export interface Recorded {
+  /** Where the last settled period left off, or `null` for a pool with none. */
+  readonly beginning: Beginning | null;
+  readonly learned: Learned | null;
+  /** The pool's readings since the beginning, in the order in which they were taken. */
+  readonly readings: readonly Reading[];
+  /** What the provider's models did since the beginning, in the order of the intervals. */
+  readonly usage: readonly UsageIn[];
+  /** The end of the last closed interval. */
+  readonly through: Seconds;
+  /** What a person recorded of the pool. */
+  readonly promotions?: readonly Promotion[];
 }
 
 /** How far a pool has to rise before the work behind the rise says how much one percent takes. */
@@ -60,12 +99,6 @@ const LOWERED_AFTER = 3;
 /** After how long without a reading use is carried forward. */
 export const READING_LOST = 10 * MINUTE;
 
-const sum = (values: Iterable<number>): number => {
-  let total = 0;
-  for (const value of values) total += value;
-  return total;
-};
-
 function median(values: readonly number[]): number {
   const sorted = values.toSorted((one, other) => one - other);
   const middle = sorted.length / 2;
@@ -74,55 +107,42 @@ function median(values: readonly number[]): number {
 
 type Work = Omit<Charge, "percent">;
 
-/** The intervals that belong to a period: those that began in it since it is measured. */
-const intervalsOf = (period: Period, intervals: readonly Interval[]): readonly Interval[] =>
-  intervals.filter(({ start }) => start >= period.from.at && (period.end === null || start < period.end));
-
-/** The work behind each use of a pool in some intervals. A model without a price counts at the average price of its provider's other tokens there. */
-function workOf(intervals: readonly Interval[], limit: Limit, draws: (usage: Usage) => boolean): Work[] {
+/** The work behind each use of a pool in a period. A model without a price counts at the average price of its provider's other tokens there. Where none has a price, every token counts the same, because only the proportions matter. */
+function workIn(period: Period, usage: readonly UsageIn[], draws: (usage: UsageIn) => boolean): { readonly work: readonly Work[]; readonly isPriced: boolean } {
   let price = 0;
   let pricedTokens = 0;
-  const own: { readonly interval: Seconds; readonly usage: Usage }[] = [];
-  for (const { start: interval, usage: all } of intervals) {
-    for (const usage of all) {
-      if (usage.provider !== limit.provider) continue;
-      price += usage.price;
-      pricedTokens += usage.tokens - usage.unpricedTokens;
-      if (draws(usage)) own.push({ interval, usage });
-    }
+  const own: UsageIn[] = [];
+  for (const one of usage) {
+    if (one.interval < period.from.at) continue;
+    if (period.end !== null && one.interval >= period.end) break;
+    price += one.price;
+    pricedTokens += one.tokens - one.unpricedTokens;
+    if (draws(one)) own.push(one);
   }
-  const average = pricedTokens === 0 ? 0 : price / pricedTokens;
+  const isPriced = price > 0 && pricedTokens > 0;
+  const average = isPriced ? price / pricedTokens : 1;
   const work: Work[] = [];
-  for (const { interval, usage } of own) {
-    const amount = usage.price + usage.unpricedTokens * average;
-    if (amount > 0) work.push({ interval, client: usage.client, session: usage.session, model: usage.model, work: amount });
+  for (const { interval, client, session, model, price: priced, unpricedTokens } of own) {
+    const amount = priced + unpricedTokens * average;
+    if (amount > 0) work.push({ interval, client, session, model, work: amount });
   }
-  return work;
+  return { work, isPriced: isPriced || work.length === 0 };
 }
 
 /** The latest of the readings that were taken by a time. */
 const readingBy = (readings: readonly Reading[], at: Seconds): Reading | undefined => readings.findLast((reading) => reading.at <= at);
 
-/** Five points of rise: when they began and ended, and what one percent of them took. */
-interface Stretch {
-  readonly since: Seconds;
-  readonly to: Seconds;
-  readonly figure: number;
-}
-/** What one percent takes, for the work since a time and until the next of these. */
-interface Rate {
-  readonly since: Seconds;
+interface Rate extends Learned {
   readonly stretches: number[];
-  /** The latest stretches, as long as each says that one percent takes less by more than a quarter. */
   readonly low: Stretch[];
 }
-const figureOf = ({ stretches }: Rate): number => median(stretches.slice(-LEARNED_FROM));
+const figureOf = ({ stretches }: Pick<Learned, "stretches">): number => median(stretches.slice(-LEARNED_FROM));
 
 /** Takes one more stretch. It adds to the present figure, or shows that the provider changed the allowance. */
 function take(rates: Rate[], stretch: Stretch, promotions: readonly Promotion[]): void {
   const rate = rates.at(-1);
   if (rate === undefined) {
-    rates.push({ since: -Infinity, stretches: [stretch.figure], low: [] });
+    rates.push({ since: stretch.since, stretches: [stretch.figure], low: [] });
     return;
   }
   const figure = figureOf(rate);
@@ -136,46 +156,51 @@ function take(rates: Rate[], stretch: Stretch, promotions: readonly Promotion[])
   } else if (rate.low.push(stretch) === LOWERED_AFTER) rates.push({ since: rate.low[0]!.since, stretches: rate.low.map((one) => one.figure), low: [] });
 }
 
-/** Learns from one more period what one percent takes, by the work behind each five points of rise, and where the provider changed it. */
-function learn(rates: Rate[], period: Period, intervals: readonly Interval[], work: readonly Work[], promotions: readonly Promotion[]): void {
-  const inInterval = new Map<Seconds, number>();
-  for (const { interval, work: amount } of work) inInterval.set(interval, (inInterval.get(interval) ?? 0) + amount);
+/** Learns from a period what one percent takes, by the work behind each five points of rise, and where the provider changed it. */
+function learn(rates: Rate[], { from, end, readings }: Period, through: Seconds, work: readonly Work[], promotions: readonly Promotion[]): void {
   let done = 0;
-  let from = { at: period.from.at, used: period.from.used, done };
-  for (const interval of intervals) {
-    done += inInterval.get(interval.start) ?? 0;
-    const rise = (readingBy(period.readings, endOf(interval))?.used ?? from.used) - from.used;
+  let before = { at: from.at, used: from.used, done };
+  let used = from.used;
+  let nextWork = 0;
+  let nextReading = 0;
+  for (let interval = intervalFrom(from.at); interval < (end ?? through); interval += INTERVAL) {
+    for (; nextWork < work.length && work[nextWork]!.interval <= interval; nextWork++) done += work[nextWork]!.work;
+    for (; nextReading < readings.length && readings[nextReading]!.at <= interval + INTERVAL; nextReading++) used = readings[nextReading]!.used;
+    const rise = used - before.used;
     if (rise < STRETCH) continue;
-    // A stretch without any work was used outside, and says nothing about what one percent takes.
-    if (done > from.done) {
-      const stretch = { since: from.at, to: endOf(interval), figure: (done - from.done) / rise };
-      for (let count = Math.floor(rise / STRETCH); count > 0; count--) take(rates, stretch, promotions);
-    }
-    from = { at: endOf(interval), used: from.used + rise, done };
+    const isWorked = done > before.done;
+    const stretch = { since: before.at, to: interval + INTERVAL, figure: (done - before.done) / rise };
+    for (let count = Math.floor(rise / STRETCH); isWorked && count > 0; count--) take(rates, stretch, promotions);
+    // A stretch without any work was used outside. It says nothing about what one percent takes, and stands between those before and after it.
+    const rate = rates.at(-1);
+    if (!isWorked && rate !== undefined) rate.low.length = 0;
+    before = { at: interval + INTERVAL, used, done };
   }
 }
 
 /** Divides what a pool rose in a period between the sessions that worked in it. */
-function divide(period: Period, intervals: readonly Interval[], work: readonly Work[], rates: readonly Rate[], length: Seconds, now: Seconds): Pick<PoolState, "used" | "estimated" | "notDivided"> & { readonly measured: MeasuredPeriod } {
-  const at = period.end ?? now;
-  const to = intervals.length === 0 ? period.from.at : endOf(intervals.at(-1)!);
+function divide(period: Period, work: readonly Work[], rates: readonly Rate[], length: Seconds, through: Seconds, now: Seconds): Pick<PoolState, "used" | "estimated" | "notDivided"> & { readonly measured: MeasuredPeriod } {
+  const to = Math.max(period.from.at, period.end === null ? through : intervalFrom(period.end));
   const figures = rates.map((rate) => ({ since: rate.since, figure: figureOf(rate) }));
   /** What some work is of the pool, by what one percent took when it was done. Until that is known, only the proportions are right. */
-  const explained = ({ interval, work: amount }: Work): number => amount / (figures.findLast(({ since }) => since <= interval)?.figure ?? 1);
+  const explained = ({ interval, work: amount }: Work): number => amount / ((figures.findLast(({ since }) => since <= interval) ?? figures[0])?.figure ?? 1);
 
   const last = period.readings.at(-1);
-  const estimated = last === undefined || at - last.at > READING_LOST;
+  // The total of a period that is over stays at its last reading.
+  const estimated = period.end === null && (last === undefined || now - last.at > READING_LOST);
   const since = last ?? period.from;
   let used: number | null = last?.used ?? (work.length === 0 ? period.from.used : null);
-  let divided = Math.min(readingBy(period.readings, to)?.used ?? period.from.used, used ?? Infinity);
+  let divided = period.end === null ? Math.min(readingBy(period.readings, to)?.used ?? period.from.used, used ?? Infinity) : (used ?? 0);
   if (estimated && figures.length > 0) {
-    used = Math.min(100, since.used + sum(work.filter(({ interval }) => interval >= since.at).map(explained)));
-    divided = used;
+    let carried = since.used;
+    for (const one of work) if (one.interval >= since.at) carried += explained(one);
+    used = divided = Math.min(100, carried);
   }
 
   const before = Math.min(period.from.used, divided);
   const rise = divided - before;
-  const explainedRise = sum(work.map(explained));
+  let explainedRise = 0;
+  for (const one of work) explainedRise += explained(one);
   let outside: number | null = 0;
   if (work.length === 0) outside = rise;
   else if (figures.length === 0) outside = null;
@@ -198,40 +223,70 @@ function divide(period: Period, intervals: readonly Interval[], work: readonly W
   return { measured, used, estimated, notDivided: used === null ? 0 : used - divided };
 }
 
-export interface Recorded {
-  /** The pool's readings, in the order in which they were taken. */
-  readonly readings: readonly Reading[];
-  /** All closed intervals, in their order. */
-  readonly intervals: readonly Interval[];
-  /** What a person recorded of the pool. */
-  readonly promotions?: readonly Promotion[];
-}
-
-/** Works out everything about a pool from what was recorded, as it stands at a time. The same record gives the same answer, however it came in. */
-export function measure(limit: Limit & { readonly length: Seconds }, limits: readonly Limit[], corrections: Corrections, recorded: Recorded, now: Seconds): PoolState {
-  const { periods, notBegun } = periodsOf(recorded.readings, limit.length, now);
+/** Works out a pool from where its last settled period left off, as it stands at a time: the periods that ended since, and its state. The same record gives the same answer, however it came in. */
+export function measure(limit: Limit & { readonly length: Seconds }, limits: readonly Limit[], corrections: Corrections, recorded: Recorded, now: Seconds): { readonly ended: readonly EndedPeriod[]; readonly state: PoolState } {
+  const { usage, through, promotions = [] } = recorded;
   const known = new Map<string | null, boolean>();
-  const draws = ({ model }: Usage): boolean => known.getOrInsertComputed(model, () => drawsOn(limit, model, limits, corrections));
-  const rates: Rate[] = [];
-  // Each period is divided by what was known when it ended, so a period that is over never changes.
-  const results = periods.map((period) => {
-    const intervals = intervalsOf(period, recorded.intervals);
-    const work = workOf(intervals, limit, draws);
-    learn(rates, period, intervals, work, recorded.promotions ?? []);
-    return divide(period, intervals, work, rates, limit.length, now);
-  });
-  const common = {
-    readAt: readingBy(recorded.readings, now)?.at ?? null,
-    past: results.filter(({ measured }) => measured.end !== null).map(({ measured }) => measured),
-  };
+  const draws = ({ model }: UsageIn): boolean => known.getOrInsertComputed(model, () => drawsOn(limit, model, limits, corrections));
+  const { periods, notBegun } = periodsOf(recorded.beginning, recorded.readings, limit.length, now, firstWorkOf(usage, draws));
 
-  const latest = results.at(-1);
+  const rates: Rate[] = recorded.learned === null ? [] : [{ since: recorded.learned.since, stretches: [...recorded.learned.stretches], low: [...recorded.learned.low] }];
+  const ended: EndedPeriod[] = [];
+  let latest: ReturnType<typeof divide> | undefined;
+  for (const [index, period] of periods.entries()) {
+    const { work, isPriced } = workIn(period, usage, draws);
+    // Work that is counted in tokens teaches nothing about work in dollars, and is not explained by what is known of that.
+    if (isPriced) learn(rates, period, through, work, promotions);
+    latest = divide(period, work, isPriced ? rates : [], limit.length, through, now);
+    if (period.end === null) continue;
+    const following = periods[index + 1];
+    ended.push({
+      period: latest.measured,
+      isConfirmed: following === undefined ? notBegun !== null : following.resetsAt !== null,
+      next: { at: period.end, isWaiting: following === undefined, endedReset: latest.measured.resetsAt },
+      learned: learnedOf(rates.at(-1)),
+    });
+  }
+
+  const readAt = readingBy(recorded.readings, now)?.at ?? null;
   if (latest === undefined || latest.measured.end !== null) {
-    if (notBegun === null) return { ...common, status: "unread", used: null, estimated: false, notDivided: 0, present: null };
-    return { ...common, status: "not-begun", used: notBegun.used, estimated: false, notDivided: 0, present: null };
+    const status = notBegun === null ? "unread" : "not-begun";
+    return { ended, state: { status, used: notBegun?.used ?? null, estimated: false, readAt, notDivided: 0, present: null } };
   }
   const { measured, ...rest } = latest;
   // The reset has passed, no reading has named the next, and nothing was used since.
-  if (periods.at(-1)?.resetsAt === null && measured.charges.length === 0) return { ...common, ...rest, status: "not-begun", notDivided: 0, present: null };
-  return { ...common, ...rest, status: "begun", present: measured };
+  if (periods.at(-1)?.resetsAt === null && measured.charges.length === 0) return { ended, state: { status: "not-begun", ...rest, readAt, notDivided: 0, present: null } };
+  return { ended, state: { status: "begun", ...rest, readAt, present: measured } };
+}
+
+const learnedOf = (rate: Rate | undefined): Learned | null => (rate === undefined ? null : { since: rate.since, stretches: rate.stretches.slice(-LEARNED_FROM), low: [...rate.low] });
+
+function firstWorkOf(usage: readonly UsageIn[], draws: (usage: UsageIn) => boolean): FirstWork {
+  let worked: Seconds[] | undefined;
+  return (since) => {
+    worked ??= [...new Set(usage.filter((one) => (one.price > 0 || one.unpricedTokens > 0) && draws(one)).map(({ interval }) => interval))];
+    let from = 0;
+    for (let to = worked.length; from < to; ) {
+      const middle = (from + to) >>> 1;
+      if (worked[middle]! < since) from = middle + 1;
+      else to = middle;
+    }
+    return worked[from] ?? null;
+  };
+}
+
+/** Adds up the charges of each session with each model. */
+export function summed(charges: readonly Charge[]): Charge[] {
+  const sums = new Map<string, { -readonly [Key in keyof Charge]: Charge[Key] }>();
+  for (const charge of charges) {
+    const key = `${charge.client}\n${charge.session}\n${charge.model}`;
+    const sum = sums.get(key);
+    if (sum === undefined) sums.set(key, { ...charge });
+    else {
+      sum.interval = Math.max(sum.interval, charge.interval);
+      sum.work += charge.work;
+      sum.percent += charge.percent;
+    }
+  }
+  return [...sums.values()];
 }

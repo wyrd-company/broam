@@ -1,0 +1,51 @@
+import assert from "node:assert/strict";
+
+import type { MeasuredPeriod, PoolState } from "../src/pools/measure.ts";
+import { Pools } from "../src/pools/pools.ts";
+import { INTERVAL, type Limit, type Seconds } from "../src/pools/types.ts";
+import { Xolotl, type AccountReadings } from "../src/sources/xolotl.ts";
+import { Store } from "../src/store/store.ts";
+import { XolotlStandIn } from "./stand-ins/xolotl.ts";
+import type { Told } from "./told.ts";
+
+export interface Running {
+  readonly pools: Pools;
+  readonly store: Store;
+  readonly look: () => Promise<void>;
+}
+export function running(xolotl: XolotlStandIn | Pick<Xolotl, "accounts" | "intervals">, now: () => Seconds, store = new Store(null)): Running {
+  const source = xolotl instanceof XolotlStandIn ? new Xolotl(xolotl.url, async () => xolotl.key) : xolotl;
+  const pools = new Pools(store, source, [], () => "unassigned", now);
+  return { store, pools, look: async () => (await pools.read(), pools.pass()) };
+}
+export const stateOf = ({ pools }: Running, id = "claude/7d"): PoolState => pools.latest.pools.find((pool) => pool.id === id)?.state ?? assert.fail(`${id} is not there`);
+export const charged = ({ charges }: MeasuredPeriod): number => charges.reduce((sum, { percent }) => sum + percent, 0);
+export const total = (period: MeasuredPeriod): number => period.before + (period.outside ?? 0) + charged(period);
+export const close = (actual: number, expected: number, within = 0.001): void => assert.ok(Math.abs(actual - expected) <= within, `${actual} is not within ${within} of ${expected}`);
+
+/** The latest of some readings that was taken by a time. */
+function latestBy(readings: Told["readings"], at: Seconds): Told["readings"][number] | undefined {
+  let from = 0;
+  for (let to = readings.length; from < to; ) {
+    const middle = (from + to) >>> 1;
+    if (readings[middle]!.at <= at) from = middle + 1;
+    else to = middle;
+  }
+  return readings[from - 1];
+}
+
+/** Gives what was told as Xolotl would, without a network. */
+export const asXolotl = (stories: ReadonlyMap<Limit, Told>, now: () => Seconds): Pick<Xolotl, "accounts" | "intervals"> => {
+  const accounts = (at: Seconds): AccountReadings[] => [
+    { provider: "claude", account: "claude-1", readings: [...stories].flatMap(([limit, { readings }]) => { const last = latestBy(readings, at); return last === undefined ? [] : [{ ...limit, ...last }]; }) },
+  ];
+  const { intervals } = [...stories.values()][0]!;
+  return {
+    accounts: async () => accounts(now()).map((one) => ({ ...one, heldResets: null })),
+    intervals: async (since) => {
+      const from = Math.max(0, (since - intervals[0]!.start) / INTERVAL);
+      const closed = intervals.slice(from, from + 288).filter(({ start }) => start + INTERVAL <= now());
+      return { next: closed.length === 0 ? since : closed.at(-1)!.start + INTERVAL, intervals: closed.map((interval) => ({ interval, accounts: accounts(interval.start + INTERVAL) })) };
+    },
+  };
+};

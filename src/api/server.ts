@@ -59,7 +59,7 @@ export function api({ workspaces, kiroshi, actions, failed }: Parts): Hono {
 
   app.post("/v1/turns", async (context) => {
     const token = /^Bearer (\S+)$/iu.exec(context.req.header("authorization") ?? "")?.[1];
-    if (token === undefined || (await workspaces.authenticate(token)) === null) return failure(context, 401, "unknown-token", "Broam does not know this token. Run broam-hook setup again.");
+    if (token === undefined || workspaces.authenticate(token) === null) return failure(context, 401, "unknown-token", "Broam does not know this token. Run broam-hook setup again.");
     const request = turnRequest.safeParse(await bodyOf(context));
     if (!request.success) return failure(context, 400, "invalid-request", firstProblem(request.error));
     // Nothing is blocked until a person has set a limit, and nobody can set one yet.

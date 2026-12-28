@@ -18,6 +18,7 @@ const IntervalPage = z.object({
           client_id: z.string().nullable(),
           session_key: z.string().nullable(),
           provider: z.string(),
+          account_id: z.string().nullable(),
           model: z.string().nullable(),
           requests: z.int(),
           input_tokens: z.int(),
@@ -49,12 +50,19 @@ export class XolotlError extends Error {
   }
 }
 
+/** One subscription account, with what its provider said of its limits. */
 export interface AccountReadings {
-  readonly readings: readonly LimitReading[];
-  readonly heldResets: readonly Omit<HeldReset, "provider">[] | null;
   readonly provider: KnownProvider;
-  /** How many accounts of this provider Xolotl has. Broam measures the first. */
-  readonly accounts: number;
+  readonly account: string;
+  readonly readings: readonly LimitReading[];
+}
+export interface AccountNow extends AccountReadings {
+  readonly heldResets: readonly Omit<HeldReset, "provider">[] | null;
+}
+export interface IntervalRead {
+  readonly interval: Interval;
+  /** Every account that Xolotl had when the interval ended, with its readings then. */
+  readonly accounts: readonly AccountReadings[];
 }
 
 /** What Broam asks of Xolotl. */
@@ -68,23 +76,19 @@ export class Xolotl {
     this.#readKey = readKey;
   }
 
-  /** The closed intervals from a time on, each with the readings at its end, and where to go on. */
-  async intervals(since: Seconds): Promise<{ readonly next: Seconds; readonly intervals: readonly { readonly interval: Interval; readonly readings: readonly LimitReading[] }[] }> {
+  /** The closed intervals from a time on, and where to go on. */
+  async intervals(since: Seconds): Promise<{ readonly next: Seconds; readonly intervals: readonly IntervalRead[] }> {
     const { next_since: next, intervals } = await this.#ask(`/admin/usage/intervals?since=${since}`, IntervalPage);
     return {
       next,
-      intervals: intervals.map(({ starts_at: start, usage, accounts }) => ({ interval: { start, usage: usage.map(usageOf) }, readings: PROVIDERS.flatMap((provider) => readingsOf(provider, accounts)) })),
+      intervals: intervals.map(({ starts_at: start, usage, accounts }) => ({ interval: { start, usage: usage.map(usageOf) }, accounts: accounts.flatMap(accountOf) })),
     };
   }
 
-  /** The latest readings of each provider's account, with the resets that it holds. */
-  async accounts(): Promise<readonly AccountReadings[]> {
+  /** The latest readings of each account, with the resets that it holds. */
+  async accounts(): Promise<readonly AccountNow[]> {
     const accounts = await this.#ask("/admin/usage/accounts", Accounts);
-    return PROVIDERS.flatMap((provider) => {
-      const own = accounts.filter((account) => account.provider === provider);
-      if (own.length === 0) return [];
-      return [{ provider, accounts: own.length, readings: readingsOf(provider, own), heldResets: own[0]!.held_resets?.map(({ expires_at: expiresAt, count }) => ({ expiresAt, count })) ?? null }];
-    });
+    return accounts.flatMap((account) => accountOf(account).map((own) => ({ ...own, heldResets: account.held_resets?.map(({ expires_at: expiresAt, count }) => ({ expiresAt, count })) ?? null })));
   }
 
   /** What Xolotl calls the client key with a SHA-256, or `null` when it has none. */
@@ -129,10 +133,11 @@ export class Xolotl {
   }
 }
 
-/** Each provider subscription is one account, so the first is the one whose limits are the pools. */
-function readingsOf(provider: KnownProvider, accounts: readonly z.infer<typeof Account>[]): LimitReading[] {
-  const windows = accounts.find((account) => account.provider === provider)?.windows ?? [];
-  return windows.map((window) => ({ provider, window: window.name, length: window.window_secs, at: window.fetched_at, used: window.used_percent, resetsAt: window.resets_at }));
+/** An account of a provider whose limits Broam reads from Xolotl. */
+function accountOf({ account_id: account, provider: name, windows }: z.infer<typeof Account>): AccountReadings[] {
+  const provider = PROVIDERS.find((one) => one === name);
+  if (provider === undefined) return [];
+  return [{ provider, account, readings: (windows ?? []).map((window) => ({ provider, window: window.name, length: window.window_secs, at: window.fetched_at, used: window.used_percent, resetsAt: window.resets_at })) }];
 }
 
 function usageOf(row: z.infer<typeof IntervalPage>["intervals"][number]["usage"][number]): Usage {
@@ -140,6 +145,7 @@ function usageOf(row: z.infer<typeof IntervalPage>["intervals"][number]["usage"]
   const tokens = row.input_tokens + row.output_tokens;
   const counted = row.priced_requests + row.unpriced_requests;
   return {
+    account: row.account_id,
     client: row.client_id,
     session: row.session_key,
     provider,
