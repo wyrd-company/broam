@@ -262,7 +262,9 @@ export class T3CodeStandIn {
   /** What the list says of a thread's runs. A run that failed on a limit stays the latest while others wait behind it. */
   #latest(runs: readonly StandInRun[]): Record<string, unknown> {
     const last = latestExecuted(runs);
-    const latest = last?.failure?.class === "usage_limit" ? last : runs.findLast(({ isHeld }) => !isHeld);
+    // One that was taken out of the queue is not shown while the run before it is still in progress.
+    const isOutlived = ({ status, startedAt, endedAt }: StandInRun): boolean => status === "cancelled" && startedAt === null && endedAt !== null && last !== undefined && (last.endedAt ?? Infinity) >= endedAt;
+    const latest = last?.failure?.class === "usage_limit" ? last : runs.findLast((run) => !run.isHeld && !isOutlived(run));
     const time = (at: number | null | undefined): string | null => (at == null ? null : new Date(at).toISOString());
     return {
       latestRunId: latest?.id ?? null, latestRunRequestedAt: time(latest?.askedAt), latestRunStartedAt: time(latest?.startedAt), latestRunCompletedAt: time(latest?.endedAt),
