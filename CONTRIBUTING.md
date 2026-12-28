@@ -23,6 +23,14 @@ Design documents are in `docs/`, one YAML file each. A change that contradicts o
 
 The interfaces and the configuration are defined in `docs/specifications/`, in OpenAPI and JSON Schema. The types in `src/interface/` are generated from them. After you change a definition, run `task generate` and commit what it writes.
 
+## Running it
+
+```sh
+node src/main.ts serve --config ./config.yml
+```
+
+`docs/user/examples/config-minimal.yml` has what Broam needs, and `node src/main.ts --help` every option.
+
 ## Checking a change
 
 ```sh

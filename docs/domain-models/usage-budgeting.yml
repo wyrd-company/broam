@@ -25,7 +25,7 @@ aggregates:
       - name: Reading Lost
         description: No reading has succeeded for ten minutes. Used is carried forward from measured work and marked as estimated.
       - name: Allowance Changed
-        description: The work that one percent buys moved by more than a quarter. The forecast follows from here, and the period's earlier charges keep their own rate.
+        description: The work that one percent buys rose by more than a quarter, or fell by as much and stayed there. The forecast follows from here, and the period's earlier charges keep their own rate.
       - name: Reset Held
         description: The provider reports a reset waiting to be claimed.
   - name: Budget
