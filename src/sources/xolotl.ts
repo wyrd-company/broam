@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
 
-import type { Provider } from "../interface/http-api.generated.ts";
+import type { KnownProvider } from "../interface/http-api.generated.ts";
 import type { Interval, Seconds, Usage } from "../pools/types.ts";
 import type { HeldReset, LimitReading } from "../store/store.ts";
 import { below, whyNoAnswer } from "./reach.ts";
@@ -35,7 +35,7 @@ const Accounts = z.array(Account.extend({ held_resets: z.array(z.object({ expire
 const KeyLookup = z.object({ client_id: z.string().nullable() });
 const Failure = z.object({ error: z.object({ message: z.string() }) });
 
-const PROVIDERS = ["claude", "codex"] as const satisfies readonly Provider[];
+const PROVIDERS = ["claude", "codex"] as const satisfies readonly KnownProvider[];
 /** The host of the API that Antigravity's requests go to, through Xolotl's forward proxy. */
 const ANTIGRAVITY_HOST = /(^|[.-])cloudcode-pa\.googleapis\.com$/u;
 
@@ -52,7 +52,7 @@ export class XolotlError extends Error {
 export interface AccountReadings {
   readonly readings: readonly LimitReading[];
   readonly heldResets: readonly Omit<HeldReset, "provider">[] | null;
-  readonly provider: Provider;
+  readonly provider: KnownProvider;
   /** How many accounts of this provider Xolotl has. Broam measures the first. */
   readonly accounts: number;
 }
@@ -130,7 +130,7 @@ export class Xolotl {
 }
 
 /** Each provider subscription is one account, so the first is the one whose limits are the pools. */
-function readingsOf(provider: Provider, accounts: readonly z.infer<typeof Account>[]): LimitReading[] {
+function readingsOf(provider: KnownProvider, accounts: readonly z.infer<typeof Account>[]): LimitReading[] {
   const windows = accounts.find((account) => account.provider === provider)?.windows ?? [];
   return windows.map((window) => ({ provider, window: window.name, length: window.window_secs, at: window.fetched_at, used: window.used_percent, resetsAt: window.resets_at }));
 }

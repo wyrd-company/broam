@@ -1,5 +1,5 @@
 import type { ServiceConfiguration } from "../interface/configuration.generated.ts";
-import type { Provider } from "../interface/http-api.generated.ts";
+import type { KnownProvider } from "../interface/http-api.generated.ts";
 import { DAY, HOUR, WEEK, type Limit } from "./types.ts";
 
 export type Corrections = NonNullable<ServiceConfiguration["pools"]>;
@@ -40,7 +40,7 @@ export function drawsOn(limit: Limit, model: string | null, limits: readonly Lim
 /** Whether a short limit is for the same models as a weekly one, or for all of its provider's. */
 export const isShortOf = (short: Limit, weekly: Limit): boolean => short.provider === weekly.provider && [null, familyOf(weekly)].includes(familyOf(short));
 
-const PROVIDERS: Record<Provider, string> = { claude: "Claude", codex: "Codex", antigravity: "Antigravity" };
+const PROVIDERS: Record<KnownProvider, string> = { claude: "Claude", codex: "Codex", antigravity: "Antigravity" };
 const capitalized = (word: string): string => word.charAt(0).toUpperCase() + word.slice(1);
 
 /** What a page calls the limits of one family, such as "Claude", "Claude Fable" or "Gemini". */

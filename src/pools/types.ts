@@ -1,4 +1,4 @@
-import type { PoolId, Provider } from "../interface/http-api.generated.ts";
+import type { KnownProvider, PoolId } from "../interface/http-api.generated.ts";
 
 /** A time in Unix seconds. */
 export type Seconds = number;
@@ -57,7 +57,7 @@ export interface Promotion {
 
 /** A provider's limit as the provider names it, before anything was read from it. */
 export interface Limit {
-  readonly provider: Provider;
+  readonly provider: KnownProvider;
   /** The provider's name for its usage window, such as `7d-fable`. */
   readonly window: string;
   /** `null` when the provider does not say. */

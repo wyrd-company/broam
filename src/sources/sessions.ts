@@ -1,11 +1,11 @@
 import { createHash } from "node:crypto";
 
-import type { CodingAgent, Provider } from "../interface/http-api.generated.ts";
+import type { CodingAgent, KnownProvider } from "../interface/http-api.generated.ts";
 
 /** What Xolotl calls the place where it found a conversation's ID. */
 const SOURCES: Record<CodingAgent, string> = { "claude-code": "claude-code", codex: "codex", antigravity: "cloud-code" };
 /** T3 Code's drivers for the coding agents whose use Broam measures. */
-export const DRIVERS: Readonly<Record<string, { readonly agent: CodingAgent; readonly provider: Provider }>> = {
+export const DRIVERS: Readonly<Record<string, { readonly agent: CodingAgent; readonly provider: KnownProvider }>> = {
   claudeAgent: { agent: "claude-code", provider: "claude" },
   codex: { agent: "codex", provider: "codex" },
   antigravity: { agent: "antigravity", provider: "antigravity" },
