@@ -236,7 +236,7 @@ export class Pools {
       if (found.ended.length > 0 && this.#settle(own, work("kept", through).ended, changes(id))) found = work("all", now);
       const { present } = found.state;
       const state: PoolState = present === null ? found.state : { ...found.state, present: { ...present, charges: summed(present.charges, changes(id)) } };
-      const firstReadAt = this.#store.settledUntil(own).beginning === null ? (this.#store.readingsOf(own)[0]?.at ?? null) : null;
+      const firstReadAt = this.#store.settledUntil(own).beginning === null ? this.#store.firstReadingAt(own) : null;
       if (kindOf(limit) !== "weekly" || present === null || !isFirstDay(present)) return { id, limit, state, latest: null, previous: null, firstReadAt };
       const last = found.ended.at(-1)?.period;
       const previous = last === undefined ? (this.#store.periodsOf(own, 1)[0] ?? null) : { ...last, charges: summed(last.charges, changes(id)) };

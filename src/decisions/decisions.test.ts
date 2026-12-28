@@ -99,8 +99,8 @@ suite("what blocks a start or a turn", () => {
   test("the reserve is kept from everybody, and nothing passes the provider's own limit", () => {
     const outside = (used: number): Standing => standing(week, [poolOf(CLAUDE, { by: { billing: 1 }, used })]);
     assert.deepEqual(says(outside(89.9), asked("billing")), []);
-    assert.deepEqual(says(outside(90), asked("billing")), [["reserve", "Claude's week is down to its reserve, 10%"]]);
-    assert.deepEqual(says(outside(97), asked("billing")), [["reserve", "Claude's week is down to its reserve, 10%"]]);
+    assert.deepEqual(says(outside(90), asked("billing")), [["reserve", "Claude is down to its reserve, 10%"]]);
+    assert.deepEqual(says(outside(97), asked("billing")), [["reserve", "Claude is down to its reserve, 10%"]]);
     assert.deepEqual(says(outside(100), asked("billing")), [["provider-limit", "Claude's own limit is reached"], ["reserve", "Claude's reserve of 10% is used up"]]);
     const without = done(withShare(week, { kind: "reserve" }, null, 0));
     assert.deepEqual(says(standing(without, [poolOf(CLAUDE, { used: 99 })]), asked("billing")), []);
@@ -156,7 +156,7 @@ suite("what blocks a start or a turn", () => {
 
   test("a limit for one family of models is named with the models", () => {
     const stands = standing(week, [poolOf(OTHERS, { by: { billing: 15 }, used: 90 })]);
-    assert.deepEqual(says(stands, asked("billing", { provider: "antigravity", model: "gpt-6.2-sol" })), [["reserve", "Antigravity's week for other models is down to its reserve, 10%"], ["budget", "Billing has used its 15% of Antigravity's week for other models"]]);
+    assert.deepEqual(says(stands, asked("billing", { provider: "antigravity", model: "gpt-6.2-sol" })), [["reserve", "Antigravity for other models is down to its reserve, 10%"], ["budget", "Billing has used its 15% of Antigravity's week for other models"]]);
   });
 });
 

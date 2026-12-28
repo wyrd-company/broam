@@ -204,6 +204,18 @@ suite("dividing the week, as a person and an agent do it", () => {
     assert.deepEqual(await broam.change("budget.add", { budget: wanted }, add), first);
   });
 
+  test("a provider that comes later is new, and divided like the others from its first reading", async () => {
+    await broam.thread("one");
+    await broam.work(MONDAY + DAY, { one: 0.25 });
+    await broam.change("budget.add", { budget: budget("Storefront", 40, { covers: [shop()], exceptions: [{ pool: CLAUDE, share: 30 }] }) });
+    broam.clock.now += HOUR;
+    broam.xolotl.reads.push({ at: broam.clock.now - MINUTE, provider: "codex", windows: [{ name: "7d", used: 3, resetsAt: broam.clock.now + 2 * DAY, length: WEEK }] });
+    await broam.work(broam.clock.now + 2 * INTERVAL, { one: 0.25 });
+    const { pools, budgets: [storefront] } = await division();
+    assert.deepEqual(pools.map((pool) => [pool.id, pool["is-new"]]), [[CLAUDE, false], ["codex/7d", true]]);
+    assert.deepEqual(storefront!.pools.map(({ share, differs, own }) => [share, differs, own.state]), [[30, true, "open"], [40, false, "open"]]);
+  });
+
   test("a new week begins from zero, and its first day is forecast by what each budget did in the week before", async () => {
     await broam.thread("one");
     await broam.thread("two", { project: "docs" });

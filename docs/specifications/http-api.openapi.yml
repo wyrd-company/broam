@@ -1870,7 +1870,7 @@ components:
             | `not-held` | There is no held run to go on with |
             | `no-room` | Something blocks the thread on the other provider too, by now |
             | `no-price` | The thread has no requests yet, so an answer could not be turned into a percentage |
-            | `cannot-undo` | The time is over, something newer changed the same thing, or it is a kind of change that cannot be put back |
+            | `cannot-undo` | The time is over, something newer changed the same thing or took what it would need, or it is a kind of change that cannot be put back |
         message:
           type: string
           description: The same in words for a person.

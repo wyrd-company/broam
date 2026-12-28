@@ -28,10 +28,10 @@ export interface Decision {
 const NEARLY_FULL = 95;
 
 const tenth = (percent: number): string => `${Math.round(percent * 10) / 10}%`;
-/** Something of a pool as a sentence names it, such as "Claude's week" or "Antigravity's week for other models". */
-function its(limit: Limit, what: string): string {
+/** A pool as a sentence names it, or something of it, such as "Claude", "Claude's week" or "Antigravity's week for other models". */
+function its(limit: Limit, what = ""): string {
   const [name, rest] = nameOf(limit).split(", ");
-  return `${name}'s ${what}${rest === undefined ? "" : ` for ${rest}`}`;
+  return `${name}${what === "" ? "" : `'s ${what}`}${rest === undefined ? "" : ` for ${rest}`}`;
 }
 /** What a page calls a work type, such as "Dependency updates". */
 export const typeName = (type: WorkType): string => `${type.charAt(0).toUpperCase()}${type.slice(1)}`.replaceAll("-", " ");
@@ -53,7 +53,7 @@ function blockersOn(pool: On, { division }: Standing, budget: BudgetId, isReserv
   }
   if (isFull) add("provider-limit", `${its(limit, "own limit")} is reached`);
   // Without a reserve, only the provider's own limit is left to stop anything.
-  if (reserve > 0 && isDownToReserve(pool)) add("reserve", left === 0 ? `${its(limit, `reserve of ${tenth(reserve)}`)} is used up` : `${its(limit, "week")} is down to its reserve, ${tenth(reserve)}`);
+  if (reserve > 0 && isDownToReserve(pool)) add("reserve", left === 0 ? `${its(limit, `reserve of ${tenth(reserve)}`)} is used up` : `${its(limit)} is down to its reserve, ${tenth(reserve)}`);
   const slice = pool.slices.get(budget)!;
   if (!isReserved && isUsedUp(slice)) add("budget", usedAll(budgetName(division, budget), slice.share, limit, epicsOf(division, budget).length === 0 ? "" : " beside its epics"));
   return found;

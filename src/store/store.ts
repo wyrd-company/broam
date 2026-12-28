@@ -408,6 +408,11 @@ export class Store {
     return this.#all("SELECT at, used, resets_at AS resetsAt FROM reading WHERE provider = ? AND account = ? AND window = ? AND at >= ? AND kept >= ? ORDER BY at", provider, account, window, since, which === "kept" ? 1 : 0) as unknown as Reading[];
   }
 
+  /** When a pool was read for the first time, by the readings that are kept. */
+  firstReadingAt({ provider, account, window }: Pool): Seconds | null {
+    return this.#get("SELECT min(at) AS at FROM reading WHERE provider = ? AND account = ? AND window = ?", provider, account, window)!["at"] as number | null;
+  }
+
   /** Puts these in the place of all that a provider had. */
   setHeldResets(provider: Limit["provider"], resets: readonly Omit<HeldReset, "provider">[]): void {
     this.transaction(() => {
