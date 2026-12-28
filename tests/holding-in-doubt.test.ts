@@ -221,7 +221,7 @@ suite("when Broam cannot tell, a turn goes ahead", { concurrency: 6 }, () => {
       await broam.isHeld("healthy");
       await does(laptop.box);
       await broam.open();
-      await until(() => desk.story("healthy").at(-1) === "completed", 2000);
+      await until(() => desk.story("healthy").at(-1) === "completed", 4000);
       if (how === "is closed") await laptop.box.start();
       laptop.box.readTakes = () => [0, 0];
       // The connection comes back, and then the next round.

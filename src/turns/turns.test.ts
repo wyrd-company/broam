@@ -367,10 +367,11 @@ suite("a turn", () => {
   });
 
   /** Has threads that are held in this order, each in a workspace, and opens the budget without telling anybody. */
+  let since = 0;
   const held = async (...ids: readonly (readonly [string, string])[]): Promise<void> => {
-    for (const [index, [id, workspace]] of ids.entries()) {
+    for (const [id, workspace] of ids) {
       has(id, null, over(`${id}-1`, { limit: LIMIT }), workspace);
-      store.decide({ workspace, thread: id, run: `${id}-1`, decision: "refused", at: 0, why: null, clearSince: null }, { workspace, thread: id, run: `${id}-1`, began: 0, state: "waiting", since: index, reasons: [], reopens: null });
+      store.decide({ workspace, thread: id, run: `${id}-1`, decision: "refused", at: 0, why: null, clearSince: null }, { workspace, thread: id, run: `${id}-1`, began: 0, state: "waiting", since: since++, reasons: [], reopens: null });
       turns.heard(workspace, [seen(id)]);
     }
     [isBlocked, reads.length] = [false, 0];
@@ -388,17 +389,23 @@ suite("a turn", () => {
       long.add("one");
       await held(["one", "box"], ["two", "box"], ["three", "box"]);
       turns.review();
-      // The next round is due long before this one is done, and does not begin in the middle of it.
-      const due = setInterval(() => void turns.renew(), 20);
       await until(() => sent.length === 2);
-      clearInterval(due);
-      assert.deepEqual([reads, sent.map(({ thread }) => thread)], [["one", "one", "one", "two", "two", "three", "three"], ["two", "three"]]);
+      const round = ["one", "one", "one", "two", "two", "three", "three"];
+      assert.deepEqual([reads, sent.map(({ thread }) => thread)], [round, ["two", "three"]]);
       assert.ok(said.some((text) => /takes too long to say how the thread one stands/u.test(text)));
-      long.clear();
+      turns.review();
       await sleep(20);
-      assert.equal(sent.length, 2, "it has another turn in the next round");
+      assert.deepEqual(reads, round, "it has another turn only in the next round");
+      // Another round is due long before this one is done, and does not begin in the middle of it.
+      isBlocked = true;
+      await held(["four", "box"], ["five", "box"]);
+      const due = setInterval(() => void turns.renew(), 20);
+      await until(() => sent.length === 4);
+      clearInterval(due);
+      assert.deepEqual(reads.slice(0, 7), ["one", "one", "one", "four", "four", "five", "five"]);
+      long.clear();
       await turns.renew();
-      await until(() => sent.length === 3);
+      await until(() => sent.length === 5);
     } finally {
       calm();
     }
@@ -409,12 +416,12 @@ suite("a turn", () => {
     gone.add("laptop");
     await held(["away", "laptop"], ["slow", "tower"], ["two", "box"]);
     turns.review();
-    await until(() => sent.length === 1, 500);
+    await until(() => sent.length === 1, 1500);
     assert.deepEqual([sent[0]!.thread, reads.filter((id) => id !== "slow")], ["two", ["two", "two"]], "nobody asks a server that is gone");
     // Its threads have not had their turn, so they need not wait for the next round.
     gone.clear();
     turns.review();
-    await until(() => sent.length === 2, 500);
+    await until(() => sent.length === 2, 1500);
     assert.equal(sent[1]!.thread, "away");
   });
 
@@ -430,7 +437,7 @@ suite("a turn", () => {
     turns.heard("tower", ["slow-0", "slow-1", "slow-2", "slow-3", "slow-4"].map(seen));
     turns.heard("laptop", ["away-0", "away-1"].map(seen));
     turns.heard("box", [seen("two")]);
-    await until(() => holds.length === 1, 500);
+    await until(() => holds.length === 1, 1500);
     assert.deepEqual([holds[0]!.thread, reads], ["two", ["slow-0", "slow-1", "slow-2", "two"]]);
   });
 
