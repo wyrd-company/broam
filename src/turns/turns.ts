@@ -465,8 +465,10 @@ export class Turns {
     await this.#holds.send();
   }
 
+  /** Forgets what is old, and looks once more at what nobody reports. It is called every minute. */
   forget(): void {
     this.#parts.store.forget(this.#parts.now() - KEPT);
+    this.#goingOn.lookAgain();
   }
 
   /** Puts the conversation of a blocked and idle Codex thread on hold, because Codex can begin a turn without its hook. */
@@ -517,11 +519,12 @@ export class Turns {
     if (became !== "held") leave(BUSY_FOR);
   }
 
-  /** The threads that are held, in the order in which that began. */
+  /** The threads that are held, in the order in which that began: what they stopped at waits for the budget, or only their queue does. */
   held(): HeldThread[] {
     return this.#parts.store.waits().flatMap((after) => {
       const seen = this.#seen.get(keyOf(after.workspace, after.thread));
-      const isHeld = seen !== undefined && !seen.isGone && seen.active === null && seen.latest?.id === after.run && seen.latest.isOver && after.state !== "sent";
+      if (seen === undefined || seen.isGone || seen.active !== null || !seen.latest?.isOver) return [];
+      const isHeld = after.state === "passed" ? this.#goingOn.isQueueBlocked(seen.latest.id) : after.state !== "sent" && seen.latest.id === after.run;
       return isHeld ? [{ seen, after }] : [];
     });
   }

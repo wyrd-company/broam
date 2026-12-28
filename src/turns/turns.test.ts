@@ -326,8 +326,16 @@ suite("a turn", () => {
     await renewed;
     await sleep(50);
     assert.deepEqual(sent, []);
-
+    // Broam falls behind meanwhile, and cannot tell whether something does.
     isBlocked = false;
+    reads.length = 0;
+    await turns.renew();
+    await until(() => reads.length > 0);
+    isCurrent = false;
+    await sleep(50);
+    assert.deepEqual(sent, []);
+
+    isCurrent = true;
     await turns.renew();
     await until(() => sent.length > 0);
     assert.deepEqual(sent.map(({ command, continues }) => [command, continues]), [["broam:resume:1", "1"]]);
@@ -493,6 +501,56 @@ suite("a turn", () => {
     await turns.renew();
     await until(() => released.length === 1);
     assert.deepEqual([decision("1"), released, store.wait("box", "one")], ["refused", ["broam:queue:2"], null]);
+  });
+
+  test("that followed a held one has its queue follow only when nothing blocks the thread right then", async () => {
+    has("one", run("1"));
+    await ask();
+    await sleep(2);
+    has("one", null, over("2", { continues: "1" }));
+    threads.set("one", { ...threads.get("one")!, isQueueHeld: true });
+    turns.heard("box", [seen("one")], true);
+    await until(() => turns.held().length === 1);
+    assert.deepEqual([store.wait("box", "one")?.state, released], ["passed", []]);
+    // It is blocked again, or nobody can tell any more, while Broam reads the thread.
+    reading.takes = 30;
+    const [close, fallBehind] = [() => (isBlocked = true), () => (isCurrent = false)];
+    for (const happens of [close, fallBehind]) {
+      [isBlocked, isCurrent, reads.length] = [false, true, 0];
+      await turns.renew();
+      await until(() => reads.length > 0);
+      happens();
+      await sleep(50);
+      assert.deepEqual([released, turns.held().length], [[], 1]);
+    }
+    [isCurrent, isBlocked] = [true, true];
+    turns.review();
+    // It does not wait for the next round.
+    isBlocked = false;
+    turns.review();
+    await until(() => store.wait("box", "one") === null);
+    assert.deepEqual([released, turns.held()], [["broam:queue:2"], []]);
+  });
+
+  test("that failed after a held one leaves the queue to a person, and nothing waits any more once that is empty", async () => {
+    has("one", run("1"));
+    await ask();
+    isBlocked = false;
+    await sleep(2);
+    has("one", null, over("2", { isFailed: true, hasWorked: true }));
+    threads.set("one", { ...threads.get("one")!, isQueueHeld: true });
+    turns.heard("box", [seen("one")]);
+    await sleep(20);
+    turns.forget();
+    await turns.renew();
+    await sleep(20);
+    assert.equal(store.wait("box", "one")?.state, "passed");
+    // T3 Code does not say that a person took the last message out.
+    threads.set("one", { ...threads.get("one")!, isQueueHeld: false });
+    turns.forget();
+    await turns.renew();
+    await until(() => store.wait("box", "one") === null);
+    assert.deepEqual([released, sent], [[], []]);
   });
 
   test("that is refused after another keeps its thread waiting since the first", async () => {

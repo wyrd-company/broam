@@ -165,6 +165,34 @@ suite("when Broam cannot tell, a turn goes ahead", { concurrency: 6 }, () => {
     assert.deepEqual([...desk.commands.keys()], [`broam:message:${tried}`]);
   }));
 
+  for (const agent of GATED) {
+    test(`the queue of a thread of ${agent} waits for the budget as well, when T3 Code started again and resumed the thread by itself`, Holding.with(async (broam, desk) => {
+      const { holds } = broam.serving.xolotl;
+      await broam.close();
+      desk.open("queue", agent);
+      const held = desk.send("queue");
+      const queued = desk.send("queue");
+      await desk.over("queue", held);
+      await broam.isHeld("queue");
+      await broam.serving.halt();
+      holds.age(16_000);
+      desk.restart("queue");
+      assert.equal((await desk.over("queue", desk.resumeItself("queue"))).status, "completed");
+      await broam.serving.restart();
+      // The budget is still closed. What waits for it is on the page.
+      await broam.isHeld("queue");
+      await sleep(1000);
+      assert.deepEqual([desk.dispatched, desk.run("queue", queued).status], [[], "queued"]);
+      await broam.serving.restart();
+      await broam.isHeld("queue");
+      assert.deepEqual(desk.dispatched, []);
+      await broam.open();
+      await until(() => desk.story("queue").join() === "refused,completed,completed");
+      assert.equal(desk.dispatched.length, 1);
+      await broam.isHeld("queue", false);
+    }));
+  }
+
   test("a turn that is let through in doubt while its conversation is still on hold is Broam's refusal, also without a record of it", Holding.with(async (broam, desk) => {
     const { box, xolotl } = broam.serving;
     await broam.close();
