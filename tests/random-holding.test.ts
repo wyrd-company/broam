@@ -3,7 +3,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { suite, test } from "node:test";
 
 import { Holding } from "./holding.ts";
-import type { Agent, Desk } from "./stand-ins/desk.ts";
+import { PROVIDER_FAILED, type Agent, type Desk } from "./stand-ins/desk.ts";
 import { latestExecuted } from "./stand-ins/t3code.ts";
 import { until } from "./until.ts";
 
@@ -40,17 +40,17 @@ async function play(random: Random, broam: Holding, desk: Desk): Promise<void> {
   for (const { id, agent } of threads) desk.open(id, agent);
   const isIdle = (id: string): boolean => desk.runs(id).every(({ status }) => status !== "running");
   const isLimited = (id: string): boolean => isIdle(id) && latestExecuted(desk.runs(id))?.failure?.class === "usage_limit";
-  /** Since when the budget is closed, as Broam has said, or `null`. What Broam sends to go on with a thread has to have been sent before. */
+  /** Since when the budget is closed, as Broam has said, or `null`. Whatever Broam sends has to have been sent before. */
   let closedAt: number | null = null;
   const take = box.onDispatch;
   box.onDispatch = (sent) => {
     // One can be on its way while it closes.
-    if (sent.type === "message.dispatch" && closedAt !== null && Date.now() - closedAt > 100) wrong.push(`${sent.commandId} came ${Date.now() - closedAt} ms after the budget closed`);
+    if (sent.commandId.startsWith("broam:") && closedAt !== null && Date.now() - closedAt > 100) wrong.push(`${sent.commandId} came ${Date.now() - closedAt} ms after the budget closed`);
     return take(sent);
   };
   const wrong: string[] = [];
   const calm = (): void => {
-    [holds.delay, holds.answersAfter, holds.behind, holds.recordsRefusals, box.delay, box.loses, serving.xolotl.isSilent] = [0, 0, 0, true, 0, null, false];
+    [holds.delay, holds.answersAfter, holds.recordsAfter, holds.behind, holds.recordsRefusals, box.delay, box.loses, serving.xolotl.isSilent] = [0, 0, 0, 0, true, 0, null, false];
   };
 
   const events: Record<string, (id: string, agent: Agent) => unknown> = {
@@ -64,17 +64,44 @@ async function play(random: Random, broam: Holding, desk: Desk): Promise<void> {
     },
     "a person sends a message": (id) => desk.send(id, { requests: Array.from({ length: one(1, 2, 3) }, () => one(5, 20, 60)), tool: one(0, 40, 200) }),
     "a person sends another": (id) => desk.send(id),
+    "a person sends two, of which the second waits": (id) => [desk.send(id), desk.send(id)],
+    "a person sends two, of which the second meets the provider's own limit": (id) => [desk.send(id), desk.send(id, { isLimited: true })],
+    // The first is refused, and Xolotl says so only when the second has met its provider.
+    "the budget closes and opens around the first of two": async (id) => {
+      await broam.close();
+      closedAt = Date.now();
+      if (!isIdle(id)) return;
+      holds.recordsAfter = one(600, 1200, 2500);
+      const first = desk.send(id);
+      desk.send(id, { isLimited: true });
+      await desk.over(id, first);
+      closedAt = null;
+      await broam.open();
+    },
     "a person sends one that meets the provider's own limit": (id) => desk.send(id, { isLimited: true }),
+    "a person sends one at which the provider fails": (id) => desk.send(id, { fails: true }),
+    "a person empties the queue": (id) => desk.empty(id),
     "a person presses Continue": (id) => isLimited(id) && desk.resume(id),
     "T3 Code resumes by itself": (id) => isLimited(id) && desk.resumeItself(id),
     "background work wakes it": (id, agent) => agent !== "codex" && desk.runs(id).length > 0 && isIdle(id) && desk.wake(id),
     "Xolotl is slow": () => (holds.delay = one(100, 400, 900, 2200)),
     "Xolotl answers late": () => (holds.answersAfter = one(100, 400, 900, 2200)),
     "Xolotl's clock is another": () => (holds.behind = one(-300, 300)),
+    "Xolotl reports what it refused late": () => (holds.recordsAfter = one(300, 1500, 6000)),
     "Xolotl records no refusal": () => (holds.recordsRefusals = false),
     "Xolotl does not answer": () => (serving.xolotl.isSilent = true),
     "Xolotl starts again": () => holds.age(16_000),
     "T3 Code starts again": (id) => isIdle(id) && desk.restart(id),
+    // A machine starts again: Broam is away for a while, and T3 Code goes on by itself with what waited. When Xolotl does not record what it refuses meanwhile, nothing says so once another run has followed.
+    "Broam is away while T3 Code starts again and resumes by itself": async () => {
+      holds.recordsRefusals = true;
+      await serving.halt();
+      holds.age(16_000);
+      const waiting = threads.filter((one) => isLimited(one.id));
+      for (const one of waiting) desk.restart(one.id);
+      await Promise.all(waiting.map((one) => desk.over(one.id, desk.resumeItself(one.id))));
+      await serving.restart();
+    },
     "T3 Code is slow": () => (box.delay = one(100, 700, 2300)),
     "what Broam sends is lost": () => (box.loses = one("message", "answer")),
     "all is well again": calm,
@@ -86,7 +113,7 @@ async function play(random: Random, broam: Holding, desk: Desk): Promise<void> {
       await serving.restart();
     },
   };
-  const often = ["the budget closes", "the budget opens", "a person sends a message", "a person sends another", "a person presses Continue", "T3 Code resumes by itself", "all is well again"];
+  const often = ["Broam is away while T3 Code starts again and resumes by itself", "a person sends two, of which the second waits", "a person sends two, of which the second meets the provider's own limit", "the budget closes and opens around the first of two", "the budget closes", "the budget opens", "a person sends a message", "a person sends another", "a person presses Continue", "T3 Code resumes by itself", "all is well again"];
   const names = [...Object.keys(events), ...often, ...often];
   const story: string[] = [];
   const began = Date.now();
@@ -105,7 +132,7 @@ async function play(random: Random, broam: Holding, desk: Desk): Promise<void> {
     for (const { id } of threads.filter((one) => isIdle(one.id))) {
       const waiting = desk.runs(id).filter(({ status }) => status === "queued");
       if (latestExecuted(desk.runs(id))?.failure?.message === PROVIDERS_OWN) desk.resume(id);
-      else if (waiting.length > 0 && waiting.every(({ heldBy }) => heldBy === PROVIDERS_OWN)) desk.resumeQueue(id);
+      else if (waiting.length > 0 && waiting.every(({ heldBy }) => heldBy === PROVIDERS_OWN || heldBy === PROVIDER_FAILED)) desk.resumeQueue(id);
     }
     return threads.every(({ id }) => isIdle(id) && desk.runs(id).every(({ status }) => status !== "queued") && !isLimited(id)) && holds.held.length === 0 && (await broam.held()).length === 0;
   };
@@ -118,7 +145,7 @@ async function play(random: Random, broam: Holding, desk: Desk): Promise<void> {
     assert.deepEqual(wrong, []);
     for (const { id } of threads) {
       const runs = desk.runs(id);
-      assert.deepEqual(runs.filter(({ hasWorked, status }) => hasWorked && status !== "completed"), [], `${id}: a turn that had begun was stopped`);
+      assert.deepEqual(runs.filter(({ hasWorked, status, failure }) => hasWorked && status !== "completed" && failure?.message !== PROVIDER_FAILED), [], `${id}: a turn that had begun was stopped`);
       for (const { id: run } of runs) {
         const after = runs.filter(({ continues, message, status }) => status === "completed" && (continues === run || message === `broam:message:${run}:message`));
         assert.ok(after.length <= 1, `${id}: it went on twice after ${run}`);
@@ -128,7 +155,11 @@ async function play(random: Random, broam: Holding, desk: Desk): Promise<void> {
       await serving.halt();
       const kept = serving.turns();
       const waits = kept.waits();
+      // What the provider itself refused is left to a person. One that Broam had on hold can meet the provider as the budget opens, and is tried once more.
+      const wasHeld = (id: string, run: string): boolean => kept.holdsOf(serving.box.id, id, 0).some((hold) => hold.run?.id === run);
+      const wentOn = threads.flatMap(({ id }) => desk.runs(id).filter(({ id: run, failure }) => failure?.message === PROVIDERS_OWN && ["resume", "message"].some((kind) => desk.commands.has(`broam:${kind}:${run}`)) && !wasHeld(id, run)).map(({ id: run }) => run));
       kept.close();
+      assert.deepEqual(wentOn, [], "Broam went on after what the provider refused");
       if (waits.length === 0) break;
       assert.ok(round < 3, `it is still remembered that these wait: ${waits.map(({ thread, state, run }) => `${thread} ${state} after ${run}`).join(", ")}`);
       await serving.restart();
