@@ -32,10 +32,11 @@ CREATE TABLE IF NOT EXISTS period_charge (
   client TEXT, workspace TEXT, thread TEXT, percent REAL NOT NULL, work REAL NOT NULL,
   FOREIGN KEY (provider, window, start) REFERENCES period ON DELETE CASCADE
 ) STRICT;
-CREATE TABLE IF NOT EXISTS workspace (
-  id TEXT PRIMARY KEY, name TEXT NOT NULL, address TEXT NOT NULL, held INTEGER NOT NULL, joined_at INTEGER NOT NULL,
-  -- Digests of the workspace's token, and T3 Code sessions. The next ones take the place of the present ones when the next token is first used.
-  token TEXT, session TEXT, next_token TEXT, next_session TEXT, next_address TEXT
+CREATE TABLE IF NOT EXISTS workspace (id TEXT PRIMARY KEY, name TEXT NOT NULL, held INTEGER NOT NULL, joined_at INTEGER NOT NULL) STRICT;
+-- Each time that a workspace joined, with the digest of its token and its T3 Code session. The first that is left is the one in use: the first use of a token deletes those before it.
+CREATE TABLE IF NOT EXISTS joining (
+  number INTEGER PRIMARY KEY AUTOINCREMENT, workspace TEXT NOT NULL REFERENCES workspace ON DELETE CASCADE,
+  token TEXT NOT NULL UNIQUE, session TEXT NOT NULL, address TEXT NOT NULL
 ) STRICT;
 CREATE TABLE IF NOT EXISTS client_key (client TEXT PRIMARY KEY, workspace TEXT NOT NULL REFERENCES workspace ON DELETE CASCADE) STRICT;
 CREATE TABLE IF NOT EXISTS project (workspace TEXT NOT NULL REFERENCES workspace ON DELETE CASCADE, id TEXT NOT NULL, name TEXT NOT NULL, PRIMARY KEY (workspace, id)) STRICT;
@@ -256,7 +257,7 @@ export class Store {
 
   workspaces(): Workspace[] {
     const clients = Map.groupBy(this.#all("SELECT * FROM client_key ORDER BY client"), ({ workspace }) => workspace as string);
-    return this.#all("SELECT * FROM workspace ORDER BY name, id").map(({ id, name, address, held, joined_at }) => ({
+    return this.#all("SELECT workspace.*, address FROM workspace JOIN joining ON number = (SELECT min(number) FROM joining WHERE workspace = workspace.id) ORDER BY name, id").map(({ id, name, address, held, joined_at }) => ({
       id: id as string,
       name: name as string,
       address: address as string,
@@ -266,46 +267,32 @@ export class Store {
     }));
   }
 
-  /**
-   * Has a workspace join with its client keys, a token and a T3 Code session. One that has joined before keeps what a
-   * person set for it, and its present token, session and address stay until the new token is first used.
-   */
-  join(workspace: Omit<Workspace, "held">, tokenDigest: string, session: string): void {
-    const { id, name, address, joinedAt, clients } = workspace;
+  /** Has a workspace join with its client keys, a token and a T3 Code session. One that has joined before keeps what a person set for it, and its token, session and address until the new token is first used. */
+  join({ id, name, address, joinedAt, clients }: Omit<Workspace, "held">, tokenDigest: string, session: string): void {
     this.transaction(() => {
-      this.#run(
-        `INSERT INTO workspace (id, name, address, held, joined_at, session, next_token) VALUES (?1, ?2, ?3, 1, ?4, ?5, ?6)
-         ON CONFLICT DO UPDATE SET name = ?2, next_token = ?6, next_session = ?5, next_address = ?3`,
-        id, name, address, joinedAt, session, tokenDigest,
-      );
+      this.#run("INSERT INTO workspace VALUES (?, ?, 1, ?) ON CONFLICT DO UPDATE SET name = excluded.name", id, name, joinedAt);
+      this.#run("INSERT INTO joining (workspace, token, session, address) VALUES (?, ?, ?, ?)", id, tokenDigest, session, address);
       this.#run("DELETE FROM client_key WHERE workspace = ?", id);
       for (const client of clients) this.#run("INSERT INTO client_key VALUES (?, ?)", client, id);
     });
   }
 
-  /** The workspace that a token belongs to. The first use of a new token ends the one before it and its session. */
+  /** The workspace that a token belongs to, and whether this is the first use of it that ended another token and its session. */
   workspaceOf(tokenDigest: string): { readonly id: string; readonly isNew: boolean } | null {
-    const row = this.#get("SELECT id, next_token = ?1 AS is_new FROM workspace WHERE token = ?1 OR next_token = ?1", tokenDigest);
-    if (row === undefined) return null;
-    const isNew = row["is_new"] === 1;
-    if (isNew) {
-      this.#run(
-        `UPDATE workspace SET token = next_token, session = coalesce(next_session, session), address = coalesce(next_address, address),
-           next_token = NULL, next_session = NULL, next_address = NULL WHERE id = ?`,
-        row["id"]!,
-      );
-    }
-    return { id: row["id"] as string, isNew };
+    const found = this.#get("SELECT workspace, number FROM joining WHERE token = ?", tokenDigest);
+    if (found === undefined) return null;
+    const id = found["workspace"] as string;
+    return { id, isNew: this.#run("DELETE FROM joining WHERE workspace = ? AND number < ?", id, found["number"]!) > 0 };
   }
 
-  /** The T3 Code session of a workspace, as its client wrote it. */
+  /** The T3 Code session of a workspace that is in use, as its client wrote it. */
   sessionOf(workspace: string): string | null {
-    return (this.#get("SELECT session FROM workspace WHERE id = ?", workspace)?.["session"] as string | null | undefined) ?? null;
+    return (this.#get("SELECT session FROM joining WHERE workspace = ? ORDER BY number LIMIT 1", workspace)?.["session"] as string | undefined) ?? null;
   }
 
   /** Puts a renewed session in the place of the one it was made from, and says whether that was still there. */
   renewSession(workspace: string, previous: string, renewed: string): boolean {
-    return this.#run("UPDATE workspace SET session = ? WHERE id = ? AND session = ?", renewed, workspace, previous) === 1;
+    return this.#run("UPDATE joining SET session = ? WHERE workspace = ? AND session = ?", renewed, workspace, previous) === 1;
   }
 
   saveProjects(projects: readonly Project[]): void {

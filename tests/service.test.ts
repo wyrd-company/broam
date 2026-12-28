@@ -163,15 +163,13 @@ suite("Broam with stand-ins for Xolotl, Kiroshi and T3 Code", () => {
   test("the same server joins again, and its hook goes on working when the answer is lost", async () => {
     const first = await join_(box);
     assert.deepEqual({ ...first, token: "" }, { "broam-version": "0.0.0", workspace: { id: box.id, name: "build-box" }, address: box.url, "client-keys": [{ sha256: sha256("xol_box"), "client-id": "agents/build-box" }], held: true, "limits-set": false, token: "" });
-    assert.equal((await trial(first.token)).status, 200);
 
     const lost = await join_(box);
     assert.equal((await trial(first.token)).status, 200, "nobody has used the second token");
     const third = await join_(box);
-    assert.equal((await trial(lost.token)).status, 401);
     assert.equal((await trial(first.token)).status, 200);
     assert.equal((await trial(third.token)).status, 200);
-    assert.equal((await trial(first.token)).status, 401);
+    for (const { token } of [first, lost]) assert.equal((await trial(token)).status, 401);
     assert.equal((await read()).workspaces.length, 1);
 
     // The new session is in use: what the server has since is there.

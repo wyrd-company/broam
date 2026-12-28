@@ -86,24 +86,21 @@ test("one process has the file, and only its own account can read it", () => {
 suite("workspaces", () => {
   const workspace = { id: "env-1", name: "build-box", address: "http://build-box:3773", joinedAt: START, clients: ["agents/box"] };
 
-  test("a new token takes the place of the old one when it is first used, and not before", () => {
+  test("a token goes on working until a newer one is used, however many answers were lost between them", () => {
     const store = new Store(null);
+    const at = (address: string): typeof workspace => ({ ...workspace, address });
     store.join(workspace, "digest-1", "session-1");
-    assert.deepEqual(store.workspaceOf("digest-1"), { id: "env-1", isNew: true });
-    assert.deepEqual(store.workspaceOf("digest-1"), { id: "env-1", isNew: false });
+    store.join(at("http://192.0.2.10:3773"), "digest-2", "session-2");
+    store.join(at("http://192.0.2.11:3773"), "digest-3", "session-3");
+    assert.deepEqual(store.workspaceOf("digest-1"), { id: "env-1", isNew: false }, "nobody had used it, and it is what the hook has");
+    assert.deepEqual([store.sessionOf("env-1"), store.workspaces()[0]!.address], ["session-1", "http://build-box:3773"]);
 
-    // The answer to the second join is lost, so its token is never used.
-    store.join({ ...workspace, name: "box", address: "http://192.0.2.10:3773" }, "digest-2", "session-2");
-    assert.deepEqual(store.workspaceOf("digest-1"), { id: "env-1", isNew: false });
-    assert.equal(store.sessionOf("env-1"), "session-1");
-    assert.equal(store.workspaces()[0]!.address, "http://build-box:3773");
-
-    store.join({ ...workspace, address: "http://192.0.2.10:3773" }, "digest-3", "session-3");
-    assert.equal(store.workspaceOf("digest-2"), null);
-    assert.deepEqual(store.workspaceOf("digest-3"), { id: "env-1", isNew: true });
-    assert.equal(store.sessionOf("env-1"), "session-3");
-    assert.equal(store.workspaces()[0]!.address, "http://192.0.2.10:3773");
+    assert.deepEqual(store.workspaceOf("digest-2"), { id: "env-1", isNew: true });
+    assert.deepEqual([store.sessionOf("env-1"), store.workspaces()[0]!.address], ["session-2", "http://192.0.2.10:3773"]);
     assert.equal(store.workspaceOf("digest-1"), null);
+    assert.deepEqual(store.workspaceOf("digest-2"), { id: "env-1", isNew: false });
+    assert.deepEqual(store.workspaceOf("digest-3"), { id: "env-1", isNew: true });
+    assert.equal(store.workspaces().length, 1);
   });
 
   test("a renewed session is kept only in the place of the one it was made from", () => {
