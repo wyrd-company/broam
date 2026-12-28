@@ -151,7 +151,7 @@ suite("budgets that lend each other, as people and agents meet it", () => {
     const held = desk.send("second");
     assert.equal((await desk.over("second", held)).failure?.class, "usage_limit");
     await broam.isHeld("second");
-    assert.deepEqual((await broam.held()).map(({ reasons, reopens }) => [reasons.map(({ text }) => text), reopens.about]), [[["Storefront has used its 25% of Claude's week"], false]]);
+    assert.deepEqual((await broam.held()).map(({ state, reasons, reopens }) => [state, reasons.map(({ text }) => text), reopens!.about]), [["waiting", ["Storefront has used its 25% of Claude's week"], false]]);
     await serving.change("lending.save", { budget: "unassigned", lends: true });
     await until(() => desk.story("second").at(-1) === "completed");
     assert.deepEqual([desk.story("second"), serving.said], [["refused", "completed"], []]);

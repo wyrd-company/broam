@@ -105,11 +105,14 @@ export function overview(known: Known): Overview {
 /** Every work type that Broam has seen or that has a cap, in the order in which a page names them. */
 export const typesOf = ({ workTypes, standing }: Pick<Known, "workTypes" | "standing">): string[] => [...new Set([...workTypes, ...standing.division.caps.keys()])].sort((one, other) => typeName(one).localeCompare(typeName(other), "en"));
 
-/** A held thread as the page lists it. One that nothing blocks any more is about to go on, and has nothing to show. */
-function heldView({ standing }: Pick<Known, "standing">, { seen, after: { reasons, reopens, since }, label }: Known["held"][number]): HeldView[] {
+/** A held thread as the page lists it. One that nothing blocks any more is about to go on, unless Broam left it to a person. */
+function heldView({ standing }: Pick<Known, "standing">, { seen, after: { state, reasons, reopens, since }, label }: Known["held"][number]): HeldView[] {
   const pool = standing.pools.get(reasons[0]?.pool ?? "");
-  if (pool === undefined || reopens === null) return [];
-  return [{ thread: { workspace: seen.workspace, thread: seen.id }, title: seen.title, budget: budgetFor(standing.division, label.owner.value), "work-type": label["work-type"].value, pool: { id: pool.id, provider: pool.limit.provider, name: nameOf(pool.limit) }, since: time(since!), reasons, reopens, need: null }];
+  if (pool === undefined) return [];
+  const base = { thread: { workspace: seen.workspace, thread: seen.id }, title: seen.title, budget: budgetFor(standing.division, label.owner.value), "work-type": label["work-type"].value, pool: { id: pool.id, provider: pool.limit.provider, name: nameOf(pool.limit) }, since: time(since!), need: null };
+  if (state === "left") return [{ ...base, state: "needs-person", reasons: [], reopens: null }];
+  if (reopens === null) return [];
+  return [{ ...base, state: "waiting", reasons, reopens }];
 }
 
 const key = (workspace: string, part: string): string => `${workspace}/${part}`;

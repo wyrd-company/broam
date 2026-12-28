@@ -883,11 +883,15 @@ export interface HeldThread {
   readonly title: string;
   readonly budget: BudgetId;
   readonly "work-type": WorkType | null;
-  /** The pool of its first reason. */
+  /** The pool of its first reason, or the one on which it was held. */
   readonly pool: PoolRef;
   readonly since: Time;
+  /** `waiting`: Broam goes on with it by itself once nothing blocks it. `needs-person`: Broam tried to go on and T3 Code took neither a continuation nor a message, so a person has to go on with it. */
+  readonly state: "waiting" | "needs-person";
+  /** What blocks it now. Empty with `needs-person`. */
   readonly reasons: readonly Blocker[];
-  readonly reopens: Reopening;
+  /** When nothing blocks it any more. `null` with `needs-person`. */
+  readonly reopens: Reopening | null;
   /** What its agent said that it needs. `null` when it was not asked, or gave no estimate. */
   readonly need: {
     readonly low: Percent;
@@ -1387,7 +1391,7 @@ export interface PromotionRemovePayload {
 export interface WorkspaceHoldPayload {
   readonly "change-id": ChangeId;
   readonly workspace: WorkspaceId;
-  /** `true` holds it to budgets. `false` only measures it, and every turn and start there is admitted. */
+  /** `true` holds it to budgets. `false` only measures it, lets its held threads go on, and admits every turn and start there. */
   readonly held: boolean;
 }
 

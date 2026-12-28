@@ -544,6 +544,7 @@ export class Turns {
       else this.#holds.tell(hold.session, toldOf(decision, this.#parts.now()));
     }
     for (const { seen, after } of this.held()) {
+      if (after.state === "left") continue;
       const { model } = seen.model;
       const { reasons, reopens } = known(seen.workspace, seen.id, this.#agentOf(seen), model);
       // When it reopens can change while the reason stays, as with a loan, whose time is an estimate.

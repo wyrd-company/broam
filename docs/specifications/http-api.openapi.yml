@@ -2327,10 +2327,21 @@ components:
               work-type: review
               pool: {id: claude/7d, provider: claude, name: Claude}
               since: '2027-03-07T09:12:44Z'
+              state: waiting
               reasons:
                 - {kind: budget, text: "Checkout has used its 40% of Claude's week and 2.2% borrowed", pool: claude/7d}
               reopens: {at: '2027-03-10T09:00:00Z', about: false}
               need: {low: 1, high: 2}
+            - thread: {workspace: 3e1f0a52-7c4b-4d19-8a26-5b9d0c7e4f11, thread: thread-9a04}
+              title: Tax rounding edge case
+              budget: storefront/checkout-epic
+              work-type: building
+              pool: {id: claude/7d, provider: claude, name: Claude}
+              since: '2027-03-07T08:40:10Z'
+              state: needs-person
+              reasons: []
+              reopens: null
+              need: null
           ready:
             - id: ready-1
               item: {kind: owner, owner: docs-site}
@@ -3077,6 +3088,9 @@ components:
             - type: 'null'
     HeldThread:
       type: object
+      if: {properties: {state: {const: needs-person}}}
+      then: {properties: {reasons: {maxItems: 0}, reopens: {type: 'null'}}}
+      else: {properties: {reasons: {minItems: 1}, reopens: {type: object}}}
       required:
         - thread
         - title
@@ -3084,6 +3098,7 @@ components:
         - work-type
         - pool
         - since
+        - state
         - reasons
         - reopens
         - need
@@ -3099,17 +3114,25 @@ components:
             - $ref: '#/components/schemas/WorkType'
             - type: 'null'
         pool:
-          description: The pool of its first reason.
+          description: The pool of its first reason, or the one on which it was held.
           $ref: '#/components/schemas/PoolRef'
         since:
           $ref: '#/components/schemas/Time'
+        state:
+          enum:
+            - waiting
+            - needs-person
+          description: '`waiting`: Broam goes on with it by itself once nothing blocks it. `needs-person`: Broam tried to go on and T3 Code took neither a continuation nor a message, so a person has to go on with it.'
         reasons:
           type: array
-          minItems: 1
+          description: What blocks it now. Empty with `needs-person`.
           items:
             $ref: '#/components/schemas/Blocker'
         reopens:
-          $ref: '#/components/schemas/Reopening'
+          description: When nothing blocks it any more. `null` with `needs-person`.
+          anyOf:
+            - $ref: '#/components/schemas/Reopening'
+            - type: 'null'
         need:
           description: What its agent said that it needs. `null` when it was not asked, or gave no estimate.
           anyOf:
@@ -4461,7 +4484,7 @@ components:
           $ref: '#/components/schemas/WorkspaceId'
         held:
           type: boolean
-          description: '`true` holds it to budgets. `false` only measures it, and every turn and start there is admitted.'
+          description: '`true` holds it to budgets. `false` only measures it, lets its held threads go on, and admits every turn and start there.'
       examples:
         - {change-id: 01234567-89ab-4abc-8c23-1e2f3a4b5c6d, workspace: 3e1f0a52-7c4b-4d19-8a26-5b9d0c7e4f11, held: false}
     WorkspaceRemovePayload:

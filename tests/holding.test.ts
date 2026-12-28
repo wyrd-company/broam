@@ -21,8 +21,8 @@ suite("a thread whose budget is used", { concurrency: 6 }, () => {
       assert.equal((desk.said.get(first) ?? failure!.message).includes(REASON[agent]), agent !== "codex");
       await broam.isHeld("new");
       const [held] = await broam.held();
-      assert.deepEqual([held!.title, held!.budget, held!.reasons.map(({ text }) => text)], ["new", "storefront", [REASON[agent]]]);
-      const resets = Date.parse(held!.reopens.at);
+      assert.deepEqual([held!.title, held!.budget, held!.state, held!.reasons.map(({ text }) => text)], ["new", "storefront", "waiting", [REASON[agent]]]);
+      const resets = Date.parse(held!.reopens!.at);
       assert.ok(failure!.resetsAt! >= resets - 2000 && failure!.resetsAt! <= resets + 60_000, `${failure!.resetsAt! - resets}`);
       assert.deepEqual([desk.antigravity, broam.asked("new", agent)], [[], agent === "antigravity" ? [] : ["refused"]]);
       assert.equal(desk.run("new", behind).status, "queued");
