@@ -207,14 +207,14 @@ paths:
         A workflow, or an agent about to dispatch a task, asks this before it creates a thread or sends the message that begins the work. Broam answers at once.
 
         1. **Ask,** with a request ID that is the same each time this piece of work is asked for. The same request ID from the same workspace is the same start, whatever else the call says.
-        2. **`admitted`:** start the work with the `model` of the answer and its three IDs. With `t3c`, that is `t3c thread start --thread-id <thread-id>` for a new thread, or `t3c thread start --thread <thread-id>` for one that the request named, each with `--provider <provider-instance> --model <model> --command-id <command-id> --message-id <message-id>`. T3 Code runs a command ID once, so a repeat after a lost answer joins the same run.
+        2. **`admitted`, with `dispatch` `caller`:** start the work with the `model` of the answer and its three IDs. With `t3c`, that is `t3c thread start --thread-id <thread-id>` for a new thread, or `t3c thread start --thread <thread-id>` for one that the request named, each with `--provider <provider-instance> --model <model> --command-id <command-id> --message-id <message-id>`. T3 Code runs a command ID once, so a repeat after a lost answer joins the same run.
         3. **`waiting`:** ask `GET /v1/starts/{start}?wait=50` again and again until it is admitted. Waiting is a decision and not a failure. A start whose caller has not asked for ten minutes stops waiting, and asking again puts it back.
 
         **When Broam cannot be reached, ordinary work starts anyway:** when this first request has no answer within five seconds, twice, or when no later one has an answer for two minutes. The caller then takes the first model that it listed and IDs of its own. Ready work never does this.
 
         **Begin within ten minutes.** The usage that is set aside for an admitted start is free again when no run has begun by then. The run can still begin, and is decided like any other.
 
-        **For a delegate** that an agent starts with T3 Code's own tool, send `delegated` and `for-thread`, and pass the request ID as the tool's `clientRequestId`. The answer has no IDs then, because T3 Code makes the delegate's.
+        **For a delegate** that an agent starts with T3 Code's own tool, send `delegated` and `for-thread`, and pass the request ID as the tool's `clientRequestId`. The answer has `dispatch` `delegation` and no IDs, because T3 Code makes the delegate's.
 
         **For ready work,** which an event `broam.ready.released` announces, send its `launch-id` and `owner`, and its `workflow` when the item is one. **It begins only when it is admitted.** When Broam does not answer, give up, because another workspace may have the same event and nothing else keeps the two from doing the work twice. Broam offers the item again later.
 
@@ -841,15 +841,30 @@ components:
                 model:
                   provider-instance: codex
                   model: gpt-6.2-sol
+                dispatch: caller
                 thread-id: broam-5c1f
                 command-id: broam-5c1f-command
                 message-id: broam-5c1f-message
-            admitted-delegate:
+            admitted-same-thread:
+              summary: Go on in the thread that the request named
+              value:
+                start: start-6e02
+                request-id: checkout-epic-task-12-fixes-1
+                status: admitted
+                dispatch: caller
+                model:
+                  provider-instance: codex
+                  model: gpt-6.2-sol
+                thread-id: thread-8b71
+                command-id: broam-6e02-command
+                message-id: broam-6e02-message
+            admitted-delegation:
               summary: Begin with T3 Code's own tool, which makes the IDs
               value:
                 start: start-77a0
                 request-id: checkout-epic-task-12-review-1
                 status: admitted
+                dispatch: delegation
                 model:
                   provider-instance: claudeAgent
                   model: claude-opus-5-6
@@ -887,11 +902,12 @@ components:
                 refused:
                   code: share-too-large
                   message: 'At most 55%: all Storefront has'
-                  target:
-                    kind: budget
-                    budget: storefront/checkout-epic
-                  pool: null
-                  limit: 55
+                  limit:
+                    target:
+                      kind: budget
+                      budget: storefront/checkout-epic
+                    pool: null
+                    share: 55
             other-kiroshi:
               summary: A Kiroshi that Broam was not told about
               value:
@@ -1019,6 +1035,12 @@ components:
     Gate:
       type: object
       description: Whether one budget's work may start or continue on one weekly pool.
+      if: {properties: {state: {const: closed}}}
+      then: {properties: {reasons: {minItems: 1}, reopens: {type: object}}}
+      else:
+        if: {properties: {state: {const: open}}}
+        then: {properties: {reasons: {maxItems: 0}, reopens: {type: 'null'}}}
+        else: {properties: {reasons: {minItems: 1}, reopens: {type: 'null'}}}
       required:
         - budget
         - pool
@@ -1102,7 +1124,7 @@ components:
               description: The same in words for a person, with what to do.
             tried:
               type: array
-              description: With `server-unreachable`, each address that Broam tried.
+              description: Comes with `server-unreachable`, and with nothing else. Each address that Broam tried.
               items:
                 type: object
                 required:
@@ -1114,6 +1136,18 @@ components:
                   result:
                     type: string
                     description: What came of it, in words.
+          if:
+            properties:
+              code:
+                const: server-unreachable
+          then:
+            properties:
+              tried: true
+            required:
+              - tried
+          else:
+            properties:
+              tried: false
     TurnRequest:
       type: object
       required:
@@ -1286,22 +1320,23 @@ components:
           maxLength: 100
           description: The name of the workflow that asks, the same in every run. Broam offers the workflows that it has seen this way as ready work, with their owner and workspace. Leave it out when an agent asks.
     StartAnswer:
+      description: The start as it is. With `admitted`, `dispatch` says who begins the run.
       oneOf:
         - $ref: '#/components/schemas/AdmittedStart'
+        - $ref: '#/components/schemas/AdmittedDelegation'
         - $ref: '#/components/schemas/WaitingStart'
-      discriminator:
-        propertyName: status
-        mapping:
-          admitted: '#/components/schemas/AdmittedStart'
-          waiting: '#/components/schemas/WaitingStart'
     AdmittedStart:
       type: object
-      description: The work may begin. A repeated request gets the same answer, also after the work has begun.
+      description: Begin the work with the three IDs. A repeated request gets the same answer, also after the work has begun.
       required:
         - start
         - request-id
         - status
+        - dispatch
         - model
+        - thread-id
+        - command-id
+        - message-id
       properties:
         start:
           $ref: '#/components/schemas/StartId'
@@ -1309,18 +1344,49 @@ components:
           type: string
         status:
           const: admitted
+        dispatch:
+          const: caller
+          description: You send T3 Code the command.
         model:
           description: The model to use, one of those named.
           $ref: '#/components/schemas/ModelChoice'
         thread-id:
-          description: The ID to give the new thread, or the thread that the request named. Left out for a `delegated` start, like the next two.
+          description: The ID to give the new thread. When the request named a `thread`, it is that one.
           $ref: '#/components/schemas/ThreadId'
         command-id:
           type: string
+          minLength: 1
           description: The ID of the T3 Code command that begins the work.
         message-id:
           type: string
+          minLength: 1
           description: The ID of the message that begins the work. The thread takes the start's owner and work type when the run with it begins.
+    AdmittedDelegation:
+      type: object
+      description: Begin the work with T3 Code's own tool, which makes the thread's ID. It is the answer to a `delegated` start.
+      required:
+        - start
+        - request-id
+        - status
+        - dispatch
+        - model
+      properties:
+        start:
+          $ref: '#/components/schemas/StartId'
+        request-id:
+          type: string
+          description: Pass it as the tool's `clientRequestId`.
+        status:
+          const: admitted
+        dispatch:
+          const: delegation
+          description: T3 Code's own tool sends the command.
+        model:
+          description: The model to use, one of those named.
+          $ref: '#/components/schemas/ModelChoice'
+        thread-id: false
+        command-id: false
+        message-id: false
     WaitingStart:
       type: object
       description: Every named model is blocked. Ask again.
@@ -1664,7 +1730,7 @@ components:
             |---|---|
             | `unknown-kiroshi`, `cannot-check`, `other-caller`, `not-a-person`, `wrong-time` | The call failed a check of the operation |
             | `invalid-call` | Broam has no such action, or the payload is not as its schema says |
-            | `share-too-large`, `share-too-small` | What the share is taken from has too little left, or the epics inside have more. `target`, `pool` and `limit` say which share and the most or the least that it can be |
+            | `share-too-large`, `share-too-small` | What the share is taken from has too little left, or the epics inside have more. `limit` says which share and the most or the least that it can be |
             | `budget-exists` | The owner has a budget |
             | `not-found` | There is no such thing, or no longer |
             | `provider-limit` | The provider's own limit is reached, and no override passes that |
@@ -1676,16 +1742,41 @@ components:
         message:
           type: string
           description: The same in words for a person.
+        limit:
+          description: Comes with `share-too-large` and `share-too-small`, and with nothing else.
+          $ref: '#/components/schemas/ShareLimit'
+      if:
+        properties:
+          code:
+            enum:
+              - share-too-large
+              - share-too-small
+      then:
+        properties:
+          limit: true
+        required:
+          - limit
+      else:
+        properties:
+          limit: false
+    ShareLimit:
+      type: object
+      description: Which share cannot be as it was asked for, and what it can be.
+      required:
+        - target
+        - pool
+        - share
+      properties:
         target:
-          description: With `share-too-large` and `share-too-small`, whose share it is.
+          description: Whose share it is.
           $ref: '#/components/schemas/ShareTarget'
         pool:
-          description: With those two, the one pool the share was for, or `null` when it was for every pool.
+          description: The one pool the share was for, or `null` when it was for every pool.
           anyOf:
             - $ref: '#/components/schemas/PoolId'
             - type: 'null'
-        limit:
-          description: With those two, the share that can be given instead.
+        share:
+          description: The most or the least that it can be.
           $ref: '#/components/schemas/Share'
     ChangeId:
       type: string
@@ -2175,6 +2266,9 @@ components:
     Pool:
       type: object
       description: One weekly limit of one provider, in its present period.
+      if: {properties: {began-at: {type: 'null'}}}
+      then: {properties: {resets-at: {type: 'null'}, even-pace: {type: 'null'}, forecast: {type: 'null'}}}
+      else: {properties: {resets-at: {type: string}, even-pace: {type: number}}}
       required:
         - id
         - provider
@@ -2375,6 +2469,9 @@ components:
           type: array
           items:
             type: object
+            if: {properties: {state: {const: closed}}}
+            then: {properties: {reopens: {type: object}}}
+            else: {properties: {reopens: {type: 'null'}}}
             required:
               - pool
               - share
@@ -2506,6 +2603,12 @@ components:
     Slice:
       type: object
       description: What a budget has of one pool beside its epics, and how it stands there. A page shows that of a product with epics as a row of its own, "Everything else".
+      if: {properties: {state: {const: closed}}}
+      then: {properties: {reasons: {minItems: 1}, reopens: {type: object}}}
+      else:
+        if: {properties: {state: {const: open}}}
+        then: {properties: {reasons: {maxItems: 0}, reopens: {type: 'null'}}}
+        else: {properties: {reasons: {minItems: 1}, reopens: {type: 'null'}}}
       required:
         - share
         - used
@@ -2788,6 +2891,9 @@ components:
     CodingAgentState:
       type: object
       description: Whether the turns of one provider instance ask Broam, by what Broam has seen.
+      if: {properties: {state: {const: not-asking}}}
+      then: {properties: {turns-without-asking: {minimum: 1}, since: {type: string}}}
+      else: {properties: {turns-without-asking: {const: 0}, since: {type: 'null'}}}
       required:
         - provider-instance
         - name
@@ -2900,6 +3006,12 @@ components:
           description: The name that the workflow gave in its starts.
     ReadyItem:
       type: object
+      if: {properties: {state: {const: not-picked-up}}}
+      then: {properties: {release: {type: object}, next-try-at: {type: string}}}
+      else:
+        if: {properties: {state: {enum: [released, running]}}}
+        then: {properties: {release: {type: object}, next-try-at: {type: 'null'}}}
+        else: {properties: {release: {type: 'null'}, next-try-at: {type: 'null'}}}
       required:
         - id
         - item
@@ -2963,6 +3075,12 @@ components:
           $ref: '#/components/schemas/Time'
     HeldReset:
       type: object
+      if: {properties: {because: {const: runs-out}}}
+      then: {properties: {claim-by: {type: string}, pool: {type: string}}}
+      else:
+        if: {properties: {because: {const: expires}}}
+        then: {properties: {claim-by: {type: string}, expires-at: {type: string}, pool: {type: 'null'}}}
+        else: {properties: {claim-by: {type: 'null'}, pool: {type: 'null'}}}
       required:
         - provider
         - count
@@ -3077,6 +3195,9 @@ components:
     ThreadView:
       type: object
       description: One thread, for its details and for the choices in place of T3 Code's banner. It changes while the thread is open, as when its agent answers, so read it again every few seconds. A thread that T3 Code has not reported, such as a draft, is refused as `not-found`. Its composer has `turn.check`.
+      if: {properties: {state: {const: free}}}
+      then: {properties: {blocked: {type: 'null'}}}
+      else: {properties: {blocked: {type: object}}}
       required:
         - thread
         - model
@@ -3209,7 +3330,7 @@ components:
             another-provider: {pool: {id: antigravity/gemini-weekly, provider: antigravity, name: Gemini}, provider-instance: antigravity, model: gemini-3.8-flash, left: 25}
             override: {amounts: [2, 1, 3], reserve-left: 10, minutes-for-each-percent: 70, until: '2027-03-10T09:00:00Z'}
             ask: null
-            need: {state: given, since: '2027-03-07T09:12:40Z', low: 1, high: 2, what: 'the error text, a check at phone width', how: 6–9 requests at 0.2%}
+            need: {state: given, low: 1, high: 2, what: 'the error text, a check at phone width', how: 6–9 requests at 0.2%}
             small-threads: null
           used:
             - pool: {id: claude/7d, provider: claude, name: Claude}
@@ -3361,44 +3482,55 @@ components:
           minimum: 0
           description: How many threads it has started.
     Need:
+      description: What the agent was asked about its last message, and what it said.
+      oneOf:
+        - $ref: '#/components/schemas/NeedAsked'
+        - $ref: '#/components/schemas/NeedStated'
+        - $ref: '#/components/schemas/NeedUnknown'
+    NeedAsked:
       type: object
-      description: What the agent says that its last message will take.
+      description: It has been asked and has not answered yet.
       required:
         - state
         - since
+      properties:
+        state:
+          const: asking
+        since:
+          description: When it was asked, to count the seconds.
+          $ref: '#/components/schemas/Time'
+    NeedStated:
+      type: object
+      description: It has answered.
+      required:
+        - state
         - low
         - high
         - what
         - how
       properties:
         state:
-          enum:
-            - asking
-            - given
-            - none
-          description: '`asking`: it has been asked. `given`: it has answered. `none`: it has answered without an estimate that Broam can read.'
-        since:
-          description: When it was asked, to count the seconds.
-          $ref: '#/components/schemas/Time'
+          const: given
         low:
-          description: With `given`, as percent of the pool that needs the most. `null` otherwise, like the three after it.
-          anyOf:
-            - $ref: '#/components/schemas/Percent'
-            - type: 'null'
+          description: The least, as percent of the pool that needs the most.
+          $ref: '#/components/schemas/Percent'
         high:
-          anyOf:
-            - $ref: '#/components/schemas/Percent'
-            - type: 'null'
+          description: The most, of the same pool.
+          $ref: '#/components/schemas/Percent'
         what:
-          type:
-            - string
-            - 'null'
+          type: string
           description: The agent's own line on what it is for.
         how:
-          type:
-            - string
-            - 'null'
+          type: string
           description: How the range is worked out, in words, such as "6–9 requests at 0.2%" or "1.3–2% a task".
+    NeedUnknown:
+      type: object
+      description: It has answered without an estimate that Broam can read.
+      required:
+        - state
+      properties:
+        state:
+          const: none
     ThreadsPayload:
       type: object
       required:

@@ -35,7 +35,9 @@ function members(schema, indent) {
     .join("");
 }
 
+/** The type of a schema. What `if` asks beside it is for a validator, and stays out of the type. */
 function typeOf(schema, indent = "") {
+  if (schema === false) return "never"; // A member that must not be there.
   if (schema.$ref !== undefined) return named(schema.$ref);
   if ("const" in schema) return literal(schema.const);
   if (schema.enum !== undefined) return union(schema.enum.map(literal));

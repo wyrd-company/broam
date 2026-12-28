@@ -92,7 +92,7 @@ export interface ErrorAnswer {
     readonly code: "invalid-request" | "unknown-token" | "unknown-start" | "unknown-provider-instance" | "launch-taken" | "launch-over" | "launch-mismatch" | "model-needed" | "unknown-client-key" | "client-key-taken" | "server-unreachable" | "pairing-refused" | "xolotl-unreachable";
     /** The same in words for a person, with what to do. */
     readonly message: string;
-    /** With `server-unreachable`, each address that Broam tried. */
+    /** Comes with `server-unreachable`, and with nothing else. Each address that Broam tried. */
     readonly tried?: readonly {
       readonly address: string;
       /** What came of it, in words. */
@@ -181,21 +181,39 @@ export interface StartRequest {
   readonly workflow?: string;
 }
 
-export type StartAnswer = AdmittedStart | WaitingStart;
+/** The start as it is. With `admitted`, `dispatch` says who begins the run. */
+export type StartAnswer = AdmittedStart | AdmittedDelegation | WaitingStart;
 
-/** The work may begin. A repeated request gets the same answer, also after the work has begun. */
+/** Begin the work with the three IDs. A repeated request gets the same answer, also after the work has begun. */
 export interface AdmittedStart {
   readonly start: StartId;
   readonly "request-id": string;
   readonly status: "admitted";
+  /** You send T3 Code the command. */
+  readonly dispatch: "caller";
   /** The model to use, one of those named. */
   readonly model: ModelChoice;
-  /** The ID to give the new thread, or the thread that the request named. Left out for a `delegated` start, like the next two. */
-  readonly "thread-id"?: ThreadId;
+  /** The ID to give the new thread. When the request named a `thread`, it is that one. */
+  readonly "thread-id": ThreadId;
   /** The ID of the T3 Code command that begins the work. */
-  readonly "command-id"?: string;
+  readonly "command-id": string;
   /** The ID of the message that begins the work. The thread takes the start's owner and work type when the run with it begins. */
-  readonly "message-id"?: string;
+  readonly "message-id": string;
+}
+
+/** Begin the work with T3 Code's own tool, which makes the thread's ID. It is the answer to a `delegated` start. */
+export interface AdmittedDelegation {
+  readonly start: StartId;
+  /** Pass it as the tool's `clientRequestId`. */
+  readonly "request-id": string;
+  readonly status: "admitted";
+  /** T3 Code's own tool sends the command. */
+  readonly dispatch: "delegation";
+  /** The model to use, one of those named. */
+  readonly model: ModelChoice;
+  readonly "thread-id"?: never;
+  readonly "command-id"?: never;
+  readonly "message-id"?: never;
 }
 
 /** Every named model is blocked. Ask again. */
@@ -406,7 +424,7 @@ export interface Refusal {
    * |---|---|
    * | `unknown-kiroshi`, `cannot-check`, `other-caller`, `not-a-person`, `wrong-time` | The call failed a check of the operation |
    * | `invalid-call` | Broam has no such action, or the payload is not as its schema says |
-   * | `share-too-large`, `share-too-small` | What the share is taken from has too little left, or the epics inside have more. `target`, `pool` and `limit` say which share and the most or the least that it can be |
+   * | `share-too-large`, `share-too-small` | What the share is taken from has too little left, or the epics inside have more. `limit` says which share and the most or the least that it can be |
    * | `budget-exists` | The owner has a budget |
    * | `not-found` | There is no such thing, or no longer |
    * | `provider-limit` | The provider's own limit is reached, and no override passes that |
@@ -419,12 +437,18 @@ export interface Refusal {
   readonly code: "unknown-kiroshi" | "cannot-check" | "other-caller" | "not-a-person" | "wrong-time" | "invalid-call" | "share-too-large" | "share-too-small" | "budget-exists" | "not-found" | "provider-limit" | "no-weekly-pool" | "not-held" | "no-room" | "no-price" | "cannot-undo";
   /** The same in words for a person. */
   readonly message: string;
-  /** With `share-too-large` and `share-too-small`, whose share it is. */
-  readonly target?: ShareTarget;
-  /** With those two, the one pool the share was for, or `null` when it was for every pool. */
-  readonly pool?: PoolId | null;
-  /** With those two, the share that can be given instead. */
-  readonly limit?: Share;
+  /** Comes with `share-too-large` and `share-too-small`, and with nothing else. */
+  readonly limit?: ShareLimit;
+}
+
+/** Which share cannot be as it was asked for, and what it can be. */
+export interface ShareLimit {
+  /** Whose share it is. */
+  readonly target: ShareTarget;
+  /** The one pool the share was for, or `null` when it was for every pool. */
+  readonly pool: PoolId | null;
+  /** The most or the least that it can be. */
+  readonly share: Share;
 }
 
 /** The plugin's ID for this press, such as a UUID. The ID alone says that it is the same change. */
@@ -1022,19 +1046,32 @@ export interface AskOffer {
   readonly "started-threads": number;
 }
 
-/** What the agent says that its last message will take. */
-export interface Need {
-  /** `asking`: it has been asked. `given`: it has answered. `none`: it has answered without an estimate that Broam can read. */
-  readonly state: "asking" | "given" | "none";
+/** What the agent was asked about its last message, and what it said. */
+export type Need = NeedAsked | NeedStated | NeedUnknown;
+
+/** It has been asked and has not answered yet. */
+export interface NeedAsked {
+  readonly state: "asking";
   /** When it was asked, to count the seconds. */
   readonly since: Time;
-  /** With `given`, as percent of the pool that needs the most. `null` otherwise, like the three after it. */
-  readonly low: Percent | null;
-  readonly high: Percent | null;
+}
+
+/** It has answered. */
+export interface NeedStated {
+  readonly state: "given";
+  /** The least, as percent of the pool that needs the most. */
+  readonly low: Percent;
+  /** The most, of the same pool. */
+  readonly high: Percent;
   /** The agent's own line on what it is for. */
-  readonly what: string | null;
+  readonly what: string;
   /** How the range is worked out, in words, such as "6–9 requests at 0.2%" or "1.3–2% a task". */
-  readonly how: string | null;
+  readonly how: string;
+}
+
+/** It has answered without an estimate that Broam can read. */
+export interface NeedUnknown {
+  readonly state: "none";
 }
 
 export interface ThreadsPayload {

@@ -198,6 +198,49 @@ test("a delegated start names the thread that it is for", () => {
   assert.match(errors(httpSchema("StartRequest"), { ...start, delegated: true }).join("\n"), /'for-thread'/u);
 });
 
+test("an answer has what its state needs, and nothing that contradicts it", () => {
+  const example = (name, index = 0) => structuredClone(api.components.schemas[name].examples[index]);
+  const answer = (part, name) => structuredClone(api.components.responses[part].content["application/json"].examples[name].value);
+  const overview = example("Overview");
+  const [pool] = overview.division.pools;
+  const slice = overview.division.budgets[1].pools[0].own;
+  const [holding, silent] = overview.workspaces[0]["coding-agents"];
+  const [running, next] = overview.ready;
+  const gate = { budget: "storefront", pool: "claude/7d", state: "closed", reasons: slice.reasons, reopens: slice.reopens };
+  const error = { code: "server-unreachable", message: "No", tried: [{ address: "http://a:3773", result: "No answer" }] };
+  const without = (value, ...names) => Object.fromEntries(Object.entries(value).filter(([name]) => !names.includes(name)));
+  const cases = [
+    ["StartAnswer", answer("Start", "admitted"), (it) => [without(it, "thread-id", "command-id", "message-id"), without(it, "thread-id", "message-id"), without(it, "message-id"), without(it, "dispatch")]],
+    ["StartAnswer", answer("Start", "admitted-delegation"), (it) => [{ ...it, "command-id": "broam-1" }, { ...it, dispatch: "caller" }]],
+    ["Refusal", answer("PeopleAnswer", "refused").refused, (it) => [without(it, "limit"), { ...it, code: "not-found" }]],
+    ["ErrorAnswer", { error }, () => [{ error: without(error, "tried") }, { error: { ...error, code: "unknown-token" } }]],
+    ["Gate", gate, (it) => [{ ...it, reopens: null }, { ...it, reasons: [] }, { ...it, state: "open" }, { ...it, state: "narrowed" }]],
+    ["Slice", slice, (it) => [{ ...it, reopens: null }, { ...it, state: "open" }]],
+    ["ThreadView", example("ThreadView"), (it) => [{ ...it, blocked: null }, { ...it, state: "free" }]],
+    ["Need", example("ThreadView").blocked.need, (it) => [without(it, "high"), { ...it, low: null }]],
+    ["CodingAgentState", silent, (it) => [{ ...it, since: null }, { ...it, state: "holding" }]],
+    ["CodingAgentState", holding, (it) => [{ ...it, state: "not-asking" }]],
+    ["ReadyItem", running, (it) => [{ ...it, release: null }, { ...it, state: "not-picked-up" }]],
+    ["ReadyItem", next, (it) => [{ ...it, state: "released" }]],
+    ["HeldReset", overview.resets[1], (it) => [{ ...it, pool: null }, { ...it, "claim-by": null }, { ...it, because: null }]],
+    ["Pool", pool, (it) => [{ ...it, "began-at": null }, { ...it, "resets-at": null }]],
+  ];
+  for (const [name, right, wrong] of cases) {
+    fits(httpSchema(name), right, name);
+    for (const value of wrong(right)) assert.notDeepEqual(errors(httpSchema(name), value), [], `${name} takes ${JSON.stringify(value)}`);
+  }
+});
+
+test("a start in a thread that exists goes on in that thread", () => {
+  const values = ({ content }) => Object.values(content["application/json"].examples).map(({ value }) => value);
+  const requests = values(api.paths["/v1/starts"].post.requestBody).filter(({ thread }) => thread !== undefined);
+  assert.notEqual(requests.length, 0);
+  for (const request of requests) {
+    const answer = values(api.components.responses.Start).find((value) => value["request-id"] === request["request-id"]);
+    assert.equal(answer?.["thread-id"], request.thread);
+  }
+});
+
 test("the technical design's example of a start fits the API", () => {
   const text = readYaml("docs/technical-designs/architecture.yml")["proposed-design"]["starting-work"];
   const [, line, , body] = /```http\n(.*)\n([\s\S]*?)\n\n([\s\S]*?)```/u.exec(text);

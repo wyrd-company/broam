@@ -184,6 +184,30 @@
     "ResetEvent": {
       "type": "object",
       "description": "A reset that a provider holds is worth claiming now. Tell people. Broam never claims one.",
+      "if": {
+        "properties": {
+          "because": {
+            "const": "runs-out"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "pool": {
+            "type": "string"
+          }
+        }
+      },
+      "else": {
+        "properties": {
+          "pool": {
+            "type": "null"
+          },
+          "expires-at": {
+            "type": "string"
+          }
+        }
+      },
       "required": [
         "id",
         "type",
@@ -268,6 +292,52 @@
     "Gate": {
       "type": "object",
       "description": "Whether one budget's work may start or continue on one weekly pool.",
+      "if": {
+        "properties": {
+          "state": {
+            "const": "closed"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "reasons": {
+            "minItems": 1
+          },
+          "reopens": {
+            "type": "object"
+          }
+        }
+      },
+      "else": {
+        "if": {
+          "properties": {
+            "state": {
+              "const": "open"
+            }
+          }
+        },
+        "then": {
+          "properties": {
+            "reasons": {
+              "maxItems": 0
+            },
+            "reopens": {
+              "type": "null"
+            }
+          }
+        },
+        "else": {
+          "properties": {
+            "reasons": {
+              "minItems": 1
+            },
+            "reopens": {
+              "type": "null"
+            }
+          }
+        }
+      },
       "required": [
         "budget",
         "pool",
