@@ -1,0 +1,4 @@
+$schema: https://refinery.systems/ontology/term
+title: Loan
+description: >-
+  What a [budget](budget.yml) uses of a [pool](pool.yml) beyond its [share](share.yml), because other budgets are not on course to use theirs. The lender keeps its share, and can take what it lent from the [reserve](reserve.yml) when the pool is down to that.

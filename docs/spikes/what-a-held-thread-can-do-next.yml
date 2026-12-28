@@ -1,0 +1,102 @@
+$schema: https://refinery.systems/ontology/spike
+objective: >-
+  See whether a held thread can go on with another provider, and whether its agent can be asked first what a message will take.
+background:
+  current-design: >-
+    A thread whose budget is used is refused in the form of a provider's usage limit, and T3 Code holds it until Broam continues it.
+  problems:
+    - >-
+        A thread waits on one provider while its budget has room on another.
+    - >-
+        A person who chooses how much more a thread may use does not know how much it needs.
+ideas:
+  - The next message sent with another provider's model, and the refused run continued with one
+  - A note from the prompt hook that asks for an estimate, and a turn that ends plainly or in a refusal
+environment:
+  location: >-
+    T3 Code servers with empty homes, in containers with no network. A stand-in for the gateway, for Broam and for Antigravity's provider answered every request, with a dummy key. A thread was blocked for one coding agent only, as a budget is on one provider.
+  tools:
+    - T3 Code 0.1.18
+    - Claude Code 2.1.358
+    - Codex 0.180.0
+    - Antigravity command line 1.6.4
+findings:
+  another-provider-takes-the-thread-over:
+    verdict: Confirmed between all three
+    measurements:
+      by-a-message-with-another-model: 10 of 10
+      by-continuing-the-refused-run-with-another-model: 5 of 5
+      messages-in-the-queue-that-followed: 7 of 7
+    notes: >-
+      T3 Code gave the new coding agent the conversation at the head of its first prompt, the refused message included. Continuing the refused run worked towards Antigravity too, which cannot continue a run of its own without a message. The messages in the queue followed to the new provider by themselves.
+  the-hook-asks-there-as-for-any-turn:
+    verdict: Confirmed, except for a run continued on Codex
+    measurements:
+      claude-code-and-codex: 12 of 12
+      antigravity: 3 of 3
+      runs-continued-on-codex-without-the-hook: 2 of 2
+    notes: >-
+      The prompt that the hook was given held the conversation so far.
+  what-goes-over-is-limited:
+    verdict: Confirmed with T3 Code's default limit
+    measurements:
+      last-request-of-a-long-claude-code-thread-in-bytes: 333969
+      handed-to-codex-in-bytes: 58566
+      last-request-of-a-long-codex-thread-in-bytes: 284162
+      handed-to-claude-code-in-bytes: 58398
+    notes: >-
+      By its source, T3 Code hands over 16,000 tokens at most unless `T3CODE_CONTEXT_HANDOFF_TOKEN_CAP` says otherwise. It estimates them as four bytes each. From these threads it sent the first message and the newest exchanges whole, and the IDs of the 18 other items with the tool that reads them. The first request with the new provider also carries that coding agent's own instructions and tools, so these figures do not say what it costs.
+  the-old-conversation-waits-quietly:
+    verdict: Confirmed for Claude Code and Codex
+    measurements:
+      threads-whose-held-conversation-sent-nothing: 9 of 9
+    notes: >-
+      The hold on the old conversation stayed while the thread worked with the other provider, and refused nothing.
+  the-thread-comes-back:
+    verdict: Confirmed for all three
+    measurements:
+      threads-that-came-back: 8 of 8
+    notes: >-
+      A message with the first provider's model went on in the old conversation, with only what it had missed.
+  an-asked-turn-can-end-as-a-limit:
+    verdict: Confirmed for all three
+    measurements:
+      asked-turns-shown-as-a-usage-limit-with-its-time: 13 of 13
+      asked-turns-left-to-end-shown-as-completed: 2 of 2
+    notes: >-
+      The prompt hook let the turn begin with a note, and the stand-in answered it once. Claude Code and Codex then ran their `Stop` hook. It put the conversation on hold and had the turn go on, and the gateway refused the next request. Antigravity's `PostInvocation` hook ended the turn after its first request, with the text of a limit error. T3 Code kept the answer in the thread, showed the thread as limited and left its queue waiting. When the `Stop` hook let the turn end, T3 Code showed the thread as completed.
+  a-question-that-just-ends-lets-the-queue-move-on:
+    verdict: Confirmed for all three
+    measurements:
+      asked-turns-that-ended-plainly-with-a-message-waiting: 5
+      waiting-messages-that-began-and-were-held: 5 of 5
+      messages-that-went-on-after-a-grant: 5 of 5
+    notes: >-
+      T3 Code holds its queue only behind a turn that failed on a usage limit. The next message became the thread's latest run, the hook held it, and nothing reached the provider for it.
+  a-message-tells-the-agent-what-it-got:
+    verdict: Confirmed for all three
+    measurements:
+      messages-that-carried-the-hook-s-note: 9 of 9
+      claude-code-continuations-that-carried-it: 2 of 2
+      codex-continuations-that-carried-it: 0 of 1
+    notes: >-
+      A message that follows a refused run went ahead of the queue. Codex runs no hook when a run is continued, so its model saw the question again and no answer to it.
+  something-else-can-come-first:
+    verdict: Confirmed for Claude Code and Codex
+    measurements:
+      threads: 2 of 2
+    notes: >-
+      Another message, sent while the asked thread was still blocked, was refused as well. Once the budget was open, continuing that later run went on with both messages in the conversation.
+  the-refusal-is-recognisable-in-t3-code:
+    verdict: Confirmed for all three
+    measurements:
+      claude-code-and-antigravity-failures-that-show-the-reason: 17 of 17
+      codex-failures-that-name-the-hold-s-reopening-time-within-a-minute: 8 of 8
+    notes: >-
+      Codex rounds the time up to a whole minute.
+  two-trials-are-left-out-of-the-counts:
+    verdict: Limits of what the counts show
+    notes: >-
+      In one, a newer message had run before the refused run was continued. T3 Code rejected the continuation, because it continues only the latest executed run. In the other, on a busy machine, Codex's hook got no answer in its two seconds after a question. The asked turn went ahead as an ordinary one, and so did the message behind it.
+conclusion: >-
+  A held thread goes on with another provider by a message or by its refused run, with a limited part of its conversation, and can come back. Broam can have an agent asked once and keep its thread held, by ending the asked turn in a refusal. After a question or a grant it goes on with a message, because that reaches every coding agent. The stand-in's answers show what T3 Code does, and nothing about how a model follows the note.

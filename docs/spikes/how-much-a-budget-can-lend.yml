@@ -1,0 +1,39 @@
+$schema: https://refinery.systems/ontology/spike
+objective: >-
+  Find a rule by which a budget that has used its share may use what the other budgets would leave, so that little of a week expires while work waits.
+background:
+  current-design: >-
+    Budgets divide a provider's week. A budget that has used its share waits for the reset.
+  problems:
+    - >-
+        Shares are guesses. One budget waits while another leaves part of its share unused.
+ideas:
+  - A budget over its share waits
+  - It gets everything that is left over on the last day
+  - It gets what the others are not on course to use
+  - The same, times the part of the week that has passed
+  - The same, times the square of that part
+environment:
+  location: >-
+    A replay of several weeks of one installation's requests to two providers, hour by hour, sorted into budgets. The shares were a person's rough guess, partly right, partly even and off by up to half, drawn many times. Demand was scaled to below, around and well above a whole week, and the most that an hour can use was varied. The installation's figures are private, so this document says how the rules compare.
+  tools:
+    - Python 3
+findings:
+  waiting-leaves-usage-to-expire:
+    verdict: Unsuitable
+    notes: >-
+      The largest part of a week expired while work waited, and work was held the longest. The lenders lost almost nothing.
+  the-last-day-is-too-late:
+    verdict: Unsuitable
+    notes: >-
+      Less expired, but still a good part when demand was low, because an hour can only use so much. Work was held nearly as long as with waiting.
+  lending-at-once-takes-too-much-from-the-lenders:
+    verdict: Unsuitable
+    notes: >-
+      Almost nothing expired, and work was held the shortest. When demand was high, some lenders ended the week well short of their own share.
+  the-square-of-the-week-passed-balances-both:
+    verdict: The rule to use
+    notes: >-
+      As little expired as with lending at once, and work was held only a little longer. The lenders were short of much less, because a pace says little early in the week and then little is lent. The part of the week without the square lay between the two. A reserve of a tenth, which nothing used in the replay, was more than nearly every lender was short of.
+conclusion: >-
+  A budget lends its share, less what it used, less what waits, less its own pace to the reset, times the square of the part of the week that has passed. The reserve stands behind the lenders. The replay cannot show how people change shares and grant overrides, or whether held work is still wanted later.

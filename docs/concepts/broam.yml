@@ -11,7 +11,7 @@ description:
       Broam also works the other way: when a provider is on course to reset with usage left over, work that a person marked as ready starts by itself.
 properties:
   weekly-shares: >-
-    Budgets written as percentages of each provider's week, with everything unallotted held by a budget named Unassigned, so the shares always add up to the whole week.
+    Budgets written as one percentage of every provider's week, with everything unallotted held by a budget named Unassigned, so the shares always add up to the whole week.
   gates: >-
     One decision for each budget and pool, open, narrowed or closed, that follows from measured usage and takes effect when a turn begins.
   one-count: >-
@@ -26,13 +26,17 @@ features:
   show-the-week: >-
     Shows each pool's use, reset time and forecast, beside the pace that would use it exactly.
   divide-the-week: >-
-    Lets a person give products and epics a share of each pool, and cap a type of work across all of them.
+    Lets a person divide the week once between products and epics, for every provider together, and cap a type of work across all of them.
+  lend-what-is-left: >-
+    Lets a budget that has used its share go on with what the others are not on course to use, a little early in the week and nearly all at its end, unless a person set a budget to keep its share.
+  choose-the-provider: >-
+    Starts the next task with the provider where its budget is furthest behind an even pace, and lets a held thread go on with another provider that has room.
   hold-automation: >-
-    Holds a workflow or an epic's next task at a closed gate, moves it to another provider that has room, and lets it go when a gate opens.
+    Holds a workflow or an epic's next task while every provider it named is closed, and lets it go when a gate opens.
   hold-conversations: >-
     Refuses the next turn of a Claude Code, Codex or Antigravity thread whose gate is closed, however the turn begins, with the reason and the time it reopens, and continues the thread when it does. An Antigravity thread that its own background work wakes is asked to stop instead, after one short request.
   ask-before-sending: >-
-    Keeps a message in Kiroshi's composer when its thread would be held, and lets the person override the gate or send the message to wait.
+    Keeps a message in Kiroshi's composer when its thread would be held, and lets the person choose another provider, override the gate, have the agent say what it needs, or send the message to wait.
   override-a-gate: >-
     Lets a person continue a thread at once and choose how much more it may use, from 1% of the week to no limit until the reset.
   follow-resets-and-promotions: >-

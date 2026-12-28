@@ -1,0 +1,41 @@
+$schema: https://refinery.systems/ontology/spike
+objective: >-
+  Find out whether a coding agent can say what a message will take, well enough to help a person choose how much more its thread may use.
+background:
+  current-design: >-
+    A person continues a held thread with an amount of a provider's week. What they see is how long the amount lasts at the thread's rate.
+  problems:
+    - >-
+        An amount that is too small stops the thread again, and one that is too large takes from everyone.
+ideas:
+  - A note that asks the agent to answer once, with no tools, and to name a likely and a high number of model requests
+  - The price of a request, from the thread's earlier turns
+environment:
+  location: >-
+    Copies of finished conversations of one installation, taken to where one of their turns began, half of Claude Code and half of Codex, with short, middling and long turns. Real models answered the note in a separate process with no tools. The size of threads was looked up in the same installation's work. Its figures are private, so this document says what they show.
+  tools:
+    - Claude Code 2.1.358
+    - Codex 0.180.0
+findings:
+  most-threads-need-less-than-the-smallest-amount:
+    verdict: Asking tells nothing about most threads
+    notes: >-
+      Nearly every thread used less than the smallest amount of an override from its first message to its last.
+  agents-stop-after-the-answer:
+    verdict: Confirmed
+    notes: >-
+      Every agent answered in one request and used no tool.
+  the-high-number-covers-a-later-turn:
+    verdict: Good enough for a thread with a record
+    notes: >-
+      The number was multiplied with what a request of the same thread had cost before. The high number covered most turns and came close for the others. The likely number was too low for most.
+  first-messages-are-guessed-too-low:
+    verdict: Unsuitable for the first message of a thread
+    notes: >-
+      More than half of the first messages took more requests than the high number, and of the long ones nearly all. A new thread has no earlier request to take a price from either.
+  an-answer-costs-about-a-turn:
+    verdict: Not worth asking by default
+    notes: >-
+      The answer reads the whole conversation. For most turns it cost about as much as the turn itself, and for some more. It costs less while the provider still has the conversation in its cache, which was not measured.
+conclusion: >-
+  Asking helps for a thread that has used a good deal already and has a record, so it is a choice that a person makes and never the default. Its high number is the one to offer. The smallest amount is enough for nearly every other thread.

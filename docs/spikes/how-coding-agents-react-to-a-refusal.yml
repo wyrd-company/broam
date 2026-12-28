@@ -31,6 +31,12 @@ findings:
       seconds: 181
     notes: >-
       The same refusal without `retry-after` makes Claude Code send 11 requests over 181 seconds before it stops and prints the message.
+  claude-code-retries-after-a-short-wait:
+    verdict: Does not stop when the wait is a minute or less
+    measurements:
+      requests-in-40-seconds: 6
+    notes: >-
+      With a `retry-after` of a minute or less, Claude Code waits and sends the request again. Xolotl's trials with the built gateway found this. A header of 120 seconds stops it at once, whatever time the message names.
   codex-waits-silently-on-a-timed-refusal:
     verdict: Does not stop
     measurements:
@@ -49,6 +55,6 @@ findings:
     notes: >-
       A 429 without `retry-after` stops Codex at once and drops the message. A 403 makes it send six requests in seven seconds and print the message with the request's address. A 400 stops it at once and prints the refusal's raw body.
 conclusion: >-
-  Claude Code is refused with a 429 `rate_limit_error` that carries `retry-after`, and Codex with a 429 `usage_limit_reached` that carries `resets_at`. The reason a Codex thread is held reaches the person through the thread's details in Kiroshi, because Codex does not show it.
+  Claude Code is refused with a 429 `rate_limit_error` that carries a `retry-after` of at least 120 seconds and the true time in its message, and Codex with a 429 `usage_limit_reached` that carries `resets_at`. The reason a Codex thread is held reaches the person through the thread's details in Kiroshi, because Codex does not show it.
 next-steps:
   - Refuse a turn in the middle of a long conversation.

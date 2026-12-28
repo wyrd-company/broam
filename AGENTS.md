@@ -18,11 +18,13 @@ Broam budgets AI provider subscription usage for agent work in T3 Code. It is on
 
 ## Glossary
 
-- [Budget](docs/terms/budget.yml): what an owner may use of each weekly pool.
+- [Budget](docs/terms/budget.yml): what an owner may use of every weekly pool.
 - [Gate](docs/terms/gate.yml): the decision whether a budget's work may start or continue on a pool.
 - [Held reset](docs/terms/held-reset.yml): a granted reset that starts only when someone claims it.
 - [Hold](docs/terms/hold.yml): a mark in the gateway that refuses a blocked conversation's requests.
 - [Interval](docs/terms/interval.yml): five minutes of measured usage, added up once they are over.
+- [Line](docs/terms/line.yml): where a budget's use would be by now at an even pace.
+- [Loan](docs/terms/loan.yml): what a budget uses beyond its share because others leave it.
 - [Operator](docs/terms/operator.yml): a person who works through agents and is accountable for them.
 - [Override](docs/terms/override.yml): a person's recorded act that lets one thread continue past a closed gate.
 - [Owner](docs/terms/owner.yml): the product or epic that a thread's usage is for.
@@ -30,8 +32,8 @@ Broam budgets AI provider subscription usage for agent work in T3 Code. It is on
 - [Pool](docs/terms/pool.yml): one limit of one provider subscription.
 - [Ready work](docs/terms/ready-work.yml): work marked to start when usage would be left over.
 - [Reservation](docs/terms/reservation.yml): usage held for work from the moment it is admitted.
-- [Reserve](docs/terms/reserve.yml): the last part of a pool, which only an override may use.
-- [Share](docs/terms/share.yml): a budget's or type cap's percentage of one pool.
+- [Reserve](docs/terms/reserve.yml): the last part of a pool, kept back for overrides and for budgets that lent.
+- [Share](docs/terms/share.yml): a budget's or type cap's percentage of every weekly pool.
 - [Thread](docs/terms/thread.yml): one conversation with a coding agent in T3 Code.
 - [Turn](docs/terms/turn.yml): what a coding agent does from one prompt until it stops.
 - [Type cap](docs/terms/type-cap.yml): a limit on one work type across every owner.
