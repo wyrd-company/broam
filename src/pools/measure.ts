@@ -298,11 +298,17 @@ function firstWorkOf(usage: readonly UsageIn[], draws: (usage: UsageIn) => boole
   };
 }
 
-/** Adds up the charges of each workspace, client key, session and model. */
-export function summed(charges: readonly Charge[]): Charge[] {
+/** When what a charge was for changed, in the order of time. */
+export type ChangesOf = (charge: Pick<Charge, "workspace" | "session">) => readonly Seconds[];
+
+/** Adds up the charges of each workspace, client key, session and model, apart where what they were for changed. */
+export function summed(charges: readonly Charge[], changesOf: ChangesOf = () => []): Charge[] {
+  const times = new Map<string, readonly Seconds[]>();
   const sums = new Map<string, { -readonly [Key in keyof Charge]: Charge[Key] }>();
   for (const charge of charges) {
-    const key = `${charge.workspace}\n${charge.client}\n${charge.session}\n${charge.model}`;
+    const changes = times.getOrInsertComputed(`${charge.workspace}\n${charge.session}`, () => changesOf(charge));
+    const since = changes.length === 0 ? undefined : changes.findLast((at) => at <= charge.interval);
+    const key = `${charge.workspace}\n${charge.client}\n${charge.session}\n${charge.model}\n${since}`;
     const sum = sums.get(key);
     if (sum === undefined) sums.set(key, { ...charge });
     else {

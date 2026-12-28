@@ -3,7 +3,6 @@ import { readFileSync } from "node:fs";
 import { parse } from "yaml";
 import { z } from "zod";
 
-
 export interface JsonSchema {
   readonly $ref?: string;
   readonly $defs?: Readonly<Record<string, JsonSchema>>;
@@ -23,9 +22,14 @@ export const serviceConfiguration = (): JsonSchema => JSON.parse(read("configura
 export const validator = <Value>(schema: JsonSchema): z.ZodType<Value> => z.fromJSONSchema(schema as Parameters<typeof z.fromJSONSchema>[0]) as z.ZodType<Value>;
 
 let api: { readonly components: { readonly schemas: Readonly<Record<string, JsonSchema>> } } | undefined;
+const schemas = (): Readonly<Record<string, JsonSchema>> => (api ??= parse(read("http-api.openapi.yml")) as NonNullable<typeof api>).components.schemas;
+
+/** Checks the payload of each action that a person can call, by the action. */
+export const payloadValidators = (): ReadonlyMap<string, z.ZodType> =>
+  new Map(schemas()["PeopleCall"]!.oneOf!.map(({ properties }) => [properties!["action"]!["const"] as string, apiValidator(properties!["payload"]!.$ref!.split("/").at(-1)!)]));
+
 /** Checks a value against a schema of the HTTP API, by the schema's name. A member that the schema does not know passes. */
 export function apiValidator<Value>(name: string): z.ZodType<Value> {
-  api ??= parse(read("http-api.openapi.yml")) as NonNullable<typeof api>;
-  const $defs = JSON.parse(JSON.stringify(api.components.schemas).replaceAll("#/components/schemas/", "#/$defs/")) as Record<string, JsonSchema>;
+  const $defs = JSON.parse(JSON.stringify(schemas()).replaceAll("#/components/schemas/", "#/$defs/")) as Record<string, JsonSchema>;
   return validator<Value>({ $schema: "https://json-schema.org/draft/2020-12/schema", $ref: `#/$defs/${name}`, $defs });
 }

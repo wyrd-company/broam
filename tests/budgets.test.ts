@@ -1,0 +1,237 @@
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import { afterEach, beforeEach, suite, test } from "node:test";
+
+import type { Division, GateList, Label, NewBudget, ShareTarget } from "../src/interface/http-api.generated.ts";
+import { DAY, HOUR, INTERVAL, MINUTE, WEEK } from "../src/pools/types.ts";
+import { Serving } from "./serving.ts";
+import { MONDAY } from "./told.ts";
+
+const CLAUDE = "claude/7d";
+const target = (budget: string): ShareTarget => ({ kind: "budget", budget });
+
+suite("dividing the week, as a person and an agent do it", () => {
+  let broam: Serving;
+  beforeEach(async () => {
+    broam = await Serving.start();
+  });
+  afterEach(() => broam.stop());
+
+  const shop = () => ({ kind: "project", workspace: broam.box.id, project: "shop" }) as const;
+  const docs = () => ({ kind: "project", workspace: broam.box.id, project: "docs" }) as const;
+  const budget = (name: string, share: number, rest: Partial<NewBudget> = {}): NewBudget => ({ name, product: null, share, covers: [], ...rest });
+  /** What each budget used of Claude's week beside its epics. */
+  const used = ({ budgets }: Division): Record<string, number> => Object.fromEntries(budgets.map(({ id, pools }) => [id, pools[0]!.own.used]));
+  const division = async (): Promise<Division> => (await broam.person("overview", {})).division;
+  /** Checks that what the budgets used is all that the provider says, and that they have all of it. */
+  const addsUp = ({ budgets, pools: [claude], reserve }: Division): void => {
+    const parts = [...budgets.map(({ pools }) => pools[0]!.own.used), claude!.outside ?? 0, claude!["before-measuring"], claude!["not-divided"]];
+    assert.equal(Math.round(parts.reduce((sum, part) => sum + part, 0) * 10), Math.round(claude!.used! * 10));
+    assert.equal(Math.round(budgets.reduce((sum, { pools }) => sum + pools[0]!.own.share, reserve.pools[0]!.share) * 10), 1000);
+  };
+  const near = (actual: number | undefined, expected: number): void => assert.ok(Math.abs(actual! - expected) <= 1, `${actual} is not about ${expected}`);
+
+  test("a person gives a project the first budget, and sees before and after what that comes to", async () => {
+    await broam.thread("one");
+    await broam.thread("two", { project: "docs" });
+    await broam.work(MONDAY + 2 * DAY, { one: 0.5, two: 0.25 });
+    const before = await broam.person("overview", {});
+    assert.equal(before["limits-set"], false);
+    assert.deepEqual([before.division.reserve.share, before.division.budgets.map(({ id, share }) => [id, share])], [10, [["unassigned", 90]]]);
+    near(used(before.division)["unassigned"], 36);
+    assert.deepEqual((await broam.automation<GateList>("GET", "/v1/gates")).gates.map(({ state }) => state), ["open"]);
+
+    const wanted = budget("Storefront", 20, { covers: [shop()], reserve: 12 });
+    const preview = await broam.person("budget.preview", { budget: wanted });
+    addsUp(preview.division);
+    assert.equal(preview.budget, "storefront");
+    near(used(preview.division)["storefront"], 24);
+    near(used(preview.division)["unassigned"], 12);
+    assert.deepEqual(preview.closes, [{ target: target("storefront"), pool: CLAUDE, until: { at: "2027-03-08T09:00:00Z", about: false } }]);
+    assert.deepEqual(preview.changes.map(({ target: of, from, to, left }) => [of.kind, from, to, left!.share]), [["reserve", 10, 12, 68], ["budget", null, 20, 68]]);
+    const [offer] = preview.offers;
+    assert.ok(offer!.share > 24 && offer!.share <= 68, JSON.stringify(offer));
+    assert.deepEqual({ ...(await broam.person("overview", {})), at: "" }, { ...before, at: "" }, "a preview changes nothing");
+
+    const added = await broam.change("budget.add", { budget: wanted });
+    assert.deepEqual(added, { "undo-until": "2027-03-03T09:10:00Z", budget: "storefront" });
+    const after = await broam.person("overview", {});
+    assert.deepEqual(after.division, preview.division, "a preview says what a save then does");
+    assert.deepEqual([after["limits-set"], after.workspaces[0]!.projects.map((project) => project["covered-by"])], [true, [null, "storefront"]]);
+    const { gates } = await broam.automation<GateList>("GET", "/v1/gates");
+    assert.deepEqual(gates.map(({ budget: of, state, reasons, reopens }) => [of, state, reasons.map(({ text }) => text), reopens?.at]), [["storefront", "closed", ["Storefront has used its 20% of Claude's week"], "2027-03-08T09:00:00Z"], ["unassigned", "open", [], undefined]]);
+    assert.equal((await broam.join())["limits-set"], true);
+
+    // The share that was offered keeps it open.
+    const kept = await broam.person("budget.preview", { budget: budget("Other", 5, { covers: [docs()] }) });
+    await broam.change("budget.add", { budget: budget("Other", 5, { covers: [docs()], exceptions: [...kept.offers] }) });
+    assert.equal((await division()).budgets.find(({ id }) => id === "other")!.pools[0]!.own.state, "open");
+    addsUp(await division());
+  });
+
+  test("a share is changed, refused with the most or the least that it can be, and sent twice", async () => {
+    await broam.thread("one");
+    await broam.work(MONDAY + DAY, { one: 0.25 });
+    await broam.change("budget.add", { budget: budget("Storefront", 50, { covers: [shop()] }) });
+    await broam.change("budget.add", { budget: budget("Checkout", 40, { product: "storefront" }) });
+    const refusal = async (budgetId: string, share: number, pool: string | null = null): Promise<unknown> => (await broam.asked("shares.save", { "change-id": randomUUID(), changes: [{ target: target(budgetId), pool, share }] })).refused;
+    assert.deepEqual(await refusal("storefront", 95), { code: "share-too-large", message: "At most 90%: all Unassigned has", limit: { target: target("storefront"), pool: null, share: 90 } });
+    assert.deepEqual(await refusal("storefront", 30), { code: "share-too-small", message: "At least 40%: its epics have that", limit: { target: target("storefront"), pool: null, share: 40 } });
+    assert.deepEqual(await refusal("storefront/checkout", 51, CLAUDE), { code: "share-too-large", message: "At most 50% on Claude: all Storefront has there", limit: { target: target("storefront/checkout"), pool: CLAUDE, share: 50 } });
+    const shown = (await division()).budgets.map(({ id, product, share, least, most, "share-beside-epics": beside, pools: [claude] }) => [id, product, share, least, most, beside, claude!.least, claude!.most]);
+    assert.deepEqual(shown, [["storefront", null, 50, 40, 90, 10, 0, 90], ["storefront/checkout", "storefront", 40, 0, 50, 40, 0, 50], ["unassigned", null, 40, null, null, 40, null, null]]);
+
+    const id = randomUUID();
+    const changes = [{ target: target("storefront/checkout"), pool: null, share: 45 }];
+    const { opens, closes, changes: said } = await broam.person("shares.preview", { changes });
+    assert.deepEqual([opens, closes.map(({ target: of }) => of), said], [[], [target("storefront")], [{ target: target("storefront/checkout"), pool: null, from: 40, to: 45, left: { budget: { id: "storefront", name: "Storefront" }, share: 5 } }]]);
+    const first = await broam.change("shares.save", { changes }, id);
+    await broam.change("shares.save", { changes: [{ target: target("storefront/checkout"), pool: null, share: 35 }] });
+    assert.deepEqual(await broam.change("shares.save", { changes }, id), first);
+    assert.equal((await division()).budgets[1]!.share, 35, "the change that came again changed nothing");
+  });
+
+  test("a type of work is limited in every budget, and that limit is taken away", async () => {
+    await broam.thread("one");
+    await broam.thread("two", { project: "docs" });
+    await broam.work(MONDAY + DAY, { one: 0.25, two: 0.25 });
+    for (const thread of ["one", "two"]) await broam.automation<Label>("PUT", "/v1/threads/{thread}/label", { "work-type": "dependency-updates" }, { thread });
+    const cap = { kind: "type-cap", "work-type": "dependency-updates" } as const;
+    const preview = await broam.person("shares.preview", { changes: [{ target: cap, pool: null, share: 3 }] });
+    assert.deepEqual(preview.closes, [{ target: cap, pool: CLAUDE, until: { at: "2027-03-08T09:00:00Z", about: false } }]);
+    await broam.change("shares.save", { changes: [{ target: cap, pool: null, share: 3 }] });
+    const page = await broam.person("overview", {});
+    assert.deepEqual(page.division.caps.map(({ share, pools: [claude] }) => [share, claude!.state]), [[3, "closed"]]);
+    near(page["work-types"][0]!.used[0]!.used, 12);
+    assert.equal(page.division.budgets[0]!.pools[0]!.own.state, "open", "a gate says nothing about type caps");
+    const away = await broam.person("shares.preview", { changes: [{ target: cap, pool: null, share: null }] });
+    assert.deepEqual([away.opens, away.changes[0]!.to, away.division.caps], [[{ target: cap, pool: CLAUDE, until: null }], null, []]);
+  });
+
+  test("an agent says what its thread is for, and a person moves the week to it", async () => {
+    await broam.thread("one");
+    await broam.thread("child", { parent: "one", project: "docs" });
+    await broam.change("budget.add", { budget: budget("Storefront", 40, { covers: [shop()] }) });
+    await broam.change("budget.add", { budget: budget("Billing", 20) });
+    await broam.work(MONDAY + DAY, { one: 0.5, child: 0.25 });
+    near(used(await division())["storefront"], 18);
+
+    // A later label counts from its interval on, and the threads that it started follow it.
+    const label = await broam.automation<Label>("PUT", "/v1/threads/{thread}/label", { owner: "billing", "work-type": "review", operator: "ana" }, { thread: "one" });
+    assert.deepEqual(label, { owner: { value: "billing", from: "thread" }, "work-type": { value: "review", from: "thread" }, operator: { value: "ana", from: "thread" } });
+    await broam.work(MONDAY + 2 * DAY, { one: 0.5, child: 0.25 });
+    const page = await broam.person("overview", {});
+    addsUp(page.division);
+    near(used(page.division)["storefront"], 18);
+    near(used(page.division)["billing"], 18);
+    // The work type and the operator came for the first time, so they count for all of it.
+    assert.deepEqual([page.operators.map(({ operator }) => operator), page["work-types"].map((type) => type["work-type"])], [["ana"], ["review"]]);
+    near(page["work-types"][0]!.used[0]!.used, 36);
+
+    const thread = { workspace: broam.box.id, thread: "one" };
+    assert.deepEqual(await broam.change("thread.label", { thread, "whole-period": true }), { "undo-until": null });
+    near(used(await division())["billing"], 30);
+    near(used(await division())["storefront"], 6);
+
+    await broam.change("thread.label", { thread, owner: "unassigned", "whole-period": true });
+    near(used(await division())["unassigned"], 24);
+    addsUp(await division());
+    const list = await broam.person("threads", { threads: [thread, { ...thread, thread: "child" }, { ...thread, thread: "draft" }] });
+    assert.deepEqual(list.threads.map((one) => [one.thread.thread, one.budget, one["work-type"], one.held]), [["one", "unassigned", "review", false], ["child", "unassigned", "review", false]]);
+    assert.deepEqual([list.budgets.map(({ name }) => name), list["work-types"]], [["Storefront", "Billing", "Unassigned"], ["review"]]);
+
+    // Taking away what the thread says leaves what its project says.
+    await broam.change("thread.label", { thread, owner: null, "whole-period": false });
+    assert.deepEqual((await broam.automation<Label>("PUT", "/v1/threads/{thread}/label", { operator: "ana" }, { thread: "one" })).owner, { value: "storefront", from: "project" });
+  });
+
+  test("undo puts back a budget with everything that followed from it, as if it had never been there", async () => {
+    await broam.thread("one");
+    await broam.work(MONDAY + DAY, { one: 0.5 });
+    const before = await broam.person("overview", {});
+    const add = randomUUID();
+    await broam.change("budget.add", { budget: budget("Storefornt", 30, { covers: [shop()] }) }, add);
+    broam.clock.now += 9 * MINUTE;
+    await broam.change("change.undo", { undo: add });
+    broam.clock.now -= 9 * MINUTE;
+    assert.deepEqual(await broam.person("overview", {}), before, "no limit is set any more either");
+    broam.clock.now += 9 * MINUTE;
+    // The whole week moves to the budget that the person meant.
+    await broam.change("budget.add", { budget: budget("Storefront", 30, { covers: [shop()] }) });
+    near(used(await division())["storefront"], 12);
+  });
+
+  test("a budget that was removed comes back with its share and what it covers, and not after something newer changed it", async () => {
+    await broam.thread("one", { group: { id: "g", name: "Checkout" } });
+    await broam.work(MONDAY + DAY, { one: 0.5 });
+    await broam.change("budget.add", { budget: budget("Storefront", 50, { covers: [shop()], exceptions: [{ pool: CLAUDE, share: 40 }] }) });
+    await broam.change("budget.add", { budget: budget("Checkout", 30, { product: "storefront", covers: [{ kind: "thread-group", "thread-group": "g" }] }) });
+    const before = await division();
+    const remove = randomUUID();
+    assert.deepEqual((await broam.change("budget.remove", { budget: "storefront" }, remove))["counts-in"], { id: "unassigned", name: "Unassigned" });
+    const without = await division();
+    addsUp(without);
+    assert.deepEqual(without.budgets.map(({ id, product, pools: [claude] }) => [id, product, claude!.share]), [["storefront/checkout", null, 24], ["unassigned", null, 66]]);
+    await broam.change("change.undo", { undo: remove });
+    assert.deepEqual(await division(), before);
+
+    const share = randomUUID();
+    const set = (percent: number): Parameters<typeof broam.change<"shares.save">>[1] => ({ changes: [{ target: target("storefront/checkout"), pool: null, share: percent }] });
+    await broam.change("shares.save", set(35), share);
+    await broam.change("shares.save", set(20));
+    assert.deepEqual((await broam.asked("change.undo", { "change-id": randomUUID(), undo: share })).refused, { code: "cannot-undo", message: "Something newer changed the same." });
+  });
+
+  test("an undo that would give a share twice is refused", async () => {
+    await broam.change("budget.add", { budget: budget("Storefront", 60) });
+    const lower = randomUUID();
+    await broam.change("shares.save", { changes: [{ target: target("storefront"), pool: null, share: 20 }] }, lower);
+    await broam.change("budget.add", { budget: budget("Billing", 50) });
+    assert.equal((await broam.asked("change.undo", { "change-id": randomUUID(), undo: lower })).refused!.code, "cannot-undo");
+    addsUpTo90(await division());
+  });
+  const addsUpTo90 = ({ budgets }: Division): void => assert.equal(budgets.reduce((sum, one) => sum + one["share-beside-epics"], 0), 90);
+
+  test("a restart keeps the division, the labels and the answers", async () => {
+    await broam.thread("one");
+    const add = randomUUID();
+    const wanted = budget("Storefront", 40, { covers: [shop()] });
+    const first = await broam.change("budget.add", { budget: wanted }, add);
+    await broam.work(MONDAY + DAY, { one: 0.5 });
+    const before = await broam.person("overview", {});
+    await broam.restart();
+    assert.deepEqual((await broam.person("overview", {})).division, before.division);
+    assert.deepEqual(await broam.change("budget.add", { budget: wanted }, add), first);
+  });
+
+  test("a new week begins from zero, and its first day is forecast by what each budget did in the week before", async () => {
+    await broam.thread("one");
+    await broam.thread("two", { project: "docs" });
+    await broam.work(MONDAY + 3 * DAY, { one: 0.25, two: 0.25 });
+    await broam.change("budget.add", { budget: budget("Storefront", 45, { covers: [shop()] }) });
+    await broam.work(MONDAY + WEEK - 2 * INTERVAL, { one: 0.25, two: 0.25 });
+    near(used(await division())["storefront"], 42);
+    await broam.work(MONDAY + WEEK, {});
+    broam.reset();
+    await broam.work(MONDAY + WEEK + 5 * HOUR, { one: 0.2, two: 0.2 });
+    const page = await division();
+    addsUp(page);
+    assert.ok(used(page)["storefront"]! <= 1.5);
+    const [storefront] = page.budgets;
+    assert.ok(Math.abs(storefront!.pools[0]!.own.forecast! - 42) < 3, `${storefront!.pools[0]!.own.forecast}`);
+    // What the week before was for does not change any more with a later label, and the present one does.
+    await broam.automation<Label>("PUT", "/v1/threads/{thread}/label", { owner: "docs" }, { thread: "one" });
+    broam.clock.now += INTERVAL;
+    assert.ok(Math.abs((await division()).budgets[0]!.pools[0]!.own.forecast! - 42) < 3);
+  });
+
+  test("what does not fit the definition is refused in words, and an agent can change no budget", async () => {
+    const { refused } = await broam.asked("shares.save", { "change-id": randomUUID(), changes: [{ target: target("Store front"), pool: null, share: 120 }] } as never);
+    assert.equal(refused!.code, "invalid-call");
+    const { error } = await broam.automation<{ readonly error: { readonly code: string } }>("PUT", "/v1/threads/{thread}/label", { owner: "Store front" }, { thread: "one" }, 400);
+    assert.equal(error.code, "invalid-request");
+    broam.token = "brm_unknown";
+    await broam.automation("GET", "/v1/gates", undefined, {}, 401);
+    await broam.automation("PUT", "/v1/threads/{thread}/label", { owner: "docs" }, { thread: "one" }, 401);
+  });
+});

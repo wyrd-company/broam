@@ -21,11 +21,19 @@ export interface JoinRefusal {
 
 const digestOf = (token: string): string => createHash("sha256").update(token).digest("hex");
 
+/** What the rest of Broam does with what a workspace has, and knows. */
+export interface Others extends Pick<Pools, "takeLimits"> {
+  /** Threads are new or have moved, so that they can be for something else now. */
+  readonly follow: () => void;
+  /** Whether a person has set a limit yet. */
+  readonly isLimited: () => boolean;
+}
+
 /** The workspaces that have joined: whose they are, and what their T3 Code servers have. */
 export class Workspaces {
   readonly #store: Store;
   readonly #xolotl: Xolotl;
-  readonly #pools: Pick<Pools, "takeLimits">;
+  readonly #others: Others;
   readonly #log: Log;
   readonly #now: () => Seconds;
   readonly #connect: (workspace: Workspace) => T3Code;
@@ -37,10 +45,10 @@ export class Workspaces {
   readonly #changes = new Map<string, Promise<void>>();
   #isStopped = false;
 
-  constructor(store: Store, xolotl: Xolotl, pools: Pick<Pools, "takeLimits">, log: Log, now: () => Seconds, connect = ({ id, address }: Workspace): T3Code => new T3Code(store, id, address)) {
+  constructor(store: Store, xolotl: Xolotl, others: Others, log: Log, now: () => Seconds, connect = ({ id, address }: Workspace): T3Code => new T3Code(store, id, address)) {
     this.#store = store;
     this.#xolotl = xolotl;
-    this.#pools = pools;
+    this.#others = others;
     this.#log = log;
     this.#now = now;
     this.#connect = connect;
@@ -112,7 +120,7 @@ export class Workspaces {
     const workspace = this.#store.workspaces().find(({ id }) => id === server.id)!;
     if (isFirst) this.#follow(workspace);
     this.#log.good("Workspaces", `${server.name} has joined${isFirst ? "" : " again"}, with ${listed(clients)}, at ${address}${isFirst ? "" : ". It takes effect when its new token is first used"}`);
-    return { "broam-version": VERSION, workspace: { id: server.id, name: server.name }, address, "client-keys": keys, held: workspace.held, "limits-set": false, token };
+    return { "broam-version": VERSION, workspace: { id: server.id, name: server.name }, address, "client-keys": keys, held: workspace.held, "limits-set": this.#others.isLimited(), token };
   }
 
   #taken(server: string, keys: readonly { readonly "client-id": string }[]): JoinRefusal | null {
@@ -127,8 +135,8 @@ export class Workspaces {
     this.#followed.set(id, { server, stop });
     const report = ({ projects = [], threads = [], antigravity }: Followed): void => {
       this.#store.saveProjects(projects);
-      this.#store.saveThreads(threads);
-      if (antigravity !== undefined) this.#pools.takeLimits(id, antigravity);
+      if (this.#store.saveThreads(threads)) this.#others.follow();
+      if (antigravity !== undefined) this.#others.takeLimits(id, antigravity);
     };
     this.#failures.set(id, onChange((text) => this.#log.bad("Workspaces", `${name} at ${address}: ${text}`)));
     void server.follow(report, (error) => this.#failed(id, error), stop.signal);

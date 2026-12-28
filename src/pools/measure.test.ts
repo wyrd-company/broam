@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { suite, test } from "node:test";
 
 import { MONDAY, told, used, type Told } from "../../tests/told.ts";
-import { forecastOf, reaches } from "./forecast.ts";
+import { forecastOf, poolReaches, reaches } from "./forecast.ts";
 import { measure, summed, type MeasuredPeriod, type PoolState } from "./measure.ts";
 import { DAY, HOUR, INTERVAL, MINUTE, WEEK, type Promotion, type Reading, type Seconds, type Usage } from "./types.ts";
 
@@ -18,7 +18,7 @@ function at(told: Told, now: Seconds): Seen {
   return { ...state, past: ended.map(({ period }) => period) };
 }
 /** Where the pool lands, with the last period that ended for its first day. */
-const landing = (state: Seen, budgetOf = everything, promotions: readonly Promotion[] = []): ReturnType<typeof forecastOf> => forecastOf(state, () => state.past.at(-1) ?? null, budgetOf, promotions);
+const landing = (state: Seen, budgetOf = everything, promotions: readonly Promotion[] = []): ReturnType<typeof forecastOf> => forecastOf(state, state.past.at(-1) ?? null, budgetOf, undefined, promotions);
 const present = (state: PoolState): MeasuredPeriod => state.present ?? assert.fail(`the pool is ${state.status}`);
 const chargedTo = (period: MeasuredPeriod, session: string): number => period.charges.reduce((sum, one) => (one.session === session ? sum + one.percent : sum), 0);
 const total = (period: MeasuredPeriod): number => period.before + (period.outside ?? 0) + period.charges.reduce((sum, { percent }) => sum + percent, 0);
@@ -541,9 +541,34 @@ suite("a forecast", () => {
     close(forecast.pool.used, state.used!);
   });
 
+  test("a budget that is closed until the reset grows no further, and its own pace still says when that is", () => {
+    const recorded = told({ from: MONDAY, to: MONDAY + 2 * DAY, weeks: [{ start: MONDAY }], work: () => [used("a", 10 / 12), used("b", 5 / 12)] });
+    const state = at(recorded, MONDAY + 2 * DAY);
+    const forecast = forecastOf(state, null, ({ session }) => session!, (budget) => (budget === "a" ? 60 : 10))!;
+    const [a, b] = [forecast.budgets.get("a")!, forecast.budgets.get("b")!];
+    close(a.heading, 3.5 * a.used, 0.1);
+    assert.equal(a.forecast, 60);
+    assert.equal(b.forecast, b.used, "it has used more than its share already");
+    close(forecast.pool.forecast, 60 + b.used + forecast.pool.used - a.used - b.used, 1);
+    close(reaches(a, 60, forecast)!, MONDAY + 60 * HOUR, INTERVAL);
+  });
+
+  test("a pool reaches a level later when one of its budgets closes on the way, or never", () => {
+    const recorded = told({ from: MONDAY, to: MONDAY + 2 * DAY, weeks: [{ start: MONDAY }], work: () => [used("a", 10 / 12), used("b", 5 / 12)] });
+    const state = at(recorded, MONDAY + 2 * DAY); // "a" uses a percent an hour, and "b" half of one
+    const reached = (closes: (budget: string) => number, level = 90): number | null => {
+      const found = poolReaches(forecastOf(state, null, ({ session }) => session!, closes)!, level);
+      return found === null ? null : (found - MONDAY) / HOUR;
+    };
+    close(reached(() => Infinity)!, 60, 1);
+    close(reached((budget) => (budget === "a" ? 50 : Infinity))!, 80, 1);
+    assert.equal(reached((budget) => (budget === "a" ? 50 : 30)), null);
+    assert.equal(reached(() => Infinity, 70), null, "it has happened");
+  });
+
   test("says when a course reaches a level, and only when that is ahead and before the reset", () => {
     const window = { from: MONDAY, resetsAt: MONDAY + WEEK, promotion: null };
-    const course = { used: 40, pace: 1 / HOUR, forecast: 208 };
+    const course = { used: 40, pace: 1 / HOUR };
     assert.equal(reaches(course, 90, window), MONDAY + 50 * HOUR);
     assert.equal(reaches(course, 40, window), null);
     assert.equal(reaches({ ...course, pace: 0.1 / HOUR }, 90, window), null);

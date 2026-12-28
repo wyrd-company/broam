@@ -6,14 +6,21 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { getCACertificates, setDefaultCACertificates } from "node:tls";
 import { createAdaptorServer } from "@hono/node-server";
 
+import { inOrder } from "./api/division.ts";
 import { Kiroshi } from "./api/kiroshi.ts";
-import { budgetOf, overview } from "./api/overview.ts";
+import { peopleActions } from "./api/people.ts";
 import { api } from "./api/server.ts";
+import { time } from "./api/words.ts";
 import type { Loaded } from "./configuration/configuration.ts";
 import { ConfigurationError } from "./configuration/configuration.ts";
 import { readSecret, SecretError } from "./configuration/secrets.ts";
 import type { Configuration } from "./configuration/service.ts";
+import { Budgets, isSound } from "./budgets/budgets.ts";
+import { Changes } from "./changes/changes.ts";
+import { gateOf } from "./decisions/decisions.ts";
+import { Standings } from "./decisions/standing.ts";
 import type { Secret } from "./interface/configuration.generated.ts";
+import { Labels } from "./labels/labels.ts";
 import { consoleLog, onChange, type Log } from "./log.ts";
 import { kindOf, nameOf, providerName, windowNameOf } from "./pools/limits.ts";
 import { Pools } from "./pools/pools.ts";
@@ -46,6 +53,7 @@ export class Service {
   readonly #kiroshi: Kiroshi;
   readonly #pools: Pools;
   readonly #workspaces: Workspaces;
+  readonly #standings: Standings;
   readonly #server: Server;
   readonly #stop = new AbortController();
   #loops: Promise<unknown> = Promise.resolve();
@@ -57,28 +65,43 @@ export class Service {
     this.#store = openStore(configuration["state-dir"]);
     this.#xolotl = new Xolotl(configuration.xolotl.url, () => readSecret(configuration.xolotl.key, configuration.vault, originOf(["xolotl", "key"]).folder));
     this.#kiroshi = new Kiroshi(configuration.kiroshi.url);
-    this.#pools = new Pools(this.#store, this.#xolotl, configuration.pools, budgetOf, now);
-    this.#workspaces = new Workspaces(this.#store, this.#xolotl, this.#pools, log, now);
+    const store = this.#store;
+    const budgets = new Budgets(store);
+    const labels = new Labels(store, () => budgets.now().covers, now);
+    const pools = new Pools(store, this.#xolotl, configuration.pools, () => {
+      const [history, whoseOf] = [labels.history(), whose(store)];
+      return (pool) => (charge) => history.changes(pool, whoseOf(charge));
+    }, now);
+    this.#pools = pools;
+    this.#standings = new Standings({ pools, budgets, labels, whoseOf: () => whose(store) });
+    this.#workspaces = new Workspaces(store, this.#xolotl, { takeLimits: (workspace, there) => pools.takeLimits(workspace, there), follow: () => labels.follow(), isLimited: () => budgets.limitedSince() !== null }, log, now);
+    const standings = this.#standings;
     const app = api({
       workspaces: this.#workspaces,
       kiroshi: this.#kiroshi,
       failed: (error) => log.bad("Broam", error instanceof XolotlError ? error.message : String((error as Error).stack ?? error)),
-      actions: {
-        overview: (_payload, _call, address) =>
-          overview({
-            now: now(),
-            address,
-            measured: this.#pools.latest,
-            corrections: configuration.pools,
-            whoseOf: whose(this.#store),
-            workspaces: this.#workspaces.all(),
-            projects: this.#store.projects(),
-            threads: this.#store.threads(),
-            threadGroups: this.#store.threadGroups(),
-            heldResets: this.#store.heldResets(),
-            xolotlSilentSince: this.#store.state("xolotl-silent-since"),
-          }),
+      gates: () => {
+        const { now: standing } = standings;
+        const weekly = [...standing.pools.values()].filter(({ kind }) => kind === "weekly");
+        return { at: time(now()), gates: inOrder(standing.division).flatMap((budget) => weekly.map(({ id }) => gateOf(standing, budget, id))) };
       },
+      label: (workspace, thread, parts) => {
+        store.transaction(() => {
+          labels.say(workspace, thread, parts, { workspace });
+          labels.follow();
+        });
+        standings.refresh();
+        return labels.labelOf(workspace, thread);
+      },
+      actions: peopleActions({
+        store,
+        budgets,
+        labels,
+        standings,
+        changes: new Changes(store, () => isSound(budgets.now()), (change) => labels.follow(change), now),
+        drawn: () => ({ now: now(), measured: pools.latest, corrections: configuration.pools }),
+        known: () => ({ workspaces: this.#workspaces.all(), projects: store.projects(), threads: store.threads(), threadGroups: store.threadGroups(), heldResets: store.heldResets(), xolotlSilentSince: store.state("xolotl-silent-since") }),
+      }),
     });
     this.#server = createAdaptorServer({ fetch: app.fetch }) as Server;
   }
@@ -107,7 +130,7 @@ export class Service {
     });
     this.#workspaces.start();
     // What is recorded is worked out before anyone can ask.
-    this.#pools.pass();
+    this.#pass();
     const joined = this.#store.workspaces();
     this.#log.plain("Workspaces", joined.length === 0 ? `none has joined. In each one, run:\n${SETUP} <Broam's address>` : joined.map(({ name }) => name).join(", "));
     this.#log.plain("Events", this.#configuration.nats === undefined ? "off, because nats is not set" : "this version of Broam publishes none yet");
@@ -127,8 +150,14 @@ export class Service {
   async look(): Promise<void> {
     const read = await this.#pools.read().then(() => null, (error: unknown) => ({ error }));
     await this.#workspaces.look();
-    this.#pools.pass();
+    this.#pass();
     if (read !== null) throw read.error;
+  }
+
+  /** Works out where the pools stand, and then what every budget has of them. */
+  #pass(): void {
+    this.#pools.pass();
+    this.#standings.refresh();
   }
 
   async #repeat(milliseconds: number, work: () => Promise<void>): Promise<void> {
@@ -173,7 +202,7 @@ export class Service {
       if (performance.now() - passedAt >= EVERY) {
         passedAt = performance.now();
         try {
-          this.#pools.pass();
+          this.#pass();
           failed("");
         } catch (error) {
           failed(String((error as Error).stack ?? error));

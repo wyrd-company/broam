@@ -428,10 +428,7 @@
     "Owner": {
       "type": "string",
       "maxLength": 201,
-      "pattern": "^[a-z0-9]+(?:[._-][a-z0-9]+)*(?:/[a-z0-9]+(?:[._-][a-z0-9]+)*)?$",
-      "not": {
-        "const": "unassigned"
-      },
+      "pattern": "^(?!unassigned$)[a-z0-9]+(?:[._-][a-z0-9]+)*(?:/[a-z0-9]+(?:[._-][a-z0-9]+)*)?$",
       "description": "The product or epic that work is for, as a path, such as `storefront` or `storefront/checkout-epic`. `GET /v1/gates` lists the owners that have a budget. One without a budget is fine, and nothing has to be registered. The work of an epic then counts in its product's budget, and otherwise in Unassigned."
     },
     "WorkspaceRef": {

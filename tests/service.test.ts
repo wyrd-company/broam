@@ -107,10 +107,10 @@ suite("Broam with stand-ins for Xolotl, Kiroshi and T3 Code", () => {
     const page = await read();
     const [claude] = page.division.pools;
     assert.deepEqual({ id: claude!.id, name: claude!.name, used: claude!.used, estimated: claude!.estimated, "read-at": claude!["read-at"], "began-at": claude!["began-at"], "resets-at": claude!["resets-at"], "even-pace": claude!["even-pace"], outside: claude!.outside, "not-divided": claude!["not-divided"] }, {
-      id: "claude/7d", name: "Claude", used: 48, estimated: false, "read-at": "2027-03-03T08:59:00Z", "began-at": "2027-03-01T09:00:00Z", "resets-at": "2027-03-08T09:00:00Z", "even-pace": 28.6, outside: 0, "not-divided": 0,
+      id: "claude/7d", name: "Claude", used: 48, estimated: false, "read-at": "2027-03-03T08:59:00Z", "began-at": "2027-03-01T09:00:00Z", "resets-at": "2027-03-08T09:00:00Z", "even-pace": 25.7, outside: 0, "not-divided": 0,
     });
     assert.ok(Math.abs(claude!.forecast! - 168) < 3);
-    assert.ok(Math.abs(Date.parse(claude!["reaches-reserve-at"]!) / 1000 - (MONDAY + 100 * HOUR)) < 2 * HOUR);
+    assert.ok(Math.abs(Date.parse(claude!["reaches-reserve-at"]!) / 1000 - (MONDAY + 90 * HOUR)) < 2 * HOUR);
     assert.deepEqual(claude!.short.map(({ id, name, used }) => [id, name, used]), [["claude/5h", "5-hour limit", 9]]);
 
     const own = page.division.budgets.map(({ id, pools }) => [id, pools[0]!.own.used, pools[0]!.own.state]);
