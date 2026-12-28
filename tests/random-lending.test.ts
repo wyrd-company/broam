@@ -56,7 +56,7 @@ interface Run {
   readonly until: Seconds;
 }
 
-for (const seed of (process.env["SEEDS"] ?? "3,8").split(",").map(Number)) {
+for (const seed of (process.env["SEEDS"] ?? "3,4").split(",").map(Number)) {
   test(`in random weeks what is lent is what is borrowed, once, and never what its lender needs ${seed}`, async () => {
     let state = seed * 7919;
     const random = (): number => (state = (state * 48271) % 2147483647) / 2147483647;
