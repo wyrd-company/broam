@@ -190,10 +190,19 @@ suite("the periods of a pool", () => {
     close(chargedTo(period, "a"), 23, 1);
   });
 
+  test("do not end when a reading falls by one point, which can be rounding", () => {
+    const recorded = told({ from: MONDAY, to: MONDAY + DAY, weeks: [{ start: MONDAY }], work: steady("a") });
+    const readings = recorded.readings.map((reading, index) => (index % 40 === 39 ? { ...reading, used: Math.max(0, reading.used - 1) } : reading));
+    const state = at({ ...recorded, readings }, MONDAY + DAY);
+    assert.equal(state.past.length, 0);
+    close(chargedTo(present(state), "a"), 24);
+  });
+
   test("do not change with a stale reading after a reset, and begin once", () => {
     const reset = MONDAY + WEEK;
     const recorded = told({ from: reset - DAY, to: reset + 6 * HOUR, weeks: [{ start: MONDAY, used: 60 }, { start: reset }], work: steady("a") });
-    const stale: Reading[] = [{ at: reset + MINUTE, used: 84, resetsAt: reset }, { at: reset + 2 * MINUTE, used: 84, resetsAt: reset + 40 }];
+    // The provider names one reset a little differently each time, so the old one can seem to be ahead.
+    const stale: Reading[] = [{ at: reset + 20, used: 84, resetsAt: reset + 150 }, { at: reset + MINUTE, used: 84, resetsAt: reset }, { at: reset + 2 * MINUTE, used: 84, resetsAt: reset + 40 }];
     const readings = [...recorded.readings, ...stale].toSorted((one, other) => one.at - other.at);
     const now = reset + 6 * HOUR;
     assert.deepEqual(at({ ...recorded, readings }, now), at(recorded, now));
