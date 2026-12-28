@@ -197,7 +197,7 @@ suite("a run", () => {
     // One that its provider refused has begun.
     mock.timers.tick(10 * SECOND);
     await asking.judge(shown(over(begins({ hasWorked: false, limit: { message: "", resetsAt: null } }))));
-    assert.equal(state()[0], "not-asking");
+    assert.deepEqual(state().slice(0, 2), ["not-asking", 2], "with the one before, which was not looked at");
   });
 
   test("that began before the latest one that counts changes nothing, however late T3 Code tells of it", async () => {
