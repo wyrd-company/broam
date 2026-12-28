@@ -59,6 +59,24 @@ test("a provider instance shows whether its hook asks", Holding.with(async (broa
   const [claude] = (await serving.person("overview", {})).workspaces[0]!["coding-agents"];
   assert.ok(Math.abs(Date.parse(claude!.since!) - startedAt!) <= 2000);
 
+  // T3 Code can prepare a folder for longer than a minute, also with a message behind it, and nothing asks until it is ready.
+  desk.asksElsewhere.set("antigravity", null);
+  let isReady = (): void => undefined;
+  const prepares = new Promise<void>((resolve) => (isReady = resolve));
+  aMinuteLater();
+  desk.open("prepared", "antigravity");
+  const runs = [desk.send("antigravity", { prepares }), desk.send("antigravity"), desk.send("prepared", { prepares })] as const;
+  await sleep(100);
+  aMinuteLater();
+  await sleep(5200);
+  await are("not-asking 2", "holding", "holding");
+  isReady();
+  await Promise.all([desk.over("antigravity", runs[1]), desk.over("prepared", runs[2])]);
+  await are("not-asking 2", "holding", "not-asking 2");
+  desk.asksElsewhere.delete("antigravity");
+  await turn("antigravity");
+  await are("not-asking 2", "holding", "holding");
+
   // What began while Broam was away changes nothing either.
   desk.asksElsewhere.set("codex", null);
   aMinuteLater();

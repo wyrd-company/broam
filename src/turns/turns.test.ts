@@ -99,7 +99,7 @@ suite("a turn", () => {
     store.close();
   });
 
-  const run = (id: string, rest: Partial<RunRead> = {}): RunRead => ({ id, isOver: false, askedAt: Date.now(), began: Date.now(), endedAt: null, limit: null, isFailed: rest.limit != null, isStopped: false, instance: "claudeAgent", model: "claude-opus-5-6", conversation: "c", message: `message of ${id}`, isWake: false, isPrompt: true, continues: null, hasWorked: false, canResume: true, ...rest });
+  const run = (id: string, rest: Partial<RunRead> = {}): RunRead => ({ id, hasBegun: true, isOver: false, askedAt: Date.now(), began: Date.now(), endedAt: null, limit: null, isFailed: rest.limit != null, isStopped: false, instance: "claudeAgent", model: "claude-opus-5-6", conversation: "c", message: `message of ${id}`, isWake: false, isPrompt: true, continues: null, hasWorked: false, canResume: true, ...rest });
   const over = (id: string, rest: Partial<RunRead> = {}): RunRead => run(id, { isOver: true, endedAt: Date.now(), ...rest });
   const has = (id: string, present: RunRead | null, last: RunRead | null = null, workspace = "box"): void => {
     const { instance, model } = present ?? last ?? run("none");

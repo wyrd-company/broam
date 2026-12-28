@@ -27,7 +27,7 @@ export interface StandInThread {
 /** A run as T3 Code keeps it. Its times are in Unix milliseconds. */
 export interface StandInRun {
   readonly id: string;
-  readonly status: "queued" | "running" | "completed" | "failed" | "interrupted" | "cancelled";
+  readonly status: "queued" | "preparing" | "running" | "completed" | "failed" | "interrupted" | "cancelled";
   readonly askedAt: number;
   readonly startedAt: number | null;
   readonly endedAt: number | null;
@@ -327,8 +327,8 @@ export class T3CodeStandIn {
     const time = (at: number | null | undefined): string | null => (at == null ? null : new Date(at + this.ahead).toISOString());
     return {
       latestRunId: latest?.id ?? null, latestRunRequestedAt: time(latest?.askedAt), latestRunStartedAt: time(latest?.startedAt), latestRunCompletedAt: time(latest?.endedAt),
-      activeRunId: runs.find(({ status }) => status === "running")?.id ?? null, status: latest?.status ?? "idle",
-      ...(runs.some(({ status }) => status === "running" || status === "queued") ? { handoffBlocked: true } : {}),
+      activeRunId: runs.find(({ status }) => status === "running" || status === "preparing")?.id ?? null, status: latest?.status ?? "idle",
+      ...(runs.some(({ endedAt }) => endedAt === null) ? { handoffBlocked: true } : {}),
       lastError: latest?.failure?.message ?? null, lastErrorClass: latest?.failure?.class ?? null, usageLimitResetAt: time(latest?.failure?.resetsAt),
     };
   }

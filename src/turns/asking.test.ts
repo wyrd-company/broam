@@ -42,7 +42,7 @@ suite("a provider instance", () => {
 
   const shown = (thread: string, active: string | null, rest: Partial<ThreadSeen> = {}): ThreadSeen => ({ workspace: "box", id: thread, model: { instance: "claudeAgent", model: "m" }, active, isGone: false, ...rest }) as unknown as ThreadSeen;
   const begins = async (run: string, rest: Partial<RunRead> = {}, thread = "one"): Promise<void> => {
-    runs.set(run, { id: run, isOver: false, instance: "claudeAgent", isPrompt: true, hasWorked: true, limit: null, ...rest });
+    runs.set(run, { id: run, hasBegun: true, isOver: false, instance: "claudeAgent", isPrompt: true, hasWorked: true, limit: null, ...rest });
     await asking.heard(shown(thread, run), false);
   };
   const ends = async (run: string, thread = "one"): Promise<void> => {
@@ -104,6 +104,41 @@ suite("a provider instance", () => {
     assert.equal(states()[0], "not-asking 2");
   });
 
+  test("counts a run from when it begins, however long T3 Code prepares it, also while Broam was away", async () => {
+    const prepares = async (run: string, isWhole: boolean): Promise<void> => {
+      await begins(run, { hasBegun: false, hasWorked: false }, "none");
+      await asking.heard(shown("one", run, { latest: { id: run, hasBegun: false } as ThreadSeen["latest"] }), isWhole);
+    };
+    await prepares("1", true);
+    asks();
+    mock.timers.tick(2 * MINUTE);
+    await asking.tick();
+    assert.equal(states()[0], "holding");
+    await begins("1");
+    // T3 Code starts its coding agent once more.
+    await asking.heard(shown("one", "1", { latest: { id: "1", hasBegun: false } as ThreadSeen["latest"] }), false);
+    mock.timers.tick(MINUTE - 1);
+    await asking.tick();
+    assert.equal(states()[0], "holding");
+    mock.timers.tick(1);
+    await asking.tick();
+    assert.equal(states()[0], "not-asking 1");
+    // It begins as Broam comes back, so its hook can have asked while Broam was away.
+    await prepares("2", false);
+    asks();
+    mock.timers.tick(2 * MINUTE);
+    runs.set("2", { ...runs.get("2"), hasBegun: true, hasWorked: true });
+    await asking.heard(shown("one", "2"), true);
+    await ends("2");
+    assert.equal(states()[0], "holding");
+    // A message that waits behind one that is prepared hides that.
+    await prepares("3", false);
+    await asking.heard(shown("one", "3", { latest: null }), false);
+    mock.timers.tick(MINUTE);
+    await asking.tick();
+    assert.equal(states()[0], "holding");
+  });
+
   test("holds when a hook asks at any time until the run is over, whichever thread's it is", async () => {
     await begins("1");
     mock.timers.tick(30 * SECOND);
@@ -152,7 +187,7 @@ suite("a provider instance", () => {
     runs.clear();
     await asking.heard(shown("one", "gone", { isGone: true }), false);
     // It was there when Broam began to follow the server, and T3 Code tells of it once more.
-    runs.set("before", { id: "before", isOver: false, instance: "claudeAgent", isPrompt: true, hasWorked: true, limit: null });
+    runs.set("before", { id: "before", hasBegun: true, isOver: false, instance: "claudeAgent", isPrompt: true, hasWorked: true, limit: null });
     await asking.heard(shown("one", "before"), true);
     await asking.heard(shown("one", "before", { title: "Renamed" }), false);
     mock.timers.tick(2 * MINUTE);
@@ -204,6 +239,8 @@ suite("a provider instance", () => {
 interface Turn {
   readonly id: string;
   readonly thread: string;
+  /** When T3 Code made it, and began to prepare it. */
+  readonly made: number;
   readonly began: number;
   readonly ended: number;
   /** Whether a hook runs before it, when there is one. */
@@ -219,15 +256,15 @@ async function timeline(seed: number, warned: { rightly: number; atOnce: number 
   const start = Date.now();
   const store = new TurnStore(null);
   const turns: Turn[] = [];
-  const runOf = ({ id, began, ended, isPrompt }: Turn): RunRead => ({ id, isOver: ended <= Date.now(), began: began + ahead, instance: "claudeAgent", isPrompt, hasWorked: true, limit: null }) as unknown as RunRead;
+  const runOf = ({ id, began, ended, isPrompt }: Turn): RunRead => ({ id, hasBegun: began <= Date.now(), isOver: ended <= Date.now(), began: began + ahead, instance: "claudeAgent", isPrompt, hasWorked: began <= Date.now(), limit: null }) as unknown as RunRead;
   const make = (): Asking => new Asking({
     store,
     server: () => ({ agentOf: () => "claude-code", instances: INSTANCES.slice(0, 1) }),
-    read: async () => ({ run: (id: string) => turns.filter((one) => one.id === id && one.began <= Date.now()).map(runOf)[0] ?? null }) as unknown as ThreadRead,
+    read: async () => ({ run: (id: string) => turns.filter((one) => one.id === id && one.made <= Date.now()).map(runOf)[0] ?? null }) as unknown as ThreadRead,
   });
   let asking = make();
   const events: { readonly at: number; readonly does: () => unknown }[] = [];
-  const seen = (thread: string, active: string | null): ThreadSeen => ({ workspace: "box", id: thread, model: { instance: "claudeAgent", model: "m" }, active, isGone: false }) as unknown as ThreadSeen;
+  const seen = (thread: string, active: string | null, hasBegun = true): ThreadSeen => ({ workspace: "box", id: thread, model: { instance: "claudeAgent", model: "m" }, active, latest: { id: active, hasBegun }, isGone: false }) as unknown as ThreadSeen;
 
   // The hook is there or not. While it is, each ordinary turn asks right after it began.
   const changes = Array.from({ length: 4 }, () => start + upTo(12 * MINUTE)).toSorted((one, other) => one - other);
@@ -238,6 +275,8 @@ async function timeline(seed: number, warned: { rightly: number; atOnce: number 
   let follows = start;
   /** The ordinary turns of which Broam has heard that they are over, or which it has seen for a minute. */
   const known = new Set<Turn>();
+  /** When Broam saw the turns begin that are in progress. */
+  const saw = new Map<Turn, number>();
   for (const thread of ["a", "b"]) {
     let tells = 0;
     /** T3 Code's news of one thread come in their order. */
@@ -247,14 +286,15 @@ async function timeline(seed: number, warned: { rightly: number; atOnce: number 
       events.push({ at: arrives, does: () => (at >= follows ? does() : undefined) });
     };
     for (let count = 0, at = start + upTo(MINUTE); count < 14; count++) {
-      const turn: Turn = { id: `${thread} ${count}`, thread, began: at, ended: at + 200 + upTo([5 * SECOND, 30 * SECOND, 3 * MINUTE][upTo(3)]!), isPrompt: upTo(5) > 0 };
+      const began = at + 1 + upTo([300, 300, 2 * MINUTE][upTo(3)]!);
+      const turn: Turn = { id: `${thread} ${count}`, thread, made: at, began, ended: began + 200 + upTo([5 * SECOND, 30 * SECOND, 3 * MINUTE][upTo(3)]!), isPrompt: upTo(5) > 0 };
       turns.push(turn);
-      let isSeen = false;
-      tell(at, () => ((isSeen = true), asking.heard(seen(thread, turn.id), false)));
-      if (turn.isPrompt && isThere(at)) events.push({ at: at + 1 + upTo(100), does: () => (signs.push(Date.now()), asking.asked("box", "claude-code", upTo(3) === 0 ? null : "claudeAgent", Date.now())) });
+      tell(at, () => asking.heard(seen(thread, turn.id, false), false));
+      tell(began, () => (saw.set(turn, Date.now()), asking.heard(seen(thread, turn.id), false)));
+      if (turn.isPrompt && isThere(began)) events.push({ at: began + 1 + upTo(100), does: () => (signs.push(Date.now()), asking.asked("box", "claude-code", upTo(3) === 0 ? null : "claudeAgent", Date.now())) });
       tell(turn.ended, async () => {
         await asking.heard(seen(thread, null), false);
-        if (isSeen && turn.isPrompt && turn.began >= follows) known.add(turn);
+        if (saw.delete(turn) && turn.isPrompt && turn.began >= follows) known.add(turn);
       });
       // The next message was in the queue, or comes later.
       at = turn.ended + [1, 1, 20 * SECOND, 2 * MINUTE][upTo(4)]!;
@@ -263,8 +303,18 @@ async function timeline(seed: number, warned: { rightly: number; atOnce: number 
   if (upTo(2) === 0) events.push({ at: start + upTo(10 * MINUTE), does: () => (signs.push(Date.now()), asking.setUp("box")) });
   if (upTo(2) === 0) events.push({ at: start + upTo(10 * MINUTE), does: async () => {
     [asking, follows] = [make(), Date.now()];
-    for (const thread of ["a", "b"]) await asking.heard(seen(thread, turns.find((one) => one.thread === thread && one.began <= Date.now() && one.ended > Date.now())?.id ?? null), true);
+    for (const thread of ["a", "b"]) {
+      const present = turns.find(({ thread: its, made, ended }) => its === thread && made <= Date.now() && ended > Date.now());
+      await asking.heard(seen(thread, present?.id ?? null, present === undefined || present.began <= Date.now()), true);
+    }
   } });
+  const end = Math.max(...events.map(({ at }) => at));
+  for (let at = start; at < end; at += 10 * SECOND) {
+    events.push({ at, does: async () => {
+      await asking.tick();
+      for (const [turn, since] of saw) if (turn.isPrompt && turn.began >= follows && Date.now() - since >= MINUTE) known.add(turn);
+    } });
+  }
 
   for (const { at, does } of events.toSorted((one, other) => one.at - other.at)) {
     mock.timers.setTime(at);

@@ -61,6 +61,7 @@ const seenOf = (workspace: string, shell: Shell["threads"][number]): ThreadSeen 
       ? null
       : {
           id: shell.latestRunId,
+          hasBegun: shell.latestRunStartedAt != null,
           isOver: !ACTIVE.includes(shell.status),
           askedAt: Date.parse(shell.latestRunRequestedAt ?? shell.updatedAt),
           began: Date.parse(shell.latestRunStartedAt ?? shell.latestRunRequestedAt ?? shell.updatedAt),
@@ -93,6 +94,7 @@ function readOf(workspace: string, projection: Projection): ThreadRead {
     const continues = run.manualContinuationOfRunId ?? run.usageLimitContinuationOfRunId ?? run.restartContinuationOfRunId ?? null;
     return {
       id: run.id,
+      hasBegun: run.startedAt !== null,
       isOver,
       askedAt: Date.parse(run.requestedAt),
       began: Date.parse(run.startedAt ?? run.requestedAt),

@@ -23,12 +23,13 @@ export interface Parts {
   readonly read: (workspace: string, thread: string) => Promise<ThreadRead | null>;
 }
 
-/** The run in progress of a thread, the provider instance that it is set to, and when Broam saw it begin. That is `null` for one that can have begun while Broam was away, and for one that was looked at. */
+/** The run in progress of a thread, the provider instance that it is set to, and when Broam saw it begin. That is `null` for one that can have begun while Broam was away, and for one that was looked at. For one that T3 Code still prepares it is when Broam saw it first. */
 interface Running {
   readonly workspace: string;
   readonly thread: string;
   readonly run: string;
   readonly instance: string;
+  readonly hasBegun: boolean;
   readonly saw: Milliseconds | null;
 }
 
@@ -57,19 +58,20 @@ export class Asking {
   }
 
   /** T3 Code says what a thread does now. `isWhole` is for the list that comes when Broam begins to follow a server. */
-  async heard({ workspace, id: thread, active, isGone, model: { instance } }: ThreadSeen, isWhole: boolean): Promise<void> {
+  async heard({ workspace, id: thread, active, latest, isGone, model: { instance } }: ThreadSeen, isWhole: boolean): Promise<void> {
     const key = `${workspace}\n${thread}`;
     const run = isGone ? null : active;
+    const hasBegun = latest?.id !== run || latest.hasBegun;
     const before = this.#running.get(key);
-    if (before?.run === run) return;
+    if (before?.run === run && (before.hasBegun || !hasBegun)) return;
     if (run === null) this.#running.delete(key);
-    else this.#running.set(key, { workspace, thread, run, instance, saw: isWhole ? null : Date.now() });
-    if (before !== undefined) await this.#look(before);
+    else this.#running.set(key, { workspace, thread, run, instance, hasBegun, saw: isWhole ? null : Date.now() });
+    if (before !== undefined && before.run !== run) await this.#look(before);
   }
 
   /** Looks at the runs that have been going for a minute. T3 Code says nothing then. */
   async tick(): Promise<void> {
-    const long = [...this.#running].filter(([, { saw }]) => saw !== null && Date.now() - saw >= MINUTE);
+    const long = [...this.#running].filter(([, { hasBegun, saw }]) => hasBegun && saw !== null && Date.now() - saw >= MINUTE);
     for (const [key, running] of long) this.#running.set(key, { ...running, saw: null });
     await Promise.all(long.map(([, running]) => this.#look(running)));
   }
@@ -82,9 +84,9 @@ export class Asking {
     const found = (await this.#parts.read(workspace, thread))?.run(run) ?? null;
     // Only a message that is not a command always runs the hook.
     if (found === null || !found.isPrompt) return;
-    // One that did nothing ended before its coding agent began the turn, and one whose thread is gone can still ask.
-    const hasBegun = found.isOver ? found.hasWorked || found.limit !== null : Date.now() - saw >= MINUTE;
-    if (hasBegun && isSilent(found.instance)) this.#parts.store.wentAhead(workspace, found.instance, Math.floor(saw / 1000));
+    // One that did nothing ended before its coding agent began the turn, and one that is not over can still ask until a minute has passed.
+    const isDue = found.isOver ? found.hasWorked || found.limit !== null : found.hasBegun && Date.now() - saw >= MINUTE;
+    if (isDue && isSilent(found.instance)) this.#parts.store.wentAhead(workspace, found.instance, Math.floor(saw / 1000));
   }
 
   /** Every provider instance of a workspace that Broam can hold, as its server has them now. */

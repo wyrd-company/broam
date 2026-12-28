@@ -28,6 +28,8 @@ export interface Script {
   readonly isLimited?: boolean;
   /** Whether the provider fails after its first request. */
   readonly fails?: boolean;
+  /** What T3 Code waits for before it hands the run to the coding agent, as it does for a script that prepares the thread's folder. */
+  readonly prepares?: Promise<void>;
 }
 type Mutable<Value> = { -readonly [Name in keyof Value]: Value[Name] };
 interface Thread extends Pick<StandInThread, "project" | "parent"> {
@@ -177,11 +179,15 @@ export class Desk {
   #add(thread: Thread, message: string, rest: Partial<StandInRun> = {}, script: Script = {}, isPersons = true): string {
     const run = this.#newRun(thread, message, rest);
     this.#scripts.set(run.id, script);
-    const isBusy = thread.runs.some(({ status }) => status === "running");
+    const isBusy = thread.runs.some(({ status }) => status === "running" || status === "preparing");
     // What a person sends from T3 Code's own application lets the queue behind a failed run go on, and nothing else does.
     if (isPersons) for (const one of thread.runs) if (one.isHeld) one.isHeld = false;
     thread.runs.push(run);
-    if (isBusy) this.#show(thread.id);
+    if (!isBusy && script.prepares !== undefined) {
+      run.status = "preparing";
+      this.#track(script.prepares.then(() => this.#start(thread, run)));
+    }
+    if (isBusy || script.prepares !== undefined) this.#show(thread.id);
     else this.#start(thread, run);
     return run.id;
   }

@@ -21,6 +21,8 @@ export interface LimitReached {
 /** A run that T3 Code has begun to work on. One that waits in the queue is none. */
 export interface Run {
   readonly id: string;
+  /** Whether its coding agent works on it. Until then T3 Code prepares its folder, which can take minutes, or starts the coding agent. */
+  readonly hasBegun: boolean;
   readonly isOver: boolean;
   /** When T3 Code created it, which for a queued one is before it began. */
   readonly askedAt: Milliseconds;
