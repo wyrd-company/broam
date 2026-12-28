@@ -8,7 +8,7 @@ import { asXolotl, close, running, total, type Running } from "../../tests/runni
 import { MONDAY, told, used, type Told } from "../../tests/told.ts";
 import { Store } from "../store/store.ts";
 import type { Charge, MeasuredPeriod } from "./measure.ts";
-import { DAY, HOUR, INTERVAL, WEEK, type Limit, type Seconds, type Usage } from "./types.ts";
+import { DAY, HOUR, INTERVAL, MINUTE, WEEK, type Limit, type Reading, type Seconds, type Usage } from "./types.ts";
 
 const END = MONDAY + 9 * DAY;
 const ACCOUNTS = ["claude-1", "claude-2"] as const;
@@ -21,7 +21,7 @@ type Random = () => number;
 const between = (random: Random, from: Seconds, to: Seconds): Seconds => Math.floor(from + random() * (to - from));
 
 /** What one account did at random in nine days: work with and without a price, use from outside, an early reset, an outage, a changed allowance. */
-function accountDays(random: Random, account: string, isThere: (at: Seconds) => boolean): [Limit, Told][] {
+function accountDays(random: Random, account: string, isThere: (at: Seconds) => boolean): [Limit, Told & { readonly starts: readonly Seconds[] }][] {
   const early = between(random, MONDAY + DAY, MONDAY + 6 * DAY);
   const lost = between(random, MONDAY, MONDAY + 8 * DAY);
   const lostFor = random() * 14 * HOUR;
@@ -46,9 +46,10 @@ function accountDays(random: Random, account: string, isThere: (at: Seconds) => 
   const weeks: { start: Seconds; used?: number }[] = [{ start: MONDAY - Math.floor(random() * 5 * DAY), used: Math.floor(random() * 40) }];
   for (let last = weeks[0]!.start; last < END; weeks.push({ start: last })) last = early > last && early < last + WEEK ? early : last + WEEK;
   const weekly = told({ ...common, weeks, takes: (at) => (at < doubled ? 8 : 16) });
-  const windows = Array.from({ length: 45 }, (_, index) => ({ start: MONDAY + 77 + index * 5 * HOUR }));
-  const short = told({ ...common, weeks: [{ start: MONDAY + 77 - 5 * HOUR }, ...windows], takes: () => 3, length: 5 * HOUR });
-  return [[{ ...WEEKLY, account }, weekly], [{ ...SHORT, account }, short]];
+  // The short limit begins up to nine minutes before or after the time that was named.
+  const windows = Array.from({ length: 45 }, (_, index) => ({ start: MONDAY - 5 * HOUR + 77 + index * 5 * HOUR + between(random, 0, 9 * MINUTE) }));
+  const short = told({ ...common, weeks: windows, takes: () => 3, length: 5 * HOUR });
+  return [[{ ...WEEKLY, account }, { ...weekly, starts: weeks.map(({ start }) => start) }], [{ ...SHORT, account }, { ...short, starts: windows.map(({ start }) => start) }]];
 }
 
 /** Whose each key is at a time: a workspace that joins, one that takes another key, and one that comes for the first key. */
@@ -138,7 +139,7 @@ for (const seed of [1, 2, 3, 4]) {
 }
 
 /** Holds everything that was worked out against a count of its own. */
-function check({ store, pools }: Running, stories: ReadonlyMap<Limit, Told>, isThere: (account: string, at: Seconds) => boolean, joined: readonly Joined[]): void {
+function check({ store, pools }: Running, stories: ReadonlyMap<Limit, Told & { readonly starts: readonly Seconds[] }>, isThere: (account: string, at: Seconds) => boolean, joined: readonly Joined[]): void {
   // The measured account stays as long as it is there. After it comes the first of those that are.
   const measured: { account: string; since: Seconds; until: Seconds }[] = [];
   let present: (typeof measured)[number] | undefined;
@@ -177,13 +178,23 @@ function check({ store, pools }: Running, stories: ReadonlyMap<Limit, Told>, isT
     for (const [name, work] of expected) close(found.get(name)!, work, 0.01);
     assert.ok(all.flatMap(({ charges }): readonly Charge[] => charges).every(({ session }) => session!.startsWith(limit.account)));
 
+    // Wherever it was read on both sides, a period that was used began when it did, or at the advertised reset when it was used between that and a later beginning.
+    for (const [index, start] of story.starts.entries()) {
+      const isMeasured = ({ at }: Reading): boolean => stints.some(({ since, until }) => at > since && Math.ceil(at / INTERVAL) * INTERVAL < until);
+      const last = story.starts[index - 1] ?? Infinity;
+      const read = (from: Seconds, to: Seconds, least: number): boolean => story.readings.some((reading) => reading.at >= from && reading.at < to && reading.used >= least && isMeasured(reading));
+      const isRead = read(last, start, 0) && read(start, story.starts[index + 1] ?? END, 1);
+      if (isRead && start - last >= INTERVAL) assert.ok(all.some((period) => period.start === start || (period.start < start && period.start === last + limit.length!)), `${limit.account} ${limit.window} began ${start - MONDAY} seconds after Monday`);
+    }
+
     for (const [index, period] of all.entries()) {
       const before = all[index - 1];
       // An account that comes back can still be in the week that it was in when it went.
       assert.ok(before === undefined || period.start >= before.end! || stints.some(({ until }) => until === before.end), "no two periods overlap");
       if (period.end === null) continue;
       close(total(period), period.divided);
-      const last = story.readings.findLast(({ at }) => at < period.end! && at >= period.start && isThere(limit.account, Math.ceil(at / INTERVAL) * INTERVAL));
+      // One that names a reset that has passed is about the period before.
+      const last = story.readings.findLast(({ at, resetsAt }) => at < period.end! && at >= period.start && resetsAt! > at && isThere(limit.account, Math.ceil(at / INTERVAL) * INTERVAL));
       if (last !== undefined) assert.equal(period.divided, last.used, "a period that is over stays at the provider's last figure");
     }
   }

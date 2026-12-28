@@ -1,6 +1,6 @@
 import { drawsOn, type Corrections } from "./limits.ts";
 import { periodsOf, type Beginning, type FirstWork, type Period } from "./periods.ts";
-import { INTERVAL, intervalFrom, MINUTE, type Limit, type Promotion, type Reading, type Seconds, type UsageIn } from "./types.ts";
+import { DAY, INTERVAL, intervalFrom, MINUTE, type Limit, type Promotion, type Reading, type Seconds, type UsageIn } from "./types.ts";
 
 /** What one session did with one model in one interval, and what that is of the pool. Several of one session can be added up. */
 export interface Charge {
@@ -69,7 +69,7 @@ export interface Stretch {
   readonly figure: number;
 }
 
-/** A period that is over. Once a reading has confirmed the next, nothing changes it any more. */
+/** A period that is over. Once a reading of the next has confirmed it, or none came for a day, nothing changes it any more. */
 export interface EndedPeriod {
   readonly period: MeasuredPeriod;
   readonly isConfirmed: boolean;
@@ -263,7 +263,7 @@ export function measure(limit: Limit & { readonly length: Seconds }, limits: rea
     const following = periods[index + 1];
     ended.push({
       period: latest.measured,
-      isConfirmed: following === undefined || following.resetsAt !== null || following.readings.length > 0,
+      isConfirmed: following === undefined || following.readings.length > 0 || now >= period.end + DAY,
       next: period.next,
       learned: learnedOf(rates.at(-1)),
     });

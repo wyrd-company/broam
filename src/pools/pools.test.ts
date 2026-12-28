@@ -460,6 +460,28 @@ suite("a pass", () => {
     assert.deepEqual([there.store.periodsOf(CLAUDE), there.pools.latest], [away.store.periodsOf(CLAUDE), away.pools.latest]);
   });
 
+  test("settles a period only once a reading has shown where the next one began, or after a day without one", async () => {
+    const reset = MONDAY + DAY + 2 * MINUTE;
+    const early = reset - 4 * MINUTE;
+    for (const [outage, end] of [[10 * MINUTE, early], [2 * DAY, reset]] as const) {
+      let now = MONDAY + HOUR;
+      const story = told({ from: MONDAY, to: MONDAY + 4 * DAY, weeks: [{ start: reset - WEEK }, { start: early }], work: () => [used("a", 1)], isRead: (at) => at < early || at > reset + outage });
+      const [steady, away] = [running(asXolotl(new Map([[CLAUDE, story]]), () => now), () => now), running(asXolotl(new Map([[CLAUDE, story]]), () => now), () => now)];
+      await Promise.all([steady.look(), away.look()]);
+      // An interval has closed since the reset, and no reading has come.
+      now = reset + 8 * MINUTE;
+      await steady.look();
+      assert.deepEqual([steady.store.periodsOf(CLAUDE), stateOf(steady).present!.start], [[], reset], "it is over and not settled yet");
+      now = reset + DAY + 8 * MINUTE;
+      await steady.look();
+      assert.equal(steady.store.periodsOf(CLAUDE).length, 1);
+      for (; now < MONDAY + 4 * DAY; now += HOUR) await steady.look();
+      await Promise.all([steady.look(), away.look()]);
+      assert.deepEqual(steady.store.periodsOf(CLAUDE).map((one) => one.end), [end]);
+      assert.deepEqual([away.store.periodsOf(CLAUDE), away.pools.latest], [steady.store.periodsOf(CLAUDE), steady.pools.latest]);
+    }
+  });
+
   test("takes in what came from before it when a second window of the provider appears", async () => {
     let now = MONDAY + DAY + 2 * HOUR;
     const common = { from: MONDAY, to: MONDAY + 2 * DAY, work: () => [used("a", 1)] };

@@ -267,6 +267,27 @@ suite("the periods of a pool", () => {
     close(chargedTo(period, "b"), 48);
   });
 
+  test("begin ahead of the advertised reset when the first reading after it says so", () => {
+    // 20% at 07:57 with a reset at 08:02, and 8% at 08:03 of a week that began at 07:58.
+    const eight = MONDAY + DAY - HOUR;
+    const readings: Reading[] = [{ at: eight - 3 * MINUTE, used: 20, resetsAt: eight + 2 * MINUTE }, { at: eight + 3 * MINUTE, used: 8, resetsAt: eight - 2 * MINUTE + WEEK }];
+    const recorded: Told = { readings, between: [], intervals: [eight - INTERVAL, eight].map((start) => ({ start, usage: [used(start < eight ? "old" : "new", 5)] })) };
+    const waiting = at(recorded, eight + 2 * MINUTE);
+    assert.deepEqual([waiting.past.map(({ end }) => end), waiting.status], [[eight + 2 * MINUTE], "not-begun"], "it is over at its reset at once");
+    const { past, ...state } = at(recorded, eight + INTERVAL);
+    assert.deepEqual(past.map(({ end, divided }) => [end, divided]), [[eight - 2 * MINUTE, 20]]);
+    assert.equal(chargedTo(past[0]!, "new"), 0);
+    assert.deepEqual([state.present!.start, state.used, chargedTo(state.present!, "new")], [eight - 2 * MINUTE, 8, 8]);
+  });
+
+  test("are not taken for one when another reset implies a start ahead of a reading that showed use", () => {
+    const readings: Reading[] = [{ at: MONDAY, used: 0, resetsAt: MONDAY + 4 * DAY }, { at: MONDAY + 5 * HOUR, used: 12, resetsAt: MONDAY + 4 * DAY }, { at: MONDAY + 8 * HOUR, used: 26, resetsAt: MONDAY + WEEK + 5 * HOUR - 2 * MINUTE }];
+    const recorded: Told = { readings, between: [], intervals: [{ start: MONDAY + 5 * HOUR - INTERVAL, usage: [used("old", 120)] }, { start: MONDAY + 7 * HOUR, usage: [used("between", 260)] }] };
+    const { past, ...state } = at(recorded, MONDAY + 8 * HOUR);
+    assert.deepEqual(past.map(({ end, divided }) => [end, divided]), [[MONDAY + 8 * HOUR, 12]]);
+    assert.deepEqual([state.present!.start, state.used], [MONDAY + 8 * HOUR, 26]);
+  });
+
   test("keep the work of one whose reset is named anew, when the reading was still zero", () => {
     const start = MONDAY + DAY;
     const readings: Reading[] = [{ at: start + 4 * MINUTE, used: 0, resetsAt: start + WEEK }, { at: start + 24 * MINUTE, used: 0, resetsAt: start + 20 * MINUTE + WEEK }];

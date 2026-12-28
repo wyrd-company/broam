@@ -1,4 +1,4 @@
-import { INTERVAL, intervalAt, type Reading, type Seconds } from "./types.ts";
+import { DAY, INTERVAL, intervalAt, type Reading, type Seconds } from "./types.ts";
 
 /** Where a pool's open period is worked out from. What was before it is settled and stays as it is. */
 export interface Beginning {
@@ -48,7 +48,7 @@ export function periodsOf(beginning: Beginning | null, readings: readonly Readin
   let ended: Ended | null = beginning?.ended ?? null;
 
   /** Ends the open period, whose reset a reading has named, and begins the next. */
-  const end = (period: Open, resetsAt: Seconds, at: Seconds, readFrom = at): Open => {
+  const end = (period: Period, resetsAt: Seconds, at: Seconds, readFrom = at): Open => {
     ended = { resetsAt, used: period.readings.at(-1)?.used ?? period.from.used };
     periods.push({ ...period, end: at, next: { at, readFrom, ended } });
     return begin(at);
@@ -67,7 +67,11 @@ export function periodsOf(beginning: Beginning | null, readings: readonly Readin
       continue;
     }
     if (isStale(reading, open, ended)) continue;
-    if (open.resetsAt !== null && isOfTheNext(reading, open, open.resetsAt, length, firstWork)) open = end(open, open.resetsAt, startBetween(open.readings.at(-1)?.at ?? open.start, reading, length), reading.at);
+    if (open.resetsAt !== null && isOfTheNext(reading, open, open.resetsAt, length, firstWork)) open = end(open, open.resetsAt, reading.at);
+    const before = periods.at(-1);
+    const start = (reading.resetsAt ?? 0) - length;
+    // However the period before ended, its next one began a window before the reset that its first reading names, when that is between the two readings. After a day without a reading it is too late for that.
+    if (before && open.readings.length === 0 && start > before.readings.at(-1)!.at && start < open.start && reading.at < open.start + DAY) open = end(periods.pop()!, before.resetsAt!, start, reading.at);
     accept(open, reading, length, firstWork, periods.length === 0 && beginning === null);
   }
   reach(now);
@@ -103,12 +107,6 @@ function isOfTheNext({ used, resetsAt }: Reading, open: Open, present: Seconds, 
   return resetsAt !== null && resetsAt - present >= INTERVAL && !isUnused(open, resetsAt - length, firstWork);
 }
 
-/** When a period began that a reading is the first of: a window before the reset that it names when that is after the reading before it, so that work from a time without readings is in the period in which it was done. Otherwise nothing tells more than the reading itself. */
-function startBetween(before: Seconds, { at, resetsAt }: Reading, length: Seconds): Seconds {
-  const start = (resetsAt ?? 0) - length;
-  return start > before && start <= at ? start : at;
-}
-
 /** Takes a reading into the open period, and settles when that began once the reading names its reset. */
 function accept(open: Open, reading: Reading, length: Seconds, firstWork: FirstWork, isFirst: boolean): void {
   if (reading.resetsAt !== null) {
@@ -129,8 +127,8 @@ function accept(open: Open, reading: Reading, length: Seconds, firstWork: FirstW
   open.readings.push(reading);
 }
 
-/** Whether nothing was used in the open period before a time: no reading above zero until then, and no measured work but that of the first request, which began the week. */
+/** Whether nothing was used in the open period before a time: no reading above zero until then or of the reset that is named, and no measured work but that of the first request, which began the week. */
 function isUnused(open: Open, until: Seconds, firstWork: FirstWork): boolean {
   const work = firstWork(open.from.at);
-  return open.readings.every(({ at, used }) => used === 0 || at >= until) && (work === null || work >= intervalAt(until) - INTERVAL);
+  return open.readings.every(({ at, used, resetsAt }) => used === 0 || (at >= until && resetsAt === null)) && (work === null || work >= intervalAt(until) - INTERVAL);
 }

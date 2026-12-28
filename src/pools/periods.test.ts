@@ -3,7 +3,7 @@ import { suite, test } from "node:test";
 
 import { MONDAY } from "../../tests/told.ts";
 import { periodsOf, type Beginning, type Period } from "./periods.ts";
-import { HOUR, INTERVAL, MINUTE, WEEK, type Reading, type Seconds } from "./types.ts";
+import { DAY, HOUR, INTERVAL, MINUTE, WEEK, type Reading, type Seconds } from "./types.ts";
 
 /** The time of the reading that the table is about. The states below are those of a pool just before it. */
 const NOW = MONDAY + 3 * 24 * HOUR;
@@ -46,6 +46,9 @@ const READINGS: Readonly<Record<string, (last: Reading) => Reading>> = {
   "week from now, more": () => reading(NOW, 70, NOW + WEEK),
   "week from before, some": () => reading(NOW, 3, NOW - 20 * MINUTE + WEEK),
   "week from before, more": () => reading(NOW, 70, NOW - 20 * MINUTE + WEEK),
+  "week from earlier, some": () => reading(NOW, 3, NOW - 40 * MINUTE + WEEK),
+  "week from earlier, more": () => reading(NOW, 70, NOW - 40 * MINUTE + WEEK),
+  "week from the last reading, more": () => reading(NOW, 70, NOW - 62 * MINUTE + WEEK),
   "far reset, as it was": () => reading(NOW, 60, FAR),
   "far reset, little used": () => reading(NOW, 2, FAR),
   "close reset, as it was": () => reading(NOW, 60, CLOSE),
@@ -63,29 +66,32 @@ const READINGS: Readonly<Record<string, (last: Reading) => Reading>> = {
  * - `=` belongs to the open period.
  * - `!` ends the open period, and is the first of the next, which begins with it.
  * - `<` does so too, and the next began a week before the reset that is named, which is after the reading before.
- * - `>` belongs to the open period, and shows that it began a week before the reset that is named.
+ * - `>` belongs to the open period, and shows that it began a week before the reset that is named. After an advertised reset that can be before that reset, and the period before then ended there.
  *
  * In "after far" and "after close" a period ended early at 60%, whose reset was far from the present one or four seconds before it.
  */
 const TABLE = `
-                          | used | unused | unused, worked | after far | after close | at reset | at reset, worked | no reset | no reset, worked | no reset, used | new, no reset
-same reset, more used     |  =   |   =    |       =        |     =     |      =      |    =     |        =         |    =     |        =         |       =        |      >
-same reset, one less      |  =   |   =    |       =        |     =     |      =      |    =     |        =         |    =     |        =         |       =        |      >
-same reset, reset to zero |  !   |   =    |       =        |     !     |      !      |    =     |        =         |    =     |        =         |       =        |      >
-same reset, named late    |  =   |   =    |       =        |     =     |      =      |    =     |        =         |    =     |        =         |       =        |      >
-week from now, zero       |  !   |   >    |       !        |     !     |      !      |    >     |        =         |    >     |        =         |       =        |      >
-week from now, some       |  !   |   >    |       !        |     !     |      !      |    >     |        =         |    >     |        =         |       =        |      >
-week from now, more       |  !   |   >    |       !        |     !     |      !      |    >     |        =         |    >     |        =         |       =        |      >
-week from before, some    |  <   |   >    |       <        |     <     |      <      |    >     |        =         |    >     |        =         |       >        |      >
-week from before, more    |  <   |   >    |       <        |     <     |      <      |    >     |        =         |    >     |        =         |       >        |      >
-far reset, as it was      |  -   |   -    |       -        |     -     |      -      |    =     |        =         |    -     |        -         |       -        |      >
-far reset, little used    |  -   |   -    |       -        |     -     |      -      |    =     |        =         |    =     |        =         |       =        |      >
-close reset, as it was    |  =   |   =    |       =        |     =     |      -      |    =     |        =         |    =     |        =         |       =        |      >
-close reset, little used  |  !   |   =    |       =        |     !     |      -      |    =     |        =         |    =     |        =         |       =        |      >
-reset that has passed     |  -   |   -    |       -        |     -     |      -      |    -     |        -         |    -     |        -         |       -        |      -
-reset in a minute         |  -   |   -    |       -        |     -     |      -      |    =     |        =         |    -     |        -         |       -        |      >
-no reset, zero            |  !   |   =    |       =        |     !     |      !      |    =     |        =         |    =     |        =         |       =        |      =
-no reset, as it was       |  =   |   =    |       =        |     =     |      =      |    =     |        =         |    =     |        =         |       =        |      =
+                                 | used | unused | unused, worked | after far | after close | at reset | at reset, worked | no reset | no reset, worked | no reset, used | new, no reset
+same reset, more used            |  =   |   =    |       =        |     =     |      =      |    =     |        =         |    =     |        =         |       =        |      >
+same reset, one less             |  =   |   =    |       =        |     =     |      =      |    =     |        =         |    =     |        =         |       =        |      >
+same reset, reset to zero        |  !   |   =    |       =        |     !     |      !      |    =     |        =         |    =     |        =         |       =        |      >
+same reset, named late           |  =   |   =    |       =        |     =     |      =      |    =     |        =         |    =     |        =         |       =        |      >
+week from now, zero              |  !   |   >    |       !        |     !     |      !      |    >     |        =         |    >     |        =         |       =        |      >
+week from now, some              |  !   |   >    |       !        |     !     |      !      |    >     |        =         |    >     |        =         |       =        |      >
+week from now, more              |  !   |   >    |       !        |     !     |      !      |    >     |        =         |    >     |        =         |       =        |      >
+week from before, some           |  <   |   >    |       <        |     <     |      <      |    >     |        =         |    >     |        =         |       >        |      >
+week from before, more           |  <   |   >    |       <        |     <     |      <      |    >     |        =         |    >     |        =         |       >        |      >
+week from earlier, some          |  <   |   >    |       <        |     <     |      <      |    >     |        >         |    >     |        =         |       >        |      >
+week from earlier, more          |  <   |   >    |       <        |     <     |      <      |    >     |        >         |    >     |        =         |       >        |      >
+week from the last reading, more |  !   |   >    |       !        |     !     |      !      |    =     |        =         |    >     |        =         |       >        |      >
+far reset, as it was             |  -   |   -    |       -        |     -     |      -      |    =     |        =         |    -     |        -         |       -        |      >
+far reset, little used           |  -   |   -    |       -        |     -     |      -      |    =     |        =         |    =     |        =         |       =        |      >
+close reset, as it was           |  =   |   =    |       =        |     =     |      -      |    =     |        =         |    =     |        =         |       =        |      >
+close reset, little used         |  !   |   =    |       =        |     !     |      -      |    =     |        =         |    =     |        =         |       =        |      >
+reset that has passed            |  -   |   -    |       -        |     -     |      -      |    -     |        -         |    -     |        -         |       -        |      -
+reset in a minute                |  -   |   -    |       -        |     -     |      -      |    =     |        =         |    -     |        -         |       -        |      >
+no reset, zero                   |  !   |   =    |       =        |     !     |      !      |    =     |        =         |    =     |        =         |       =        |      =
+no reset, as it was              |  =   |   =    |       =        |     =     |      =      |    =     |        =         |    =     |        =         |       =        |      =
 `;
 
 const periods = ({ readings, work }: State, now: Seconds, beginning: Beginning | null = null): Period[] => periodsOf(beginning, readings, WEEK, now, (since) => (work !== undefined && work >= since ? work : null));
@@ -108,6 +114,7 @@ function effectOf(state: State, added: Reading): string {
     }
     if (after.start === before.start) return "=";
     assert.equal(after.start, added.resetsAt! - WEEK);
+    if (is.length > 1) assert.equal(is.at(-2)!.end, Math.min(was.at(-2)!.end!, after.start));
     assert.deepEqual(after.readings, [...before.readings.filter(({ at }) => at >= after.start), added]);
     return ">";
   }
@@ -138,7 +145,11 @@ suite("every reading that can come around a reset", () => {
         followed++;
         const at = readings.at(-1)!.at;
         const is = periods({ ...state, readings }, at);
-        assert.deepEqual(is.slice(0, was.length - 1).map((period) => period), was.slice(0, -1));
+        // What ended at its advertised reset can still turn out to have ended before that, until the first reading of the next, or for a day.
+        const isSettled = was.at(-1)!.readings.length > 0 || at >= was.at(-1)!.start + DAY;
+        const settledBefore = was.slice(0, isSettled ? -1 : -2);
+        assert.deepEqual(is.slice(0, settledBefore.length), settledBefore);
+        if (!isSettled) assert.ok(is[settledBefore.length]!.end! <= was.at(-2)!.end!);
         for (const [index, period] of is.entries()) {
           const previous = is[index - 1];
           assert.equal(period.end === null, index === is.length - 1);
@@ -155,6 +166,7 @@ suite("every reading that can come around a reset", () => {
         for (const kind of kinds) {
           const next = kind(readings.at(-1)!);
           follow([...readings, { ...next, at: at + 6 * MINUTE }], is, left - 1);
+          if (left === 2) follow([...readings, { ...next, at: at + 25 * HOUR }], is, 1);
         }
       };
       for (const kind of kinds) {
@@ -163,5 +175,14 @@ suite("every reading that can come around a reset", () => {
       }
     }
     assert.ok(followed > 40_000);
+  });
+
+  test("shows for a day that the period before ended ahead of its advertised reset, and not after that", () => {
+    const reset = NOW - 30 * MINUTE;
+    const early = reset - 10 * MINUTE;
+    for (const [at, end] of [[reset + MINUTE, early], [reset + DAY - 1, early], [reset + DAY, reset], [reset + 2 * DAY, reset]] as const) {
+      const found = periods({ readings: [reading(NOW - HOUR, 60, reset), reading(at, 3, early + WEEK)] }, at);
+      assert.deepEqual(found.map((period) => [period.start, period.end]), [[reset - WEEK, end], [end, null]]);
+    }
   });
 });

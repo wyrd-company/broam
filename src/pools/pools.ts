@@ -205,8 +205,8 @@ export class Pools {
   }
 
   /**
-   * Works out where every pool stands, and keeps it for whoever asks. It settles the periods that a reading has shown to
-   * be over, and reads nothing from before the open ones. When it is stopped halfway, the next one goes on from there.
+   * Works out where every pool stands, and keeps it for whoever asks. It settles the periods that are over once
+   * nothing can change them, and reads nothing from before the open ones. When it is stopped halfway, the next one goes on from there.
    */
   pass(): void {
     const now = this.#now();
