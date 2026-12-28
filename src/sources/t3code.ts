@@ -38,6 +38,9 @@ const threadOf = (workspace: string, shell: Shell["threads"][number]): Thread =>
   latestRunAt: shell.latestRunId === null ? null : seconds(shell.latestRunRequestedAt ?? shell.updatedAt),
 });
 
+/** How long a connection that went takes to come back: 2.25 seconds at least. It is longer than a look at a thread counts, so nothing is sent because of one that was taken before it went. */
+const COMES_BACK = { initialMs: 2500, factor: 1.5, maxMs: 5000, jitter: 0.2 };
+
 const ACTIVE: readonly string[] = ["preparing", "starting", "running", "waiting"];
 interface Failure {
   readonly class?: string | null | undefined;
@@ -189,7 +192,7 @@ export class T3Code {
   constructor(store: Sessions, workspace: string, address: string) {
     this.workspace = workspace;
     this.address = address;
-    this.#client = T3Client.create({ baseUrl: address, credentials: keptSession(store, store.sessionOf(workspace)?.number ?? 0), renewPairingSessions: true, clientLabel: "Broam" });
+    this.#client = T3Client.create({ baseUrl: address, credentials: keptSession(store, store.sessionOf(workspace)?.number ?? 0), renewPairingSessions: true, clientLabel: "Broam", backoff: COMES_BACK });
   }
 
   /** Reports what the server has and each change of it, until it is stopped. After a failure it begins again, and says why. */

@@ -151,6 +151,63 @@ suite("when Broam cannot tell, a turn goes ahead", { concurrency: 6 }, () => {
     }));
   }
 
+  for (const [how, isLost] of [["the answer about the thread is on its way", false], ["the connection to T3 Code is gone", true]] as const) {
+    test(`Broam sends nothing after a run when a person has gone on while ${how}`, Holding.with(async (broam, desk) => {
+      const { box } = broam.serving;
+      await broam.close();
+      desk.open("person", "antigravity");
+      const held = desk.send("person");
+      await desk.over("person", held);
+      await broam.isHeld("person");
+      // T3 Code says how the thread stands, and a person goes on with it before that arrives.
+      const [read, arrives] = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
+      let reads = 0;
+      box.onRead = () => (++reads === 2 ? (read.resolve(), arrives.promise) : undefined);
+      await broam.open();
+      await read.promise;
+      if (isLost) box.disconnect();
+      await desk.over("person", desk.send("person"));
+      if (!isLost) await sleep(50);
+      arrives.resolve();
+      await sleep(7000);
+      assert.deepEqual([desk.story("person"), [...desk.commands.keys()]], [["refused", "completed"], []]);
+      assert.deepEqual(await broam.heldNames(), []);
+    }));
+
+    test(`Broam lets no queue go when a person has gone on while ${how}`, Holding.with(async (broam, desk) => {
+      const { box } = broam.serving;
+      await broam.close();
+      desk.open("person", "codex");
+      const held = desk.send("person");
+      desk.send("person");
+      await desk.over("person", held);
+      await broam.isHeld("person");
+      desk.restart("person");
+      const read = Promise.withResolvers<void>();
+      const arrives = Promise.withResolvers<void>();
+      await broam.serving.halt();
+      broam.serving.xolotl.holds.age(16_000);
+      const resumed = desk.resumeItself("person");
+      await desk.over("person", resumed);
+      await broam.serving.restart();
+      await broam.isHeld("person");
+      box.onRead = () => (read.resolve(), arrives.promise);
+      await broam.open();
+      await read.promise;
+      if (isLost) box.disconnect();
+      // What a person sends lets the queue go as well, and T3 Code runs both.
+      const theirs = desk.send("person");
+      await desk.over("person", theirs);
+      await until(() => desk.story("person").join() === "refused,completed,completed,completed");
+      if (!isLost) await sleep(50);
+      arrives.resolve();
+      box.onRead = () => undefined;
+      await sleep(7000);
+      assert.deepEqual([...desk.commands.keys()], []);
+      await broam.isHeld("person", false);
+    }));
+  }
+
   test("T3 Code tries to resume an Antigravity thread, which needs a message, and Broam still goes on with it", Holding.with(async (broam, desk) => {
     await broam.close();
     desk.open("needs", "antigravity");

@@ -22,6 +22,8 @@ suite("a turn", () => {
   let isCurrent: boolean;
   /** Whether T3 Code does not answer when it is asked for a thread. */
   let isSilent: boolean;
+  /** What happens while Broam waits for the answer about a thread. */
+  let whileRead: () => void;
   const threads = new Map<string, ThreadRead>();
   let reads: string[];
   /** How many threads are being read, and the most that ever were. */
@@ -41,7 +43,7 @@ suite("a turn", () => {
 
   beforeEach(() => {
     threads.clear();
-    isSilent = false;
+    [isSilent, whileRead] = [false, () => undefined];
     [store, isBlocked, isLimited, isCurrent, reads, reading, holds, sent, released, said] = [new TurnStore(null), true, true, true, [], { now: 0, most: 0, takes: 0 }, [], [], [], []];
     gateway = async () => "held";
     [takes, connected] = [() => null, Promise.resolve()];
@@ -64,7 +66,9 @@ suite("a turn", () => {
           reading.most = Math.max(reading.most, ++reading.now);
           await sleep(reading.takes);
           reading.now--;
-          return threads.get(id) ?? null;
+          const found = threads.get(id) ?? null;
+          whileRead();
+          return found;
         },
         instances: [],
         connect: () => connected,
@@ -387,6 +391,31 @@ suite("a turn", () => {
     assert.deepEqual(sent.map(({ command, continues }) => [command, continues]), [["broam:resume:1", "1"]]);
   });
 
+  test("that was held goes on by an answer about its thread that is young, and otherwise not before the next round", async () => {
+    has("one", run("1"));
+    await ask();
+    has("one", null, over("1", { limit: LIMIT }));
+    turns.heard("box", [seen("one")]);
+    isBlocked = false;
+    const { now } = Date;
+    let [late, slow] = [0, Infinity];
+    try {
+      Date.now = () => now() + late;
+      whileRead = () => void (slow-- > 0 && (late += 2100));
+      reads.length = 0;
+      turns.review();
+      await until(() => said.some((text) => /takes too long/u.test(text)));
+      assert.deepEqual([reads.length, sent], [3, []]);
+      // The third answer comes in time, and so does the one right before the thread goes on.
+      [slow, reads.length] = [2, 0];
+      await turns.renew();
+      await until(() => sent.length === 1);
+      assert.equal(reads.length, 4);
+    } finally {
+      Date.now = now;
+    }
+  });
+
   test("that Broam sent and that is refused before Broam hears that it was taken keeps its thread waiting", async () => {
     has("one", run("1"));
     await ask();
@@ -447,10 +476,10 @@ suite("a turn", () => {
     assert.equal(sent.length, 1);
     reading.takes = 0;
 
-    // Somebody else goes on with it.
+    // Somebody else goes on with it, and is done before T3 Code refuses what Broam sends.
     isBlocked = false;
     takes = () => {
-      has("one", run("2"), over("1", { limit: LIMIT }));
+      has("one", null, over("2"));
       return "This thread can no longer be resumed from that run.";
     };
     await turns.renew();
@@ -680,6 +709,18 @@ suite("a turn", () => {
     has("one", run("2"), over("1"));
     turns.heard("box", [seen("one")]);
     assert.equal(decision("2"), "refused");
+  });
+
+  test("that background work began keeps its hook's answer, however late T3 Code tells of it", async () => {
+    has("one", null, over("1"));
+    await sleep(2);
+    await ask();
+    // It begins, is refused and ends, and a person's follows once the budget is open. T3 Code's list has told of neither.
+    await sleep(2);
+    has("one", run("3"), over("2", { limit: LIMIT }));
+    isBlocked = false;
+    await ask();
+    assert.deepEqual([decision("2"), decision("3")], ["refused", "admitted"]);
   });
 
   test("that was refused is found after a restart, also behind another one when a queue waits", async () => {
