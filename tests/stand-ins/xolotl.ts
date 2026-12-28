@@ -41,6 +41,8 @@ export class XolotlStandIn {
   /** How far back the log goes. */
   availableFrom = 0;
   isSilent = false;
+  /** Whether Xolotl has an account at a time. */
+  isThere: (account: string, at: number) => boolean = () => true;
   url = "";
   readonly #now: () => number;
   readonly #server: Server;
@@ -85,7 +87,7 @@ export class XolotlStandIn {
 
   #accounts(before: number, isLatest: boolean): unknown[] {
     const nameOf = ({ provider, account = `${provider}-1` }: Read): string => account;
-    return [...new Set(this.reads.filter(({ provider }) => ["claude", "codex"].includes(provider)).map(nameOf))].sort().flatMap((account) => {
+    return [...new Set(this.reads.filter(({ provider }) => ["claude", "codex"].includes(provider)).map(nameOf))].sort().filter((account) => this.isThere(account, before)).flatMap((account) => {
       const last = this.reads.findLast((read) => nameOf(read) === account && read.at < before);
       if (last === undefined) return [];
       // Each window as it was last read, which a later read without it does not change.

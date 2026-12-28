@@ -34,27 +34,29 @@ function latestBy(readings: Told["readings"], at: Seconds): Told["readings"][num
   return readings[from - 1];
 }
 
-/** Gives what was told as Xolotl would, without a network. */
-export const asXolotl = (stories: ReadonlyMap<Limit, Told>, now: () => Seconds): Pick<Xolotl, "accounts" | "intervals"> => {
-  const accounts = (at: Seconds, isNow = false): AccountReadings[] => [
-    {
-      provider: "claude",
-      account: "claude-1",
-      readings: [...stories].flatMap(([limit, { readings, between }]) => {
+/** Gives what was told as Xolotl would, without a network. The first story of each account has what went through it. */
+export function asXolotl(stories: ReadonlyMap<Limit, Told>, now: () => Seconds, isThere: (account: string, at: Seconds) => boolean = () => true): Pick<Xolotl, "accounts" | "intervals"> {
+  const accounts = (at: Seconds, isNow = false): AccountReadings[] =>
+    [...Map.groupBy(stories, ([{ account }]) => account)].filter(([account]) => isThere(account, at)).map(([account, own]) => ({
+      provider: own[0]![0].provider,
+      account,
+      readings: own.flatMap(([limit, { readings, between }]) => {
         const last = latestBy(readings, at);
         const since = isNow ? latestBy(between, at) : undefined;
         const latest = since !== undefined && since.at > (last?.at ?? 0) ? since : last;
         return latest === undefined ? [] : [{ ...limit, ...latest }];
       }),
-    },
-  ];
-  const { intervals } = [...stories.values()][0]!;
+    }));
+  const [first, ...others] = [...Map.groupBy(stories, ([{ account }]) => account).values()].map((own) => own[0]![1].intervals);
   return {
     accounts: async () => accounts(now(), true).map((one) => ({ ...one, heldResets: null })),
     intervals: async (since) => {
-      const from = Math.max(0, (since - intervals[0]!.start) / INTERVAL);
-      const closed = intervals.slice(from, from + 288).filter(({ start }) => start + INTERVAL <= now());
-      return { next: closed.length === 0 ? since : closed.at(-1)!.start + INTERVAL, intervals: closed.map((interval) => ({ interval, accounts: accounts(interval.start + INTERVAL) })) };
+      const from = Math.max(0, (since - first![0]!.start) / INTERVAL);
+      const closed = first!.slice(from, from + 288).filter(({ start }) => start + INTERVAL <= now());
+      return {
+        next: closed.length === 0 ? since : closed.at(-1)!.start + INTERVAL,
+        intervals: closed.map(({ start, usage }, index) => ({ interval: { start, usage: [...usage, ...others.flatMap((other) => other[from + index]!.usage)] }, accounts: accounts(start + INTERVAL) })),
+      };
     },
   };
-};
+}

@@ -1,22 +1,30 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync, statSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { suite, test } from "node:test";
 
 import { MONDAY, used } from "../../tests/told.ts";
 import type { EndedPeriod } from "../pools/measure.ts";
 import { DAY, INTERVAL, WEEK, type Interval, type Seconds } from "../pools/types.ts";
-import { whose } from "../workspaces/whose.ts";
-import { Store, type Joining, type LimitReading, type Thread } from "./store.ts";
+import { OtherVersionError, Store, type Joining, type LimitReading, type Thread } from "./store.ts";
 
 const START = MONDAY;
-const CLAUDE = { provider: "claude", window: "7d" } as const;
+const CLAUDE = { provider: "claude", account: "claude-1", window: "7d" } as const;
+const SHORT = { ...CLAUDE, window: "5h" } as const;
 const interval = (index: number, price = 1): Interval => ({ start: START + index * INTERVAL, usage: [used("a", price)] });
 const reading = (at: Seconds, percent: number, rest: Partial<LimitReading> = {}): LimitReading => ({ ...CLAUDE, length: WEEK, at, used: percent, resetsAt: START + WEEK, ...rest });
 /** The intervals that are kept, by their number. */
-const kept = (store: Store): number[] => store.usageOf("claude", 0).map((one) => (one.interval - START) / INTERVAL);
+const kept = (store: Store): number[] => store.usageOf(CLAUDE, 0).map((one) => (one.interval - START) / INTERVAL);
+
+/** Keeps an interval with the readings that came with it. */
+function record(store: Store, one: Interval, readings: readonly LimitReading[]): boolean {
+  if (!store.recordInterval(one)) return false;
+  store.recordReadings(readings, true);
+  return true;
+}
 
 /** Runs with a folder that is gone afterwards. */
 function inFolder(work: (folder: string) => void): void {
@@ -31,9 +39,9 @@ function inFolder(work: (folder: string) => void): void {
 suite("what was measured", () => {
   test("an interval that comes twice is kept once, as it first came", () => {
     const store = new Store(null);
-    assert.equal(store.recordInterval(interval(1), [reading(START + 500, 4)]), true);
-    assert.equal(store.recordInterval(interval(1, 99), [reading(START + 501, 50)]), false);
-    assert.deepEqual(store.usageOf("claude", 0), [{ interval: START + INTERVAL, ...used("a", 1) }]);
+    assert.equal(record(store, interval(1), [reading(START + 500, 4)]), true);
+    assert.equal(record(store, interval(1, 99), [reading(START + 501, 50)]), false);
+    assert.deepEqual(store.usageOf(CLAUDE, 0), [{ interval: START + INTERVAL, ...used("a", 1) }]);
     assert.deepEqual(store.readingsOf(CLAUDE), [{ at: START + 500, used: 4, resetsAt: START + WEEK }]);
   });
 
@@ -42,8 +50,8 @@ suite("what was measured", () => {
       const store = new Store(folder);
       const page = (fails: boolean): void =>
         store.transaction(() => {
-          store.recordInterval(interval(1), [reading(START + 500, 4)]);
-          store.recordInterval(interval(2), [reading(START + 800, 5)]);
+          record(store, interval(1), [reading(START + 500, 4)]);
+          record(store, interval(2), [reading(START + 800, 5)]);
           if (fails) throw new Error("the disk is full");
           store.setState("intervals-to", START + 3 * INTERVAL);
         });
@@ -51,20 +59,20 @@ suite("what was measured", () => {
       assert.deepEqual([kept(store), store.limits(), store.readingsOf(CLAUDE), store.oldestInterval(), store.state("intervals-to")], [[], [], [], null, null]);
       page(false);
       assert.deepEqual(kept(store), [1, 2]);
-      const before = [store.usageOf("claude", 0), store.limits(), store.readingsOf(CLAUDE)];
+      const before = [store.usageOf(CLAUDE, 0), store.limits(), store.readingsOf(CLAUDE)];
       store.close();
       const again = new Store(folder);
-      assert.deepEqual([again.usageOf("claude", 0), again.limits(), again.readingsOf(CLAUDE)], before);
+      assert.deepEqual([again.usageOf(CLAUDE, 0), again.limits(), again.readingsOf(CLAUDE)], before);
       again.close();
     });
   });
 
   test("intervals are given in their order, whichever came first, and only a provider's own", () => {
     const store = new Store(null);
-    for (const index of [5, 6, 0, 1, 7]) store.recordInterval(interval(index), []);
-    store.recordInterval({ start: START + 3 * INTERVAL, usage: [used("c", 1, { provider: "codex" })] }, []);
+    for (const index of [5, 6, 0, 1, 7]) store.recordInterval(interval(index));
+    store.recordInterval({ start: START + 3 * INTERVAL, usage: [used("c", 1, { provider: "codex", account: "codex-1" })] });
     assert.deepEqual(kept(store), [0, 1, 5, 6, 7]);
-    assert.deepEqual(store.usageOf("claude", START + 5 * INTERVAL).length, 3);
+    assert.deepEqual(store.usageOf(CLAUDE, START + 5 * INTERVAL).length, 3);
     assert.deepEqual(store.modelsSince(START + 3 * INTERVAL).map(({ provider, requests, hasPrice }) => [provider, requests, hasPrice]), [["claude", 5, true], ["codex", 1, true]]);
     assert.deepEqual(store.modelsSince(START + 3600), []);
   });
@@ -72,10 +80,10 @@ suite("what was measured", () => {
   test("a reading since the last interval gives way to the one that comes with the next", () => {
     const store = new Store(null);
     const percents = (which?: "kept"): number[] => store.readingsOf(CLAUDE, 0, which).map((one) => one.used);
-    store.recordInterval(interval(0), [reading(START + 200, 1)]);
+    record(store, interval(0), [reading(START + 200, 1)]);
     for (const [at, percent] of [[200, 1], [320, 2], [380, 3]] as const) store.recordReadings([reading(START + at, percent)], false);
     assert.deepEqual([percents(), percents("kept")], [[1, 2, 3], [1]]);
-    store.recordInterval(interval(1), [reading(START + 380, 3)]);
+    record(store, interval(1), [reading(START + 380, 3)]);
     assert.deepEqual(percents(), [1, 3], "Xolotl's intervals hold the last reading alone, so Broam would not have the other after a stop");
     store.recordReadings([reading(START + 320, 2)], false);
     assert.deepEqual(percents(), [1, 3]);
@@ -83,10 +91,10 @@ suite("what was measured", () => {
 
   test("a settled period is written once, with its charges for each session and where the next goes on", () => {
     const store = new Store(null);
-    store.recordInterval(interval(0), [reading(START + 100, 1)]);
-    const charge = { client: "agents/box", session: "a", model: "claude-opus-5-6", work: 1, percent: 2 };
+    record(store, interval(0), [reading(START + 100, 1)]);
+    const charge = { workspace: null, client: "agents/box", session: "a", model: "claude-opus-5-6", work: 1, percent: 2 };
     const period = { start: START, end: START + WEEK, resetsAt: START + WEEK, from: START, to: START + WEEK, divided: 5, before: 1, outside: null, workPerPercent: null };
-    const ended: EndedPeriod = { period: { ...period, charges: [{ ...charge, interval: START }, { ...charge, interval: START + INTERVAL }] }, isConfirmed: true, next: { at: START + WEEK, isWaiting: false, endedReset: START + WEEK }, learned: { since: START, stretches: [10], low: [] } };
+    const ended: EndedPeriod = { period: { ...period, charges: [{ ...charge, interval: START }, { ...charge, interval: START + INTERVAL }] }, isConfirmed: true, next: { at: START + WEEK, readFrom: START + WEEK, ended: { resetsAt: START + WEEK, used: 5 } }, learned: { since: START, stretches: [10], low: [] } };
     store.settle(CLAUDE, ended);
     assert.deepEqual(store.periodsOf(CLAUDE), [{ ...period, charges: [{ ...charge, interval: START + INTERVAL, work: 2, percent: 4 }] }]);
     assert.deepEqual(store.settledUntil(CLAUDE), { beginning: ended.next, learned: ended.learned });
@@ -98,15 +106,15 @@ suite("what was measured", () => {
     const store = new Store(null);
     const old = START + 6 * WEEK;
     const short = { window: "5h", length: 5 * 3600 };
-    for (const index of [0, 1, 2]) store.recordInterval(interval(index), [reading(START + index * INTERVAL + 100, index), reading(START + index * INTERVAL + 100, index, short)]);
-    store.recordInterval({ start: START + 3 * INTERVAL, usage: [used("c", 1, { provider: "codex" })] }, []);
+    for (const index of [0, 1, 2]) record(store, interval(index), [reading(START + index * INTERVAL + 100, index), reading(START + index * INTERVAL + 100, index, short)]);
+    store.recordInterval({ start: START + 3 * INTERVAL, usage: [used("c", 1, { provider: "codex", account: "codex-1" })] });
     store.recordReadings([reading(old, 9), reading(old, 9, short)], true);
     const period = { start: START, end: START + INTERVAL, resetsAt: START + INTERVAL, from: START, to: START + INTERVAL, divided: 0, before: 0, outside: 0, workPerPercent: null, charges: [] };
-    for (const limit of [CLAUDE, { provider: "claude", window: "5h" } as const]) store.settle(limit, { period, isConfirmed: true, next: { at: START + INTERVAL, isWaiting: false, endedReset: START + INTERVAL }, learned: null });
+    for (const limit of [CLAUDE, SHORT]) store.settle(limit, { period, isConfirmed: true, next: { at: START + INTERVAL, readFrom: START + INTERVAL, ended: { resetsAt: START + INTERVAL, used: 0 } }, learned: null });
     store.deleteBefore(old);
     assert.deepEqual(kept(store), [1, 2], "both pools are open since the second interval");
     assert.deepEqual(store.readingsOf(CLAUDE).map((one) => one.used), [1, 2, 9]);
-    assert.deepEqual(store.usageOf("codex", 0), []);
+    assert.deepEqual(store.usageOf({ provider: "codex", account: "codex-1" }, 0), []);
     assert.equal(store.periodsOf(CLAUDE).length, 1);
     store.deleteBefore(old + 1);
     assert.deepEqual([kept(store), store.limits(), store.readingsOf(CLAUDE)], [[], [], []], "nobody has read them since");
@@ -121,6 +129,24 @@ test("one process has the file, and only its own account can read it", () => {
     assert.notEqual(other.status, 0);
     assert.match(other.stderr, /database is locked/u);
     store.close();
+  });
+});
+
+test("a store of another version is refused, and left as it was", () => {
+  for (const version of [0, 7]) {
+    inFolder((folder) => {
+      const file = join(folder, "broam.db");
+      const other = new DatabaseSync(file);
+      other.exec(`CREATE TABLE usage (start INTEGER); INSERT INTO usage VALUES (${START}); PRAGMA user_version = ${version};`);
+      other.close();
+      const before = readFileSync(file);
+      assert.throws(() => new Store(folder), (error: unknown) => error instanceof OtherVersionError && error.message.startsWith(file));
+      assert.deepEqual(readFileSync(file), before);
+    });
+  }
+  inFolder((folder) => {
+    new Store(folder).close();
+    new Store(folder).close();
   });
 });
 
@@ -156,18 +182,44 @@ suite("workspaces", () => {
     assert.equal(store.ownerOf(["agents/box"], "env-2"), null, "it gave that one up");
   });
 
-  test("what was used with a key stays the workspace's that had it then", () => {
+  test("what was used with a key stays the workspace's that had it then, whenever Broam learns of it", () => {
+    const CLIENTS = ["agents/box", "agents/new"];
+    const found = [1, 4, 20].map((every) => {
+      const store = new Store(null);
+      const changes: Record<number, () => void> = {
+        2: () => store.join(joining("one"), START + 2.5 * INTERVAL),
+        5: () => {
+          store.join(joining("two", { clients: ["agents/new"] }), START + 5.25 * INTERVAL);
+          store.workspaceOf("two", START + 5.5 * INTERVAL);
+        },
+        8: () => store.join(joining("three", { workspace: "env-2", name: "other" }), START + 8.5 * INTERVAL),
+      };
+      const waiting: number[] = [];
+      for (let index = 0; index < 20; index++) {
+        changes[index]?.();
+        waiting.push(index);
+        // Xolotl gives the intervals that are over, and after a stop those of the whole time.
+        if (index % every === every - 1) for (const one of waiting.splice(0)) store.recordInterval({ start: START + one * INTERVAL, usage: CLIENTS.map((client) => used("a", 1, { client })) });
+      }
+      return CLIENTS.map((client) => store.usageOf(CLAUDE, 0).filter((one) => one.client === client).map(({ workspace }) => workspace?.at(-1)).join(""));
+    });
+    // The first six intervals began before the first workspace gave the key up, and nobody had it until the second one came.
+    for (const one of found) assert.deepEqual(one, ["1".repeat(6) + "2".repeat(14), "1".repeat(20)]);
+  });
+
+  test("what is settled of a key that nobody had yet becomes the first workspace's that comes with it, and no later one's", () => {
     const store = new Store(null);
-    const at = (seconds: Seconds, client = "agents/box"): string | null => whose(store)({ client, session: null, interval: START + seconds }).workspace;
-    assert.equal(at(0), null);
-    store.join(joining("one"), START + 1000);
-    assert.equal(at(0), "env-1", "a first owner has what was used before it joined");
-    store.join(joining("two", { clients: ["agents/new"] }), START + 1500);
-    assert.deepEqual([at(1600), at(1600, "agents/new")], ["env-1", null], "nothing changes before the new token is used");
-    store.workspaceOf("two", START + 2000);
-    assert.deepEqual([at(500), at(1900), at(2100)], ["env-1", "env-1", null]);
-    store.join(joining("three", { workspace: "env-2", name: "other" }), START + 3000);
-    assert.deepEqual([at(500), at(1900), at(2100), at(3100)], ["env-1", "env-1", "env-2", "env-2"]);
+    store.recordReadings([reading(START, 1)], true);
+    const charge = { interval: START, workspace: null, client: "agents/box", session: null, model: null, work: 1, percent: 1 };
+    const period = { start: START, end: START + WEEK, resetsAt: START + WEEK, from: START, to: START + WEEK, divided: 1, before: 0, outside: 0, workPerPercent: null, charges: [charge, { ...charge, client: "agents/other" }] };
+    store.settle(CLAUDE, { period, isConfirmed: true, next: null, learned: null });
+    const owners = (): unknown => store.periodsOf(CLAUDE)[0]!.charges.map(({ client, workspace }) => [client, workspace]);
+    store.join(joining("one"), START + WEEK);
+    assert.deepEqual(owners(), [["agents/box", "env-1"], ["agents/other", null]]);
+    store.join(joining("two", { clients: ["agents/new"] }), START + WEEK);
+    store.workspaceOf("two", START + WEEK);
+    store.join(joining("three", { workspace: "env-2", name: "other" }), START + WEEK);
+    assert.deepEqual(owners(), [["agents/box", "env-1"], ["agents/other", null]]);
   });
 
   test("a renewed session is kept only in the place of the one it was made from", () => {
@@ -202,9 +254,9 @@ suite("workspaces", () => {
   test("a conversation that no thread is known to have is found among those that were measured with the workspace's keys", () => {
     const store = new Store(null);
     store.join(joining("one"), START);
-    store.recordInterval({ start: START, usage: [used("a", 1, { client: "agents/laptop" })] }, []);
+    store.recordInterval({ start: START, usage: [used("a", 1, { client: "agents/laptop" })] });
     assert.equal(store.hasUnknownSession("env-1", START), false, "the key is another's");
-    store.recordInterval({ start: START + INTERVAL, usage: [used("a", 1)] }, []);
+    store.recordInterval({ start: START + INTERVAL, usage: [used("a", 1)] });
     assert.deepEqual([store.hasUnknownSession("env-1", START), store.hasUnknownSession("env-1", START + DAY)], [true, false]);
     store.saveThreads([{ workspace: "env-1", id: "t", project: "shop", title: "t", parent: null, group: null, latestRun: "r", latestRunAt: START }]);
     store.saveSessions("env-1", "t", "r", ["a"]);

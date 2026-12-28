@@ -4,7 +4,7 @@ import { test } from "node:test";
 import { drawsOn, isShortOf, kindOf, nameOf, windowNameOf } from "./limits.ts";
 import { DAY, HOUR, WEEK, type Limit } from "./types.ts";
 
-const limit = (provider: Limit["provider"], window: string, length: number | null = WEEK): Limit => ({ provider, window, length });
+const limit = (provider: Limit["provider"], window: string, length: number | null = WEEK): Limit => ({ provider, account: "one", window, length });
 const CLAUDE = [limit("claude", "5h", 5 * HOUR), limit("claude", "7d"), limit("claude", "7d-fable")];
 const CODEX = [limit("codex", "7d")];
 const ANTIGRAVITY = [limit("antigravity", "gemini-5h", 5 * HOUR), limit("antigravity", "gemini-weekly"), limit("antigravity", "3p-5h", 5 * HOUR), limit("antigravity", "3p-weekly")];

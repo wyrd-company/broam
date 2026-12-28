@@ -2,6 +2,7 @@ import { createHash, randomBytes } from "node:crypto";
 
 import type { ErrorAnswer, JoinAnswer, JoinRequest } from "../interface/http-api.generated.ts";
 import { onChange, type Log } from "../log.ts";
+import type { Pools } from "../pools/pools.ts";
 import { INTERVAL, WEEK, type Seconds } from "../pools/types.ts";
 import { describe, pair, T3Code, type Followed } from "../sources/t3code.ts";
 import type { Xolotl } from "../sources/xolotl.ts";
@@ -24,6 +25,7 @@ const digestOf = (token: string): string => createHash("sha256").update(token).d
 export class Workspaces {
   readonly #store: Store;
   readonly #xolotl: Xolotl;
+  readonly #pools: Pick<Pools, "takeLimits">;
   readonly #log: Log;
   readonly #now: () => Seconds;
   readonly #connect: (workspace: Workspace) => T3Code;
@@ -35,9 +37,10 @@ export class Workspaces {
   readonly #changes = new Map<string, Promise<void>>();
   #isStopped = false;
 
-  constructor(store: Store, xolotl: Xolotl, log: Log, now: () => Seconds, connect = ({ id, address }: Workspace): T3Code => new T3Code(store, id, address)) {
+  constructor(store: Store, xolotl: Xolotl, pools: Pick<Pools, "takeLimits">, log: Log, now: () => Seconds, connect = ({ id, address }: Workspace): T3Code => new T3Code(store, id, address)) {
     this.#store = store;
     this.#xolotl = xolotl;
+    this.#pools = pools;
     this.#log = log;
     this.#now = now;
     this.#connect = connect;
@@ -122,10 +125,10 @@ export class Workspaces {
     const server = this.#connect(workspace);
     const stop = new AbortController();
     this.#followed.set(id, { server, stop });
-    const report = ({ projects = [], threads = [], limits = [] }: Followed): void => {
+    const report = ({ projects = [], threads = [], antigravity }: Followed): void => {
       this.#store.saveProjects(projects);
       this.#store.saveThreads(threads);
-      this.#store.recordReadings(limits, true);
+      if (antigravity !== undefined) this.#pools.takeLimits(id, antigravity);
     };
     this.#failures.set(id, onChange((text) => this.#log.bad("Workspaces", `${name} at ${address}: ${text}`)));
     void server.follow(report, (error) => this.#failed(id, error), stop.signal);

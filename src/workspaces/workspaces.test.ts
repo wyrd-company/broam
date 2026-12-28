@@ -27,7 +27,7 @@ test("a session that takes long to end does not put an older address in the plac
     return { address, follow: async () => undefined, close } as unknown as T3Code;
   };
   const silent = { good: () => undefined, bad: () => undefined, plain: () => undefined };
-  const workspaces = new Workspaces(store, {} as Xolotl, silent, now, connect);
+  const workspaces = new Workspaces(store, {} as Xolotl, { takeLimits: () => undefined }, silent, now, connect);
   workspaces.start();
   assert.deepEqual(open(), ["http://one:3773"]);
 

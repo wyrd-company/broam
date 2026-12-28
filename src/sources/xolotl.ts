@@ -2,8 +2,8 @@ import { createHash } from "node:crypto";
 import { z } from "zod";
 
 import type { KnownProvider } from "../interface/http-api.generated.ts";
-import type { Interval, Seconds, Usage } from "../pools/types.ts";
-import type { HeldReset, LimitReading } from "../store/store.ts";
+import type { Interval, Seconds } from "../pools/types.ts";
+import type { HeldReset, LimitReading, Used } from "../store/store.ts";
 import { below, whyNoAnswer } from "./reach.ts";
 
 const Window = z.object({ name: z.string(), used_percent: z.number(), resets_at: z.int().nullable(), window_secs: z.int().nullable(), fetched_at: z.int() });
@@ -60,7 +60,7 @@ export interface AccountNow extends AccountReadings {
   readonly heldResets: readonly Omit<HeldReset, "provider">[] | null;
 }
 export interface IntervalRead {
-  readonly interval: Interval;
+  readonly interval: Interval<Used>;
   /** Every account that Xolotl had when the interval ended, with its readings then. */
   readonly accounts: readonly AccountReadings[];
 }
@@ -137,10 +137,10 @@ export class Xolotl {
 function accountOf({ account_id: account, provider: name, windows }: z.infer<typeof Account>): AccountReadings[] {
   const provider = PROVIDERS.find((one) => one === name);
   if (provider === undefined) return [];
-  return [{ provider, account, readings: (windows ?? []).map((window) => ({ provider, window: window.name, length: window.window_secs, at: window.fetched_at, used: window.used_percent, resetsAt: window.resets_at })) }];
+  return [{ provider, account, readings: (windows ?? []).map((window) => ({ provider, account, window: window.name, length: window.window_secs, at: window.fetched_at, used: window.used_percent, resetsAt: window.resets_at })) }];
 }
 
-function usageOf(row: z.infer<typeof IntervalPage>["intervals"][number]["usage"][number]): Usage {
+function usageOf(row: z.infer<typeof IntervalPage>["intervals"][number]["usage"][number]): Used {
   const provider = ANTIGRAVITY_HOST.test(row.provider) ? "antigravity" : row.provider;
   const tokens = row.input_tokens + row.output_tokens;
   const counted = row.priced_requests + row.unpriced_requests;

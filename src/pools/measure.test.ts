@@ -6,7 +6,7 @@ import { forecastOf, reaches } from "./forecast.ts";
 import { measure, summed, type MeasuredPeriod, type PoolState } from "./measure.ts";
 import { DAY, HOUR, INTERVAL, MINUTE, WEEK, type Promotion, type Reading, type Seconds, type Usage } from "./types.ts";
 
-const WEEKLY = { provider: "claude", window: "7d", length: WEEK } as const;
+const WEEKLY = { provider: "claude", account: "claude-1", window: "7d", length: WEEK } as const;
 /** A pool with the periods that ended before the present one. */
 type Seen = PoolState & { readonly past: readonly MeasuredPeriod[] };
 
@@ -173,13 +173,13 @@ suite("the periods of a pool", () => {
     assert.equal(chargedTo(period, "a"), 0);
   });
 
-  test("begin when a pool resets early, at the lower reading", () => {
+  test("begin when a pool resets early, a week before the reset that the lower reading names", () => {
     const early = MONDAY + 2 * DAY + 17 * MINUTE;
     const recorded = told({ from: MONDAY, to: MONDAY + 3 * DAY, weeks: [{ start: MONDAY }, { start: early }], work: steady("a") });
     const state = at(recorded, MONDAY + 3 * DAY);
     assert.equal(state.past.length, 1);
     const period = present(state);
-    assert.equal(period.start, recorded.readings.find(({ at: time }) => time >= early)!.at);
+    assert.equal(period.start, early);
     assert.equal(period.resetsAt, early + WEEK);
     close(state.past[0]!.divided, 48);
     close(chargedTo(period, "a"), 23, 1);
@@ -236,12 +236,59 @@ suite("the periods of a pool", () => {
   test("start at the reset when work was measured since, whatever reset is named later", () => {
     const reset = MONDAY + DAY;
     const recorded = told({ from: MONDAY, to: reset + 4 * HOUR, weeks: [{ start: reset - WEEK }, { start: reset }], work: (start) => (start === reset || start >= reset + HOUR ? [used("a", 1)] : []) });
-    // The provider still says zero after the first work, and then names a week that began ten minutes after the reset.
-    const readings = recorded.readings.filter(({ at: time }) => time < reset).concat([{ at: reset + 4 * MINUTE, used: 0, resetsAt: reset + WEEK + 4 * MINUTE }, { at: reset + 14 * MINUTE, used: 0, resetsAt: reset + WEEK + 10 * MINUTE }]);
+    // The provider still says zero after the first work, and names a week that began ten minutes after the reset.
+    const readings = recorded.readings.filter(({ at: time }) => time < reset).concat([{ at: reset + 14 * MINUTE, used: 0, resetsAt: reset + WEEK + 10 * MINUTE }]);
     for (const now of [reset + 12 * MINUTE, reset + 16 * MINUTE]) {
       const period = present(at({ ...recorded, readings }, now));
       assert.equal(period.start, reset);
       assert.deepEqual(period.charges.map(({ interval }) => interval), [reset]);
+    }
+  });
+
+  test("keep work that was measured since the last one when the readings between them name no reset", () => {
+    // 20%, then a reset without a new date, work for a minute, and at last a week that began a quarter of an hour after that.
+    const since = MONDAY + 2 * DAY;
+    const readings: Reading[] = [{ at: since, used: 20, resetsAt: MONDAY + WEEK }, { at: since + 540, used: 0, resetsAt: null }, { at: since + 2700, used: 10, resetsAt: since + 1500 + WEEK }];
+    const usage = [{ interval: since + 600, ...used("early", 5) }, { interval: since + 1800, ...used("late", 5) }];
+    const period = present(at({ readings, between: [], intervals: usage.map(({ interval, ...one }) => ({ start: interval, usage: [one] })) }, since + HOUR));
+    assert.equal(period.start, since + 540);
+    assert.deepEqual([chargedTo(period, "early"), chargedTo(period, "late")], [5, 5]);
+  });
+
+  test("are divided where another reset was named, also when no reading shows less than before", () => {
+    // The pool resets early while the provider cannot be read, and is used more after that than it was before.
+    const early = MONDAY + 2 * DAY;
+    const recorded = told({ from: MONDAY, to: early + 2 * DAY, weeks: [{ start: MONDAY }, { start: early }], work: (start) => (start < early ? steady("a", 1 / 12)() : steady("b")()), isRead: (time) => time < early - HOUR || time > early + 20 * HOUR });
+    const state = at(recorded, early + 2 * DAY);
+    const [last] = state.past;
+    const period = present(state);
+    assert.deepEqual([last!.end, last!.divided, last!.charges.every(({ session }) => session === "a")], [early, 4, true]);
+    assert.deepEqual([period.start, state.used, period.charges.every(({ session }) => session === "b")], [early, 48, true]);
+    close(chargedTo(period, "b"), 48);
+  });
+
+  test("keep the work of one whose reset is named anew, when the reading was still zero", () => {
+    const start = MONDAY + DAY;
+    const readings: Reading[] = [{ at: start + 4 * MINUTE, used: 0, resetsAt: start + WEEK }, { at: start + 24 * MINUTE, used: 0, resetsAt: start + 20 * MINUTE + WEEK }];
+    const recorded: Told = { readings, between: [], intervals: [{ start: start + INTERVAL, usage: [used("a", 1)] }] };
+    const { past, ...state } = at(recorded, start + HOUR);
+    assert.deepEqual(past.map(({ start: began, end, charges }) => [began, end, charges.map(({ session }) => session)]), [[start, start + 20 * MINUTE, ["a"]]]);
+    assert.deepEqual([state.present!.start, state.present!.charges], [start + 20 * MINUTE, []]);
+  });
+
+  test("are not added or reopened when the provider names the reset before again, four seconds from the present one", () => {
+    const [first, second] = [MONDAY + 2 * DAY, MONDAY + 2 * DAY + 4];
+    const readings: Reading[] = [
+      { at: MONDAY + DAY, used: 20, resetsAt: MONDAY + WEEK },
+      { at: first + MINUTE, used: 12, resetsAt: first + WEEK },
+      { at: first + 6 * MINUTE, used: 1, resetsAt: second + WEEK },
+      { at: first + 11 * MINUTE, used: 12, resetsAt: first + WEEK },
+      { at: first + 16 * MINUTE, used: 2, resetsAt: second + WEEK },
+    ];
+    for (const now of [first + 7 * MINUTE, first + 12 * MINUTE, first + HOUR]) {
+      const { past, ...state } = at({ readings, between: [], intervals: [] }, now);
+      assert.deepEqual(past.map(({ end, divided }) => [end, divided]), [[first, 20], [first + 6 * MINUTE, 12]]);
+      assert.deepEqual([state.present!.start, state.used], [first + 6 * MINUTE, now === first + HOUR ? 2 : 1]);
     }
   });
 
@@ -366,6 +413,32 @@ suite("a changed allowance", () => {
     assert.equal(confirmed.workPerPercent, 5);
   });
 
+  test("is not learned from work without a price: a stretch with much of it says nothing, and one with little says what its other work says", () => {
+    const until = MONDAY + 40 * HOUR;
+    /** What one percent takes after a day at $10 each, when some work without a price comes on top of the same readings and the same other work. */
+    const taken = (part: number, from: Seconds = MONDAY): number | null => {
+      const tokens = Math.round(((10 / 12) * 1000 * part) / (1 - part));
+      const work = (start: Seconds): Usage[] => [...steady("a")(), ...(tokens > 0 && start >= from ? [used("new", 0, { model: "claude-new-1", tokens, unpricedTokens: tokens })] : [])];
+      return present(at(told({ from: MONDAY, to: until, weeks: [{ start: MONDAY }], work }), until)).workPerPercent;
+    };
+    const alone = taken(0)!;
+    close(alone, 10, 0.2);
+    assert.equal(taken(0.09), alone);
+    assert.equal(taken(0.11), null);
+    assert.equal(taken(0.5), null);
+    close(taken(0.5, MONDAY + 20 * HOUR)!, alone, 0.05);
+  });
+
+  test("is still found when a stretch with much work without a price stands between those that say so", () => {
+    const less = MONDAY + 20 * HOUR;
+    const strange = less + 6 * HOUR;
+    const work = (start: Seconds): Usage[] => [...steady("a")(), ...(start === strange ? [used("new", 0, { model: "claude-new-1", tokens: 90_000, unpricedTokens: 90_000 })] : [])];
+    const recorded = told({ from: MONDAY, to: less + 14 * HOUR, weeks: [{ start: MONDAY }], work, takes: (time) => (time < less ? 10 : 5) });
+    // Two stretches of two and a half hours say so, the third says nothing, and the fourth is the third that does.
+    close(present(at(recorded, less + 9 * HOUR)).workPerPercent!, 10, 0.3);
+    close(present(at(recorded, less + 11 * HOUR)).workPerPercent!, 5, 0.3);
+  });
+
   test("is not found in a stretch that differs by less than a quarter", () => {
     const recorded = told({ from: MONDAY, to: MONDAY + 2 * DAY, weeks: [{ start: MONDAY }], work: steady("a"), takes: (time) => (Math.floor((time - MONDAY) / (7 * HOUR)) % 2 === 0 ? 10 : 11.5) });
     close(present(at(recorded, MONDAY + 2 * DAY)).workPerPercent!, 10.7, 0.8);
@@ -395,6 +468,29 @@ suite("a pool that Broam meets late", () => {
     assert.equal(period.start, begins);
     assert.equal(period.before, 0);
     close(chargedTo(period, "a"), 7, 1);
+  });
+});
+
+suite("a pool whose account is gone", () => {
+  /** The periods that are over once it is gone at a time. */
+  function endedAt({ readings, intervals }: Told, now: Seconds): readonly MeasuredPeriod[] {
+    const usage = intervals.filter(({ start }) => start < now).flatMap(({ start, usage: all }) => all.map((one) => ({ interval: start, ...one })));
+    const { ended, state } = measure(WEEKLY, [WEEKLY], [], { beginning: null, learned: null, readings, usage, through: now, isOver: true }, now);
+    assert.equal(state.present, null);
+    return ended.map(({ period }) => period);
+  }
+
+  test("ends with it, at its last reading and with all of its work", () => {
+    const goes = MONDAY + WEEK + 5 * HOUR;
+    const periods = endedAt(told({ from: MONDAY, to: goes + DAY, weeks: [{ start: MONDAY }, { start: MONDAY + WEEK }], work: steady("a", 5 / 12) }), goes);
+    assert.deepEqual(periods.map(({ start, end, divided }) => [start, end, divided]), [[MONDAY, MONDAY + WEEK, 84], [MONDAY + WEEK, goes, 2]]);
+    for (const period of periods) close(total(period), period.divided);
+    close(periods[1]!.charges.reduce((sum, { work }) => sum + work, 0), (5 / 12) * 60);
+  });
+
+  test("adds no period when nobody has used it since its last one", () => {
+    const recorded = told({ from: MONDAY, to: MONDAY + WEEK, weeks: [{ start: MONDAY }], work: steady("a", 5 / 12) });
+    for (const later of [0, HOUR]) assert.deepEqual(endedAt(recorded, MONDAY + WEEK + later).map(({ end }) => end), [MONDAY + WEEK]);
   });
 });
 

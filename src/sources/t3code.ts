@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
 import { generateDpopKey, memoryCredentialStore, T3AuthError, T3Client, T3DecodeError, T3HttpError, T3NotFoundError, type CredentialStore, type StoredCredentials } from "@wyrd-company/t3code-lib";
 
@@ -26,12 +27,16 @@ const threadOf = (workspace: string, shell: Shell["threads"][number]): Thread =>
   latestRunAt: shell.latestRunId === null ? null : seconds(shell.latestRunRequestedAt ?? shell.updatedAt),
 });
 
+/** A name for the Google account that an Antigravity is signed in to. It says nothing about whose it is. */
+const accountOf = ({ auth }: ProviderStatus): string => `antigravity-${auth.email === undefined ? "unnamed" : createHash("sha256").update(auth.email.toLowerCase()).digest("hex").slice(0, 10)}`;
+
 /** The limits of Antigravity. Xolotl reads those of the other providers, whose accounts it holds. */
 const limitsOf = (status: ProviderStatus): LimitReading[] =>
-  status.driver !== "antigravity" || status.usageLimits === undefined
+  status.usageLimits === undefined
     ? []
     : status.usageLimits.windows.map(({ id, windowDurationMins, usedPercent, resetsAt }) => ({
         provider: "antigravity",
+        account: accountOf(status),
         window: id,
         length: windowDurationMins === undefined ? null : windowDurationMins * 60,
         at: seconds(status.usageLimits!.checkedAt),
@@ -47,10 +52,15 @@ const keptSession = (store: Store, number: number): CredentialStore => ({
   clear: async () => undefined,
 });
 
+/** What a server says of Antigravity's limits: from which accounts its workspace uses it, and the readings of each. */
+export interface AccountsThere {
+  readonly accounts: readonly string[];
+  readonly limits: readonly LimitReading[];
+}
 export interface Followed {
   readonly projects?: readonly Project[];
   readonly threads?: readonly Thread[];
-  readonly limits?: readonly LimitReading[];
+  readonly antigravity?: AccountsThere;
 }
 
 /** One T3 Code server that Broam follows. */
@@ -103,8 +113,11 @@ export class T3Code {
       if (!("type" in event)) continue;
       const providers: readonly ProviderStatus[] | null = event.type === "snapshot" ? event.config.providers : event.type === "providerStatuses" ? event.payload.providers : null;
       if (providers === null) continue;
-      this.#limited = providers.filter(({ driver, enabled }) => driver === "antigravity" && enabled).map(({ instanceId }) => instanceId);
-      report({ limits: providers.flatMap(limitsOf) });
+      const own = providers.filter(({ driver, enabled }) => driver === "antigravity" && enabled);
+      this.#limited = own.map(({ instanceId }) => instanceId);
+      // Without a reading, the server has not found out yet which account it is.
+      const limits = own.flatMap(limitsOf);
+      if (limits.length > 0) report({ antigravity: { accounts: [...new Set(limits.map(({ account }) => account))], limits } });
     }
   }
 

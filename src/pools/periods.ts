@@ -4,29 +4,29 @@ import { INTERVAL, intervalAt, type Reading, type Seconds } from "./types.ts";
 export interface Beginning {
   /** When the period before it ended. */
   readonly at: Seconds;
-  /** Whether the provider named no reset then, because nobody had used the pool since. */
-  readonly isWaiting: boolean;
-  /** The reset that the period before it ended at, or would have. A reading that still names it is stale. */
-  readonly endedReset: Seconds;
+  /** From when on readings are about it. The first of them can have come later than the period began, and what was read in between had been passed over. */
+  readonly readFrom: Seconds;
+  /** What the last reading of that period said. A reading that still says it is stale. */
+  readonly ended: Ended;
+}
+interface Ended {
+  readonly resetsAt: Seconds;
+  readonly used: number;
 }
 
 /** The time between two resets of a pool. */
 export interface Period {
   readonly start: Seconds;
-  /** The reset that readings name. `null` until one taken since the start has named it. */
+  /** The reset that readings name. `null` until one has named it. */
   readonly resetsAt: Seconds | null;
   /** When it ended, or `null` for the present one. */
   readonly end: Seconds | null;
+  /** Where the next one goes on from, once this one has ended. */
+  readonly next: Beginning | null;
   /** From when on intervals count in it, and what was used before that. */
   readonly from: Pick<Reading, "at" | "used">;
   /** The readings that were accepted in it, in their order. */
   readonly readings: readonly Reading[];
-}
-
-export interface Timeline {
-  readonly periods: readonly Period[];
-  /** The present reading of a pool whose provider names no reset. Then no period is present. */
-  readonly notBegun: Reading | null;
 }
 
 type Open = { -readonly [Key in keyof Period]: Period[Key] } & { readings: Reading[] };
@@ -34,93 +34,103 @@ type Open = { -readonly [Key in keyof Period]: Period[Key] } & { readings: Readi
 /** The first interval since a time in which work was measured that draws on the pool, or `null`. */
 export type FirstWork = (since: Seconds) => Seconds | null;
 
-/** A provider can name one reset a little differently each time. */
-const same = (one: Seconds | null, other: Seconds | null): boolean => one !== null && other !== null && Math.abs(one - other) < INTERVAL;
-
-/** Divides a pool's readings since a beginning into its periods, as they stand at a time. The readings are in the order in which they were taken. */
-export function periodsOf(beginning: Beginning | null, readings: readonly Reading[], length: Seconds, now: Seconds, firstWork: FirstWork): Timeline {
+/**
+ * Divides a pool's readings since a beginning into its periods, as they stand at a time. The readings are in the order in
+ * which they were taken. All but the last period have ended. Once a period has ended, the next one is open from then on,
+ * and its start is settled by the reading that names its reset.
+ *
+ * `periods.test.ts` has a table of what each reading does in each state.
+ */
+export function periodsOf(beginning: Beginning | null, readings: readonly Reading[], length: Seconds, now: Seconds, firstWork: FirstWork): Period[] {
   const periods: Period[] = [];
-  const begin = (start: Seconds, taken: Reading[] = [], resetsAt: Seconds | null = null, from: Period["from"] = { at: start, used: 0 }): Open => ({ start, resetsAt, end: null, from, readings: taken });
-  let present: Open | null = beginning === null || beginning.isWaiting ? null : begin(beginning.at);
-  let notBegun: Reading | null = null;
-  let endedReset = beginning?.endedReset ?? null;
-  /** Since when nobody is known to have used the pool. */
-  let unusedSince = beginning?.isWaiting ? beginning.at : null;
+  const begin = (start: Seconds): Open => ({ start, resetsAt: null, end: null, next: null, from: { at: start, used: 0 }, readings: [] });
+  let open: Open | null = beginning === null ? null : begin(beginning.at);
+  let ended: Ended | null = beginning?.ended ?? null;
 
-  const end = (at: Seconds): void => {
-    if (present === null) return;
-    periods.push({ ...present, end: at });
-    endedReset = present.resetsAt;
-    present = null;
+  /** Ends the open period, whose reset a reading has named, and begins the next. */
+  const end = (period: Open, resetsAt: Seconds, at: Seconds, readFrom = at): Open => {
+    ended = { resetsAt, used: period.readings.at(-1)?.used ?? period.from.used };
+    periods.push({ ...period, end: at, next: { at, readFrom, ended } });
+    return begin(at);
   };
-  /** Ends the present period when its reset has come, and begins the next with it. */
+  /** Ends the open period when its reset has come. */
   const reach = (time: Seconds): void => {
-    const reset = present?.resetsAt ?? null;
-    if (reset === null || time < reset) return;
-    end(reset);
-    present = begin(reset);
-  };
-  /** Begins a week that the provider counts from its first use. That request is in the interval that the week began in, or in the one before it when the reset is named a little late. */
-  const beginLate = (reading: Reading, since: Seconds): Open => {
-    const start = reading.resetsAt! - length;
-    const near = Math.max(since, intervalAt(start) - INTERVAL);
-    return begin(start, [reading], reading.resetsAt, { at: Math.max(since, Math.min(intervalAt(start), firstWork(near) ?? Infinity)), used: 0 });
+    if (open !== null && open.resetsAt !== null && time >= open.resetsAt) open = end(open, open.resetsAt, open.resetsAt);
   };
 
   for (const reading of readings) {
     if (reading.at > now) break;
-    if (beginning !== null && reading.at < beginning.at) continue;
+    if (beginning !== null && reading.at < beginning.readFrom) continue;
     reach(reading.at);
-    const { at, used, resetsAt } = reading;
-    const open = present as Open | null;
-
     if (open === null) {
-      if (resetsAt === null) {
-        notBegun = reading;
-        unusedSince ??= at;
-      } else if (resetsAt <= at) {
-        // The first reading there is, of a period that is over.
-        if (unusedSince === null) present = begin(resetsAt);
-      }
-      // A pool that Broam saw before its week began has been measured from the start. Any other begins with its first reading.
-      else if (unusedSince === null) present = begin(resetsAt - length, [reading], resetsAt, { at, used });
-      else present = beginLate(reading, periods.at(-1)?.end ?? beginning?.at ?? unusedSince);
+      [open, ended] = first(reading, length);
       continue;
     }
-
-    const last = open.readings.at(-1);
-    const hasFallen = last !== undefined && used < last.used - 1;
-    if (resetsAt === null) {
-      if (open.resetsAt !== null && !hasFallen) {
-        open.readings.push(reading);
-        continue;
-      }
-      if (open.resetsAt === null) present = null;
-      else end(at);
-      notBegun = reading;
-      unusedSince = at;
-      continue;
-    }
-
-    const isStale = at < open.start || resetsAt <= at || resetsAt - open.start < INTERVAL || (open.resetsAt !== null && same(resetsAt, endedReset) && !same(open.resetsAt, endedReset));
-    if (isStale) continue;
-
-    if (hasFallen) {
-      end(at);
-      present = begin(at, [reading], resetsAt);
-    } else if (resetsAt - length - open.start >= INTERVAL && isUnused(open, resetsAt - length, firstWork)) {
-      present = beginLate(reading, periods.at(-1)?.end ?? beginning?.at ?? open.start);
-    } else {
-      open.resetsAt = resetsAt;
-      open.readings.push(reading);
-    }
+    if (isStale(reading, open, ended)) continue;
+    if (open.resetsAt !== null && isOfTheNext(reading, open, open.resetsAt, length, firstWork)) open = end(open, open.resetsAt, startBetween(open.readings.at(-1)?.at ?? open.start, reading, length), reading.at);
+    accept(open, reading, length, firstWork, periods.length === 0 && beginning === null);
   }
   reach(now);
-  return { periods: present === null ? periods : [...periods, present], notBegun: present === null ? notBegun : null };
+  return open === null ? periods : [...periods, open];
 }
 
-/** Whether nothing was used in a period before a time: no reading above zero, and no measured work but that of the first request, which began the week. */
+/** The period of the first reading that there is. Broam measures it from then on. */
+function first(reading: Reading, length: Seconds): [Open, Ended | null] {
+  const { at, used, resetsAt } = reading;
+  const open = { end: null, next: null, readings: [reading] };
+  if (resetsAt === null) return [{ ...open, start: at, resetsAt, from: { at, used: 0 } }, null];
+  if (resetsAt > at) return [{ ...open, start: resetsAt - length, resetsAt, from: { at, used } }, null];
+  // It is about a period that is over, so it says only when the next one began.
+  return [{ ...open, start: resetsAt, resetsAt: null, from: { at: resetsAt, used: 0 }, readings: [] }, { resetsAt, used }];
+}
+
+/** Whether a reading is about a period that has ended. Resets only ever move ahead, so one that names an earlier reset is. */
+function isStale({ at, used, resetsAt }: Reading, open: Open, ended: Ended | null): boolean {
+  if (at < open.start) return true;
+  if (resetsAt === null) return false;
+  // Two resets that are named less than an interval apart can be one, because a provider names it a little differently each time.
+  if (resetsAt <= at || resetsAt - open.start < INTERVAL) return true;
+  const present = open.resetsAt ?? ended?.resetsAt;
+  if (present !== undefined && present - resetsAt >= INTERVAL) return true;
+  if (ended === null || Math.abs(resetsAt - ended.resetsAt) >= INTERVAL) return false;
+  // Two periods can also end that close together. The nearer reset is the one that is meant, and until one is named, what was used tells.
+  return open.resetsAt === null ? used >= ended.used - 1 : Math.abs(resetsAt - ended.resetsAt) < Math.abs(resetsAt - open.resetsAt);
+}
+
+/** Whether a reading shows that the open period ended before its reset: less is used, or another reset is named although something was used before this one. */
+function isOfTheNext({ used, resetsAt }: Reading, open: Open, present: Seconds, length: Seconds, firstWork: FirstWork): boolean {
+  if (used < (open.readings.at(-1)?.used ?? 0) - 1) return true;
+  return resetsAt !== null && resetsAt - present >= INTERVAL && !isUnused(open, resetsAt - length, firstWork);
+}
+
+/** When a period began that a reading is the first of: a window before the reset that it names when that is after the reading before it, so that work from a time without readings is in the period in which it was done. Otherwise nothing tells more than the reading itself. */
+function startBetween(before: Seconds, { at, resetsAt }: Reading, length: Seconds): Seconds {
+  const start = (resetsAt ?? 0) - length;
+  return start > before && start <= at ? start : at;
+}
+
+/** Takes a reading into the open period, and settles when that began once the reading names its reset. */
+function accept(open: Open, reading: Reading, length: Seconds, firstWork: FirstWork, isFirst: boolean): void {
+  if (reading.resetsAt !== null) {
+    const start = reading.resetsAt - length;
+    if (isFirst && open.resetsAt === null && start < open.start) {
+      // Broam met the pool before anyone had used it, and the provider now says since when its week counts.
+      open.start = start;
+      open.from = { at: start, used: 0 };
+    } else if (start - open.start >= INTERVAL && isUnused(open, start, firstWork)) {
+      // The provider counts the week from its first use. That request is in the interval that the week began in, or in the one before when the reset is named a little late.
+      const near = Math.max(open.from.at, intervalAt(start) - INTERVAL);
+      open.start = start;
+      open.from = { at: Math.max(open.from.at, Math.min(intervalAt(start), firstWork(near) ?? Infinity)), used: 0 };
+      open.readings = open.readings.filter(({ at }) => at >= start);
+    }
+    open.resetsAt = reading.resetsAt;
+  }
+  open.readings.push(reading);
+}
+
+/** Whether nothing was used in the open period before a time: no reading above zero until then, and no measured work but that of the first request, which began the week. */
 function isUnused(open: Open, until: Seconds, firstWork: FirstWork): boolean {
   const work = firstWork(open.from.at);
-  return open.readings.every(({ used }) => used === 0) && (work === null || work >= intervalAt(until) - INTERVAL);
+  return open.readings.every(({ at, used }) => used === 0 || at >= until) && (work === null || work >= intervalAt(until) - INTERVAL);
 }

@@ -1,10 +1,12 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { after, afterEach, before, beforeEach, suite, test } from "node:test";
 
+import { ConfigurationError } from "../src/configuration/configuration.ts";
 import { loadService } from "../src/configuration/service.ts";
 import type { JoinAnswer, Overview, PeopleAnswer } from "../src/interface/http-api.generated.ts";
 import type { Log } from "../src/log.ts";
@@ -82,7 +84,7 @@ suite("Broam with stand-ins for Xolotl, Kiroshi and T3 Code", () => {
   const refusedCode = (answer: PeopleAnswer): string | undefined => ("refused" in answer ? answer.refused.code : undefined);
 
   /** Claude's week as Xolotl reads it: whole percents, a minute before each interval ends. */
-  const readClaude = (used: number, at = clock.now): void => void xolotl.reads.push({ at, provider: "claude", windows: [{ name: "5h", used: Math.min(100, used * 3), resetsAt: at + 2 * HOUR, length: 5 * HOUR }, { name: "7d", used, resetsAt: MONDAY + WEEK, length: WEEK }], heldResets: [{ expiresAt: MONDAY + 2 * WEEK, count: 1 }] });
+  const readClaude = (used: number, at = clock.now): void => void xolotl.reads.push({ at, provider: "claude", windows: [{ name: "5h", used: (used % 5) * 3, resetsAt: MONDAY + (Math.floor((at - MONDAY) / (5 * HOUR)) + 1) * 5 * HOUR, length: 5 * HOUR }, { name: "7d", used, resetsAt: MONDAY + WEEK, length: WEEK }], heldResets: [{ expiresAt: MONDAY + 2 * WEEK, count: 1 }] });
   /** Work at a percent an hour until a time: two thirds of it in one thread, a quarter of the rest in a terminal, and the others' by a key that has not joined. */
   const work = (to: number): void => {
     for (let at = clock.now; at < to; at += INTERVAL) {
@@ -109,7 +111,7 @@ suite("Broam with stand-ins for Xolotl, Kiroshi and T3 Code", () => {
     });
     assert.ok(Math.abs(claude!.forecast! - 168) < 3);
     assert.ok(Math.abs(Date.parse(claude!["reaches-reserve-at"]!) / 1000 - (MONDAY + 100 * HOUR)) < 2 * HOUR);
-    assert.deepEqual(claude!.short.map(({ id, name, used }) => [id, name, used]), [["claude/5h", "5-hour limit", 100]]);
+    assert.deepEqual(claude!.short.map(({ id, name, used }) => [id, name, used]), [["claude/5h", "5-hour limit", 9]]);
 
     const own = page.division.budgets.map(({ id, pools }) => [id, pools[0]!.own.used, pools[0]!.own.state]);
     assert.deepEqual(own, [["unassigned", 48 - claude!["before-measuring"], "open"]]);
@@ -334,11 +336,26 @@ suite("Broam with stand-ins for Xolotl, Kiroshi and T3 Code", () => {
     assert.deepEqual(said.toSorted(), [
       "- Events off, because nats is not set",
       "- Workspaces none has joined. In each one, run:\nnpx @wyrd-company/broam-hook setup <Broam's address>",
-      `✓ Limits Claude: 5-hour limit 100%, week 34%`,
+      `✓ Limits Claude: 5-hour limit 12%, week 34%`,
       `✓ Xolotl ${xolotl.url}, with the key broam/broam`,
       `✗ Kiroshi ${kiroshi.url} does not answer.\nNobody can change a budget until it does.\nTrying again every 5 seconds.`,
     ].toSorted());
     kiroshi.isSilent = false;
+  });
+
+  test("a store of another version stops it, and says what to do", async () => {
+    mkdirSync(join(folder, "data-of-another"));
+    const file = join(folder, "data-of-another", "broam.db");
+    const other = new DatabaseSync(file);
+    other.exec("CREATE TABLE usage (start INTEGER)");
+    other.close();
+    writeFileSync(join(folder, "config.yml"), readFileSync(join(folder, "config.yml"), "utf8").replace("state-dir: data", "state-dir: data-of-another"));
+    await assert.rejects(start(), (error: unknown) => {
+      assert.ok(error instanceof ConfigurationError);
+      assert.match(error.message, /^state-dir: .*broam\.db was made by another version of Broam\.\n.*does not convert a store\. Move that file away, or name another folder\./mu);
+      assert.ok(error.message.includes(file));
+      return true;
+    });
   });
 
   test("an empty secret stops it, and says which and where", async () => {

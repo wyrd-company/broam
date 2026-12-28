@@ -4,15 +4,20 @@ import { after, suite, test } from "node:test";
 import { asXolotl, charged, close, running, stateOf, total } from "../../tests/running.ts";
 import { XolotlStandIn } from "../../tests/stand-ins/xolotl.ts";
 import { MONDAY, told, used, type Told } from "../../tests/told.ts";
+import type { AccountsThere } from "../sources/t3code.ts";
 import { Xolotl, XolotlError } from "../sources/xolotl.ts";
-import { DAY, HOUR, INTERVAL, MINUTE, WEEK, type Limit, type Seconds } from "./types.ts";
+import type { MeasuredPeriod } from "./measure.ts";
+import { DAY, HOUR, INTERVAL, MINUTE, WEEK, type Limit, type Seconds, type Usage } from "./types.ts";
 
 /** A Monday at 09:02:10 UTC, inside an interval. */
 const RESET = MONDAY + 130;
-const CLAUDE = { provider: "claude", window: "7d", length: WEEK } as const;
+const CLAUDE = { provider: "claude", account: "claude-1", window: "7d", length: WEEK } as const;
 
 const stops: (() => Promise<void>)[] = [];
 after(async () => void (await Promise.all(stops.map((stop) => stop()))));
+
+/** What a T3 Code server says that is signed in to a Google account. */
+const google = (account: string, at: Seconds, used: number): AccountsThere => ({ accounts: [account], limits: [{ provider: "antigravity", account, window: "gemini-weekly", length: WEEK, at, used, resetsAt: RESET + 3 * DAY }] });
 
 /** Xolotl with a Claude week that one session works in at one percent an hour, read every five minutes. */
 async function world(): Promise<{ xolotl: XolotlStandIn; clock: { now: Seconds }; live: (until: Seconds) => void }> {
@@ -50,7 +55,8 @@ suite("reading Xolotl", () => {
   test("a first start without a known beginning takes the interval in progress, and the earlier ones once a reading gives it", async () => {
     const { xolotl, clock, live } = await world();
     live(RESET + 10 * HOUR);
-    const known = xolotl.reads.splice(0);
+    // Xolotl has the account, and does not say what was read of it before.
+    const known = xolotl.reads.splice(0, Infinity, { at: RESET, provider: "claude", windows: [] });
     const broam = running(xolotl, () => clock.now);
     await broam.look();
     assert.equal(broam.store.oldestInterval(), null);
@@ -59,10 +65,27 @@ suite("reading Xolotl", () => {
     assert.equal(broam.store.oldestInterval(), RESET - 130 + 10 * HOUR);
     assert.deepEqual(broam.pools.latest.pools, []);
 
-    xolotl.reads.push(...known);
+    xolotl.reads.splice(0, Infinity, ...known);
     await broam.look();
     assert.equal(broam.store.oldestInterval(), RESET - 130 + INTERVAL);
     assert.ok(charged(stateOf(broam).present!) > 8);
+  });
+
+  test("a provider that comes later is measured from its first reading, and nothing earlier is asked for", async () => {
+    const { xolotl, clock, live } = await world();
+    live(RESET + 2 * HOUR);
+    const broam = running(xolotl, () => clock.now);
+    await broam.look();
+    const from = broam.store.state("intervals-from");
+    for (const at of [clock.now + HOUR, clock.now + 2 * HOUR]) {
+      xolotl.reads.push({ at, provider: "codex", windows: [{ name: "secondary", used: at === clock.now + HOUR ? 30 : 34, resetsAt: RESET + 2 * DAY, length: WEEK }] });
+      xolotl.log.push({ at: at - 10 * MINUTE, provider: "codex", model: "gpt-6", session: at === clock.now + HOUR ? "before" : "after", price: 5 });
+    }
+    clock.now += 2 * HOUR + INTERVAL;
+    await broam.look();
+    const { present } = stateOf(broam, "codex/secondary");
+    assert.deepEqual([present!.before, present!.divided, present!.charges.map(({ session }) => session)], [30, 34, ["after"]]);
+    assert.equal(broam.store.state("intervals-from"), from);
   });
 
   test("a stop of an hour changes nothing once Broam is back", async () => {
@@ -87,10 +110,10 @@ suite("reading Xolotl", () => {
     live(RESET + 5 * HOUR);
     const broam = running(xolotl, () => clock.now);
     await broam.look();
-    const gemini = (percent: number): void => broam.store.recordReadings([{ provider: "antigravity", window: "gemini-weekly", length: WEEK, at: clock.now, used: percent, resetsAt: RESET + 3 * DAY }], true);
+    const gemini = (percent: number): void => broam.pools.takeLimits("env-1", google("google-1", clock.now, percent));
+    broam.store.join({ workspace: "env-1", name: "box", address: "http://box:3773", clients: ["agents/box"], token: "token", session: "{}" }, clock.now);
     gemini(15);
     await broam.look();
-    assert.equal(broam.store.oldestInterval(), RESET - 130 - 4 * DAY + INTERVAL, "its week began before Claude's");
     for (let minute = 0; minute < 60; minute++) xolotl.log.push({ at: clock.now + minute * MINUTE, provider: "daily-cloudcode-pa.googleapis.com", model: "gemini-3.8-flash", session: "g", price: 1 });
     clock.now += HOUR + INTERVAL;
     gemini(21);
@@ -195,6 +218,200 @@ suite("two accounts of one provider", () => {
   });
 });
 
+suite("an account that is gone", () => {
+  /** The accounts A and B of the same provider, each with one thread. B is at 40% when A goes at 10%, an hour after the first start. */
+  async function handedOver(): Promise<{ xolotl: XolotlStandIn; clock: { now: Seconds }; goes: Seconds; live: (hours: number) => void }> {
+    const clock = { now: MONDAY };
+    const xolotl = await XolotlStandIn.start(() => clock.now);
+    stops.push(() => xolotl.stop());
+    const goes = MONDAY + 2 * HOUR;
+    xolotl.isThere = (account, at) => account === "claude-b" || at < goes;
+    let done = MONDAY;
+    const live = (hours: number): void => {
+      for (const until = done + hours * HOUR; done < until; done += INTERVAL) {
+        const hour = (done + INTERVAL - MONDAY) / HOUR;
+        // A takes a dollar for each percent, and B two.
+        const read = (account: string, used: number): void => void xolotl.reads.push({ at: done + 4 * MINUTE, account, provider: "claude", windows: [{ name: "7d", used: Math.floor(used + 1e-9), resetsAt: MONDAY + WEEK, length: WEEK }], heldResets: [{ expiresAt: null, count: account === "claude-a" ? 1 : 2 }] });
+        if (xolotl.isThere("claude-a", done)) {
+          xolotl.log.push({ at: done, account: "claude-a", session: "first", price: 5 / 12 });
+          read("claude-a", 5 * hour);
+        }
+        xolotl.log.push({ at: done, account: "claude-b", session: "second", price: 20 / 12 });
+        read("claude-b", 20 + 10 * hour);
+      }
+      clock.now = done;
+    };
+    return { xolotl, clock, goes, live };
+  }
+  const A = { ...CLAUDE, account: "claude-a" };
+  const B = { ...CLAUDE, account: "claude-b" };
+
+  test("ends its pools with what it had used, and the next one begins with its own readings, work and rate", async () => {
+    const { clock, goes, xolotl, live } = await handedOver();
+    const broam = running(xolotl, () => clock.now);
+    live(1);
+    await broam.look();
+    assert.equal(stateOf(broam).used, 5);
+    live(2);
+    await broam.look();
+    const [last] = broam.store.periodsOf(A);
+    assert.deepEqual([last!.start, last!.end, last!.divided, last!.charges.map(({ session }) => session)], [MONDAY, goes, 9, ["first"]]);
+    close(total(last!), 9);
+
+    const { present, used: percent } = stateOf(broam);
+    assert.deepEqual([percent, present!.before, present!.charges.map(({ session }) => session)], [50, 40, ["second"]]);
+    close(present!.charges[0]!.work, 20);
+    close(present!.workPerPercent!, 2, 0.2);
+    assert.deepEqual(broam.pools.latest.accountsLeftOut, [], "what A used is in A's own figures");
+    assert.deepEqual(broam.store.heldResets(), [{ provider: "claude", expiresAt: null, count: 2 }]);
+    assert.deepEqual(broam.store.periodsOf(B), []);
+  });
+
+  test("is seen for the first time again when it comes back, and nothing counts twice", async () => {
+    const { clock, goes, xolotl, live } = await handedOver();
+    const isBack = MONDAY + 4 * HOUR;
+    xolotl.isThere = (account, at) => (account === "claude-a" ? at < goes || at >= isBack : at < isBack);
+    const broam = running(xolotl, () => clock.now);
+    live(1);
+    await broam.look();
+    // Broam is away while the accounts change.
+    live(5);
+    await broam.look();
+    const [last] = broam.store.periodsOf(A);
+    assert.equal(broam.store.periodsOf(A).length, 1);
+    const { present } = stateOf(broam);
+    // The first that is said of it again is what it was last read at, and that is ten points short of what it uses when it is back.
+    assert.deepEqual([last!.divided, present!.before, present!.divided], [9, 10, 30]);
+    close(total(present!), 30);
+    // Two hours before it went, less the interval that was over when it was first read, and two since it is back.
+    close(last!.charges[0]!.work, (5 / 12) * 23);
+    close(present!.charges[0]!.work, (5 / 12) * 24);
+    const [between] = broam.store.periodsOf(B);
+    assert.deepEqual([between!.from, between!.end, between!.charges.map(({ session }) => session)], [goes - MINUTE, isBack, ["second"]]);
+  });
+
+  test("keeps the work that was settled when the first that is said of it again is from before that", async () => {
+    const { clock, goes, xolotl, live } = await handedOver();
+    const isBack = MONDAY + 4 * HOUR;
+    xolotl.isThere = (account, at) => account === "claude-a" && (at < goes || at >= isBack);
+    const broam = running(xolotl, () => clock.now);
+    // It works on for an hour in which nobody can read it, and for half an hour when it is back.
+    const lost = (from: Seconds, to: Seconds): void => void xolotl.reads.splice(0, Infinity, ...xolotl.reads.filter(({ at }) => at < from || at > to));
+    for (const [hours, unread] of [[1, null], [0.5, MONDAY + HOUR], [0.5, MONDAY + HOUR], [2, null], [0.5, isBack], [1.5, null]] as const) {
+      live(hours);
+      if (unread !== null) lost(unread, clock.now);
+      await broam.look();
+    }
+    const [last] = broam.store.periodsOf(A);
+    close(last!.charges[0]!.work, (5 / 12) * 23);
+    close(stateOf(broam).present!.charges[0]!.work, (5 / 12) * 24);
+  });
+
+  test("leaves nothing behind when there is no other", async () => {
+    const { clock, xolotl, live } = await handedOver();
+    const there = xolotl.isThere;
+    xolotl.isThere = (account, at) => account === "claude-a" && there(account, at);
+    const broam = running(xolotl, () => clock.now);
+    live(1);
+    await broam.look();
+    live(2);
+    await broam.look();
+    assert.deepEqual([broam.pools.latest.pools, broam.store.heldResets(), broam.store.periodsOf(A).length], [[], [], 1]);
+  });
+
+  test("is not one that was not there yet before the first start: what is said at the start is what is measured", async () => {
+    const { clock, xolotl, live } = await handedOver();
+    // B was there before A, which would stand before it.
+    xolotl.isThere = (account, at) => account === "claude-b" || at >= MONDAY + HOUR;
+    live(3);
+    const broam = running(xolotl, () => clock.now);
+    const said = await broam.pools.read();
+    assert.deepEqual(said.map(({ account }) => account), ["claude-a"]);
+    broam.pools.pass();
+    assert.equal(stateOf(broam).used, said[0]!.readings[0]!.used);
+    assert.ok(stateOf(broam).present!.charges.every(({ session }) => session === "first"));
+    assert.deepEqual(broam.store.periodsOf(B), []);
+  });
+
+  test("is one of Google's when no server is signed in to it any more", async () => {
+    const { xolotl, clock, live } = await world();
+    live(RESET + HOUR);
+    const broam = running(xolotl, () => clock.now);
+    for (const [index, name] of ["one", "two"].entries()) broam.store.join({ workspace: name, name, address: "http://box:3773", clients: [`agents/${name}`], token: name, session: "{}" }, clock.now + index);
+    await broam.look();
+    const gemini = async (minutes: number): Promise<void> => {
+      for (let minute = 0; minute < minutes; minute += 5) for (const name of ["one", "two"]) xolotl.log.push({ at: clock.now + minute * MINUTE, client: `agents/${name}`, provider: "cloudcode-pa.googleapis.com", model: "gemini-3.8-flash", session: name, price: 1 });
+      clock.now += minutes * MINUTE + INTERVAL;
+      await broam.look();
+    };
+    broam.pools.takeLimits("one", google("google-1", clock.now, 10));
+    broam.pools.takeLimits("two", google("google-2", clock.now, 60));
+    await gemini(60);
+    broam.pools.takeLimits("two", google("google-2", clock.now, 80));
+    broam.pools.takeLimits("one", google("google-1", clock.now, 16));
+    await gemini(0);
+    const first = stateOf(broam, "antigravity/gemini-weekly");
+    assert.deepEqual([first.used, first.present!.charges.map(({ session }) => session)], [16, ["one"]]);
+    assert.deepEqual(broam.pools.latest.accountsLeftOut, [{ provider: "antigravity", accounts: 1 }]);
+
+    // The first workspace signs in to the second account as well.
+    broam.pools.takeLimits("one", google("google-2", clock.now, 81));
+    await gemini(60);
+    broam.pools.takeLimits("two", google("google-2", clock.now, 91));
+    await gemini(0);
+    const GEMINI = { provider: "antigravity", window: "gemini-weekly" } as const;
+    const [last] = broam.store.periodsOf({ ...GEMINI, account: "google-1" });
+    assert.deepEqual([last!.divided, last!.charges.map(({ session }) => session)], [16, ["one"]]);
+    const second = stateOf(broam, "antigravity/gemini-weekly");
+    assert.deepEqual([second.used, second.present!.before, second.present!.charges.map(({ session }) => session).sort()], [91, 81, ["one", "two"]]);
+    assert.deepEqual(broam.pools.latest.accountsLeftOut, []);
+  });
+});
+
+test("a workspace that uses two Google accounts is measured with the one that Broam measures", async () => {
+  const { xolotl, clock, live } = await world();
+  live(RESET + HOUR);
+  const broam = running(xolotl, () => clock.now);
+  broam.store.join({ workspace: "one", name: "one", address: "http://box:3773", clients: ["agents/box"], token: "one", session: "{}" }, clock.now);
+  await broam.look();
+  broam.pools.takeLimits("one", google("google-2", clock.now, 10));
+  const both = (at: Seconds, second: number): AccountsThere => ({ accounts: ["google-1", "google-2"], limits: [...google("google-1", at, 50).limits, ...google("google-2", at, second).limits] });
+  broam.pools.takeLimits("one", both(clock.now + 1, 10));
+  xolotl.log.push({ at: clock.now + INTERVAL, provider: "cloudcode-pa.googleapis.com", model: "gemini-3.8-flash", session: "g", price: 1 });
+  clock.now += 3 * INTERVAL;
+  broam.pools.takeLimits("one", both(clock.now - MINUTE, 11));
+  await broam.look();
+  const { present, used: percent } = stateOf(broam, "antigravity/gemini-weekly");
+  assert.deepEqual([percent, present!.before, present!.charges.map(({ session }) => session)], [11, 10, ["g"]]);
+});
+
+suite("a client key that changes hands", () => {
+  test("leaves what was used with it where it was, while the period is open and when it is settled", async () => {
+    let now = MONDAY + HOUR;
+    // Five points on the key while the first workspace has it, and five while the second one does, without a conversation that would tell them apart.
+    const work = (start: Seconds): Usage[] => (start < MONDAY + 5 * HOUR || (start >= MONDAY + 20 * HOUR && start < MONDAY + 25 * HOUR) ? [used("", 10 / 12, { session: null })] : []);
+    const story = told({ from: MONDAY, to: MONDAY + 3 * DAY, weeks: [{ start: MONDAY - INTERVAL }, { start: MONDAY + 2 * DAY }], work });
+    const broam = running(asXolotl(new Map([[CLAUDE, story]]), () => now), () => now);
+    const join = (workspace: string, token: string, client: string): void => {
+      broam.store.join({ workspace, name: workspace, address: "http://box:3773", clients: [client], token, session: "{}" }, now);
+      broam.store.workspaceOf(token, now);
+    };
+    join("env-a", "first", "agents/box");
+    now = MONDAY + 6 * HOUR;
+    await broam.look();
+    now = MONDAY + 10 * HOUR + 100;
+    join("env-a", "second", "agents/new");
+    join("env-b", "third", "agents/box");
+    now = MONDAY + 30 * HOUR;
+    await broam.look();
+    const shares = (period: MeasuredPeriod): unknown => period.charges.map(({ workspace, percent }) => [workspace, Math.round(percent)]);
+    assert.deepEqual(shares(stateOf(broam).present!), [["env-a", 5], ["env-b", 5]]);
+    now = MONDAY + 3 * DAY;
+    await broam.look();
+    assert.deepEqual(shares(broam.store.periodsOf(CLAUDE)[0]!), [["env-a", 5], ["env-b", 5]]);
+  });
+});
+
 suite("a pass", () => {
   test("reads only what is open once a period is settled, and leaves it alone after that", async () => {
     let now = MONDAY + DAY;
@@ -228,7 +445,8 @@ suite("a pass", () => {
   test("settles a period by what is still there after a stop, and not by a reading that came between two intervals", async () => {
     const early = MONDAY + DAY + MINUTE;
     let now = MONDAY + HOUR;
-    const story = told({ from: MONDAY, to: MONDAY + 2 * DAY, weeks: [{ start: MONDAY }, { start: early }], work: () => [used("a", 1)] });
+    // The provider goes on naming the same reset, so that only the lower reading tells when the week began anew.
+    const story = told({ from: MONDAY, to: MONDAY + 2 * DAY, weeks: [{ start: MONDAY }, { start: early, resetsAt: MONDAY + WEEK }], work: () => [used("a", 1)] });
     const [there, away] = [running(asXolotl(new Map([[CLAUDE, story]]), () => now), () => now), running(asXolotl(new Map([[CLAUDE, story]]), () => now), () => now)];
     await Promise.all([there.look(), away.look()]);
     // One Broam looks when the provider has just said that the week began anew, and the interval is still open.
@@ -245,7 +463,7 @@ suite("a pass", () => {
   test("takes in what came from before it when a second window of the provider appears", async () => {
     let now = MONDAY + DAY + 2 * HOUR;
     const common = { from: MONDAY, to: MONDAY + 2 * DAY, work: () => [used("a", 1)] };
-    const SHORT = { provider: "claude", window: "5h", length: 5 * HOUR } as const;
+    const SHORT = { provider: "claude", account: "claude-1", window: "5h", length: 5 * HOUR } as const;
     const stories = new Map<Limit, Told>([[SHORT, told({ ...common, weeks: Array.from({ length: 10 }, (_, index) => ({ start: MONDAY + index * 5 * HOUR })), takes: () => 3, length: 5 * HOUR })]]);
     const broam = running(asXolotl(stories, () => now), () => now);
     await broam.look();

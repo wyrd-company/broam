@@ -3,7 +3,7 @@ import { INTERVAL, MINUTE, WEEK, type Interval, type Promotion, type Reading, ty
 /** A Monday at 09:00:00 UTC, on the boundary of an interval. */
 export const MONDAY = Date.UTC(2027, 2, 1, 9) / 1000;
 
-export const used = (session: string, price: number, rest: Partial<Usage> = {}): Usage => ({ account: null, client: "agents/box", session, provider: "claude", model: "claude-opus-5-6", requests: 1, tokens: Math.round(price * 1000), price, unpricedTokens: 0, ...rest });
+export const used = (session: string, price: number, rest: Partial<Usage> = {}): Usage => ({ account: "claude-1", workspace: null, client: "agents/box", session, provider: "claude", model: "claude-opus-5-6", requests: 1, tokens: Math.round(price * 1000), price, unpricedTokens: 0, ...rest });
 
 export interface Story {
   readonly from: Seconds;
@@ -14,6 +14,8 @@ export interface Story {
   readonly work?: (start: Seconds) => readonly Usage[];
   /** Percent used in an interval that never passed Xolotl. */
   readonly outside?: (start: Seconds) => number;
+  /** What the provider counts some work as, in US dollars. Without it, its price. */
+  readonly counts?: (usage: Usage) => number;
   /** How long the window is. Without it, a week. */
   readonly length?: Seconds;
   /** US dollars that one percent takes, at a time. */
@@ -31,7 +33,7 @@ export interface Told {
 }
 
 /** A made-up provider: it counts exactly, reports whole percents, and is read a minute before each interval ends. */
-export function told({ from, to, weeks, work = () => [], outside = () => 0, takes = () => 10, isRead = () => true, length = WEEK }: Story): Told {
+export function told({ from, to, weeks, work = () => [], outside = () => 0, takes = () => 10, counts = ({ price }) => price, isRead = () => true, length = WEEK }: Story): Told {
   const readings: Reading[] = [];
   const between: Reading[] = [];
   const intervals: Interval[] = [];
@@ -47,7 +49,7 @@ export function told({ from, to, weeks, work = () => [], outside = () => 0, take
     if (week >= 0 && isRead(start + 2 * MINUTE)) between.push(read(start + 2 * MINUTE));
     reach(at);
     const usage = work(start);
-    level += usage.reduce((sum, { price }) => sum + price, 0) / takes(start) + outside(start);
+    level += usage.reduce((sum, one) => sum + counts(one), 0) / takes(start) + outside(start);
     intervals.push({ start, usage });
     if (isRead(at)) readings.push(read(at));
   }

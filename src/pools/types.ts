@@ -12,6 +12,8 @@ export const INTERVAL = 5 * MINUTE;
 
 /** The interval in progress at a time, by its start. */
 export const intervalAt = (at: Seconds): Seconds => Math.floor(at / INTERVAL) * INTERVAL;
+/** When an interval ends. */
+export const endOf = ({ start }: Pick<Interval, "start">): Seconds => start + INTERVAL;
 /** The first interval that begins at a time or after it. */
 export const intervalFrom = (at: Seconds): Seconds => Math.ceil(at / INTERVAL) * INTERVAL;
 
@@ -27,8 +29,10 @@ export interface Reading {
 
 /** What one session did with one model in one interval. */
 export interface Usage {
-  /** The subscription account that Xolotl sent the requests with, or `null` for requests that it only passed on. */
-  readonly account: string | null;
+  /** The subscription account that it was used from, or an empty text when nothing says. */
+  readonly account: string;
+  /** The workspace that had the client key then, or `null` when none had it. */
+  readonly workspace: string | null;
   /** What Xolotl calls the client key, or `null` for a request without one. */
   readonly client: string | null;
   /** Xolotl's digest of the conversation, or `null` for a request that names none. */
@@ -45,9 +49,9 @@ export interface Usage {
   readonly unpricedTokens: number;
 }
 
-export interface Interval {
+export interface Interval<Use = Usage> {
   readonly start: Seconds;
-  readonly usage: readonly Usage[];
+  readonly usage: readonly Use[];
 }
 /** A use with the interval that it belongs to, by its start. */
 export type UsageIn = Usage & { readonly interval: Seconds };
@@ -61,6 +65,8 @@ export interface Promotion {
 /** A provider's limit as the provider names it, before anything was read from it. */
 export interface Limit {
   readonly provider: KnownProvider;
+  /** The subscription account that has it. Another account's limit of the same name is another pool. */
+  readonly account: string;
   /** The provider's name for its usage window, such as `7d-fable`. */
   readonly window: string;
   /** `null` when the provider does not say. */

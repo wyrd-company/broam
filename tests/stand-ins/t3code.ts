@@ -38,6 +38,8 @@ export class T3CodeStandIn {
   /** How often it was asked to read its limits again. */
   limitsAsked = 0;
   limits: StandInLimits | undefined;
+  /** The Google account that its Antigravity is signed in to. */
+  email = "Ana@example.com";
   url = "";
   readonly #server: Server;
   readonly #sockets = new WebSocketServer({ noServer: true });
@@ -189,7 +191,7 @@ export class T3CodeStandIn {
         windows: this.limits.windows.map(({ id, minutes, used, resetsAt }) => ({ id, kind: "weekly", label: id, usedPercent: used, windowDurationMins: minutes, ...(resetsAt === undefined ? {} : { resetsAt: iso(resetsAt) }) })),
       },
     };
-    const antigravity = { instanceId: "antigravity", driver: "antigravity", displayName: "Antigravity", enabled: true, installed: true, version: "1.6.4", status: "ready", auth: { status: "authenticated" }, checkedAt: iso(0), models: [], ...usageLimits };
+    const antigravity = { instanceId: "antigravity", driver: "antigravity", displayName: "Antigravity", enabled: true, installed: true, version: "1.6.4", status: "ready", auth: { status: "authenticated", email: this.email }, checkedAt: iso(0), models: [], ...usageLimits };
     return { version: 1, type: "providerStatuses", payload: { providers: [antigravity] } };
   }
 }

@@ -1,16 +1,20 @@
 import type { KnownProvider, PoolId } from "../interface/http-api.generated.ts";
+import type { AccountsThere } from "../sources/t3code.ts";
 import type { AccountNow, AccountReadings, IntervalRead, Xolotl } from "../sources/xolotl.ts";
-import type { Store } from "../store/store.ts";
+import type { Account, Store } from "../store/store.ts";
 import { forecastOf, type BudgetOf, type Forecast } from "./forecast.ts";
 import { kindOf, type Corrections } from "./limits.ts";
 import { measure, summed, type Charge, type PoolState } from "./measure.ts";
 import { periodsOf } from "./periods.ts";
-import { DAY, intervalAt, intervalFrom, poolId, WEEK, type Limit, type Reading, type Seconds, type UsageIn } from "./types.ts";
+import { DAY, endOf, intervalAt, intervalFrom, poolId, WEEK, type Limit, type Reading, type Seconds, type UsageIn } from "./types.ts";
 
 /** How long intervals and readings are kept. An open period keeps those that it needs for longer. */
 const KEPT = 5 * WEEK;
 /** The order in which a page shows the providers. */
 const ORDER = ["claude", "codex", "antigravity"];
+/** The providers whose accounts Xolotl holds. */
+const PROVIDERS = ["claude", "codex"] as const satisfies readonly KnownProvider[];
+const namesOf = (accounts: readonly AccountReadings[], provider: KnownProvider): string[] => accounts.filter((one) => one.provider === provider).map(({ account }) => account);
 
 export interface Pool {
   readonly id: PoolId;
@@ -31,8 +35,8 @@ export interface Measured {
   readonly accountsLeftOut: readonly { readonly provider: KnownProvider; readonly accounts: number }[];
 }
 
-/** Whose a charge is: a thread's, or a client key's outside any thread. */
-export type WhoseOf = (charge: Pick<Charge, "client" | "session" | "interval">) => { readonly workspace: string | null; readonly thread: string | null };
+/** Whose a charge is: a thread's, or a workspace's or client key's outside any thread. */
+export type WhoseOf = (charge: Pick<Charge, "workspace" | "session">) => { readonly workspace: string | null; readonly thread: string | null };
 
 type Weekly = Limit & { readonly length: Seconds };
 
@@ -45,7 +49,7 @@ export class Pools {
   readonly #now: () => Seconds;
   #latest: Measured = { at: 0, pools: [], models: [], accountsLeftOut: [] };
   /** What the last pass read of each provider's open periods, from what was committed, so that the next one reads only what came since. */
-  readonly #open = new Map<KnownProvider, { readonly from: Seconds; readonly through: Seconds; readonly earliest: Seconds | null; readonly usage: UsageIn[] }>();
+  readonly #open = new Map<KnownProvider, { readonly from: Seconds; readonly through: Seconds; readonly state: string; readonly usage: UsageIn[] }>();
 
   constructor(store: Store, xolotl: Pick<Xolotl, "accounts" | "intervals">, corrections: Corrections, budgetOf: BudgetOf, now: () => Seconds) {
     this.#store = store;
@@ -64,57 +68,77 @@ export class Pools {
   async read(): Promise<readonly AccountNow[]> {
     try {
       const all = await this.#xolotl.accounts();
-      const measured = this.#measuredOf(all);
-      const accounts = all.filter(({ provider, account }) => measured.get(provider) === account);
-      for (const { provider, readings, heldResets } of accounts) {
-        this.#store.recordReadings(readings, false);
-        this.#store.setHeldResets(provider, heldResets ?? []);
-      }
+      const measured = (): AccountNow[] => all.filter((one) => this.#isMeasured(one));
+      const keep = (): void => {
+        for (const { provider, readings, heldResets } of measured()) {
+          this.#store.recordReadings(readings, false);
+          this.#store.setHeldResets(provider, heldResets ?? []);
+        }
+      };
+      this.#store.transaction(() => {
+        // At the first start, what is there now is chosen from. After that, the intervals say which accounts there are, so that a stop changes nothing.
+        if (this.#store.state("started-at") === null) {
+          this.#store.setState("started-at", this.#now());
+          for (const provider of PROVIDERS) this.#settleAccount(provider, namesOf(all, provider), this.#now());
+        }
+        keep();
+      });
       await this.#readIntervals();
+      // Another account can be measured by now.
+      this.#store.transaction(keep);
       this.#store.setState("xolotl-silent-since", null);
-      return accounts;
+      return measured();
     } catch (error) {
       if (this.#store.state("xolotl-silent-since") === null) this.#store.setState("xolotl-silent-since", this.#now());
       throw error;
     }
   }
 
-  /** The account of each provider that is measured among some: the one that was before, or else the first. */
-  #measuredOf(accounts: readonly AccountReadings[]): Map<string, string> {
-    return new Map([...Map.groupBy(accounts, ({ provider }) => provider)].map(([provider, own]) => {
-      const names = own.map(({ account }) => account).sort();
-      const before = this.#store.accountOf(provider);
-      return [provider, before !== null && names.includes(before) ? before : names[0]!] as const;
-    }));
-  }
-
   async #readIntervals(): Promise<void> {
-    const now = this.#now();
-    // The earliest beginning of a present period. An interval that a period began in belongs to the one before it.
-    const starts = this.#store.limits().flatMap((limit) => {
-      const { beginning } = this.#store.settledUntil(limit);
-      // What was before a settled beginning is never worked out again.
-      if (limit.length === null || beginning !== null) return [];
-      const present = periodsOf(null, this.#store.readingsOf(limit), limit.length, now, () => null).periods.at(-1);
-      return present === undefined || present.end !== null ? [] : [Math.min(intervalFrom(present.start), intervalFrom(present.from.at))];
-    });
-    const since = Math.min(intervalAt(now), ...starts);
-    const from = this.#store.state("intervals-from");
-    if (from === null) {
+    if (this.#store.state("intervals-from") === null) {
+      const since = this.#neededSince();
       this.#store.transaction(() => {
         this.#store.setState("intervals-from", since);
         this.#store.setState("intervals-to", since);
       });
-    } else if (since < from) await this.#readEarlier(since, from);
+    }
     for (let next = this.#store.state("intervals-to")!; ; ) {
       const page = await this.#xolotl.intervals(next);
-      if (page.next === next) return;
+      if (page.next === next) break;
       this.#store.transaction(() => {
-        for (const one of page.intervals) for (const [provider, account] of this.#record(one)) this.#store.setAccount(provider as KnownProvider, account);
+        for (const one of page.intervals) {
+          this.#store.recordInterval(one.interval);
+          const end = endOf(one.interval);
+          this.#store.setState("intervals-to", end);
+          // An interval from before the first start does not say which accounts there are since.
+          if (end > this.#store.state("started-at")!) for (const provider of PROVIDERS) this.#settleAccount(provider, namesOf(one.accounts, provider), end);
+          this.#keepReadings(one);
+        }
         this.#store.setState("intervals-to", page.next);
       });
       next = page.next;
     }
+    const since = this.#neededSince();
+    const from = this.#store.state("intervals-from")!;
+    if (since < from) await this.#readEarlier(since, from);
+  }
+
+  /** The earliest beginning of a present period that Broam can have missed a part of. An interval that a period began in belongs to the one before it. */
+  #neededSince(): Seconds {
+    const now = this.#now();
+    const starts = this.#store.limits().flatMap((limit) => {
+      const { beginning } = this.#store.settledUntil(limit);
+      // What was before a settled beginning is never worked out again, and an account that came later begins with its first reading.
+      if (limit.length === null || beginning !== null || !this.#wasThere(limit.provider)) return [];
+      const present = periodsOf(null, this.#store.readingsOf(limit), limit.length, now, () => null).at(-1);
+      return present === undefined ? [] : [Math.min(intervalFrom(present.start), intervalFrom(present.from.at))];
+    });
+    return Math.min(intervalAt(now), ...starts);
+  }
+
+  /** Whether the account that is measured was there at the first start already. */
+  #wasThere(provider: KnownProvider): boolean {
+    return (this.#store.accountOf(provider)?.since ?? Infinity) <= (this.#store.state("started-at") ?? 0);
   }
 
   /** A pool's beginning became known after the first start. All of it is kept at once, so that no pass sees a part. */
@@ -127,16 +151,57 @@ export class Pools {
       next = page.next;
     }
     this.#store.transaction(() => {
-      for (const { intervals } of pages) for (const one of intervals) if (one.interval.start < until) this.#record(one);
+      for (const { intervals } of pages) {
+        for (const { interval, accounts } of intervals) if (interval.start < until && this.#store.recordInterval(interval)) this.#keepReadings({ accounts: accounts.filter(({ provider }) => this.#wasThere(provider)) });
+      }
       this.#store.setState("intervals-from", since);
     });
   }
 
-  /** Keeps an interval, and says which accounts were measured in it. */
-  #record({ interval, accounts }: IntervalRead): Map<string, string> {
-    const measured = this.#measuredOf(accounts);
-    this.#store.recordInterval(interval, accounts.filter(({ provider, account }) => measured.get(provider) === account).flatMap(({ readings }) => readings), measured);
-    return measured;
+  #isMeasured({ provider, account }: Pick<AccountReadings, "provider" | "account">): boolean {
+    return this.#store.accountOf(provider)?.id === account;
+  }
+
+  /** Keeps what the accounts that are measured had read at the end of an interval. */
+  #keepReadings({ accounts }: Pick<IntervalRead, "accounts">): void {
+    for (const one of accounts) if (this.#isMeasured(one)) this.#store.recordReadings(one.readings, true);
+  }
+
+  /** Takes what a T3 Code server says of Antigravity's limits. Every server can be signed in to another account, and only the one that is measured counts. */
+  takeLimits(workspace: string, { accounts, limits }: AccountsThere): void {
+    this.#store.transaction(() => {
+      this.#store.setAccountsOf(workspace, "antigravity", accounts);
+      this.#settleAccount("antigravity", this.#store.accountsNamed("antigravity"), this.#now());
+      this.#store.recordReadings(limits.filter((one) => this.#isMeasured(one)), true);
+    });
+  }
+
+  /**
+   * Settles which account of a provider is measured. It is chosen once, and stays until it is gone. Its pools end then,
+   * and those of the next one are seen for the first time. So nothing of one account is ever in the figures of another.
+   */
+  #settleAccount(provider: KnownProvider, present: readonly string[], at: Seconds): void {
+    const measured = this.#store.accountOf(provider);
+    if (measured !== null && present.includes(measured.id)) return;
+    if (measured !== null) this.#endAccount(measured, at);
+    const [first] = present.toSorted();
+    if (first !== undefined) this.#store.beginAccount(provider, first, at);
+  }
+
+  /** Settles everything that is open of an account that is gone, by what is kept of it. */
+  #endAccount(account: Account, at: Seconds): void {
+    const through = this.#store.state("intervals-to") ?? 0;
+    const limits = this.#store.limits().filter(({ provider }) => provider === account.provider);
+    // This is read from the store and not from what the last pass kept, because all of it can still be undone.
+    const usage = limits.some(isDivided) ? this.#store.usageOf(limits[0]!, this.#openSince(limits), through) : [];
+    for (const limit of limits) {
+      const { length } = limit;
+      if (length === null || !isDivided(limit)) continue;
+      const settled = this.#store.settledUntil(limit);
+      const recorded = { ...settled, readings: this.#store.readingsOf(limit, settled.beginning?.at, "kept"), usage, through, isOver: true };
+      for (const period of measure({ ...limit, length }, limits, this.#corrections, recorded, at).ended) this.#store.settle(limit, period);
+    }
+    this.#store.endAccount(account);
   }
 
   /**
@@ -147,8 +212,8 @@ export class Pools {
     const now = this.#now();
     const through = this.#store.state("intervals-to") ?? 0;
     const limits = this.#store.limits().toSorted((one, other) => ORDER.indexOf(one.provider) - ORDER.indexOf(other.provider));
-    const usages = new Map<string, readonly UsageIn[]>();
-    const usageOf = (provider: KnownProvider): readonly UsageIn[] => usages.getOrInsertComputed(provider, () => this.#openUsage(provider, limits, through));
+    const usages = new Map<KnownProvider, readonly UsageIn[]>();
+    const usageOf = (limit: Limit): readonly UsageIn[] => (isDivided(limit) ? usages.getOrInsertComputed(limit.provider, () => this.#openUsage(limits.filter(({ provider }) => provider === limit.provider), through)) : []);
 
     const pools = limits.map((limit): Pool => {
       const { length } = limit;
@@ -158,7 +223,7 @@ export class Pools {
       const work = (which: "all" | "kept", at: Seconds): ReturnType<typeof measure> => {
         const settled = this.#store.settledUntil(own);
         const readings = this.#store.readingsOf(own, settled.beginning?.at ?? 0, which);
-        return measure(own, limits, this.#corrections, { ...settled, readings, usage: isDivided(own) ? usageOf(own.provider) : [], through }, at);
+        return measure(own, limits, this.#corrections, { ...settled, readings, usage: usageOf(own), through }, at);
       };
       let found = work("all", now);
       // A period is settled by what will still be there after a stop: closed intervals, and the readings that came with them.
@@ -170,9 +235,8 @@ export class Pools {
     });
 
     const models = this.#store.modelsSince(now - WEEK);
-    const accountsLeftOut = [...new Set(limits.map(({ provider }) => provider))].flatMap((provider) => {
-      const starts = pools.flatMap(({ limit, state }) => (limit.provider === provider && kindOf(limit) === "weekly" && state?.present ? [state.present.start] : []));
-      const accounts = starts.length === 0 ? 0 : this.#store.accountsLeftOut(provider, Math.min(...starts));
+    const accountsLeftOut = [...Map.groupBy(pools.filter(({ limit, state }) => kindOf(limit) === "weekly" && state?.present), ({ limit }) => limit.provider)].flatMap(([provider, own]) => {
+      const accounts = this.#store.accountsBeside(own[0]!.limit, Math.min(...own.map(({ state }) => state!.present!.start)));
       return accounts === 0 ? [] : [{ provider, accounts }];
     });
     this.#latest = { at: now, pools, models, accountsLeftOut };
@@ -180,17 +244,23 @@ export class Pools {
     if ((this.#store.oldestInterval() ?? now) < now - KEPT - DAY) this.#store.deleteBefore(now - KEPT);
   }
 
-  /** What a provider's models did since the earliest of its open periods began. */
-  #openUsage(provider: KnownProvider, limits: readonly Limit[], through: Seconds): readonly UsageIn[] {
-    const from = Math.min(...limits.filter((limit) => limit.provider === provider && isDivided(limit)).map((limit) => this.#store.settledUntil(limit).beginning?.at ?? 0));
-    const earliest = this.#store.state("intervals-from");
+  /** What was used of an account's limits since the earliest of its open periods began. */
+  #openUsage(limits: readonly Limit[], through: Seconds): readonly UsageIn[] {
+    const { provider, account } = limits[0]!;
+    const from = this.#openSince(limits);
+    // What was measured before can be filled in later: earlier intervals, and whose or which account's something was. An account that comes back begins anew.
+    const state = `${account} ${this.#store.accountOf(provider)?.since} ${this.#store.state("intervals-from")} ${this.#store.state("filled-in")}`;
     const before = this.#open.get(provider);
-    // Earlier intervals can come after the first start, when a pool's beginning becomes known.
-    const goesOn = before !== undefined && before.from <= from && before.earliest === earliest && before.through <= through;
+    const goesOn = before !== undefined && before.state === state && before.from <= from && before.through <= through;
     const known = goesOn ? before.usage.filter(({ interval }) => interval >= from) : [];
-    const usage = known.concat(this.#store.usageOf(provider, goesOn ? Math.max(before.through, from) : from, through));
-    this.#open.set(provider, { from, through, earliest, usage });
+    const usage = known.concat(this.#store.usageOf({ provider, account }, goesOn ? Math.max(before.through, from) : from, through));
+    this.#open.set(provider, { from, through, state, usage });
     return usage;
+  }
+
+  /** Since when some of an account's limits are open. */
+  #openSince(limits: readonly Limit[]): Seconds {
+    return Math.min(...limits.filter(isDivided).map((limit) => this.#store.settledUntil(limit).beginning?.at ?? 0));
   }
 
   /** Writes the periods that are over for good. */

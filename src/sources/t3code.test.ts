@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { after, before, suite, test } from "node:test";
 
 import { T3CodeStandIn } from "../../tests/stand-ins/t3code.ts";
@@ -8,6 +9,8 @@ import { Store, type LimitReading, type Project, type Thread } from "../store/st
 import { sessionDigest } from "./sessions.ts";
 import { describe, pair, T3Code, type Followed } from "./t3code.ts";
 
+/** The first ten characters of the SHA-256 of the address that the stand-in is signed in with. */
+const ACCOUNT = `antigravity-${createHash("sha256").update("ana@example.com").digest("hex").slice(0, 10)}`;
 const AT = Date.UTC(2027, 2, 1, 9) / 1000;
 
 suite("a T3 Code server", () => {
@@ -24,10 +27,10 @@ suite("a T3 Code server", () => {
     const session = (await pair(server.url, server.pairingCode())) ?? assert.fail("the code was refused");
     store.join({ workspace: server.id, name: server.name, address: server.url, clients: ["agents/box"], token: "digest", session }, AT);
     client = new T3Code(store, server.id, server.url);
-    void client.follow(({ projects = [], threads = [], limits = [] }: Followed) => {
+    void client.follow(({ projects = [], threads = [], antigravity }: Followed) => {
       for (const project of projects) seen.projects.set(project.id, project);
       for (const thread of threads) seen.threads.set(thread.id, thread);
-      seen.limits.push(...limits);
+      seen.limits.push(...(antigravity?.limits ?? []));
     }, (error) => void error, stop.signal);
   });
   after(async () => {
@@ -61,8 +64,8 @@ suite("a T3 Code server", () => {
     server.setLimits({ readAt: AT, windows: [{ id: "gemini-weekly", minutes: 7 * 24 * 60, used: 15.5, resetsAt: AT + WEEK }, { id: "3p-weekly", minutes: 7 * 24 * 60, used: 0 }] });
     await until(() => seen.limits.length === 2);
     assert.deepEqual(seen.limits, [
-      { provider: "antigravity", window: "gemini-weekly", length: WEEK, at: AT, used: 15.5, resetsAt: AT + WEEK },
-      { provider: "antigravity", window: "3p-weekly", length: WEEK, at: AT, used: 0, resetsAt: null },
+      { provider: "antigravity", account: ACCOUNT, window: "gemini-weekly", length: WEEK, at: AT, used: 15.5, resetsAt: AT + WEEK },
+      { provider: "antigravity", account: ACCOUNT, window: "3p-weekly", length: WEEK, at: AT, used: 0, resetsAt: null },
     ]);
     await client.refreshLimits();
     assert.equal(server.limitsAsked, 1);

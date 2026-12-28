@@ -19,7 +19,7 @@ import { kindOf, nameOf, providerName, windowNameOf } from "./pools/limits.ts";
 import { Pools } from "./pools/pools.ts";
 import { poolId, type Seconds } from "./pools/types.ts";
 import { Xolotl, XolotlError, type AccountNow } from "./sources/xolotl.ts";
-import { Store } from "./store/store.ts";
+import { OtherVersionError, Store } from "./store/store.ts";
 import { VERSION } from "./version.ts";
 import { whose } from "./workspaces/whose.ts";
 import { Workspaces } from "./workspaces/workspaces.ts";
@@ -58,7 +58,7 @@ export class Service {
     this.#xolotl = new Xolotl(configuration.xolotl.url, () => readSecret(configuration.xolotl.key, configuration.vault, originOf(["xolotl", "key"]).folder));
     this.#kiroshi = new Kiroshi(configuration.kiroshi.url);
     this.#pools = new Pools(this.#store, this.#xolotl, configuration.pools, budgetOf, now);
-    this.#workspaces = new Workspaces(this.#store, this.#xolotl, log, now);
+    this.#workspaces = new Workspaces(this.#store, this.#xolotl, this.#pools, log, now);
     const app = api({
       workspaces: this.#workspaces,
       kiroshi: this.#kiroshi,
@@ -157,7 +157,7 @@ export class Service {
         const accounts = await this.#pools.read();
         key ??= (await this.#xolotl.self()) ?? "that it was given";
         good(`${this.#xolotl.url}, with the key ${key}`);
-        const limits = accounts.flatMap(({ readings }) => readings.map(poolId)).join();
+        const limits = accounts.flatMap(({ readings }) => readings.map((one) => `${one.account} ${poolId(one)}`)).join();
         if (limits !== found) this.#log.good("Limits", limitsOf(accounts));
         found = limits;
         bad("");
@@ -178,7 +178,7 @@ export class Service {
         } catch (error) {
           failed(String((error as Error).stack ?? error));
         }
-        leftOut(this.#pools.latest.accountsLeftOut.map(({ provider, accounts }) => `Xolotl used ${accounts} more ${providerName(provider)} ${accounts === 1 ? "account" : "accounts"} this week than the one that Broam measures. What went through ${accounts === 1 ? "it" : "them"} counts in no figure.`).join("\n"));
+        leftOut(this.#pools.latest.accountsLeftOut.map(({ provider, accounts }) => `${accounts} more ${providerName(provider)} ${accounts === 1 ? "account was" : "accounts were"} used this week than the one that Broam measures. What went through ${accounts === 1 ? "it" : "them"} counts in no figure.`).join("\n"));
       }
       await this.#sleep(wait);
     }
@@ -216,6 +216,7 @@ function openStore(folder: string): Store {
   try {
     return new Store(folder);
   } catch (error) {
+    if (error instanceof OtherVersionError) throw new ConfigurationError([`state-dir: ${error.message}\nBroam has no release yet, and does not convert a store. Move that file away, or name another folder. Broam then measures the present week again, and every workspace has to run the setup command once more.`]);
     const { message, code } = error as NodeJS.ErrnoException;
     throw new ConfigurationError([/locked/u.test(message) ? `state-dir: another Broam uses ${folder}.` : `state-dir: Broam cannot use ${folder} (${code}: ${message}).`]);
   }

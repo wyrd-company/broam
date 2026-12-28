@@ -564,7 +564,7 @@ export interface Overview {
   readonly resets: readonly HeldReset[];
   /** The overrides of the present periods, the newest first. */
   readonly overrides: readonly Override[];
-  /** The providers of which Xolotl has more accounts than the one that Broam measures, with how many of the others were used in the present week. What went through those counts in no figure here. Empty when there are none. */
+  /** The providers with more accounts than the one that Broam measures, with how many of the others were used in the present week. What went through those counts in no figure here. Empty when there are none. */
   readonly "accounts-left-out": readonly {
     readonly provider: ProviderRef;
     readonly accounts: number;

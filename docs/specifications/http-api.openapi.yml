@@ -2109,7 +2109,7 @@ components:
             $ref: '#/components/schemas/Override'
         accounts-left-out:
           type: array
-          description: The providers of which Xolotl has more accounts than the one that Broam measures, with how many of the others were used in the present week. What went through those counts in no figure here. Empty when there are none.
+          description: The providers with more accounts than the one that Broam measures, with how many of the others were used in the present week. What went through those counts in no figure here. Empty when there are none.
           items:
             type: object
             required:

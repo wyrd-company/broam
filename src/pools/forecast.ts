@@ -22,7 +22,7 @@ export interface Forecast {
 }
 
 /** Which budget a charge falls in. */
-export type BudgetOf = (charge: Pick<Charge, "client" | "session" | "interval">) => string;
+export type BudgetOf = (charge: Pick<Charge, "workspace" | "session" | "interval">) => string;
 
 /** What was worked in a period, in US dollars at list price, for each budget and outside. */
 interface Paces {
