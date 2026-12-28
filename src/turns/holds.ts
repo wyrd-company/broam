@@ -26,7 +26,8 @@ export class Holds {
   /** The request that is under way, and the one that comes after it. */
   #now: Promise<void> = Promise.resolve();
   #next: Promise<void> | undefined;
-  #sentAt: Milliseconds = 0;
+  /** When the last set went out. Broam can have sent one right before it started again. */
+  #sentAt: Milliseconds = Date.now();
   #isStopped = false;
 
   constructor(store: Kept, xolotl: Pick<Xolotl, "hold">, refused: (refusals: readonly Refusal[]) => void) {

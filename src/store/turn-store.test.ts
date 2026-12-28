@@ -19,6 +19,7 @@ suite("what is kept of turns", () => {
     assert.deepEqual(store.waits().map(({ run }) => run), ["2", "1"], "in the order in which they began to wait");
     store.decide(decided("3"), wait("3"));
     store.decide(decided("1", { decision: "admitted" }));
+    store.decide(decided("0"), wait("0", { began: AT * 1000 - 1 }));
     assert.equal(store.wait("env-1", "one")?.run, "3", "what comes late of an earlier run changes nothing");
     store.decide(decided("3", { decision: "admitted" }));
     assert.equal(store.wait("env-1", "one"), null);
@@ -51,8 +52,10 @@ suite("what is kept of turns", () => {
     store.addRefusals([{ id: 7, hold: "a", at: 1 }, { id: 8, hold: "b", at: 2 }, { id: 9, hold: "a", at: 3 }]);
     store.addRefusals([{ id: 9, hold: "a", at: 3 }]);
     assert.deepEqual(store.openRefusals("env-1", "one").map(({ id }) => id), [7, 9]);
-    store.joinRefusals(store.openRefusals("env-1", "one").slice(0, 1), "1");
+    store.joinRefusal({ id: 7, hold: "a", at: 1 }, null);
     assert.deepEqual(store.openRefusals("env-1", "one").map(({ id, hold: of, at }) => [id, of, at]), [[9, "a", 3]]);
+    store.decide(decided("1"), wait("1"), { id: 9, hold: "a", at: 3 });
+    assert.deepEqual([store.openRefusals("env-1", "one"), store.openRefusals("env-1", "two").length], [[], 1]);
     store.forget(AT);
     assert.equal(store.lastRefusal(), 9, "the last one says where to go on");
   });

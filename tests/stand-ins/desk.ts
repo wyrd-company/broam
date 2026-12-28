@@ -9,6 +9,7 @@ import { until } from "../until.ts";
 import { latestExecuted, type Dispatched, type StandInRun, type StandInThread, type T3CodeStandIn } from "./t3code.ts";
 
 const HOOK = new URL("../../src/hook/main.ts", import.meta.url).pathname;
+export const PROVIDER_FAILED = "The provider closed the connection";
 export type Agent = "claude-code" | "codex" | "antigravity";
 const MODELS = { "claude-code": { instance: "claudeAgent", model: "claude-opus-5-6" }, codex: { instance: "codex", model: "gpt-6.2-sol" }, antigravity: { instance: "antigravity", model: "gemini-3.8-flash" } } as const;
 
@@ -24,6 +25,8 @@ export interface Script {
   readonly compacts?: boolean;
   /** Whether the provider refuses its first request, by its own limit. */
   readonly isLimited?: boolean;
+  /** Whether the provider fails after its first request. */
+  readonly fails?: boolean;
 }
 type Mutable<Value> = { -readonly [Name in keyof Value]: Value[Name] };
 interface Thread extends Pick<StandInThread, "project" | "parent"> {
@@ -108,6 +111,11 @@ export class Desk {
     const thread = this.#threads.get(id)!;
     const last = latestExecuted(thread.runs);
     this.#holdQueue(thread, last?.failure?.message ?? "T3 Code started again");
+    this.#show(id);
+  }
+  /** A person takes every message out of the queue. */
+  empty(id: string): void {
+    for (const run of this.#threads.get(id)!.runs) if (run.status === "queued") Object.assign(run, { status: "cancelled", endedAt: Date.now(), isHeld: false });
     this.#show(id);
   }
   /** A person lets the queue go on. */
@@ -275,7 +283,7 @@ export class Desk {
   }
 
   async #turn(thread: Thread, run: Mutable<StandInRun>): Promise<void> {
-    const { requests = [20], tool = 0, suggests = 0, compacts = false, isLimited = false } = this.#scripts.get(run.id) ?? {};
+    const { requests = [20], tool = 0, suggests = 0, compacts = false, isLimited = false, fails = false } = this.#scripts.get(run.id) ?? {};
     if (thread.agent === "antigravity") return this.#antigravity(thread, run, requests, tool);
     // Claude Code drops the request for a suggestion before it runs its hook.
     thread.suggestion?.abort();
@@ -292,6 +300,7 @@ export class Desk {
       if (isLimited) return this.#end(thread, run, { class: "usage_limit", message: "You've reached your weekly limit", resetsAt: Date.now() + 3_600_000 });
       run.hasWorked = true;
       this.#show(thread.id);
+      if (fails) return this.#end(thread, run, { class: "provider_error", message: PROVIDER_FAILED, resetsAt: null });
       await sleep(tool);
     }
     await this.#hook("end", thread, run.id, 0);

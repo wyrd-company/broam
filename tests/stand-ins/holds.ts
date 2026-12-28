@@ -35,9 +35,11 @@ export class HoldsStandIn {
   #holds = new Map<string, Hold & { readonly receivedAt: number }>();
   /** The holds that wait for a request to end. One that a later set leaves out waits no longer. */
   #waiting = new Set<string>();
-  readonly #refusals: unknown[] = [];
+  readonly #refusals: { readonly id: number; readonly refused_at_ms: number; readonly [name: string]: unknown }[] = [];
   /** Whether it can record what it refuses. */
   recordsRefusals = true;
+  /** How long it takes until a refusal is saved, so that an answer can list it. */
+  recordsAfter = 0;
   /** How long it takes before it looks at a set, as on a slow network. */
   delay = 0;
   /** How long it takes to answer once it has done what a set asks. */
@@ -82,7 +84,7 @@ export class HoldsStandIn {
     for (const id of this.#waiting) if (!listed.has(id)) this.#waiting.delete(id);
     const became = await Promise.all(holds.map(async (hold) => ({ id: hold.id, status: await this.#take(conversationOf(hold), hold) })));
     if (this.answersAfter > 0) await sleep(this.answersAfter);
-    send(200, { holds: became, refusals: this.#refusals.filter((one) => (one as { id: number }).id > after).slice(0, 500) });
+    send(200, { holds: became, refusals: this.#refusals.filter(({ id, refused_at_ms: at }) => id > after && Date.now() - this.recordsAfter >= at).slice(0, 500) });
   }
 
   async #take(conversation: string, hold: Hold): Promise<"held" | "busy" | "late"> {
@@ -111,7 +113,7 @@ export class HoldsStandIn {
     const hold = isSubagent ? undefined : this.#standing(conversation);
     this.asked.push({ session, at: Date.now(), isSubagent, isRefused: hold !== undefined });
     if (hold !== undefined) {
-      if (this.recordsRefusals) this.#refusals.push({ id: this.#refusals.length + 1, hold_id: hold.id, client_id: hold.client_id, session_key: session, provider: isClaude ? "claude" : "codex", model: null, refused_at_ms: Date.now() });
+      if (this.recordsRefusals) this.#refusals.push({ id: this.#refusals.length + 1, hold_id: hold.id, client_id: hold.client_id, session_key: session, provider: isClaude ? "claude" : "codex", model: null, refused_at_ms: Date.now() - this.behind });
       const left = Math.max(1, hold.reopens_at - Math.floor(Date.now() / 1000));
       const said = isClaude
         ? { type: "error", error: { type: "rate_limit_error", message: `${hold.reason} (reset after ${Math.floor(left / 3600)}h ${Math.floor((left % 3600) / 60)}m ${left % 60}s)` } }

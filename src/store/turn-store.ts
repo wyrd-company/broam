@@ -21,7 +21,7 @@ CREATE TABLE IF NOT EXISTS wait (
 CREATE TABLE IF NOT EXISTS hold (id TEXT PRIMARY KEY, workspace TEXT NOT NULL, thread TEXT NOT NULL, state TEXT NOT NULL, gone_at INTEGER, hold TEXT NOT NULL) STRICT;
 CREATE INDEX IF NOT EXISTS hold_of_thread ON hold (workspace, thread);
 CREATE INDEX IF NOT EXISTS hold_there ON hold (state) WHERE state <> 'gone';
--- The requests that the gateway refused because of a hold, by its own number, each with when in milliseconds and the run that it was joined to.
+-- The requests that the gateway refused because of a hold, by its own number, each with when in milliseconds and the run that it was joined to. That is empty when there is none.
 CREATE TABLE IF NOT EXISTS refusal (id INTEGER PRIMARY KEY, hold TEXT NOT NULL, at INTEGER NOT NULL, run TEXT) STRICT;
 CREATE INDEX IF NOT EXISTS refusal_unused ON refusal (hold) WHERE run IS NULL;
 `;
@@ -47,12 +47,14 @@ export class TurnStore {
     return row === undefined ? null : ({ ...row } as unknown as Decided);
   }
 
-  /** Keeps what was decided about a run, in the place of what was, and with it what its thread waits for after it. */
-  decide({ workspace, run, thread, decision, at, why }: Decided, wait: Wait | null = null): void {
+  /** Keeps what was decided about a run, in the place of what was, and with it what its thread waits for after it, unless it waits after a later one, and the refusal that says so. */
+  decide({ workspace, run, thread, decision, at, why }: Decided, wait: Wait | null = null, by: Refusal | null = null): void {
     this.#db.transaction(() => {
+      if (by !== null) this.joinRefusal(by, run);
       this.#db.run("INSERT INTO turn VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT DO UPDATE SET decision = excluded.decision, at = excluded.at, why = excluded.why", workspace, run, thread, decision, at, why);
-      if (wait !== null) this.keepWait(wait);
-      else this.#db.run("DELETE FROM wait WHERE workspace = ? AND thread = ? AND run = ?", workspace, thread, run);
+      if (wait !== null) {
+        if ((this.wait(workspace, thread)?.began ?? 0) <= wait.began) this.keepWait(wait);
+      } else this.#db.run("DELETE FROM wait WHERE workspace = ? AND thread = ? AND run = ?", workspace, thread, run);
     });
   }
 
@@ -124,9 +126,9 @@ export class TurnStore {
     return this.#db.all("SELECT refusal.id, refusal.hold, refusal.at FROM refusal JOIN hold ON hold.id = refusal.hold WHERE refusal.run IS NULL AND workspace = ? AND thread = ? ORDER BY refusal.id", workspace, thread) as unknown as Refusal[];
   }
 
-  /** Joins refusals to the run that they were for, so that none of them says anything of another. */
-  joinRefusals(refusals: readonly Refusal[], run: string): void {
-    for (const { id } of refusals) this.#db.run("UPDATE refusal SET run = ? WHERE id = ?", run, id);
+  /** Joins a refusal to the run that it was for, or to none, so that it says nothing of another. */
+  joinRefusal({ id }: Refusal, run: string | null): void {
+    this.#db.run("UPDATE refusal SET run = ? WHERE id = ?", run ?? "", id);
   }
 
   /** Forgets what was decided before a time, and the holds that were gone by then of threads of which nothing waits. */

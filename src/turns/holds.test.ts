@@ -175,6 +175,12 @@ suite("the conversations on hold", () => {
     assert.equal(await again.end("a"), false);
     assert.equal(await again.end("a"), true);
     assert.deepEqual(store.holds(), []);
+    // The same goes for one that stood and that Broam ends before it has sent anything.
+    await holds.ask(asking("b"));
+    answers.push(down);
+    const third = new Holds(store, gateway, () => undefined);
+    assert.equal(await third.end("b"), false);
+    assert.equal(third.has("env-1", "thread of b"), true);
   });
 
   test("bring each refusal once, also after a restart, and before anybody knows that they are gone", async () => {

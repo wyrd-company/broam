@@ -191,6 +191,22 @@ suite("when Broam cannot tell, a turn goes ahead", { concurrency: 6 }, () => {
       assert.equal(desk.dispatched.length, 1);
       await broam.isHeld("queue", false);
     }));
+
+    test(`a refusal that Xolotl reports late says nothing of a run of ${agent} that began after it`, Holding.with(async (broam, desk) => {
+      const { holds } = broam.serving.xolotl;
+      await broam.close();
+      desk.open("after", agent);
+      const held = desk.send("after");
+      desk.send("after", { isLimited: true });
+      holds.recordsAfter = 1500;
+      await desk.over("after", held);
+      await broam.isHeld("after");
+      await broam.open();
+      await until(() => desk.story("after").length === 3);
+      await sleep(7000);
+      assert.deepEqual([desk.story("after"), [...desk.commands.keys()]], [["refused", "completed", "refused"], [`broam:resume:${held}`]]);
+      assert.deepEqual(await broam.heldNames(), []);
+    }));
   }
 
   test("a turn that is let through in doubt while its conversation is still on hold is Broam's refusal, also without a record of it", Holding.with(async (broam, desk) => {
