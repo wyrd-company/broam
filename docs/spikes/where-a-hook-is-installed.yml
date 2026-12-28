@@ -1,0 +1,45 @@
+$schema: https://refinery.systems/ontology/spike
+objective: >-
+  Find where one command can install Broam's hook so that Claude Code, Codex and Antigravity all run it without a person approving it, and how that command can give Broam lasting access to the T3 Code server beside them.
+background:
+  current-design: >-
+    The hook ran in earlier trials from settings that the trial wrote for its own container. Someone setting up a workspace has a home folder with settings of their own, and sometimes no administrator rights.
+  problems:
+    - >-
+        A hook that a coding agent skips without saying so looks installed and decides nothing.
+    - >-
+        A person who copies a T3 Code access token into a file has to notice when it expires.
+ideas:
+  - The settings in the user's own folder
+  - The settings for the whole machine, which need an administrator
+  - A one-time T3 Code pairing code in place of a token
+environment:
+  location: Containers of `node:26-slim`, each running one coding agent once against a local stand-in for the gateway with a dummy key. The T3 Code commands ran on an empty data folder.
+  tools:
+    - Claude Code 2.1.358
+    - Codex 0.180.0
+    - T3 Code 0.1.18
+findings:
+  claude-code-runs-both:
+    verdict: Confirmed
+    notes: >-
+      A `UserPromptSubmit` hook ran from `~/.claude/settings.json`, and from a file of its own in `/etc/claude-code/managed-settings.d/`. The second also ran with `CLAUDE_CONFIG_DIR` set to another folder, as T3 Code sets it for a provider instance with a home of its own. T3 Code leaves the user's settings out for such an instance.
+  codex-skips-the-users-own:
+    verdict: Confirmed
+    notes: >-
+      A `UserPromptSubmit` hook in `/etc/codex/hooks.json` ran. The same file in `~/.codex/` did not, the turn went ahead, and nothing in the output said so. Codex's [documentation](https://learn.chatgpt.com/docs/hooks) asks a person to review and trust a hook from the user's folder, and trusts one from the system's folder.
+  antigravity-runs-its-profiles:
+    verdict: Confirmed earlier
+    notes: >-
+      T3 Code runs Antigravity with a profile folder of its own, and the hook in that profile's `config/hooks.json` ran in the [Antigravity spike](how-an-antigravity-turn-is-held.yml). The profile is in the user's folder, so it needs no administrator.
+  a-hand-made-token-expires:
+    verdict: Confirmed
+    notes: >-
+      `t3 auth session issue` made a token that expires after 30 days. `t3 auth pairing create` made a code that works for minutes and carried only the two scopes it was asked for, `orchestration:read` and `orchestration:operate`. A session paired with a key of its own can be renewed for as long as it is used, by T3 Code's own contract. The renewal was read in the source and not run.
+conclusion: >-
+  Installing for the whole machine works for Claude Code and Codex without an approval, and is the only place where Codex does not skip the hook. Antigravity takes it from its profile. The command falls back to the user's folder without an administrator, and then has to say that Codex waits for an approval. It pairs Broam with T3 Code by a one-time code.
+next-steps:
+  - >-
+      Join a computer that has the T3 Code Desktop app and no `t3` command.
+  - >-
+      See whether a Codex thread that is open while the hook is installed runs it at its next turn.
