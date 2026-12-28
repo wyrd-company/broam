@@ -1,0 +1,59 @@
+import type { ServiceConfiguration } from "../interface/configuration.generated.ts";
+import type { Provider } from "../interface/http-api.generated.ts";
+import { DAY, HOUR, WEEK, type Limit } from "./types.ts";
+
+export type Corrections = NonNullable<ServiceConfiguration["pools"]>;
+
+/** `weekly` holds shares, `short` only blocks when it is nearly full, and `other` is shown and blocks nothing. */
+export type LimitKind = "weekly" | "short" | "other";
+
+export function kindOf({ length }: Limit): LimitKind {
+  if (length === null) return "other";
+  // A provider can give a week in minutes, rounded down.
+  if (Math.abs(length - WEEK) < HOUR) return "weekly";
+  return length < DAY ? "short" : "other";
+}
+
+/** The parts of a window's name that say how long it is and nothing about models. */
+const LENGTH_WORD = /^(\d+[mhdw]|weekly|monthly|primary|secondary|tertiary)$/u;
+/** Antigravity's group for every model that has no group of its own. */
+const OTHERS = "3p";
+
+/** The word for the family of models that a limit is for, or `null` when it is for all of its provider's. */
+const familyOf = ({ window }: Limit): string | null => window.toLowerCase().split("-").find((word) => word !== "" && !LENGTH_WORD.test(word)) ?? null;
+
+const wordsOf = (model: string): string[] => model.toLowerCase().split(/[^a-z0-9]+/u);
+const matches = (pattern: string, model: string): boolean => new RegExp(`^${pattern.split("*").map(RegExp.escape).join(".*")}$`, "iu").test(model);
+
+/** Which limits a provider's model draws on. `limits` are all that were found, because one of them can be for the models of no other. */
+export function drawsOn(limit: Limit, model: string | null, limits: readonly Limit[], corrections: Corrections): boolean {
+  const correction = corrections.find(({ provider, window }) => provider === limit.provider && window === limit.window);
+  if (correction !== undefined) return model !== null && correction.models.some((pattern) => matches(pattern, model));
+  const family = familyOf(limit);
+  if (family === null) return true;
+  if (model === null) return false;
+  const words = wordsOf(model);
+  if (family !== OTHERS) return words.includes(family);
+  return !limits.some((other) => other.provider === limit.provider && words.includes(familyOf(other) ?? ""));
+}
+
+/** Whether a short limit is for the same models as a weekly one, or for all of its provider's. */
+export const isShortOf = (short: Limit, weekly: Limit): boolean => short.provider === weekly.provider && [null, familyOf(weekly)].includes(familyOf(short));
+
+const PROVIDERS: Record<Provider, string> = { claude: "Claude", codex: "Codex", antigravity: "Antigravity" };
+const capitalized = (word: string): string => word.charAt(0).toUpperCase() + word.slice(1);
+
+/** What a page calls the limits of one family, such as "Claude", "Claude Fable" or "Gemini". */
+export function nameOf(limit: Limit): string {
+  const family = familyOf(limit);
+  if (family === null) return PROVIDERS[limit.provider];
+  if (family === OTHERS) return `${PROVIDERS[limit.provider]}, other models`;
+  // Antigravity is known by the models that it runs, and Claude by its own name.
+  return limit.provider === "antigravity" ? capitalized(family) : `${PROVIDERS[limit.provider]} ${capitalized(family)}`;
+}
+
+/** What a page calls a limit beside others of its kind, such as "5-hour limit". */
+export function windowNameOf({ window, length }: Limit): string {
+  if (length === null) return `${window} limit`;
+  return length < DAY ? `${Math.round(length / HOUR)}-hour limit` : `${Math.round(length / DAY)}-day limit`;
+}
