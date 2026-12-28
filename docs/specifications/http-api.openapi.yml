@@ -3041,7 +3041,7 @@ components:
           $ref: '#/components/schemas/UsedByPool'
     CodingAgentState:
       type: object
-      description: Whether the turns of one provider instance ask Broam, by what Broam has seen.
+      description: Whether the hook of one provider instance asks Broam before its turns, by what Broam has seen.
       if: {properties: {state: {const: not-asking}}}
       then: {properties: {turns-without-asking: {minimum: 1}, since: {type: string}}}
       else: {properties: {turns-without-asking: {const: 0}, since: {type: 'null'}}}
@@ -3065,7 +3065,7 @@ components:
             - waiting
             - holding
             - not-asking
-          description: '`waiting`: no turn since it joined. `holding`: its latest turn asked. `not-asking`: its latest turn went ahead without asking. Show `join-command`.'
+          description: '`waiting`: nothing has been seen since the setup command last ran for the workspace. `holding`: its hook asks. `not-asking`: a turn has gone ahead since its hook last asked, and more than a minute after that. Show `join-command`.'
         turns-without-asking:
           type: integer
           minimum: 0

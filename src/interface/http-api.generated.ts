@@ -864,13 +864,13 @@ export interface Workspace {
   readonly "without-thread": UsedByPool;
 }
 
-/** Whether the turns of one provider instance ask Broam, by what Broam has seen. */
+/** Whether the hook of one provider instance asks Broam before its turns, by what Broam has seen. */
 export interface CodingAgentState {
   readonly "provider-instance": ProviderInstance;
   /** What a page calls it, such as "Claude Code". */
   readonly name: string;
   readonly provider: Provider;
-  /** `waiting`: no turn since it joined. `holding`: its latest turn asked. `not-asking`: its latest turn went ahead without asking. Show `join-command`. */
+  /** `waiting`: nothing has been seen since the setup command last ran for the workspace. `holding`: its hook asks. `not-asking`: a turn has gone ahead since its hook last asked, and more than a minute after that. Show `join-command`. */
   readonly state: "waiting" | "holding" | "not-asking";
   /** With `not-asking`, how many turns went ahead since `since`. 0 otherwise. */
   readonly "turns-without-asking": number;
