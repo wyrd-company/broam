@@ -3,7 +3,7 @@ import { join } from "node:path";
 import type { SQLInputValue, SQLOutputValue } from "node:sqlite";
 
 import type { Borrower } from "../decisions/borrowers.ts";
-import type { BudgetId, KnownProvider, PoolId } from "../interface/http-api.generated.ts";
+import type { Amount, BudgetId, KnownProvider, OverrideId, PoolId } from "../interface/http-api.generated.ts";
 import { summed, type Charge, type EndedPeriod, type Learned, type MeasuredPeriod } from "../pools/measure.ts";
 import type { Beginning } from "../pools/periods.ts";
 import { DAY, endOf, HOUR, INTERVAL, type Interval, type Limit, type Reading, type Seconds, type Usage, type UsageIn } from "../pools/types.ts";
@@ -64,12 +64,30 @@ CREATE TABLE IF NOT EXISTS counted (
   period_start INTEGER NOT NULL, measured_from INTEGER NOT NULL, used REAL NOT NULL, loans REAL NOT NULL, lent TEXT NOT NULL,
   PRIMARY KEY (provider, account, window, interval)
 ) STRICT, WITHOUT ROWID;
--- What the allowance of a budget that had lent paid of a charge in an interval of an open period. It is never less later, also when the charge is.
+-- What an allowance (an override, a ready release or a lender that came back) paid of a charge in an interval of an open period. It is never less later, also when the charge is.
 CREATE TABLE IF NOT EXISTS paid (
   provider TEXT NOT NULL, account TEXT NOT NULL, window TEXT NOT NULL, interval INTEGER NOT NULL,
-  client TEXT, session TEXT, model TEXT, budget TEXT NOT NULL, percent REAL NOT NULL
+  client TEXT, session TEXT, model TEXT, budget TEXT NOT NULL, kind TEXT NOT NULL, allowance TEXT, percent REAL NOT NULL
 ) STRICT;
 CREATE INDEX IF NOT EXISTS paid_of_pool ON paid (provider, account, window, interval);
+-- Each override that a person granted, with who, which thread, how much and when. "amount" is JSON: a number or "no-limit".
+CREATE TABLE IF NOT EXISTS override (
+  number INTEGER PRIMARY KEY AUTOINCREMENT,
+  id TEXT NOT NULL UNIQUE, change_id TEXT NOT NULL UNIQUE,
+  workspace TEXT NOT NULL, thread TEXT NOT NULL, provider TEXT NOT NULL, model TEXT NOT NULL,
+  amount TEXT NOT NULL, at INTEGER NOT NULL,
+  issuer TEXT NOT NULL, subject TEXT NOT NULL, name TEXT,
+  withdrawn_at INTEGER
+) STRICT;
+CREATE INDEX IF NOT EXISTS override_of_thread ON override (workspace, thread);
+-- Each weekly pool that an override counts on, with its period when granted and what it paid once that period is settled.
+CREATE TABLE IF NOT EXISTS override_pool (
+  override_id TEXT NOT NULL REFERENCES override(id) ON DELETE CASCADE,
+  provider TEXT NOT NULL, account TEXT NOT NULL, window TEXT NOT NULL,
+  period_start INTEGER NOT NULL, until INTEGER NOT NULL, settled_used REAL,
+  PRIMARY KEY (override_id, provider, account, window)
+) STRICT;
+CREATE INDEX IF NOT EXISTS override_of_pool ON override_pool (provider, account, window);
 -- The budget that may borrow on each weekly pool, as JSON: {budget, since, usedAt, passed: [budget]}.
 CREATE TABLE IF NOT EXISTS borrower (pool TEXT PRIMARY KEY, borrower TEXT NOT NULL) STRICT;
 CREATE TABLE IF NOT EXISTS workspace (id TEXT PRIMARY KEY, held INTEGER NOT NULL, joined_at INTEGER NOT NULL) STRICT;
@@ -87,6 +105,7 @@ CREATE TABLE IF NOT EXISTS thread (
   workspace TEXT NOT NULL REFERENCES workspace ON DELETE CASCADE, id TEXT NOT NULL,
   project TEXT NOT NULL, title TEXT NOT NULL, parent TEXT, thread_group TEXT,
   latest_run TEXT, latest_run_at INTEGER, sessions_read_for TEXT,
+  provider_instance TEXT, model TEXT,
   PRIMARY KEY (workspace, id)
 ) STRICT;
 -- Whose each conversation is, and since when that is known. The last that is known of one counts.
@@ -134,9 +153,11 @@ export interface Thread {
   /** Which run is the latest, and whether it is in progress. Another value means that there can be a conversation that was not there before. */
   readonly latestRun: string | null;
   readonly latestRunAt: Seconds | null;
+  /** What the thread is set to in T3 Code, when known. */
+  readonly model?: { readonly instance: string; readonly model: string } | null;
 }
 
-export type KnownThread = Pick<Thread, "workspace" | "id" | "project" | "title" | "parent"> & { readonly group: string | null };
+export type KnownThread = Pick<Thread, "workspace" | "id" | "project" | "title" | "parent" | "model"> & { readonly group: string | null };
 
 export interface Project {
   readonly workspace: string;
@@ -246,10 +267,46 @@ export interface KnownSession {
   readonly thread: string;
   readonly since: Seconds;
 }
-/** What the allowance of a budget that had lent paid of one charge. */
+/** Which kind of allowance paid for a charge. */
+export type AllowanceKind = "override" | "release" | "returning";
+/** What an allowance paid of one charge. */
 export interface PaidBack extends Pick<Charge, "interval" | "client" | "session" | "model"> {
   readonly budget: BudgetId;
+  readonly kind: AllowanceKind;
+  /** The ID of the override or ready release that paid, or `null` for a returning lender. */
+  readonly allowance: string | null;
   readonly percent: number;
+}
+
+/** One weekly pool that an override counts on. */
+export interface OverridePool {
+  readonly provider: KnownProvider;
+  readonly account: string;
+  readonly window: string;
+  readonly periodStart: Seconds;
+  readonly until: Seconds;
+  /** What this override paid on this pool once its period was settled, or `null` while that is open. */
+  readonly settledUsed: number | null;
+}
+
+/** One override that a person granted, as kept in the store. */
+export interface StoredOverride {
+  readonly number: number;
+  readonly id: OverrideId;
+  readonly changeId: string;
+  readonly workspace: string;
+  readonly thread: string;
+  readonly provider: KnownProvider;
+  readonly model: string;
+  readonly amount: Amount;
+  readonly at: Seconds;
+  readonly by: Person;
+  readonly withdrawnAt: Seconds | null;
+  readonly pools: readonly OverridePool[];
+}
+
+export interface NewOverride extends Omit<StoredOverride, "number" | "id" | "withdrawnAt" | "pools"> {
+  readonly pools: readonly Omit<OverridePool, "settledUsed">[];
 }
 
 /** A use as Xolotl gives it: `account` is `null` where Xolotl holds none for the provider. Whose it is, the store finds. */
@@ -502,6 +559,17 @@ export class Store {
       for (const { interval, workspace, client, session, model, owner, "work-type": type, operator, work, percent, paid = 0 } of this.settledCharges(period, purposeOf)) {
         this.#run("INSERT INTO period_charge VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", provider, account, window, end, interval, workspace, client, session, model, owner, type, operator, work, percent, paid);
       }
+      this.#run(
+        `UPDATE override_pool
+         SET settled_used = coalesce((
+           SELECT sum(percent) FROM paid
+           WHERE paid.provider = override_pool.provider AND paid.account = override_pool.account AND paid.window = override_pool.window
+             AND paid.kind = 'override' AND paid.allowance = override_pool.override_id AND paid.interval < ?4
+         ), 0)
+         WHERE provider = ?1 AND account = ?2 AND window = ?3 AND settled_used IS NULL
+           AND EXISTS (SELECT 1 FROM override WHERE override.id = override_pool.override_id AND override.at < ?4)`,
+        provider, account, window, end!,
+      );
       this.#uncount({ provider, account, window }, "<", end!);
       this.#run("UPDATE usage_limit SET beginning = ?, learned = ? WHERE provider = ? AND account = ? AND window = ?", next === null ? null : JSON.stringify(next), learned === null ? null : JSON.stringify(learned), provider, account, window);
     });
@@ -516,14 +584,48 @@ export class Store {
 
   /** What allowances paid, in the order of the intervals. */
   paidBack({ provider, account, window }: Pool): PaidBack[] {
-    return this.#all("SELECT interval, client, session, model, budget, percent FROM paid WHERE provider = ? AND account = ? AND window = ? ORDER BY interval, rowid", provider, account, window) as unknown as PaidBack[];
+    return this.#all("SELECT interval, client, session, model, budget, kind, allowance, percent FROM paid WHERE provider = ? AND account = ? AND window = ? ORDER BY interval, rowid", provider, account, window) as unknown as PaidBack[];
   }
 
   keepCounted({ provider, account, window }: Pool, { interval, start, from, used, loans, lent }: Counted, paid: readonly PaidBack[]): void {
     this.transaction(() => {
       this.#run("INSERT INTO counted VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", provider, account, window, interval, start, from, used, loans, JSON.stringify(Object.fromEntries(lent)));
-      for (const { client, session, model, budget, percent } of paid) this.#run("INSERT INTO paid VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", provider, account, window, interval, client, session, model, budget, percent);
+      for (const { client, session, model, budget, kind, allowance, percent } of paid) this.#run("INSERT INTO paid VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", provider, account, window, interval, client, session, model, budget, kind, allowance, percent);
     });
+  }
+
+  // Overrides.
+
+  /** Keeps a new override with the weekly pools that it counts on, and gives it with its ID. */
+  addOverride({ changeId, workspace, thread, provider, model, amount, at, by, pools }: NewOverride): StoredOverride {
+    return this.transaction(() => {
+      const next = ((this.#get("SELECT coalesce(max(number), 0) AS last FROM override")!["last"] as number) + 1);
+      const id = `override-${next}`;
+      this.#run("INSERT INTO override (number, id, change_id, workspace, thread, provider, model, amount, at, issuer, subject, name, withdrawn_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)", next, id, changeId, workspace, thread, provider, model, JSON.stringify(amount), at, by.issuer, by.subject, by.name);
+      for (const pool of pools) this.#run("INSERT INTO override_pool VALUES (?, ?, ?, ?, ?, ?, NULL)", id, pool.provider, pool.account, pool.window, pool.periodStart, pool.until);
+      return this.override(id)!;
+    });
+  }
+
+  /** Every override, in the order in which it was granted. */
+  overrides(): StoredOverride[] {
+    const pools = Map.groupBy(
+      this.#all("SELECT override_id, provider, account, window, period_start AS periodStart, until, settled_used AS settledUsed FROM override_pool ORDER BY provider, window"),
+      ({ override_id }) => override_id as string,
+    );
+    return this.#all("SELECT * FROM override ORDER BY number").map((row) => overrideOf(row, (pools.get(row["id"] as string) ?? []).map(({ override_id: _, ...pool }) => pool as unknown as OverridePool)));
+  }
+
+  override(id: OverrideId): StoredOverride | null {
+    const row = this.#get("SELECT * FROM override WHERE id = ?", id);
+    if (row === undefined) return null;
+    const pools = this.#all("SELECT provider, account, window, period_start AS periodStart, until, settled_used AS settledUsed FROM override_pool WHERE override_id = ? ORDER BY provider, window", id) as unknown as OverridePool[];
+    return overrideOf(row, pools);
+  }
+
+  /** Marks an override as withdrawn, if it was not yet. */
+  withdrawOverride(id: OverrideId, at: Seconds): boolean {
+    return this.#run("UPDATE override SET withdrawn_at = ? WHERE id = ? AND withdrawn_at IS NULL", at, id) === 1;
   }
 
   /** Forgets what was written down from an interval on, so that it is counted again. */
@@ -711,13 +813,13 @@ export class Store {
   saveThreads(threads: readonly Thread[]): boolean {
     return this.transaction(() => {
       let isMoved = false;
-      for (const { workspace, id, project, title, parent, group, latestRun, latestRunAt } of threads) {
+      for (const { workspace, id, project, title, parent, group, latestRun, latestRunAt, model } of threads) {
         isMoved ||= this.#get("SELECT 1 FROM thread WHERE workspace = ? AND id = ? AND project = ? AND parent IS ? AND thread_group IS ?", workspace, id, project, parent, group?.id ?? null) === undefined;
         if (group !== null) this.#run("INSERT INTO thread_group VALUES (?, ?) ON CONFLICT DO UPDATE SET name = excluded.name", group.id, group.name);
         this.#run(
-          `INSERT INTO thread VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL)
-           ON CONFLICT DO UPDATE SET project = excluded.project, title = excluded.title, parent = excluded.parent, thread_group = excluded.thread_group, latest_run = excluded.latest_run, latest_run_at = excluded.latest_run_at`,
-          workspace, id, project, title, parent, group?.id ?? null, latestRun, latestRunAt,
+          `INSERT INTO thread VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)
+           ON CONFLICT DO UPDATE SET project = excluded.project, title = excluded.title, parent = excluded.parent, thread_group = excluded.thread_group, latest_run = excluded.latest_run, latest_run_at = excluded.latest_run_at, provider_instance = coalesce(excluded.provider_instance, provider_instance), model = coalesce(excluded.model, model)`,
+          workspace, id, project, title, parent, group?.id ?? null, latestRun, latestRunAt, model?.instance ?? null, model?.model ?? null,
         );
       }
       return isMoved;
@@ -726,11 +828,12 @@ export class Store {
 
   /** Every thread, with the ID of its group. */
   threads(): KnownThread[] {
-    return this.#all("SELECT workspace, id, project, title, parent, thread_group AS \"group\" FROM thread") as unknown as KnownThread[];
+    return this.#all('SELECT workspace, id, project, title, parent, thread_group AS "group", provider_instance, model FROM thread').map(knownThreadOf);
   }
 
   thread(workspace: string, id: string): KnownThread | undefined {
-    return this.#get("SELECT workspace, id, project, title, parent, thread_group AS \"group\" FROM thread WHERE workspace = ? AND id = ?", workspace, id) as KnownThread | undefined;
+    const row = this.#get('SELECT workspace, id, project, title, parent, thread_group AS "group", provider_instance, model FROM thread WHERE workspace = ? AND id = ?', workspace, id);
+    return row === undefined ? undefined : knownThreadOf(row);
   }
 
   /** The groups that threads are in. */
@@ -882,3 +985,23 @@ export class Store {
     return this.#all("SELECT DISTINCT value FROM label_event WHERE kind = 'said' AND part = 'work-type' AND value IS NOT NULL ORDER BY value").map(({ value }) => value as string);
   }
 }
+
+const knownThreadOf = ({ provider_instance: instance, model, ...row }: Row): KnownThread => ({
+  ...(row as unknown as Omit<KnownThread, "model">),
+  ...(typeof instance === "string" && typeof model === "string" ? { model: { instance, model } } : {}),
+});
+
+const overrideOf = ({ number, id, change_id: changeId, workspace, thread, provider, model, amount, at, issuer, subject, name, withdrawn_at: withdrawnAt }: Row, pools: readonly OverridePool[]): StoredOverride => ({
+  number: number as number,
+  id: id as OverrideId,
+  changeId: changeId as string,
+  workspace: workspace as string,
+  thread: thread as string,
+  provider: provider as KnownProvider,
+  model: model as string,
+  amount: JSON.parse(amount as string) as Amount,
+  at: at as Seconds,
+  by: { issuer: issuer as string, subject: subject as string, name: name as string | null },
+  withdrawnAt: withdrawnAt as Seconds | null,
+  pools,
+});

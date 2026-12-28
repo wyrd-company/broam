@@ -340,4 +340,43 @@ suite("workspaces", () => {
     store.saveSessions("env-1", "t", "r", ["a"], START);
     assert.equal(store.hasUnknownSession("env-1", START), false);
   });
+
+  test("overrides are kept with who, which thread, how much and when, and settle what they paid on their pool", () => {
+    const store = new Store(null);
+    const by = { issuer: "https://id.example.com", subject: "sub-1", name: "Ana Lee" };
+    const first = store.addOverride({
+      changeId: "press-1", workspace: "env-1", thread: "t1", provider: "claude", model: "claude-opus-5-6", amount: 3, at: START + INTERVAL, by,
+      pools: [{ provider: "claude", account: "claude-1", window: "7d", periodStart: START, until: START + WEEK }],
+    });
+    const second = store.addOverride({
+      changeId: "press-2", workspace: "env-1", thread: "t1", provider: "claude", model: "claude-opus-5-6", amount: "no-limit", at: START + WEEK + INTERVAL, by,
+      pools: [{ provider: "claude", account: "claude-1", window: "7d", periodStart: START + WEEK, until: START + 2 * WEEK }],
+    });
+    assert.equal(first.id, "override-1");
+    assert.equal(second.id, "override-2");
+    assert.equal(second.amount, "no-limit");
+    assert.equal(store.overrides().length, 2);
+    store.keepCounted(CLAUDE, { interval: START + INTERVAL, start: START, from: START, used: 10, loans: 0, lent: new Map() }, [
+      { interval: START + INTERVAL, client: "agents/box", session: "s1", model: "claude-opus-5-6", budget: "shop", kind: "override", allowance: first.id, percent: 2.5 },
+    ]);
+    store.keepCounted(CLAUDE, { interval: START + WEEK + INTERVAL, start: START + WEEK, from: START + WEEK, used: 5, loans: 0, lent: new Map() }, [
+      { interval: START + WEEK + INTERVAL, client: "agents/box", session: "s1", model: "claude-opus-5-6", budget: "shop", kind: "override", allowance: second.id, percent: 1.5 },
+    ]);
+    const period = { start: START, end: START + WEEK, resetsAt: START + WEEK, from: START, to: START + WEEK, divided: 10, before: 0, outside: 0, workPerPercent: 1, charges: [] };
+    store.settle(CLAUDE, { period, isConfirmed: true, next: null, learned: null }, () => NOTHING);
+    assert.equal(store.override(first.id)!.pools[0]!.settledUsed, 2.5);
+    assert.equal(store.override(second.id)!.pools[0]!.settledUsed, null, "the next period's override is still open");
+    assert.equal(store.withdrawOverride(second.id, START + WEEK + 2 * INTERVAL), true);
+    assert.equal(store.withdrawOverride(second.id, START + WEEK + 3 * INTERVAL), false);
+    assert.equal(store.override(second.id)!.withdrawnAt, START + WEEK + 2 * INTERVAL);
+  });
+
+  test("threads keep the model they are set to in T3 Code", () => {
+    const store = new Store(null);
+    store.join(joining("one"), START);
+    store.saveThreads([{ workspace: "env-1", id: "t1", project: "shop", title: "One", parent: null, group: null, latestRun: null, latestRunAt: null, model: { instance: "claudeAgent", model: "claude-opus-5-6" } }]);
+    assert.deepEqual(store.thread("env-1", "t1")?.model, { instance: "claudeAgent", model: "claude-opus-5-6" });
+    store.saveThreads([{ workspace: "env-1", id: "t1", project: "shop", title: "One", parent: null, group: null, latestRun: null, latestRunAt: null }]);
+    assert.deepEqual(store.thread("env-1", "t1")?.model, { instance: "claudeAgent", model: "claude-opus-5-6" });
+  });
 });

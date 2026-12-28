@@ -44,4 +44,15 @@ suite("what is kept of turns", () => {
     assert.equal(store.holdsOf("env-1", "one", 0).some(({ id }) => id === "gone"), false);
     assert.equal(store.holdsOf("env-1", "one", 0).some(({ id }) => id === "up"), true);
   });
+
+  test("remembers which overrides a thread's agent was told about, per thread", () => {
+    const store = new TurnStore(null);
+    assert.equal(store.isOverrideTold("env-1", "one", "override-1"), false);
+    store.markOverrideTold("env-1", "one", ["override-1", "override-2"]);
+    store.markOverrideTold("env-1", "one", ["override-1"]);
+    assert.equal(store.isOverrideTold("env-1", "one", "override-1"), true);
+    assert.equal(store.isOverrideTold("env-1", "one", "override-2"), true);
+    assert.equal(store.isOverrideTold("env-1", "two", "override-1"), false);
+    assert.equal(store.isOverrideTold("env-2", "one", "override-1"), false);
+  });
 });

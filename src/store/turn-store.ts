@@ -31,6 +31,11 @@ CREATE TABLE IF NOT EXISTS asking (
   workspace TEXT NOT NULL, instance TEXT NOT NULL, at INTEGER NOT NULL, unasked INTEGER NOT NULL, since INTEGER,
   PRIMARY KEY (workspace, instance)
 ) STRICT, WITHOUT ROWID;
+-- Which overrides a thread's agent has already been told about, so that only the first run under one gets the note or message.
+CREATE TABLE IF NOT EXISTS override_told (
+  workspace TEXT NOT NULL, thread TEXT NOT NULL, override_id TEXT NOT NULL,
+  PRIMARY KEY (workspace, thread, override_id)
+) STRICT, WITHOUT ROWID;
 `;
 
 /**
@@ -149,6 +154,18 @@ export class TurnStore {
 
   asking(workspace: string): { readonly instance: string; readonly unasked: number; readonly since: Seconds | null }[] {
     return this.#db.all("SELECT instance, unasked, since FROM asking WHERE workspace = ?", workspace) as unknown as { instance: string; unasked: number; since: Seconds | null }[];
+  }
+
+  /** Whether a thread's agent has already been told about an override. */
+  isOverrideTold(workspace: string, thread: string, overrideId: string): boolean {
+    return this.#db.get("SELECT 1 FROM override_told WHERE workspace = ? AND thread = ? AND override_id = ?", workspace, thread, overrideId) !== undefined;
+  }
+
+  /** Remembers that a thread's agent was told about these overrides. */
+  markOverrideTold(workspace: string, thread: string, overrideIds: readonly string[]): void {
+    this.#db.transaction(() => {
+      for (const id of overrideIds) this.#db.run("INSERT INTO override_told VALUES (?, ?, ?) ON CONFLICT DO NOTHING", workspace, thread, id);
+    });
   }
 
   /** Forgets what was decided before a time, and the holds that were gone by then of threads of which nothing waits. */

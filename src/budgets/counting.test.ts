@@ -131,7 +131,7 @@ suite("each interval of a week is counted once", () => {
 
     // 4. An override pays 3 of Checkout's. It is no ordinary use, so the loan stays what it was.
     use((now += INTERVAL), { [checkout]: 40.5 });
-    overridden = [{ interval: now - INTERVAL, client: "box", session: checkout, model: null, budget: checkout, percent: 3 }];
+    overridden = [{ interval: now - INTERVAL, client: "box", session: checkout, model: null, budget: checkout, kind: "override", allowance: "override-1", percent: 3 }];
     stand = stands(now);
     close(stand.pools.get(POOL)!.used!, 95.25);
     close(stand.pools.get(POOL)!.reserveLeft!, 4.75);
@@ -194,7 +194,7 @@ suite("each interval of a week is counted once", () => {
   });
 
   test("what an allowance paid stays paid when the charge is less later, and moves with the charge", () => {
-    const rows = [{ interval: MONDAY, client: "box", session: "s", model: null, budget: "b", percent: 2 }] as const;
+    const rows = [{ interval: MONDAY, client: "box", session: "s", model: null, budget: "b", kind: "returning", allowance: null, percent: 2 }] as const;
     const charge = { interval: MONDAY, workspace: "box", client: "box", session: "s", model: null, work: 1, percent: 1.5 };
     assert.deepEqual(withPaid([charge, { ...charge, interval: MONDAY + INTERVAL }, { ...charge, session: "other" }], rows).map((one: Charge) => one.paid), [1.5, undefined, undefined]);
   });
@@ -302,7 +302,7 @@ suite("each interval of a week is counted once", () => {
 
 test("what was written down for the intervals of a week goes when the week is settled, and what came after it stays", () => {
   const store = new Store(null);
-  const paid = { client: null, session: "s", model: null, budget: "a", percent: 1 };
+  const paid = { client: null, session: "s", model: null, budget: "a", kind: "returning" as const, allowance: null, percent: 1 };
   for (const [interval, start] of [[MONDAY - HOUR, MONDAY - WEEK], [MONDAY, MONDAY]] as const) store.keepCounted(CLAUDE, { interval, start, from: start, used: 1, loans: 1, lent: new Map([["a", 1]]) }, [{ interval, ...paid }]);
   store.settle(CLAUDE, { isConfirmed: true, next: null, learned: null, period: { start: MONDAY - WEEK, end: MONDAY, resetsAt: MONDAY, from: MONDAY - WEEK, to: MONDAY, divided: 5, before: 0, outside: 0, workPerPercent: 1, charges: [] } }, () => ({ owner: null, "work-type": null, operator: null }));
   assert.deepEqual([store.counted(CLAUDE), store.paidBack(CLAUDE)], [[{ interval: MONDAY, start: MONDAY, from: MONDAY, used: 1, loans: 1, lent: new Map([["a", 1]]) }], [{ interval: MONDAY, ...paid }]]);

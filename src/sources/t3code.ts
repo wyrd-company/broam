@@ -36,6 +36,7 @@ const threadOf = (workspace: string, shell: Shell["threads"][number]): Thread =>
   // T3 Code knows the conversation of a run only some time after it began, so the thread is looked at again when it is over.
   latestRun: shell.latestRunId === null ? null : `${shell.latestRunId}${shell.activeRunId === null ? "" : " in progress"}`,
   latestRunAt: shell.latestRunId === null ? null : seconds(shell.latestRunRequestedAt ?? shell.updatedAt),
+  model: { instance: shell.modelSelection.instanceId, model: shell.modelSelection.model },
 });
 
 /** How long a connection that went takes to come back: 2.25 seconds at least. It is longer than a look at a thread counts, so nothing is sent because of one that was taken before it went. */
@@ -119,7 +120,7 @@ function readOf(workspace: string, projection: Projection): ThreadRead {
   const own = new Set(runs.map(({ providerThreadId }) => providerThreadId));
   const latest = present ?? last;
   return {
-    thread: { ...describedOf(workspace, thread), latestRun: null, latestRunAt: latest === null ? null : seconds(latest.requestedAt) },
+    thread: { ...describedOf(workspace, thread), latestRun: null, latestRunAt: latest === null ? null : seconds(latest.requestedAt), model: { instance: thread.modelSelection.instanceId, model: thread.modelSelection.model } },
     model: { instance: thread.modelSelection.instanceId, model: thread.modelSelection.model },
     present: present === undefined ? null : runOf(present),
     last: last === null ? null : runOf(last),

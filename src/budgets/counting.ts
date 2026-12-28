@@ -179,6 +179,6 @@ function backIn(charges: readonly Charge[], { own, last, division, pool, budgetO
     const budget = budgetOf(charge);
     const percent = charged.get(budget)! > 0 ? (pays.get(budget)! * part * ordinaryOf(charge)) / charged.get(budget)! : 0;
     const { interval, client, session, model } = charge;
-    return percent > 0 ? [{ interval, client, session, model, budget, percent }] : [];
+    return percent > 0 ? [{ interval, client, session, model, budget, kind: "returning", allowance: null, percent }] : [];
   });
 }
