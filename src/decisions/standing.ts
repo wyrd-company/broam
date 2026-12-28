@@ -111,6 +111,14 @@ export function standingOf({ measured, limitedSince, division, history, whoseOf 
 /** Whether nothing is left of a weekly pool but its reserve, or what of that is not drawn yet. */
 export const isDownToReserve = ({ used, reserveLeft: left }: Pick<PoolNow, "used" | "reserveLeft">): boolean => used !== null && left !== null && used >= 100 - left - NEARLY;
 
+/** When a week of a pool ended last, and when the next one that goes on will. */
+export function weeksOf({ measured }: Pick<Standing, "measured">): { readonly ended: Seconds | null; readonly ends: Seconds | null } {
+  const weekly = measured.pools.filter(({ limit }) => kindOf(limit) === "weekly");
+  const [ended, ends] = [weekly.map(({ endedAt }) => endedAt ?? -Infinity), weekly.map(({ state }) => state?.present?.resetsAt ?? Infinity)];
+  return { ended: finite(Math.max(...ended)), ends: finite(Math.min(...ends)) };
+}
+const finite = (time: number): Seconds | null => (Number.isFinite(time) ? time : null);
+
 interface Parts {
   readonly pools: Pick<Pools, "latest">;
   readonly budgets: Budgets;
@@ -129,7 +137,7 @@ export function pastResets<Stands extends Pick<Standing, "pools"> & Partial<Pick
   const measured = standing.measured && { ...standing.measured, pools: standing.measured.pools.map((pool): Pool => {
     const { state } = pool;
     if (state === null || state.present === null || state.present.resetsAt > now) return pool;
-    return { ...pool, previous: state.present, state: { status: "not-begun", used: 0, estimated: true, readAt: state.readAt, notDivided: 0, present: null } };
+    return { ...pool, previous: state.present, endedAt: state.present.resetsAt, state: { status: "not-begun", used: 0, estimated: true, readAt: state.readAt, notDivided: 0, present: null } };
   }) };
   const pools = new Map([...standing.pools].map(([id, pool]) => {
     if (pool.resetsAt === null || pool.resetsAt > now) return [id, pool] as const;

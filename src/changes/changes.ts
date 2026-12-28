@@ -14,18 +14,27 @@ export interface Made {
   readonly settings?: ReadonlyMap<string, unknown>;
 }
 
+/** What a change depends on, and what follows from it. */
+export interface Around {
+  /** Whether what is set fits together. */
+  readonly isSound: () => boolean;
+  /** Does what follows from new settings, as a part of the change. */
+  readonly follow: (change: string, action: string) => void;
+  /** When a week of a pool ended last, and when the next one that goes on will. */
+  readonly weeks: () => { readonly ended: Seconds | null; readonly ends: Seconds | null };
+  /** Whether a thread whose label came from a change was labelled or moved after it. */
+  readonly isChangedSince: (change: string) => boolean;
+}
+
 /** The changes that people make. Each is made once, however often it is sent, and kept with who made it and when. */
 export class Changes {
   readonly #store: Store;
-  readonly #isSound: () => boolean;
-  readonly #follow: (change: string | null, action: string) => void;
+  readonly #around: Around;
   readonly #now: () => Seconds;
 
-  /** `isSound` says whether what is set still fits together. `follow` does what follows from new settings, as a part of the change. */
-  constructor(store: Store, isSound: () => boolean, follow: (change: string | null, action: string) => void, now: () => Seconds) {
+  constructor(store: Store, around: Around, now: () => Seconds) {
     this.#store = store;
-    this.#isSound = isSound;
-    this.#follow = follow;
+    this.#around = around;
     this.#now = now;
   }
 
@@ -38,24 +47,29 @@ export class Changes {
       this.#store.forgetReplaced(at - UNDOABLE);
       const { answer = {}, settings, setsLimit = false } = work();
       const replaced = settings === undefined ? null : this.#store.changeSettings(settings, id);
-      const whole = { "undo-until": replaced === null ? null : new Date((at + UNDOABLE) * 1000).toISOString().replace(".000Z", "Z"), ...answer };
+      const until = Math.min(at + UNDOABLE, this.#around.weeks().ends ?? Infinity);
+      const whole = { "undo-until": replaced === null ? null : new Date(until * 1000).toISOString().replace(".000Z", "Z"), ...answer };
       this.#store.addChange({ id, action, at, by, setsLimit, answer: whole, replaced });
-      if (settings !== undefined) this.#follow(id, action);
+      if (settings !== undefined) this.#around.follow(id, action);
       return whole;
     });
   }
 
-  /** Puts back exactly what a change replaced. */
+  /** Puts back exactly what a change replaced. It is refused when that is not possible any more, or would alter what came after. */
   undo(id: string, undone: string, by: Person): Answer {
     return this.make(id, "change.undo", by, () => {
+      const refuse = (why: string): never => {
+        throw new Refused("cannot-undo", why);
+      };
       const change = this.#store.change(undone);
       if (change === null) throw new Refused("not-found", "Broam knows no such change.");
-      if (change.undoneBy !== null) throw new Refused("cannot-undo", "This is put back already.");
-      if (change.answer["undo-until"] === null) throw new Refused("cannot-undo", "This cannot be put back.");
-      if (change.replaced === null) throw new Refused("cannot-undo", "The ten minutes in which this can be put back are over.");
-      if (!this.#store.putBack(change, id)) throw new Refused("cannot-undo", "Something newer changed the same.");
-      if (!this.#isSound()) throw new Refused("cannot-undo", "It does not fit any more. Something newer took what it would need.");
-      this.#follow(null, "change.undo");
+      if (change.undoneBy !== null) refuse("This is put back already.");
+      if (change.answer["undo-until"] === null) refuse("This cannot be put back.");
+      if (change.replaced === null) refuse("The ten minutes in which this can be put back are over.");
+      if ((this.#around.weeks().ended ?? 0) > change.at) refuse("A week in which this was changed is over.");
+      if (this.#around.isChangedSince(undone)) refuse("A thread that this covers was labelled or moved since.");
+      if (!this.#store.putBack(change, id)) refuse("Something newer changed the same.");
+      if (!this.#around.isSound()) refuse("It does not fit any more. Something newer took what it would need.");
       return {};
     });
   }

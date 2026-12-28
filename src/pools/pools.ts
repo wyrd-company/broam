@@ -24,6 +24,8 @@ export interface Pool {
   readonly latest: Reading | null;
   /** The period before, whose paces count in the present one's first day. `null` after that. */
   readonly previous: MeasuredPeriod | null;
+  /** When its last period ended, or `null` when none has. */
+  readonly endedAt: Seconds | null;
   /** When it was read for the first time, as long as its first period lasts. `null` after that. */
   readonly firstReadAt: Seconds | null;
 }
@@ -224,7 +226,7 @@ export class Pools {
     const pools = limits.map((limit): Pool => {
       const { length } = limit;
       const id = poolId(limit);
-      if (length === null) return { id, limit, state: null, latest: this.#store.readingsOf(limit).at(-1) ?? null, previous: null, firstReadAt: null };
+      if (length === null) return { id, limit, state: null, latest: this.#store.readingsOf(limit).at(-1) ?? null, previous: null, endedAt: null, firstReadAt: null };
       const own = { ...limit, length };
       const work = (which: "all" | "kept", at: Seconds): ReturnType<typeof measure> => {
         const settled = this.#store.settledUntil(own);
@@ -236,11 +238,13 @@ export class Pools {
       if (found.ended.length > 0 && this.#settle(own, work("kept", through).ended, changes)) found = work("all", now);
       const { present } = found.state;
       const state: PoolState = present === null ? found.state : { ...found.state, present: { ...present, charges: summed(present.charges, changes) } };
-      const firstReadAt = this.#store.settledUntil(own).beginning === null ? this.#store.firstReadingAt(own) : null;
-      if (kindOf(limit) !== "weekly" || present === null || !isFirstDay(present)) return { id, limit, state, latest: null, previous: null, firstReadAt };
+      const { beginning } = this.#store.settledUntil(own);
       const last = found.ended.at(-1)?.period;
+      const endedAt = last?.end ?? beginning?.at ?? null;
+      const firstReadAt = beginning === null ? this.#store.firstReadingAt(own) : null;
+      if (kindOf(limit) !== "weekly" || present === null || !isFirstDay(present)) return { id, limit, state, latest: null, previous: null, endedAt, firstReadAt };
       const previous = last === undefined ? (this.#store.periodsOf(own, 1)[0] ?? null) : { ...last, charges: summed(last.charges, changes) };
-      return { id, limit, state, latest: null, previous, firstReadAt };
+      return { id, limit, state, latest: null, previous, endedAt, firstReadAt };
     });
 
     const models = this.#store.modelsSince(now - WEEK);

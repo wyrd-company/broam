@@ -213,7 +213,20 @@ suite("dividing the week, as a person and an agent do it", () => {
     assert.deepEqual((await broam.asked("change.undo", { "change-id": randomUUID(), undo: share })).refused, { code: "cannot-undo", message: "Something newer changed the same." });
   });
 
-  test("undoing what a budget covers leaves a thread that moved in T3 Code meanwhile where it is since then", async () => {
+  test("what a removed budget was charged goes where its share goes, and only later use to whatever covers its threads next", async () => {
+    await broam.thread("one");
+    await broam.work(MONDAY + HOUR, { one: 0.01 });
+    await broam.change("budget.add", { budget: budget("Tools", 40, { covers: [{ kind: "workspace", workspace: broam.box.id }] }) });
+    await broam.change("budget.add", { budget: budget("Storefront", 40, { covers: [shop()] }) });
+    await broam.work(MONDAY + 9 * HOUR, { one: 1 });
+    assert.deepEqual((await broam.change("budget.remove", { budget: "storefront" }))["counts-in"], { id: "unassigned", name: "Unassigned" });
+    near(used(await division())["unassigned"], 8);
+    await broam.work(MONDAY + 14 * HOUR, { one: 1 });
+    near(used(await division())["unassigned"], 8);
+    near(used(await division())["tools"], 5);
+  });
+
+  test("an undo is refused when a thread that the budget covers was labelled or moved since, and changes nothing", async () => {
     const site = { kind: "project", workspace: broam.box.id, project: "site" } as const;
     await broam.thread("one", { project: "docs" });
     await broam.thread("two", { project: "site" });
@@ -221,20 +234,47 @@ suite("dividing the week, as a person and an agent do it", () => {
     await broam.change("budget.add", { budget: budget("Tools", 40, { covers: [{ kind: "workspace", workspace: broam.box.id }] }) });
     await broam.change("budget.add", { budget: budget("Site", 40, { covers: [site] }) });
     await broam.work(MONDAY + 10 * HOUR, { one: 1 });
-    // Site covers the thread's project too now, and then the thread moves into the one that Site had already.
-    const edit = randomUUID();
-    await broam.change("budget.edit", { budget: "site", name: "Site", covers: [site, docs()] }, edit);
-    near(used(await division())["site"], 8);
-    await broam.thread("one", { project: "site" });
-    await broam.work(broam.clock.now + INTERVAL, { one: 48 });
-    await broam.change("change.undo", { undo: edit });
+    const cover = async (): Promise<string> => {
+      const edit = randomUUID();
+      await broam.change("budget.edit", { budget: "site", name: "Site", covers: [site, docs()] }, edit);
+      return edit;
+    };
+    const undo = async (id: string): Promise<string | undefined> => (await broam.asked("change.undo", { "change-id": randomUUID(), undo: id })).refused?.message;
+    const thread = { workspace: broam.box.id, thread: "one" };
+    for (const [what, act] of [
+      ["an agent", () => broam.automation("PUT", "/v1/threads/{thread}/label", { "work-type": "review" }, { thread: "one" })],
+      ["a person who moves its week", () => broam.change("thread.label", { thread, "whole-period": true })],
+      ["T3 Code", () => broam.thread("one", { project: "site" })],
+    ] as const) {
+      const edit = await cover();
+      // Another thread, and one that is new there, stand in nobody's way.
+      await broam.automation("PUT", "/v1/threads/{thread}/label", { "work-type": "building" }, { thread: "two" });
+      await broam.thread(randomUUID(), { project: "docs" });
+      assert.equal(await undo(edit), undefined, what);
+      near(used(await division())["tools"], 8);
+
+      const again = await cover();
+      await act();
+      const before = await division();
+      near(used(before)["site"], 8);
+      assert.equal(await undo(again), "A thread that this covers was labelled or moved since.", what);
+      assert.deepEqual(await division(), before, what);
+      await broam.change("budget.edit", { budget: "site", name: "Site", covers: [site] });
+    }
+  });
+
+  test("an undo is refused once a week in which the change was made is over, and is offered no longer than that", async () => {
+    await broam.thread("one");
+    await broam.work(MONDAY + HOUR, { one: 1 });
+    broam.clock.now = MONDAY + WEEK - 2 * MINUTE;
+    const add = randomUUID();
+    assert.equal((await broam.change("budget.add", { budget: budget("Storefront", 40, { covers: [shop()] }) }, add))["undo-until"], "2027-03-08T09:00:00Z");
+    broam.clock.now += 3 * MINUTE;
     for (const isRestarted of [false, true]) {
       if (isRestarted) await broam.restart();
-      const after = await division();
-      addsUp(after);
-      near(used(after)["tools"], 8);
-      near(used(after)["site"], 4);
+      assert.deepEqual((await broam.asked("change.undo", { "change-id": randomUUID(), undo: add })).refused, { code: "cannot-undo", message: "A week in which this was changed is over." });
     }
+    assert.equal((await division()).budgets[0]!.id, "storefront");
   });
 
   test("a save that changes nothing is somebody's all the same, so the one before it cannot be undone", async () => {

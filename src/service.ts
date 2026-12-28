@@ -18,7 +18,7 @@ import type { Configuration } from "./configuration/service.ts";
 import { Budgets, COVERING, isSound } from "./budgets/budgets.ts";
 import { Changes } from "./changes/changes.ts";
 import { gateOf } from "./decisions/decisions.ts";
-import { Standings } from "./decisions/standing.ts";
+import { Standings, weeksOf } from "./decisions/standing.ts";
 import type { Secret } from "./interface/configuration.generated.ts";
 import { Labels } from "./labels/labels.ts";
 import { consoleLog, onChange, type Log } from "./log.ts";
@@ -97,7 +97,12 @@ export class Service {
         budgets,
         labels,
         standings,
-        changes: new Changes(store, () => isSound(budgets.now()), (change, action) => labels.follow(change, COVERING.includes(action)), now),
+        changes: new Changes(store, {
+          isSound: () => isSound(budgets.now()),
+          follow: (change, action) => labels.follow(change, COVERING.includes(action)),
+          weeks: () => weeksOf(standings.now),
+          isChangedSince: (change) => labels.history().isChangedSince(change),
+        }, now),
         drawn: () => ({ now: now(), corrections: configuration.pools }),
         known: () => ({ workspaces: this.#workspaces.all(), projects: store.projects(), threads: store.threads(), threadGroups: store.threadGroups(), heldResets: store.heldResets(), xolotlSilentSince: store.state("xolotl-silent-since") }),
       }),

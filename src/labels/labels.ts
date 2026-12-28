@@ -102,33 +102,28 @@ export class Labels {
 interface AsOf {
   /** What a thread said and where it was, by the events before this one. */
   readonly known: number;
-  /** What covered the sources for the whole period, by the events before this one. */
+  /** What holds for the whole period, by the events before this one. No later one is known in it. */
   readonly end: number;
-  /** The events that there are at all. A first label among them counts for what was before it. */
-  readonly all: number;
 }
+const NOW: AsOf = { known: Infinity, end: Infinity };
 type Numbered<Kind extends KnownEvent["kind"]> = Extract<KnownEvent, { kind: Kind }> & { readonly number: number };
 
 /** A thread, or what a workspace used outside of any, with everything that happened to it. */
 interface Known {
   readonly said: Readonly<Record<LabelPart, Numbered<"said">[]>>;
-  readonly placed: { readonly number: number; readonly place: Place; readonly parent: Known | null; readonly coveredBy: readonly Covering[] }[];
+  readonly placed: { readonly number: number; readonly parent: Known | null; readonly sources: Sources }[];
   readonly moved: number[];
-  /** What covers it while nobody knows where it is. */
-  readonly coveredBy: readonly Covering[];
+  /** What can cover it while nobody knows where it is. */
+  readonly sources: Sources;
 }
-/** A source, with the budgets that covered it. */
-interface Covering {
-  readonly kind: Source["kind"];
-  readonly events: Numbered<"covered">[];
-}
+/** What a budget can cover a thread by, the closest first, each with the budgets that covered it. */
+type Sources = readonly (readonly [Source["kind"], Numbered<"covered">[]])[];
 
 /** What work was for in the interval in which it was done, worked out from everything that happened. */
 export class History {
   readonly #threads = new Map<string, Known>();
   readonly #sources = new Map<string, Numbered<"covered">[]>();
-  /** The interval that each event happened in, and its time. A clock that was set back does not put one before another. */
-  readonly #intervals: Seconds[] = [];
+  /** When each event happened. A clock that was set back does not put one before another. */
   readonly #times: Seconds[] = [];
   // What was worked out already.
   readonly #free = new Map<Numbered<"said">, boolean>();
@@ -136,34 +131,37 @@ export class History {
 
   constructor(events: readonly (KnownEvent & { readonly at: Seconds })[]) {
     for (const [number, event] of events.entries()) {
-      const time = Math.max(event.at, this.#times.at(-1) ?? 0);
-      this.#times.push(time);
-      this.#intervals.push(intervalAt(time));
+      this.#times.push(Math.max(event.at, this.#times.at(-1) ?? 0));
       if (event.kind === "covered") this.#source(event.source).push({ ...event, number });
       else {
         const { workspace } = event;
         const thread = this.#thread(workspace, event.thread);
         if (event.kind === "said") thread.said[event.part].push({ ...event, number });
         else if (event.kind === "moved") thread.moved.push(number);
-        else thread.placed.push({ number, place: event.place, parent: event.place.parent === null ? null : this.#thread(workspace, event.place.parent), coveredBy: this.#coverings(workspace, event.place) });
+        else thread.placed.push({ number, parent: event.place.parent === null ? null : this.#thread(workspace, event.place.parent), sources: this.#sourcesOf(workspace, event.place) });
       }
     }
   }
 
   #source = (key: string): Numbered<"covered">[] => this.#sources.getOrInsertComputed(key, () => []);
-  #coverings = (workspace: string, place?: Place): Covering[] => sourcesOf(workspace, place).map((source) => ({ kind: source.kind, events: this.#source(sourceKey(source)) }));
+  #sourcesOf(workspace: string, place?: Place): Sources {
+    const sources: Source[] = [{ kind: "workspace", workspace }];
+    if (place !== undefined) sources.unshift({ kind: "project", workspace, project: place.project });
+    if (place !== undefined && place.group !== null) sources.unshift({ kind: "thread-group", "thread-group": place.group });
+    return sources.map((source) => [source.kind, this.#source(sourceKey(source))]);
+  }
   #thread(workspace: string, thread: string): Known {
-    return this.#threads.getOrInsertComputed(at(workspace, thread), () => ({ said: { owner: [], "work-type": [], operator: [] }, placed: [], moved: [], coveredBy: this.#coverings(workspace) }));
+    return this.#threads.getOrInsertComputed(at(workspace, thread), () => ({ said: { owner: [], "work-type": [], operator: [] }, placed: [], moved: [], sources: this.#sourcesOf(workspace) }));
   }
   #worker = ({ workspace, thread }: Worker): Known => this.#thread(workspace ?? "", thread ?? OUTSIDE);
 
   present(worker: Worker): Label {
-    const now = { known: Infinity, end: Infinity, all: Infinity };
     const thread = this.#worker(worker);
-    return { owner: saidBy(thread, "owner", now, this.#isFirst) ?? coverOf(thread, now) ?? NOTHING, "work-type": saidBy(thread, "work-type", now, this.#isFirst) ?? NOTHING, operator: saidBy(thread, "operator", now, this.#isFirst) ?? NOTHING };
+    const said = (part: LabelPart): Said | null => saidBy(thread, part, NOW, this.#isFirst);
+    return { owner: said("owner") ?? coverOf(thread, NOW) ?? NOTHING, "work-type": said("work-type") ?? NOTHING, operator: said("operator") ?? NOTHING };
   }
 
-  /** What work was for. `end` is when the pool's period ended, so that it keeps what covered the work then. With `null`, what budgets cover now counts. */
+  /** What work was for. `end` is when the pool's period ended, and nothing that happened after it counts. With `null`, what budgets cover now does. */
   at(worker: Worker, interval: Seconds, end: Seconds | null): Purpose {
     // What it was for changes only where something happened, so each stretch between two of these is worked out once.
     const { from, purposes } = this.#stretches.getOrInsertComputed(`${at(worker.workspace ?? "", worker.thread ?? OUTSIDE)}\n${end}`, () => ({ from: [-Infinity, ...this.#intervalsOf(eventsOf(this.#worker(worker)))], purposes: [] }));
@@ -173,25 +171,29 @@ export class History {
 
   /** When a worker can have begun to be for something else. What is added up between two of these stays as true as its parts, also when a change of a person is undone. */
   changes(worker: Worker): Seconds[] {
-    return this.#intervalsOf(eventsOf(this.#worker(worker)).filter(({ number, event, thread }) => {
-      // What covers a source counts for a whole period, or from now on. A thread was always where it was first seen.
-      if (event === undefined) return thread.placed[0]!.number !== number;
-      if (event.kind === "covered") return !event.isWhole;
-      const first = firstOf(thread, event.part);
-      return first !== undefined && number >= first.number && !(number === first.number && this.#isFirst(thread, first));
-    }));
+    // What a person has a budget cover counts for a whole period. A thread was always where it was first seen.
+    return this.#intervalsOf(eventsOf(this.#worker(worker)).filter(({ covered, isFirstSeen }) => (covered === undefined ? !isFirstSeen : !covered.isWhole)));
+  }
+
+  /** Whether a thread that a change of a person covers, or covers no more, was labelled or moved after it. */
+  isChangedSince(change: string): boolean {
+    return [...this.#threads.values()].some((thread) => {
+      const events = eventsOf(thread);
+      const since = events.find(({ covered }) => covered?.change === change)?.number;
+      return since !== undefined && events.some(({ number, covered, isFirstSeen }) => number > since && covered === undefined && !isFirstSeen);
+    });
   }
 
   /** The intervals from which some events count, in their order. */
   #intervalsOf(events: readonly { readonly number: number }[]): Seconds[] {
-    return [...new Set(events.map(({ number }) => this.#intervals[number]!))].sort((one, other) => one - other);
+    return [...new Set(events.map(({ number }) => intervalAt(this.#times[number]!)))].sort((one, other) => one - other);
   }
 
-  #purposeAt(thread: Known, interval: Seconds, end: Seconds | null): Purpose {
-    const before = countBy(this.#intervals, (one) => one <= interval);
-    const asOf = { known: before, end: end === null ? Infinity : countBy(this.#times, (time) => time < end), all: Infinity };
+  #purposeAt(thread: Known, interval: Seconds, periodEnd: Seconds | null): Purpose {
+    const end = periodEnd === null ? Infinity : countBy(this.#times, (time) => time < periodEnd);
+    const asOf = { known: Math.min(end, countBy(this.#times, (time) => intervalAt(time) <= interval)), end };
     // A period that a person moved is judged by what was known then, until something newer happened.
-    const moved = { ...asOf, known: Math.max(before, thread.moved.findLast((number) => number < asOf.end) ?? 0) };
+    const moved = { known: Math.max(asOf.known, thread.moved.findLast((number) => number < end) ?? 0), end };
     return {
       owner: (saidBy(thread, "owner", moved, this.#isFirst) ?? coverOf(thread, moved))?.value ?? null,
       "work-type": saidBy(thread, "work-type", moved, this.#isFirst)?.value ?? null,
@@ -203,15 +205,12 @@ export class History {
   #isFirst = (thread: Known, first: Numbered<"said">): boolean =>
     this.#free.getOrInsertComputed(first, () =>
       eventsOf(thread).filter(({ number }) => number < first.number).every(({ number }) => {
-        const then = { known: number + 1, end: number + 1, all: number + 1 };
+        const then = { known: number + 1, end: number + 1 };
         return saidBy(thread, first.part, then, this.#isFirst) === null && (first.part !== "owner" || coverOf(thread, then) === null);
       }),
     );
 }
 
-const NOBODY: readonly Known[] = [];
-/** The first time that something was said of a part of a thread's label. Taking away what was not there says nothing. */
-const firstOf = ({ said }: Known, part: LabelPart): Numbered<"said"> | undefined => said[part].find(({ value }) => value !== null);
 /** Where a thread was. It was always where it was first seen. */
 const placeAt = ({ placed }: Known, { known }: AsOf): Known["placed"][number] | undefined => placed.findLast(({ number }) => number < known) ?? placed[0];
 /** T3 Code's record of who started whom has no end in a loop. */
@@ -221,9 +220,10 @@ function parentAt(thread: Known, asOf: AsOf, below: readonly Known[]): Known | n
 }
 
 /** What a thread said of a part of its label, or else the thread that started it. */
-function saidBy(thread: Known, part: LabelPart, asOf: AsOf, isFirst: (thread: Known, first: Numbered<"said">) => boolean, below = NOBODY): Said | null {
-  const first = firstOf(thread, part);
-  if (first !== undefined && first.number < asOf.all) {
+function saidBy(thread: Known, part: LabelPart, asOf: AsOf, isFirst: (thread: Known, first: Numbered<"said">) => boolean, below: readonly Known[] = []): Said | null {
+  // Taking away what was not there says nothing.
+  const first = thread.said[part].find(({ value }) => value !== null);
+  if (first !== undefined && first.number < asOf.end) {
     const isKnown = first.number < asOf.known;
     const { value } = isKnown ? thread.said[part].findLast(({ number }) => number < asOf.known)! : first;
     if (value !== null && (isKnown || isFirst(thread, first))) return { value, from: "thread" };
@@ -234,36 +234,31 @@ function saidBy(thread: Known, part: LabelPart, asOf: AsOf, isFirst: (thread: Kn
 }
 
 /** The budget that covers a thread: that of the thread that started it, or else of its group, its project or its workspace. */
-function coverOf(thread: Known, asOf: AsOf, below = NOBODY): Said | null {
+function coverOf(thread: Known, asOf: AsOf, below: readonly Known[] = []): Said | null {
   const parent = parentAt(thread, asOf, below);
   const inherited = parent === null ? null : coverOf(parent, asOf, [...below, thread]);
   if (inherited !== null) return { value: inherited.value, from: "parent-thread" };
-  for (const { kind, events } of (placeAt(thread, asOf) ?? thread).coveredBy) {
+  for (const [kind, events] of (placeAt(thread, asOf) ?? thread).sources) {
     const budget = events.findLast(({ number, isWhole }) => number < asOf.end && (isWhole || number < asOf.known))?.budget ?? null;
     if (budget !== null) return { value: budget, from: kind };
   }
   return null;
 }
 
-/** Everything that can change what a thread is for: what it and those who started it said, where they were, and what covered that. Where one was has no `event`. */
-function eventsOf(thread: Known, seen = new Set<Known>()): { readonly number: number; readonly thread: Known; readonly event?: Numbered<"said"> | Numbered<"covered"> }[] {
+/** Everything that can change what a thread is for: what it and those who started it said, where they were, which weeks were moved, and what covered them. */
+function eventsOf(thread: Known, seen = new Set<Known>()): { readonly number: number; readonly covered?: Numbered<"covered">; readonly isFirstSeen?: boolean }[] {
   if (seen.has(thread)) return [];
   seen.add(thread);
-  const found: ReturnType<typeof eventsOf> = [];
-  for (const part of LABEL_PARTS) for (const event of thread.said[part]) found.push({ number: event.number, thread, event });
-  for (const { number } of thread.placed) found.push({ number, thread });
-  const coverings = new Set([thread, ...thread.placed].flatMap(({ coveredBy }) => coveredBy.map(({ events }) => events)));
-  for (const events of coverings) for (const event of events) found.push({ number: event.number, thread, event });
-  for (const parent of new Set(thread.placed.map((one) => one.parent))) if (parent !== null) found.push(...eventsOf(parent, seen));
-  return found;
+  const { said, placed, moved } = thread;
+  const sources = new Set([thread, ...placed].flatMap(({ sources: own }) => own.map(([, events]) => events)));
+  return [
+    ...LABEL_PARTS.flatMap((part) => said[part]).map(({ number }) => ({ number })),
+    ...placed.map(({ number }, index) => ({ number, isFirstSeen: index === 0 })),
+    ...moved.map((number) => ({ number })),
+    ...[...sources].flat().map((covered) => ({ number: covered.number, covered })),
+    ...[...new Set(placed.map(({ parent }) => parent))].flatMap((parent) => (parent === null ? [] : eventsOf(parent, seen))),
+  ];
 }
-
-/** What a budget can cover a thread by, the closest first. */
-const sourcesOf = (workspace: string, place: Place | undefined): Source[] => [
-  ...(place?.group == null ? [] : [{ kind: "thread-group", "thread-group": place.group } as const]),
-  ...(place === undefined ? [] : [{ kind: "project", workspace, project: place.project } as const]),
-  { kind: "workspace", workspace },
-];
 
 /** How many of some numbers, which only grow, are so. */
 function countBy(numbers: readonly number[], isSo: (one: number) => boolean): number {

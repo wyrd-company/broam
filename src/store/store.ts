@@ -193,8 +193,8 @@ export type LabelEvent =
   | { readonly kind: "covered"; readonly source: string; readonly budget: string | null; readonly isWhole: boolean; readonly change: string | null }
   | { readonly kind: "moved"; readonly workspace: string; readonly thread: string; readonly by: Speaker };
 type Without<Event, Key extends string> = Event extends unknown ? Omit<Event, Key> : never;
-/** An event as far as it says what something was for, without who made it. */
-export type KnownEvent = Without<LabelEvent, "by" | "change">;
+/** An event as far as it says what something was for, without who said it. */
+export type KnownEvent = Without<LabelEvent, "by">;
 
 /** An account that Broam measures, and since when. */
 export interface Account {
@@ -723,9 +723,9 @@ export class Store {
 
   /** Everything that says what threads are for, in the order in which it happened, or only some kinds of it. */
   labelEvents<Kind extends KnownEvent["kind"]>(...kinds: readonly Kind[]): (Extract<KnownEvent, { kind: Kind }> & { readonly at: Seconds })[] {
-    return this.#prepared("SELECT at, kind, workspace, thread, part, value, whole FROM label_event WHERE ?1 = '[]' OR kind IN (SELECT value FROM json_each(?1)) ORDER BY number").all(JSON.stringify(kinds)).map((row) => {
-      const { at, kind, workspace, thread, part, value, whole } = row;
-      if (kind === "covered") return { at, kind, source: part, budget: value, isWhole: whole === 1 };
+    return this.#prepared("SELECT at, kind, workspace, thread, part, value, whole, change FROM label_event WHERE ?1 = '[]' OR kind IN (SELECT value FROM json_each(?1)) ORDER BY number").all(JSON.stringify(kinds)).map((row) => {
+      const { at, kind, workspace, thread, part, value, whole, change } = row;
+      if (kind === "covered") return { at, kind, source: part, budget: value, isWhole: whole === 1, change };
       if (kind === "placed") return { at, kind, workspace, thread, place: JSON.parse(value as string) as Place };
       return { at, kind, workspace, thread, part, value };
     }) as unknown as ReturnType<typeof this.labelEvents<Kind>>;

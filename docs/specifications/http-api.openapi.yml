@@ -428,7 +428,7 @@ paths:
 
         A member that is left out stays as it is. `null` takes away what the thread itself has, and the thread that started it, its thread group, its T3 Code project or its workspace gives it again. `unassigned` as the owner sets that the thread belongs to none. Broam keeps a label for a thread that it has not seen yet.
 
-        A label counts from the interval in progress on. The first label of a thread that no budget covered counts for everything the thread has used. Only a person can move what was used before.
+        A label counts from the interval in progress on. The first label of a thread that no budget covered counts for everything the thread has used in the present weeks. Only a person can move what was used before.
       parameters:
         - name: thread
           in: path
@@ -712,7 +712,7 @@ paths:
 
         An action either reads or changes, and each change has a `change-id`, which the plugin makes once for each press, such as a UUID. Broam keeps it with the change, the person and the time. **The same `change-id` again gets the first answer and changes nothing,** also when something newer was changed since. So a plugin that got no answer sends the same call again. A refused change is not kept, and is decided again when it comes again.
 
-        **Undo.** For ten minutes, `change.undo` puts back what a change replaced. It covers shares, budgets, lending, ready work, promotions and workspaces, and none of the other changes. The answer to each change says until when.
+        **Undo.** For ten minutes, `change.undo` puts back what a change replaced. It covers shares, budgets, lending, ready work, promotions and workspaces, and none of the other changes. The answer to each change says until when, which is never after the end of a week in which it was made. Broam also refuses when it could not put it back exactly.
 
         ## Actions
 
@@ -1870,7 +1870,7 @@ components:
             | `not-held` | There is no held run to go on with |
             | `no-room` | Something blocks the thread on the other provider too, by now |
             | `no-price` | The thread has no requests yet, so an answer could not be turned into a percentage |
-            | `cannot-undo` | The time is over, something newer changed the same thing or took what it would need, or it is a kind of change that cannot be put back |
+            | `cannot-undo` | The time or a week in which it was made is over, something newer changed the same thing or took what it would need, a thread that it covers was labelled or moved since, or it is a kind of change that cannot be put back |
         message:
           type: string
           description: The same in words for a person.

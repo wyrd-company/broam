@@ -3,7 +3,7 @@ import { beforeEach, suite, test } from "node:test";
 
 import { MONDAY } from "../../tests/told.ts";
 import { Refused } from "../budgets/budgets.ts";
-import { MINUTE, type Seconds } from "../pools/types.ts";
+import { DAY, MINUTE, type Seconds } from "../pools/types.ts";
 import { Store, type Person } from "../store/store.ts";
 import { Changes } from "./changes.ts";
 
@@ -14,12 +14,16 @@ suite("the changes that people make", () => {
   let store: Store;
   let now: Seconds;
   let isSound: boolean;
+  let weeks: { ended: Seconds | null; ends: Seconds | null };
+  let changedSince: string | null;
   let changes: Changes;
   beforeEach(() => {
     store = new Store(null);
     now = MONDAY;
     isSound = true;
-    changes = new Changes(store, () => isSound, () => undefined, () => now);
+    weeks = { ended: MONDAY - DAY, ends: MONDAY + DAY };
+    changedSince = null;
+    changes = new Changes(store, { isSound: () => isSound, follow: () => undefined, weeks: () => weeks, isChangedSince: (change) => change === changedSince }, () => now);
   });
   const set = (id: string, settings: Record<string, unknown>): unknown => changes.make(id, "shares.save", ANA, () => ({ settings: new Map(Object.entries(settings)) }));
   const settings = (): unknown => Object.fromEntries(store.settings());
@@ -94,5 +98,24 @@ suite("the changes that people make", () => {
     set("two", { a: 2 });
     now += 10 * MINUTE;
     assert.equal(refusal("two"), "it was put back");
+  });
+
+  test("undo is refused once a week in which the change was made is over, and the change says so when it is made", () => {
+    weeks = { ended: null, ends: MONDAY + 2 * MINUTE };
+    assert.deepEqual(set("one", { a: 1 }), { "undo-until": "2027-03-01T09:02:00Z" });
+    now += 2 * MINUTE;
+    weeks = { ended: now, ends: MONDAY + DAY };
+    assert.deepEqual(refusal("one"), ["cannot-undo", "A week in which this was changed is over."]);
+    assert.deepEqual(settings(), { a: 1 });
+    // One that is made as the week begins is the new week's.
+    assert.deepEqual(set("two", { a: 2 }), { "undo-until": "2027-03-01T09:12:00Z" });
+    assert.equal(refusal("two"), "it was put back");
+  });
+
+  test("undo is refused when a thread that the change covers was labelled or moved since", () => {
+    set("one", { a: 1 });
+    changedSince = "one";
+    assert.deepEqual(refusal("one"), ["cannot-undo", "A thread that this covers was labelled or moved since."]);
+    assert.deepEqual([settings(), store.change("one")!.undoneBy], [{ a: 1 }, null]);
   });
 });

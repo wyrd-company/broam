@@ -60,7 +60,7 @@ aggregates:
         description: A cap was set, changed or removed, by whom and when.
   - name: Thread Label
     description: >-
-      A thread's owner, work type and operator. Each comes from the first of these that sets it, namely the thread, the thread that started it, its thread group, its T3 Code project and its workspace. What a budget covers holds for each pool's present period from its start. A label that a thread gets for itself applies to the intervals that end after it. When nothing labelled or covered the thread before, it applies to everything the thread has used.
+      A thread's owner, work type and operator. Each comes from the first of these that sets it, namely the thread, the thread that started it, its thread group, its T3 Code project and its workspace. What a budget covers holds for each pool's present period from its start. A label that a thread gets for itself applies to the intervals that end after it. When nothing labelled or covered the thread before, it applies to everything the thread has used in the periods that are not over.
     commands:
       - name: Label Thread
         description: Sets the owner, work type or operator of one thread.

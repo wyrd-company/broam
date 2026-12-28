@@ -464,7 +464,7 @@ export interface Refusal {
    * | `not-held` | There is no held run to go on with |
    * | `no-room` | Something blocks the thread on the other provider too, by now |
    * | `no-price` | The thread has no requests yet, so an answer could not be turned into a percentage |
-   * | `cannot-undo` | The time is over, something newer changed the same thing or took what it would need, or it is a kind of change that cannot be put back |
+   * | `cannot-undo` | The time or a week in which it was made is over, something newer changed the same thing or took what it would need, a thread that it covers was labelled or moved since, or it is a kind of change that cannot be put back |
    */
   readonly code: "unknown-kiroshi" | "cannot-check" | "other-caller" | "not-a-person" | "wrong-time" | "invalid-call" | "share-too-large" | "share-too-small" | "budget-exists" | "not-found" | "provider-limit" | "no-weekly-pool" | "not-held" | "no-room" | "no-price" | "cannot-undo" | (string & {});
   /** The same in words for a person. */
