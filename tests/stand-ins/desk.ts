@@ -18,8 +18,8 @@ const MODELS = { "claude-code": { instance: "claudeAgent", model: "claude-opus-5
 export interface Script {
   /** How long the provider takes for each of its requests, in milliseconds. */
   readonly requests?: readonly number[];
-  /** How long a tool runs between two of them. */
-  readonly tool?: number;
+  /** How long a tool runs between two of them, or what it waits for. */
+  readonly tool?: number | Promise<void>;
   /** How long the request takes with which T3 Code asks for a suggestion once the turn is over. */
   readonly suggests?: number;
   /** Whether it begins with a compaction, before its hook. */
@@ -316,7 +316,7 @@ export class Desk {
       run.hasWorked = true;
       this.#show(thread.id);
       if (fails) return this.#end(thread, run, { class: "provider_error", message: PROVIDER_FAILED, resetsAt: null });
-      await sleep(tool);
+      await (typeof tool === "number" ? sleep(tool) : tool);
     }
     await this.#hook("end", thread, run.id, 0);
     if (suggests > 0) {
@@ -328,7 +328,7 @@ export class Desk {
     this.#end(thread, run);
   }
 
-  async #antigravity(thread: Thread, run: Mutable<StandInRun>, requests: readonly number[], tool: number, isLimited: () => boolean): Promise<void> {
+  async #antigravity(thread: Thread, run: Mutable<StandInRun>, requests: readonly number[], tool: number | Promise<void>, isLimited: () => boolean): Promise<void> {
     if (run.continues !== undefined) return this.#end(thread, run, { class: "validation_error", message: "This provider cannot resume without a new message", resetsAt: null });
     for (;;) {
       const answer = await this.#hook("begin", thread, run.id, 0);
@@ -346,7 +346,7 @@ export class Desk {
       run.hasWorked = true;
       this.#show(thread.id);
       await this.#hook("end", thread, run.id, index);
-      await sleep(tool);
+      await (typeof tool === "number" ? sleep(tool) : tool);
     }
     this.#end(thread, run);
   }

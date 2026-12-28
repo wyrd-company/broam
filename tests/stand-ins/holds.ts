@@ -44,6 +44,8 @@ export class HoldsStandIn {
   answersAfter = 0;
   /** The same two for one set. */
   takes: () => readonly [number, number] = () => [this.delay, this.answersAfter];
+  /** What has to happen before it looks at a set. */
+  after: () => Promise<unknown> = async () => undefined;
   /** How far its clock is behind. */
   behind = 0;
   /** What each set held, by the session. */
@@ -79,6 +81,7 @@ export class HoldsStandIn {
     const [before, later] = this.takes();
     const sender = this.#sender;
     if (before > 0) await sleep(before);
+    await this.after();
     if (sender !== this.#sender) return void response.destroy();
     const { holds } = body as { readonly holds: readonly Hold[] };
     const send = (status: number, answer: unknown): void => void response.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(answer));

@@ -61,12 +61,13 @@ suite("when Broam cannot tell, a turn goes ahead", { concurrency: 6 }, () => {
     const { holds } = broam.serving.xolotl;
     await broam.close();
     desk.open("late", "claude-code");
-    // The hook has a second left. The gateway answers after that, by a clock that is behind.
-    [desk.startsFor, holds.delay, holds.behind] = [1000, 1500, 5000];
-    const run = desk.send("late", { requests: [20, 20], tool: 2500 });
-    await until(() => holds.held.length > 0);
-    assert.equal(desk.run("late", run).hasWorked, true, "its first request was through by then");
-    [desk.startsFor, holds.delay] = [0, 0];
+    // The gateway looks at the hold only once the hook went and the turn's first request is through, by a clock that is behind. What takes it off waits until it was seen here.
+    let isSeen = false;
+    holds.behind = 60_000;
+    holds.after = () => until(() => desk.run("late", run).hasWorked === true && (isSeen || holds.held.length === 0), 12_000);
+    const run = desk.send("late", { requests: [20, 20], tool: until(() => isSeen && holds.held.length === 0, 20_000) });
+    await until(() => holds.held.length > 0, 12_000);
+    isSeen = true;
     assert.equal((await desk.over("late", run)).status, "completed");
     assert.deepEqual(holds.held, []);
     assert.deepEqual(await broam.heldNames(), []);
