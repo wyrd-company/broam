@@ -58,6 +58,8 @@ export class Desk {
   startsFor = 0;
   /** Whether the coding agents start the real hook command. It takes long to start, so most tests call what is in it. */
   startsCommand = false;
+  /** Whether such a command took too long to start, so that its turn went ahead. */
+  isTooBusy = false;
   readonly #box: T3CodeStandIn;
   readonly #hookAt: { readonly home: string; readonly broam: string; readonly token: string };
   readonly #gateway: string;
@@ -248,10 +250,12 @@ export class Desk {
     return answer;
   }
 
-  #command(moment: Moment, agent: Agent, input: object, environment: Record<string, string>): Promise<string> {
-    const child = spawn(process.execPath, [HOOK, moment, agent], { env: { PATH: process.env["PATH"], HOME: this.#hookAt.home, ...environment }, stdio: ["pipe", "pipe", "ignore"] });
+  async #command(moment: Moment, agent: Agent, input: object, environment: Record<string, string>): Promise<string> {
+    const child = spawn(process.execPath, [HOOK, moment, agent], { env: { PATH: process.env["PATH"], HOME: this.#hookAt.home, ...environment }, stdio: ["pipe", "pipe", "pipe"] });
     child.stdin.end(JSON.stringify(input));
-    return read(child.stdout);
+    const [output, said] = await Promise.all([read(child.stdout), read(child.stderr)]);
+    if (/did not answer in time/u.test(said)) this.isTooBusy = true;
+    return output;
   }
 
   async #call(moment: Moment, agent: Agent, input: object, environment: Record<string, string>): Promise<string> {

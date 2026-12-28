@@ -10,8 +10,7 @@ const REASON = { "claude-code": "Storefront has no share of Claude's week", code
 
 suite("a thread whose budget is used", { concurrency: 6 }, () => {
   for (const agent of AGENTS) {
-    test(`is held from its first message in ${agent}, and goes on by itself, with the queue behind it`, Holding.with(async (broam, desk) => {
-      desk.startsCommand = true;
+    test(`is held from its first message in ${agent}, and goes on by itself, with the queue behind it`, Holding.withCommand(async (broam, desk) => {
       await broam.close();
       desk.open("new", agent);
       const first = desk.send("new");
