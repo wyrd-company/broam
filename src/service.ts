@@ -18,7 +18,7 @@ import type { Configuration } from "./configuration/service.ts";
 import { Budgets, COVERING, isSound } from "./budgets/budgets.ts";
 import { Changes } from "./changes/changes.ts";
 import { gateOf } from "./decisions/decisions.ts";
-import { Standings, weeksOf } from "./decisions/standing.ts";
+import { nextReset, Standings } from "./decisions/standing.ts";
 import type { Secret } from "./interface/configuration.generated.ts";
 import { Labels } from "./labels/labels.ts";
 import { consoleLog, onChange, type Log } from "./log.ts";
@@ -28,7 +28,7 @@ import { poolId, type Seconds } from "./pools/types.ts";
 import { Xolotl, XolotlError, type AccountNow } from "./sources/xolotl.ts";
 import { OtherVersionError, Store } from "./store/store.ts";
 import { VERSION } from "./version.ts";
-import { whose } from "./workspaces/whose.ts";
+import { purposesOf, whose } from "./workspaces/whose.ts";
 import { Workspaces } from "./workspaces/workspaces.ts";
 
 /** How often Broam asks for what is new, and how soon again after a failure. */
@@ -70,10 +70,7 @@ export class Service {
     const budgets = new Budgets(store);
     const labels = new Labels(store, () => budgets.now().covers, now);
     this.#labels = labels;
-    const pools = new Pools(store, this.#xolotl, configuration.pools, () => {
-      const [history, whoseOf] = [labels.history(), whose(store)];
-      return (charge) => history.changes(whoseOf(charge));
-    }, now);
+    const pools = new Pools(store, this.#xolotl, configuration.pools, purposesOf(store, labels), now);
     this.#pools = pools;
     this.#standings = new Standings({ pools, budgets, labels, whoseOf: () => whose(store), clock: now });
     this.#workspaces = new Workspaces(store, this.#xolotl, { takeLimits: (workspace, there) => pools.takeLimits(workspace, there), follow: () => labels.follow(), isLimited: () => budgets.limitedSince() !== null }, log, now);
@@ -100,7 +97,7 @@ export class Service {
         changes: new Changes(store, {
           isSound: () => isSound(budgets.now()),
           follow: (change, action) => labels.follow(change, COVERING.includes(action)),
-          weeks: () => weeksOf(standings.now),
+          nextReset: () => nextReset(standings.now),
           isChangedSince: (change) => labels.history().isChangedSince(change),
         }, now),
         drawn: () => ({ now: now(), corrections: configuration.pools }),

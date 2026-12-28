@@ -6,8 +6,8 @@ import { test } from "node:test";
 
 import { asXolotl, close, running, total, type Running } from "../../tests/running.ts";
 import { MONDAY, told, used, type Told } from "../../tests/told.ts";
-import { Store } from "../store/store.ts";
-import type { Charge, MeasuredPeriod } from "./measure.ts";
+import { Store, type SettledPeriod } from "../store/store.ts";
+import type { Charge } from "./measure.ts";
 import { DAY, HOUR, INTERVAL, MINUTE, WEEK, type Limit, type Reading, type Seconds, type Usage } from "./types.ts";
 
 const END = MONDAY + 9 * DAY;
@@ -62,9 +62,7 @@ interface Joined {
 const addsUp = ({ pools }: Running): void => {
   for (const { state } of pools.latest.pools) if (state?.present) close(total(state.present) + state.notDivided, state.used ?? 0);
 };
-const settled = ({ store }: Running): MeasuredPeriod[][] => LIMITS.map((limit) => store.periodsOf(limit).toReversed());
-/** What is settled, without whose the keys were, which can be filled in later. */
-const figures = (broam: Running): unknown[][] => settled(broam).map((periods) => periods.map((period) => ({ ...period, charges: [], charged: period.charges.length })));
+const settled = ({ store }: Running): SettledPeriod[][] => LIMITS.map((limit) => store.periodsOf(limit).toReversed());
 
 for (const seed of [1, 2, 3, 4]) {
   test(`random days with changing accounts, keys and prices leave nothing out and mix nothing, however Broam is stopped ${seed}`, async () => {
@@ -88,7 +86,7 @@ for (const seed of [1, 2, 3, 4]) {
     try {
       let broken = running(source, () => now, new Store(folder));
       let interruptions = 0;
-      let known = figures(steady);
+      let known = settled(steady);
       while (now < END) {
         now = Math.min(END, now + 3 * HOUR + Math.floor(random() * 4 * HOUR));
         while (waiting[0] !== undefined && waiting[0].at <= now) {
@@ -103,7 +101,7 @@ for (const seed of [1, 2, 3, 4]) {
         addsUp(steady);
         const chance = random();
         if (chance < 0.3) {
-          const is = figures(steady);
+          const is = settled(steady);
           assert.deepEqual(is.map((periods, index) => periods.slice(0, known[index]!.length)), known, "a period that is settled stays as it is");
           known = is;
           continue;
@@ -164,12 +162,18 @@ function check({ store, pools }: Running, stories: ReadonlyMap<Limit, Told & { r
     const all = [...store.periodsOf(limit).toReversed(), ...(open ? [open] : [])];
     const stints = measured.filter(({ account }) => account === limit.account);
     const expected = new Map<string, number>();
+    /** Whose something is. What was settled before anybody had the key stays nobody's. */
+    const whose = (client: string | null, start: Seconds): string | null => {
+      const end = all.find((period) => period.end === null || start < period.end)?.end ?? Infinity;
+      const owner = ownerOf(client, start);
+      return history.some((one) => one.client === client && one.workspace === owner && one.since < end && one.until > start) ? owner : null;
+    };
     for (const [index, { since, until }] of stints.entries()) {
       // It is measured from the first reading that there is of it, but never again where it was measured before.
       const from = Math.max((story.readings.findLast(({ at }) => at <= since) ?? story.readings.find(({ at }) => at > since))!.at, stints[index - 1]?.until ?? 0);
       for (const { start, usage } of story.intervals) {
         if (start < from || start + INTERVAL > until) continue;
-        for (const { client, session, price } of usage) if (!session!.endsWith("new")) add(expected, [ownerOf(client, start), client, session], price);
+        for (const { client, session, price } of usage) if (!session!.endsWith("new")) add(expected, [whose(client, start), client, session], price);
       }
     }
     const found = new Map<string, number>();

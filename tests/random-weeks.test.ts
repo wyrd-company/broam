@@ -2,20 +2,17 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import { divisionView } from "../src/api/division.ts";
-import { Budgets, COVERING, isSound, Refused, withEditedBudget, withNewBudget, withoutOne, withShares, type Budgeting, type There } from "../src/budgets/budgets.ts";
+import { isSound, Refused, withEditedBudget, withNewBudget, withoutOne, withShares, type Budgeting, type There } from "../src/budgets/budgets.ts";
 import { boundsOf, budgetFor, shareOf, UNASSIGNED } from "../src/budgets/division.ts";
-import { Changes } from "../src/changes/changes.ts";
 import { gateOf } from "../src/decisions/decisions.ts";
-import { Standings, weeksOf } from "../src/decisions/standing.ts";
 import type { ShareTarget, Source } from "../src/interface/http-api.generated.ts";
-import { Labels, sourceKey } from "../src/labels/labels.ts";
+import { sourceKey } from "../src/labels/labels.ts";
 import { measure, type Charge } from "../src/pools/measure.ts";
-import { Pools } from "../src/pools/pools.ts";
 import { DAY, HOUR, INTERVAL, MINUTE, poolId, WEEK, type Limit, type Seconds, type Usage } from "../src/pools/types.ts";
 import { Store, type Person } from "../src/store/store.ts";
-import { whose } from "../src/workspaces/whose.ts";
 import { asXolotl, close } from "./running.ts";
 import { MONDAY, told, used, type Told } from "./told.ts";
+import { wired } from "./wired.ts";
 
 const END = MONDAY + 11 * DAY;
 const LIMITS = [{ provider: "claude", account: "claude-1", window: "7d", length: WEEK }, { provider: "claude", account: "claude-1", window: "7d-fable", length: WEEK }] as const;
@@ -153,15 +150,7 @@ for (const seed of [8, 13]) {
     const oneOf = <Item>(items: readonly Item[]): Item => items[Math.floor(random() * items.length)]!;
     let now = MONDAY + 3 * HOUR;
     const store = new Store(null);
-    const budgets = new Budgets(store);
-    const labels = new Labels(store, () => budgets.now().covers, () => now);
-    const whoseOf = () => whose(store);
-    const pools = new Pools(store, asXolotl(weeks(random), () => now), [], () => {
-      const [history, find] = [labels.history(), whoseOf()];
-      return (charge) => history.changes(find(charge));
-    }, () => now);
-    const standings = new Standings({ pools, budgets, labels, whoseOf, clock: () => now });
-    const changes = new Changes(store, { isSound: () => isSound(budgets.now()), follow: (change, action) => labels.follow(change, COVERING.includes(action)), weeks: () => weeksOf(standings.now), isChangedSince: (change) => labels.history().isChangedSince(change) }, () => now);
+    const { budgets, labels, pools, standings, changes } = wired(store, asXolotl(weeks(random), () => now), () => now);
     store.join({ workspace: "box", name: "build-box", address: "http://box", clients: ["agents/box"], token: "t", session: "{}" }, now);
     store.saveThreads(THREADS.map((thread) => ({ ...thread, workspace: "box", title: thread.id, group: null, latestRun: "run", latestRunAt: now })));
     for (const { id } of THREADS) store.saveSessions("box", id, "run", [id]);
@@ -287,12 +276,11 @@ for (const seed of [8, 13]) {
         assert.equal(tenths([...view.budgets.map((budget) => budget["share-beside-epics"]), view.reserve.share]), 1000, what);
 
         // A settled period stays as it was, whatever each part of it was for.
-        const [history, find] = [labels.history(), whoseOf()];
         for (const period of store.periodsOf(limit)) {
           const { charges } = raw.ended.find((one) => one.period.end === period.end)!.period;
           const kept = new Map<string, number>();
           for (const charge of period.charges) {
-            const budget = budgetFor(division, history.at(find(charge), charge.interval, period.end).owner);
+            const budget = budgetFor(division, charge.owner);
             kept.set(budget, (kept.get(budget) ?? 0) + charge.percent);
           }
           const own = expected(charges, "owner", period.end);

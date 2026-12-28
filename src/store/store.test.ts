@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { suite, test } from "node:test";
 
+import { NOTHING } from "../../tests/running.ts";
 import { MONDAY, used } from "../../tests/told.ts";
 import type { EndedPeriod } from "../pools/measure.ts";
 import { DAY, INTERVAL, WEEK, type Interval, type Seconds } from "../pools/types.ts";
@@ -95,10 +96,11 @@ suite("what was measured", () => {
     const charge = { workspace: null, client: "agents/box", session: "a", model: "claude-opus-5-6", work: 1, percent: 2 };
     const period = { start: START, end: START + WEEK, resetsAt: START + WEEK, from: START, to: START + WEEK, divided: 5, before: 1, outside: null, workPerPercent: null };
     const ended: EndedPeriod = { period: { ...period, charges: [{ ...charge, interval: START }, { ...charge, interval: START + INTERVAL }] }, isConfirmed: true, next: { at: START + WEEK, readFrom: START + WEEK, ended: { resetsAt: START + WEEK, used: 5 } }, learned: { since: START, stretches: [10], low: [] } };
-    store.settle(CLAUDE, ended);
-    assert.deepEqual(store.periodsOf(CLAUDE), [{ ...period, charges: [{ ...charge, interval: START + INTERVAL, work: 2, percent: 4 }] }]);
+    const purpose = { owner: "storefront", "work-type": "review", operator: null };
+    store.settle(CLAUDE, ended, () => purpose);
+    assert.deepEqual(store.periodsOf(CLAUDE), [{ ...period, charges: [{ ...charge, ...purpose, interval: START + INTERVAL, work: 2, percent: 4 }] }]);
     assert.deepEqual(store.settledUntil(CLAUDE), { beginning: ended.next, learned: ended.learned });
-    assert.throws(() => store.settle(CLAUDE, ended), /UNIQUE/u);
+    assert.throws(() => store.settle(CLAUDE, ended, () => purpose), /UNIQUE/u);
     assert.equal(store.periodsOf(CLAUDE)[0]!.charges.length, 1);
   });
 
@@ -110,7 +112,7 @@ suite("what was measured", () => {
     store.recordInterval({ start: START + 3 * INTERVAL, usage: [used("c", 1, { provider: "codex", account: "codex-1" })] });
     store.recordReadings([reading(old, 9), reading(old, 9, short)], true);
     const period = { start: START, end: START + INTERVAL, resetsAt: START + INTERVAL, from: START, to: START + INTERVAL, divided: 0, before: 0, outside: 0, workPerPercent: null, charges: [] };
-    for (const limit of [CLAUDE, SHORT]) store.settle(limit, { period, isConfirmed: true, next: { at: START + INTERVAL, readFrom: START + INTERVAL, ended: { resetsAt: START + INTERVAL, used: 0 } }, learned: null });
+    for (const limit of [CLAUDE, SHORT]) store.settle(limit, { period, isConfirmed: true, next: { at: START + INTERVAL, readFrom: START + INTERVAL, ended: { resetsAt: START + INTERVAL, used: 0 } }, learned: null }, () => NOTHING);
     store.deleteBefore(old);
     assert.deepEqual(kept(store), [1, 2], "both pools are open since the second interval");
     assert.deepEqual(store.readingsOf(CLAUDE).map((one) => one.used), [1, 2, 9]);
@@ -207,19 +209,27 @@ suite("workspaces", () => {
     for (const one of found) assert.deepEqual(one, ["1".repeat(6) + "2".repeat(14), "1".repeat(20)]);
   });
 
-  test("what is settled of a key that nobody had yet becomes the first workspace's that comes with it, and no later one's", () => {
+  test("what is settled keeps apart what was for something else, and no workspace that joins later gets any of it", () => {
     const store = new Store(null);
     store.recordReadings([reading(START, 1)], true);
-    const charge = { interval: START, workspace: null, client: "agents/box", session: null, model: null, work: 1, percent: 1 };
-    const period = { start: START, end: START + WEEK, resetsAt: START + WEEK, from: START, to: START + WEEK, divided: 1, before: 0, outside: 0, workPerPercent: null, charges: [charge, { ...charge, client: "agents/other" }] };
-    store.settle(CLAUDE, { period, isConfirmed: true, next: null, learned: null });
-    const owners = (): unknown => store.periodsOf(CLAUDE)[0]!.charges.map(({ client, workspace }) => [client, workspace]);
+    const charge = { interval: START, workspace: null, client: "agents/box", session: "a", model: null, work: 1, percent: 1 };
+    const charges = [charge, { ...charge, interval: START + INTERVAL }, { ...charge, interval: START + 2 * INTERVAL }];
+    const period = { start: START, end: START + WEEK, resetsAt: START + WEEK, from: START, to: START + WEEK, divided: 3, before: 0, outside: 0, workPerPercent: null, charges };
+    store.settle(CLAUDE, { period, isConfirmed: true, next: null, learned: null }, ({ interval }) => ({ ...NOTHING, owner: interval < START + 2 * INTERVAL ? "storefront" : "billing" }));
+    const settled = store.periodsOf(CLAUDE);
+    assert.deepEqual(settled[0]!.charges.map(({ owner, percent, workspace }) => [owner, percent, workspace]), [["storefront", 2, null], ["billing", 1, null]]);
     store.join(joining("one"), START + WEEK);
-    assert.deepEqual(owners(), [["agents/box", "env-1"], ["agents/other", null]]);
-    store.join(joining("two", { clients: ["agents/new"] }), START + WEEK);
-    store.workspaceOf("two", START + WEEK);
-    store.join(joining("three", { workspace: "env-2", name: "other" }), START + WEEK);
-    assert.deepEqual(owners(), [["agents/box", "env-1"], ["agents/other", null]]);
+    assert.deepEqual(store.periodsOf(CLAUDE), settled);
+  });
+
+  test("the last week that is settled is known also when its account is gone, and a short period is none", () => {
+    const store = new Store(null);
+    assert.equal(store.lastWeekEnd(), null);
+    const period = { start: START, end: START + DAY, resetsAt: START + WEEK, from: START, to: START + DAY, divided: 1, before: 0, outside: 0, workPerPercent: null, charges: [] };
+    store.settle(CLAUDE, { period, isConfirmed: true, next: null, learned: null }, () => NOTHING);
+    store.settle(SHORT, { period: { ...period, start: START + 2 * DAY, end: START + 2 * DAY + 5 * 3600, resetsAt: START + 2 * DAY + 5 * 3600 }, isConfirmed: true, next: null, learned: null }, () => NOTHING);
+    store.endAccount({ provider: "claude", id: CLAUDE.account, since: START });
+    assert.equal(store.lastWeekEnd(), START + DAY);
   });
 
   test("a renewed session is kept only in the place of the one it was made from", () => {

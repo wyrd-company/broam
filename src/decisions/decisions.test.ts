@@ -39,7 +39,7 @@ function poolOf(one: Limit, { by = {}, used, resetsIn = 3 * DAY, hasBegun = true
   const whole = used === undefined ? sum : used;
   const length = one.length ?? WEEK;
   const present: MeasuredPeriod = { start: MONDAY + resetsIn - length, end: null, resetsAt: MONDAY + resetsIn, from: MONDAY + resetsIn - length, to: MONDAY, divided: whole ?? 0, before: 0, outside: Math.max(0, (whole ?? 0) - sum), charges, workPerPercent: 1 };
-  return { id: poolId(one), limit: one, latest: null, previous: null, endedAt: null, firstReadAt: null, state: { status: hasBegun ? "begun" : "not-begun", used: whole, estimated: false, readAt: MONDAY, notDivided: 0, present: hasBegun ? present : null } };
+  return { id: poolId(one), limit: one, latest: null, previous: null, firstReadAt: null, state: { status: hasBegun ? "begun" : "not-begun", used: whole, estimated: false, readAt: MONDAY, notDivided: 0, present: hasBegun ? present : null } };
 }
 const standing = (division: Division, pools: readonly Pool[], limitedSince: Seconds | null = 0): Standing =>
   standingOf({

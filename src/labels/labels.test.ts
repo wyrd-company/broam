@@ -28,8 +28,8 @@ suite("what threads are for", () => {
   const WORKSPACE = { kind: "workspace", workspace: "box" } as const;
   const GROUP = { kind: "thread-group", "thread-group": "g" } as const;
   const owner = (id: string): unknown => Object.values(labels.labelOf("box", id).owner);
-  /** What a thread was for in an interval. `end` is that of its pool's week when it is over. */
-  const ownerAt = (id: string | null, at: Seconds, end: Seconds | null = null): string | null => labels.history().at({ workspace: "box", thread: id }, at, end).owner;
+  /** What a thread was for in an interval. `end` is that of its pool's week when it is over, and what was known then counts. */
+  const ownerAt = (id: string | null, at: Seconds, end?: Seconds): string | null => labels.history(end).at({ workspace: "box", thread: id }, at).owner;
 
   test("the closest one that says it decides: the thread, who started it, its group, its project, its workspace", () => {
     thread("root", { group: { id: "g", name: "Checkout" } });
@@ -86,7 +86,7 @@ suite("what threads are for", () => {
     // Another part that comes for the first time counts for everything as well.
     labels.say("box", "one", { "work-type": "review" }, BY);
     labels.follow();
-    assert.deepEqual(labels.history().at({ workspace: "box", thread: "one" }, MONDAY, null), { owner: "storefront", "work-type": "review", operator: null });
+    assert.deepEqual(labels.history().at({ workspace: "box", thread: "one" }, MONDAY), { owner: "storefront", "work-type": "review", operator: null });
   });
 
   test("what a budget covers holds for the present week from its start on every pool, and leaves the weeks that are over", () => {
@@ -184,7 +184,7 @@ suite("what threads are for", () => {
     const codex = MONDAY + 3 * DAY;
     assert.deepEqual([MONDAY, codex - INTERVAL, codex, now].map((at) => ownerAt("one", at)), ["billing", "billing", "billing", "billing"]);
     assert.deepEqual([ownerAt("one", MONDAY - INTERVAL, MONDAY), ownerAt("one", codex - INTERVAL, codex), ownerAt("one", codex)], [null, "storefront", "billing"]);
-    assert.equal(labels.history().at({ workspace: "box", thread: "one" }, MONDAY, null)["work-type"], "building");
+    assert.equal(labels.history().at({ workspace: "box", thread: "one" }, MONDAY)["work-type"], "building");
 
     // What it is labelled with in the same minute, after that, counts from then on alone.
     labels.say("box", "one", { owner: "docs" }, BY);
@@ -230,7 +230,7 @@ suite("what threads are for", () => {
     labels.follow();
     now = MONDAY - DAY;
     labels.say("box", "one", { owner: "storefront", "work-type": "building" }, BY);
-    const last = (id: string): unknown => labels.history().at({ workspace: "box", thread: id }, MONDAY, reset);
+    const last = (id: string): unknown => labels.history(reset).at({ workspace: "box", thread: id }, MONDAY);
     const before = [last("one"), last("other")];
     now = reset + MINUTE;
     for (const id of ["one", "other"]) {
@@ -291,6 +291,18 @@ suite("what threads are for", () => {
     assert.equal(ownerAt("one", MONDAY), "billing");
     assert.ok(labels.history().changes({ workspace: "box", thread: "one" }).includes(MONDAY + HOUR + 2 * INTERVAL));
     assert.equal(labels.history().isChangedSince("remove"), true);
+  });
+
+  test("where a thread was first seen to be is where it always was, and nobody knew it before", () => {
+    cover(WORKSPACE, "tools");
+    cover(PROJECT, "storefront");
+    labels.follow("add", true);
+    labels.say("box", "one", { "work-type": "review" }, BY);
+    now = MONDAY + DAY;
+    thread("one");
+    labels.follow();
+    assert.deepEqual([ownerAt("one", MONDAY), ownerAt("one", now)], ["storefront", "storefront"]);
+    assert.equal(ownerAt("one", MONDAY, now), "tools", "a week that ended before that is settled by its workspace");
   });
 
   test("taking away a label that was never there says nothing", () => {

@@ -20,8 +20,8 @@ export interface Around {
   readonly isSound: () => boolean;
   /** Does what follows from new settings, as a part of the change. */
   readonly follow: (change: string, action: string) => void;
-  /** When a week of a pool ended last, and when the next one that goes on will. */
-  readonly weeks: () => { readonly ended: Seconds | null; readonly ends: Seconds | null };
+  /** When the first of the weeks that go on will end. */
+  readonly nextReset: () => Seconds | null;
   /** Whether a thread whose label came from a change was labelled or moved after it. */
   readonly isChangedSince: (change: string) => boolean;
 }
@@ -47,7 +47,7 @@ export class Changes {
       this.#store.forgetReplaced(at - UNDOABLE);
       const { answer = {}, settings, setsLimit = false } = work();
       const replaced = settings === undefined ? null : this.#store.changeSettings(settings, id);
-      const until = Math.min(at + UNDOABLE, this.#around.weeks().ends ?? Infinity);
+      const until = Math.min(at + UNDOABLE, this.#around.nextReset() ?? Infinity);
       const whole = { "undo-until": replaced === null ? null : new Date(until * 1000).toISOString().replace(".000Z", "Z"), ...answer };
       this.#store.addChange({ id, action, at, by, setsLimit, answer: whole, replaced });
       if (settings !== undefined) this.#around.follow(id, action);
@@ -64,9 +64,11 @@ export class Changes {
       const change = this.#store.change(undone);
       if (change === null) throw new Refused("not-found", "Broam knows no such change.");
       if (change.undoneBy !== null) refuse("This is put back already.");
-      if (change.answer["undo-until"] === null) refuse("This cannot be put back.");
+      const until = Date.parse((change.answer["undo-until"] as string | null) ?? "") / 1000;
+      if (Number.isNaN(until)) refuse("This cannot be put back.");
       if (change.replaced === null) refuse("The ten minutes in which this can be put back are over.");
-      if ((this.#around.weeks().ended ?? 0) > change.at) refuse("A week in which this was changed is over.");
+      // A reset can also have come ahead of its date.
+      if ((until < change.at + UNDOABLE && until <= this.#now()) || (this.#store.lastWeekEnd() ?? 0) > change.at) refuse("A week in which this was changed is over.");
       if (this.#around.isChangedSince(undone)) refuse("A thread that this covers was labelled or moved since.");
       if (!this.#store.putBack(change, id)) refuse("Something newer changed the same.");
       if (!this.#around.isSound()) refuse("It does not fit any more. Something newer took what it would need.");

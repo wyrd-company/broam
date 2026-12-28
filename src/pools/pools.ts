@@ -1,10 +1,10 @@
 import type { KnownProvider, PoolId } from "../interface/http-api.generated.ts";
 import type { AccountsThere } from "../sources/t3code.ts";
 import type { AccountNow, AccountReadings, IntervalRead, Xolotl } from "../sources/xolotl.ts";
-import type { Account, Store } from "../store/store.ts";
+import type { Account, Purpose, Store } from "../store/store.ts";
 import { isFirstDay } from "./forecast.ts";
 import { kindOf, type Corrections } from "./limits.ts";
-import { measure, summed, type ChangesOf, type Charge, type EndedPeriod, type MeasuredPeriod, type PoolState } from "./measure.ts";
+import { between, measure, summed, type ChangesOf, type Charge, type EndedPeriod, type MeasuredPeriod, type PoolState } from "./measure.ts";
 import { periodsOf } from "./periods.ts";
 import { DAY, endOf, intervalAt, intervalFrom, poolId, WEEK, type Limit, type Reading, type Seconds, type UsageIn } from "./types.ts";
 
@@ -24,8 +24,6 @@ export interface Pool {
   readonly latest: Reading | null;
   /** The period before, whose paces count in the present one's first day. `null` after that. */
   readonly previous: MeasuredPeriod | null;
-  /** When its last period ended, or `null` when none has. */
-  readonly endedAt: Seconds | null;
   /** When it was read for the first time, as long as its first period lasts. `null` after that. */
   readonly firstReadAt: Seconds | null;
 }
@@ -43,6 +41,14 @@ export interface Measured {
 /** Whose a charge is: a thread's, or a workspace's or client key's outside any thread. */
 export type WhoseOf = (charge: Pick<Charge, "workspace" | "session">) => { readonly workspace: string | null; readonly thread: string | null };
 
+/** What is known of what the measured work is for. */
+export interface Purposes {
+  /** Reads when what the work is for changed. */
+  readonly changes: () => ChangesOf;
+  /** Reads what work was for as far as was known at a time. */
+  readonly asOf: (time: Seconds) => (charge: Charge) => Purpose;
+}
+
 type Weekly = Limit & { readonly length: Seconds };
 
 /** The pools, from what Xolotl and T3 Code report. */
@@ -50,18 +56,17 @@ export class Pools {
   readonly #store: Store;
   readonly #xolotl: Pick<Xolotl, "accounts" | "intervals">;
   readonly #corrections: Corrections;
-  readonly #changes: () => ChangesOf;
+  readonly #purposes: Purposes;
   readonly #now: () => Seconds;
   #latest: Measured = { at: 0, pools: [], models: [], accountsLeftOut: [] };
   /** What the last pass read of each provider's open periods, from what was committed, so that the next one reads only what came since. */
   readonly #open = new Map<KnownProvider, { readonly from: Seconds; readonly through: Seconds; readonly state: string; readonly usage: UsageIn[] }>();
 
-  /** `changes` reads when what the work was for changed. */
-  constructor(store: Store, xolotl: Pick<Xolotl, "accounts" | "intervals">, corrections: Corrections, changes: () => ChangesOf, now: () => Seconds) {
+  constructor(store: Store, xolotl: Pick<Xolotl, "accounts" | "intervals">, corrections: Corrections, purposes: Purposes, now: () => Seconds) {
     this.#store = store;
     this.#xolotl = xolotl;
     this.#corrections = corrections;
-    this.#changes = changes;
+    this.#purposes = purposes;
     this.#now = now;
   }
 
@@ -205,7 +210,7 @@ export class Pools {
       if (length === null || !isDivided(limit)) continue;
       const settled = this.#store.settledUntil(limit);
       const recorded = { ...settled, readings: this.#store.readingsOf(limit, settled.beginning?.at, "kept"), usage, through, isOver: true };
-      for (const period of measure({ ...limit, length }, limits, this.#corrections, recorded, at).ended) this.#store.settle(limit, period, this.#changes());
+      for (const period of measure({ ...limit, length }, limits, this.#corrections, recorded, at).ended) this.#settle(limit, period);
     }
     this.#store.endAccount(account);
   }
@@ -221,12 +226,12 @@ export class Pools {
     const usages = new Map<KnownProvider, readonly UsageIn[]>();
     const usageOf = (limit: Limit): readonly UsageIn[] => (isDivided(limit) ? usages.getOrInsertComputed(limit.provider, () => this.#openUsage(limits.filter(({ provider }) => provider === limit.provider), through)) : []);
 
-    const changes = this.#changes();
+    const apart = between(this.#purposes.changes());
 
     const pools = limits.map((limit): Pool => {
       const { length } = limit;
       const id = poolId(limit);
-      if (length === null) return { id, limit, state: null, latest: this.#store.readingsOf(limit).at(-1) ?? null, previous: null, endedAt: null, firstReadAt: null };
+      if (length === null) return { id, limit, state: null, latest: this.#store.readingsOf(limit).at(-1) ?? null, previous: null, firstReadAt: null };
       const own = { ...limit, length };
       const work = (which: "all" | "kept", at: Seconds): ReturnType<typeof measure> => {
         const settled = this.#store.settledUntil(own);
@@ -235,16 +240,15 @@ export class Pools {
       };
       let found = work("all", now);
       // A period is settled by what will still be there after a stop: closed intervals, and the readings that came with them.
-      if (found.ended.length > 0 && this.#settle(own, work("kept", through).ended, changes)) found = work("all", now);
+      if (found.ended.length > 0 && this.#settleAll(own, work("kept", through).ended)) found = work("all", now);
       const { present } = found.state;
-      const state: PoolState = present === null ? found.state : { ...found.state, present: { ...present, charges: summed(present.charges, changes) } };
+      const state: PoolState = present === null ? found.state : { ...found.state, present: { ...present, charges: summed(present.charges, apart) } };
       const { beginning } = this.#store.settledUntil(own);
       const last = found.ended.at(-1)?.period;
-      const endedAt = last?.end ?? beginning?.at ?? null;
       const firstReadAt = beginning === null ? this.#store.firstReadingAt(own) : null;
-      if (kindOf(limit) !== "weekly" || present === null || !isFirstDay(present)) return { id, limit, state, latest: null, previous: null, endedAt, firstReadAt };
-      const previous = last === undefined ? (this.#store.periodsOf(own, 1)[0] ?? null) : { ...last, charges: summed(last.charges, changes) };
-      return { id, limit, state, latest: null, previous, endedAt, firstReadAt };
+      if (kindOf(limit) !== "weekly" || present === null || !isFirstDay(present)) return { id, limit, state, latest: null, previous: null, firstReadAt };
+      const previous = last === undefined ? (this.#store.periodsOf(own, 1)[0] ?? null) : { ...last, charges: summed(last.charges, apart) };
+      return { id, limit, state, latest: null, previous, firstReadAt };
     });
 
     const models = this.#store.modelsSince(now - WEEK);
@@ -276,10 +280,15 @@ export class Pools {
     return Math.min(...limits.filter(isDivided).map((limit) => this.#store.settledUntil(limit).beginning?.at ?? 0));
   }
 
+  /** Writes a period for good, with what its work was for as it was known when it ended. */
+  #settle(limit: Limit, ended: EndedPeriod): void {
+    this.#store.settle(limit, ended, this.#purposes.asOf(ended.period.end!));
+  }
+
   /** Writes the periods that are over for good. */
-  #settle(limit: Weekly, ended: readonly EndedPeriod[], changesOf: ChangesOf): boolean {
+  #settleAll(limit: Weekly, ended: readonly EndedPeriod[]): boolean {
     const confirmed = ended.slice(0, ended.findLastIndex(({ isConfirmed }) => isConfirmed) + 1);
-    for (const period of confirmed) this.#store.settle(limit, period, changesOf);
+    for (const period of confirmed) this.#settle(limit, period);
     return confirmed.length > 0;
   }
 }

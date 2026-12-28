@@ -270,10 +270,17 @@ suite("dividing the week, as a person and an agent do it", () => {
     const add = randomUUID();
     assert.equal((await broam.change("budget.add", { budget: budget("Storefront", 40, { covers: [shop()] }) }, add))["undo-until"], "2027-03-08T09:00:00Z");
     broam.clock.now += 3 * MINUTE;
-    for (const isRestarted of [false, true]) {
-      if (isRestarted) await broam.restart();
-      assert.deepEqual((await broam.asked("change.undo", { "change-id": randomUUID(), undo: add })).refused, { code: "cannot-undo", message: "A week in which this was changed is over." });
-    }
+    const undo = async (): Promise<unknown> => (await broam.asked("change.undo", { "change-id": randomUUID(), undo: add })).refused;
+    const refused = { code: "cannot-undo", message: "A week in which this was changed is over." };
+    assert.deepEqual(await undo(), refused);
+    // The account of that week goes, and another is measured in its place.
+    broam.xolotl.isThere = (account) => account !== "claude-1";
+    broam.xolotl.reads.push({ at: broam.clock.now, provider: "claude", account: "claude-2", windows: [{ name: "7d", used: 7, resetsAt: broam.clock.now + 3 * DAY, length: WEEK }] });
+    broam.clock.now += 4 * MINUTE;
+    await broam.broam.look();
+    await broam.restart();
+    assert.equal((await division()).pools[0]!.used, 7);
+    assert.deepEqual(await undo(), refused);
     assert.equal((await division()).budgets[0]!.id, "storefront");
   });
 

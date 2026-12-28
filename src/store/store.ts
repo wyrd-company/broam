@@ -4,9 +4,9 @@ import { join } from "node:path";
 import { DatabaseSync, type SQLInputValue, type SQLOutputValue, type StatementSync } from "node:sqlite";
 
 import type { KnownProvider } from "../interface/http-api.generated.ts";
-import { summed, type ChangesOf, type Charge, type EndedPeriod, type Learned, type MeasuredPeriod } from "../pools/measure.ts";
+import { summed, type Charge, type EndedPeriod, type Learned, type MeasuredPeriod } from "../pools/measure.ts";
 import type { Beginning } from "../pools/periods.ts";
-import { HOUR, type Interval, type Limit, type Reading, type Seconds, type Usage, type UsageIn } from "../pools/types.ts";
+import { DAY, HOUR, type Interval, type Limit, type Reading, type Seconds, type Usage, type UsageIn } from "../pools/types.ts";
 
 const SCHEMA = `
 -- An interval of measured usage that is over. One that is here is never taken again.
@@ -39,7 +39,7 @@ CREATE TABLE IF NOT EXISTS reading (
 ) STRICT, WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS reading_not_kept ON reading (provider, account, window, at) WHERE kept = 0;
 CREATE TABLE IF NOT EXISTS held_reset (provider TEXT NOT NULL, expires_at INTEGER, count INTEGER NOT NULL) STRICT;
--- A period that is over and settled. It is written once, with what each conversation was charged in it, apart where what it was for changed. "latest" is the last interval of each part.
+-- A period that is over and settled. It is written once, with what each conversation was charged in it and what that was for when the period ended. Nothing changes a row of it. "latest" is the last interval of what is added up.
 CREATE TABLE IF NOT EXISTS period (
   provider TEXT NOT NULL, account TEXT NOT NULL, window TEXT NOT NULL, start INTEGER NOT NULL, end INTEGER NOT NULL,
   resets_at INTEGER NOT NULL, measured_from INTEGER NOT NULL, measured_to INTEGER NOT NULL,
@@ -48,7 +48,7 @@ CREATE TABLE IF NOT EXISTS period (
 ) STRICT;
 CREATE TABLE IF NOT EXISTS period_charge (
   provider TEXT NOT NULL, account TEXT NOT NULL, window TEXT NOT NULL, end INTEGER NOT NULL,
-  latest INTEGER NOT NULL, workspace TEXT, client TEXT, session TEXT, model TEXT, work REAL NOT NULL, percent REAL NOT NULL,
+  latest INTEGER NOT NULL, workspace TEXT, client TEXT, session TEXT, model TEXT, owner TEXT, work_type TEXT, operator TEXT, work REAL NOT NULL, percent REAL NOT NULL,
   FOREIGN KEY (provider, account, window, end) REFERENCES period ON DELETE CASCADE
 ) STRICT;
 CREATE INDEX IF NOT EXISTS charge_of_period ON period_charge (provider, account, window, end);
@@ -179,6 +179,11 @@ export interface Replaced {
 
 export const LABEL_PARTS = ["owner", "work-type", "operator"] as const;
 export type LabelPart = (typeof LABEL_PARTS)[number];
+/** What some work was for. */
+export type Purpose = Readonly<Record<LabelPart, string | null>>;
+/** A charge of a period that is settled, with what it was for when that ended. */
+export type SettledCharge = Charge & Purpose;
+export type SettledPeriod = Omit<MeasuredPeriod, "charges"> & { readonly charges: readonly SettledCharge[] };
 
 /** Where T3 Code has a thread: its project, the thread that started it, and its group. */
 export type Place = Pick<KnownThread, "project" | "parent" | "group">;
@@ -439,22 +444,33 @@ export class Store {
     return { beginning: read<Beginning>(row?.["beginning"]), learned: read<Learned>(row?.["learned"]) };
   }
 
-  /** Writes a period that is over, once, with where the next goes on from. Nothing before that is worked out again. */
-  settle({ provider, account, window }: Pool, { period, next, learned }: EndedPeriod, changesOf?: ChangesOf): void {
+  /** Writes a period that is over, once, with what each charge was for and where the next period goes on from. Nothing of it is worked out again. */
+  settle({ provider, account, window }: Pool, { period, next, learned }: EndedPeriod, purposeOf: (charge: Charge) => Purpose): void {
     const { start, end, resetsAt, from, to, divided, before, outside, workPerPercent, charges } = period;
     this.transaction(() => {
       this.#run("INSERT INTO period VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", provider, account, window, start, end, resetsAt, from, to, divided, before, outside, workPerPercent);
-      for (const { interval, workspace, client, session, model, work, percent } of summed(charges, changesOf)) this.#run("INSERT INTO period_charge VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", provider, account, window, end, interval, workspace, client, session, model, work, percent);
+      // What nobody had the key for then is nobody's, also when a workspace has joined with it since.
+      const keys = Map.groupBy(this.#all("SELECT client, workspace, until FROM client_key WHERE since < ?", end), ({ client }) => client);
+      const workspaceOf = ({ client, workspace, interval }: Charge): string | null => (keys.get(client)?.some((key) => key["workspace"] === workspace && (key["until"] === null || (key["until"] as number) > interval)) ? workspace : null);
+      const settled = charges.map((charge): SettledCharge => ({ ...charge, workspace: workspaceOf(charge), ...purposeOf(charge) }));
+      for (const { interval, workspace, client, session, model, owner, "work-type": type, operator, work, percent } of summed(settled, (one) => `${one.owner}\n${one["work-type"]}\n${one.operator}`)) {
+        this.#run("INSERT INTO period_charge VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", provider, account, window, end, interval, workspace, client, session, model, owner, type, operator, work, percent);
+      }
       this.#run("UPDATE usage_limit SET beginning = ?, learned = ? WHERE provider = ? AND account = ? AND window = ?", next === null ? null : JSON.stringify(next), learned === null ? null : JSON.stringify(learned), provider, account, window);
     });
   }
 
   /** The settled periods of a pool, the latest first. */
-  periodsOf({ provider, account, window }: Pool, limit = -1): MeasuredPeriod[] {
+  periodsOf({ provider, account, window }: Pool, limit = -1): SettledPeriod[] {
     return this.#all("SELECT start, end, resets_at AS resetsAt, measured_from AS \"from\", measured_to AS \"to\", used AS divided, before, outside, work_per_percent AS workPerPercent FROM period WHERE provider = ? AND account = ? AND window = ? ORDER BY end DESC LIMIT ?", provider, account, window, limit).map((row) => ({
       ...(row as unknown as MeasuredPeriod),
-      charges: this.#all("SELECT latest AS interval, workspace, client, session, model, work, percent FROM period_charge WHERE provider = ? AND account = ? AND window = ? AND end = ? ORDER BY rowid", provider, account, window, row["end"]!) as unknown as Charge[],
+      charges: this.#all('SELECT latest AS interval, workspace, client, session, model, owner, work_type AS "work-type", operator, work, percent FROM period_charge WHERE provider = ? AND account = ? AND window = ? AND end = ? ORDER BY rowid', provider, account, window, row["end"]!) as unknown as SettledCharge[],
     }));
+  }
+
+  /** When the last settled week ended, of any provider and account, or `null`. */
+  lastWeekEnd(): Seconds | null {
+    return this.#get("SELECT max(end) AS end FROM period WHERE resets_at - start > ?", DAY)!["end"] as number | null;
   }
 
   /** The start of the oldest interval that is kept. */
@@ -525,14 +541,14 @@ export class Store {
     });
   }
 
-  /** From now on a workspace has these keys and no others. What it used with one that it gives up stays its own. What was used with one while no workspace had it becomes this one's. */
+  /** From now on a workspace has these keys and no others. What it used with one that it gives up stays its own. What was used with one while no workspace had it becomes this one's, but for the periods that are settled. */
   #giveKeys(workspace: string, clients: readonly string[], now: Seconds): void {
     this.#run("UPDATE client_key SET until = ? WHERE workspace = ? AND until IS NULL AND client NOT IN (SELECT value FROM json_each(?))", now, workspace, JSON.stringify(clients));
     for (const client of clients) {
       if (this.#run("INSERT INTO client_key VALUES (?, ?, ?, NULL) ON CONFLICT DO NOTHING", client, workspace, now) === 0) continue;
-      const filled = ["usage", "period_charge"].map((table) => this.#run(`UPDATE ${table} SET workspace = ? WHERE client = ? AND workspace IS NULL`, workspace, client));
+      const filled = this.#run("UPDATE usage SET workspace = ? WHERE client = ? AND workspace IS NULL", workspace, client);
       this.#run("UPDATE OR REPLACE measured_session SET workspace = ? WHERE client = ? AND workspace = ''", workspace, client);
-      if (filled.some((count) => count > 0)) this.#noteFilled();
+      if (filled > 0) this.#noteFilled();
     }
     this.#fillAccounts(workspace);
   }

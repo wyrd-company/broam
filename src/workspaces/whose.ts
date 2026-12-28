@@ -1,4 +1,5 @@
-import type { WhoseOf } from "../pools/pools.ts";
+import type { Labels } from "../labels/labels.ts";
+import type { Purposes, WhoseOf } from "../pools/pools.ts";
 import type { Store } from "../store/store.ts";
 
 /**
@@ -14,3 +15,15 @@ export function whose(store: Pick<Store, "threadSessions">): WhoseOf {
   }
   return ({ workspace, session }) => (session === null ? undefined : threads.get(workspace === null ? session : `${workspace}/${session}`)) ?? { workspace, thread: null };
 }
+
+/** Finds what measured use is for, by whose it is. */
+export const purposesOf = (store: Pick<Store, "threadSessions">, labels: Pick<Labels, "history">): Purposes => ({
+  changes: () => {
+    const [history, whoseOf] = [labels.history(), whose(store)];
+    return (charge) => history.changes(whoseOf(charge));
+  },
+  asOf: (time) => {
+    const [history, whoseOf] = [labels.history(time), whose(store)];
+    return (charge) => history.at(whoseOf(charge), charge.interval);
+  },
+});
