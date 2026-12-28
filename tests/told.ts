@@ -24,6 +24,8 @@ export interface Story {
 
 export interface Told {
   readonly readings: readonly Reading[];
+  /** What the provider said two minutes into each interval. Xolotl gives that only until the interval is over. */
+  readonly between: readonly Reading[];
   readonly intervals: readonly Interval[];
   readonly promotions?: readonly Promotion[];
 }
@@ -31,17 +33,23 @@ export interface Told {
 /** A made-up provider: it counts exactly, reports whole percents, and is read a minute before each interval ends. */
 export function told({ from, to, weeks, work = () => [], outside = () => 0, takes = () => 10, isRead = () => true, length = WEEK }: Story): Told {
   const readings: Reading[] = [];
+  const between: Reading[] = [];
   const intervals: Interval[] = [];
   let level = 0;
   let week = -1;
   for (let start = from; start < to; start += INTERVAL) {
     const at = start + INTERVAL - MINUTE;
-    while (weeks[week + 1] !== undefined && weeks[week + 1]!.start <= at) level = weeks[++week]!.used ?? 0;
+    const reach = (time: Seconds): void => {
+      while (weeks[week + 1] !== undefined && weeks[week + 1]!.start <= time) level = weeks[++week]!.used ?? 0;
+    };
+    const read = (time: Seconds): Reading => ({ at: time, used: Math.min(100, Math.floor(level + 1e-9)), resetsAt: weeks[week]!.resetsAt ?? weeks[week]!.start + length });
+    reach(start + 2 * MINUTE);
+    if (week >= 0 && isRead(start + 2 * MINUTE)) between.push(read(start + 2 * MINUTE));
+    reach(at);
     const usage = work(start);
     level += usage.reduce((sum, { price }) => sum + price, 0) / takes(start) + outside(start);
     intervals.push({ start, usage });
-    const present = weeks[week]!;
-    if (isRead(at)) readings.push({ at, used: Math.min(100, Math.floor(level + 1e-9)), resetsAt: present.resetsAt ?? present.start + length });
+    if (isRead(at)) readings.push(read(at));
   }
-  return { readings, intervals };
+  return { readings, between, intervals };
 }

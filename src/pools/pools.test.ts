@@ -3,9 +3,9 @@ import { after, suite, test } from "node:test";
 
 import { asXolotl, charged, close, running, stateOf, total } from "../../tests/running.ts";
 import { XolotlStandIn } from "../../tests/stand-ins/xolotl.ts";
-import { MONDAY, told, used } from "../../tests/told.ts";
+import { MONDAY, told, used, type Told } from "../../tests/told.ts";
 import { Xolotl, XolotlError } from "../sources/xolotl.ts";
-import { DAY, HOUR, INTERVAL, MINUTE, WEEK, type Seconds } from "./types.ts";
+import { DAY, HOUR, INTERVAL, MINUTE, WEEK, type Limit, type Seconds } from "./types.ts";
 
 /** A Monday at 09:02:10 UTC, inside an interval. */
 const RESET = MONDAY + 130;
@@ -223,6 +223,40 @@ suite("a pass", () => {
     broam.pools.pass();
     broam.pools.pass();
     assert.deepEqual({ settled: broam.store.periodsOf(CLAUDE), latest: broam.pools.latest }, before);
+  });
+
+  test("settles a period by what is still there after a stop, and not by a reading that came between two intervals", async () => {
+    const early = MONDAY + DAY + MINUTE;
+    let now = MONDAY + HOUR;
+    const story = told({ from: MONDAY, to: MONDAY + 2 * DAY, weeks: [{ start: MONDAY }, { start: early }], work: () => [used("a", 1)] });
+    const [there, away] = [running(asXolotl(new Map([[CLAUDE, story]]), () => now), () => now), running(asXolotl(new Map([[CLAUDE, story]]), () => now), () => now)];
+    await Promise.all([there.look(), away.look()]);
+    // One Broam looks when the provider has just said that the week began anew, and the interval is still open.
+    now = MONDAY + DAY + 3 * MINUTE;
+    await there.look();
+    assert.equal(stateOf(there).present!.start, MONDAY + DAY + 2 * MINUTE);
+    assert.deepEqual(there.store.periodsOf(CLAUDE), []);
+    now = MONDAY + DAY + 11 * MINUTE;
+    await Promise.all([there.look(), away.look()]);
+    assert.equal(there.store.periodsOf(CLAUDE)[0]!.end, MONDAY + DAY + 4 * MINUTE);
+    assert.deepEqual([there.store.periodsOf(CLAUDE), there.pools.latest], [away.store.periodsOf(CLAUDE), away.pools.latest]);
+  });
+
+  test("takes in what came from before it when a second window of the provider appears", async () => {
+    let now = MONDAY + DAY + 2 * HOUR;
+    const common = { from: MONDAY, to: MONDAY + 2 * DAY, work: () => [used("a", 1)] };
+    const SHORT = { provider: "claude", window: "5h", length: 5 * HOUR } as const;
+    const stories = new Map<Limit, Told>([[SHORT, told({ ...common, weeks: Array.from({ length: 10 }, (_, index) => ({ start: MONDAY + index * 5 * HOUR })), takes: () => 3, length: 5 * HOUR })]]);
+    const broam = running(asXolotl(stories, () => now), () => now);
+    await broam.look();
+    assert.equal(broam.store.oldestInterval(), MONDAY + 25 * HOUR);
+    stories.set(CLAUDE, told({ ...common, weeks: [{ start: MONDAY }], takes: () => 20 }));
+    now += INTERVAL;
+    await broam.look();
+    assert.equal(broam.store.oldestInterval(), MONDAY);
+    const { present } = stateOf(broam);
+    assert.equal(present!.from, MONDAY + 4 * MINUTE);
+    close(present!.charges[0]!.work, 26 * 12, 1);
   });
 
   test("leaves its result for whoever asks, and nothing else changes it", async () => {

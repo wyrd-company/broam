@@ -308,7 +308,7 @@ suite("readings that fail", () => {
   });
 
   test("say that the use is unknown, and not zero, when nothing tells what one percent takes", () => {
-    assert.deepEqual(at({ readings: [], intervals: [] }, MONDAY), { status: "unread", used: null, estimated: false, readAt: null, notDivided: 0, present: null, past: [] });
+    assert.deepEqual(at({ readings: [], between: [], intervals: [] }, MONDAY), { status: "unread", used: null, estimated: false, readAt: null, notDivided: 0, present: null, past: [] });
     const reset = MONDAY + HOUR;
     const recorded = told({ from: MONDAY, to: reset + HOUR, weeks: [{ start: reset - WEEK, used: 20 }, { start: reset }], work: steady("a"), isRead: (time) => time < reset });
     assert.equal(at(recorded, reset + HOUR).used, null);

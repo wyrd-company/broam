@@ -36,12 +36,21 @@ function latestBy(readings: Told["readings"], at: Seconds): Told["readings"][num
 
 /** Gives what was told as Xolotl would, without a network. */
 export const asXolotl = (stories: ReadonlyMap<Limit, Told>, now: () => Seconds): Pick<Xolotl, "accounts" | "intervals"> => {
-  const accounts = (at: Seconds): AccountReadings[] => [
-    { provider: "claude", account: "claude-1", readings: [...stories].flatMap(([limit, { readings }]) => { const last = latestBy(readings, at); return last === undefined ? [] : [{ ...limit, ...last }]; }) },
+  const accounts = (at: Seconds, isNow = false): AccountReadings[] => [
+    {
+      provider: "claude",
+      account: "claude-1",
+      readings: [...stories].flatMap(([limit, { readings, between }]) => {
+        const last = latestBy(readings, at);
+        const since = isNow ? latestBy(between, at) : undefined;
+        const latest = since !== undefined && since.at > (last?.at ?? 0) ? since : last;
+        return latest === undefined ? [] : [{ ...limit, ...latest }];
+      }),
+    },
   ];
   const { intervals } = [...stories.values()][0]!;
   return {
-    accounts: async () => accounts(now()).map((one) => ({ ...one, heldResets: null })),
+    accounts: async () => accounts(now(), true).map((one) => ({ ...one, heldResets: null })),
     intervals: async (since) => {
       const from = Math.max(0, (since - intervals[0]!.start) / INTERVAL);
       const closed = intervals.slice(from, from + 288).filter(({ start }) => start + INTERVAL <= now());

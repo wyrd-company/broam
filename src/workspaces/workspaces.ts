@@ -26,6 +26,7 @@ export class Workspaces {
   readonly #xolotl: Xolotl;
   readonly #log: Log;
   readonly #now: () => Seconds;
+  readonly #connect: (workspace: Workspace) => T3Code;
   readonly #followed = new Map<string, { readonly server: T3Code; readonly stop: AbortController }>();
   readonly #unreachableSince = new Map<string, Seconds>();
   /** What was last wrong with each server, so that it is said once. */
@@ -34,11 +35,12 @@ export class Workspaces {
   readonly #changes = new Map<string, Promise<void>>();
   #isStopped = false;
 
-  constructor(store: Store, xolotl: Xolotl, log: Log, now: () => Seconds) {
+  constructor(store: Store, xolotl: Xolotl, log: Log, now: () => Seconds, connect = ({ id, address }: Workspace): T3Code => new T3Code(store, id, address)) {
     this.#store = store;
     this.#xolotl = xolotl;
     this.#log = log;
     this.#now = now;
+    this.#connect = connect;
   }
 
   /** Follows the servers of the workspaces that have joined before. */
@@ -115,8 +117,9 @@ export class Workspaces {
     return owner === null ? null : { status: 409, error: { code: "client-key-taken", message: `The Xolotl key ${owner.client} already belongs to the server "${owner.name}". If that one is gone, remove it on the budget page and run this again.` } };
   }
 
-  #follow({ id, name, address }: Workspace): void {
-    const server = new T3Code(this.#store, id, address);
+  #follow(workspace: Workspace): void {
+    const { id, name, address } = workspace;
+    const server = this.#connect(workspace);
     const stop = new AbortController();
     this.#followed.set(id, { server, stop });
     const report = ({ projects = [], threads = [], limits = [] }: Followed): void => {
