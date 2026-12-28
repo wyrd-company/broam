@@ -15,7 +15,7 @@ import type { Loaded } from "./configuration/configuration.ts";
 import { ConfigurationError } from "./configuration/configuration.ts";
 import { readSecret, SecretError } from "./configuration/secrets.ts";
 import type { Configuration } from "./configuration/service.ts";
-import { Budgets, isSound } from "./budgets/budgets.ts";
+import { Budgets, COVERING, isSound } from "./budgets/budgets.ts";
 import { Changes } from "./changes/changes.ts";
 import { gateOf } from "./decisions/decisions.ts";
 import { Standings } from "./decisions/standing.ts";
@@ -98,7 +98,7 @@ export class Service {
         budgets,
         labels,
         standings,
-        changes: new Changes(store, () => isSound(budgets.now()), (change) => labels.follow(change), now),
+        changes: new Changes(store, () => isSound(budgets.now()), (change, action) => labels.follow(change, COVERING.includes(action)), now),
         drawn: () => ({ now: now(), measured: pools.latest, corrections: configuration.pools }),
         known: () => ({ workspaces: this.#workspaces.all(), projects: store.projects(), threads: store.threads(), threadGroups: store.threadGroups(), heldResets: store.heldResets(), xolotlSilentSince: store.state("xolotl-silent-since") }),
       }),

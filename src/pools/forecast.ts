@@ -24,8 +24,8 @@ export interface Forecast {
   readonly outside: Course;
 }
 
-/** Which budget a charge falls in. */
-export type BudgetOf = (charge: Pick<Charge, "workspace" | "session" | "interval">) => string;
+/** Which budget a charge of a period falls in. */
+export type BudgetOf = (charge: Pick<Charge, "workspace" | "session" | "interval">, period: Pick<MeasuredPeriod, "end">) => string;
 
 /** What was worked in a period, in US dollars at list price, for each budget and outside. */
 interface Paces {
@@ -38,7 +38,7 @@ function pacesOf(period: MeasuredPeriod, budgetOf: BudgetOf): Paces {
   const seconds = period.to - period.from;
   const budgets = new Map<string, number>();
   if (seconds <= 0) return { budgets, outside: 0 };
-  for (const charge of period.charges) budgets.set(budgetOf(charge), (budgets.get(budgetOf(charge)) ?? 0) + charge.work / seconds);
+  for (const charge of period.charges) budgets.set(budgetOf(charge, period), (budgets.get(budgetOf(charge, period)) ?? 0) + charge.work / seconds);
   return { budgets, outside: ((period.outside ?? 0) * (period.workPerPercent ?? 0)) / seconds };
 }
 
@@ -62,7 +62,7 @@ export function forecastOf(state: PoolState, previous: MeasuredPeriod | null, bu
     return { used, pace: work / workPerPercent, heading, forecast: Math.min(heading, Math.max(used, most)) };
   };
   const charged = new Map<string, number>();
-  for (const charge of period.charges) charged.set(budgetOf(charge), (charged.get(budgetOf(charge)) ?? 0) + charge.percent);
+  for (const charge of period.charges) charged.set(budgetOf(charge, period), (charged.get(budgetOf(charge, period)) ?? 0) + charge.percent);
   const budgets = new Map([...new Set([...charged.keys(), ...paces.budgets.keys()])].map((budget) => [budget, course(charged.get(budget) ?? 0, paces.budgets.get(budget) ?? 0, closesAt(budget))] as const));
 
   const outside = course(period.outside ?? 0, paces.outside);

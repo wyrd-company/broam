@@ -78,8 +78,8 @@ CREATE TABLE IF NOT EXISTS setting (name TEXT PRIMARY KEY, value TEXT, change TE
 -- What was said of threads themselves, by whom and when. The latest of each part of a label counts. A thread can be labelled before Broam has seen it.
 CREATE TABLE IF NOT EXISTS label (number INTEGER PRIMARY KEY, workspace TEXT NOT NULL, thread TEXT NOT NULL, part TEXT NOT NULL, value TEXT, at INTEGER NOT NULL, by TEXT NOT NULL) STRICT;
 CREATE INDEX IF NOT EXISTS label_of_thread ON label (workspace, thread, part, number);
--- What each thread was for, wherever that came from, and from which interval on. The first counts for what was before it as well. An empty thread is what a workspace used outside of any. "change" is the one of a person that it follows from.
-CREATE TABLE IF NOT EXISTS label_since (number INTEGER PRIMARY KEY, workspace TEXT NOT NULL, thread TEXT NOT NULL, part TEXT NOT NULL, since INTEGER NOT NULL, value TEXT, change TEXT) STRICT;
+-- What each thread was for and since when. The owner that it or who started it named is apart from the one that covers it, whose part is "covered" and which it has only without the other. One that is "whole" holds for all of the period in which it began. An empty thread is what a workspace used outside of any. "change" is the one of a person that it follows from.
+CREATE TABLE IF NOT EXISTS label_since (number INTEGER PRIMARY KEY, workspace TEXT NOT NULL, thread TEXT NOT NULL, part TEXT NOT NULL, since INTEGER NOT NULL, value TEXT, whole INTEGER NOT NULL, change TEXT) STRICT;
 CREATE INDEX IF NOT EXISTS label_since_of_thread ON label_since (workspace, thread, part, number);
 CREATE INDEX IF NOT EXISTS label_since_of_change ON label_since (change) WHERE change IS NOT NULL;
 -- What a person moved: a thread's intervals of one pool from a time until another, and what they are for since.
@@ -173,19 +173,30 @@ export interface Replaced {
 export const LABEL_PARTS = ["owner", "work-type", "operator"] as const;
 export type LabelPart = (typeof LABEL_PARTS)[number];
 
-/** One part of what a thread was for, from an interval on. */
-export interface LabelSince {
+/** One part of what a thread says that it is for. */
+export interface ThreadLabel {
   readonly workspace: string;
   /** Empty for what a workspace used outside of any thread. */
   readonly thread: string;
   readonly part: LabelPart;
-  readonly since: Seconds;
   readonly value: string | null;
 }
 
+/** One part of what a thread was for, from a time on. */
+export interface LabelSince extends Omit<ThreadLabel, "part"> {
+  /** `covered` is the owner that it has from what a budget covers, for when nothing names one. */
+  readonly part: LabelPart | "covered";
+  readonly since: Seconds;
+  /** Whether it holds for all of the period in which it began. */
+  readonly isWhole: boolean;
+  /** The change of a person that it follows from, and with which it is undone. */
+  readonly change: string | null;
+}
+
 /** One part of what a thread's use of a pool is for between two times, because a person moved it. */
-export interface Relabelled extends LabelSince {
+export interface Relabelled extends ThreadLabel {
   readonly pool: string;
+  readonly since: Seconds;
   readonly until: Seconds;
 }
 
@@ -704,8 +715,8 @@ export class Store {
   }
 
   /** What was last said of each thread itself. */
-  labels(): Omit<LabelSince, "since">[] {
-    return this.#all("SELECT workspace, thread, part, value FROM label WHERE number IN (SELECT max(number) FROM label GROUP BY workspace, thread, part) AND value IS NOT NULL") as unknown as Omit<LabelSince, "since">[];
+  labels(): ThreadLabel[] {
+    return this.#all("SELECT workspace, thread, part, value FROM label WHERE number IN (SELECT max(number) FROM label GROUP BY workspace, thread, part) AND value IS NOT NULL") as unknown as ThreadLabel[];
   }
 
   /** Every work type that a thread was ever said to have. */
@@ -713,13 +724,13 @@ export class Store {
     return this.#all("SELECT DISTINCT value FROM label WHERE part = 'work-type' AND value IS NOT NULL ORDER BY value").map(({ value }) => value as string);
   }
 
-  addLabelSince({ workspace, thread, part, since, value }: LabelSince, change: string | null): void {
-    this.#run("INSERT INTO label_since (workspace, thread, part, since, value, change) VALUES (?, ?, ?, ?, ?, ?)", workspace, thread, part, since, value, change);
+  addLabelSince({ workspace, thread, part, since, value, isWhole, change }: LabelSince): void {
+    this.#run("INSERT INTO label_since (workspace, thread, part, since, value, whole, change) VALUES (?, ?, ?, ?, ?, ?, ?)", workspace, thread, part, since, value, isWhole ? 1 : 0, change);
   }
 
   /** What every thread was for since when, in the order of time. */
   labelsSince(): LabelSince[] {
-    return this.#all("SELECT workspace, thread, part, since, value FROM label_since ORDER BY number") as unknown as LabelSince[];
+    return this.#all("SELECT workspace, thread, part, since, value, whole, change FROM label_since ORDER BY number").map(({ whole, ...row }) => ({ ...(row as unknown as LabelSince), isWhole: whole === 1 }));
   }
 
   relabel({ workspace, thread, pool, since, until, part, value }: Relabelled): void {

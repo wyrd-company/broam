@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import { divisionView } from "../src/api/division.ts";
-import { Budgets, isSound, Refused, withEditedBudget, withNewBudget, withoutOne, withShares, type Budgeting, type There } from "../src/budgets/budgets.ts";
+import { Budgets, COVERING, isSound, Refused, withEditedBudget, withNewBudget, withoutOne, withShares, type Budgeting, type There } from "../src/budgets/budgets.ts";
 import { boundsOf, budgetFor, shareOf, UNASSIGNED } from "../src/budgets/division.ts";
 import { Changes } from "../src/changes/changes.ts";
 import { Standings } from "../src/decisions/standing.ts";
@@ -47,43 +47,70 @@ function weeks(random: Random): ReadonlyMap<Limit, Told> {
   return new Map<Limit, Told>([[LIMITS[0], all], [LIMITS[1], fable]]);
 }
 
-/** What the test knows by itself of who was for what: a count of its own, to hold Broam's against. */
+interface Event {
+  readonly worker: string;
+  /** `owner` and `type` are what a thread or one that started it said, and `covered` is the owner that a budget gives. */
+  readonly part: "owner" | "type" | "covered";
+  readonly at: Seconds;
+  readonly value: string | null;
+  /** Whether it holds for the whole week in which it happened. */
+  readonly isWhole: boolean;
+  readonly change: string | null;
+}
+
+/** What the test knows by itself of who was for what: a count of its own, to hold Broam's against. It goes through what happened from the beginning each time. */
 class Count {
   readonly said = new Map<string, string | null>();
-  /** Each worker's owner and work type since when, with the change that made it so. */
-  #since: { readonly worker: string; readonly part: string; readonly at: Seconds; readonly value: string | null; readonly change: string | null }[] = [];
+  /** The project that each thread is in now. */
+  readonly projects = new Map<string, string>(THREADS.map(({ id, project }) => [id, project]));
+  #events: Event[] = SESSIONS.map((worker) => ({ worker, part: "covered", at: 0, value: null, isWhole: false, change: null }));
   readonly #moved: { readonly worker: string; readonly pool: string; readonly from: Seconds; readonly until: Seconds; readonly part: string; readonly value: string | null }[] = [];
 
-  #now(worker: string, part: string, covers: Budgeting["covers"]): string | null {
-    const covered = (source: Source): string | null => covers.get(sourceKey(source)) ?? null;
-    if (worker === "terminal") return part === "owner" ? covered(SOURCES[0]!) : null;
-    const { project, parent } = THREADS.find(({ id }) => id === worker)!;
-    const itself = this.said.get(`${worker} ${part}`) ?? (parent === null ? null : this.#now(parent, part, covers));
-    return itself ?? (part === "owner" ? (covered({ kind: "project", workspace: "box", project }) ?? covered(SOURCES[0]!)) : null);
+  #now(worker: string, part: Event["part"], covers: Budgeting["covers"]): string | null {
+    const parent = THREADS.find(({ id }) => id === worker)?.parent ?? null;
+    const own = this.said.get(`${worker} ${part}`) ?? (parent === null ? null : this.#now(parent, part, covers));
+    if (own !== null || part !== "covered") return own;
+    const sources: Source[] = [...(worker === "terminal" ? [] : [{ kind: "project", workspace: "box", project: this.projects.get(worker)! } as const]), SOURCES[0]!];
+    return sources.map((source) => covers.get(sourceKey(source))).find((owner) => owner !== undefined) ?? null;
   }
-  follow(now: Seconds, covers: Budgeting["covers"], change: string | null = null): void {
-    for (const worker of SESSIONS) for (const part of ["owner", "type"]) {
+  follow(at: Seconds, covers: Budgeting["covers"], change: string | null = null, isWhole = false): void {
+    for (const worker of SESSIONS) for (const part of ["owner", "type", "covered"] as const) {
       const value = this.#now(worker, part, covers);
-      const last = this.#since.findLast((one) => one.worker === worker && one.part === part);
-      if (value !== (last?.value ?? null)) this.#since.push({ worker, part, at: Math.floor(now / INTERVAL) * INTERVAL, value, change });
+      const last = this.#events.findLast((one) => one.worker === worker && one.part === part);
+      if (value !== (last?.value ?? null)) this.#events.push({ worker, part, at, value, isWhole: part === "covered" && isWhole, change: part === "covered" ? change : null });
     }
   }
   forget(change: string): void {
-    this.#since = this.#since.filter((one) => one.change !== change);
+    this.#events = this.#events.filter((one) => one.change !== change);
   }
   move(worker: string, now: Seconds, covers: Budgeting["covers"], periods: ReadonlyMap<string, Seconds>): void {
-    for (const [pool, from] of periods) for (const part of ["owner", "type"]) {
+    for (const part of ["owner", "type"] as const) {
       // What a thread never was for is still open, and its first label counts for it.
-      if (this.#since.some((one) => one.worker === worker && one.part === part)) this.#moved.push({ worker, pool, from, until: Math.floor(now / INTERVAL) * INTERVAL, part, value: this.#now(worker, part, covers) });
+      if (this.#events.some((one) => one.worker === worker && one.part === part)) for (const [pool, from] of periods) this.#moved.push({ worker, pool, from, until: intervalOf(now), part, value: this.#now(worker, part, covers) });
     }
+    const last = this.#events.findLast((one) => one.worker === worker && one.part === "covered")!;
+    if (!last.isWhole && last.at > 0) this.#events.push({ ...last, at: now, isWhole: true });
   }
-  /** Gives what a worker was for in an interval, as far as a pool is concerned. */
-  of(pool: string, worker: string, part: "owner" | "type"): (interval: Seconds) => string | null {
-    const all = this.#since.filter((one) => one.worker === worker && one.part === part);
+  /** Gives what a worker was for in an interval of a pool's week. `end` is when that was over, or `null`. */
+  of(pool: string, worker: string, part: "owner" | "type", end: Seconds | null): (interval: Seconds) => string | null {
+    const events = this.#events.filter((one) => one.worker === worker);
     const moves = this.#moved.filter((one) => one.worker === worker && one.part === part && one.pool === pool);
-    return (interval) => (moves.findLast(({ from, until }) => from <= interval && interval < until) ?? all.findLast(({ at }) => at <= interval) ?? all[0])?.value ?? null;
+    const first = events.findIndex((one) => one.part === part);
+    const isFirst = part === "type" || events.slice(0, first).every(({ part: which, value }) => which !== "covered" || value === null);
+    return (interval) => {
+      let said = first !== -1 && isFirst ? events[first]!.value : null;
+      let covered: string | null = null;
+      for (const event of events) {
+        if (event.part === part && intervalOf(event.at) <= interval) said = event.value;
+        const isIn = event.isWhole ? end === null || event.at < end : intervalOf(event.at) <= interval;
+        if (event.part === "covered" && isIn) covered = event.value;
+      }
+      for (const move of moves) if (move.from <= interval && interval < move.until) said = move.value;
+      return part === "owner" ? (said ?? covered) : said;
+    };
   }
 }
+const intervalOf = (at: Seconds): Seconds => Math.floor(at / INTERVAL) * INTERVAL;
 
 for (const seed of [1, 2]) {
   test(`whatever people change in random weeks, the budgets add up to the provider's figure and each has what was for it ${seed}`, async () => {
@@ -100,10 +127,11 @@ for (const seed of [1, 2]) {
       return (pool) => (charge) => history.changes(pool, find(charge));
     }, () => now);
     const standings = new Standings({ pools, budgets, labels, whoseOf });
-    const changes = new Changes(store, () => isSound(budgets.now()), (change) => labels.follow(change), () => now);
+    const changes = new Changes(store, () => isSound(budgets.now()), (change, action) => labels.follow(change, COVERING.includes(action)), () => now);
     store.join({ workspace: "box", name: "build-box", address: "http://box", clients: ["agents/box"], token: "t", session: "{}" }, now);
     store.saveThreads(THREADS.map((thread) => ({ ...thread, workspace: "box", title: thread.id, group: null, latestRun: "run", latestRunAt: now })));
     for (const { id } of THREADS) store.saveSessions("box", id, "run", [id]);
+    labels.follow();
 
     const count = new Count();
     const there: There = { pools: new Map(LIMITS.map((limit) => [poolId(limit), limit.window])), sources: new Set(SOURCES.map(sourceKey)) };
@@ -116,10 +144,10 @@ for (const seed of [1, 2]) {
       const before = budgets.now();
       const id = `change-${step}`;
       const has = [...before.division.budgets.keys()];
-      const kind = oneOf(["share", "share", "add", "add", "edit", "remove", "label", "label", "move", "undo", "undo"]);
+      const kind = oneOf(["share", "share", "add", "add", "edit", "remove", "label", "label", "move", "project", "undo", "undo"]);
       const make = (action: string, changed: () => Budgeting): void => {
         changes.make(id, action, PERSON, () => ({ settings: budgets.settingsFor(changed()) }));
-        count.follow(now, budgets.now().covers, id);
+        count.follow(now, budgets.now().covers, id, action !== "budget.remove");
         undoable.push(id);
       };
       try {
@@ -139,6 +167,12 @@ for (const seed of [1, 2]) {
           changes.undo(id, undone, PERSON);
           count.forget(undone);
           count.follow(now, budgets.now().covers);
+        } else if (kind === "project") {
+          const thread = oneOf(THREADS);
+          count.projects.set(thread.id, oneOf(["shop", "docs"]));
+          store.saveThreads([{ ...thread, project: count.projects.get(thread.id)!, workspace: "box", title: thread.id, group: null, latestRun: "run", latestRunAt: now }]);
+          labels.follow();
+          count.follow(now, before.covers);
         } else if (kind === "label" || kind === "move") {
           const { id: thread } = oneOf(THREADS);
           const [owner, type] = [random() < 0.2 ? null : oneOf([...OWNERS, UNASSIGNED]), oneOf(TYPES)];
@@ -165,10 +199,10 @@ for (const seed of [1, 2]) {
     };
 
     /** What each budget or work type should have of a pool's charges, by the test's own count. */
-    const expected = (pool: string, charges: readonly Charge[], part: "owner" | "type"): Map<string, number> => {
+    const expected = (pool: string, charges: readonly Charge[], part: "owner" | "type", end: Seconds | null = null): Map<string, number> => {
       const { division } = budgets.now();
       const sums = new Map<string, number>();
-      const at = new Map(SESSIONS.map((session) => [session, count.of(pool, session, part)]));
+      const at = new Map(SESSIONS.map((session) => [session, count.of(pool, session, part, end)]));
       for (const { session, interval, percent } of charges) {
         const value = at.get(session!)!(interval);
         const who = part === "owner" ? budgetFor(division, value) : (value ?? "none");
@@ -208,10 +242,10 @@ for (const seed of [1, 2]) {
           const { charges } = raw.ended.find((one) => one.period.end === period.end)!.period;
           const kept = new Map<string, number>();
           for (const charge of period.charges) {
-            const budget = budgetFor(division, history.at(id, find(charge), charge.interval).owner);
+            const budget = budgetFor(division, history.at(id, find(charge), charge.interval, period.end).owner);
             kept.set(budget, (kept.get(budget) ?? 0) + charge.percent);
           }
-          const own = expected(id, charges, "owner");
+          const own = expected(id, charges, "owner", period.end);
           assert.deepEqual([...kept.keys()].sort(), [...own.keys()].sort(), what);
           for (const [budget, sum] of kept) close(sum, own.get(budget)!, 0.0001);
         }
@@ -230,7 +264,7 @@ for (const seed of [1, 2]) {
         now += Math.floor(random() * 4 * MINUTE);
       }
     }
-    for (const kind of ["share", "add", "edit", "remove", "label", "move", "undo", "refused"]) assert.ok(happened.has(kind), `${kind} never happened`);
+    for (const kind of ["share", "add", "edit", "remove", "label", "move", "project", "undo", "refused"]) assert.ok(happened.has(kind), `${kind} never happened`);
     assert.ok(LIMITS.every((limit) => store.periodsOf(limit).length > 0), "a week was settled");
   });
 }

@@ -182,6 +182,8 @@ function budgetingFrom(settings: ReadonlyMap<string, unknown>): Budgeting {
 
 /** The changes that set a limit. Until one of them was made and still stands, nothing is blocked. */
 export const LIMITING = ["shares.save", "budget.add"];
+/** The changes that say what a budget covers. What they say holds for the present period from its start. */
+export const COVERING = ["budget.add", "budget.edit"];
 
 /** The budgeting as it is kept. */
 export class Budgets {

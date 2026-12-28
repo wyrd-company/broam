@@ -4,6 +4,7 @@ import { afterEach, beforeEach, suite, test } from "node:test";
 
 import type { Division, GateList, Label, NewBudget, ShareTarget } from "../src/interface/http-api.generated.ts";
 import { DAY, HOUR, INTERVAL, MINUTE, WEEK } from "../src/pools/types.ts";
+import { sessionDigest } from "../src/sources/sessions.ts";
 import { Serving } from "./serving.ts";
 import { MONDAY } from "./told.ts";
 
@@ -159,6 +160,36 @@ suite("dividing the week, as a person and an agent do it", () => {
     // The whole week moves to the budget that the person meant.
     await broam.change("budget.add", { budget: budget("Storefront", 30, { covers: [shop()] }) });
     near(used(await division())["storefront"], 12);
+  });
+
+  test("a product's budget and then its epic's, in the middle of the week, each have what they cover since it began, on every provider", async () => {
+    await broam.thread("one", { group: { id: "g", name: "Checkout" } });
+    await broam.thread("two");
+    for (let at = MONDAY; at < MONDAY + 3 * DAY; at += 6 * HOUR) broam.xolotl.reads.push({ at: at + MINUTE, provider: "codex", windows: [{ name: "7d", used: Math.floor((at - MONDAY) / (6 * HOUR)), resetsAt: MONDAY + 5 * DAY, length: WEEK }] });
+    for (let at = MONDAY + INTERVAL; at < MONDAY + 3 * DAY; at += HOUR) broam.xolotl.log.push({ at, client: "agents/build-box", provider: "codex", model: "gpt-6.2-sol", session: sessionDigest("claude-code", "one"), price: 1 });
+    await broam.work(MONDAY + 3 * DAY, { one: 0.4, two: 0.05 });
+    const usedOn = ({ budgets }: Division, index: number): number[] => budgets.map(({ pools }) => Math.round(pools[index]!.own.used));
+
+    await broam.change("budget.add", { budget: budget("Storefront", 50, { covers: [shop()] }) });
+    const product = await division();
+    assert.ok(usedOn(product, 0)[0]! > 30 && usedOn(product, 1)[0]! > 8, "the product has all of it");
+    const epic = budget("Checkout", 40, { product: "storefront", covers: [{ kind: "thread-group", "thread-group": "g" }] });
+    const preview = await broam.person("budget.preview", { budget: epic });
+    assert.deepEqual(preview.closes, [], "the product has only its own use beside its epic");
+    const add = randomUUID();
+    await broam.change("budget.add", { budget: epic }, add);
+    const both = await division();
+    assert.deepEqual(both, preview.division);
+    addsUp(both);
+    near(usedOn(both, 0)[0], 4);
+    near(usedOn(both, 0)[1], 29);
+    assert.deepEqual([usedOn(both, 1)[0], usedOn(both, 1)[1]! > 8], [0, true]);
+
+    await broam.change("change.undo", { undo: add });
+    assert.deepEqual(await division(), product);
+    // A form that covers something else moves the week as well.
+    await broam.change("budget.edit", { budget: "storefront", name: "Storefront", covers: [] });
+    near(usedOn(await division(), 0)[0], 0);
   });
 
   test("a budget that was removed comes back with its share and what it covers, and not after something newer changed it", async () => {

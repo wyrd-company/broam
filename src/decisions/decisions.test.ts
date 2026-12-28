@@ -49,7 +49,7 @@ const standing = (division: Division, pools: readonly Pool[], limitedSince: Seco
     // Each session is a thread that says what it is for.
     history: new History(pools.flatMap(({ state }) => state?.present?.charges ?? []).flatMap(({ session }) => {
       const [owner, type] = session!.split(":");
-      const said = { workspace: "box", thread: session!, since: 0 };
+      const said = { workspace: "box", thread: session!, since: 0, isWhole: false, change: null };
       return [...(owner === "none" ? [] : [{ ...said, part: "owner", value: owner! } as const]), ...(type === undefined ? [] : [{ ...said, part: "work-type", value: type } as const])];
     }), []),
     whoseOf: ({ session }) => ({ workspace: "box", thread: session }),

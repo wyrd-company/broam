@@ -767,7 +767,7 @@ export interface Slice {
 export interface Loan {
   /** What it has used beyond its share. 0 before it has borrowed anything. */
   readonly borrowed: Percent;
-  /** Who lent that. The parts add up to `borrowed`. */
+  /** Who lent that. When somebody did, the parts add up to `borrowed`. A budget that went past its share while nobody lent has a loan without parts. */
   readonly from: readonly {
     readonly budget: BudgetId;
     readonly lent: Percent;
@@ -1158,7 +1158,7 @@ export interface ThreadLabelPayload {
   readonly owner?: OwnerLabel | null;
   /** `null` takes away what the thread itself has. */
   readonly "work-type"?: WorkType | null;
-  /** Whether what it used in the present periods moves to what it is for now, also when nothing else changes. Otherwise a change counts from the next interval on. */
+  /** Whether what it used in the present periods moves to what it is for now, also when nothing else changes. Otherwise a change counts from the interval in progress on. */
   readonly "whole-period": boolean;
 }
 
@@ -1302,7 +1302,7 @@ export interface NewBudget {
   readonly reserve?: Share;
 }
 
-/** Everything that the budget covers. What another budget covers exactly moves from that one. It can be empty for an epic, whose threads are labelled with it. */
+/** Everything that the budget covers. What another budget covers exactly moves from that one. What the threads there used in the present week moves with it, on every pool. It can be empty for an epic, whose threads are labelled with it. */
 export type Covers = readonly Source[];
 
 export interface BudgetPreviewPayload {

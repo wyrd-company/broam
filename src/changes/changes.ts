@@ -16,11 +16,11 @@ export interface Made {
 export class Changes {
   readonly #store: Store;
   readonly #isSound: () => boolean;
-  readonly #follow: (change: string | null) => void;
+  readonly #follow: (change: string | null, action: string) => void;
   readonly #now: () => Seconds;
 
   /** `isSound` says whether what is set still fits together. `follow` does what follows from new settings, as a part of the change. */
-  constructor(store: Store, isSound: () => boolean, follow: (change: string | null) => void, now: () => Seconds) {
+  constructor(store: Store, isSound: () => boolean, follow: (change: string | null, action: string) => void, now: () => Seconds) {
     this.#store = store;
     this.#isSound = isSound;
     this.#follow = follow;
@@ -38,7 +38,7 @@ export class Changes {
       const replaced = settings === undefined ? null : this.#store.changeSettings(settings, id);
       const whole = { "undo-until": replaced === null ? null : new Date((at + UNDOABLE) * 1000).toISOString().replace(".000Z", "Z"), ...answer };
       this.#store.addChange({ id, action, at, by, answer: whole, replaced });
-      if (settings !== undefined) this.#follow(id);
+      if (settings !== undefined) this.#follow(id, action);
       return whole;
     });
   }
@@ -53,7 +53,7 @@ export class Changes {
       if (change.replaced === null) throw new Refused("cannot-undo", "The ten minutes in which this can be put back are over.");
       if (!this.#store.putBack(change, id)) throw new Refused("cannot-undo", "Something newer changed the same.");
       if (!this.#isSound()) throw new Refused("cannot-undo", "It does not fit any more. Something newer took what it would need.");
-      this.#follow(null);
+      this.#follow(null, "change.undo");
       return {};
     });
   }
