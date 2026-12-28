@@ -50,6 +50,14 @@ async function play(random: Random, broam: Holding, desk: Desk): Promise<void> {
   box.onDispatch = (sent) => {
     // One can be on its way while it closes.
     if (sent.commandId.startsWith("broam:") && closedAt !== null && Date.now() - closedAt > 100) wrong.push(`${sent.commandId} came ${Date.now() - closedAt} ms after the budget closed`);
+    // T3 Code itself refuses to continue a run that is no longer the latest one. A message and a queue would come after whatever ran since.
+    const [, kind, after] = /^broam:(message|queue):(.+)$/u.exec(sent.commandId) ?? [];
+    if (kind !== undefined && !desk.commands.has(sent.commandId)) {
+      const [since] = desk.runs(sent.threadId).filter(({ startedAt }) => startedAt !== null && startedAt >= desk.run(sent.threadId, after!).endedAt!).filter(({ id }) => id !== after);
+      const named = box.named.get(sent.threadId);
+      if (since !== undefined && Date.now() - since.startedAt! > 2300) wrong.push(`${sent.commandId} came ${Date.now() - since.startedAt!} ms after ${since.id} had begun`);
+      if (since !== undefined && named?.run !== after && Date.now() - named!.at > 200) wrong.push(`${sent.commandId} came ${Date.now() - named!.at} ms after T3 Code had told of ${named!.run}`);
+    }
     return take(sent);
   };
   const wrong: string[] = [];
@@ -89,6 +97,22 @@ async function play(random: Random, broam: Holding, desk: Desk): Promise<void> {
       await sleep(one(0, 20, 100, 400, 1000));
       await broam.close();
       closedAt = Date.now();
+    },
+    // T3 Code has made its answer about a thread that is held, and a person goes on with it before that arrives.
+    "a person goes on with a thread while Broam looks at it": async (id) => {
+      if (!isLimited(id)) return;
+      const [made, arrives] = [Promise.withResolvers<true>(), Promise.withResolvers<void>()];
+      let left = one(1, 2);
+      box.onRead = (thread) => (thread === id && --left === 0 ? (made.resolve(true), arrives.promise) : undefined);
+      closedAt = null;
+      await broam.open();
+      if ((await Promise.race([made.promise, sleep(1000, false)])) && isIdle(id)) {
+        if (one(true, false)) box.disconnect();
+        await desk.over(id, desk.send(id));
+        await sleep(one(0, 300, 2500));
+      }
+      box.onRead = () => undefined;
+      arrives.resolve();
     },
     "a person sends a message": (id) => desk.send(id, { requests: Array.from({ length: one(1, 2, 3) }, () => one(5, 20, 60)), tool: one(0, 40, 200) }),
     "a person sends another": (id) => desk.send(id),
@@ -148,7 +172,7 @@ async function play(random: Random, broam: Holding, desk: Desk): Promise<void> {
     "Broam starts again": () => away(() => undefined),
     "Broam is away for longer than a hold": () => away(() => (holds.age(16_000), sleep(100))),
   };
-  const often = ["Broam is away while T3 Code starts again and resumes by itself", "a person sends two, of which the second waits", "a person sends two, of which the second meets the provider's own limit", "the budget closes and opens around the first of two", "a person presses Continue while it is held, and the budget opens", "T3 Code tells late what changes", "the budget opens for a moment", "the budget closes", "the budget opens", "a person sends a message", "a person sends another", "a person presses Continue", "T3 Code resumes by itself", "all is well again"];
+  const often = ["Broam is away while T3 Code starts again and resumes by itself", "a person sends two, of which the second waits", "a person sends two, of which the second meets the provider's own limit", "the budget closes and opens around the first of two", "a person presses Continue while it is held, and the budget opens", "T3 Code tells late what changes", "a person goes on with a thread while Broam looks at it", "the budget opens for a moment", "the budget closes", "the budget opens", "a person sends a message", "a person sends another", "a person presses Continue", "T3 Code resumes by itself", "all is well again"];
   const names = [...Object.keys(events), ...often, ...often];
   const story: string[] = [];
   const began = Date.now();
