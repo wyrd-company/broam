@@ -113,6 +113,8 @@ export class T3CodeStandIn {
   onDispatch: (sent: Dispatched) => string | null = () => "this stand-in takes no messages";
   /** What is lost on the way when a client sends something: that itself, or the answer to it. */
   loses: "message" | "answer" | null = null;
+  /** How far its clock is ahead, in milliseconds. */
+  ahead = 0;
   /** How long it takes to give a thread. */
   delay = 0;
   /** How long each question for a thread is on its way, and then its answer, which says what was so in between. */
@@ -322,7 +324,7 @@ export class T3CodeStandIn {
     // One that was taken out of the queue is not shown while the run before it is still in progress.
     const isOutlived = ({ status, startedAt, endedAt }: StandInRun): boolean => status === "cancelled" && startedAt === null && endedAt !== null && last !== undefined && (last.endedAt ?? Infinity) >= endedAt;
     const latest = last?.failure?.class === "usage_limit" ? last : runs.findLast((run) => !run.isHeld && !isOutlived(run));
-    const time = (at: number | null | undefined): string | null => (at == null ? null : new Date(at).toISOString());
+    const time = (at: number | null | undefined): string | null => (at == null ? null : new Date(at + this.ahead).toISOString());
     return {
       latestRunId: latest?.id ?? null, latestRunRequestedAt: time(latest?.askedAt), latestRunStartedAt: time(latest?.startedAt), latestRunCompletedAt: time(latest?.endedAt),
       activeRunId: runs.find(({ status }) => status === "running")?.id ?? null, status: latest?.status ?? "idle",
@@ -339,7 +341,7 @@ export class T3CodeStandIn {
       firstRunOrdinal: null, lastRunOrdinal: null, handoffIds: [], forkedFrom: null, createdAt: iso(0), updatedAt: iso(0),
     }));
     if (thread.runs === undefined) return { thread: this.#shell(thread), ...none, providerThreads, updatedAt: iso(0) };
-    const time = (at: number | null): string | null => (at === null ? null : new Date(at).toISOString());
+    const time = (at: number | null): string | null => (at === null ? null : new Date(at + this.ahead).toISOString());
     const base = { threadId: thread.id, nodeId: null, providerThreadId: null, providerTurnId: null, nativeItemRef: null, parentItemId: null, ordinal: 1, title: null, startedAt: null, completedAt: null, updatedAt: iso(0) };
     const runs = thread.runs.map((run, index) => ({
       id: run.id, threadId: thread.id, ordinal: index + 1, providerInstanceId: run.model.instance, modelSelection: { instanceId: run.model.instance, model: run.model.model },

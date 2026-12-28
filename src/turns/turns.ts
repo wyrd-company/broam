@@ -191,6 +191,7 @@ export class Turns {
     if (found === null) return BEGIN;
     const { thread, present: run, last } = found;
     this.#meet(found, session);
+    if (run !== null) this.#instances.isFor(workspace, session, askedAt, run);
     // A hook that asked before its run was there can have been for one that has ended since.
     if (last !== null && store.decided(workspace, last.id) === null) this.#join(workspace, thread.id, last, session);
     const keep = (verdict: Verdict): void => this.#keep(workspace, thread.id, run, { session, askedAt }, verdict);

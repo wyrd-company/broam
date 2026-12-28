@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { setTimeout as sleep } from "node:timers/promises";
 import { test } from "node:test";
 
 import { Holding } from "./holding.ts";
@@ -71,3 +72,40 @@ test("a provider instance shows whether its latest turn asked", Holding.with(asy
   await until(() => desk.story("held").join() === "refused,refused,completed");
   await are("waiting", "holding", "waiting");
 }));
+
+for (const [clock, ahead] of [["ahead", 3_600_000], ["behind", -3_600_000], ["right", 0]] as const) {
+  test(`a provider instance shows as not asking when that is so and not before, with a list that is late and a server whose clock is ${clock}`, Holding.with(async (broam, desk) => {
+    const { serving } = broam;
+    const state = async (): Promise<string> => (await serving.person("overview", {})).workspaces[0]!["coding-agents"].map((one) => `${one.state} ${one["turns-without-asking"]}`)[0]!;
+    /** One turn right after another, of which the first or the second asks. */
+    const two = async (...asks: readonly boolean[]): Promise<void> => {
+      for (const isThere of asks) {
+        if (isThere) desk.asksElsewhere.delete("claude-code");
+        else desk.asksElsewhere.set("claude-code", null);
+        await desk.over("late", desk.send("late", { requests: [100], tool: 100 }));
+      }
+    };
+    desk.open("late", "claude-code");
+    serving.box.ahead = ahead;
+    await two(true);
+    await until(async () => (await state()) === "holding 0");
+    let isLate = 0;
+    serving.box.listTakes = () => (isLate = isLate === 0 ? 700 : 0);
+    const seen = new Set<string>();
+    const watched = setInterval(() => void state().then((now) => seen.add(now), () => undefined), 20);
+    try {
+      await two(false, true);
+      await sleep(1500);
+      assert.deepEqual([...seen], ["holding 0"], "the latest of the two has asked");
+      await two(true, false);
+      await until(async () => (await state()) === "not-asking 1");
+      assert.deepEqual([...seen].filter((one) => !["holding 0", "not-asking 1"].includes(one)), []);
+      await two(false);
+      await until(async () => (await state()) === "not-asking 2");
+      await two(true);
+      await until(async () => (await state()) === "holding 0");
+    } finally {
+      clearInterval(watched);
+    }
+  }));
+}
