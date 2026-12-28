@@ -995,15 +995,13 @@ export class Store {
     if (restore !== null && restore.state !== null) {
       const { workspace, state: { at, clients } } = restore;
       this.#run("UPDATE workspace SET removed_at = NULL WHERE id = ?", workspace);
-      if (clients.length > 0) {
-        this.#run("UPDATE client_key SET until = NULL WHERE workspace = ? AND until = ? AND client IN (SELECT value FROM json_each(?))", workspace, at, JSON.stringify(clients));
-        for (const client of clients) {
-          const filled = this.#run("UPDATE usage SET workspace = ? WHERE client = ? AND workspace IS NULL AND start >= ?", workspace, client, at);
-          this.#run("UPDATE OR REPLACE measured_session SET workspace = ? WHERE client = ? AND workspace = '' AND latest >= ?", workspace, client, at);
-          if (filled > 0) this.#noteFilled();
-        }
-        this.#fillAccounts(workspace);
+      for (const client of clients) {
+        this.#run("UPDATE client_key SET until = NULL WHERE rowid = (SELECT max(rowid) FROM client_key WHERE workspace = ? AND client = ? AND until = ?)", workspace, client, at);
+        const filled = this.#run("UPDATE usage SET workspace = ? WHERE client = ? AND workspace IS NULL AND start >= ?", workspace, client, at);
+        this.#run("UPDATE OR REPLACE measured_session SET workspace = ? WHERE client = ? AND workspace = '' AND latest >= ?", workspace, client, at);
+        if (filled > 0) this.#noteFilled();
       }
+      if (clients.length > 0) this.#fillAccounts(workspace);
     }
     this.#run("DELETE FROM label_event WHERE change = ?", id);
     this.#run("UPDATE change SET undone_by = ?, replaced = NULL WHERE id = ?", by, id);
