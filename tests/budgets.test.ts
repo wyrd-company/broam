@@ -284,6 +284,30 @@ suite("dividing the week, as a person and an agent do it", () => {
     assert.equal((await division()).budgets[0]!.id, "storefront");
   });
 
+  test("an undo is refused as soon as a reading shows that the week was reset ahead of its date, and the week keeps what it had", async () => {
+    await broam.thread("one");
+    await broam.work(MONDAY + 2 * DAY, { one: 1 / 6 });
+    await broam.change("budget.add", { budget: budget("Alpha", 40, { covers: [shop()] }) });
+    await broam.change("budget.add", { budget: budget("Beta", 40) });
+    const edit = randomUUID();
+    await broam.change("budget.edit", { budget: "beta", name: "Beta", covers: [shop()] }, edit);
+    near(used(await division())["beta"], 8);
+    // Two minutes later the provider has begun another week. The interval in which it did is still open.
+    broam.clock.now += 2 * MINUTE;
+    broam.xolotl.reads.push({ at: broam.clock.now, provider: "claude", windows: [{ name: "7d", used: 0, resetsAt: broam.clock.now + WEEK, length: WEEK }] });
+    broam.clock.now += 30;
+    await broam.broam.look();
+    assert.equal((await division()).pools[0]!.used, 0);
+    assert.deepEqual(await broam.settled(), [], "it is over and not settled");
+    assert.deepEqual((await broam.asked("change.undo", { "change-id": randomUUID(), undo: edit })).refused, { code: "cannot-undo", message: "A week in which this was changed is over." });
+
+    broam.clock.now += INTERVAL;
+    await broam.broam.look();
+    const [week] = await broam.settled();
+    assert.deepEqual([...new Set(week!.charges.map(({ owner }) => owner))], ["beta"]);
+    near(week!.charges.reduce((sum, { percent }) => sum + percent, 0), 8);
+  });
+
   test("a save that changes nothing is somebody's all the same, so the one before it cannot be undone", async () => {
     await broam.work(MONDAY + HOUR, {});
     await broam.change("budget.add", { budget: budget("Storefront", 50) });

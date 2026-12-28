@@ -98,6 +98,7 @@ export class Service {
           isSound: () => isSound(budgets.now()),
           follow: (change, action) => labels.follow(change, COVERING.includes(action)),
           nextReset: () => nextReset(standings.now),
+          lastWeekEnd: () => pools.lastWeekEnd(),
           isChangedSince: (change) => labels.history().isChangedSince(change),
         }, now),
         drawn: () => ({ now: now(), corrections: configuration.pools }),

@@ -22,6 +22,8 @@ export interface Around {
   readonly follow: (change: string, action: string) => void;
   /** When the first of the weeks that go on will end. */
   readonly nextReset: () => Seconds | null;
+  /** When a week ended last, of any provider and account, by the latest reading that there is. */
+  readonly lastWeekEnd: () => Seconds;
   /** Whether a thread whose label came from a change was labelled or moved after it. */
   readonly isChangedSince: (change: string) => boolean;
 }
@@ -68,7 +70,7 @@ export class Changes {
       if (Number.isNaN(until)) refuse("This cannot be put back.");
       if (change.replaced === null) refuse("The ten minutes in which this can be put back are over.");
       // A reset can also have come ahead of its date.
-      if ((until < change.at + UNDOABLE && until <= this.#now()) || (this.#store.lastWeekEnd() ?? 0) > change.at) refuse("A week in which this was changed is over.");
+      if ((until < change.at + UNDOABLE && until <= this.#now()) || this.#around.lastWeekEnd() > change.at) refuse("A week in which this was changed is over.");
       if (this.#around.isChangedSince(undone)) refuse("A thread that this covers was labelled or moved since.");
       if (!this.#store.putBack(change, id)) refuse("Something newer changed the same.");
       if (!this.#around.isSound()) refuse("It does not fit any more. Something newer took what it would need.");

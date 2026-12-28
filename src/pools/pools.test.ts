@@ -523,3 +523,16 @@ suite("a pass", () => {
     assert.deepEqual(broam.pools.latest.pools, []);
   });
 });
+
+test("a week is known to have ended as soon as a reading is there that says so, and one that nobody uses never ends", () => {
+  let now = MONDAY + DAY;
+  const { pools, store } = running({ accounts: async () => [], intervals: async (since) => ({ next: since, intervals: [] }) }, () => now);
+  const say = (provider: "claude" | "codex", percent: number, resetsAt: Seconds): void => store.recordReadings([{ provider, account: `${provider}-1`, window: "7d", length: WEEK, at: now, used: percent, resetsAt }], false);
+  say("claude", 40, MONDAY + WEEK);
+  // While nobody has used it, each reading names a reset a week ahead.
+  for (let minute = 0; minute < 30; minute++, now += MINUTE) say("codex", 0, now + WEEK);
+  assert.equal(pools.lastWeekEnd(), 0);
+  say("claude", 0, now + WEEK);
+  assert.equal(pools.lastWeekEnd(), now);
+  assert.deepEqual(store.periodsOf({ provider: "claude", account: "claude-1", window: "7d" }), [], "it is not settled yet");
+});

@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import { beforeEach, suite, test } from "node:test";
 
-import { NOTHING } from "../../tests/running.ts";
 import { MONDAY } from "../../tests/told.ts";
 import { Refused } from "../budgets/budgets.ts";
 import { DAY, MINUTE, type Seconds } from "../pools/types.ts";
@@ -16,6 +15,7 @@ suite("the changes that people make", () => {
   let now: Seconds;
   let isSound: boolean;
   let reset: Seconds | null;
+  let ended: Seconds;
   let changedSince: string | null;
   let changes: Changes;
   beforeEach(() => {
@@ -23,8 +23,9 @@ suite("the changes that people make", () => {
     now = MONDAY;
     isSound = true;
     reset = MONDAY + DAY;
+    ended = MONDAY;
     changedSince = null;
-    changes = new Changes(store, { isSound: () => isSound, follow: () => undefined, nextReset: () => reset, isChangedSince: (change) => change === changedSince }, () => now);
+    changes = new Changes(store, { isSound: () => isSound, follow: () => undefined, nextReset: () => reset, lastWeekEnd: () => ended, isChangedSince: (change) => change === changedSince }, () => now);
   });
   const set = (id: string, settings: Record<string, unknown>): unknown => changes.make(id, "shares.save", ANA, () => ({ settings: new Map(Object.entries(settings)) }));
   const settings = (): unknown => Object.fromEntries(store.settings());
@@ -101,8 +102,6 @@ suite("the changes that people make", () => {
     assert.equal(refusal("two"), "it was put back");
   });
 
-  const settle = (end: Seconds): void => store.settle({ provider: "codex", account: "codex-1", window: "7d" }, { period: { start: end - DAY, end, resetsAt: end + 6 * DAY, from: end - DAY, to: end, divided: 0, before: 0, outside: 0, workPerPercent: null, charges: [] }, isConfirmed: true, next: null, learned: null }, () => NOTHING);
-
   test("undo is refused once a week in which the change was made is over, and the change says so when it is made", () => {
     reset = MONDAY + 2 * MINUTE;
     assert.deepEqual(set("one", { a: 1 }), { "undo-until": "2027-03-01T09:02:00Z" });
@@ -116,11 +115,10 @@ suite("the changes that people make", () => {
     assert.equal(refusal("two"), "it was put back");
   });
 
-  test("undo is refused once any week is settled that ended after the change, also when its reset came ahead of its date", () => {
-    settle(MONDAY);
+  test("undo is refused once any week has ended after the change, also when its reset came ahead of its date", () => {
     set("one", { a: 1 });
     now += 2 * MINUTE;
-    settle(now - MINUTE);
+    ended = now - MINUTE;
     assert.deepEqual(refusal("one"), ["cannot-undo", "A week in which this was changed is over."]);
   });
 

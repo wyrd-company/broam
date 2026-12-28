@@ -22,6 +22,6 @@ export function wired(store: Store, source: Pick<Xolotl, "accounts" | "intervals
   const labels = new Labels(store, () => budgets.now().covers, now);
   const pools = new Pools(store, source, [], purposesOf(store, labels), now);
   const standings = new Standings({ pools, budgets, labels, whoseOf: () => whose(store), clock: now });
-  const changes = new Changes(store, { isSound: () => isSound(budgets.now()), follow: (change, action) => labels.follow(change, COVERING.includes(action)), nextReset: () => nextReset(standings.now), isChangedSince: (change) => labels.history().isChangedSince(change) }, now);
+  const changes = new Changes(store, { isSound: () => isSound(budgets.now()), follow: (change, action) => labels.follow(change, COVERING.includes(action)), nextReset: () => nextReset(standings.now), lastWeekEnd: () => pools.lastWeekEnd(), isChangedSince: (change) => labels.history().isChangedSince(change) }, now);
   return { store, budgets, labels, pools, standings, changes };
 }

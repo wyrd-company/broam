@@ -10,6 +10,7 @@ import type { Log } from "../src/log.ts";
 import { INTERVAL, MINUTE, WEEK, type Seconds } from "../src/pools/types.ts";
 import { Service } from "../src/service.ts";
 import { sessionDigest } from "../src/sources/sessions.ts";
+import { Store, type SettledPeriod } from "../src/store/store.ts";
 import { assertDefined, assertResult } from "./definition.ts";
 import { KiroshiStandIn } from "./stand-ins/kiroshi.ts";
 import { T3CodeStandIn, type StandInThread } from "./stand-ins/t3code.ts";
@@ -46,6 +47,17 @@ export class Serving {
   async restart(): Promise<void> {
     await this.broam?.stop();
     this.broam = await Service.start(loadService({ arguments: ["--config", join(this.#folder, "config.yml")], environment: {}, folder: this.#folder, home: this.#folder }), { log: silent, now: () => this.clock.now, runs: false });
+  }
+
+  /** Every week that is settled, as Broam's file has it. Broam starts again after that. */
+  async settled(window = "7d"): Promise<SettledPeriod[]> {
+    await this.broam.stop();
+    const store = new Store(join(this.#folder, "data"));
+    const periods = store.periodsOf({ provider: "claude", account: "claude-1", window });
+    store.close();
+    this.broam = undefined as never;
+    await this.restart();
+    return periods;
   }
 
   async stop(): Promise<void> {
