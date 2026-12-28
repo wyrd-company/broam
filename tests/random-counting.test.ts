@@ -1,0 +1,290 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+
+import { withNewBudget, type There } from "../src/budgets/budgets.ts";
+import { UNASSIGNED } from "../src/budgets/division.ts";
+import type { Going } from "../src/decisions/standing.ts";
+import type { AccountReadings } from "../src/sources/xolotl.ts";
+import { DAY, HOUR, INTERVAL, MINUTE, WEEK, type Interval, type Limit, type Reading, type Seconds, type Usage } from "../src/pools/types.ts";
+import { Store, type Person } from "../src/store/store.ts";
+import { workedOut } from "./running.ts";
+import { MONDAY, used } from "./told.ts";
+import { wired, type Wired } from "./wired.ts";
+
+// What is written down for an interval depends only on what was recorded until it ended, on the shares and on what
+// waits. So random weeks are played three times at once, with the same record: with every pass, with a random part of
+// the passes left out, and with those and a restart before many of them. What is written down has to be the same.
+
+const END = MONDAY + 6.5 * DAY;
+/** US dollars that one percent takes. */
+const TAKES = 14;
+const PERSON: Person = { issuer: "https://id.example.com", subject: "1", name: "Ana Lee" };
+const [CLAUDE, FABLE, SHORT] = [{ window: "7d", length: WEEK }, { window: "7d-fable", length: WEEK }, { window: "5h", length: 5 * HOUR }].map((one) => ({ provider: "claude", account: "claude-1", ...one })) as [Limit, Limit, Limit];
+const [GEMINI, OTHERS] = [{ window: "gemini-weekly", length: WEEK }, { window: "3p-weekly", length: WEEK }].map((one) => ({ provider: "antigravity", account: "google-1", ...one })) as [Limit, Limit];
+const THERE: There = { pools: new Map([["claude/7d", "Claude"], ["antigravity/gemini-weekly", "Gemini"]]), sources: new Set([JSON.stringify(["workspace", "box"])]) };
+const SHARES = { shop: 40, "shop/one": 25, docs: 20, tools: 10 };
+const OWNERS = [...Object.keys(SHARES), UNASSIGNED];
+const OPUS = "claude-opus-5-6";
+const NEW = "claude-fable-5-2";
+const GEM = "gemini-3.8-pro";
+const TYPES = ["review", "implementation"] as const;
+/** What waits all the time. */
+const WAITS = [["docs", "review", OPUS, 9], ["docs", "implementation", NEW, 4], ["tools", "review", OPUS, 3], ["shop", "review", GEM, 5], ["tools", null, OPUS, 1]] as const;
+
+type Random = () => number;
+/** One conversation: what it uses in each interval of a stretch, in percent of its limit. */
+interface Conversation {
+  readonly session: string;
+  readonly model: string;
+  readonly client: string;
+  readonly from: Seconds;
+  readonly to: Seconds;
+  readonly pace: number;
+}
+interface Doing {
+  readonly at: Seconds;
+  readonly what: (broam: Wired) => void;
+}
+
+/** A limit that is used while the story is told: it counts exactly, says whole percents, and begins anew at its resets. */
+class Provider {
+  readonly limit: Limit;
+  readonly #draws: (model: string) => boolean;
+  /** When each of its weeks began, from when on it was used, and the reset that it names. */
+  readonly #weeks: readonly { readonly start: Seconds; readonly first: Seconds; readonly resetsAt: Seconds }[];
+  level: number;
+  constructor(limit: Limit, draws: (model: string) => boolean, level: number, weeks: readonly { readonly start: Seconds; readonly first: Seconds; readonly resetsAt: Seconds }[]) {
+    [this.limit, this.#draws, this.level, this.#weeks] = [limit, draws, level, weeks];
+  }
+  add(start: Seconds, usage: readonly Usage[]): void {
+    if (this.#weeks.some((week) => week.start > start - INTERVAL && week.start <= start)) this.level = 0;
+    for (const { model, price } of usage) if (this.#draws(model!)) this.level += price / TAKES;
+  }
+  read(at: Seconds): Reading {
+    const week = this.#weeks.findLast(({ start }) => start <= at)!;
+    // Nobody has used it yet, so the provider names no reset.
+    return at < week.first ? { at, used: 0, resetsAt: null } : { at, used: Math.min(100, Math.floor(this.level + 1e-9)), resetsAt: week.resetsAt };
+  }
+}
+
+/** What happened to a story on its way, so that a seed can be held to it. */
+interface Reached {
+  /** A pass that found a week over, settled it and counted some of the next one. */
+  overReset: number;
+  /** A pool that appeared while no pass was made, and was counted. */
+  appeared: number;
+  /** A week that turned out to have begun later than was thought when some of it was counted. */
+  movedBegin: number;
+  /** A week that no reading confirmed for a day. */
+  silentDay: number;
+  /** What allowances paid, in percent. */
+  paid: number;
+}
+
+async function play(seed: number): Promise<Reached> {
+  let state = seed * 7919;
+  const random: Random = () => (state = (state * 48271) % 2147483647) / 2147483647;
+  const within = (from: number, to: number): number => from + random() * (to - from);
+  const time = (from: Seconds, to: Seconds): Seconds => Math.floor(within(from, to));
+  const oneOf = <Item>(items: readonly Item[]): Item => items[Math.floor(random() * items.length)]!;
+  const oneIn = (count: number): boolean => random() * count < 1;
+
+  // When the weeks begin, by their date or ahead of it, and how long nobody uses the next one.
+  const resets = [time(MONDAY + 1.5 * DAY, MONDAY + 3 * DAY)];
+  resets.push(resets[0]! + time(1.4 * DAY, 2.5 * DAY));
+  const idle = resets.map((reset) => ({ from: reset, to: reset + (oneIn(2) ? 0 : time(0, 1.7 * DAY)) }));
+  const weeks = [{ start: MONDAY - DAY, first: MONDAY - DAY, resetsAt: oneIn(2) ? resets[0]! : MONDAY + 6 * DAY }, ...idle.map(({ from, to }, index) => ({ start: from, first: to, resetsAt: index === 0 && oneIn(3) ? Math.max(resets[1]!, to + HOUR) : to + WEEK }))];
+  const googles = time(MONDAY + 2 * DAY, MONDAY + 6 * DAY);
+  const googleWeeks = [{ start: MONDAY - DAY, first: MONDAY - DAY, resetsAt: googles }, { start: googles, first: googles, resetsAt: googles + WEEK }];
+  const shorts = Array.from({ length: 40 }, (_, index) => ({ start: MONDAY + index * 5 * HOUR, first: MONDAY + index * 5 * HOUR, resetsAt: MONDAY + (index + 1) * 5 * HOUR }));
+  // Some limits appear only on the way.
+  const appears = new Map([[FABLE, time(MONDAY, MONDAY + 5 * DAY)], [GEMINI, oneIn(2) ? MONDAY : time(MONDAY, MONDAY + 4 * DAY)], [OTHERS, oneIn(3) ? MONDAY : time(MONDAY, MONDAY + 4 * DAY)], [SHORT, oneIn(2) ? MONDAY : END]]);
+  const isThere = (limit: Limit, at: Seconds): boolean => at >= (appears.get(limit) ?? 0);
+  const claude = [new Provider(CLAUDE, () => true, within(0, 15), weeks), new Provider(FABLE, (model) => model === NEW, within(0, 15), weeks), new Provider(SHORT, () => true, 0, shorts)];
+  const google = [new Provider(GEMINI, (model) => model === GEM, within(0, 30), googleWeeks), new Provider(OTHERS, (model) => model !== GEM, within(0, 30), googleWeeks)];
+  /** When nobody can read Claude: often around a reset, for up to more than a day. */
+  const outages = [...resets.flatMap((reset) => (oneIn(2) ? [{ from: reset - time(0, HOUR), to: reset + time(0, oneIn(3) ? 1.6 * DAY : 5 * HOUR) }] : [])), ...Array.from({ length: 4 }, () => { const from = time(MONDAY, END); return { from, to: from + time(0, 6 * HOUR) }; })];
+  const isRead = (at: Seconds): boolean => !outages.some(({ from, to }) => at >= from && at < to) && !oneIn(12);
+
+  // Who works, for whom, and when anybody knows it.
+  const doings: Doing[] = [];
+  const conversations: Conversation[] = [];
+  const thread = (id: string, at: Seconds, parent: string | null = null): void => void doings.push({ at, what: ({ store, labels }) => { store.saveThreads([{ workspace: "box", id, project: "p", title: id, parent, group: null, latestRun: "run", latestRunAt: at }]); labels.follow(); } });
+  const says = (id: string, at: Seconds, owner: string | null, type: string | null): void => void doings.push({ at, what: ({ labels }) => labels.say("box", id, { ...(owner === null ? {} : { owner }), "work-type": type }, PERSON) });
+  const converses = (id: string, conversation: Omit<Conversation, "session">, owner: string, type: string | null, knownLate: boolean): void => {
+    const { from } = conversation;
+    conversations.push({ session: id, ...conversation });
+    const seen = knownLate ? from + time(0, 1.3 * DAY) : from - 60;
+    if (knownLate && oneIn(8)) return;
+    thread(id, seen);
+    if (oneIn(8)) {
+      // A child of the thread is taken for the one whose conversation it is.
+      thread(`${id}-child`, seen + 1, id);
+      doings.push({ at: seen + 2, what: ({ store }) => store.saveSessions("box", `${id}-child`, "run", [id], seen + 2) });
+    }
+    const later = seen + 3 + (oneIn(3) ? time(0, 6 * HOUR) : 0);
+    doings.push({ at: later, what: ({ store }) => store.saveSessions("box", id, "run", [id], later) });
+    if (!oneIn(6)) says(id, oneIn(3) ? seen + time(0, DAY) : seen + 4, owner === UNASSIGNED ? null : owner, type);
+    if (oneIn(5)) says(id, seen + time(0, 2 * DAY), oneOf(Object.keys(SHARES)), oneOf(TYPES));
+  };
+  const client = (): string => (oneIn(6) ? "agents/two" : "agents/box");
+  for (const [index, week] of weeks.entries()) {
+    const [from, to] = [Math.max(MONDAY, week.first), weeks[index + 1]?.start ?? END];
+    if (to - from < 2 * HOUR) continue;
+    // Some owners use more than their share and others much less, until the pool is about down to its reserve.
+    const fill = within(75, 108) / ((to - from) / INTERVAL);
+    const wants = OWNERS.map(() => (oneIn(2) ? within(0.1, 0.4) : within(1, 2)));
+    const all = wants.reduce((sum, one) => sum + one, 0);
+    for (const [which, owner] of OWNERS.entries()) {
+      // A lender does little for most of the week, and then comes back.
+      const back = wants[which]! < 0.5 && oneIn(2) ? time(from + 0.7 * (to - from), to) : null;
+      converses(`${owner}-${index}`, { model: OPUS, client: client(), from, to, pace: (wants[which]! / all) * fill }, owner, null, oneIn(3));
+      if (back !== null) converses(`${owner}-${index}-back`, { model: oneIn(3) ? NEW : OPUS, client: client(), from: back, to, pace: within(0.05, 0.25) }, owner, null, oneIn(4));
+    }
+    for (const [type, count] of [["review", 8], ["implementation", 7]] as const) {
+      const [pace, model] = [within(0.005, 0.04), oneOf([OPUS, OPUS, NEW])];
+      for (let one = 0; one < count; one++) {
+        const begins = time(from, from + Math.min(0.6 * (to - from), 9 * HOUR));
+        converses(`${type}-${index}-${one}`, { model, client: client(), from: begins, to: Math.min(to, begins + time(INTERVAL, 2 * HOUR)), pace: pace * within(0.3, 1.7) }, oneOf(Object.keys(SHARES)), type, oneIn(3));
+      }
+    }
+  }
+  for (let one = 0; one < 45; one++) {
+    const from = time(MONDAY, END);
+    converses(`google-${one}`, { model: oneOf([GEM, GEM, "claude-opus-5-6-thinking"]), client: oneIn(5) ? "agents/den" : client(), from, to: from + time(INTERVAL, 12 * HOUR), pace: within(0.02, 0.2) }, oneOf(OWNERS), oneOf(TYPES), oneIn(3));
+  }
+  const isGoogle = ({ session }: Conversation): boolean => session.startsWith("google");
+
+  // What the providers say of it.
+  const intervals: Interval[] = [];
+  const [read, between] = [new Map<Limit, Reading[]>(), new Map<Limit, Reading[]>()];
+  for (let start = MONDAY; start < END; start += INTERVAL) {
+    const usage = conversations.filter(({ from, to }) => from < start + INTERVAL && to > start && !idle.some((gap) => start + INTERVAL > gap.from && start < gap.to) && oneIn(3)).map((one) => used(one.session, 3 * one.pace * TAKES * within(0.5, 1.5), { model: one.model, client: one.client, ...(isGoogle(one) ? { provider: "antigravity", account: "" } : {}) }));
+    intervals.push({ start, usage });
+    // What was read between two intervals gives way to what the next one brings, so that it leaves nothing behind.
+    const isReadNow = isRead(start);
+    for (const one of claude) {
+      if (isThere(one.limit, start) && isReadNow) between.getOrInsertComputed(one.limit, () => []).push(one.read(start + 2 * MINUTE));
+      one.add(start, usage.filter(({ provider }) => provider === "claude"));
+      if (isThere(one.limit, start) && isReadNow) read.getOrInsertComputed(one.limit, () => []).push(one.read(start + 4 * MINUTE));
+    }
+    for (const one of google) {
+      one.add(start, usage.filter(({ provider }) => provider === "antigravity"));
+      if (!isThere(one.limit, start) || !oneIn(5)) continue;
+      // More than one T3 Code server reads Antigravity, and what one of them has read can come much later.
+      const [reading, at] = [one.read(start + 4 * MINUTE), start + 4 * MINUTE + (oneIn(5) ? time(0, 8 * HOUR) : time(1, 20))];
+      doings.push({ at, what: ({ pools }) => pools.takeLimits("box", { accounts: ["google-1"], limits: [{ ...one.limit, ...reading }] }) });
+    }
+  }
+  const latestOf = (limit: Limit, at: Seconds, isNow: boolean): Reading | undefined => {
+    const [last, since] = [read.get(limit)?.findLast((one) => one.at <= at), isNow ? between.get(limit)?.findLast((one) => one.at <= at) : undefined];
+    return since !== undefined && since.at > (last?.at ?? 0) ? since : last;
+  };
+  const accounts = (at: Seconds, isNow = false): AccountReadings[] => [{ provider: "claude", account: "claude-1", readings: claude.flatMap(({ limit }) => { const latest = latestOf(limit, at, isNow); return latest === undefined ? [] : [{ ...limit, ...latest }]; }) }];
+  let now = MONDAY;
+  const source = {
+    accounts: async () => accounts(now, true).map((one) => ({ ...one, heldResets: null })),
+    intervals: async (since: Seconds) => {
+      const from = Math.max(0, (since - MONDAY) / INTERVAL);
+      const closed = intervals.slice(from, from + 288).filter(({ start }) => start + INTERVAL <= now);
+      return { next: closed.length === 0 ? since : closed.at(-1)!.start + INTERVAL, intervals: closed.map(({ start, usage }) => ({ interval: { start, usage: usage.map((one) => ({ ...one, account: one.account === "" ? null : one.account })) }, accounts: accounts(start + INTERVAL) })) };
+    },
+  };
+
+  // The three that hear of it, with the same budgets.
+  const going: Going = { held: WAITS.flatMap(([owner, type, model, count]) => Array.from({ length: count }, (_, index) => ({ workspace: "box", thread: `wait-${owner}-${type}-${index}`, provider: model === GEM ? "antigravity" : "claude", model, goesOn: true }) as const)), claims: [] };
+  const newOn = (store: Store): Wired => wired(store, source, () => now, () => going);
+  const [often, seldom, restarted] = [new Store(null), new Store(null), new Store(null)];
+  const steady = newOn(often);
+  const rare = newOn(seldom);
+  let again = newOn(restarted);
+  const all = (what: Doing["what"]): void => [steady, rare, again].forEach(what);
+  all(({ store }) => store.join({ workspace: "box", name: "build-box", address: "http://box", clients: ["agents/box"], token: "t", session: "{}" }, now));
+  all(({ store }) => store.join({ workspace: "den", name: "den", address: "http://den", clients: ["agents/den"], token: "t3", session: "{}" }, now));
+  for (const [owner, type, , count] of WAITS) {
+    for (let index = 0; index < count; index++) all(({ store, labels }) => { const id = `wait-${owner}-${type}-${index}`; store.saveThreads([{ workspace: "box", id, project: "p", title: id, parent: null, group: null, latestRun: "run", latestRunAt: now }]); labels.say("box", id, { owner, "work-type": type }, PERSON); });
+  }
+  for (const [owner, share] of Object.entries(SHARES)) all(({ changes, budgets }) => changes.make(owner, "", PERSON, () => ({ settings: budgets.settingsFor(withNewBudget(budgets.now(), { name: owner, owner, product: null, share, covers: owner === "tools" && seed % 2 === 0 ? [{ kind: "workspace", workspace: "box" }] : [] }, THERE)), setsLimit: true })));
+  all(({ labels }) => labels.follow());
+  // It turns out that one of them uses another account of Antigravity, which counted as the one that is measured until then.
+  doings.push({ at: time(MONDAY + 3 * HOUR, END), what: ({ pools }) => pools.takeLimits("den", { accounts: ["google-2"], limits: [] }) });
+  // The other one gets another key on the way, which has been used all the time.
+  const joins = time(MONDAY, END);
+  doings.push({ at: joins, what: ({ store }) => { store.join({ workspace: "box", name: "build-box", address: "http://box", clients: ["agents/box", "agents/two"], token: "t2", session: "{}" }, joins); store.workspaceOf("t2", joins); } });
+
+  /** The passes of those that leave some out, many of them across a reset. */
+  const passes = new Set<Seconds>();
+  const without = resets.flatMap((reset) => (oneIn(3) ? [] : [{ from: reset - time(0, 6 * HOUR), to: reset + time(0, 2 * DAY) }]));
+  for (let at = MONDAY + INTERVAL; at < END; at += INTERVAL * Math.ceil(oneOf([1, 1, 1, within(1, 24), within(1, 144), within(1, 700)]))) if (!without.some(({ from, to }) => at > from && at < to)) passes.add(at);
+  passes.add(END);
+
+  const pass = async ({ pools }: Wired): Promise<void> => {
+    await pools.read();
+    pools.pass();
+  };
+  const LIMITS = [CLAUDE, FABLE, SHORT, GEMINI, OTHERS];
+  const rows = (store: Store): unknown[] => LIMITS.map((limit) => [store.counted(limit).map(({ lent, ...one }) => ({ ...one, lent: [...lent] })), store.paidBack(limit), store.periodsOf(limit), store.settledUntil(limit)]);
+  const reached: Reached = { overReset: 0, appeared: 0, movedBegin: 0, silentDay: 0, paid: 0 };
+  for (const broam of [steady, rare, again]) await pass(broam);
+  const begins = new Map(LIMITS.map((limit) => [limit, new Set<Seconds>()]));
+  doings.sort((one, other) => one.at - other.at);
+  let done = 0;
+  const until = (at: Seconds): void => {
+    for (; done < doings.length && doings[done]!.at <= at; done++) {
+      now = Math.max(MONDAY, doings[done]!.at);
+      all(doings[done]!.what);
+    }
+    now = at;
+  };
+  for (let to = MONDAY + INTERVAL; to <= END; to += INTERVAL) {
+    if (oneIn(15)) {
+      until(to - 2 * MINUTE);
+      await pass(steady);
+    }
+    until(to + 20);
+    await pass(steady);
+    if (to % HOUR === 0) for (const [limit, starts] of begins) for (const { start } of often.counted(limit).slice(-1)) starts.add(start);
+    if (!passes.has(to)) continue;
+    const before = LIMITS.map((limit) => ({ settled: seldom.periodsOf(limit).length, isKnown: seldom.limits().some(({ window }) => window === limit.window) }));
+    await pass(rare);
+    if (oneIn(2)) again = newOn(restarted);
+    await pass(again);
+    for (const [index, limit] of LIMITS.entries()) {
+      const isCounted = seldom.counted(limit).length > 0;
+      if (isCounted && limit !== SHORT && seldom.periodsOf(limit).length > before[index]!.settled) reached.overReset++;
+      if (isCounted && !before[index]!.isKnown) reached.appeared++;
+    }
+    // What was the same after the last pass can only differ once some were left out.
+    const hasLeftOut = !passes.has(to - INTERVAL);
+    if (!hasLeftOut && to < END) continue;
+    const at = `seed ${seed}, ${((to - MONDAY) / DAY).toFixed(3)} days in`;
+    assert.deepEqual(rows(seldom), rows(often), `with passes left out: ${at}`);
+    assert.deepEqual(rows(restarted), rows(often), `with restarts: ${at}`);
+    // And so is everything that follows from it, which takes long to compare.
+    if (!oneIn(4) && to < END) continue;
+    assert.deepEqual(workedOut(rare), workedOut(steady), `what follows, with passes left out: ${at}`);
+    assert.deepEqual(workedOut(again), workedOut(steady), `what follows, with restarts: ${at}`);
+  }
+  for (const [limit, starts] of begins) {
+    const periods = often.periodsOf(limit);
+    const known = new Set([...periods.map(({ start }) => start), ...often.counted(limit).map(({ start }) => start)]);
+    reached.movedBegin += [...starts].filter((start) => !known.has(start)).length;
+    reached.paid += [...periods.flatMap(({ charges }) => charges.map(({ paid = 0 }) => paid)), ...often.paidBack(limit).map(({ percent }) => percent)].reduce((sum, one) => sum + one, 0);
+  }
+  reached.silentDay = resets.filter((reset) => outages.some(({ from, to }) => from <= reset && to > reset + DAY)).length;
+  return reached;
+}
+
+const SEEDS = process.env["SEEDS"];
+const all: Reached[] = [];
+for (const seed of (SEEDS ?? "403,411").split(",").map(Number)) {
+  test(`random weeks are written down the same with every pass and with some left out ${seed}`, async () => {
+    const reached = await play(seed);
+    all.push(reached);
+    if (SEEDS !== undefined) console.log(`seed ${seed}: ${JSON.stringify(reached)}`);
+  });
+}
+
+test("these weeks have everything that can come between two passes", { skip: SEEDS !== undefined }, () => {
+  for (const state of ["overReset", "appeared", "movedBegin", "silentDay", "paid"] as const) assert.ok(all.reduce((sum, one) => sum + one[state], 0) >= 1, state);
+});
