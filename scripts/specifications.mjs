@@ -1,0 +1,24 @@
+// Reads the definitions in docs/specifications/, for the type generator and the checks.
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import { parse } from "yaml";
+
+export const ROOT = fileURLToPath(new URL("../", import.meta.url));
+const read = (name) => readFileSync(new URL(`../${name}`, import.meta.url), "utf8");
+const json = (name) => JSON.parse(read(`docs/specifications/${name}`));
+
+/** The OpenAPI document, with every alias of the YAML resolved. */
+export const httpApi = () => parse(read("docs/specifications/http-api.openapi.yml"));
+export const gateEvents = () => json("gate-events.schema.v1.json");
+export const serviceConfiguration = () => json("configuration.service.schema.v1.json");
+export const hookConfiguration = () => json("configuration.hook.schema.v1.json");
+export const readYaml = (name) => parse(read(name));
+export { read };
+
+/** The actions of `POST /v1/people`: each with the schemas of its payload and its result. */
+export const peopleActions = (api) =>
+  api.components.schemas.PeopleCall.oneOf.map((call) => ({
+    action: call.properties.action.const,
+    payload: call.properties.payload,
+    result: call["x-result"],
+  }));

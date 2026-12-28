@@ -1,0 +1,21 @@
+$schema: https://refinery.systems/ontology/specification
+relationships:
+  models:
+    - usage-budgeting
+  assumes:
+    - kiroshi-sessions-stay-with-people
+title: Broam HTTP API
+description: |-
+  Everything that is asked of Broam over HTTP, in one definition: [http-api.openapi.yml](http-api.openapi.yml), an OpenAPI 3.1 document. Its descriptions hold the rules that a schema cannot, such as what a caller does without an answer and what a reader does with a member that it does not know.
+
+  | Part | Who calls it | Where |
+  |---|---|---|
+  | Automation | The hook in each coding agent, workflows and orchestrating agents, with the token of their workspace | Every path under `/v1` but `/v1/people` |
+  | People | The Kiroshi Controller, for a signed-in person, with a call that it signs | `POST /v1/people`, and the same at `POST /` |
+
+  The [technical design](../technical-designs/architecture.yml) says how Broam decides what it answers. What the signature covers is defined by Kiroshi, in its [guide to signed calls](https://github.com/wyrd-company/kiroshi/blob/dd23118/docs/user/signed-calls.md). [Gate events](gate-events.yml) announce what changes here.
+
+  `task generate` writes the types in `src/interface/http-api.generated.ts` from the definition. In them, `PeopleActions` gives the payload and the result of each action by its name.
+format: openapi
+validation-criteria: >-
+  `task check` shows that the document is valid OpenAPI 3.1, that every request, answer, payload and result has an example and each example fits its schema with no member that the schema does not name, that the example of a start in the technical design fits, and that the generated types are those of the definition and take every example. Broam conforms when each answer that its tests see fits the schema of its operation or action. A caller conforms when each request that its tests see fits, and when it goes on with an answer that has a member it does not know.

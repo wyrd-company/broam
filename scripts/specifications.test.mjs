@@ -1,0 +1,202 @@
+import assert from "node:assert/strict";
+import { suite, test } from "node:test";
+
+import { Validator } from "@seriousme/openapi-schema-validator";
+import Ajv2020 from "ajv/dist/2020.js";
+import addFormats from "ajv-formats";
+
+import { gateEvents, hookConfiguration, httpApi, peopleActions, readYaml, serviceConfiguration } from "./specifications.mjs";
+
+const api = httpApi();
+const events = gateEvents();
+const service = serviceConfiguration();
+const hook = hookConfiguration();
+
+/**
+ * The schema with every object closed. A definition lets a reader ignore a member that it does not
+ * know, so a misspelled member in an example would pass there.
+ */
+function closed(schema) {
+  if (Array.isArray(schema)) return schema.map(closed);
+  if (typeof schema !== "object" || schema === null) return schema;
+  const copy = Object.fromEntries(Object.entries(schema).map(([key, value]) => [key, ["example", "examples", "const", "enum", "default"].includes(key) ? value : closed(value)]));
+  return copy.type === "object" && copy.properties !== undefined ? { additionalProperties: false, ...copy } : copy;
+}
+
+const ajv = new Ajv2020({ strict: true, strictTypes: false, allErrors: true });
+addFormats(ajv);
+ajv.addVocabulary(["x-result", "discriminator", "example"]);
+/** A schema of the API, with its references leading into the schemas as they are kept below. */
+const rebased = (schema, base = "http-api") => JSON.parse(JSON.stringify(closed(schema)).replaceAll("#/components/schemas/", `${base}#/$defs/`));
+ajv.addSchema({ $id: "http-api", $defs: rebased(api.components.schemas, "") });
+
+/** What is wrong with a value, by a schema. */
+function errors(schema, value) {
+  const validate = ajv.compile(schema);
+  return validate(value) ? [] : validate.errors.map(({ instancePath, message, params }) => `${instancePath || "/"} ${message} ${JSON.stringify(params)}`);
+}
+const fits = (schema, value, what) => assert.deepEqual(errors(schema, value), [], what);
+const httpSchema = (name) => rebased({ $ref: `#/components/schemas/${name}` });
+const eventSchema = closed(events);
+
+const resolve = (part) => (part?.$ref === undefined ? part : part.$ref.split("/").slice(1).reduce((at, key) => at[key], api));
+/** The example or the examples of a media type or a parameter, by name. */
+const examplesOf = ({ example, examples = {} }) => [...(example === undefined ? [] : [["example", example]]), ...Object.entries(examples).map(([name, { value }]) => [name, value])];
+
+/** Every body that the API describes: where it is, and its media type. */
+function bodies() {
+  const found = [];
+  const add = (where, part) => {
+    for (const [type, media] of Object.entries(resolve(part).content ?? {})) found.push({ where: `${where} ${type}`, media });
+  };
+  for (const [path, item] of Object.entries(api.paths)) {
+    for (const [method, operation] of Object.entries(item).filter(([key]) => key !== "parameters")) {
+      if (operation.requestBody) add(`${method} ${path} request`, operation.requestBody);
+      for (const [status, response] of Object.entries(operation.responses)) add(`${method} ${path} ${status}`, response);
+    }
+  }
+  return found;
+}
+
+const schemas = Object.entries(api.components.schemas);
+const actions = peopleActions(api);
+const settings = {
+  "docs/user/examples/config.yml": service,
+  "docs/user/examples/config-minimal.yml": service,
+  "docs/user/examples/hook.yml": hook,
+};
+
+suite("the HTTP API", () => {
+  test("is an OpenAPI 3.1 document", async () => {
+    const { valid, errors: problems } = await new Validator().validate(httpApi());
+    assert.ok(valid, JSON.stringify(problems, null, 2));
+  });
+
+  test("shows an example of every request and every answer, and each fits its schema", () => {
+    for (const { where, media } of bodies()) {
+      const examples = examplesOf(media);
+      assert.notEqual(examples.length, 0, `${where} has no example`);
+      for (const [name, value] of examples) fits(rebased(media.schema), value, `${where}, ${name}`);
+    }
+  });
+
+  test("shows an example of what every action takes and gives", () => {
+    for (const { action, payload, result } of actions) {
+      for (const part of [payload, result]) assert.notEqual(resolve(part).examples?.length ?? 0, 0, `${action}: ${part.$ref} has no example`);
+    }
+  });
+
+  test("has examples in its schemas that fit them", () => {
+    for (const [name, { examples = [] }] of schemas) for (const value of examples) fits(httpSchema(name), value, `an example of ${name}`);
+  });
+
+  test("defines nothing that nothing uses", () => {
+    const text = JSON.stringify(api);
+    for (const [name] of schemas) assert.ok(text.includes(`"#/components/schemas/${name}"`), `nothing uses ${name}`);
+  });
+
+  test("names every action of a person in its description, and no other", () => {
+    const rows = api.paths["/v1/people"].post.description.split("| Action |")[1].split("\n").filter((line) => line.startsWith("| `"));
+    const named = rows.flatMap((row) => [...row.split("|")[1].matchAll(/`([^`]+)`/gu)].map((match) => match[1]));
+    assert.deepEqual(named.sort(), actions.map(({ action }) => action).sort());
+  });
+
+  test("takes a change ID with every change, and none with a read", () => {
+    const reads = ["overview", "thread", "threads", "turn.check", "shares.preview", "budget.preview"];
+    for (const { action, payload, result } of actions) {
+      assert.equal((resolve(payload).required ?? []).includes("change-id"), !reads.includes(action), action);
+      assert.equal((resolve(result).required ?? []).includes("undo-until"), !reads.includes(action), action);
+    }
+  });
+
+  test("serves the same operation at / as at /v1/people, and nothing else there", () => {
+    const { operationId, summary, description, ...there } = api.paths["/"].post;
+    const { operationId: _id, summary: _summary, description: _description, ...people } = api.paths["/v1/people"].post;
+    assert.deepEqual(there, people);
+    assert.deepEqual(Object.keys(api.paths["/"]), ["post"]);
+  });
+});
+
+suite("the gate events", () => {
+  test("have examples that fit them", () => {
+    for (const { $ref } of events.oneOf) {
+      const { examples = [] } = events.$defs[$ref.split("/").at(-1)];
+      assert.notEqual(examples.length, 0, `${$ref} has no example`);
+      for (const value of examples) fits(eventSchema, value, `an example of ${$ref}`);
+    }
+  });
+
+  test("are each of one kind only", () => {
+    assert.notDeepEqual(errors(eventSchema, { id: "event-1", type: "broam.gate.moved", at: "2027-03-07T09:12:40Z" }), []);
+  });
+});
+
+suite("the configuration", () => {
+  test("has examples that fit it", () => {
+    for (const [file, schema] of Object.entries(settings)) fits(schema, readYaml(file), file);
+  });
+
+  test("shows every setting in an example", () => {
+    const shown = (schema, value, path) => {
+      for (const [name, property] of Object.entries(schema.properties)) {
+        assert.notEqual(value[name], undefined, `${path}${name} is in no example`);
+        if (property.properties !== undefined) shown(property, value[name], `${path}${name}.`);
+      }
+    };
+    shown(service, readYaml("docs/user/examples/config.yml"), "");
+    shown(hook, readYaml("docs/user/examples/hook.yml"), "");
+  });
+
+  const mistakes = {
+    "a misspelled setting": [service, (file) => { file.xolotl.urll = 1; }, /urll/u],
+    "no key for Xolotl": [service, (file) => { delete file.xolotl.key; }, /'key'/u],
+    "a secret from two sources": [service, (file) => { file.xolotl.key.value = "x"; }, /oneOf|exactly one/u],
+    "an address without https://": [service, (file) => { file.kiroshi.url = "kiroshi.example.com"; }, /\/kiroshi\/url/u],
+    "Kiroshi over plain HTTP": [service, (file) => { file.kiroshi.url = "http://kiroshi.example.com"; }, /\/kiroshi\/url/u],
+    "a sign-in to OpenBao that is read from OpenBao": [service, (file) => { file.vault = { address: "https://openbao.example.com", auth: { mode: "token", token: { vault: { path: "a", key: "b" } } } }; }, /\/vault\/auth/u],
+    "a misspelled setting of the hook": [hook, (file) => { file.broam = "x"; }, /"broam"/u],
+    "a hook without a token": [hook, (file) => { delete file.token; }, /'token'/u],
+  };
+  for (const [name, [schema, breaks, expected]] of Object.entries(mistakes)) {
+    test(`refuses ${name}`, () => {
+      const file = readYaml(schema === hook ? "docs/user/examples/hook.yml" : "docs/user/examples/config-minimal.yml");
+      fits(schema, file);
+      breaks(file);
+      assert.match(errors(schema, file).join("\n"), expected);
+    });
+  }
+
+  test("gives every setting an environment variable and a flag of its own", () => {
+    for (const [schema, prefix] of [[service, "BROAM"], [hook, "BROAM_HOOK"]]) {
+      const target = (part) => (part.$ref === undefined ? part : schema.$defs[part.$ref.split("/").at(-1)]);
+      const paths = new Set();
+      const walk = (part, path) => {
+        const full = target(part);
+        const choices = full.oneOf?.map(target) ?? [full];
+        for (const choice of choices) {
+          if (choice.properties === undefined) paths.add(path.join("."));
+          else for (const [name, property] of Object.entries(choice.properties)) walk(property, [...path, name]);
+        }
+      };
+      walk(schema, []);
+      const variables = [...paths].map((path) => `${prefix}_${path.replaceAll(/[.-]/gu, "_").toUpperCase()}`);
+      const flags = [...paths].map((path) => `--${path.replaceAll(".", "-")}`);
+      assert.equal(new Set(variables).size, paths.size, variables.join(" "));
+      assert.equal(new Set(flags).size, paths.size, flags.join(" "));
+      for (const reserved of [`${prefix}_CONFIG`, "--config", "--help", "--version"]) assert.ok(![...variables, ...flags].includes(reserved), reserved);
+    }
+  });
+});
+
+test("a delegated start names the thread that it is for", () => {
+  const start = { "request-id": "review-1", owner: "storefront", "work-type": "review", models: [{ "provider-instance": "codex", model: "gpt-6.2-sol" }] };
+  fits(httpSchema("StartRequest"), start);
+  assert.match(errors(httpSchema("StartRequest"), { ...start, delegated: true }).join("\n"), /'for-thread'/u);
+});
+
+test("the technical design's example of a start fits the API", () => {
+  const text = readYaml("docs/technical-designs/architecture.yml")["proposed-design"]["starting-work"];
+  const [, line, , body] = /```http\n(.*)\n([\s\S]*?)\n\n([\s\S]*?)```/u.exec(text);
+  assert.equal(line, "POST /v1/starts");
+  fits(httpSchema("StartRequest"), JSON.parse(body));
+});

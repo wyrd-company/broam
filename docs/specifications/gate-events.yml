@@ -1,0 +1,14 @@
+$schema: https://refinery.systems/ontology/specification
+relationships:
+  models:
+    - usage-budgeting
+title: Broam gate events
+description: |-
+  What Broam publishes over NATS JetStream when a gate changes, when ready work is released and when a held reset is due, for the workflows and orchestrators of every workspace. The definition is [gate-events.schema.v1.json](gate-events.schema.v1.json), a JSON Schema of one message.
+
+  An event is a reason to look and never the state itself. Its reader asks Broam through the [HTTP API](http-api.yml), whose definitions of a gate, an owner and a workspace the events share. Where Broam finds the NATS server is in its [configuration](configuration.yml).
+
+  `task generate` writes the types in `src/interface/gate-events.generated.ts` from the definition.
+format: json-schema
+validation-criteria: >-
+  `task check` shows that every kind of event has an example that fits the schema, that what the events share with the HTTP API is the same in both, and that the generated types are those of the definition and take every example. Broam conforms when each message that its tests receive fits the schema, comes on the subject that its `type` names, and has its `id` as the header `Nats-Msg-Id`, also when it is sent again after a restart.
