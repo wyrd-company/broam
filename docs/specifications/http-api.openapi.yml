@@ -704,6 +704,10 @@ paths:
 
         A sign-in that has ended never reaches Broam. Kiroshi answers the plugin itself then.
 
+        ## The size of a call
+
+        A payload has at most 60,000 bytes, as JSON in UTF-8. Kiroshi takes 64 KiB from a page, with everything that it puts around the payload, and closes the connection above that. Count bytes and not characters, because an ID can have characters of more than one byte.
+
         ## Changes
 
         An action either reads or changes, and each change has a `change-id`, which the plugin makes once for each press, such as a UUID. Broam keeps it with the change, the person and the time. **The same `change-id` again gets the first answer and changes nothing,** also when something newer was changed since. So a plugin that got no answer sends the same call again. A refused change is not kept, and is decided again when it comes again.
@@ -3669,7 +3673,7 @@ components:
         threads:
           type: array
           maxItems: 100
-          description: Some of the threads that T3 Code lists. Ask for a longer list in parts, and put the `threads` of the answers together. A call to Kiroshi can have 64 KiB, which is enough for 100 threads whose IDs have up to 500 characters each. Empty when only the choices are wanted.
+          description: Some of the threads that T3 Code lists. Ask for a longer list in parts, and put the `threads` of the answers together. Begin a new part at 100 threads, or before the payload has more than 60,000 bytes, whichever comes first. Empty when only the choices are wanted.
           items:
             $ref: '#/components/schemas/ThreadRef'
       examples:

@@ -1107,7 +1107,7 @@ export interface NeedUnknown {
 }
 
 export interface ThreadsPayload {
-  /** Some of the threads that T3 Code lists. Ask for a longer list in parts, and put the `threads` of the answers together. A call to Kiroshi can have 64 KiB, which is enough for 100 threads whose IDs have up to 500 characters each. Empty when only the choices are wanted. */
+  /** Some of the threads that T3 Code lists. Ask for a longer list in parts, and put the `threads` of the answers together. Begin a new part at 100 threads, or before the payload has more than 60,000 bytes, whichever comes first. Empty when only the choices are wanted. */
   readonly threads: readonly ThreadRef[];
 }
 
