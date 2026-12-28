@@ -438,6 +438,7 @@ suite("a pass", () => {
     broam.pools.pass();
     const before = { settled: broam.store.periodsOf(CLAUDE), latest: workedOut(broam) };
     const present = stateOf(broam).present!.start;
+    assert.equal(broam.store.knownSince(CLAUDE).reached, broam.store.state("intervals-to"), "no interval is gone through twice, also where nothing is counted");
     assert.deepEqual(before.latest.pools[0]!.before.map((week) => [week.end, week.works.every(({ interval }) => interval < week.end && interval >= week.end - WEEK)]), [present - 2 * WEEK, present - WEEK, present].map((end) => [end, true]), "three weeks, each with its own work");
     broam.pools.pass();
     broam.pools.pass();
