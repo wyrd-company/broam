@@ -418,6 +418,32 @@ suite("a turn", () => {
     assert.equal(sent[1]!.thread, "away");
   });
 
+  test("of Codex that is idle is put on hold although those of another workspace take long", async () => {
+    const codex = { instance: "codex" };
+    gone.add("laptop");
+    for (let index = 0; index < 5; index++) {
+      long.add(`slow-${index}`);
+      has(`slow-${index}`, null, over(`${index}`, codex), "tower");
+      has(`away-${index}`, null, over(`a${index}`, codex), "laptop");
+    }
+    has("two", null, over("2", codex));
+    turns.heard("tower", ["slow-0", "slow-1", "slow-2", "slow-3", "slow-4"].map(seen));
+    turns.heard("laptop", ["away-0", "away-1"].map(seen));
+    turns.heard("box", [seen("two")]);
+    await until(() => holds.length === 1, 500);
+    assert.deepEqual([holds[0]!.thread, reads], ["two", ["slow-0", "slow-1", "slow-2", "two"]]);
+  });
+
+  test("of Codex whose conversation is new is found although another thread takes long", async () => {
+    const codex = { instance: "codex" };
+    long.add("one");
+    has("one", run("1", { ...codex, conversation: "c1" }));
+    has("two", run("2", { ...codex, conversation: "c2" }));
+    turns.heard("box", [seen("one"), seen("two")]);
+    await turns.begin("box", { "coding-agent": "codex", conversation: "c2", "waits-for": 1500 });
+    assert.equal(decision("2"), "refused");
+  });
+
   test("that Broam sent and that is refused before Broam hears that it was taken keeps its thread waiting", async () => {
     has("one", run("1"));
     await ask();
