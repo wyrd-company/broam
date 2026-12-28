@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
 import { generateDpopKey, memoryCredentialStore, T3AuthError, T3Client, T3DecodeError, T3HttpError, T3NotFoundError, T3RpcError, type CredentialStore, type StoredCredentials } from "@wyrd-company/t3code-lib";
 
-import type { CodingAgent } from "../interface/http-api.generated.ts";
+import type { CodingAgent, KnownProvider } from "../interface/http-api.generated.ts";
 import type { Seconds } from "../pools/types.ts";
 import type { LimitReading, Project, Store, Thread } from "../store/store.ts";
 import type { GoOn, LimitReached, Milliseconds, RunRead, ThreadRead, ThreadSeen } from "../turns/types.ts";
@@ -56,6 +56,7 @@ const seenOf = (workspace: string, shell: Shell["threads"][number]): ThreadSeen 
           id: shell.latestRunId,
           isOver: !ACTIVE.includes(shell.status),
           askedAt: Date.parse(shell.latestRunRequestedAt ?? shell.updatedAt),
+          startedAt: shell.latestRunStartedAt == null ? null : Date.parse(shell.latestRunStartedAt),
           endedAt: ACTIVE.includes(shell.status) ? null : Date.parse(shell.latestRunCompletedAt ?? shell.updatedAt),
           limit: shell.status === "failed" ? limitOf({ class: shell.lastErrorClass, message: shell.lastError, resetAt: shell.usageLimitResetAt }) : null,
         },
@@ -77,17 +78,21 @@ function readOf(workspace: string, projection: Projection): ThreadRead {
     const items = turnItems.filter((item) => item.runId === run.id);
     const { failure } = (run.status !== "failed" ? undefined : items.findLast((item) => item.type === "error" && item.nodeId === run.rootNodeId)) as { readonly failure?: Failure } | undefined ?? {};
     const isOver = !ACTIVE.includes(run.status);
+    const message = messages.find(({ id }) => id === run.userMessageId);
+    const isContinuation = (run.manualContinuationOfRunId ?? run.restartContinuationOfRunId ?? run.usageLimitContinuationOfRunId) !== undefined;
     return {
       id: run.id,
       isOver,
       askedAt: Date.parse(run.requestedAt),
+      startedAt: run.startedAt === null ? null : Date.parse(run.startedAt),
       endedAt: isOver ? Date.parse(run.completedAt ?? run.requestedAt) : null,
       limit: failure === undefined ? null : limitOf(failure),
       instance: run.modelSelection.instanceId,
       model: run.modelSelection.model,
       conversation: conversation?.nativeThreadRef?.nativeId ?? null,
       message: run.userMessageId,
-      isWake: run.manualContinuationOfRunId === undefined && (messages.some(({ id, notification }) => id === run.userMessageId && notification !== undefined) || (items.some(({ type }) => type === "notification") && !items.some(({ type }) => type === "user_message"))),
+      isWake: run.manualContinuationOfRunId === undefined && (message?.notification !== undefined || (items.some(({ type }) => type === "notification") && !items.some(({ type }) => type === "user_message"))),
+      isPrompt: message !== undefined && message.notification === undefined && !isContinuation && !message.text.trimStart().startsWith("/"),
       // What T3 Code itself writes into a run, such as that its folder is ready, belongs to no turn of the provider.
       hasWorked: items.some(({ providerTurnId }) => providerTurnId !== null),
       canResume: session?.capabilities.turns.supportsNativeResume === true,
@@ -102,6 +107,7 @@ function readOf(workspace: string, projection: Projection): ThreadRead {
     model: { instance: thread.modelSelection.instanceId, model: thread.modelSelection.model },
     present: present === undefined ? null : runOf(present),
     last: last === null ? null : runOf(last),
+    runsAfter: (time) => runs.filter(({ startedAt }) => startedAt !== null && Date.parse(startedAt) > time).toSorted((one, other) => one.startedAt!.localeCompare(other.startedAt!)).map(runOf),
     conversations: providerThreads.flatMap(({ id, nativeThreadRef }) => (nativeThreadRef?.nativeId ? [{ id: nativeThreadRef.nativeId, isOwn: own.has(id) }] : [])),
     isGone: thread.archivedAt !== null || thread.deletedAt !== null,
   };
@@ -163,6 +169,8 @@ export class T3Code {
   #limited: readonly ProviderStatus["instanceId"][] = [];
   /** T3 Code's driver of each provider instance. One that nothing has said yet has the name of its driver, as every first one has. */
   #drivers: ReadonlyMap<string, string> = new Map();
+  /** Every provider instance of a coding agent that Broam can hold, by the name that T3 Code shows. */
+  instances: readonly { readonly instance: string; readonly name: string; readonly provider: KnownProvider }[] = [];
 
   /** Follows a workspace's server with the session that is in effect now. */
   constructor(store: Sessions, workspace: string, address: string) {
@@ -209,6 +217,7 @@ export class T3Code {
       const providers: readonly ProviderStatus[] | null = event.type === "snapshot" ? event.config.providers : event.type === "providerStatuses" ? event.payload.providers : null;
       if (providers === null) continue;
       this.#drivers = new Map(providers.map(({ instanceId, driver }) => [instanceId, driver]));
+      this.instances = providers.flatMap(({ instanceId, driver, displayName, enabled, installed }) => (enabled && installed && DRIVERS[driver] !== undefined ? [{ instance: instanceId, name: displayName ?? instanceId, provider: DRIVERS[driver].provider }] : []));
       const own = providers.filter(({ driver, enabled }) => driver === "antigravity" && enabled);
       this.#limited = own.map(({ instanceId }) => instanceId);
       // Without a reading, the server has not found out yet which account it is.

@@ -56,6 +56,8 @@ export class Desk {
   learnsLate = 0;
   /** Whether the coding agents start the real hook command. It takes long to start, so most tests call what is in it. */
   startsCommand = false;
+  /** The coding agents whose hook asks at another address than Broam's, or is gone when that is `null`. */
+  readonly asksElsewhere = new Map<Agent, string | null>();
   readonly #box: T3CodeStandIn;
   readonly #hookAt: { readonly home: string; readonly broam: string; readonly token: string };
   readonly #gateway: string;
@@ -91,8 +93,8 @@ export class Desk {
   }
 
   /** A person sends a message. It begins a run, or waits in the queue for the one in progress. */
-  send(id: string, script: Script = {}): string {
-    return this.#add(this.#threads.get(id)!, `message-${randomUUID()}`, {}, script);
+  send(id: string, script: Script = {}, text?: string): string {
+    return this.#add(this.#threads.get(id)!, `message-${randomUUID()}`, text === undefined ? {} : { text }, script);
   }
   /** A person presses Continue. */
   resume(id: string): string {
@@ -107,7 +109,7 @@ export class Desk {
   /** Background work begins a turn. T3 Code shows its run a while after the hook of Claude Code, and before Antigravity's. */
   async wake(id: string, script: Script = {}, appears = 250): Promise<string> {
     const thread = this.#threads.get(id)!;
-    const run = this.#newRun(thread, `wake-${randomUUID()}`, { isWake: true, status: "running", startedAt: Date.now() });
+    const run = this.#newRun(thread, `wake-${randomUUID()}`, { isWake: true, status: "running", startedAt: Date.now(), conversation: thread.conversation });
     this.#scripts.set(run.id, script);
     const show = (): void => {
       thread.runs.push(Object.assign(run, { askedAt: Date.now() }));
@@ -204,6 +206,7 @@ export class Desk {
 
   /** Runs the hook as the coding agent does, and gives what it printed. */
   async #hook(moment: Moment, { id, agent, conversation }: Thread, run: string, invocation: number): Promise<any> {
+    if (this.asksElsewhere.get(agent) === null) return {};
     this.hooks.push(`${moment} ${id}`);
     const input = agent === "antigravity" ? { conversationId: conversation, rootConversationId: conversation, invocationNum: invocation, modelName: MODELS[agent].model, lastUserInput: "do it" } : { session_id: conversation, hook_event_name: moment === "begin" ? "UserPromptSubmit" : "Stop", prompt: "do it", ...(agent === "codex" ? { model: MODELS[agent].model } : {}) };
     const environment: Record<string, string> = agent === "codex" ? {} : { T3CODE_THREAD_ID: id };
@@ -224,7 +227,7 @@ export class Desk {
     const until = Date.now() + WAITS;
     const question = questionOf(moment, agent, input as Record<string, unknown>, environment, until);
     if (question === null) return goesOn(agent);
-    const asked = fetch(`${this.#hookAt.broam}/v1/${moment === "begin" ? "turns" : "turn-ends"}`, { method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${this.#hookAt.token}` }, body: JSON.stringify(question), signal: AbortSignal.timeout(WAITS) });
+    const asked = fetch(`${this.asksElsewhere.get(agent) ?? this.#hookAt.broam}/v1/${moment === "begin" ? "turns" : "turn-ends"}`, { method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${this.#hookAt.token}` }, body: JSON.stringify(question), signal: AbortSignal.timeout(WAITS) });
     return asked.then(async (answer) => printed(moment, agent, answer.status === 200 ? await answer.json() : null)).catch(() => goesOn(agent));
   }
 
@@ -241,8 +244,8 @@ export class Desk {
     // Claude Code drops the request for a suggestion before it runs its hook.
     thread.suggestion?.abort();
     if (compacts) assert.equal((await this.#ask(thread, 5)).status, 200);
-    // Codex goes on with a run without running its hook.
-    if (thread.agent === "claude-code" || run.continues === undefined) await this.#hook("begin", thread, run.id, 0);
+    // Codex goes on with a run without running its hook, and Claude Code its own commands.
+    if ((thread.agent === "claude-code" && !run.text?.startsWith("/")) || (thread.agent === "codex" && run.continues === undefined)) await this.#hook("begin", thread, run.id, 0);
     if (isLimited) return this.#end(thread, run, { class: "usage_limit", message: "You've reached your weekly limit", resetsAt: Date.now() + 3_600_000 });
     for (const takes of requests) {
       const answer = await this.#ask(thread, takes);

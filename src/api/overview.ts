@@ -5,12 +5,13 @@ import { sourceKey } from "../labels/labels.ts";
 import { drawsOn, kindOf, nameOf, providerName } from "../pools/limits.ts";
 import type { Seconds } from "../pools/types.ts";
 import type { HeldReset, Project, Thread, Workspace } from "../store/store.ts";
+import type { InstanceSeen } from "../turns/asking.ts";
 import type { HeldThread } from "../turns/turns.ts";
 import { divisionView, type Drawn } from "./division.ts";
 import { tenth, time, timeOrNull } from "./words.ts";
 
 export interface Known extends Drawn {
-  readonly workspaces: readonly (Workspace & { readonly unreachableSince: Seconds | null })[];
+  readonly workspaces: readonly (Workspace & { readonly unreachableSince: Seconds | null; readonly instances: readonly InstanceSeen[] })[];
   readonly projects: readonly Project[];
   readonly threads: readonly Pick<Thread, "workspace" | "id" | "project">[];
   readonly threadGroups: readonly { readonly id: string; readonly name: string }[];
@@ -81,7 +82,7 @@ export function overview(known: Known): Overview {
       held: workspace.held,
       "unreachable-since": timeOrNull(workspace.unreachableSince),
       "covered-by": coveredBy({ kind: "workspace", workspace: workspace.id }),
-      "coding-agents": [],
+      "coding-agents": workspace.instances.map(({ instance, name, provider, state, unasked, since }) => ({ "provider-instance": instance, name, provider, state, "turns-without-asking": unasked, since: timeOrNull(since) })),
       projects: projects.filter((project) => project.workspace === workspace.id).map(({ id, name }) => ({ id, name, "covered-by": coveredBy({ kind: "project", workspace: workspace.id, project: id }), used: byProject.of(key(workspace.id, id)) })),
       "without-thread": outsideThreads.of(workspace.id),
     })),

@@ -9,6 +9,7 @@ import type { T3Code } from "../sources/t3code.ts";
 import type { HoldStatus, Xolotl } from "../sources/xolotl.ts";
 import type { KnownThread, Store, Thread } from "../store/store.ts";
 import type { TurnStore } from "../store/turn-store.ts";
+import { Asking, type InstanceSeen } from "./asking.ts";
 import { Holds } from "./holds.ts";
 import type { Decided, Milliseconds, Run, ThreadRead, ThreadSeen } from "./types.ts";
 import { CARRY_ON, pauseNote, reasonOf, refusalOf, RESUME } from "./words.ts";
@@ -50,7 +51,7 @@ export interface Parts {
   readonly meet: (workspace: string, id: string, session: string, thread: Thread | null) => void;
   readonly xolotl: Pick<Xolotl, "hold">;
   /** The T3 Code server of a workspace. */
-  readonly server: (workspace: string) => Pick<T3Code, "read" | "goOn" | "agentOf"> | undefined;
+  readonly server: (workspace: string) => Pick<T3Code, "read" | "goOn" | "agentOf" | "instances"> | undefined;
   /** Whether anything can block a turn in a workspace. */
   readonly isLimited: (workspace: string) => boolean;
   /** Whether what is known is current. When it is far behind, Broam holds nobody and goes on with nothing, as if it had stopped. */
@@ -85,6 +86,7 @@ const idsAfter = (run: string, kind: "resume" | "message"): { readonly command: 
 export class Turns {
   readonly #parts: Parts;
   readonly #holds: Holds;
+  readonly #instances: Asking;
   readonly #seen = new Map<string, ThreadSeen>();
   /** The threads that a hook has shown before their server did. */
   readonly #met = new Map<string, Thread>();
@@ -108,6 +110,7 @@ export class Turns {
   constructor(parts: Parts) {
     this.#parts = parts;
     this.#behind = onChange((text) => parts.log.bad("Turns", text));
+    this.#instances = new Asking({ store: parts.store, server: parts.server, read: async (workspace, id) => (await parts.server(workspace)?.read(id, this.#patience())) ?? null });
     this.#holds = new Holds(parts.store, parts.xolotl, (refusals) => {
       for (const { session } of refusals) {
         const held = parts.store.heldFor(session);
@@ -146,7 +149,10 @@ export class Turns {
 
   /** Whether a turn may begin. It answers before the hook stops waiting, and lets the turn begin when it is not decided by then. */
   async begin(workspace: string, question: TurnRequest): Promise<TurnAnswer> {
-    if (question.trial === true) return BEGIN;
+    if (question.trial === true) {
+      this.#instances.forget(workspace);
+      return BEGIN;
+    }
     const { "coding-agent": agent, conversation, "root-conversation": root = conversation, thread } = question;
     const session = sessionDigest(agent, conversation);
     if (root !== conversation) {
@@ -154,6 +160,8 @@ export class Turns {
       if (thread !== undefined) this.#parts.meet(workspace, thread, session, null);
       return BEGIN;
     }
+    const shown = this.#seen.get(keyOf(workspace, thread ?? this.#parts.known.threadOf(workspace, session) ?? ""));
+    this.#instances.asked(workspace, session, shown !== undefined && this.#agentOf(shown) === agent ? shown.model.instance : null, Date.parse(question["waits-until"]) - HOOK_WAITS);
     if (!this.#parts.isLimited(workspace) || !this.#parts.isCurrent()) return BEGIN;
     // A hook whose clock is ahead would otherwise have a hold taken up after it has let its turn go.
     const until = Math.min(Date.parse(question["waits-until"]), Date.now() + HOOK_WAITS);
@@ -310,13 +318,24 @@ export class Turns {
       for (const { workspace: of, id } of this.#seen.values()) if (of === workspace && !there.has(id)) leave(id);
     }
     gone.forEach(leave);
+    if (isWhole) this.#instances.follow(workspace);
     const changed = isWhole ? seen : seen.filter((one) => JSON.stringify(this.#seen.get(keyOf(workspace, one.id))) !== JSON.stringify(one));
     for (const one of changed) {
       this.#seen.set(keyOf(workspace, one.id), one);
       this.#met.delete(keyOf(workspace, one.id));
     }
     if (changed.length > 0) this.#take(changed, isWhole);
+    this.#judge(changed);
     if (isWhole || gone.length > 0 || changed.some(({ isGone }) => isGone)) this.review();
+  }
+
+  #judge(threads: Iterable<ThreadSeen>): void {
+    for (const seen of threads) this.#run(this.#instances.judge(seen), "Broam does not know whether a turn asked");
+  }
+
+  /** Whether each provider instance of a workspace asks before its turns. */
+  instancesOf(workspace: string): InstanceSeen[] {
+    return this.#instances.of(workspace);
   }
 
   /** Follows from what threads do now what their latest runs were, and what has to be done. */
@@ -400,6 +419,8 @@ export class Turns {
 
   /** Sends the holds again, and tries once more to go on with what could not go on. It is called every five seconds. */
   async renew(): Promise<void> {
+    // T3 Code says nothing when a run has been going for a minute.
+    this.#judge([...this.#seen.values()].filter(({ active }) => active !== null));
     const isCurrent = this.#parts.isCurrent();
     this.#behind(isCurrent ? "" : "What Broam knows is too old to decide by. Until it has caught up, every turn goes ahead and no held thread goes on.");
     if (!isCurrent) return;

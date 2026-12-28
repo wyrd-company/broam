@@ -24,6 +24,8 @@ export interface Run {
   readonly isOver: boolean;
   /** When T3 Code created it, which for a queued one is before it began. */
   readonly askedAt: Milliseconds;
+  /** `null` for one that has not begun to run. */
+  readonly startedAt: Milliseconds | null;
   /** `null` while it is in progress. */
   readonly endedAt: Milliseconds | null;
   readonly limit: LimitReached | null;
@@ -49,6 +51,8 @@ export interface RunRead extends Run, Model {
   readonly message: string;
   /** Whether background work began it, so that it has a notification in the place of a message. */
   readonly isWake: boolean;
+  /** Whether it begins with a message that is no command. For these alone every coding agent runs its hook: Claude Code runs none for its own commands, such as `/compact`. */
+  readonly isPrompt: boolean;
   /** Whether it has done something already. */
   readonly hasWorked: boolean;
   /** Whether its coding agent can go on with it without a message. */
@@ -62,6 +66,8 @@ export interface ThreadRead {
   readonly present: RunRead | null;
   /** The latest run that is over. T3 Code continues this one, and no message that waits in the queue changes that. */
   readonly last: RunRead | null;
+  /** The runs that began after a time, in their order, as far back as T3 Code gives them with the newest part of the thread. */
+  readonly runsAfter: (time: Milliseconds) => readonly RunRead[];
   /** The conversations that its coding agents have or had, and whether the thread's own runs use them or a subagent. */
   readonly conversations: readonly { readonly id: string; readonly isOwn: boolean }[];
   readonly isGone: boolean;

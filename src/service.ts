@@ -130,7 +130,7 @@ export class Service {
       },
       label: (...given) => background.ask("label", ...given),
       actions: new Set(actions),
-      act: async (action, payload, call, address) => (await background.ask("act", action, payload, call, address, { workspaces: this.#workspaces.all(), held: this.#turns.held() })) as PeopleAnswer,
+      act: async (action, payload, call, address) => (await background.ask("act", action, payload, call, address, { workspaces: this.#workspaces.all().map((one) => ({ ...one, instances: this.#turns.instancesOf(one.id) })), held: this.#turns.held() })) as PeopleAnswer,
     });
     this.#server = createAdaptorServer({ fetch: app.fetch }) as Server;
   }

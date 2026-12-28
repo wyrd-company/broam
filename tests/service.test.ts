@@ -265,6 +265,8 @@ suite("Broam with stand-ins for Xolotl, Kiroshi and T3 Code", () => {
     };
     try {
       await join_(other);
+      // Its server says a little later which coding agents it has.
+      await until(async () => (await read()).workspaces[0]!["coding-agents"].length > 0);
       const before = await read();
       assert.deepEqual(await refused(box, { "client-keys": [{ sha256: sha256("xol_nobody"), "coding-agents": ["claude-code", "codex"] }] }), { status: 403, error: { code: "unknown-client-key", message: "Xolotl does not know the key that Claude Code and Codex use here." } });
       const code = box.pairingCode();

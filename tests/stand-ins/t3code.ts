@@ -35,6 +35,7 @@ export interface StandInRun {
   /** The ID of its coding agent's conversation, or `null` before T3 Code knows it. */
   readonly conversation: string | null;
   readonly message: string;
+  readonly text?: string;
   /** Whether background work began it. */
   readonly isWake?: boolean;
   /** The run that it continues without a message. */
@@ -283,8 +284,8 @@ export class T3CodeStandIn {
       providerThreadId: run.conversation === null ? null : `provider-thread-${run.conversation}`, userMessageId: run.message, rootNodeId: `node-${run.id}`, activeAttemptId: null, status: run.status,
       requestedAt: time(run.askedAt), startedAt: time(run.startedAt), completedAt: time(run.endedAt), checkpointId: null, contextHandoffId: null, ...(run.isHeld ? { queueHeld: true } : {}), ...(run.continues === undefined ? {} : { manualContinuationOfRunId: run.continues }),
     }));
-    const messages = thread.runs.map(({ id: runId, message: id, isWake, continues, askedAt }) => ({
-      createdBy: "user", creationSource: "web", id, threadId: thread.id, runId, nodeId: null, role: "user", text: "", attachments: [], streaming: false, createdAt: time(askedAt), updatedAt: time(askedAt),
+    const messages = thread.runs.map(({ id: runId, message: id, text = "do it", isWake, continues, askedAt }) => ({
+      createdBy: "user", creationSource: "web", id, threadId: thread.id, runId, nodeId: null, role: "user", text, attachments: [], streaming: false, createdAt: time(askedAt), updatedAt: time(askedAt),
       ...(isWake || continues !== undefined ? { notification: { source: { kind: isWake ? "command" : "system" }, outcome: "updated", summary: isWake ? "Background activity updated" : "Resumed thread" } } : {}),
     }));
     const turnItems = thread.runs.flatMap(({ id: runId, hasWorked, failure }, index) => [
@@ -305,6 +306,7 @@ export class T3CodeStandIn {
       },
     };
     const antigravity = { instanceId: "antigravity", driver: "antigravity", displayName: "Antigravity", enabled: true, installed: true, version: "1.6.4", status: "ready", auth: { status: "authenticated", email: this.email }, checkedAt: iso(0), models: [], ...usageLimits };
-    return { version: 1, type: "providerStatuses", payload: { providers: [antigravity] } };
+    const others = [["claudeAgent", "Claude"], ["codex", "Codex"]].map(([driver, displayName]) => ({ ...antigravity, instanceId: driver, driver, displayName, auth: { status: "authenticated" }, usageLimits: undefined }));
+    return { version: 1, type: "providerStatuses", payload: { providers: [...others, antigravity, { ...others[0], instanceId: "claudeAgent_off", enabled: false }, { ...others[0], instanceId: "cursor", driver: "cursor", displayName: "Cursor" }] } };
   }
 }

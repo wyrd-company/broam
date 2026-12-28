@@ -70,7 +70,7 @@ findings:
       skills-with-the-hook: 2 of 2
       timers-with-the-hook: 2 of 2
     notes: >-
-      A `/compact` message made Claude Code send its requests without running the hook. T3 Code sends the same message to an idle thread itself when its idle compaction is on. The hook ran for a custom command, for a skill, for a continuation without a message, and for each turn that a background command, a subagent or a timer of Claude Code's own began.
+      A `/compact` message made Claude Code send its requests without running the hook. T3 Code sends the same message to an idle thread itself when its idle compaction is on. The hook ran for a custom command, for a skill, for a continuation without a message, and for each turn that a background command, a subagent or a timer of Claude Code's own began. A later trial with the same versions sent `/context`, `/cost`, `/status` and `/clear` once each, and none of them ran the hook.
   background-work-wakes-claude-code-before-its-run:
     verdict: Confirmed for background commands and timers
     measurements:

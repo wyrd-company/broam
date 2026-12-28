@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { afterEach, beforeEach, suite, test } from "node:test";
+import { afterEach, beforeEach, mock, suite, test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 
 import { until } from "../../tests/until.ts";
@@ -46,6 +46,7 @@ suite("a turn", () => {
       },
       server: () => ({
         agentOf: (instance) => AGENTS[instance] ?? null,
+        instances: [],
         read: async (id) => {
           reads.push(id);
           reading.most = Math.max(reading.most, ++reading.now);
@@ -70,11 +71,11 @@ suite("a turn", () => {
     store.close();
   });
 
-  const run = (id: string, rest: Partial<RunRead> = {}): RunRead => ({ id, isOver: false, askedAt: Date.now(), endedAt: null, limit: null, instance: "claudeAgent", model: "claude-opus-5-6", conversation: "c", message: `message of ${id}`, isWake: false, hasWorked: false, canResume: true, ...rest });
+  const run = (id: string, rest: Partial<RunRead> = {}): RunRead => ({ id, isOver: false, askedAt: Date.now(), startedAt: Date.now(), endedAt: null, limit: null, instance: "claudeAgent", model: "claude-opus-5-6", conversation: "c", message: `message of ${id}`, isWake: false, isPrompt: true, hasWorked: false, canResume: true, ...rest });
   const over = (id: string, rest: Partial<RunRead> = {}): RunRead => run(id, { isOver: true, endedAt: Date.now(), ...rest });
   const has = (id: string, present: RunRead | null, last: RunRead | null = null): void => {
     const { instance, model } = present ?? last ?? run("none");
-    threads.set(id, { thread: { workspace: "box", id, project: "shop", title: id, parent: null, group: null, latestRun: null, latestRunAt: null }, model: { instance, model }, present, last, conversations: [present, last].flatMap((one) => (one?.conversation ? [{ id: one.conversation, isOwn: true }] : [])), isGone: false });
+    threads.set(id, { thread: { workspace: "box", id, project: "shop", title: id, parent: null, group: null, latestRun: null, latestRunAt: null }, model: { instance, model }, present, last, conversations: [present, last].flatMap((one) => (one?.conversation ? [{ id: one.conversation, isOwn: true }] : [])), runsAfter: () => [], isGone: false });
   };
   const seen = (id: string): ThreadSeen => {
     const { thread: { latestRun: _, latestRunAt: __, ...thread }, model, present, last } = threads.get(id)!;
@@ -115,6 +116,26 @@ suite("a turn", () => {
     has("one", null, over("1", { limit: { message: "", resetsAt: null } }));
     await turns.renew();
     await until(() => sent.length === 1);
+  });
+
+  test("that nobody asked for is found when it has been going for a minute", async () => {
+    mock.timers.enable({ apis: ["Date"], now: Date.now() });
+    try {
+      turns.heard("box", [], true);
+      mock.timers.tick(1);
+      has("one", run("1"));
+      threads.set("one", { ...threads.get("one")!, runsAfter: () => [threads.get("one")!.present!] });
+      turns.heard("box", [seen("one")]);
+      await turns.renew();
+      assert.deepEqual(store.turnsAsked("box"), []);
+      mock.timers.tick(60_000);
+      const since = Math.floor((Date.now() - 60_000) / 1000);
+      await turns.renew();
+      await sleep(20);
+      assert.deepEqual({ ...store.turnsAsked("box")[0] }, { instance: "claudeAgent", unasked: 1, since });
+    } finally {
+      mock.timers.reset();
+    }
   });
 
   test("whose hook's clock is ahead is held no later than its hook can wait", async () => {

@@ -26,6 +26,11 @@ CREATE INDEX IF NOT EXISTS told_to_session ON told (session, since);
 -- The requests that the gateway refused because of a hold, by its own number, each with when in milliseconds.
 CREATE TABLE IF NOT EXISTS refusal (id INTEGER PRIMARY KEY, session TEXT NOT NULL, at INTEGER NOT NULL) STRICT;
 CREATE INDEX IF NOT EXISTS refusal_of_session ON refusal (session, at);
+-- Whether the latest turn of a provider instance asked. "at" is when it began, in milliseconds. "unasked" is how many went ahead since the last one that asked, and "since" when the first of them began.
+CREATE TABLE IF NOT EXISTS asking (
+  workspace TEXT NOT NULL, instance TEXT NOT NULL, at INTEGER NOT NULL, unasked INTEGER NOT NULL, since INTEGER,
+  PRIMARY KEY (workspace, instance)
+) STRICT, WITHOUT ROWID;
 `;
 
 /**
@@ -120,6 +125,22 @@ export class TurnStore {
   /** The thread that a conversation was held for last. */
   heldFor(session: string): { readonly workspace: string; readonly thread: string } | null {
     return (this.#db.get("SELECT workspace, thread FROM told WHERE session = ? ORDER BY since DESC LIMIT 1", session) as { workspace: string; thread: string } | undefined) ?? null;
+  }
+
+  /** Counts a turn of a provider instance that asked or did not. One that began before the latest that is counted changes nothing. */
+  countTurn(workspace: string, instance: string, at: Milliseconds, isAsked: boolean): void {
+    this.#db.run(
+      `INSERT INTO asking VALUES (?1, ?2, ?3, ?4, ?5) ON CONFLICT DO UPDATE SET at = excluded.at, unasked = iif(excluded.unasked = 0, 0, unasked + 1), since = iif(excluded.unasked = 0, NULL, coalesce(since, excluded.since)) WHERE excluded.at >= at`,
+      workspace, instance, at, isAsked ? 0 : 1, isAsked ? null : Math.floor(at / 1000),
+    );
+  }
+
+  turnsAsked(workspace: string): { readonly instance: string; readonly unasked: number; readonly since: Seconds | null }[] {
+    return this.#db.all("SELECT instance, unasked, since FROM asking WHERE workspace = ?", workspace) as unknown as { instance: string; unasked: number; since: Seconds | null }[];
+  }
+
+  forgetTurnsAsked(workspace: string): void {
+    this.#db.run("DELETE FROM asking WHERE workspace = ?", workspace);
   }
 
   /** Forgets what was decided and told before a time. */

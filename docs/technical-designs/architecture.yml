@@ -191,11 +191,11 @@ proposed-design:
 
     A workspace that has joined is gated. A person can set it to be measured only, and then every turn and start there is admitted, or remove it. A workspace's token can do neither, and `broam-hook remove` takes the hook out without removing the workspace from Broam. A workspace that has not joined is measured by its client key, as one figure, and never blocked.
 
-    What the command installed says nothing about whether a turn asks. So Broam shows each provider instance of a workspace by what it has seen. It looks at runs that carry a message, and counts one when its hook asks, or when T3 Code has reported it as running for a minute, or as ended after it ran, and no hook has asked for it. A run that is still queued or starting, or was cancelled before it ran, counts in none of the states, so a message that waits behind a running turn changes nothing.
+    What the command installed says nothing about whether a turn asks. So Broam shows each provider instance of a workspace by what it has seen. It counts a run when its hook asks, or when T3 Code has reported it as running for a minute, or as ended after it ran, and no hook has asked for it. Without a question it counts only one that carries a message, and no command such as `/context`, because Claude Code runs its own commands without the hook. A run that is still queued or starting, or was cancelled before it ran, counts in none of the states, so a message that waits behind a running turn changes nothing.
 
     | State | When | What the page says to do |
     |---|---|---|
-    | Waiting | No run has counted since the workspace joined, or since the instance was added | |
+    | Waiting | No run has counted since the setup command last ran for the workspace, or since the instance was added | |
     | Holding | Its hook asked for the latest run that counted | |
     | Not asking | No hook asked for the latest run that counted, also when its hook has never asked. The page says how many turns went ahead without asking, and since when | Run the command again, and in Codex approve the hook if the command says so |
 
