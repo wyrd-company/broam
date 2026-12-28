@@ -6,14 +6,13 @@ import { sourceOf, type Covers } from "../labels/labels.ts";
 import { elapsed, poolReaches, reaches, type Course } from "../pools/forecast.ts";
 import { drawsOn, isShortOf, kindOf, nameOf, providerName, windowNameOf, type Corrections } from "../pools/limits.ts";
 import type { MeasuredPeriod, PoolState } from "../pools/measure.ts";
-import type { Measured, Pool } from "../pools/pools.ts";
+import type { Pool } from "../pools/pools.ts";
 import type { Seconds } from "../pools/types.ts";
 import { roundedParts, tenth, tenthOrNull, timeOrNull } from "./words.ts";
 
 /** Everything that the page's division is made of. */
 export interface Drawn {
   readonly now: Seconds;
-  readonly measured: Measured;
   readonly corrections: Corrections;
   readonly standing: Standing;
   readonly covers: Covers;
@@ -29,8 +28,8 @@ const NONE: Course = { used: 0, pace: 0, heading: 0, forecast: 0 };
 const sum = (percents: readonly Percent[]): Percent => tenth(percents.reduce((total, percent) => total + percent, 0));
 
 /** How every week is divided, with what follows from it: as it is, or as a change would make it. */
-export function divisionView({ now, measured, corrections, standing, covers }: Drawn): View {
-  const { division } = standing;
+export function divisionView({ now, corrections, standing, covers }: Drawn): View {
+  const { division, measured } = standing;
   const { pools, models } = measured;
   const limits = pools.map(({ limit }) => limit);
   const weekly = pools.filter(({ limit }) => kindOf(limit) === "weekly");

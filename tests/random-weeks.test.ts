@@ -5,6 +5,7 @@ import { divisionView } from "../src/api/division.ts";
 import { Budgets, COVERING, isSound, Refused, withEditedBudget, withNewBudget, withoutOne, withShares, type Budgeting, type There } from "../src/budgets/budgets.ts";
 import { boundsOf, budgetFor, shareOf, UNASSIGNED } from "../src/budgets/division.ts";
 import { Changes } from "../src/changes/changes.ts";
+import { gateOf } from "../src/decisions/decisions.ts";
 import { Standings } from "../src/decisions/standing.ts";
 import type { ShareTarget, Source } from "../src/interface/http-api.generated.ts";
 import { Labels, sourceKey } from "../src/labels/labels.ts";
@@ -16,7 +17,7 @@ import { whose } from "../src/workspaces/whose.ts";
 import { asXolotl, close } from "./running.ts";
 import { MONDAY, told, used, type Told } from "./told.ts";
 
-const END = MONDAY + 13 * DAY;
+const END = MONDAY + 12 * DAY;
 const LIMITS = [{ provider: "claude", account: "claude-1", window: "7d", length: WEEK }, { provider: "claude", account: "claude-1", window: "7d-fable", length: WEEK }] as const;
 const PERSON: Person = { issuer: "https://id.example.com", subject: "1", name: "Ana Lee" };
 /** The threads with their projects and who started them. The last conversation belongs to none. */
@@ -28,7 +29,7 @@ const TYPES = ["building", "review"];
 
 type Random = () => number;
 
-/** Thirteen days of two weekly limits of one account. The second is for one family of models, and its weeks begin at other times. */
+/** Twelve days of two weekly limits of one account. The second is for one family of models, and its weeks begin at other times. */
 function weeks(random: Random): ReadonlyMap<Limit, Told> {
   const usage = new Map<Seconds, Usage[]>();
   for (let start = MONDAY; start < END; start += INTERVAL) {
@@ -47,70 +48,81 @@ function weeks(random: Random): ReadonlyMap<Limit, Told> {
   return new Map<Limit, Told>([[LIMITS[0], all], [LIMITS[1], fable]]);
 }
 
-interface Event {
-  readonly worker: string;
-  /** `owner` and `type` are what a thread or one that started it said, and `covered` is the owner that a budget gives. */
-  readonly part: "owner" | "type" | "covered";
-  readonly at: Seconds;
-  readonly value: string | null;
-  /** Whether it holds for the whole week in which it happened. */
-  readonly isWhole: boolean;
-  readonly change: string | null;
-}
+type Event = { readonly at: Seconds } & (
+  | { readonly kind: "said"; readonly thread: string; readonly part: "owner" | "type"; readonly value: string | null }
+  | { readonly kind: "project"; readonly thread: string; readonly project: string }
+  | { readonly kind: "covered"; readonly source: string; readonly budget: string | null; readonly isWhole: boolean; readonly change: string | null }
+  | { readonly kind: "moved"; readonly thread: string }
+);
+const intervalOf = (at: Seconds): Seconds => Math.floor(at / INTERVAL) * INTERVAL;
+const parentOf = (thread: string): string | null => THREADS.find(({ id }) => id === thread)?.parent ?? null;
 
-/** What the test knows by itself of who was for what: a count of its own, to hold Broam's against. It goes through what happened from the beginning each time. */
+/** What the test knows by itself of who was for what: a count of its own, to hold Broam's against. It plays everything that happened again for each question. */
 class Count {
-  readonly said = new Map<string, string | null>();
-  /** The project that each thread is in now. */
-  readonly projects = new Map<string, string>(THREADS.map(({ id, project }) => [id, project]));
-  #events: Event[] = SESSIONS.map((worker) => ({ worker, part: "covered", at: 0, value: null, isWhole: false, change: null }));
-  readonly #moved: { readonly worker: string; readonly pool: string; readonly from: Seconds; readonly until: Seconds; readonly part: string; readonly value: string | null }[] = [];
+  #events: Event[] = [];
+  readonly #known = new Map<string, string | null>();
 
-  #now(worker: string, part: Event["part"], covers: Budgeting["covers"]): string | null {
-    const parent = THREADS.find(({ id }) => id === worker)?.parent ?? null;
-    const own = this.said.get(`${worker} ${part}`) ?? (parent === null ? null : this.#now(parent, part, covers));
-    if (own !== null || part !== "covered") return own;
-    const sources: Source[] = [...(worker === "terminal" ? [] : [{ kind: "project", workspace: "box", project: this.projects.get(worker)! } as const]), SOURCES[0]!];
-    return sources.map((source) => covers.get(sourceKey(source))).find((owner) => owner !== undefined) ?? null;
+  add(event: Event): void {
+    this.#events.push(event);
+    this.#known.clear();
   }
-  follow(at: Seconds, covers: Budgeting["covers"], change: string | null = null, isWhole = false): void {
-    for (const worker of SESSIONS) for (const part of ["owner", "type", "covered"] as const) {
-      const value = this.#now(worker, part, covers);
-      const last = this.#events.findLast((one) => one.worker === worker && one.part === part);
-      if (value !== (last?.value ?? null)) this.#events.push({ worker, part, at, value, isWhole: part === "covered" && isWhole, change: part === "covered" ? change : null });
-    }
+  /** Notes what a change of a person made of what covers each source. */
+  cover(at: Seconds, covers: Budgeting["covers"], change: string | null, isWhole: boolean): void {
+    for (const source of SOURCES.map(sourceKey)) if ((this.#covers(Infinity, Infinity).get(source) ?? null) !== (covers.get(source) ?? null)) this.add({ at, kind: "covered", source, budget: covers.get(source) ?? null, isWhole, change });
   }
   forget(change: string): void {
-    this.#events = this.#events.filter((one) => one.change !== change);
+    this.#events = this.#events.filter((event) => event.kind !== "covered" || event.change !== change);
+    this.#known.clear();
   }
-  move(worker: string, now: Seconds, covers: Budgeting["covers"], periods: ReadonlyMap<string, Seconds>): void {
-    for (const part of ["owner", "type"] as const) {
-      // What a thread never was for is still open, and its first label counts for it.
-      if (this.#events.some((one) => one.worker === worker && one.part === part)) for (const [pool, from] of periods) this.#moved.push({ worker, pool, from, until: intervalOf(now), part, value: this.#now(worker, part, covers) });
-    }
-    const last = this.#events.findLast((one) => one.worker === worker && one.part === "covered")!;
-    if (!last.isWhole && last.at > 0) this.#events.push({ ...last, at: now, isWhole: true });
+
+  /** What covers each source by the first `known` events, and by those of the week that hold for all of it. */
+  #covers(known: number, end: Seconds): Map<string, string | null> {
+    const covers = new Map<string, string | null>();
+    this.#events.forEach((event, index) => event.kind === "covered" && event.at < end && (event.isWhole || index < known) && covers.set(event.source, event.budget));
+    return covers;
   }
-  /** Gives what a worker was for in an interval of a pool's week. `end` is when that was over, or `null`. */
-  of(pool: string, worker: string, part: "owner" | "type", end: Seconds | null): (interval: Seconds) => string | null {
-    const events = this.#events.filter((one) => one.worker === worker);
-    const moves = this.#moved.filter((one) => one.worker === worker && one.part === part && one.pool === pool);
-    const first = events.findIndex((one) => one.part === part);
-    const isFirst = part === "type" || events.slice(0, first).every(({ part: which, value }) => which !== "covered" || value === null);
+  #coverOf(thread: string, known: number, covers: ReadonlyMap<string, string | null>): string | null {
+    const parent = parentOf(thread);
+    const inherited = parent === null ? null : this.#coverOf(parent, known, covers);
+    if (inherited !== null) return inherited;
+    let project = THREADS.find(({ id }) => id === thread)?.project as string | undefined;
+    this.#events.forEach((event, index) => { if (event.kind === "project" && event.thread === thread && index < known) project = event.project; });
+    return (project === undefined ? null : covers.get(sourceKey({ kind: "project", workspace: "box", project }))) ?? covers.get(sourceKey(SOURCES[0]!)) ?? null;
+  }
+  #lastSaid(thread: string, part: string, known: number): string | null {
+    let said: string | null = null;
+    this.#events.forEach((event, index) => { if (event.kind === "said" && event.thread === thread && event.part === part && index < known) said = event.value; });
+    const parent = parentOf(thread);
+    return said ?? (parent === null ? null : this.#lastSaid(parent, part, known));
+  }
+  #saidOf(thread: string, part: string, known: number): string | null {
+    const first = this.#events.findIndex((event) => event.kind === "said" && event.thread === thread && event.part === part && event.value !== null);
+    const isOwn = first !== -1 && first < known;
+    let said = isOwn ? this.#events.filter((event, index) => index < known && event.kind === "said" && event.thread === thread && event.part === part).map((event) => (event as { value: string | null }).value).at(-1)! : null;
+    if (first >= known && this.#isFirst(thread, part, first)) said = (this.#events[first] as { value: string | null }).value;
+    const parent = parentOf(thread);
+    return said ?? (parent === null ? null : this.#saidOf(parent, part, known));
+  }
+  /** The first label counts for what was before it when the thread was for nothing at any time until then. */
+  #isFirst(thread: string, part: string, first: number): boolean {
+    const wasFor = (then: number): string | null => this.#lastSaid(thread, part, then) ?? (part === "owner" ? this.#coverOf(thread, then, this.#coversThen(then)) : null);
+    return this.#known.getOrInsertComputed(`first ${thread} ${part}`, () => String(Array.from({ length: first + 1 }, (_, then) => wasFor(then)).every((was) => was === null))) === "true";
+  }
+  #coversThen(known: number): Map<string, string | null> {
+    return new Map(this.#events.slice(0, known).flatMap((event) => (event.kind === "covered" ? [[event.source, event.budget] as const] : [])));
+  }
+
+  /** Gives what a worker was for in an interval of a week. `end` is when that was over, or `null`. */
+  of(worker: string, part: "owner" | "type", end: Seconds | null): (interval: Seconds) => string | null {
+    const until = end ?? Infinity;
+    const move = this.#events.findLastIndex((event) => event.kind === "moved" && event.thread === worker && event.at < until);
+    const starts = this.#events.map(({ at }) => intervalOf(at));
     return (interval) => {
-      let said = first !== -1 && isFirst ? events[first]!.value : null;
-      let covered: string | null = null;
-      for (const event of events) {
-        if (event.part === part && intervalOf(event.at) <= interval) said = event.value;
-        const isIn = event.isWhole ? end === null || event.at < end : intervalOf(event.at) <= interval;
-        if (event.part === "covered" && isIn) covered = event.value;
-      }
-      for (const move of moves) if (move.from <= interval && interval < move.until) said = move.value;
-      return part === "owner" ? (said ?? covered) : said;
+      const known = Math.max(starts.findLastIndex((start) => start <= interval) + 1, move);
+      return this.#known.getOrInsertComputed(`${worker} ${part} ${end} ${known}`, () => this.#saidOf(worker, part, known) ?? (part === "owner" ? this.#coverOf(worker, known, this.#covers(known, until)) : null));
     };
   }
 }
-const intervalOf = (at: Seconds): Seconds => Math.floor(at / INTERVAL) * INTERVAL;
 
 for (const seed of [1, 2]) {
   test(`whatever people change in random weeks, the budgets add up to the provider's figure and each has what was for it ${seed}`, async () => {
@@ -124,9 +136,9 @@ for (const seed of [1, 2]) {
     const whoseOf = () => whose(store);
     const pools = new Pools(store, asXolotl(weeks(random), () => now), [], () => {
       const [history, find] = [labels.history(), whoseOf()];
-      return (pool) => (charge) => history.changes(pool, find(charge));
+      return (charge) => history.changes(find(charge));
     }, () => now);
-    const standings = new Standings({ pools, budgets, labels, whoseOf });
+    const standings = new Standings({ pools, budgets, labels, whoseOf, clock: () => now });
     const changes = new Changes(store, () => isSound(budgets.now()), (change, action) => labels.follow(change, COVERING.includes(action)), () => now);
     store.join({ workspace: "box", name: "build-box", address: "http://box", clients: ["agents/box"], token: "t", session: "{}" }, now);
     store.saveThreads(THREADS.map((thread) => ({ ...thread, workspace: "box", title: thread.id, group: null, latestRun: "run", latestRunAt: now })));
@@ -138,7 +150,6 @@ for (const seed of [1, 2]) {
     const undoable: string[] = [];
     const happened = new Map<string, number>();
     const someCovers = (): readonly Source[] => SOURCES.filter(() => random() < 0.3);
-    const periods = (): Map<string, Seconds> => new Map(pools.latest.pools.flatMap(({ id, state }) => (state?.present ? [[id, Math.min(state.present.start, state.present.from)] as const] : [])));
 
     const changeOne = (step: number): void => {
       const before = budgets.now();
@@ -146,8 +157,8 @@ for (const seed of [1, 2]) {
       const has = [...before.division.budgets.keys()];
       const kind = oneOf(["share", "share", "add", "add", "edit", "remove", "label", "label", "move", "project", "undo", "undo"]);
       const make = (action: string, changed: () => Budgeting): void => {
-        changes.make(id, action, PERSON, () => ({ settings: budgets.settingsFor(changed()) }));
-        count.follow(now, budgets.now().covers, id, action !== "budget.remove");
+        changes.make(id, action, PERSON, () => ({ settings: budgets.settingsFor(changed()), setsLimit: action !== "budget.edit" }));
+        count.cover(now, budgets.now().covers, id, action !== "budget.remove");
         undoable.push(id);
       };
       try {
@@ -166,29 +177,23 @@ for (const seed of [1, 2]) {
           const undone = undoable.pop()!;
           changes.undo(id, undone, PERSON);
           count.forget(undone);
-          count.follow(now, budgets.now().covers);
+          count.cover(now, budgets.now().covers, null, false);
         } else if (kind === "project") {
-          const thread = oneOf(THREADS);
-          count.projects.set(thread.id, oneOf(["shop", "docs"]));
-          store.saveThreads([{ ...thread, project: count.projects.get(thread.id)!, workspace: "box", title: thread.id, group: null, latestRun: "run", latestRunAt: now }]);
+          const [thread, project] = [oneOf(THREADS), oneOf(["shop", "docs"])];
+          store.saveThreads([{ ...thread, project, workspace: "box", title: thread.id, group: null, latestRun: "run", latestRunAt: now }]);
           labels.follow();
-          count.follow(now, before.covers);
+          count.add({ at: now, kind: "project", thread: thread.id, project });
         } else if (kind === "label" || kind === "move") {
           const { id: thread } = oneOf(THREADS);
-          const [owner, type] = [random() < 0.2 ? null : oneOf([...OWNERS, UNASSIGNED]), oneOf(TYPES)];
-          store.transaction(() => {
-            if (kind === "label") {
-              labels.say("box", thread, random() < 0.7 ? { owner } : { "work-type": type }, PERSON);
-              for (const { part, value } of store.labels().filter((one) => one.thread === thread)) count.said.set(`${thread} ${part === "owner" ? "owner" : "type"}`, value);
-              if (!store.labels().some((one) => one.thread === thread && one.part === "owner")) count.said.delete(`${thread} owner`);
-            }
-            labels.follow();
-            count.follow(now, before.covers);
-            if (kind === "move") {
-              labels.movePeriod("box", thread, periods());
-              count.move(thread, now, before.covers, periods());
-            }
-          });
+          const said = random() < 0.7 ? ({ part: "owner", value: random() < 0.2 ? null : oneOf([...OWNERS, UNASSIGNED]) } as const) : ({ part: "type", value: oneOf(TYPES) } as const);
+          if (kind === "label" || random() < 0.5) {
+            labels.say("box", thread, said.part === "owner" ? { owner: said.value } : { "work-type": said.value }, PERSON);
+            count.add({ at: now, kind: "said", thread, ...said });
+          }
+          if (kind === "move") {
+            labels.movePeriod("box", thread, PERSON);
+            count.add({ at: now, kind: "moved", thread });
+          }
         } else return;
       } catch (error) {
         if (!(error instanceof Refused)) throw error;
@@ -199,10 +204,10 @@ for (const seed of [1, 2]) {
     };
 
     /** What each budget or work type should have of a pool's charges, by the test's own count. */
-    const expected = (pool: string, charges: readonly Charge[], part: "owner" | "type", end: Seconds | null = null): Map<string, number> => {
+    const expected = (charges: readonly Charge[], part: "owner" | "type", end: Seconds | null = null): Map<string, number> => {
       const { division } = budgets.now();
       const sums = new Map<string, number>();
-      const at = new Map(SESSIONS.map((session) => [session, count.of(pool, session, part, end)]));
+      const at = new Map(SESSIONS.map((session) => [session, count.of(session, part, end)]));
       for (const { session, interval, percent } of charges) {
         const value = at.get(session!)!(interval);
         const who = part === "owner" ? budgetFor(division, value) : (value ?? "none");
@@ -211,22 +216,26 @@ for (const seed of [1, 2]) {
       return sums;
     };
     /** Every interval by itself, from the whole record: what Broam keeps adds them up. */
-    const measured = (): ReturnType<typeof measure>[] => LIMITS.map((limit) => measure(limit, LIMITS, [], { beginning: null, learned: null, readings: store.readingsOf(limit), usage: store.usageOf(limit, 0), through: store.state("intervals-to")! }, now));
+    const measured = (): ReturnType<typeof measure>[] => {
+      const usage = store.usageOf(LIMITS[0], 0);
+      return LIMITS.map((limit) => measure(limit, LIMITS, [], { beginning: null, learned: null, readings: store.readingsOf(limit), usage, through: store.state("intervals-to")! }, now));
+    };
     const check = (raws: readonly ReturnType<typeof measure>[], what: string): void => {
       standings.refresh();
       const { division, covers } = budgets.now();
       assert.ok(isSound({ division, covers }), what);
-      const view = divisionView({ now, measured: pools.latest, corrections: [], standing: standings.now, covers });
+      const view = divisionView({ now, corrections: [], standing: standings.now, covers });
       for (const [index, limit] of LIMITS.entries()) {
         const id = poolId(limit);
         const { used: percent, slices, types } = standings.now.pools.get(id)!;
-        const { present, notDivided } = pools.latest.pools.find((pool) => pool.id === id)!.state!;
+        const { present, notDivided } = standings.now.measured.pools.find((pool) => pool.id === id)!.state!;
+        for (const budget of slices.keys()) assert.ok(Date.parse(gateOf(standings.now, budget, id).reopens?.at ?? "2100-01-01") / 1000 > now, "no gate reopens in the past");
         const raw = raws[index]!;
         if (present !== null) {
           close([...slices.values()].reduce((sum, slice) => sum + slice.used, 0) + present.before + (present.outside ?? 0) + notDivided, percent!, 0.0001);
-          const own = expected(id, raw.state.present!.charges, "owner");
+          const own = expected(raw.state.present!.charges, "owner");
           for (const [budget, slice] of slices) close(slice.used, own.get(budget) ?? 0, 0.0001);
-          const byType = expected(id, raw.state.present!.charges, "type");
+          const byType = expected(raw.state.present!.charges, "type");
           for (const [type, { used: sum }] of types) close(sum, byType.get(type) ?? 0, 0.0001);
         }
         // What the page shows adds up as it is shown, and so do the shares.
@@ -242,10 +251,10 @@ for (const seed of [1, 2]) {
           const { charges } = raw.ended.find((one) => one.period.end === period.end)!.period;
           const kept = new Map<string, number>();
           for (const charge of period.charges) {
-            const budget = budgetFor(division, history.at(id, find(charge), charge.interval, period.end).owner);
+            const budget = budgetFor(division, history.at(find(charge), charge.interval, period.end).owner);
             kept.set(budget, (kept.get(budget) ?? 0) + charge.percent);
           }
-          const own = expected(id, charges, "owner", period.end);
+          const own = expected(charges, "owner", period.end);
           assert.deepEqual([...kept.keys()].sort(), [...own.keys()].sort(), what);
           for (const [budget, sum] of kept) close(sum, own.get(budget)!, 0.0001);
         }

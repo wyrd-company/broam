@@ -6,7 +6,7 @@ import type { History, Labels, Purpose } from "../labels/labels.ts";
 import { forecastOf, type Forecast } from "../pools/forecast.ts";
 import { kindOf, type LimitKind } from "../pools/limits.ts";
 import type { Charge } from "../pools/measure.ts";
-import type { Measured, Pools, WhoseOf } from "../pools/pools.ts";
+import type { Measured, Pool, Pools, WhoseOf } from "../pools/pools.ts";
 import type { Limit, Seconds } from "../pools/types.ts";
 
 /** What a budget has of a weekly pool beside its epics, and what it used of that. */
@@ -44,12 +44,14 @@ type Work = Pick<Charge, "workspace" | "session" | "interval">;
 /** Everything that a decision depends on, at one time. It is worked out after each pass and each change, and whoever decides or answers reads it. */
 export interface Standing {
   readonly at: Seconds;
+  /** What it was worked out from. */
+  readonly measured: Measured;
   /** Whether a person has set a share, a type cap or the reserve. Until then nothing is blocked. */
   readonly isLimited: boolean;
   readonly division: Division;
   readonly pools: ReadonlyMap<PoolId, PoolNow>;
-  /** Whose a charge of a pool is, and what it was for, by what budgets cover now. */
-  readonly workOf: (pool: PoolId, charge: Work) => ReturnType<WhoseOf> & { readonly purpose: Purpose };
+  /** Whose a charge is, and what it was for, by what budgets cover now. */
+  readonly workOf: (charge: Work) => ReturnType<WhoseOf> & { readonly purpose: Purpose };
 }
 
 export interface Known {
@@ -68,9 +70,9 @@ export const isUsedUp = ({ share, ordinary }: Pick<SliceNow, "share" | "ordinary
 /** Divides what every pool measured between the budgets, by what the work was for. */
 export function standingOf({ measured, limitedSince, division, history, whoseOf }: Known): Standing {
   const isLimited = limitedSince !== null;
-  const workOf: Standing["workOf"] = (pool, charge) => {
+  const workOf: Standing["workOf"] = (charge) => {
     const who = whoseOf(charge);
-    return { ...who, purpose: history.at(pool, who, charge.interval, null) };
+    return { ...who, purpose: history.at(who, charge.interval, null) };
   };
   const pools = measured.pools.map(({ id, limit, state, latest, previous, firstReadAt }): PoolNow => {
     const kind = kindOf(limit);
@@ -80,7 +82,7 @@ export function standingOf({ measured, limitedSince, division, history, whoseOf 
     if (kind !== "weekly") return { id, limit, kind, used, resetsAt, reserve: 0, reserveLeft: null, slices: new Map(), types: new Map(), forecast: null, isNew };
 
     const purposes = new Map<Work, Purpose>();
-    const purposeOf = (charge: Work): Purpose => purposes.getOrInsertComputed(charge, () => workOf(id, charge).purpose);
+    const purposeOf = (charge: Work): Purpose => purposes.getOrInsertComputed(charge, () => workOf(charge).purpose);
     const budgetOf = (charge: Work): BudgetId => budgetFor(division, purposeOf(charge).owner);
     const charged = new Map<BudgetId, number>();
     const types = new Map<WorkType, number>([...division.caps.keys()].map((type) => [type, 0]));
@@ -103,7 +105,7 @@ export function standingOf({ measured, limitedSince, division, history, whoseOf 
     const forecast = state === null ? null : forecastOf(state, previous, budgetOf, (budget) => (!isLimited ? Infinity : isDown ? 0 : slices.get(budget)!.share));
     return { id, limit, kind, used, resetsAt, reserve, reserveLeft: left, slices, types: new Map([...types].map(([type, sum]) => [type, { cap: capOn(division, type, id), used: sum }])), forecast, isNew };
   });
-  return { at: measured.at, isLimited, division, pools: new Map(pools.map((pool) => [pool.id, pool])), workOf };
+  return { at: measured.at, measured, isLimited, division, pools: new Map(pools.map((pool) => [pool.id, pool])), workOf };
 }
 
 /** Whether nothing is left of a weekly pool but its reserve, or what of that is not drawn yet. */
@@ -114,6 +116,27 @@ interface Parts {
   readonly budgets: Budgets;
   readonly labels: Labels;
   readonly whoseOf: () => WhoseOf;
+  readonly clock: () => Seconds;
+}
+
+/**
+ * What is so once some resets have come, also before the next pass has worked it out. From its advertised reset on a
+ * pool's week is over. The new one has not begun until something shows it, and blocks nothing.
+ */
+function pastResets(standing: Standing, now: Seconds): Standing {
+  if (![...standing.pools.values()].some(({ resetsAt }) => resetsAt !== null && resetsAt <= now)) return standing;
+  const measured = { ...standing.measured, pools: standing.measured.pools.map((pool): Pool => {
+    const { state } = pool;
+    if (state === null || state.present === null || state.present.resetsAt > now) return pool;
+    return { ...pool, previous: state.present, state: { status: "not-begun", used: 0, estimated: true, readAt: state.readAt, notDivided: 0, present: null } };
+  }) };
+  const pools = new Map([...standing.pools].map(([id, pool]) => {
+    if (pool.resetsAt === null || pool.resetsAt > now) return [id, pool] as const;
+    const slices = new Map([...pool.slices].map(([budget, { share }]) => [budget, { share, used: 0, ordinary: 0 }] as const));
+    const types = new Map([...pool.types].map(([type, { cap }]) => [type, { cap, used: 0 }] as const));
+    return [id, { ...pool, used: 0, resetsAt: null, reserveLeft: pool.reserveLeft === null ? null : reserveLeft({ reserve: pool.reserve, drawn: 0, used: 0 }), slices, types, forecast: null }] as const;
+  }));
+  return { ...standing, measured, pools };
 }
 
 /** Keeps where everything stands, so that nobody who answers or decides has to work it out. */
@@ -126,8 +149,9 @@ export class Standings {
     this.#now = this.work();
   }
 
+  /** Where everything stands at this moment. */
   get now(): Standing {
-    return this.#now;
+    return (this.#now = pastResets(this.#now, this.#parts.clock()));
   }
 
   /** Works it out again, after a pass or a change. */
@@ -137,7 +161,7 @@ export class Standings {
 
   /** Works it out from what is set at this moment, and keeps nothing. */
   work(): Standing {
-    const { pools, budgets, labels, whoseOf } = this.#parts;
-    return standingOf({ measured: pools.latest, limitedSince: budgets.limitedSince(), division: budgets.now().division, history: labels.history(), whoseOf: whoseOf() });
+    const { pools, budgets, labels, whoseOf, clock } = this.#parts;
+    return pastResets(standingOf({ measured: pools.latest, limitedSince: budgets.limitedSince(), division: budgets.now().division, history: labels.history(), whoseOf: whoseOf() }), clock());
   }
 }

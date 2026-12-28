@@ -213,6 +213,95 @@ suite("dividing the week, as a person and an agent do it", () => {
     assert.deepEqual((await broam.asked("change.undo", { "change-id": randomUUID(), undo: share })).refused, { code: "cannot-undo", message: "Something newer changed the same." });
   });
 
+  test("undoing what a budget covers leaves a thread that moved in T3 Code meanwhile where it is since then", async () => {
+    const site = { kind: "project", workspace: broam.box.id, project: "site" } as const;
+    await broam.thread("one", { project: "docs" });
+    await broam.thread("two", { project: "site" });
+    await broam.work(MONDAY + 2 * HOUR, { two: 0.01 });
+    await broam.change("budget.add", { budget: budget("Tools", 40, { covers: [{ kind: "workspace", workspace: broam.box.id }] }) });
+    await broam.change("budget.add", { budget: budget("Site", 40, { covers: [site] }) });
+    await broam.work(MONDAY + 10 * HOUR, { one: 1 });
+    // Site covers the thread's project too now, and then the thread moves into the one that Site had already.
+    const edit = randomUUID();
+    await broam.change("budget.edit", { budget: "site", name: "Site", covers: [site, docs()] }, edit);
+    near(used(await division())["site"], 8);
+    await broam.thread("one", { project: "site" });
+    await broam.work(broam.clock.now + INTERVAL, { one: 48 });
+    await broam.change("change.undo", { undo: edit });
+    for (const isRestarted of [false, true]) {
+      if (isRestarted) await broam.restart();
+      const after = await division();
+      addsUp(after);
+      near(used(after)["tools"], 8);
+      near(used(after)["site"], 4);
+    }
+  });
+
+  test("a save that changes nothing is somebody's all the same, so the one before it cannot be undone", async () => {
+    await broam.work(MONDAY + HOUR, {});
+    await broam.change("budget.add", { budget: budget("Storefront", 50) });
+    const save = async (of: ShareTarget, pool: string | null, share: number | null): Promise<string> => {
+      const id = randomUUID();
+      await broam.change("shares.save", { changes: [{ target: of, pool, share }] }, id);
+      return id;
+    };
+    const undo = async (id: string): Promise<string | undefined> => (await broam.asked("change.undo", { "change-id": randomUUID(), undo: id })).refused?.message;
+    const review = { kind: "type-cap", "work-type": "review" } as const;
+    for (const [of, pool, share] of [[target("storefront"), null, 40], [target("storefront"), CLAUDE, 30], [target("storefront"), CLAUDE, null], [{ kind: "reserve" }, null, 10], [review, null, 20], [review, null, null]] as const) {
+      const what = JSON.stringify([of, pool, share]);
+      const [one, other] = [await save(of, pool, share), await save(of, pool, share)];
+      assert.equal(await undo(one), "Something newer changed the same.", what);
+      assert.equal(await undo(other), undefined, what);
+      assert.equal(await undo(one), undefined, `${what}: what came after it is undone, so it is the last again`);
+      await save(of, pool, share);
+    }
+    const [one, other] = [randomUUID(), randomUUID()];
+    for (const id of [one, other]) await broam.change("budget.edit", { budget: "storefront", name: "Shop", covers: [] }, id);
+    assert.equal(await undo(one), "Something newer changed the same.");
+    assert.deepEqual([await undo(other), await undo(one)], [undefined, undefined]);
+    assert.equal((await division()).budgets[0]!.name, "Storefront");
+  });
+
+  test("taking away what nobody set is no limit, and blocks nothing", async () => {
+    await broam.work(MONDAY + HOUR, {});
+    broam.read(95, broam.clock.now);
+    await broam.broam.look();
+    const changes = [{ target: { kind: "type-cap", "work-type": "review" }, pool: null, share: null }, { target: { kind: "reserve" }, pool: CLAUDE, share: null }] as const;
+    assert.deepEqual((await broam.person("shares.preview", { changes })).closes, []);
+    await broam.change("shares.save", { changes });
+    const page = await broam.person("overview", {});
+    assert.deepEqual([page["limits-set"], page.division.budgets[0]!.pools[0]!.own.state], [false, "open"]);
+    await broam.change("shares.save", { changes: [{ target: { kind: "reserve" }, pool: null, share: 10 }] });
+    assert.equal((await division()).budgets[0]!.pools[0]!.own.state, "closed", "the reserve that there was is a limit once a person sets it");
+  });
+
+  test("from its reset on a week is over for everything, also before Broam has worked that out", async () => {
+    await broam.thread("one");
+    await broam.work(MONDAY + HOUR, { one: 0.01 });
+    await broam.change("budget.add", { budget: budget("Billing", 20) });
+    await broam.change("budget.add", { budget: budget("Storefront", 5, { covers: [shop()] }) });
+    broam.clock.now = MONDAY + WEEK - 12 * HOUR;
+    await broam.work(MONDAY + WEEK - INTERVAL, { one: 0.5 });
+    const gates = async (): Promise<unknown> => (await broam.automation<GateList>("GET", "/v1/gates")).gates.map(({ budget: of, state, reopens }) => [of, state, reopens?.at ?? null]);
+    assert.deepEqual(await gates(), [["billing", "open", null], ["storefront", "closed", "2027-03-08T09:00:00Z"], ["unassigned", "open", null]]);
+
+    // A minute after the reset nothing has looked again.
+    broam.clock.now = MONDAY + WEEK + MINUTE;
+    assert.deepEqual(await gates(), [["billing", "open", null], ["storefront", "open", null], ["unassigned", "open", null]]);
+    const page = await broam.person("overview", {});
+    assert.deepEqual([page.division.pools[0]!.used, page.division.pools[0]!["resets-at"], page.workspaces[0]!.projects[0]!.used], [0, null, []]);
+    assert.deepEqual((await broam.person("shares.preview", { changes: [{ target: target("storefront"), pool: null, share: 1 }] })).closes, []);
+
+    // A week that is moved now is the new one. What was used since the reset is not measured yet, and moves too.
+    await broam.change("thread.label", { thread: { workspace: broam.box.id, thread: "one" }, owner: "billing", "whole-period": true });
+    assert.deepEqual(used(await division()), { billing: 0, storefront: 0, unassigned: 0 });
+    broam.reset();
+    broam.clock.now = MONDAY + WEEK;
+    await broam.work(MONDAY + WEEK + 2 * HOUR, { one: 2 });
+    near(used(await division())["billing"], 4);
+    assert.equal(used(await division())["storefront"], 0);
+  });
+
   test("an undo that would give a share twice is refused", async () => {
     await broam.change("budget.add", { budget: budget("Storefront", 60) });
     const lower = randomUUID();

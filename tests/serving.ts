@@ -112,9 +112,12 @@ export class Serving {
     this.xolotl.reads.push({ at, provider: "claude", windows: [{ name: "7d", used, resetsAt: week + WEEK, length: WEEK }] });
   }
 
-  /** Has a thread in the workspace, and waits until Broam knows it. */
+  /** Has a thread somewhere in the workspace, and waits until Broam knows it. */
   async thread(id: string, rest: Partial<StandInThread> = {}): Promise<void> {
     this.box.setThread({ id, project: "shop", title: id, ranAt: this.clock.now, conversations: [{ driver: "claudeAgent", id }], ...rest });
-    await until(async () => (await this.person("threads", { threads: [{ workspace: this.box.id, thread: id }] })).threads.length === 1);
+    // T3 Code tells its changes in their order, so when Broam knows the one after this, it knows this.
+    const next = randomUUID();
+    this.box.setThread({ id: next, project: "shop", title: "" });
+    await until(async () => (await this.person("threads", { threads: [{ workspace: this.box.id, thread: next }] })).threads.length === 1);
   }
 }

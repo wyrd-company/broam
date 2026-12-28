@@ -11,6 +11,8 @@ export interface Budgeting {
 }
 /** A changed budgeting, with what a person is told of it. */
 export interface Changed extends Budgeting {
+  /** The names of the settings that the person set, also those that stay as they were: what somebody saved last is theirs. */
+  readonly named: readonly string[];
   readonly changes: Effect["changes"];
   readonly notes: readonly Note[];
 }
@@ -59,7 +61,7 @@ export function withShares(before: Budgeting, wanted: readonly ShareChange[], th
     if (pool !== null) notes.delete(noteKey(target, pool));
     for (const note of outcome.notes) notes.set(noteKey(note.target, note.pool), note);
   }
-  return { division, covers: before.covers, changes: made.map(({ change, from, to }) => ({ target: change.target, pool: change.pool, from, to, left: leftFor(division, change) })), notes: toldOf(division, notes, there) };
+  return { division, covers: before.covers, named: wanted.map(({ target, pool }) => shareName(target, pool)), changes: made.map(({ change, from, to }) => ({ target: change.target, pool: change.pool, from, to, left: leftFor(division, change) })), notes: toldOf(division, notes, there) };
 }
 
 const noteKey = (target: ShareTarget, pool: PoolId): string => JSON.stringify([target, pool]);
@@ -107,6 +109,7 @@ export function withNewBudget(before: Budgeting, wanted: NewBudget, there: There
     budget,
     division: own.division,
     covers: covering(before.covers, budget, wanted.covers, there),
+    named: [...(reserve?.named ?? []), shareName(target, null), ...own.named, ...wanted.covers.map((source) => `${COVER}${sourceKey(source)}`)],
     changes: set.map((change) => ({ ...change, left: leftFor(own.division, change) })),
     notes: [...toldOf(own.division, notes, there), ...own.notes],
   };
@@ -123,10 +126,10 @@ function covering(before: Covers, budget: BudgetId, sources: readonly Source[], 
 }
 
 /** Sets what a budget is called and what it covers. */
-export function withEditedBudget({ division, covers }: Budgeting, budget: BudgetId, name: string, sources: readonly Source[], there: There): Budgeting {
+export function withEditedBudget({ division, covers }: Budgeting, budget: BudgetId, name: string, sources: readonly Source[], there: There): Pick<Changed, "division" | "covers" | "named"> {
   const own = division.budgets.get(budget);
   if (own === undefined) throw new Refused("not-found", "There is no such budget any more.");
-  return { division: { ...division, budgets: new Map(division.budgets).set(budget, { ...own, name: named(name) }) }, covers: covering(covers, budget, sources, there) };
+  return { division: { ...division, budgets: new Map(division.budgets).set(budget, { ...own, name: named(name) }) }, covers: covering(covers, budget, sources, there), named: [`${BUDGET}${budget}`, ...sources.map((source) => `${COVER}${sourceKey(source)}`)] };
 }
 
 /** Takes a budget away, with what it covers. `into` is the budget that what it was charged counts in from now on. */
@@ -145,6 +148,7 @@ const BUDGET = "budget:";
 const SHARE = "share:";
 const COVER = "cover:";
 const CAP = "cap:";
+const shareName = (target: ShareTarget, pool: PoolId | null): string => `${SHARE}${target.kind === "reserve" ? "reserve" : target.kind === "budget" ? `${BUDGET}${target.budget}` : `${CAP}${target["work-type"]}`}${pool === null ? "" : `@${pool}`}`;
 
 function settingsOf({ division, covers }: Budgeting): Map<string, unknown> {
   const settings = new Map<string, unknown>();
@@ -180,15 +184,13 @@ function budgetingFrom(settings: ReadonlyMap<string, unknown>): Budgeting {
   };
 }
 
-/** The changes that set a limit. Until one of them was made and still stands, nothing is blocked. */
-export const LIMITING = ["shares.save", "budget.add"];
 /** The changes that say what a budget covers. What they say holds for the present period from its start. */
 export const COVERING = ["budget.add", "budget.edit"];
 
 /** The budgeting as it is kept. */
 export class Budgets {
-  readonly #store: Pick<Store, "settings" | "firstChange">;
-  constructor(store: Pick<Store, "settings" | "firstChange">) {
+  readonly #store: Pick<Store, "settings" | "firstLimit">;
+  constructor(store: Pick<Store, "settings" | "firstLimit">) {
     this.#store = store;
   }
 
@@ -198,13 +200,14 @@ export class Budgets {
 
   /** Since when people have set limits, or `null` while nobody has. */
   limitedSince(): Seconds | null {
-    return this.#store.firstChange(LIMITING);
+    return this.#store.firstLimit();
   }
 
-  /** What has to be set to come to a changed budgeting: only what differs, and `null` for what goes. */
-  settingsFor(changed: Budgeting): Map<string, unknown> {
+  /** What has to be set to come to a changed budgeting: what the person named, and what else differs. What goes is `null`. */
+  settingsFor(changed: Budgeting & { readonly named?: readonly string[] }): Map<string, unknown> {
     const before = settingsOf(this.now());
     const after = settingsOf(changed);
-    return new Map([...new Set([...before.keys(), ...after.keys()])].filter((name) => before.get(name) !== after.get(name)).map((name) => [name, after.get(name) ?? null]));
+    const named = new Set(changed.named);
+    return new Map([...new Set([...before.keys(), ...after.keys(), ...named])].filter((name) => named.has(name) || before.get(name) !== after.get(name)).map((name) => [name, after.get(name) ?? null]));
   }
 }

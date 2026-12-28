@@ -53,6 +53,7 @@ export class Service {
   readonly #kiroshi: Kiroshi;
   readonly #pools: Pools;
   readonly #workspaces: Workspaces;
+  readonly #labels: Labels;
   readonly #standings: Standings;
   readonly #server: Server;
   readonly #stop = new AbortController();
@@ -68,12 +69,13 @@ export class Service {
     const store = this.#store;
     const budgets = new Budgets(store);
     const labels = new Labels(store, () => budgets.now().covers, now);
+    this.#labels = labels;
     const pools = new Pools(store, this.#xolotl, configuration.pools, () => {
       const [history, whoseOf] = [labels.history(), whose(store)];
-      return (pool) => (charge) => history.changes(pool, whoseOf(charge));
+      return (charge) => history.changes(whoseOf(charge));
     }, now);
     this.#pools = pools;
-    this.#standings = new Standings({ pools, budgets, labels, whoseOf: () => whose(store) });
+    this.#standings = new Standings({ pools, budgets, labels, whoseOf: () => whose(store), clock: now });
     this.#workspaces = new Workspaces(store, this.#xolotl, { takeLimits: (workspace, there) => pools.takeLimits(workspace, there), follow: () => labels.follow(), isLimited: () => budgets.limitedSince() !== null }, log, now);
     const standings = this.#standings;
     const app = api({
@@ -86,10 +88,7 @@ export class Service {
         return { at: time(now()), gates: inOrder(standing.division).flatMap((budget) => weekly.map(({ id }) => gateOf(standing, budget, id))) };
       },
       label: (workspace, thread, parts) => {
-        store.transaction(() => {
-          labels.say(workspace, thread, parts, { workspace });
-          labels.follow();
-        });
+        labels.say(workspace, thread, parts, { workspace });
         standings.refresh();
         return labels.labelOf(workspace, thread);
       },
@@ -99,7 +98,7 @@ export class Service {
         labels,
         standings,
         changes: new Changes(store, () => isSound(budgets.now()), (change, action) => labels.follow(change, COVERING.includes(action)), now),
-        drawn: () => ({ now: now(), measured: pools.latest, corrections: configuration.pools }),
+        drawn: () => ({ now: now(), corrections: configuration.pools }),
         known: () => ({ workspaces: this.#workspaces.all(), projects: store.projects(), threads: store.threads(), threadGroups: store.threadGroups(), heldResets: store.heldResets(), xolotlSilentSince: store.state("xolotl-silent-since") }),
       }),
     });
@@ -128,6 +127,8 @@ export class Service {
     await once(this.#server, "listening").catch((error: unknown) => {
       throw new ConfigurationError([`listen-address: Broam cannot listen on ${listen} (${(error as NodeJS.ErrnoException).code}).`]);
     });
+    // A stop can have come between a thread and what it is for.
+    this.#labels.follow();
     this.#workspaces.start();
     // What is recorded is worked out before anyone can ask.
     this.#pass();

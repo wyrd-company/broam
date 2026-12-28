@@ -38,7 +38,8 @@ class Uses<Who extends string | null = string> {
 
 /** Everything on the budget page, as far as this version of Broam has it. */
 export function overview(known: Known): Overview {
-  const { now, measured, standing, covers, workspaces, projects, threads } = known;
+  const { now, standing, covers, workspaces, projects, threads } = known;
+  const { measured } = standing;
   const models = modelsInUse(known);
 
   const projectOf = new Map(threads.map(({ workspace, id, project }) => [key(workspace, id), project]));
@@ -49,7 +50,7 @@ export function overview(known: Known): Overview {
   for (const { id, limit, state } of measured.pools) {
     if (kindOf(limit) !== "weekly") continue;
     for (const charge of state?.present?.charges ?? []) {
-      const { workspace, thread, purpose } = standing.workOf(id, charge);
+      const { workspace, thread, purpose } = standing.workOf(charge);
       if (thread !== null) {
         operators.add(purpose.operator, id, charge.percent);
         byProject.add(key(workspace!, projectOf.get(key(workspace!, thread)) ?? ""), id, charge.percent);
@@ -99,7 +100,7 @@ export const typesOf = ({ workTypes, standing }: Pick<Known, "workTypes" | "stan
 const key = (workspace: string, part: string): string => `${workspace}/${part}`;
 
 /** The models of the last seven days, each with whether a limit covers it and whether it has a price. */
-function modelsInUse({ measured: { models, pools }, corrections }: Known): { readonly provider: string; readonly model: string; readonly requests: number; readonly "draws-on-a-pool": boolean; readonly "has-a-price": boolean }[] {
+function modelsInUse({ standing: { measured: { models, pools } }, corrections }: Known): { readonly provider: string; readonly model: string; readonly requests: number; readonly "draws-on-a-pool": boolean; readonly "has-a-price": boolean }[] {
   const limits = pools.map(({ limit }) => limit);
   return models.map(({ provider, model, requests, hasPrice }) => ({ provider, model, requests, "draws-on-a-pool": limits.some((limit) => limit.provider === provider && drawsOn(limit, model, limits, corrections)), "has-a-price": hasPrice }));
 }

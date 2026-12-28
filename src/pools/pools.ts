@@ -48,14 +48,14 @@ export class Pools {
   readonly #store: Store;
   readonly #xolotl: Pick<Xolotl, "accounts" | "intervals">;
   readonly #corrections: Corrections;
-  readonly #changes: () => (pool: PoolId) => ChangesOf;
+  readonly #changes: () => ChangesOf;
   readonly #now: () => Seconds;
   #latest: Measured = { at: 0, pools: [], models: [], accountsLeftOut: [] };
   /** What the last pass read of each provider's open periods, from what was committed, so that the next one reads only what came since. */
   readonly #open = new Map<KnownProvider, { readonly from: Seconds; readonly through: Seconds; readonly state: string; readonly usage: UsageIn[] }>();
 
-  /** `changes` reads when what the work was for changed, as far as each pool is concerned. */
-  constructor(store: Store, xolotl: Pick<Xolotl, "accounts" | "intervals">, corrections: Corrections, changes: () => (pool: PoolId) => ChangesOf, now: () => Seconds) {
+  /** `changes` reads when what the work was for changed. */
+  constructor(store: Store, xolotl: Pick<Xolotl, "accounts" | "intervals">, corrections: Corrections, changes: () => ChangesOf, now: () => Seconds) {
     this.#store = store;
     this.#xolotl = xolotl;
     this.#corrections = corrections;
@@ -203,7 +203,7 @@ export class Pools {
       if (length === null || !isDivided(limit)) continue;
       const settled = this.#store.settledUntil(limit);
       const recorded = { ...settled, readings: this.#store.readingsOf(limit, settled.beginning?.at, "kept"), usage, through, isOver: true };
-      for (const period of measure({ ...limit, length }, limits, this.#corrections, recorded, at).ended) this.#store.settle(limit, period, this.#changes()(poolId(limit)));
+      for (const period of measure({ ...limit, length }, limits, this.#corrections, recorded, at).ended) this.#store.settle(limit, period, this.#changes());
     }
     this.#store.endAccount(account);
   }
@@ -233,13 +233,13 @@ export class Pools {
       };
       let found = work("all", now);
       // A period is settled by what will still be there after a stop: closed intervals, and the readings that came with them.
-      if (found.ended.length > 0 && this.#settle(own, work("kept", through).ended, changes(id))) found = work("all", now);
+      if (found.ended.length > 0 && this.#settle(own, work("kept", through).ended, changes)) found = work("all", now);
       const { present } = found.state;
-      const state: PoolState = present === null ? found.state : { ...found.state, present: { ...present, charges: summed(present.charges, changes(id)) } };
+      const state: PoolState = present === null ? found.state : { ...found.state, present: { ...present, charges: summed(present.charges, changes) } };
       const firstReadAt = this.#store.settledUntil(own).beginning === null ? this.#store.firstReadingAt(own) : null;
       if (kindOf(limit) !== "weekly" || present === null || !isFirstDay(present)) return { id, limit, state, latest: null, previous: null, firstReadAt };
       const last = found.ended.at(-1)?.period;
-      const previous = last === undefined ? (this.#store.periodsOf(own, 1)[0] ?? null) : { ...last, charges: summed(last.charges, changes(id)) };
+      const previous = last === undefined ? (this.#store.periodsOf(own, 1)[0] ?? null) : { ...last, charges: summed(last.charges, changes) };
       return { id, limit, state, latest: null, previous, firstReadAt };
     });
 

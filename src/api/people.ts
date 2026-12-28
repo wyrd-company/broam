@@ -5,10 +5,9 @@ import { boundsOf, budgetFor, UNASSIGNED } from "../budgets/division.ts";
 import type { Changes } from "../changes/changes.ts";
 import { budgetName, capGateOf, gateOf } from "../decisions/decisions.ts";
 import type { Standing, Standings } from "../decisions/standing.ts";
-import type { BudgetAdded, BudgetId, BudgetRemoved, Changed as Made, Effect, GateChange, NewBudget, PoolId, SignedCall, ThreadLabelPayload, ThreadList } from "../interface/http-api.generated.ts";
+import type { BudgetAdded, BudgetId, BudgetRemoved, Changed as Made, Effect, GateChange, NewBudget, SignedCall, ThreadLabelPayload, ThreadList } from "../interface/http-api.generated.ts";
 import { sourceKey, type Labels } from "../labels/labels.ts";
-import { kindOf, nameOf } from "../pools/limits.ts";
-import type { Seconds } from "../pools/types.ts";
+import { nameOf } from "../pools/limits.ts";
 import type { Person, Store } from "../store/store.ts";
 import { divisionView, inOrder, type Drawn } from "./division.ts";
 import { overview, typesOf, type Known } from "./overview.ts";
@@ -47,11 +46,11 @@ export function peopleActions({ store, budgets, labels, changes, standings, draw
   };
 
   /** Makes a change that is not kept, and says what it did. So a preview can never say something else than what a save then does. */
-  const preview = (action: string, change: () => Changed & { readonly budget?: BudgetId }): Effect =>
+  const preview = (action: string, setsLimit: boolean, change: () => Changed & { readonly budget?: BudgetId }): Effect =>
     store.tried(() => {
       const before = standings.now;
       const changed = change();
-      changes.make(randomUUID(), action, { issuer: "", subject: "", name: null }, () => ({ settings: budgets.settingsFor(changed) }));
+      changes.make(randomUUID(), action, { issuer: "", subject: "", name: null }, () => ({ settings: budgets.settingsFor(changed), setsLimit }));
       const after = standings.work();
       const { opens, closes } = gatesBetween(before, after);
       const budget = changed.budget ?? null;
@@ -74,13 +73,13 @@ export function peopleActions({ store, budgets, labels, changes, standings, draw
         "work-types": typesOf({ workTypes: store.workTypes(), standing: standings.now }),
       };
     },
-    "shares.preview": ({ changes: wanted }) => preview("shares.save", () => withShares(budgets.now(), wanted, there())),
-    "shares.save": ({ "change-id": id, changes: wanted }, call) => make<Made>(id, "shares.save", call, () => ({ settings: budgets.settingsFor(withShares(budgets.now(), wanted, there())) })),
-    "budget.preview": ({ budget }) => preview("budget.add", () => added(budget)),
+    "shares.preview": ({ changes: wanted }) => preview("shares.save", wanted.some(({ share }) => share !== null), () => withShares(budgets.now(), wanted, there())),
+    "shares.save": ({ "change-id": id, changes: wanted }, call) => make<Made>(id, "shares.save", call, () => ({ settings: budgets.settingsFor(withShares(budgets.now(), wanted, there())), setsLimit: wanted.some(({ share }) => share !== null) })),
+    "budget.preview": ({ budget }) => preview("budget.add", true, () => added(budget)),
     "budget.add": ({ "change-id": id, budget: wanted }, call) =>
       make<BudgetAdded>(id, "budget.add", call, () => {
         const changed = added(wanted);
-        return { answer: { budget: changed.budget }, settings: budgets.settingsFor(changed) };
+        return { answer: { budget: changed.budget }, settings: budgets.settingsFor(changed), setsLimit: true };
       }),
     "budget.edit": ({ "change-id": id, budget, name, covers }, call) => make<Made>(id, "budget.edit", call, () => ({ settings: budgets.settingsFor(withEditedBudget(budgets.now(), budget, name, covers, there())) })),
     "budget.remove": ({ "change-id": id, budget }, call) =>
@@ -99,14 +98,10 @@ export function peopleActions({ store, budgets, labels, changes, standings, draw
   function label({ thread: { workspace, thread }, owner, "work-type": type, "whole-period": isWhole }: ThreadLabelPayload, person: Person): Record<string, never> {
     if (!store.workspaces().some(({ id }) => id === workspace)) throw new Refused("not-found", "This environment has not joined Broam.");
     labels.say(workspace, thread, { ...(owner === undefined ? {} : { owner }), ...(type === undefined ? {} : { "work-type": type }) }, person);
-    labels.follow();
-    if (isWhole) labels.movePeriod(workspace, thread, presentPeriods(drawn()));
+    if (isWhole) labels.movePeriod(workspace, thread, person);
     return {};
   }
 }
-
-/** The first interval of each weekly pool's present period. */
-const presentPeriods = ({ measured }: Pick<Drawn, "measured">): Map<PoolId, Seconds> => new Map(measured.pools.flatMap(({ id, limit, state }) => (kindOf(limit) === "weekly" && state?.present ? [[id, Math.min(state.present.start, state.present.from)] as const] : [])));
 
 /** Which gates are closed in one state and not in the other, each way. */
 function gatesBetween(before: Standing, after: Standing): Pick<Effect, "opens" | "closes"> {

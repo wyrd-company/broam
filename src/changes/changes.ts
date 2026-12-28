@@ -9,6 +9,8 @@ type Answer = Readonly<Record<string, unknown>>;
 /** What a change does. With `settings`, it can be undone. */
 export interface Made {
   readonly answer?: Answer;
+  /** Whether it sets a share, a type cap or the reserve. */
+  readonly setsLimit?: boolean;
   readonly settings?: ReadonlyMap<string, unknown>;
 }
 
@@ -34,10 +36,10 @@ export class Changes {
     return this.#store.transaction(() => {
       const at = this.#now();
       this.#store.forgetReplaced(at - UNDOABLE);
-      const { answer = {}, settings } = work();
+      const { answer = {}, settings, setsLimit = false } = work();
       const replaced = settings === undefined ? null : this.#store.changeSettings(settings, id);
       const whole = { "undo-until": replaced === null ? null : new Date((at + UNDOABLE) * 1000).toISOString().replace(".000Z", "Z"), ...answer };
-      this.#store.addChange({ id, action, at, by, answer: whole, replaced });
+      this.#store.addChange({ id, action, at, by, setsLimit, answer: whole, replaced });
       if (settings !== undefined) this.#follow(id, action);
       return whole;
     });
