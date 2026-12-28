@@ -423,7 +423,7 @@ export class Turns {
   }
 
   #isLater(run: Run | null | undefined, { run: before, began }: Wait): run is Run {
-    return run != null && run.id !== before && run.began >= began;
+    return run != null && run.id !== before && run.began > began;
   }
 
   /** What the latest run of a thread makes of what is remembered of it. */

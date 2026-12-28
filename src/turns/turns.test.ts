@@ -789,6 +789,15 @@ suite("a turn", () => {
     assert.deepEqual([released, sent], [[], []]);
   });
 
+  test("that ended in the millisecond in which a refused one began does not count as following it", async () => {
+    const began = Date.now();
+    has("one", run("2", { began }));
+    await ask();
+    has("one", null, over("1", { began, endedAt: began, isFailed: true }));
+    turns.heard("box", [seen("one")]);
+    assert.deepEqual([store.wait("box", "one")?.run, store.wait("box", "one")?.state], ["2", "waiting"]);
+  });
+
   test("that is refused after another keeps its thread waiting since the first", async () => {
     has("one", run("1"));
     await ask();
