@@ -121,11 +121,12 @@ interface Parts {
 
 /**
  * What is so once some resets have come, also before the next pass has worked it out. From its advertised reset on a
- * pool's week is over. The new one has not begun until something shows it, and blocks nothing.
+ * pool's week is over. The new one has not begun until something shows it, and blocks nothing. Whoever decides from a
+ * copy of where everything stands needs this too.
  */
-function pastResets(standing: Standing, now: Seconds): Standing {
+export function pastResets<Stands extends Pick<Standing, "pools"> & Partial<Pick<Standing, "measured">>>(standing: Stands, now: Seconds): Stands {
   if (![...standing.pools.values()].some(({ resetsAt }) => resetsAt !== null && resetsAt <= now)) return standing;
-  const measured = { ...standing.measured, pools: standing.measured.pools.map((pool): Pool => {
+  const measured = standing.measured && { ...standing.measured, pools: standing.measured.pools.map((pool): Pool => {
     const { state } = pool;
     if (state === null || state.present === null || state.present.resetsAt > now) return pool;
     return { ...pool, previous: state.present, state: { status: "not-begun", used: 0, estimated: true, readAt: state.readAt, notDivided: 0, present: null } };
@@ -136,7 +137,7 @@ function pastResets(standing: Standing, now: Seconds): Standing {
     const types = new Map([...pool.types].map(([type, { cap }]) => [type, { cap, used: 0 }] as const));
     return [id, { ...pool, used: 0, resetsAt: null, reserveLeft: pool.reserveLeft === null ? null : reserveLeft({ reserve: pool.reserve, drawn: 0, used: 0 }), slices, types, forecast: null }] as const;
   }));
-  return { ...standing, measured, pools };
+  return { ...standing, pools, ...(measured && { measured }) };
 }
 
 /** Keeps where everything stands, so that nobody who answers or decides has to work it out. */

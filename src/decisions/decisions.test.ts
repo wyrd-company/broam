@@ -9,7 +9,7 @@ import type { Charge, MeasuredPeriod } from "../pools/measure.ts";
 import type { Pool } from "../pools/pools.ts";
 import { DAY, HOUR, poolId, WEEK, type Limit, type Seconds } from "../pools/types.ts";
 import { decide, gateOf, type Asked } from "./decisions.ts";
-import { standingOf, type Standing } from "./standing.ts";
+import { pastResets, standingOf, type Standing } from "./standing.ts";
 
 const limit = (provider: Limit["provider"], window: string, length: Seconds | null = WEEK): Limit => ({ provider, account: `${provider}-1`, window, length });
 const CLAUDE = limit("claude", "7d");
@@ -161,6 +161,22 @@ suite("what blocks a start or a turn", () => {
 });
 
 suite("where everything stands", () => {
+  test("once a reset has come, nothing of that pool blocks, and the others do as before", () => {
+    const stands = standing(divided({ billing: 15 }, { review: 5 }), [poolOf(HOURS, { used: 99, resetsIn: HOUR }), poolOf(CLAUDE, { by: { "billing:review": 20 }, used: 95, resetsIn: DAY }), poolOf(FABLE, { by: { billing: 15 }, resetsIn: 2 * DAY })]);
+    const work = asked("billing", { "work-type": "review", model: "claude-fable-5-2" });
+    const at = (seconds: Seconds): unknown => {
+      // As a copy without what it was worked out from.
+      const { measured: _, workOf: __, ...copy } = stands;
+      const { reasons, reopens } = decide({ ...stands, ...pastResets(copy, MONDAY + seconds) }, work, []);
+      return [reasons.map(({ kind, pool }) => `${kind} ${pool}`), reopens === null ? null : Date.parse(reopens.at) / 1000 - MONDAY];
+    };
+    assert.deepEqual(at(HOUR - 1), [["short-pool claude/5h", "reserve claude/7d", "budget claude/7d", "type-cap claude/7d", "budget claude/7d-fable"], 2 * DAY]);
+    assert.deepEqual(at(HOUR), [["reserve claude/7d", "budget claude/7d", "type-cap claude/7d", "budget claude/7d-fable"], 2 * DAY]);
+    assert.deepEqual(at(DAY), [["budget claude/7d-fable"], 2 * DAY]);
+    assert.deepEqual(at(2 * DAY), [[], null]);
+    assert.equal(pastResets(stands, MONDAY + DAY).measured.pools[1]!.state!.present, null);
+  });
+
   test("a budget's forecast ends at its share, and everything's at the reserve", () => {
     const by = { storefront: 40, billing: 10, none: 10 };
     // Four of seven days have passed, so at their own pace they would come to 70, 17.5 and 17.5.
