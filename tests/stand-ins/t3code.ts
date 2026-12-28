@@ -117,8 +117,8 @@ export class T3CodeStandIn {
   /** How long it takes until a change of its list arrives. A later one never comes first. */
   listTakes: () => number = () => 0;
   readonly #onTheWay: { readonly at: number; readonly send: () => void }[] = [];
-  /** The runs that its list has shown to somebody once they were over. */
-  readonly toldOf = new Set<string>();
+  /** The runs that its list has shown to somebody once they were over, each with when. */
+  readonly toldOf = new Map<string, number>();
   /** How often it was asked to read its limits again. */
   limitsAsked = 0;
   limits: StandInLimits | undefined;
@@ -254,7 +254,7 @@ export class T3CodeStandIn {
       const chunk = (value: unknown): void => {
         if (client.readyState !== client.OPEN) return;
         const { snapshot, thread } = value as { readonly snapshot?: { readonly threads: readonly Shown[] }; readonly thread?: Shown };
-        for (const { latestRunId, status } of snapshot?.threads ?? (thread === undefined ? [] : [thread])) if (latestRunId !== null && status !== "running" && status !== "queued") this.toldOf.add(latestRunId);
+        for (const { latestRunId, status } of snapshot?.threads ?? (thread === undefined ? [] : [thread])) if (latestRunId !== null && status !== "running" && status !== "queued" && !this.toldOf.has(latestRunId)) this.toldOf.set(latestRunId, Date.now());
         send({ _tag: "Chunk", requestId: id, values: [value] });
       };
       if (tag === "orchestration.subscribeShell") {
