@@ -72,8 +72,12 @@ export class TurnStore {
     this.#db.run("INSERT OR REPLACE INTO wait VALUES (?, ?, ?, ?, ?, ?, ?, ?)", workspace, thread, run, began, state, since, JSON.stringify(reasons), reopens === null ? null : JSON.stringify(reopens));
   }
 
-  forgetWait(workspace: string, thread: string): void {
-    this.#db.run("DELETE FROM wait WHERE workspace = ? AND thread = ?", workspace, thread);
+  /** Puts something in the place of what was remembered, or nothing with `null`. Something newer can have come while Broam waited for an answer, and that stays. */
+  moveWait({ workspace, thread, run, state }: Wait, to: Wait | null): void {
+    this.#db.transaction(() => {
+      const isThere = this.#db.run("DELETE FROM wait WHERE workspace = ? AND thread = ? AND run = ? AND state = ?", workspace, thread, run, state) > 0;
+      if (isThere && to !== null) this.keepWait(to);
+    });
   }
 
   // Holds, and what the gateway refused because of them.

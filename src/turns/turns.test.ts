@@ -32,7 +32,7 @@ suite("a turn", () => {
   /** When the connection to T3 Code is there. */
   let connected: Promise<void>;
   /** Why T3 Code does not take one of them, or `null`. */
-  let takes: (one: GoOn) => string | null;
+  let takes: (one: GoOn) => string | null | Promise<string | null>;
   /** The commands that had T3 Code let a queue go on. */
   let released: string[];
   let said: string[];
@@ -65,7 +65,7 @@ suite("a turn", () => {
         connect: () => connected,
         goOn: async (one) => {
           sent.push(one);
-          return { refused: takes(one) };
+          return { refused: await takes(one) };
         },
         resumeQueue: async (thread, command) => {
           released.push(command);
@@ -328,6 +328,27 @@ suite("a turn", () => {
     await turns.renew();
     await until(() => sent.length > 0);
     assert.deepEqual(sent.map(({ command, continues }) => [command, continues]), [["broam:resume:1", "1"]]);
+  });
+
+  test("that Broam sent and that is refused before Broam hears that it was taken keeps its thread waiting", async () => {
+    has("one", run("1"));
+    await ask();
+    has("one", null, over("1", { limit: { message: "", resetsAt: null } }));
+    turns.heard("box", [seen("one")]);
+    isBlocked = false;
+    const answer = Promise.withResolvers<null>();
+    takes = () => answer.promise;
+    await turns.renew();
+    await until(() => sent.length === 1);
+    // The run begins, and somebody closes the budget before the next one.
+    isBlocked = true;
+    await sleep(2);
+    has("one", run("2"), over("1"));
+    await ask();
+    assert.equal(decision("2"), "refused");
+    answer.resolve(null);
+    await sleep(20);
+    assert.deepEqual([store.wait("box", "one")?.run, store.wait("box", "one")?.state], ["2", "waiting"]);
   });
 
   test("that was held gets no message in the place of a continuation when something blocks it by then, or another run came", async () => {

@@ -20,7 +20,7 @@ export interface Waiting {
 }
 
 export interface Parts {
-  readonly store: Pick<TurnStore, "waits" | "keepWait" | "forgetWait" | "decided">;
+  readonly store: Pick<TurnStore, "waits" | "moveWait" | "decided">;
   readonly holds: Pick<Holds, "end">;
   readonly server: (workspace: string) => Pick<T3Code, "connect" | "read" | "goOn" | "resumeQueue" | "agentOf"> | undefined;
   readonly shown: (workspace: string, thread: string) => ThreadSeen | undefined;
@@ -108,10 +108,10 @@ export class GoingOn {
     for (const kind of last.canResume && last.limit !== null ? (["resume", "message"] as const) : (["message"] as const)) {
       if ((await ready()) === null) return;
       const { refused } = await server.goOn({ thread, ...idsAfter(run, kind), text: kind === "resume" ? RESUME : CARRY_ON, continues: kind === "resume" ? run : null }, AbortSignal.any([patience(), AbortSignal.timeout(AT_ONCE)]));
-      if (refused === null) return store.keepWait({ ...after, state: "sent" });
+      if (refused === null) return store.moveWait(after, { ...after, state: "sent" });
       if (kind === "message") this.#parts.log.bad("Turns", `T3 Code does not go on with the thread ${thread}: ${refused}`);
     }
-    store.keepWait({ ...after, state: "left" });
+    store.moveWait(after, { ...after, state: "left" });
   }
 
   /** Has the queue of a thread follow a run that Broam did not send. T3 Code holds one that waited while it started again, and lets it follow only what a person sends. */
@@ -125,13 +125,13 @@ export class GoingOn {
     if (passed.isFailed) {
       this.#isOut.add(passed.id);
       // T3 Code tries to resume every coding agent. Where that needs a message it fails at once, and the thread waits as before.
-      if (passed.continues === run && !passed.hasWorked && passed.limit === null) store.keepWait({ ...after, run: passed.id, began: passed.began, state: "waiting" });
+      if (passed.continues === run && !passed.hasWorked && passed.limit === null) store.moveWait(after, { ...after, run: passed.id, began: passed.began, state: "waiting" });
       return;
     }
     // Whoever stopped a run decides about the queue.
-    if (!found!.isQueueHeld || passed.isStopped) return store.forgetWait(workspace, thread);
+    if (!found!.isQueueHeld || passed.isStopped) return store.moveWait(after, null);
     const { refused } = await server!.resumeQueue(thread, `broam:queue:${passed.id}`, patience());
-    if (refused === null) return store.forgetWait(workspace, thread);
+    if (refused === null) return store.moveWait(after, null);
     this.#isOut.add(passed.id);
     this.#parts.log.bad("Turns", `T3 Code does not let the queue of the thread ${thread} go on: ${refused}`);
   }

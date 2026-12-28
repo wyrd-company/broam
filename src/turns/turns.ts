@@ -420,8 +420,8 @@ export class Turns {
     const wait = store.wait(workspace, id);
     if (wait === null || !this.#isLater(latest, wait)) return;
     // T3 Code lets the queue follow what Broam sent.
-    if (wait.state === "sent") store.forgetWait(workspace, id);
-    else if (wait.state !== "passed") store.keepWait({ ...wait, state: "passed" });
+    if (wait.state === "sent") store.moveWait(wait, null);
+    else if (wait.state !== "passed") store.moveWait(wait, { ...wait, state: "passed" });
   }
 
   #patience(): AbortSignal {
@@ -448,7 +448,7 @@ export class Turns {
     }
     for (const { seen, after } of this.held()) {
       const { reasons, reopens } = known(seen.workspace, seen.id, this.#agentOf(seen), seen.model.model);
-      if (reasons.length > 0 && reasonOf(reasons) !== reasonOf(after.reasons)) this.#parts.store.keepWait({ ...after, reasons, reopens });
+      if (reasons.length > 0 && reasonOf(reasons) !== reasonOf(after.reasons)) this.#parts.store.moveWait(after, { ...after, reasons, reopens });
     }
     for (const seen of this.#seen.values()) this.#holdIdle(seen, () => known);
     this.#run(this.#goingOn.work(), "A held thread does not go on");

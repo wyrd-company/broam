@@ -35,7 +35,10 @@ suite("what is kept of turns", () => {
     store.keepWait(wait("1"));
     store.forget(AT + 1);
     assert.equal(store.hold("gone")?.id, "gone");
-    store.forgetWait("env-1", "one");
+    store.moveWait(wait("1", { state: "sent" }), null);
+    store.moveWait(wait("0"), wait("2"));
+    assert.equal(store.wait("env-1", "one")?.run, "1", "what was meant for another one changes nothing");
+    store.moveWait(wait("1"), null);
     store.forget(AT + 1);
     assert.equal(store.hold("gone"), null);
     assert.equal(store.hold("up")?.id, "up");
