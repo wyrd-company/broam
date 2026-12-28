@@ -207,7 +207,7 @@ paths:
         A workflow, or an agent about to dispatch a task, asks this before it creates a thread or sends the message that begins the work. Broam answers at once.
 
         1. **Ask,** with a request ID that is the same each time this piece of work is asked for. The same request ID from the same workspace is the same start, whatever else the call says.
-        2. **`admitted`, with `dispatch` `caller`:** start the work with the `model` of the answer and its three IDs. With `t3c`, that is `t3c thread start --thread-id <thread-id>` for a new thread, or `t3c thread start --thread <thread-id>` for one that the request named, each with `--provider <provider-instance> --model <model> --command-id <command-id> --message-id <message-id>`. T3 Code runs a command ID once, so a repeat after a lost answer joins the same run.
+        2. **`admitted`, with `dispatch` `caller`:** start the work with the `model` of the answer and its three IDs. With `t3c` from version 0.3.5 on, that is `t3c thread start --thread-id <thread-id>` for a new thread, or `t3c thread start --thread <thread-id>` for one that the request named, each with `--provider <provider-instance> --model <model> --command-id <command-id> --message-id <message-id>`. T3 Code runs a command ID once, so a repeat after a lost answer joins the same run.
         3. **`waiting`:** ask `GET /v1/starts/{start}?wait=50` again and again until it is admitted. Waiting is a decision and not a failure. A start whose caller has not asked for ten minutes stops waiting, and asking again puts it back.
 
         **When Broam cannot be reached, ordinary work starts anyway:** when this first request has no answer within five seconds, twice, or when no later one has an answer for two minutes. The caller then takes the first model that it listed and IDs of its own. Ready work never does this.
@@ -690,7 +690,7 @@ paths:
 
         ## The answer
 
-        **Every answer has status 200,** and holds either `result` or `refused`. Kiroshi gives the plugin the body of an answer only with a status from 200 to 299. With any other status, the plugin gets Kiroshi's error `backend_failed`, and then Broam itself has failed or something between the two has answered.
+        **Every answer has status 200,** and holds either `result` or `refused`. Kiroshi gives the plugin the body of an answer only with a status from 200 to 299. With any other status, the plugin gets Kiroshi's error `backend_failed`, and then Broam itself has failed or something between the two has answered. The same comes of an answer above 256 KiB, the most that Kiroshi hands to a plugin at once.
 
         Broam checks these before it looks at the action, and refuses the call when one is not so:
 
@@ -711,7 +711,30 @@ paths:
 
         ## Actions
 
-        The plugin declares its connection `service` in `kiroshi.connections` of its `package.json`, with `credential` `false`, with `signed`, `personOnly` and `controllerOnly` `true`, and with each action that it uses. It asks for the access `connection.call:wyrd.broam.service`.
+        The plugin declares these in `kiroshi` of its `package.json`, beside what else it has there. Kiroshi signs calls from version 1.5 of its backend contract on, and refuses an action that is not listed:
+
+        ```json
+        {
+          "pluginId": "wyrd.broam",
+          "access": {
+            "required": ["connection.call:wyrd.broam.service"]
+          },
+          "connections": [
+            {
+              "name": "service",
+              "title": "Broam",
+              "actions": ["overview", "thread", "threads", "turn.check", "shares.preview", "shares.save", "budget.preview", "budget.add", "budget.edit", "budget.remove", "lending.save", "thread.label", "override.grant", "override.withdraw", "need.ask", "thread.move", "ready.add", "ready.order", "ready.remove", "promotion.save", "promotion.remove", "workspace.hold", "workspace.remove", "change.undo"],
+              "credential": false,
+              "signed": true,
+              "personOnly": true,
+              "controllerOnly": true
+            }
+          ],
+          "backend": {
+            "backendContract": "1.5"
+          }
+        }
+        ```
 
         | Action | What it does |
         |---|---|
@@ -3644,8 +3667,8 @@ components:
       properties:
         threads:
           type: array
-          maxItems: 1000
-          description: The threads that T3 Code lists. Empty when only the choices are wanted.
+          maxItems: 100
+          description: Some of the threads that T3 Code lists. Ask for a longer list in parts, and put the `threads` of the answers together. A call to Kiroshi can have 64 KiB, which is enough for 100 threads whose IDs have up to 500 characters each. Empty when only the choices are wanted.
           items:
             $ref: '#/components/schemas/ThreadRef'
       examples:
@@ -3653,7 +3676,7 @@ components:
             - {workspace: 3e1f0a52-7c4b-4d19-8a26-5b9d0c7e4f11, thread: thread-8b71}
     ThreadList:
       type: object
-      description: What the thread list and its filter menu show, and the choices for a thread's label.
+      description: What the thread list and its filter menu show, and the choices for a thread's label. The choices are whole in every answer, so with several answers take those of the last.
       required:
         - threads
         - budgets
@@ -3661,7 +3684,7 @@ components:
       properties:
         threads:
           type: array
-          description: One entry for each thread that Broam knows. The others are left out.
+          description: One entry for each thread of the call that Broam knows. It does not know the others, so show them without a budget and a work type.
           items:
             type: object
             required:

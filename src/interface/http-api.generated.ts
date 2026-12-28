@@ -1107,13 +1107,13 @@ export interface NeedUnknown {
 }
 
 export interface ThreadsPayload {
-  /** The threads that T3 Code lists. Empty when only the choices are wanted. */
+  /** Some of the threads that T3 Code lists. Ask for a longer list in parts, and put the `threads` of the answers together. A call to Kiroshi can have 64 KiB, which is enough for 100 threads whose IDs have up to 500 characters each. Empty when only the choices are wanted. */
   readonly threads: readonly ThreadRef[];
 }
 
-/** What the thread list and its filter menu show, and the choices for a thread's label. */
+/** What the thread list and its filter menu show, and the choices for a thread's label. The choices are whole in every answer, so with several answers take those of the last. */
 export interface ThreadList {
-  /** One entry for each thread that Broam knows. The others are left out. */
+  /** One entry for each thread of the call that Broam knows. It does not know the others, so show them without a budget and a work type. */
   readonly threads: readonly ({
     readonly thread: ThreadRef;
     readonly budget: BudgetId;
