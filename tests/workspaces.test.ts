@@ -296,32 +296,33 @@ suite("holding a workspace to budgets, only measuring it, or removing it", { con
     assert.equal((await other.desk.over("waits-for-turn", other.desk.send("waits-for-turn"))).failure?.class, "usage_limit");
     await broam.isHeld("waits-for-turn");
 
-    // Hold a thread in Storefront too (briefly pause lending) so Storefront has something about to use the turn when lending resumes, while its server hangs on dispatch!
+    // Hold a thread in Storefront too (explicitly labelled `storefront`, so only ending its claim frees Storefront's turn).
     await serving.change("lending.save", { budget: "unassigned", lends: false });
     desk.open("borrower", "claude-code");
+    await serving.automation<Label>("PUT", "/v1/threads/{thread}/label", { owner: "storefront" }, { thread: "borrower" });
     assert.equal((await desk.over("borrower", desk.send("borrower"))).failure?.class, "usage_limit");
     await broam.isHeld("borrower");
 
-    // Pause dispatch on primary server while Unassigned resumes lending: Storefront gets the turn and makes a run=null claim!
+    // Take `borrower`'s dispatch on primary server without starting a run, so Storefront gets the turn and holds a live `run: null` claim!
     const take = serving.box.onDispatch;
-    const holdDispatch = Promise.withResolvers<void>();
+    let dispatched = false;
     serving.box.onDispatch = (sent) => {
       if (sent.threadId === "borrower") {
-        void holdDispatch.promise;
+        dispatched = true;
         return null;
       }
       return take(sent);
     };
     await serving.change("lending.save", { budget: "unassigned", lends: true });
-    // Storefront has the turn (usedAt === null, waiting on `borrower`), so Billing stays closed and `waits-for-turn` stays held.
+    await until(() => dispatched);
+    // Storefront holds the turn via `borrower`'s live claim, so Billing stays closed and `waits-for-turn` stays held.
     assert.equal((await storefront()).state, "open");
     assert.equal((await billing()).state, "closed");
 
-    // Remove the primary workspace: its claim/held thread ends and Billing gets the turn to borrow AT ONCE!
+    // Remove the primary workspace: its claim ends and Billing gets the turn to borrow AT ONCE!
     await serving.change("workspace.remove", { workspace: serving.box.id });
-    holdDispatch.resolve();
+    assert.equal((await billing()).state, "open");
     await until(() => serving.box.connected === 0);
-    await until(async () => (await billing()).state === "open");
     await until(() => other.desk.runs("waits-for-turn").length === 2 && other.desk.story("waits-for-turn").at(-1) === "completed");
     assert.deepEqual(await broam.heldNames(), []);
   }, ({ xolotl: { reads, log }, clock, box }: Serving): void => {
