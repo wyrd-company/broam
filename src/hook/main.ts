@@ -20,7 +20,7 @@ Example: broam-hook begin claude-code
   --version            Show the version.`;
 
 /** How long it still waits, in milliseconds, from when the process began and whatever the clock says. */
-const left = (): number => WAITS - performance.now();
+const left = (): number => Math.max(0, WAITS - performance.now());
 const PATHS: Record<Moment, string> = { begin: "v1/turns", end: "v1/turn-ends" };
 
 async function ask(moment: Moment, agent: CodingAgent, given: readonly string[]): Promise<string> {
@@ -33,7 +33,7 @@ async function ask(moment: Moment, agent: CodingAgent, given: readonly string[])
   const address = `${settings["broam-url"].replace(/\/+$/u, "")}/${PATHS[moment]}`;
   // It is made once the connection is there, so that what is left of the wait is counted at the moment it is sent.
   const body = (async function* () {
-    yield Buffer.from(JSON.stringify({ ...question, "waits-for": Math.max(0, Math.floor(left())) }));
+    yield Buffer.from(JSON.stringify({ ...question, "waits-for": Math.floor(left()) }));
   })();
   const answer = await fetch(address, { method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${token}` }, body, duplex: "half", redirect: "error" });
   if (answer.status !== 200) throw new Error(`${address} answered with status ${answer.status}.`);
