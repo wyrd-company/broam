@@ -26,6 +26,8 @@ suite("a turn", () => {
   let reading: { now: number; most: number; takes: number };
   let holds: Hold[];
   let gateway: (set: readonly Hold[]) => Promise<HoldStatus>;
+  /** Starts Broam's part of turns, also once more on the same store. */
+  let make: () => Turns;
   /** What the gateway says that it refused. */
   let refusals: Refusal[];
   let sent: GoOn[];
@@ -42,7 +44,7 @@ suite("a turn", () => {
     [store, isBlocked, isLimited, isCurrent, reads, reading, holds, refusals, sent, released, said] = [new TurnStore(null), true, true, true, [], { now: 0, most: 0, takes: 0 }, [], [], [], [], []];
     gateway = async () => "held";
     [takes, connected] = [() => null, Promise.resolve()];
-    turns = new Turns({
+    make = () => new Turns({
       store,
       known: { thread: () => undefined, threadOf: () => null, workspaces: () => [{ id: "box", name: "box", address: "", held: true, joinedAt: 0, clients: ["agents/box"] }] },
       meet: () => undefined,
@@ -80,6 +82,7 @@ suite("a turn", () => {
       log: { good: () => undefined, bad: (_system, text) => void said.push(text), plain: () => undefined },
       now: () => Math.floor(Date.now() / 1000),
     });
+    turns = make();
   });
   afterEach(async () => {
     await turns.stop();
@@ -470,6 +473,26 @@ suite("a turn", () => {
     store.addRefusals([{ id: 2, hold: holds.at(-1)!.id, at: Date.now() - 15_000 }]);
     turns.heard("box", [seen("one")]);
     assert.equal(decision("3"), undefined);
+  });
+
+  test("that a hold refused which Broam did not know to stand is found by it, also when another run followed", async () => {
+    // Broam ended while it asked for the hold. Somebody went on with the thread, and T3 Code started again, before it was back.
+    gateway = () => new Promise(() => undefined);
+    has("one", run("1"));
+    void ask({ "waits-for": 1500 });
+    await until(() => holds.length === 1);
+    await turns.stop();
+    await sleep(2);
+    refusals = [{ id: 1, hold: holds[0]!.id, at: Date.now() }];
+    [gateway, isBlocked] = [async () => "held", false];
+    turns = make();
+    has("one", null, over("2", { continues: "1" }));
+    threads.set("one", { ...threads.get("one")!, isQueueHeld: true });
+    turns.heard("box", [seen("one")], true);
+    assert.equal(decision("1"), undefined);
+    await turns.renew();
+    await until(() => released.length === 1);
+    assert.deepEqual([decision("1"), released, store.wait("box", "one")], ["refused", ["broam:queue:2"], null]);
   });
 
   test("that is refused after another keeps its thread waiting since the first", async () => {
