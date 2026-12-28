@@ -1,0 +1,82 @@
+import assert from "node:assert/strict";
+import { after, before, suite, test } from "node:test";
+
+import { T3CodeStandIn } from "../../tests/stand-ins/t3code.ts";
+import { until } from "../../tests/until.ts";
+import { WEEK } from "../pools/types.ts";
+import { Store, type LimitReading, type Project, type Thread } from "../store/store.ts";
+import { sessionDigest } from "./sessions.ts";
+import { describe, pair, T3Code, type Followed } from "./t3code.ts";
+
+const AT = Date.UTC(2027, 2, 1, 9) / 1000;
+
+suite("a T3 Code server", () => {
+  const server = new T3CodeStandIn();
+  const store = new Store(null);
+  const seen = { projects: new Map<string, Project>(), threads: new Map<string, Thread>(), limits: [] as LimitReading[] };
+  const stop = new AbortController();
+  let client: T3Code;
+
+  before(async () => {
+    await server.start();
+    server.projects.set("shop", "Shop");
+    server.threads.set("t1", { id: "t1", project: "shop", title: "Address form", group: { id: "g-checkout", name: "Checkout" }, ranAt: AT, conversations: [{ driver: "claudeAgent", id: "conversation-1" }, { driver: "codex", id: "conversation-2" }, { driver: "cursor", id: "conversation-3" }] });
+    const session = (await pair(server.url, server.pairingCode())) ?? assert.fail("the code was refused");
+    store.join({ id: server.id, name: server.name, address: server.url, joinedAt: AT, clients: ["agents/box"] }, "digest", session);
+    client = new T3Code(store, server.id, server.url);
+    void client.follow(({ projects = [], threads = [], limits = [] }: Followed) => {
+      for (const project of projects) seen.projects.set(project.id, project);
+      for (const thread of threads) seen.threads.set(thread.id, thread);
+      seen.limits.push(...limits);
+    }, (error) => void error, stop.signal);
+  });
+  after(async () => {
+    stop.abort();
+    await client.close();
+    await server.stop();
+  });
+
+  test("says which one it is, and takes a pairing code once", async () => {
+    assert.deepEqual(await describe(server.url), { id: server.id, name: "build-box" });
+    assert.equal(await describe("http://127.0.0.1:9"), null);
+    const code = server.pairingCode();
+    assert.match((await pair(server.url, code))!, /"dpopKey"/u);
+    assert.equal(await pair(server.url, code), null);
+  });
+
+  test("gives its projects and threads, and each change", async () => {
+    await until(() => seen.threads.has("t1"));
+    assert.deepEqual([...seen.projects.values()], [{ workspace: server.id, id: "shop", name: "Shop" }]);
+    assert.deepEqual(seen.threads.get("t1"), { workspace: server.id, id: "t1", project: "shop", title: "Address form", parent: null, group: { id: "g-checkout", name: "Checkout" }, latestRun: `run-t1-${AT}`, latestRunAt: AT });
+    server.setThread({ id: "t2", project: "shop", parent: "t1", ranAt: AT + 60 });
+    await until(() => seen.threads.has("t2"));
+    assert.equal(seen.threads.get("t2")!.parent, "t1");
+  });
+
+  test("gives the sessions of a thread's conversations, for the coding agents that Broam measures", async () => {
+    assert.deepEqual(await client.sessionsOf("t1"), [sessionDigest("claude-code", "conversation-1"), sessionDigest("codex", "conversation-2")]);
+  });
+
+  test("gives Antigravity's limits as it reads them, and reads them again when it is asked", async () => {
+    server.setLimits({ readAt: AT, windows: [{ id: "gemini-weekly", minutes: 7 * 24 * 60, used: 15.5, resetsAt: AT + WEEK }, { id: "3p-weekly", minutes: 7 * 24 * 60, used: 0 }] });
+    await until(() => seen.limits.length === 2);
+    assert.deepEqual(seen.limits, [
+      { provider: "antigravity", window: "gemini-weekly", length: WEEK, at: AT, used: 15.5, resetsAt: AT + WEEK },
+      { provider: "antigravity", window: "3p-weekly", length: WEEK, at: AT, used: 0, resetsAt: null },
+    ]);
+    await client.refreshLimits();
+    assert.equal(server.limitsAsked, 1);
+  });
+
+  test("is followed again after it was away, and says when it no longer takes the session", async () => {
+    assert.equal(await client.check(), "there");
+    await server.stop();
+    assert.equal(await client.check(), "silent");
+    server.threads.set("t3", { id: "t3", project: "shop", ranAt: AT + 120 });
+    await server.start();
+    await until(() => seen.threads.has("t3"), 10_000);
+    assert.equal(await client.check(), "there");
+    server.sessions.clear();
+    assert.equal(await client.check(), "refused");
+  });
+});
