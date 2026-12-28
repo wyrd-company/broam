@@ -5,3 +5,5 @@ end-descendant-type: technical-design
 evidence:
   - >-
       The gateway can hold several accounts of one provider and choose between them for each request. With a second account, two limits with different reset times would stand behind one budget, and the pool would need an account in its identity.
+  - >-
+      When it fails, Broam measures one of the accounts and leaves out what went through the others. The overview says how many of them were used.
