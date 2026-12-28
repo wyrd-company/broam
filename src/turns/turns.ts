@@ -26,7 +26,7 @@ const JOINS_WITHIN = 30_000;
 /** How long T3 Code can take to show the run and the conversation that Codex asks for. */
 const APPEARS_WITHIN = 300;
 const AGAIN = 100;
-/** How many idle threads are looked at at once. */
+/** How many idle threads of one workspace are looked at at once. */
 const READERS = 3;
 /** How long an idle conversation is left alone after the gateway found it busy. */
 const BUSY_FOR = 60_000;
@@ -51,7 +51,7 @@ export interface Parts {
   readonly meet: (workspace: string, id: string, session: string, thread: Thread | null) => void;
   readonly xolotl: Pick<Xolotl, "hold">;
   /** The T3 Code server of a workspace. */
-  readonly server: (workspace: string) => Pick<T3Code, "connect" | "read" | "goOn" | "resumeQueue" | "agentOf" | "instances"> | undefined;
+  readonly server: (workspace: string) => Pick<T3Code, "isConnected" | "read" | "goOn" | "resumeQueue" | "agentOf" | "instances"> | undefined;
   /** Whether anything can block a turn in a workspace. */
   readonly isLimited: (workspace: string) => boolean;
   /** Whether what is known is current. When it is far behind, Broam holds nobody and goes on with nothing, as if it had stopped. */
@@ -99,7 +99,7 @@ export class Turns {
   readonly #unjoined = new Map<string, Unjoined>();
   /** Idle threads whose conversation is to be put on hold, and how many of them are being looked at. */
   readonly #toPlace = new Map<string, ThreadSeen>();
-  readonly #placing = new Set<string>();
+  readonly #placing = new Map<string, ThreadSeen>();
   /** The run after which there was nothing to put on hold in an idle thread, and until when that is taken to be so. */
   readonly #left = new Map<string, { readonly run: string; readonly until: Milliseconds }>();
   readonly #stop = new AbortController();
@@ -113,7 +113,7 @@ export class Turns {
     this.#behind = onChange((text) => parts.log.bad("Turns", text));
     this.#instances = new Asking({ store: parts.store, server: parts.server, read: async (workspace, id) => (await parts.server(workspace)?.read(id, this.#patience())) ?? null });
     this.#holds = new Holds(parts.store, parts.xolotl);
-    this.#goingOn = new GoingOn({ ...parts, holds: this.#holds, sends: ({ workspace, thread, run }, clearSince) => void this.#sent.set(keyOf(workspace, thread), { after: run, clearSince }), shown: (workspace, thread) => this.#seen.get(keyOf(workspace, thread)), patience: () => this.#patience(), stop: this.#stop.signal, wrong: (text) => this.#wrong(text) });
+    this.#goingOn = new GoingOn({ ...parts, holds: this.#holds, sends: ({ workspace, thread, run }, clearSince) => void this.#sent.set(keyOf(workspace, thread), { after: run, clearSince }), shown: (workspace, thread) => this.#seen.get(keyOf(workspace, thread)), stop: this.#stop.signal, wrong: (text) => this.#wrong(text) });
   }
 
   #wrong(text: string): void {
@@ -262,11 +262,14 @@ export class Turns {
     }
     for (const began = Date.now(); ; await sleep(AGAIN, undefined, { signal })) {
       const running = [...this.#seen.values()].filter((seen) => seen.workspace === workspace && seen.active !== null && server.agentOf(seen.model.instance) === "codex");
-      const read = await Promise.all(running.map(({ id }) => server.read(id, signal)));
-      const found = read.find((one) => one?.conversations.some(({ id }) => id === conversation));
-      if (found != null && own(found)) return found;
+      const reads = running.map(({ id }) => server.read(id, signal));
+      const has = (one: ThreadRead | null): boolean => one !== null && one.conversations.some(({ id }) => id === conversation);
+      // Once it is found, no other thread has to answer.
+      const found = await Promise.any(reads.map(async (one) => (has(await one) ? one : Promise.reject(new Error("It is another thread's."))))).catch(() => null);
+      if (found !== null) return own(found) ? found : null;
+      const read = await Promise.all(reads);
       const isUnknown = read.some((one) => one?.present != null && one.present.conversation === null);
-      if (found != null || (!isUnknown && Date.now() - began > APPEARS_WITHIN)) return null;
+      if (!isUnknown && Date.now() - began > APPEARS_WITHIN) return null;
     }
   }
 
@@ -519,7 +522,7 @@ export class Turns {
   #holdIdle(seen: ThreadSeen, blockers: () => Blockers): void {
     const { workspace, id, active, latest, isGone, model } = seen;
     const key = keyOf(workspace, id);
-    if (isGone || active !== null || latest === null || !latest.isOver || this.#agentOf(seen) !== "codex" || !this.#parts.isCurrent()) return;
+    if (isGone || active !== null || latest === null || !latest.isOver || this.#agentOf(seen) !== "codex" || !this.#parts.isCurrent() || !this.#parts.server(workspace)?.isConnected) return;
     if (latest.askedAt < (this.#parts.now() - IN_USE) * 1000 || this.#placing.has(key) || this.#toPlace.has(key)) return;
     const left = this.#left.get(key);
     if (left?.run === latest.id && Date.now() < left.until) return;
@@ -529,15 +532,18 @@ export class Turns {
     if (wait?.state === "sent" && wait.run === latest.id) return;
     if (blockers()(workspace, id, "codex", model.model).reasons.length === 0) return;
     this.#toPlace.set(key, seen);
-    this.#run(this.#place(), "A conversation that waits is not on hold");
+    this.#run(this.#place(workspace), "A conversation that waits is not on hold");
   }
 
-  /** Puts them on hold, a few at a time, so that a hook which reads its thread does not stand behind them all. */
-  async #place(): Promise<void> {
-    while (this.#placing.size < READERS && this.#toPlace.size > 0) {
-      const [key, seen] = this.#toPlace.entries().next().value!;
+  /** Puts those of a workspace on hold, a few at a time, so that a hook which reads its thread does not stand behind them all. Another workspace does not stand behind them either. */
+  async #place(workspace: string): Promise<void> {
+    const isHere = (seen: ThreadSeen): boolean => seen.workspace === workspace;
+    while (this.#placing.values().filter(isHere).toArray().length < READERS) {
+      const next = this.#toPlace.entries().find(([, seen]) => isHere(seen));
+      if (next === undefined) return;
+      const [key, seen] = next;
       this.#toPlace.delete(key);
-      this.#placing.add(key);
+      this.#placing.set(key, seen);
       try {
         await this.#holdThis(key, seen);
       } finally {

@@ -71,15 +71,17 @@ export class Desk {
   readonly #box: T3CodeStandIn;
   readonly #hookAt: { readonly home: string; readonly broam: string; readonly token: string };
   readonly #gateway: string;
+  readonly #key: string;
   readonly #threads = new Map<string, Thread>();
   readonly #scripts = new Map<string, Script>();
   readonly #turns = new Set<Promise<void>>();
 
-  /** `hook` says where the settings of the hook are and what they say, and `gateway` is Xolotl's address. */
-  constructor(box: T3CodeStandIn, hook: { readonly home: string; readonly broam: string; readonly token: string }, gateway: string) {
+  /** `hook` says where the settings of the hook are and what they say, `gateway` is Xolotl's address, and `key` the client key that the coding agents use there. */
+  constructor(box: T3CodeStandIn, hook: { readonly home: string; readonly broam: string; readonly token: string }, gateway: string, key: string) {
     this.#box = box;
     this.#hookAt = hook;
     this.#gateway = gateway;
+    this.#key = key;
     box.onDispatch = (sent) => this.#take(sent);
   }
 
@@ -285,7 +287,7 @@ export class Desk {
   async #ask({ agent, conversation }: Thread, run: StandInRun | null, takes: number, signal?: AbortSignal): Promise<Response> {
     const isClaude = agent === "claude-code";
     const headers: Record<string, string> = isClaude ? { "x-claude-code-session-id": conversation } : { "session-id": conversation, "thread-id": conversation };
-    return fetch(`${this.#gateway}/${isClaude ? "claude/v1/messages" : "codex/v1/responses"}`, { method: "POST", headers: { authorization: "Bearer xol_box", "x-takes": String(takes), ...(run === null ? {} : { "x-run": run.id }), ...headers }, ...(signal === undefined ? {} : { signal }) });
+    return fetch(`${this.#gateway}/${isClaude ? "claude/v1/messages" : "codex/v1/responses"}`, { method: "POST", headers: { authorization: `Bearer ${this.#key}`, "x-takes": String(takes), ...(run === null ? {} : { "x-run": run.id }), ...headers }, ...(signal === undefined ? {} : { signal }) });
   }
 
   async #turn(thread: Thread, run: Mutable<StandInRun>): Promise<void> {

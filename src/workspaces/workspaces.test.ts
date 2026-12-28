@@ -6,7 +6,7 @@ import { MONDAY } from "../../tests/told.ts";
 import type { T3Code } from "../sources/t3code.ts";
 import type { Xolotl } from "../sources/xolotl.ts";
 import { Store } from "../store/store.ts";
-import { Workspaces } from "./workspaces.ts";
+import { Workspaces, type Writer } from "./workspaces.ts";
 
 test("a session that takes long to end does not put an older address in the place of a newer one", async () => {
   const store = new Store(null);
@@ -44,4 +44,32 @@ test("a session that takes long to end does not put an older address in the plac
   assert.deepEqual(open(), ["http://three:3773"]);
   await workspaces.stop();
   assert.deepEqual(open(), [], "nothing that was followed on the way is left");
+});
+
+test("a server that takes long to answer does not keep Broam from looking at the others", async () => {
+  const store = new Store(null);
+  const now = (): number => MONDAY;
+  for (const id of ["slow", "well"]) store.join({ workspace: id, name: id, address: `http://${id}:3773`, clients: [`agents/${id}`], token: createHash("sha256").update(id).digest("hex"), session: id }, now());
+  const looked: string[] = [];
+  const answers = Promise.withResolvers<void>();
+  const connect = ({ id }: { readonly id: string }): T3Code => {
+    const check = async (): Promise<string> => {
+      looked.push(id);
+      if (id === "slow") await answers.promise;
+      return "there";
+    };
+    return { follow: async () => undefined, close: async () => undefined, check, refreshLimits: async () => undefined } as unknown as T3Code;
+  };
+  const silent = { good: () => undefined, bad: () => undefined, plain: () => undefined };
+  const workspaces = new Workspaces(store, {} as Writer, {} as Xolotl, { heard: () => undefined, isLimited: () => false }, silent, now, connect);
+  workspaces.start();
+  const first = workspaces.look();
+  await new Promise(setImmediate);
+  await workspaces.look();
+  assert.deepEqual(looked, ["slow", "well", "well"]);
+  answers.resolve();
+  await first;
+  await workspaces.look();
+  assert.deepEqual(looked, ["slow", "well", "well", "slow", "well"]);
+  await workspaces.stop();
 });

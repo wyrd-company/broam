@@ -6,6 +6,7 @@ import type { HeldThread } from "../src/interface/http-api.generated.ts";
 import { sessionDigest } from "../src/sources/sessions.ts";
 import { Serving } from "./serving.ts";
 import { Desk, type Agent } from "./stand-ins/desk.ts";
+import { T3CodeStandIn } from "./stand-ins/t3code.ts";
 import { until } from "./until.ts";
 
 /** Broam on the real clock with a T3 Code whose coding agents work, and one budget that a test opens and closes. */
@@ -13,11 +14,24 @@ export class Holding {
   readonly serving: Serving;
   readonly desk: Desk;
   readonly #home: string;
+  readonly #others: T3CodeStandIn[] = [];
 
   private constructor(serving: Serving, home: string) {
     this.serving = serving;
     this.#home = home;
-    this.desk = new Desk(serving.box, { home, broam: serving.broam.url, token: serving.token }, serving.xolotl.url);
+    this.desk = new Desk(serving.box, { home, broam: serving.broam.url, token: serving.token }, serving.xolotl.url, "xol_box");
+  }
+
+  /** Has another workspace join, with a server of its own and under the same budget. */
+  async another(name: string): Promise<{ readonly box: T3CodeStandIn; readonly desk: Desk }> {
+    const { serving } = this;
+    const box = await new T3CodeStandIn(name).start();
+    this.#others.push(box);
+    box.limits = serving.box.limits;
+    serving.xolotl.keys.set(`xol_${name}`, `agents/${name}`);
+    const { token } = await serving.join(box, `xol_${name}`);
+    await serving.change("budget.edit", { budget: "storefront", name: "Storefront", covers: [serving.box, ...this.#others].map(({ id }) => ({ kind: "workspace", workspace: id })) });
+    return { box, desk: new Desk(box, { home: this.#home, broam: serving.broam.url, token }, serving.xolotl.url, `xol_${name}`) };
   }
 
   static async start(): Promise<Holding> {
@@ -64,6 +78,7 @@ export class Holding {
   async stop(): Promise<void> {
     await this.desk.settle();
     await this.serving.stop();
+    await Promise.all(this.#others.map((box) => box.stop()));
     rmSync(this.#home, { recursive: true, force: true });
   }
 

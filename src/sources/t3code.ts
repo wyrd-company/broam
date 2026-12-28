@@ -260,9 +260,9 @@ export class T3Code {
     return DRIVERS[this.#drivers.get(instance) ?? instance]?.agent ?? null;
   }
 
-  /** Waits until commands can be sent. Without that, one that is sent while the connection is gone goes out whenever it is back. */
-  async connect(signal: AbortSignal): Promise<void> {
-    await this.#client.connect(signal);
+  /** Whether the connection to the server is there. What is sent while it is gone goes out whenever it is back. */
+  get isConnected(): boolean {
+    return this.#client.rpc.connection.state === "open";
   }
 
   /** A thread as it is now, or `null` when the server has none with this ID. */

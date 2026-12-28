@@ -5,6 +5,7 @@ import { suite, test } from "node:test";
 
 import { Holding } from "./holding.ts";
 import { PROVIDERS_OWN } from "./stand-ins/desk.ts";
+import type { T3CodeStandIn } from "./stand-ins/t3code.ts";
 import { until } from "./until.ts";
 
 const AGENTS = ["claude-code", "codex", "antigravity"] as const;
@@ -207,6 +208,42 @@ suite("when Broam cannot tell, a turn goes ahead", { concurrency: 6 }, () => {
       await broam.isHeld("person", false);
     }));
   }
+
+  for (const [how, does] of [["is closed", (box: T3CodeStandIn) => box.stop()], ["answers too late", (box: T3CodeStandIn) => void (box.readTakes = () => [0, 2150])]] as const) {
+    test(`a held thread goes on at once although the computer of an older one ${how}`, Holding.with(async (broam, desk) => {
+      const laptop = await broam.another("laptop");
+      await broam.close();
+      laptop.desk.open("older", "antigravity");
+      await laptop.desk.over("older", laptop.desk.send("older"));
+      await broam.isHeld("older");
+      desk.open("healthy", "claude-code");
+      await desk.over("healthy", desk.send("healthy"));
+      await broam.isHeld("healthy");
+      await does(laptop.box);
+      await broam.open();
+      await until(() => desk.story("healthy").at(-1) === "completed", 2000);
+      if (how === "is closed") await laptop.box.start();
+      laptop.box.readTakes = () => [0, 0];
+      // The connection comes back, and then the next round.
+      await until(() => laptop.desk.story("older").at(-1) === "completed", 15_000);
+    }));
+  }
+
+  test("a held thread whose answers come too late keeps the next one waiting for three looks and no more", Holding.with(async (broam, desk) => {
+    const { box } = broam.serving;
+    await broam.close();
+    for (const id of ["late", "next"]) {
+      desk.open(id, "antigravity");
+      await desk.over(id, desk.send(id));
+      await broam.isHeld(id);
+    }
+    box.readTakes = (thread) => [0, thread === "late" ? 2150 : 0];
+    await broam.open();
+    await until(() => desk.story("next").at(-1) === "completed", 8000);
+    assert.deepEqual(desk.story("late"), ["refused"]);
+    box.readTakes = () => [0, 0];
+    await until(() => desk.story("late").at(-1) === "completed", 12_000);
+  }));
 
   test("T3 Code tries to resume an Antigravity thread, which needs a message, and Broam still goes on with it", Holding.with(async (broam, desk) => {
     await broam.close();

@@ -116,7 +116,7 @@ export class T3CodeStandIn {
   /** How long it takes to give a thread. */
   delay = 0;
   /** How long each question for a thread is on its way, and then its answer, which says what was so in between. */
-  readTakes: () => readonly [number, number] = () => [this.delay, 0];
+  readTakes: (thread: string) => readonly [number, number] = () => [this.delay, 0];
   /** Is told of each question for a thread once its answer is made, and keeps that for as long as what it gives. */
   onRead: (thread: string) => Promise<void> | undefined = () => undefined;
   /** How long it takes until a change of its list arrives. A later one never comes first. */
@@ -239,9 +239,10 @@ export class T3CodeStandIn {
       return send(200, { ticket, expiresAt: iso(Date.now() / 1000 + 300) });
     }
     const [, id, bounded] = /^\/api\/orchestration\/threads\/([^/]+)(\/bounded)?$/u.exec(pathname) ?? [];
-    const [before, after] = this.readTakes();
+    const asked = decodeURIComponent(id ?? "");
+    const [before, after] = this.readTakes(asked);
     if (before > 0) await sleep(before);
-    const thread = this.threads.get(decodeURIComponent(id ?? ""));
+    const thread = this.threads.get(asked);
     if (thread === undefined) return send(404, { error: "not_found" });
     if (bounded !== undefined) {
       const answer = { snapshotSequence: this.#sequence, projection: this.#projection(thread), historyCursor: null, hasMoreHistory: false, latestLocalTurnOrdinal: null };

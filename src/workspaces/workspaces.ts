@@ -45,6 +45,8 @@ export class Workspaces {
   readonly #connect: (workspace: Workspace) => T3Code;
   readonly #followed = new Map<string, { readonly server: T3Code; readonly stop: AbortController }>();
   readonly #unreachableSince = new Map<string, Seconds>();
+  /** The look at each workspace that is under way. */
+  readonly #looking = new Map<string, Promise<void>>();
   /** What was last wrong with each server, so that it is said once. */
   readonly #failures = new Map<string, (text: string) => void>();
   /** The change of each workspace's session that is under way, or was the last. */
@@ -71,6 +73,7 @@ export class Workspaces {
     this.#isStopped = true;
     await Promise.all(this.#changes.values());
     await Promise.all([...this.#followed.keys()].map((id) => this.#unfollow(id)));
+    await Promise.all(this.#looking.values());
   }
 
   all(): (Workspace & { readonly unreachableSince: Seconds | null })[] {
@@ -170,24 +173,30 @@ export class Workspaces {
     await followed?.server.close();
   }
 
-  /** Looks after every workspace: whether its server answers, its limits, and whose the conversations are that no thread has yet. */
+  /** Looks after every workspace: whether its server answers, its limits, and whose the conversations are that no thread has yet. One that is still being looked at is left out. */
   async look(): Promise<void> {
-    await Promise.all(this.#store.workspaces().map(async (workspace) => {
-      const server = this.#followed.get(workspace.id)?.server;
-      if (server === undefined) return;
-      const state = await server.check();
-      const since = this.#unreachableSince.get(workspace.id);
-      if (state === "there") {
-        if (since !== undefined) this.#log.good("Workspaces", `${workspace.name} answers again`);
-        this.#unreachableSince.delete(workspace.id);
-        // One server's failure keeps nothing from the others, and is tried again a minute later.
-        await server.refreshLimits().catch((error: unknown) => this.#failed(workspace.id, error));
-        await this.#findSessions(workspace, server).catch((error: unknown) => this.#failed(workspace.id, error));
-      } else if (since === undefined) {
-        this.#unreachableSince.set(workspace.id, this.#now());
-        this.#log.bad("Workspaces", state === "silent" ? `${workspace.name} at ${workspace.address} does not answer. New turns there go ahead. Trying again every minute` : `${workspace.name} at ${workspace.address} does not accept Broam's session any more. Run the setup command there again`);
-      }
+    await Promise.all(this.#store.workspaces().filter(({ id }) => !this.#looking.has(id)).map((workspace) => {
+      const looking = this.#lookAt(workspace).catch((error: unknown) => this.#failed(workspace.id, error)).finally(() => this.#looking.delete(workspace.id));
+      this.#looking.set(workspace.id, looking);
+      return looking;
     }));
+  }
+
+  async #lookAt(workspace: Workspace): Promise<void> {
+    const server = this.#followed.get(workspace.id)?.server;
+    if (server === undefined) return;
+    const state = await server.check();
+    const since = this.#unreachableSince.get(workspace.id);
+    if (state === "there") {
+      if (since !== undefined) this.#log.good("Workspaces", `${workspace.name} answers again`);
+      this.#unreachableSince.delete(workspace.id);
+      // One server's failure keeps nothing from the others, and is tried again a minute later.
+      await server.refreshLimits().catch((error: unknown) => this.#failed(workspace.id, error));
+      await this.#findSessions(workspace, server).catch((error: unknown) => this.#failed(workspace.id, error));
+    } else if (since === undefined) {
+      this.#unreachableSince.set(workspace.id, this.#now());
+      this.#log.bad("Workspaces", state === "silent" ? `${workspace.name} at ${workspace.address} does not answer. New turns there go ahead. Trying again every minute` : `${workspace.name} at ${workspace.address} does not accept Broam's session any more. Run the setup command there again`);
+    }
   }
 
   /** Reads the conversations of the threads that ran, when Xolotl has measured one that no thread is known to have. */
