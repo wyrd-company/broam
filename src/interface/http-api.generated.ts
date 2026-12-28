@@ -115,7 +115,7 @@ export type Operator = string;
 export interface ErrorAnswer {
   readonly error: {
     /** What is wrong. More can come. For one that you do not know, go by the status and show the message. */
-    readonly code: "invalid-request" | "unknown-token" | "unknown-start" | "unknown-provider-instance" | "launch-taken" | "launch-over" | "launch-mismatch" | "model-needed" | "unknown-client-key" | "client-key-taken" | "server-unreachable" | "pairing-refused" | "xolotl-unreachable" | (string & {});
+    readonly code: "invalid-request" | "unknown-token" | "unknown-start" | "unknown-provider-instance" | "launch-taken" | "launch-over" | "launch-mismatch" | "model-needed" | "model-without-pool" | "unknown-client-key" | "client-key-taken" | "server-unreachable" | "pairing-refused" | "xolotl-unreachable" | (string & {});
     /** The same in words for a person, with what to do. */
     readonly message: string;
     /** Comes with `server-unreachable`, and with nothing else. Each address that Broam tried. */
@@ -274,10 +274,16 @@ export interface EstimateRequest {
   readonly tasks?: number;
   /** How many of them are finished. The page shows it. */
   readonly "finished-tasks"?: number;
-  /** One line for each provider and work type. Every provider that could do the epic has the whole of it, so the lines of two providers are not added up. */
+  /**
+   * What each provider that could do the epic would take for the whole of it, by work type. The lines of two providers are never added up.
+   *
+   * A line belongs to its provider, its work type and the pools that its model draws on. Without a model, those are the pools that every model of the provider draws on. Lines that come to the same in all three are added up, `usd` and `finished-usd` each, so two models of one family are two lines or one. A line counts on each of its pools.
+   *
+   * What is left of a line is `usd` less `finished-usd`, and never less than zero.
+   */
   readonly work: readonly {
     readonly provider: KnownProvider;
-    /** A model that would do it. Needed for a provider whose limits are each for a family of models, as Antigravity's are. For another it adds the limits of the model's own family. */
+    /** A model that would do it. Needed for a provider whose limits are each for a family of models, as Antigravity's are. For another it adds the limits of the model's own family. A model that draws on no weekly pool is refused. */
     readonly model?: ModelName;
     readonly "work-type": WorkType;
     /** The work, as its tokens at the provider's list prices, in US dollars. It compares work and is not what a subscription costs. */

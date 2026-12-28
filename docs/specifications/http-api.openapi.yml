@@ -523,7 +523,7 @@ paths:
                       work-type: review
                       usd: 100
               running:
-                summary: After 17 of 24 tasks, with a line for one family of Antigravity's models
+                summary: After 17 of 24 tasks. Either family of Antigravity's models could do the review
                 value:
                   name: Checkout
                   tasks: 24
@@ -538,6 +538,11 @@ paths:
                       work-type: review
                       usd: 40
                       finished-usd: 25
+                    - provider: antigravity
+                      model: gpt-6.2-sol
+                      work-type: review
+                      usd: 90
+                      finished-usd: 60
       responses:
         '204':
           description: The estimate is kept.
@@ -546,15 +551,24 @@ paths:
         '401':
           $ref: '#/components/responses/UnknownToken'
         '422':
-          description: A line needs a model, because its provider has a pool of its own for each family of models and none that all of them draw on. Antigravity is such a provider.
+          description: A line belongs to no weekly pool, so it could not be compared with a budget. Nothing of the estimate is kept.
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorAnswer'
-              example:
-                error:
-                  code: model-needed
-                  message: 'Name a model for antigravity: its limits are for families of models, and each line has to say which it counts on.'
+              examples:
+                model-needed:
+                  summary: The provider has a pool for each family of models and none that all of them draw on, and the line names no model
+                  value:
+                    error:
+                      code: model-needed
+                      message: 'Name a model for antigravity: its limits are for families of models, and each line has to say which it counts on.'
+                model-without-pool:
+                  summary: The named model draws on no weekly pool
+                  value:
+                    error:
+                      code: model-without-pool
+                      message: 'glm-5.2-air of antigravity has no weekly limit, so its work counts on none. Name another model, or leave the line out.'
   /v1/workspaces:
     post:
       operationId: joinWorkspace
@@ -1189,6 +1203,7 @@ components:
                     - launch-over
                     - launch-mismatch
                     - model-needed
+                    - model-without-pool
                     - unknown-client-key
                     - client-key-taken
                     - server-unreachable
@@ -1541,7 +1556,12 @@ components:
         work:
           type: array
           minItems: 1
-          description: One line for each provider and work type. Every provider that could do the epic has the whole of it, so the lines of two providers are not added up.
+          description: |-
+            What each provider that could do the epic would take for the whole of it, by work type. The lines of two providers are never added up.
+
+            A line belongs to its provider, its work type and the pools that its model draws on. Without a model, those are the pools that every model of the provider draws on. Lines that come to the same in all three are added up, `usd` and `finished-usd` each, so two models of one family are two lines or one. A line counts on each of its pools.
+
+            What is left of a line is `usd` less `finished-usd`, and never less than zero.
           items:
             type: object
             required:
@@ -1552,7 +1572,7 @@ components:
               provider:
                 $ref: '#/components/schemas/KnownProvider'
               model:
-                description: A model that would do it. Needed for a provider whose limits are each for a family of models, as Antigravity's are. For another it adds the limits of the model's own family.
+                description: A model that would do it. Needed for a provider whose limits are each for a family of models, as Antigravity's are. For another it adds the limits of the model's own family. A model that draws on no weekly pool is refused.
                 $ref: '#/components/schemas/ModelName'
               work-type:
                 $ref: '#/components/schemas/WorkType'
