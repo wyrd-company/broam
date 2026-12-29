@@ -6,7 +6,7 @@ import { readSecret } from "../configuration/secrets.ts";
 import type { Configuration } from "../configuration/service.ts";
 import type { Stands as Decidable } from "../decisions/decisions.ts";
 import { nextReset, Standings } from "../decisions/standing.ts";
-import type { Label, LabelRequest, PeopleActions, Refusal, SignedCall } from "../interface/http-api.generated.ts";
+import type { Label, LabelRequest, Owner, PeopleActions, Refusal, SignedCall } from "../interface/http-api.generated.ts";
 import { Labels, type Covers } from "../labels/labels.ts";
 import { Pools, type Measured } from "../pools/pools.ts";
 import type { Seconds } from "../pools/types.ts";
@@ -91,7 +91,7 @@ export class Tasks {
 
   /** Works out where the pools stand, and then what every budget has of them. `front` is what is known where the servers are followed and turns are decided. */
   pass(front?: Front): Pick<Measured, "accountsLeftOut"> {
-    if (front !== undefined) this.#front = { ...front, going: { ...front.going, held: front.going.held.filter(({ workspace }) => this.#store.isJoined(workspace)) } };
+    if (front !== undefined) this.#front = this.#filteredFront(front);
     this.#changes.forget();
     this.#pools.pass();
     this.#standings.refresh();
@@ -100,8 +100,19 @@ export class Tasks {
 
   /** Works out what every budget has of the pools again with what changed in the front, such as a workspace that was held, measured only or removed. */
   refresh(front: Front): void {
-    this.#front = { ...front, going: { ...front.going, held: front.going.held.filter(({ workspace }) => this.#store.isJoined(workspace)) } };
+    this.#front = this.#filteredFront(front);
     this.#standings.refresh();
+  }
+
+  #filteredFront(front: Front): Front {
+    const heldByWorkspace = new Map(this.#store.workspaces().map(({ id, held }) => [id, held]));
+    return {
+      ...front,
+      going: {
+        ...front.going,
+        held: front.going.held.filter(({ id, workspace }) => (id === undefined ? heldByWorkspace.has(workspace) : heldByWorkspace.get(workspace) === true)),
+      },
+    };
   }
 
   takeLimits(workspace: string, there: AccountsThere): void {
@@ -184,6 +195,11 @@ export class Tasks {
     this.#labels.say(workspace, thread, parts, { workspace });
     this.#standings.refresh();
     return this.#labels.labelOf(workspace, thread);
+  }
+
+  /** Records a workflow that named itself in a start, updating its owner to the latest start's. */
+  recordWorkflow(workspace: string, workflow: string, owner: Owner): void {
+    this.#store.recordWorkflow(workspace, workflow, owner, this.now);
   }
 
   /** The actions that this version of Broam has. */

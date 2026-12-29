@@ -35,7 +35,7 @@ export interface Others {
   /** A workspace that had been removed joined again as a fresh one. */
   readonly rejoined?: (workspace: string) => void;
   /** A server's list of provider instances arrived or changed. */
-  readonly providers?: () => void;
+  readonly providers?: (workspace: string) => void;
 }
 
 /** The workspaces that have joined: whose they are, and what their T3 Code servers have. */
@@ -205,7 +205,7 @@ export class Workspaces {
       const writes = [projects.length > 0 && this.#writer.saveProjects(projects), threads.length > 0 && this.#writer.saveThreads(threads, server.drivers), antigravity !== undefined && this.#writer.takeLimits(id, antigravity)];
       void Promise.all(writes).catch((error: unknown) => this.#failed(id, error));
       if (seen.length > 0 || isWhole || (gone?.length ?? 0) > 0) this.#others.heard(id, seen, isWhole, gone);
-      if (providers) this.#others.providers?.();
+      if (providers) this.#others.providers?.(id);
     };
     this.#failures.set(id, onChange((text) => this.#log.bad("Workspaces", `${name} at ${address}: ${text}`)));
     void server.follow(report, (error) => this.#failed(id, error), stop.signal);

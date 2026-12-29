@@ -1,6 +1,7 @@
 import { setTimeout as sleep } from "node:timers/promises";
 
 import type { ActiveOverride } from "../allowances/overrides.ts";
+import type { TurnStartContext } from "../decisions/blockers.ts";
 import type { Decision } from "../decisions/decisions.ts";
 import type { Held } from "../budgets/waiting.ts";
 import type { Going, GoingClaim } from "../decisions/standing.ts";
@@ -91,10 +92,18 @@ export interface Parts {
   readonly recordRun?: (run: StoredRun) => Promise<void>;
   /** Override of the 15-second delay before polling Xolotl for a Claude Code / Codex question turn's hold (for tests). */
   readonly askHoldAfter?: Milliseconds;
+  /** Matches a run synchronously against an admitted start on the hook path. */
+  readonly matchStart?: (workspace: string, thread: Pick<Thread, "id" | "parent">, run: Pick<RunRead, "id" | "began" | "message">) => TurnStartContext | null;
+  /** Returns live reservation and pending label context for a run already matched to a start. */
+  readonly startContext?: (workspace: string, thread: string, run: string) => TurnStartContext | null;
+  /** Whether an unbegun admitted caller start expects its run on this thread (so `#takeRunning` lets the hook decide it). */
+  readonly hasUnbegunStart?: (workspace: string, thread: string) => boolean;
+  /** Notifies `Starts` of thread updates from T3 Code before turns act on them. */
+  readonly startsHeard?: (workspace: string, seen: readonly ThreadSeen[], isWhole: boolean, gone: readonly string[]) => void;
   readonly log: Log;
   readonly now: () => Seconds;
 }
-export type Blockers = (workspace: string, thread: string, agent: CodingAgent | null, model: string | null) => Decision;
+export type Blockers = (workspace: string, thread: string, agent: CodingAgent | null, model: string | null, start?: TurnStartContext) => Decision;
 
 /** A thread that is held, with its canonical `holdOf` state and display record. */
 export interface HeldThread extends Waiting {
@@ -313,7 +322,8 @@ export class Turns {
     const keep = (verdict: Verdict): void => this.#keep(workspace, thread.id, run, { session, askedAt }, verdict);
     const before = run === null ? this.#joining(workspace, thread.id, session) : (store.decided(workspace, run.id) ?? this.#join(workspace, thread.id, run, session));
     const model = question.model ?? (run ?? found.model).model;
-    const decision = blockers()(workspace, thread.id, agent, model);
+    const startContext = run === null ? null : (this.#parts.matchStart?.(workspace, thread, run) ?? null);
+    const decision = blockers()(workspace, thread.id, agent, model, startContext ?? undefined);
     const { reasons, reopens } = decision;
     const told = toldOf(decision, now());
     if (run !== null) {
@@ -870,6 +880,7 @@ export class Turns {
       this.#listed.add(workspace);
       this.#claims.keepOnly(workspace, new Set(seen.map(({ id }) => id)));
     }
+    this.#parts.startsHeard?.(workspace, seen, isWhole, gone);
     if (changed.length > 0) this.#take(changed, isWhole);
     this.#findAsking(changed, isWhole);
     if (isWhole || gone.length > 0 || changed.some(({ isGone }) => isGone)) this.review();
@@ -943,8 +954,10 @@ export class Turns {
     const run = latest?.id === active ? latest : null;
     if (agent === null || this.#parts.store.decided(workspace, active) !== null || (run !== null && this.#join(workspace, id, run) !== null)) return;
     // It began while nothing blocked it or while Broam was away. Otherwise its hook is about to ask, or the gateway can have refused it.
+    if (!isWhole && this.#parts.hasUnbegunStart?.(workspace, id) === true) return;
     if (!isWhole && (run === null || this.#refusingHold(workspace, id, agent, run) !== undefined)) return;
-    const decision = known()(workspace, id, agent, seen.model.model);
+    const startContext = this.#parts.startContext?.(workspace, id, active) ?? undefined;
+    const decision = known()(workspace, id, agent, seen.model.model, startContext);
     if (!isWhole && decision.reasons.length > 0) return;
     this.#claims.make({ workspace, thread: id, run: active, after: null }, decision);
     this.#parts.store.decide({ workspace, thread: id, run: active, decision: "admitted", at: this.#parts.now(), why: isWhole ? BEGAN_UNSEEN : null, clearSince: isWhole ? null : Date.now() });
@@ -1220,6 +1233,12 @@ export class Turns {
     // A turn has begun there, or the workspace/budget opened while asking for the hold.
     if (became !== "held") leave(BUSY_FOR);
     else if (this.#parts.blockers()(workspace, id, "codex", model.model).reasons.length === 0) this.#run(this.#holds.end(session), "A hold does not end");
+  }
+
+  /** Whether T3 Code currently reports `run` as the active run of `(workspace, thread)`. */
+  isRunActive(workspace: string, thread: string, run: string): boolean {
+    const seen = this.#seen.get(keyOf(workspace, thread));
+    return seen !== undefined && !seen.isGone && seen.active === run;
   }
 
   /** The threads that have a run in progress now. */

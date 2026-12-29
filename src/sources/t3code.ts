@@ -234,6 +234,8 @@ export class T3Code {
   #drivers: ReadonlyMap<string, string> = new Map();
   /** Every provider instance of a coding agent that Broam can hold, by the name and models that T3 Code shows. */
   instances: readonly ProviderInstanceInfo[] = [];
+  /** Every enabled, installed provider instance ID reported by T3 Code in its latest config snapshot. */
+  enabledInstances: readonly string[] = [];
   /** Whether the server's list of provider instances has arrived since the current connection opened. */
   hasCatalog = false;
 
@@ -284,6 +286,7 @@ export class T3Code {
         const providers: readonly ProviderStatus[] | null = event.type === "snapshot" ? event.config.providers : event.type === "providerStatuses" ? event.payload.providers : null;
         if (providers === null) continue;
         this.#drivers = new Map(providers.map(({ instanceId, driver }) => [instanceId, driver]));
+        this.enabledInstances = providers.filter(({ enabled, installed }) => enabled && installed).map(({ instanceId }) => instanceId);
         this.instances = providers.flatMap(({ instanceId, driver, displayName, enabled, installed, status, auth, availability, models }) => {
           if (!enabled || !installed || DRIVERS[driver] === undefined) return [];
           const catalog: ProviderModel[] = models.map((one) => ({ slug: one.slug, name: displayModelName(one), isDefault: one.isDefault === true, isLegacy: one.isLegacy === true }));

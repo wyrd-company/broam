@@ -18,7 +18,7 @@ import { readSecret, SecretError } from "./configuration/secrets.ts";
 import type { Configuration } from "./configuration/service.ts";
 import { blockersOf, isCurrentStanding, otherProviderOf, roomOnOf, type BlockersFacts } from "./decisions/blockers.ts";
 import { budgetName, gateOf } from "./decisions/decisions.ts";
-import { asTimePasses } from "./decisions/standing.ts";
+import { asTimePasses, type Going } from "./decisions/standing.ts";
 import type { Secret } from "./interface/configuration.generated.ts";
 import type { PeopleAnswer } from "./interface/http-api.generated.ts";
 import { consoleLog, onChange, type Log } from "./log.ts";
@@ -27,6 +27,8 @@ import { poolId, type Seconds } from "./pools/types.ts";
 import { NEARLY } from "./budgets/payments.ts";
 import { providerOf } from "./sources/sessions.ts";
 import { Xolotl, XolotlError, type AccountNow } from "./sources/xolotl.ts";
+import { savedProviderOf, startClaimsOf, Starts, waitingStartsOf } from "./starts/starts.ts";
+import type { LaunchLookup } from "./starts/types.ts";
 import { OtherVersionError } from "./store/database.ts";
 import { Store, type LabelPart, type StoredMove } from "./store/store.ts";
 import { TurnStore } from "./store/turn-store.ts";
@@ -52,6 +54,8 @@ export interface Options {
   readonly isApart?: boolean;
   /** Override of the 15-second delay before placing a waiting hold on a Claude Code / Codex question turn (for tests). */
   readonly askHoldAfter?: number;
+  /** Seam for open ready-work launches; omitted until ready work supplies it. */
+  readonly launch?: LaunchLookup;
 }
 
 const clock = (): Seconds => Math.floor(Date.now() / 1000);
@@ -68,11 +72,14 @@ export class Service {
   readonly #kiroshi: Kiroshi;
   readonly #workspaces: Workspaces;
   readonly #turns: Turns;
+  readonly #starts: Starts;
   readonly #server: Server;
   readonly #stop = new AbortController();
   #loops: Promise<unknown> = Promise.resolve();
+  #refreshing: Promise<void> | null = null;
+  #refreshAgain = false;
 
-  private constructor({ value: configuration, originOf }: Loaded<Configuration>, turnStore: TurnStore, background: Background, actions: readonly string[], { log = consoleLog, now = clock, runs = true, askHoldAfter }: Options) {
+  private constructor({ value: configuration, originOf }: Loaded<Configuration>, turnStore: TurnStore, background: Background, actions: readonly string[], { log = consoleLog, now = clock, runs = true, askHoldAfter, launch }: Options) {
     this.#configuration = configuration;
     this.#log = log;
     this.#runs = runs;
@@ -86,8 +93,8 @@ export class Service {
 
     /** Where everything stands at this moment, which a reset can have changed since it was worked out, and what has been set aside by now. */
     const standing = (): Stands => {
-      const [stands, turns] = [asTimePasses(background.stands, now()), this.#turns];
-      return { ...stands, get claims() { return turns.claims(); } };
+      const [stands, turns, starts] = [asTimePasses(background.stands, now()), this.#turns, this.#starts];
+      return { ...stands, get claims() { return [...turns.claims(), ...starts.claims()]; } };
     };
     /** The workspaces that budgets hold, once there is a limit. */
     const heldToBudgets = (): Set<string> => new Set(background.stands.isLimited ? store.workspaces().flatMap(({ id, held }) => (held ? [id] : [])) : []);
@@ -105,7 +112,7 @@ export class Service {
     };
     const blockers = (): Blockers => {
       const current = facts();
-      return (workspace, thread, agent, model) => blockersOf(current, { workspace, thread, provider: agent === null ? null : providerOf(agent), model });
+      return (workspace, thread, agent, model, start) => blockersOf(current, { workspace, thread, provider: agent === null ? null : providerOf(agent), model, ...(start === undefined ? {} : { start }) });
     };
     const room = () => {
       const current = facts();
@@ -167,10 +174,37 @@ export class Service {
       recordNeedAnswer: (number, askRun, askBeganAt, answeredAt, answer) => background.ask("recordNeedAnswer", number, askRun, askBeganAt, answeredAt, answer),
       recordRun: (run) => background.ask("recordRun", run),
       ...(askHoldAfter === undefined ? {} : { askHoldAfter }),
+      matchStart: (workspace, thread, run) => this.#starts.matchRun(workspace, thread, run),
+      startContext: (workspace, thread, run) => this.#starts.startContext(workspace, thread, run),
+      hasUnbegunStart: (workspace, thread) => this.#starts.hasUnbegunStart(workspace, thread),
+      startsHeard: (workspace, seen, isWhole, gone) => this.#starts.heard(workspace, seen, isWhole, gone),
       log,
       now,
     });
-    background.changed = () => this.#turns.review();
+    this.#starts = new Starts({
+      store: turnStore,
+      known: store,
+      server: (workspace) => this.#workspaces.server(workspace),
+      standing,
+      through: () => background.stands.through,
+      corrections: configuration.pools,
+      place: (workspace, id) => this.#turns.thread(workspace, id),
+      isHeld: (workspace) => heldToBudgets().has(workspace),
+      isRunning: (workspace, thread, run) => this.#turns.isRunActive(workspace, thread, run),
+      ...(launch === undefined ? {} : { launch }),
+      labelThread: (workspace, thread, parts) => background.ask("label", workspace, thread, parts),
+      recordWorkflow: (workspace, workflow, owner) => background.ask("recordWorkflow", workspace, workflow, owner),
+      onChanged: (refresh) => {
+        this.#turns.review();
+        if (refresh) this.#scheduleRefresh();
+      },
+      log,
+      now,
+    });
+    background.changed = () => {
+      this.#starts.review();
+      this.#turns.review();
+    };
     const writer: Writer = {
       saveProjects: (...given) => background.ask("saveProjects", ...given),
       saveThreads: (...given) => background.ask("saveThreads", ...given),
@@ -180,11 +214,20 @@ export class Service {
       workspaceOf: (...given) => background.ask("workspaceOf", ...given),
       renewSession: (...given) => background.ask("renewSession", ...given),
     };
-    this.#workspaces = new Workspaces(store, writer, this.#xolotl, { heard: (...said) => this.#turns.heard(...said), isLimited: () => background.stands.isLimited, rejoined: (id) => this.#turns.forgetWorkspace(id), providers: () => this.#turns.review() }, log, now);
+    this.#workspaces = new Workspaces(store, writer, this.#xolotl, {
+      heard: (...said) => this.#turns.heard(...said),
+      isLimited: () => background.stands.isLimited,
+      rejoined: (id) => this.#turns.forgetWorkspace(id),
+      providers: (id) => {
+        this.#starts.providersChanged(id);
+        this.#turns.review();
+      },
+    }, log, now);
     const app = api({
       workspaces: this.#workspaces,
       kiroshi: this.#kiroshi,
       turns: this.#turns,
+      starts: this.#starts,
       failed,
       gates: () => {
         const stands = standing();
@@ -212,7 +255,17 @@ export class Service {
     const turnStore = opened(value["state-dir"], () => new TurnStore(value["state-dir"]));
     const { now = clock, isApart = true } = options;
     // What waited and ran before a stop counts from the first pass on, which also takes up the time of the stop.
-    const going = { held: unseen(turnStore.waits()), claims: turnStore.claims().map((claim) => ({ ...claim, isRunning: false })) };
+    const at = now();
+    const going: Going = {
+      held: [
+        ...unseen(turnStore.waits()),
+        ...waitingStartsOf(turnStore.waitingStarts(), savedProviderOf(turnStore), () => true, at),
+      ],
+      claims: [
+        ...turnStore.claims().map((claim) => ({ ...claim, isRunning: false })),
+        ...startClaimsOf(turnStore.reservedStarts(), 0, at),
+      ],
+    };
     const background = await Background.start({ configuration: value, keyFolder: originOf(["xolotl", "key"]).folder }, now, isApart, going).catch((error: unknown) => {
       turnStore.close();
       return opened(value["state-dir"], () => {
@@ -244,14 +297,21 @@ export class Service {
     this.#workspaces.start();
     const joined = this.#store.workspaces();
     const joinedIds = new Set(joined.map(({ id }) => id));
-    // A crash right after removing a workspace can have left holds, claims, waits, questions, or borrower grace periods behind.
+    // A crash right after removing a workspace can have left holds, claims, waits, questions, starts, or borrower grace periods behind.
     const gone = new Set([
       ...this.#turnStore.holds().map(({ hold }) => hold.workspace),
       ...this.#turnStore.claims().map(({ workspace }) => workspace),
       ...this.#turnStore.waits().map(({ workspace }) => workspace),
       ...this.#turnStore.questions().map(({ workspace }) => workspace),
+      ...this.#turnStore.waitingStarts().map(({ workspace }) => workspace),
+      ...this.#turnStore.reservedStarts().map(({ workspace }) => workspace),
     ].filter((id) => !joinedIds.has(id)));
-    for (const id of gone) this.#turns.remove(id);
+    for (const id of gone) {
+      this.#starts.remove(id);
+      this.#turns.remove(id);
+    }
+    this.#starts.syncPending();
+    this.#starts.review();
     const staleBorrower = [...this.#store.borrowers().values()].some(({ usedBy }) => usedBy !== undefined && Object.keys(usedBy).some((id) => !joinedIds.has(id)));
     if (gone.size > 0 || staleBorrower) await this.#background.ask("refresh", this.#front());
     this.#log.plain("Workspaces", joined.length === 0 ? `none has joined. In each one, run:\n${SETUP} <Broam's address>` : joined.map(({ name }) => name).join(", "));
@@ -263,9 +323,11 @@ export class Service {
     this.#stop.abort();
     this.#server.close();
     this.#server.closeAllConnections();
+    await this.#starts.stop();
     await this.#turns.stop();
     await this.#workspaces.stop();
     await this.#loops;
+    await this.#refreshing;
     await this.#background.stop();
     this.#store.close();
     this.#turnStore.close();
@@ -288,9 +350,35 @@ export class Service {
 
   /** Brings what is followed, on hold, running and borrowing into line with what is set about workspaces. */
   async #syncWorkspaces(): Promise<void> {
-    for (const id of this.#workspaces.sync()) this.#turns.remove(id);
+    for (const id of this.#workspaces.sync()) {
+      this.#starts.remove(id);
+      this.#turns.remove(id);
+    }
     for (const { id, held } of this.#store.workspaces()) if (!held) this.#turns.unhold(id);
     await this.#background.ask("refresh", this.#front());
+  }
+
+  #scheduleRefresh(): void {
+    if (this.#stop.signal.aborted) return;
+    if (this.#refreshing !== null) {
+      this.#refreshAgain = true;
+      return;
+    }
+    let own!: Promise<void>;
+    own = (async (): Promise<void> => {
+      try {
+        do {
+          this.#refreshAgain = false;
+          if (this.#stop.signal.aborted) return;
+          await this.#background.ask("refresh", this.#front());
+        } while (this.#refreshAgain && !this.#stop.signal.aborted);
+      } catch (error) {
+        if (!this.#stop.signal.aborted) this.#log.bad("Broam", String((error as Error).stack ?? error));
+      } finally {
+        if (this.#refreshing === own) this.#refreshing = null;
+      }
+    })();
+    this.#refreshing = own;
   }
 
   /** Records the models and message IDs that an admitted start allows for a thread, so held automated runs move between listed providers. */
@@ -300,6 +388,8 @@ export class Service {
 
   /** What is known here, for what is worked out in the background. */
   #front(): Front {
+    const joined = new Set(this.#store.workspaces().map(({ id }) => id));
+    const turnsGoing = this.#turns.going();
     return {
       workspaces: this.#workspaces.all().map((one) => ({ ...one, instances: this.#turns.instancesOf(one.id), drivers: this.#workspaces.server(one.id)?.drivers ?? {}, catalog: this.#workspaces.server(one.id)?.instances ?? [] })),
       held: this.#turns.held(),
@@ -307,7 +397,10 @@ export class Service {
       continued: this.#turns.continued(),
       questions: this.#turns.questions(),
       sentWaits: this.#turns.sentWaits(),
-      going: this.#turns.going(),
+      going: {
+        held: [...turnsGoing.held, ...this.#starts.waitingHeld().filter(({ workspace }) => joined.has(workspace))],
+        claims: [...turnsGoing.claims, ...this.#starts.claims().filter(({ workspace }) => joined.has(workspace))],
+      },
     };
   }
 
@@ -315,6 +408,7 @@ export class Service {
   async #renew(): Promise<void> {
     const failed = onChange((text) => this.#log.bad("Holds", text));
     while (!this.#stop.signal.aborted) {
+      this.#starts.review();
       await this.#turns.renew().then(() => failed(""), (error: unknown) => failed(error instanceof XolotlError || error instanceof SecretError ? `No conversation is on hold. ${error.message}` : String((error as Error).stack ?? error)));
       await this.#sleep(RENEWS);
     }

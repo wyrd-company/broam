@@ -6,7 +6,7 @@ import { sourceKey } from "../labels/labels.ts";
 import { drawsOn, kindOf, nameOf, providerName } from "../pools/limits.ts";
 import type { Seconds } from "../pools/types.ts";
 import type { ProviderInstanceInfo } from "../sources/t3code.ts";
-import type { HeldReset, Project, Thread, Workspace } from "../store/store.ts";
+import type { HeldReset, Project, StoredWorkflow, Thread, Workspace } from "../store/store.ts";
 import type { InstanceSeen } from "../turns/asking.ts";
 import type { HeldThread } from "../turns/turns.ts";
 import { divisionView, type Drawn } from "./division.ts";
@@ -24,6 +24,8 @@ export interface Known extends Drawn {
   readonly held: readonly (HeldThread & { readonly label: Label; readonly need?: Need | null })[];
   /** The overrides of the present periods, newest first. */
   readonly overrides: readonly Override[];
+  /** Workflows that have named themselves in a start, to offer as ready work. */
+  readonly workflows?: readonly StoredWorkflow[];
   readonly xolotlSilentSince: Seconds | null;
   /** The address that the call came to. */
   readonly address: string;
@@ -97,7 +99,10 @@ export function overview(known: Known): Overview {
     unjoined: unjoined.names().map((client) => ({ "client-id": client, used: unjoined.of(client) })),
     "held-threads": known.held.flatMap((one) => heldView(known, one)),
     ready: [],
-    workflows: [],
+    workflows: (known.workflows ?? []).flatMap(({ workspace: id, workflow, owner }) => {
+      const found = workspaces.find((one) => one.id === id);
+      return found === undefined ? [] : [{ workspace: { id: found.id, name: found.name }, workflow, owner }];
+    }),
     resets: known.heldResets.map(({ provider, expiresAt, count }) => ({ provider: { id: provider, name: providerName(provider) }, count, "expires-at": timeOrNull(expiresAt), "claim-by": null, because: null, pool: null })),
     overrides: known.overrides,
     "accounts-left-out": measured.accountsLeftOut.map(({ provider, accounts }) => ({ provider: { id: provider, name: providerName(provider) }, accounts })),
