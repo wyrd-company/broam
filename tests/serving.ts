@@ -10,6 +10,7 @@ import type { JoinAnswer, PeopleActions, Refusal } from "../src/interface/http-a
 import { DAY, INTERVAL, MINUTE, WEEK, type Seconds } from "../src/pools/types.ts";
 import { Service } from "../src/service.ts";
 import { sessionDigest } from "../src/sources/sessions.ts";
+import type { LaunchLookup } from "../src/starts/types.ts";
 import { Store, type SettledPeriod } from "../src/store/store.ts";
 import { TurnStore } from "../src/store/turn-store.ts";
 import { assertDefined, assertResult } from "./definition.ts";
@@ -34,6 +35,7 @@ export class Serving {
   xolotl!: XolotlStandIn;
   broam!: Service;
   token = "";
+  launch: LaunchLookup = () => null;
   readonly #log = { good: () => undefined, bad: (system: string, text: string) => void this.said.push(`${system}: ${text}`), plain: () => undefined };
   readonly #folder = mkdtempSync(join(tmpdir(), "broam-serving-"));
   readonly #used = new Map<string, number>();
@@ -88,6 +90,7 @@ export class Serving {
       runs: this.#isLive,
       isApart: this.#isLive,
       ...(this.askHoldAfter === undefined ? {} : { askHoldAfter: this.askHoldAfter }),
+      launch: (id) => this.launch(id),
     });
     this.#isRunning = true;
     // A connection from before is not used again once it is known to have ended.
@@ -132,9 +135,15 @@ export class Serving {
   }
 
   /** Asks as something in the workspace. `path` is that of the definition, and `parts` fill it in. */
-  async automation<Answer>(method: string, path: string, body?: unknown, parts: Record<string, string> = {}, status = 200): Promise<Answer> {
+  async automation<Answer>(method: string, path: string, body?: unknown, parts: Record<string, string> = {}, status = 200, token = this.token, query = ""): Promise<Answer> {
     const there = path.replaceAll(/\{(\w+)\}/gu, (_, name: string) => encodeURIComponent(parts[name]!));
-    const answer = await fetch(`${this.broam.url}${there}`, { method, headers: { "content-type": "application/json", authorization: `Bearer ${this.token}` }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
+    const answer = await fetch(`${this.broam.url}${there}${query}`, { method, headers: { "content-type": "application/json", authorization: `Bearer ${token}` }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
+    if (status === 204) {
+      const raw = await answer.text();
+      assert.equal(answer.status, 204, raw);
+      assert.equal(raw, "");
+      return undefined as Answer;
+    }
     const read = (await answer.json()) as Answer;
     assert.equal(answer.status, status, JSON.stringify(read));
     assertDefined(method, path, answer.status, read);
