@@ -570,11 +570,13 @@ async function playManual(random: Random): Promise<void> {
           const remId = randomUUID();
           await srv.change("workspace.remove", { workspace: srv.box.id }, remId);
           removedChangeId = remId;
-          // Removal ends all waiting starts & live reservations in the workspace.
+          // Removal ends all waiting starts, active runs, and live reservations in the workspace.
           for (const item of starts.values()) {
             if (item.admitted === null) item.withdrawn = true;
             item.reservedPool = null;
           }
+          for (const { start } of activeRuns.values()) start.endedAt ??= srv.clock.now;
+          activeRuns.clear();
         } else {
           const undone = await srv.asked("change.undo", { "change-id": randomUUID(), undo: removedChangeId });
           if (undone.result === undefined) {
