@@ -888,6 +888,11 @@ suite("asking a held thread what it needs (need.ask)", () => {
     const staleGrant = await srv.asked("override.grant", { "change-id": randomUUID(), thread: { workspace: srv.box.id, thread: "r4-obs" }, "provider-instance": "claudeAgent", model: "claude-opus-5-6", amount: 1, "held-run": h4a });
     assert.deepEqual(staleGrant.refused, { code: "not-held", message: "The thread changed since you saw it." });
     assert.equal(desk.dispatched.filter((d) => d.threadId === "r4-obs").length, 0, "obsolete ask was never dispatched");
+    // Because the obsolete undispatched question was genuinely retired, a fresh need.ask for h4b succeeds and dispatches!
+    const freshPress = randomUUID();
+    const freshAsk = await srv.asked("need.ask", { "change-id": freshPress, thread: { workspace: srv.box.id, thread: "r4-obs" }, "provider-instance": "claudeAgent", model: "claude-opus-5-6", "held-run": h4b });
+    assert.equal(freshAsk.refused, undefined, "fresh need.ask for the new held-run must succeed once the obsolete ask was retired");
+    await until(() => desk.dispatched.some((d) => d.threadId === "r4-obs" && d.commandId === `broam:need:${freshPress}:${h4b}`));
 
     // --- r5090356501: two concurrent grants naming the same held-run while answering BOTH succeed and add up ---
     const h5 = desk.send("r5-conc");
