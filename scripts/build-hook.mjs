@@ -64,6 +64,11 @@ async function bundleInto(outDir) {
     entryPoints: [join(REPO_ROOT, "src", "hook", "cli.ts")],
     outfile: join(outDir, "cli.mjs"),
   });
+  const hookInputs = Object.keys(hookResult.metafile?.inputs ?? {});
+  const forbiddenInHook = hookInputs.filter((input) => input.includes("jsonc-parser"));
+  if (forbiddenInHook.length > 0) {
+    throw new Error(`dist/hook.mjs must not bundle jsonc-parser: ${forbiddenInHook.join(", ")}`);
+  }
   chmodSync(join(outDir, "hook.mjs"), 0o755);
   chmodSync(join(outDir, "cli.mjs"), 0o755);
   return { hookResult, cliResult };
