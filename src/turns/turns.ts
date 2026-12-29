@@ -109,8 +109,6 @@ export class Turns {
   readonly #saw = new Map<string, { readonly run: string; readonly at: Milliseconds }>();
   /** After which run Broam sent something last to go on with each thread. Whatever ran since began while its conversation was off hold, which it is since then. */
   readonly #sent = new Map<string, { readonly after: string; readonly clearSince: Milliseconds; readonly message: string }>();
-  /** The last run ID of a thread that was checked for pending Broam override messages. */
-  readonly #checkedMessage = new Map<string, string>();
   /** The run behind which Broam looked last for one that it had missed, by the thread. */
   readonly #lookedBack = new Map<string, string>();
   /** The questions that are being decided, by the conversation. */
@@ -222,9 +220,6 @@ export class Turns {
     if (found === null) return BEGIN;
     const { thread, present: run, last } = found;
     this.#meet(found, session);
-    // A Broam override message tells its grants once its run has begun: its hook asked, or T3 Code gave it a start time.
-    if (run !== null) this.#noteMessageBegun(workspace, thread.id, run.message);
-    if (last !== null && last.hasBegun) this.#noteMessageBegun(workspace, thread.id, last.message);
     // A hook that asked before its run was there can have been for one that has ended since.
     if (last !== null && store.decided(workspace, last.id) === null) this.#join(workspace, thread.id, last, session);
     const keep = (verdict: Verdict): void => this.#keep(workspace, thread.id, run, { session, askedAt }, verdict);
@@ -241,25 +236,17 @@ export class Turns {
     const { reasons, reopens } = decision;
     const told = toldOf(decision, now());
     const pause: TurnAnswer = { action: "begin", note: pauseNote(decision) };
-    /** Tells the agent the full in-force allowance whenever any grant covering this thread has not been told yet and the hook answer is still in time. */
-    const noteForOverride = (): string | undefined => {
-      if (Date.now() >= until) return undefined;
-      const untold = decision.overrides.filter(({ id }) => !store.isOverrideTold(workspace, thread.id, id));
-      if (untold.length === 0) return undefined;
-      store.markOverrideTold(workspace, thread.id, untold.map(({ id }) => id), `note:${run?.id ?? session}`);
-      return overrideNote(decision.overrides);
-    };
+    const note = decision.overrides.length === 0 ? undefined : overrideNote(decision.overrides);
+    const beginAnswer = (): TurnAnswer => (note === undefined ? BEGIN : { action: "begin", note });
     /** Lets the run begin, also in the gateway. That can refuse it until it says that its conversation is off hold, and the hook does not wait for that for ever. */
     const admit = async (why: string | null, wantNote = false): Promise<TurnAnswer> => {
       if (this.#holds.has(workspace, thread.id)) {
         const isClear = (await this.#holds.end(session)) && Date.now() < until;
         settle({ decision: "admitted", why: why ?? (isClear ? null : STILL_ON_HOLD), clearSince: isClear ? Date.now() : null });
-        const note = wantNote ? noteForOverride() : undefined;
-        return note === undefined ? BEGIN : { action: "begin", note };
+        return wantNote ? beginAnswer() : BEGIN;
       }
       if (before?.decision !== "admitted" || before.clearSince === null) keep({ decision: "admitted", why, clearSince: Date.now() });
-      const note = wantNote ? noteForOverride() : undefined;
-      return note === undefined ? BEGIN : { action: "begin", note };
+      return wantNote ? beginAnswer() : BEGIN;
     };
 
     if (before?.decision === "admitted") return admit(before.why, true);
@@ -372,34 +359,6 @@ export class Turns {
     return Math.min(began, saw?.run === id ? saw.at : Date.now());
   }
 
-  #noteMessageBegun(workspace: string, thread: string, message: string): void {
-    const carried = this.#parts.store.overrideMessage(workspace, thread, message);
-    if (carried.length === 0) return;
-    this.#parts.store.markOverrideTold(workspace, thread, carried, message);
-    this.#parts.store.dropOverrideMessage(workspace, thread, message);
-  }
-
-  /** When T3 Code shows a run with a start time while a Broam override message is pending, reads which message began the run so its grants count as told. A run that is still preparing is watched until it starts or goes away. */
-  #checkOverrideMessages(seen: ThreadSeen): void {
-    const { workspace, id, active, latest, isGone } = seen;
-    if (isGone || !this.#parts.store.hasOverrideMessages(workspace, id)) return;
-    const runId = latest !== null && latest.hasBegun ? latest.id : active !== null && latest?.id !== active ? active : null;
-    const key = keyOf(workspace, id);
-    if (runId === null || this.#checkedMessage.get(key) === runId) return;
-    this.#checkedMessage.set(key, runId);
-    const check = async (): Promise<void> => {
-      const found = await this.#parts.server(workspace)?.read(id, this.#patience());
-      if (found == null) return;
-      if (found.present !== null && found.present.hasBegun) this.#noteMessageBegun(workspace, id, found.present.message);
-      if (found.last !== null && found.last.hasBegun) this.#noteMessageBegun(workspace, id, found.last.message);
-      if (found.present !== null && found.present.id === runId && !found.present.hasBegun) this.#checkedMessage.delete(key);
-    };
-    this.#run(check().catch((error: unknown) => {
-      this.#checkedMessage.delete(key);
-      throw error;
-    }), "Broam could not check whether its override message began");
-  }
-
   #isOverrideMessage(workspace: string, thread: string, message: string, overrides: readonly ActiveOverride[]): boolean {
     return message.startsWith("broam:override:") && (this.#sent.get(keyOf(workspace, thread))?.message === message || overrides.some(({ changeId }) => idsOfOverride(changeId, thread).message === message));
   }
@@ -461,7 +420,6 @@ export class Turns {
     for (const seen of threads) {
       if (seen.active !== null) this.#takeRunning(seen, seen.active, isWhole, known);
       else if (seen.latest?.isOver) this.#takeOver(seen, seen.latest, known);
-      this.#checkOverrideMessages(seen);
       this.#follow(seen);
       this.#holdIdle(seen, known);
     }

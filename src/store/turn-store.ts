@@ -31,16 +31,6 @@ CREATE TABLE IF NOT EXISTS asking (
   workspace TEXT NOT NULL, instance TEXT NOT NULL, at INTEGER NOT NULL, unasked INTEGER NOT NULL, since INTEGER,
   PRIMARY KEY (workspace, instance)
 ) STRICT, WITHOUT ROWID;
--- Which overrides a thread's agent has already been told about, and by which message or note.
-CREATE TABLE IF NOT EXISTS override_told (
-  workspace TEXT NOT NULL, thread TEXT NOT NULL, override_id TEXT NOT NULL, via TEXT NOT NULL,
-  PRIMARY KEY (workspace, thread, override_id)
-) STRICT, WITHOUT ROWID;
--- Which override IDs a dispatched Broam message names, until its run actually begins (or the dispatch is refused).
-CREATE TABLE IF NOT EXISTS override_message (
-  workspace TEXT NOT NULL, thread TEXT NOT NULL, message TEXT NOT NULL, override_id TEXT NOT NULL,
-  PRIMARY KEY (workspace, thread, message, override_id)
-) STRICT, WITHOUT ROWID;
 `;
 
 /**
@@ -159,49 +149,6 @@ export class TurnStore {
 
   asking(workspace: string): { readonly instance: string; readonly unasked: number; readonly since: Seconds | null }[] {
     return this.#db.all("SELECT instance, unasked, since FROM asking WHERE workspace = ?", workspace) as unknown as { instance: string; unasked: number; since: Seconds | null }[];
-  }
-
-  /** Which message or note told a thread's agent about an override, or `null` when it has not been told yet. */
-  overrideToldBy(workspace: string, thread: string, overrideId: string): string | null {
-    const row = this.#db.get("SELECT via FROM override_told WHERE workspace = ? AND thread = ? AND override_id = ?", workspace, thread, overrideId);
-    return row === undefined ? null : (row["via"] as string);
-  }
-
-  /** Whether a thread's agent has already been told about an override. */
-  isOverrideTold(workspace: string, thread: string, overrideId: string): boolean {
-    return this.overrideToldBy(workspace, thread, overrideId) !== null;
-  }
-
-  /** Remembers that a thread's agent was told about these overrides, and by which message or note. */
-  markOverrideTold(workspace: string, thread: string, overrideIds: readonly string[], via: string): void {
-    this.#db.transaction(() => {
-      for (const id of overrideIds) {
-        this.#db.run("INSERT INTO override_told VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING", workspace, thread, id, via);
-        this.#db.run("DELETE FROM override_message WHERE workspace = ? AND thread = ? AND override_id = ?", workspace, thread, id);
-      }
-    });
-  }
-
-  /** Remembers which override IDs a dispatched Broam message names, until its run actually begins. */
-  keepOverrideMessage(workspace: string, thread: string, message: string, overrideIds: readonly string[]): void {
-    this.#db.transaction(() => {
-      for (const id of overrideIds) this.#db.run("INSERT INTO override_message VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING", workspace, thread, message, id);
-    });
-  }
-
-  /** The override IDs named in a dispatched Broam message that has not begun yet. */
-  overrideMessage(workspace: string, thread: string, message: string): string[] {
-    return this.#db.all("SELECT override_id FROM override_message WHERE workspace = ? AND thread = ? AND message = ?", workspace, thread, message).map(({ override_id }) => override_id as string);
-  }
-
-  /** Whether any dispatched Broam override message for this thread is still waiting for its run to begin. */
-  hasOverrideMessages(workspace: string, thread: string): boolean {
-    return this.#db.get("SELECT 1 FROM override_message WHERE workspace = ? AND thread = ? LIMIT 1", workspace, thread) !== undefined;
-  }
-
-  /** Forgets the pending override IDs of a dispatched Broam message once its run has begun or its dispatch was refused. */
-  dropOverrideMessage(workspace: string, thread: string, message: string): void {
-    this.#db.run("DELETE FROM override_message WHERE workspace = ? AND thread = ? AND message = ?", workspace, thread, message);
   }
 
   /** Forgets what was decided before a time, and the holds that were gone by then of threads of which nothing waits. */

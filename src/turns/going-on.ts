@@ -7,7 +7,7 @@ import type { Claims } from "./claims.ts";
 import type { Holds } from "./holds.ts";
 import type { Blockers } from "./turns.ts";
 import type { Milliseconds, RunRead, ThreadRead, ThreadSeen, Wait } from "./types.ts";
-import { CARRY_ON, overrideMessage, RESUME } from "./words.ts";
+import { CARRY_ON, OVERRIDE_CARRY_ON, RESUME } from "./words.ts";
 
 /** How long T3 Code can take to say how a thread stands, and to take a command. A person can go on with the thread meanwhile, and a slow T3 Code still has to get its threads continued. */
 const AT_ONCE = 2000;
@@ -31,7 +31,7 @@ export interface Waiting {
 type Server = Pick<T3Code, "isConnected" | "read" | "goOn" | "resumeQueue" | "agentOf">;
 
 export interface Parts {
-  readonly store: Pick<TurnStore, "waits" | "moveWait" | "isOverrideTold" | "keepOverrideMessage" | "dropOverrideMessage">;
+  readonly store: Pick<TurnStore, "waits" | "moveWait">;
   readonly holds: Pick<Holds, "end">;
   readonly claims: Pick<Claims, "make" | "drop">;
   readonly server: (workspace: string) => Server | undefined;
@@ -163,34 +163,29 @@ export class GoingOn {
     const isSame = agent !== null && last.conversation !== null && agent === server.agentOf(last.instance);
     if (isSame && !(await holds.end(sessionDigest(agent, last.conversation!)))) return false;
 
-    // After an override the dispatch is a message for every coding agent, because it has to tell the amount and Codex runs no hook for a continuation.
-    const untoldOf = (decision: Decision) => decision.overrides.filter(({ id }) => !store.isOverrideTold(workspace, thread, id));
-    const hasOverride = untoldOf(first.decision).length > 0;
+    // After an override the dispatch is a message for every coding agent, because Codex runs no hook for a continuation.
+    const hasOverride = first.decision.overrides.length > 0;
     const kinds = !hasOverride && last.canResume && last.limit !== null ? (["resume", "message"] as const) : (["message"] as const);
     for (const kind of kinds) {
       // T3 Code refuses a continuation when somebody has gone on with the thread, and a message comes after that run as well. So it looks again before each.
       const clearSince = Date.now();
       const look = await this.#look(after, run, server, true);
       if (look === null || look.isBlocked) return look !== null;
-      const untold = untoldOf(look.decision);
-      // An override can have arrived between the first look and this one: switch to a message so the agent hears of it.
-      if (kind === "resume" && untold.length > 0) {
+      const isOverride = look.decision.overrides.length > 0;
+      // An override can have arrived between the first look and this one: switch to a message so its hook brings the amount.
+      if (kind === "resume" && isOverride) {
         claims.drop(after);
         continue;
       }
-      const isOverride = kind === "message" && untold.length > 0;
-      const overrideIds = isOverride ? untold.map(({ id }) => id) : [];
-      const ids = isOverride ? idsOfOverride(untold.at(-1)!.changeId, thread) : idsAfter(run, kind);
-      const text = isOverride ? overrideMessage(look.decision.overrides) : kind === "resume" ? RESUME : CARRY_ON;
+      const latest = isOverride ? look.decision.overrides.reduce((best, one) => (one.at >= best.at ? one : best)) : null;
+      const ids = latest !== null ? idsOfOverride(latest.changeId, thread) : idsAfter(run, kind);
+      const text = isOverride ? OVERRIDE_CARRY_ON : kind === "resume" ? RESUME : CARRY_ON;
       if (isSame || isOverride) this.#parts.sends(after, clearSince, ids.message);
-      // Remember which grants this message names until its run actually begins; keep the record on a lost reply so an accepted message still counts once it starts.
-      if (isOverride) store.keepOverrideMessage(workspace, thread, ids.message, overrideIds);
       const { refused } = await server.goOn({ thread, ...ids, text, continues: kind === "resume" ? run : null }, this.#atOnce());
       if (refused === null) {
         store.moveWait(after, { ...after, state: "sent" });
         return true;
       }
-      if (isOverride) store.dropOverrideMessage(workspace, thread, ids.message);
       claims.drop(after);
       if (kind === "message") this.#parts.log.bad("Turns", `T3 Code does not go on with the thread ${thread}: ${refused}`);
     }
