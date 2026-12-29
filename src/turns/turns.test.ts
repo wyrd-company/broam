@@ -10,6 +10,7 @@ import { WEEK } from "../pools/types.ts";
 import { sessionDigest } from "../sources/sessions.ts";
 import type { HoldStatus } from "../sources/xolotl.ts";
 import { TurnStore } from "../store/turn-store.ts";
+import { idsOfAutoMove, idsOfMove, isAutomationRun } from "./going-on.ts";
 import { Turns, unseen } from "./turns.ts";
 import type { GoOn, Hold, RunRead, ThreadRead, ThreadSeen } from "./types.ts";
 
@@ -1368,5 +1369,28 @@ suite("a turn", () => {
     turns.remove("box");
     assert.deepEqual([turns.runningOf("box"), turns.held(), turns.claims()], [[], [], []]);
     await until(() => store.holds().length === 0);
+  });
+
+  test("identifies automation-begun runs across start message IDs, agent authorship, scheduled tasks, wakes, and continuations, and keys move IDs by press and run", () => {
+    const startRun = over("r1", { message: "start-msg-1" });
+    const wakeAfterStart = over("r2", { isWake: true });
+    const moveAfterWake = over("r3", { message: idsOfAutoMove("r2", "resume").message, continues: "r2" });
+    const personMsg = over("r4", { createdBy: "user", message: "human-msg" });
+    const wakeAfterPerson = over("r5", { isWake: true });
+    const agentMsg = over("r6", { createdBy: "agent", message: "agent-msg" });
+    const scheduledMsg = over("r7", { scheduledTaskId: "sched-1", message: "sched-msg" });
+    const runs = [startRun, wakeAfterStart, moveAfterWake, personMsg, wakeAfterPerson, agentMsg, scheduledMsg];
+    assert.equal(isAutomationRun(runs, "r1", ["start-msg-1"]), true);
+    assert.equal(isAutomationRun(runs, "r2", ["start-msg-1"]), true);
+    assert.equal(isAutomationRun(runs, "r3", ["start-msg-1"]), true);
+    assert.equal(isAutomationRun(runs, "r4", ["start-msg-1"]), false);
+    assert.equal(isAutomationRun(runs, "r5", ["start-msg-1"]), false);
+    assert.equal(isAutomationRun(runs, "r6", []), true);
+    assert.equal(isAutomationRun(runs, "r7", []), true);
+
+    assert.notEqual(idsOfMove("p1", "r1", "resume").command, idsOfMove("p1", "r2", "resume").command);
+    assert.notEqual(idsOfMove("p1", "r1", "resume").command, idsOfMove("p2", "r1", "resume").command);
+    assert.notEqual(idsOfMove("p1", "r1", "resume").command, idsOfMove("p1", "r1", "message").command);
+    assert.notEqual(idsOfAutoMove("r1", "resume").command, idsOfAutoMove("r1", "message").command);
   });
 });

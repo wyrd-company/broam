@@ -1,0 +1,178 @@
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import { setTimeout as sleep } from "node:timers/promises";
+import { suite, test } from "node:test";
+
+import { Holding } from "./holding.ts";
+import type { Agent, Desk } from "./stand-ins/desk.ts";
+import { latestExecuted } from "./stand-ins/t3code.ts";
+import { until } from "./until.ts";
+
+/** How many sequences are played. `SEQUENCES=20 node --test tests/random-moving.test.ts` plays more. */
+const SEQUENCES = Number(process.env["SEQUENCES"] ?? 4);
+const EVENTS = 40;
+const FIRST = Number(process.env["SEED"] ?? 1);
+const AGENTS = ["claude-code", "codex", "antigravity"] as const;
+const POOL_OF: Record<Agent, string> = { "claude-code": "claude/7d", codex: "codex/7d", antigravity: "antigravity/gemini-weekly" };
+const MODEL_OF: Record<Agent, { readonly instance: string; readonly model: string }> = {
+  "claude-code": { instance: "claudeAgent", model: "claude-opus-5-6" },
+  codex: { instance: "codex", model: "gpt-6.2-sol" },
+  antigravity: { instance: "antigravity", model: "gemini-3.8-flash" },
+};
+const AGENT_BY_INSTANCE: Readonly<Record<string, Agent>> = { claudeAgent: "claude-code", codex: "codex", antigravity: "antigravity" };
+
+type Random = () => number;
+function randomOf(seed: number): Random {
+  let state = seed * 2_654_435_761;
+  return () => {
+    state = (state + 0x6d2b79f5) | 0;
+    let mixed = Math.imul(state ^ (state >>> 15), 1 | state);
+    mixed = (mixed + Math.imul(mixed ^ (mixed >>> 7), 61 | mixed)) ^ mixed;
+    return ((mixed ^ (mixed >>> 14)) >>> 0) / 4_294_967_296;
+  };
+}
+
+suite("random sequences of moving held threads across providers", { concurrency: 4 }, () => {
+  for (let seed = FIRST; seed < FIRST + SEQUENCES; seed++) {
+    test(`every thread goes on once, none is stuck, and nothing runs where its budget is closed (sequence ${seed})`, Holding.with((broam, desk) => play(randomOf(seed), broam, desk)));
+  }
+});
+
+async function play(random: Random, broam: Holding, desk: Desk): Promise<void> {
+  const { serving } = broam;
+  const { box } = serving;
+  const { holds } = serving.xolotl;
+  const one = <Value>(...from: readonly Value[]): Value => from[Math.floor(random() * from.length)]!;
+
+  // Mix of person threads and automated multi-provider threads across all three coding agents.
+  const personThreads = AGENTS.map((agent) => ({ id: `p-${agent}`, agent, isAuto: false }));
+  const autoThreads = AGENTS.map((agent) => ({ id: `a-${agent}`, agent, isAuto: true }));
+  const threads = [...personThreads, ...autoThreads];
+  for (const { id, agent, isAuto } of threads) {
+    desk.open(id, agent);
+    if (isAuto) {
+      serving.broam.recordStart(box.id, id, AGENTS.map((which) => MODEL_OF[which]), [`start-${id}`]);
+    }
+  }
+
+  /** Tracks when each provider's budget was closed (as confirmed by Broam), or `null` when open. */
+  const closedAt: Record<Agent, number | null> = { "claude-code": null, codex: null, antigravity: null };
+  const wrong: string[] = [];
+  const take = box.onDispatch;
+  box.onDispatch = (sent) => {
+    if (sent.commandId.startsWith("broam:")) {
+      const targetInstance = sent.modelSelection?.instanceId ?? desk.model(sent.threadId).instance;
+      const targetAgent = AGENT_BY_INSTANCE[targetInstance];
+      if (targetAgent !== undefined && closedAt[targetAgent] !== null && Date.now() - closedAt[targetAgent]! > 150) {
+        wrong.push(`${sent.commandId} targeted ${targetAgent} ${Date.now() - closedAt[targetAgent]!} ms after ${targetAgent} closed`);
+      }
+    }
+    return take(sent);
+  };
+
+  const setPool = async (agent: Agent, open: boolean): Promise<void> => {
+    if (open) closedAt[agent] = null;
+    await broam.shareOn(POOL_OF[agent], open ? 25 : 0);
+    if (!open) closedAt[agent] = Date.now();
+  };
+
+  const isIdle = (id: string): boolean => desk.runs(id).every(({ status }) => status !== "running");
+  const isLimited = (id: string): boolean => isIdle(id) && latestExecuted(desk.runs(id))?.failure?.class === "usage_limit";
+  const lastPress = new Map<string, { readonly id: string; readonly target: Agent }>();
+
+  const slow = { list: 0, question: 0, answer: 0 };
+  const chance = randomOf(random() * 1e9);
+  const takes = (most: number): number => Math.floor(chance() * most);
+  box.listTakes = () => takes(slow.list);
+  box.readTakes = () => [takes(slow.question), takes(slow.answer)];
+  holds.takes = () => [takes(holds.delay), takes(holds.answersAfter)];
+
+  const calm = (): void => {
+    [holds.delay, holds.answersAfter, box.loses, serving.xolotl.isSilent] = [0, 0, null, false];
+    [slow.list, slow.question, slow.answer] = [0, 0, 0];
+  };
+
+  const events: Record<string, (entry: (typeof threads)[number]) => unknown> = {
+    "close one provider": () => setPool(one(...AGENTS), false),
+    "open one provider": () => setPool(one(...AGENTS), true),
+    "send a message": ({ id, isAuto }) => desk.send(id, isAuto && one(true, false) ? { messageId: `start-${id}`, requests: [one(5, 25)] } : { requests: [one(5, 25)] }),
+    "send two with a queue": ({ id, isAuto }) => [desk.send(id, isAuto ? { messageId: `start-${id}` } : {}), desk.send(id)],
+    "press thread.move": async ({ id }) => {
+      const target = one(...AGENTS);
+      const pressId = randomUUID();
+      const answer = await serving.asked("thread.move", { "change-id": pressId, thread: { workspace: box.id, thread: id }, "provider-instance": MODEL_OF[target].instance, model: MODEL_OF[target].model });
+      if (answer.result !== undefined) lastPress.set(id, { id: pressId, target });
+    },
+    "press thread.move twice (same pressId)": async ({ id }) => {
+      const prev = lastPress.get(id);
+      if (prev === undefined) return;
+      const answer = await serving.asked("thread.move", { "change-id": prev.id, thread: { workspace: box.id, thread: id }, "provider-instance": MODEL_OF[prev.target].instance, model: MODEL_OF[prev.target].model });
+      assert.ok(answer.result !== undefined, "retrying an accepted pressId must return its saved result");
+    },
+    "person presses Continue": ({ id }) => isLimited(id) && desk.resume(id),
+    "T3 Code loses answer": () => (box.loses = one("message", "answer")),
+    "connection to T3 Code drops": () => box.disconnect(),
+    "T3 Code is slow": () => (slow.question = one(50, 300, 900)),
+    "Xolotl is slow": () => (holds.delay = one(50, 300, 900)),
+    "Broam restarts": async () => {
+      await serving.halt();
+      await serving.restart();
+    },
+    "all is well": calm,
+  };
+  const weighted = [
+    ...Object.keys(events),
+    "close one provider", "open one provider", "send a message", "send two with a queue", "press thread.move", "press thread.move", "press thread.move twice (same pressId)", "all is well",
+  ];
+
+  const story: string[] = [];
+  for (let i = 0; i < EVENTS; i++) {
+    const name = one(...weighted);
+    const entry = one(...threads);
+    story.push(`${i}: ${name} (${entry.id})`);
+    await events[name]!(entry);
+    await sleep(one(0, 15, 60, 150));
+  }
+
+  // Calm everything and open all three providers; verify every thread settles, none is stuck, and none ran twice.
+  calm();
+  for (const agent of AGENTS) await setPool(agent, true);
+  await until(() => box.isFollowed);
+  await until(async () => {
+    const idle = threads.every(({ id }) => desk.runs(id).every(({ status }) => status !== "running" && status !== "queued"));
+    const clear = threads.every(({ id }) => latestExecuted(desk.runs(id))?.failure === undefined);
+    const held = (await broam.heldNames()).length === 0;
+    return idle && clear && held;
+  }, 20_000).catch((error: unknown) => {
+    const summary = threads.map(({ id }) => `${id}: ${desk.story(id).join(",")} (${desk.model(id).instance})`).join("\n");
+    assert.fail(`Did not settle: ${(error as Error).message}\n${summary}\nStory:\n${story.join("\n")}`);
+  });
+
+  // Verify no held run was continued twice by Broam (ignoring identical commandId retries!).
+  for (const { id } of threads) {
+    const distinct = [...new Map(desk.dispatched.filter(({ threadId, commandId }) => threadId === id && commandId.startsWith("broam:")).map((one) => [one.commandId, one])).values()];
+    const byTargetRun = new Map<string, string[]>();
+    for (const { commandId } of distinct) {
+      const run = /^broam:(?:resume|message|auto-move|queue):(.+?)(?::msg)?$/u.exec(commandId)?.[1] ?? /^broam:(?:move|override):[^:]+:(.+?)(?::msg)?$/u.exec(commandId)?.[1];
+      if (run === undefined) continue;
+      const list = byTargetRun.getOrInsertComputed(run, () => []);
+      list.push(commandId);
+    }
+    for (const [run, commands] of byTargetRun) {
+      // Allow a resume + message fallback pair only when the resume was refused by T3 Code.
+      const accepted = commands.filter((cmd) => desk.commands.get(cmd) === null);
+      if (accepted.length > 1) wrong.push(`${id} went on twice after ${run}: ${accepted.join(", ")}`);
+    }
+  }
+
+  // After halting Broam, TurnStore has no lingering waits or pending moves.
+  await serving.halt();
+  const turnStore = serving.turns();
+  try {
+    assert.deepEqual(turnStore.waits(), [], `lingering waits after settling:\n${story.join("\n")}`);
+    assert.deepEqual(turnStore.pendingMoves(), [], `lingering pending moves after settling:\n${story.join("\n")}`);
+  } finally {
+    turnStore.close();
+  }
+  assert.deepEqual(wrong, [], `invariant violations:\n${wrong.join("\n")}\nStory:\n${story.join("\n")}`);
+}

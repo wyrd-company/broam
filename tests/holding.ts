@@ -92,8 +92,12 @@ export class Holding {
   async open(): Promise<void> {
     await this.#share(10);
   }
+  /** Sets the budget's share on one weekly pool (or all pools when `pool` is `null`). */
+  async shareOn(pool: string | null, share: number | null): Promise<void> {
+    await this.serving.change("shares.save", { changes: [{ target: { kind: "budget", budget: "storefront" }, pool, share }] });
+  }
   async #share(share: number): Promise<void> {
-    await this.serving.change("shares.save", { changes: [{ target: { kind: "budget", budget: "storefront" }, pool: null, share }] });
+    await this.shareOn(null, share);
   }
 
   /** The threads that a person sees as held. */

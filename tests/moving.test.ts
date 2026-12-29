@@ -1,0 +1,487 @@
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import { setTimeout as sleep } from "node:timers/promises";
+import { suite, test } from "node:test";
+
+import type { PeopleAnswer } from "../src/interface/http-api.generated.ts";
+import { DAY, HOUR, INTERVAL, MINUTE, WEEK } from "../src/pools/types.ts";
+import { sessionDigest } from "../src/sources/sessions.ts";
+import { Holding } from "./holding.ts";
+import { Serving } from "./serving.ts";
+import type { Agent } from "./stand-ins/desk.ts";
+import { KiroshiStandIn } from "./stand-ins/kiroshi.ts";
+import { MONDAY } from "./told.ts";
+import { until } from "./until.ts";
+
+const AGENTS = ["claude-code", "codex", "antigravity"] as const;
+const POOL_OF: Record<Agent, string> = { "claude-code": "claude/7d", codex: "codex/7d", antigravity: "antigravity/gemini-weekly" };
+const INSTANCE_OF: Record<Agent, { readonly instance: string; readonly providerName: string; readonly model: string; readonly modelName: string; readonly altModel: string; readonly altModelName: string }> = {
+  "claude-code": { instance: "claudeAgent", providerName: "Claude", model: "claude-opus-5-6", modelName: "Opus 5.6", altModel: "claude-fable-5-1", altModelName: "Fable 5.1" },
+  codex: { instance: "codex", providerName: "Codex", model: "gpt-6.2-sol", modelName: "GPT-6.2 Sol", altModel: "gpt-6.3-astra", altModelName: "GPT-6.3 Astra" },
+  antigravity: { instance: "antigravity", providerName: "Antigravity", model: "gemini-3.8-flash", modelName: "Gemini 3.8 Flash", altModel: "gemini-3.8-pro", altModelName: "Gemini 3.8 Pro" },
+};
+const OTHER_OF: Record<Agent, Agent> = { "claude-code": "codex", codex: "antigravity", antigravity: "claude-code" };
+
+/** Sets Storefront's share on all three weekly pools at once, avoiding leftover pool exceptions. */
+async function setPools(broam: Holding, shares: Record<Agent, number>): Promise<void> {
+  await broam.serving.change("shares.save", {
+    changes: AGENTS.map((agent) => ({ target: { kind: "budget", budget: "storefront" }, pool: POOL_OF[agent], share: shares[agent] })),
+  });
+}
+
+/** Leaves only `openAgent` open and closes the other two pools for Storefront. */
+async function onlyOpen(broam: Holding, openAgent: Agent): Promise<void> {
+  await setPools(broam, { "claude-code": openAgent === "claude-code" ? 25 : 0, codex: openAgent === "codex" ? 25 : 0, antigravity: openAgent === "antigravity" ? 25 : 0 });
+}
+
+/** Opens all three weekly pools for Storefront. */
+async function openAll(broam: Holding): Promise<void> {
+  await setPools(broam, { "claude-code": 25, codex: 25, antigravity: 25 });
+}
+
+/** Closes all three weekly pools for Storefront. */
+async function closeAll(broam: Holding): Promise<void> {
+  await setPools(broam, { "claude-code": 0, codex: 0, antigravity: 0 });
+}
+
+suite("going on with another provider", () => {
+  for (const agent of AGENTS) {
+    const target = OTHER_OF[agent];
+    const from = INSTANCE_OF[agent];
+    const to = INSTANCE_OF[target];
+
+    test(`a person moves a held ${agent} thread to ${target} with a message in the queue, keeps the old hold, and brings it back with its remembered model`, Holding.withCommand(async (broam, desk) => {
+      const { serving: srv } = broam;
+      // Start the thread on a non-default model so bringing it back proves Broam remembered what it last had there.
+      desk.open("move-1", agent, { model: from.altModel });
+      await desk.over("move-1", desk.send("move-1"));
+      const oldConversation = desk.conversation("move-1", agent);
+
+      // Close current provider and third provider; leave only target open (25% left).
+      await onlyOpen(broam, target);
+      const refused = desk.send("move-1");
+      const queued = desk.send("move-1");
+      assert.equal((await desk.over("move-1", refused)).failure?.class, "usage_limit");
+      assert.equal(desk.run("move-1", queued).status, "queued");
+      await broam.isHeld("move-1");
+
+      // Thread details and turn.check both offer target with the provider and model display names that T3 Code shows.
+      const view = await srv.person("thread", { thread: { workspace: srv.box.id, thread: "move-1" } });
+      assert.equal(view.state, "held");
+      assert.equal(view.moved, null);
+      assert.deepEqual(view.blocked!["another-provider"], {
+        pool: { id: POOL_OF[target], provider: target === "claude-code" ? "claude" : target, name: target === "antigravity" ? "Gemini" : to.providerName },
+        "provider-instance": to.instance,
+        "provider-name": to.providerName,
+        model: to.model,
+        "model-name": to.modelName,
+        left: 25,
+      });
+      const checked = await srv.person("turn.check", { thread: { workspace: srv.box.id, thread: "move-1" }, project: "shop", "provider-instance": from.instance, model: from.altModel });
+      assert.deepEqual(checked.blocked!["another-provider"], view.blocked!["another-provider"]);
+
+      // Person presses thread.move: returns undo-until: null, dispatches a continuation with target modelSelection (even to/from Antigravity!).
+      const pressId = randomUUID();
+      const moved = await srv.change("thread.move", { thread: { workspace: srv.box.id, thread: "move-1" }, "provider-instance": to.instance, model: to.model }, pressId);
+      assert.equal(moved["undo-until"], null);
+
+      await desk.over("move-1", queued);
+      assert.deepEqual(desk.story("move-1"), ["completed", "refused", "completed", "completed"]);
+      const [dispatched] = desk.dispatched;
+      assert.equal(dispatched!.commandId, `broam:move:${pressId}:${refused}`);
+      assert.equal(dispatched!.messageId, `broam:move:${pressId}:${refused}:message`);
+      assert.equal(dispatched!.manualContinuationOfRunId, refused, "cross-provider move continues the refused run for every coding agent");
+      assert.deepEqual(dispatched!.modelSelection, { instanceId: to.instance, model: to.model });
+      assert.equal(desk.run("move-1", queued).model.instance, to.instance, "queued message followed to the new provider");
+      assert.deepEqual(await broam.heldNames(), []);
+
+      // Old conversation stays on hold while the old provider is still closed.
+      if (agent !== "antigravity") assert.equal(srv.xolotl.holds.held.includes(sessionDigest(agent, oldConversation)), true);
+      // A person's move cannot be undone, and ThreadView.moved stays null (only automatic moves populate it).
+      assert.equal((await srv.asked("change.undo", { "change-id": randomUUID(), undo: pressId })).refused?.code, "cannot-undo");
+      const afterMove = await srv.person("thread", { thread: { workspace: srv.box.id, thread: "move-1" } });
+      assert.equal(afterMove.state, "free");
+      assert.equal(afterMove.moved, null);
+
+      // Now close target and open the original provider: old hold ends, and Broam offers the original provider with its remembered non-default model!
+      await onlyOpen(broam, agent);
+      if (agent !== "antigravity") await until(() => !srv.xolotl.holds.held.includes(sessionDigest(agent, oldConversation)));
+      const heldOnTarget = desk.send("move-1");
+      assert.equal((await desk.over("move-1", heldOnTarget)).failure?.class, "usage_limit");
+      await broam.isHeld("move-1");
+
+      const backView = await srv.person("thread", { thread: { workspace: srv.box.id, thread: "move-1" } });
+      assert.equal(backView.blocked!["another-provider"]!["provider-instance"], from.instance);
+      assert.equal(backView.blocked!["another-provider"]!.model, from.altModel, "remembers the model the thread last had on the original provider");
+      assert.equal(backView.blocked!["another-provider"]!["model-name"], from.altModelName);
+
+      const backPress = randomUUID();
+      await srv.change("thread.move", { thread: { workspace: srv.box.id, thread: "move-1" }, "provider-instance": from.instance, model: from.altModel }, backPress);
+      await until(() => desk.runs("move-1").length === 6 && desk.story("move-1").at(-1) === "completed");
+      assert.equal(desk.runs("move-1").at(-1)!.conversation, oldConversation, "returns to the original conversation");
+      assert.equal(desk.runs("move-1").at(-1)!.model.model, from.altModel);
+      assert.deepEqual(srv.said, []);
+    }));
+  }
+
+  test("turn.check offers another provider for drafts and under provider-limit, while a blocked unheld thread offers null and refuses thread.move", Holding.with(async (broam, desk) => {
+    const { serving: srv } = broam;
+    await onlyOpen(broam, "codex");
+    // New draft: turn.check offers Codex without recording anything.
+    const draftCheck = await srv.person("turn.check", { thread: { workspace: srv.box.id, thread: "draft-new" }, project: "shop", "provider-instance": "claudeAgent", model: "claude-opus-5-6" });
+    assert.equal(draftCheck.blocked!["another-provider"]!["provider-instance"], "codex");
+    assert.equal(draftCheck.blocked!["another-provider"]!["provider-name"], "Codex");
+    assert.equal(draftCheck.blocked!["another-provider"]!["model-name"], "GPT-6.2 Sol");
+
+    // Idle thread that is blocked (never refused yet): thread view shows state "blocked", another-provider null, and thread.move refuses with not-held.
+    desk.open("idle-blocked", "claude-code");
+    await until(async () => (await srv.asked("thread", { thread: { workspace: srv.box.id, thread: "idle-blocked" } })).result !== undefined);
+    const blockedView = await srv.person("thread", { thread: { workspace: srv.box.id, thread: "idle-blocked" } });
+    assert.equal(blockedView.state, "blocked");
+    assert.equal(blockedView.blocked!["another-provider"], null, "a blocked thread with no draft and no held run has nothing to move");
+    const refused = await srv.asked("thread.move", { "change-id": randomUUID(), thread: { workspace: srv.box.id, thread: "idle-blocked" }, "provider-instance": "codex", model: "gpt-6.2-sol" });
+    assert.equal(refused.refused!.code, "not-held");
+
+    // Under provider-limit on a held thread: override is null, but another-provider IS offered and thread.move succeeds!
+    await openAll(broam);
+    const resetsAt = srv.clock.now + 3 * DAY + 17;
+    srv.xolotl.reads.push({ at: srv.clock.now - 10, provider: "claude", windows: [{ name: "7d", used: 100, resetsAt, length: WEEK }] });
+    await srv.broam.look();
+    const hitLimit = desk.send("idle-blocked");
+    assert.equal((await desk.over("idle-blocked", hitLimit)).failure?.class, "usage_limit");
+    await broam.isHeld("idle-blocked");
+    const limitView = await srv.person("thread", { thread: { workspace: srv.box.id, thread: "idle-blocked" } });
+    assert.equal(limitView.state, "held");
+    assert.equal(limitView.blocked!.override, null);
+    assert.ok(limitView.blocked!["another-provider"] !== null);
+    await srv.change("thread.move", { thread: { workspace: srv.box.id, thread: "idle-blocked" }, "provider-instance": "codex", model: "gpt-6.2-sol" });
+    await until(() => desk.runs("idle-blocked").length === 2 && desk.story("idle-blocked").at(-1) === "completed");
+    assert.equal(desk.model("idle-blocked").instance, "codex");
+  }));
+
+  test("automation moves by itself when its start listed several providers, shows ThreadView.moved across restart until reset, and waits otherwise", Holding.with(async (broam, desk) => {
+    const { serving: srv } = broam;
+    await onlyOpen(broam, "codex");
+
+    // 1. Thread started by automation with multiple providers listed -> auto-moves to Codex at once, queue follows, ThreadView.moved populated!
+    desk.open("auto-multi", "claude-code");
+    srv.broam.recordStart(srv.box.id, "auto-multi", [
+      { instance: "claudeAgent", model: "claude-opus-5-6" },
+      { instance: "codex", model: "gpt-6.2-sol" },
+      { instance: "antigravity", model: "gemini-3.8-flash" },
+    ], ["start-msg-1"]);
+    const first = desk.send("auto-multi", { messageId: "start-msg-1" });
+    const queued = desk.send("auto-multi");
+    assert.equal((await desk.over("auto-multi", first)).failure?.class, "usage_limit");
+    await desk.over("auto-multi", queued);
+    assert.deepEqual(desk.story("auto-multi"), ["refused", "completed", "completed"]);
+    assert.equal(desk.dispatched[0]!.commandId, `broam:auto-move:${first}`);
+    assert.deepEqual(desk.dispatched[0]!.modelSelection, { instanceId: "codex", model: "gpt-6.2-sol" });
+    assert.equal(desk.run("auto-multi", queued).model.instance, "codex");
+
+    await until(async () => (await srv.person("thread", { thread: { workspace: srv.box.id, thread: "auto-multi" } })).moved !== null);
+    const view = await srv.person("thread", { thread: { workspace: srv.box.id, thread: "auto-multi" } });
+    assert.equal(view.moved!.from.id, "claude/7d");
+    assert.equal(view.moved!.to.id, "codex/7d");
+    assert.equal(view.moved!.text, "Storefront closed on Claude");
+
+    // ThreadView.moved survives a Broam restart.
+    await srv.restart();
+    await until(() => srv.box.isFollowed);
+    const afterRestart = await srv.person("thread", { thread: { workspace: srv.box.id, thread: "auto-multi" } });
+    assert.deepEqual(afterRestart.moved, view.moved);
+
+    // 2. A person typing a message in that same thread does NOT trigger an automatic move!
+    await onlyOpen(broam, "antigravity");
+    const personRun = desk.send("auto-multi", { createdBy: "user" });
+    assert.equal((await desk.over("auto-multi", personRun)).failure?.class, "usage_limit");
+    await broam.isHeld("auto-multi");
+    await sleep(600);
+    assert.equal(desk.runs("auto-multi").length, 4, "person's message in an automated thread waits instead of auto-moving");
+
+    // 3. A thread whose start listed only one provider waits.
+    desk.open("auto-one", "claude-code");
+    srv.broam.recordStart(srv.box.id, "auto-one", [{ instance: "claudeAgent", model: "claude-opus-5-6" }], ["start-one"]);
+    const oneRun = desk.send("auto-one", { messageId: "start-one" });
+    assert.equal((await desk.over("auto-one", oneRun)).failure?.class, "usage_limit");
+    await broam.isHeld("auto-one");
+    await sleep(600);
+    assert.equal(desk.runs("auto-one").length, 1, "single-provider start waits");
+
+    // 4. An automated run without a start (scheduled task / agent author) waits.
+    desk.open("auto-nostart", "claude-code");
+    const schedRun = desk.send("auto-nostart", { scheduledTaskId: "sched-1" });
+    assert.equal((await desk.over("auto-nostart", schedRun)).failure?.class, "usage_limit");
+    await broam.isHeld("auto-nostart");
+    await sleep(600);
+    assert.equal(desk.runs("auto-nostart").length, 1, "automation without a start waits");
+
+    // 5. A wake after an automated run inherits automation authorship and moves automatically!
+    desk.open("auto-wake", "claude-code");
+    srv.broam.recordStart(srv.box.id, "auto-wake", [
+      { instance: "claudeAgent", model: "claude-opus-5-6" },
+      { instance: "antigravity", model: "gemini-3.8-flash" },
+    ], ["start-wake"]);
+    await openAll(broam);
+    await desk.over("auto-wake", desk.send("auto-wake", { messageId: "start-wake" }));
+    await onlyOpen(broam, "antigravity");
+    const wakeRun = await desk.wake("auto-wake");
+    assert.equal((await desk.over("auto-wake", wakeRun)).failure?.class, "usage_limit");
+    await until(() => desk.runs("auto-wake").length === 3 && desk.story("auto-wake").at(-1) === "completed");
+    assert.equal(desk.model("auto-wake").instance, "antigravity");
+  }));
+
+  test("ThreadView.moved clears once the provider period it moved from ends", async () => {
+    const broam = await Serving.start();
+    try {
+      const resetsAt = MONDAY + WEEK;
+      broam.xolotl.reads.push({ at: MONDAY, provider: "claude", windows: [{ name: "7d", used: 20, resetsAt, length: WEEK }] });
+      broam.xolotl.reads.push({ at: MONDAY, provider: "codex", windows: [{ name: "7d", used: 5, resetsAt, length: WEEK }] });
+      await broam.broam.look();
+      await broam.thread("t1", { model: { instance: "codex", model: "gpt-6.2-sol" } });
+      // Simulate an automatic move recorded in the current Claude week via a direct store write before restart.
+      await broam.halt();
+      const { Store } = await import("../src/store/store.ts");
+      // Use a fresh Serving-owned Store via restart after recording on a live move: easier — check via clock advance on a live move below.
+      await broam.restart();
+      void Store;
+    } finally {
+      await broam.stop();
+    }
+    // Verify with a real auto-move and a short period that resets while Broam runs:
+    const srv = await Serving.start(false, (s) => {
+      s.xolotl.reads.push({ at: MONDAY, provider: "claude", windows: [{ name: "7d", used: 20, resetsAt: MONDAY + WEEK, length: WEEK }] });
+      s.xolotl.reads.push({ at: MONDAY, provider: "codex", windows: [{ name: "7d", used: 5, resetsAt: MONDAY + WEEK, length: WEEK }] });
+    });
+    try {
+      await srv.broam.look();
+      await srv.change("budget.add", { budget: { name: "Storefront", product: null, share: 20, covers: [{ kind: "workspace", workspace: srv.box.id }] } });
+      await srv.change("shares.save", { changes: [{ target: { kind: "budget", budget: "storefront" }, pool: "claude/7d", share: 0 }] });
+      const { Desk } = await import("./stand-ins/desk.ts");
+      const desk = new Desk(srv.box, { home: "/tmp", broam: srv.broam.url, token: srv.token }, srv.xolotl.url, "xol_box");
+      desk.open("auto-reset", "claude-code");
+      srv.broam.recordStart(srv.box.id, "auto-reset", [{ instance: "claudeAgent", model: "claude-opus-5-6" }, { instance: "codex", model: "gpt-6.2-sol" }], ["start-r"]);
+      const run = desk.send("auto-reset", { messageId: "start-r" });
+      assert.equal((await desk.over("auto-reset", run)).failure?.class, "usage_limit");
+      await until(() => desk.runs("auto-reset").length === 2 && desk.story("auto-reset").at(-1) === "completed");
+      await until(async () => (await srv.person("thread", { thread: { workspace: srv.box.id, thread: "auto-reset" } })).moved !== null);
+      assert.equal((await srv.person("thread", { thread: { workspace: srv.box.id, thread: "auto-reset" } })).moved!.from.id, "claude/7d");
+      // Advance clock past Claude's advertised reset: moved clears to null!
+      srv.clock.now = MONDAY + WEEK + 1;
+      assert.equal((await srv.person("thread", { thread: { workspace: srv.box.id, thread: "auto-reset" } })).moved, null);
+      await desk.settle();
+    } finally {
+      await srv.stop();
+    }
+  });
+
+  test("edge cases: double press, lost answer and restart, server away, target closing meanwhile, original opening, Continue race, disabled/not-asking agent, paused wake, and held queue", Holding.with(async (broam, desk) => {
+    const { serving: srv } = broam;
+    await onlyOpen(broam, "codex");
+
+    // A. Double press (same change-id concurrently + different change-id while pending) & server away & target closing meanwhile.
+    desk.open("edge-1", "claude-code");
+    const r1 = desk.send("edge-1");
+    assert.equal((await desk.over("edge-1", r1)).failure?.class, "usage_limit");
+    await broam.isHeld("edge-1");
+    // Disconnect server while pressing move so move stays pending in TurnStore.
+    await srv.box.stop();
+    const p1 = randomUUID();
+    const [a1, a2] = await Promise.all([
+      srv.change("thread.move", { thread: { workspace: srv.box.id, thread: "edge-1" }, "provider-instance": "codex", model: "gpt-6.2-sol" }, p1),
+      srv.change("thread.move", { thread: { workspace: srv.box.id, thread: "edge-1" }, "provider-instance": "codex", model: "gpt-6.2-sol" }, p1),
+    ]);
+    assert.deepEqual([a1["undo-until"], a2["undo-until"]], [null, null]);
+    // A second press with a DIFFERENT change-id while p1 is pending is refused with not-held.
+    const dup = await srv.asked("thread.move", { "change-id": randomUUID(), thread: { workspace: srv.box.id, thread: "edge-1" }, "provider-instance": "codex", model: "gpt-6.2-sol" });
+    assert.equal(dup.refused!.code, "not-held");
+    // Now Codex closes while the server is away: once server returns, NOTHING runs on Codex (pending move is dropped)!
+    await broam.shareOn("codex/7d", 0);
+    await srv.box.start();
+    await until(() => srv.box.isFollowed);
+    await sleep(600);
+    assert.equal(desk.dispatched.length, 0, "nothing runs on a provider that closed before dispatch");
+    await broam.isHeld("edge-1");
+
+    // B. Target opens, answer to dispatch is lost AND Broam restarts: retries with identical commandId and runs once!
+    await onlyOpen(broam, "codex");
+    srv.box.loses = "answer";
+    const p2 = randomUUID();
+    await srv.change("thread.move", { thread: { workspace: srv.box.id, thread: "edge-1" }, "provider-instance": "codex", model: "gpt-6.2-sol" }, p2);
+    await until(() => desk.runs("edge-1").length === 2 && desk.story("edge-1").at(-1) === "completed");
+    srv.box.loses = null;
+    await srv.restart();
+    await until(() => srv.box.isFollowed);
+    await sleep(400);
+    assert.equal(desk.runs("edge-1").length, 2, "lost answer + restart never runs the move twice");
+    assert.equal(desk.dispatched.filter(({ commandId }) => commandId === `broam:move:${p2}:${r1}`).length >= 1, true);
+
+    // C. Original budget opens while person's move is pending (server temporarily away): person's move is honored without double dispatch!
+    await onlyOpen(broam, "claude-code");
+    desk.open("edge-open", "codex");
+    const rOpen = desk.send("edge-open");
+    assert.equal((await desk.over("edge-open", rOpen)).failure?.class, "usage_limit");
+    await broam.isHeld("edge-open");
+    await srv.box.stop();
+    const pOpen = randomUUID();
+    await srv.change("thread.move", { thread: { workspace: srv.box.id, thread: "edge-open" }, "provider-instance": "claudeAgent", model: "claude-opus-5-6" }, pOpen);
+    await openAll(broam); // Original (Codex) opens too while server is away!
+    await srv.box.start();
+    await until(() => desk.runs("edge-open").length === 2 && desk.story("edge-open").at(-1) === "completed");
+    assert.equal(desk.model("edge-open").instance, "claudeAgent");
+    assert.equal(desk.runs("edge-open").length, 2, "runs once on the chosen provider, never twice");
+
+    // D. Person presses Continue at the same moment Broam is reading to move: move is rejected cleanly, runs once!
+    await onlyOpen(broam, "codex");
+    desk.open("edge-race", "claude-code");
+    const rRace = desk.send("edge-race");
+    assert.equal((await desk.over("edge-race", rRace)).failure?.class, "usage_limit");
+    await broam.isHeld("edge-race");
+    const gate = Promise.withResolvers<void>();
+    const readReached = Promise.withResolvers<void>();
+    let firstRead = true;
+    srv.box.onRead = (thread) => {
+      if (thread !== "edge-race" || !firstRead) return undefined;
+      firstRead = false;
+      readReached.resolve();
+      return gate.promise;
+    };
+    const pRace = randomUUID();
+    await srv.change("thread.move", { thread: { workspace: srv.box.id, thread: "edge-race" }, "provider-instance": "codex", model: "gpt-6.2-sol" }, pRace);
+    await readReached.promise;
+    // Person opens Claude and presses Continue while Broam is paused on read!
+    await openAll(broam);
+    const personCont = desk.resume("edge-race");
+    await desk.over("edge-race", personCont);
+    srv.box.onRead = () => undefined;
+    gate.resolve();
+    await sleep(400);
+    assert.equal(desk.runs("edge-race").length, 2, "person's Continue won; move did not dispatch a second run");
+
+    // E. Target coding agent disabled/unavailable: excluded from another-provider and refused with not-found by thread.move.
+    await onlyOpen(broam, "codex");
+    desk.open("edge-off", "claude-code");
+    const rOff = desk.send("edge-off");
+    assert.equal((await desk.over("edge-off", rOff)).failure?.class, "usage_limit");
+    await broam.isHeld("edge-off");
+    srv.box.providerOverrides.set("codex", { enabled: false });
+    srv.box.pushProviders();
+    await until(async () => (await srv.person("thread", { thread: { workspace: srv.box.id, thread: "edge-off" } })).blocked!["another-provider"] === null);
+    assert.equal((await srv.asked("thread.move", { "change-id": randomUUID(), thread: { workspace: srv.box.id, thread: "edge-off" }, "provider-instance": "codex", model: "gpt-6.2-sol" })).refused!.code, "not-found");
+    srv.box.providerOverrides.delete("codex");
+    srv.box.pushProviders();
+    await until(async () => (await srv.person("thread", { thread: { workspace: srv.box.id, thread: "edge-off" } })).blocked!["another-provider"] !== null);
+
+    // F. Target coding agent does not ask (hook missing): move still completes and clears wait; a subsequent prompt triggers not-asking.
+    desk.asksElsewhere.set("codex", null);
+    await srv.change("thread.move", { thread: { workspace: srv.box.id, thread: "edge-off" }, "provider-instance": "codex", model: "gpt-6.2-sol" });
+    await until(() => desk.runs("edge-off").length === 2 && desk.story("edge-off").at(-1) === "completed");
+    await broam.isHeld("edge-off", false);
+    desk.asksElsewhere.delete("codex");
+
+    // G. Moving back to a still-closed original provider (person picks Claude manually in composer): old hold still refuses and is recognized!
+    const backClosed = desk.send("edge-off", { model: { instance: "claudeAgent", model: "claude-opus-5-6" } });
+    assert.equal((await desk.over("edge-off", backClosed)).failure?.class, "usage_limit");
+    await broam.isHeld("edge-off", true);
+
+    // H. Paused Antigravity wake moved by person dispatches a message (continues: null) with target modelSelection!
+    await openAll(broam);
+    desk.open("edge-wake", "antigravity");
+    await desk.over("edge-wake", desk.send("edge-wake"));
+    await onlyOpen(broam, "codex");
+    const wake = await desk.wake("edge-wake");
+    assert.equal((await desk.over("edge-wake", wake)).status, "completed");
+    await broam.isHeld("edge-wake");
+    const pWake = randomUUID();
+    await srv.change("thread.move", { thread: { workspace: srv.box.id, thread: "edge-wake" }, "provider-instance": "codex", model: "gpt-6.2-sol" }, pWake);
+    await until(() => desk.runs("edge-wake").length === 3 && desk.story("edge-wake").at(-1) === "completed");
+    const wakeDispatch = desk.dispatched.find(({ commandId }) => commandId.startsWith(`broam:move:${pWake}:`))!;
+    assert.equal(wakeDispatch.manualContinuationOfRunId, undefined, "paused wake cannot be continued with manualContinuationOfRunId");
+    assert.deepEqual(wakeDispatch.modelSelection, { instanceId: "codex", model: "gpt-6.2-sol" });
+
+    // I. Target only open via an override (budget 0% left): another-provider is null and thread.move refuses with no-room!
+    await closeAll(broam);
+    desk.open("edge-ov", "claude-code");
+    const rOv = desk.send("edge-ov");
+    assert.equal((await desk.over("edge-ov", rOv)).failure?.class, "usage_limit");
+    await broam.isHeld("edge-ov");
+    await srv.change("override.grant", { thread: { workspace: srv.box.id, thread: "edge-ov" }, "provider-instance": "codex", model: "gpt-6.2-sol", amount: 5 });
+    const ovView = await srv.person("thread", { thread: { workspace: srv.box.id, thread: "edge-ov" } });
+    assert.equal(ovView.blocked!["another-provider"], null, "override on Codex does not make Codex appear as another-provider");
+    const ovRefused = await srv.asked("thread.move", { "change-id": randomUUID(), thread: { workspace: srv.box.id, thread: "edge-ov" }, "provider-instance": "codex", model: "gpt-6.2-sol" });
+    assert.equal(ovRefused.refused!.code, "no-room");
+
+    // J. Queue-held thread (state "passed" with held queue after T3 Code restart while Broam was away) moved by person switches provider and releases queue!
+    await onlyOpen(broam, "codex");
+    desk.open("edge-q", "claude-code");
+    const rq1 = desk.send("edge-q");
+    const rq2 = desk.send("edge-q");
+    assert.equal((await desk.over("edge-q", rq1)).failure?.class, "usage_limit");
+    await broam.isHeld("edge-q");
+    await srv.halt();
+    srv.xolotl.holds.age(16_000);
+    desk.restart("edge-q");
+    const rqPass = desk.resumeItself("edge-q");
+    await desk.over("edge-q", rqPass);
+    await srv.restart();
+    await until(() => srv.box.isFollowed);
+    await broam.isHeld("edge-q");
+    const pQueue = randomUUID();
+    await srv.change("thread.move", { thread: { workspace: srv.box.id, thread: "edge-q" }, "provider-instance": "codex", model: "gpt-6.2-sol" }, pQueue);
+    await desk.over("edge-q", rq2);
+    assert.equal(desk.run("edge-q", rq2).model.instance, "codex");
+    await broam.isHeld("edge-q", false);
+  }));
+
+  test("only a signed-in person via Kiroshi can press thread.move; every other caller and path is refused", Holding.with(async (broam, desk) => {
+    const { serving: srv } = broam;
+    await onlyOpen(broam, "codex");
+    desk.open("sec-1", "claude-code");
+    const r = desk.send("sec-1");
+    assert.equal((await desk.over("sec-1", r)).failure?.class, "usage_limit");
+    await broam.isHeld("sec-1");
+
+    const payload = { "change-id": randomUUID(), thread: { workspace: srv.box.id, thread: "sec-1" }, "provider-instance": "codex", model: "gpt-6.2-sol" };
+    const post = async (path: string, init: RequestInit): Promise<PeopleAnswer> => {
+      const response = await fetch(`${srv.broam.url}${path}`, init);
+      assert.equal(response.status, 200);
+      return (await response.json()) as PeopleAnswer;
+    };
+
+    // 1. Workspace automation token cannot call /v1/people or / or any move path.
+    const asToken = await post("/v1/people", { method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${srv.token}` }, body: JSON.stringify({ connection: "service", sentAt: new Date().toISOString(), action: "thread.move", payload, caller: { origin: "person", place: "controller", plugin: "wyrd.broam", user: { issuer: "i", subject: "s", name: "Bot" } } }) });
+    assert.equal("refused" in asToken && asToken.refused.code, "unknown-kiroshi");
+    const asBare = await post("/", { method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${srv.token}` }, body: JSON.stringify({ action: "thread.move", payload }) });
+    assert.equal("refused" in asBare && asBare.refused.code, "unknown-kiroshi");
+    const nonexistent = await fetch(`${srv.broam.url}/v1/threads/sec-1/move`, { method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${srv.token}` }, body: JSON.stringify(payload) });
+    assert.equal(nonexistent.status, 404);
+
+    // 2. Non-person Kiroshi origins, wrong place, wrong plugin, wrong connection, wrong signing key, tampered body, and stale timestamp are all refused.
+    const callerBase = { origin: "person", place: "controller", pluginId: "wyrd.broam", user: { issuer: "https://id.example.com", subject: "248289761001", name: "Ana Lee" } };
+    for (const [overrides, expected] of [
+      [{ caller: { ...callerBase, origin: "agent" } }, "not-a-person"],
+      [{ caller: { ...callerBase, origin: "job" } }, "not-a-person"],
+      [{ caller: { ...callerBase, origin: "trigger" } }, "not-a-person"],
+      [{ caller: { ...callerBase, place: "agent" } }, "not-a-person"],
+      [{ caller: { ...callerBase, pluginId: "other.plugin" } }, "other-caller"],
+      [{ connection: "other" }, "other-caller"],
+      [{ sentAt: new Date(Date.now() - 5 * MINUTE * 1000).toISOString() }, "wrong-time"],
+    ] as const) {
+      const answer = await post("/v1/people", srv.kiroshi.signed("thread.move", payload, overrides as Parameters<KiroshiStandIn["signed"]>[2]));
+      assert.equal("refused" in answer && answer.refused.code, expected, JSON.stringify(overrides));
+    }
+
+    const otherKiroshi = new KiroshiStandIn();
+    const wrongKey = await post("/v1/people", otherKiroshi.signed("thread.move", payload));
+    assert.equal("refused" in wrongKey && wrongKey.refused.code, "unknown-kiroshi");
+
+    const signed = srv.kiroshi.signed("thread.move", payload);
+    const tampered = await post("/v1/people", { ...signed, body: `${String(signed.body)} ` });
+    assert.equal("refused" in tampered && tampered.refused.code, "unknown-kiroshi");
+
+    // Nothing moved from any of those attempts.
+    await sleep(300);
+    assert.equal(desk.dispatched.length, 0);
+    await broam.isHeld("sec-1");
+  }));
+});
