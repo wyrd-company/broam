@@ -89,9 +89,10 @@ export class Holds {
   }
 
   /** Changes what a conversation on hold is told. It goes out with the next set. */
-  tell(session: string, { reason, reopensAt }: Told): void {
+  tell(session: string, { reason, reopensAt }: Told, pool?: Hold["pool"]): void {
     const hold = this.#holds.get(session);
-    if (hold?.isUp && (hold.reason !== reason || hold.reopensAt !== reopensAt)) this.#keep({ ...hold, reason, reopensAt });
+    const nextPool = pool ?? hold?.pool;
+    if (hold?.isUp && (hold.reason !== reason || hold.reopensAt !== reopensAt || hold.pool !== nextPool)) this.#keep({ ...hold, reason, reopensAt, pool: nextPool! });
   }
 
   /** Ends a conversation's hold, and says whether the gateway lets it go on by now. */

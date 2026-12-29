@@ -7,7 +7,7 @@ import { Holds } from "./holds.ts";
 import type { Hold } from "./types.ts";
 
 const NOW = Date.UTC(2027, 2, 5, 16);
-const asking = (session: string, rest: Partial<Hold> = {}): Omit<Hold, "id" | "askedAt" | "isUp"> => ({ workspace: "env-1", thread: `thread of ${session}`, agent: "claude-code", session, clients: ["agents/box"], model: null, reason: "Checkout has used its 40% of Claude's week", reopensAt: NOW / 1000 + 3600, quietSince: null, waitsUntil: Date.now() + 2000, ...rest });
+const asking = (session: string, rest: Partial<Hold> = {}): Omit<Hold, "id" | "askedAt" | "isUp"> => ({ workspace: "env-1", thread: `thread of ${session}`, agent: "claude-code", session, clients: ["agents/box"], model: null, pool: "claude/7d", reason: "Checkout has used its 40% of Claude's week", reopensAt: NOW / 1000 + 3600, quietSince: null, waitsUntil: Date.now() + 2000, ...rest });
 
 suite("the conversations on hold", () => {
   let store: TurnStore;

@@ -11,7 +11,7 @@ test("a conversation is held under whichever of its workspace's keys it has, and
   for (const name of ["a", "b"]) gateway.keys.set(`xol_${name}`, `agents/${name}`);
   const xolotl = new Xolotl(gateway.url, async () => gateway.key);
   const ask = (key: string, takes = 0): Promise<Response> => fetch(`${gateway.url}/claude/v1/messages`, { method: "POST", headers: { authorization: `Bearer ${key}`, "x-claude-code-session-id": "c", "x-takes": String(takes) } });
-  const hold = (id: string, quietSince: number): Hold => ({ id, workspace: "box", thread: "one", agent: "claude-code", session: sessionDigest("claude-code", "c"), clients: ["agents/a", "agents/b"], model: null, reason: "Checkout has used its 40% of Claude's week", reopensAt: 4_000_000_000, quietSince, waitsUntil: null, askedAt: 0, isUp: false });
+  const hold = (id: string, quietSince: number): Hold => ({ id, workspace: "box", thread: "one", agent: "claude-code", session: sessionDigest("claude-code", "c"), clients: ["agents/a", "agents/b"], model: null, pool: "claude/7d", reason: "Checkout has used its 40% of Claude's week", reopensAt: 4_000_000_000, quietSince, waitsUntil: null, askedAt: 0, isUp: false });
   try {
     const turn = ask("xol_b", 200);
     while (gateway.holds.asked.length === 0) await new Promise((resolve) => setTimeout(resolve, 5));

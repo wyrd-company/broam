@@ -131,6 +131,8 @@ export interface Claim {
 /** Why a thread waits, since when and until when. */
 export interface Waits {
   readonly since: Seconds;
+  /** The pool on which it was held, kept also when nothing blocks it right now. */
+  readonly pool: PoolId;
   readonly reasons: readonly Blocker[];
   readonly reopens: Reopening | null;
   /** The model that it is set to, which says what it is expected to use. */
@@ -162,6 +164,8 @@ export interface Hold {
   readonly clients: readonly string[];
   /** By which model it is decided whether it is blocked. */
   readonly model: string | null;
+  /** The pool on which it was held. */
+  readonly pool: PoolId;
   readonly reason: string;
   readonly reopensAt: Seconds;
   /** Since when Broam believes that the conversation is quiet. A request that ended later has begun a turn. */

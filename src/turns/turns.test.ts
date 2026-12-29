@@ -435,7 +435,7 @@ suite("a turn", () => {
   const held = async (...ids: readonly (readonly [string, string])[]): Promise<void> => {
     for (const [id, workspace] of ids) {
       has(id, null, over(`${id}-1`, { limit: LIMIT }), workspace);
-      store.decide({ workspace, thread: id, run: `${id}-1`, decision: "refused", at: 0, why: null, clearSince: null }, { workspace, thread: id, run: `${id}-1`, began: 0, state: "waiting", since: since++, reasons: [], reopens: null, model: null });
+      store.decide({ workspace, thread: id, run: `${id}-1`, decision: "refused", at: 0, why: null, clearSince: null }, { workspace, thread: id, run: `${id}-1`, began: 0, state: "waiting", since: since++, pool: "claude/7d", reasons: [], reopens: null, model: null });
       turns.heard(workspace, [seen(id)]);
     }
     [isBlocked, reads.length] = [false, 0];
@@ -743,7 +743,7 @@ suite("a turn", () => {
     await until(() => store.holds().some(({ state }) => state === "up"));
     // By its clock, whatever begins in the next moment began while the hold still stood.
     await sleep(300);
-    store.decide({ workspace: "box", thread: "one", run: "1", decision: "refused", at: 0, why: null, clearSince: null }, { workspace: "box", thread: "one", run: "1", began: 0, state: "waiting", since: 0, reasons: [], reopens: null, model: null });
+    store.decide({ workspace: "box", thread: "one", run: "1", decision: "refused", at: 0, why: null, clearSince: null }, { workspace: "box", thread: "one", run: "1", began: 0, state: "waiting", since: 0, pool: "codex/7d", reasons: [], reopens: null, model: null });
     has("one", null, over("1", { ...at(), limit: LIMIT }));
     turns.heard("box", [seen("one")]);
     isBlocked = false;
