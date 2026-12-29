@@ -16,20 +16,23 @@ import { trust } from "./configuration/authorities.ts";
 import { ConfigurationError } from "./configuration/configuration.ts";
 import { readSecret, SecretError } from "./configuration/secrets.ts";
 import type { Configuration } from "./configuration/service.ts";
-import { blockersOf, isCurrentStanding } from "./decisions/blockers.ts";
-import { gateOf } from "./decisions/decisions.ts";
+import { blockersOf, isCurrentStanding, otherProviderOf, roomOnOf, type BlockersFacts } from "./decisions/blockers.ts";
+import { budgetName, gateOf } from "./decisions/decisions.ts";
 import { asTimePasses } from "./decisions/standing.ts";
 import type { Secret } from "./interface/configuration.generated.ts";
-import type { PeopleAnswer } from "./interface/http-api.generated.ts";
+import type { PeopleAnswer, ThreadMovePayload } from "./interface/http-api.generated.ts";
 import { consoleLog, onChange, type Log } from "./log.ts";
 import { kindOf, nameOf, providerName, windowNameOf } from "./pools/limits.ts";
 import { poolId, type Seconds } from "./pools/types.ts";
+import { NEARLY } from "./budgets/payments.ts";
 import { providerOf } from "./sources/sessions.ts";
 import { Xolotl, XolotlError, type AccountNow } from "./sources/xolotl.ts";
 import { OtherVersionError } from "./store/database.ts";
 import { Store, type LabelPart } from "./store/store.ts";
 import { TurnStore } from "./store/turn-store.ts";
+import type { AutoMoved } from "./turns/going-on.ts";
 import { Turns, unseen, type Blockers } from "./turns/turns.ts";
+import type { Model } from "./turns/types.ts";
 import { VERSION } from "./version.ts";
 import { Workspaces, type Writer } from "./workspaces/workspaces.ts";
 
@@ -86,9 +89,9 @@ export class Service {
     };
     /** The workspaces that budgets hold, once there is a limit. */
     const heldToBudgets = (): Set<string> => new Set(background.stands.isLimited ? store.workspaces().flatMap(({ id, held }) => (held ? [id] : [])) : []);
-    const blockers = (): Blockers => {
+    const facts = (): BlockersFacts => {
       const stands = standing();
-      const facts = {
+      return {
         standing: stands,
         covers: stands.covers,
         now: now(),
@@ -97,7 +100,50 @@ export class Service {
         said: (workspace: string, id: string, part: LabelPart) => store.saidOf(workspace, id, part),
         corrections: configuration.pools,
       };
-      return (workspace, thread, agent, model) => blockersOf(facts, { workspace, thread, provider: agent === null ? null : providerOf(agent), model });
+    };
+    const blockers = (): Blockers => {
+      const current = facts();
+      return (workspace, thread, agent, model) => blockersOf(current, { workspace, thread, provider: agent === null ? null : providerOf(agent), model });
+    };
+    const room = () => {
+      const current = facts();
+      return (workspace: string, thread: string, provider: "claude" | "codex" | "antigravity", model: string) => roomOnOf(current, { workspace, thread, provider, model }, NEARLY);
+    };
+    const autoTarget = () => {
+      const current = facts();
+      return (workspace: string, thread: string, currentProvider: "claude" | "codex" | "antigravity" | null, candidates: readonly { readonly provider: "claude" | "codex" | "antigravity"; readonly instance: string; readonly model: string }[]) =>
+        otherProviderOf(current, { workspace, thread, provider: currentProvider }, candidates, NEARLY);
+    };
+    const onAutoMoved = ({ workspace, thread, heldRun, fromPoolId, toPool, toInstance, toModel, reasons, budget, at }: AutoMoved): void => {
+      const stands = standing();
+      const fromPool = fromPoolId === null ? undefined : stands.pools.get(fromPoolId);
+      const first = reasons[0];
+      const where = fromPool === undefined ? (first?.pool ?? "") : nameOf(fromPool.limit);
+      const text = first === undefined
+        ? `Moved to ${nameOf(toPool.limit)}`
+        : first.kind === "budget" && budget !== null
+          ? `${budgetName(stands.division, budget)} closed on ${where}`
+          : first.kind === "type-cap"
+            ? `${first.text.split(" has ")[0]} closed on ${where}`
+            : first.text;
+      void background.ask("recordMove", {
+        workspace,
+        thread,
+        kind: "auto",
+        changeId: null,
+        heldRun,
+        from: {
+          provider: fromPool?.limit.provider ?? (first?.pool.split("/")[0] as "claude" | "codex" | "antigravity" | undefined) ?? toPool.limit.provider,
+          account: fromPool?.limit.account ?? "",
+          window: fromPool?.limit.window ?? "",
+          periodStart: fromPool?.beganAt ?? null,
+          until: fromPool?.resetsAt ?? null,
+        },
+        to: { provider: toPool.limit.provider, account: toPool.limit.account, window: toPool.limit.window, instance: toInstance, model: toModel },
+        at,
+        text,
+        by: null,
+      }).catch(failed);
     };
     this.#turns = new Turns({
       store: turnStore,
@@ -109,6 +155,9 @@ export class Service {
       isCurrent: () => isCurrentStanding(background.stands, now()),
       through: () => background.stands.through,
       blockers,
+      room,
+      autoTarget,
+      onAutoMoved,
       log,
       now,
     });
@@ -138,6 +187,16 @@ export class Service {
       act: async (action, payload, call, address) => {
         const answer = (await background.ask("act", action, payload, call, address, this.#front())) as PeopleAnswer;
         if ("result" in answer && (action === "workspace.hold" || action === "workspace.remove" || action === "change.undo")) await this.#syncWorkspaces();
+        if (action === "thread.move" && "result" in answer) {
+          const { "change-id": pressId } = payload as ThreadMovePayload;
+          const recorded = store.moveByChange(pressId);
+          if (recorded !== null) {
+            const wait = turnStore.wait(recorded.workspace, recorded.thread);
+            if (wait?.run === recorded.heldRun && wait.state !== "sent") {
+              this.#turns.requestMove({ workspace: recorded.workspace, thread: recorded.thread, run: recorded.heldRun, kind: "person", pressId, instance: recorded.to.instance, model: recorded.to.model, at: recorded.at });
+            }
+          }
+        }
         return answer;
       },
     });
@@ -233,12 +292,18 @@ export class Service {
     await this.#background.ask("refresh", this.#front());
   }
 
+  /** Records the models and message IDs that an admitted start allows for a thread, so held automated runs move between listed providers. */
+  recordStart(workspace: string, thread: string, models: readonly Model[], messageIds: readonly string[] = []): void {
+    this.#turns.recordStart(workspace, thread, models, messageIds);
+  }
+
   /** What is known here, for what is worked out in the background. */
   #front(): Front {
     return {
-      workspaces: this.#workspaces.all().map((one) => ({ ...one, instances: this.#turns.instancesOf(one.id), drivers: this.#workspaces.server(one.id)?.drivers ?? {} })),
+      workspaces: this.#workspaces.all().map((one) => ({ ...one, instances: this.#turns.instancesOf(one.id), drivers: this.#workspaces.server(one.id)?.drivers ?? {}, catalog: this.#workspaces.server(one.id)?.instances ?? [] })),
       held: this.#turns.held(),
       running: this.#turns.running(),
+      pendingMoves: this.#turns.pendingMoves(),
       going: this.#turns.going(),
     };
   }

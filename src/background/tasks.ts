@@ -12,7 +12,7 @@ import { Pools, type Measured } from "../pools/pools.ts";
 import type { Seconds } from "../pools/types.ts";
 import type { AccountsThere } from "../sources/t3code.ts";
 import { Xolotl, type AccountNow } from "../sources/xolotl.ts";
-import { Store, type Joining, type Project, type Thread } from "../store/store.ts";
+import { Store, type Joining, type Project, type StoredMove, type Thread } from "../store/store.ts";
 import { purposesOf, settleRemovals } from "../workspaces/whose.ts";
 
 /** What the thread in the background is started with. */
@@ -122,7 +122,12 @@ export class Tasks {
     this.#store.saveSessions(workspace, thread, run, sessions, this.now);
   }
 
-  /** Keeps whose a conversation is, as its hook showed. `thread` is one that nothing has shown before. */
+  /** Records an automatic move of a held automated thread so `thread` details show it for the rest of the period. */
+  recordMove(move: Omit<StoredMove, "number">): void {
+    this.#store.addMove(move);
+  }
+
+  /** Keeps whose a conversation is, as its hook says. `thread` is one that nothing has shown before. */
   meet(workspace: string, id: string, session: string, thread: Thread | null): void {
     if (thread !== null && this.#store.thread(workspace, id) === undefined) this.saveThreads([thread]);
     this.#store.saveSession(workspace, session, id, this.now);

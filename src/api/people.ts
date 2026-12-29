@@ -2,14 +2,16 @@ import { randomUUID } from "node:crypto";
 
 import { withEditedBudget, withLending, withNewBudget, withoutOne, withoutWorkspace, withShares, Refused, type Budgets, type Changed, type There } from "../budgets/budgets.ts";
 import { boundsOf, budgetFor, inOrder, UNASSIGNED } from "../budgets/division.ts";
-import { isUsedUp } from "../budgets/payments.ts";
+import { isUsedUp, NEARLY } from "../budgets/payments.ts";
 import type { Changes } from "../changes/changes.ts";
+import { roomOnOf } from "../decisions/blockers.ts";
 import { budgetName, capGateOf, drawnOn, gateOf } from "../decisions/decisions.ts";
 import type { Going, Standing, Standings } from "../decisions/standing.ts";
-import type { BudgetAdded, BudgetId, BudgetRemoved, Changed as Made, Effect, GateChange, Label, NewBudget, OverrideGrantPayload, OverrideGranted, OverrideWithdrawPayload, SignedCall, ThreadLabelPayload, ThreadList } from "../interface/http-api.generated.ts";
+import type { BudgetAdded, BudgetId, BudgetRemoved, Changed as Made, Effect, GateChange, Label, NewBudget, OverrideGrantPayload, OverrideGranted, OverrideWithdrawPayload, SignedCall, ThreadLabelPayload, ThreadList, ThreadMovePayload } from "../interface/http-api.generated.ts";
 import { sourceKey, type Labels } from "../labels/labels.ts";
 import { nameOf } from "../pools/limits.ts";
 import { WORKSPACE_HELD, WORKSPACE_REMOVED, type Person, type Store } from "../store/store.ts";
+import type { PendingMove } from "../store/turn-store.ts";
 import type { HeldThread } from "../turns/turns.ts";
 import { divisionView, type Drawn } from "./division.ts";
 import { overrideView, presentOverrides, providerForInstance, threadView, turnCheckView } from "./overrides.ts";
@@ -33,6 +35,8 @@ export interface Front {
   readonly held: readonly HeldThread[];
   /** The threads that have a run in progress. */
   readonly running: readonly { readonly workspace: string; readonly thread: string }[];
+  /** Moves waiting to be sent to T3 Code. */
+  readonly pendingMoves?: readonly PendingMove[];
   /** What loans depend on. */
   readonly going: Going;
 }
@@ -139,6 +143,7 @@ export function peopleActions({ store, budgets, labels, changes, standings, draw
         settings.set(WORKSPACE_HELD(workspace), null);
         return { settings };
       }),
+    "thread.move": (payload, call) => make<Made>(payload["change-id"], "thread.move", call, () => moveThread(payload, by(call))),
     "change.undo": ({ "change-id": id, undo }, call) => {
       const answer = changes.undo(id, undo, by(call));
       standings.refresh();
@@ -179,6 +184,42 @@ export function peopleActions({ store, budgets, labels, changes, standings, draw
     const byKey = new Map(known === undefined ? [] : [[`${stored.workspace}\n${stored.thread}`, known]]);
     if (overrideView(stored, standing, labels, byKey, (limit) => store.paidBack(limit), store.removals()).state !== "open") throw new Refused("not-found", "This override is no longer open.");
     store.withdrawOverride(id, drawn().now);
+    return {};
+  }
+
+  function moveThread({ "change-id": changeId, thread: { workspace, thread }, "provider-instance": instance, model }: ThreadMovePayload, person: Person): Record<string, never> {
+    if (!store.workspaces().some(({ id }) => id === workspace)) throw new Refused("not-found", "This environment has not joined Broam.");
+    const known = store.thread(workspace, thread);
+    if (known === undefined) throw new Refused("not-found", "Broam does not know this thread yet.");
+    const held = front().held.find(({ after }) => after.workspace === workspace && after.thread === thread);
+    if (held === undefined) throw new Refused("not-held", "There is no held run to go on with.");
+    const pending = (front().pendingMoves ?? []).find((one) => one.workspace === workspace && one.thread === thread && one.kind === "person" && one.run === held.after.run);
+    if (pending !== undefined && pending.pressId !== changeId) throw new Refused("not-held", "This thread is already moving to another provider.");
+
+    const workspaceInfo = front().workspaces.find(({ id }) => id === workspace);
+    const info = (workspaceInfo?.catalog ?? []).find((one) => one.instance === instance && one.isAvailable);
+    if (info === undefined) throw new Refused("not-found", "This provider is not available in this environment.");
+    if (info.models.length > 0 && !info.models.some(({ slug }) => slug === model)) throw new Refused("not-found", "This model is not available on that provider.");
+
+    const { standing, covers, corrections, now: at } = now();
+    const heldWorkspaces = new Set(front().workspaces.filter((one) => one.held).map(({ id }) => id));
+    const room = roomOnOf({ standing, covers, now: at, held: heldWorkspaces, place: (ws, id) => store.thread(ws, id), said: (ws, id, part) => store.saidOf(ws, id, part), corrections }, { workspace, thread, provider: info.provider, model }, NEARLY);
+    if (room === null) throw new Refused("no-room", "Something blocks the thread on the other provider too, by now.");
+
+    const fromPool = standing.pools.get(held.after.reasons[0]?.pool ?? "");
+    const fromProvider = fromPool?.limit.provider ?? providerForInstance(workspaceInfo, known.model?.instance ?? "") ?? info.provider;
+    store.addMove({
+      workspace,
+      thread,
+      kind: "person",
+      changeId,
+      heldRun: held.after.run,
+      from: { provider: fromProvider, account: fromPool?.limit.account ?? "", window: fromPool?.limit.window ?? "", periodStart: fromPool?.beganAt ?? null, until: fromPool?.resetsAt ?? null },
+      to: { provider: room.pool.limit.provider, account: room.pool.limit.account, window: room.pool.limit.window, instance, model },
+      at,
+      text: `Moved to ${nameOf(room.pool.limit)}`,
+      by: person,
+    });
     return {};
   }
 

@@ -1148,6 +1148,12 @@ export class Store {
     return this.#all("SELECT * FROM thread_move WHERE workspace = ? AND thread = ? ORDER BY number DESC", workspace, thread).map(moveOf);
   }
 
+  /** One move by its person press ID, or `null`. */
+  moveByChange(changeId: string): StoredMove | null {
+    const row = this.#get("SELECT * FROM thread_move WHERE change_id = ?", changeId);
+    return row === undefined ? null : moveOf(row);
+  }
+
   /** Every thread, with the ID of its group. */
   threads(): KnownThread[] {
     return this.#all('SELECT workspace, id, project, title, parent, thread_group AS "group", provider_instance, model FROM thread').map(knownThreadOf);

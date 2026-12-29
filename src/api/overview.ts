@@ -5,6 +5,7 @@ import type { HeldThread as HeldView, KnownProvider, Label, Override, Overview, 
 import { sourceKey } from "../labels/labels.ts";
 import { drawsOn, kindOf, nameOf, providerName } from "../pools/limits.ts";
 import type { Seconds } from "../pools/types.ts";
+import type { ProviderInstanceInfo } from "../sources/t3code.ts";
 import type { HeldReset, Project, Thread, Workspace } from "../store/store.ts";
 import type { InstanceSeen } from "../turns/asking.ts";
 import type { HeldThread } from "../turns/turns.ts";
@@ -12,7 +13,7 @@ import { divisionView, type Drawn } from "./division.ts";
 import { time, timeOrNull } from "./words.ts";
 
 export interface Known extends Drawn {
-  readonly workspaces: readonly (Workspace & { readonly unreachableSince: Seconds | null; readonly instances: readonly InstanceSeen[]; readonly drivers: Readonly<Record<string, KnownProvider>> })[];
+  readonly workspaces: readonly (Workspace & { readonly unreachableSince: Seconds | null; readonly instances: readonly InstanceSeen[]; readonly drivers: Readonly<Record<string, KnownProvider>>; readonly catalog?: readonly ProviderInstanceInfo[] })[];
   readonly projects: readonly Project[];
   readonly threads: readonly Pick<Thread, "workspace" | "id" | "project">[];
   readonly threadGroups: readonly { readonly id: string; readonly name: string }[];
