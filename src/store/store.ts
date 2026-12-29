@@ -128,8 +128,8 @@ CREATE TABLE IF NOT EXISTS label_event (
   kind TEXT NOT NULL, workspace TEXT, thread TEXT, part TEXT, value TEXT,
   -- Of what covers a source, whether it holds for all of the period in which it happened, and the change of a person that it comes from.
   whole INTEGER, change TEXT,
-  -- Who said or moved it, as JSON: a person, or {workspace}.
-  by TEXT
+  -- Who said or moved it, as JSON: a person, or {workspace}. When undone, "undone_at" is when that happened.
+  by TEXT, undone_at INTEGER
 ) STRICT;
 CREATE INDEX IF NOT EXISTS label_event_of_change ON label_event (change) WHERE change IS NOT NULL;
 CREATE INDEX IF NOT EXISTS label_said ON label_event (workspace, thread, part, number) WHERE kind = 'said';
@@ -259,6 +259,8 @@ export type LabelEvent =
 type Without<Event, Key extends string> = Event extends unknown ? Omit<Event, Key> : never;
 /** An event as far as it says what something was for, without who said it. */
 export type KnownEvent = Without<LabelEvent, "by">;
+/** A recorded label event, with when it happened and when its change was undone, if ever. */
+export type RecordedLabelEvent = KnownEvent & { readonly at: Seconds; readonly undoneAt: Seconds | null };
 
 /** An account that Broam measures, and since when. */
 export interface Account {
@@ -434,7 +436,8 @@ export class Store {
       `SELECT * FROM (
          SELECT rowid AS number, *, max(
            coalesce((SELECT min(since) FROM client_key AS key WHERE key.client = usage.client AND key.workspace = usage.workspace AND (until IS NULL OR until > start)), 0),
-           coalesce((SELECT min(since) FROM workspace_account AS own WHERE own.workspace = usage.workspace AND own.provider = usage.provider AND (until IS NULL OR until >= start + ${INTERVAL})), 0)) AS named
+           coalesce((SELECT min(since) FROM workspace_account AS own WHERE own.workspace = usage.workspace AND own.provider = usage.provider AND (until IS NULL OR until >= start + ${INTERVAL})), 0),
+           coalesce((SELECT max(undone_at) FROM label_event WHERE kind = 'removed' AND workspace = usage.workspace AND at <= start AND undone_at IS NOT NULL), 0)) AS named
          FROM usage WHERE provider = ? AND account NOT IN (?, '') AND start >= ? AND start < ?) WHERE named > start`,
     ).iterate(provider, account, since, to);
     for (const rows of isHeld ? [() => of(account)] : [() => of(account), () => of(""), later]) {
@@ -685,15 +688,27 @@ export class Store {
     return summed(charges.map((charge): SettledCharge => ({ ...charge, workspace: workspaceOf === null ? charge.workspace : workspaceOf(charge), ...purposeOf(charge) })), (one) => `${one.owner}\n${one["work-type"]}\n${one.operator}`);
   }
 
-  /** Whose what was used with a key is, as it was known at a time. What nobody had the key for then is nobody's, also when a workspace has joined with it since. Where none has, it gives `null`. */
+  /** Whose what was used with a key is, as it was known at a time. What nobody had the key for then is nobody's, also when a workspace has joined with it since or its removal was undone since. Where none has, it gives `null`. */
   workspacesBy(): (time: Seconds) => ((use: Pick<Charge, "client" | "workspace" | "interval">) => string | null) | null {
     const keys = this.#all("SELECT client, workspace, since, until FROM client_key") as unknown as { client: string; workspace: string; since: Seconds; until: Seconds | null }[];
-    const latest = keys.reduce((last, { since }) => Math.max(last, since), 0);
+    const undone = this.undoneRemovals();
+    const latest = Math.max(keys.reduce((last, { since }) => Math.max(last, since), 0), undone.reduce((last, { undoneAt }) => Math.max(last, undoneAt), 0));
     return (time) => {
       if (latest < time) return null;
       const then = Map.groupBy(keys.filter(({ since }) => since < time), ({ client }) => client);
-      return ({ client, workspace, interval }) => (client !== null && then.get(client)?.some((key) => key.workspace === workspace && (key.until === null || key.until > interval)) ? workspace : null);
+      const removedThen = Map.groupBy(undone.filter(({ at, undoneAt }) => at < time && undoneAt >= time), ({ workspace }) => workspace);
+      return ({ client, workspace, interval }) => {
+        if (workspace === null || client === null) return null;
+        if (!then.get(client)?.some((key) => key.workspace === workspace && (key.until === null || key.until > interval))) return null;
+        if (removedThen.get(workspace)?.some(({ at }) => interval >= at)) return null;
+        return workspace;
+      };
     };
+  }
+
+  /** Removals of workspaces that were later undone, each with when it happened and when it was undone. */
+  undoneRemovals(): { readonly workspace: string; readonly at: Seconds; readonly undoneAt: Seconds }[] {
+    return this.#all("SELECT workspace, at, undone_at AS undoneAt FROM label_event WHERE kind = 'removed' AND undone_at IS NOT NULL ORDER BY at, number") as unknown as { workspace: string; at: Seconds; undoneAt: Seconds }[];
   }
 
   /** The settled periods of a pool, the latest first. */
@@ -908,7 +923,7 @@ export class Store {
   /** Keeps the sessions of a thread's conversations, beside those it had before, and since when that is known. A session that a thread shares with its child is the thread's. */
   saveSessions(workspace: string, thread: string, run: string, sessions: readonly string[], since: Seconds): void {
     this.transaction(() => {
-      if (!this.isJoined(workspace)) return;
+      if (!this.isJoined(workspace) || this.thread(workspace, thread) === undefined) return;
       for (const session of sessions) {
         this.#run(
           `INSERT INTO thread_session SELECT ?1, ?2, ?3, ?4 WHERE coalesce((SELECT parent FROM thread WHERE workspace = ?1 AND id = ?5) = ?3, ?5 IS NULL) ON CONFLICT DO NOTHING`,
@@ -1026,7 +1041,7 @@ export class Store {
   }
 
   /** Puts back what a change replaced, with what followed from it for the labels, and says whether it did. It changes nothing when something newer had set the same or took what it needs. */
-  putBack(change: Change, by: string): "ok" | "changed" | "taken" {
+  putBack(change: Change, by: string, undoneAt: Seconds = 0): "ok" | "changed" | "taken" {
     return this.transaction(() => {
       const plan = this.#planPutBack(change);
       if (plan.conflict !== null) return plan.conflict;
@@ -1046,7 +1061,7 @@ export class Store {
         }
         if (activeClients.length > 0) this.#fillAccounts(workspace);
       }
-      this.#run("DELETE FROM label_event WHERE change = ?", change.id);
+      this.#run("UPDATE label_event SET undone_at = ? WHERE change = ? AND undone_at IS NULL", undoneAt, change.id);
       this.#run("UPDATE change SET undone_by = ?, replaced = NULL WHERE id = ?", by, change.id);
       return "ok";
     });
@@ -1072,7 +1087,7 @@ export class Store {
 
   addLabelEvent(event: LabelEvent, at: Seconds): void {
     const add = (workspace: string | null, thread: string | null, part: string | null, value: string | null, isWhole: boolean | null, change: string | null, by: Speaker | null): void =>
-      void this.#run("INSERT INTO label_event (at, kind, workspace, thread, part, value, whole, change, by) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", at, event.kind, workspace, thread, part, value, isWhole === null ? null : Number(isWhole), change, by === null ? null : JSON.stringify(by));
+      void this.#run("INSERT INTO label_event (at, kind, workspace, thread, part, value, whole, change, by, undone_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)", at, event.kind, workspace, thread, part, value, isWhole === null ? null : Number(isWhole), change, by === null ? null : JSON.stringify(by));
     if (event.kind === "said") add(event.workspace, event.thread, event.part, event.value, null, null, event.by);
     else if (event.kind === "placed") add(event.workspace, event.thread, null, JSON.stringify(event.place), null, null, null);
     else if (event.kind === "covered") add(null, null, event.source, event.budget, event.isWhole, event.change, null);
@@ -1080,22 +1095,33 @@ export class Store {
     else add(event.workspace, event.thread, null, null, null, null, event.by);
   }
 
-  /** Names what `labelEvents` gives now, so that nobody has to read it again while it is the same. `null` while a change is under way, which can still be taken back. */
+  /** Names what `labelHistory` gives now, so that nobody has to read it again while it is the same. `null` while a change is under way, which can still be taken back. */
   labelEventsNow(): string | null {
     if (this.#db.isTransaction) return null;
-    const { count, last } = this.#get("SELECT count(*) AS count, max(number) AS last FROM label_event")!;
-    return `${count} ${last}`;
+    const { count, last, undone } = this.#get("SELECT count(*) AS count, max(number) AS last, count(undone_at) AS undone FROM label_event")!;
+    return `${count} ${last} ${undone}`;
   }
 
-  /** Everything that says what threads are for, in the order in which it happened, or only some kinds of it. */
+  /** Everything active that says what threads are for, in the order in which it happened, or only some kinds of it. */
   labelEvents<Kind extends KnownEvent["kind"]>(...kinds: readonly Kind[]): (Extract<KnownEvent, { kind: Kind }> & { readonly at: Seconds })[] {
-    return this.#db.prepared("SELECT at, kind, workspace, thread, part, value, whole, change FROM label_event WHERE ?1 = '[]' OR kind IN (SELECT value FROM json_each(?1)) ORDER BY number").all(JSON.stringify(kinds)).map((row) => {
+    return this.#db.prepared("SELECT at, kind, workspace, thread, part, value, whole, change FROM label_event WHERE undone_at IS NULL AND (?1 = '[]' OR kind IN (SELECT value FROM json_each(?1))) ORDER BY number").all(JSON.stringify(kinds)).map((row) => {
       const { at, kind, workspace, thread, part, value, whole, change } = row;
       if (kind === "covered") return { at, kind, source: part, budget: value, isWhole: whole === 1, change };
       if (kind === "placed") return { at, kind, workspace, thread, place: JSON.parse(value as string) as Place };
       if (kind === "removed") return { at, kind, workspace, change };
       return { at, kind, workspace, thread, part, value };
     }) as unknown as ReturnType<typeof this.labelEvents<Kind>>;
+  }
+
+  /** Every label event ever recorded, including those later undone with when they were undone, so past intervals see what stood then. */
+  labelHistory(): RecordedLabelEvent[] {
+    return this.#db.prepared("SELECT at, undone_at AS undoneAt, kind, workspace, thread, part, value, whole, change FROM label_event ORDER BY number").all().map((row) => {
+      const { at, undoneAt, kind, workspace, thread, part, value, whole, change } = row;
+      if (kind === "covered") return { at, undoneAt, kind, source: part, budget: value, isWhole: whole === 1, change };
+      if (kind === "placed") return { at, undoneAt, kind, workspace, thread, place: JSON.parse(value as string) as Place };
+      if (kind === "removed") return { at, undoneAt, kind, workspace, change };
+      return { at, undoneAt, kind, workspace, thread, part, value };
+    }) as unknown as RecordedLabelEvent[];
   }
 
   /** What was last said of a part of one thread's label, or `undefined` when nothing was, or it was taken away. */

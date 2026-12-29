@@ -30,8 +30,8 @@ export class Labels {
   readonly #store: Store;
   readonly #covers: () => Covers;
   readonly #now: () => Seconds;
-  /** What happened, while nothing was added to it, with what was worked out from so many of it. */
-  #kept: { readonly now: string | null; readonly events: ReturnType<Store["labelEvents"]>; readonly histories: Map<number, History> } | undefined;
+  /** What happened, while nothing was added to or undone in it, with what was worked out from so many of it. */
+  #kept: { readonly now: string | null; readonly events: ReturnType<Store["labelHistory"]>; readonly histories: Map<string, History> } | undefined;
 
   constructor(store: Store, covers: () => Covers, now: () => Seconds) {
     this.#store = store;
@@ -98,16 +98,22 @@ export class Labels {
     return this.histories()(until);
   }
 
-  /** Reads what happened, and gives what follows from as much of it as was known at a time. */
+  /** Reads what happened, and gives what follows from as much of it as stood at a time. */
   histories(): (until: Seconds) => History {
     const now = this.#store.labelEventsNow();
-    if (now === null || this.#kept?.now !== now) this.#kept = { now, events: this.#store.labelEvents(), histories: new Map() };
+    if (now === null || this.#kept?.now !== now) this.#kept = { now, events: this.#store.labelHistory(), histories: new Map() };
     const { events, histories } = this.#kept;
     return (until) => {
       const count = events.findLastIndex(({ at: time }) => time < until) + 1;
+      const undone: number[] = [];
+      for (let index = 0; index < count; index++) {
+        const { undoneAt } = events[index]!;
+        if (undoneAt !== null && undoneAt < until) undone.push(index);
+      }
+      const key = undone.length === 0 ? `${count}` : `${count}:${undone.join(",")}`;
       // Each takes room for every thread, and only a few are asked for in turn: now, one interval, and the end of a week.
-      if (!histories.has(count) && histories.size > 3) histories.delete(histories.keys().next().value!);
-      return histories.getOrInsertComputed(count, () => new History(events.slice(0, count)));
+      if (!histories.has(key) && histories.size > 3) histories.delete(histories.keys().next().value!);
+      return histories.getOrInsertComputed(key, () => new History(undone.length === 0 ? events.slice(0, count) : events.slice(0, count).filter(({ undoneAt }) => undoneAt === null || undoneAt >= until)));
     };
   }
 }

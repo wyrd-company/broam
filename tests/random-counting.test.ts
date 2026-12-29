@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { withNewBudget, type There } from "../src/budgets/budgets.ts";
+import { withEditedBudget, withNewBudget, withoutWorkspace, type There } from "../src/budgets/budgets.ts";
 import { budgetFor, inOrder, reserveOn, sliceOn, UNASSIGNED } from "../src/budgets/division.ts";
 import { NEARLY } from "../src/budgets/payments.ts";
 import type { Going } from "../src/decisions/standing.ts";
@@ -9,7 +9,7 @@ import { measure } from "../src/pools/measure.ts";
 import type { Pool } from "../src/pools/pools.ts";
 import type { AccountReadings } from "../src/sources/xolotl.ts";
 import { DAY, HOUR, INTERVAL, intervalAt, MINUTE, poolId, WEEK, type Interval, type Limit, type Reading, type Seconds, type Usage, type UsageIn } from "../src/pools/types.ts";
-import { Store, type PaidBack, type Person } from "../src/store/store.ts";
+import { Store, WORKSPACE_HELD, WORKSPACE_REMOVED, type PaidBack, type Person } from "../src/store/store.ts";
 import { workedOut } from "./running.ts";
 import { MONDAY, used } from "./told.ts";
 import { wired, type Wired } from "./wired.ts";
@@ -24,7 +24,7 @@ const TAKES = 14;
 const PERSON: Person = { issuer: "https://id.example.com", subject: "1", name: "Ana Lee" };
 const [CLAUDE, FABLE, SHORT] = [{ window: "7d", length: WEEK }, { window: "7d-fable", length: WEEK }, { window: "5h", length: 5 * HOUR }].map((one) => ({ provider: "claude", account: "claude-1", ...one })) as [Limit, Limit, Limit];
 const [GEMINI, OTHERS] = [{ window: "gemini-weekly", length: WEEK }, { window: "3p-weekly", length: WEEK }].map((one) => ({ provider: "antigravity", account: "google-1", ...one })) as [Limit, Limit];
-const THERE: There = { pools: new Map([["claude/7d", "Claude"], ["antigravity/gemini-weekly", "Gemini"]]), sources: new Set([JSON.stringify(["workspace", "box"])]) };
+const THERE: There = { pools: new Map([["claude/7d", "Claude"], ["antigravity/gemini-weekly", "Gemini"]]), sources: new Set([JSON.stringify(["workspace", "box"]), JSON.stringify(["workspace", "den"])]) };
 const SHARES = { shop: 40, "shop/one": 25, docs: 20, tools: 10 };
 const OWNERS = [...Object.keys(SHARES), UNASSIGNED];
 const OPUS = "claude-opus-5-6";
@@ -96,6 +96,9 @@ interface Reached {
   overrideStacked: number;
   /** Charges paid together by both an override and a returning lender's allowance. */
   overrideAndReturning: number;
+  /** Workspace removals, undos, and cover edits that took effect on the way. */
+  removals: number;
+  undos: number;
 }
 
 async function play(seed: number): Promise<Reached> {
@@ -292,7 +295,7 @@ async function play(seed: number): Promise<Reached> {
   doings.push({ at: time(MONDAY + 3 * HOUR, END), what: ({ pools }) => pools.takeLimits("den", { accounts: ["google-2"], limits: [] }) });
   // The other one gets another key on the way, which has been used all the time.
   const joins = time(MONDAY, END);
-  doings.push({ at: joins, what: ({ store }) => { store.join({ workspace: "box", name: "build-box", address: "http://box", clients: ["agents/box", "agents/two"], token: "t2", session: "{}" }, joins); store.workspaceOf("t2", joins); } });
+  doings.push({ at: joins, what: ({ store }) => { if (!store.isJoined("box")) return; store.join({ workspace: "box", name: "build-box", address: "http://box", clients: ["agents/box", "agents/two"], token: "t2", session: "{}" }, joins); store.workspaceOf("t2", joins); } });
 
   /** The passes of those that leave some out, many of them across a reset. */
   const passes = new Set<Seconds>();
@@ -300,13 +303,103 @@ async function play(seed: number): Promise<Reached> {
   for (let at = MONDAY + INTERVAL; at < END; at += INTERVAL * Math.ceil(oneOf([1, 1, 1, within(1, 24), within(1, 144), within(1, 700)]))) if (!without.some(({ from, to }) => at > from && at < to)) passes.add(at);
   passes.add(END);
 
+  // Removals, undos (some after an interval has been counted while removed), rejoins, and whole-period cover changes,
+  // drawn from a separate RNG stream so the original seeds still exercise every reset/outage scenario too.
+  let extraState = seed * 31337 + 17;
+  const extraRand: Random = () => (extraState = (extraState * 48271) % 2147483647) / 2147483647;
+  const extraTime = (from: Seconds, to: Seconds): Seconds => Math.floor(from + extraRand() * (to - from));
+  let [removals, undos] = [0, 0];
+  let changeNum = 0;
+  let tokenNum = 10;
+  const nearReset = (at: Seconds): boolean => [...resets, googles].some((reset) => Math.abs(reset - at) < 2 * HOUR);
+  const removeAt1 = extraTime(MONDAY + 1.2 * DAY, MONDAY + 2.8 * DAY);
+  const undoAt1 = removeAt1 + extraTime(INTERVAL + 10, 9 * MINUTE);
+  if (!nearReset(removeAt1) && !nearReset(undoAt1)) {
+    const id = `rem-${++changeNum}`;
+    doings.push({
+      at: removeAt1,
+      what: ({ store, budgets, changes }) => {
+        const found = store.workspaces().find(({ id: of }) => of === "box");
+        if (found === undefined) return;
+        changes.make(id, "workspace.remove", PERSON, () => {
+          const settings = budgets.settingsFor(withoutWorkspace(budgets.now(), "box"));
+          settings.set(WORKSPACE_REMOVED("box"), { at: removeAt1, clients: found.clients });
+          settings.set(WORKSPACE_HELD("box"), null);
+          return { settings };
+        });
+      },
+    });
+    doings.push({
+      at: undoAt1,
+      what: ({ changes }) => {
+        try {
+          changes.undo(`undo-${id}`, id, PERSON);
+        } catch {
+          // A reset may have ended the week before undo.
+        }
+      },
+    });
+    removals++;
+    undos++;
+  }
+  const removeAt2 = extraTime(MONDAY + 3.2 * DAY, MONDAY + 4.8 * DAY);
+  const rejoinAt2 = removeAt2 + extraTime(20 * MINUTE, 3 * HOUR);
+  const coverAt2 = rejoinAt2 + extraTime(5 * MINUTE, 30 * MINUTE);
+  const coverUndoAt2 = coverAt2 + extraTime(INTERVAL + 10, 8 * MINUTE);
+  {
+    const id = `rem-${++changeNum}`;
+    const rejoinToken = `tok-${++tokenNum}`;
+    const coverId = `cov-${++changeNum}`;
+    doings.push({
+      at: removeAt2,
+      what: ({ store, budgets, changes }) => {
+        const found = store.workspaces().find(({ id: of }) => of === "box");
+        if (found === undefined) return;
+        changes.make(id, "workspace.remove", PERSON, () => {
+          const settings = budgets.settingsFor(withoutWorkspace(budgets.now(), "box"));
+          settings.set(WORKSPACE_REMOVED("box"), { at: removeAt2, clients: found.clients });
+          settings.set(WORKSPACE_HELD("box"), null);
+          return { settings };
+        });
+      },
+    });
+    doings.push({
+      at: rejoinAt2,
+      what: ({ store }) => {
+        if (store.isJoined("box")) return;
+        store.join({ workspace: "box", name: "build-box", address: "http://box", clients: ["agents/box"], token: rejoinToken, session: "{}" }, rejoinAt2);
+      },
+    });
+    doings.push({
+      at: coverAt2,
+      what: ({ store, budgets, changes }) => {
+        if (!store.isJoined("box")) return;
+        changes.make(coverId, "budget.edit", PERSON, () => ({ settings: budgets.settingsFor(withEditedBudget(budgets.now(), "docs", "docs", [{ kind: "workspace", workspace: "box" }], THERE)) }));
+      },
+    });
+    if (!nearReset(coverAt2) && !nearReset(coverUndoAt2)) {
+      doings.push({
+        at: coverUndoAt2,
+        what: ({ changes }) => {
+          try {
+            changes.undo(`undo-${coverId}`, coverId, PERSON);
+          } catch {
+            // A thread may have been labelled or moved since, or a week ended.
+          }
+        },
+      });
+      undos++;
+    }
+    removals++;
+  }
+
   const pass = async ({ pools }: Wired): Promise<void> => {
     await pools.read();
     pools.pass();
   };
   const LIMITS = [CLAUDE, FABLE, SHORT, GEMINI, OTHERS];
   const rows = (store: Store): unknown[] => [...LIMITS.map((limit) => [store.counted(limit).map(({ lent, ...one }) => ({ ...one, lent: [...lent] })), store.paidBack(limit), store.periodsOf(limit), store.settledUntil(limit)]), store.overrides()];
-  const reached: Reached = { overReset: 0, appeared: 0, movedBegin: 0, silentDay: 0, paid: 0, overridePaid: 0, overrideGrantedLate: 0, overridePressRepeatedLate: 0, overrideWithdrawnLate: 0, overrideRanOutLate: 0, overrideStacked: 0, overrideAndReturning: 0 };
+  const reached: Reached = { overReset: 0, appeared: 0, movedBegin: 0, silentDay: 0, paid: 0, overridePaid: 0, overrideGrantedLate: 0, overridePressRepeatedLate: 0, overrideWithdrawnLate: 0, overrideRanOutLate: 0, overrideStacked: 0, overrideAndReturning: 0, removals, undos };
   const overrideEverPaid = new Set<string>();
   const overrideRanOutAt = new Map<string, Seconds>();
   const amountById = (): Map<string, number> => new Map(scheduledOverrides.filter(({ id, amount }) => id !== "" && amount !== "no-limit").map(({ id, amount }) => [id, amount as number]));
@@ -692,5 +785,5 @@ for (const seed of (SEEDS ?? "514,593").split(",").map(Number)) {
 }
 
 test("these weeks have everything that can come between two passes", { skip: SEEDS !== undefined }, () => {
-  for (const state of ["overReset", "appeared", "movedBegin", "silentDay", "paid", "overridePaid", "overrideGrantedLate", "overridePressRepeatedLate", "overrideWithdrawnLate", "overrideRanOutLate", "overrideStacked", "overrideAndReturning"] as const) assert.ok(all.reduce((sum, one) => sum + one[state], 0) >= 1, state);
+  for (const state of ["overReset", "appeared", "movedBegin", "silentDay", "paid", "overridePaid", "overrideGrantedLate", "overridePressRepeatedLate", "overrideWithdrawnLate", "overrideRanOutLate", "overrideStacked", "overrideAndReturning", "removals", "undos"] as const) assert.ok(all.reduce((sum, one) => sum + one[state], 0) >= 1, state);
 });

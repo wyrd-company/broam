@@ -208,6 +208,7 @@ export class Pools {
   /** Takes what a T3 Code server says of Antigravity's limits. Every server can be signed in to another account, and only the one that is measured counts. */
   takeLimits(workspace: string, { accounts, limits }: AccountsThere): void {
     this.#store.transaction(() => {
+      if (!this.#store.isJoined(workspace)) return;
       this.#store.setAccountsOf(workspace, "antigravity", accounts, this.#now());
       this.#settleAccount("antigravity", this.#store.accountsNamed("antigravity"), this.#now());
       this.#store.recordReadings(limits.filter((one) => this.#isMeasured(one)), true, this.#now());
