@@ -975,7 +975,7 @@ export interface Override {
 
 export type OverrideId = string;
 
-/** How much more a thread may use of each weekly pool that its model draws on, as percent of the pool's period, or `no-limit` until the reset. */
+/** How much more a thread may use of each weekly pool that its model draws on, in tenths of a percent from 0.1 to 100, or `no-limit` until the reset. */
 export type Amount = number | "no-limit";
 
 export interface ThreadPayload {

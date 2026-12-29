@@ -3327,11 +3327,12 @@ components:
       type: string
       minLength: 1
     Amount:
-      description: How much more a thread may use of each weekly pool that its model draws on, as percent of the pool's period, or `no-limit` until the reset.
+      description: How much more a thread may use of each weekly pool that its model draws on, in tenths of a percent from 0.1 to 100, or `no-limit` until the reset.
       oneOf:
         - type: number
-          exclusiveMinimum: 0
+          minimum: 0.1
           maximum: 100
+          multipleOf: 0.1
         - const: no-limit
     # ---- People: one thread ----
     ThreadPayload:

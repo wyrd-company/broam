@@ -15,7 +15,7 @@ function closed(schema: any): any {
   const copy = Object.fromEntries(Object.entries(schema).map(([key, value]) => [key, ["example", "examples", "const", "enum", "default"].includes(key) ? value : closed(value)]));
   return copy["type"] === "object" && copy["properties"] !== undefined ? { additionalProperties: false, ...copy } : copy;
 }
-const ajv = new Ajv2020({ strict: false, allErrors: true });
+const ajv = new Ajv2020({ strict: false, allErrors: true, multipleOfPrecision: 6 });
 (addFormats as unknown as (ajv: Ajv2020) => void)(ajv);
 const rebased = (schema: Json): Json => JSON.parse(JSON.stringify(closed(schema)).replaceAll("#/components/schemas/", "api#/$defs/")) as Json;
 ajv.addSchema({ $id: "api", $defs: JSON.parse(JSON.stringify(closed(api["components"].schemas)).replaceAll("#/components/schemas/", "#/$defs/")) as Json });

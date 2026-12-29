@@ -1,4 +1,5 @@
 import type { ActiveOverride } from "../allowances/overrides.ts";
+import { tenth } from "../budgets/tenths.ts";
 import type { Decision } from "../decisions/decisions.ts";
 import type { Blocker, Reopening } from "../interface/http-api.generated.ts";
 import { nameOf } from "../pools/limits.ts";
@@ -40,7 +41,7 @@ const weekOf = (limit: Limit): string => {
   const [name, rest] = nameOf(limit).split(", ");
   return `${name}'s week${rest === undefined ? "" : ` for ${rest}`}`;
 };
-const formatAmount = (amount: number): string => `${Number(amount.toFixed(2))}%`;
+const formatAmount = (amount: number): string => `${tenth(amount)}%`;
 
 /** Summarizes what one or more overrides granted, in the form "3% of Claude's week" or "no limit on Claude's week until the reset". */
 function grantedOf(overrides: readonly ActiveOverride[]): string {

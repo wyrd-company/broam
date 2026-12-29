@@ -1214,5 +1214,71 @@ suite("a turn", () => {
     has("one", run("2", { message: "broam:override:press-9:one:message" }), over("1", { limit: LIMIT }));
     assert.deepEqual(await ask(), { action: "begin" });
     assert.equal(decision("2"), "admitted");
+    assert.equal(store.overrideToldBy("box", "one", "override-9"), "broam:override:press-9:one:message");
+  });
+
+  test("a top-up arriving behind Broam's override message is still named in the hook note, and a refused dispatch tells nothing", async () => {
+    const grant = (id: string, amount: number, changeId: string): ActiveOverride => ({
+      id, changeId, workspace: "box", thread: "one", amount, at: 100,
+      pools: new Map([["claude/7d", { limit: { provider: "claude", account: "claude-1", window: "7d", length: WEEK }, left: amount, until: 100 + WEEK }]]),
+    });
+    has("one", run("1", { canResume: true }));
+    await ask();
+    has("one", null, over("1", { canResume: true, limit: LIMIT }));
+    turns.heard("box", [seen("one")]);
+
+    // First dispatch fails: nothing is marked told.
+    takes = async () => "server busy";
+    isBlocked = false;
+    overrides = [grant("override-1", 0.3, "press-1")];
+    turns.review();
+    await until(() => sent.length === 1);
+    assert.equal(store.overrideToldBy("box", "one", "override-1"), null, "a dispatch that did not arrive tells nothing");
+
+    // Next attempt succeeds with 0.3%, and a 5% top-up arrives before the run's hook asks.
+    has("one", null, over("1", { canResume: true, limit: LIMIT }));
+    store.moveWait(store.wait("box", "one")!, { ...store.wait("box", "one")!, state: "waiting" });
+    takes = async () => null;
+    await turns.renew();
+    await until(() => sent.length === 2);
+    assert.match(sent[1]!.text, /0\.3% of Claude's week/u, "exact tenth-percent amount in message");
+    assert.equal(store.overrideToldBy("box", "one", "override-1"), "broam:override:press-1:one:message");
+
+    // A 5% top-up arrives while the run's hook is on its way: the hook note delivers ONLY the 5% top-up even though Broam's own message started the run.
+    overrides = [grant("override-1", 0.3, "press-1"), grant("override-2", 5, "press-2")];
+    has("one", run("2", { message: "broam:override:press-1:one:message" }), over("1", { limit: LIMIT }));
+    assert.deepEqual(await ask(), { action: "begin", note: "A person granted this thread 5% of Claude's week. Stop at a good point if that is not enough." });
+    assert.equal(store.overrideToldBy("box", "one", "override-2"), "note:2");
+
+    // Next turn gets neither grant again.
+    has("one", run("3"), over("2"));
+    assert.deepEqual(await ask(), { action: "begin" });
+  });
+
+  test("when a person's native Codex Continue wins before Broam dispatches, the grant stays untold until the next hooked turn", async () => {
+    const grant: ActiveOverride = {
+      id: "override-codex", changeId: "press-codex", workspace: "box", thread: "one", amount: 0.1, at: 100,
+      pools: new Map([["codex/7d", { limit: { provider: "codex", account: "codex-1", window: "7d", length: WEEK }, left: 0.1, until: 100 + WEEK }]]),
+    };
+    const codex = { "coding-agent": "codex" as const, conversation: "c", "waits-for": 1500 };
+    has("one", run("1", { instance: "codex", model: "gpt-6.2-sol", canResume: true }));
+    await ask(codex);
+    has("one", null, over("1", { instance: "codex", model: "gpt-6.2-sol", canResume: true, limit: LIMIT }));
+    turns.heard("box", [seen("one")]);
+
+    // Grant arrives, and a person's native Codex Continue (no hook) is already running before GoingOn dispatches.
+    isBlocked = false;
+    overrides = [grant];
+    has("one", run("2", { instance: "codex", model: "gpt-6.2-sol", continues: "1" }), over("1", { instance: "codex", model: "gpt-6.2-sol", limit: LIMIT }));
+    turns.heard("box", [seen("one")]);
+    turns.review();
+    await turns.renew();
+    assert.equal(sent.length, 0, "Broam did not dispatch over the native Continue");
+    assert.equal(store.overrideToldBy("box", "one", "override-codex"), null, "native Continue without a hook told nothing");
+
+    // The native Continue ends, and the next turn whose hook asks gets the 0.1% grant note once.
+    has("one", run("3", { instance: "codex", model: "gpt-6.2-sol" }), over("2", { instance: "codex", model: "gpt-6.2-sol" }));
+    assert.deepEqual(await ask(codex), { action: "begin", note: "A person granted this thread 0.1% of Codex's week. Stop at a good point if that is not enough." });
+    assert.equal(store.overrideToldBy("box", "one", "override-codex"), "note:3");
   });
 });

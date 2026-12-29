@@ -36,8 +36,10 @@ export interface Parts {
   readonly claims: Pick<Claims, "make" | "drop">;
   readonly server: (workspace: string) => Server | undefined;
   readonly shown: (workspace: string, thread: string) => ThreadSeen | undefined;
-  /** Is told before Broam sends something to go on after a run: whatever comes after that began while its conversation was off hold, which it is since then. */
-  readonly sends: (after: Wait, clearSince: Milliseconds, message: string) => void;
+  /** Is told before Broam sends something to go on after a run: whatever comes after that began while its conversation was off hold, which it is since then, and which override IDs the message names. */
+  readonly sends: (after: Wait, clearSince: Milliseconds, message: string, overrides: readonly string[]) => void;
+  /** Is told once a send attempt finishes, whether it arrived or failed, so in-flight tracking can be cleared. */
+  readonly sent?: (after: Wait, message: string) => void;
   readonly isCurrent: () => boolean;
   readonly blockers: () => Blockers;
   readonly stop: AbortSignal;
@@ -173,13 +175,24 @@ export class GoingOn {
       const look = await this.#look(after, run, server, true);
       if (look === null || look.isBlocked) return look !== null;
       const untold = untoldOf(look.decision);
+      // An override can have arrived between the first look and this one: switch to a message so the agent hears of it.
+      if (kind === "resume" && untold.length > 0) {
+        claims.drop(after);
+        continue;
+      }
       const isOverride = kind === "message" && untold.length > 0;
+      const overrideIds = isOverride ? untold.map(({ id }) => id) : [];
       const ids = isOverride ? idsOfOverride(untold.at(-1)!.changeId, thread) : idsAfter(run, kind);
       const text = isOverride ? overrideMessage(untold) : kind === "resume" ? RESUME : CARRY_ON;
-      if (isSame) this.#parts.sends(after, clearSince, ids.message);
-      const { refused } = await server.goOn({ thread, ...ids, text, continues: kind === "resume" ? run : null }, this.#atOnce());
+      if (isSame || isOverride) this.#parts.sends(after, clearSince, ids.message, overrideIds);
+      let refused: string | null;
+      try {
+        ({ refused } = await server.goOn({ thread, ...ids, text, continues: kind === "resume" ? run : null }, this.#atOnce()));
+      } finally {
+        this.#parts.sent?.(after, ids.message);
+      }
       if (refused === null) {
-        if (isOverride) store.markOverrideTold(workspace, thread, untold.map(({ id }) => id));
+        if (isOverride) store.markOverrideTold(workspace, thread, overrideIds, ids.message);
         store.moveWait(after, { ...after, state: "sent" });
         return true;
       }

@@ -29,7 +29,7 @@ function closed(schema) {
   return copy.type === "object" && copy.properties !== undefined ? { additionalProperties: false, ...copy } : copy;
 }
 
-const ajv = new Ajv2020({ strict: true, strictTypes: false, allErrors: true });
+const ajv = new Ajv2020({ strict: true, strictTypes: false, allErrors: true, multipleOfPrecision: 6 });
 addFormats(ajv);
 ajv.addVocabulary(["x-result", "discriminator", "example"]);
 /** A schema of the API, with its references leading into the schemas that are kept under a name below. */

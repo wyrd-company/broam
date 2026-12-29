@@ -498,4 +498,86 @@ suite("overrides, as people and coding agents meet them", () => {
     assert.equal(settledOv.state, "open");
     assert.equal(settledOv.pools.find(({ pool }) => pool.id === "claude/7d")!.used, usedBeforeReset, "first pool keeps its recorded usage after settlement");
   }));
+
+  test("amount accepts whole tenths from 0.1 to 100 or no-limit, refuses anything else as invalid-call, and names the granted amount verbatim", Holding.with(async (broam, desk) => {
+    const { serving: srv } = broam;
+    await broam.close();
+    const call = async (amount: unknown): Promise<{ readonly result?: unknown; readonly refused?: { readonly code: string } }> => {
+      const response = await fetch(`${srv.broam.url}/v1/people`, srv.kiroshi.signed("override.grant", { "change-id": randomUUID(), thread: { workspace: srv.box.id, thread: "draft-amt" }, "provider-instance": "claudeAgent", model: "claude-opus-5-6", amount }));
+      assert.equal(response.status, 200);
+      return (await response.json()) as { readonly result?: unknown; readonly refused?: { readonly code: string } };
+    };
+    for (const bad of [0, -1, 0.004, 0.05, 0.15, 1.25, 100.1, null, "1"]) {
+      assert.equal((await call(bad)).refused?.code, "invalid-call", `amount ${JSON.stringify(bad)} must be refused as invalid-call`);
+    }
+    const granted = await srv.change("override.grant", { thread: { workspace: srv.box.id, thread: "draft-amt" }, "provider-instance": "claudeAgent", model: "claude-opus-5-6", amount: 0.3 });
+    assert.equal(granted.override.amount, 0.3);
+    desk.open("draft-amt", "claude-code");
+    const run = desk.send("draft-amt");
+    assert.equal((await desk.over("draft-amt", run)).status, "completed");
+    assert.deepEqual([...desk.notes.values()], ["A person granted this thread 0.3% of Claude's week. Stop at a good point if that is not enough."]);
+  }));
+
+  test("top-up arriving behind Broam's override message reaches the hook note, and native Codex Continue leaves the grant for the next hooked turn", Holding.with(async (broam, desk) => {
+    const { serving: srv } = broam;
+    await broam.close();
+
+    // 1. Held Claude thread gets 1% grant -> Broam dispatches 1% message; 5% top-up arrives while the hook is delayed -> hook note tells 5%.
+    desk.open("topup", "claude-code");
+    const held = desk.send("topup");
+    assert.equal((await desk.over("topup", held)).failure?.class, "usage_limit");
+    await broam.isHeld("topup");
+
+    const topupSent = Promise.withResolvers<void>();
+    const releaseHook = Promise.withResolvers<void>();
+    const origDispatch = srv.box.onDispatch;
+    let intercepted = false;
+    srv.box.onDispatch = (command) => {
+      if (command.threadId === "topup" && !intercepted) {
+        intercepted = true;
+        topupSent.resolve();
+        // Start the run only after the 5% top-up is granted so the hook sees both grants.
+        void releaseHook.promise.then(() => origDispatch(command));
+        return null;
+      }
+      return origDispatch(command);
+    };
+    try {
+      await srv.change("override.grant", { thread: { workspace: srv.box.id, thread: "topup" }, "provider-instance": "claudeAgent", model: "claude-opus-5-6", amount: 1 });
+      await topupSent.promise;
+      await srv.change("override.grant", { thread: { workspace: srv.box.id, thread: "topup" }, "provider-instance": "claudeAgent", model: "claude-opus-5-6", amount: 5 });
+      releaseHook.resolve();
+      await until(() => desk.runs("topup").length === 2 && desk.story("topup").at(-1) === "completed");
+    } finally {
+      srv.box.onDispatch = origDispatch;
+    }
+    assert.match(desk.dispatched.find((d) => d.threadId === "topup")!.text, /1% of Claude's week/u);
+    assert.deepEqual([...desk.notes.values()], ["A person granted this thread 5% of Claude's week. Stop at a good point if that is not enough."]);
+
+    // 2. Held Codex thread: a person's native Codex Continue (no hook) runs right as 0.1% is granted -> next hooked Codex turn receives the 0.1% note.
+    desk.notes.clear();
+    desk.open("codex-race", "codex");
+    const codexHeld = desk.send("codex-race");
+    assert.equal((await desk.over("codex-race", codexHeld)).failure?.class, "usage_limit");
+    await broam.isHeld("codex-race");
+
+    // Hold Broam's dispatch briefly so native Codex Continue wins after the grant clears the hold.
+    const origDispatch2 = srv.box.onDispatch;
+    srv.box.onDispatch = (command) => (command.threadId === "codex-race" ? "busy" : origDispatch2(command));
+    try {
+      await srv.change("override.grant", { thread: { workspace: srv.box.id, thread: "codex-race" }, "provider-instance": "codex", model: "gpt-6.2-sol", amount: 0.1 });
+      // Wait for Broam to clear the hold in Xolotl, then native Codex Continue runs without a hook.
+      await until(() => srv.xolotl.holds.held.length === 0);
+      const continued = desk.resume("codex-race");
+      assert.equal((await desk.over("codex-race", continued)).status, "completed");
+    } finally {
+      srv.box.onDispatch = origDispatch2;
+    }
+    assert.deepEqual([...desk.notes.values()], [], "native Continue ran without a hook");
+
+    // The next Codex turn whose hook asks gets the 0.1% grant note.
+    const nextRun = desk.send("codex-race");
+    assert.equal((await desk.over("codex-race", nextRun)).status, "completed");
+    assert.deepEqual([...desk.notes.values()], ["A person granted this thread 0.1% of Codex's week. Stop at a good point if that is not enough."]);
+  }));
 });
