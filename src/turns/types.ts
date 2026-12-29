@@ -128,6 +128,8 @@ export interface Decided {
  * charged, and ends once the interval in which the run ended is counted, or after ten minutes when none has begun.
  */
 export interface Claim {
+  /** Unique key when this claim comes from a start reservation (so two starts on the same thread or delegated starts before thread creation never collide). */
+  readonly id?: string;
   readonly workspace: string;
   readonly thread: string;
   /** `null` until T3 Code shows the run. */
@@ -136,10 +138,12 @@ export interface Claim {
   readonly after: string | null;
   readonly at: Seconds;
   readonly endedAt: Seconds | null;
-  /** The budget that borrows. */
+  /** The budget (or owner, resolved against the current division) that borrows or reserved. */
   readonly budget: BudgetId;
-  /** Percent of each pool on which it goes on a loan. */
+  /** Percent of each pool on which it reserves room or goes on a loan. */
   readonly parts: Readonly<Record<PoolId, number>>;
+  /** True for a start's reservation, which also counts against other starts on its budget's share. */
+  readonly isReservation?: boolean;
 }
 
 /** Why a thread waits, since when and until when. */

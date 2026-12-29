@@ -20,9 +20,15 @@ export interface Asked {
   readonly model: string | null;
   /** Whether budgets hold its workspace. In one that is only measured, or that has not joined, nothing is blocked. */
   readonly isHeld: boolean;
+  /** Whether it asks to admit a new start. Live reservations of others then count against the budget's slice, and no existing claim is excluded as its own. */
+  readonly isStart?: boolean;
   /** Whether it is the run of an admitted start whose reservation lives. The room for it is set aside, so its budget does not block it. */
   readonly isReserved?: boolean;
-  /** The thread that it is a turn of. What is set aside for that turn already does not stand in its own way. */
+  /** Weekly pools on which this run holds a live start reservation. Only those pools bypass the budget blocker and skip duplicate loan claims. */
+  readonly reservedPools?: ReadonlySet<PoolId>;
+  /** Weekly pools on which a ready work item holds an open allowance (bypasses the budget blocker, never reserve, short-pool, type-cap or provider-limit). */
+  readonly readyPools?: ReadonlySet<PoolId>;
+  /** The thread that it is a turn of (or for a start, the thread whose overrides may cover it). */
   readonly thread?: Pick<Claim, "workspace" | "thread">;
   /** The thread and those T3 Code recorded as having started it, the thread itself first. */
   readonly ancestors?: readonly string[];
@@ -82,7 +88,12 @@ const overriddenPoolsOf = (overrides: readonly ActiveOverride[]): Set<PoolId> =>
 
 type On = PoolNow & { readonly resetsAt: Seconds };
 /** Everything that blocks work on one pool, in the order in which a person is told. */
-function blockersOn(pool: On, standing: Stands, budget: BudgetId, { isReserved = false, thread, isOverridden = false }: Pick<Asked, "isReserved" | "thread"> & { readonly isOverridden?: boolean } = {}): Blocker[] {
+function blockersOn(
+  pool: On,
+  standing: Stands,
+  budget: BudgetId,
+  { isStart = false, isReserved = false, reservedPools, readyPools, thread, isOverridden = false }: Pick<Asked, "isStart" | "isReserved" | "reservedPools" | "readyPools" | "thread"> & { readonly isOverridden?: boolean } = {},
+): Blocker[] {
   const { division } = standing;
   const { id, limit, kind, used, reserve, reserveLeft: left } = pool;
   const found: Blocker[] = [];
@@ -97,7 +108,15 @@ function blockersOn(pool: On, standing: Stands, budget: BudgetId, { isReserved =
   const slice = pool.slices.get(budget)!;
   // Without a reserve, only the provider's own limit is left to stop anything. A budget that lent has a part of it, and an override passes it.
   if (!isOverridden && reserve > 0 && isDownToReserve(pool) && slice.back <= NEARLY) add("reserve", left === 0 ? `${its(limit, `reserve of ${tenth(reserve)}`)} is used up` : `${its(limit)} is down to its reserve, ${tenth(reserve)}`);
-  if (!isOverridden && !isReserved && isUsedUp(slice) && openNow(pool, standing, budget, thread) <= NEARLY) {
+  const poolReserved = isReserved || (reservedPools?.has(id) ?? false);
+  const isReady = readyPools?.has(id) ?? false;
+  const reserved = isStart
+    ? standing.claims
+        .filter((claim) => claim.isReservation === true && budgetFor(division, claim.budget) === budget)
+        .reduce((sum, claim) => sum + remainsOf(claim, id, pool.charged), 0)
+    : 0;
+  const usedUp = isUsedUp({ share: slice.share, ordinary: slice.ordinary + reserved });
+  if (!isOverridden && !isReady && !poolReserved && usedUp && openNow(pool, standing, budget, isStart ? undefined : thread) <= NEARLY) {
     const { borrowed, from } = slice.shown;
     add("budget", usedAll(budgetName(division, budget), slice.share, limit, `${epicsOf(division, budget).length === 0 ? "" : " beside its epics"}${slice.share > 0 && borrowed > 0 && from.length > 0 ? ` and ${tenth(borrowed)} borrowed` : ""}`));
   }
@@ -151,7 +170,24 @@ export function decide(standing: Stands, asked: Asked, corrections: Corrections)
     return [...blockersOn(pool, standing, budget, { ...asked, isOverridden: covered }), ...(type === null ? [] : typeBlocker(pool, type, covered))];
   });
   if (reasons.length > 0) return { ...decided(reasons, standing, budget), budget, loans: {}, overrides };
-  return { ...NOTHING, budget, loans: Object.fromEntries(usedUpOn(pools, budget).filter(({ id }) => !overridden.has(id)).map(({ id, expected }) => [id, expectedOf(expected, type, model)])), overrides };
+  const isCovered = (id: PoolId): boolean => overridden.has(id) || asked.isReserved === true || (asked.reservedPools?.has(id) ?? false) || (asked.readyPools?.has(id) ?? false);
+  return { ...NOTHING, budget, loans: Object.fromEntries(usedUpOn(pools, budget).filter(({ id }) => !isCovered(id)).map(({ id, expected }) => [id, expectedOf(expected, type, model)])), overrides };
+}
+
+/** What an admitted start sets aside on each begun weekly pool its chosen model draws on (nothing on overridden or ready-covered pools, or when nothing holds the workspace). */
+export function reserveFor(
+  standing: Stands,
+  asked: Pick<Asked, "owner" | "work-type" | "provider" | "model" | "isHeld" | "readyPools" | "thread" | "ancestors">,
+  corrections: Corrections,
+): Readonly<Record<PoolId, number>> {
+  if (!standing.isLimited || !asked.isHeld) return {};
+  const weekly = drawnOn(standing, asked.provider, asked.model, corrections).filter((pool) => pool.kind === "weekly" && pool.resetsAt !== null);
+  const overridden = overriddenPoolsOf(overridesFor(standing, weekly, asked.thread, asked.ancestors));
+  return Object.fromEntries(
+    weekly
+      .filter(({ id }) => !overridden.has(id) && !(asked.readyPools?.has(id) ?? false))
+      .map(({ id, expected }) => [id, expectedOf(expected, asked["work-type"], asked.model)]),
+  );
 }
 
 const usedUpOn = <Of extends PoolNow>(pools: readonly Of[], budget: BudgetId): Of[] => pools.filter(({ kind, slices }) => kind === "weekly" && isUsedUp(slices.get(budget)!));
@@ -176,7 +212,8 @@ export function loansFor(standing: Stands, { owner, "work-type": type, provider,
  * without what it used and what live reservations and claims of its own set aside. A model can draw on several weekly
  * pools, and then the one counts where that is least. It is negative for a budget that is ahead.
  */
-export function behindLine(standing: Stands, budget: BudgetId, provider: KnownProvider, model: string | null, corrections: Corrections): number {
+export function behindLine(standing: Stands, budget: BudgetId, provider: KnownProvider | null, model: string | null, corrections: Corrections): number {
+  if (provider === null) return 0;
   const distances = drawnOn(standing, provider, model, corrections).filter(({ kind }) => kind === "weekly").map(({ id, slices, beganAt, resetsAt, charged }) => {
     const { share, ordinary } = slices.get(budget)!;
     const claimed = standing.claims.filter((claim) => budgetFor(standing.division, claim.budget) === budget).reduce((sum, claim) => sum + remainsOf(claim, id, charged), 0);
@@ -186,8 +223,8 @@ export function behindLine(standing: Stands, budget: BudgetId, provider: KnownPr
 }
 
 /** Of some models, the first one on the provider where a budget is furthest behind its line. Whoever asks has left out those that something blocks. */
-export function furthestBehind<One extends { readonly provider: KnownProvider; readonly model: string | null }>(standing: Stands, budget: BudgetId, models: readonly One[], corrections: Corrections): One | null {
-  const first = models.filter((one, index) => models.findIndex(({ provider }) => provider === one.provider) === index).map((one) => ({ one, behind: behindLine(standing, budget, one.provider, one.model, corrections) }));
+export function furthestBehind<One extends { readonly provider: KnownProvider | null; readonly model: string | null }>(standing: Stands, budget: BudgetId, models: readonly One[], corrections: Corrections): One | null {
+  const first = models.filter((one, index) => one.provider === null || models.findIndex(({ provider }) => provider === one.provider) === index).map((one) => ({ one, behind: behindLine(standing, budget, one.provider, one.model, corrections) }));
   return first.length === 0 ? null : first.reduce((best, next) => (next.behind > best.behind + NEARLY ? next : best)).one;
 }
 

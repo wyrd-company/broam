@@ -14,14 +14,20 @@ const ENOUGH = 5;
 /** What a run is expected to use of a pool while nothing says it, in percent. */
 const UNKNOWN = 0.5;
 
-/** A thread that is held. */
+/** A thread that is held, or a waiting start that counts for lending and borrowing turns. */
 export interface Held {
+  /** Identity of a waiting start, so a multi-model start is counted at most once per pool in `waitingOn`. */
+  readonly id?: string;
   readonly workspace: string;
   readonly thread: string;
   readonly provider: Limit["provider"];
   readonly model: string | null;
   /** Whether Broam goes on with it by itself once nothing blocks it, as far as its last look at it showed. */
   readonly goesOn: boolean;
+  /** Explicit label for a waiting start whose thread is not labelled yet. */
+  readonly label?: Label;
+  /** Thread whose lineage's overrides may cover a waiting start (`for-thread` for a delegated start, or reused `thread`). */
+  readonly overrideThread?: string;
 }
 /** The same with what it is for. */
 export type HeldFor = Held & { readonly label: Label };
@@ -77,11 +83,16 @@ export function expectedIn(week: MeasuredPeriod | null, before: readonly PastWee
   return new Map([...medianWork(works, to)].map(([key, work]) => [key, work / workPerPercent]));
 }
 
-/** What the threads that are held are expected to use of a pool, by their budget. */
+/** What the threads that are held and starts that wait are expected to use of a pool, by their budget. */
 export function waitingOn(limit: Limit, expected: Expected, held: readonly HeldFor[], division: Division, limits: readonly Limit[], corrections: Corrections): Percents {
   const waiting = new Map<BudgetId, number>();
-  for (const { provider, model, label } of held) {
+  const seen = new Set<string>();
+  for (const { id, provider, model, label } of held) {
     if (provider !== limit.provider || !drawsOn(limit, model, limits, corrections)) continue;
+    if (id !== undefined) {
+      if (seen.has(id)) continue;
+      seen.add(id);
+    }
     const budget = budgetFor(division, label.owner.value);
     waiting.set(budget, (waiting.get(budget) ?? 0) + expectedOf(expected, label["work-type"].value, model));
   }

@@ -160,15 +160,22 @@ export function standingOf({ measured, history, purposeOf, going, borrowers, joi
   const goingClaims = joined === undefined ? going.claims : going.claims.filter(({ workspace }) => joined.has(workspace));
   const goingHeld = joined === undefined ? going.held : going.held.filter(({ workspace }) => joined.has(workspace));
   const claims = liveClaims(goingClaims, through, at);
-  const held = goingHeld.map((one) => ({ ...one, label: history.present(one) }));
+  const held = goingHeld.map((one) => ({ ...one, label: one.label ?? history.present(one) }));
   const divided = measured.pools.map((pool) => dividedOf(pool, { ...known, isLimited, workOf, claims, held, limits: measured.pools.map(({ limit }) => limit) }));
 
   const paidOf: PaidOf = known.paidOf ?? ((limit) => measured.pools.find((p) => p.limit.provider === limit.provider && p.limit.account === limit.account && p.limit.window === limit.window)?.noted.paid ?? []);
   const stand = { at, through, measured, isLimited, division, claims, overrides: activeOverridesOf(known.overrides ?? [], measured.pools, paidOf, known.removals ?? []), workOf };
   const before: Standing = { ...stand, borrowers, pools: new Map(divided.map(({ pool }) => [pool.id, { ...pool, lending: null }])) };
   /** What would go on if its budget could borrow. */
-  const works = held.flatMap(({ workspace, thread, provider, model, label, goesOn }): WaitingWork[] => {
-    const asked = { owner: label.owner.value, "work-type": label["work-type"].value, provider, model, thread: { workspace, thread }, ancestors: history.ancestorsOf(workspace, thread) };
+  const works = held.flatMap(({ id, workspace, thread, provider, model, label, goesOn, overrideThread }): WaitingWork[] => {
+    const lineageThread = id === undefined ? thread : overrideThread;
+    const asked = {
+      owner: label.owner.value,
+      "work-type": label["work-type"].value,
+      provider,
+      model,
+      ...(lineageThread === undefined ? {} : { thread: { workspace, thread: lineageThread }, ancestors: history.ancestorsOf(workspace, lineageThread) }),
+    };
     const pools = goesOn ? loansFor(before, asked, corrections) : null;
     return pools === null || pools.length === 0 ? [] : [{ budget: budgetFor(division, asked.owner), pools }];
   });

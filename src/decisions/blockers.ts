@@ -1,5 +1,5 @@
 import { NEARLY } from "../budgets/payments.ts";
-import type { KnownProvider } from "../interface/http-api.generated.ts";
+import type { KnownProvider, PoolId, WorkType } from "../interface/http-api.generated.ts";
 import { ancestorsFrom, labelNow, type Covers } from "../labels/labels.ts";
 import type { Corrections } from "../pools/limits.ts";
 import { MINUTE, type Seconds } from "../pools/types.ts";
@@ -24,6 +24,12 @@ export interface BlockersFacts {
   readonly corrections: Corrections;
 }
 
+/** Optional start context for a turn that carries an admitted start's run: its live reserved pools and pending start label. */
+export interface TurnStartContext {
+  readonly reservedPools?: ReadonlySet<PoolId>;
+  readonly label?: { readonly owner: string | null; readonly workType: WorkType | null };
+}
+
 /**
  * One answer to "what blocks this thread now", shared by the hook, holds, going on, `turn.check`, and `thread`.
  * Nothing blocks when no limits are set, when the workspace is not held to budgets, when what Broam knows is at
@@ -31,12 +37,25 @@ export interface BlockersFacts {
  */
 export function blockersOf(
   { standing, covers, now, held, place, said, corrections }: BlockersFacts,
-  { workspace, thread, provider, model }: { readonly workspace: string; readonly thread: string; readonly provider: KnownProvider | null; readonly model: string | null },
+  { workspace, thread, provider, model, start }: { readonly workspace: string; readonly thread: string; readonly provider: KnownProvider | null; readonly model: string | null; readonly start?: TurnStartContext },
 ): Decision {
   if (provider === null || !standing.isLimited || !held.has(workspace) || !isCurrentStanding(standing, now)) return NOTHING;
   const { owner, "work-type": type } = labelNow(workspace, thread, { covers, place, said });
   const ancestors = ancestorsFrom(workspace, thread, place);
-  return decide(standing, { owner: owner.value, "work-type": type.value, provider, model, isHeld: true, thread: { workspace, thread }, ancestors }, corrections);
+  return decide(
+    standing,
+    {
+      owner: start?.label !== undefined ? start.label.owner : owner.value,
+      "work-type": start?.label !== undefined ? start.label.workType : type.value,
+      provider,
+      model,
+      isHeld: true,
+      ...(start?.reservedPools === undefined || start.reservedPools.size === 0 ? {} : { reservedPools: start.reservedPools }),
+      thread: { workspace, thread },
+      ancestors,
+    },
+    corrections,
+  );
 }
 
 /** Whether a thread has room on a target provider/model without taking from the reserve, by the same freshness and label rules as `blockersOf`. */
