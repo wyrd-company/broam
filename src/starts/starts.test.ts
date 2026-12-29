@@ -3,6 +3,7 @@ import { suite, test } from "node:test";
 
 import { withNewBudget, type There } from "../budgets/budgets.ts";
 import { waitingOn } from "../budgets/waiting.ts";
+import { blockersOf } from "../decisions/blockers.ts";
 import { decide, furthestBehind, reserveFor } from "../decisions/decisions.ts";
 import { standingOf, type Going } from "../decisions/standing.ts";
 import { Labels } from "../labels/labels.ts";
@@ -250,6 +251,38 @@ suite("starts pure helpers and store rules", () => {
     };
     const reusedStart = decide(borrowingStanding, { owner: "storefront", "work-type": "building", provider: "claude", model: "claude-opus-5-6", isHeld: true, isStart: true, thread: { workspace: "ws-1", thread: "broam-1" } }, []);
     assert.deepEqual(reusedStart.reasons.map(({ kind }) => kind), ["budget"], "new start on reused thread never excludes existing claim from openNow");
+
+    // blockersOf uses synchronous start.label (owner & workType) before any background label write reaches broam.db.
+    const checkoutDiv = withNewBudget(
+      { division, covers: new Map([[JSON.stringify(["workspace", "ws-1"]), "storefront"]]) },
+      { name: "Checkout", owner: "storefront/checkout", product: "storefront", share: 5, covers: [] },
+      there,
+    );
+    const checkoutStanding = standingOf({
+      measured,
+      limitedSince: MONDAY,
+      division: checkoutDiv.division,
+      history: labels.history(),
+      whoseOf: () => ({ workspace: "ws-1", thread: "seed" }),
+      purposeOf: () => ({ owner: "storefront", "work-type": "building", operator: null }),
+      going: { held: [], claims: [] },
+      expected: () => new Map(),
+      borrowers: new Map(),
+      corrections: [],
+    });
+    const syncDecision = blockersOf(
+      {
+        standing: checkoutStanding,
+        covers: checkoutDiv.covers,
+        now,
+        held: new Set(["ws-1"]),
+        place: () => undefined,
+        said: () => undefined,
+        corrections: [],
+      },
+      { workspace: "ws-1", thread: "unlabelled-start-thread", provider: "claude", model: "claude-opus-5-6", start: { label: { owner: "storefront/checkout", workType: "building" } } },
+    );
+    assert.deepEqual(syncDecision.reasons, [], "synchronous start.label.owner admits under Checkout without waiting for broam.db write");
 
     // On Codex (1% used vs 10% * 3/7 line), furthestBehind picks Codex even when listed last, and reserveFor sets aside 0.5%.
     const picked = furthestBehind(standing, "storefront", [{ provider: "claude", model: "claude-opus-5-6" }, { provider: "codex", model: "gpt-6.2-sol" }], []);
