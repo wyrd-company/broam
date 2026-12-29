@@ -229,8 +229,10 @@ describe("broam-hook setup and remove", () => {
   });
 
   test("chooseMachineNode uses absolute path only when owned by administrator and falls back to bare 'node' otherwise", () => {
-    // Against a non-matching administrator UID on an otherwise 0755 system Node binary, uid mismatch forces bare "node".
-    assert.equal(chooseMachineNode(process.execPath, 999_999), "node");
+    // A root-owned 0755 executable under root-owned 0755 parents returns its absolute path for uid 0,
+    // and falls back to bare "node" when administrator UID does not match (proving uid check!).
+    assert.equal(chooseMachineNode("/bin/sh", 0), "/bin/sh");
+    assert.equal(chooseMachineNode("/bin/sh", 999_999), "node");
     // A user-home binary is not root-owned -> must return bare "node".
     const userNode = join(home, "node");
     writeFileSync(userNode, "#!/bin/sh\n", { mode: 0o755 });
