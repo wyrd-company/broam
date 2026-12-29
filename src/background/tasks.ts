@@ -114,8 +114,8 @@ export class Tasks {
   }
 
   /** Keeps threads, and since when each is for something else. */
-  saveThreads(threads: readonly Thread[]): void {
-    if (this.#store.saveThreads(threads)) this.#labels.follow();
+  saveThreads(threads: readonly Thread[], drivers?: Readonly<Record<string, "claude" | "codex" | "antigravity">>): void {
+    if (this.#store.saveThreads(threads, drivers)) this.#labels.follow();
   }
 
   saveSessions(workspace: string, thread: string, run: string, sessions: readonly string[]): void {

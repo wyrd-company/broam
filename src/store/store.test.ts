@@ -451,4 +451,43 @@ suite("workspaces", () => {
     assert.equal(store.putBack(store.change("r2")!, "u-r2", at), "ok");
     store.close();
   });
+
+  test("threads keep the last model they had on each provider, and moves are ordered by number", () => {
+    const store = new Store(null);
+    store.join(joining("one"), START);
+    store.saveThreads([{ workspace: "env-1", id: "t1", project: "shop", title: "One", parent: null, group: null, latestRun: null, latestRunAt: null, model: { instance: "claudeAgent", model: "claude-fable-5-1" } }]);
+    store.saveThreads([{ workspace: "env-1", id: "t1", project: "shop", title: "One", parent: null, group: null, latestRun: null, latestRunAt: null, model: { instance: "codex-alt", model: "gpt-6.3-astra" } }], { "codex-alt": "codex" });
+    assert.deepEqual(store.threadModels("env-1", "t1"), new Map([
+      ["claude", { instance: "claudeAgent", model: "claude-fable-5-1" }],
+      ["codex", { instance: "codex-alt", model: "gpt-6.3-astra" }],
+    ]));
+
+    const by = { issuer: "https://id.example.com", subject: "sub-1", name: "Ana Lee" };
+    const first = store.addMove({
+      workspace: "env-1", thread: "t1", kind: "auto", changeId: null, heldRun: "run-1",
+      from: { provider: "claude", account: "claude-1", window: "7d", periodStart: START, until: START + WEEK },
+      to: { provider: "codex", account: "codex-1", window: "7d", instance: "codex", model: "gpt-6.2-sol" },
+      at: START + 100, text: "Storefront closed on Claude", by: null,
+    });
+    assert.equal(store.addMove({
+      workspace: "env-1", thread: "t1", kind: "auto", changeId: null, heldRun: "run-1",
+      from: { provider: "claude", account: "claude-1", window: "7d", periodStart: START, until: START + WEEK },
+      to: { provider: "codex", account: "codex-1", window: "7d", instance: "codex", model: "gpt-6.2-sol" },
+      at: START + 101, text: "Storefront closed on Claude", by: null,
+    }).number, first.number);
+    const second = store.addMove({
+      workspace: "env-1", thread: "t1", kind: "auto", changeId: null, heldRun: "run-2",
+      from: { provider: "codex", account: "codex-1", window: "7d", periodStart: START, until: START + WEEK },
+      to: { provider: "antigravity", account: "agy-1", window: "gemini-weekly", instance: "antigravity", model: "gemini-3.8-flash" },
+      at: START + 100, text: "Storefront closed on Codex", by: null,
+    });
+    store.addMove({
+      workspace: "env-1", thread: "t1", kind: "person", changeId: "press-1", heldRun: "run-3",
+      from: { provider: "antigravity", account: "agy-1", window: "gemini-weekly", periodStart: START, until: START + WEEK },
+      to: { provider: "claude", account: "claude-1", window: "7d", instance: "claudeAgent", model: "claude-opus-5-6" },
+      at: START + 100, text: "Moved to Claude", by,
+    });
+    assert.equal(store.latestAutoMove("env-1", "t1")?.number, second.number);
+    assert.equal(store.movesOf("env-1", "t1").length, 3);
+  });
 });

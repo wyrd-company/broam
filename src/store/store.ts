@@ -7,6 +7,7 @@ import type { Amount, BudgetId, KnownProvider, OverrideId, PoolId } from "../int
 import { summed, type Charge, type EndedPeriod, type Learned, type MeasuredPeriod } from "../pools/measure.ts";
 import type { Beginning } from "../pools/periods.ts";
 import { DAY, endOf, HOUR, INTERVAL, MINUTE, type Interval, type Limit, type Reading, type Seconds, type Usage, type UsageIn } from "../pools/types.ts";
+import { DRIVERS } from "../sources/sessions.ts";
 import { Database, type Access, type Row } from "./database.ts";
 
 const SCHEMA = `
@@ -133,6 +134,27 @@ CREATE TABLE IF NOT EXISTS thread (
   provider_instance TEXT, model TEXT,
   PRIMARY KEY (workspace, id)
 ) STRICT;
+-- The last model that a thread had on each provider, so offering another provider names what it used there before.
+CREATE TABLE IF NOT EXISTS thread_model (
+  workspace TEXT NOT NULL, thread TEXT NOT NULL, provider TEXT NOT NULL,
+  provider_instance TEXT NOT NULL, model TEXT NOT NULL,
+  PRIMARY KEY (workspace, thread, provider),
+  FOREIGN KEY (workspace, thread) REFERENCES thread ON DELETE CASCADE
+) STRICT, WITHOUT ROWID;
+-- Moves of a held thread to another provider: by a person ("person") or by Broam itself ("auto"), ordered by number.
+CREATE TABLE IF NOT EXISTS thread_move (
+  number INTEGER PRIMARY KEY AUTOINCREMENT,
+  workspace TEXT NOT NULL, thread TEXT NOT NULL, kind TEXT NOT NULL,
+  change_id TEXT UNIQUE, held_run TEXT NOT NULL,
+  from_provider TEXT NOT NULL, from_account TEXT NOT NULL, from_window TEXT NOT NULL,
+  from_period_start INTEGER, from_until INTEGER,
+  to_provider TEXT NOT NULL, to_account TEXT NOT NULL, to_window TEXT NOT NULL,
+  to_instance TEXT NOT NULL, to_model TEXT NOT NULL,
+  at INTEGER NOT NULL, text TEXT NOT NULL,
+  issuer TEXT, subject TEXT, name TEXT
+) STRICT;
+CREATE INDEX IF NOT EXISTS thread_move_of_thread ON thread_move (workspace, thread, number);
+CREATE UNIQUE INDEX IF NOT EXISTS thread_auto_move_once ON thread_move (workspace, thread, held_run) WHERE kind = 'auto';
 -- Whose each conversation is, and since when that is known. The last that is known of one counts.
 CREATE TABLE IF NOT EXISTS thread_session (workspace TEXT NOT NULL, session TEXT NOT NULL, thread TEXT NOT NULL, since INTEGER NOT NULL, since_number INTEGER NOT NULL, PRIMARY KEY (workspace, session, thread), FOREIGN KEY (workspace, thread) REFERENCES thread ON DELETE CASCADE) STRICT;
 -- Each change that a person made, once: who made it and when, whether it set a limit, what it was answered, and what it replaced for as long as it can be undone.
@@ -349,6 +371,21 @@ export interface OverridePool {
   readonly until: Seconds;
   /** What this override paid on this pool once its period was settled, or `null` while that is open. */
   readonly settledUsed: number | null;
+}
+
+/** One move of a held thread to another provider, as kept in the store. */
+export interface StoredMove {
+  readonly number: number;
+  readonly workspace: string;
+  readonly thread: string;
+  readonly kind: "person" | "auto";
+  readonly changeId: string | null;
+  readonly heldRun: string;
+  readonly from: { readonly provider: KnownProvider; readonly account: string; readonly window: string; readonly periodStart: Seconds | null; readonly until: Seconds | null };
+  readonly to: { readonly provider: KnownProvider; readonly account: string; readonly window: string; readonly instance: string; readonly model: string };
+  readonly at: Seconds;
+  readonly text: string;
+  readonly by: Person | null;
 }
 
 /** One override that a person granted, as kept in the store. */
@@ -1045,7 +1082,7 @@ export class Store {
   }
 
   /** Keeps threads, and says whether one is new or can be for something else now. They stay when T3 Code deletes them, because what they used stays charged to them. */
-  saveThreads(threads: readonly Thread[]): boolean {
+  saveThreads(threads: readonly Thread[], drivers: Readonly<Record<string, KnownProvider>> = {}): boolean {
     return this.transaction(() => {
       let isMoved = false;
       for (const { workspace, id, project, title, parent, group, latestRun, latestRunAt, model } of threads) {
@@ -1057,9 +1094,58 @@ export class Store {
            ON CONFLICT DO UPDATE SET project = excluded.project, title = excluded.title, parent = excluded.parent, thread_group = excluded.thread_group, latest_run = excluded.latest_run, latest_run_at = excluded.latest_run_at, provider_instance = coalesce(excluded.provider_instance, provider_instance), model = coalesce(excluded.model, model)`,
           workspace, id, project, title, parent, group?.id ?? null, latestRun, latestRunAt, model?.instance ?? null, model?.model ?? null,
         );
+        if (model != null) {
+          const provider = drivers[model.instance] ?? DRIVERS[model.instance]?.provider;
+          if (provider !== undefined) {
+            this.#run(
+              "INSERT INTO thread_model VALUES (?, ?, ?, ?, ?) ON CONFLICT DO UPDATE SET provider_instance = excluded.provider_instance, model = excluded.model",
+              workspace, id, provider, model.instance, model.model,
+            );
+          }
+        }
       }
       return isMoved;
     });
+  }
+
+  /** The last model a thread had on each provider. */
+  threadModels(workspace: string, thread: string): Map<KnownProvider, { readonly instance: string; readonly model: string }> {
+    return new Map(
+      this.#all("SELECT provider, provider_instance, model FROM thread_model WHERE workspace = ? AND thread = ?", workspace, thread).map((row) => [
+        row["provider"] as KnownProvider,
+        { instance: row["provider_instance"] as string, model: row["model"] as string },
+      ]),
+    );
+  }
+
+  /** Records a move of a held thread to another provider. Automatic moves for the same held run are recorded once. */
+  addMove(move: Omit<StoredMove, "number">): StoredMove {
+    return this.transaction(() => {
+      if (move.kind === "auto") {
+        const existing = this.#get("SELECT * FROM thread_move WHERE workspace = ? AND thread = ? AND held_run = ? AND kind = 'auto'", move.workspace, move.thread, move.heldRun);
+        if (existing !== undefined) return moveOf(existing);
+      }
+      this.#run(
+        "INSERT INTO thread_move (workspace, thread, kind, change_id, held_run, from_provider, from_account, from_window, from_period_start, from_until, to_provider, to_account, to_window, to_instance, to_model, at, text, issuer, subject, name) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        move.workspace, move.thread, move.kind, move.changeId, move.heldRun,
+        move.from.provider, move.from.account, move.from.window, move.from.periodStart, move.from.until,
+        move.to.provider, move.to.account, move.to.window, move.to.instance, move.to.model,
+        move.at, move.text, move.by?.issuer ?? null, move.by?.subject ?? null, move.by?.name ?? null,
+      );
+      const number = this.#get("SELECT last_insert_rowid() AS number")!["number"] as number;
+      return { ...move, number };
+    });
+  }
+
+  /** The latest automatic move of a thread, ordered by its number, or `null`. */
+  latestAutoMove(workspace: string, thread: string): StoredMove | null {
+    const row = this.#get("SELECT * FROM thread_move WHERE workspace = ? AND thread = ? AND kind = 'auto' ORDER BY number DESC LIMIT 1", workspace, thread);
+    return row === undefined ? null : moveOf(row);
+  }
+
+  /** Every recorded move of a thread, newest first by number. */
+  movesOf(workspace: string, thread: string): StoredMove[] {
+    return this.#all("SELECT * FROM thread_move WHERE workspace = ? AND thread = ? ORDER BY number DESC", workspace, thread).map(moveOf);
   }
 
   /** Every thread, with the ID of its group. */
@@ -1308,6 +1394,32 @@ export class Store {
 const knownThreadOf = ({ provider_instance: instance, model, ...row }: Row): KnownThread => ({
   ...(row as unknown as Omit<KnownThread, "model">),
   ...(typeof instance === "string" && typeof model === "string" ? { model: { instance, model } } : {}),
+});
+
+const moveOf = (row: Row): StoredMove => ({
+  number: row["number"] as number,
+  workspace: row["workspace"] as string,
+  thread: row["thread"] as string,
+  kind: row["kind"] as StoredMove["kind"],
+  changeId: row["change_id"] as string | null,
+  heldRun: row["held_run"] as string,
+  from: {
+    provider: row["from_provider"] as KnownProvider,
+    account: row["from_account"] as string,
+    window: row["from_window"] as string,
+    periodStart: row["from_period_start"] as Seconds | null,
+    until: row["from_until"] as Seconds | null,
+  },
+  to: {
+    provider: row["to_provider"] as KnownProvider,
+    account: row["to_account"] as string,
+    window: row["to_window"] as string,
+    instance: row["to_instance"] as string,
+    model: row["to_model"] as string,
+  },
+  at: row["at"] as Seconds,
+  text: row["text"] as string,
+  by: row["issuer"] === null ? null : { issuer: row["issuer"] as string, subject: row["subject"] as string, name: row["name"] as string | null },
 });
 
 const overrideOf = ({ number, id, change_id: changeId, workspace, thread, provider, model, amount, at, issuer, subject, name, withdrawn_at: withdrawnAt, withdrawn_number: withdrawnNumber }: Row, pools: readonly OverridePool[]): StoredOverride => ({

@@ -200,7 +200,7 @@ export class Workspaces {
     const report = ({ projects = [], threads = [], seen = [], isWhole, gone, antigravity }: Followed): void => {
       if (stop.signal.aborted) return;
       // Nobody waits for what is written, and what threads do is taken at once.
-      const writes = [projects.length > 0 && this.#writer.saveProjects(projects), threads.length > 0 && this.#writer.saveThreads(threads), antigravity !== undefined && this.#writer.takeLimits(id, antigravity)];
+      const writes = [projects.length > 0 && this.#writer.saveProjects(projects), threads.length > 0 && this.#writer.saveThreads(threads, server.drivers), antigravity !== undefined && this.#writer.takeLimits(id, antigravity)];
       void Promise.all(writes).catch((error: unknown) => this.#failed(id, error));
       this.#others.heard(id, seen, isWhole, gone);
     };

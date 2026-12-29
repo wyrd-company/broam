@@ -44,4 +44,22 @@ suite("what is kept of turns", () => {
     assert.equal(store.holdsOf("env-1", "one", 0).some(({ id }) => id === "gone"), false);
     assert.equal(store.holdsOf("env-1", "one", 0).some(({ id }) => id === "up"), true);
   });
+
+  test("keeps a thread's start models across reuse and a pending move until dropped", () => {
+    const store = new TurnStore(null);
+    store.saveStart({ workspace: "env-1", thread: "one", models: [{ instance: "claudeAgent", model: "claude-opus-5-6" }, { instance: "codex", model: "gpt-6.2-sol" }], messageIds: ["start-msg-1"], at: AT });
+    assert.deepEqual(store.startOf("env-1", "one")?.models.map(({ instance }) => instance), ["claudeAgent", "codex"]);
+    // Reusing the thread updates its allowed models while keeping earlier start message IDs recognized.
+    store.saveStart({ workspace: "env-1", thread: "one", models: [{ instance: "codex", model: "gpt-6.2-sol" }], messageIds: ["start-msg-2"], at: AT + 60 });
+    assert.deepEqual(store.startOf("env-1", "one")?.models, [{ instance: "codex", model: "gpt-6.2-sol" }]);
+    assert.deepEqual(store.startOf("env-1", "one")?.messageIds, ["start-msg-1", "start-msg-2"]);
+
+    store.keepPendingMove({ workspace: "env-1", thread: "one", run: "r1", kind: "person", pressId: "p1", instance: "codex", model: "gpt-6.2-sol", at: AT });
+    assert.equal(store.pendingMove("env-1", "one")?.pressId, "p1");
+    assert.equal(store.pendingMoves().length, 1);
+    store.dropPendingMove("env-1", "one", "other-run");
+    assert.equal(store.pendingMove("env-1", "one")?.pressId, "p1", "dropping another run leaves the current pending move intact");
+    store.dropPendingMove("env-1", "one", "r1");
+    assert.equal(store.pendingMove("env-1", "one"), null);
+  });
 });
