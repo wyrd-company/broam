@@ -141,9 +141,9 @@ CREATE TABLE IF NOT EXISTS thread_model (
   PRIMARY KEY (workspace, thread, provider),
   FOREIGN KEY (workspace, thread) REFERENCES thread ON DELETE CASCADE
 ) STRICT, WITHOUT ROWID;
--- Moves of a held thread to another provider: by a person ("person") or by Broam itself ("auto"), ordered by number.
+-- Moves of a held thread to another provider: by a person ("person") or by Broam itself ("auto"), ordered by shared action number.
 CREATE TABLE IF NOT EXISTS thread_move (
-  number INTEGER PRIMARY KEY AUTOINCREMENT,
+  number INTEGER PRIMARY KEY,
   workspace TEXT NOT NULL, thread TEXT NOT NULL, kind TEXT NOT NULL,
   change_id TEXT UNIQUE, held_run TEXT NOT NULL,
   from_provider TEXT NOT NULL, from_account TEXT NOT NULL, from_window TEXT NOT NULL,
@@ -1018,6 +1018,8 @@ export class Store {
         const order = this.#nextNumber();
         this.#run("UPDATE workspace SET joined_at = ?, removed_at = NULL WHERE id = ?", now, workspace);
         this.#run("UPDATE workspace_removal SET rejoined_at = ?, rejoined_number = ? WHERE workspace = ? AND undone_at IS NULL AND rejoined_at IS NULL", now, order, workspace);
+        this.#run("UPDATE thread_move SET ended_at = ? WHERE workspace = ? AND ended_at IS NULL", now, workspace);
+        this.#run("DELETE FROM thread_model WHERE workspace = ?", workspace);
         this.#run("DELETE FROM joining WHERE workspace = ?", workspace);
         this.#run("DELETE FROM setting WHERE name IN (?, ?)", WORKSPACE_REMOVED(workspace), WORKSPACE_HELD(workspace));
       }
@@ -1124,22 +1126,23 @@ export class Store {
     );
   }
 
-  /** Records one active move for `(workspace, thread, heldRun)`. Returns `null` when an active move already exists for that held run (except idempotent automatic retries). */
+  /** Records one active move for `(workspace, thread, heldRun)` with a shared action order number. Returns `null` when the workspace is not joined or an active move already exists for that held run (except idempotent automatic retries). */
   addMove(move: Omit<StoredMove, "number" | "ranAt" | "endedAt">): StoredMove | null {
     return this.transaction(() => {
+      if (!this.isJoined(move.workspace)) return null;
       const existing = this.#get("SELECT * FROM thread_move WHERE workspace = ? AND thread = ? AND held_run = ? AND ended_at IS NULL", move.workspace, move.thread, move.heldRun);
       if (existing !== undefined) {
         const found = moveOf(existing);
         return move.kind === "auto" && found.kind === "auto" ? found : null;
       }
+      const number = this.#nextNumber();
       this.#run(
-        "INSERT INTO thread_move (workspace, thread, kind, change_id, held_run, from_provider, from_account, from_window, from_period_start, from_until, to_provider, to_account, to_window, to_instance, to_model, at, text, issuer, subject, name, ran_at, ended_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL)",
-        move.workspace, move.thread, move.kind, move.changeId, move.heldRun,
+        "INSERT INTO thread_move (number, workspace, thread, kind, change_id, held_run, from_provider, from_account, from_window, from_period_start, from_until, to_provider, to_account, to_window, to_instance, to_model, at, text, issuer, subject, name, ran_at, ended_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL)",
+        number, move.workspace, move.thread, move.kind, move.changeId, move.heldRun,
         move.from.provider, move.from.account, move.from.window, move.from.periodStart, move.from.until,
         move.to.provider, move.to.account, move.to.window, move.to.instance, move.to.model,
         move.at, move.text, move.by?.issuer ?? null, move.by?.subject ?? null, move.by?.name ?? null,
       );
-      const number = this.#get("SELECT last_insert_rowid() AS number")!["number"] as number;
       return { ...move, number, ranAt: null, endedAt: null };
     });
   }
@@ -1176,11 +1179,6 @@ export class Store {
   /** Ends every move of a thread that has not run (e.g. when the thread is archived or deleted). */
   endMovesOf(workspace: string, thread: string, endedAt: Seconds): number {
     return this.#run("UPDATE thread_move SET ended_at = ? WHERE workspace = ? AND thread = ? AND ended_at IS NULL AND ran_at IS NULL", endedAt, workspace, thread);
-  }
-
-  /** Ends every move of a workspace that has not run (e.g. when the workspace is removed). */
-  endMovesOfWorkspace(workspace: string, endedAt: Seconds): number {
-    return this.#run("UPDATE thread_move SET ended_at = ? WHERE workspace = ? AND ended_at IS NULL AND ran_at IS NULL", endedAt, workspace);
   }
 
   /** The latest automatic move of a thread that was observed to have run, ordered by its number, or `null`. */
@@ -1307,6 +1305,7 @@ export class Store {
         this.#run("UPDATE client_key SET until = ?, until_number = ? WHERE workspace = ? AND until IS NULL", at, order, workspace);
         this.#run("UPDATE workspace_account SET until = ?, until_number = ? WHERE workspace = ? AND until IS NULL", at, order, workspace);
         this.#run("INSERT INTO workspace_removal VALUES (?, ?, ?, ?, NULL, NULL, NULL, NULL, NULL)", change, workspace, order, at);
+        this.#run("UPDATE thread_move SET ended_at = ? WHERE workspace = ? AND ended_at IS NULL AND ran_at IS NULL", at, workspace);
       }
       return { name, before };
     });

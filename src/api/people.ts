@@ -185,7 +185,10 @@ export function peopleActions({ store, budgets, labels, changes, standings, draw
   }
 
   function moveThread({ "change-id": changeId, thread: { workspace, thread }, "provider-instance": instance, model }: ThreadMovePayload, person: Person): Record<string, never> {
-    if (!store.workspaces().some(({ id }) => id === workspace)) throw new Refused("not-found", "This environment has not joined Broam.");
+    const joined = store.workspaces();
+    const workspaceRecord = joined.find(({ id }) => id === workspace);
+    if (workspaceRecord === undefined) throw new Refused("not-found", "This environment has not joined Broam.");
+    if (!workspaceRecord.held) throw new Refused("not-held", "This environment is measured only.");
     const known = store.thread(workspace, thread);
     if (known === undefined) throw new Refused("not-found", "Broam does not know this thread yet.");
     const held = front().held.find(({ after }) => after.workspace === workspace && after.thread === thread);
@@ -198,7 +201,7 @@ export function peopleActions({ store, budgets, labels, changes, standings, draw
     if (info.models.length > 0 && !info.models.some(({ slug }) => slug === model)) throw new Refused("not-found", "This model is not available on that provider.");
 
     const { standing, covers, corrections, now: at } = now();
-    const heldWorkspaces = new Set(front().workspaces.filter((one) => one.held).map(({ id }) => id));
+    const heldWorkspaces = new Set(joined.filter((one) => one.held).map(({ id }) => id));
     const room = roomOnOf({ standing, covers, now: at, held: heldWorkspaces, place: (ws, id) => store.thread(ws, id), said: (ws, id, part) => store.saidOf(ws, id, part), corrections }, { workspace, thread, provider: info.provider, model }, NEARLY);
     if (room === null) throw new Refused("no-room", "Something blocks the thread on the other provider too, by now.");
 

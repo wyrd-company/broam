@@ -699,10 +699,6 @@ export class Turns {
       const isSame = pool === after.pool && reasonOf(reasons) === reasonOf(after.reasons) && reopens?.at === after.reopens?.at && reopens?.about === after.reopens?.about && model === after.model;
       if (pool !== undefined && !isSame) this.#parts.store.moveWait(after, { ...after, pool, reasons, reopens, model });
     }
-    const knownWorkspaces = new Set(this.#parts.known.workspaces().map(({ id }) => id));
-    for (const move of this.#parts.known.activeMoves?.() ?? []) {
-      if (!knownWorkspaces.has(move.workspace)) this.#run(this.#retireMove(move.number), "A move of a removed workspace does not end");
-    }
     for (const seen of this.#seen.values()) {
       this.#lookBack(seen);
       this.#holdIdle(seen, () => known);

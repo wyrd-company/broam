@@ -199,9 +199,9 @@ function anotherProviderView(
   };
 }
 
-/** Shows the latest automatic move while the period of the provider it moved from is still open. */
-function movedView(stored: StoredMove | null, standing: Standing, now: Seconds): ThreadView["moved"] {
-  if (stored === null) return null;
+/** Shows the latest automatic move while the period of the provider it moved from is still open and its workspace was not removed since. */
+function movedView(stored: StoredMove | null, standing: Standing, now: Seconds, removals: readonly WorkspaceRemoval[] = []): ThreadView["moved"] {
+  if (stored === null || removalOf(stored, removals) !== null) return null;
   const fromMeasured = standing.measured.pools.find(
     ({ limit }) => limit.provider === stored.from.provider && limit.account === stored.from.account && limit.window === stored.from.window,
   );
@@ -329,7 +329,7 @@ export function threadView({ store, labels, standing, covers, corrections, front
     blocked: decision.reasons.length === 0 ? null : blockedView(standing, decision, weekly, measuredByPool, workspace, thread, now, another),
     used,
     overrides: presentOverrides(store.overrides(), standing, labels, store.threads(), (limit) => store.paidBack(limit), store.removals(), { workspace, thread }),
-    moved: movedView(store.latestAutoMove(workspace, thread), standing, now),
+    moved: movedView(store.latestAutoMove(workspace, thread), standing, now, store.removals()),
     continued: null,
     release: null,
   };

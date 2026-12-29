@@ -510,9 +510,31 @@ suite("workspaces", () => {
       at: START + 112, text: "Moved to Codex", by,
     });
     assert.ok(replacement !== null && replacement.number > third.number);
-    assert.equal(store.endMovesOfWorkspace("env-1", START + 120), 1);
+    // Moves share the monotonic state('order') counter with overrides and removals.
+    const ov = store.addOverride({
+      changeId: "ov-1", workspace: "env-1", thread: "t1", provider: "claude", model: "claude-opus-5-6", amount: 2, at: START + 112, by,
+      pools: [{ provider: "claude", account: "claude-1", window: "7d", periodStart: START, until: START + WEEK }],
+    });
+    assert.ok(ov.number > replacement.number, "override and move share the monotonic state('order') counter");
+    // Removing a workspace ends unrun moves in the same transaction; undoing the removal does not bring them back.
+    const remReplaced = store.changeSettings(new Map<string, unknown>([[WORKSPACE_REMOVED("env-1"), { at: START + 120, clients: ["agents/box"] }], [WORKSPACE_HELD("env-1"), null]]), "rem-1");
+    store.addChange({ id: "rem-1", action: "workspace.remove", at: START + 120, by, setsLimit: false, answer: {}, replaced: remReplaced });
     assert.equal(store.activeMove("env-1", "t1", "run-3"), null);
-    assert.equal(store.latestAutoMove("env-1", "t1")?.number, second.number, "ran auto moves remain visible after ending pending moves");
+    assert.equal(store.addMove({
+      workspace: "env-1", thread: "t1", kind: "person", changeId: "press-while-removed", heldRun: "run-3",
+      from: { provider: "antigravity", account: "agy-1", window: "gemini-weekly", periodStart: START, until: START + WEEK },
+      to: { provider: "codex", account: "codex-1", window: "7d", instance: "codex", model: "gpt-6.2-sol" },
+      at: START + 120, text: "Moved to Codex", by,
+    }), null, "cannot record a move while the workspace is removed");
+    assert.equal(store.putBack(store.change("rem-1")!, "undo-rem-1", START + 125), "ok");
+    assert.equal(store.activeMove("env-1", "t1", "run-3"), null, "undoing workspace removal does not bring back ended moves");
+    assert.equal(store.latestAutoMove("env-1", "t1")?.number, second.number, "ran auto moves remain in history");
+    // Re-joining after removal clears remembered per-provider models and active moves.
+    const rem2Replaced = store.changeSettings(new Map<string, unknown>([[WORKSPACE_REMOVED("env-1"), { at: START + 130, clients: ["agents/box"] }], [WORKSPACE_HELD("env-1"), null]]), "rem-2");
+    store.addChange({ id: "rem-2", action: "workspace.remove", at: START + 130, by, setsLimit: false, answer: {}, replaced: rem2Replaced });
+    store.join(joining("rejoined"), START + 130);
+    assert.deepEqual(store.threadModels("env-1", "t1"), new Map(), "rejoining clears pre-removal remembered thread models");
+    assert.equal(store.activeMove("env-1", "t1", "run-1"), null, "rejoining clears active-move slot for reused held runs");
     assert.equal(store.movesOf("env-1", "t1").length, 4);
   });
 });

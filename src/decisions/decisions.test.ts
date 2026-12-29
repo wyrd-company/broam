@@ -230,7 +230,7 @@ suite("another provider with room", () => {
     // An active override on the candidate provider does not count as room there.
     const override: StoredOverride = {
       number: 1, id: "override-1", changeId: "p1", workspace: "box", thread: "t1", provider: "codex", model: "gpt-6.2-sol",
-      amount: 5, at: MONDAY - HOUR, by: { issuer: "i", subject: "s", name: "Ana" }, withdrawnAt: null,
+      amount: 5, at: MONDAY - HOUR, by: { issuer: "i", subject: "s", name: "Ana" }, withdrawnAt: null, withdrawnNumber: null,
       pools: [{ provider: "codex", account: "codex-1", window: "7d", periodStart: MONDAY - 4 * DAY, until: MONDAY + 3 * DAY, settledUsed: null }],
     };
     const overridden = standing(week, [poolOf(CLAUDE, { by: { billing: 20 } }), poolOf(CODEX, { by: { billing: 20 } })], { overrides: [override] });

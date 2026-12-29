@@ -46,12 +46,12 @@ export function belongsToPeriod(override: Pick<StoredOverride, "at" | "pools">, 
 }
 
 /**
- * The earliest removal of the override's workspace that happened after the override was granted (by action order number)
+ * The earliest removal of a record's workspace that happened after the record (by action order number)
  * and still stands (`undoneNumber === null` for live state, or active at interval end `asOf` for interval counting).
  */
-export function removalOf(override: Pick<StoredOverride, "workspace" | "number">, removals: readonly WorkspaceRemoval[], asOf?: Seconds): WorkspaceRemoval | null {
+export function removalOf(record: { readonly workspace: string; readonly number: number }, removals: readonly WorkspaceRemoval[], asOf?: Seconds): WorkspaceRemoval | null {
   for (const rem of removals) {
-    if (rem.workspace !== override.workspace || rem.number <= override.number) continue;
+    if (rem.workspace !== record.workspace || rem.number <= record.number) continue;
     if (asOf === undefined ? rem.undoneNumber === null : rem.at < asOf && (rem.undoneAt === null || rem.undoneAt >= asOf)) return rem;
   }
   return null;
