@@ -1,7 +1,7 @@
 import { budgetFor } from "../budgets/division.ts";
 import { tenth } from "../budgets/tenths.ts";
 import { typeName } from "../decisions/decisions.ts";
-import type { HeldThread as HeldView, Label, Overview, Source, UsedByPool, Workspace as WorkspaceView } from "../interface/http-api.generated.ts";
+import type { HeldThread as HeldView, KnownProvider, Label, Override, Overview, Source, UsedByPool, Workspace as WorkspaceView } from "../interface/http-api.generated.ts";
 import { sourceKey } from "../labels/labels.ts";
 import { drawsOn, kindOf, nameOf, providerName } from "../pools/limits.ts";
 import type { Seconds } from "../pools/types.ts";
@@ -12,7 +12,7 @@ import { divisionView, type Drawn } from "./division.ts";
 import { time, timeOrNull } from "./words.ts";
 
 export interface Known extends Drawn {
-  readonly workspaces: readonly (Workspace & { readonly unreachableSince: Seconds | null; readonly instances: readonly InstanceSeen[] })[];
+  readonly workspaces: readonly (Workspace & { readonly unreachableSince: Seconds | null; readonly instances: readonly InstanceSeen[]; readonly drivers: Readonly<Record<string, KnownProvider>> })[];
   readonly projects: readonly Project[];
   readonly threads: readonly Pick<Thread, "workspace" | "id" | "project">[];
   readonly threadGroups: readonly { readonly id: string; readonly name: string }[];
@@ -21,6 +21,8 @@ export interface Known extends Drawn {
   readonly heldResets: readonly HeldReset[];
   /** The threads that are held, in the order in which they go on, each with what it is for. */
   readonly held: readonly (HeldThread & { readonly label: Label })[];
+  /** The overrides of the present periods, newest first. */
+  readonly overrides: readonly Override[];
   readonly xolotlSilentSince: Seconds | null;
   /** The address that the call came to. */
   readonly address: string;
@@ -93,7 +95,7 @@ export function overview(known: Known): Overview {
     ready: [],
     workflows: [],
     resets: known.heldResets.map(({ provider, expiresAt, count }) => ({ provider: { id: provider, name: providerName(provider) }, count, "expires-at": timeOrNull(expiresAt), "claim-by": null, because: null, pool: null })),
-    overrides: [],
+    overrides: known.overrides,
     "accounts-left-out": measured.accountsLeftOut.map(({ provider, accounts }) => ({ provider: { id: provider, name: providerName(provider) }, accounts })),
     operators: operators.names().map((operator) => ({ operator, used: operators.of(operator) })),
     models: models.filter((one) => !one["draws-on-a-pool"] || !one["has-a-price"]).map(({ provider: _, ...one }) => one),

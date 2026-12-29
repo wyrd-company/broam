@@ -633,6 +633,11 @@ export class Turns {
     if (became !== "held") leave(BUSY_FOR);
   }
 
+  /** The threads that have a run in progress now. */
+  running(): { readonly workspace: string; readonly thread: string }[] {
+    return [...this.#seen.values()].filter(({ isGone, active }) => !isGone && active !== null).map(({ workspace, id }) => ({ workspace, thread: id }));
+  }
+
   /** The threads that are held, in the order in which that began: what they stopped at waits for the budget, or only their queue does. */
   held(): HeldThread[] {
     return this.#parts.store.waits().flatMap((after) => {

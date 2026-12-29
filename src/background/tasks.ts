@@ -39,7 +39,7 @@ export class Tasks {
   readonly #labels: Labels;
   readonly #standings: Standings;
   readonly #actions: ReturnType<typeof peopleActions>;
-  #front: Front = { workspaces: [], held: [], going: { held: [], claims: [] } };
+  #front: Front = { workspaces: [], held: [], running: [], going: { held: [], claims: [] } };
 
   constructor({ configuration, keyFolder }: Setup, now: Seconds, stands: (stands: Stands) => void) {
     this.now = now;

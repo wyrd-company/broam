@@ -263,6 +263,11 @@ export class T3Code {
     return DRIVERS[this.#drivers.get(instance) ?? instance]?.agent ?? null;
   }
 
+  /** Known providers by T3 Code provider instance ID, for the background thread. */
+  get drivers(): Readonly<Record<string, KnownProvider>> {
+    return Object.fromEntries([...this.#drivers].flatMap(([instance, driver]) => (DRIVERS[driver] === undefined ? [] : [[instance, DRIVERS[driver].provider]])));
+  }
+
   /** Whether the connection to the server is there. What is sent while it is gone goes out whenever it is back. */
   get isConnected(): boolean {
     return this.#client.rpc.connection.state === "open";

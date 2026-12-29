@@ -100,7 +100,7 @@ export class Background {
     });
     try {
       // Until everything that is recorded was worked out, nothing would seem to be blocked.
-      await background.ask("pass", { workspaces: [], held: [], going });
+      await background.ask("pass", { workspaces: [], held: [], running: [], going });
     } catch (error) {
       await background.#end().catch(() => undefined);
       throw error;

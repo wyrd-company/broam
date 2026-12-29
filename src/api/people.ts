@@ -4,14 +4,15 @@ import { withEditedBudget, withLending, withNewBudget, withoutOne, withShares, R
 import { boundsOf, budgetFor, inOrder, UNASSIGNED } from "../budgets/division.ts";
 import { isUsedUp } from "../budgets/payments.ts";
 import type { Changes } from "../changes/changes.ts";
-import { budgetName, capGateOf, gateOf } from "../decisions/decisions.ts";
+import { budgetName, capGateOf, drawnOn, gateOf } from "../decisions/decisions.ts";
 import type { Going, Standing, Standings } from "../decisions/standing.ts";
-import type { BudgetAdded, BudgetId, BudgetRemoved, Changed as Made, Effect, GateChange, Label, NewBudget, SignedCall, ThreadLabelPayload, ThreadList } from "../interface/http-api.generated.ts";
+import type { BudgetAdded, BudgetId, BudgetRemoved, Changed as Made, Effect, GateChange, Label, NewBudget, OverrideGrantPayload, OverrideGranted, OverrideWithdrawPayload, SignedCall, ThreadLabelPayload, ThreadList } from "../interface/http-api.generated.ts";
 import { sourceKey, type Labels } from "../labels/labels.ts";
 import { nameOf } from "../pools/limits.ts";
 import type { Person, Store } from "../store/store.ts";
 import type { HeldThread } from "../turns/turns.ts";
 import { divisionView, type Drawn } from "./division.ts";
+import { overrideView, presentOverrides, providerForInstance, threadView, turnCheckView } from "./overrides.ts";
 import { overview, typesOf, type Known } from "./overview.ts";
 import type { Actions } from "./server.ts";
 
@@ -30,6 +31,8 @@ export interface Front {
   readonly workspaces: Known["workspaces"];
   /** The threads that are held, in the order in which they go on. */
   readonly held: readonly HeldThread[];
+  /** The threads that have a run in progress. */
+  readonly running: readonly { readonly workspace: string; readonly thread: string }[];
   /** What loans depend on. */
   readonly going: Going;
 }
@@ -76,8 +79,20 @@ export function peopleActions({ store, budgets, labels, changes, standings, draw
   };
   const added = (budget: NewBudget): ReturnType<typeof withNewBudget> => withNewBudget(budgets.now(), budget, there());
 
+  const checkContext = () => ({ store, labels, ...now(), front: front() });
+
   return {
-    overview: (_payload, _call, address) => overview({ ...now(), workspaces: front().workspaces, projects: store.projects(), threads: store.threads(), threadGroups: store.threadGroups(), heldResets: store.heldResets(), xolotlSilentSince: store.state("xolotl-silent-since"), workTypes: store.workTypes(), held: heldThreads(), address }),
+    overview: (_payload, _call, address) => {
+      const state = now();
+      const threads = store.threads();
+      return overview({ ...state, workspaces: front().workspaces, projects: store.projects(), threads, threadGroups: store.threadGroups(), heldResets: store.heldResets(), xolotlSilentSince: store.state("xolotl-silent-since"), workTypes: store.workTypes(), held: heldThreads(), overrides: presentOverrides(store.overrides(), state.standing, labels, threads), address });
+    },
+    thread: ({ thread }) => {
+      const found = threadView(checkContext(), thread);
+      if (found === null) throw new Refused("not-found", "Broam does not know this thread yet.");
+      return found;
+    },
+    "turn.check": (payload) => turnCheckView(checkContext(), payload),
     threads: ({ threads }): ThreadList => {
       const { division } = standings.now;
       const isKnown = new Set(store.threads().map(({ workspace, id }) => JSON.stringify([workspace, id])));
@@ -108,12 +123,50 @@ export function peopleActions({ store, budgets, labels, changes, standings, draw
       }),
     "lending.save": ({ "change-id": id, budget, lends }, call) => make<Made>(id, "lending.save", call, () => ({ settings: budgets.settingsFor(withLending(budgets.now(), budget, lends)) })),
     "thread.label": (payload, call) => make<Made>(payload["change-id"], "thread.label", call, () => label(payload, by(call))),
+    "override.grant": (payload, call) => make<OverrideGranted>(payload["change-id"], "override.grant", call, () => grantOverride(payload, by(call))),
+    "override.withdraw": (payload, call) => make<Made>(payload["change-id"], "override.withdraw", call, () => withdrawOverride(payload)),
     "change.undo": ({ "change-id": id, undo }, call) => {
       const answer = changes.undo(id, undo, by(call));
       standings.refresh();
       return answer as unknown as Made;
     },
   };
+
+  function grantOverride({ "change-id": changeId, thread: { workspace, thread }, "provider-instance": instance, model, amount }: OverrideGrantPayload, person: Person): { readonly answer: { readonly override: OverrideGranted["override"] } } {
+    if (!store.workspaces().some(({ id }) => id === workspace)) throw new Refused("not-found", "This environment has not joined Broam.");
+    const { standing, corrections, now: at } = now();
+    const workspaceInfo = front().workspaces.find(({ id }) => id === workspace);
+    const provider = providerForInstance(workspaceInfo, instance);
+    const drawnPools = provider === null ? [] : drawnOn(standing, provider, model, corrections).filter(({ kind, resetsAt }) => kind !== "other" && resetsAt !== null);
+    if (drawnPools.some(({ used }) => used !== null && used >= 100)) throw new Refused("provider-limit", "The provider's own limit is reached, and no override passes that.");
+    const weekly = drawnPools.filter(({ kind }) => kind === "weekly");
+    if (weekly.length === 0) throw new Refused("no-weekly-pool", "This model draws on no weekly pool, so there is nothing to override.");
+    const stored = store.addOverride({
+      changeId,
+      workspace,
+      thread,
+      provider: provider!,
+      model,
+      amount,
+      at,
+      by: person,
+      pools: weekly.map(({ limit, beganAt, resetsAt }) => ({ provider: limit.provider, account: limit.account, window: limit.window, periodStart: beganAt!, until: resetsAt! })),
+    });
+    const known = store.thread(workspace, thread);
+    const byKey = new Map(known === undefined ? [] : [[`${workspace}\n${thread}`, known]]);
+    return { answer: { override: overrideView(stored, standing, labels, byKey) } };
+  }
+
+  function withdrawOverride({ override: id }: OverrideWithdrawPayload): Record<string, never> {
+    const stored = store.override(id);
+    if (stored === null) throw new Refused("not-found", "Broam knows no such override.");
+    const standing = current();
+    const known = store.thread(stored.workspace, stored.thread);
+    const byKey = new Map(known === undefined ? [] : [[`${stored.workspace}\n${stored.thread}`, known]]);
+    if (overrideView(stored, standing, labels, byKey).state !== "open") throw new Refused("not-found", "This override is no longer open.");
+    store.withdrawOverride(id, drawn().now);
+    return {};
+  }
 
   function label({ thread: { workspace, thread }, owner, "work-type": type, "whole-period": isWhole }: ThreadLabelPayload, person: Person): Record<string, never> {
     if (!store.workspaces().some(({ id }) => id === workspace)) throw new Refused("not-found", "This environment has not joined Broam.");

@@ -214,7 +214,12 @@ export class Service {
 
   /** What is known here, for what is worked out in the background. */
   #front(): Front {
-    return { workspaces: this.#workspaces.all().map((one) => ({ ...one, instances: this.#turns.instancesOf(one.id) })), held: this.#turns.held(), going: this.#turns.going() };
+    return {
+      workspaces: this.#workspaces.all().map((one) => ({ ...one, instances: this.#turns.instancesOf(one.id), drivers: this.#workspaces.server(one.id)?.drivers ?? {} })),
+      held: this.#turns.held(),
+      running: this.#turns.running(),
+      going: this.#turns.going(),
+    };
   }
 
   /** Keeps the holds alive. While Xolotl does not answer, it holds nobody, and `askXolotl` has said so. */
