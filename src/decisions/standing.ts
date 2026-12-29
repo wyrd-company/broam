@@ -159,8 +159,8 @@ export function standingOf({ measured, history, going, borrowers, ...known }: Kn
   const stand = { at, through, measured, isLimited, division, claims, overrides: activeOverridesOf(known.overrides ?? [], measured.pools), workOf };
   const before: Standing = { ...stand, borrowers, pools: new Map(divided.map(({ pool }) => [pool.id, { ...pool, lending: null }])) };
   /** What would go on if its budget could borrow. */
-  const works = held.flatMap(({ provider, model, label, goesOn }): WaitingWork[] => {
-    const asked = { owner: label.owner.value, "work-type": label["work-type"].value, provider, model };
+  const works = held.flatMap(({ workspace, thread, provider, model, label, goesOn }): WaitingWork[] => {
+    const asked = { owner: label.owner.value, "work-type": label["work-type"].value, provider, model, thread: { workspace, thread }, ancestors: history.ancestorsOf(workspace, thread) };
     const pools = goesOn ? loansFor(before, asked, corrections) : null;
     return pools === null || pools.length === 0 ? [] : [{ budget: budgetFor(division, asked.owner), pools }];
   });

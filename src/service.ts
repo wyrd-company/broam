@@ -20,7 +20,7 @@ import { decide, gateOf, NOTHING } from "./decisions/decisions.ts";
 import { asTimePasses } from "./decisions/standing.ts";
 import type { Secret } from "./interface/configuration.generated.ts";
 import type { PeopleAnswer } from "./interface/http-api.generated.ts";
-import { labelNow } from "./labels/labels.ts";
+import { ancestorsFrom, labelNow } from "./labels/labels.ts";
 import { consoleLog, onChange, type Log } from "./log.ts";
 import { kindOf, nameOf, providerName, windowNameOf } from "./pools/limits.ts";
 import { MINUTE, poolId, type Seconds } from "./pools/types.ts";
@@ -96,7 +96,8 @@ export class Service {
       return (workspace, thread, agent, model) => {
         if (agent === null) return NOTHING;
         const { owner, "work-type": type } = labelNow(workspace, thread, facts);
-        return decide(stands, { owner: owner.value, "work-type": type.value, provider: providerOf(agent), model, isHeld: held.has(workspace), thread: { workspace, thread } }, configuration.pools);
+        const ancestors = ancestorsFrom(workspace, thread, facts.place);
+        return decide(stands, { owner: owner.value, "work-type": type.value, provider: providerOf(agent), model, isHeld: held.has(workspace), thread: { workspace, thread }, ancestors }, configuration.pools);
       };
     };
     this.#turns = new Turns({

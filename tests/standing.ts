@@ -10,6 +10,7 @@ import { History } from "../src/labels/labels.ts";
 import type { Charge, MeasuredPeriod } from "../src/pools/measure.ts";
 import type { Pool } from "../src/pools/pools.ts";
 import { DAY, INTERVAL, poolId, WEEK, type Limit, type Seconds } from "../src/pools/types.ts";
+import type { StoredOverride } from "../src/store/store.ts";
 import { MONDAY } from "./told.ts";
 
 export const limit = (provider: Limit["provider"], window: string, length: Seconds | null = WEEK): Limit => ({ provider, account: `${provider}-1`, window, length });
@@ -48,9 +49,10 @@ export interface Around extends Partial<Going> {
   /** Whose turn it is to borrow. */
   readonly borrowers?: Readonly<Record<string, Borrower>>;
   readonly expected?: ReadonlyMap<string, number>;
+  readonly overrides?: readonly StoredOverride[];
 }
 /** Where everything stands when each session is a thread that says what it is for. */
-export const standing = (division: Division, pools: readonly Pool[], { limitedSince = 0, held = [], claims = [], borrowers = {}, expected = new Map() }: Around = {}): Standing => {
+export const standing = (division: Division, pools: readonly Pool[], { limitedSince = 0, held = [], claims = [], borrowers = {}, expected = new Map(), overrides = [] }: Around = {}): Standing => {
   const threads = [...new Set([...pools.flatMap(({ state }) => state?.present?.charges ?? []).map(({ session }) => session!), ...held.map(({ thread }) => thread)])];
   return standingOf({
     measured: { at: MONDAY, through: MONDAY, pools, models: [], accountsLeftOut: [] },
@@ -65,6 +67,7 @@ export const standing = (division: Division, pools: readonly Pool[], { limitedSi
     going: { held, claims },
     expected: () => expected,
     borrowers: new Map(Object.entries(borrowers)),
+    overrides,
     corrections: [],
   });
 };

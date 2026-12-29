@@ -12,8 +12,8 @@ import { Turns, unseen } from "./turns.ts";
 import type { GoOn, Hold, RunRead, ThreadRead, ThreadSeen } from "./types.ts";
 
 const AGENTS: Record<string, CodingAgent> = { claudeAgent: "claude-code", claude_work: "claude-code", codex: "codex", antigravity: "antigravity" };
-const BLOCKED: Decision = { reasons: [{ kind: "budget", text: "Checkout has used its 40% of Claude's week", pool: "claude/7d" }], reopens: { at: new Date(Date.now() + 3_600_000).toISOString(), about: false }, budget: "checkout", loans: {} };
-const OPEN: Decision = { reasons: [], reopens: null, budget: "checkout", loans: {} };
+const BLOCKED: Decision = { reasons: [{ kind: "budget", text: "Checkout has used its 40% of Claude's week", pool: "claude/7d" }], reopens: { at: new Date(Date.now() + 3_600_000).toISOString(), about: false }, budget: "checkout", loans: {}, overrides: [] };
+const OPEN: Decision = { reasons: [], reopens: null, budget: "checkout", loans: {}, overrides: [] };
 
 suite("a turn", () => {
   let store: TurnStore;

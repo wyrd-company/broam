@@ -6,6 +6,7 @@ import { MONDAY } from "../../tests/told.ts";
 import { UNASSIGNED, withShare } from "../budgets/division.ts";
 import type { ShareTarget } from "../interface/http-api.generated.ts";
 import { DAY, HOUR, type Seconds } from "../pools/types.ts";
+import type { StoredOverride } from "../store/store.ts";
 import { decide, gateOf, type Asked } from "./decisions.ts";
 import { asTimePasses, type Standing } from "./standing.ts";
 
@@ -120,6 +121,45 @@ suite("what blocks a start or a turn", () => {
   test("a limit for one family of models is named with the models", () => {
     const stands = standing(week, [poolOf(OTHERS, { by: { billing: 15 }, used: 90 })]);
     assert.deepEqual(says(stands, asked("billing", { provider: "antigravity", model: "gpt-6.2-sol" })), [["reserve", "Antigravity for other models is down to its reserve, 10%"], ["budget", "Billing has used its 15% of Antigravity's week for other models"]]);
+  });
+
+  test("an override passes short-pool, reserve, budget and type-cap, never provider-limit, takes no loan, covers descendants and ends at reset", () => {
+    const grant = (thread: string, windows: readonly string[] = ["7d"], rest: Partial<StoredOverride> = {}): StoredOverride => ({
+      number: 1, id: "override-1", changeId: "press-1", workspace: "box", thread, provider: "claude", model: "claude-opus-5-6",
+      amount: 3, at: MONDAY - HOUR, by: { issuer: "https://id.example.com", subject: "1", name: "Ana Lee" }, withdrawnAt: null,
+      pools: windows.map((window) => ({ provider: "claude", account: "claude-1", window, periodStart: MONDAY - 4 * DAY, until: MONDAY + 3 * DAY, settledUsed: null })),
+      ...rest,
+    });
+    const blocked = [poolOf(HOURS, { used: 96, resetsIn: HOUR }), poolOf(CLAUDE, { by: { "billing:review": 20 }, used: 91, resetsIn: DAY }), poolOf(FABLE, { by: { billing: 15 }, resetsIn: 2 * DAY })];
+    const withOne = standing(week, blocked, { overrides: [grant("t1")] });
+    const turn = asked("billing", { "work-type": "review", thread: { workspace: "box", thread: "t1" } });
+    // Passes short-pool, reserve, budget and type-cap on claude/7d, and takes no loan claim.
+    const admitted = decide(withOne, turn, []);
+    assert.deepEqual([admitted.reasons, admitted.loans, admitted.overrides.map(({ id }) => id)], [[], {}, ["override-1"]]);
+    // Descendants are covered, another server's thread with the same ID is not.
+    assert.deepEqual(decide(withOne, { ...turn, thread: { workspace: "box", thread: "child" }, ancestors: ["child", "t1"] }, []).reasons, []);
+    assert.equal(decide(withOne, { ...turn, thread: { workspace: "other", thread: "t1" } }, []).reasons.length, 4);
+    // A model that draws on a second weekly pool not covered by the override is still blocked on that pool.
+    assert.deepEqual(decide(withOne, { ...turn, model: "claude-fable-5-2" }, []).reasons.map(({ kind, pool }) => [kind, pool]), [["budget", "claude/7d-fable"]]);
+    // No override passes the provider's own limit (on weekly or short pool).
+    const fullWeekly = standing(week, [poolOf(CLAUDE, { by: { billing: 20 }, used: 100 })], { overrides: [grant("t1")] });
+    assert.deepEqual(decide(fullWeekly, turn, []).reasons.map(({ kind }) => kind), ["provider-limit"]);
+    const fullShort = standing(week, [poolOf(HOURS, { used: 100, resetsIn: HOUR }), poolOf(CLAUDE, { by: { billing: 20 }, used: 50 })], { overrides: [grant("t1")] });
+    assert.deepEqual(decide(fullShort, turn, []).reasons.map(({ kind }) => kind), ["provider-limit"]);
+    // Once the pool's advertised reset passes, the override ends as well.
+    const { measured: _, workOf: __, ...copy } = withOne;
+    const afterReset = asTimePasses(copy, MONDAY + DAY);
+    assert.equal(afterReset.overrides.length, 0);
+    // An override that is used up raises the reserve threshold by what it drew (90 -> 93), and blocks as usual.
+    const usedUp = standing(week, [poolOf(CLAUDE, { by: { billing: 20 }, used: 91, lent: { overrideUsed: new Map([["override-1", 3]]) } })], { overrides: [grant("t1")] });
+    assert.deepEqual(decide(usedUp, turn, []).reasons.map(({ kind }) => kind), ["budget"]);
+    const downAgain = standing(week, [poolOf(CLAUDE, { by: { billing: 20 }, used: 93, lent: { overrideUsed: new Map([["override-1", 3]]) } })], { overrides: [grant("t1")] });
+    assert.deepEqual(decide(downAgain, turn, []).reasons.map(({ kind }) => kind), ["reserve", "budget"]);
+    const withdrawn = standing(week, blocked, { overrides: [grant("t1", ["7d"], { withdrawnAt: MONDAY })] });
+    assert.equal(decide(withdrawn, turn, []).reasons.length, 4);
+    // A multi-pool override covers both weekly pools; exhausting one leaves the other open.
+    const both = standing(week, [poolOf(CLAUDE, { by: { billing: 20 }, lent: { overrideUsed: new Map([["override-1", 3]]) } }), poolOf(FABLE, { by: { billing: 15 } })], { overrides: [grant("t1", ["7d", "7d-fable"])] });
+    assert.deepEqual(decide(both, { ...turn, model: "claude-fable-5-2" }, []).reasons.map(({ kind, pool }) => [kind, pool]), [["budget", "claude/7d"]]);
   });
 });
 
