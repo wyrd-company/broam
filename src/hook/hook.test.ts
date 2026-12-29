@@ -21,6 +21,9 @@ suite("the hook of a coding agent", () => {
     assert.deepEqual(ask("begin", "antigravity", { ...ANTIGRAVITY, conversationId: "a-2" }), { "coding-agent": "antigravity", conversation: "a-2", "root-conversation": "a-1", thread: "thread-1", model: "gemini-3.8-flash" });
     assert.deepEqual(ask("end", "codex", CODEX), { "coding-agent": "codex", conversation: "x-1" });
     assert.deepEqual(ask("end", "antigravity", ANTIGRAVITY), { "coding-agent": "antigravity", conversation: "a-1", "root-conversation": "a-1", thread: "thread-1" });
+    assert.deepEqual(ask("begin", "claude-code", { session_id: "broam-hook-setup", trial: true }, {}), { "coding-agent": "claude-code", conversation: "broam-hook-setup", trial: true });
+    assert.deepEqual(ask("begin", "antigravity", { conversationId: "broam-hook-setup", invocationNum: 0, trial: true }, {}), { "coding-agent": "antigravity", conversation: "broam-hook-setup", trial: true });
+    assert.deepEqual(ask("end", "claude-code", { session_id: "broam-hook-setup", trial: true }, {}), { "coding-agent": "claude-code", conversation: "broam-hook-setup" });
   });
 
   test("asks nothing before a later request of an Antigravity turn, or without a conversation", () => {

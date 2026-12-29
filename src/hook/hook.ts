@@ -30,6 +30,7 @@ export function questionOf(moment: Moment, agent: CodingAgent, input: Input, env
       // One Codex process serves every thread, so what its environment says is not about this one.
       thread: agent === "codex" ? undefined : textIn(environment, "T3CODE_THREAD_ID"),
       model: moment === "end" || agent === "claude-code" ? undefined : textIn(input, isAntigravity ? "modelName" : "model"),
+      trial: moment === "begin" && input["trial"] === true ? true : undefined,
     }),
   };
 }
