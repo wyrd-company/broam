@@ -31,6 +31,8 @@ export class Holding {
     serving.xolotl.keys.set(`xol_${name}`, `agents/${name}`);
     const { token } = await serving.join(box, `xol_${name}`);
     await serving.change("budget.edit", { budget: "storefront", name: "Storefront", covers: [serving.box, ...this.#others].map(({ id }) => ({ kind: "workspace", workspace: id })) });
+    // A turn that began before Broam followed it would go ahead.
+    await until(() => box.isFollowed);
     return { box, desk: new Desk(box, { home: this.#home, broam: serving.broam.url, token }, serving.xolotl.url, `xol_${name}`) };
   }
 

@@ -165,6 +165,10 @@ export class T3CodeStandIn {
   get connected(): number {
     return this.#sockets.clients.size;
   }
+  /** Whether somebody has the list of its threads and hears of every change from now on. */
+  get isFollowed(): boolean {
+    return this.#following.some(({ tag }) => tag === "orchestration.subscribeShell");
+  }
 
   /** Stops answering. `start` brings it back at the same address. */
   async stop(): Promise<void> {
