@@ -6,11 +6,12 @@ import { asked, CLAUDE } from "../../tests/standing.ts";
 import { MONDAY } from "../../tests/told.ts";
 import { decide, gateOf } from "../decisions/decisions.ts";
 import { standingOf, type Standing } from "../decisions/standing.ts";
+import type { Amount } from "../interface/http-api.generated.ts";
 import { History } from "../labels/labels.ts";
 import type { Charge, MeasuredPeriod } from "../pools/measure.ts";
 import type { KnownAt } from "../pools/pools.ts";
 import { HOUR, INTERVAL, MINUTE, WEEK, type Seconds } from "../pools/types.ts";
-import { Store, type PaidBack } from "../store/store.ts";
+import { Store } from "../store/store.ts";
 import { Budgets, withLending, withNewBudget, withoutOne, withShares, type Budgeting, type There } from "./budgets.ts";
 import { Counting, withPaid, type OpenWeek } from "./counting.ts";
 import { UNASSIGNED } from "./division.ts";
@@ -29,20 +30,34 @@ suite("each interval of a week is counted once", () => {
   let held: readonly HeldFor[];
   let now: Seconds;
   let changes: number;
-  /** What an override paid. Nobody can give one yet. */
-  let overridden: readonly PaidBack[];
   /** Whom a session's work was for, as far as was known at a time. */
   let ownerAt: (session: string | null, time: Seconds) => string | null;
+  let parents: Map<string, string>;
 
   let knownAt: KnownAt;
 
   beforeEach(() => {
-    [store, used, held, now, changes, overridden] = [new Store(null), [], [], MONDAY, 0, []];
+    [store, used, held, now, changes, parents] = [new Store(null), [], [], MONDAY, 0, new Map()];
     budgets = new Budgets(store);
     ownerAt = (session) => session;
-    knownAt = (time) => ({ whoseOf: ({ session }) => ({ workspace: "box", thread: session }), apart: () => "", purposeOf: ({ session }) => ({ owner: ownerAt(session, time), "work-type": null, operator: null }) });
+    knownAt = (time) => ({
+      whoseOf: ({ session }) => ({ workspace: "box", thread: session }),
+      apart: () => "",
+      purposeOf: ({ session }) => ({ owner: ownerAt(session, time), "work-type": null, operator: null }),
+      ancestorsOf: (_workspace, thread) => {
+        const chain = [thread];
+        for (let id = parents.get(thread); id !== undefined && !chain.includes(id); id = parents.get(id)) chain.push(id);
+        return chain;
+      },
+    });
     counting = new Counting(store, { budgets, held: () => held });
   });
+  const grant = (thread: string, amount: Amount, at = now, start = MONDAY): string =>
+    store.addOverride({
+      changeId: `press-${++changes}`, workspace: "box", thread, provider: "claude", model: "claude-opus-5-6", amount, at,
+      by: { issuer: "https://id.example.com", subject: "1", name: "Ana Lee" },
+      pools: [{ provider: "claude", account: "claude-1", window: "7d", periodStart: start, until: start + WEEK }],
+    }).id;
   const change = (made: (before: Budgeting) => Parameters<Budgets["settingsFor"]>[0]): void => {
     const id = `change-${++changes}`;
     store.changeSettings(budgets.settingsFor(made(budgets.now())), id);
@@ -57,7 +72,7 @@ suite("each interval of a week is counted once", () => {
     const outside = Math.max(0, ...used.filter(({ interval }) => interval >= start && interval < to).map((one) => one.outside ?? 0));
     return { start, end: null, resetsAt: start + WEEK, from: start, to, divided: charges.reduce((sum, { percent }) => sum + percent, outside), before: 0, outside, charges, workPerPercent: 1 };
   };
-  const week = (start = MONDAY, end: Seconds | null = null): OpenWeek => ({ start, from: start, end, asOf: (to) => ({ period: period(to, start), used: period(to, start).divided, limits: [CLAUDE] }), before: () => [] });
+  const week = (start = MONDAY, end: Seconds | null = null, prevEnd: Seconds = 0): OpenWeek => ({ start, from: start, end, prevEnd, resetsAt: start + WEEK, asOf: (to) => ({ period: period(to, start), used: period(to, start).divided, limits: [CLAUDE] }), before: () => [] });
   /** Threads of a budget that are held. Each is expected to use half a percent. */
   const waits = (owner: string, count: number): HeldFor[] => Array.from({ length: count }, (_, index) => ({ workspace: "box", thread: `${owner}-${index}`, provider: "claude", model: null, goesOn: true, label: { owner: { value: owner, from: "thread" }, "work-type": { value: null, from: null }, operator: { value: null, from: null } } }));
   /** Has everything counted until a time. */
@@ -71,9 +86,9 @@ suite("each interval of a week is counted once", () => {
   const stands = (to: Seconds): Standing => {
     const present = period(to);
     const noted = counting.noted(CLAUDE, present);
-    const charges = withPaid(present.charges, [...noted.paid, ...overridden]);
-    const pool = { id: POOL, limit: CLAUDE, latest: null, previous: null, endedAt: null, firstReadAt: null, charges, noted, before: () => [], state: { status: "begun", used: present.divided, estimated: false, readAt: to, notDivided: 0, present: { ...present, charges } } } as const;
-    return standingOf({ measured: { at: to, through: to, pools: [pool], models: [], accountsLeftOut: [] }, limitedSince: budgets.limitedSince(), division: budgets.now().division, history: new History([...new Set(used.map(({ owner }) => owner))].map((owner) => ({ kind: "said", workspace: "box", thread: owner, part: "owner", value: owner, at: 0 }))), whoseOf: ({ session }) => ({ workspace: "box", thread: session }), going: { held: [], claims: [] }, expected: () => new Map(), borrowers: new Map(), corrections: [] });
+    const charges = withPaid(present.charges, noted.paid);
+    const pool = { id: POOL, limit: CLAUDE, latest: null, previous: null, endedAt: null, prevEnd: 0, firstReadAt: null, charges, noted, before: () => [], state: { status: "begun", used: present.divided, estimated: false, readAt: to, notDivided: 0, present: { ...present, charges } } } as const;
+    return standingOf({ measured: { at: to, through: to, pools: [pool], models: [], accountsLeftOut: [] }, limitedSince: budgets.limitedSince(), division: budgets.now().division, history: new History([...new Set(used.map(({ owner }) => owner))].map((owner) => ({ kind: "said", workspace: "box", thread: owner, part: "owner", value: owner, at: 0 }))), whoseOf: ({ session }) => ({ workspace: "box", thread: session }), going: { held: [], claims: [] }, expected: () => new Map(), borrowers: new Map(), overrides: store.overrides(), corrections: [] });
   };
   const lends = (stand: Standing): number => stand.pools.get(POOL)!.lending!.can;
   const slice = (stand: Standing, id: string) => stand.pools.get(POOL)!.slices.get(id)!;
@@ -130,8 +145,9 @@ suite("each interval of a week is counted once", () => {
     assert.deepEqual([gate(stand, billing), slice(stand, billing).shown.used, slice(stand, billing).shown.lent], ["closed", 19.8, 2.3]);
 
     // 4. An override pays 3 of Checkout's. It is no ordinary use, so the loan stays what it was.
+    grant(checkout, 3, now);
     use((now += INTERVAL), { [checkout]: 40.5 });
-    overridden = [{ interval: now - INTERVAL, client: "box", session: checkout, model: null, budget: checkout, kind: "override", allowance: "override-1", percent: 3 }];
+    count(now);
     stand = stands(now);
     close(stand.pools.get(POOL)!.used!, 95.25);
     close(stand.pools.get(POOL)!.reserveLeft!, 4.75);
@@ -283,7 +299,7 @@ suite("each interval of a week is counted once", () => {
       now = first;
       story();
       // For six hours nobody could read that a new week had begun on Monday.
-      const known = [week(first, MONDAY), week()];
+      const known = [week(first, MONDAY, 0), week(MONDAY, null, MONDAY)];
       count(MONDAY + 36 * HOUR, [week(first)]);
       assert.ok(store.counted(CLAUDE).every(({ start }) => start === first));
       assert.deepEqual(counting.noted(CLAUDE, { start: MONDAY, from: MONDAY }).parts, new Map(), "nothing of the old week counts in the new one before that");
@@ -297,6 +313,108 @@ suite("each interval of a week is counted once", () => {
       assert.equal(counting.noted(CLAUDE, { start: first, from: first }).parts.size, 0);
       assert.ok(counting.noted(CLAUDE, { start: MONDAY, from: MONDAY }).parts.size > 0);
     });
+  });
+
+  test("an override and a returning lender in one interval: override draws first, lender gets what reserve is left, rest from its share", () => {
+    budget("a", 30);
+    budget("b", 60);
+    now = MONDAY + 100 * HOUR;
+    use(now, { a: 30, b: 10 });
+    count(now);
+    // Unassigned has 0% share, so b lends all 8% that a borrows; outside use puts the pool at 90% (down to its 10% reserve).
+    use((now += INTERVAL), { a: 38 }, 42);
+    count(now);
+    const id = grant("a", 8, now);
+    // In the same interval, a uses 8 under its override and b (a returning lender) uses 3.
+    use((now += INTERVAL), { a: 46, b: 13 });
+    count(now);
+    const noted = counting.noted(CLAUDE, period(now));
+    close(noted.overrideUsed.get(id)!, 8);
+    // Reserve was 10; override drew 8, leaving 2 for b's returning lender allowance; b's 3rd point comes from its share.
+    close(noted.back.get("b")!, 2);
+    close(noted.drawn, 10);
+    const stand = stands(now);
+    close(stand.pools.get(POOL)!.reserveLeft!, 0);
+    close(slice(stand, "b").ordinary, 11);
+    close(slice(stand, "b").used, 13);
+  });
+
+  test("an override larger than the reserve pays in full and leaves 0 of the reserve", () => {
+    budget("a", 30);
+    now = MONDAY + 2 * HOUR;
+    use(now, { a: 30 });
+    count(now);
+    const id = grant("a", 15, now);
+    use((now += INTERVAL), { a: 42 }, 50);
+    count(now);
+    const noted = counting.noted(CLAUDE, period(now));
+    close(noted.overrideUsed.get(id)!, 12);
+    close(noted.drawn, 12);
+    const stand = stands(now);
+    close(stand.pools.get(POOL)!.reserveLeft!, 0);
+    close(slice(stand, "a").ordinary, 30);
+    close(slice(stand, "a").used, 42);
+    // 3% of the 15% override still remains.
+    close(stand.overrides[0]!.pools.get(POOL)!.left, 3);
+  });
+
+  test("an ended override stays ended when its threads are charged less in a later interval, and its budget gets the difference back", () => {
+    budget("a", 20);
+    now = MONDAY + 2 * HOUR;
+    use(now, { a: 20 });
+    count(now);
+    const id = grant("a", 2, now);
+    // In interval 1, thread "a" is charged 2% — exhausting the 2% override.
+    const i1 = now;
+    used.push({ interval: i1, owner: "a", percent: 2 });
+    now += INTERVAL;
+    count(now);
+    close(counting.noted(CLAUDE, period(now)).overrideUsed.get(id)!, 2);
+    assert.equal(stands(now).overrides.length, 0, "override is used up");
+
+    // In interval 2, the period's division changes so interval 1's charge is now only 1.5%, and interval 2 charges 1%.
+    used[used.length - 1] = { interval: i1, owner: "a", percent: 1.5 };
+    used.push({ interval: now, owner: "a", percent: 1 });
+    now += INTERVAL;
+    count(now);
+    const noted = counting.noted(CLAUDE, period(now));
+    close(noted.overrideUsed.get(id)!, 2);
+    close(noted.drawn, 2);
+    const stand = stands(now);
+    assert.equal(stand.overrides.length, 0, "an override that has ended stays ended");
+    // Interval 1 had 1.5% charged (all paid by override), interval 2 had 1% charged (not paid by override).
+    close(slice(stand, "a").used, 22.5);
+    close(slice(stand, "a").ordinary, 21);
+  });
+
+  test("an override covers a thread and its descendants, stacks with a second grant, and ends when withdrawn", () => {
+    budget("a", 20);
+    now = MONDAY + 2 * HOUR;
+    parents.set("child", "a");
+    parents.set("grandchild", "child");
+    ownerAt = () => "a";
+    use(now, { a: 20 });
+    count(now);
+    const first = grant("a", 1, now);
+    const second = grant("a", 3, now + 1);
+    used.push({ interval: now, owner: "child", percent: 1.5 }, { interval: now, owner: "grandchild", percent: 1 });
+    now += INTERVAL;
+    count(now);
+    const noted = counting.noted(CLAUDE, period(now));
+    close(noted.overrideUsed.get(first)!, 1);
+    close(noted.overrideUsed.get(second)!, 1.5);
+    assert.equal(stands(now).overrides.length, 1);
+    close(stands(now).overrides[0]!.pools.get(POOL)!.left, 1.5);
+
+    // Withdraw the second override mid-interval: what ran in the interval before withdrawal is paid, nothing after.
+    store.withdrawOverride(second, now + 60);
+    used.push({ interval: now, owner: "child", percent: 0.5 });
+    now += INTERVAL;
+    used.push({ interval: now, owner: "child", percent: 2 });
+    now += INTERVAL;
+    count(now);
+    close(counting.noted(CLAUDE, period(now)).overrideUsed.get(second)!, 2);
+    assert.equal(stands(now).overrides.length, 0);
   });
 });
 

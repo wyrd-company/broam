@@ -29,7 +29,16 @@ export const purposesOf = (store: Pick<Store, "threadSessions">, labels: Pick<La
     const count = sessions.findLastIndex(({ since }) => since < time) + 1;
     if (last === undefined || last.count !== count || last.history !== history) {
       const whoseOf = last?.count === count ? last.known.whoseOf : whoseBy(sessions.slice(0, count));
-      last = { history, count, known: { whoseOf, apart: between((charge) => history.changes(whoseOf(charge))), purposeOf: (charge) => history.at(whoseOf(charge), charge.interval) } };
+      last = {
+        history,
+        count,
+        known: {
+          whoseOf,
+          apart: between((charge) => history.changes(whoseOf(charge))),
+          purposeOf: (charge) => history.at(whoseOf(charge), charge.interval),
+          ancestorsOf: (workspace, thread) => history.ancestorsOf(workspace, thread),
+        },
+      };
     }
     return last.known;
   };

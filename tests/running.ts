@@ -23,7 +23,7 @@ export interface Running {
 }
 export function running(xolotl: XolotlStandIn | Pick<Xolotl, "accounts" | "intervals">, now: () => Seconds, store = new Store(null)): Running {
   const source = xolotl instanceof XolotlStandIn ? new Xolotl(xolotl.url, async () => xolotl.key) : xolotl;
-  const pools = new Pools(store, source, [], () => () => ({ whoseOf: ({ workspace }) => ({ workspace, thread: null }), apart: () => "", purposeOf: () => NOTHING }), NOBODY_LENDS, now);
+  const pools = new Pools(store, source, [], () => () => ({ whoseOf: ({ workspace }) => ({ workspace, thread: null }), apart: () => "", purposeOf: () => NOTHING, ancestorsOf: (_ws, thread) => [thread] }), NOBODY_LENDS, now);
   return { store, pools, look: async () => (await pools.read(), pools.pass()) };
 }
 export const stateOf = ({ pools }: Running, id = "claude/7d"): PoolState => pools.latest.pools.find((pool) => pool.id === id)?.state ?? assert.fail(`${id} is not there`);

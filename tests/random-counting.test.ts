@@ -79,6 +79,8 @@ interface Reached {
   silentDay: number;
   /** What allowances paid, in percent. */
   paid: number;
+  /** What overrides paid, in percent. */
+  overridePaid: number;
 }
 
 async function play(seed: number): Promise<Reached> {
@@ -153,6 +155,33 @@ async function play(seed: number): Promise<Reached> {
     const from = time(MONDAY, END);
     converses(`google-${one}`, { model: oneOf([GEM, GEM, "claude-opus-5-6-thinking"]), client: oneIn(5) ? "agents/den" : client(), from, to: from + time(INTERVAL, 12 * HOUR), pace: within(0.02, 0.2) }, oneOf(OWNERS), oneOf(TYPES), oneIn(3));
   }
+  // Grant random overrides (including day 1, multi-pool, stacked, no-limit, on parent threads) and withdraw some.
+  let pressCount = 0;
+  for (const [index, week] of weeks.entries()) {
+    const [from, to] = [Math.max(MONDAY, week.first), weeks[index + 1]?.start ?? END];
+    if (to - from < 2 * HOUR) continue;
+    for (const owner of OWNERS) {
+      if (!oneIn(2)) continue;
+      const grantAt = time(from + INTERVAL, to - INTERVAL);
+      const threadId = `${owner}-${index}`;
+      const amount = oneIn(4) ? "no-limit" as const : oneOf([1, 2, 3, 5]);
+      const changeId = `ov-press-${++pressCount}`;
+      const pools = oneIn(3)
+        ? [{ provider: "claude" as const, account: "claude-1", window: "7d", periodStart: week.start, until: week.resetsAt }, { provider: "claude" as const, account: "claude-1", window: "7d-fable", periodStart: week.start, until: week.resetsAt }]
+        : [{ provider: "claude" as const, account: "claude-1", window: "7d", periodStart: week.start, until: week.resetsAt }];
+      let overrideId = "";
+      doings.push({
+        at: grantAt,
+        what: ({ store }) => {
+          overrideId = store.addOverride({ changeId, workspace: "box", thread: threadId, provider: "claude", model: OPUS, amount, at: grantAt, by: PERSON, pools }).id;
+        },
+      });
+      if (oneIn(3) && grantAt + 3 * INTERVAL < to) {
+        const withdrawAt = time(grantAt + INTERVAL, Math.min(to - INTERVAL, grantAt + 12 * HOUR));
+        doings.push({ at: withdrawAt, what: ({ store }) => void store.withdrawOverride(overrideId, withdrawAt) });
+      }
+    }
+  }
   const isGoogle = ({ session }: Conversation): boolean => session.startsWith("google");
 
   // What the providers say of it.
@@ -223,8 +252,8 @@ async function play(seed: number): Promise<Reached> {
     pools.pass();
   };
   const LIMITS = [CLAUDE, FABLE, SHORT, GEMINI, OTHERS];
-  const rows = (store: Store): unknown[] => LIMITS.map((limit) => [store.counted(limit).map(({ lent, ...one }) => ({ ...one, lent: [...lent] })), store.paidBack(limit), store.periodsOf(limit), store.settledUntil(limit)]);
-  const reached: Reached = { overReset: 0, appeared: 0, movedBegin: 0, silentDay: 0, paid: 0 };
+  const rows = (store: Store): unknown[] => [...LIMITS.map((limit) => [store.counted(limit).map(({ lent, ...one }) => ({ ...one, lent: [...lent] })), store.paidBack(limit), store.periodsOf(limit), store.settledUntil(limit)]), store.overrides()];
+  const reached: Reached = { overReset: 0, appeared: 0, movedBegin: 0, silentDay: 0, paid: 0, overridePaid: 0 };
   for (const broam of [steady, rare, again]) await pass(broam);
   const begins = new Map(LIMITS.map((limit) => [limit, new Set<Seconds>()]));
   doings.sort((one, other) => one.at - other.at);
@@ -270,7 +299,9 @@ async function play(seed: number): Promise<Reached> {
     const known = new Set([...periods.map(({ start }) => start), ...often.counted(limit).map(({ start }) => start)]);
     reached.movedBegin += [...starts].filter((start) => !known.has(start)).length;
     reached.paid += [...periods.flatMap(({ charges }) => charges.map(({ paid = 0 }) => paid)), ...often.paidBack(limit).map(({ percent }) => percent)].reduce((sum, one) => sum + one, 0);
+    reached.overridePaid += often.paidBack(limit).filter(({ kind }) => kind === "override").reduce((sum, { percent }) => sum + percent, 0);
   }
+  reached.overridePaid += often.overrides().flatMap(({ pools }) => pools.map(({ settledUsed }) => settledUsed ?? 0)).reduce((sum, one) => sum + one, 0);
   reached.silentDay = resets.filter((reset) => outages.some(({ from, to }) => from <= reset && to > reset + DAY)).length;
   return reached;
 }
@@ -286,5 +317,5 @@ for (const seed of (SEEDS ?? "403,411").split(",").map(Number)) {
 }
 
 test("these weeks have everything that can come between two passes", { skip: SEEDS !== undefined }, () => {
-  for (const state of ["overReset", "appeared", "movedBegin", "silentDay", "paid"] as const) assert.ok(all.reduce((sum, one) => sum + one[state], 0) >= 1, state);
+  for (const state of ["overReset", "appeared", "movedBegin", "silentDay", "paid", "overridePaid"] as const) assert.ok(all.reduce((sum, one) => sum + one[state], 0) >= 1, state);
 });

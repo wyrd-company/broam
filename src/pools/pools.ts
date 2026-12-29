@@ -28,6 +28,8 @@ export interface Pool {
   readonly previous: MeasuredPeriod | null;
   /** When its last period ended, while that is not settled yet. `null` otherwise. */
   readonly endedAt: Seconds | null;
+  /** When the period before its present one ended, or 0 for the first period. */
+  readonly prevEnd: Seconds;
   /** When it was read for the first time, as long as its first period lasts. `null` after that. */
   readonly firstReadAt: Seconds | null;
   /** The charges of its present period, each of one interval, in their order. */
@@ -59,6 +61,8 @@ export interface KnownBy {
   /** Names between which changes of what it was for a charge was made. */
   readonly apart: (charge: Charge) => string;
   readonly purposeOf: (charge: Pick<Charge, "workspace" | "session" | "interval">) => Purpose;
+  /** A thread and those T3 Code recorded as having started it, as known by then. */
+  readonly ancestorsOf: (workspace: string, thread: string) => readonly string[];
 }
 /** Gives what was known before a time. `said` is until when what was said of a thread counts, where that is earlier. */
 export type KnownAt = (time: Seconds, said?: Seconds) => KnownBy;
@@ -257,7 +261,7 @@ export class Pools {
     const pools = limits.map((limit): Pool => {
       const { length } = limit;
       const id = poolId(limit);
-      if (length === null) return { id, limit, state: null, latest: this.#store.readingsOf(limit).at(-1) ?? null, previous: null, endedAt: null, firstReadAt: null, charges: [], noted: NOTHING_NOTED, before: () => [] };
+      if (length === null) return { id, limit, state: null, latest: this.#store.readingsOf(limit).at(-1) ?? null, previous: null, endedAt: null, prevEnd: 0, firstReadAt: null, charges: [], noted: NOTHING_NOTED, before: () => [] };
       const own = { ...limit, length };
       const work = (): Measurement => {
         const settled = this.#store.settledUntil(own);
@@ -273,10 +277,11 @@ export class Pools {
       const last = found.ended.at(-1)?.period;
       const before = this.#before(limit, found.ended.map(({ period }) => period), present?.start ?? now, (end) => knownAt(Infinity, end));
       const endedAt = last?.end ?? null;
+      const prevEnd = endedAt ?? beginning?.at ?? 0;
       const firstReadAt = beginning === null ? this.#store.firstReadingAt(own) : null;
-      if (kindOf(limit) !== "weekly" || present === null || !isFirstDay(present)) return { id, limit, state, latest: null, previous: null, endedAt, firstReadAt, charges, noted, before };
+      if (kindOf(limit) !== "weekly" || present === null || !isFirstDay(present)) return { id, limit, state, latest: null, previous: null, endedAt, prevEnd, firstReadAt, charges, noted, before };
       const previous = last === undefined ? (this.#store.periodsOf(own, 1)[0] ?? null) : { ...last, charges: summed(withPaid(last.charges, this.#counting.noted(own, last).paid), apart) };
-      return { id, limit, state, latest: null, previous, endedAt, firstReadAt, charges, noted, before };
+      return { id, limit, state, latest: null, previous, endedAt, prevEnd, firstReadAt, charges, noted, before };
     });
 
     const models = this.#store.modelsSince(now - WEEK);
@@ -353,14 +358,15 @@ export class Pools {
   #weeksOf(limit: Lasting, measured: MeasuredBy, to: Seconds, settled: Settled, found: Measurement, knownAt: KnownAt): OpenWeek[] {
     const { ended, state: { present } } = found;
     const periods = ended.map(({ period }) => period);
-    return [...periods, ...(present === null ? [] : [present])].map(({ start, from, end }, index): OpenWeek => {
+    return [...periods, ...(present === null ? [] : [present])].map(({ start, from, end, resetsAt }, index): OpenWeek => {
       const before = ended[index - 1];
       const own = before === undefined ? settled : { beginning: before.next, learned: before.learned };
+      const prevEnd = before === undefined ? (settled.beginning?.at ?? 0) : before.period.end!;
       const asOf = (time: Seconds): ReturnType<OpenWeek["asOf"]> => {
         const { ended: [first], state } = own === settled && time === to ? found : measured(time, own);
         return { limits: measured.limitsBy(time), ...(first === undefined ? { period: state.present, used: state.used ?? 0 } : { period: first.period, used: first.period.divided }) };
       };
-      return { start, from, end, asOf, before: this.#before(limit, periods.slice(0, index), start, (end) => knownAt(to, end)) };
+      return { start, from, end, prevEnd, resetsAt, asOf, before: this.#before(limit, periods.slice(0, index), start, (end) => knownAt(to, end)) };
     });
   }
 

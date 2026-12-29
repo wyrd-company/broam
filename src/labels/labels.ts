@@ -147,8 +147,20 @@ interface AsOf {
 const NOW: AsOf = { known: Infinity, all: Infinity };
 type Numbered<Kind extends KnownEvent["kind"]> = Extract<KnownEvent, { kind: Kind }> & { readonly number: number };
 
+/** A thread and the threads that T3 Code recorded as having started it, the thread itself first. */
+export function ancestorsFrom(workspace: string, thread: string, place: (workspace: string, thread: string) => Pick<Place, "parent"> | undefined): readonly string[] {
+  const chain: string[] = [thread];
+  const seen = new Set<string>(chain);
+  for (let id = place(workspace, thread)?.parent ?? null; id !== null && !seen.has(id); id = place(workspace, id)?.parent ?? null) {
+    seen.add(id);
+    chain.push(id);
+  }
+  return chain;
+}
+
 /** A thread, or what a workspace used outside of any, with everything that happened to it. */
 interface Known {
+  readonly id: string;
   readonly said: Readonly<Record<LabelPart, Numbered<"said">[]>>;
   readonly placed: { readonly number: number; readonly parent: Known | null; readonly sources: Sources }[];
   readonly moved: number[];
@@ -190,9 +202,23 @@ export class History {
     return sources.map((source) => [source.kind, this.#source(sourceKey(source))]);
   }
   #thread(workspace: string, thread: string): Known {
-    return this.#threads.getOrInsertComputed(at(workspace, thread), () => ({ said: { owner: [], "work-type": [], operator: [] }, placed: [], moved: [], sources: this.#sourcesOf(workspace) }));
+    return this.#threads.getOrInsertComputed(at(workspace, thread), () => ({ id: thread, said: { owner: [], "work-type": [], operator: [] }, placed: [], moved: [], sources: this.#sourcesOf(workspace) }));
   }
   #worker = ({ workspace, thread }: Worker): Known => this.#thread(workspace ?? "", thread ?? OUTSIDE);
+
+  /** A thread and those T3 Code recorded as having started it, the thread itself first, as far as this history knows. */
+  ancestorsOf(workspace: string, thread: string): readonly string[] {
+    const chain: string[] = [thread];
+    const seen = new Set<string>(chain);
+    for (let current = this.#threads.get(at(workspace, thread)) ?? null; current !== null; ) {
+      const parent = parentAt(current, NOW, []);
+      if (parent === null || seen.has(parent.id)) break;
+      seen.add(parent.id);
+      chain.push(parent.id);
+      current = parent;
+    }
+    return chain;
+  }
 
   present(worker: Worker): Label {
     const thread = this.#worker(worker);
