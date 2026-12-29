@@ -1027,16 +1027,18 @@ suite("asking a held thread what it needs (need.ask)", () => {
     const hPerson = desk.send("cont-person");
     assert.equal((await desk.over("cont-person", hPerson)).failure?.class, "usage_limit");
     await broam.isHeld("cont-person");
-    // Open budget, but pause Broam's dispatch while a person sends their own message first!
-    srv.box.onBeforeDispatch = (sent) => (sent.threadId === "cont-person" ? new Promise(() => undefined) : undefined);
+    // Open budget, pausing Broam's initial read briefly while a person sends their own message first so no dispatch aborts.
+    const releasePersonRead = Promise.withResolvers<void>();
+    srv.box.onRead = (id) => (id === "cont-person" ? releasePersonRead.promise : undefined);
     await broam.open();
     const holdPersonRun = Promise.withResolvers<void>();
     const pRun = desk.send("cont-person", { tool: holdPersonRun.promise });
     await until(() => desk.run("cont-person", pRun).status === "running");
+    srv.box.onRead = () => undefined;
+    releasePersonRead.resolve();
     await sleep(60);
     assert.equal((await srv.person("thread", { thread: { workspace: srv.box.id, thread: "cont-person" } })).continued, null, "a person's own message is not Broam's continuation");
     holdPersonRun.resolve();
-    srv.box.onBeforeDispatch = () => undefined;
     await desk.over("cont-person", pRun);
 
     // 5. Week reset -> "Claude's week reset" while running, null when ended!
