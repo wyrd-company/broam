@@ -2,13 +2,13 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import { withNewBudget, type There } from "../src/budgets/budgets.ts";
-import { budgetFor, inOrder, sliceOn, UNASSIGNED } from "../src/budgets/division.ts";
+import { budgetFor, inOrder, reserveOn, sliceOn, UNASSIGNED } from "../src/budgets/division.ts";
 import { NEARLY } from "../src/budgets/payments.ts";
 import type { Going } from "../src/decisions/standing.ts";
 import { measure } from "../src/pools/measure.ts";
 import type { Pool } from "../src/pools/pools.ts";
 import type { AccountReadings } from "../src/sources/xolotl.ts";
-import { DAY, HOUR, INTERVAL, intervalAt, MINUTE, poolId, WEEK, type Interval, type Limit, type Reading, type Seconds, type Usage } from "../src/pools/types.ts";
+import { DAY, HOUR, INTERVAL, intervalAt, MINUTE, poolId, WEEK, type Interval, type Limit, type Reading, type Seconds, type Usage, type UsageIn } from "../src/pools/types.ts";
 import { Store, type PaidBack, type Person } from "../src/store/store.ts";
 import { workedOut } from "./running.ts";
 import { MONDAY, used } from "./told.ts";
@@ -312,154 +312,299 @@ async function play(seed: number): Promise<Reached> {
   const amountById = (): Map<string, number> => new Map(scheduledOverrides.filter(({ id, amount }) => id !== "" && amount !== "no-limit").map(({ id, amount }) => [id, amount as number]));
 
   /**
-   * Plain independent expectation of override payments and combined-payment loan totals for a counted interval, worked
-   * out directly from the presses, raw charges, lineage events, and design rules — never reusing `overridesIn` or `withPaid`.
+   * Plain independent expectation of override payments, returning-lender payments, and stored loans for every counted
+   * interval, worked out unconditionally from the interval-end measurement, presses, lineage events, and design rules —
+   * never trusting `often.paidBack`, `overridesIn`, `backIn`, or `withPaid`.
    */
-  const oracleChecked = new Map<string, Set<string>>();
+  interface MeasureCache {
+    beginningAt: number;
+    settled: ReturnType<Store["settledUntil"]>;
+    usageThrough: Seconds;
+    usage: UsageIn[];
+    readingsCount: number;
+    readings: (Reading & { readonly known: Seconds })[];
+    filledIn: number;
+    workspacesBy: ReturnType<Store["workspacesBy"]>;
+  }
+  interface OracleState {
+    readonly periodKey: string;
+    readonly paidByCharge: Map<string, number>;
+    readonly overrideUsed: Map<string, number>;
+    readonly backByBudget: Map<string, number>;
+    drawn: number;
+    lastInterval: Seconds | null;
+  }
+  const measureCache = new Map<string, MeasureCache>();
+  const oracleStates = new Map<string, OracleState>();
+  const measureAtEnd = (limit: Limit, endOfIv: Seconds, settledOverride?: ReturnType<Store["settledUntil"]>): ReturnType<typeof measure> => {
+    const limitKey = poolId(limit);
+    const baseSettled = often.settledUntil(limit);
+    const settled = settledOverride ?? baseSettled;
+    const beginningAt = baseSettled.beginning?.at ?? 0;
+    const filledIn = often.state("filled-in") ?? 0;
+    let cache = measureCache.get(limitKey);
+    if (cache === undefined || cache.beginningAt !== beginningAt || cache.filledIn !== filledIn) {
+      cache = {
+        beginningAt,
+        settled: baseSettled,
+        usageThrough: beginningAt,
+        usage: [],
+        readingsCount: 0,
+        readings: [],
+        filledIn,
+        workspacesBy: often.workspacesBy(),
+      };
+      measureCache.set(limitKey, cache);
+    }
+    if (endOfIv > cache.usageThrough) {
+      cache.usage.push(...often.usageOf(limit, cache.usageThrough, endOfIv));
+      cache.usageThrough = endOfIv;
+    }
+    if (joins <= endOfIv) cache.workspacesBy = often.workspacesBy();
+    // Readings can arrive out of order (Antigravity); keep the full list for this open period refreshed cheaply.
+    const latestReadings = often.knownReadings(limit, beginningAt);
+    if (latestReadings.length !== cache.readingsCount) {
+      cache.readings = latestReadings;
+      cache.readingsCount = latestReadings.length;
+    }
+    const knownLimits = often.limits().filter((one) => poolId(one) === limitKey || (often.knownSince(one).known ?? Infinity) < endOfIv);
+    const workspaceOf = cache.workspacesBy(endOfIv);
+    const rawUsage = cache.usage.filter(({ interval, named }) => interval < endOfIv && (named === undefined || named >= endOfIv));
+    return measure(
+      { ...limit, length: limit.length! },
+      knownLimits,
+      [],
+      {
+        ...settled,
+        readings: cache.readings.filter(({ known }) => known < endOfIv),
+        usage: workspaceOf === null ? rawUsage : rawUsage.map((one) => ({ ...one, workspace: workspaceOf(one) })),
+        through: endOfIv,
+      },
+      endOfIv,
+    );
+  };
+
   const oracleCheck = (limit: Limit, pool: Pool | undefined, to: Seconds): void => {
     if (limit === SHORT || pool?.state?.present == null) return;
     const present = pool.state.present;
     const counted = often.counted(limit).filter((one) => one.start === present.start && one.from === present.from);
-    const latest = counted.at(-1);
-    if (latest === undefined || latest.interval !== to - INTERVAL) return;
+    if (counted.length === 0) return;
     const limitKey = poolId(limit);
-    const seenKeys = oracleChecked.getOrInsertComputed(limitKey, () => new Set());
-    const periodIntervalKey = `${present.start}:${present.from}:${latest.interval}`;
-    if (seenKeys.has(periodIntervalKey)) return;
-    seenKeys.add(periodIntervalKey);
+    const periodKey = `${present.start}:${present.from}`;
+    let state = oracleStates.get(limitKey);
+    // Reset oracle state if a new period began or a recount rolled back earlier intervals.
+    if (state === undefined || state.periodKey !== periodKey || (state.lastInterval !== null && !counted.some(({ interval }) => interval === state!.lastInterval))) {
+      state = { periodKey, paidByCharge: new Map(), overrideUsed: new Map(), backByBudget: new Map(), drawn: 0, lastInterval: null };
+      oracleStates.set(limitKey, state);
+    }
+    const startIdx = state.lastInterval === null ? 0 : counted.findIndex(({ interval }) => interval === state!.lastInterval) + 1;
+    if (startIdx >= counted.length) return;
 
-    const iv = latest.interval;
-    const endOfIv = iv + INTERVAL;
-    const openIntervals = new Set(counted.map(({ interval }) => interval));
-    const allPaid = often.paidBack(limit).filter(({ interval }) => openIntervals.has(interval));
-    const priorPaid = allPaid.filter(({ interval }) => interval < iv);
-    const ivPaid = allPaid.filter(({ interval }) => interval === iv);
+    const baseSettled = often.settledUntil(limit);
+    const atTo = pool.endedAt !== null && pool.endedAt > (baseSettled.beginning?.at ?? 0) ? measureAtEnd(limit, to) : null;
+    const beforeEnded = atTo?.ended.at(-1);
+    const ownSettled = beforeEnded === undefined ? baseSettled : { beginning: beforeEnded.next, learned: beforeEnded.learned };
+    const prevEnd = beforeEnded === undefined ? (baseSettled.beginning?.at ?? 0) : beforeEnded.period.end!;
 
-    // Use `pool.charges` directly in the common case, falling back to `measure` at `endOfIv` only if a reading/key/limit became known between `endOfIv` and `to + 20`.
-    const periodChargesAtEnd = (): { readonly charges: typeof pool.charges; readonly end: Seconds | null; readonly resetsAt: Seconds } | null => {
-      const settled = often.settledUntil(limit);
-      const knownLimits = often.limits().filter((one) => poolId(one) === limitKey || (often.knownSince(one).known ?? Infinity) < endOfIv);
-      const workspaceOf = often.workspacesBy()(endOfIv);
-      const rawUsage = often.usageOf(limit, settled.beginning?.at ?? 0, endOfIv).filter(({ named }) => named === undefined || named >= endOfIv);
-      const measuredAtEnd = measure(
-        { ...limit, length: limit.length! },
-        knownLimits,
-        [],
-        {
-          ...settled,
-          readings: often.knownReadings(limit, settled.beginning?.at ?? 0).filter(({ known }) => known < endOfIv),
-          usage: workspaceOf === null ? rawUsage : rawUsage.map((one) => ({ ...one, workspace: workspaceOf(one) })),
-          through: endOfIv,
-        },
-        endOfIv,
-      );
-      const found = measuredAtEnd.ended.find(({ period }) => period.start === present.start && period.from === present.from)?.period ?? measuredAtEnd.state.present;
-      return found === null || found.start !== present.start || found.from !== present.from ? null : found;
-    };
-    const hasEventAfterEnd = often.knownReadings(limit, endOfIv - INTERVAL).some(({ known }) => known >= endOfIv) || (joins >= endOfIv && joins <= to + 20);
-    const periodAtEnd = hasEventAfterEnd ? periodChargesAtEnd() : { charges: pool.charges, end: present.end, resetsAt: present.resetsAt };
-    if (periodAtEnd === null) return;
-
-    // 1. Independent thread & lineage lookup as known strictly before this interval ended.
-    const threadAt = (session: string | null): string | null => {
-      if (session === null) return null;
-      let owner: string | null = null;
-      for (const ev of sessionEvents) if (ev.session === session && ev.at < endOfIv) owner = ev.thread;
-      return owner;
-    };
-    const parentAt = (id: string): string | null => {
-      let parent: string | null = null;
-      for (const ev of parentEvents) if (ev.id === id && ev.at < endOfIv) parent = ev.parent;
-      return parent;
-    };
-    const lineageAt = (threadId: string): string[] => {
-      const chain = [threadId];
-      for (let p = parentAt(threadId); p !== null && !chain.includes(p); p = parentAt(p)) chain.push(p);
-      return chain;
-    };
-    const whoAt = (c: { readonly workspace: string | null; readonly session: string | null }): { readonly workspace: string | null; readonly thread: string | null } => {
-      const th = c.workspace === null || c.workspace === "box" ? threadAt(c.session) : null;
-      return th !== null ? { workspace: "box", thread: th } : { workspace: c.workspace, thread: null };
-    };
-
-    // 2. Independent override payment order & end rules (own before parent, older before newer, active in [grantAt, withdrawAt), capped at remaining amount).
-    const usedBefore = new Map<string, number>();
-    for (const row of priorPaid) if (row.kind === "override" && row.allowance !== null) usedBefore.set(row.allowance, (usedBefore.get(row.allowance) ?? 0) + row.percent);
-    const active = scheduledOverrides
-      .filter((o) =>
-        o.id !== "" &&
-        o.pools.some((p) => p.provider === limit.provider && p.account === limit.account && p.window === limit.window) &&
-        o.grantAt >= pool.prevEnd &&
-        o.grantAt < (periodAtEnd.end ?? periodAtEnd.resetsAt) &&
-        o.grantAt < endOfIv &&
-        (o.withdrawAt === null || (iv < o.withdrawAt && o.withdrawAt > o.grantAt)),
-      )
-      .sort((a, b) => a.index - b.index);
-    const left = new Map(active.map((o) => [o.id, o.amount === "no-limit" ? Infinity : Math.max(0, o.amount - (usedBefore.get(o.id) ?? 0))]));
-
-    const expectedOv: { readonly client: string | null; readonly session: string | null; readonly model: string | null; readonly allowance: string; readonly percent: number }[] = [];
-    const ivRawCharges = periodAtEnd.charges.filter((c) => c.interval === iv);
+    const allPaidRows = often.paidBack(limit);
+    const division = steady.budgets.now().division;
+    const reserve = reserveOn(division, limitKey);
     const chargeKey = ({ interval, client, session, model }: Pick<PaidBack, "interval" | "client" | "session" | "model">): string => JSON.stringify([interval, client, session, model]);
-    const ivGrantsByThread = new Map<string, Set<string>>();
-    for (const c of ivRawCharges) {
-      const { workspace: ws, thread: th } = whoAt(c);
-      if (ws !== "box" || th === null) continue;
-      let rem = c.percent;
-      if (rem <= NEARLY) continue;
-      for (const covered of lineageAt(th)) {
-        for (const o of active) {
-          if (o.thread !== covered) continue;
-          const avail = left.get(o.id) ?? 0;
-          if (avail <= NEARLY || rem <= NEARLY) continue;
-          const part = Math.min(rem, avail);
-          expectedOv.push({ client: c.client, session: c.session, model: c.model, allowance: o.id, percent: part });
-          left.set(o.id, avail - part);
-          rem -= part;
-          ivGrantsByThread.getOrInsertComputed(th, () => new Set()).add(o.id);
+
+    for (let idx = startIdx; idx < counted.length; idx++) {
+      const row = counted[idx]!;
+      const iv = row.interval;
+      const endOfIv = iv + INTERVAL;
+      if (endOfIv > to) break;
+
+      const measuredAtEnd = measureAtEnd(limit, endOfIv, ownSettled);
+      const periodAtEnd = measuredAtEnd.ended[0]?.period ?? measuredAtEnd.state.present;
+      const chargesAtEnd = periodAtEnd?.charges ?? [];
+
+      // 1. Independent thread & lineage lookup strictly before this interval ended.
+      const threadAt = (session: string | null): string | null => {
+        if (session === null) return null;
+        let owner: string | null = null;
+        for (const ev of sessionEvents) if (ev.session === session && ev.at < endOfIv) owner = ev.thread;
+        return owner;
+      };
+      const parentAt = (id: string): string | null => {
+        let parent: string | null = null;
+        for (const ev of parentEvents) if (ev.id === id && ev.at < endOfIv) parent = ev.parent;
+        return parent;
+      };
+      const lineageAt = (threadId: string): string[] => {
+        const chain = [threadId];
+        for (let p = parentAt(threadId); p !== null && !chain.includes(p); p = parentAt(p)) chain.push(p);
+        return chain;
+      };
+      const whoAt = (c: { readonly workspace: string | null; readonly session: string | null }): { readonly workspace: string | null; readonly thread: string | null } => {
+        const th = c.workspace === null || c.workspace === "box" ? threadAt(c.session) : null;
+        return th !== null ? { workspace: "box", thread: th } : { workspace: c.workspace, thread: null };
+      };
+      const historyAtEnd = steady.labels.history(endOfIv);
+      const budgetOfCharge = (c: { readonly workspace: string | null; readonly session: string | null; readonly interval: Seconds }): string => budgetFor(division, historyAtEnd.at(whoAt(c), c.interval).owner);
+
+      // 2. Step 1: independent override payment order & end rules (own before parent, older before newer, active in [grantAt, withdrawAt), capped at remaining amount).
+      const active = scheduledOverrides
+        .filter((o) =>
+          o.id !== "" &&
+          o.pools.some((p) => p.provider === limit.provider && p.account === limit.account && p.window === limit.window) &&
+          o.grantAt >= prevEnd &&
+          o.grantAt < (periodAtEnd?.end ?? periodAtEnd?.resetsAt ?? present.resetsAt) &&
+          o.grantAt < endOfIv &&
+          (o.withdrawAt === null || (iv < o.withdrawAt && o.withdrawAt > o.grantAt)),
+        )
+        .sort((a, b) => a.index - b.index);
+      const left = new Map(active.map((o) => [o.id, o.amount === "no-limit" ? Infinity : Math.max(0, o.amount - (state!.overrideUsed.get(o.id) ?? 0))]));
+
+      const ivRawCharges = chargesAtEnd.filter((c) => c.interval === iv);
+      const expectedOv: { readonly client: string | null; readonly session: string | null; readonly model: string | null; readonly allowance: string; readonly percent: number }[] = [];
+      const ovByCharge = new Map<string, number>();
+      const ivGrantsByThread = new Map<string, Set<string>>();
+      let ovNow = 0;
+      for (const c of ivRawCharges) {
+        const { workspace: ws, thread: th } = whoAt(c);
+        if (ws !== "box" || th === null) continue;
+        let rem = c.percent;
+        if (rem <= NEARLY) continue;
+        for (const covered of lineageAt(th)) {
+          for (const o of active) {
+            if (o.thread !== covered) continue;
+            const avail = left.get(o.id) ?? 0;
+            if (avail <= NEARLY || rem <= NEARLY) continue;
+            const part = Math.min(rem, avail);
+            expectedOv.push({ client: c.client, session: c.session, model: c.model, allowance: o.id, percent: part });
+            left.set(o.id, avail - part);
+            state.overrideUsed.set(o.id, (state.overrideUsed.get(o.id) ?? 0) + part);
+            const k = chargeKey(c);
+            ovByCharge.set(k, (ovByCharge.get(k) ?? 0) + part);
+            ovNow += part;
+            rem -= part;
+            ivGrantsByThread.getOrInsertComputed(th, () => new Set()).add(o.id);
+          }
         }
       }
-    }
-    const actualOv = ivPaid.filter((row) => row.kind === "override");
-    assert.equal(actualOv.length, expectedOv.length, `oracle override payment count mismatch on ${limitKey} at ${iv} (seed ${seed})`);
-    for (let i = 0; i < expectedOv.length; i++) {
-      const [got, want] = [actualOv[i]!, expectedOv[i]!];
-      assert.deepEqual([got.client, got.session, got.model, got.allowance], [want.client, want.session, want.model, want.allowance], `oracle override payment order/target mismatch on ${limitKey} at ${iv} (seed ${seed})`);
-      assert.ok(Math.abs(got.percent - want.percent) < 1e-6, `oracle override payment amount mismatch on ${limitKey} at ${iv} (seed ${seed}): got ${got.percent}, want ${want.percent}`);
-    }
-    for (const ids of ivGrantsByThread.values()) if (ids.size >= 2) reached.overrideStacked++;
+      const ivPaid = allPaidRows.filter(({ interval }) => interval === iv);
+      const actualOv = ivPaid.filter((one) => one.kind === "override");
+      assert.equal(actualOv.length, expectedOv.length, `oracle override payment count mismatch on ${limitKey} at ${iv} (seed ${seed})`);
+      for (let i = 0; i < expectedOv.length; i++) {
+        const [got, want] = [actualOv[i]!, expectedOv[i]!];
+        assert.deepEqual([got.client, got.session, got.model, got.allowance], [want.client, want.session, want.model, want.allowance], `oracle override payment order/target mismatch on ${limitKey} at ${iv} (seed ${seed})`);
+        assert.ok(Math.abs(got.percent - want.percent) < 1e-6, `oracle override payment amount mismatch on ${limitKey} at ${iv} (seed ${seed}): got ${got.percent}, want ${want.percent}`);
+      }
+      for (const ids of ivGrantsByThread.values()) if (ids.size >= 2) reached.overrideStacked++;
 
-    // 3. Independent sum-of-payments check: ordinary use subtracts ALL allowance payments on each charge, and stored loans match.
-    const paidSumByCharge = new Map<string, number>();
-    const kindsByCharge = new Map<string, Set<string>>();
-    for (const row of allPaid) {
-      const k = chargeKey(row);
-      paidSumByCharge.set(k, (paidSumByCharge.get(k) ?? 0) + row.percent);
-      kindsByCharge.getOrInsertComputed(k, () => new Set()).add(row.kind);
+      // 3. Step 3: independent returning-lender payment calculation from the design's reserve and lending rules.
+      const expectedBack: { readonly client: string | null; readonly session: string | null; readonly model: string | null; readonly budget: string; readonly percent: number }[] = [];
+      const prev = idx > 0 ? counted[idx - 1]! : undefined;
+      let backNow = 0;
+      if (prev !== undefined) {
+        const leftBefore = Math.max(0, Math.min(reserve - state.drawn, 100 - prev.used));
+        const isDown = leftBefore > NEARLY && prev.used >= 100 - leftBefore - NEARLY;
+        const leftAfter = Math.max(0, Math.min(reserve - (state.drawn + ovNow), 100 - (prev.used + ovNow)));
+        if (isDown && leftAfter > NEARLY) {
+          const earlierOrd = new Map<string, number>();
+          for (const c of chargesAtEnd) {
+            if (c.interval >= iv) continue;
+            const b = budgetOfCharge(c);
+            const paidBefore = Math.min(c.percent, state.paidByCharge.get(chargeKey(c)) ?? 0);
+            earlierOrd.set(b, (earlierOrd.get(b) ?? 0) + Math.max(0, c.percent - paidBefore));
+          }
+          const partsBefore = new Map<string, number>();
+          for (let j = 0; j < idx; j++) {
+            for (const [id, part] of counted[j]!.lent) {
+              const b = budgetFor(division, id);
+              partsBefore.set(b, (partsBefore.get(b) ?? 0) + part);
+            }
+          }
+          const lentBefore = new Map<string, number>();
+          for (const b of inOrder(division)) {
+            const share = sliceOn(division, b, limitKey);
+            const ord = earlierOrd.get(b) ?? 0;
+            const borrowed = ord > share + NEARLY ? ord - share : 0;
+            if (borrowed <= 0) continue;
+            let otherParts = 0;
+            for (const [lender, part] of partsBefore) if (lender !== b && part > 0) otherParts += part;
+            if (otherParts <= 0) continue;
+            for (const [lender, part] of partsBefore) if (lender !== b && part > 0) lentBefore.set(lender, (lentBefore.get(lender) ?? 0) + (borrowed * part) / otherParts);
+          }
+          const chargedByBudget = new Map<string, number>();
+          const remByCharge = new Map<string, number>();
+          for (const c of ivRawCharges) {
+            const rem = Math.max(0, c.percent - Math.min(c.percent, ovByCharge.get(chargeKey(c)) ?? 0));
+            remByCharge.set(chargeKey(c), rem);
+            const b = budgetOfCharge(c);
+            chargedByBudget.set(b, (chargedByBudget.get(b) ?? 0) + rem);
+          }
+          const wants = new Map<string, number>();
+          let totalWants = 0;
+          for (const [b, charged] of chargedByBudget) {
+            const share = sliceOn(division, b, limitKey);
+            const ord = earlierOrd.get(b) ?? 0;
+            const hadBack = state.backByBudget.get(b) ?? 0;
+            const entitled = Math.max(0, Math.min((lentBefore.get(b) ?? 0) - hadBack, share - ord - hadBack));
+            const w = Math.min(charged, entitled);
+            wants.set(b, w);
+            totalWants += w;
+          }
+          const scale = totalWants > 0 ? Math.min(1, leftAfter / totalWants) : 0;
+          for (const c of ivRawCharges) {
+            const b = budgetOfCharge(c);
+            const charged = chargedByBudget.get(b) ?? 0;
+            const rem = remByCharge.get(chargeKey(c)) ?? 0;
+            const part = charged > 0 ? ((wants.get(b) ?? 0) * scale * rem) / charged : 0;
+            if (part > 0) {
+              expectedBack.push({ client: c.client, session: c.session, model: c.model, budget: b, percent: part });
+              state.backByBudget.set(b, (state.backByBudget.get(b) ?? 0) + part);
+              backNow += part;
+              if ((ovByCharge.get(chargeKey(c)) ?? 0) > 0) reached.overrideAndReturning++;
+            }
+          }
+        }
+      }
+      const actualBack = ivPaid.filter((one) => one.kind === "returning");
+      assert.equal(actualBack.length, expectedBack.length, `oracle returning-lender payment count mismatch on ${limitKey} at ${iv} (seed ${seed})`);
+      for (let i = 0; i < expectedBack.length; i++) {
+        const [got, want] = [actualBack[i]!, expectedBack[i]!];
+        assert.deepEqual([got.client, got.session, got.model, got.budget], [want.client, want.session, want.model, want.budget], `oracle returning-lender target mismatch on ${limitKey} at ${iv} (seed ${seed})`);
+        assert.ok(Math.abs(got.percent - want.percent) < 1e-6, `oracle returning-lender payment mismatch on ${limitKey} at ${iv} (seed ${seed}): got ${got.percent}, want ${want.percent}`);
+      }
+
+      // Update oracle's own cumulative payments and reserve draw (never trusting `often.paidBack`).
+      for (const one of expectedOv) {
+        const k = chargeKey({ interval: iv, ...one });
+        state.paidByCharge.set(k, (state.paidByCharge.get(k) ?? 0) + one.percent);
+      }
+      for (const one of expectedBack) {
+        const k = chargeKey({ interval: iv, ...one });
+        state.paidByCharge.set(k, (state.paidByCharge.get(k) ?? 0) + one.percent);
+      }
+      state.drawn += ovNow + backNow;
+      state.lastInterval = iv;
+
+      // 4. Independent sum-of-payments check: stored loans match ordinary use computed solely from oracle payments.
+      const ordinaryByBudget = new Map<string, number>();
+      for (const c of chargesAtEnd) {
+        const paidTotal = Math.min(c.percent, state.paidByCharge.get(chargeKey(c)) ?? 0);
+        const b = budgetOfCharge(c);
+        ordinaryByBudget.set(b, (ordinaryByBudget.get(b) ?? 0) + Math.max(0, c.percent - paidTotal));
+      }
+      let expectedLoans = 0;
+      for (const b of inOrder(division)) {
+        const share = sliceOn(division, b, limitKey);
+        const ord = ordinaryByBudget.get(b) ?? 0;
+        if (ord > share + NEARLY) expectedLoans += ord - share;
+      }
+      assert.ok(Math.abs(row.loans - expectedLoans) < 1e-5, `oracle stored loans mismatch on ${limitKey} at ${iv} (seed ${seed}): got ${row.loans}, want ${expectedLoans}`);
     }
-    for (const c of ivRawCharges) {
-      const kinds = kindsByCharge.get(chargeKey(c));
-      if (kinds?.has("override") && kinds.has("returning")) reached.overrideAndReturning++;
-    }
-    const division = steady.budgets.now().division;
-    const historyAtEnd = steady.labels.history(endOfIv);
-    const ordinaryByBudget = new Map<string, number>();
-    for (const c of periodAtEnd.charges) {
-      const paidTotal = Math.min(c.percent, paidSumByCharge.get(chargeKey(c)) ?? 0);
-      const owner = historyAtEnd.at(whoAt(c), c.interval).owner;
-      const budget = budgetFor(division, owner);
-      ordinaryByBudget.set(budget, (ordinaryByBudget.get(budget) ?? 0) + Math.max(0, c.percent - paidTotal));
-    }
+
+    // 5. Verify display `pool.charges` `paid` field also sums all oracle-verified payments for the open period.
     for (const c of pool.charges) {
-      const paidTotal = Math.min(c.percent, paidSumByCharge.get(chargeKey(c)) ?? 0);
+      if (c.interval > (state.lastInterval ?? -Infinity)) continue;
+      const paidTotal = Math.min(c.percent, state.paidByCharge.get(chargeKey(c)) ?? 0);
       assert.ok(Math.abs((c.paid ?? 0) - paidTotal) < 1e-6, `oracle charge.paid sum mismatch on ${limitKey} at ${c.interval} (seed ${seed}): got ${c.paid ?? 0}, want ${paidTotal}`);
     }
-    let expectedLoans = 0;
-    for (const budget of inOrder(division)) {
-      const share = sliceOn(division, budget, limitKey);
-      const ord = ordinaryByBudget.get(budget) ?? 0;
-      if (ord > share + NEARLY) expectedLoans += ord - share;
-    }
-    assert.ok(Math.abs(latest.loans - expectedLoans) < 1e-5, `oracle stored loans mismatch on ${limitKey} at ${iv} (seed ${seed}): got ${latest.loans}, want ${expectedLoans}`);
   };
   for (const broam of [steady, rare, again]) await pass(broam);
   const begins = new Map(LIMITS.map((limit) => [limit, new Set<Seconds>()]));
@@ -538,7 +683,7 @@ async function play(seed: number): Promise<Reached> {
 
 const SEEDS = process.env["SEEDS"];
 const all: Reached[] = [];
-for (const seed of (SEEDS ?? "403,411").split(",").map(Number)) {
+for (const seed of (SEEDS ?? "514,593").split(",").map(Number)) {
   test(`random weeks are written down the same with every pass and with some left out ${seed}`, async () => {
     const reached = await play(seed);
     all.push(reached);
