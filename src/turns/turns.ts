@@ -436,6 +436,7 @@ export class Turns {
   /** Ends everything in memory for a workspace that was removed: its runs in progress, claims, held threads in view and holds in the gateway. */
   remove(workspace: string): void {
     this.heard(workspace, [], true);
+    this.#claims.remove(workspace);
     this.#listed.delete(workspace);
     for (const map of [this.#seen, this.#met, this.#saw, this.#sent, this.#lookedBack, this.#unjoined, this.#toPlace, this.#left]) {
       for (const key of map.keys()) if (key.startsWith(`${workspace}\n`)) map.delete(key);
@@ -607,7 +608,10 @@ export class Turns {
   going(): Going {
     const joined = new Set(this.#parts.known.workspaces().map(({ id }) => id));
     const held = this.held().flatMap(({ seen, agent, goesOn }): Held[] => (agent === null ? [] : [{ workspace: seen.workspace, thread: seen.id, provider: providerOf(agent), model: seen.model.model, goesOn: goesOn && this.#parts.isLimited(seen.workspace) }]));
-    return { held: [...held, ...unseen(this.#parts.store.waits().filter(({ workspace, thread }) => joined.has(workspace) && !this.#listed.has(workspace) && !this.#seen.has(keyOf(workspace, thread))))], claims: this.claims() };
+    return {
+      held: [...held, ...unseen(this.#parts.store.waits().filter(({ workspace, thread }) => joined.has(workspace) && !this.#listed.has(workspace) && !this.#seen.has(keyOf(workspace, thread))))],
+      claims: this.claims().filter(({ workspace }) => joined.has(workspace)),
+    };
   }
 
   /** What runs that go on a loan have set aside, each with whether its run is going on. Only T3 Code can show that, so it is not so for one that Broam sent and nobody has seen, nor while its server is gone. */

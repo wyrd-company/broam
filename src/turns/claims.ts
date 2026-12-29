@@ -5,7 +5,7 @@ import type { TurnStore } from "../store/turn-store.ts";
 import type { Claim, ThreadSeen } from "./types.ts";
 
 interface Parts {
-  readonly store: Pick<TurnStore, "claims" | "moveClaim">;
+  readonly store: Pick<TurnStore, "claims" | "moveClaim" | "removeClaims">;
   /** The end of the last interval that is measured. */
   readonly through: () => Seconds;
   readonly now: () => Seconds;
@@ -56,6 +56,11 @@ export class Claims {
   /** Ends those of a workspace whose thread is not among the ones that its server has. */
   keepOnly(workspace: string, threads: ReadonlySet<string>): void {
     for (const claim of this.#parts.store.claims()) if (claim.workspace === workspace && !threads.has(claim.thread)) this.follow({ workspace, id: claim.thread, active: null, latest: null, isGone: true });
+  }
+
+  /** Deletes every claim of a workspace that was removed, whether its run has begun or not. */
+  remove(workspace: string): void {
+    this.#parts.store.removeClaims(workspace);
   }
 
   forget(): void {

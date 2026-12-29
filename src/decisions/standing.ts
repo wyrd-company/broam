@@ -127,6 +127,8 @@ export interface Known {
   readonly overrides?: readonly StoredOverride[];
   readonly paidOf?: PaidOf;
   readonly corrections: Corrections;
+  /** The workspaces that are currently joined. Claims and grace periods of removed workspaces count for nothing. */
+  readonly joined?: ReadonlySet<string>;
 }
 
 /** What is the same for every pool while one standing is worked out. */
@@ -145,7 +147,7 @@ interface Divided {
 }
 
 /** Divides what every pool measured between the budgets, by what the work was for, and works out what they lend each other. */
-export function standingOf({ measured, history, going, borrowers, ...known }: Known): Standing {
+export function standingOf({ measured, history, going, borrowers, joined, ...known }: Known): Standing {
   const { at, through } = measured;
   const { division, limitedSince, whoseOf, corrections } = known;
   const isLimited = limitedSince !== null;
@@ -153,8 +155,10 @@ export function standingOf({ measured, history, going, borrowers, ...known }: Kn
     const who = whoseOf(charge);
     return { ...who, purpose: history.at(who, charge.interval) };
   };
-  const claims = liveClaims(going.claims, through, at);
-  const held = going.held.map((one) => ({ ...one, label: history.present(one) }));
+  const goingClaims = joined === undefined ? going.claims : going.claims.filter(({ workspace }) => joined.has(workspace));
+  const goingHeld = joined === undefined ? going.held : going.held.filter(({ workspace }) => joined.has(workspace));
+  const claims = liveClaims(goingClaims, through, at);
+  const held = goingHeld.map((one) => ({ ...one, label: history.present(one) }));
   const divided = measured.pools.map((pool) => dividedOf(pool, { ...known, isLimited, workOf, claims, held, limits: measured.pools.map(({ limit }) => limit) }));
 
   const paidOf: PaidOf = known.paidOf ?? ((limit) => measured.pools.find((p) => p.limit.provider === limit.provider && p.limit.account === limit.account && p.limit.window === limit.window)?.noted.paid ?? []);
@@ -177,7 +181,7 @@ export function standingOf({ measured, history, going, borrowers, ...known }: Kn
     waiting: [...all].filter(([, one]) => mayBorrow(one)).map(([budget, one]) => ({ budget, load: (borrowedOf(one) + claimedOn(pool, budget)) / one.share })),
   }));
   // A run can have ended and been measured since the last look. Its claim sets nothing aside any more, and still says when the turn was used.
-  const next = borrowersOf({ pools, works, claims: underBudgetsNow(going.claims), before: borrowers, now: at });
+  const next = borrowersOf({ pools, works, claims: underBudgetsNow(goingClaims), before: borrowers, now: at, ...(joined === undefined ? {} : { joined }) });
   const lending = new Map(lendable.map(({ pool, can, ...rest }) => {
     const { turn, isKept, first } = next.get(pool.id)!;
     const opens = first === null || isKept ? null : opensAt({ ...rest, forecast: pool.forecast, now: at });
@@ -298,7 +302,7 @@ interface Parts {
   readonly pools: Pick<Pools, "latest">;
   readonly budgets: Budgets;
   readonly labels: Labels;
-  readonly store: Pick<Store, "borrowers" | "keepBorrower" | "overrides" | "paidBack">;
+  readonly store: Pick<Store, "borrowers" | "keepBorrower" | "overrides" | "paidBack" | "workspaces">;
   readonly whoseOf: () => WhoseOf;
   /** What is known now where turns are decided. */
   readonly going: () => Going;
@@ -368,8 +372,9 @@ export class Standings {
 
   /** Works it out from what is set at this moment, and keeps nothing. */
   work(): Standing {
-    const { pools, budgets, labels, whoseOf, going, corrections, clock } = this.#parts;
-    const known = { measured: pools.latest, limitedSince: budgets.limitedSince(), division: budgets.now().division, history: labels.history(), whoseOf: whoseOf(), going: going(), borrowers: this.#borrowers, overrides: this.#parts.store.overrides(), paidOf: (limit: Pick<Limit, "provider" | "account" | "window">) => this.#parts.store.paidBack(limit), corrections };
+    const { pools, budgets, labels, store, whoseOf, going, corrections, clock } = this.#parts;
+    const joined = new Set(store.workspaces().map(({ id }) => id));
+    const known = { measured: pools.latest, limitedSince: budgets.limitedSince(), division: budgets.now().division, history: labels.history(), whoseOf: whoseOf(), going: going(), borrowers: this.#borrowers, overrides: store.overrides(), paidOf: (limit: Pick<Limit, "provider" | "account" | "window">) => store.paidBack(limit), corrections, joined };
     return asTimePasses(standingOf({ ...known, expected: (pool) => this.#expectedOf(pool, known) }), clock());
   }
 

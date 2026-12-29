@@ -1364,8 +1364,7 @@ suite("a turn", () => {
 
     gone.add("box");
     turns.remove("box");
-    assert.deepEqual([turns.runningOf("box"), turns.held()], [[], []]);
-    assert.deepEqual(turns.claims().map(({ endedAt, isRunning }) => [endedAt !== null, isRunning]), [[true, false]]);
+    assert.deepEqual([turns.runningOf("box"), turns.held(), turns.claims()], [[], [], []]);
     await until(() => store.holds().length === 0);
   });
 });

@@ -13,6 +13,8 @@ export interface Borrower {
   readonly since: Seconds;
   /** When a run of its last went on a loan there. `null` while none has since it got the turn. */
   readonly usedAt: Seconds | null;
+  /** When each joined workspace last ran on a loan under this turn, so removing a workspace drops its five minutes at once. */
+  readonly usedBy?: Readonly<Record<string, Seconds>>;
   /** Those that had the turn before this one and did not use it, in that order. They come after the others, until this one has used it. */
   readonly passed: readonly BudgetId[];
 }
@@ -22,7 +24,7 @@ export interface Work {
   readonly pools: readonly PoolId[];
 }
 /** What a run on a loan has set aside, with whether that run is known to go on. A claim keeps its room from when it is made, and only a run that goes on keeps the turn. */
-type Used = Pick<Claim, "budget" | "parts" | "endedAt"> & { readonly isRunning: boolean };
+type Used = Pick<Claim, "budget" | "parts" | "endedAt"> & { readonly workspace?: string; readonly isRunning: boolean };
 interface Lendable {
   readonly id: PoolId;
   /** What can be borrowed, without what runs have claimed. */
@@ -47,20 +49,34 @@ interface Next {
  * - It gets the turn on every pool that this needs, or on none, so that no two budgets hold what the other one needs.
  * - When nobody has anything that would go on, the turn stays where it is. When nobody has it, the one that has borrowed least does, so that a person's next message goes ahead.
  */
-export function borrowersOf({ pools, works, claims, before, now }: { readonly pools: readonly Lendable[]; readonly works: readonly Work[]; readonly claims: readonly Used[]; readonly before: ReadonlyMap<PoolId, Borrower>; readonly now: Seconds }): ReadonlyMap<PoolId, Next> {
+export function borrowersOf({ pools, works, claims, before, now, joined }: { readonly pools: readonly Lendable[]; readonly works: readonly Work[]; readonly claims: readonly Used[]; readonly before: ReadonlyMap<PoolId, Borrower>; readonly now: Seconds; readonly joined?: ReadonlySet<string> }): ReadonlyMap<PoolId, Next> {
+  const active = joined === undefined ? claims : claims.filter(({ workspace }) => workspace === undefined || joined.has(workspace));
   const byId = new Map(pools.map((pool) => [pool.id, pool]));
   const turns = new Map<PoolId, Borrower>();
   for (const { id, left, waiting } of pools) {
     const last = before.get(id);
     if (last === undefined || left <= NEARLY || !waiting.some(({ budget }) => budget === last.budget)) continue;
-    const runs = claims.filter(({ budget, parts }) => budget === last.budget && parts[id] !== undefined);
-    const used = [...runs.flatMap(({ endedAt, isRunning }) => (isRunning ? [now] : endedAt === null || endedAt < last.since ? [] : [endedAt])), ...(last.usedAt === null ? [] : [last.usedAt])];
-    turns.set(id, used.length === 0 ? last : { ...last, usedAt: Math.max(...used) });
+    const runs = active.filter(({ budget, parts }) => budget === last.budget && parts[id] !== undefined);
+    const usedBy: Record<string, Seconds> = {};
+    if (last.usedBy !== undefined) {
+      for (const [workspace, at] of Object.entries(last.usedBy)) if (joined === undefined || joined.has(workspace)) usedBy[workspace] = at;
+    }
+    const anon: Seconds[] = [];
+    for (const { workspace, endedAt, isRunning } of runs) {
+      const at = isRunning ? now : endedAt === null || endedAt < last.since ? null : endedAt;
+      if (at === null) continue;
+      if (workspace !== undefined) usedBy[workspace] = Math.max(usedBy[workspace] ?? -Infinity, at);
+      else anon.push(at);
+    }
+    const hasWorkspaces = last.usedBy !== undefined || Object.keys(usedBy).length > 0;
+    const times = [...Object.values(usedBy), ...anon, ...(last.usedBy === undefined && last.usedAt !== null ? [last.usedAt] : [])];
+    const usedAt = times.length === 0 ? null : Math.max(...times);
+    turns.set(id, hasWorkspaces ? { ...last, usedAt, usedBy } : { ...last, usedAt });
   }
   const has = (id: PoolId, budget: BudgetId): boolean => turns.get(id)?.budget === budget;
   /** Whether something is about to use a turn: a run that nobody has seen yet, or a thread that goes on with it. */
   const isAboutTo = (id: PoolId, by: BudgetId): boolean =>
-    claims.some(({ budget, parts, endedAt, isRunning }) => budget === by && parts[id] !== undefined && endedAt === null && !isRunning) || works.some(({ budget, pools: needs }) => budget === by && needs.includes(id) && needs.every((one) => has(one, by)));
+    active.some(({ budget, parts, endedAt, isRunning }) => budget === by && parts[id] !== undefined && endedAt === null && !isRunning) || works.some(({ budget, pools: needs }) => budget === by && needs.includes(id) && needs.every((one) => has(one, by)));
   const kept = new Set([...turns].filter(([id, { budget, since, usedAt }]) => now < (usedAt ?? -Infinity) + PAUSE || (now < since + PAUSE && isAboutTo(id, budget))).map(([id]) => id));
 
   /** Those that had the turn on a pool and did not use it, with the one that has it now. */

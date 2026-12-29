@@ -123,6 +123,11 @@ export class TurnStore {
     });
   }
 
+  /** Deletes every claim of a workspace that was removed, whether its run has begun or not. */
+  removeClaims(workspace: string): void {
+    this.#db.run("DELETE FROM claim WHERE workspace = ?", workspace);
+  }
+
   // Whether the hooks of each provider instance ask.
 
   hookAsked(workspace: string, instance: string, at: Milliseconds): void {
