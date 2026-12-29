@@ -115,6 +115,6 @@ suite("what a person changes about budgets", () => {
     assert.deepEqual(budgets.now(), { division, covers });
     assert.ok(isSound(budgets.now()));
     assert.deepEqual([...budgets.settingsFor(withShares(capped, [share("billing", 20)], there))], [["share:budget:billing", 20]]);
-    assert.deepEqual([...budgets.settingsFor(withoutOne(capped, "billing"))].map(([, value]) => value), [null, null]);
+    assert.deepEqual([...budgets.settingsFor(withoutOne(capped, "billing"))].map(([, value]) => value), [null, null, null]);
   });
 });

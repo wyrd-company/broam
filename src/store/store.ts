@@ -999,36 +999,57 @@ export class Store {
     });
   }
 
-  /** Puts back what a change replaced, with what followed from it for the labels, and says whether it did. It changes nothing when something newer had set the same or took what it needs. */
-  putBack({ id, replaced }: Change, by: string): "ok" | "changed" | "taken" {
-    if (replaced === null || replaced.some(({ name }) => this.#setting(name)?.change !== id)) return "changed";
+  /** Collects everything that undoing a change will write and checks each item for newer writes or conflicts, so check and write cannot differ. */
+  #planPutBack({ id, replaced }: Change):
+    | { readonly conflict: "changed" | "taken" }
+    | {
+        readonly conflict: null;
+        readonly settings: readonly Replaced[];
+        readonly workspace: { readonly id: string; readonly at: Seconds; readonly activeClients: readonly string[]; readonly allClients: readonly string[]; readonly tokens: readonly string[] } | null;
+      } {
+    if (replaced === null || replaced.some(({ name }) => this.#setting(name)?.change !== id)) return { conflict: "changed" };
     const removed = replaced.find(({ name }) => name.startsWith("workspace:") && name.endsWith(":removed"));
-    const restore = removed === undefined ? null : { workspace: removed.name.slice("workspace:".length, -":removed".length), state: this.#setting(removed.name)?.value as RemovedWorkspace | null };
-    if (restore !== null && restore.state !== null) {
-      const { workspace, state: { at, clients } } = restore;
-      if (this.#get("SELECT 1 FROM joining WHERE workspace = ? LIMIT 1", workspace) === undefined) return "taken";
-      if (this.ownerOf(clients, workspace) !== null) return "taken";
-      if (clients.length > 0 && this.#get("SELECT 1 FROM client_key WHERE client IN (SELECT value FROM json_each(?)) AND workspace <> ? AND (until IS NULL OR until > ?)", JSON.stringify(clients), workspace, at) !== undefined) return "taken";
-    }
-    for (const { name, before } of replaced) {
-      if (before === null) this.#run("DELETE FROM setting WHERE name = ?", name);
-      else this.#set(name, before.value, before.change);
-    }
-    if (restore !== null && restore.state !== null) {
-      const { workspace, state: { at, clients } } = restore;
-      this.#run("UPDATE workspace SET removed_at = NULL WHERE id = ?", workspace);
-      this.#run("UPDATE workspace_span SET until = NULL WHERE rowid = (SELECT max(rowid) FROM workspace_span WHERE workspace = ? AND until = ?)", workspace, at);
-      for (const client of clients) {
-        this.#run("UPDATE client_key SET until = NULL WHERE rowid = (SELECT max(rowid) FROM client_key WHERE workspace = ? AND client = ? AND until = ?)", workspace, client, at);
-        const filled = this.#run("UPDATE usage SET workspace = ? WHERE client = ? AND workspace IS NULL AND start >= ?", workspace, client, at);
-        this.#run("UPDATE OR REPLACE measured_session SET workspace = ? WHERE client = ? AND workspace = '' AND latest >= ?", workspace, client, at);
-        if (filled > 0) this.#noteFilled();
+    const state = removed === undefined ? null : (this.#setting(removed.name)?.value as RemovedWorkspace | null);
+    if (removed === undefined || state === null) return { conflict: null, settings: replaced, workspace: null };
+
+    const workspace = removed.name.slice("workspace:".length, -":removed".length);
+    const { at, clients: activeClients } = state;
+    if (this.#get("SELECT removed_at FROM workspace WHERE id = ?", workspace)?.["removed_at"] !== at) return { conflict: "changed" };
+    const joinings = this.#all("SELECT token, clients FROM joining WHERE workspace = ? ORDER BY number", workspace) as unknown as { token: string; clients: string }[];
+    if (joinings.length === 0) return { conflict: "taken" };
+    const tokens = joinings.map(({ token }) => token);
+    const allClients = [...new Set([...activeClients, ...joinings.flatMap(({ clients }) => JSON.parse(clients) as string[])])];
+    if (this.ownerOf(allClients, workspace) !== null) return { conflict: "taken" };
+    if (activeClients.length > 0 && this.#get("SELECT 1 FROM client_key WHERE client IN (SELECT value FROM json_each(?)) AND workspace <> ? AND (until IS NULL OR until > ?)", JSON.stringify(activeClients), workspace, at) !== undefined) return { conflict: "taken" };
+    if (tokens.length > 0 && this.#get("SELECT 1 FROM joining WHERE workspace <> ? AND token IN (SELECT value FROM json_each(?))", workspace, JSON.stringify(tokens)) !== undefined) return { conflict: "taken" };
+    return { conflict: null, settings: replaced, workspace: { id: workspace, at, activeClients, allClients, tokens } };
+  }
+
+  /** Puts back what a change replaced, with what followed from it for the labels, and says whether it did. It changes nothing when something newer had set the same or took what it needs. */
+  putBack(change: Change, by: string): "ok" | "changed" | "taken" {
+    return this.transaction(() => {
+      const plan = this.#planPutBack(change);
+      if (plan.conflict !== null) return plan.conflict;
+      for (const { name, before } of plan.settings) {
+        if (before === null) this.#run("DELETE FROM setting WHERE name = ?", name);
+        else this.#set(name, before.value, before.change);
       }
-      if (clients.length > 0) this.#fillAccounts(workspace);
-    }
-    this.#run("DELETE FROM label_event WHERE change = ?", id);
-    this.#run("UPDATE change SET undone_by = ?, replaced = NULL WHERE id = ?", by, id);
-    return "ok";
+      if (plan.workspace !== null) {
+        const { id: workspace, at, activeClients } = plan.workspace;
+        this.#run("UPDATE workspace SET removed_at = NULL WHERE id = ?", workspace);
+        this.#run("UPDATE workspace_span SET until = NULL WHERE rowid = (SELECT max(rowid) FROM workspace_span WHERE workspace = ? AND until = ?)", workspace, at);
+        for (const client of activeClients) {
+          this.#run("UPDATE client_key SET until = NULL WHERE rowid = (SELECT max(rowid) FROM client_key WHERE workspace = ? AND client = ? AND until = ?)", workspace, client, at);
+          const filled = this.#run("UPDATE usage SET workspace = ? WHERE client = ? AND workspace IS NULL AND start >= ?", workspace, client, at);
+          this.#run("UPDATE OR REPLACE measured_session SET workspace = ? WHERE client = ? AND workspace = '' AND latest >= ?", workspace, client, at);
+          if (filled > 0) this.#noteFilled();
+        }
+        if (activeClients.length > 0) this.#fillAccounts(workspace);
+      }
+      this.#run("DELETE FROM label_event WHERE change = ?", change.id);
+      this.#run("UPDATE change SET undone_by = ?, replaced = NULL WHERE id = ?", by, change.id);
+      return "ok";
+    });
   }
 
   /** Forgets what the changes from before a time replaced, and deletes the T3 Code sessions of removed workspaces whose undo time is over. */

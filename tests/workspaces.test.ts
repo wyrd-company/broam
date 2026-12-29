@@ -466,12 +466,12 @@ suite("workspace removal accounting, session expiry, and undo refusals", () => {
     assert.equal(rejoined.held, true, "re-joining after removal starts gated again");
     assert.deepEqual((await broam.asked("change.undo", { "change-id": randomUUID(), undo: r2 })).refused, { code: "cannot-undo", message: "Something newer changed the same." });
 
-    // Case 3: covering budget was removed in between -> undo refused because it does not fit.
+    // Case 3: covering budget was removed in between -> undo refused because a newer change wrote its covers.
     await broam.change("budget.edit", { budget: "storefront", name: "Storefront", covers: [{ kind: "workspace", workspace: broam.box.id }] });
     const r3 = randomUUID();
     await broam.change("workspace.remove", { workspace: broam.box.id }, r3);
     await broam.change("budget.remove", { budget: "storefront" });
-    assert.deepEqual((await broam.asked("change.undo", { "change-id": randomUUID(), undo: r3 })).refused, { code: "cannot-undo", message: "It does not fit any more. Something newer took what it would need." });
+    assert.deepEqual((await broam.asked("change.undo", { "change-id": randomUUID(), undo: r3 })).refused, { code: "cannot-undo", message: "Something newer changed the same." });
 
     // Case 4: week ends -> undo refused.
     await broam.join();

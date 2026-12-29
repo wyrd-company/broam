@@ -110,7 +110,7 @@ export function withNewBudget(before: Budgeting, wanted: NewBudget, there: There
     division: own.division,
     covers: covering(before.covers, budget, wanted.covers, there),
     // What was set of a budget with this ID that is gone is not this one's.
-    named: [...(reserve?.named ?? []), shareName(target, null), `${KEEPS}${budget}`, ...own.named, ...wanted.covers.map((source) => `${COVER}${sourceKey(source)}`)],
+    named: [...(reserve?.named ?? []), shareName(target, null), `${KEEPS}${budget}`, `${COVERS}${budget}`, ...own.named, ...wanted.covers.map((source) => `${COVER}${sourceKey(source)}`)],
     changes: set.map((change) => ({ ...change, left: leftFor(own.division, change) })),
     notes: [...toldOf(own.division, notes, there), ...own.notes],
   };
@@ -130,7 +130,7 @@ function covering(before: Covers, budget: BudgetId, sources: readonly Source[], 
 export function withEditedBudget({ division, covers }: Budgeting, budget: BudgetId, name: string, sources: readonly Source[], there: There): Pick<Changed, "division" | "covers" | "named"> {
   const own = division.budgets.get(budget);
   if (own === undefined) throw new Refused("not-found", "There is no such budget any more.");
-  return { division: { ...division, budgets: new Map(division.budgets).set(budget, { ...own, name: named(name) }) }, covers: covering(covers, budget, sources, there), named: [`${BUDGET}${budget}`, ...sources.map((source) => `${COVER}${sourceKey(source)}`)] };
+  return { division: { ...division, budgets: new Map(division.budgets).set(budget, { ...own, name: named(name) }) }, covers: covering(covers, budget, sources, there), named: [`${BUDGET}${budget}`, `${COVERS}${budget}`, ...sources.map((source) => `${COVER}${sourceKey(source)}`)] };
 }
 
 /** Has a budget keep its share, or lend what it is not on course to use. */
@@ -168,6 +168,8 @@ export const isSound = ({ division, covers }: Budgeting): boolean => isWhole(div
 const BUDGET = "budget:";
 const SHARE = "share:";
 const COVER = "cover:";
+/** Each budget's cover list as a whole, because a person saves the whole list at once. */
+const COVERS = "covers:";
 const CAP = "cap:";
 const KEEPS = "keeps:";
 const shareName = (target: ShareTarget, pool: PoolId | null): string => `${SHARE}${target.kind === "reserve" ? "reserve" : target.kind === "budget" ? `${BUDGET}${target.budget}` : `${CAP}${target["work-type"]}`}${pool === null ? "" : `@${pool}`}`;
@@ -180,6 +182,7 @@ function settingsOf({ division, covers }: Budgeting): Map<string, unknown> {
   };
   for (const [id, budget] of division.budgets) {
     settings.set(`${BUDGET}${id}`, budget.name);
+    settings.set(`${COVERS}${id}`, [...covers].filter(([, by]) => by === id).map(([key]) => key).sort());
     share(`${BUDGET}${id}`, budget);
   }
   share("reserve", division.reserve);
@@ -233,6 +236,6 @@ export class Budgets {
     const before = settingsOf(this.now());
     const after = settingsOf(changed);
     const named = new Set(changed.named);
-    return new Map([...new Set([...before.keys(), ...after.keys(), ...named])].filter((name) => named.has(name) || before.get(name) !== after.get(name)).map((name) => [name, after.get(name) ?? null]));
+    return new Map([...new Set([...before.keys(), ...after.keys(), ...named])].filter((name) => named.has(name) || JSON.stringify(before.get(name)) !== JSON.stringify(after.get(name))).map((name) => [name, after.get(name) ?? null]));
   }
 }
