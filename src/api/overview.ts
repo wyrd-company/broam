@@ -27,6 +27,8 @@ export interface Known extends Drawn {
   readonly xolotlSilentSince: Seconds | null;
   /** The address that the call came to. */
   readonly address: string;
+  /** The opaque key for the signed-in person. */
+  readonly caller: string;
 }
 
 /** Adds up what each of some things used, on each weekly pool. */
@@ -72,6 +74,7 @@ export function overview(known: Known): Overview {
 
   return {
     at: time(now),
+    caller: known.caller,
     "limits-set": standing.isLimited,
     "xolotl-silent-since": timeOrNull(known.xolotlSilentSince),
     "join-command": `npx @wyrd-company/broam-hook setup ${known.address}`,

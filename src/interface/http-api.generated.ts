@@ -465,8 +465,9 @@ export interface Refusal {
    * | `no-room` | Something blocks the thread on the other provider too, by now |
    * | `no-price` | The thread has no requests yet, so an answer could not be turned into a percentage |
    * | `cannot-undo` | The time or a week in which it was made is over, something newer changed the same thing or took what it would need, a thread that it covers was labelled or moved since, or it is a kind of change that cannot be put back |
+   * | `division-changed` | Somebody else or another window changed the division of the week since the person saw it |
    */
-  readonly code: "unknown-kiroshi" | "cannot-check" | "other-caller" | "not-a-person" | "wrong-time" | "invalid-call" | "share-too-large" | "share-too-small" | "budget-exists" | "not-found" | "provider-limit" | "no-weekly-pool" | "not-held" | "no-room" | "no-price" | "cannot-undo" | (string & {});
+  readonly code: "unknown-kiroshi" | "cannot-check" | "other-caller" | "not-a-person" | "wrong-time" | "invalid-call" | "share-too-large" | "share-too-small" | "budget-exists" | "not-found" | "provider-limit" | "no-weekly-pool" | "not-held" | "no-room" | "no-price" | "cannot-undo" | "division-changed" | (string & {});
   /** The same in words for a person. */
   readonly message: string;
   /** Comes with `share-too-large` and `share-too-small`, and with nothing else. */
@@ -517,10 +518,15 @@ export interface BudgetRef {
 /** Nothing. Send `{}`. */
 export type OverviewPayload = Readonly<Record<string, unknown>>;
 
+/** The revision of the whole division. Every change to the division (and every undo of one) raises it by one. In a preview, it is the revision the preview was computed on; send it back when saving that preview. */
+export type DivisionRevision = number;
+
 /** Everything on the budget page. The plugin keeps the last one with its `at`, to show it while Broam cannot be reached. */
 export interface Overview {
   /** The time of these figures. */
   readonly at: Time;
+  /** An opaque key for the signed-in person. It stays the same for one person across restarts, differs between two people, and reveals nothing about who they are. When it changes, drop everything held for the person before. */
+  readonly caller: string;
   /** Whether a person has set a share, a type cap or the reserve yet. Until then nothing is blocked, and the page shows the week so far by project. */
   readonly "limits-set": boolean;
   /** Since when Xolotl has not answered, or `null`. Until it does, budgets are not applied and no conversation is held. */
@@ -595,6 +601,7 @@ export type UsedByPool = readonly {
 
 /** How every week is divided, with what follows from it. A preview gives it as it would be after the change, so a page can draw either. */
 export interface Division {
+  readonly revision: DivisionRevision;
   /** The weekly pools, in the order in which to show them. On each, the `used` of every budget's `own`, `outside`, `before-measuring` and `not-divided` add up to what the pool used. */
   readonly pools: readonly Pool[];
   /** The usage windows that are neither a week long nor shorter than a day, and the short ones that belong to no weekly pool. They are shown. Only a short one can block. */
@@ -1241,14 +1248,26 @@ export interface SharesPreviewPayload {
 
 export interface SharesSavePayload {
   readonly "change-id": ChangeId;
+  readonly revision: DivisionRevision;
   readonly changes: ShareChanges;
+}
+
+/** One workspace, project or thread group that changes hands when a budget is added or edited. */
+export interface CoverChange {
+  readonly source: Source;
+  /** Where it went before. `null` for a thread group that had no budget of its own. */
+  readonly from: BudgetRef | null;
+  /** Where it goes now. `null` for a thread group that falls back to each thread's project or workspace. */
+  readonly to: BudgetRef | null;
+  /** What of this week's use moves with it, on each weekly pool. */
+  readonly used: UsedByPool;
 }
 
 /** What a change to the division would do. A change that is not possible is refused instead, with the most or the least that the share can be. While a person drags, keep the share between `least` and `most`, and ask for this when they stop. */
 export interface Effect {
-  /** Everything as it would be. */
+  /** Everything as it would be, with `revision` set to the revision this preview was computed on. */
   readonly division: Division;
-  /** With `budget.preview`, the ID that the new budget would have, to find it in `division`. `null` with `shares.preview`. */
+  /** With `budget.preview`, the ID of the added or edited budget, to find it in `division`. `null` with `shares.preview`. */
   readonly budget: BudgetId | null;
   /** Each share that a person would set, in the order of the request. */
   readonly changes: readonly ({
@@ -1277,7 +1296,9 @@ export interface Effect {
   readonly opens: readonly GateChange[];
   /** Each budget and type cap that would close, and where. */
   readonly closes: readonly GateChange[];
-  /** With `budget.preview`, a share for one pool on which the new budget would otherwise be closed at once or borrow, and that keeps it open there. Send it in `exceptions`. */
+  /** Each workspace, project and thread group that changes hands, with where it goes from and to and what of this week's use moves with it. Empty for `shares.preview`. */
+  readonly covers: readonly CoverChange[];
+  /** With `budget.preview` for a new budget, a share for one pool on which the new budget would otherwise be closed at once or borrow, and that keeps it open there. Send it in `exceptions`. Empty when editing a budget or previewing shares. */
   readonly offers: readonly {
     readonly pool: PoolId;
     readonly share: Share;
@@ -1313,12 +1334,18 @@ export interface NewBudget {
 /** Everything that the budget covers. What another budget covers exactly moves from that one. What the threads there used in the present week moves with it, on every pool. It can be empty for an epic, whose threads are labelled with it. */
 export type Covers = readonly Source[];
 
-export interface BudgetPreviewPayload {
+/** Either a new budget to add, or an existing budget's new name and covers. */
+export type BudgetPreviewPayload = {
   readonly budget: NewBudget;
-}
+} | {
+  readonly budget: BudgetId;
+  readonly name: string;
+  readonly covers: Covers;
+};
 
 export interface BudgetAddPayload {
   readonly "change-id": ChangeId;
+  readonly revision: DivisionRevision;
   readonly budget: NewBudget;
 }
 
@@ -1330,6 +1357,7 @@ export interface BudgetAdded {
 /** Sets both. */
 export interface BudgetEditPayload {
   readonly "change-id": ChangeId;
+  readonly revision: DivisionRevision;
   readonly budget: BudgetId;
   readonly name: string;
   readonly covers: Covers;
@@ -1338,6 +1366,7 @@ export interface BudgetEditPayload {
 /** The share goes back to where it was taken from, with what was charged. A product's epics keep theirs. */
 export interface BudgetRemovePayload {
   readonly "change-id": ChangeId;
+  readonly revision: DivisionRevision;
   readonly budget: BudgetId;
 }
 
@@ -1349,6 +1378,7 @@ export interface BudgetRemoved {
 
 export interface LendingSavePayload {
   readonly "change-id": ChangeId;
+  readonly revision: DivisionRevision;
   /** Any budget, `unassigned` included. */
   readonly budget: BudgetId;
   /** `false` has it keep its share. */

@@ -162,7 +162,7 @@ for (const seed of (process.env["SEEDS"] ?? "3,4").split(",").map(Number)) {
       const pool = stand.pools.get(POOL);
       if (pool === undefined) return;
       const { division } = budgets.now();
-      const view = divisionView({ now, corrections: [], standing: stand, covers: new Map() });
+      const view = divisionView({ now, corrections: [], standing: stand, covers: new Map(), revision: 0 });
       const own = view.budgets.map((budget) => budget.pools[0]!.own);
       const tenths = (percents: readonly number[]): number => percents.reduce((sum, one) => sum + Math.round(one * 10), 0);
       // What a page shows adds up as it is shown.

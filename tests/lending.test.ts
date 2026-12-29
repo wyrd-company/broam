@@ -82,9 +82,9 @@ suite("budgets that lend each other, as people and agents meet it", () => {
     await broam.change("change.undo", { undo: second });
     assert.deepEqual(await open(), ["open", [true, false, true]]);
     await broam.change("change.undo", { undo: first });
-    assert.deepEqual(await division(broam), before);
+    assert.deepEqual(await division(broam), { ...before, revision: before.revision + 4 });
 
-    const { refused } = await broam.asked("lending.save", { "change-id": randomUUID(), budget: "gone", lends: false });
+    const { refused } = await broam.asked("lending.save", { "change-id": randomUUID(), revision: (await broam.person("overview", {})).division.revision, budget: "gone", lends: false });
     assert.equal(refused!.code, "not-found");
     // Whoever saved it last has it so, also when it was so already.
     const cannotUndo = { code: "cannot-undo", message: "Something newer changed the same." };

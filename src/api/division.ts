@@ -18,13 +18,14 @@ export interface Drawn {
   readonly corrections: Corrections;
   readonly standing: Standing;
   readonly covers: Covers;
+  readonly revision: number;
 }
 
 const NONE: Course = { used: 0, ordinary: 0, pace: 0, heading: 0, forecast: 0 };
 const sum = (percents: readonly Percent[]): Percent => tenth(percents.reduce((total, percent) => total + percent, 0));
 
 /** How every week is divided, with what follows from it: as it is, or as a change would make it. */
-export function divisionView({ now, corrections, standing, covers }: Drawn): View {
+export function divisionView({ now, corrections, standing, covers, revision }: Drawn): View {
   const { division, measured } = standing;
   const { pools, models } = measured;
   const limits = pools.map(({ limit }) => limit);
@@ -66,6 +67,7 @@ export function divisionView({ now, corrections, standing, covers }: Drawn): Vie
   const bounds = (target: ShareTarget, pool: PoolId | null): { readonly least: Percent; readonly most: Percent } => boundsOf(division, target, pool);
   const differs = (target: ShareTarget, pool: PoolId): boolean => sharesOf(division, target)?.only.has(pool) ?? false;
   return {
+    revision,
     pools: views.map(({ view }) => view),
     "other-windows": others.map((pool) => ({ ...windowView(pool), name: `${providerName(pool.limit.provider)} ${windowNameOf(pool.limit)}` })),
     budgets: ids.map((id): Budget => {

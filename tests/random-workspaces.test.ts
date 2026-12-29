@@ -695,7 +695,7 @@ async function play(seed: number): Promise<Record<string, number>> {
 
     // 3. Open period and settled periods match the plain independent oracle charge-for-charge!
     const poolNow = standings.now.pools.get(POOL)!;
-    const view = divisionView({ now, corrections: [], standing: standings.now, covers });
+    const view = divisionView({ now, corrections: [], standing: standings.now, covers, revision: store.divisionRevision() });
     const shown = view.pools[0]!;
     const tenths = (percents: readonly number[]): number => percents.reduce((sum, one) => sum + Math.round(one * 10), 0);
     assert.equal(tenths([...view.budgets.map((b) => b.pools[0]!.own.used), shown.outside ?? 0, shown["before-measuring"], shown["not-divided"]]), tenths([shown.used ?? 0]), `tenths sum: ${context}`);

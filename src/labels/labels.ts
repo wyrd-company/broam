@@ -10,6 +10,12 @@ export function sourceOf(key: string): Source {
   return kind === "workspace" ? { kind, workspace: first } : kind === "project" ? { kind, workspace: first, project: second } : { kind, "thread-group": first };
 }
 
+/** Which owner effectively covers a source: for a project, its own cover or else its workspace's; for a workspace or thread group, its own cover. */
+export function effectiveCover(source: Source, covers: Covers): string | null {
+  if (source.kind === "project") return covers.get(sourceKey(source)) ?? covers.get(sourceKey({ kind: "workspace", workspace: source.workspace })) ?? null;
+  return covers.get(sourceKey(source)) ?? null;
+}
+
 /** Who did some work: a thread, or a workspace outside of any. */
 export interface Worker {
   readonly workspace: string | null;
@@ -172,8 +178,9 @@ export function ancestorsFrom(workspace: string, thread: string, place: (workspa
 /** A thread, or what a workspace used outside of any, with everything that happened to it. */
 interface Known {
   readonly id: string;
+  readonly workspace: string;
   readonly said: Readonly<Record<LabelPart, Numbered<"said">[]>>;
-  readonly placed: { readonly number: number; readonly parent: Known | null; readonly sources: Sources }[];
+  readonly placed: { readonly number: number; readonly parent: Known | null; readonly place: Place; readonly sources: Sources }[];
   readonly moved: number[];
   /** What can cover it while nobody knows where it is. */
   readonly sources: Sources;
@@ -200,7 +207,7 @@ export class History {
         const thread = this.#thread(workspace, event.thread);
         if (event.kind === "said") thread.said[event.part].push({ ...event, number });
         else if (event.kind === "moved") thread.moved.push(number);
-        else thread.placed.push({ number, parent: event.place.parent === null ? null : this.#thread(workspace, event.place.parent), sources: this.#sourcesOf(workspace, event.place) });
+        else thread.placed.push({ number, parent: event.place.parent === null ? null : this.#thread(workspace, event.place.parent), place: event.place, sources: this.#sourcesOf(workspace, event.place) });
       }
     }
   }
@@ -213,7 +220,7 @@ export class History {
     return sources.map((source) => [source.kind, this.#source(sourceKey(source))]);
   }
   #thread(workspace: string, thread: string): Known {
-    return this.#threads.getOrInsertComputed(at(workspace, thread), () => ({ id: thread, said: { owner: [], "work-type": [], operator: [] }, placed: [], moved: [], sources: this.#sourcesOf(workspace) }));
+    return this.#threads.getOrInsertComputed(at(workspace, thread), () => ({ id: thread, workspace, said: { owner: [], "work-type": [], operator: [] }, placed: [], moved: [], sources: this.#sourcesOf(workspace) }));
   }
   #worker = ({ workspace, thread }: Worker): Known => this.#thread(workspace ?? "", thread ?? OUTSIDE);
 
@@ -235,6 +242,24 @@ export class History {
     const thread = this.#worker(worker);
     const said = (part: LabelPart): Said | null => saidBy(thread, part, NOW, this.#isFirst);
     return { owner: said("owner") ?? coverOf(thread, NOW) ?? NOTHING, "work-type": said("work-type") ?? NOTHING, operator: said("operator") ?? NOTHING };
+  }
+
+  /** The sources that can cover `worker` in `interval`, in the exact precedence order `coverOf` checks (root ancestor first, then group, project, workspace). */
+  sourcesAt(worker: Worker, interval: Seconds): readonly Source[] {
+    if (worker.workspace === null) return [];
+    const thread = this.#worker(worker);
+    const asOf = { known: countBy(this.#times, (time) => intervalAt(time) <= interval), all: Infinity };
+    const moved = { known: Math.max(asOf.known, thread.moved.at(-1) ?? 0), all: Infinity };
+    const chain: Known[] = [];
+    for (let current: Known | null = thread; current !== null && !chain.includes(current); current = parentAt(current, moved, chain)) chain.push(current);
+    const out: Source[] = [];
+    for (const current of chain.toReversed()) {
+      const place = placeAt(current, moved)?.place;
+      if (place !== undefined && place.group !== null) out.push({ kind: "thread-group", "thread-group": place.group });
+      if (place !== undefined) out.push({ kind: "project", workspace: current.workspace, project: place.project });
+      if (current.workspace !== "") out.push({ kind: "workspace", workspace: current.workspace });
+    }
+    return out;
   }
 
   /** What work in an interval was for. */

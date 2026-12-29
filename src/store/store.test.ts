@@ -565,5 +565,33 @@ suite("workspaces", () => {
       to: { provider: "codex", account: "codex-1", window: "7d", instance: "codex", model: "gpt-6.2-sol" },
       at: START + 147, text: "Moved to Codex", by,
     }, oldMove.number), null, "still refuses concurrent press when active move is newer than endedMove");
+    store.close();
+  });
+
+  test("caller keys are opaque, stable across restarts for one person, distinct across people and stores", () => {
+    const folder = mkdtempSync(join(tmpdir(), "broam-caller-"));
+    const ana = { issuer: "https://id.example.com", subject: "ana@example.com" };
+    const ben = { issuer: "https://id.example.com", subject: "ben@example.com" };
+    try {
+      const first = new Store(folder);
+      const anaKey1 = first.callerKey(ana);
+      const benKey1 = first.callerKey(ben);
+      assert.notEqual(anaKey1, benKey1);
+      assert.ok(anaKey1.length >= 32);
+      assert.ok(!anaKey1.includes("ana") && !anaKey1.includes("example"));
+      assert.notEqual(first.callerKey({ issuer: "a", subject: "bc" }), first.callerKey({ issuer: "ab", subject: "c" }));
+      first.close();
+
+      const reopened = new Store(folder);
+      assert.equal(reopened.callerKey(ana), anaKey1);
+      assert.equal(reopened.callerKey(ben), benKey1);
+      reopened.close();
+
+      const other = new Store(null);
+      assert.notEqual(other.callerKey(ana), anaKey1);
+      other.close();
+    } finally {
+      rmSync(folder, { recursive: true, force: true });
+    }
   });
 });

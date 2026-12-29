@@ -159,6 +159,8 @@ for (const seed of [8, 13]) {
     const count = new Count();
     const there: There = { pools: new Map(LIMITS.map((limit) => [poolId(limit), limit.window])), sources: new Set(SOURCES.map(sourceKey)) };
     const undoable: { readonly id: string; readonly at: Seconds }[] = [];
+    const saved: { readonly id: string; readonly action: string; readonly revision: number; readonly answer: unknown }[] = [];
+    let expectedRevision = 0;
     let raws: ReturnType<typeof measured> = [];
     /** Why an undo has to be refused, by the test's own count, or `null` when only something newer or its shares can stand in its way. */
     const refusalOf = ({ id, at }: (typeof undoable)[number]): string | null => {
@@ -170,16 +172,41 @@ for (const seed of [8, 13]) {
     const happened = new Map<string, number>();
     const someCovers = (): readonly Source[] => SOURCES.filter(() => random() < 0.3);
 
+    let revState = seed * 104729;
+    const revRandom: Random = () => (revState = (revState * 48271) % 2147483647) / 2147483647;
+
     const changeOne = (step: number): void => {
       const before = budgets.now();
       const id = `change-${step}`;
       const has = [...before.division.budgets.keys()];
       const kind = oneOf(["share", "share", "add", "add", "edit", "remove", "label", "label", "move", "project", "undo", "undo"]);
       const make = (action: string, changed: () => Budgeting): void => {
-        changes.make(id, action, PERSON, () => ({ settings: budgets.settingsFor(changed()), setsLimit: action !== "budget.edit" }));
+        const usedRevision = expectedRevision;
+        const answer = changes.make(id, action, PERSON, () => ({ settings: budgets.settingsFor(changed()), setsLimit: action !== "budget.edit" }), usedRevision);
+        expectedRevision += 1;
+        saved.push({ id, action, revision: usedRevision, answer });
         count.cover(now, budgets.now().covers, id, action !== "budget.remove");
         undoable.push({ id, at: now });
       };
+      // Exercise stale-revision refusal and repeated-ID-with-old-revision alongside the random week without perturbing the main PRNG stream.
+      if (expectedRevision > 0 && revRandom() < 0.15) {
+        const staleRevision = Math.floor(revRandom() * expectedRevision);
+        assert.throws(
+          () => changes.make(`stale-${step}`, "shares.save", PERSON, () => ({ settings: budgets.settingsFor(withShares(before, [{ target: { kind: "reserve" }, pool: null, share: 10 }], there)), setsLimit: true }), staleRevision),
+          (error: unknown) => error instanceof Refused && error.refusal.code === "division-changed",
+        );
+        assert.equal(store.divisionRevision(), expectedRevision, "stale save must not raise revision");
+        assert.deepEqual(budgets.now(), before, "stale save must change nothing");
+        happened.set("stale", (happened.get("stale") ?? 0) + 1);
+      }
+      const olderSaved = saved.filter(({ revision }) => revision < expectedRevision);
+      if (olderSaved.length > 0 && revRandom() < 0.15) {
+        const older = olderSaved[Math.floor(revRandom() * olderSaved.length)]!;
+        const repeated = changes.make(older.id, older.action, PERSON, () => assert.fail("known change-id must not run work again"), older.revision);
+        assert.deepEqual(repeated, older.answer);
+        assert.equal(store.divisionRevision(), expectedRevision, "repeated press must not raise revision");
+        happened.set("repeat", (happened.get("repeat") ?? 0) + 1);
+      }
       try {
         if (kind === "share") {
           const target: ShareTarget = random() < 0.2 ? { kind: "reserve" } : random() < 0.2 ? { kind: "type-cap", "work-type": oneOf(TYPES) } : { kind: "budget", budget: oneOf([...has, "shop"]) };
@@ -203,10 +230,12 @@ for (const seed of [8, 13]) {
             const { message } = error as Error;
             const others = ["Something newer changed the same.", "It does not fit any more. Something newer took what it would need."];
             assert.ok(error instanceof Refused && (why === null ? others.includes(message) : message === why), `${message}, and not ${why}`);
+            assert.equal(store.divisionRevision(), expectedRevision, "refused undo must not raise revision");
             happened.set(message, (happened.get(message) ?? 0) + 1);
             throw error;
           }
           assert.equal(why, null, "it had to be refused");
+          expectedRevision += 1;
           count.forget(undone.id);
         } else if (kind === "project") {
           const [thread, project] = [oneOf(THREADS), oneOf(["shop", "docs"])];
@@ -254,7 +283,9 @@ for (const seed of [8, 13]) {
       standings.refresh();
       const { division, covers } = budgets.now();
       assert.ok(isSound({ division, covers }), what);
-      const view = divisionView({ now, corrections: [], standing: standings.now, covers });
+      assert.equal(store.divisionRevision(), expectedRevision, what);
+      const view = divisionView({ now, corrections: [], standing: standings.now, covers, revision: store.divisionRevision() });
+      assert.equal(view.revision, expectedRevision, what);
       for (const [index, limit] of LIMITS.entries()) {
         const id = poolId(limit);
         const { used: percent, slices, types } = standings.now.pools.get(id)!;
@@ -307,7 +338,7 @@ for (const seed of [8, 13]) {
         now += Math.floor(random() * MINUTE);
       }
     }
-    for (const kind of ["share", "add", "edit", "remove", "label", "move", "project", "undo", "A week in which this was changed is over.", "A thread that this covers was labelled or moved since."]) assert.ok(happened.has(kind), `${kind} never happened`);
+    for (const kind of ["share", "add", "edit", "remove", "label", "move", "project", "undo", "stale", "repeat", "A week in which this was changed is over.", "A thread that this covers was labelled or moved since."]) assert.ok(happened.has(kind), `${kind} never happened`);
     assert.ok(LIMITS.every((limit) => store.periodsOf(limit).length > 0), "a week was settled");
   });
 }

@@ -3,13 +3,14 @@ import { randomUUID } from "node:crypto";
 import { withEditedBudget, withLending, withNewBudget, withoutOne, withoutWorkspace, withShares, Refused, type Budgets, type Changed, type There } from "../budgets/budgets.ts";
 import { boundsOf, budgetFor, inOrder, UNASSIGNED } from "../budgets/division.ts";
 import { isUsedUp, NEARLY } from "../budgets/payments.ts";
+import { tenth } from "../budgets/tenths.ts";
 import type { Changes } from "../changes/changes.ts";
 import { roomOnOf } from "../decisions/blockers.ts";
 import { budgetName, capGateOf, drawnOn, gateOf } from "../decisions/decisions.ts";
 import type { Going, Standing, Standings } from "../decisions/standing.ts";
-import type { BudgetAdded, BudgetId, BudgetRemoved, Changed as Made, Effect, GateChange, Label, NewBudget, OverrideGrantPayload, OverrideGranted, OverrideWithdrawPayload, SignedCall, ThreadLabelPayload, ThreadList, ThreadMovePayload } from "../interface/http-api.generated.ts";
-import { sourceKey, type Labels } from "../labels/labels.ts";
-import { nameOf } from "../pools/limits.ts";
+import type { BudgetAdded, BudgetId, BudgetPreviewPayload, BudgetRef, BudgetRemoved, Changed as Made, CoverChange, Effect, GateChange, Label, OverrideGrantPayload, OverrideGranted, OverrideWithdrawPayload, SignedCall, Source, ThreadLabelPayload, ThreadList, ThreadMovePayload } from "../interface/http-api.generated.ts";
+import { effectiveCover, sourceKey, sourceOf, type Covers, type Labels } from "../labels/labels.ts";
+import { kindOf, nameOf } from "../pools/limits.ts";
 import { WORKSPACE_HELD, WORKSPACE_REMOVED, type Person, type Store } from "../store/store.ts";
 import type { HeldThread } from "../turns/turns.ts";
 import { divisionView, type Drawn } from "./division.ts";
@@ -23,7 +24,7 @@ export interface Parts {
   readonly labels: Labels;
   readonly changes: Changes;
   readonly standings: Standings;
-  readonly drawn: () => Omit<Drawn, "standing" | "covers">;
+  readonly drawn: () => Omit<Drawn, "standing" | "covers" | "revision">;
   readonly front: () => Front;
 }
 
@@ -46,7 +47,7 @@ export function peopleActions({ store, budgets, labels, changes, standings, draw
   const by = ({ caller: { user } }: SignedCall): Person => ({ issuer: user.issuer, subject: user.subject, name: user.name });
   /** Where everything stands, with what runs have set aside by now. Those come between two refreshes. */
   const current = (): Standing => ({ ...standings.now, claims: front().going.claims });
-  const now = (): Drawn => ({ ...drawn(), standing: current(), covers: budgets.now().covers });
+  const now = (): Drawn => ({ ...drawn(), standing: current(), covers: budgets.now().covers, revision: store.divisionRevision() });
   const there = (): There => ({
     pools: new Map([...standings.now.pools.values()].filter(({ kind }) => kind === "weekly").map(({ id, limit }) => [id, nameOf(limit)])),
     sources: new Set([
@@ -56,37 +57,66 @@ export function peopleActions({ store, budgets, labels, changes, standings, draw
     ]),
   });
   /** Makes a change with what follows from it, and has everything decided by it at once. */
-  const make = <Answer extends Made>(id: string, action: string, call: SignedCall, work: Parameters<Changes["make"]>[3]): Answer => {
-    const answer = changes.make(id, action, by(call), work);
+  const make = <Answer extends Made>(id: string, action: string, call: SignedCall, work: Parameters<Changes["make"]>[3], expectedRevision?: number): Answer => {
+    const answer = changes.make(id, action, by(call), work, expectedRevision);
     standings.refresh();
     return answer as unknown as Answer;
   };
 
+  /** Single path for adding or editing a budget, shared by `budget.preview`, `budget.add` and `budget.edit`. */
+  const planBudgetChange = (wanted: BudgetPreviewPayload): {
+    readonly action: "budget.add" | "budget.edit";
+    readonly setsLimit: boolean;
+    readonly apply: () => Changed & { readonly budget: BudgetId };
+  } =>
+    "name" in wanted
+      ? {
+          action: "budget.edit",
+          setsLimit: false,
+          apply: () => ({ ...withEditedBudget(budgets.now(), wanted.budget, wanted.name, wanted.covers, there()), budget: wanted.budget, changes: [], notes: [] }),
+        }
+      : {
+          action: "budget.add",
+          setsLimit: true,
+          apply: () => withNewBudget(budgets.now(), wanted.budget, there()),
+        };
+
   /** Makes a change that is not kept, and says what it did. So a preview can never say something else than what a save then does. */
   const preview = (action: string, setsLimit: boolean, change: () => Changed & { readonly budget?: BudgetId }): Effect =>
     store.tried(() => {
+      const revision = store.divisionRevision();
       const before = current();
+      const beforeCovers = budgets.now().covers;
       const changed = change();
-      changes.make(randomUUID(), action, { issuer: "", subject: "", name: null }, () => ({ settings: budgets.settingsFor(changed), setsLimit }));
+      changes.make(randomUUID(), action, { issuer: "", subject: "", name: null }, () => ({ settings: budgets.settingsFor(changed), setsLimit }), revision);
       const after = standings.work();
       const { opens, closes } = gatesBetween(before, after);
       const budget = changed.budget ?? null;
-      return { division: divisionView({ ...drawn(), standing: after, covers: changed.covers }), budget, changes: changed.changes, notes: changed.notes, opens, closes, offers: budget === null ? [] : offersFor(after, budget, changed) };
+      const covers = action === "budget.add" || action === "budget.edit" ? coverChangesBetween(store, labels, before, beforeCovers, after, changed.covers) : [];
+      return {
+        division: divisionView({ ...drawn(), standing: after, covers: changed.covers, revision }),
+        budget,
+        changes: changed.changes,
+        notes: changed.notes,
+        opens,
+        closes,
+        covers,
+        offers: action === "budget.add" && budget !== null ? offersFor(after, budget, changed) : [],
+      };
     });
   /** The held threads with what they are for now. */
   const heldThreads = (): Known["held"] => {
     const present = labels.present();
     return front().held.map((one) => ({ ...one, label: present(one.seen.workspace, one.seen.id) as Label }));
   };
-  const added = (budget: NewBudget): ReturnType<typeof withNewBudget> => withNewBudget(budgets.now(), budget, there());
 
   const checkContext = () => ({ store, labels, ...now(), front: front() });
 
   return {
-    overview: (_payload, _call, address) => {
+    overview: (_payload, call, address) => {
       const state = now();
       const threads = store.threads();
-      return overview({ ...state, workspaces: front().workspaces, projects: store.projects(), threads, threadGroups: store.threadGroups(), heldResets: store.heldResets(), xolotlSilentSince: store.state("xolotl-silent-since"), workTypes: store.workTypes(), held: heldThreads(), overrides: presentOverrides(store.overrides(), state.standing, labels, threads, (limit) => store.paidBack(limit), store.removals()), address });
+      return overview({ ...state, caller: store.callerKey(by(call)), workspaces: front().workspaces, projects: store.projects(), threads, threadGroups: store.threadGroups(), heldResets: store.heldResets(), xolotlSilentSince: store.state("xolotl-silent-since"), workTypes: store.workTypes(), held: heldThreads(), overrides: presentOverrides(store.overrides(), state.standing, labels, threads, (limit) => store.paidBack(limit), store.removals()), address });
     },
     thread: ({ thread }) => {
       const found = threadView(checkContext(), thread);
@@ -109,20 +139,28 @@ export function peopleActions({ store, budgets, labels, changes, standings, draw
       };
     },
     "shares.preview": ({ changes: wanted }) => preview("shares.save", wanted.some(({ share }) => share !== null), () => withShares(budgets.now(), wanted, there())),
-    "shares.save": ({ "change-id": id, changes: wanted }, call) => make<Made>(id, "shares.save", call, () => ({ settings: budgets.settingsFor(withShares(budgets.now(), wanted, there())), setsLimit: wanted.some(({ share }) => share !== null) })),
-    "budget.preview": ({ budget }) => preview("budget.add", true, () => added(budget)),
-    "budget.add": ({ "change-id": id, budget: wanted }, call) =>
-      make<BudgetAdded>(id, "budget.add", call, () => {
-        const changed = added(wanted);
-        return { answer: { budget: changed.budget }, settings: budgets.settingsFor(changed), setsLimit: true };
-      }),
-    "budget.edit": ({ "change-id": id, budget, name, covers }, call) => make<Made>(id, "budget.edit", call, () => ({ settings: budgets.settingsFor(withEditedBudget(budgets.now(), budget, name, covers, there())) })),
-    "budget.remove": ({ "change-id": id, budget }, call) =>
+    "shares.save": ({ "change-id": id, revision, changes: wanted }, call) => make<Made>(id, "shares.save", call, () => ({ settings: budgets.settingsFor(withShares(budgets.now(), wanted, there())), setsLimit: wanted.some(({ share }) => share !== null) }), revision),
+    "budget.preview": (wanted) => {
+      const plan = planBudgetChange(wanted);
+      return preview(plan.action, plan.setsLimit, plan.apply);
+    },
+    "budget.add": ({ "change-id": id, revision, budget: wanted }, call) => {
+      const plan = planBudgetChange({ budget: wanted });
+      return make<BudgetAdded>(id, plan.action, call, () => {
+        const changed = plan.apply();
+        return { answer: { budget: changed.budget }, settings: budgets.settingsFor(changed), setsLimit: plan.setsLimit };
+      }, revision);
+    },
+    "budget.edit": ({ "change-id": id, revision, budget, name, covers }, call) => {
+      const plan = planBudgetChange({ budget, name, covers });
+      return make<Made>(id, plan.action, call, () => ({ settings: budgets.settingsFor(plan.apply()), setsLimit: plan.setsLimit }), revision);
+    },
+    "budget.remove": ({ "change-id": id, revision, budget }, call) =>
       make<BudgetRemoved>(id, "budget.remove", call, () => {
         const changed = withoutOne(budgets.now(), budget);
         return { answer: { "counts-in": { id: changed.into, name: budgetName(changed.division, changed.into) } }, settings: budgets.settingsFor(changed) };
-      }),
-    "lending.save": ({ "change-id": id, budget, lends }, call) => make<Made>(id, "lending.save", call, () => ({ settings: budgets.settingsFor(withLending(budgets.now(), budget, lends)) })),
+      }, revision),
+    "lending.save": ({ "change-id": id, revision, budget, lends }, call) => make<Made>(id, "lending.save", call, () => ({ settings: budgets.settingsFor(withLending(budgets.now(), budget, lends)) }), revision),
     "thread.label": (payload, call) => make<Made>(payload["change-id"], "thread.label", call, () => label(payload, by(call))),
     "override.grant": (payload, call) => make<OverrideGranted>(payload["change-id"], "override.grant", call, () => grantOverride(payload, by(call))),
     "override.withdraw": (payload, call) => make<Made>(payload["change-id"], "override.withdraw", call, () => withdrawOverride(payload)),
@@ -136,9 +174,10 @@ export function peopleActions({ store, budgets, labels, changes, standings, draw
         const found = store.workspaces().find(({ id: of }) => of === workspace);
         if (found === undefined) throw new Refused("not-found", "This environment has not joined Broam.");
         const settings = budgets.settingsFor(withoutWorkspace(budgets.now(), workspace));
+        const revises = settings.size > 0;
         settings.set(WORKSPACE_REMOVED(workspace), { at: drawn().now, clients: found.clients });
         settings.set(WORKSPACE_HELD(workspace), null);
-        return { settings };
+        return { settings, revises };
       }),
     "thread.move": (payload, call) => make<Made>(payload["change-id"], "thread.move", call, () => moveThread(payload, by(call))),
     "change.undo": ({ "change-id": id, undo }, call) => {
@@ -260,5 +299,64 @@ function offersFor(after: Standing, budget: BudgetId, changed: Changed): Effect[
     const { ordinary } = slices.get(budget)!;
     const share = Math.floor(Math.min(boundsOf(changed.division, { kind: "budget", budget }, pool).most, ordinary + over));
     return over > WORTH && share > ordinary ? [{ pool, share }] : [];
+  });
+}
+
+/** Every workspace, project and thread group whose effective budget changes, with where it goes from and to and what of this week's use moves with it. */
+function coverChangesBetween(store: Store, labels: Labels, before: Standing, beforeCovers: Covers, after: Standing, afterCovers: Covers): CoverChange[] {
+  const allSources: Source[] = [];
+  const seen = new Set<string>();
+  const add = (source: Source): void => {
+    const key = sourceKey(source);
+    if (seen.has(key)) return;
+    seen.add(key);
+    allSources.push(source);
+  };
+  const projects = store.projects();
+  for (const ws of store.workspaces()) {
+    add({ kind: "workspace", workspace: ws.id });
+    for (const proj of projects) if (proj.workspace === ws.id) add({ kind: "project", workspace: ws.id, project: proj.id });
+  }
+  for (const tg of store.threadGroups()) add({ kind: "thread-group", "thread-group": tg.id });
+  for (const key of [...beforeCovers.keys(), ...afterCovers.keys()]) add(sourceOf(key));
+
+  const ref = (division: Standing["division"], source: Source, covers: Covers): BudgetRef | null => {
+    const owner = effectiveCover(source, covers);
+    if (source.kind === "thread-group" && owner === null) return null;
+    const id = budgetFor(division, owner);
+    return { id, name: budgetName(division, id) };
+  };
+
+  const changed: { readonly key: string; readonly source: Source; readonly from: BudgetRef | null; readonly to: BudgetRef | null }[] = [];
+  for (const source of allSources) {
+    const from = ref(before.division, source, beforeCovers);
+    const to = ref(after.division, source, afterCovers);
+    if ((from?.id ?? null) !== (to?.id ?? null)) changed.push({ key: sourceKey(source), source, from, to });
+  }
+  if (changed.length === 0) return [];
+
+  const changedKeys = new Set(changed.map(({ key }) => key));
+  const usedBySource = new Map<string, Map<string, number>>();
+  const history = labels.history();
+  const weeklyPools = after.measured.pools.filter(({ limit }) => kindOf(limit) === "weekly");
+  for (const { id: pool, state } of weeklyPools) {
+    for (const charge of state?.present?.charges ?? []) {
+      const beforeWork = before.workOf(charge);
+      const afterWork = after.workOf(charge);
+      if (budgetFor(before.division, beforeWork.purpose.owner) === budgetFor(after.division, afterWork.purpose.owner)) continue;
+      const governing = history.sourcesAt(afterWork, charge.interval).find((source) => changedKeys.has(sourceKey(source)));
+      if (governing === undefined) continue;
+      const byPool = usedBySource.getOrInsertComputed(sourceKey(governing), () => new Map<string, number>());
+      byPool.set(pool, (byPool.get(pool) ?? 0) + charge.percent);
+    }
+  }
+
+  return changed.map(({ key, source, from, to }) => {
+    const byPool = usedBySource.get(key);
+    const used = byPool === undefined ? [] : weeklyPools.flatMap(({ id: pool }) => {
+      const amount = tenth(byPool.get(pool) ?? 0);
+      return amount > 0 ? [{ pool, used: amount }] : [];
+    });
+    return { source, from, to, used };
   });
 }

@@ -1,3 +1,4 @@
+import { createHmac, randomBytes } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import type { SQLInputValue, SQLOutputValue } from "node:sqlite";
@@ -159,8 +160,8 @@ CREATE UNIQUE INDEX IF NOT EXISTS thread_move_active ON thread_move (workspace, 
 CREATE UNIQUE INDEX IF NOT EXISTS thread_move_change ON thread_move (change_id) WHERE change_id IS NOT NULL;
 -- Whose each conversation is, and since when that is known. The last that is known of one counts.
 CREATE TABLE IF NOT EXISTS thread_session (workspace TEXT NOT NULL, session TEXT NOT NULL, thread TEXT NOT NULL, since INTEGER NOT NULL, since_number INTEGER NOT NULL, PRIMARY KEY (workspace, session, thread), FOREIGN KEY (workspace, thread) REFERENCES thread ON DELETE CASCADE) STRICT;
--- Each change that a person made, once: who made it and when, whether it set a limit, what it was answered, and what it replaced for as long as it can be undone.
-CREATE TABLE IF NOT EXISTS change (id TEXT PRIMARY KEY, action TEXT NOT NULL, at INTEGER NOT NULL, issuer TEXT NOT NULL, subject TEXT NOT NULL, name TEXT, sets_limit INTEGER NOT NULL, answer TEXT NOT NULL, replaced TEXT, undone_by TEXT) STRICT;
+-- Each change that a person made, once: who made it and when, whether it set a limit or revised the division, what it was answered, and what it replaced for as long as it can be undone.
+CREATE TABLE IF NOT EXISTS change (id TEXT PRIMARY KEY, action TEXT NOT NULL, at INTEGER NOT NULL, issuer TEXT NOT NULL, subject TEXT NOT NULL, name TEXT, sets_limit INTEGER NOT NULL, revises INTEGER NOT NULL, answer TEXT NOT NULL, replaced TEXT, undone_by TEXT) STRICT;
 CREATE INDEX IF NOT EXISTS change_undoable ON change (at) WHERE replaced IS NOT NULL;
 -- What people set, as JSON: one row for each thing that is changed and undone by itself, with the change that it comes from. What was taken away is NULL.
 CREATE TABLE IF NOT EXISTS setting (name TEXT PRIMARY KEY, value TEXT, change TEXT NOT NULL) STRICT;
@@ -180,6 +181,8 @@ CREATE TABLE IF NOT EXISTS label_event (
 CREATE INDEX IF NOT EXISTS label_event_of_change ON label_event (change) WHERE change IS NOT NULL;
 CREATE INDEX IF NOT EXISTS label_said ON label_event (workspace, thread, part, number) WHERE kind = 'said';
 CREATE TABLE IF NOT EXISTS state (name TEXT PRIMARY KEY, value INTEGER) STRICT;
+-- Secrets generated once for this store, such as the HMAC key that derives opaque caller keys.
+CREATE TABLE IF NOT EXISTS secret (name TEXT PRIMARY KEY, value BLOB NOT NULL) STRICT;
 `;
 
 export interface HeldReset {
@@ -285,6 +288,8 @@ export interface Change {
   readonly by: Person;
   /** Whether it set a share, a type cap or the reserve. */
   readonly setsLimit: boolean;
+  /** Whether it revised the division of the week. */
+  readonly revises: boolean;
   readonly answer: Readonly<Record<string, unknown>>;
   /** What it replaced, or `null` for one that cannot be undone, or no longer. */
   readonly replaced: readonly Replaced[] | null;
@@ -431,10 +436,40 @@ const NAMED_AT = `max(
 /** What was measured, what people set, and what T3 Code's servers have. One connection writes it, and others can read it meanwhile. */
 export class Store {
   readonly #db: Database;
+  #callerSecret: Uint8Array | undefined;
 
   constructor(folder: string | null, access: Exclude<Access, "alone"> = "write") {
     if (folder !== null) mkdirSync(folder, { recursive: true, mode: 0o700 });
     this.#db = new Database(folder === null ? null : join(folder, "broam.db"), SCHEMA, access);
+    if (access === "write") this.#run("INSERT INTO secret VALUES ('caller', ?) ON CONFLICT DO NOTHING", randomBytes(32));
+  }
+
+  /** An opaque key for a signed-in person, derived via HMAC-SHA256 with this store's secret. Constant across restarts, distinct across people, and unguessable without the store secret. */
+  callerKey({ issuer, subject }: Pick<Person, "issuer" | "subject">): string {
+    if (this.#callerSecret === undefined) {
+      const value = this.#get("SELECT value FROM secret WHERE name = 'caller'")?.["value"];
+      if (!(value instanceof Uint8Array)) throw new Error("Store has no caller secret.");
+      this.#callerSecret = value;
+    }
+    const hmac = createHmac("sha256", this.#callerSecret);
+    for (const part of [issuer, subject]) {
+      const bytes = Buffer.from(part, "utf8");
+      const length = Buffer.alloc(8);
+      length.writeBigUInt64BE(BigInt(bytes.length));
+      hmac.update(length);
+      hmac.update(bytes);
+    }
+    return hmac.digest("base64url");
+  }
+
+  /** The present revision of the division of the week. */
+  divisionRevision(): number {
+    return (this.#get("SELECT value FROM state WHERE name = 'division-revision'")?.["value"] as number | undefined) ?? 0;
+  }
+
+  /** Raises the revision of the division of the week by one inside the active transaction. */
+  bumpDivisionRevision(): number {
+    return this.#get("INSERT INTO state VALUES ('division-revision', 1) ON CONFLICT DO UPDATE SET value = value + 1 RETURNING value")!["value"] as number;
   }
 
   close(): void {
@@ -1258,12 +1293,12 @@ export class Store {
   change(id: string): Change | null {
     const row = this.#get("SELECT * FROM change WHERE id = ?", id);
     if (row === undefined) return null;
-    const { action, at, issuer, subject, name, sets_limit: setsLimit, answer, replaced, undone_by: undoneBy } = row;
-    return { id, action, at, by: { issuer, subject, name }, setsLimit: setsLimit === 1, answer: JSON.parse(answer as string), replaced: replaced === null ? null : JSON.parse(replaced as string), undoneBy } as Change;
+    const { action, at, issuer, subject, name, sets_limit: setsLimit, revises, answer, replaced, undone_by: undoneBy } = row;
+    return { id, action, at, by: { issuer, subject, name }, setsLimit: setsLimit === 1, revises: revises === 1, answer: JSON.parse(answer as string), replaced: replaced === null ? null : JSON.parse(replaced as string), undoneBy } as Change;
   }
 
-  addChange({ id, action, at, by, setsLimit, answer, replaced }: Omit<Change, "undoneBy">): void {
-    this.#run("INSERT INTO change VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)", id, action, at, by.issuer, by.subject, by.name, setsLimit ? 1 : 0, JSON.stringify(answer), replaced === null ? null : JSON.stringify(replaced));
+  addChange({ id, action, at, by, setsLimit, revises = false, answer, replaced }: Omit<Change, "undoneBy" | "revises"> & { readonly revises?: boolean }): void {
+    this.#run("INSERT INTO change VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)", id, action, at, by.issuer, by.subject, by.name, setsLimit ? 1 : 0, revises ? 1 : 0, JSON.stringify(answer), replaced === null ? null : JSON.stringify(replaced));
   }
 
   /** When the first change was made that set a limit and still stands, or `null`. */

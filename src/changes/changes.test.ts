@@ -128,4 +128,34 @@ suite("the changes that people make", () => {
     assert.deepEqual(refusal("one"), ["cannot-undo", "A thread that this covers was labelled or moved since."]);
     assert.deepEqual([settings(), store.change("one")!.undoneBy], [{ a: 1 }, null]);
   });
+
+  test("division revision checks inside the transaction after known change-id lookup, and rises on division saves and their undos alone", () => {
+    assert.equal(store.divisionRevision(), 0);
+    const first = changes.make("c1", "shares.save", ANA, () => ({ settings: new Map([["a", 1]]) }), 0);
+    assert.equal(store.divisionRevision(), 1);
+    // A second save at revision 1 raises it to 2.
+    changes.make("c2", "shares.save", BEN, () => ({ settings: new Map([["a", 2]]) }), 1);
+    assert.equal(store.divisionRevision(), 2);
+    // A new press with stale revision 0 is refused and leaves settings and revision untouched.
+    assert.throws(
+      () => changes.make("c3", "shares.save", ANA, () => ({ settings: new Map([["a", 99]]) }), 0),
+      (error: unknown) => error instanceof Refused && error.refusal.code === "division-changed",
+    );
+    assert.deepEqual([settings(), store.divisionRevision(), store.change("c3")], [{ a: 2 }, 2, null]);
+    // A repeated press with known ID c1 and old revision 0 returns its first answer instead of refusing.
+    assert.deepEqual(changes.make("c1", "shares.save", ANA, () => ({ settings: new Map([["a", 99]]) }), 0), first);
+    assert.deepEqual([settings(), store.divisionRevision()], [{ a: 2 }, 2]);
+    // A refused save at the current revision leaves revision untouched.
+    assert.throws(() => changes.make("c4", "shares.save", ANA, () => { throw new Refused("share-too-large", "At most 5%"); }, 2), Refused);
+    assert.equal(store.divisionRevision(), 2);
+    // A non-division change (like workspace.hold or override) and its undo do not raise revision.
+    changes.make("hold-1", "workspace.hold", ANA, () => ({ settings: new Map([["workspace:w:held", false]]) }));
+    assert.equal(store.divisionRevision(), 2);
+    changes.undo("undo-hold-1", "hold-1", BEN);
+    assert.equal(store.divisionRevision(), 2);
+    // Undoing a division change raises revision without naming one.
+    changes.undo("undo-c2", "c2", BEN);
+    assert.equal(store.divisionRevision(), 3);
+    assert.deepEqual(settings(), { a: 1 });
+  });
 });

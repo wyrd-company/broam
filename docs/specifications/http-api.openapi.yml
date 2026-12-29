@@ -712,6 +712,8 @@ paths:
 
         An action either reads or changes, and each change has a `change-id`, which the plugin makes once for each press, such as a UUID. Broam keeps it with the change, the person and the time. **The same `change-id` again gets the first answer and changes nothing,** also when something newer was changed since. So a plugin that got no answer sends the same call again. A refused change is not kept, and is decided again when it comes again.
 
+        **Division revision.** `Division.revision` is one number for the whole division, raised by each change of the division (shares, budgets and what they cover, lending, limits, the reserve, removing a workspace that changes what budgets cover, and an undo of any of them). Every save of the division (`shares.save`, `budget.add`, `budget.edit`, `budget.remove`, `lending.save`) names the `revision` that the person saw (from the preview when previewed, or from the overview otherwise). When the division has moved on, Broam refuses with `division-changed` and writes nothing, unless the `change-id` is already known, in which case it returns the first answer.
+
         **Undo.** For ten minutes, `change.undo` puts back what a change replaced. It covers shares, budgets, lending, ready work, promotions and workspaces, and none of the other changes. The answer to each change says until when, which is never after the end of a week in which it was made. Broam also refuses when it could not put it back exactly.
 
         ## Actions
@@ -1856,6 +1858,7 @@ components:
                 - no-room
                 - no-price
                 - cannot-undo
+                - division-changed
             - type: string
           description: |-
             What it is. More can come. For one that you do not know, show the message.
@@ -1873,6 +1876,7 @@ components:
             | `no-room` | Something blocks the thread on the other provider too, by now |
             | `no-price` | The thread has no requests yet, so an answer could not be turned into a percentage |
             | `cannot-undo` | The time or a week in which it was made is over, something newer changed the same thing or took what it would need, a thread that it covers was labelled or moved since, or it is a kind of change that cannot be put back |
+            | `division-changed` | Somebody else or another window changed the division of the week since the person saw it |
         message:
           type: string
           description: The same in words for a person.
@@ -1978,11 +1982,16 @@ components:
       description: Nothing. Send `{}`.
       examples:
         - {}
+    DivisionRevision:
+      type: integer
+      minimum: 0
+      description: The revision of the whole division. Every change to the division (and every undo of one) raises it by one. In a preview, it is the revision the preview was computed on; send it back when saving that preview.
     Overview:
       type: object
       description: Everything on the budget page. The plugin keeps the last one with its `at`, to show it while Broam cannot be reached.
       required:
         - at
+        - caller
         - limits-set
         - xolotl-silent-since
         - join-command
@@ -2004,6 +2013,10 @@ components:
         at:
           description: The time of these figures.
           $ref: '#/components/schemas/Time'
+        caller:
+          type: string
+          minLength: 1
+          description: An opaque key for the signed-in person. It stays the same for one person across restarts, differs between two people, and reveals nothing about who they are. When it changes, drop everything held for the person before.
         limits-set:
           type: boolean
           description: Whether a person has set a share, a type cap or the reserve yet. Until then nothing is blocked, and the page shows the week so far by project.
@@ -2162,10 +2175,12 @@ components:
                 description: '`false` when Xolotl has no price for it. It counts at the average price of its provider''s other requests.'
       examples:
         - at: '2027-03-07T10:00:00Z'
+          caller: 4f8k2mQ9xL7pN1vR3sT6uW8yZ0aB2cD4eF6gH8iJ0kL
           limits-set: true
           xolotl-silent-since: null
           join-command: npx @wyrd-company/broam-hook setup https://broam.example.com
           division:
+            revision: 4
             pools:
               - id: claude/7d
                 provider: claude
@@ -2398,12 +2413,15 @@ components:
       type: object
       description: How every week is divided, with what follows from it. A preview gives it as it would be after the change, so a page can draw either.
       required:
+        - revision
         - pools
         - other-windows
         - budgets
         - reserve
         - caps
       properties:
+        revision:
+          $ref: '#/components/schemas/DivisionRevision'
         pools:
           type: array
           description: The weekly pools, in the order in which to show them. On each, the `used` of every budget's `own`, `outside`, `before-measuring` and `not-divided` add up to what the pool used.
@@ -4067,20 +4085,49 @@ components:
       type: object
       required:
         - change-id
+        - revision
         - changes
       properties:
         change-id:
           $ref: '#/components/schemas/ChangeId'
+        revision:
+          $ref: '#/components/schemas/DivisionRevision'
         changes:
           $ref: '#/components/schemas/ShareChanges'
       examples:
         - change-id: 2a9b6c1e-0f0f-4f7f-8e0a-5a4d3c2b1a00
+          revision: 4
           changes:
             - {target: {kind: budget, budget: billing}, pool: codex/7d, share: 30}
             - {target: {kind: reserve}, pool: null, share: 12}
         - change-id: 2a9b6c1e-0f0f-4f7f-8e0a-5a4d3c2b1a01
+          revision: 4
           changes:
             - {target: {kind: type-cap, work-type: dependency-updates}, pool: null, share: null}
+    CoverChange:
+      type: object
+      description: One workspace, project or thread group that changes hands when a budget is added or edited.
+      required:
+        - source
+        - from
+        - to
+        - used
+      properties:
+        source:
+          $ref: '#/components/schemas/Source'
+        from:
+          description: Where it went before. `null` for a thread group that had no budget of its own.
+          anyOf:
+            - $ref: '#/components/schemas/BudgetRef'
+            - type: 'null'
+        to:
+          description: Where it goes now. `null` for a thread group that falls back to each thread's project or workspace.
+          anyOf:
+            - $ref: '#/components/schemas/BudgetRef'
+            - type: 'null'
+        used:
+          description: What of this week's use moves with it, on each weekly pool.
+          $ref: '#/components/schemas/UsedByPool'
     Effect:
       type: object
       description: What a change to the division would do. A change that is not possible is refused instead, with the most or the least that the share can be. While a person drags, keep the share between `least` and `most`, and ask for this when they stop.
@@ -4091,13 +4138,14 @@ components:
         - notes
         - opens
         - closes
+        - covers
         - offers
       properties:
         division:
-          description: Everything as it would be.
+          description: Everything as it would be, with `revision` set to the revision this preview was computed on.
           $ref: '#/components/schemas/Division'
         budget:
-          description: With `budget.preview`, the ID that the new budget would have, to find it in `division`. `null` with `shares.preview`.
+          description: With `budget.preview`, the ID of the added or edited budget, to find it in `division`. `null` with `shares.preview`.
           anyOf:
             - $ref: '#/components/schemas/BudgetId'
             - type: 'null'
@@ -4177,9 +4225,14 @@ components:
           description: Each budget and type cap that would close, and where.
           items:
             $ref: '#/components/schemas/GateChange'
+        covers:
+          type: array
+          description: Each workspace, project and thread group that changes hands, with where it goes from and to and what of this week's use moves with it. Empty for `shares.preview`.
+          items:
+            $ref: '#/components/schemas/CoverChange'
         offers:
           type: array
-          description: With `budget.preview`, a share for one pool on which the new budget would otherwise be closed at once or borrow, and that keeps it open there. Send it in `exceptions`.
+          description: With `budget.preview` for a new budget, a share for one pool on which the new budget would otherwise be closed at once or borrow, and that keeps it open there. Send it in `exceptions`. Empty when editing a budget or previewing shares.
           items:
             type: object
             required:
@@ -4191,7 +4244,7 @@ components:
               share:
                 $ref: '#/components/schemas/Share'
       examples:
-        - division: {pools: [], other-windows: [], budgets: [], reserve: {share: 10, least: 0, most: 35, pools: []}, caps: []}
+        - division: {revision: 4, pools: [], other-windows: [], budgets: [], reserve: {share: 10, least: 0, most: 35, pools: []}, caps: []}
           budget: null
           changes:
             - target: {kind: budget, budget: storefront/checkout-epic}
@@ -4205,6 +4258,19 @@ components:
             - {target: {kind: budget, budget: storefront/checkout-epic}, pool: claude/7d, until: null}
           closes:
             - {target: {kind: budget, budget: storefront}, pool: codex/7d, until: {at: '2027-03-08T12:30:00Z', about: false}}
+          covers: []
+          offers: []
+        - division: {revision: 4, pools: [], other-windows: [], budgets: [], reserve: {share: 10, least: 0, most: 35, pools: []}, caps: []}
+          budget: storefront
+          changes: []
+          notes: []
+          opens: []
+          closes: []
+          covers:
+            - source: {kind: project, workspace: 3e1f0a52-7c4b-4d19-8a26-5b9d0c7e4f11, project: project-store}
+              from: {id: storefront, name: Storefront}
+              to: {id: billing, name: Billing}
+              used: [{pool: claude/7d, used: 8.4}]
           offers: []
     GateChange:
       type: object
@@ -4272,12 +4338,28 @@ components:
       items:
         $ref: '#/components/schemas/Source'
     BudgetPreviewPayload:
-      type: object
-      required:
-        - budget
-      properties:
-        budget:
-          $ref: '#/components/schemas/NewBudget'
+      description: Either a new budget to add, or an existing budget's new name and covers.
+      oneOf:
+        - type: object
+          required:
+            - budget
+          properties:
+            budget:
+              $ref: '#/components/schemas/NewBudget'
+        - type: object
+          required:
+            - budget
+            - name
+            - covers
+          properties:
+            budget:
+              $ref: '#/components/schemas/BudgetId'
+            name:
+              type: string
+              minLength: 1
+              maxLength: 100
+            covers:
+              $ref: '#/components/schemas/Covers'
       examples:
         - budget:
             name: Invoices
@@ -4285,18 +4367,26 @@ components:
             owner: billing/invoices-epic
             share: 12
             covers: []
+        - budget: storefront
+          name: Shop
+          covers:
+            - {kind: project, workspace: 3e1f0a52-7c4b-4d19-8a26-5b9d0c7e4f11, project: project-store}
     BudgetAddPayload:
       type: object
       required:
         - change-id
+        - revision
         - budget
       properties:
         change-id:
           $ref: '#/components/schemas/ChangeId'
+        revision:
+          $ref: '#/components/schemas/DivisionRevision'
         budget:
           $ref: '#/components/schemas/NewBudget'
       examples:
         - change-id: 6a1d0c9e-3b7e-4f11-8b1a-2d3c4e5f6a70
+          revision: 4
           budget:
             name: Docs and tools
             product: null
@@ -4325,12 +4415,15 @@ components:
       description: Sets both.
       required:
         - change-id
+        - revision
         - budget
         - name
         - covers
       properties:
         change-id:
           $ref: '#/components/schemas/ChangeId'
+        revision:
+          $ref: '#/components/schemas/DivisionRevision'
         budget:
           $ref: '#/components/schemas/BudgetId'
         name:
@@ -4341,6 +4434,7 @@ components:
           $ref: '#/components/schemas/Covers'
       examples:
         - change-id: 3d1e7b20-6c0a-4f7e-9f6e-7a8b9c0d1e2f
+          revision: 4
           budget: storefront
           name: Shop
           covers:
@@ -4350,14 +4444,17 @@ components:
       description: The share goes back to where it was taken from, with what was charged. A product's epics keep theirs.
       required:
         - change-id
+        - revision
         - budget
       properties:
         change-id:
           $ref: '#/components/schemas/ChangeId'
+        revision:
+          $ref: '#/components/schemas/DivisionRevision'
         budget:
           $ref: '#/components/schemas/BudgetId'
       examples:
-        - {change-id: 8e2f4a61-1c3d-4b5a-9e7f-0a1b2c3d4e5f, budget: storefront/checkout-epic}
+        - {change-id: 8e2f4a61-1c3d-4b5a-9e7f-0a1b2c3d4e5f, revision: 4, budget: storefront/checkout-epic}
     BudgetRemoved:
       type: object
       required:
@@ -4375,11 +4472,14 @@ components:
       type: object
       required:
         - change-id
+        - revision
         - budget
         - lends
       properties:
         change-id:
           $ref: '#/components/schemas/ChangeId'
+        revision:
+          $ref: '#/components/schemas/DivisionRevision'
         budget:
           description: Any budget, `unassigned` included.
           $ref: '#/components/schemas/BudgetId'
@@ -4387,7 +4487,7 @@ components:
           type: boolean
           description: '`false` has it keep its share.'
       examples:
-        - {change-id: 4b5c6d7e-8f90-4a1b-8c2d-3e4f5a6b7c8d, budget: unassigned, lends: false}
+        - {change-id: 4b5c6d7e-8f90-4a1b-8c2d-3e4f5a6b7c8d, revision: 4, budget: unassigned, lends: false}
     # ---- People: ready work, promotions, workspaces, undo ----
     ReadyAddPayload:
       type: object

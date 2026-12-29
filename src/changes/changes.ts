@@ -11,6 +11,8 @@ export interface Made {
   readonly answer?: Answer;
   /** Whether it sets a share, a type cap or the reserve. */
   readonly setsLimit?: boolean;
+  /** Whether it revises the division of the week. Defaults to `true` when `expectedRevision` is given. */
+  readonly revises?: boolean;
   readonly settings?: ReadonlyMap<string, unknown>;
 }
 
@@ -40,18 +42,22 @@ export class Changes {
     this.#now = now;
   }
 
-  /** Makes a change with everything that follows from it, or nothing of it. The same ID again gets the first answer. When `work` says that it is `Refused`, nothing of it is kept. */
-  make(id: string, action: string, by: Person, work: () => Made): Answer {
-    const before = this.#store.change(id);
-    if (before !== null) return before.answer;
+  /** Makes a change with everything that follows from it, or nothing of it. Inside the transaction, a known ID first gets its stored answer even with an older revision; then `expectedRevision` is checked; then the change is made. When `work` says that it is `Refused`, nothing of it is kept. */
+  make(id: string, action: string, by: Person, work: () => Made, expectedRevision?: number): Answer {
     return this.#store.transaction(() => {
+      const before = this.#store.change(id);
+      if (before !== null) return before.answer;
+      if (expectedRevision !== undefined && expectedRevision !== this.#store.divisionRevision()) {
+        throw new Refused("division-changed", "The division of the week changed since you saw it.");
+      }
       const at = this.#now();
       this.#store.forgetReplaced(at - UNDOABLE);
-      const { answer = {}, settings, setsLimit = false } = work();
+      const { answer = {}, settings, setsLimit = false, revises = expectedRevision !== undefined } = work();
       const replaced = settings === undefined ? null : this.#store.changeSettings(settings, id);
+      if (revises) this.#store.bumpDivisionRevision();
       const until = Math.min(at + UNDOABLE, this.#around.nextReset() ?? Infinity);
       const whole = { "undo-until": replaced === null ? null : new Date(until * 1000).toISOString().replace(".000Z", "Z"), ...answer };
-      this.#store.addChange({ id, action, at, by, setsLimit, answer: whole, replaced });
+      this.#store.addChange({ id, action, at, by, setsLimit, revises, answer: whole, replaced });
       if (settings !== undefined) this.#around.follow(id, action);
       return whole;
     });
@@ -75,7 +81,7 @@ export class Changes {
       const back = this.#store.putBack(change, id, this.#now());
       if (back === "changed") refuse("Something newer changed the same.");
       if (back === "taken" || !this.#around.isSound()) refuse("It does not fit any more. Something newer took what it would need.");
-      return {};
+      return { revises: change.revises };
     });
   }
 

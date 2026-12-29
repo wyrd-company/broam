@@ -157,7 +157,7 @@ suite("Broam with stand-ins for Xolotl, Kiroshi and T3 Code", () => {
     await broam.look();
     work(MONDAY + 8 * HOUR + 10 * MINUTE);
     await broam.look();
-    const { at: _at, "join-command": _command, ...before } = await read();
+    const { at: _at, caller: _caller, "join-command": _command, ...before } = await read();
     await broam.stop();
     rmSync(join(folder, "data"), { recursive: true });
     broam = await start();
@@ -171,7 +171,7 @@ suite("Broam with stand-ins for Xolotl, Kiroshi and T3 Code", () => {
     clock.now = MONDAY + 8 * HOUR + 10 * MINUTE;
     broam = await start();
     await broam.look();
-    const { at: _later, "join-command": _other, ...after_ } = await read();
+    const { at: _later, caller: _otherCaller, "join-command": _other, ...after_ } = await read();
     assert.deepEqual(after_, before);
     const pool = after_.division.pools.find(({ id }) => id === "claude/7d")!;
     assert.equal(Math.round(((pool.outside ?? 0) + pool["before-measuring"] + pool["not-divided"] + after_.division.budgets[0]!.pools.find((one) => one.pool === pool.id)!.used) * 10) / 10, pool.used);

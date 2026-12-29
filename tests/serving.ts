@@ -134,20 +134,22 @@ export class Serving {
   }
 
   /** What a person's call gives, or why it is refused. */
-  async asked<Action extends keyof PeopleActions>(action: Action, payload: PeopleActions[Action]["payload"]): Promise<{ readonly result?: PeopleActions[Action]["result"]; readonly refused?: Refusal }> {
-    const answer = await fetch(`${this.broam.url}/v1/people`, this.kiroshi.signed(action, payload));
+  async asked<Action extends keyof PeopleActions>(action: Action, payload: PeopleActions[Action]["payload"], changed?: Record<string, unknown>): Promise<{ readonly result?: PeopleActions[Action]["result"]; readonly refused?: Refusal }> {
+    const answer = await fetch(`${this.broam.url}/v1/people`, this.kiroshi.signed(action, payload, changed));
     const read = (await answer.json()) as { readonly result?: PeopleActions[Action]["result"]; readonly refused?: Refusal };
     assertDefined("POST", "/v1/people", answer.status, read);
     if (read.result !== undefined) assertResult(action, read.result);
     return read;
   }
-  async person<Action extends keyof PeopleActions>(action: Action, payload: PeopleActions[Action]["payload"]): Promise<PeopleActions[Action]["result"]> {
-    const { result, refused } = await this.asked(action, payload);
+  async person<Action extends keyof PeopleActions>(action: Action, payload: PeopleActions[Action]["payload"], changed?: Record<string, unknown>): Promise<PeopleActions[Action]["result"]> {
+    const { result, refused } = await this.asked(action, payload, changed);
     return result ?? assert.fail(JSON.stringify(refused));
   }
-  /** Makes a change with an ID of its own. */
-  change<Action extends keyof PeopleActions>(action: Action, payload: Omit<PeopleActions[Action]["payload"], "change-id">, id: string = randomUUID()): Promise<PeopleActions[Action]["result"]> {
-    return this.person(action, { "change-id": id, ...payload } as PeopleActions[Action]["payload"]);
+  /** Makes a change with an ID of its own. For saves of the division, fills in the present revision unless the caller names one. */
+  async change<Action extends keyof PeopleActions>(action: Action, payload: Omit<PeopleActions[Action]["payload"], "change-id" | "revision"> & Partial<Pick<PeopleActions[Action]["payload"], Extract<"revision", keyof PeopleActions[Action]["payload"]>>>, id: string = randomUUID(), changed?: Record<string, unknown>): Promise<PeopleActions[Action]["result"]> {
+    const needsRevision = action === "shares.save" || action === "budget.add" || action === "budget.edit" || action === "budget.remove" || action === "lending.save";
+    const revision = needsRevision && !("revision" in payload) ? { revision: (await this.person("overview", {})).division.revision } : {};
+    return this.person(action, { "change-id": id, ...revision, ...payload } as PeopleActions[Action]["payload"], changed);
   }
 
   /** Has threads work until a time, each at so many percent of Claude's week an hour. A thread's conversation has its name. */
