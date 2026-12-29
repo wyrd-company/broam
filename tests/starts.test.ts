@@ -1797,4 +1797,317 @@ suite("automated work asks before it starts (/v1/starts)", () => {
       await srv.stop();
     }
   });
+
+  test("PR 52 r5092047364: delayed shell updates showing an older run over or idle never end an active run's reservation or run_span, while direct end or a later run does", async () => {
+    const srv = await Serving.start(false, (one) => setupManualPools(one, { at: MONDAY + 2 * DAY }));
+    const inspectDb = async (startId: string, threadId: string, runId: string) => {
+      await srv.halt();
+      const ts = new TurnStore(srv.dataDir());
+      try {
+        return { start: ts.start(startId), span: ts.runSpan(srv.box.id, threadId, runId) };
+      } finally {
+        ts.close();
+      }
+    };
+    try {
+      await srv.broam.look();
+      await srv.change("budget.add", { budget: { name: "Alpha", product: null, share: 10, covers: [] } });
+      await srv.thread("alpha-seed", { conversations: [{ driver: "claudeAgent", id: "alpha-seed" }] });
+      await srv.thread("other-seed", { conversations: [{ driver: "claudeAgent", id: "other-seed" }] });
+      await srv.automation("PUT", "/v1/threads/{thread}/label", { owner: "alpha", "work-type": "building" }, { thread: "alpha-seed" });
+      await workOn(srv, "claude", MONDAY + 2 * DAY, MONDAY + 2 * DAY + 4 * INTERVAL, [{ thread: "alpha-seed", percent: 9.6 }, { thread: "other-seed", percent: 10.4 }], 20);
+
+      // Reused thread runs an earlier run first.
+      const reused = "reused-delayed-shell";
+      const conv = "conv-delayed-shell";
+      await srv.automation("PUT", "/v1/threads/{thread}/label", { owner: "alpha", "work-type": "building" }, { thread: reused });
+      const tEarlierBegan = srv.clock.now * 1000;
+      srv.box.setThread({
+        id: reused,
+        project: "shop",
+        model: { instance: "claudeAgent", model: "claude-opus-5-6" },
+        runs: [{ id: "run-prev", status: "running", askedAt: tEarlierBegan, startedAt: tEarlierBegan, endedAt: null, model: { instance: "claudeAgent", model: "claude-opus-5-6" }, conversation: conv, message: "msg-prev" }],
+        conversations: [{ driver: "claudeAgent", id: conv }],
+      });
+      await sleep(30);
+
+      // Admit Start 1 for the last 0.4% room on the reused thread, then delay the ordered shell stream by 350ms while keeping thread detail reads immediate!
+      srv.clock.now += 10;
+      const s1 = (await askStart(srv, { "request-id": "delayed-s1", owner: "alpha", "work-type": "building", thread: reused, models: [CLAUDE_MODEL] })) as AdmittedStart;
+      assert.equal(s1.status, "admitted");
+      const s2 = (await askStart(srv, { "request-id": "delayed-s2", owner: "alpha", "work-type": "building", models: [CLAUDE_MODEL] })) as WaitingStart;
+      assert.equal(s2.status, "waiting");
+
+      srv.box.listTakes = () => 350;
+      const tEarlierEnd = srv.clock.now * 1000;
+      // 1) Publish earlier run's completion (queued 350ms on shell stream),
+      srv.box.setThread({
+        id: reused,
+        project: "shop",
+        model: { instance: "claudeAgent", model: "claude-opus-5-6" },
+        runs: [{ id: "run-prev", status: "completed", askedAt: tEarlierBegan, startedAt: tEarlierBegan, endedAt: tEarlierEnd, model: { instance: "claudeAgent", model: "claude-opus-5-6" }, conversation: conv, message: "msg-prev" }],
+        conversations: [{ driver: "claudeAgent", id: conv }],
+      });
+      // 2) Immediately publish Start 1's new run active (also delayed on shell stream, but visible immediately to hook's detail read!).
+      srv.clock.now += 5;
+      const tNewBegan = srv.clock.now * 1000;
+      srv.box.setThread({
+        id: reused,
+        project: "shop",
+        model: { instance: "claudeAgent", model: "claude-opus-5-6" },
+        runs: [
+          { id: "run-prev", status: "completed", askedAt: tEarlierBegan, startedAt: tEarlierBegan, endedAt: tEarlierEnd, model: { instance: "claudeAgent", model: "claude-opus-5-6" }, conversation: conv, message: "msg-prev" },
+          { id: "run-s1", status: "running", askedAt: tNewBegan, startedAt: tNewBegan, endedAt: null, model: { instance: "claudeAgent", model: "claude-opus-5-6" }, conversation: conv, message: s1["message-id"] },
+        ],
+        conversations: [{ driver: "claudeAgent", id: conv }],
+      });
+      // 3) Hook sees run-s1 FIRST via immediate detail read; DELETE returns 409 start-begun!
+      await srv.automation("POST", "/v1/turns", { "coding-agent": "claude-code", conversation: conv, thread: reused, model: "claude-opus-5-6", "waits-for": 2000 });
+      assert.equal(srv.xolotl.holds.held.includes(sessionDigest("claude-code", conv)), false);
+      const delRefused = await srv.automation<ErrorAnswer>("DELETE", "/v1/starts/{start}", undefined, { start: s1.start }, 409);
+      assert.equal(delRefused.error.code, "start-begun");
+
+      // 4) Wait for BOTH delayed shell updates (run-prev completed, then run-s1 active) to arrive and process!
+      await sleep(500);
+      srv.box.listTakes = () => 0;
+
+      // 5) Inspect persisted state: NEITHER start.runEndedAt NOR run_span.endedAt may have been set by the delayed older update!
+      const afterDelay = await inspectDb(s1.start, reused, "run-s1");
+      assert.equal(afterDelay.start?.runEndedAt, null, "delayed older shell update must not end start.runEndedAt");
+      assert.equal(afterDelay.span?.endedAt, null, "delayed older shell update must not end run_span.endedAt");
+      await srv.restart();
+      await until(() => srv.box.isFollowed);
+
+      // 6) Count an empty interval while run-s1 is STILL active: Start 2 MUST stay waiting!
+      await workOn(srv, "claude", srv.clock.now, srv.clock.now + INTERVAL, [], 20);
+      assert.equal((await readStart(srv, s2.start)).status, "waiting", "waiter must not be admitted while active run's reservation is still live");
+
+      // 7) Direct completion of run-s1 ends BOTH start and run_span, and counting its ending interval admits Start 2!
+      srv.box.setThread({
+        id: reused,
+        project: "shop",
+        model: { instance: "claudeAgent", model: "claude-opus-5-6" },
+        runs: [
+          { id: "run-prev", status: "completed", askedAt: tEarlierBegan, startedAt: tEarlierBegan, endedAt: tEarlierEnd, model: { instance: "claudeAgent", model: "claude-opus-5-6" }, conversation: conv, message: "msg-prev" },
+          { id: "run-s1", status: "completed", askedAt: tNewBegan, startedAt: tNewBegan, endedAt: srv.clock.now * 1000, model: { instance: "claudeAgent", model: "claude-opus-5-6" }, conversation: conv, message: s1["message-id"] },
+        ],
+        conversations: [{ driver: "claudeAgent", id: conv }],
+      });
+      await sleep(40);
+      await workOn(srv, "claude", srv.clock.now, srv.clock.now + INTERVAL, [], 20);
+      const s2Admitted = (await readStart(srv, s2.start)) as AdmittedStart;
+      assert.equal(s2Admitted.status, "admitted", "Start 2 is admitted once run-s1 directly completes and its interval is counted");
+
+      // 8) Start 2 begins run-s2 on its thread; a strictly later begun run (run-s3) without an intermediate run-s2 completion event ALSO proves run-s2 ended!
+      const s3 = (await askStart(srv, { "request-id": "delayed-s3", owner: "alpha", "work-type": "building", models: [CLAUDE_MODEL] })) as WaitingStart;
+      assert.equal(s3.status, "waiting");
+      const tS2 = srv.clock.now * 1000;
+      srv.box.setThread({
+        id: s2Admitted["thread-id"],
+        project: "shop",
+        model: { instance: "claudeAgent", model: "claude-opus-5-6" },
+        runs: [{ id: "run-s2", status: "running", askedAt: tS2, startedAt: tS2, endedAt: null, model: { instance: "claudeAgent", model: "claude-opus-5-6" }, conversation: "conv-s2", message: s2Admitted["message-id"] }],
+        conversations: [{ driver: "claudeAgent", id: "conv-s2" }],
+      });
+      await srv.automation("POST", "/v1/turns", { "coding-agent": "claude-code", conversation: "conv-s2", thread: s2Admitted["thread-id"], model: "claude-opus-5-6", "waits-for": 2000 });
+      srv.clock.now += 15;
+      const tS3 = srv.clock.now * 1000;
+      // Jump straight to a later begun run-s3 on the same thread!
+      srv.box.setThread({
+        id: s2Admitted["thread-id"],
+        project: "shop",
+        model: { instance: "claudeAgent", model: "claude-opus-5-6" },
+        runs: [
+          { id: "run-s2", status: "completed", askedAt: tS2, startedAt: tS2, endedAt: tS3 - 1000, model: { instance: "claudeAgent", model: "claude-opus-5-6" }, conversation: "conv-s2", message: s2Admitted["message-id"] },
+          { id: "run-s3", status: "running", askedAt: tS3, startedAt: tS3, endedAt: null, model: { instance: "claudeAgent", model: "claude-opus-5-6" }, conversation: "conv-s2", message: "msg-later" },
+        ],
+        conversations: [{ driver: "claudeAgent", id: "conv-s2" }],
+      });
+      await sleep(40);
+      await workOn(srv, "claude", srv.clock.now, srv.clock.now + INTERVAL, [], 20);
+      assert.equal((await readStart(srv, s3.start)).status, "admitted", "a strictly later begun run on the same thread proves run-s2 ended and frees room after its interval");
+    } finally {
+      await srv.stop();
+    }
+  });
+
+  test("PR 52 r5092036727: seen delegated start survives 5-week cleanup and archive while child exists, and goes when child is deleted or workspace is removed", async () => {
+    const srv = await Serving.start(false, (one) => setupManualPools(one, { at: MONDAY + 2 * DAY }));
+    const readRow = async (startId: string) => {
+      await srv.halt();
+      const ts = new TurnStore(srv.dataDir());
+      let row;
+      try {
+        row = ts.start(startId);
+      } finally {
+        ts.close();
+      }
+      await srv.restart();
+      await until(() => srv.box.isFollowed);
+      return row;
+    };
+    try {
+      await srv.broam.look();
+      await srv.change("budget.add", { budget: { name: "Alpha", product: null, share: 30, covers: [] } });
+
+      // 1. Seen delegated start + unseen delegated start + ordinary caller start (controls).
+      const delSeen = (await askStart(srv, { "request-id": "del-keep-5w", owner: "alpha", "work-type": "review", "for-thread": "orch-5w", delegated: true, models: [CLAUDE_MODEL] })) as AdmittedDelegation;
+      const delUnseen = (await askStart(srv, { "request-id": "del-unseen-5w", owner: "alpha", "work-type": "review", "for-thread": "orch-5w", delegated: true, models: [CLAUDE_MODEL] })) as AdmittedDelegation;
+      const callerOld = (await askStart(srv, { "request-id": "caller-old-5w", owner: "alpha", "work-type": "building", models: [CLAUDE_MODEL] })) as AdmittedStart;
+      const childId = delegatedThreadId("del-keep-5w");
+      const beganMs = srv.clock.now * 1000;
+      srv.box.setThread({
+        id: childId,
+        project: "shop",
+        parent: "orch-5w",
+        model: { instance: "claudeAgent", model: "claude-opus-5-6" },
+        runs: [{ id: "run-del-5w", status: "completed", askedAt: beganMs, startedAt: beganMs, endedAt: beganMs + 2000, model: { instance: "claudeAgent", model: "claude-opus-5-6" }, conversation: "conv-del-5w", message: "msg-del-5w", createdBy: "agent" }],
+        conversations: [{ driver: "claudeAgent", id: "conv-del-5w" }],
+      });
+      await until(async () => ((await readStart(srv, delSeen.start)) as AdmittedDelegation)["thread-id"] === childId);
+
+      // 2. Advance 5 weeks + 1 hour, run routine cleanup, restart: seen delegate MUST survive and still return thread-id!
+      const after5w = MONDAY + 2 * DAY + 5 * WEEK + HOUR;
+      srv.clock.now = after5w;
+      srv.xolotl.reads.push({ at: after5w - 60, provider: "claude", windows: [{ name: "7d", used: 0, resetsAt: after5w + WEEK, length: WEEK }] });
+      srv.xolotl.reads.push({ at: after5w - 60, provider: "codex", windows: [{ name: "7d", used: 0, resetsAt: after5w + WEEK, length: WEEK }] });
+      await srv.broam.look();
+      await srv.halt();
+      await srv.restart();
+      await until(() => srv.box.isFollowed);
+
+      // Replay in a replacement provider session after 5-week cleanup STILL returns thread-id so caller never delegates again!
+      const replayedPost = (await askStart(srv, { "request-id": "del-keep-5w", owner: "alpha", "work-type": "review", "for-thread": "orch-5w", delegated: true, models: [CLAUDE_MODEL] })) as AdmittedDelegation;
+      assert.equal(replayedPost.start, delSeen.start);
+      assert.equal(replayedPost.dispatch, "delegation");
+      assert.equal(replayedPost["thread-id"], childId, "seen delegated start still returns child thread-id after 5-week cleanup and restart");
+      assert.equal(((await readStart(srv, delSeen.start)) as AdmittedDelegation)["thread-id"], childId);
+
+      // Controls: unseen delegated start and ordinary caller start WERE pruned by 5-week cleanup!
+      assert.equal(await readRow(delUnseen.start), null, "unseen delegated start is still pruned at 5 weeks");
+      assert.equal(await readRow(callerOld.start), null, "ordinary caller start is still pruned at 5 weeks");
+
+      // 3. Archiving the child still keeps it (T3 Code still has the archived thread)!
+      srv.box.setThread({
+        id: childId,
+        project: "shop",
+        parent: "orch-5w",
+        isArchived: true,
+        model: { instance: "claudeAgent", model: "claude-opus-5-6" },
+        runs: [{ id: "run-del-5w", status: "completed", askedAt: beganMs, startedAt: beganMs, endedAt: beganMs + 2000, model: { instance: "claudeAgent", model: "claude-opus-5-6" }, conversation: "conv-del-5w", message: "msg-del-5w", createdBy: "agent" }],
+        conversations: [{ driver: "claudeAgent", id: "conv-del-5w" }],
+      });
+      await sleep(50);
+      assert.equal(((await readStart(srv, delSeen.start)) as AdmittedDelegation)["thread-id"], childId, "archived child thread still exists in T3 Code and keeps its delegated start");
+
+      // 4. Deleting the child thread from T3 Code (live thread.removed + 404 on read) removes the delegated start row!
+      srv.box.deleteThread(childId);
+      await until(async () => {
+        const res = await fetch(`${srv.broam.url}/v1/starts/${encodeURIComponent(delSeen.start)}`, { headers: { authorization: `Bearer ${srv.token}` } });
+        return res.status === 404;
+      }, 5000);
+      assert.equal(await readRow(delSeen.start), null, "deleting child thread removes its delegated start row");
+
+      // 5. Offline deletion (deleted while Broam was stopped) is also cleaned up on reconnect via isWhole inspection!
+      const delOff = (await askStart(srv, { "request-id": "del-offline-del", owner: "alpha", "work-type": "review", "for-thread": "orch-5w", delegated: true, models: [CLAUDE_MODEL] })) as AdmittedDelegation;
+      const offChild = delegatedThreadId("del-offline-del");
+      srv.box.setThread({
+        id: offChild,
+        project: "shop",
+        parent: "orch-5w",
+        model: { instance: "claudeAgent", model: "claude-opus-5-6" },
+        runs: [{ id: "run-del-off", status: "completed", askedAt: srv.clock.now * 1000, startedAt: srv.clock.now * 1000, endedAt: srv.clock.now * 1000 + 1000, model: { instance: "claudeAgent", model: "claude-opus-5-6" }, conversation: "conv-off", message: "msg-off", createdBy: "agent" }],
+        conversations: [{ driver: "claudeAgent", id: "conv-off" }],
+      });
+      await until(async () => ((await readStart(srv, delOff.start)) as AdmittedDelegation)["thread-id"] === offChild);
+      await workOn(srv, "claude", srv.clock.now, srv.clock.now + INTERVAL, [], 0);
+      await srv.halt();
+      srv.box.threads.delete(offChild);
+      await srv.restart();
+      await until(() => srv.box.isFollowed);
+      await until(async () => {
+        const res = await fetch(`${srv.broam.url}/v1/starts/${encodeURIComponent(delOff.start)}`, { headers: { authorization: `Bearer ${srv.token}` } });
+        return res.status === 404;
+      }, 5000);
+      assert.equal(await readRow(delOff.start), null, "child deleted while Broam was stopped has its delegated start removed after reconnect");
+
+      // 6. Permanent workspace removal deletes a seen delegated start even while the child stays in T3 Code!
+      const delWs = (await askStart(srv, { "request-id": "del-ws-rem", owner: "alpha", "work-type": "review", "for-thread": "orch-5w", delegated: true, models: [CLAUDE_MODEL] })) as AdmittedDelegation;
+      const wsChild = delegatedThreadId("del-ws-rem");
+      srv.box.setThread({
+        id: wsChild,
+        project: "shop",
+        parent: "orch-5w",
+        model: { instance: "claudeAgent", model: "claude-opus-5-6" },
+        runs: [{ id: "run-del-ws", status: "completed", askedAt: srv.clock.now * 1000, startedAt: srv.clock.now * 1000, endedAt: srv.clock.now * 1000 + 1000, model: { instance: "claudeAgent", model: "claude-opus-5-6" }, conversation: "conv-ws", message: "msg-ws", createdBy: "agent" }],
+        conversations: [{ driver: "claudeAgent", id: "conv-ws" }],
+      });
+      await until(async () => ((await readStart(srv, delWs.start)) as AdmittedDelegation)["thread-id"] === wsChild);
+      await srv.change("workspace.remove", { workspace: srv.box.id });
+      srv.clock.now += 15 * MINUTE;
+      srv.xolotl.reads.push({ at: srv.clock.now - 60, provider: "claude", windows: [{ name: "7d", used: 0, resetsAt: after5w + WEEK, length: WEEK }] });
+      await srv.broam.look();
+      await srv.halt();
+      const tsAfterRem = new TurnStore(srv.dataDir());
+      try {
+        assert.equal(tsAfterRem.start(delWs.start), null, "permanent workspace removal deletes seen delegated start row");
+      } finally {
+        tsAfterRem.close();
+      }
+    } finally {
+      await srv.stop();
+    }
+  });
+
+  test("Issue 53 comment 8202471371: withdrawn start asked for again queues anew at the back of the line (later second and same second)", async () => {
+    const srv = await Serving.start(false, (one) => setupManualPools(one, { at: MONDAY + 2 * DAY }));
+    try {
+      await srv.broam.look();
+      await srv.change("budget.add", { budget: { name: "Alpha", product: null, share: 10, covers: [] } });
+      await srv.thread("alpha-seed", { conversations: [{ driver: "claudeAgent", id: "alpha-seed" }] });
+      await srv.thread("other-seed", { conversations: [{ driver: "claudeAgent", id: "other-seed" }] });
+      await srv.automation("PUT", "/v1/threads/{thread}/label", { owner: "alpha", "work-type": "building" }, { thread: "alpha-seed" });
+      await workOn(srv, "claude", MONDAY + 2 * DAY, MONDAY + 2 * DAY + 4 * INTERVAL, [{ thread: "alpha-seed", percent: 9.6 }, { thread: "other-seed", percent: 10.4 }], 20);
+
+      // Case 1: Withdraw A, advance clock +5s, re-POST A -> B wins the next opening, A stays waiting!
+      const hold1 = (await askStart(srv, { "request-id": "wq-hold-1", owner: "alpha", "work-type": "building", models: [CLAUDE_MODEL] })) as AdmittedStart;
+      assert.equal(hold1.status, "admitted");
+      srv.clock.now += 1;
+      const a1 = (await askStart(srv, { "request-id": "wq-a-1", owner: "alpha", "work-type": "building", models: [CLAUDE_MODEL] })) as WaitingStart;
+      assert.equal(a1.status, "waiting");
+      srv.clock.now += 1;
+      const b1 = (await askStart(srv, { "request-id": "wq-b-1", owner: "alpha", "work-type": "building", models: [CLAUDE_MODEL] })) as WaitingStart;
+      assert.equal(b1.status, "waiting");
+
+      srv.clock.now += 5;
+      await deleteStart(srv, a1.start);
+      const a1Requeued = (await askStart(srv, { "request-id": "wq-a-1", owner: "alpha", "work-type": "building", models: [CLAUDE_MODEL] })) as WaitingStart;
+      assert.equal(a1Requeued.status, "waiting");
+      assert.equal(a1Requeued.start, a1.start, "re-queued start keeps deterministic start ID");
+
+      await deleteStart(srv, hold1.start);
+      assert.equal((await readStart(srv, b1.start)).status, "admitted", "older active waiter B wins over withdrawn-and-requeued A");
+      assert.equal((await readStart(srv, a1.start)).status, "waiting", "withdrawn-and-requeued A stays waiting behind B");
+      await deleteStart(srv, b1.start);
+      await deleteStart(srv, a1.start);
+
+      // Case 2: Exact SAME second (clock does NOT advance between queuing A, queuing B, withdrawing A, and re-POSTing A)!
+      const hold2 = (await askStart(srv, { "request-id": "wq-hold-2", owner: "alpha", "work-type": "building", models: [CLAUDE_MODEL] })) as AdmittedStart;
+      assert.equal(hold2.status, "admitted");
+      const a2 = (await askStart(srv, { "request-id": "wq-a-2", owner: "alpha", "work-type": "building", models: [CLAUDE_MODEL] })) as WaitingStart;
+      const b2 = (await askStart(srv, { "request-id": "wq-b-2", owner: "alpha", "work-type": "building", models: [CLAUDE_MODEL] })) as WaitingStart;
+      assert.equal(a2.status, "waiting");
+      assert.equal(b2.status, "waiting");
+      await deleteStart(srv, a2.start);
+      const a2Requeued = (await askStart(srv, { "request-id": "wq-a-2", owner: "alpha", "work-type": "building", models: [CLAUDE_MODEL] })) as WaitingStart;
+      assert.equal(a2Requeued.status, "waiting");
+      assert.equal(a2Requeued.start, a2.start);
+
+      await deleteStart(srv, hold2.start);
+      assert.equal((await readStart(srv, b2.start)).status, "admitted", "same-second withdraw+requeue still puts A behind B");
+      assert.equal((await readStart(srv, a2.start)).status, "waiting", "A remains waiting behind B even when requeued in the same second");
+    } finally {
+      await srv.stop();
+    }
+  });
 });

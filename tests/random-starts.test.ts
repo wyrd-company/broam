@@ -76,6 +76,8 @@ interface ManualStart {
   withdrawn: boolean;
   begunAt: Seconds | null;
   endedAt: Seconds | null;
+  /** True when this start was replayed after 5-week cleanup and T3 Code still holds its earlier completed run. */
+  hadPriorRun?: boolean;
   runId: string | null;
   conv: string | null;
   runCount: number;
@@ -345,7 +347,7 @@ async function playManual(random: Random): Promise<void> {
           chosen.reservedPool = POOL_BY_INSTANCE[ans.model["provider-instance"]] as "claude/7d" | "codex/7d";
         }
       } else if (action === "withdraw-start") {
-        const candidates = [...starts.values()].filter((s) => !s.withdrawn && s.begunAt === null);
+        const candidates = [...starts.values()].filter((s) => !s.withdrawn && s.begunAt === null && !s.hadPriorRun);
         if (candidates.length === 0) return;
         const chosen = one(...candidates);
         await deleteStart(srv, chosen.id);
@@ -371,13 +373,37 @@ async function playManual(random: Random): Promise<void> {
         const provider = agent === "claude-code" ? "claude" : "codex";
         const runId = `run-${chosen.id}`;
         const conv = `conv-${chosen.id}`;
-        // Server clock is deliberately skewed by seconds both ways!
+        // Server clock is deliberately skewed by seconds both ways, and half the time delay shell list updates against immediate hook reads!
+        const delayShell = random() < 0.5;
         const serverBegan = skewedMs(srv.clock.now);
+        const prevRun = chosen.reusedThread !== null ? {
+          id: `run-stale-${++seq}`,
+          status: "completed" as const,
+          askedAt: serverBegan - 20_000,
+          startedAt: serverBegan - 20_000,
+          endedAt: serverBegan - 5_000,
+          model: { instance: adm.model["provider-instance"], model: adm.model.model },
+          conversation: conv,
+          message: `msg-stale-${seq}`,
+        } : null;
+        if (delayShell) srv.box.listTakes = () => 220;
+        if (prevRun !== null) {
+          srv.box.setThread({
+            id: adm["thread-id"],
+            project: "shop",
+            model: { instance: adm.model["provider-instance"], model: adm.model.model },
+            runs: [prevRun],
+            conversations: [{ driver: adm.model["provider-instance"], id: conv }],
+          });
+        }
         srv.box.setThread({
           id: adm["thread-id"],
           project: "shop",
           model: { instance: adm.model["provider-instance"], model: adm.model.model },
-          runs: [{ id: runId, status: "running", askedAt: serverBegan, startedAt: serverBegan, endedAt: null, model: { instance: adm.model["provider-instance"], model: adm.model.model }, conversation: conv, message: adm["message-id"] }],
+          runs: [
+            ...(prevRun === null ? [] : [prevRun]),
+            { id: runId, status: "running", askedAt: serverBegan, startedAt: serverBegan, endedAt: null, model: { instance: adm.model["provider-instance"], model: adm.model.model }, conversation: conv, message: adm["message-id"] },
+          ],
           conversations: [{ driver: adm.model["provider-instance"], id: conv }],
         });
         const hookAns = await srv.automation<{ readonly action: string }>("POST", "/v1/turns", {
@@ -390,6 +416,10 @@ async function playManual(random: Random): Promise<void> {
         assert.equal(hookAns.action, "begin");
         if (srv.xolotl.holds.held.includes(sessionDigest(agent, conv))) {
           wrong.push(`admitted start ${chosen.id} held at its own hook while reservation lived (despite skewed server clock)`);
+        }
+        if (delayShell) {
+          await sleep(260);
+          srv.box.listTakes = () => 0;
         }
         chosen.begunAt = srv.clock.now;
         chosen.runId = runId;
@@ -530,6 +560,7 @@ async function playManual(random: Random): Promise<void> {
         threadId: s.admitted!["thread-id"],
         commandId: s.admitted!["command-id"],
         messageId: s.admitted!["message-id"],
+        hadRun: s.begunAt !== null,
       }));
 
     // Jump 5 weeks + 1 hour forward into a fresh week so TurnStore.forget and Store.forgetWorkflows purge old starts and workflows!
@@ -590,12 +621,17 @@ async function playManual(random: Random): Promise<void> {
         }
       }
       registerAnswer(req, snap.owner, replayed);
+      if (snap.hadRun) {
+        const item = starts.get(snap.requestId);
+        if (item !== undefined) item.hadPriorRun = true;
+      }
     }
 
     // Phase 3: 10 more random steps after the cleanup and replays!
     for (let step = 20; step < 30; step++) await runManualStep(step);
 
-    // Settle: restore workspace, finish every active run, open shares wide, advance past expiry, and verify nothing is stuck!
+    // Settle: flush any delayed shell updates, restore workspace, finish every active run, open shares wide, advance past expiry, and verify nothing is stuck!
+    srv.box.listTakes = () => 0;
     if (removedChangeId !== null) {
       const undone = await srv.asked("change.undo", { "change-id": randomUUID(), undo: removedChangeId });
       if (undone.result === undefined) {
@@ -730,13 +766,11 @@ async function playLive(random: Random, broam: Holding, desk: Desk): Promise<voi
       const sf = ov.division.budgets.find((b) => b.id === "storefront")!.pools.find((p) => p.pool === POOL_OF[agent])!.share;
       const sfOwn = ov.division.budgets.find((b) => b.id === "storefront")!.pools.find((p) => p.pool === POOL_OF[agent])!.own.share;
       const desired = open ? 10 : 0;
-      // Preserve storefront's own slice when opening or closing its epic.
-      await serving.change("shares.save", {
-        changes: [
-          { target: { kind: "budget" as const, budget: "storefront" }, pool: POOL_OF[agent], share: desired + (sfOwn > 0 ? 10 : 0) },
-          { target: { kind: "budget" as const, budget: "storefront/checkout" }, pool: POOL_OF[agent], share: desired },
-        ],
-      });
+      const sfTarget = desired + (sfOwn > 0 ? 10 : 0);
+      // Preserve storefront's own slice when opening or closing its epic (raise parent before child; shrink child before parent).
+      const parentChange = { target: { kind: "budget" as const, budget: "storefront" }, pool: POOL_OF[agent], share: sfTarget };
+      const childChange = { target: { kind: "budget" as const, budget: "storefront/checkout" }, pool: POOL_OF[agent], share: desired };
+      await serving.change("shares.save", { changes: open ? [parentChange, childChange] : [childChange, parentChange] });
       void sf;
     }
     await syncClosed(agent);
@@ -744,6 +778,7 @@ async function playLive(random: Random, broam: Holding, desk: Desk): Promise<voi
 
   const calm = (): void => {
     [holds.delay, holds.answersAfter, box.loses, serving.xolotl.isSilent] = [0, 0, null, false];
+    box.listTakes = () => 0;
   };
 
   const restoreWorkspace = async (): Promise<void> => {
@@ -949,6 +984,7 @@ async function playLive(random: Random, broam: Holding, desk: Desk): Promise<voi
       }
     } else if (step === "chaos") {
       box.loses = one(null, "answer", "message");
+      box.listTakes = () => one(0, 80, 220, 350);
       holds.delay = one(0, 40, 120);
       if (random() < 0.3) box.disconnect();
     } else if (step === "restart") {
@@ -959,8 +995,9 @@ async function playLive(random: Random, broam: Holding, desk: Desk): Promise<voi
     await sleep(one(0, 15, 45));
   }
 
-  // Calm everything, restore workspace, open every provider on both budgets, and verify nothing is stuck or begun twice!
+  // Calm everything, flush any delayed shell updates, restore workspace, open every provider on both budgets, and verify nothing is stuck or begun twice!
   calm();
+  await sleep(400);
   await restoreWorkspace();
   if (isMeasuredOnly) {
     await serving.change("workspace.hold", { workspace: box.id, held: true });

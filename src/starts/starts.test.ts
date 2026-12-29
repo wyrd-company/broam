@@ -10,9 +10,9 @@ import { standingOf, type Going } from "../decisions/standing.ts";
 import { Labels } from "../labels/labels.ts";
 import { DAY, HOUR, INTERVAL, MINUTE, poolId, WEEK, type Limit, type Seconds } from "../pools/types.ts";
 import { Store, type Person } from "../store/store.ts";
-import { TurnStore } from "../store/turn-store.ts";
+import { hasSeenEndEvidence, isLaterRun, recordRunsFromRead, recordRunsFromSeen, TurnStore } from "../store/turn-store.ts";
 import { startModelsForRun } from "../turns/going-on.ts";
-import type { Claim, RunRead } from "../turns/types.ts";
+import type { Claim, RunRead, ThreadRead } from "../turns/types.ts";
 import { BEGINS_WITHIN, delegatedRequestIdOf, idsOfStart, startIdOf, Starts, startClaimsOf, WAITING_FOR, waitingStartsOf, type StartServer } from "./starts.ts";
 import type { StoredStart } from "./types.ts";
 
@@ -804,5 +804,127 @@ suite("starts pure helpers and store rules", () => {
     sStore.forgetWorkflows(fiveWeeksLater - 5 * WEEK);
     assert.deepEqual(sStore.workflows().map(({ workflow }) => workflow), ["wf-fresh"], "forgetWorkflows purges rows older than 5 weeks");
     sStore.close();
+  });
+
+  test("PR 52 Round 2 unit guards: evidence-based run end/begin, delegated child retention past 5 weeks, and withdrawn requeue order", () => {
+    const tStore = new TurnStore(null);
+    try {
+      // 1. Ruling 1 (r5092047364): older run over, active: null, or preparing run never ends an active run or span; direct end or strictly later begun run does.
+      const mkReadRun = (id: string, began: number, extra: Partial<RunRead> = {}): RunRead => ({
+        id,
+        hasBegun: true,
+        isOver: false,
+        askedAt: began,
+        began,
+        endedAt: null,
+        limit: null,
+        isFailed: false,
+        isStopped: false,
+        instance: "claudeAgent",
+        model: "claude-opus-5-6",
+        conversation: "conv-1",
+        message: `msg-${id}`,
+        createdBy: "user",
+        scheduledTaskId: null,
+        isWake: false,
+        isPrompt: true,
+        continues: null,
+        hasWorked: false,
+        canResume: true,
+        ...extra,
+      });
+      const r1 = mkReadRun("run-1", (MONDAY + 10) * 1000, { isOver: true, endedAt: (MONDAY + 20) * 1000 });
+      const r2 = mkReadRun("run-2", (MONDAY + 30) * 1000, { isOver: false });
+      const readOnHook: ThreadRead = {
+        thread: { workspace: "ws-1", id: "t-1", project: "p", title: "t", parent: null, group: null, latestRun: null, latestRunAt: MONDAY + 30, model: { instance: "claudeAgent", model: "claude-opus-5-6" } },
+        model: { instance: "claudeAgent", model: "claude-opus-5-6" },
+        present: r2,
+        last: r1,
+        run: (id) => [r1, r2].find((one) => one.id === id) ?? null,
+        runs: [r1, r2],
+        limited: [],
+        isQueueHeld: false,
+        conversations: [{ id: "conv-1", isOwn: true }],
+        isGone: false,
+      };
+      recordRunsFromRead(tStore, "ws-1", readOnHook, MONDAY + 30, "run-2");
+      assert.equal(tStore.runSpan("ws-1", "t-1", "run-1")?.beganAt, null, "prior completed run seen only in read does not invent a Broam-clock span");
+      assert.equal(tStore.runSpan("ws-1", "t-1", "run-2")?.beganAt, MONDAY + 30);
+      assert.equal(tStore.runSpan("ws-1", "t-1", "run-2")?.endedAt, null);
+      assert.deepEqual(tStore.runSpansOfThread("ws-1", "t-1").map(({ run }) => run), ["run-2"], "prior completed run is excluded from chargeShareOf spans");
+
+      // Delayed shell update for run-1 completing (active: null, latest: run-1 over) says NOTHING about run-2!
+      const staleOlder = { id: "t-1", active: null, latest: { id: "run-1", hasBegun: true, isOver: true, askedAt: r1.askedAt, began: r1.began, endedAt: r1.endedAt, isFailed: false, isStopped: false, limit: null }, isGone: false };
+      assert.equal(hasSeenEndEvidence(tStore, "ws-1", "t-1", "run-2", staleOlder), false, "older completed run is not end evidence for run-2");
+      recordRunsFromSeen(tStore, "ws-1", staleOlder, false, MONDAY + 31);
+      assert.equal(tStore.runSpan("ws-1", "t-1", "run-2")?.endedAt, null, "older completed run leaves run-2 span open");
+
+      // Delayed idle/queued update (active: null, latest: null) says NOTHING about run-2!
+      const idleUpdate = { id: "t-1", active: null, latest: null, isGone: false };
+      assert.equal(hasSeenEndEvidence(tStore, "ws-1", "t-1", "run-2", idleUpdate), false, "idle/queued update is not end evidence for run-2");
+      recordRunsFromSeen(tStore, "ws-1", idleUpdate, false, MONDAY + 32);
+      assert.equal(tStore.runSpan("ws-1", "t-1", "run-2")?.endedAt, null);
+
+      // Unbegun preparing run-3 (hasBegun: false, isOver: false) neither begins a span nor ends run-2!
+      const preparing = { id: "t-1", active: "run-3", latest: { id: "run-3", hasBegun: false, isOver: false, askedAt: (MONDAY + 40) * 1000, began: (MONDAY + 40) * 1000, endedAt: null, isFailed: false, isStopped: false, limit: null }, isGone: false };
+      assert.equal(hasSeenEndEvidence(tStore, "ws-1", "t-1", "run-2", preparing), false, "preparing run without hasBegun is not end evidence for run-2");
+      recordRunsFromSeen(tStore, "ws-1", preparing, false, MONDAY + 40);
+      assert.equal(tStore.runSpan("ws-1", "t-1", "run-3"), null, "preparing run does not record run_span before it begins");
+      assert.equal(tStore.runSpan("ws-1", "t-1", "run-2")?.endedAt, null);
+
+      // Strictly later begun run-3 DOES prove run-2 ended!
+      const laterBegun = { id: "t-1", active: "run-3", latest: { id: "run-3", hasBegun: true, isOver: false, askedAt: (MONDAY + 40) * 1000, began: (MONDAY + 40) * 1000, endedAt: null, isFailed: false, isStopped: false, limit: null }, isGone: false };
+      assert.equal(isLaterRun(tStore.runSpan("ws-1", "t-1", "run-2"), laterBegun.latest, null), true);
+      assert.equal(hasSeenEndEvidence(tStore, "ws-1", "t-1", "run-2", laterBegun), true, "later begun run proves run-2 ended");
+      recordRunsFromSeen(tStore, "ws-1", laterBegun, false, MONDAY + 41);
+      assert.equal(tStore.runSpan("ws-1", "t-1", "run-2")?.endedAt, MONDAY + 41, "later begun run closes run-2 span");
+      assert.equal(tStore.runSpan("ws-1", "t-1", "run-3")?.beganAt, MONDAY + 41);
+      assert.equal(tStore.runSpan("ws-1", "t-1", "run-3")?.endedAt, null);
+
+      // Direct completion of run-3 ends run-3!
+      const directEnd = { id: "t-1", active: null, latest: { id: "run-3", hasBegun: true, isOver: true, askedAt: (MONDAY + 40) * 1000, began: (MONDAY + 40) * 1000, endedAt: (MONDAY + 50) * 1000, isFailed: false, isStopped: false, limit: null }, isGone: false };
+      assert.equal(hasSeenEndEvidence(tStore, "ws-1", "t-1", "run-3", directEnd), true);
+      recordRunsFromSeen(tStore, "ws-1", directEnd, false, MONDAY + 50);
+      assert.equal(tStore.runSpan("ws-1", "t-1", "run-3")?.endedAt, MONDAY + 50);
+
+      // 2. Ruling 2 (r5092036727): seen delegated start survives 5-week forget, while unseen delegated & ordinary starts go; deleting child or removing workspace deletes it.
+      tStore.putStart(makeStart({ id: "start-del-seen", requestId: "del-seen", delegated: true, forThread: "orch-1", status: "admitted", createdAt: MONDAY, lastAskedAt: MONDAY, admittedAt: MONDAY, threadId: "child-seen", runId: "r-del", runBeganAt: MONDAY, runEndedAt: MONDAY + 5, reserved: {} }));
+      tStore.putStart(makeStart({ id: "start-del-unseen", requestId: "del-unseen", delegated: true, forThread: "orch-1", status: "admitted", createdAt: MONDAY, lastAskedAt: MONDAY, admittedAt: MONDAY, threadId: null, runId: null, reserved: {} }));
+      tStore.putStart(makeStart({ id: "start-caller-old", requestId: "caller-old", delegated: false, status: "admitted", createdAt: MONDAY, lastAskedAt: MONDAY, admittedAt: MONDAY, threadId: "broam-old", runId: "r-old", runBeganAt: MONDAY, runEndedAt: MONDAY + 5, reserved: {} }));
+      tStore.forget(MONDAY + 6 * WEEK, new Set(["ws-1"]));
+      assert.notEqual(tStore.start("start-del-seen"), null, "seen delegated start survives 5-week cleanup while child still exists");
+      assert.equal(tStore.start("start-del-unseen"), null, "unseen delegated start is still pruned at 5 weeks");
+      assert.equal(tStore.start("start-caller-old"), null, "ordinary caller start is still pruned at 5 weeks");
+
+      // Deleting the child thread removes the seen delegated row once settled!
+      tStore.markDelegatedChildGone("ws-1", "child-seen");
+      assert.equal(tStore.start("start-del-seen"), null, "markDelegatedChildGone deletes settled delegated start row");
+
+      // If the child is deleted while its reservation is still live, keep row until settleReservations clears reserved, then delete it!
+      tStore.putStart(makeStart({ id: "start-del-live", requestId: "del-live", delegated: true, forThread: "orch-1", status: "admitted", createdAt: MONDAY, lastAskedAt: MONDAY, admittedAt: MONDAY, threadId: "child-live", runId: "r-live", runBeganAt: MONDAY, runEndedAt: MONDAY + 5, reserved: { [CLAUDE]: 0.5 } }));
+      tStore.markDelegatedChildGone("ws-1", "child-live");
+      assert.notEqual(tStore.start("start-del-live"), null, "live reservation keeps deleted child's start row until ending interval is counted");
+      tStore.settleReservations(MONDAY + INTERVAL, MONDAY, new Map([[CLAUDE, MONDAY]]), MONDAY - WEEK);
+      assert.equal(tStore.start("start-del-live"), null, "settleReservations removes deleted child's row once its reservation is cleared");
+
+      // Permanent workspace removal deletes even a seen delegated start!
+      tStore.putStart(makeStart({ id: "start-del-ws", requestId: "del-ws", delegated: true, forThread: "orch-1", status: "admitted", createdAt: MONDAY, lastAskedAt: MONDAY, admittedAt: MONDAY, threadId: "child-ws", runId: "r-ws", runBeganAt: MONDAY, runEndedAt: MONDAY + 5, reserved: {} }));
+      tStore.forget(MONDAY + 6 * WEEK, new Set(["other-ws"]));
+      assert.equal(tStore.start("start-del-ws"), null, "removing workspace deletes its seen delegated start");
+
+      // 3. Ruling 3 (Issue #53 comment): withdrawn start revived in the SAME second or a LATER second queues at the end behind B!
+      const sA = makeStart({ id: "start-q-a", requestId: "q-a", status: "waiting", createdAt: MONDAY, lastAskedAt: MONDAY });
+      const sB = makeStart({ id: "start-q-b", requestId: "q-b", status: "waiting", createdAt: MONDAY, lastAskedAt: MONDAY });
+      tStore.putStart(sA);
+      tStore.putStart(sB);
+      tStore.putStart({ ...sA, status: "withdrawn", withdrawnAt: MONDAY });
+      tStore.reviveStart({ ...sA, status: "waiting", createdAt: MONDAY, lastAskedAt: MONDAY, withdrawnAt: null });
+      assert.deepEqual(tStore.activeWaitingStarts(MONDAY - 1).map(({ id }) => id), ["start-q-b", "start-q-a"], "withdrawn start revived in the same second queues behind B");
+      tStore.putStart({ ...sB, status: "withdrawn", withdrawnAt: MONDAY + 5 });
+      tStore.reviveStart({ ...sB, status: "waiting", createdAt: MONDAY + 5, lastAskedAt: MONDAY + 5, withdrawnAt: null });
+      assert.deepEqual(tStore.activeWaitingStarts(MONDAY - 1).map(({ id }) => id), ["start-q-a", "start-q-b"], "withdrawn start revived in a later second updates created_at and queues at the end");
+    } finally {
+      tStore.close();
+    }
   });
 });
