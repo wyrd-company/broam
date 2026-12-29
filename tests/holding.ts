@@ -45,6 +45,8 @@ export class Holding {
     // What T3 Code says of Antigravity comes after the first look.
     await until(async () => (await serving.broam.look(), (await serving.person("overview", {})).division.pools.length === 3));
     await serving.change("budget.add", { budget: { name: "Storefront", product: null, share: 10, covers: [{ kind: "workspace", workspace: serving.box.id }] } });
+    // A turn that began before Broam followed it would go ahead.
+    await until(() => serving.box.isFollowed);
     return holding;
   }
 

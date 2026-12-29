@@ -1393,4 +1393,17 @@ suite("a turn", () => {
     assert.notEqual(idsOfMove("p1", "r1", "resume").command, idsOfMove("p1", "r1", "message").command);
     assert.notEqual(idsOfAutoMove("r1", "resume").command, idsOfAutoMove("r1", "message").command);
   });
+
+  test("logs that a turn went ahead too late when a hook arrives with no time left and reading T3 Code aborts, also for an unknown Codex conversation", async () => {
+    isBlocked = true;
+    long.add("one");
+    // Unknown first Codex conversation: no thread ID, waits-for <= ON_THE_WAY (500ms).
+    assert.deepEqual(await turns.begin("box", { "coding-agent": "codex", conversation: "codex-late-1", "waits-for": 400 }), { action: "begin" });
+    await until(() => said.some((text) => text.includes("went ahead: the decision came too late")));
+    // Named Claude thread: logs "the decision came too late" instead of blaming T3 Code.
+    said.length = 0;
+    assert.deepEqual(await turns.begin("box", { "coding-agent": "claude-code", conversation: "claude-late-1", thread: "one", "waits-for": 400 }), { action: "begin" });
+    await until(() => said.some((text) => text.includes("went ahead: the decision came too late")));
+    assert.equal(said.some((text) => text.includes("T3 Code did not say")), false);
+  });
 });

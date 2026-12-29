@@ -221,18 +221,23 @@ export class Turns {
       if (outcome === "refused") return agent === "antigravity" ? { action: "refuse", refusal: refusalOf(toldOf(decision, now()), now()) } : BEGIN;
       return decision.overrides.length === 0 ? BEGIN : { action: "begin", note: overrideNote(decision.overrides) };
     };
+    const alreadyLate = Date.now() >= until;
     let found: ThreadRead | null;
     try {
       found = await this.#find(workspace, question, session, AbortSignal.timeout(Math.max(1, until - Date.now())));
     } catch (error) {
       const thread = question.thread ?? this.#parts.known.threadOf(workspace, session);
-      if (thread === null) return BEGIN;
+      if (thread === null) {
+        if (Date.now() >= until) this.#parts.log.bad("Turns", "A turn went ahead: the decision came too late");
+        return BEGIN;
+      }
       const seen = this.#seen.get(keyOf(workspace, thread));
       const decision = blockers()(workspace, thread, agent, question.model ?? seen?.model.model ?? null);
       const { reasons } = decision;
       this.#claims.make({ workspace, thread, run: seen?.active ?? null, after: seen?.latest?.id ?? null }, decision);
       const isClear = !this.#holds.hasSession(session);
-      this.#keep(workspace, thread, null, { session, askedAt }, { decision: "admitted", why: reasons.length > 0 ? `T3 Code did not say which run it was (${(error as Error).message})` : isClear ? null : STILL_ON_HOLD, clearSince: isClear ? Date.now() : null });
+      const why = alreadyLate ? "the decision came too late" : `T3 Code did not say which run it was (${(error as Error).message})`;
+      this.#keep(workspace, thread, null, { session, askedAt }, { decision: "admitted", why: reasons.length > 0 ? why : isClear ? null : STILL_ON_HOLD, clearSince: isClear ? Date.now() : null });
       return answer("admitted", decision);
     }
     if (found === null) return BEGIN;
