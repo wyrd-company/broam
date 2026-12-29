@@ -4,7 +4,10 @@ import { ordinaryOf, type BudgetOf } from "../pools/forecast.ts";
 import type { Charge } from "../pools/measure.ts";
 import type { Pool, WhoseOf } from "../pools/pools.ts";
 import { INTERVAL, poolId, type Limit, type Seconds } from "../pools/types.ts";
-import type { PaidBack, StoredOverride } from "../store/store.ts";
+import type { OverridePool, PaidBack, StoredOverride } from "../store/store.ts";
+
+/** Reads all recorded allowance payments of a pool whose period has not settled yet. */
+export type PaidOf = (pool: Pick<Limit, "provider" | "account" | "window">) => readonly Pick<PaidBack, "kind" | "allowance" | "percent">[];
 
 /** What remains of one override on one weekly pool, with when that pool resets. */
 export interface ActiveOverridePool {
@@ -48,6 +51,20 @@ export function belongsToPeriod(override: Pick<StoredOverride, "at" | "pools">, 
  */
 export function isOverrideActiveInInterval(override: Pick<StoredOverride, "at" | "withdrawnAt">, interval: Seconds): boolean {
   return override.at < interval + INTERVAL && (override.withdrawnAt === null || (interval < override.withdrawnAt && override.withdrawnAt > override.at));
+}
+
+/**
+ * What an override has used on one weekly pool, read from its payments whatever state the week is in: settled
+ * (`settledUsed` was written in the settlement transaction), or open / past reset / waiting to settle (the sum of its
+ * `paid` rows on that pool). It never goes down.
+ */
+export function overrideUsedOn(
+  override: Pick<StoredOverride, "id">,
+  pool: Pick<OverridePool, "provider" | "account" | "window" | "settledUsed">,
+  paidOf: PaidOf,
+): number {
+  if (pool.settledUsed !== null) return pool.settledUsed;
+  return paidOf(pool).reduce((sum, one) => (one.kind === "override" && one.allowance === override.id ? sum + one.percent : sum), 0);
 }
 
 /** How much of an override is left on a pool. What it has paid never goes back to it. */
@@ -95,7 +112,7 @@ export function overridesIn(
 }
 
 /** The open overrides on the present periods of all weekly pools, for decisions and turns. */
-export function activeOverridesOf(overrides: readonly StoredOverride[], pools: readonly Pool[]): ActiveOverride[] {
+export function activeOverridesOf(overrides: readonly StoredOverride[], pools: readonly Pool[], paidOf: PaidOf): ActiveOverride[] {
   const openPools = pools.filter((pool) => pool.state?.present != null);
   const active: ActiveOverride[] = [];
   for (const one of overrides) {
@@ -103,8 +120,9 @@ export function activeOverridesOf(overrides: readonly StoredOverride[], pools: r
     const covered = new Map<PoolId, ActiveOverridePool>();
     for (const pool of openPools) {
       const present = pool.state!.present!;
-      if (!belongsToPeriod(one, pool.limit, { prevEnd: pool.prevEnd, end: null, resetsAt: present.resetsAt })) continue;
-      const left = remainingOf(one.amount, pool.noted.overrideUsed.get(one.id) ?? 0);
+      const ovPool = one.pools.find((p) => p.provider === pool.limit.provider && p.account === pool.limit.account && p.window === pool.limit.window);
+      if (ovPool === undefined || !belongsToPeriod(one, pool.limit, { prevEnd: pool.prevEnd, end: null, resetsAt: present.resetsAt })) continue;
+      const left = remainingOf(one.amount, overrideUsedOn(one, ovPool, paidOf));
       if (left > NEARLY) covered.set(poolId(pool.limit), { limit: pool.limit, left, until: present.resetsAt });
     }
     if (covered.size > 0) active.push({ id: one.id, changeId: one.changeId, workspace: one.workspace, thread: one.thread, amount: one.amount, at: one.at, pools: covered });

@@ -369,12 +369,12 @@ suite("overrides, as people and coding agents meet them", () => {
   test("turn.check uses live loan claims, matching the hook", Holding.with(async (broam, desk) => {
     const { serving: srv } = broam;
     await until(async () => (await srv.broam.look(), (await srv.person("overview", {})).division.budgets[0]!.pools[0]!.own.used > 28));
-    // Docs keeps its share; Unassigned has 6% and lends ~1.9%, minus what Storefront borrowed, leaving >1% open for a few claims of 0.5%.
-    await srv.change("budget.add", { budget: { name: "Docs", product: null, share: 55, covers: [] } satisfies NewBudget });
+    // Docs keeps its share; Unassigned has 10% and lends ~3.2%, minus what Storefront borrowed above 28%, leaving >1% open for a few claims of 0.5%.
+    await srv.change("budget.add", { budget: { name: "Docs", product: null, share: 52, covers: [] } satisfies NewBudget });
     await srv.change("lending.save", { budget: "docs", lends: false });
-    await srv.change("shares.save", { changes: [{ target: { kind: "budget", budget: "storefront" }, pool: null, share: 29 }] });
+    await srv.change("shares.save", { changes: [{ target: { kind: "budget", budget: "storefront" }, pool: null, share: 28 }] });
     const open = (await srv.person("overview", {})).division.budgets.find(({ id }) => id === "storefront")!.pools[0]!.own.loan!["open-now"];
-    assert.ok(open >= 1 && open < 2.5, `expected open loan room between 1% and 2.5%, got ${open}`);
+    assert.ok(open >= 1 && open < 3.5, `expected open loan room between 1% and 3.5%, got ${open}`);
 
     // Before claims exhaust the room, turn.check says a new thread can go.
     assert.equal((await srv.person("turn.check", { thread: { workspace: srv.box.id, thread: "borrower-last" }, project: "shop", "provider-instance": "claudeAgent", model: "claude-opus-5-6" })).blocked, null);
@@ -452,5 +452,50 @@ suite("overrides, as people and coding agents meet them", () => {
     assert.deepEqual(blocked100.blocked!.reasons.map(({ kind }) => kind), ["provider-limit"]);
     assert.equal(blocked100.blocked!.override, null);
     assert.equal((await broam.asked("override.grant", { "change-id": randomUUID(), thread: { workspace: broam.box.id, thread: "t1" }, "provider-instance": "claudeAgent", model: "claude-opus-5-6", amount: 3 })).refused!.code, "provider-limit");
+  }));
+
+  test("an override on two weekly pools keeps the first pool's recorded usage visible past reset, before and after settlement", serving(async (broam) => {
+    await broam.thread("t1", { model: { instance: "claudeAgent", model: "claude-fable-5-2" } });
+    const firstReset = MONDAY + 2 * DAY;
+    const secondReset = MONDAY + WEEK;
+    const readBoth = (mainUsed: number, fableUsed: number, at: number, mainReset = firstReset): void => {
+      broam.xolotl.reads.push({ at, provider: "claude", windows: [{ name: "7d", used: mainUsed, resetsAt: mainReset, length: WEEK }, { name: "7d-fable", used: fableUsed, resetsAt: secondReset, length: WEEK }] });
+    };
+    // Initial interval so both pools are read and t1's conversation is linked to t1.
+    broam.xolotl.log.push({ at: MONDAY + 60, client: "agents/build-box", session: sessionDigest("claude-code", "t1"), model: "claude-fable-5-2", price: 100 });
+    readBoth(20, 20, MONDAY + INTERVAL - MINUTE);
+    broam.clock.now = MONDAY + INTERVAL;
+    await until(async () => (await broam.broam.look(), (await broam.person("overview", {})).workspaces[0]!["without-thread"].length === 0));
+    await broam.change("budget.add", { budget: { name: "Storefront", product: null, share: 10, covers: [{ kind: "project", workspace: broam.box.id, project: "shop" }] } satisfies NewBudget });
+
+    const granted = await broam.change("override.grant", { thread: { workspace: broam.box.id, thread: "t1" }, "provider-instance": "claudeAgent", model: "claude-fable-5-2", amount: 5 });
+    assert.equal(granted.override.pools.length, 2);
+
+    // Spend on both pools in the next interval under the override.
+    broam.xolotl.log.push({ at: MONDAY + INTERVAL + 60, client: "agents/build-box", session: sessionDigest("claude-code", "t1"), model: "claude-fable-5-2", price: 20 });
+    readBoth(24, 24, MONDAY + 2 * INTERVAL - MINUTE);
+    broam.clock.now = MONDAY + 2 * INTERVAL;
+    await broam.broam.look();
+
+    const openOv = (await broam.person("overview", {})).overrides.find(({ id }) => id === granted.override.id)!;
+    assert.equal(openOv.state, "open");
+    const usedBeforeReset = openOv.pools.find(({ pool }) => pool.id === "claude/7d")!.used;
+    assert.ok(usedBeforeReset > 0, `expected positive used on claude/7d before reset, got ${usedBeforeReset}`);
+
+    // First pool passes its reset with no new reading yet (past reset, not settled); second pool is still open.
+    broam.clock.now = firstReset + MINUTE;
+    const pastResetOv = (await broam.person("overview", {})).overrides.find(({ id }) => id === granted.override.id)!;
+    assert.equal(pastResetOv.state, "open", "override stays open on the second pool");
+    assert.equal(pastResetOv.pools.find(({ pool }) => pool.id === "claude/7d")!.used, usedBeforeReset, "first pool keeps its recorded usage between reset and settlement");
+    const pastResetThread = await broam.person("thread", { thread: { workspace: broam.box.id, thread: "t1" } });
+    assert.equal(pastResetThread.overrides[0]!.pools.find(({ pool }) => pool.id === "claude/7d")!.used, usedBeforeReset);
+
+    // A new reading settles the first pool: its recorded usage still stays the same.
+    readBoth(1, 25, firstReset + INTERVAL - MINUTE, firstReset + WEEK);
+    broam.clock.now = firstReset + INTERVAL;
+    await broam.broam.look();
+    const settledOv = (await broam.person("overview", {})).overrides.find(({ id }) => id === granted.override.id)!;
+    assert.equal(settledOv.state, "open");
+    assert.equal(settledOv.pools.find(({ pool }) => pool.id === "claude/7d")!.used, usedBeforeReset, "first pool keeps its recorded usage after settlement");
   }));
 });

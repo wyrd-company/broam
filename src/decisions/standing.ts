@@ -1,4 +1,4 @@
-import { activeOverridesAfter, activeOverridesOf, type ActiveOverride } from "../allowances/overrides.ts";
+import { activeOverridesAfter, activeOverridesOf, type ActiveOverride, type PaidOf } from "../allowances/overrides.ts";
 import type { Budgets } from "../budgets/budgets.ts";
 import { byBudget, NOTHING_NOTED } from "../budgets/counting.ts";
 import { budgetFor, capOn, inOrder, reserveOn, type Division } from "../budgets/division.ts";
@@ -125,6 +125,7 @@ export interface Known {
   readonly expected: (pool: Pool) => Expected;
   readonly borrowers: ReadonlyMap<PoolId, Borrower>;
   readonly overrides?: readonly StoredOverride[];
+  readonly paidOf?: PaidOf;
   readonly corrections: Corrections;
 }
 
@@ -156,7 +157,8 @@ export function standingOf({ measured, history, going, borrowers, ...known }: Kn
   const held = going.held.map((one) => ({ ...one, label: history.present(one) }));
   const divided = measured.pools.map((pool) => dividedOf(pool, { ...known, isLimited, workOf, claims, held, limits: measured.pools.map(({ limit }) => limit) }));
 
-  const stand = { at, through, measured, isLimited, division, claims, overrides: activeOverridesOf(known.overrides ?? [], measured.pools), workOf };
+  const paidOf: PaidOf = known.paidOf ?? ((limit) => measured.pools.find((p) => p.limit.provider === limit.provider && p.limit.account === limit.account && p.limit.window === limit.window)?.noted.paid ?? []);
+  const stand = { at, through, measured, isLimited, division, claims, overrides: activeOverridesOf(known.overrides ?? [], measured.pools, paidOf), workOf };
   const before: Standing = { ...stand, borrowers, pools: new Map(divided.map(({ pool }) => [pool.id, { ...pool, lending: null }])) };
   /** What would go on if its budget could borrow. */
   const works = held.flatMap(({ workspace, thread, provider, model, label, goesOn }): WaitingWork[] => {
@@ -296,7 +298,7 @@ interface Parts {
   readonly pools: Pick<Pools, "latest">;
   readonly budgets: Budgets;
   readonly labels: Labels;
-  readonly store: Pick<Store, "borrowers" | "keepBorrower" | "overrides">;
+  readonly store: Pick<Store, "borrowers" | "keepBorrower" | "overrides" | "paidBack">;
   readonly whoseOf: () => WhoseOf;
   /** What is known now where turns are decided. */
   readonly going: () => Going;
@@ -367,7 +369,7 @@ export class Standings {
   /** Works it out from what is set at this moment, and keeps nothing. */
   work(): Standing {
     const { pools, budgets, labels, whoseOf, going, corrections, clock } = this.#parts;
-    const known = { measured: pools.latest, limitedSince: budgets.limitedSince(), division: budgets.now().division, history: labels.history(), whoseOf: whoseOf(), going: going(), borrowers: this.#borrowers, overrides: this.#parts.store.overrides(), corrections };
+    const known = { measured: pools.latest, limitedSince: budgets.limitedSince(), division: budgets.now().division, history: labels.history(), whoseOf: whoseOf(), going: going(), borrowers: this.#borrowers, overrides: this.#parts.store.overrides(), paidOf: (limit: Pick<Limit, "provider" | "account" | "window">) => this.#parts.store.paidBack(limit), corrections };
     return asTimePasses(standingOf({ ...known, expected: (pool) => this.#expectedOf(pool, known) }), clock());
   }
 

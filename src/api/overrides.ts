@@ -1,4 +1,4 @@
-import { belongsToPeriod, remainingOf } from "../allowances/overrides.ts";
+import { belongsToPeriod, overrideUsedOn, remainingOf, type PaidOf } from "../allowances/overrides.ts";
 import { budgetFor } from "../budgets/division.ts";
 import { NEARLY } from "../budgets/payments.ts";
 import { tenth } from "../budgets/tenths.ts";
@@ -29,8 +29,14 @@ export function providerForInstance(workspace: Front["workspaces"][number] | und
   return workspace?.drivers[instance] ?? DRIVERS[instance]?.provider ?? null;
 }
 
+/** Caches `paidBack` reads per pool for a single view pass. */
+const cachedPaidOf = (paidOf: PaidOf): PaidOf => {
+  const seen = new Map<string, ReturnType<PaidOf>>();
+  return (pool) => seen.getOrInsertComputed(`${pool.provider}\n${pool.account}\n${pool.window}`, () => paidOf(pool));
+};
+
 /** One override as the people interface shows it, with its present state and use on each pool. */
-export function overrideView(one: StoredOverride, standing: Standing, labels: Labels, threads: ReadonlyMap<string, KnownThread>): Override {
+export function overrideView(one: StoredOverride, standing: Standing, labels: Labels, threads: ReadonlyMap<string, KnownThread>, paidOf: PaidOf): Override {
   const presentPools = standing.measured.pools.filter((pool) => pool.state?.present != null);
   const entries = one.pools.map((pool) => {
     const measured = presentPools.find(
@@ -41,7 +47,7 @@ export function overrideView(one: StoredOverride, standing: Standing, labels: La
         belongsToPeriod(one, limit, { prevEnd, end: null, resetsAt: state!.present!.resetsAt }),
     );
     const isPresent = measured !== undefined;
-    const used = isPresent ? (measured.noted.overrideUsed.get(one.id) ?? 0) : (pool.settledUsed ?? 0);
+    const used = overrideUsedOn(one, pool, paidOf);
     const until = isPresent ? measured.state!.present!.resetsAt : pool.until;
     const limit: Limit = measured?.limit ?? { provider: pool.provider, account: pool.account, window: pool.window, length: WEEK };
     return { pool: poolRefOf(limit), used, until, isPresent, hasLeft: isPresent && remainingOf(one.amount, used) > NEARLY };
@@ -70,12 +76,13 @@ export function overrideView(one: StoredOverride, standing: Standing, labels: La
 }
 
 /** All overrides of the present periods, newest first, optionally filtered to one thread. */
-export function presentOverrides(overrides: readonly StoredOverride[], standing: Standing, labels: Labels, threads: readonly KnownThread[], only?: { readonly workspace: string; readonly thread: string }): Override[] {
+export function presentOverrides(overrides: readonly StoredOverride[], standing: Standing, labels: Labels, threads: readonly KnownThread[], paidOf: PaidOf, only?: { readonly workspace: string; readonly thread: string }): Override[] {
   const byKey = new Map(threads.map((one) => [`${one.workspace}\n${one.id}`, one]));
+  const paid = cachedPaidOf(paidOf);
   return overrides
     .filter((one) => only === undefined || (one.workspace === only.workspace && one.thread === only.thread))
     .toSorted((a, b) => b.at - a.at || b.number - a.number)
-    .map((one) => overrideView(one, standing, labels, byKey))
+    .map((one) => overrideView(one, standing, labels, byKey, paid))
     .filter(({ state }) => state !== "ended");
 }
 
@@ -247,7 +254,7 @@ export function threadView({ store, labels, standing, corrections, front, now }:
     running,
     blocked: decision.reasons.length === 0 ? null : blockedView(standing, decision, weekly, measuredByPool, workspace, thread, now),
     used,
-    overrides: presentOverrides(store.overrides(), standing, labels, store.threads(), { workspace, thread }),
+    overrides: presentOverrides(store.overrides(), standing, labels, store.threads(), (limit) => store.paidBack(limit), { workspace, thread }),
     moved: null,
     continued: null,
     release: null,

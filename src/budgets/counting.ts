@@ -56,8 +56,12 @@ export interface Counter {
   readonly count: (weeks: readonly OpenWeek[], through: Seconds) => void;
 }
 
-/** Marks what allowances paid of some charges, each of one interval. */
+/**
+ * Marks what all allowances paid of some raw charges, each of one interval. Takes every payment of those charges at
+ * once and refuses charges that already carry a `paid` part, so partial payment lists can never overwrite each other.
+ */
 export function withPaid<One extends Charge>(charges: readonly One[], paid: readonly PaidBack[]): readonly One[] {
+  if (charges.some((charge) => charge.paid !== undefined)) throw new Error("withPaid takes raw charges and all of their payments at once.");
   if (paid.length === 0) return charges;
   const keyOf = ({ interval, client, session, model }: Pick<Charge, "interval" | "client" | "session" | "model">): string => JSON.stringify([interval, client, session, model]);
   const parts = new Map<string, number>();
@@ -148,12 +152,14 @@ export class Counting {
 
     const earlierIntervals = new Set(before.map((one) => one.interval));
     const paid = this.#store.paidBack(limit).filter((one) => earlierIntervals.has(one.interval));
-    const charges = withPaid(period?.charges ?? [], paid);
+    const raw = period?.charges ?? [];
+    const charges = withPaid(raw, paid);
     // 1. Overrides pay first, in the order of what-pays-for-a-charge.
     const activeOverrides = weekOverrides.filter((one) => isOverrideActiveInInterval(one, interval));
     const overrideUsedBefore = sumsOf(paid.filter(({ kind, allowance }) => kind === "override" && allowance !== null).map(({ allowance, percent }) => [allowance!, percent]));
     const overridePaid = overridesIn(charges.filter((charge) => charge.interval === interval), activeOverrides, overrideUsedBefore, whoseOf, ancestorsOf, budgetOf);
-    const afterOverrides = withPaid(charges, overridePaid);
+    const paidAfterOverrides = overridePaid.length === 0 ? paid : [...paid, ...overridePaid];
+    const afterOverrides = overridePaid.length === 0 ? charges : withPaid(raw, paidAfterOverrides);
     let own = stand(afterOverrides);
     const last = before.at(-1);
     // 3. Returning lenders pay with whatever of the reserve overrides left.
@@ -161,7 +167,7 @@ export class Counting {
     const overrideNow = overridePaid.reduce((sum, { percent }) => sum + percent, 0);
     const backBefore = sumsOf(paid.filter(({ kind }) => kind === "returning").map((one) => [one.budget, one.percent]));
     const back = last === undefined ? [] : backIn(afterOverrides.filter((charge) => charge.interval === interval), { own, last, division, pool, budgetOf, parts: sumsOf(before.flatMap(({ lent }) => [...lent])), back: backBefore, drawnBefore, overrideNow });
-    if (back.length > 0) own = stand(withPaid(afterOverrides, back));
+    if (back.length > 0) own = stand(withPaid(raw, [...paidAfterOverrides, ...back]));
     const loans = totalOf(loansOf(own));
     const growth = loans - (last?.loans ?? 0);
     const one: Counted = { interval, start, from, used, loans, lent: growth > NEARLY ? inProportion(growth, new Map([...own].map(([id, { lends }]) => [id, lends]))) : new Map() };

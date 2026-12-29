@@ -444,6 +444,47 @@ suite("each interval of a week is counted once", () => {
     assert.deepEqual(byAllowance(ob), [{ interval: t0, percent: 1 }, { interval: t0 + INTERVAL, percent: 1 }], "withdrawn override still pays for intervals while active, and nothing after");
     assert.deepEqual(byAllowance(oc), [{ interval: t0, percent: 1 }, { interval: t0 + INTERVAL, percent: 0.5 }], "used-up override pays until exhausted, and nothing after");
   });
+
+  test("one charge paid by two overrides and a returning lender's allowance adds all payments when computing stored loans and lending parts", () => {
+    budget("a", 30);
+    budget("b", 60);
+    now = MONDAY + 100 * HOUR;
+    // b starts low so it is a lender; a borrows 4 from b (Unassigned has 0% share, so b lends all 4).
+    use(now, { a: 30, b: 10 });
+    count(now);
+    use((now += INTERVAL), { a: 34 });
+    count(now);
+    // b comes back up to 56 (4 left in its 60 share), putting the pool at 90% (down to its 10% reserve).
+    use((now += INTERVAL), { b: 56 });
+    count(now);
+    const before = store.counted(CLAUDE).at(-1)!;
+    close(before.loans, 4);
+    assert.deepEqual(parts(), { b: 4 });
+
+    // Grant two stacked overrides (1% + 2% = 3%) on thread "b", then b incurs a single 12% charge.
+    // The two overrides pay 3% first (leaving 7% of reserve and 9% remaining charge).
+    // b's returning lender allowance pays all 4% it lent (leaving 5% ordinary charge).
+    // b's ordinary use becomes 56 + 5 = 61 (1% over its 60% share), so loans grow from 4 to 5 — NOT 8 (which happens if the returning allowance overwrites the override payment).
+    const first = grant("b", 1, now);
+    const second = grant("b", 2, now + 1);
+    use((now += INTERVAL), { b: 68 });
+    count(now);
+    const noted = counting.noted(CLAUDE, period(now));
+    close(noted.overrideUsed.get(first)!, 1);
+    close(noted.overrideUsed.get(second)!, 2);
+    close(noted.back.get("b")!, 4);
+    close(noted.drawn, 7);
+    const after = store.counted(CLAUDE).at(-1)!;
+    close(after.loans, 5, 1e-6);
+    assert.deepEqual(parts(), { b: 4 });
+    const stand = stands(now);
+    close(slice(stand, "b").used, 68);
+    close(slice(stand, "b").ordinary, 61);
+    // withPaid refuses charges that already carry a paid part so partial lists can never overwrite each other.
+    const raw: Charge = { interval: now, workspace: "box", client: "box", session: "b", model: null, work: 12, percent: 12 };
+    const oncePaid = withPaid([raw], [{ interval: now, client: "box", session: "b", model: null, budget: "b", kind: "override", allowance: first, percent: 1 }]);
+    assert.throws(() => withPaid(oncePaid, [{ interval: now, client: "box", session: "b", model: null, budget: "b", kind: "returning", allowance: null, percent: 4 }]));
+  });
 });
 
 test("what was written down for the intervals of a week goes when the week is settled, and what came after it stays", () => {

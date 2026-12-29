@@ -6,7 +6,7 @@ import { MONDAY } from "../../tests/told.ts";
 import type { Charge } from "../pools/measure.ts";
 import { INTERVAL, WEEK, type Seconds } from "../pools/types.ts";
 import type { StoredOverride } from "../store/store.ts";
-import { belongsToPeriod, isOverrideActiveInInterval, overridesIn, remainingOf } from "./overrides.ts";
+import { belongsToPeriod, isOverrideActiveInInterval, overrideUsedOn, overridesIn, remainingOf } from "./overrides.ts";
 
 const PERSON = { issuer: "https://id.example.com", subject: "1", name: "Ana Lee" };
 const override = (number: number, rest: Partial<StoredOverride> = {}): StoredOverride => ({
@@ -44,6 +44,21 @@ suite("override rules", () => {
     assert.equal(isOverrideActiveInInterval(o, MONDAY + 3 * INTERVAL), true, "began before withdrawal");
     assert.equal(isOverrideActiveInInterval(o, MONDAY + 4 * INTERVAL), false, "began after withdrawal");
     assert.equal(isOverrideActiveInInterval(override(2, { at: MONDAY + 60, withdrawnAt: MONDAY + 60 }), MONDAY), false, "withdrawn in the same second as granted");
+  });
+
+  test("overrideUsedOn reads recorded payments across open, past-reset-unsettled, and settled weeks", () => {
+    const open = override(1);
+    const paid = [
+      { kind: "override" as const, allowance: "override-1", percent: 0.5 },
+      { kind: "override" as const, allowance: "override-1", percent: 0.3 },
+      { kind: "override" as const, allowance: "override-2", percent: 2 },
+      { kind: "returning" as const, allowance: null, percent: 1 },
+    ];
+    // Open or past-reset before settlement: settledUsed is null, so payments come from paid rows.
+    assert.ok(Math.abs(overrideUsedOn(open, open.pools[0]!, () => paid) - 0.8) < 1e-9);
+    // Settled: settledUsed is written and paid rows for the settled week are gone.
+    const settledPool = { ...open.pools[0]!, settledUsed: 0.8 };
+    assert.equal(overrideUsedOn(open, settledPool, () => []), 0.8);
   });
 
   test("remainingOf never goes below zero and is Infinity for no-limit", () => {
