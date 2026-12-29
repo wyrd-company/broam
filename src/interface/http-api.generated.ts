@@ -1060,7 +1060,11 @@ export interface Blocked {
 export interface AnotherProvider {
   readonly pool: PoolRef;
   readonly "provider-instance": ProviderInstance;
+  /** The name that T3 Code shows for the provider instance, or its ID when T3 Code gave none. */
+  readonly "provider-name": string;
   readonly model: ModelName;
+  /** The name that T3 Code shows for the model, or its ID when T3 Code gave none. */
+  readonly "model-name": string;
   /** What the budget has left there. */
   readonly left: Percent;
 }
