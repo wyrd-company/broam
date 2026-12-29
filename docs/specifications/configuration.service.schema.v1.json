@@ -114,15 +114,15 @@
       }
     },
     "listen-address": {
-      "description": "The IP address and port Broam listens on. The container image sets it to `0.0.0.0:8420`.",
+      "description": "The IP address and port Broam listens on.",
       "type": "string",
       "pattern": "^([0-9]{1,3}(\\.[0-9]{1,3}){3}|\\[[0-9A-Fa-f:.]+\\]):[0-9]{1,5}$",
-      "default": "127.0.0.1:8420"
+      "default": "0.0.0.0:8420"
     },
     "state-dir": {
-      "description": "The folder that holds Broam's one database file. The container image sets it to `/data`.",
+      "description": "The folder that holds Broam's database files.",
       "$ref": "#/$defs/Path",
-      "default": "/var/lib/broam"
+      "default": "/data"
     },
     "ca-file": {
       "description": "A PEM file of certificate authorities to trust besides the system's, for Xolotl, Kiroshi, NATS, OpenBao and the T3 Code servers.",

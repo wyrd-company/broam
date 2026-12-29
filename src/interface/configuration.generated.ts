@@ -30,9 +30,9 @@ export interface ServiceConfiguration {
     /** The models that draw on it. `*` matches any text. */
     readonly models: readonly string[];
   })[];
-  /** The IP address and port Broam listens on. The container image sets it to `0.0.0.0:8420`. */
+  /** The IP address and port Broam listens on. */
   readonly "listen-address"?: string;
-  /** The folder that holds Broam's one database file. The container image sets it to `/data`. */
+  /** The folder that holds Broam's database files. */
   readonly "state-dir"?: Path;
   /** A PEM file of certificate authorities to trust besides the system's, for Xolotl, Kiroshi, NATS, OpenBao and the T3 Code servers. */
   readonly "ca-file"?: Path;

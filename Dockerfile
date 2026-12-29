@@ -32,12 +32,9 @@ COPY --from=deps /app/package.json ./package.json
 COPY --from=deps /app/node_modules ./node_modules
 COPY src ./src
 COPY docs/specifications ./docs/specifications
-COPY scripts/healthcheck.mjs ./healthcheck.mjs
+COPY scripts/healthcheck.mjs ./scripts/healthcheck.mjs
 COPY LICENSE ./LICENSE
 RUN find /app/src -name '*.test.ts' -delete
-
-ENV BROAM_LISTEN_ADDRESS=0.0.0.0:8420 \
-    BROAM_STATE_DIR=/data
 
 VOLUME ["/data"]
 EXPOSE 8420
@@ -45,8 +42,11 @@ EXPOSE 8420
 USER 10001:10001
 WORKDIR /data
 
+# The health check resolves listen-address from /etc/broam/config.yml (or BROAM_CONFIG) and
+# BROAM_* environment variables, matching broam serve. Command-line flags passed to the
+# container are not seen by the health check; configure the container via file or environment.
 HEALTHCHECK --interval=15s --timeout=5s --start-period=10s --retries=3 \
-  CMD ["node", "/app/healthcheck.mjs"]
+  CMD ["node", "/app/scripts/healthcheck.mjs"]
 
 ENTRYPOINT ["node", "/app/src/main.ts"]
 CMD ["serve"]

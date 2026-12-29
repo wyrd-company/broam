@@ -25,8 +25,8 @@ pools:
     window: 7d-fable
     models: ["claude-fable-*"]
 
-listen-address: 0.0.0.0:8420  # the container image sets this
-state-dir: /data  # and this
+listen-address: 0.0.0.0:8420  # default
+state-dir: /data  # default
 ca-file: /etc/broam/private-ca.pem  # for addresses with a certificate of your own
 
 # Only when a secret above is read from OpenBao.

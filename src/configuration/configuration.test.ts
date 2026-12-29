@@ -36,7 +36,7 @@ const problems = (from: Given): readonly string[] => {
 suite("the configuration of the service", () => {
   test("is taken with nothing but what Broam needs, and the rest has its defaults", () => {
     const { value, originOf } = loadService(withFile(MINIMAL));
-    assert.deepEqual(value, { xolotl: { url: "https://xolotl.example.com", key: { file: join(folder, "xolotl-key") } }, kiroshi: { url: "https://kiroshi.example.com" }, pools: [], "listen-address": "127.0.0.1:8420", "state-dir": "/var/lib/broam" });
+    assert.deepEqual(value, { xolotl: { url: "https://xolotl.example.com", key: { file: join(folder, "xolotl-key") } }, kiroshi: { url: "https://kiroshi.example.com" }, pools: [], "listen-address": "0.0.0.0:8420", "state-dir": "/data" });
     assert.deepEqual(originOf(["xolotl", "key"]), { name: join(folder, "config.yml"), folder });
   });
 
