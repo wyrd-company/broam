@@ -1554,6 +1554,7 @@ suite("automated work asks before it starts (/v1/starts)", () => {
       // 3. Jump 5 weeks + 1 hour past the starts: workflow disappears from overview, forget deletes start rows, and restart does not resurrect workflow!
       const after5w = MONDAY + 2 * DAY + 5 * WEEK + HOUR;
       srv.clock.now = after5w;
+      srv.xolotl.availableFrom = after5w - HOUR;
       srv.xolotl.reads.push({ at: after5w - 60, provider: "claude", windows: [{ name: "7d", used: 0, resetsAt: after5w + WEEK, length: WEEK }] });
       srv.xolotl.reads.push({ at: after5w - 60, provider: "codex", windows: [{ name: "7d", used: 0, resetsAt: after5w + WEEK, length: WEEK }] });
       assert.equal((await srv.person("overview", {})).workflows.some((w) => w.workflow === "nightly-5w"), false, "workflow older than 5 weeks disappears from overview even before next pass");
@@ -1969,6 +1970,7 @@ suite("automated work asks before it starts (/v1/starts)", () => {
       // 2. Advance 5 weeks + 1 hour, run routine cleanup, restart: seen delegate MUST survive and still return thread-id!
       const after5w = MONDAY + 2 * DAY + 5 * WEEK + HOUR;
       srv.clock.now = after5w;
+      srv.xolotl.availableFrom = after5w - HOUR;
       srv.xolotl.reads.push({ at: after5w - 60, provider: "claude", windows: [{ name: "7d", used: 0, resetsAt: after5w + WEEK, length: WEEK }] });
       srv.xolotl.reads.push({ at: after5w - 60, provider: "codex", windows: [{ name: "7d", used: 0, resetsAt: after5w + WEEK, length: WEEK }] });
       await srv.broam.look();

@@ -53,7 +53,7 @@ const readStart = (srv: Serving, id: StartId): Promise<StartAnswer> =>
 const deleteStart = (srv: Serving, id: StartId): Promise<void> =>
   srv.automation<void>("DELETE", "/v1/starts/{start}", undefined, { start: id }, 204);
 
-suite("random play of starts with loans, reservations, people's turns, restarts, lost answers, and removals", { concurrency: 4 }, () => {
+suite("random play of starts with loans, reservations, people's turns, restarts, lost answers, and removals", () => {
   for (let seed = FIRST; seed < FIRST + SEQUENCES; seed++) {
     test(`manual-clock room, lending, and reservation oracle (sequence ${seed})`, () => playManual(randomOf(seed * 31 + 7)));
   }
@@ -88,7 +88,7 @@ interface ManualStart {
 
 async function playManual(random: Random): Promise<void> {
   const one = <Value>(...items: readonly Value[]): Value => items[Math.floor(random() * items.length)]!;
-  const startAt = MONDAY + 2 * DAY + 12 * HOUR;
+  const startAt = MONDAY + 5 * DAY + 12 * HOUR;
   let resetsAt = MONDAY + WEEK;
   const srv = await Serving.start(false, (s) => {
     s.clock.now = startAt;
@@ -569,6 +569,7 @@ async function playManual(random: Random): Promise<void> {
     usedByProvider.claude = 0;
     usedByProvider.codex = 0;
     srv.clock.now = afterCleanupAt;
+    srv.xolotl.availableFrom = afterCleanupAt - HOUR;
     for (const provider of ["claude", "codex"] as const) {
       srv.xolotl.reads.push({ at: afterCleanupAt - 60, provider, windows: [{ name: "7d", used: 0, resetsAt, length: WEEK }] });
     }
