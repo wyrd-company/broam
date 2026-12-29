@@ -1,0 +1,45 @@
+# yaml-language-server: $schema=https://wyrd.foo/schemas/docs/v1.json
+schemaVersion: 1
+assets:
+  - definitions/configuration.service.schema.v1.json
+  - definitions/configuration.hook.schema.v1.json
+  - examples/compose.yml
+  - examples/config-minimal.yml
+  - examples/config.yml
+  - examples/hook.yml
+products:
+  broam:
+    name: Broam
+    version: 0.1.0
+    docs-version: 0.1.0
+    tagline: Divide each AI provider's weekly limit between your products, epics and types of work.
+    blurb: A self-hosted usage budget service for T3 Code workspaces that measures subscription usage through Xolotl, enforces shares and limits with a lightweight workspace hook, and puts budget controls inside T3 Code through a Kiroshi plugin.
+    status: preview
+    category: Agent Infrastructure
+    highlights:
+      - See each provider's weekly usage, reset date, and forecast on one Budget page in T3 Code.
+      - Divide each provider's week across products, epics, and a shared reserve, and cap types of work.
+      - Hold threads at a closed gate before a turn begins and let them continue when the gate reopens or a person grants an override.
+      - Join a T3 Code workspace with one setup command that configures Claude Code, Codex, and Antigravity hooks without disturbing existing hooks.
+    kinds:
+      - kind: app
+        install:
+          - method: docker
+            default: true
+            command: docker pull ghcr.io/wyrd-company/broam:0.1.0
+          - method: npm
+            os:
+              - macos
+              - linux
+            command: npx @wyrd-company/broam-hook setup https://broam.example.com
+    nav:
+      - section: Users
+        groups:
+          - group: Tutorials
+            pages:
+              - setup
+      - section: References
+        groups:
+          - group: Reference
+            pages:
+              - configuration

@@ -1,0 +1,175 @@
+// Validates docs/user/ against the user documentation standard and wyrd.foo publishing contract:
+// - docs/user/docs.yml structure, nav pages, and used-assets coverage
+// - every relative link and heading fragment in docs/user/*.md resolves cleanly
+// - no published page links into design folders (docs/specifications, docs/technical-designs, etc.)
+// - docs/user/examples/compose.yml is valid YAML matching Broam's container contract
+import assert from "node:assert/strict";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { dirname, join, normalize, relative, resolve } from "node:path";
+import { parse } from "yaml";
+
+import { ROOT } from "./specifications.mjs";
+
+const DOCS_DIR = join(ROOT, "docs", "user");
+const FORBIDDEN_DESIGN_SEGMENTS = [
+  "docs/specifications/",
+  "docs/technical-designs/",
+  "docs/concepts/",
+  "docs/decisions/",
+  "docs/terms/",
+  "../specifications/",
+  "../technical-designs/",
+  "../concepts/",
+  "../decisions/",
+  "../terms/",
+];
+
+/** GitHub-style heading slug matching Markdown link fragments. */
+function headingSlug(text) {
+  return text
+    .toLowerCase()
+    .replace(/`([^`]+)`/gu, "$1")
+    .replace(/[^\p{L}\p{N}\s-]/gu, "")
+    .trim()
+    .replace(/\s+/gu, "-");
+}
+
+/** Extract front matter YAML and body from a Markdown file. */
+function splitFrontMatter(content, file) {
+  const match = /^---\n([\s\S]*?)\n---\n([\s\S]*)$/u.exec(content);
+  assert.ok(match !== null, `${file} is missing YAML front matter.`);
+  return { meta: parse(match[1]), body: match[2] };
+}
+
+/** Strip fenced code blocks so we only scan prose headings and links. */
+function withoutCodeFences(markdown) {
+  return markdown.replace(/^(`{3,}|~{3,})[^\n]*\n[\s\S]*?^\1[ \t]*$/gmu, "");
+}
+
+/** Collect all heading slugs and verify one H1 and no skipped heading levels. */
+function headingsOf(body, file) {
+  const prose = withoutCodeFences(body);
+  const slugs = new Set();
+  const counts = new Map();
+  let h1Count = 0;
+  let prevLevel = 0;
+  for (const line of prose.split("\n")) {
+    const match = /^(#{1,6})\s+(.+?)\s*$/u.exec(line);
+    if (match === null) continue;
+    const level = match[1].length;
+    if (level === 1) h1Count += 1;
+    if (prevLevel > 0 && level > prevLevel + 1) {
+      assert.fail(`${file}: heading "${match[2]}" skips from H${prevLevel} to H${level}.`);
+    }
+    prevLevel = level;
+    const base = headingSlug(match[2]);
+    const n = counts.get(base) ?? 0;
+    counts.set(base, n + 1);
+    slugs.add(n === 0 ? base : `${base}-${n}`);
+  }
+  assert.equal(h1Count, 1, `${file}: expected exactly 1 H1 heading, found ${h1Count}.`);
+  return slugs;
+}
+
+/** Extract all Markdown links `[label](target)` outside code fences. */
+function linksOf(body) {
+  const prose = withoutCodeFences(body);
+  const found = [];
+  for (const match of prose.matchAll(/!?\[[^\]]*\]\(([^)\s]+)(?:\s+"[^"]*")?\)/gu)) {
+    found.push(match[1]);
+  }
+  return found;
+}
+
+export function checkUserDocs() {
+  const docsYmlPath = join(DOCS_DIR, "docs.yml");
+  assert.ok(existsSync(docsYmlPath), "docs/user/docs.yml is missing.");
+  const docsYml = parse(readFileSync(docsYmlPath, "utf8"));
+  assert.equal(docsYml.schemaVersion, 1, "docs/user/docs.yml schemaVersion must be 1.");
+  assert.ok(docsYml.products?.broam, "docs/user/docs.yml must define products.broam.");
+
+  const product = docsYml.products.broam;
+  const navSlugs = [];
+  for (const section of product.nav ?? []) {
+    for (const group of section.groups ?? []) {
+      for (const page of group.pages ?? []) navSlugs.push(page);
+    }
+  }
+  assert.ok(navSlugs.length >= 2, "products.broam.nav must list at least setup and configuration pages.");
+  assert.equal(new Set(navSlugs).size, navSlugs.length, "products.broam.nav contains duplicate page slugs.");
+
+  const actualPages = readdirSync(DOCS_DIR)
+    .filter((name) => name.endsWith(".md"))
+    .map((name) => name.slice(0, -3))
+    .sort();
+  assert.deepEqual([...navSlugs].sort(), actualPages, "docs/user/*.md pages must match products.broam.nav slugs.");
+
+  const pageHeadings = new Map();
+  const pageLinks = new Map();
+
+  for (const slug of actualPages) {
+    const filePath = join(DOCS_DIR, `${slug}.md`);
+    const content = readFileSync(filePath, "utf8");
+    const { meta, body } = splitFrontMatter(content, `docs/user/${slug}.md`);
+    assert.equal(meta.product, "broam", `docs/user/${slug}.md front matter must set product: broam.`);
+    assert.ok(typeof meta.title === "string" && meta.title.trim().length > 0, `docs/user/${slug}.md front matter must have a title.`);
+    pageHeadings.set(filePath, headingsOf(body, `docs/user/${slug}.md`));
+    pageLinks.set(filePath, linksOf(body));
+  }
+
+  const linkedAssets = new Set();
+
+  for (const [filePath, links] of pageLinks.entries()) {
+    const relPage = relative(ROOT, filePath);
+    for (const target of links) {
+      for (const forbidden of FORBIDDEN_DESIGN_SEGMENTS) {
+        assert.ok(!target.includes(forbidden), `${relPage} links into a design folder: ${target}`);
+      }
+      if (/^(https?:|mailto:|#)/u.test(target)) {
+        if (target.startsWith("#")) {
+          const frag = target.slice(1);
+          assert.ok(pageHeadings.get(filePath).has(frag), `${relPage}: broken local fragment #${frag}`);
+        }
+        continue;
+      }
+      const [rawPath, frag] = target.split("#");
+      const resolved = resolve(dirname(filePath), rawPath);
+      assert.ok(existsSync(resolved), `${relPage}: broken link target ${target}`);
+      const relToDocs = normalize(relative(DOCS_DIR, resolved)).replaceAll("\\", "/");
+      assert.ok(!relToDocs.startsWith(".."), `${relPage}: relative link escapes docs/user/: ${target}`);
+      if (frag !== undefined) {
+        const headings = pageHeadings.get(resolved);
+        assert.ok(headings !== undefined, `${relPage}: fragment link points to non-Markdown file ${target}`);
+        assert.ok(headings.has(frag), `${relPage}: broken fragment ${target}`);
+      }
+      if (!relToDocs.endsWith(".md")) linkedAssets.add(relToDocs);
+    }
+  }
+
+  // Verify every listed asset exists, is not a Markdown page, and is linked by a page (wyrd.foo used-assets rule).
+  const assets = docsYml.assets ?? [];
+  assert.ok(Array.isArray(assets) && assets.length > 0, "docs/user/docs.yml must list published assets.");
+  assert.equal(new Set(assets).size, assets.length, "docs/user/docs.yml contains duplicate assets.");
+  for (const asset of assets) {
+    assert.ok(!asset.endsWith(".md"), `docs/user/docs.yml lists Markdown page in assets: ${asset}`);
+    assert.ok(existsSync(join(DOCS_DIR, asset)), `docs/user/docs.yml lists missing asset: ${asset}`);
+    assert.ok(linkedAssets.has(asset), `docs/user/docs.yml asset "${asset}" is not linked from any docs/user/*.md page.`);
+  }
+  for (const used of linkedAssets) {
+    assert.ok(assets.includes(used), `docs/user/docs.yml is missing linked asset "${used}".`);
+  }
+
+  // Verify docs/user/examples/compose.yml is valid Compose YAML matching Broam's container contract.
+  const composePath = join(DOCS_DIR, "examples", "compose.yml");
+  assert.ok(existsSync(composePath), "docs/user/examples/compose.yml is missing.");
+  const compose = parse(readFileSync(composePath, "utf8"));
+  assert.ok(compose?.services?.broam, "compose.yml must define services.broam.");
+  assert.match(String(compose.services.broam.image ?? ""), /^ghcr\.io\/wyrd-company\/broam:/u, "compose.yml must use ghcr.io/wyrd-company/broam.");
+  assert.ok(compose.secrets?.["xolotl-key"], "compose.yml must declare secrets.xolotl-key.");
+  assert.ok(Array.isArray(compose.services.broam.volumes) && compose.services.broam.volumes.some((v) => String(v).includes(":/data")), "compose.yml must mount /data.");
+}
+
+if (import.meta.main) {
+  checkUserDocs();
+  console.log("User documentation checks passed.");
+}

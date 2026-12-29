@@ -20,11 +20,12 @@ tasks:
       - pnpm install --frozen-lockfile
 
   generate:
-    desc: Write the types of the interfaces and the configuration from docs/specifications/
+    desc: Write the types and user documentation generated from docs/specifications/
     deps:
       - install
     cmds:
       - node scripts/generate-types.mjs
+      - node scripts/generate-docs.mjs
 
   test:
     desc: Run the full test suite
@@ -32,6 +33,8 @@ tasks:
       - install
     cmds:
       - node scripts/generate-types.mjs --check
+      - node scripts/generate-docs.mjs --check
+      - node scripts/check-docs.mjs
       - pnpm exec tsc
       - node --test scripts/ src/ tests/
 
