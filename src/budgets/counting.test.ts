@@ -416,6 +416,34 @@ suite("each interval of a week is counted once", () => {
     close(counting.noted(CLAUDE, period(now)).overrideUsed.get(second)!, 2);
     assert.equal(stands(now).overrides.length, 0);
   });
+
+  test("a pass that catches up late counts each interval by the overrides known by its end: later grants do not back-pay, and withdrawn or used-up ones still pay while active", () => {
+    budget("a", 20);
+    budget("b", 20);
+    budget("c", 20);
+    now = MONDAY + 26 * HOUR;
+    use(now, { a: 20, b: 20, c: 20 });
+    count(now);
+    const t0 = now;
+    // b and c have overrides active before 14:00; b is withdrawn at 14:07, c runs out in 14:05..14:10.
+    // a is granted only at 14:07, so it must not pay for 14:00..14:05 when counted late at 14:20.
+    const ob = grant("b", 5, t0 - 10 * MINUTE);
+    const oc = grant("c", 1.5, t0 - 10 * MINUTE);
+    const oa = grant("a", 3, t0 + 7 * MINUTE);
+    store.withdrawOverride(ob, t0 + 7 * MINUTE);
+    for (let step = 0; step < 4; step++) {
+      const iv = t0 + step * INTERVAL;
+      if (step < 3) used.push({ interval: iv, owner: "a", percent: 1 }, { interval: iv, owner: "c", percent: 1 });
+      used.push({ interval: iv, owner: "b", percent: 1 });
+    }
+    // Catch up all four intervals at once at 14:20.
+    count(t0 + 4 * INTERVAL);
+    const byAllowance = (id: string): { interval: Seconds; percent: number }[] =>
+      store.paidBack(CLAUDE).filter((row) => row.kind === "override" && row.allowance === id).map(({ interval, percent }) => ({ interval, percent }));
+    assert.deepEqual(byAllowance(oa), [{ interval: t0 + INTERVAL, percent: 1 }, { interval: t0 + 2 * INTERVAL, percent: 1 }], "grant at 14:07 does not pay for 14:00..14:05");
+    assert.deepEqual(byAllowance(ob), [{ interval: t0, percent: 1 }, { interval: t0 + INTERVAL, percent: 1 }], "withdrawn override still pays for intervals while active, and nothing after");
+    assert.deepEqual(byAllowance(oc), [{ interval: t0, percent: 1 }, { interval: t0 + INTERVAL, percent: 0.5 }], "used-up override pays until exhausted, and nothing after");
+  });
 });
 
 test("what was written down for the intervals of a week goes when the week is settled, and what came after it stays", () => {
