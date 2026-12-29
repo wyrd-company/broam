@@ -1805,7 +1805,7 @@ suite("automated work asks before it starts (/v1/starts)", () => {
       await srv.halt();
       const ts = new TurnStore(srv.dataDir());
       try {
-        return { start: ts.start(startId), span: ts.runSpan(srv.box.id, threadId, runId) };
+        return { start: ts.start(startId), span: ts.runSpansOfThread(srv.box.id, threadId).find(({ run }) => run === runId) ?? null };
       } finally {
         ts.close();
       }
@@ -1899,7 +1899,7 @@ suite("automated work asks before it starts (/v1/starts)", () => {
       const s2Admitted = (await readStart(srv, s2.start)) as AdmittedStart;
       assert.equal(s2Admitted.status, "admitted", "Start 2 is admitted once run-s1 directly completes and its interval is counted");
 
-      // 8) Start 2 begins run-s2 on its thread; a strictly later begun run (run-s3) without an intermediate run-s2 completion event ALSO proves run-s2 ended!
+      // 8) Start 2 begins run-s2 on its thread; when the shell list jumps straight to run-s3 without an intermediate run-s2 completion event, Broam inspects thread detail and ends run-s2 by its own completed state!
       const s3 = (await askStart(srv, { "request-id": "delayed-s3", owner: "alpha", "work-type": "building", models: [CLAUDE_MODEL] })) as WaitingStart;
       assert.equal(s3.status, "waiting");
       const tS2 = srv.clock.now * 1000;
@@ -1913,7 +1913,13 @@ suite("automated work asks before it starts (/v1/starts)", () => {
       await srv.automation("POST", "/v1/turns", { "coding-agent": "claude-code", conversation: "conv-s2", thread: s2Admitted["thread-id"], model: "claude-opus-5-6", "waits-for": 2000 });
       srv.clock.now += 15;
       const tS3 = srv.clock.now * 1000;
-      // Jump straight to a later begun run-s3 on the same thread!
+      let readS2 = false;
+      const prevOnRead = srv.box.onRead;
+      srv.box.onRead = (id) => {
+        if (id === s2Admitted["thread-id"]) readS2 = true;
+        return prevOnRead(id);
+      };
+      // Jump straight to run-s3 active while run-s2 is completed in thread detail!
       srv.box.setThread({
         id: s2Admitted["thread-id"],
         project: "shop",
@@ -1924,9 +1930,11 @@ suite("automated work asks before it starts (/v1/starts)", () => {
         ],
         conversations: [{ driver: "claudeAgent", id: "conv-s2" }],
       });
-      await sleep(40);
+      await until(() => readS2);
+      srv.box.onRead = prevOnRead;
+      await sleep(30);
       await workOn(srv, "claude", srv.clock.now, srv.clock.now + INTERVAL, [], 20);
-      assert.equal((await readStart(srv, s3.start)).status, "admitted", "a strictly later begun run on the same thread proves run-s2 ended and frees room after its interval");
+      assert.equal((await readStart(srv, s3.start)).status, "admitted", "when shell list skips straight to run-s3, thread detail read ends run-s2 by its own final state and frees room after its interval");
     } finally {
       await srv.stop();
     }

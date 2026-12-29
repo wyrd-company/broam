@@ -29,7 +29,7 @@ import { providerName, type Corrections } from "../pools/limits.ts";
 import { intervalAt, MINUTE, WEEK, type Seconds } from "../pools/types.ts";
 import { DRIVERS, providerOf } from "../sources/sessions.ts";
 import type { Place, Store, Thread } from "../store/store.ts";
-import { hasSeenEndEvidence, recordRunsFromRead, type TurnStore } from "../store/turn-store.ts";
+import { recordRunsFromRead, type TurnStore } from "../store/turn-store.ts";
 import type { Model, RunRead, RunSpan, ThreadRead, ThreadSeen } from "../turns/types.ts";
 import type { Launch, LaunchLookup, StartRefusal, StoredStart } from "./types.ts";
 
@@ -210,7 +210,6 @@ export class Starts {
   readonly #labelling = new Set<StartId>();
   readonly #inspecting = new Set<string>();
   readonly #inspectAgain = new Set<string>();
-  readonly #archived = new Map<string, Set<string>>();
   readonly #stop = new AbortController();
   readonly #work = new Set<Promise<unknown>>();
 
@@ -584,7 +583,6 @@ export class Starts {
       ...this.#parts.store.waitingStarts().filter((one) => one.workspace === workspace),
       ...this.#parts.store.reservedStarts().filter((one) => one.workspace === workspace),
     ].map(({ id }) => id);
-    this.#archived.delete(workspace);
     this.#parts.store.endWorkspaceStarts(workspace, this.#parts.now());
     for (const id of affected) this.#wake(id);
     if (affected.length > 0) this.review();
@@ -621,13 +619,13 @@ export class Starts {
    * Broam's own clock, starts background thread labeling if needed, and returns live reserved pools plus any pending
    * start label.
    */
-  matchRun(workspace: string, thread: Pick<Thread, "id" | "parent">, run: Pick<RunRead, "id" | "began" | "message">): TurnStartContext | null {
+  matchRun(workspace: string, thread: Pick<Thread, "id" | "parent">, run: Pick<RunRead, "id" | "message">): TurnStartContext | null {
     const { store } = this.#parts;
     let labelStart: StoredStart | null = null;
     let result: TurnStartContext | null = null;
     store.transaction(() => {
       const now = this.#parts.now();
-      store.recordRunBegan(workspace, thread.id, run.id, now, run.began);
+      store.recordRunBegan(workspace, thread.id, run.id, now);
       let matched: StoredStart | null = null;
       const byMsg = store.startByMessage(workspace, run.message);
       if (
@@ -707,45 +705,63 @@ export class Starts {
     return true;
   }
 
+  #observeStartRun(
+    start: StoredStart,
+    threadId: string,
+    run: { readonly id: string; readonly isOver: boolean; readonly message?: string | null },
+    now: Seconds,
+    toLabel: { readonly start: StoredStart; readonly threadId: string }[],
+  ): void {
+    const { store } = this.#parts;
+    store.markStartBegun(start.id, threadId, run.id, now, run.message || null, isExpiredBeforeBegin(start, now));
+    store.recordRunBegan(start.workspace, threadId, run.id, now);
+    if (run.isOver) {
+      store.markStartRunEnded(start.id, now);
+      store.recordRunEnded(start.workspace, threadId, run.id, now);
+    }
+    if (this.#needsPendingLabel(start, threadId, now)) toLabel.push({ start, threadId });
+  }
+
   /** Tracks start runs from T3 Code's shell updates: observes runs that began without a hook and records run ends only with evidence about each run, strictly on Broam's own clock. */
   heard(workspace: string, seen: readonly ThreadSeen[], isWhole = false, gone: readonly string[] = []): void {
     const { store } = this.#parts;
     const toLabel: { readonly start: StoredStart; readonly threadId: string }[] = [];
     const toInspect = new Set<string>();
-    const archived = this.#archived.getOrInsertComputed(workspace, () => new Set());
 
     store.transaction(() => {
       const now = this.#parts.now();
 
       for (const one of seen) {
-        if (one.isGone && one.isDeleted !== true) archived.add(one.id);
-        else archived.delete(one.id);
+        if (one.isDeleted === true) {
+          store.endThreadRuns(workspace, one.id, now);
+          store.markDelegatedChildGone(workspace, one.id);
+          continue;
+        }
 
         for (const start of store.unendedStartsForThread(workspace, one.id)) {
           if (start.runId === null) continue;
-          if (hasSeenEndEvidence(store, workspace, one.id, start.runId, one)) {
+          if (one.latest?.id === start.runId && one.latest.isOver) {
             store.markStartRunEnded(start.id, now);
-            store.recordRunEnded(workspace, one.id, start.runId, now, "none");
-          } else if (one.isGone || (one.active !== null && one.active !== start.runId && (one.latest === null || one.latest.id !== one.active))) {
+            store.recordRunEnded(workspace, one.id, start.runId, now);
+          } else if (one.active !== start.runId) {
             toInspect.add(one.id);
           }
         }
-        if (one.isDeleted === true) store.markDelegatedChildGone(workspace, one.id);
-        if (one.isGone) continue;
+        for (const runId of store.unendedRunSpansOfThread(workspace, one.id)) {
+          if (one.latest?.id === runId && one.latest.isOver) {
+            store.recordRunEnded(workspace, one.id, runId, now);
+          } else if (one.active !== runId) {
+            toInspect.add(one.id);
+          }
+        }
 
-        if (one.parent !== null && one.latest !== null && (one.latest.hasBegun || one.latest.isOver)) {
+        if (one.parent !== null) {
           const reqId = delegatedRequestIdOf(one.id);
           if (reqId !== null) {
             const start = store.startByRequest(workspace, reqId);
             if (start !== null && start.delegated && start.forThread === one.parent && start.status === "admitted" && start.runId === null) {
-              const expired = isExpiredBeforeBegin(start, now);
-              store.markStartBegun(start.id, one.id, one.latest.id, now, null, expired);
-              store.recordRunBegan(workspace, one.id, one.latest.id, now, one.latest.began);
-              if (one.latest.isOver) {
-                store.markStartRunEnded(start.id, now);
-                store.recordRunEnded(workspace, one.id, one.latest.id, now, "instant", one.latest.began);
-              }
-              if (this.#needsPendingLabel(start, one.id, now)) toLabel.push({ start, threadId: one.id });
+              if (one.latest !== null && one.latest.hasBegun) this.#observeStartRun(start, one.id, one.latest, now, toLabel);
+              else if (one.active !== null) toInspect.add(one.id);
             }
           }
         }
@@ -756,7 +772,6 @@ export class Starts {
       }
 
       for (const id of gone) {
-        archived.delete(id);
         if (
           store.unendedStartsForThread(workspace, id).length > 0 ||
           store.unendedRunSpansOfThread(workspace, id).length > 0 ||
@@ -775,7 +790,7 @@ export class Starts {
           if (!present.has(span.thread)) toInspect.add(span.thread);
         }
         for (const start of store.seenDelegatedStartsOfWorkspace(workspace)) {
-          if (start.threadId !== null && !present.has(start.threadId) && !archived.has(start.threadId)) toInspect.add(start.threadId);
+          if (start.threadId !== null && !present.has(start.threadId)) toInspect.add(start.threadId);
         }
       }
     });
@@ -798,32 +813,28 @@ export class Starts {
           if (server === undefined) return;
           const found = await server.read(threadId, AbortSignal.any([this.#stop.signal, AbortSignal.timeout(PATIENCE)]));
           const toLabel: { readonly start: StoredStart; readonly threadId: string }[] = [];
-          const archived = this.#archived.getOrInsertComputed(workspace, () => new Set());
           this.#parts.store.transaction(() => {
             const now = this.#parts.now();
             if (found === null) {
-              archived.delete(threadId);
-              for (const start of this.#parts.store.unendedStartsForThread(workspace, threadId)) {
-                this.#parts.store.markStartRunEnded(start.id, now);
-              }
-              this.#parts.store.endThreadRunsOnGone(workspace, threadId, now);
+              this.#parts.store.endThreadRuns(workspace, threadId, now);
               this.#parts.store.markDelegatedChildGone(workspace, threadId);
               return;
             }
-            if (found.isGone && found.isDeleted !== true) archived.add(threadId);
-            else archived.delete(threadId);
             for (const start of this.#parts.store.unbegunStartsForThread(workspace, threadId)) {
               if (start.delegated || start.owner === "" || start.messageId === null) continue;
-              const run = found.runs.find((one) => one.message === start.messageId && (one.hasBegun || one.isOver));
-              if (run === undefined) continue;
-              const expired = isExpiredBeforeBegin(start, now);
-              this.#parts.store.markStartBegun(start.id, threadId, run.id, now, run.message, expired);
-              this.#parts.store.recordRunBegan(workspace, threadId, run.id, now, run.began);
-              if (run.isOver) {
-                this.#parts.store.markStartRunEnded(start.id, now);
-                this.#parts.store.recordRunEnded(workspace, threadId, run.id, now, "prior", run.began);
+              const run = found.runs.find((one) => one.message === start.messageId && one.hasBegun);
+              if (run !== undefined) this.#observeStartRun(start, threadId, run, now, toLabel);
+            }
+            if (found.thread.parent !== null) {
+              const reqId = delegatedRequestIdOf(threadId);
+              if (reqId !== null) {
+                const start = this.#parts.store.startByRequest(workspace, reqId);
+                const run =
+                  start !== null && start.delegated && start.forThread === found.thread.parent && start.status === "admitted" && start.runId === null
+                    ? found.runs.find((one) => one.hasBegun)
+                    : undefined;
+                if (start !== null && run !== undefined) this.#observeStartRun(start, threadId, run, now, toLabel);
               }
-              if (this.#needsPendingLabel(start, threadId, now)) toLabel.push({ start, threadId });
             }
             recordRunsFromRead(this.#parts.store, workspace, found, now, null);
           });

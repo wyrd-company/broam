@@ -28,7 +28,7 @@ export interface StandInThread {
 /** A run as T3 Code keeps it. Its times are in Unix milliseconds. */
 export interface StandInRun {
   readonly id: string;
-  readonly status: "queued" | "preparing" | "running" | "completed" | "failed" | "interrupted" | "cancelled";
+  readonly status: "queued" | "preparing" | "starting" | "running" | "waiting" | "completed" | "failed" | "interrupted" | "cancelled" | "rolled_back" | (string & {});
   readonly askedAt: number;
   readonly startedAt: number | null;
   readonly endedAt: number | null;
@@ -304,7 +304,7 @@ export class T3CodeStandIn {
         for (const { id: of, activeRunId, latestRunId, status } of snapshot?.threads ?? (thread === undefined ? [] : [thread])) {
           const run = activeRunId ?? latestRunId;
           if (run !== null && this.named.get(of)?.run !== run) this.named.set(of, { run, at: Date.now() });
-          if (latestRunId !== null && status !== "running" && status !== "queued" && !this.toldOf.has(latestRunId)) this.toldOf.set(latestRunId, Date.now());
+          if (latestRunId !== null && ["completed", "failed", "interrupted", "cancelled", "rolled_back"].includes(status) && !this.toldOf.has(latestRunId)) this.toldOf.set(latestRunId, Date.now());
         }
         send({ _tag: "Chunk", requestId: id, values: [value] });
       };
@@ -374,7 +374,7 @@ export class T3CodeStandIn {
     const time = (at: number | null | undefined): string | null => (at == null ? null : new Date(at + this.ahead).toISOString());
     return {
       latestRunId: latest?.id ?? null, latestRunRequestedAt: time(latest?.askedAt), latestRunStartedAt: time(latest?.startedAt), latestRunCompletedAt: time(latest?.endedAt),
-      activeRunId: runs.find(({ status }) => status === "running" || status === "preparing")?.id ?? null, status: latest?.status ?? "idle",
+      activeRunId: runs.find(({ status }) => ["preparing", "starting", "running", "waiting"].includes(status))?.id ?? null, status: latest?.status ?? "idle",
       ...(runs.some(({ endedAt }) => endedAt === null) ? { handoffBlocked: true } : {}),
       lastError: latest?.failure?.message ?? null, lastErrorClass: latest?.failure?.class ?? null, usageLimitResetAt: time(latest?.failure?.resetsAt),
     };

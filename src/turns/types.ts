@@ -24,6 +24,8 @@ export interface Run {
   /** Whether its coding agent works on it. Until then T3 Code prepares its folder, which can take minutes, or starts the coding agent. */
   readonly hasBegun: boolean;
   readonly isOver: boolean;
+  /** Whether T3 Code has this run waiting in the thread's queue (neither active nor final). */
+  readonly isQueued?: boolean;
   /** When T3 Code created it, which for a queued one is before it began. */
   readonly askedAt: Milliseconds;
   /** When T3 Code began it, which for one that waited in the queue is long after it was created. */

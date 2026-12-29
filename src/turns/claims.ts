@@ -46,7 +46,7 @@ export class Claims {
       if (claim.workspace !== workspace || claim.thread !== id || claim.endedAt !== null) continue;
       const run = claim.run ?? (present === claim.after ? null : present);
       if (run === null && !isGone) continue;
-      const isOver = isGone || (active !== run && (latest === null || latest.id !== run || latest.isOver));
+      const isOver = isGone || (active !== run && (active !== null || (latest !== null && (latest.id !== run || latest.isOver))));
       // A server's clock can be ahead. When it says nothing of the end, another run has begun since.
       const endedAt = isOver ? Math.min(now(), latest?.id === run ? Math.ceil((latest.endedAt ?? Infinity) / 1000) : Infinity) : null;
       if (run !== claim.run || endedAt !== null) store.moveClaim(claim, run === null ? undefined : { ...claim, run, endedAt });

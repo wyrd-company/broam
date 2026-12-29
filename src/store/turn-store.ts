@@ -5,154 +5,44 @@ import { join } from "node:path";
 import type { KnownProvider, PoolId, StartId } from "../interface/http-api.generated.ts";
 import { intervalAt, type Seconds } from "../pools/types.ts";
 import type { StartStatus, StoredStart } from "../starts/types.ts";
-import type { Claim, Decided, Hold, Milliseconds, Model, Question, RunSpan, ThreadRead, ThreadSeen, Wait } from "../turns/types.ts";
+import type { Claim, Decided, Hold, Milliseconds, Model, Question, RunSpan, ThreadRead, Wait } from "../turns/types.ts";
 import { Database, type Row } from "./database.ts";
 
-/** One stored run span in `turns.db`, with insertion order and T3 Code's run start time for evidence-based end detection. */
-export interface RunSpanRow {
-  readonly rowid: number;
-  readonly run: string;
-  readonly beganAt: Seconds | null;
-  readonly endedAt: Seconds | null;
-  readonly serverBegan: Milliseconds | null;
-}
-
 /**
- * Whether `candidate` (a run on the same thread that has begun) is strictly later than `target`, and therefore proves
- * `target` has ended. Older or delayed runs never satisfy this.
- */
-export function isLaterRun(
-  target: Pick<RunSpanRow, "run" | "rowid" | "serverBegan"> | null,
-  candidate: { readonly id: string; readonly began: Milliseconds },
-  candidateRow: Pick<RunSpanRow, "rowid" | "serverBegan"> | null,
-): boolean {
-  if (target === null || candidate.id === target.run) return false;
-  if (candidateRow !== null && candidateRow.rowid < target.rowid) return false;
-  if (target.serverBegan !== null) {
-    if (candidate.began > target.serverBegan) return true;
-    if (candidate.began < target.serverBegan) return false;
-  }
-  return candidateRow === null || candidateRow.rowid > target.rowid;
-}
-
-/**
- * Whether a T3 Code shell update gives genuine evidence that `runId` on `(workspace, thread)` has ended:
- * direct completion of `runId`, a strictly later run that has begun, or thread archival/deletion not carrying an older
- * run as `latest`. An older run showing as over, or `active === null` / `latest === null`, says nothing about `runId`.
- */
-export function hasSeenEndEvidence(
-  store: Pick<TurnStore, "runSpan">,
-  workspace: string,
-  thread: string,
-  runId: string,
-  seen: Pick<ThreadSeen, "active" | "latest" | "isGone">,
-): boolean {
-  const { latest, isGone } = seen;
-  if (latest !== null && latest.id === runId && latest.isOver) return true;
-  if (latest !== null && latest.id !== runId && (latest.hasBegun || latest.isOver)) {
-    const target = store.runSpan(workspace, thread, runId);
-    const cand = store.runSpan(workspace, thread, latest.id);
-    if (isLaterRun(target, latest, cand)) return true;
-  }
-  if (isGone) {
-    if (latest !== null && latest.id !== runId) {
-      const target = store.runSpan(workspace, thread, runId);
-      const cand = store.runSpan(workspace, thread, latest.id);
-      if ((cand !== null && target !== null && cand.rowid < target.rowid) || (target?.serverBegan != null && latest.began < target.serverBegan)) {
-        return false;
-      }
-    }
-    return true;
-  }
-  return false;
-}
-
-/**
- * Updates `run_span` from a T3 Code shell update using only run-specific evidence (never ending a run from an older
- * run's completion or from `active === null`).
- */
-export function recordRunsFromSeen(
-  store: Pick<TurnStore, "runSpan" | "unendedRunSpansOfThread" | "recordRunBegan" | "recordRunEnded">,
-  workspace: string,
-  seen: Pick<ThreadSeen, "id" | "active" | "latest" | "isGone">,
-  isWhole: boolean,
-  at: Seconds,
-): void {
-  const { id: thread, latest, isGone } = seen;
-  if (isGone) {
-    for (const span of store.unendedRunSpansOfThread(workspace, thread)) {
-      if (hasSeenEndEvidence(store, workspace, thread, span.run, seen)) store.recordRunEnded(workspace, thread, span.run, at, "none");
-    }
-    return;
-  }
-  if (latest === null || (!latest.hasBegun && !latest.isOver)) return;
-
-  const existingUnended = store.unendedRunSpansOfThread(workspace, thread);
-  const isOlderThanUnended = existingUnended.some((span) => span.run !== latest.id && span.serverBegan !== null && latest.began < span.serverBegan);
-  if (latest.isOver) {
-    store.recordRunEnded(workspace, thread, latest.id, at, !isWhole && !isOlderThanUnended ? "instant" : "prior", latest.began);
-  } else if (isOlderThanUnended) {
-    store.recordRunEnded(workspace, thread, latest.id, at, "prior", latest.began);
-  } else {
-    store.recordRunBegan(workspace, thread, latest.id, at, latest.began);
-  }
-
-  const candRow = store.runSpan(workspace, thread, latest.id);
-  for (const span of existingUnended) {
-    if (span.run !== latest.id && isLaterRun(span, latest, candRow)) {
-      store.recordRunEnded(workspace, thread, span.run, at, "none");
-    }
-  }
-}
-
-/**
- * Updates `run_span` and any unended starts from a direct T3 Code thread detail read (`ThreadRead`, whose `runs` are
- * ordered by T3 Code's ordinal). `hookPresentRunId` is passed only when the coding agent's hook asked for that run.
+ * Updates `run_span` and any unended starts from a direct T3 Code thread detail read (`ThreadRead`).
+ * Every run is judged solely by its own ID and state: a run begins only when T3 Code reports it has begun (or its hook
+ * asked for it), and ends only when T3 Code gives that run a final state or deletes the thread. Archived threads are
+ * read like any other. Queued runs, unknown states, and final runs that never began never create a span or touch
+ * another run.
  */
 export function recordRunsFromRead(
-  store: Pick<TurnStore, "runSpan" | "unendedRunSpansOfThread" | "unendedStartsForThread" | "recordRunBegan" | "recordRunEnded" | "markStartRunEnded" | "markDelegatedChildGone">,
+  store: Pick<TurnStore, "recordRunBegan" | "recordRunEnded" | "endThreadRuns" | "unendedStartsForThread" | "markStartRunEnded" | "markDelegatedChildGone">,
   workspace: string,
   found: ThreadRead,
   at: Seconds,
   hookPresentRunId: string | null = null,
 ): void {
   const threadId = found.thread.id;
-  const hasBegun = (r: ThreadRead["runs"][number]): boolean => r.hasBegun || r.isOver || (hookPresentRunId !== null && r.id === hookPresentRunId);
-  let lastBegunIdx = -1;
-  for (let i = 0; i < found.runs.length; i++) {
-    if (hasBegun(found.runs[i]!)) lastBegunIdx = i;
+  if (found.isDeleted === true) {
+    store.endThreadRuns(workspace, threadId, at);
+    store.markDelegatedChildGone(workspace, threadId);
+    return;
   }
-
-  for (let i = 0; i < found.runs.length; i++) {
-    const r = found.runs[i]!;
+  const endedIds = new Set<string>();
+  for (const r of found.runs) {
     if (r.isOver) {
-      store.recordRunEnded(workspace, threadId, r.id, at, "prior", r.began);
-    } else if (hasBegun(r)) {
-      store.recordRunBegan(workspace, threadId, r.id, at, r.began);
-      if (i < lastBegunIdx || found.isGone) store.recordRunEnded(workspace, threadId, r.id, at, "none", r.began);
+      store.recordRunEnded(workspace, threadId, r.id, at);
+      endedIds.add(r.id);
+    } else if (r.hasBegun || (hookPresentRunId !== null && r.id === hookPresentRunId)) {
+      store.recordRunBegan(workspace, threadId, r.id, at);
     }
-  }
-
-  const lastBegun = lastBegunIdx === -1 ? null : found.runs[lastBegunIdx]!;
-  const lastBegunRow = lastBegun === null ? null : store.runSpan(workspace, threadId, lastBegun.id);
-
-  const isEndedInRead = (runId: string): boolean => {
-    if (found.isGone) return true;
-    const idx = found.runs.findIndex((r) => r.id === runId);
-    if (idx !== -1) return found.runs[idx]!.isOver || idx < lastBegunIdx;
-    return lastBegun !== null && isLaterRun(store.runSpan(workspace, threadId, runId), lastBegun, lastBegunRow);
-  };
-
-  for (const span of store.unendedRunSpansOfThread(workspace, threadId)) {
-    if (isEndedInRead(span.run)) store.recordRunEnded(workspace, threadId, span.run, at, "none");
   }
   for (const start of store.unendedStartsForThread(workspace, threadId)) {
-    if (start.runId !== null && isEndedInRead(start.runId)) {
+    if (start.runId !== null && endedIds.has(start.runId)) {
       store.markStartRunEnded(start.id, at);
-      store.recordRunEnded(workspace, threadId, start.runId, at, "none");
+      store.recordRunEnded(workspace, threadId, start.runId, at);
     }
   }
-  if (found.isDeleted === true) store.markDelegatedChildGone(workspace, threadId);
 }
 
 /** What an admitted start handed over for a thread: the models it allowed, and the message IDs that start it. */
@@ -238,11 +128,11 @@ CREATE INDEX IF NOT EXISTS start_waiting_active ON start (last_asked_at, created
 CREATE INDEX IF NOT EXISTS start_reserved ON start (admitted_at) WHERE status = 'admitted' AND reserved <> '{}';
 CREATE INDEX IF NOT EXISTS start_delegated_unmatched ON start (workspace, for_thread, request_id) WHERE delegated = 1 AND status = 'admitted' AND thread_id IS NULL;
 CREATE INDEX IF NOT EXISTS start_delegated_seen ON start (workspace, thread_id) WHERE delegated = 1 AND thread_id IS NOT NULL;
--- When Broam observed each run of a thread begin and end (Broam's own clock, in seconds), plus T3 Code's run start time in ms for evidence-based end ordering.
+-- When Broam observed each begun run of a thread begin and end (Broam's own clock, in seconds), so reservations on reused threads shrink only by their own run's share.
 CREATE TABLE IF NOT EXISTS run_span (
-  workspace TEXT NOT NULL, thread TEXT NOT NULL, run TEXT NOT NULL, began_at INTEGER, ended_at INTEGER, server_began INTEGER,
+  workspace TEXT NOT NULL, thread TEXT NOT NULL, run TEXT NOT NULL, began_at INTEGER NOT NULL, ended_at INTEGER,
   PRIMARY KEY (workspace, thread, run)
-) STRICT;
+) STRICT, WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS run_span_of_thread ON run_span (workspace, thread, began_at);
 -- Last known provider driver per T3 Code provider instance of each workspace, so restarts know custom instance providers before the server's catalog arrives.
 CREATE TABLE IF NOT EXISTS workspace_driver (
@@ -614,66 +504,39 @@ export class TurnStore {
     return this.#db.all("SELECT * FROM start WHERE workflow IS NOT NULL AND status <> 'superseded' ORDER BY created_at ASC, rowid ASC").map(startRowOf);
   }
 
-  // Observed run spans per thread (Broam's own clock), for splitting interval usage between runs of one thread and verifying run-end evidence.
+  // Observed run spans per thread (Broam's own clock), for splitting interval usage between runs of one thread.
 
-  recordRunBegan(workspace: string, thread: string, run: string, at: Seconds, serverBegan: Milliseconds | null = null): void {
-    this.#db.run(
-      `INSERT INTO run_span (workspace, thread, run, began_at, ended_at, server_began) VALUES (?, ?, ?, ?, NULL, ?)
-       ON CONFLICT (workspace, thread, run) DO UPDATE SET
-         began_at = CASE WHEN run_span.ended_at IS NULL THEN coalesce(run_span.began_at, excluded.began_at) ELSE run_span.began_at END,
-         server_began = coalesce(run_span.server_began, excluded.server_began)`,
-      workspace, thread, run, at, serverBegan,
-    );
+  recordRunBegan(workspace: string, thread: string, run: string, at: Seconds): void {
+    this.#db.run("INSERT INTO run_span (workspace, thread, run, began_at, ended_at) VALUES (?, ?, ?, ?, NULL) ON CONFLICT (workspace, thread, run) DO NOTHING", workspace, thread, run, at);
   }
 
-  recordRunEnded(workspace: string, thread: string, run: string, at: Seconds, insertMode: "none" | "instant" | "prior" = "none", serverBegan: Milliseconds | null = null): void {
-    if (insertMode !== "none") {
-      this.#db.run(
-        `INSERT INTO run_span (workspace, thread, run, began_at, ended_at, server_began) VALUES (?, ?, ?, ?, ?, ?)
-         ON CONFLICT (workspace, thread, run) DO UPDATE SET
-           ended_at = coalesce(run_span.ended_at, excluded.ended_at),
-           server_began = coalesce(run_span.server_began, excluded.server_began)`,
-        workspace, thread, run, insertMode === "instant" ? at : null, at, serverBegan,
-      );
-    } else {
-      this.#db.run(
-        "UPDATE run_span SET ended_at = coalesce(ended_at, ?), server_began = coalesce(server_began, ?) WHERE workspace = ? AND thread = ? AND run = ?",
-        at, serverBegan, workspace, thread, run,
-      );
-    }
+  recordRunEnded(workspace: string, thread: string, run: string, at: Seconds): void {
+    this.#db.run("UPDATE run_span SET ended_at = coalesce(ended_at, ?) WHERE workspace = ? AND thread = ? AND run = ?", at, workspace, thread, run);
   }
 
-  runSpan(workspace: string, thread: string, run: string): RunSpanRow | null {
-    const row = this.#db.get(
-      "SELECT rowid, run, began_at AS beganAt, ended_at AS endedAt, server_began AS serverBegan FROM run_span WHERE workspace = ? AND thread = ? AND run = ?",
-      workspace, thread, run,
-    );
-    return row === undefined ? null : (row as unknown as RunSpanRow);
-  }
-
-  unendedRunSpansOfThread(workspace: string, thread: string): RunSpanRow[] {
-    return this.#db.all(
-      "SELECT rowid, run, began_at AS beganAt, ended_at AS endedAt, server_began AS serverBegan FROM run_span WHERE workspace = ? AND thread = ? AND ended_at IS NULL ORDER BY rowid ASC",
-      workspace, thread,
-    ) as unknown as RunSpanRow[];
+  unendedRunSpansOfThread(workspace: string, thread: string): string[] {
+    return this.#db
+      .all("SELECT run FROM run_span WHERE workspace = ? AND thread = ? AND ended_at IS NULL", workspace, thread)
+      .map((row) => row["run"] as string);
   }
 
   unendedRunSpansOfWorkspace(workspace: string): { readonly thread: string; readonly run: string }[] {
     return this.#db.all("SELECT thread, run FROM run_span WHERE workspace = ? AND ended_at IS NULL", workspace) as unknown as { thread: string; run: string }[];
   }
 
-  /** Ends every unended run span of a thread once T3 Code has confirmed that thread is archived or deleted. */
-  endThreadRunsOnGone(workspace: string, thread: string, at: Seconds): void {
+  /** Ends every unended run and start of a thread once T3 Code has confirmed that thread was deleted. */
+  endThreadRuns(workspace: string, thread: string, at: Seconds): void {
+    this.#db.run("UPDATE start SET run_ended_at = coalesce(run_ended_at, ?) WHERE workspace = ? AND thread_id = ? AND run_id IS NOT NULL AND run_ended_at IS NULL", at, workspace, thread);
     this.#db.run("UPDATE run_span SET ended_at = coalesce(ended_at, ?) WHERE workspace = ? AND thread = ? AND ended_at IS NULL", at, workspace, thread);
   }
 
   runSpansOfThread(workspace: string, thread: string, from?: Seconds): RunSpan[] {
     if (from !== undefined) {
       return this.#db
-        .all("SELECT run, began_at AS beganAt, ended_at AS endedAt FROM run_span WHERE workspace = ? AND thread = ? AND began_at IS NOT NULL AND (ended_at IS NULL OR ended_at >= ?) ORDER BY began_at ASC", workspace, thread, from) as unknown as RunSpan[];
+        .all("SELECT run, began_at AS beganAt, ended_at AS endedAt FROM run_span WHERE workspace = ? AND thread = ? AND (ended_at IS NULL OR ended_at >= ?) ORDER BY began_at ASC", workspace, thread, from) as unknown as RunSpan[];
     }
     return this.#db
-      .all("SELECT run, began_at AS beganAt, ended_at AS endedAt FROM run_span WHERE workspace = ? AND thread = ? AND began_at IS NOT NULL ORDER BY began_at ASC", workspace, thread) as unknown as RunSpan[];
+      .all("SELECT run, began_at AS beganAt, ended_at AS endedAt FROM run_span WHERE workspace = ? AND thread = ? ORDER BY began_at ASC", workspace, thread) as unknown as RunSpan[];
   }
 
   touchStartAsked(id: StartId, at: Seconds): void {

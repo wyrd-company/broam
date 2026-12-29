@@ -12,7 +12,7 @@ import { providerOf, sessionDigest } from "../sources/sessions.ts";
 import type { T3Code } from "../sources/t3code.ts";
 import type { HoldStatus, Xolotl } from "../sources/xolotl.ts";
 import type { KnownThread, Store, StoredMove, StoredNeed, StoredRun, Thread } from "../store/store.ts";
-import { recordRunsFromRead, recordRunsFromSeen, type TurnStore } from "../store/turn-store.ts";
+import { recordRunsFromRead, type TurnStore } from "../store/turn-store.ts";
 import { Asking, type InstanceSeen } from "./asking.ts";
 import { Claims } from "./claims.ts";
 import { GoingOn, autoMoveHeldRunOf, continuationOf, idsAfter, idsOfOverride, isMoveMessageOf, type AutoMovePlan, type AutoTargetPick, type RoomCheck, type Waiting } from "./going-on.ts";
@@ -872,7 +872,12 @@ export class Turns {
         this.#continued.delete(keyOf(workspace, one.id));
         this.#checkedOwed.delete(keyOf(workspace, one.id));
       }
-      recordRunsFromSeen(this.#parts.store, workspace, one, isWhole, at);
+      if (one.isDeleted === true) {
+        this.#parts.store.endThreadRuns(workspace, one.id, at);
+      } else if (one.latest !== null) {
+        if (one.latest.isOver) this.#parts.store.recordRunEnded(workspace, one.id, one.latest.id, at);
+        else if (one.latest.hasBegun) this.#parts.store.recordRunBegan(workspace, one.id, one.latest.id, at);
+      }
       const run = one.active ?? one.latest?.id;
       if (run !== undefined && this.#saw.get(key)?.run !== run) this.#saw.set(key, { run, at: Date.now() });
       this.#seen.set(key, one);
@@ -1077,7 +1082,7 @@ export class Turns {
         if (this.#parts.startContext?.(workspace, id, latest.id) != null) {
           this.#retireMove(workspace, id);
         } else if (move.kind === "auto") {
-          if (!latest.hasBegun && !latest.isOver) return;
+          if (!latest.hasBegun) return;
           this.#recordAutoMoveRan(workspace, id, move);
         }
       }

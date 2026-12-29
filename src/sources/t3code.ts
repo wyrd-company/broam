@@ -78,6 +78,7 @@ const threadOf = (workspace: string, shell: Shell["threads"][number]): Thread =>
 const COMES_BACK = { initialMs: 2500, factor: 1.5, maxMs: 5000, jitter: 0.2 };
 
 const ACTIVE: readonly string[] = ["preparing", "starting", "running", "waiting"];
+const QUEUED = "queued";
 interface Failure {
   readonly class?: string | null | undefined;
   readonly message?: string | null | undefined;
@@ -88,35 +89,40 @@ const limitOf = ({ class: kind, message, resetAt }: Failure): LimitReached | nul
 const FAILED = "failed";
 const STOPPED: readonly string[] = ["interrupted", "cancelled", "rolled_back"];
 const TOOL_ITEMS = new Set(["file_change", "command_execution", "file_search", "web_search", "subagent", "dynamic_tool", "approval_request", "user_input_request", "secret_request"]);
+const FINAL: readonly string[] = ["completed", FAILED, ...STOPPED];
 
-const seenOf = (workspace: string, shell: Shell["threads"][number]): ThreadSeen => ({
-  ...describedOf(workspace, shell),
-  model: { instance: shell.modelSelection.instanceId, model: shell.modelSelection.model },
-  active: shell.activeRunId,
-  latest:
-    shell.latestRunId === null || shell.status === "queued"
-      ? null
-      : {
-          id: shell.latestRunId,
-          hasBegun: shell.latestRunStartedAt != null,
-          isOver: !ACTIVE.includes(shell.status),
-          askedAt: Date.parse(shell.latestRunRequestedAt ?? shell.updatedAt),
-          began: Date.parse(shell.latestRunStartedAt ?? shell.latestRunRequestedAt ?? shell.updatedAt),
-          endedAt: ACTIVE.includes(shell.status) ? null : Date.parse(shell.latestRunCompletedAt ?? shell.updatedAt),
-          isFailed: shell.status === FAILED,
-          isStopped: STOPPED.includes(shell.status),
-          limit: shell.status === FAILED ? limitOf({ class: shell.lastErrorClass, message: shell.lastError, resetAt: shell.usageLimitResetAt }) : null,
-        },
-  // What blocks a handoff to another server is a run in progress or a message in the queue, also one that is held.
-  isQueueWaiting: shell.handoffBlocked === true,
-  isGone: shell.archivedAt !== null || shell.deletedAt !== null,
-  isDeleted: shell.deletedAt !== null,
-});
+const seenOf = (workspace: string, shell: Shell["threads"][number]): ThreadSeen => {
+  const isOver = FINAL.includes(shell.status);
+  return {
+    ...describedOf(workspace, shell),
+    model: { instance: shell.modelSelection.instanceId, model: shell.modelSelection.model },
+    active: shell.activeRunId,
+    latest:
+      shell.latestRunId === null || shell.status === QUEUED
+        ? null
+        : {
+            id: shell.latestRunId,
+            hasBegun: shell.latestRunStartedAt != null,
+            isOver,
+            isQueued: false,
+            askedAt: Date.parse(shell.latestRunRequestedAt ?? shell.updatedAt),
+            began: Date.parse(shell.latestRunStartedAt ?? shell.latestRunRequestedAt ?? shell.updatedAt),
+            endedAt: isOver ? Date.parse(shell.latestRunCompletedAt ?? shell.updatedAt) : null,
+            isFailed: shell.status === FAILED,
+            isStopped: STOPPED.includes(shell.status),
+            limit: shell.status === FAILED ? limitOf({ class: shell.lastErrorClass, message: shell.lastError, resetAt: shell.usageLimitResetAt }) : null,
+          },
+    // What blocks a handoff to another server is a run in progress or a message in the queue, also one that is held.
+    isQueueWaiting: shell.handoffBlocked === true,
+    isGone: shell.archivedAt !== null || shell.deletedAt !== null,
+    isDeleted: shell.deletedAt !== null,
+  };
+};
 
 /** The run that T3 Code would continue: the one that ended last. One that was taken out of the queue never ran. */
 function lastRun(runs: Projection["runs"]): Projection["runs"][number] | null {
   const endOf = (run: Projection["runs"][number]): Milliseconds => Date.parse(run.completedAt ?? run.requestedAt);
-  const ran = runs.filter((run) => run.status !== "queued" && !ACTIVE.includes(run.status) && !(run.status === "cancelled" && run.startedAt === null));
+  const ran = runs.filter((run) => FINAL.includes(run.status) && (run.startedAt !== null || run.status === FAILED));
   return ran.toSorted((one, other) => endOf(one) - endOf(other) || one.ordinal - other.ordinal).at(-1) ?? null;
 }
 
@@ -127,13 +133,14 @@ function readOf(workspace: string, projection: Projection): ThreadRead {
     const session = conversation?.providerSessionId == null ? providerSessions.findLast((one) => one.providerInstanceId === run.providerInstanceId) : providerSessions.find(({ id }) => id === conversation.providerSessionId);
     const items = turnItems.filter((item) => item.runId === run.id);
     const { failure } = (run.status !== "failed" ? undefined : items.findLast((item) => item.type === "error" && item.nodeId === run.rootNodeId)) as { readonly failure?: Failure } | undefined ?? {};
-    const isOver = run.status !== "queued" && !ACTIVE.includes(run.status);
+    const isOver = FINAL.includes(run.status);
     const message = messages.find(({ id }) => id === run.userMessageId);
     const continues = run.manualContinuationOfRunId ?? run.usageLimitContinuationOfRunId ?? run.restartContinuationOfRunId ?? null;
     return {
       id: run.id,
       hasBegun: run.startedAt !== null,
       isOver,
+      isQueued: run.status === QUEUED,
       askedAt: Date.parse(run.requestedAt),
       began: Date.parse(run.startedAt ?? run.requestedAt),
       isFailed: run.status === FAILED,

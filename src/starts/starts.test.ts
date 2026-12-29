@@ -10,7 +10,7 @@ import { standingOf, type Going } from "../decisions/standing.ts";
 import { Labels } from "../labels/labels.ts";
 import { DAY, HOUR, INTERVAL, MINUTE, poolId, WEEK, type Limit, type Seconds } from "../pools/types.ts";
 import { Store, type Person } from "../store/store.ts";
-import { hasSeenEndEvidence, isLaterRun, recordRunsFromRead, recordRunsFromSeen, TurnStore } from "../store/turn-store.ts";
+import { recordRunsFromRead, TurnStore } from "../store/turn-store.ts";
 import { startModelsForRun } from "../turns/going-on.ts";
 import type { Claim, RunRead, ThreadRead } from "../turns/types.ts";
 import { BEGINS_WITHIN, delegatedRequestIdOf, idsOfStart, startIdOf, Starts, startClaimsOf, WAITING_FOR, waitingStartsOf, type StartServer } from "./starts.ts";
@@ -575,7 +575,7 @@ suite("starts pure helpers and store rules", () => {
       // Notice began was 30s ahead of Broam's clock -> clamped to `clock`!
       assert.equal(turnStore.startByRequest("ws-1", "del-backfill")?.runBeganAt, clock, "future T3 Code run.began is clamped to Broam clock");
       assert.equal(turnStore.startByRequest("ws-1", "del-backfill")?.messageId, null);
-      starts.matchRun("ws-1", { id: delThread, parent: "orch-1" }, { id: "run-del-1", began: (clock + 30) * 1000, message: "msg-del-1" });
+      starts.matchRun("ws-1", { id: delThread, parent: "orch-1" }, { id: "run-del-1", message: "msg-del-1" });
       assert.deepEqual(turnStore.startOf("ws-1", delThread)?.messageIds, ["msg-del-1"], "matchRun backfills message_id after heard observed the run first");
 
       // 4. Crash between Labels.say and markStartLabelled:
@@ -646,7 +646,7 @@ suite("starts pure helpers and store rules", () => {
       });
       assert.equal((week2Start as { readonly status: string }).status, "admitted", "Week 1 reservation does not phantom-block Week 2 starts after reset");
       // (b) Week 1 start's own hook gets reservedPools === undefined after the reset!
-      const ctx = starts.matchRun("ws-1", { id: preReset["thread-id"], parent: null }, { id: "run-pre-reset", began: clock * 1000, message: preReset["message-id"] });
+      const ctx = starts.matchRun("ws-1", { id: preReset["thread-id"], parent: null }, { id: "run-pre-reset", message: preReset["message-id"] });
       assert.equal(ctx?.reservedPools, undefined, "Week 1 reservation does not grant reservedPools after Week 2 reset");
     } finally {
       workflowGate.resolve();
@@ -806,14 +806,15 @@ suite("starts pure helpers and store rules", () => {
     sStore.close();
   });
 
-  test("PR 52 Round 2 unit guards: evidence-based run end/begin, delegated child retention past 5 weeks, and withdrawn requeue order", () => {
+  test("PR 52 Round 2/3 unit guards: per-run final-state end, delegated child retention past 5 weeks, and withdrawn requeue order", () => {
     const tStore = new TurnStore(null);
     try {
-      // 1. Ruling 1 (r5092047364): older run over, active: null, or preparing run never ends an active run or span; direct end or strictly later begun run does.
+      // 1. Per-run final-state end: only a run's own final state ends that run; other runs, active: null, or preparing/queued runs touch nothing.
       const mkReadRun = (id: string, began: number, extra: Partial<RunRead> = {}): RunRead => ({
         id,
         hasBegun: true,
         isOver: false,
+        isQueued: false,
         askedAt: began,
         began,
         endedAt: null,
@@ -833,59 +834,38 @@ suite("starts pure helpers and store rules", () => {
         canResume: true,
         ...extra,
       });
-      const r1 = mkReadRun("run-1", (MONDAY + 10) * 1000, { isOver: true, endedAt: (MONDAY + 20) * 1000 });
-      const r2 = mkReadRun("run-2", (MONDAY + 30) * 1000, { isOver: false });
-      const readOnHook: ThreadRead = {
+      const spanOf = (runId: string) => tStore.runSpansOfThread("ws-1", "t-1").find(({ run }) => run === runId) ?? null;
+      const mkRead = (runs: readonly RunRead[], extra: Partial<ThreadRead> = {}): ThreadRead => ({
         thread: { workspace: "ws-1", id: "t-1", project: "p", title: "t", parent: null, group: null, latestRun: null, latestRunAt: MONDAY + 30, model: { instance: "claudeAgent", model: "claude-opus-5-6" } },
         model: { instance: "claudeAgent", model: "claude-opus-5-6" },
-        present: r2,
-        last: r1,
-        run: (id) => [r1, r2].find((one) => one.id === id) ?? null,
-        runs: [r1, r2],
+        present: runs.find((r) => !r.isOver && !r.isQueued) ?? null,
+        last: runs.findLast((r) => r.isOver && (r.hasBegun || r.isFailed)) ?? null,
+        run: (id) => runs.find((one) => one.id === id) ?? null,
+        runs,
         limited: [],
         isQueueHeld: false,
         conversations: [{ id: "conv-1", isOwn: true }],
         isGone: false,
-      };
-      recordRunsFromRead(tStore, "ws-1", readOnHook, MONDAY + 30, "run-2");
-      assert.equal(tStore.runSpan("ws-1", "t-1", "run-1")?.beganAt, null, "prior completed run seen only in read does not invent a Broam-clock span");
-      assert.equal(tStore.runSpan("ws-1", "t-1", "run-2")?.beganAt, MONDAY + 30);
-      assert.equal(tStore.runSpan("ws-1", "t-1", "run-2")?.endedAt, null);
-      assert.deepEqual(tStore.runSpansOfThread("ws-1", "t-1").map(({ run }) => run), ["run-2"], "prior completed run is excluded from chargeShareOf spans");
+        isDeleted: false,
+        ...extra,
+      });
+      const r1 = mkReadRun("run-1", (MONDAY + 10) * 1000, { isOver: true, endedAt: (MONDAY + 20) * 1000 });
+      const r2 = mkReadRun("run-2", (MONDAY + 30) * 1000, { isOver: false });
+      recordRunsFromRead(tStore, "ws-1", mkRead([r1, r2]), MONDAY + 30, "run-2");
+      assert.equal(spanOf("run-1"), null, "prior completed run seen only in read creates no fabricated Broam-clock span");
+      assert.deepEqual(spanOf("run-2"), { run: "run-2", beganAt: MONDAY + 30, endedAt: null });
 
-      // Delayed shell update for run-1 completing (active: null, latest: run-1 over) says NOTHING about run-2!
-      const staleOlder = { id: "t-1", active: null, latest: { id: "run-1", hasBegun: true, isOver: true, askedAt: r1.askedAt, began: r1.began, endedAt: r1.endedAt, isFailed: false, isStopped: false, limit: null }, isGone: false };
-      assert.equal(hasSeenEndEvidence(tStore, "ws-1", "t-1", "run-2", staleOlder), false, "older completed run is not end evidence for run-2");
-      recordRunsFromSeen(tStore, "ws-1", staleOlder, false, MONDAY + 31);
-      assert.equal(tStore.runSpan("ws-1", "t-1", "run-2")?.endedAt, null, "older completed run leaves run-2 span open");
+      // Queued or cancelled-before-start runs behind run-2 create no span and leave run-2 open!
+      const rQueued = mkReadRun("run-q", (MONDAY + 35) * 1000, { hasBegun: false, isOver: false, isQueued: true });
+      const rCanc = mkReadRun("run-c", (MONDAY + 36) * 1000, { hasBegun: false, isOver: true, isStopped: true, endedAt: (MONDAY + 37) * 1000 });
+      recordRunsFromRead(tStore, "ws-1", mkRead([r1, r2, rQueued, rCanc]), MONDAY + 38, null);
+      assert.equal(spanOf("run-q"), null, "queued run creates no span");
+      assert.equal(spanOf("run-c"), null, "cancelled-before-start run creates no span");
+      assert.equal(spanOf("run-2")?.endedAt, null, "queued and cancelled-before-start runs leave run-2 open");
 
-      // Delayed idle/queued update (active: null, latest: null) says NOTHING about run-2!
-      const idleUpdate = { id: "t-1", active: null, latest: null, isGone: false };
-      assert.equal(hasSeenEndEvidence(tStore, "ws-1", "t-1", "run-2", idleUpdate), false, "idle/queued update is not end evidence for run-2");
-      recordRunsFromSeen(tStore, "ws-1", idleUpdate, false, MONDAY + 32);
-      assert.equal(tStore.runSpan("ws-1", "t-1", "run-2")?.endedAt, null);
-
-      // Unbegun preparing run-3 (hasBegun: false, isOver: false) neither begins a span nor ends run-2!
-      const preparing = { id: "t-1", active: "run-3", latest: { id: "run-3", hasBegun: false, isOver: false, askedAt: (MONDAY + 40) * 1000, began: (MONDAY + 40) * 1000, endedAt: null, isFailed: false, isStopped: false, limit: null }, isGone: false };
-      assert.equal(hasSeenEndEvidence(tStore, "ws-1", "t-1", "run-2", preparing), false, "preparing run without hasBegun is not end evidence for run-2");
-      recordRunsFromSeen(tStore, "ws-1", preparing, false, MONDAY + 40);
-      assert.equal(tStore.runSpan("ws-1", "t-1", "run-3"), null, "preparing run does not record run_span before it begins");
-      assert.equal(tStore.runSpan("ws-1", "t-1", "run-2")?.endedAt, null);
-
-      // Strictly later begun run-3 DOES prove run-2 ended!
-      const laterBegun = { id: "t-1", active: "run-3", latest: { id: "run-3", hasBegun: true, isOver: false, askedAt: (MONDAY + 40) * 1000, began: (MONDAY + 40) * 1000, endedAt: null, isFailed: false, isStopped: false, limit: null }, isGone: false };
-      assert.equal(isLaterRun(tStore.runSpan("ws-1", "t-1", "run-2"), laterBegun.latest, null), true);
-      assert.equal(hasSeenEndEvidence(tStore, "ws-1", "t-1", "run-2", laterBegun), true, "later begun run proves run-2 ended");
-      recordRunsFromSeen(tStore, "ws-1", laterBegun, false, MONDAY + 41);
-      assert.equal(tStore.runSpan("ws-1", "t-1", "run-2")?.endedAt, MONDAY + 41, "later begun run closes run-2 span");
-      assert.equal(tStore.runSpan("ws-1", "t-1", "run-3")?.beganAt, MONDAY + 41);
-      assert.equal(tStore.runSpan("ws-1", "t-1", "run-3")?.endedAt, null);
-
-      // Direct completion of run-3 ends run-3!
-      const directEnd = { id: "t-1", active: null, latest: { id: "run-3", hasBegun: true, isOver: true, askedAt: (MONDAY + 40) * 1000, began: (MONDAY + 40) * 1000, endedAt: (MONDAY + 50) * 1000, isFailed: false, isStopped: false, limit: null }, isGone: false };
-      assert.equal(hasSeenEndEvidence(tStore, "ws-1", "t-1", "run-3", directEnd), true);
-      recordRunsFromSeen(tStore, "ws-1", directEnd, false, MONDAY + 50);
-      assert.equal(tStore.runSpan("ws-1", "t-1", "run-3")?.endedAt, MONDAY + 50);
+      // Direct final state for run-2 ends run-2!
+      recordRunsFromRead(tStore, "ws-1", mkRead([r1, { ...r2, isOver: true, endedAt: (MONDAY + 50) * 1000 }]), MONDAY + 50, null);
+      assert.equal(spanOf("run-2")?.endedAt, MONDAY + 50);
 
       // 2. Ruling 2 (r5092036727): seen delegated start survives 5-week forget, while unseen delegated & ordinary starts go; deleting child or removing workspace deletes it.
       tStore.putStart(makeStart({ id: "start-del-seen", requestId: "del-seen", delegated: true, forThread: "orch-1", status: "admitted", createdAt: MONDAY, lastAskedAt: MONDAY, admittedAt: MONDAY, threadId: "child-seen", runId: "r-del", runBeganAt: MONDAY, runEndedAt: MONDAY + 5, reserved: {} }));
