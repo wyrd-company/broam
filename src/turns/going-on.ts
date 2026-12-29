@@ -19,8 +19,8 @@ const STUCK_FOR = 10 * 60_000;
 /** The IDs of what goes on after a run. They follow from the run alone, so that sending it again after a lost answer or a restart begins nothing twice. */
 export const idsAfter = (run: string, kind: "resume" | "message"): { readonly command: string; readonly message: string } => ({ command: `broam:${kind}:${run}`, message: `broam:${kind}:${run}:message` });
 
-/** The IDs of what goes on after an override press. They follow from the press and the thread alone, so that a retry joins the same run and sibling threads never collide. */
-export const idsOfOverride = (pressId: string, thread: string): { readonly command: string; readonly message: string } => ({ command: `broam:override:${pressId}:${thread}`, message: `broam:override:${pressId}:${thread}:message` });
+/** The IDs of what goes on after a held run under an override. They follow from the press and the held run alone, so a retry of one release joins the same run, a later hold under the same grant gets new IDs, and a cancelled message does not block a later grant. */
+export const idsOfOverride = (pressId: string, run: string): { readonly command: string; readonly message: string } => ({ command: `broam:override:${pressId}:${run}`, message: `broam:override:${pressId}:${run}:message` });
 
 /** What a thread that waits stands on, and whether anything can be done about it at this moment. */
 export interface Waiting {
@@ -178,7 +178,7 @@ export class GoingOn {
         continue;
       }
       const latest = isOverride ? look.decision.overrides.reduce((best, one) => (one.at >= best.at ? one : best)) : null;
-      const ids = latest !== null ? idsOfOverride(latest.changeId, thread) : idsAfter(run, kind);
+      const ids = latest !== null ? idsOfOverride(latest.changeId, run) : idsAfter(run, kind);
       const text = isOverride ? OVERRIDE_CARRY_ON : kind === "resume" ? RESUME : CARRY_ON;
       if (isSame || isOverride) this.#parts.sends(after, clearSince, ids.message);
       const { refused } = await server.goOn({ thread, ...ids, text, continues: kind === "resume" ? run : null }, this.#atOnce());

@@ -203,6 +203,12 @@ export class Turns {
   async #decide(workspace: string, question: TurnRequest, session: string, askedAt: Milliseconds, until: Milliseconds): Promise<TurnAnswer> {
     const { store, blockers, now } = this.#parts;
     const { "coding-agent": agent } = question;
+    /** Turns what became of the turn into the hook's answer. Every admitted turn gets the current override note when an override covers it; only a paused wake keeps its pause note. */
+    const answer = (outcome: Decided["decision"], decision: Decision): TurnAnswer => {
+      if (outcome === "paused") return { action: "begin", note: pauseNote(decision) };
+      if (outcome === "refused") return agent === "antigravity" ? { action: "refuse", refusal: refusalOf(toldOf(decision, now()), now()) } : BEGIN;
+      return decision.overrides.length === 0 ? BEGIN : { action: "begin", note: overrideNote(decision.overrides) };
+    };
     let found: ThreadRead | null;
     try {
       found = await this.#find(workspace, question, session, AbortSignal.timeout(Math.max(1, until - Date.now())));
@@ -215,7 +221,7 @@ export class Turns {
       this.#claims.make({ workspace, thread, run: seen?.active ?? null, after: seen?.latest?.id ?? null }, decision);
       const isClear = !this.#holds.has(workspace, thread);
       this.#keep(workspace, thread, null, { session, askedAt }, { decision: "admitted", why: reasons.length > 0 ? `T3 Code did not say which run it was (${(error as Error).message})` : isClear ? null : STILL_ON_HOLD, clearSince: isClear ? Date.now() : null });
-      return BEGIN;
+      return answer("admitted", decision);
     }
     if (found === null) return BEGIN;
     const { thread, present: run, last } = found;
@@ -224,43 +230,39 @@ export class Turns {
     if (last !== null && store.decided(workspace, last.id) === null) this.#join(workspace, thread.id, last, session);
     const keep = (verdict: Verdict): void => this.#keep(workspace, thread.id, run, { session, askedAt }, verdict);
     const before = run === null ? this.#joining(workspace, thread.id, session) : (store.decided(workspace, run.id) ?? this.#join(workspace, thread.id, run, session));
+    const model = question.model ?? (run ?? found.model).model;
+    const decision = blockers()(workspace, thread.id, agent, model);
+    const { reasons, reopens } = decision;
+    const told = toldOf(decision, now());
     /** Keeps what became of the run once the gateway has answered. T3 Code can have said meanwhile how it ended. */
     const settle = (verdict: Verdict): TurnAnswer => {
       if (run === null || before?.decision === "refused" || store.decided(workspace, run.id)?.decision !== "refused") keep(verdict);
       const seen = this.#seen.get(keyOf(workspace, thread.id));
       if (seen !== undefined) this.#take([seen]);
-      return BEGIN;
+      return answer(verdict.decision, decision);
     };
-    const model = question.model ?? (run ?? found.model).model;
-    const decision = blockers()(workspace, thread.id, agent, model);
-    const { reasons, reopens } = decision;
-    const told = toldOf(decision, now());
-    const pause: TurnAnswer = { action: "begin", note: pauseNote(decision) };
-    const note = decision.overrides.length === 0 ? undefined : overrideNote(decision.overrides);
-    const beginAnswer = (): TurnAnswer => (note === undefined ? BEGIN : { action: "begin", note });
     /** Lets the run begin, also in the gateway. That can refuse it until it says that its conversation is off hold, and the hook does not wait for that for ever. */
-    const admit = async (why: string | null, wantNote = false): Promise<TurnAnswer> => {
+    const admit = async (why: string | null): Promise<TurnAnswer> => {
       if (this.#holds.has(workspace, thread.id)) {
         const isClear = (await this.#holds.end(session)) && Date.now() < until;
-        settle({ decision: "admitted", why: why ?? (isClear ? null : STILL_ON_HOLD), clearSince: isClear ? Date.now() : null });
-        return wantNote ? beginAnswer() : BEGIN;
+        return settle({ decision: "admitted", why: why ?? (isClear ? null : STILL_ON_HOLD), clearSince: isClear ? Date.now() : null });
       }
       if (before?.decision !== "admitted" || before.clearSince === null) keep({ decision: "admitted", why, clearSince: Date.now() });
-      return wantNote ? beginAnswer() : BEGIN;
+      return answer("admitted", decision);
     };
 
-    if (before?.decision === "admitted") return admit(before.why, true);
-    if (before?.decision === "paused" && reasons.length > 0) return pause;
+    if (before?.decision === "admitted") return admit(before.why);
+    if (before?.decision === "paused" && reasons.length > 0) return answer("paused", decision);
     // A refusal that arrives ends its run, so the first one was lost or came too late. A hold stands, and needs no second one.
-    if (before?.decision === "refused") return agent === "antigravity" ? admit("its refusal did not arrive") : BEGIN;
+    if (before?.decision === "refused") return agent === "antigravity" ? admit("its refusal did not arrive") : answer("refused", decision);
 
     if (reasons.length === 0) {
       this.#claims.make({ workspace, thread: thread.id, run: run?.id ?? null, after: last?.id ?? null }, decision);
-      return admit(null, true);
+      return admit(null);
     }
     // It began before Broam was asked, or it is what Broam itself sent to go on with the thread.
     if (run?.hasWorked) return admit(BEGAN_UNSEEN);
-    if (run !== null && last !== null && this.#isOwn(workspace, thread.id, run.message, last.id, decision.overrides) && ["refused", "paused"].includes(store.decided(workspace, last.id)?.decision ?? "")) return admit(null, true);
+    if (run !== null && last !== null && this.#isOwn(workspace, thread.id, run.message, last.id, decision.overrides) && ["refused", "paused"].includes(store.decided(workspace, last.id)?.decision ?? "")) return admit(null);
 
     if (Date.now() >= until) return admit("the decision came too late");
     const waits: Waits = { reasons, reopens, model, since: this.#waitsSince(workspace, thread.id) };
@@ -268,10 +270,10 @@ export class Turns {
       if (run === null || run.isWake) {
         // Antigravity begins a turn that its own background work began again when a hook ends it.
         keep({ decision: "paused", waits });
-        return pause;
+        return answer("paused", decision);
       }
       keep({ decision: "refused", why: told.reason, waits });
-      return { action: "refuse", refusal: refusalOf(told, now()) };
+      return answer("refused", decision);
     }
     const became = await this.#holds.ask({
       workspace, thread: thread.id, agent, session, clients: this.#clientsOf(workspace), model, ...told,
@@ -280,7 +282,7 @@ export class Turns {
       waitsUntil: until,
     });
     // Whether it came in time is not known when Broam stops here. It is found out after the restart, as after a crash.
-    if (this.#stop.signal.aborted) return BEGIN;
+    if (this.#stop.signal.aborted) return answer("admitted", decision);
     return settle(became === "held" ? { decision: "refused", waits } : { decision: "admitted", why: WHY[became] });
   }
 
@@ -359,12 +361,13 @@ export class Turns {
     return Math.min(began, saw?.run === id ? saw.at : Date.now());
   }
 
-  #isOverrideMessage(workspace: string, thread: string, message: string, overrides: readonly ActiveOverride[]): boolean {
-    return message.startsWith("broam:override:") && (this.#sent.get(keyOf(workspace, thread))?.message === message || overrides.some(({ changeId }) => idsOfOverride(changeId, thread).message === message));
+  #isOverrideMessage(workspace: string, thread: string, message: string, after: string, overrides: readonly ActiveOverride[]): boolean {
+    const sent = this.#sent.get(keyOf(workspace, thread));
+    return message.startsWith("broam:override:") && ((sent?.after === after && sent.message === message) || overrides.some(({ changeId }) => idsOfOverride(changeId, after).message === message));
   }
 
   #isOwn(workspace: string, thread: string, message: string, after: string, overrides: readonly ActiveOverride[]): boolean {
-    return (["resume", "message"] as const).some((kind) => idsAfter(after, kind).message === message) || this.#isOverrideMessage(workspace, thread, message, overrides);
+    return (["resume", "message"] as const).some((kind) => idsAfter(after, kind).message === message) || this.#isOverrideMessage(workspace, thread, message, after, overrides);
   }
 
   #clientsOf(workspace: string): readonly string[] {

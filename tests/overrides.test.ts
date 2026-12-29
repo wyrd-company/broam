@@ -59,8 +59,8 @@ suite("overrides, as people and coding agents meet them", () => {
       await until(() => desk.runs("held-1").length === 2 && desk.story("held-1").at(-1) === "completed");
       assert.equal(desk.dispatched.length, 1);
       const [dispatched] = desk.dispatched;
-      assert.equal(dispatched!.commandId, `broam:override:${pressId}:held-1`);
-      assert.equal(dispatched!.messageId, `broam:override:${pressId}:held-1:message`);
+      assert.equal(dispatched!.commandId, `broam:override:${pressId}:${refused}`);
+      assert.equal(dispatched!.messageId, `broam:override:${pressId}:${refused}:message`);
       assert.equal(dispatched!.manualContinuationOfRunId, undefined, "an override always sends a message, even when native resume exists");
       assert.equal(dispatched!.text, "This thread had to wait for its budget, and a person lets it go on. Carry on with what you were asked to do.");
       const expectedNote = `A person lets this thread use 3% of ${week} in all, beyond its budget. About 3% of that is left. Stop at a good point if it is not enough.`;
@@ -119,6 +119,48 @@ suite("overrides, as people and coding agents meet them", () => {
       assert.equal(listed[0]!.budget.id, "storefront");
       assert.deepEqual(srv.said, []);
     }));
+
+    test(`one grant releases a ${agent} thread again when a short limit holds and resets across a restart`, Holding.with(async (broam, desk) => {
+      const { serving: srv } = broam;
+      const { instance, model, week } = INSTANCE[agent];
+      const weekResetsAt = srv.clock.now + 3 * DAY + 17;
+      let lastReadAt = srv.clock.now - 30;
+      const setShort = async (used: number, shortResetsAt: number): Promise<void> => {
+        const at = Math.max(srv.clock.now - 5, lastReadAt + 1);
+        lastReadAt = at;
+        if (agent === "antigravity") srv.box.setLimits({ readAt: at, windows: [{ id: "gemini-5h", minutes: 5 * 60, used, resetsAt: shortResetsAt }, { id: "gemini-weekly", minutes: WEEK / MINUTE, used: 10, resetsAt: weekResetsAt }] });
+        else srv.xolotl.reads.push({ at, provider: agent === "codex" ? "codex" : "claude", windows: [{ name: "5h", used, resetsAt: shortResetsAt, length: 5 * HOUR }, { name: "7d", used: 10, resetsAt: weekResetsAt, length: WEEK }] });
+        await srv.broam.look();
+      };
+      await broam.close();
+      desk.open("twice", agent);
+      const firstHeld = desk.send("twice");
+      assert.equal((await desk.over("twice", firstHeld)).failure?.class, "usage_limit");
+      await broam.isHeld("twice");
+
+      const pressId = randomUUID();
+      await srv.change("override.grant", { thread: { workspace: srv.box.id, thread: "twice" }, "provider-instance": instance, model, amount: 3 }, pressId);
+      await until(() => desk.runs("twice").length === 2 && desk.story("twice").at(-1) === "completed");
+      assert.equal(desk.dispatched[0]!.commandId, `broam:override:${pressId}:${firstHeld}`);
+
+      // Short limit fills to 100% (provider-limit) and holds the next prompt while the 3% weekly grant stays open.
+      await setShort(100, srv.clock.now + HOUR);
+      const secondHeld = desk.send("twice");
+      assert.equal((await desk.over("twice", secondHeld)).failure?.class, "usage_limit");
+      await broam.isHeld("twice");
+
+      // Restart Broam between the two releases, then reset the short limit while the grant is still open: the thread goes on once with new IDs.
+      await srv.restart();
+      await until(() => srv.box.isFollowed);
+      await setShort(0, srv.clock.now + 5 * HOUR);
+      await until(() => desk.runs("twice").length === 4 && desk.story("twice").at(-1) === "completed");
+      assert.deepEqual(desk.story("twice"), ["refused", "completed", "refused", "completed"]);
+      assert.deepEqual(desk.dispatched.map(({ commandId }) => commandId), [`broam:override:${pressId}:${firstHeld}`, `broam:override:${pressId}:${secondHeld}`]);
+      const expectedNote = `A person lets this thread use 3% of ${week} in all, beyond its budget. About 3% of that is left. Stop at a good point if it is not enough.`;
+      assert.equal(desk.notes.get(desk.runs("twice")[1]!.id), expectedNote);
+      assert.equal(desk.notes.get(desk.runs("twice")[3]!.id), expectedNote);
+      assert.deepEqual(srv.said, []);
+    }));
   }
 
   test("a parent thread's override releases held child threads without command ID collisions and covers new children", Holding.with(async (broam, desk) => {
@@ -127,15 +169,18 @@ suite("overrides, as people and coding agents meet them", () => {
     desk.open("parent", "claude-code");
     desk.open("child-1", "claude-code", { parent: "parent" });
     desk.open("child-2", "claude-code", { parent: "parent" });
+    const heldRuns: string[] = [];
     for (const id of ["child-1", "child-2"]) {
-      assert.equal((await desk.over(id, desk.send(id))).failure?.class, "usage_limit");
+      const heldRun = desk.send(id);
+      heldRuns.push(heldRun);
+      assert.equal((await desk.over(id, heldRun)).failure?.class, "usage_limit");
       await broam.isHeld(id);
     }
 
     const pressId = randomUUID();
     await srv.change("override.grant", { thread: { workspace: srv.box.id, thread: "parent" }, "provider-instance": "claudeAgent", model: "claude-opus-5-6", amount: 5 }, pressId);
     await until(() => desk.runs("child-1").length === 2 && desk.runs("child-2").length === 2 && desk.story("child-1").at(-1) === "completed" && desk.story("child-2").at(-1) === "completed");
-    assert.deepEqual(desk.dispatched.map(({ commandId }) => commandId).sort(), [`broam:override:${pressId}:child-1`, `broam:override:${pressId}:child-2`]);
+    assert.deepEqual(desk.dispatched.map(({ commandId }) => commandId).sort(), heldRuns.map((heldRun) => `broam:override:${pressId}:${heldRun}`).sort());
 
     // A third child started afterwards is admitted under the parent's override and gets the hook note.
     desk.open("child-3", "claude-code", { parent: "parent" });
@@ -428,7 +473,7 @@ suite("overrides, as people and coding agents meet them", () => {
     await srv.change("override.grant", { thread: { workspace: srv.box.id, thread: "flow" }, "provider-instance": "codex", model: "gpt-6.2-sol", amount: 1 }, pressId);
     await until(() => desk.runs("flow").length === 4 && desk.story("flow").at(-1) === "completed");
     assert.deepEqual(desk.story("flow"), ["completed", "refused", "refused", "completed"]);
-    assert.equal(desk.dispatched.at(-1)!.commandId, `broam:override:${pressId}:flow`);
+    assert.equal(desk.dispatched.at(-1)!.commandId, `broam:override:${pressId}:${resumed}`);
     assert.equal(desk.dispatched.at(-1)!.text, "This thread had to wait for its budget, and a person lets it go on. Carry on with what you were asked to do.");
     assert.equal(desk.notes.get(desk.runs("flow")[3]!.id), "A person lets this thread use 1% of Codex's week in all, beyond its budget. About 1% of that is left. Stop at a good point if it is not enough.");
     assert.deepEqual(srv.said, []);
@@ -609,6 +654,15 @@ suite("overrides, as people and coding agents meet them", () => {
     const nextCodex = desk.send("codex-race");
     assert.equal((await desk.over("codex-race", nextCodex)).status, "completed");
     assert.equal(desk.notes.get(nextCodex), "A person lets this thread use 0.1% of Codex's week in all, beyond its budget. About 0.1% of that is left. Stop at a good point if it is not enough.");
+
+    // 4. Codex thread with an open weekly grant hits a full 5h short pool, compacts before its hook so Xolotl returns busy -> admitted turn still gets the override note.
+    await srv.change("override.grant", { thread: { workspace: srv.box.id, thread: "codex-busy" }, "provider-instance": "codex", model: "gpt-6.2-sol", amount: 3 });
+    srv.xolotl.reads.push({ at: srv.clock.now, provider: "codex", windows: [{ name: "5h", used: 100, resetsAt: srv.clock.now + HOUR, length: 5 * HOUR }, { name: "7d", used: 10, resetsAt: srv.clock.now + 3 * DAY, length: WEEK }] });
+    await srv.broam.look();
+    desk.open("codex-busy", "codex");
+    const compacted = desk.send("codex-busy", { compacts: true });
+    assert.equal((await desk.over("codex-busy", compacted)).status, "completed");
+    assert.equal(desk.notes.get(compacted), "A person lets this thread use 3% of Codex's week in all, beyond its budget. About 3% of that is left. Stop at a good point if it is not enough.");
   }));
 
   test("hook, turn.check, and thread agree on the 10-minute freshness deadline: all block just before and admit just after while showing the figure age", serving(async (broam) => {

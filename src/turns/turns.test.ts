@@ -1205,7 +1205,7 @@ suite("a turn", () => {
     assert.deepEqual(await ask(), { action: "begin" });
   });
 
-  test("continues a held thread with an amount-free press-derived message for every coding agent, and its hook brings the current amount", async () => {
+  test("continues a held thread with an amount-free press-and-run message, gets new IDs on later holds or grants, and #isOwn matches by the same rule", async () => {
     const grant = (id: string, amount: number, changeId: string, at: number): ActiveOverride => ({
       id, changeId, workspace: "box", thread: "one", amount, at,
       pools: new Map([["claude/7d", { limit: { provider: "claude", account: "claude-1", window: "7d", length: WEEK }, left: amount, until: 100 + WEEK }]]),
@@ -1222,22 +1222,129 @@ suite("a turn", () => {
     await until(() => sent.length === 1);
     assert.deepEqual(sent[0], {
       thread: "one",
-      command: "broam:override:press-9:one",
-      message: "broam:override:press-9:one:message",
+      command: "broam:override:press-9:1",
+      message: "broam:override:press-9:1:message",
       text: "This thread had to wait for its budget, and a person lets it go on. Carry on with what you were asked to do.",
       continues: null,
     });
     // A 5% top-up arrives before Broam's queued message begins: its hook brings the current 8% total.
     overrides = [grant("override-9", 3, "press-9", 100), grant("override-10", 5, "press-10", 101)];
-    has("one", run("2", { message: "broam:override:press-9:one:message" }), over("1", { limit: LIMIT }));
+    has("one", run("2", { message: "broam:override:press-9:1:message" }), over("1", { limit: LIMIT }));
     assert.deepEqual(await ask(), { action: "begin", note: "A person lets this thread use 8% of Claude's week in all, beyond its budget. About 8% of that is left. Stop at a good point if it is not enough." });
     assert.equal(decision("2"), "admitted");
 
+    // If someone took press-9's message out of the queue and granted press-10 for the same held run, press-10 gets fresh IDs.
+    has("one", null, over("1", { canResume: true, limit: LIMIT }));
+    store.keepWait({ workspace: "box", thread: "one", run: "1", began: Date.now(), state: "waiting", since: 100, reasons: BLOCKED.reasons, reopens: BLOCKED.reopens, model: "claude-opus-5-6" });
+    await turns.renew();
+    await until(() => sent.length === 2);
+    assert.equal(sent[1]!.command, "broam:override:press-10:1");
+
+    // A second hold (run 3) while press-9 is still open gets new IDs keyed by press-9 and run 3.
+    isBlocked = true;
+    overrides = [grant("override-9", 3, "press-9", 100)];
+    blocked = { ...BLOCKED, overrides };
+    has("one", run("3", { canResume: true }), over("2"));
+    await ask();
+    has("one", null, over("3", { canResume: true, limit: LIMIT }));
+    turns.heard("box", [seen("one")]);
+    isBlocked = false;
+    turns.review();
+    await until(() => sent.length === 3);
+    assert.equal(sent[2]!.command, "broam:override:press-9:3");
+    assert.equal(sent[2]!.message, "broam:override:press-9:3:message");
+
+    // After a restart (#sent empty), #isOwn matches broam:override:press-9:3:message after run 3, and rejects stale press-9:1:message.
+    await turns.stop();
+    turns = make();
+    isBlocked = true;
+    has("one", run("4", { message: "broam:override:press-9:3:message" }), over("3", { limit: LIMIT }));
+    assert.deepEqual(await ask(), { action: "begin", note: "A person lets this thread use 3% of Claude's week in all, beyond its budget. About 3% of that is left. Stop at a good point if it is not enough." });
+    assert.equal(decision("4"), "admitted");
+    has("one", run("5", { message: "broam:override:press-9:1:message" }), over("3", { limit: LIMIT }));
+    assert.deepEqual(await ask(), { action: "begin" });
+    assert.equal(decision("5"), "refused", "message ID from an earlier held run is not treated as own after run 3");
+
     // If the override ended before Broam's own message arrived and the budget closed again, Broam's message is still admitted with no override note.
+    blocked = BLOCKED;
+    overrides = [];
+    has("one", null, over("6", { canResume: true, limit: LIMIT }));
+    turns.heard("box", [seen("one")]);
+    store.decide({ workspace: "box", thread: "one", run: "6", decision: "refused", at: 100, why: null, clearSince: null }, { workspace: "box", thread: "one", run: "6", began: Date.now(), state: "waiting", since: 100, reasons: BLOCKED.reasons, reopens: BLOCKED.reopens, model: "claude-opus-5-6" });
+    isBlocked = false;
+    overrides = [grant("override-9", 3, "press-9", 100)];
+    turns.review();
+    await until(() => sent.length === 4);
+    assert.equal(sent[3]!.message, "broam:override:press-9:6:message");
     isBlocked = true;
     overrides = [];
-    has("one", run("3", { message: "broam:override:press-9:one:message" }), over("1", { limit: LIMIT }));
+    has("one", run("7", { message: "broam:override:press-9:6:message" }), over("6", { limit: LIMIT }));
     assert.deepEqual(await ask(), { action: "begin" });
-    assert.equal(decision("3"), "admitted");
+    assert.equal(decision("7"), "admitted");
+  });
+
+  test("every way out of #decide includes the override note when a turn is admitted, except a paused wake", async () => {
+    const ov: ActiveOverride = {
+      id: "ov-all", changeId: "press-all", workspace: "box", thread: "one", amount: 3, at: 100,
+      pools: new Map([["claude/7d", { limit: { provider: "claude", account: "claude-1", window: "7d", length: WEEK }, left: 3, until: 100 + WEEK }]]),
+    };
+    const note = "A person lets this thread use 3% of Claude's week in all, beyond its budget. About 3% of that is left. Stop at a good point if it is not enough.";
+    overrides = [ov];
+    blocked = { ...BLOCKED, overrides: [ov] };
+
+    // 1. Clean admission (reasons.length === 0) and 2. already-admitted repeat (before.decision === "admitted").
+    isBlocked = false;
+    has("one", run("a1"));
+    assert.deepEqual(await ask(), { action: "begin", note }, "clean admission");
+    assert.deepEqual(await ask(), { action: "begin", note }, "already admitted");
+
+    // 3. Began unseen (run.hasWorked === true while blocked).
+    isBlocked = true;
+    has("one", run("a2", { hasWorked: true }), over("a1"));
+    assert.deepEqual(await ask(), { action: "begin", note }, "hasWorked admission");
+
+    // 4. Gateway returns "busy" while blocked (e.g. Codex compacted before hook).
+    gateway = async () => "busy";
+    has("one", run("a3"), over("a2"));
+    assert.deepEqual(await ask(), { action: "begin", note }, "gateway busy admission");
+
+    // 5. Gateway returns "late" while blocked.
+    gateway = async () => "late";
+    has("one", run("a4"), over("a3"));
+    assert.deepEqual(await ask(), { action: "begin", note }, "gateway late admission");
+
+    // 6. #find error while thread is known.
+    isSilent = true;
+    assert.deepEqual(await ask({ conversation: "c-silent" }), { action: "begin", note }, "#find error admission");
+    isSilent = false;
+
+    // 7. Gateway returns "held" -> refused (no override note), and repeat on refused non-Antigravity -> no note; then budget opens while hold is still up -> admit clears hold and gives note.
+    gateway = async () => "held";
+    has("one", run("r1"), over("a4"));
+    assert.deepEqual(await ask(), { action: "begin" }, "gateway held is refused, no override note");
+    assert.equal(decision("r1"), "refused");
+    assert.deepEqual(await ask(), { action: "begin" }, "already refused non-Antigravity gets no override note");
+    isBlocked = false;
+    has("one", run("a5"), over("r1"));
+    assert.deepEqual(await ask(), { action: "begin", note }, "admit clearing an active hold still gives note");
+
+    // 8. #isOwn while blocked (Broam's own override message behind refused r1).
+    isBlocked = true;
+    has("one", run("a6", { message: "broam:override:press-all:r1:message" }), over("r1", { limit: LIMIT }));
+    assert.deepEqual(await ask(), { action: "begin", note }, "#isOwn admission");
+
+    // 9. Antigravity non-wake refused -> refusal (no override note); repeat on same run -> admitted with override note.
+    const anti: Partial<TurnRequest> = { "coding-agent": "antigravity", conversation: "ca", thread: "one", "waits-for": 800 };
+    has("one", run("ag1", { instance: "antigravity", conversation: "ca" }), over("a6"));
+    const refused = await ask(anti);
+    assert.equal(refused.action, "refuse");
+    assert.deepEqual(await ask(anti), { action: "begin", note }, "Antigravity lost-refusal admission");
+
+    // 10. Antigravity wake -> paused (the one exception: pause note, never override note), and repeat while paused.
+    has("one", run("ag2", { instance: "antigravity", conversation: "ca", isWake: true }), over("ag1"));
+    const paused = await ask(anti);
+    assert.equal(paused.action, "begin");
+    assert.match(paused.note ?? "", /^This thread has to wait/u, "paused wake keeps pause note");
+    assert.deepEqual(await ask(anti), paused, "already paused wake keeps pause note");
   });
 });
