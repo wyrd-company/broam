@@ -280,7 +280,7 @@ export class Pools {
       this.#goOn(own, measured, through, measured(through, this.#store.settledUntil(limit)).ended[0]?.period.end ?? null, knownAt);
       for (const period of measured(through, this.#store.settledUntil(limit), at).ended) this.#settle(limit, period, knownAt(through, period.period.end!));
     }
-    this.#store.endAccount(account);
+    this.#store.endAccount(account, at);
   }
 
   /**

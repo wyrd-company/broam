@@ -368,8 +368,11 @@ const HELD_BY_XOLOTL: ReadonlySet<string> = new Set(["claude", "codex"]);
 
 /** For how long a workspace removal stays undoable, during which its Antigravity account stays open so an undo restores it intact. */
 const REMOVAL_UNDOABLE = 10 * MINUTE;
-/** What stands for an account where nothing said which it was. Such use counts with the measured account when Xolotl holds none for the provider. */
-const unnamedAs = ({ provider, account }: Pick<Limit, "provider" | "account">): string => (HELD_BY_XOLOTL.has(provider) ? account : "");
+/** When a `usage` row's account became known for a provider whose accounts Xolotl does not hold (by its client key, workspace account, or undone removal). */
+const NAMED_AT = `max(
+  coalesce((SELECT min(since) FROM client_key AS key WHERE key.client = usage.client AND key.workspace = usage.workspace AND (until IS NULL OR until > start)), 0),
+  coalesce((SELECT min(since) FROM workspace_account AS own WHERE own.workspace = usage.workspace AND own.provider = usage.provider AND (until IS NULL OR until >= start + ${INTERVAL})), 0),
+  coalesce((SELECT max(undone_at) FROM workspace_removal WHERE workspace = usage.workspace AND at <= start AND undone_at IS NOT NULL), 0))`;
 
 /** What was measured, what people set, and what T3 Code's servers have. One connection writes it, and others can read it meanwhile. */
 export class Store {
@@ -460,6 +463,11 @@ export class Store {
   recordReadings(readings: readonly LimitReading[], isKept: boolean, known: Seconds): void {
     this.transaction(() => {
       for (const { provider, account, window, length, at, used, resetsAt } of readings) {
+        // A reading from a period that is already settled (such as a delayed Antigravity reading after the account left and came back) must not reopen it.
+        const settled = this.#get("SELECT max(start) AS start, max(end) AS end FROM period WHERE provider = ? AND account = ? AND window = ?", provider, account, window);
+        const lastStart = settled?.["start"] as number | null | undefined;
+        const lastEnd = settled?.["end"] as number | null | undefined;
+        if ((lastStart != null && at < lastStart) || (lastEnd != null && resetsAt !== null && resetsAt <= lastEnd)) continue;
         this.#run("INSERT INTO usage_limit (provider, account, window, length) VALUES (?, ?, ?, ?) ON CONFLICT DO UPDATE SET length = excluded.length WHERE excluded.length IS NOT NULL AND length IS NOT excluded.length", provider, account, window, length);
         if (isKept && length !== null) this.#run("UPDATE usage_limit SET known = ?1 WHERE provider = ?2 AND account = ?3 AND window = ?4 AND (known IS NULL OR known > ?1)", known, provider, account, window);
         if (isKept) this.#run("DELETE FROM reading INDEXED BY reading_not_kept WHERE provider = ? AND account = ? AND window = ? AND kept = 0 AND at <= ?", provider, account, window, at);
@@ -485,12 +493,7 @@ export class Store {
     const of = (name: string): Iterable<Row> => this.#db.prepared("SELECT rowid AS number, * FROM usage WHERE provider = ? AND account = ? AND start >= ? AND start < ? ORDER BY start, rowid").iterate(provider, name, since, to);
     const isHeld = HELD_BY_XOLOTL.has(provider);
     const later = (): Iterable<Row> => this.#db.prepared(
-      `SELECT * FROM (
-         SELECT rowid AS number, *, max(
-           coalesce((SELECT min(since) FROM client_key AS key WHERE key.client = usage.client AND key.workspace = usage.workspace AND (until IS NULL OR until > start)), 0),
-           coalesce((SELECT min(since) FROM workspace_account AS own WHERE own.workspace = usage.workspace AND own.provider = usage.provider AND (until IS NULL OR until >= start + ${INTERVAL})), 0),
-           coalesce((SELECT max(undone_at) FROM workspace_removal WHERE workspace = usage.workspace AND at <= start AND undone_at IS NOT NULL), 0)) AS named
-         FROM usage WHERE provider = ? AND account NOT IN (?, '') AND start >= ? AND start < ?) WHERE named > start`,
+      `SELECT * FROM (SELECT rowid AS number, *, ${NAMED_AT} AS named FROM usage WHERE provider = ? AND account NOT IN (?, '') AND start >= ? AND start < ?) WHERE named > start`,
     ).iterate(provider, account, since, to);
     for (const rows of isHeld ? [() => of(account)] : [() => of(account), () => of(""), later]) {
       for (const row of rows()) {
@@ -532,11 +535,16 @@ export class Store {
   }
 
   /** Ends the measuring of an account that is gone. Its settled periods stay, and with them what everyone used in them. */
-  endAccount({ provider, id }: Account): void {
+  endAccount({ provider, id }: Account, at: Seconds = Infinity): void {
     this.transaction(() => {
       for (const table of ["reading", "usage_limit", "counted", "paid"]) this.#run(`DELETE FROM ${table} WHERE provider = ? AND account = ?`, provider, id);
-      // When it comes back, or when nothing says whose something was, what is settled must not count again.
-      this.#run("DELETE FROM usage WHERE provider = ? AND account IN (?, ?)", provider, id, unnamedAs({ provider, account: id }));
+      // When it comes back, or when nothing says whose something was by `at`, what is settled must not count again.
+      if (HELD_BY_XOLOTL.has(provider)) {
+        this.#run("DELETE FROM usage WHERE provider = ? AND account = ?", provider, id);
+      } else {
+        const before = Math.min(at, Number.MAX_SAFE_INTEGER);
+        this.#run(`DELETE FROM usage WHERE provider = ?1 AND start < ?3 AND (account IN (?2, '') OR ${NAMED_AT} >= ?3)`, provider, id, before);
+      }
       this.#run("DELETE FROM held_reset WHERE provider = ?", provider);
       this.#run("DELETE FROM account WHERE provider = ?", provider);
     });
