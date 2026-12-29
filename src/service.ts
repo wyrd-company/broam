@@ -161,6 +161,10 @@ export class Service {
       markMoveRan: (number, ranAt) => background.ask("markMoveRan", number, ranAt),
       endMove: (number, endedAt) => background.ask("endMove", number, endedAt),
       endMovesOf: (workspace, thread, endedAt, upTo) => background.ask("endMovesOf", workspace, thread, endedAt, upTo),
+      markNeedRun: (number, askRun, askBeganAt) => background.ask("markNeedRun", number, askRun, askBeganAt),
+      recordNeedAnswer: (number, askRun, askBeganAt, answeredAt, answer) => background.ask("recordNeedAnswer", number, askRun, askBeganAt, answeredAt, answer),
+      endNeed: (number, endedAt) => background.ask("endNeed", number, endedAt),
+      endNeedsOf: (workspace, thread, endedAt, upTo) => background.ask("endNeedsOf", workspace, thread, endedAt, upTo),
       log,
       now,
     });
@@ -190,7 +194,7 @@ export class Service {
       act: async (action, payload, call, address) => {
         const answer = (await background.ask("act", action, payload, call, address, this.#front())) as PeopleAnswer;
         if ("result" in answer && (action === "workspace.hold" || action === "workspace.remove" || action === "change.undo")) await this.#syncWorkspaces();
-        if (action === "thread.move" && "result" in answer) this.#turns.review();
+        if ((action === "thread.move" || action === "need.ask") && "result" in answer) this.#turns.review();
         return answer;
       },
     });

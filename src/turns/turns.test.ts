@@ -9,9 +9,10 @@ import type { CodingAgent, TurnAnswer, TurnRequest } from "../interface/http-api
 import { WEEK } from "../pools/types.ts";
 import { sessionDigest } from "../sources/sessions.ts";
 import type { HoldStatus } from "../sources/xolotl.ts";
-import type { StoredMove } from "../store/store.ts";
+import type { StoredMove, StoredNeed } from "../store/store.ts";
 import { TurnStore } from "../store/turn-store.ts";
-import { idsOfAutoMove, idsOfMove, isAutomationRun } from "./going-on.ts";
+import { dueNeedOf, idsOfAutoMove, idsOfMove, isAutomationRun } from "./going-on.ts";
+import { ASK_END_REASON, idsOfNeed } from "./need.ts";
 import { Turns, unseen, type Parts } from "./turns.ts";
 import type { GoOn, Hold, RunRead, ThreadRead, ThreadSeen } from "./types.ts";
 
@@ -1497,5 +1498,90 @@ suite("a turn", () => {
     await until(() => markedAuto.length === 1);
     assert.deepEqual(markedAuto, [10], "auto-move run is confirmed once from live wait on follow");
     assert.equal(store.wait("box", "auto"), null, "wait clears after later run finishes");
+  });
+
+  test("need.ask hook path never waits for store worker writes, admits only the exact message ID, and end() acts once per asked run", async () => {
+    const need: StoredNeed = {
+      number: 11, changeId: "ask-p1", workspace: "box", thread: "one", heldRun: null, messageId: "draft-msg-1",
+      provider: "claude", instance: "claudeAgent", model: "claude-opus-5-6", at: 100,
+      by: { issuer: "i", subject: "s", name: "Ana" }, askRun: null, askBeganAt: null, answeredAt: null, answer: null, endedAt: null,
+    };
+    const stallMark = Promise.withResolvers<boolean>();
+    const marked: [number, string][] = [];
+    const retired: [string, number | undefined][] = [];
+    await turns.stop();
+    turns = make({
+      known: {
+        thread: () => undefined,
+        threadOf: () => null,
+        workspaces: () => [{ id: "box", name: "box", address: "", held: true, joinedAt: 0, clients: ["agents/box"] }],
+        activeNeedByMessage: (ws, th, msg) => (ws === "box" && th === "one" && msg === "draft-msg-1" ? need : null),
+        activeNeedOfThread: (ws, th) => (ws === "box" && th === "one" ? need : null),
+        needsOf: (ws, th) => (ws === "box" && th === "one" ? [need] : []),
+        childCount: () => 0,
+        workTypes: () => [],
+      },
+      markNeedRun: (number, askRun) => {
+        marked.push([number, askRun]);
+        return stallMark.promise;
+      },
+      endNeedsOf: async (_ws, th, _at, upTo) => (retired.push([th, upTo]), 1),
+    });
+
+    // A different message while blocked is refused as usual and keeps the draft need intact.
+    isBlocked = true;
+    has("one", run("r-other", { message: "other-msg" }));
+    const otherRes = await turns.begin("box", { "coding-agent": "claude-code", conversation: "c1", thread: "one", "waits-for": 1000 });
+    assert.deepEqual(otherRes, { action: "begin" });
+    assert.equal(decision("r-other"), "refused");
+    assert.deepEqual(retired, [], "refused other message does not retire the draft need");
+
+    // The exact draft message is admitted as "asked" immediately without waiting for markNeedRun.
+    has("one", run("r-ask", { message: "draft-msg-1" }), over("r-other", { limit: LIMIT }));
+    const askRes = await turns.begin("box", { "coding-agent": "claude-code", conversation: "c1", thread: "one", "waits-for": 1000 });
+    assert.equal(askRes.action, "begin");
+    assert.match(askRes.note ?? "", /requests/u);
+    assert.equal(decision("r-ask"), "asked");
+    assert.equal(store.wait("box", "one")?.isAsked, true);
+    assert.deepEqual(marked, [[11, "r-ask"]]);
+
+    // POST /v1/turn-ends places a quietSince: null hold on Claude/Codex and returns go-on once; a second call returns end.
+    turns.heard("box", [seen("one")]);
+    const end1 = await turns.end("box", { "coding-agent": "claude-code", conversation: "c1", thread: "one", "waits-for": 1000 });
+    assert.deepEqual(end1, { action: "go-on", reason: ASK_END_REASON });
+    assert.equal(holds.at(-1)?.quietSince, null);
+    const end2 = await turns.end("box", { "coding-agent": "claude-code", conversation: "c1", thread: "one", "waits-for": 1000 });
+    assert.deepEqual(end2, { action: "end" }, "endActed prevents a second go-on for the same asked run");
+
+    // Subagent end always returns end.
+    const subEnd = await turns.end("box", { "coding-agent": "claude-code", conversation: "sub-1", "root-conversation": "c1", thread: "one", "waits-for": 1000 });
+    assert.deepEqual(subEnd, { action: "end" });
+
+    // Refused ending of an asked run does NOT overwrite decision: "asked" or drop isAsked.
+    has("one", null, over("r-ask", { message: "draft-msg-1", limit: LIMIT }));
+    turns.heard("box", [seen("one")]);
+    assert.equal(decision("r-ask"), "asked");
+    assert.equal(store.wait("box", "one")?.isAsked, true);
+
+    // Rejecting stalled markNeedRun logs asynchronously without ever having blocked the hook.
+    stallMark.reject(new Error("worker slow"));
+    await until(() => said.some((text) => text.includes("A question run is not recorded")));
+  });
+
+  test("dueNeedOf shares exact gating rules between chooser and last look", () => {
+    const r1 = over("r1", { limit: LIMIT });
+    const wait = { workspace: "box", thread: "one", run: "r1", began: r1.began, state: "waiting" as const, since: 0, pool: "claude/7d", reasons: BLOCKED.reasons, reopens: BLOCKED.reopens, model: "claude-opus-5-6" };
+    const need: StoredNeed = {
+      number: 5, changeId: "p1", workspace: "box", thread: "one", heldRun: "r1", messageId: idsOfNeed("p1", "r1").message,
+      provider: "claude", instance: "claudeAgent", model: "claude-opus-5-6", at: 100,
+      by: { issuer: "i", subject: "s", name: "Ana" }, askRun: null, askBeganAt: null, answeredAt: null, answer: null, endedAt: null,
+    };
+    has("one", null, r1);
+    const s = seen("one");
+    const found = threads.get("one")!;
+    assert.equal(dueNeedOf(wait, s, need, found)?.need.number, 5);
+    assert.equal(dueNeedOf({ ...wait, endedNeed: 5 }, s, need, found), null, "endedNeed suppresses stale need locally");
+    assert.equal(dueNeedOf(wait, s, { ...need, answeredAt: 105 }, found), null, "answered need is not due");
+    assert.equal(dueNeedOf(wait, s, need, { ...found, runs: [r1, over("r2", { message: need.messageId })] }), null, "already-dispatched messageId in T3 Code suppresses duplicate dispatch");
   });
 });

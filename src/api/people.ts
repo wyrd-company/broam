@@ -5,16 +5,17 @@ import { boundsOf, budgetFor, inOrder, UNASSIGNED } from "../budgets/division.ts
 import { isUsedUp, NEARLY } from "../budgets/payments.ts";
 import { tenth } from "../budgets/tenths.ts";
 import type { Changes } from "../changes/changes.ts";
-import { roomOnOf } from "../decisions/blockers.ts";
+import { blockersOf, roomOnOf } from "../decisions/blockers.ts";
 import { budgetName, capGateOf, drawnOn, gateOf } from "../decisions/decisions.ts";
 import type { Going, Standing, Standings } from "../decisions/standing.ts";
-import type { BudgetAdded, BudgetId, BudgetPreviewPayload, BudgetRef, BudgetRemoved, Changed as Made, CoverChange, Effect, GateChange, Label, OverrideGrantPayload, OverrideGranted, OverrideWithdrawPayload, SignedCall, Source, ThreadLabelPayload, ThreadList, ThreadMovePayload } from "../interface/http-api.generated.ts";
+import type { BudgetAdded, BudgetId, BudgetPreviewPayload, BudgetRef, BudgetRemoved, Changed as Made, CoverChange, Effect, GateChange, Label, NeedAskPayload, OverrideGrantPayload, OverrideGranted, OverrideWithdrawPayload, SignedCall, Source, ThreadLabelPayload, ThreadList, ThreadMovePayload } from "../interface/http-api.generated.ts";
 import { effectiveCover, sourceKey, sourceOf, type Covers, type History, type Labels } from "../labels/labels.ts";
 import { kindOf, nameOf } from "../pools/limits.ts";
 import { WORKSPACE_HELD, WORKSPACE_REMOVED, type Person, type Store } from "../store/store.ts";
+import { idsOfNeed, medianPercentPerRequest } from "../turns/need.ts";
 import type { HeldThread } from "../turns/turns.ts";
 import { divisionView, type Drawn } from "./division.ts";
-import { overrideView, presentOverrides, providerForInstance, threadView, turnCheckView } from "./overrides.ts";
+import { needOfThread, overrideView, presentOverrides, providerForInstance, threadView, turnCheckView } from "./overrides.ts";
 import { overview, typesOf, type Known } from "./overview.ts";
 import type { Actions } from "./server.ts";
 
@@ -106,10 +107,22 @@ export function peopleActions({ store, budgets, labels, changes, standings, draw
         offers: action === "budget.add" && budget !== null ? offersFor(after, budget, changed) : [],
       };
     });
-  /** The held threads with what they are for now. */
-  const heldThreads = (): Known["held"] => {
+  /** The held threads with what they are for now and any active need question/answer. */
+  const heldThreads = (state: Drawn): Known["held"] => {
     const present = labels.present();
-    return front().held.map((one) => ({ ...one, label: present(one.seen.workspace, one.seen.id) as Label }));
+    const measuredByPool = new Map(state.standing.measured.pools.map((pool) => [pool.id, pool]));
+    const f = front();
+    return f.held.map((one) => {
+      const workspaceInfo = f.workspaces.find(({ id }) => id === one.seen.workspace);
+      const provider = providerForInstance(workspaceInfo, one.seen.model.instance);
+      const weekly = provider === null ? [] : drawnOn(state.standing, provider, one.seen.model.model, state.corrections).filter(({ kind }) => kind === "weekly");
+      const weeklyPools = weekly.flatMap(({ id }) => {
+        const p = measuredByPool.get(id);
+        return p === undefined ? [] : [p];
+      });
+      const need = needOfThread(store, state.standing, weeklyPools, one.seen.workspace, one.seen.id, one.after.endedNeed ?? 0);
+      return { ...one, label: present(one.seen.workspace, one.seen.id) as Label, need };
+    });
   };
 
   const checkContext = () => ({ store, labels, ...now(), front: front() });
@@ -118,7 +131,7 @@ export function peopleActions({ store, budgets, labels, changes, standings, draw
     overview: (_payload, call, address) => {
       const state = now();
       const threads = store.threads();
-      return overview({ ...state, caller: store.callerKey(by(call)), workspaces: front().workspaces, projects: store.projects(), threads, threadGroups: store.threadGroups(), heldResets: store.heldResets(), xolotlSilentSince: store.state("xolotl-silent-since"), workTypes: store.workTypes(), held: heldThreads(), overrides: presentOverrides(store.overrides(), state.standing, labels, threads, (limit) => store.paidBack(limit), store.removals()), address });
+      return overview({ ...state, caller: store.callerKey(by(call)), workspaces: front().workspaces, projects: store.projects(), threads, threadGroups: store.threadGroups(), heldResets: store.heldResets(), xolotlSilentSince: store.state("xolotl-silent-since"), workTypes: store.workTypes(), held: heldThreads(state), overrides: presentOverrides(store.overrides(), state.standing, labels, threads, (limit) => store.paidBack(limit), store.removals()), address });
     },
     thread: ({ thread }) => {
       const found = threadView(checkContext(), thread);
@@ -179,7 +192,12 @@ export function peopleActions({ store, budgets, labels, changes, standings, draw
         settings.set(WORKSPACE_REMOVED(workspace), { at: drawn().now, clients: found.clients });
         settings.set(WORKSPACE_HELD(workspace), null);
         return { settings };
+<<<<<<< HEAD
       }, revision),
+=======
+      }),
+    "need.ask": (payload, call) => make<Made>(payload["change-id"], "need.ask", call, () => askNeed(payload, by(call))),
+>>>>>>> 12a1562 (feat(turns,api): Wire need.ask dispatch, /v1/turn-ends, views, and post-ask carry-on)
     "thread.move": (payload, call) => make<Made>(payload["change-id"], "thread.move", call, () => moveThread(payload, by(call))),
     "change.undo": ({ "change-id": id, undo }, call) => {
       const answer = changes.undo(id, undo, by(call));
@@ -264,6 +282,51 @@ export function peopleActions({ store, budgets, labels, changes, standings, draw
       held.after.endedMove,
     );
     if (added === null) throw new Refused("not-held", "This thread is already moving to another provider.");
+    return {};
+  }
+
+  function askNeed({ "change-id": changeId, thread: { workspace, thread }, "provider-instance": instance, model, "message-id": draftMessageId }: NeedAskPayload, person: Person): Record<string, never> {
+    const joined = store.workspaces();
+    const workspaceRecord = joined.find(({ id }) => id === workspace);
+    if (workspaceRecord === undefined) throw new Refused("not-found", "This environment has not joined Broam.");
+    if (!workspaceRecord.held) throw new Refused("not-held", "This environment is measured only.");
+
+    const workspaceInfo = front().workspaces.find(({ id }) => id === workspace);
+    const provider = providerForInstance(workspaceInfo, instance);
+    if (provider === null) throw new Refused("not-found", "Broam does not know this provider.");
+
+    const { standing, covers, corrections, now: at } = now();
+    const heldWorkspaces = new Set(joined.filter((one) => one.held).map(({ id }) => id));
+    const decision = blockersOf(
+      { standing, covers, now: at, held: heldWorkspaces, place: (ws, id) => store.thread(ws, id), said: (ws, id, part) => store.saidOf(ws, id, part), corrections },
+      { workspace, thread, provider, model },
+    );
+    if (decision.reasons.length === 0) throw new Refused("not-held", "Nothing blocks this thread right now.");
+    if (decision.reasons.some(({ kind }) => kind === "provider-limit")) throw new Refused("provider-limit", "The provider's own limit is reached, so the agent cannot be asked.");
+
+    const weekly = drawnOn(standing, provider, model, corrections).filter(({ kind, resetsAt }) => kind === "weekly" && resetsAt !== null);
+    if (weekly.length === 0) throw new Refused("no-weekly-pool", "This model draws on no weekly pool, so an override cannot help.");
+
+    const measuredByPool = new Map(standing.measured.pools.map((pool) => [pool.id, pool]));
+    const hasPrice = weekly.some(({ id }) => {
+      const pool = measuredByPool.get(id);
+      return pool !== undefined && medianPercentPerRequest(pool, (charge) => standing.workOf(charge), workspace, thread, store.threadRequests(workspace, thread, pool.limit.provider, pool.limit.account)) !== null;
+    });
+    if (!hasPrice) throw new Refused("no-price", "The thread has no requests yet, so an answer could not be turned into a percentage.");
+
+    const held = front().held.find(({ after }) => after.workspace === workspace && after.thread === thread);
+    if (draftMessageId === undefined) {
+      if (store.thread(workspace, thread) === undefined) throw new Refused("not-found", "Broam does not know this thread yet.");
+      if (held === undefined || held.after.state === "sent") throw new Refused("not-held", "There is no held run to ask about.");
+      const heldRun = held.after.state === "passed" ? (held.seen.latest?.id ?? held.after.run) : held.after.run;
+      const messageId = idsOfNeed(changeId, heldRun).message;
+      const added = store.addNeed({ changeId, workspace, thread, heldRun, messageId, provider, instance, model, at, by: person }, held.after.endedNeed);
+      if (added === null) throw new Refused("not-held", "Broam is already asking or has an answer for this thread.");
+      return {};
+    }
+
+    const added = store.addNeed({ changeId, workspace, thread, heldRun: null, messageId: draftMessageId, provider, instance, model, at, by: person }, held?.after.endedNeed);
+    if (added === null) throw new Refused("not-held", "Broam is already asking or has an answer for this thread.");
     return {};
   }
 

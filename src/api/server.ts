@@ -3,7 +3,7 @@ import { bodyLimit } from "hono/body-limit";
 import type { z } from "zod";
 
 import { apiValidator, payloadValidators } from "../interface/definitions.ts";
-import type { ErrorAnswer, GateList, JoinRequest, Label, LabelRequest, PeopleActions, PeopleAnswer, SignedCall, TurnEndAnswer, TurnEndRequest, TurnRequest } from "../interface/http-api.generated.ts";
+import type { ErrorAnswer, GateList, JoinRequest, Label, LabelRequest, PeopleActions, PeopleAnswer, SignedCall, TurnEndRequest, TurnRequest } from "../interface/http-api.generated.ts";
 import { XolotlError } from "../sources/xolotl.ts";
 import type { Turns } from "../turns/turns.ts";
 import type { Workspaces } from "../workspaces/workspaces.ts";
@@ -15,7 +15,7 @@ export type Actions = { readonly [Action in keyof PeopleActions]?: (payload: Peo
 export interface Parts {
   readonly workspaces: Workspaces;
   readonly kiroshi: Kiroshi;
-  readonly turns: Pick<Turns, "begin">;
+  readonly turns: Pick<Turns, "begin" | "end">;
   /** The actions that this version of Broam has. */
   readonly actions: ReadonlySet<string>;
   /** Does one of them for a person, once the call and its payload are checked. */
@@ -95,11 +95,12 @@ export function api({ workspaces, kiroshi, turns, actions, act: perform, gates, 
   });
 
   app.post("/v1/turn-ends", async (context) => {
-    if ((await workspaceOf(context)) === null) return unknownToken(context);
+    const arrived = Date.now();
+    const workspace = await workspaceOf(context);
+    if (workspace === null) return unknownToken(context);
     const request = turnEndRequest.safeParse(await bodyOf(context));
     if (!request.success) return failure(context, 400, "invalid-request", firstProblem(request.error));
-    // Only the turn that answers a question ends in another way, and this version of Broam asks none.
-    return context.json({ action: "end" } satisfies TurnEndAnswer);
+    return context.json(await turns.end(workspace, request.data, arrived));
   });
 
   // Kiroshi posts to the address that its owner entered, which has no path.

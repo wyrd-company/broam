@@ -1345,6 +1345,11 @@ export class Store {
       : this.#run("UPDATE thread_need SET ended_at = ? WHERE workspace = ? AND thread = ? AND ended_at IS NULL AND number <= ?", endedAt, workspace, thread, upTo);
   }
 
+  /** How many child threads were started by `parent` in `workspace`. */
+  childCount(workspace: string, parent: string): number {
+    return (this.#get("SELECT count(*) AS count FROM thread WHERE workspace = ? AND parent = ?", workspace, parent)?.["count"] as number | undefined) ?? 0;
+  }
+
   /** Historical `(work, requests)` samples for a thread on one provider/account (used if the thread's earlier requests fell in a prior settled week). */
   threadRequests(workspace: string, thread: string, provider: KnownProvider, account: string): RequestSample[] {
     return this.#all(

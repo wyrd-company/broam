@@ -6,13 +6,14 @@ import { WEEKS_BEFORE } from "../budgets/waiting.ts";
 import { blockersOf, otherProviderOf, type BlockersFacts } from "../decisions/blockers.ts";
 import { budgetName, drawnOn, type Decision } from "../decisions/decisions.ts";
 import type { PoolNow, Standing } from "../decisions/standing.ts";
-import type { AnotherProvider, Blocked, KnownProvider, Override, OverrideOffer, PoolRef, ThreadView, TurnCheck } from "../interface/http-api.generated.ts";
+import type { AnotherProvider, AskOffer, Blocked, KnownProvider, Need, Override, OverrideOffer, PoolRef, ThreadView, TurnCheck } from "../interface/http-api.generated.ts";
 import type { Covers, Labels } from "../labels/labels.ts";
 import { nameOf, type Corrections } from "../pools/limits.ts";
 import type { Pool } from "../pools/pools.ts";
 import { DAY, INTERVAL, poolId, WEEK, type Limit, type Seconds } from "../pools/types.ts";
 import { DRIVERS } from "../sources/sessions.ts";
 import type { KnownThread, Store, StoredMove, StoredOverride, WorkspaceRemoval } from "../store/store.ts";
+import { amountsWithNeed, askOfferOf, needViewOf } from "../turns/need.ts";
 import type { Front } from "./people.ts";
 import { time, timeOrNull } from "./words.ts";
 
@@ -225,16 +226,49 @@ function movedView(stored: StoredMove | null, standing: Standing, now: Seconds, 
   return { from: poolRefOf(fromLimit), to: poolRefOf(toLimit), at: time(stored.ranAt ?? stored.at), text: stored.text };
 }
 
+/** Renders a thread's active need question on its weekly pools, hiding any row already ended locally on a live wait. */
+export function needOfThread(
+  store: Store,
+  standing: Standing,
+  weeklyPools: readonly Pool[],
+  workspace: string,
+  thread: string,
+  endedNeed = 0,
+): Need | null {
+  const raw = store.activeNeedOfThread(workspace, thread);
+  const stored = raw !== null && raw.number > endedNeed ? raw : null;
+  return needViewOf({
+    stored,
+    removals: store.removals(),
+    weekly: weeklyPools,
+    workOf: (charge) => standing.workOf(charge),
+    extraSamples: (pool) => store.threadRequests(workspace, thread, pool.limit.provider, pool.limit.account),
+  });
+}
+
 /** What blocks a thread's next turn and the ways on. */
-function blockedView(standing: Standing, decision: Decision, weekly: readonly PoolNow[], measuredByPool: ReadonlyMap<string, Pool>, workspace: string, thread: string, now: Seconds, another: AnotherProvider | null): Blocked {
+function blockedView(
+  standing: Standing,
+  decision: Decision,
+  weekly: readonly PoolNow[],
+  measuredByPool: ReadonlyMap<string, Pool>,
+  workspace: string,
+  thread: string,
+  now: Seconds,
+  another: AnotherProvider | null,
+  need: Need | null,
+  ask: AskOffer | null,
+): Blocked {
   const isProviderLimit = decision.reasons.some(({ kind }) => kind === "provider-limit");
+  const baseOverride = isProviderLimit ? null : overrideOfferOf(standing, weekly, measuredByPool, workspace, thread, now);
+  const override = baseOverride === null ? null : { ...baseOverride, amounts: amountsWithNeed(baseOverride.amounts, need) };
   return {
     reasons: decision.reasons,
     reopens: decision.reopens!,
     "another-provider": another,
-    override: isProviderLimit ? null : overrideOfferOf(standing, weekly, measuredByPool, workspace, thread, now),
-    ask: null,
-    need: null,
+    override,
+    ask: override === null ? null : ask,
+    need,
     "small-threads": smallThreadsOf(standing, weekly, measuredByPool, workspace, thread),
   };
 }
@@ -269,9 +303,26 @@ export function turnCheckView({ store, standing, covers, corrections, front, now
   const facts: BlockersFacts = { standing, covers, now, held, place, said: (ws, id, part) => store.saidOf(ws, id, part), corrections };
   const decision = blockersOf(facts, { workspace, thread, provider, model });
   const weekly = drawn.filter(({ kind }) => kind === "weekly");
+  const weeklyPools = weekly.flatMap(({ id }) => {
+    const found = measuredByPool.get(id);
+    return found === undefined ? [] : [found];
+  });
+  const endedNeed = front.held.find(({ after }) => after.workspace === workspace && after.thread === thread)?.after.endedNeed ?? 0;
+  const need = decision.reasons.length === 0 ? null : needOfThread(store, standing, weeklyPools, workspace, thread, endedNeed);
+  const ask = decision.reasons.length === 0
+    ? null
+    : askOfferOf({
+        weekly: weeklyPools,
+        workOf: (charge) => standing.workOf(charge),
+        workspace,
+        thread,
+        startedThreads: store.childCount(workspace, thread),
+        hasNeed: need !== null,
+        extraSamples: (pool) => store.threadRequests(workspace, thread, pool.limit.provider, pool.limit.account),
+      });
   const another = decision.reasons.length === 0 ? null : anotherProviderView(store, front, facts, workspace, thread, provider);
   return {
-    blocked: decision.reasons.length === 0 ? null : blockedView(standing, decision, weekly, measuredByPool, workspace, thread, now, another),
+    blocked: decision.reasons.length === 0 ? null : blockedView(standing, decision, weekly, measuredByPool, workspace, thread, now, another, need, ask),
     estimated,
     "read-at": readAt,
   };
@@ -292,12 +343,29 @@ export function threadView({ store, labels, standing, covers, corrections, front
   const decision = blockersOf(facts, { workspace, thread, provider, model });
   const measuredByPool = new Map(standing.measured.pools.map((pool) => [pool.id, pool]));
   const weekly = provider === null ? [] : drawnOn(standing, provider, model, corrections).filter(({ kind }) => kind === "weekly");
+  const weeklyPools = weekly.flatMap(({ id }) => {
+    const found = measuredByPool.get(id);
+    return found === undefined ? [] : [found];
+  });
 
-  const isThreadHeld = front.held.some(({ after }) => after.workspace === workspace && after.thread === thread);
+  const heldEntry = front.held.find(({ after }) => after.workspace === workspace && after.thread === thread);
+  const isThreadHeld = heldEntry !== undefined;
   const running = front.running.some((one) => one.workspace === workspace && one.thread === thread);
-  const state: ThreadView["state"] = decision.reasons.length === 0 ? "free" : isThreadHeld ? "held" : "blocked";
-  // Only a held thread can go on with `thread.move`; one that is blocked and has no draft has nothing to go on with there.
+  const need = decision.reasons.length === 0 ? null : needOfThread(store, standing, weeklyPools, workspace, thread, heldEntry?.after.endedNeed ?? 0);
+  const state: ThreadView["state"] = decision.reasons.length === 0 ? "free" : need?.state === "asking" ? "answering" : isThreadHeld ? "held" : "blocked";
+  // Only a held thread can go on with `thread.move` or be asked without a draft `message-id`.
   const another = state === "held" ? anotherProviderView(store, front, facts, workspace, thread, provider) : null;
+  const ask = state === "held"
+    ? askOfferOf({
+        weekly: weeklyPools,
+        workOf: (charge) => standing.workOf(charge),
+        workspace,
+        thread,
+        startedThreads: store.childCount(workspace, thread),
+        hasNeed: need !== null,
+        extraSamples: (pool) => store.threadRequests(workspace, thread, pool.limit.provider, pool.limit.account),
+      })
+    : null;
   const workType = label["work-type"].value;
 
   const used = weekly.map((pool) => {
@@ -326,7 +394,7 @@ export function threadView({ store, labels, standing, covers, corrections, front
     budget: { id: budgetId, name: budgetName(standing.division, budgetId) },
     state,
     running,
-    blocked: decision.reasons.length === 0 ? null : blockedView(standing, decision, weekly, measuredByPool, workspace, thread, now, another),
+    blocked: decision.reasons.length === 0 ? null : blockedView(standing, decision, weekly, measuredByPool, workspace, thread, now, another, need, ask),
     used,
     overrides: presentOverrides(store.overrides(), standing, labels, store.threads(), (limit) => store.paidBack(limit), store.removals(), { workspace, thread }),
     moved: movedView(store.latestAutoMove(workspace, thread), standing, now, store.removals()),

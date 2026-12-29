@@ -1,7 +1,7 @@
 import { budgetFor } from "../budgets/division.ts";
 import { tenth } from "../budgets/tenths.ts";
 import { typeName } from "../decisions/decisions.ts";
-import type { HeldThread as HeldView, KnownProvider, Label, Override, Overview, Source, UsedByPool, Workspace as WorkspaceView } from "../interface/http-api.generated.ts";
+import type { HeldThread as HeldView, KnownProvider, Label, Need, Override, Overview, Source, UsedByPool, Workspace as WorkspaceView } from "../interface/http-api.generated.ts";
 import { sourceKey } from "../labels/labels.ts";
 import { drawsOn, kindOf, nameOf, providerName } from "../pools/limits.ts";
 import type { Seconds } from "../pools/types.ts";
@@ -20,8 +20,8 @@ export interface Known extends Drawn {
   /** Every work type that a thread was ever said to have. */
   readonly workTypes: readonly string[];
   readonly heldResets: readonly HeldReset[];
-  /** The threads that are held, in the order in which they go on, each with what it is for. */
-  readonly held: readonly (HeldThread & { readonly label: Label })[];
+  /** The threads that are held, in the order in which they go on, each with what it is for and any stated need. */
+  readonly held: readonly (HeldThread & { readonly label: Label; readonly need?: Need | null })[];
   /** The overrides of the present periods, newest first. */
   readonly overrides: readonly Override[];
   readonly xolotlSilentSince: Seconds | null;
@@ -110,11 +110,12 @@ export function overview(known: Known): Overview {
 export const typesOf = ({ workTypes, standing }: Pick<Known, "workTypes" | "standing">): string[] => [...new Set([...workTypes, ...standing.division.caps.keys()])].sort((one, other) => typeName(one).localeCompare(typeName(other), "en"));
 
 /** A held thread as the page lists it. Its pool, provider and state come from the record of its hold; one that nothing blocks is about to go on unless Broam left it to a person. */
-function heldView({ standing }: Pick<Known, "standing">, { seen, after: { state, pool: poolId, reasons, reopens, since }, label }: Known["held"][number]): HeldView[] {
+function heldView({ standing }: Pick<Known, "standing">, { seen, after: { state, pool: poolId, reasons, reopens, since }, label, need = null }: Known["held"][number]): HeldView[] {
   const found = standing.pools.get(poolId);
   const provider = (found?.limit.provider ?? poolId.slice(0, poolId.indexOf("/"))) as KnownProvider;
   const pool = { id: poolId, provider, name: found === undefined ? providerName(provider) : nameOf(found.limit) };
-  const base = { thread: { workspace: seen.workspace, thread: seen.id }, title: seen.title, budget: budgetFor(standing.division, label.owner.value), "work-type": label["work-type"].value, pool, since: time(since), need: null };
+  const range = need?.state === "given" ? { low: need.low, high: need.high } : null;
+  const base = { thread: { workspace: seen.workspace, thread: seen.id }, title: seen.title, budget: budgetFor(standing.division, label.owner.value), "work-type": label["work-type"].value, pool, since: time(since), need: range };
   if (state === "left") return [{ ...base, state: "needs-person", reasons: [], reopens: null }];
   if (reopens === null || reasons.length === 0) return [];
   return [{ ...base, state: "waiting", reasons, reopens }];

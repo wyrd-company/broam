@@ -4,7 +4,7 @@ import type { ActiveOverride } from "../allowances/overrides.ts";
 import type { Decision } from "../decisions/decisions.ts";
 import type { Held } from "../budgets/waiting.ts";
 import type { Going, GoingClaim } from "../decisions/standing.ts";
-import type { CodingAgent, KnownProvider, TurnAnswer, TurnRequest } from "../interface/http-api.generated.ts";
+import type { CodingAgent, KnownProvider, TurnAnswer, TurnEndAnswer, TurnEndRequest, TurnRequest } from "../interface/http-api.generated.ts";
 import { onChange, type Log } from "../log.ts";
 import { WEEK, type Seconds } from "../pools/types.ts";
 import { providerOf, sessionDigest } from "../sources/sessions.ts";
@@ -16,6 +16,7 @@ import { Asking, type InstanceSeen } from "./asking.ts";
 import { Claims } from "./claims.ts";
 import { GoingOn, autoMoveHeldRunOf, idsAfter, idsOfOverride, isMoveMessageOf, type AutoMovePlan, type AutoTargetPick, type RoomCheck, type Waiting } from "./going-on.ts";
 import { Holds } from "./holds.ts";
+import { ASK_END_REASON, askNote, needIdsFromMessage, parseNeedAnswer, type ParsedNeed } from "./need.ts";
 import type { Decided, Hold, Milliseconds, Model, Run, ThreadRead, ThreadSeen, Wait, Waits } from "./types.ts";
 import { overrideNote, pauseNote, reasonOf, refusalOf, toldOf } from "./words.ts";
 
@@ -40,6 +41,7 @@ const IN_USE = 2 * WEEK;
 const KEPT = 5 * WEEK;
 
 const BEGIN: TurnAnswer = { action: "begin" };
+const END: TurnEndAnswer = { action: "end" };
 const BEGAN_UNSEEN = "it had begun before Broam saw it";
 const STILL_ON_HOLD = "nothing blocks it, but Xolotl did not say that its conversation is off hold";
 const WHY: Record<Exclude<HoldStatus, "held">, string> = {
@@ -50,7 +52,7 @@ const WHY: Record<Exclude<HoldStatus, "held">, string> = {
 export interface Parts {
   readonly store: TurnStore;
   /** What was written about threads and workspaces. It can be a little behind what a hook or a server showed. */
-  readonly known: Pick<Store, "thread" | "threadOf" | "workspaces"> & Partial<Pick<Store, "activeMove" | "movesOf">>;
+  readonly known: Pick<Store, "thread" | "threadOf" | "workspaces"> & Partial<Pick<Store, "activeMove" | "movesOf" | "activeNeed" | "activeNeedByMessage" | "activeNeedOfThread" | "needs" | "needsOf" | "childCount" | "workTypes">>;
   /** Keeps whose a conversation is, and the thread itself when only its hook has shown it. */
   readonly meet: (workspace: string, id: string, session: string, thread: Thread | null) => void;
   readonly xolotl: Pick<Xolotl, "hold">;
@@ -76,6 +78,14 @@ export interface Parts {
   readonly endMove?: (number: number, endedAt: Seconds) => Promise<boolean>;
   /** Ends every unrun move of a thread (archived or deleted). */
   readonly endMovesOf?: (workspace: string, thread: string, endedAt: Seconds, upTo?: number) => Promise<number>;
+  /** Records the run ID and start time of a need question off the hook's path. */
+  readonly markNeedRun?: (number: number, askRun: string, askBeganAt: Seconds) => Promise<boolean>;
+  /** Records the parsed bounded answer read from T3 Code once a question turn ends. */
+  readonly recordNeedAnswer?: (number: number, askRun: string, askBeganAt: Seconds, answeredAt: Seconds, answer: ParsedNeed) => Promise<boolean>;
+  /** Ends one need question that could not be dispatched. */
+  readonly endNeed?: (number: number, endedAt: Seconds) => Promise<boolean>;
+  /** Ends active need questions of a thread (admitted turn, archived, deleted, measured-only), optionally bounded by order number. */
+  readonly endNeedsOf?: (workspace: string, thread: string, endedAt: Seconds, upTo?: number) => Promise<number>;
   readonly log: Log;
   readonly now: () => Seconds;
 }
@@ -133,6 +143,8 @@ export class Turns {
   readonly #left = new Map<string, { readonly run: string; readonly until: Milliseconds }>();
   readonly #stop = new AbortController();
   readonly #work = new Set<Promise<unknown>>();
+  /** Need question numbers whose T3 Code reply read is currently in flight. */
+  readonly #readingNeed = new Set<number>();
   /** What was said to be wrong, so that it is said once. */
   readonly #said = new Set<string>();
   readonly #behind: (text: string) => void;
@@ -143,10 +155,11 @@ export class Turns {
     this.#instances = new Asking({ store: parts.store, server: parts.server, read: async (workspace, id) => (await parts.server(workspace)?.read(id, this.#patience())) ?? null });
     this.#holds = new Holds(parts.store, parts.xolotl);
     this.#claims = new Claims(parts);
-    const { endMove, ...goingParts } = parts;
+    const { endMove, endNeed, ...goingParts } = parts;
     this.#goingOn = new GoingOn({
       ...goingParts,
       ...(endMove === undefined ? {} : { endMove: (number, endedAt) => this.#run(endMove(number, endedAt), "A move does not end") }),
+      ...(endNeed === undefined ? {} : { endNeed: (number, endedAt) => this.#run(endNeed(number, endedAt), "A question does not end") }),
       holds: this.#holds,
       claims: this.#claims,
       sends: ({ workspace, thread, run }, clearSince, message, agent) => void this.#sent.set(keyOf(workspace, thread), { after: run, clearSince, message, agent }),
@@ -223,8 +236,9 @@ export class Turns {
   async #decide(workspace: string, question: TurnRequest, session: string, askedAt: Milliseconds, until: Milliseconds): Promise<TurnAnswer> {
     const { store, blockers, now } = this.#parts;
     const { "coding-agent": agent } = question;
-    /** Turns what became of the turn into the hook's answer. Every admitted turn gets the current override note when an override covers it; only a paused wake keeps its pause note. */
-    const answer = (outcome: Decided["decision"], decision: Decision): TurnAnswer => {
+    /** Turns what became of the turn into the hook's answer. Every admitted turn gets the current override note when an override covers it; only a paused wake keeps its pause note; an estimate turn gets its ask note. */
+    const answer = (outcome: Decided["decision"], decision: Decision, noteForAsk?: string): TurnAnswer => {
+      if (outcome === "asked") return { action: "begin", note: noteForAsk ?? askNote(0) };
       if (outcome === "paused") return { action: "begin", note: pauseNote(decision) };
       if (outcome === "refused") return agent === "antigravity" ? { action: "refuse", refusal: refusalOf(toldOf(decision, now()), now()) } : BEGIN;
       return decision.overrides.length === 0 ? BEGIN : { action: "begin", note: overrideNote(decision.overrides) };
@@ -246,6 +260,7 @@ export class Turns {
       const isClear = !this.#holds.hasSession(session);
       const why = alreadyLate ? "the decision came too late" : `T3 Code did not say which run it was (${(error as Error).message})`;
       this.#keep(workspace, thread, null, { session, askedAt }, { decision: "admitted", why: reasons.length > 0 ? why : isClear ? null : STILL_ON_HOLD, clearSince: isClear ? Date.now() : null });
+      this.#retireNeed(workspace, thread);
       return answer("admitted", decision);
     }
     if (found === null) return BEGIN;
@@ -267,12 +282,14 @@ export class Turns {
     const decision = blockers()(workspace, thread.id, agent, model);
     const { reasons, reopens } = decision;
     const told = toldOf(decision, now());
+    const noteOfAsk = (): string => askNote(this.#childCount(workspace, thread.id), this.#parts.known.workTypes?.() ?? []);
     /** Keeps what became of the run once the gateway has answered. T3 Code can have said meanwhile how it ended. */
-    const settle = (verdict: Verdict): TurnAnswer => {
+    const settle = (verdict: Verdict, askText?: string): TurnAnswer => {
       if (run === null || before?.decision === "refused" || store.decided(workspace, run.id)?.decision !== "refused") keep(verdict);
+      if (verdict.decision === "admitted") this.#retireNeed(workspace, thread.id);
       const seen = this.#seen.get(keyOf(workspace, thread.id));
       if (seen !== undefined) this.#take([seen]);
-      return answer(verdict.decision, decision);
+      return answer(verdict.decision, decision, askText);
     };
     /** Lets the run begin, also in the gateway. That can refuse it until it says that its conversation is off hold, and the hook does not wait for that for ever. */
     const admit = async (why: string | null): Promise<TurnAnswer> => {
@@ -281,13 +298,51 @@ export class Turns {
         return settle({ decision: "admitted", why: why ?? (isClear ? null : STILL_ON_HOLD), clearSince: isClear ? Date.now() : null });
       }
       if (before?.decision !== "admitted" || before.clearSince === null) keep({ decision: "admitted", why, clearSince: Date.now() });
+      this.#retireNeed(workspace, thread.id);
       return answer("admitted", decision);
+    };
+    /** Admits one turn solely to answer what the thread needs, keeping the thread waiting after it with `isAsked: true`. */
+    const admitAsk = async (needNumber: number | null): Promise<TurnAnswer> => {
+      const priorWait = store.wait(workspace, thread.id);
+      const pool = reasons[0]?.pool ?? priorWait?.pool ?? `${providerOf(agent)}/7d`;
+      const waits: Waits = {
+        pool,
+        reasons: reasons.length > 0 ? reasons : (priorWait?.reasons ?? []),
+        reopens: reopens ?? priorWait?.reopens ?? null,
+        model,
+        since: priorWait?.since ?? now(),
+      };
+      const askText = noteOfAsk();
+      if (needNumber !== null && run !== null && this.#parts.markNeedRun !== undefined) {
+        this.#run(this.#parts.markNeedRun(needNumber, run.id, Math.floor(run.began / 1000)), "A question run is not recorded");
+      }
+      if (this.#holds.hasSession(session)) {
+        const isClear = (await this.#holds.end(session)) && Date.now() < until;
+        return settle({ decision: "asked", clearSince: isClear ? Date.now() : null, waits }, askText);
+      }
+      keep({ decision: "asked", clearSince: Date.now(), waits });
+      return answer("asked", decision, askText);
     };
 
     if (before?.decision === "admitted") return admit(before.why);
+    if (before?.decision === "asked") return admitAsk(null);
     if (before?.decision === "paused" && reasons.length > 0) return answer("paused", decision);
     // A refusal that arrives ends its run, so the first one was lost or came too late. A hold stands, and needs no second one.
     if (before?.decision === "refused") return agent === "antigravity" ? admit("its refusal did not arrive") : answer("refused", decision);
+
+    // Check synchronously (no worker wait) whether this exact message matches an active `need.ask` permission.
+    const matchedNeed = run === null || found.isGone ? null : (this.#parts.known.activeNeedByMessage?.(workspace, thread.id, run.message) ?? null);
+    const currentEndedNeed = store.wait(workspace, thread.id)?.endedNeed ?? 0;
+    const isProviderLimit = reasons.some(({ kind }) => kind === "provider-limit");
+    const isNeedTurn =
+      matchedNeed !== null &&
+      matchedNeed.endedAt === null &&
+      matchedNeed.answeredAt === null &&
+      matchedNeed.number > currentEndedNeed &&
+      (matchedNeed.askRun === null || matchedNeed.askRun === run!.id) &&
+      !isProviderLimit &&
+      (reasons.length > 0 || matchedNeed.heldRun !== null);
+    if (isNeedTurn) return admitAsk(matchedNeed.number);
 
     if (reasons.length === 0) {
       this.#claims.make({ workspace, thread: thread.id, run: run?.id ?? null, after: last?.id ?? null }, decision);
@@ -295,7 +350,7 @@ export class Turns {
     }
     // It began before Broam was asked, or it is what Broam itself sent to go on with the thread.
     if (run?.hasWorked) return admit(BEGAN_UNSEEN);
-    if (run !== null && last !== null && this.#isOwn(workspace, thread.id, run.message, last.id, decision.overrides) && ["refused", "paused"].includes(store.decided(workspace, last.id)?.decision ?? "")) return admit(null);
+    if (run !== null && last !== null && this.#isOwn(workspace, thread.id, run.message, last.id, decision.overrides) && ["refused", "paused", "asked"].includes(store.decided(workspace, last.id)?.decision ?? "")) return admit(null);
 
     if (Date.now() >= until) return admit("the decision came too late");
     const pool = reasons[0]!.pool;
@@ -318,6 +373,70 @@ export class Turns {
     // Whether it came in time is not known when Broam stops here. It is found out after the restart, as after a crash.
     if (this.#stop.signal.aborted) return answer("admitted", decision);
     return settle(became === "held" ? { decision: "refused", waits } : { decision: "admitted", why: WHY[became] });
+  }
+
+  /**
+   * Decides how an estimate (`asked`) turn ends, so the thread is held behind its answer unless an override or reset
+   * opened it meanwhile. Ordinary turns always get `{ action: "end" }`.
+   */
+  async end(workspace: string, request: TurnEndRequest, arrived: Milliseconds = Date.now()): Promise<TurnEndAnswer> {
+    const { "coding-agent": agent, conversation, "root-conversation": root = conversation, thread } = request;
+    if (root !== conversation || !this.#parts.isLimited(workspace) || !this.#parts.isCurrent()) return END;
+    const until = arrived + Math.min(request["waits-for"], HOOK_WAITS) - ON_THE_WAY;
+    if (Date.now() >= until) return END;
+
+    const { store, blockers, now } = this.#parts;
+    const session = sessionDigest(agent, conversation);
+    const knownThread = thread ?? this.#parts.known.threadOf(workspace, session);
+    const seen = knownThread === null ? undefined : this.#seen.get(keyOf(workspace, knownThread));
+
+    let threadId: string | null = null;
+    let runId: string | null = null;
+    let decided: Decided | null = null;
+    let model: string | null = null;
+
+    if (knownThread !== null && seen?.active != null) {
+      const fast = store.decided(workspace, seen.active);
+      if (fast?.decision === "asked") {
+        threadId = knownThread;
+        runId = seen.active;
+        decided = fast;
+        model = seen.model.model;
+      }
+    }
+    if (decided === null) {
+      const found = await this.#find(
+        workspace,
+        { "coding-agent": agent, conversation, ...(thread === undefined ? {} : { thread }), "waits-for": request["waits-for"] },
+        session,
+        AbortSignal.timeout(Math.max(1, until - Date.now())),
+      ).catch(() => null);
+      if (found === null) return END;
+      const run = found.present ?? found.last;
+      if (run === null) return END;
+      threadId = found.thread.id;
+      runId = run.id;
+      model = run.model;
+      decided = store.decided(workspace, run.id) ?? this.#join(workspace, threadId, run, session);
+    }
+
+    if (decided === null || decided.decision !== "asked" || decided.endActed === true || threadId === null || runId === null) return END;
+    const decision = blockers()(workspace, threadId, agent, model);
+    if (decision.reasons.length === 0 || Date.now() >= until) return END;
+
+    const told = toldOf(decision, now());
+    if (agent === "antigravity") {
+      store.markEndActed(workspace, runId);
+      return { action: "refuse", refusal: refusalOf(told, now()) };
+    }
+    const became = await this.#holds.ask({
+      workspace, thread: threadId, agent, session, clients: this.#clientsOf(workspace), model, pool: decision.reasons[0]!.pool, ...told,
+      quietSince: null,
+      waitsUntil: until,
+    });
+    if (this.#stop.signal.aborted || became !== "held") return END;
+    store.markEndActed(workspace, runId);
+    return { action: "go-on", reason: ASK_END_REASON };
   }
 
   /** Reads the thread that a hook asks for, or gives `null` for a conversation that is no thread's own. */
@@ -361,10 +480,13 @@ export class Turns {
     if (decision === "admitted" && why !== null) this.#parts.log.bad("Turns", `A turn of the thread ${this.#seen.get(keyOf(workspace, thread))?.title ?? thread} went ahead: ${why}`);
   }
 
-  /** Decides about a run. One that is refused or paused makes its thread wait after it, whatever that waited for before. */
+  /** Decides about a run. One that is refused, paused or asked makes its thread wait after it, whatever that waited for before. */
   #settle(decided: Decided, began: Milliseconds, waits: Waits | null): void {
     const { workspace, thread, run } = decided;
-    this.#parts.store.decide(decided, waits === null ? null : { workspace, thread, run, began, state: "waiting", ...waits });
+    this.#parts.store.decide(
+      decided,
+      waits === null ? null : { workspace, thread, run, began, state: "waiting", ...waits, ...(decided.decision === "asked" ? { isAsked: true } : {}) },
+    );
   }
 
   /** Since when a thread waits that is refused another run now. */
@@ -428,6 +550,56 @@ export class Turns {
     return this.#parts.known.workspaces().find(({ id }) => id === workspace)?.clients ?? [];
   }
 
+  #childCount(workspace: string, thread: string): number {
+    const knownCount = this.#parts.known.childCount?.(workspace, thread) ?? 0;
+    const seenIds = new Set<string>();
+    for (const one of this.#seen.values()) if (one.workspace === workspace && one.parent === thread) seenIds.add(one.id);
+    return Math.max(knownCount, seenIds.size);
+  }
+
+  /** Records synchronously on a live wait that active need questions have ended, then asks the worker to write `ended_at` up to that order number. */
+  #retireNeed(workspace: string, id: string): void {
+    const active = this.#parts.known.needsOf?.(workspace, id).filter(({ endedAt }) => endedAt === null)
+      ?? (() => {
+        const one = this.#parts.known.activeNeedOfThread?.(workspace, id) ?? null;
+        return one === null ? [] : [one];
+      })();
+    if (active.length === 0) return;
+    const upTo = Math.max(...active.map(({ number }) => number));
+    const wait = this.#parts.store.wait(workspace, id);
+    if (wait !== null && (wait.endedNeed ?? 0) < upTo) this.#parts.store.moveWait(wait, { ...wait, endedNeed: upTo });
+    if (this.#parts.endNeedsOf !== undefined) {
+      this.#run(this.#parts.endNeedsOf(workspace, id, this.#parts.now(), upTo), "A question does not end");
+    }
+  }
+
+  /** Reads the assistant's reply from T3 Code once an estimate (`asked`) run ends, parses it at the boundary, and writes it off the hook path. */
+  #readNeedAnswer(workspace: string, id: string, run: Run): void {
+    const record = this.#parts.recordNeedAnswer;
+    if (record === undefined) return;
+    const need = this.#parts.known.activeNeedOfThread?.(workspace, id) ?? null;
+    const endedNeed = this.#parts.store.wait(workspace, id)?.endedNeed ?? 0;
+    if (need === null || need.endedAt !== null || need.answeredAt !== null || need.number <= endedNeed) return;
+    if (need.askRun !== null && need.askRun !== run.id) return;
+    if (this.#readingNeed.has(need.number)) return;
+    this.#readingNeed.add(need.number);
+    this.#run(
+      (async () => {
+        try {
+          const found = await this.#parts.server(workspace)?.read(id, this.#patience());
+          const own = found?.run(run.id) ?? null;
+          if (own === null) return;
+          const mode = this.#childCount(workspace, id) > 0 ? "tasks" : "requests";
+          const parsed = parseNeedAnswer(own.reply, mode);
+          await record(need.number, run.id, Math.floor(own.began / 1000), this.#parts.now(), parsed);
+        } finally {
+          this.#readingNeed.delete(need.number);
+        }
+      })(),
+      "A question's answer is not recorded",
+    );
+  }
+
   /** Records synchronously on a live wait that its active moves have ended, then asks the worker to write `ended_at` up to that move number. */
   #retireMove(workspace: string, id: string): void {
     const wait = this.#parts.store.wait(workspace, id);
@@ -453,6 +625,7 @@ export class Turns {
   heard(workspace: string, seen: readonly ThreadSeen[], isWhole = false, gone: readonly string[] = []): void {
     const leave = (id: string): void => {
       this.#retireMove(workspace, id);
+      this.#retireNeed(workspace, id);
       const before = this.#seen.get(keyOf(workspace, id));
       if (before === undefined) return;
       this.#seen.set(keyOf(workspace, id), { ...before, isGone: true });
@@ -467,7 +640,10 @@ export class Turns {
     gone.forEach(leave);
     const changed = isWhole ? seen : seen.filter((one) => JSON.stringify(this.#seen.get(keyOf(workspace, one.id))) !== JSON.stringify(one));
     for (const one of changed) {
-      if (one.isGone) this.#retireMove(workspace, one.id);
+      if (one.isGone) {
+        this.#retireMove(workspace, one.id);
+        this.#retireNeed(workspace, one.id);
+      }
       const key = keyOf(workspace, one.id);
       const run = one.active ?? one.latest?.id;
       if (run !== undefined && this.#saw.get(key)?.run !== run) this.#saw.set(key, { run, at: Date.now() });
@@ -498,9 +674,21 @@ export class Turns {
     return this.#instances.runningOf(workspace);
   }
 
-  /** Ends every hold and pending move of a workspace that is set to be measured only. */
+  /** Ends every hold, pending move, and active need question of a workspace that is set to be measured only. */
   unhold(workspace: string): void {
-    for (const wait of this.#parts.store.waits()) if (wait.workspace === workspace) this.#retireMove(workspace, wait.thread);
+    const retired = new Set<string>();
+    for (const wait of this.#parts.store.waits()) {
+      if (wait.workspace !== workspace) continue;
+      this.#retireMove(workspace, wait.thread);
+      this.#retireNeed(workspace, wait.thread);
+      retired.add(wait.thread);
+    }
+    for (const need of this.#parts.known.needs?.() ?? []) {
+      if (need.workspace === workspace && need.endedAt === null && !retired.has(need.thread)) {
+        this.#retireNeed(workspace, need.thread);
+        retired.add(need.thread);
+      }
+    }
     this.#run(this.#holds.endWorkspace(workspace), "A hold does not end");
   }
 
@@ -545,6 +733,7 @@ export class Turns {
     if (!isWhole && decision.reasons.length > 0) return;
     this.#claims.make({ workspace, thread: id, run: active, after: null }, decision);
     this.#parts.store.decide({ workspace, thread: id, run: active, decision: "admitted", at: this.#parts.now(), why: isWhole ? BEGAN_UNSEEN : null, clearSince: isWhole ? null : Date.now() });
+    this.#retireNeed(workspace, id);
   }
 
   #takeOver(seen: ThreadSeen, run: Run, known: () => Blockers): void {
@@ -552,6 +741,7 @@ export class Turns {
     const agent = this.#agentOf(seen);
     // The run that a hook asked for before it was there can have come and gone.
     if (this.#parts.store.decided(workspace, run.id) === null) this.#join(workspace, id, run);
+    if (this.#parts.store.decided(workspace, run.id)?.decision === "asked") this.#readNeedAnswer(workspace, id, run);
     this.#judge(workspace, id, agent, run, () => known()(workspace, id, agent, model.model));
   }
 
@@ -562,6 +752,8 @@ export class Turns {
    */
   #judge(workspace: string, thread: string, agent: CodingAgent | null, run: Run, blockers: () => Decision): void {
     const decided = this.#parts.store.decided(workspace, run.id);
+    // An estimate turn keeps `decision: "asked"` and its `isAsked` wait whether it ended in a refusal or plainly.
+    if (decided?.decision === "asked") return;
     if (decided?.decision === "refused") {
       // Antigravity says what it was told, and any other limit is its provider's.
       if (run.limit === null || (decided.why !== null && !run.limit.message.includes(decided.why))) this.#settle({ ...decided, decision: "admitted", why: "it went on although it was refused" }, run.began, null);
@@ -634,11 +826,15 @@ export class Turns {
         this.#recordAutoMoveRan(workspace, id, move);
       }
     }
-    // T3 Code lets the queue follow what Broam sent.
-    if (isLater && wait.state === "sent") return store.moveWait(wait, null);
+    // T3 Code lets the queue follow what Broam sent. While an estimate turn dispatched by Broam is still starting before its hook asks, keep the wait so `since` is preserved.
+    if (isLater && wait.state === "sent") {
+      const sent = this.#sent.get(keyOf(workspace, id));
+      if (sent !== undefined && needIdsFromMessage(sent.message) !== null && !latest.isOver) return;
+      return store.moveWait(wait, null);
+    }
     const now: Wait = isLater ? { ...wait, state: "passed" } : wait;
-    // Behind a run that got through nothing is left to do once the queue is empty, and whoever stopped a run decides about it. One that failed can be T3 Code's own resume of a coding agent that needs a message.
-    const isDone = now.state === "passed" && latest.isOver && (latest.isStopped || (!isQueueWaiting && (!latest.isFailed || latest.id === now.run)));
+    // Behind a run that got through nothing is left to do once the queue is empty (except an estimate turn that still needs its carry-on message), and whoever stopped a run decides about it.
+    const isDone = now.state === "passed" && latest.isOver && (latest.isStopped || (!now.isAsked && !isQueueWaiting && (!latest.isFailed || latest.id === now.run)));
     if (isDone || now.state !== wait.state) store.moveWait(wait, isDone ? null : now);
   }
 
@@ -665,6 +861,7 @@ export class Turns {
       else this.#holds.tell(hold.session, toldOf(decision, this.#parts.now()), decision.reasons[0]!.pool);
     }
     for (const { seen, after } of this.held()) {
+      if (after.isAsked && seen.latest?.id === after.run && seen.latest.isOver) this.#readNeedAnswer(seen.workspace, seen.id, seen.latest);
       if (after.state === "left") continue;
       const { model } = seen.model;
       const { reasons, reopens } = known(seen.workspace, seen.id, this.#agentOf(seen), model);
@@ -777,7 +974,9 @@ export class Turns {
       const seen = this.#seen.get(keyOf(after.workspace, after.thread));
       if (seen === undefined || seen.isGone || seen.active !== null || !seen.latest?.isOver) return [];
       const { latest, isQueueWaiting } = seen;
-      const isHeld = after.state === "passed" ? isQueueWaiting && !latest.isFailed && latest.id !== after.run : after.state !== "sent" && latest.id === after.run;
+      const isHeld = after.state === "passed"
+        ? !latest.isStopped && latest.id !== after.run && (after.isAsked === true || (isQueueWaiting && !latest.isFailed))
+        : after.state !== "sent" && latest.id === after.run;
       return isHeld ? [{ seen, after, agent: this.#agentOf(seen), goesOn: this.#goingOn.goesOn(after) }] : [];
     });
   }
