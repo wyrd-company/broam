@@ -3,9 +3,10 @@ import { randomUUID } from "node:crypto";
 import { suite, test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 
-import type { AdmittedDelegation, AdmittedStart, StartAnswer, StartId, StartRequest } from "../src/interface/http-api.generated.ts";
+import type { AdmittedDelegation, AdmittedStart, ErrorAnswer, StartAnswer, StartId, StartRequest } from "../src/interface/http-api.generated.ts";
 import { DAY, HOUR, INTERVAL, MINUTE, WEEK, type Seconds } from "../src/pools/types.ts";
 import { sessionDigest } from "../src/sources/sessions.ts";
+import { TurnStore } from "../src/store/turn-store.ts";
 import { Holding } from "./holding.ts";
 import { Serving } from "./serving.ts";
 import type { Agent, Desk } from "./stand-ins/desk.ts";
@@ -69,6 +70,7 @@ interface ManualStart {
   readonly id: StartId;
   readonly owner: "alpha" | "beta" | "gamma";
   readonly models: StartRequest["models"];
+  readonly reusedThread: string | null;
   admitted: AdmittedStart | null;
   admittedAt: Seconds | null;
   withdrawn: boolean;
@@ -85,7 +87,7 @@ interface ManualStart {
 async function playManual(random: Random): Promise<void> {
   const one = <Value>(...items: readonly Value[]): Value => items[Math.floor(random() * items.length)]!;
   const startAt = MONDAY + 2 * DAY + 12 * HOUR;
-  const resetsAt = MONDAY + WEEK;
+  let resetsAt = MONDAY + WEEK;
   const srv = await Serving.start(false, (s) => {
     s.clock.now = startAt;
     s.xolotl.availableFrom = startAt;
@@ -110,7 +112,7 @@ async function playManual(random: Random): Promise<void> {
     const usedByProvider = { claude: 0, codex: 0 };
     const advanceWithWork = async (intervals: number, work: readonly { readonly provider: "claude" | "codex"; readonly session: string; readonly percent: number }[]): Promise<void> => {
       for (let i = 0; i < intervals; i++) {
-        const intervalStart = srv.clock.now;
+        const intervalStart = Math.floor(srv.clock.now / INTERVAL) * INTERVAL;
         for (const item of work) {
           const share = item.percent / intervals;
           const agent = item.provider === "claude" ? "claude-code" : "codex";
@@ -131,7 +133,7 @@ async function playManual(random: Random): Promise<void> {
             windows: [{ name: "7d", used: Math.floor(usedByProvider[provider] + 1e-9), resetsAt, length: WEEK }],
           });
         }
-        srv.clock.now += INTERVAL;
+        srv.clock.now = intervalStart + INTERVAL;
       }
       await srv.broam.look();
     };
@@ -150,6 +152,9 @@ async function playManual(random: Random): Promise<void> {
 
     const starts = new Map<string, ManualStart>();
     const activeRuns = new Map<string, { readonly start: ManualStart; readonly provider: "claude" | "codex" }>();
+    const reusedThreads = new Map<string, { readonly owner: "alpha" | "beta" | "gamma"; readonly provider: "claude" | "codex"; readonly conv: string }>();
+    /** Random server clock skew in seconds (both behind and ahead of Broam's clock). */
+    const skewedMs = (at: Seconds): number => (at + one(-25, -12, -5, 5, 12, 25)) * 1000;
     let removedChangeId: string | null = null;
     let seq = 0;
     const wrong: string[] = [];
@@ -191,6 +196,7 @@ async function playManual(random: Random): Promise<void> {
         id: answer.start,
         owner,
         models: req.models,
+        reusedThread: req.thread ?? null,
         admitted: answer.status === "admitted" ? (answer as AdmittedStart) : null,
         admittedAt: answer.status === "admitted" ? srv.clock.now : null,
         withdrawn: false,
@@ -217,16 +223,16 @@ async function playManual(random: Random): Promise<void> {
       }
     };
 
-    for (let step = 0; step < 30; step++) {
+    const runManualStep = async (step: number): Promise<void> => {
       const action = one(
-        "new-start", "new-start", "concurrent-pair", "repeat-start", "poll-waiting",
-        "withdraw-start", "begin-start", "begin-start", "finish-run", "person-turn",
+        "new-start", "new-start", "reused-thread-start", "concurrent-pair", "repeat-start", "poll-waiting",
+        "withdraw-start", "withdraw-running", "begin-start", "begin-start", "finish-run", "person-turn",
         "advance-interval", "expire-unbegun", "toggle-lending", "adjust-share", "restart",
         "remove-and-undo",
       );
       story.push(`${step}@${srv.clock.now - startAt}: ${action}`);
 
-    if (removedChangeId !== null && action !== "remove-and-undo") {
+      if (removedChangeId !== null && action !== "remove-and-undo") {
         // Undo removal (or rejoin if undo refused) so subsequent steps exercise live workspace again.
         const undone = await srv.asked("change.undo", { "change-id": randomUUID(), undo: removedChangeId });
         if (undone.result === undefined) {
@@ -242,10 +248,58 @@ async function playManual(random: Random): Promise<void> {
         const models = one([MODEL_OF["claude-code"]], [MODEL_OF.codex], [MODEL_OF["claude-code"], MODEL_OF.codex], [MODEL_OF.codex, MODEL_OF["claude-code"]]);
         const beforeState = { "claude/7d": await readBudgetState(owner, "claude/7d"), "codex/7d": await readBudgetState(owner, "codex/7d") };
         const priorRes = { "claude/7d": liveReservationsFor(owner, "claude/7d"), "codex/7d": liveReservationsFor(owner, "codex/7d") };
-        const req: StartRequest = { "request-id": `m-${++seq}`, owner, "work-type": "building", models };
+        const req: StartRequest = { "request-id": `m-${++seq}`, owner, "work-type": "building", ...(random() < 0.3 ? { workflow: `wf-${one("a", "b")}` } : {}), models };
         const ans = await askStart(srv, req);
         registerAnswer(req, owner, ans);
         await checkNotClosed(owner, ans, beforeState, priorRes);
+      } else if (action === "reused-thread-start") {
+        // Run an earlier turn on a thread with real Xolotl usage in the current interval, then request a start reusing that thread!
+        const owner = one("alpha", "gamma") as "alpha" | "gamma";
+        const provider = one("claude", "codex") as "claude" | "codex";
+        const pool = provider === "claude" ? "claude/7d" : "codex/7d";
+        const model = provider === "claude" ? MODEL_OF["claude-code"] : MODEL_OF.codex;
+        const threadId = `reused-${owner}-${provider}`;
+        const conv = `conv-${threadId}`;
+        if (!reusedThreads.has(threadId)) {
+          reusedThreads.set(threadId, { owner, provider, conv });
+          await srv.automation("PUT", "/v1/threads/{thread}/label", { owner, "work-type": "building" }, { thread: threadId });
+        }
+        const runEarlier = `earlier-${++seq}`;
+        const intStart = Math.floor(srv.clock.now / INTERVAL) * INTERVAL;
+        const earlierBegan = srv.clock.now;
+        srv.box.setThread({
+          id: threadId,
+          project: "shop",
+          model: { instance: model["provider-instance"], model: model.model },
+          runs: [{ id: runEarlier, status: "running", askedAt: skewedMs(earlierBegan), startedAt: skewedMs(earlierBegan), endedAt: null, model: { instance: model["provider-instance"], model: model.model }, conversation: conv, message: `msg-${runEarlier}` }],
+          conversations: [{ driver: model["provider-instance"], id: conv }],
+        });
+        srv.clock.now = Math.min(intStart + INTERVAL - 30, srv.clock.now + 30);
+        const earlierEnded = srv.clock.now;
+        srv.box.setThread({
+          id: threadId,
+          project: "shop",
+          model: { instance: model["provider-instance"], model: model.model },
+          runs: [{ id: runEarlier, status: "completed", askedAt: skewedMs(earlierBegan), startedAt: skewedMs(earlierBegan), endedAt: skewedMs(earlierEnded), model: { instance: model["provider-instance"], model: model.model }, conversation: conv, message: `msg-${runEarlier}` }],
+          conversations: [{ driver: model["provider-instance"], id: conv }],
+        });
+        // Log earlier-run work in this interval, then ask for a start reusing this thread.
+        srv.xolotl.log.push({
+          at: intStart + 15,
+          client: "agents/build-box",
+          provider,
+          session: sessionDigest(provider === "claude" ? "claude-code" : "codex", conv),
+          model: model.model,
+          price: 1.5,
+        });
+        usedByProvider[provider] += 0.15;
+        const beforeState = { "claude/7d": await readBudgetState(owner, "claude/7d"), "codex/7d": await readBudgetState(owner, "codex/7d") };
+        const priorRes = { "claude/7d": liveReservationsFor(owner, "claude/7d"), "codex/7d": liveReservationsFor(owner, "codex/7d") };
+        const req: StartRequest = { "request-id": `reuse-${++seq}`, owner, "work-type": "building", thread: threadId, models: [model] };
+        const ans = await askStart(srv, req);
+        registerAnswer(req, owner, ans);
+        await checkNotClosed(owner, ans, beforeState, priorRes);
+        void pool;
       } else if (action === "concurrent-pair") {
         // Two starts racing at the exact same moment on a tight budget: verify they never double-take a single remaining room!
         const owner = one("alpha", "gamma") as "alpha" | "gamma";
@@ -269,13 +323,19 @@ async function playManual(random: Random): Promise<void> {
         }
       } else if (action === "repeat-start") {
         const list = [...starts.values()].filter((s) => !s.withdrawn);
-        if (list.length === 0) continue;
+        if (list.length === 0) return;
         const chosen = one(...list);
-        const ans = await askStart(srv, { "request-id": chosen.requestId, owner: chosen.owner, "work-type": "building", models: chosen.models });
-        registerAnswer({ "request-id": chosen.requestId, owner: chosen.owner, "work-type": "building", models: chosen.models }, chosen.owner, ans);
+        const ans = await askStart(srv, {
+          "request-id": chosen.requestId,
+          owner: chosen.owner,
+          "work-type": "building",
+          ...(chosen.reusedThread === null ? {} : { thread: chosen.reusedThread }),
+          models: chosen.models,
+        });
+        registerAnswer({ "request-id": chosen.requestId, owner: chosen.owner, "work-type": "building", ...(chosen.reusedThread === null ? {} : { thread: chosen.reusedThread }), models: chosen.models }, chosen.owner, ans);
       } else if (action === "poll-waiting") {
         const waiting = [...starts.values()].filter((s) => !s.withdrawn && s.admitted === null);
-        if (waiting.length === 0) continue;
+        if (waiting.length === 0) return;
         const chosen = one(...waiting);
         const ans = await readStart(srv, chosen.id);
         chosen.lastAskedAt = srv.clock.now;
@@ -286,25 +346,38 @@ async function playManual(random: Random): Promise<void> {
         }
       } else if (action === "withdraw-start") {
         const candidates = [...starts.values()].filter((s) => !s.withdrawn && s.begunAt === null);
-        if (candidates.length === 0) continue;
+        if (candidates.length === 0) return;
         const chosen = one(...candidates);
         await deleteStart(srv, chosen.id);
         chosen.withdrawn = true;
         chosen.reservedPool = null;
+      } else if (action === "withdraw-running") {
+        // Ruling 1 (r5091548388): withdrawing a begun start MUST return 409 start-begun naming its thread and free NOTHING!
+        const begun = [...starts.values()].filter((s) => !s.withdrawn && s.begunAt !== null && s.admitted !== null);
+        if (begun.length === 0) return;
+        const chosen = one(...begun);
+        const refused = await srv.automation<ErrorAnswer>("DELETE", "/v1/starts/{start}", undefined, { start: chosen.id }, 409);
+        if (refused.error.code !== "start-begun" || !refused.error.message.includes(chosen.admitted!["thread-id"])) {
+          wrong.push(`withdraw of begun start ${chosen.id} returned unexpected 409: ${JSON.stringify(refused)}`);
+        }
+        const still = await readStart(srv, chosen.id);
+        assert.deepEqual(still, chosen.admitted, "begun start stays admitted after refused withdraw");
       } else if (action === "begin-start") {
         const unbegun = [...starts.values()].filter((s) => !s.withdrawn && s.admitted !== null && s.begunAt === null && srv.clock.now < (s.admittedAt ?? 0) + 10 * MINUTE);
-        if (unbegun.length === 0) continue;
+        if (unbegun.length === 0) return;
         const chosen = one(...unbegun);
         const adm = chosen.admitted!;
         const agent = AGENT_BY_INSTANCE[adm.model["provider-instance"]]!;
         const provider = agent === "claude-code" ? "claude" : "codex";
         const runId = `run-${chosen.id}`;
         const conv = `conv-${chosen.id}`;
+        // Server clock is deliberately skewed by seconds both ways!
+        const serverBegan = skewedMs(srv.clock.now);
         srv.box.setThread({
           id: adm["thread-id"],
           project: "shop",
           model: { instance: adm.model["provider-instance"], model: adm.model.model },
-          runs: [{ id: runId, status: "running", askedAt: srv.clock.now * 1000, startedAt: srv.clock.now * 1000, endedAt: null, model: { instance: adm.model["provider-instance"], model: adm.model.model }, conversation: conv, message: adm["message-id"] }],
+          runs: [{ id: runId, status: "running", askedAt: serverBegan, startedAt: serverBegan, endedAt: null, model: { instance: adm.model["provider-instance"], model: adm.model.model }, conversation: conv, message: adm["message-id"] }],
           conversations: [{ driver: adm.model["provider-instance"], id: conv }],
         });
         const hookAns = await srv.automation<{ readonly action: string }>("POST", "/v1/turns", {
@@ -316,7 +389,7 @@ async function playManual(random: Random): Promise<void> {
         });
         assert.equal(hookAns.action, "begin");
         if (srv.xolotl.holds.held.includes(sessionDigest(agent, conv))) {
-          wrong.push(`admitted start ${chosen.id} held at its own hook while reservation lived`);
+          wrong.push(`admitted start ${chosen.id} held at its own hook while reservation lived (despite skewed server clock)`);
         }
         chosen.begunAt = srv.clock.now;
         chosen.runId = runId;
@@ -326,7 +399,7 @@ async function playManual(random: Random): Promise<void> {
         activeRuns.set(chosen.id, { start: chosen, provider });
       } else if (action === "finish-run") {
         const running = [...activeRuns.values()];
-        if (running.length === 0) continue;
+        if (running.length === 0) return;
         const { start: chosen } = one(...running);
         const adm = chosen.admitted!;
         chosen.endedAt = srv.clock.now;
@@ -334,7 +407,7 @@ async function playManual(random: Random): Promise<void> {
           id: adm["thread-id"],
           project: "shop",
           model: { instance: adm.model["provider-instance"], model: adm.model.model },
-          runs: [{ id: chosen.runId!, status: "completed", askedAt: chosen.begunAt! * 1000, startedAt: chosen.begunAt! * 1000, endedAt: chosen.endedAt * 1000, model: { instance: adm.model["provider-instance"], model: adm.model.model }, conversation: chosen.conv!, message: adm["message-id"] }],
+          runs: [{ id: chosen.runId!, status: "completed", askedAt: skewedMs(chosen.begunAt!), startedAt: skewedMs(chosen.begunAt!), endedAt: skewedMs(chosen.endedAt), model: { instance: adm.model["provider-instance"], model: adm.model.model }, conversation: chosen.conv!, message: adm["message-id"] }],
           conversations: [{ driver: adm.model["provider-instance"], id: chosen.conv! }],
         });
         activeRuns.delete(chosen.id);
@@ -342,14 +415,19 @@ async function playManual(random: Random): Promise<void> {
         const owner = one("alpha", "gamma") as "alpha" | "gamma";
         const pool = one("claude/7d", "codex/7d") as "claude/7d" | "codex/7d";
         const snap = await readBudgetState(owner, pool);
-        const threadId = `person-${++seq}`;
-        const conv = `conv-${threadId}`;
-        await srv.automation("PUT", "/v1/threads/{thread}/label", { owner, "work-type": "building" }, { thread: threadId });
+        // Half the time reuse a thread that currently holds a start reservation on this owner/pool, to prove openNow never excludes a reservation for a person's turn!
+        const reservedOnPool = [...starts.values()].filter((s) => !s.withdrawn && s.admitted !== null && s.owner === owner && s.reservedPool === pool && (s.begunAt === null ? srv.clock.now < (s.admittedAt ?? 0) + 10 * MINUTE : s.endedAt === null));
+        const threadId = reservedOnPool.length > 0 && random() < 0.5 ? one(...reservedOnPool).admitted!["thread-id"] : `person-${++seq}`;
+        const conv = `conv-person-${++seq}`;
+        if (threadId.startsWith("person-")) {
+          await srv.automation("PUT", "/v1/threads/{thread}/label", { owner, "work-type": "building" }, { thread: threadId });
+        }
+        const serverNow = skewedMs(srv.clock.now);
         srv.box.setThread({
           id: threadId,
           project: "shop",
           model: { instance: pool === "claude/7d" ? "claudeAgent" : "codex", model: pool === "claude/7d" ? "claude-opus-5-6" : "gpt-6.2-sol" },
-          runs: [{ id: `run-${threadId}`, status: "running", askedAt: srv.clock.now * 1000, startedAt: srv.clock.now * 1000, endedAt: null, model: { instance: pool === "claude/7d" ? "claudeAgent" : "codex", model: pool === "claude/7d" ? "claude-opus-5-6" : "gpt-6.2-sol" }, conversation: conv, message: `msg-${threadId}` }],
+          runs: [{ id: `run-p-${seq}`, status: "running", askedAt: serverNow, startedAt: serverNow, endedAt: null, model: { instance: pool === "claude/7d" ? "claudeAgent" : "codex", model: pool === "claude/7d" ? "claude-opus-5-6" : "gpt-6.2-sol" }, conversation: conv, message: `msg-p-${seq}` }],
           conversations: [{ driver: pool === "claude/7d" ? "claudeAgent" : "codex", id: conv }],
         });
         const agent = pool === "claude/7d" ? "claude-code" : "codex";
@@ -362,9 +440,9 @@ async function playManual(random: Random): Promise<void> {
         });
         const isHeld = srv.xolotl.holds.held.includes(sessionDigest(agent, conv));
         if (snap.state === "closed" && snap.openNow === 0 && !isHeld) {
-          wrong.push(`person turn on closed ${owner}/${pool} was not held (used=${snap.used}, share=${snap.share})`);
+          wrong.push(`person turn on closed ${owner}/${pool} (thread=${threadId}) was not held (used=${snap.used}, share=${snap.share})`);
         }
-        if (snap.used + 0.15 < snap.share && isHeld) {
+        if (snap.used + 0.15 < snap.share && isHeld && threadId.startsWith("person-")) {
           wrong.push(`person turn within share on ${owner}/${pool} was blocked by start reservations (used=${snap.used}, share=${snap.share})`);
         }
         // End the person run cleanly so no stale running thread sits in T3 Code.
@@ -372,7 +450,7 @@ async function playManual(random: Random): Promise<void> {
           id: threadId,
           project: "shop",
           model: { instance: pool === "claude/7d" ? "claudeAgent" : "codex", model: pool === "claude/7d" ? "claude-opus-5-6" : "gpt-6.2-sol" },
-          runs: [{ id: `run-${threadId}`, status: isHeld ? "failed" : "completed", askedAt: srv.clock.now * 1000, startedAt: srv.clock.now * 1000, endedAt: (srv.clock.now + 1) * 1000, model: { instance: pool === "claude/7d" ? "claudeAgent" : "codex", model: pool === "claude/7d" ? "claude-opus-5-6" : "gpt-6.2-sol" }, conversation: conv, message: `msg-${threadId}`, ...(isHeld ? { failure: { class: "usage_limit", message: "blocked", resetsAt: null } } : {}) }],
+          runs: [{ id: `run-p-${seq}`, status: isHeld ? "failed" : "completed", askedAt: serverNow, startedAt: serverNow, endedAt: serverNow + 1000, model: { instance: pool === "claude/7d" ? "claudeAgent" : "codex", model: pool === "claude/7d" ? "claude-opus-5-6" : "gpt-6.2-sol" }, conversation: conv, message: `msg-p-${seq}`, ...(isHeld ? { failure: { class: "usage_limit", message: "blocked", resetsAt: null } } : {}) }],
           conversations: [{ driver: pool === "claude/7d" ? "claudeAgent" : "codex", id: conv }],
         });
       } else if (action === "advance-interval") {
@@ -414,7 +492,108 @@ async function playManual(random: Random): Promise<void> {
           await until(() => srv.box.isFollowed);
         }
       }
+    };
+
+    // Phase 1: 20 random steps in the initial week.
+    for (let step = 0; step < 20; step++) await runManualStep(step);
+
+    // Phase 2: Mid-play 5-week retention cleanup + deterministic replay!
+    if (removedChangeId !== null) {
+      const undone = await srv.asked("change.undo", { "change-id": randomUUID(), undo: removedChangeId });
+      if (undone.result === undefined) {
+        srv.token = (await srv.join()).token;
+        for (const item of starts.values()) item.withdrawn = true;
+      }
+      removedChangeId = null;
+      await until(() => srv.box.isFollowed);
     }
+    for (const { start: chosen } of activeRuns.values()) {
+      const adm = chosen.admitted!;
+      chosen.endedAt = srv.clock.now;
+      srv.box.setThread({
+        id: adm["thread-id"],
+        project: "shop",
+        model: { instance: adm.model["provider-instance"], model: adm.model.model },
+        runs: [{ id: chosen.runId!, status: "completed", askedAt: skewedMs(chosen.begunAt!), startedAt: skewedMs(chosen.begunAt!), endedAt: skewedMs(chosen.endedAt), model: { instance: adm.model["provider-instance"], model: adm.model.model }, conversation: chosen.conv!, message: adm["message-id"] }],
+        conversations: [{ driver: adm.model["provider-instance"], id: chosen.conv! }],
+      });
+    }
+    activeRuns.clear();
+    const preCleanupSnapshot = [...starts.values()]
+      .filter((s) => !s.withdrawn && s.admitted !== null)
+      .map((s) => ({
+        requestId: s.requestId,
+        owner: s.owner,
+        models: s.models,
+        reusedThread: s.reusedThread,
+        id: s.id,
+        threadId: s.admitted!["thread-id"],
+        commandId: s.admitted!["command-id"],
+        messageId: s.admitted!["message-id"],
+      }));
+
+    // Jump 5 weeks + 1 hour forward into a fresh week so TurnStore.forget and Store.forgetWorkflows purge old starts and workflows!
+    const afterCleanupAt = srv.clock.now + 5 * WEEK + HOUR;
+    resetsAt = afterCleanupAt + WEEK;
+    usedByProvider.claude = 0;
+    usedByProvider.codex = 0;
+    srv.clock.now = afterCleanupAt;
+    for (const provider of ["claude", "codex"] as const) {
+      srv.xolotl.reads.push({ at: afterCleanupAt - 60, provider, windows: [{ name: "7d", used: 0, resetsAt, length: WEEK }] });
+    }
+    await srv.broam.look();
+    story.push(`cleanup@${srv.clock.now - startAt}: purged=${preCleanupSnapshot.length}`);
+
+    // Verify workflows from before the 5-week jump are gone, and old start rows were forgotten in turns.db.
+    if ((await srv.person("overview", {})).workflows.length > 0) {
+      wrong.push("workflows from >5 weeks ago survived mid-play cleanup");
+    }
+    {
+      await srv.halt();
+      const ts = new TurnStore(srv.dataDir());
+      try {
+        for (const snap of preCleanupSnapshot) {
+          if (ts.start(snap.id) !== null) wrong.push(`start ${snap.id} was not purged by 5-week cleanup`);
+        }
+      } finally {
+        ts.close();
+      }
+      await srv.restart();
+      await until(() => srv.box.isFollowed);
+    }
+
+    // Reset local tracking for the fresh week and replay up to 4 cleaned-up starts: EVERY replay MUST return the EXACT SAME deterministic IDs!
+    starts.clear();
+    await srv.change("shares.save", {
+      changes: [
+        { target: { kind: "budget", budget: "alpha" }, pool: null, share: 15 },
+        { target: { kind: "budget", budget: "alpha" }, pool: "claude/7d", share: null },
+        { target: { kind: "budget", budget: "alpha" }, pool: "codex/7d", share: null },
+        { target: { kind: "budget", budget: "gamma" }, pool: null, share: 15 },
+        { target: { kind: "budget", budget: "gamma" }, pool: "claude/7d", share: null },
+        { target: { kind: "budget", budget: "gamma" }, pool: "codex/7d", share: null },
+      ],
+    });
+    for (const snap of preCleanupSnapshot.slice(0, 4)) {
+      const req: StartRequest = {
+        "request-id": snap.requestId,
+        owner: snap.owner,
+        "work-type": "building",
+        ...(snap.reusedThread === null ? {} : { thread: snap.reusedThread }),
+        models: snap.models,
+      };
+      const replayed = await askStart(srv, req);
+      if (replayed.start !== snap.id) wrong.push(`replay after 5-week cleanup changed start ID: ${replayed.start} !== ${snap.id}`);
+      if (replayed.status === "admitted" && replayed.dispatch === "caller") {
+        if (replayed["thread-id"] !== snap.threadId || replayed["command-id"] !== snap.commandId || replayed["message-id"] !== snap.messageId) {
+          wrong.push(`replay after 5-week cleanup changed T3 Code IDs for ${snap.requestId}`);
+        }
+      }
+      registerAnswer(req, snap.owner, replayed);
+    }
+
+    // Phase 3: 10 more random steps after the cleanup and replays!
+    for (let step = 20; step < 30; step++) await runManualStep(step);
 
     // Settle: restore workspace, finish every active run, open shares wide, advance past expiry, and verify nothing is stuck!
     if (removedChangeId !== null) {
@@ -586,7 +765,7 @@ async function playLive(random: Random, broam: Holding, desk: Desk): Promise<voi
   for (let i = 0; i < 36; i++) {
     const step = one(
       "toggle-pool", "toggle-pool", "post-start", "post-start", "post-delegated",
-      "repeat-start", "launch-admitted", "launch-admitted", "delete-start",
+      "repeat-start", "launch-admitted", "launch-admitted", "delete-start", "delete-running",
       "person-send", "person-move", "toggle-override", "toggle-hold", "remove-undo", "chaos", "restart",
     );
     story.push(`${i}: ${step}`);
@@ -704,6 +883,25 @@ async function playLive(random: Random, broam: Holding, desk: Desk): Promise<voi
       const chosen = one(...candidates);
       await deleteStart(serving, chosen.id);
       chosen.withdrawn = true;
+    } else if (step === "delete-running") {
+      // Attempting to withdraw a launched start either returns 409 start-begun (once Broam has seen it begin) or 204 (if still unbegun before hook/shell sighting).
+      const candidates = [...starts.values()].filter((s) => !s.withdrawn && s.launched && s.admitted !== null);
+      if (candidates.length === 0) continue;
+      const chosen = one(...candidates);
+      const res = await fetch(`${serving.broam.url}/v1/starts/${encodeURIComponent(chosen.id)}`, {
+        method: "DELETE",
+        headers: { authorization: `Bearer ${serving.token}` },
+      });
+      if (res.status === 409) {
+        const err = (await res.json()) as ErrorAnswer;
+        if (err.error.code !== "start-begun" || (chosen.threadId !== null && !err.error.message.includes(chosen.threadId))) {
+          wrong.push(`live withdraw of begun start ${chosen.id} returned unexpected 409: ${JSON.stringify(err)}`);
+        }
+      } else if (res.status === 204) {
+        chosen.withdrawn = true;
+      } else {
+        wrong.push(`live withdraw of start ${chosen.id} returned unexpected status ${res.status}`);
+      }
     } else if (step === "person-send") {
       const id = one(...personIds);
       desk.send(id, { requests: [one(5, 20)] });
@@ -788,11 +986,14 @@ async function playLive(random: Random, broam: Holding, desk: Desk): Promise<voi
     const idle = allIds.every((id) => desk.runs(id).every(({ status }) => status !== "running" && status !== "queued"));
     const clear = allIds.every((id) => latestExecuted(desk.runs(id))?.failure === undefined);
     const held = (await broam.heldNames()).length === 0;
-    return idle && clear && held;
+    return idle && clear && held && holds.held.length === 0;
   }, 20_000).catch((err: unknown) => {
     const summary = [...openedThreads].map((id) => `${id}: ${desk.story(id).join(",")} (${desk.model(id).instance})`).join("\n");
     assert.fail(`Did not settle: ${(err as Error).message}\n${summary}\nStory:\n${story.join("\n")}`);
   });
+  await desk.settle();
+  // Round-trip over the followed WebSocket so Broam has processed every final thread.updated frame before halting.
+  await serving.broam.look();
 
   // Verify nothing begun twice: no start message-id created more than one run, and no held run was continued twice by Broam.
   for (const s of starts.values()) {

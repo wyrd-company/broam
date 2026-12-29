@@ -4,13 +4,16 @@ import { suite, test } from "node:test";
 import { withNewBudget, type There } from "../budgets/budgets.ts";
 import { waitingOn } from "../budgets/waiting.ts";
 import { blockersOf } from "../decisions/blockers.ts";
-import { decide, furthestBehind, reserveFor } from "../decisions/decisions.ts";
+import { chargeShareOf } from "../decisions/claims.ts";
+import { decide, furthestBehind, openNow, reserveFor } from "../decisions/decisions.ts";
 import { standingOf, type Going } from "../decisions/standing.ts";
 import { Labels } from "../labels/labels.ts";
 import { DAY, HOUR, INTERVAL, MINUTE, poolId, WEEK, type Limit, type Seconds } from "../pools/types.ts";
 import { Store, type Person } from "../store/store.ts";
 import { TurnStore } from "../store/turn-store.ts";
-import { BEGINS_WITHIN, delegatedRequestIdOf, idsOfStart, Starts, startClaimsOf, WAITING_FOR, waitingStartsOf, type StartServer } from "./starts.ts";
+import { startModelsForRun } from "../turns/going-on.ts";
+import type { Claim, RunRead } from "../turns/types.ts";
+import { BEGINS_WITHIN, delegatedRequestIdOf, idsOfStart, startIdOf, Starts, startClaimsOf, WAITING_FOR, waitingStartsOf, type StartServer } from "./starts.ts";
 import type { StoredStart } from "./types.ts";
 
 const PERSON: Person = { issuer: "https://id.example.com", subject: "1", name: "Ana" };
@@ -651,5 +654,155 @@ suite("starts pure helpers and store rules", () => {
       turnStore.close();
       store.close();
     }
+  });
+
+  test("PR 52 review rulings & issues 53/54 unit guards: deterministic IDs, per-run chargeShareOf and openNow, per-run startModelsForRun, bounded reads, settleReservations, and 5-week workflow expiry", () => {
+    // 1. Ruling 4 (r5091549459): startIdOf is a length-prefixed SHA-256 digest of (workspace, requestId) with zero randomness.
+    const idA = startIdOf("ws-1", "req-42");
+    assert.equal(idA, startIdOf("ws-1", "req-42"), "same workspace and requestId always derive the same start ID");
+    assert.notEqual(idA, startIdOf("ws-2", "req-42"), "different workspaces derive different start IDs");
+    assert.notEqual(startIdOf("a", "bc"), startIdOf("ab", "c"), "length prefix prevents boundary collisions");
+    assert.deepEqual(idsOfStart(idA, null), idsOfStart(startIdOf("ws-1", "req-42"), null));
+
+    // 2. Ruling 2 (r5091548594): chargeShareOf shrinks a reservation only from the interval its own run began, less other runs by time, and by 0 while unbegun.
+    const unbegun: Claim = {
+      id: "start-u",
+      workspace: "ws-1",
+      thread: "t-reuse",
+      run: null,
+      after: null,
+      at: MONDAY + 60,
+      beganAt: null,
+      endedAt: null,
+      budget: "storefront",
+      parts: { [CLAUDE]: 0.5 },
+      isReservation: true,
+    };
+    assert.equal(chargeShareOf(unbegun, MONDAY), 0, "unbegun reservation never shrinks in admission interval");
+    assert.equal(chargeShareOf(unbegun, MONDAY + INTERVAL), 0, "unbegun reservation never shrinks in later intervals either");
+
+    const begunShared: Claim = {
+      ...unbegun,
+      id: "start-b",
+      run: "run-2",
+      beganAt: MONDAY + 180,
+      endedAt: MONDAY + 240,
+      otherRuns: [
+        { run: "run-1", beganAt: MONDAY, endedAt: MONDAY + 120 },
+        { run: "run-2", beganAt: MONDAY + 180, endedAt: MONDAY + 240 },
+      ],
+    };
+    assert.ok(Math.abs(chargeShareOf(begunShared, MONDAY) - 1 / 3) < 1e-9, "earlier run [0,120] vs own [180,240] gives 60/(60+120)=1/3");
+    assert.equal(chargeShareOf(begunShared, MONDAY - INTERVAL), 0, "interval before run began gives 0");
+    assert.equal(chargeShareOf(begunShared, MONDAY + INTERVAL), 0, "interval after run ended gives 0");
+
+    const stillRunningShared: Claim = {
+      ...begunShared,
+      endedAt: null,
+      otherRuns: [{ run: "run-1", beganAt: MONDAY, endedAt: MONDAY + 120 }],
+    };
+    assert.ok(Math.abs(chargeShareOf(stillRunningShared, MONDAY) - 0.5) < 1e-9, "earlier [0,120] vs running [180,300) gives 120/240=0.5");
+    assert.equal(chargeShareOf(stillRunningShared, MONDAY + INTERVAL), 1, "next interval with no other run gives full share 1");
+
+    const laterRunShared: Claim = {
+      ...begunShared,
+      otherRuns: [{ run: "run-3", beganAt: MONDAY + 250, endedAt: MONDAY + 300 }],
+    };
+    assert.ok(Math.abs(chargeShareOf(laterRunShared, MONDAY) - 60 / 110) < 1e-9, "later run [250,300] in same interval reduces share to 60/110");
+
+    // Ruling 2: openNow excludes a reservation ONLY for its own run, never for the whole thread or another run on it.
+    const poolNow = {
+      id: CLAUDE,
+      beganAt: MONDAY,
+      lending: { can: 0.5, borrower: "storefront", next: null },
+      charged: new Map<string, number>(),
+      slices: new Map([["storefront", { share: 10, used: 10, ordinary: 10, back: 0, byReset: 0, shown: { used: 10, borrowed: 0, from: [], lent: 0 } }]]),
+    } as unknown as Parameters<typeof openNow>[0];
+    const runningRes: Claim = { ...begunShared, endedAt: null };
+    assert.equal(openNow(poolNow, { claims: [unbegun] }, "storefront", { workspace: "ws-1", thread: "t-reuse" }), 0, "unbegun reservation on thread still counts against openNow without ownRun");
+    assert.equal(openNow(poolNow, { claims: [runningRes] }, "storefront", { workspace: "ws-1", thread: "t-reuse" }), 0, "begun reservation still counts against openNow when no run is named");
+    assert.equal(openNow(poolNow, { claims: [runningRes] }, "storefront", { workspace: "ws-1", thread: "t-reuse" }, "run-other"), 0, "begun reservation still counts against another run on the same thread");
+    assert.equal(openNow(poolNow, { claims: [runningRes] }, "storefront", { workspace: "ws-1", thread: "t-reuse" }, "run-2"), 0.5, "only the reservation's own run excludes it from openNow");
+
+    // 3. Ruling 6 (r5091549285): startModelsForRun picks each held run's own originating start, never a newer start on the thread.
+    const mkRun = (id: string, message: string, extra: Partial<RunRead> = {}): RunRead => ({
+      id,
+      hasBegun: true,
+      isOver: true,
+      askedAt: MONDAY * 1000,
+      began: MONDAY * 1000,
+      endedAt: (MONDAY + 5) * 1000,
+      limit: null,
+      isFailed: false,
+      isStopped: false,
+      instance: "claudeAgent",
+      model: "claude-opus-5-6",
+      conversation: "conv-1",
+      message,
+      createdBy: "user",
+      scheduledTaskId: null,
+      isWake: false,
+      isPrompt: true,
+      continues: null,
+      hasWorked: true,
+      canResume: true,
+      ...extra,
+    });
+    const multi = [{ instance: "claudeAgent", model: "claude-opus-5-6" }, { instance: "codex", model: "gpt-6.2-sol" }];
+    const single = [{ instance: "claudeAgent", model: "claude-opus-5-6" }];
+    const startsOnThread = [
+      { models: multi, messageId: "msg-s1", runId: "r1", at: MONDAY + 10 },
+      { models: single, messageId: "msg-s2", runId: null, at: MONDAY + 20 },
+      { models: multi, messageId: null, runId: "r-del", at: MONDAY + 30 },
+    ];
+    const runsOnThread = [
+      mkRun("r1", "msg-s1"),
+      mkRun("r1-wake", "wake-1", { isWake: true }),
+      mkRun("r1-cont", "broam:resume:r1:message", { continues: "r1" }),
+      mkRun("r-person", "user-msg", { createdBy: "user" }),
+      mkRun("r-sched", "sched-msg", { scheduledTaskId: "sched-1" }),
+      mkRun("r2", "msg-s2"),
+      mkRun("r-del", "agent-msg", { createdBy: "agent" }),
+      mkRun("r-del-wake", "wake-del", { isWake: true }),
+    ];
+    assert.deepEqual(startModelsForRun(runsOnThread, "r1", startsOnThread), multi, "r1 keeps Start 1 models despite newer unbegun single-provider Start 2");
+    assert.deepEqual(startModelsForRun(runsOnThread, "r1-wake", startsOnThread), multi, "wake after r1 keeps Start 1 models");
+    assert.deepEqual(startModelsForRun(runsOnThread, "r1-cont", startsOnThread), multi, "continuation of r1 keeps Start 1 models");
+    assert.deepEqual(startModelsForRun(runsOnThread, "r2", startsOnThread), single, "r2 keeps Start 2 single-provider models");
+    assert.equal(startModelsForRun(runsOnThread, "r-person", startsOnThread), null, "person run gets no start models");
+    assert.equal(startModelsForRun(runsOnThread, "r-sched", startsOnThread), null, "unstarted scheduled task gets no start models");
+    assert.deepEqual(startModelsForRun(runsOnThread, "r-del", startsOnThread), multi, "delegated start matches by runId when messageId is null");
+    assert.deepEqual(startModelsForRun(runsOnThread, "r-del-wake", startsOnThread), multi, "wake after delegated start matches by runId");
+
+    // 4. Issue #54: bounded activeWaitingStarts/reservedStarts, settleReservations clearing expired/counted/reset orphaned rows, and 5-week workflow expiry.
+    const tStore = new TurnStore(null);
+    const now = MONDAY + 2 * HOUR;
+    tStore.putStart(makeStart({ id: "start-stale-wait", requestId: "w-stale", status: "waiting", createdAt: MONDAY, lastAskedAt: now - WAITING_FOR }));
+    tStore.putStart(makeStart({ id: "start-live-wait", requestId: "w-live", status: "waiting", createdAt: MONDAY + 1, lastAskedAt: now - WAITING_FOR + 1 }));
+    tStore.putStart(makeStart({ id: "start-exp-unbegun", requestId: "r-exp", status: "admitted", admittedAt: now - BEGINS_WITHIN, threadId: "t-e", reserved: { [CLAUDE]: 0.5 } }));
+    tStore.putStart(makeStart({ id: "start-counted-end", requestId: "r-end", status: "admitted", admittedAt: now - 2 * INTERVAL, threadId: "t-c", runId: "rc", runBeganAt: now - 2 * INTERVAL, runEndedAt: now - INTERVAL - 1, reserved: { [CLAUDE]: 0.5 } }));
+    tStore.putStart(makeStart({ id: "start-orphan-prev", requestId: "r-orp", status: "admitted", admittedAt: MONDAY - HOUR, threadId: "t-o", runId: "ro", runBeganAt: MONDAY - HOUR, runEndedAt: null, reserved: { [CLAUDE]: 0.5 } }));
+    tStore.putStart(makeStart({ id: "start-live-res", requestId: "r-live", status: "admitted", admittedAt: now - 60, threadId: "t-l", runId: "rl", runBeganAt: now - 50, runEndedAt: null, reserved: { [CLAUDE]: 0.5 } }));
+
+    assert.deepEqual(tStore.activeWaitingStarts(now - WAITING_FOR).map(({ id }) => id), ["start-live-wait"], "activeWaitingStarts skips stale waiting rows in SQL");
+    assert.deepEqual(tStore.reservedStarts(now, now - BEGINS_WITHIN).map(({ id }) => id), ["start-orphan-prev", "start-live-res"], "reservedStarts SQL filter skips expired unbegun and counted ended rows");
+
+    const settled = tStore.settleReservations(now, now - BEGINS_WITHIN, new Map([[CLAUDE, MONDAY]]), now - WEEK);
+    assert.equal(settled, 3, "settleReservations clears expired unbegun, counted ended, and pre-reset orphaned unended rows");
+    assert.deepEqual(tStore.reservedStarts().map(({ id }) => id), ["start-live-res"], "only the current-period live reservation keeps reserved != {}");
+    assert.notEqual(tStore.start("start-orphan-prev"), null, "settling clears reserved without deleting the row needed for replay");
+    tStore.forget(MONDAY + 6 * WEEK);
+    assert.equal(tStore.start("start-orphan-prev"), null, "settled orphaned row is cleanly purged by 5-week forget");
+    tStore.close();
+
+    const sStore = new Store(null);
+    sStore.join({ workspace: "ws-1", name: "box", address: "http://box", clients: ["agents/box"], token: "t1", session: "{}" }, MONDAY);
+    sStore.recordWorkflow("ws-1", "wf-old", "storefront", MONDAY);
+    sStore.recordWorkflow("ws-1", "wf-fresh", "storefront", MONDAY + 2 * WEEK);
+    const fiveWeeksLater = MONDAY + 5 * WEEK + 1;
+    assert.deepEqual(sStore.workflows(fiveWeeksLater - 5 * WEEK).map(({ workflow }) => workflow), ["wf-fresh"], "workflows(since) hides workflows older than 5 weeks");
+    sStore.forgetWorkflows(fiveWeeksLater - 5 * WEEK);
+    assert.deepEqual(sStore.workflows().map(({ workflow }) => workflow), ["wf-fresh"], "forgetWorkflows purges rows older than 5 weeks");
+    sStore.close();
   });
 });

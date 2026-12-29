@@ -1,11 +1,14 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
+import { rmSync } from "node:fs";
+import { join } from "node:path";
 import { suite, test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 
 import type { AdmittedDelegation, AdmittedStart, ErrorAnswer, StartAnswer, StartRequest, WaitingStart } from "../src/interface/http-api.generated.ts";
 import { DAY, HOUR, INTERVAL, MINUTE, WEEK, type Seconds } from "../src/pools/types.ts";
 import { sessionDigest } from "../src/sources/sessions.ts";
+import { TurnStore } from "../src/store/turn-store.ts";
 import { Holding } from "./holding.ts";
 import { Serving } from "./serving.ts";
 import { T3CodeStandIn } from "./stand-ins/t3code.ts";
@@ -1170,4 +1173,628 @@ suite("automated work asks before it starts (/v1/starts)", () => {
     assert.equal(viewAfterReuse.moved, null, "reused-thread start retires pending auto move instead of falsely reporting moved");
     assert.deepEqual(srv.said, []);
   }));
+
+  test("PR 52 r5091548388: withdrawing a begun start refuses with 409 start-begun naming its thread and preserves its reservation until its final interval is counted", async () => {
+    const srv = await Serving.start(false, (one) => setupManualPools(one, { at: MONDAY + 2 * DAY }));
+    try {
+      await srv.broam.look();
+      await srv.change("budget.add", { budget: { name: "Alpha", product: null, share: 10, covers: [] } });
+      await srv.thread("alpha-seed", { conversations: [{ driver: "claudeAgent", id: "alpha-seed" }] });
+      await srv.thread("other-seed", { conversations: [{ driver: "claudeAgent", id: "other-seed" }] });
+      await srv.automation("PUT", "/v1/threads/{thread}/label", { owner: "alpha", "work-type": "building" }, { thread: "alpha-seed" });
+      await workOn(srv, "claude", MONDAY + 2 * DAY, MONDAY + 2 * DAY + 4 * INTERVAL, [{ thread: "alpha-seed", percent: 9.6 }, { thread: "other-seed", percent: 10.4 }], 20);
+
+      // Room left on Alpha is 0.4%: Start 1 takes it (0.5% reserved) and begins its run.
+      const s1 = (await askStart(srv, { "request-id": "begun-w-1", owner: "alpha", "work-type": "building", models: [CLAUDE_MODEL] })) as AdmittedStart;
+      assert.equal(s1.status, "admitted");
+      const run1 = "run-begun-w-1";
+      srv.box.setThread({
+        id: s1["thread-id"],
+        project: "shop",
+        model: { instance: "claudeAgent", model: "claude-opus-5-6" },
+        runs: [{ id: run1, status: "running", askedAt: srv.clock.now * 1000, startedAt: srv.clock.now * 1000, endedAt: null, model: { instance: "claudeAgent", model: "claude-opus-5-6" }, conversation: "conv-bw-1", message: s1["message-id"] }],
+        conversations: [{ driver: "claudeAgent", id: "conv-bw-1" }],
+      });
+      await srv.automation("POST", "/v1/turns", { "coding-agent": "claude-code", conversation: "conv-bw-1", thread: s1["thread-id"], model: "claude-opus-5-6", "waits-for": 2000 });
+      assert.equal(srv.xolotl.holds.held.includes(sessionDigest("claude-code", "conv-bw-1")), false);
+
+      // DELETE on the begun start is refused with 409 start-begun naming its thread, and frees nothing!
+      const refused = await srv.automation<ErrorAnswer>("DELETE", "/v1/starts/{start}", undefined, { start: s1.start }, 409);
+      assert.equal(refused.error.code, "start-begun");
+      assert.ok(refused.error.message.includes(s1["thread-id"]), `409 message names thread: ${refused.error.message}`);
+
+      // GET still returns 200 admitted with the same IDs, and Start 2 STILL waits because the room was not freed!
+      assert.deepEqual(await readStart(srv, s1.start), s1);
+      const s2 = (await askStart(srv, { "request-id": "begun-w-2", owner: "alpha", "work-type": "building", models: [CLAUDE_MODEL] })) as WaitingStart;
+      assert.equal(s2.status, "waiting", "withdrawing a begun start must not free its room for another start");
+
+      // Even after the run finishes, room stays held until the ending interval is counted; once counted (with 0% charged here), room opens for Start 2!
+      const endAt = srv.clock.now;
+      srv.box.setThread({
+        id: s1["thread-id"],
+        project: "shop",
+        model: { instance: "claudeAgent", model: "claude-opus-5-6" },
+        runs: [{ id: run1, status: "completed", askedAt: endAt * 1000, startedAt: endAt * 1000, endedAt: endAt * 1000, model: { instance: "claudeAgent", model: "claude-opus-5-6" }, conversation: "conv-bw-1", message: s1["message-id"] }],
+        conversations: [{ driver: "claudeAgent", id: "conv-bw-1" }],
+      });
+      await sleep(30);
+      assert.equal((await readStart(srv, s2.start)).status, "waiting", "room stays held until ending interval is counted");
+
+      await workOn(srv, "claude", srv.clock.now, srv.clock.now + INTERVAL, [], 20);
+      assert.equal((await readStart(srv, s2.start)).status, "admitted", "room opens once ending interval is counted");
+    } finally {
+      await srv.stop();
+    }
+  });
+
+  test("PR 52 r5091548594: reservation belongs to its run (not its thread) in charge shrinking on reused threads and in openNow on loans", async () => {
+    const srv = await Serving.start(false, (one) => setupManualPools(one, { at: MONDAY + 2 * DAY }));
+    try {
+      await srv.broam.look();
+      await srv.change("budget.add", { budget: { name: "Alpha", product: null, share: 10, covers: [] } });
+      await srv.change("budget.add", { budget: { name: "Beta", product: null, share: 55, covers: [] } });
+      await srv.change("lending.save", { budget: "unassigned", lends: false });
+      await srv.thread("alpha-seed", { conversations: [{ driver: "claudeAgent", id: "alpha-seed" }] });
+      await srv.thread("beta-seed", { conversations: [{ driver: "claudeAgent", id: "beta-seed" }] });
+      await srv.automation("PUT", "/v1/threads/{thread}/label", { owner: "alpha", "work-type": "building" }, { thread: "alpha-seed" });
+      await srv.automation("PUT", "/v1/threads/{thread}/label", { owner: "beta", "work-type": "building" }, { thread: "beta-seed" });
+      // 1 full day of usage so lending works; Alpha at 9.2% (0.8% left in share), Beta at 5.8% (total 15% exact).
+      await workOn(srv, "claude", MONDAY + 2 * DAY, MONDAY + 3 * DAY, [
+        { thread: "alpha-seed", percent: 9.2 },
+        { thread: "beta-seed", percent: 5.8 },
+      ], 15);
+      await srv.change("lending.save", { budget: "beta", lends: false });
+
+      // Part A: Reused thread with an earlier run in the same interval — unbegun reservation NEVER shrinks, and begun reservation shrinks only by its own time share!
+      const reused = "reused-thread-1";
+      const conv = reused;
+      await srv.automation("PUT", "/v1/threads/{thread}/label", { owner: "alpha", "work-type": "building" }, { thread: reused });
+      const intStart = srv.clock.now; // aligned on INTERVAL boundary (MONDAY + 3d)
+      srv.clock.now = intStart + 10;
+      srv.box.setThread({
+        id: reused,
+        project: "shop",
+        model: { instance: "claudeAgent", model: "claude-opus-5-6" },
+        runs: [{ id: "run-earlier", status: "running", askedAt: (intStart + 10) * 1000, startedAt: (intStart + 10) * 1000, endedAt: null, model: { instance: "claudeAgent", model: "claude-opus-5-6" }, conversation: conv, message: "msg-earlier" }],
+        conversations: [{ driver: "claudeAgent", id: conv }],
+      });
+      await sleep(30);
+      // Earlier run ends at +130 (120s active in [intStart, intStart+300)).
+      srv.clock.now = intStart + 130;
+      srv.box.setThread({
+        id: reused,
+        project: "shop",
+        model: { instance: "claudeAgent", model: "claude-opus-5-6" },
+        runs: [{ id: "run-earlier", status: "completed", askedAt: (intStart + 10) * 1000, startedAt: (intStart + 10) * 1000, endedAt: (intStart + 130) * 1000, model: { instance: "claudeAgent", model: "claude-opus-5-6" }, conversation: conv, message: "msg-earlier" }],
+        conversations: [{ driver: "claudeAgent", id: conv }],
+      });
+      await sleep(30);
+
+      // Admit Start 1 reusing `reused` at +150 (0.5% reserved; Alpha has 0.8% left).
+      srv.clock.now = intStart + 150;
+      const s1 = (await askStart(srv, { "request-id": "reuse-unbegun", owner: "alpha", "work-type": "building", thread: reused, models: [CLAUDE_MODEL] })) as AdmittedStart;
+      assert.equal(s1.status, "admitted");
+      // Close [intStart, intStart+300) AND then let another run work 0.4% on `reused` in [intStart+300, intStart+600) (> s1.admittedAt, still < 10m!) while Start 1 is STILL unbegun!
+      await workOn(srv, "claude", intStart, intStart + INTERVAL, [], 15);
+      await workOn(srv, "claude", intStart + INTERVAL, intStart + 2 * INTERVAL, [{ thread: reused, percent: 0.4 }, { thread: "beta-seed", percent: 0.6 }], 16);
+      // Alpha ordinary = 9.6%, share left = 0.4%. Unbegun Start 1 MUST still hold its full 0.5% (not shrunk to 0.1% by interval > admittedAt)!
+      const s2WhileUnbegun = (await askStart(srv, { "request-id": "reuse-after-unbegun", owner: "alpha", "work-type": "building", models: [CLAUDE_MODEL] })) as WaitingStart;
+      assert.equal(s2WhileUnbegun.status, "waiting", "earlier run on reused thread must not shrink an unbegun reservation even in an interval starting after admission");
+
+      // Now withdraw s1 and test BEGUN shared-interval time split!
+      await deleteStart(srv, s1.start);
+      await deleteStart(srv, s2WhileUnbegun.start);
+      const int2 = srv.clock.now;
+      // Earlier run runs [int2 + 0, int2 + 240] (240s), then Start 3 begins at int2 + 240 and runs past int2 + 300 (60s inside [int2, int2+300)).
+      srv.box.setThread({
+        id: reused,
+        project: "shop",
+        model: { instance: "claudeAgent", model: "claude-opus-5-6" },
+        runs: [{ id: "run-earlier-2", status: "running", askedAt: int2 * 1000, startedAt: int2 * 1000, endedAt: null, model: { instance: "claudeAgent", model: "claude-opus-5-6" }, conversation: conv, message: "msg-earlier-2" }],
+        conversations: [{ driver: "claudeAgent", id: conv }],
+      });
+      await sleep(30);
+      srv.clock.now = int2 + 240;
+      srv.box.setThread({
+        id: reused,
+        project: "shop",
+        model: { instance: "claudeAgent", model: "claude-opus-5-6" },
+        runs: [{ id: "run-earlier-2", status: "completed", askedAt: int2 * 1000, startedAt: int2 * 1000, endedAt: (int2 + 240) * 1000, model: { instance: "claudeAgent", model: "claude-opus-5-6" }, conversation: conv, message: "msg-earlier-2" }],
+        conversations: [{ driver: "claudeAgent", id: conv }],
+      });
+      await sleep(30);
+
+      // Give Alpha share = 10.5 (so after 0.6% interval usage, Alpha ordinary = 10.2%, leaving 0.3% share).
+      // Own share of the 0.6% is 60 / (240 + 60) = 0.2 -> shrinks 0.5% reservation by 0.12% to 0.38% > 0.3% share left -> Start 4 MUST wait!
+      await srv.change("shares.save", { changes: [{ target: { kind: "budget", budget: "alpha" }, pool: "claude/7d", share: 10.5 }] });
+      const s3 = (await askStart(srv, { "request-id": "reuse-begun-split", owner: "alpha", "work-type": "building", thread: reused, models: [CLAUDE_MODEL] })) as AdmittedStart;
+      assert.equal(s3.status, "admitted");
+      srv.box.setThread({
+        id: reused,
+        project: "shop",
+        model: { instance: "claudeAgent", model: "claude-opus-5-6" },
+        runs: [
+          { id: "run-earlier-2", status: "completed", askedAt: int2 * 1000, startedAt: int2 * 1000, endedAt: (int2 + 240) * 1000, model: { instance: "claudeAgent", model: "claude-opus-5-6" }, conversation: conv, message: "msg-earlier-2" },
+          { id: "run-s3", status: "running", askedAt: (int2 + 240) * 1000, startedAt: (int2 + 240) * 1000, endedAt: null, model: { instance: "claudeAgent", model: "claude-opus-5-6" }, conversation: conv, message: s3["message-id"] },
+        ],
+        conversations: [{ driver: "claudeAgent", id: conv }],
+      });
+      await srv.automation("POST", "/v1/turns", { "coding-agent": "claude-code", conversation: conv, thread: reused, model: "claude-opus-5-6", "waits-for": 2000 });
+      // Close [int2, int2+300) with 0.6% on `reused` + 0.4% on `beta-seed` (total 17%) while run-s3 is STILL running!
+      await workOn(srv, "claude", int2, int2 + INTERVAL, [{ thread: reused, percent: 0.6 }, { thread: "beta-seed", percent: 0.4 }], 17);
+      const s4 = (await askStart(srv, { "request-id": "reuse-after-split", owner: "alpha", "work-type": "building", models: [CLAUDE_MODEL] })) as WaitingStart;
+      assert.equal(s4.status, "waiting", "reservation shrinks only by own run's time share (0.12%), keeping 0.38% reserved against 0.3% share left");
+
+      // Raise Alpha share to 10.65% (0.45% left: strictly between 0.38% shrunk reservation and 0.50% unshrunk!) -> proves s3 DID shrink by its 0.12% share in its starting interval!
+      await srv.change("shares.save", { changes: [{ target: { kind: "budget", budget: "alpha" }, pool: "claude/7d", share: 10.65 }] });
+      assert.equal((await readStart(srv, s4.start)).status, "admitted", "begun reservation shrunk by its own 0.12% time share in its starting interval, opening room at 0.45% share left");
+
+      // Finish run-s3 and count its ending interval before Part B.
+      srv.box.setThread({
+        id: reused,
+        project: "shop",
+        model: { instance: "claudeAgent", model: "claude-opus-5-6" },
+        runs: [{ id: "run-s3", status: "completed", askedAt: (int2 + 240) * 1000, startedAt: (int2 + 240) * 1000, endedAt: srv.clock.now * 1000, model: { instance: "claudeAgent", model: "claude-opus-5-6" }, conversation: conv, message: s3["message-id"] }],
+        conversations: [{ driver: "claudeAgent", id: conv }],
+      });
+      await sleep(30);
+      await deleteStart(srv, s4.start);
+      await workOn(srv, "claude", srv.clock.now, srv.clock.now + INTERVAL, [], 17);
+
+      // Part B: On a loan, neither `turn.check`/`roomOn` nor another run on the SAME thread can bypass an unbegun or begun start reservation in openNow!
+      await srv.change("shares.save", { changes: [{ target: { kind: "budget", budget: "alpha" }, pool: "claude/7d", share: 10 }] });
+      await srv.change("lending.save", { budget: "beta", lends: true });
+      const ovLoan = await srv.person("overview", {});
+      const openLoan = ovLoan.division.budgets.find((b) => b.id === "alpha")!.pools.find((p) => p.pool === "claude/7d")!.own.loan?.["open-now"] ?? 0;
+      assert.ok(openLoan >= 1.5, `Alpha can borrow at least 1.5% (got ${openLoan})`);
+      // Leave between 1.05% and 1.45% open before admitting `loanStart` on `reused`:
+      // After `loanStart` (0.5%), real openNow is 0.55%..0.95% (< 1%, so `another-provider` MUST NOT be offered on `reused`!),
+      // whereas excluding `loanStart` by thread would wrongly see >= 1.05% and offer Claude as another provider!
+      const fillers: AdmittedStart[] = [];
+      let rem = openLoan;
+      while (rem > 1.5) {
+        const f = (await askStart(srv, { "request-id": `loan-fill-${fillers.length}`, owner: "alpha", "work-type": "building", models: [CLAUDE_MODEL] })) as AdmittedStart;
+        assert.equal(f.status, "admitted");
+        fillers.push(f);
+        rem -= 0.5;
+      }
+      const loanStart = (await askStart(srv, { "request-id": "loan-on-reused", owner: "alpha", "work-type": "building", thread: reused, models: [CLAUDE_MODEL] })) as AdmittedStart;
+      assert.equal(loanStart.status, "admitted");
+      await srv.change("shares.save", { changes: [{ target: { kind: "budget", budget: "alpha" }, pool: "codex/7d", share: 0 }] });
+      await srv.broam.look();
+
+      // 1) While loanStart is UNBEGUN on `reused`, `turn.check` on `reused` (blocked on Codex) sees real openNow < 1% -> MUST NOT offer Claude!
+      const checkUnbegun = await srv.person("turn.check", {
+        thread: { workspace: srv.box.id, thread: reused },
+        project: "shop",
+        "provider-instance": "codex",
+        model: "gpt-6.2-sol",
+      });
+      assert.equal(checkUnbegun.blocked?.["another-provider"], null, "unbegun reservation on thread is not excluded from openNow in turn.check/roomOn");
+
+      // 2) Start's OWN run on `reused` begins and passes via its reservation!
+      const startConv = "conv-loan-own";
+      srv.box.setThread({
+        id: reused,
+        project: "shop",
+        model: { instance: "claudeAgent", model: "claude-opus-5-6" },
+        runs: [{ id: "run-loan-own", status: "running", askedAt: srv.clock.now * 1000, startedAt: srv.clock.now * 1000, endedAt: null, model: { instance: "claudeAgent", model: "claude-opus-5-6" }, conversation: startConv, message: loanStart["message-id"] }],
+        conversations: [{ driver: "claudeAgent", id: startConv }],
+      });
+      await srv.automation("POST", "/v1/turns", { "coding-agent": "claude-code", conversation: startConv, thread: reused, model: "claude-opus-5-6", "waits-for": 2000 });
+      assert.equal(srv.xolotl.holds.held.includes(sessionDigest("claude-code", startConv)), false, "start's own run passes via its reservation");
+
+      // 3) While `run-loan-own` is RUNNING on `reused`, `turn.check` on `reused` STILL sees openNow < 1% (does NOT exclude `run-loan-own` for the thread)!
+      const checkBegun = await srv.person("turn.check", {
+        thread: { workspace: srv.box.id, thread: reused },
+        project: "shop",
+        "provider-instance": "codex",
+        model: "gpt-6.2-sol",
+      });
+      assert.equal(checkBegun.blocked?.["another-provider"], null, "begun reservation on thread is not excluded from openNow for other checks/runs on the same thread");
+
+      // 4) Consume the remaining < 1% with fillers, and verify another turn (`run-person-2`) on `reused` is HELD on Claude!
+      let remAfter = rem - 0.5;
+      while (remAfter > 0.05) {
+        const extra = (await askStart(srv, { "request-id": `loan-fill-extra-${fillers.length}`, owner: "alpha", "work-type": "building", models: [CLAUDE_MODEL] })) as AdmittedStart;
+        assert.equal(extra.status, "admitted");
+        fillers.push(extra);
+        remAfter -= 0.5;
+      }
+      const personConv2 = "conv-person-reused-2";
+      srv.box.setThread({
+        id: reused,
+        project: "shop",
+        model: { instance: "claudeAgent", model: "claude-opus-5-6" },
+        runs: [{ id: "run-person-2", status: "running", askedAt: srv.clock.now * 1000, startedAt: srv.clock.now * 1000, endedAt: null, model: { instance: "claudeAgent", model: "claude-opus-5-6" }, conversation: personConv2, message: "msg-person-2" }],
+        conversations: [{ driver: "claudeAgent", id: personConv2 }],
+      });
+      await srv.automation("POST", "/v1/turns", { "coding-agent": "claude-code", conversation: personConv2, thread: reused, model: "claude-opus-5-6", "waits-for": 2000 });
+      assert.equal(srv.xolotl.holds.held.includes(sessionDigest("claude-code", personConv2)), true, "different run on reused thread cannot bypass begun start reservation in openNow");
+    } finally {
+      await srv.stop();
+    }
+  });
+
+  test("PR 52 r5091548801: once released never back — Broam judges begin expiry and run end strictly on its own clock despite skewed server clocks", async () => {
+    const srv = await Serving.start(false, (one) => setupManualPools(one, { at: MONDAY + 2 * DAY }));
+    try {
+      await srv.broam.look();
+      await srv.change("budget.add", { budget: { name: "Alpha", product: null, share: 10, covers: [] } });
+      await srv.thread("alpha-seed", { conversations: [{ driver: "claudeAgent", id: "alpha-seed" }] });
+      await srv.thread("other-seed", { conversations: [{ driver: "claudeAgent", id: "other-seed" }] });
+      await srv.automation("PUT", "/v1/threads/{thread}/label", { owner: "alpha", "work-type": "building" }, { thread: "alpha-seed" });
+      await workOn(srv, "claude", MONDAY + 2 * DAY, MONDAY + 2 * DAY + 4 * INTERVAL, [{ thread: "alpha-seed", percent: 9.6 }, { thread: "other-seed", percent: 10.4 }], 20);
+
+      // 1a. Start 0 admitted at T0; Broam's clock advances to T0 + 10m + 5s (keep standing fresh at T0 + 5m, NO settle/review at +10m+5s!).
+      // Close Alpha's share to 9.5% so Start 0's late run (with server clock 20s behind Broam's!) arrives BEFORE settleReservations runs and STILL gets refused!
+      const t0 = srv.clock.now;
+      const s0 = (await askStart(srv, { "request-id": "clock-exp-direct", owner: "alpha", "work-type": "building", models: [CLAUDE_MODEL] })) as AdmittedStart;
+      assert.equal(s0.status, "admitted");
+      await workOn(srv, "claude", t0, t0 + INTERVAL, [], 20); // t0 + 300s (keeps standing current while s0 is still unbegun)
+      await srv.change("shares.save", { changes: [{ target: { kind: "budget", budget: "alpha" }, pool: "claude/7d", share: 9.5 }] });
+      srv.clock.now = t0 + 10 * MINUTE + 5; // 605s after s0 admission, standing.at = t0 + 300s (current!)
+      const skewedBehind0 = (t0 + 10 * MINUTE - 15) * 1000;
+      srv.box.setThread({
+        id: s0["thread-id"],
+        project: "shop",
+        model: { instance: "claudeAgent", model: "claude-opus-5-6" },
+        runs: [{ id: "run-late-direct", status: "running", askedAt: skewedBehind0, startedAt: skewedBehind0, endedAt: null, model: { instance: "claudeAgent", model: "claude-opus-5-6" }, conversation: "conv-late-direct", message: s0["message-id"] }],
+        conversations: [{ driver: "claudeAgent", id: "conv-late-direct" }],
+      });
+      await srv.automation("POST", "/v1/turns", { "coding-agent": "claude-code", conversation: "conv-late-direct", thread: s0["thread-id"], model: "claude-opus-5-6", "waits-for": 2000 });
+      assert.equal(srv.xolotl.holds.held.includes(sessionDigest("claude-code", "conv-late-direct")), true, "matchRun refuses expired start strictly on Broam's clock even before settleReservations and with behind server clock");
+
+      // 1b. Start 1 admitted at T1; Broam's clock advances past 10m -> Start 2 takes the last room -> Start 1's late run with behind server clock also fails!
+      await srv.change("shares.save", { changes: [{ target: { kind: "budget", budget: "alpha" }, pool: "claude/7d", share: 10 }] });
+      const t1 = srv.clock.now;
+      const s1 = (await askStart(srv, { "request-id": "clock-exp-1", owner: "alpha", "work-type": "building", models: [CLAUDE_MODEL] })) as AdmittedStart;
+      assert.equal(s1.status, "admitted");
+      await workOn(srv, "claude", Math.floor(t1 / INTERVAL) * INTERVAL, Math.floor(t1 / INTERVAL) * INTERVAL + 2 * INTERVAL, [], 20);
+      srv.clock.now = t1 + 10 * MINUTE + 5;
+
+      const s2 = (await askStart(srv, { "request-id": "clock-exp-2", owner: "alpha", "work-type": "building", models: [CLAUDE_MODEL] })) as AdmittedStart;
+      assert.equal(s2.status, "admitted", "Start 2 takes the room released when Start 1 expired");
+
+      // Close Alpha's share to 9.5% so Start 1 could only pass if it wrongly resurrected its released reservation!
+      await srv.change("shares.save", { changes: [{ target: { kind: "budget", budget: "alpha" }, pool: "claude/7d", share: 9.5 }] });
+      const skewedBehindBegan = (t1 + 10 * MINUTE - 15) * 1000;
+      srv.box.setThread({
+        id: s1["thread-id"],
+        project: "shop",
+        model: { instance: "claudeAgent", model: "claude-opus-5-6" },
+        runs: [{ id: "run-late-skew", status: "running", askedAt: skewedBehindBegan, startedAt: skewedBehindBegan, endedAt: null, model: { instance: "claudeAgent", model: "claude-opus-5-6" }, conversation: "conv-late-skew", message: s1["message-id"] }],
+        conversations: [{ driver: "claudeAgent", id: "conv-late-skew" }],
+      });
+      await srv.automation("POST", "/v1/turns", { "coding-agent": "claude-code", conversation: "conv-late-skew", thread: s1["thread-id"], model: "claude-opus-5-6", "waits-for": 2000 });
+      assert.equal(srv.xolotl.holds.held.includes(sessionDigest("claude-code", "conv-late-skew")), true, "released reservation never comes back even when server clock is behind Broam's");
+
+      // 2. Start 2's run arrives within 10m on Broam's clock even when T3 Code's clock is 20s AHEAD (> 10m by server clock!) -> admitted!
+      srv.clock.now = t1 + 10 * MINUTE + 595; // 590s after s2 admission (within 600s)
+      const skewedAheadBegan = (srv.clock.now + 20) * 1000; // > 600s after s2 admission on server clock!
+      srv.box.setThread({
+        id: s2["thread-id"],
+        project: "shop",
+        model: { instance: "claudeAgent", model: "claude-opus-5-6" },
+        runs: [{ id: "run-s2-skew", status: "running", askedAt: skewedAheadBegan, startedAt: skewedAheadBegan, endedAt: null, model: { instance: "claudeAgent", model: "claude-opus-5-6" }, conversation: "conv-s2-skew", message: s2["message-id"] }],
+        conversations: [{ driver: "claudeAgent", id: "conv-s2-skew" }],
+      });
+      await srv.automation("POST", "/v1/turns", { "coding-agent": "claude-code", conversation: "conv-s2-skew", thread: s2["thread-id"], model: "claude-opus-5-6", "waits-for": 2000 });
+      assert.equal(srv.xolotl.holds.held.includes(sessionDigest("claude-code", "conv-s2-skew")), false, "run arriving within 10m on Broam's clock keeps its reservation despite ahead server clock");
+
+      // 3. When run-s2-skew ends just AFTER an interval boundary on Broam's clock with server clock 20s BEHIND (before boundary),
+      // its reservation MUST stay live until Broam's ending interval is counted!
+      await srv.change("shares.save", { changes: [{ target: { kind: "budget", budget: "alpha" }, pool: "claude/7d", share: 10 }] });
+      const boundary = Math.ceil(srv.clock.now / INTERVAL) * INTERVAL;
+      srv.clock.now = boundary + 5;
+      const skewedBehindEnded = (boundary - 15) * 1000;
+      srv.box.setThread({
+        id: s2["thread-id"],
+        project: "shop",
+        model: { instance: "claudeAgent", model: "claude-opus-5-6" },
+        runs: [{ id: "run-s2-skew", status: "completed", askedAt: skewedAheadBegan, startedAt: skewedAheadBegan, endedAt: skewedBehindEnded, model: { instance: "claudeAgent", model: "claude-opus-5-6" }, conversation: "conv-s2-skew", message: s2["message-id"] }],
+        conversations: [{ driver: "claudeAgent", id: "conv-s2-skew" }],
+      });
+      await sleep(30);
+      // Count interval ending at `boundary` (NOT the one ending at `boundary + INTERVAL`!).
+      await workOn(srv, "claude", boundary - INTERVAL, boundary, [], 20);
+      const s3 = (await askStart(srv, { "request-id": "clock-after-end", owner: "alpha", "work-type": "building", models: [CLAUDE_MODEL] })) as WaitingStart;
+      assert.equal(s3.status, "waiting", "reservation stays held until Broam's own ending interval is counted, not server clock's earlier interval");
+      await workOn(srv, "claude", boundary, boundary + INTERVAL, [], 20);
+      assert.equal((await readStart(srv, s3.start)).status, "admitted", "reservation releases once Broam's ending interval is counted");
+    } finally {
+      await srv.stop();
+    }
+  });
+
+  test("PR 52 r5091549459 & issue 54: deterministic IDs survive 5-week cleanup and empty store, workflows expire after 5 weeks, and weekly reset settles orphaned reservations", async () => {
+    const srv = await Serving.start(false, (one) => setupManualPools(one, { at: MONDAY + 2 * DAY }));
+    const inspectTurnStart = async (id: string): Promise<{ readonly reserved: Readonly<Record<string, number>> } | null> => {
+      await srv.halt();
+      const ts = new TurnStore(srv.dataDir());
+      let found: { readonly reserved: Readonly<Record<string, number>> } | null;
+      try {
+        const row = ts.start(id);
+        found = row === null ? null : { reserved: row.reserved };
+      } finally {
+        ts.close();
+      }
+      await srv.restart();
+      await until(() => srv.box.isFollowed);
+      return found;
+    };
+    try {
+      await srv.broam.look();
+      await srv.change("budget.add", { budget: { name: "Alpha", product: null, share: 20, covers: [] } });
+
+      // 1. Create a workflow start and an orphaned running start (whose run never ends before weekly reset).
+      const wf1 = (await askStart(srv, { "request-id": "det-wf-1", owner: "alpha", "work-type": "building", workflow: "nightly-5w", models: [CLAUDE_MODEL] })) as AdmittedStart;
+      assert.equal(wf1.status, "admitted");
+      await until(async () => (await srv.person("overview", {})).workflows.some((w) => w.workflow === "nightly-5w"));
+
+      const orphan = (await askStart(srv, { "request-id": "orphan-1", owner: "alpha", "work-type": "building", models: [CLAUDE_MODEL] })) as AdmittedStart;
+      assert.equal(orphan.status, "admitted");
+      srv.box.setThread({
+        id: orphan["thread-id"],
+        project: "shop",
+        model: { instance: "claudeAgent", model: "claude-opus-5-6" },
+        runs: [{ id: "run-orphan", status: "running", askedAt: srv.clock.now * 1000, startedAt: srv.clock.now * 1000, endedAt: null, model: { instance: "claudeAgent", model: "claude-opus-5-6" }, conversation: "conv-orphan", message: orphan["message-id"] }],
+        conversations: [{ driver: "claudeAgent", id: "conv-orphan" }],
+      });
+      await srv.automation("POST", "/v1/turns", { "coding-agent": "claude-code", conversation: "conv-orphan", thread: orphan["thread-id"], model: "claude-opus-5-6", "waits-for": 2000 });
+
+      // 2. Jump past weekly reset (Week 2): orphaned unended reservation must be settled to '{}' in turns.db!
+      const week2 = MONDAY + WEEK + HOUR;
+      srv.clock.now = week2;
+      srv.xolotl.reads.push({ at: week2 - 60, provider: "claude", windows: [{ name: "7d", used: 0, resetsAt: MONDAY + 2 * WEEK, length: WEEK }] });
+      srv.xolotl.reads.push({ at: week2 - 60, provider: "codex", windows: [{ name: "7d", used: 0, resetsAt: MONDAY + 2 * WEEK, length: WEEK }] });
+      await srv.broam.look();
+      assert.deepEqual((await inspectTurnStart(orphan.start))?.reserved, {}, "weekly reset durably clears orphaned unended start's reserved column");
+
+      // 3. Jump 5 weeks + 1 hour past the starts: workflow disappears from overview, forget deletes start rows, and restart does not resurrect workflow!
+      const after5w = MONDAY + 2 * DAY + 5 * WEEK + HOUR;
+      srv.clock.now = after5w;
+      srv.xolotl.reads.push({ at: after5w - 60, provider: "claude", windows: [{ name: "7d", used: 0, resetsAt: after5w + WEEK, length: WEEK }] });
+      srv.xolotl.reads.push({ at: after5w - 60, provider: "codex", windows: [{ name: "7d", used: 0, resetsAt: after5w + WEEK, length: WEEK }] });
+      assert.equal((await srv.person("overview", {})).workflows.some((w) => w.workflow === "nightly-5w"), false, "workflow older than 5 weeks disappears from overview even before next pass");
+      await srv.broam.look();
+      assert.equal(await inspectTurnStart(wf1.start), null, "5-week forget deletes old start row from turns.db");
+      assert.equal(await inspectTurnStart(orphan.start), null, "5-week forget deletes settled orphaned start row from turns.db");
+      assert.equal((await srv.person("overview", {})).workflows.some((w) => w.workflow === "nightly-5w"), false, "restart syncPending does not resurrect workflow older than 5 weeks");
+
+      // 4. Replay det-wf-1 AFTER 5-week cleanup -> exact same start ID, thread-id, command-id, and message-id!
+      const afterCleanup = (await askStart(srv, { "request-id": "det-wf-1", owner: "alpha", "work-type": "building", models: [CLAUDE_MODEL] })) as AdmittedStart;
+      assert.deepEqual(
+        { start: afterCleanup.start, threadId: afterCleanup["thread-id"], commandId: afterCleanup["command-id"], messageId: afterCleanup["message-id"] },
+        { start: wf1.start, threadId: wf1["thread-id"], commandId: wf1["command-id"], messageId: wf1["message-id"] },
+        "replay after 5-week cleanup derives identical IDs",
+      );
+
+      // 5. Delete turns.db completely (empty turn store), restart, and replay det-wf-1 -> STILL identical IDs!
+      await srv.halt();
+      for (const suffix of ["", "-wal", "-shm"]) rmSync(join(srv.dataDir(), `turns.db${suffix}`), { force: true });
+      await srv.restart();
+      await until(() => srv.box.isFollowed);
+      const afterEmpty = (await askStart(srv, { "request-id": "det-wf-1", owner: "alpha", "work-type": "building", models: [CLAUDE_MODEL] })) as AdmittedStart;
+      assert.deepEqual(
+        { start: afterEmpty.start, threadId: afterEmpty["thread-id"], commandId: afterEmpty["command-id"], messageId: afterEmpty["message-id"] },
+        { start: wf1.start, threadId: wf1["thread-id"], commandId: wf1["command-id"], messageId: wf1["message-id"] },
+        "replay against empty turns.db derives identical IDs",
+      );
+    } finally {
+      await srv.stop();
+    }
+  });
+
+  test("PR 52 r5091549055: delegated start replay returns thread-id as soon as Broam sees the delegate begin, surviving restarts", Holding.with(async (broam, desk) => {
+    const { serving: srv } = broam;
+    desk.open("orch-del", "claude-code");
+    const first = (await askStart(srv, {
+      "request-id": "del-replay-1",
+      owner: "storefront",
+      "work-type": "review",
+      "for-thread": "orch-del",
+      delegated: true,
+      models: [CLAUDE_MODEL],
+    })) as AdmittedDelegation;
+    assert.equal(first.status, "admitted");
+    assert.equal(first.dispatch, "delegation");
+    assert.equal(first["thread-id"], undefined, "before delegate begins, answer has no thread-id");
+    assert.equal("command-id" in first, false);
+    assert.equal("message-id" in first, false);
+
+    // Repeat before delegate begins: still no thread-id.
+    const beforeBegin = (await askStart(srv, {
+      "request-id": "del-replay-1",
+      owner: "storefront",
+      "work-type": "review",
+      "for-thread": "orch-del",
+      delegated: true,
+      models: [CLAUDE_MODEL],
+    })) as AdmittedDelegation;
+    assert.equal(beforeBegin["thread-id"], undefined);
+
+    // Delegate begins on T3 Code: repeated POST and GET now both return thread-id (with no command-id or message-id)!
+    const childId = delegatedThreadId("del-replay-1");
+    desk.open(childId, "claude-code", { parent: "orch-del" });
+    const run = desk.send(childId, { createdBy: "agent" });
+    assert.equal((await desk.over(childId, run)).status, "completed");
+
+    const afterBeginPost = (await askStart(srv, {
+      "request-id": "del-replay-1",
+      owner: "storefront",
+      "work-type": "review",
+      "for-thread": "orch-del",
+      delegated: true,
+      models: [CLAUDE_MODEL],
+    })) as AdmittedDelegation;
+    assert.equal(afterBeginPost.start, first.start);
+    assert.equal(afterBeginPost.dispatch, "delegation");
+    assert.equal(afterBeginPost["thread-id"], childId, "repeated POST returns delegate's thread-id once seen");
+    assert.equal("command-id" in afterBeginPost, false);
+    assert.equal("message-id" in afterBeginPost, false);
+    assert.deepEqual(await readStart(srv, first.start), afterBeginPost, "GET /v1/starts/{start} also returns delegate's thread-id");
+
+    // Survives restart!
+    await srv.halt();
+    await srv.restart();
+    await until(() => srv.box.isFollowed);
+    const afterRestart = (await askStart(srv, {
+      "request-id": "del-replay-1",
+      owner: "storefront",
+      "work-type": "review",
+      "for-thread": "orch-del",
+      delegated: true,
+      models: [CLAUDE_MODEL],
+    })) as AdmittedDelegation;
+    assert.equal(afterRestart["thread-id"], childId, "delegated replay keeps thread-id after restart");
+  }));
+
+  test("PR 52 r5091549285: held run keeps the models of its own originating start regardless of newer unbegun or begun starts on the same thread", Holding.with(async (broam, desk) => {
+    const { serving: srv } = broam;
+    await srv.change("budget.add", { budget: { name: "Checkout", product: "storefront", share: 10, covers: [] } });
+    // Storefront owns 10% (total 20 - 10 Checkout) on both pools initially; Checkout also has 10% on Claude.
+    await srv.change("shares.save", {
+      changes: [
+        { target: { kind: "budget", budget: "storefront" }, pool: null, share: 20 },
+        { target: { kind: "budget", budget: "storefront/checkout" }, pool: null, share: 10 },
+      ],
+    });
+
+    // 1. Start 1 (Storefront, [Claude, Codex]) begins run-1 on thread-1, then closes Storefront's own slice on Claude AND Codex (keeping Checkout's 10% on Claude!).
+    const s1 = (await askStart(srv, {
+      "request-id": "r6-multi",
+      owner: "storefront",
+      "work-type": "building",
+      models: [CLAUDE_MODEL, CODEX_MODEL],
+    })) as AdmittedStart;
+    assert.equal(s1.status, "admitted");
+    desk.open(s1["thread-id"], "claude-code");
+    await srv.change("shares.save", {
+      changes: [
+        { target: { kind: "budget", budget: "storefront" }, pool: "claude/7d", share: 10 },
+        { target: { kind: "budget", budget: "storefront/checkout" }, pool: "claude/7d", share: 10 }, // Storefront own = 0, Checkout = 10!
+        { target: { kind: "budget", budget: "storefront" }, pool: "codex/7d", share: 10 },
+        { target: { kind: "budget", budget: "storefront/checkout" }, pool: "codex/7d", share: 10 },  // Storefront own = 0!
+      ],
+    });
+    const run1 = desk.send(s1["thread-id"], { messageId: s1["message-id"] });
+    // Note: s1 had a reservation, so run1 passes first; now wake after run1 (continuing s1!) is held on Storefront's closed Claude!
+    assert.equal((await desk.over(s1["thread-id"], run1)).status, "completed");
+    const heldWake = await desk.wake(s1["thread-id"]);
+    assert.equal((await desk.over(s1["thread-id"], heldWake)).failure?.class, "usage_limit");
+    await broam.isHeld(s1["thread-id"]);
+
+    // Admit a SECOND start on the SAME thread listing ONLY Claude (under open Checkout) and leave it UNBEGUN!
+    const s2Unbegun = (await askStart(srv, {
+      "request-id": "r6-single-unbegun",
+      owner: "storefront/checkout",
+      "work-type": "building",
+      thread: s1["thread-id"],
+      models: [CLAUDE_MODEL],
+    })) as AdmittedStart;
+    assert.equal(s2Unbegun.status, "admitted");
+
+    // Now open Codex for Storefront: heldWake belongs to Start 1 ([Claude, Codex]) and MUST move to Codex despite unbegun Start 2!
+    await srv.change("shares.save", { changes: [{ target: { kind: "budget", budget: "storefront" }, pool: "codex/7d", share: 20 }] });
+    await until(() => desk.model(s1["thread-id"]).instance === "codex" && desk.runs(s1["thread-id"]).at(-1)?.status === "completed");
+    assert.equal(desk.model(s1["thread-id"]).instance, "codex", "unbegun single-provider start does not block earlier multi-provider run from moving");
+
+    // 2. Mirror case: thread-2 had Start A ([Claude, Codex], begun) and then Start B ([Claude] only, begun as run-B).
+    // When run-B's wake is held on Claude while Codex is open, it MUST stay on Claude (its own Start B listed only Claude)!
+    await srv.change("shares.save", { changes: [{ target: { kind: "budget", budget: "storefront" }, pool: "claude/7d", share: 20 }] });
+    const sA = (await askStart(srv, { "request-id": "r6-mirror-a", owner: "storefront", "work-type": "building", models: [CLAUDE_MODEL, CODEX_MODEL] })) as AdmittedStart;
+    desk.open(sA["thread-id"], "claude-code");
+    const rA = desk.send(sA["thread-id"], { messageId: sA["message-id"], model: { instance: "claudeAgent", model: "claude-opus-5-6" } });
+    assert.equal((await desk.over(sA["thread-id"], rA)).status, "completed");
+
+    const sB = (await askStart(srv, { "request-id": "r6-mirror-b", owner: "storefront", "work-type": "building", thread: sA["thread-id"], models: [CLAUDE_MODEL] })) as AdmittedStart;
+    const rB = desk.send(sA["thread-id"], { messageId: sB["message-id"], model: { instance: "claudeAgent", model: "claude-opus-5-6" } });
+    assert.equal((await desk.over(sA["thread-id"], rB)).status, "completed");
+
+    await srv.change("shares.save", {
+      changes: [
+        { target: { kind: "budget", budget: "storefront" }, pool: "claude/7d", share: 10 },
+        { target: { kind: "budget", budget: "storefront/checkout" }, pool: "claude/7d", share: 10 }, // Storefront own = 0 on Claude, 10 on Codex!
+      ],
+    });
+    const heldWakeB = await desk.wake(sA["thread-id"]);
+    assert.equal((await desk.over(sA["thread-id"], heldWakeB)).failure?.class, "usage_limit");
+    await broam.isHeld(sA["thread-id"]);
+    await sleep(500);
+    assert.equal(desk.model(sA["thread-id"]).instance, "claudeAgent", "held run of single-provider Start B never borrows earlier Start A's Codex model");
+  }));
+
+  test("Issue 53: one FIFO order across review(), GET poll, repeated POST, and new POST whenever room opens", async () => {
+    const srv = await Serving.start(false, (one) => setupManualPools(one, { at: MONDAY + 2 * DAY }));
+    try {
+      await srv.broam.look();
+      await srv.change("budget.add", { budget: { name: "Alpha", product: null, share: 10, covers: [] } });
+      await srv.thread("alpha-seed", { conversations: [{ driver: "claudeAgent", id: "alpha-seed" }] });
+      await srv.thread("other-seed", { conversations: [{ driver: "claudeAgent", id: "other-seed" }] });
+      await srv.automation("PUT", "/v1/threads/{thread}/label", { owner: "alpha", "work-type": "building" }, { thread: "alpha-seed" });
+      await workOn(srv, "claude", MONDAY + 2 * DAY, MONDAY + 2 * DAY + 4 * INTERVAL, [{ thread: "alpha-seed", percent: 9.6 }, { thread: "other-seed", percent: 10.4 }], 20);
+
+      // Helper: occupy Alpha's single 0.4% room with a holder start, queue A then B, advance clock silently past holder's 10m expiry (without review), and verify A always wins!
+      const setupSilentOpening = async (tag: string): Promise<{ readonly a: WaitingStart; readonly b: WaitingStart }> => {
+        const holder = (await askStart(srv, { "request-id": `${tag}-hold`, owner: "alpha", "work-type": "building", models: [CLAUDE_MODEL] })) as AdmittedStart;
+        assert.equal(holder.status, "admitted");
+        srv.clock.now += 1;
+        const a = (await askStart(srv, { "request-id": `${tag}-a`, owner: "alpha", "work-type": "building", models: [CLAUDE_MODEL] })) as WaitingStart;
+        assert.equal(a.status, "waiting");
+        srv.clock.now += 1;
+        const b = (await askStart(srv, { "request-id": `${tag}-b`, owner: "alpha", "work-type": "building", models: [CLAUDE_MODEL] })) as WaitingStart;
+        assert.equal(b.status, "waiting");
+        // Keep standing current and A & B active at +5m, then advance to +10m+5s so holder expires WITHOUT calling review()!
+        srv.clock.now += 5 * MINUTE;
+        await srv.broam.look();
+        assert.equal((await readStart(srv, a.start)).status, "waiting");
+        assert.equal((await readStart(srv, b.start)).status, "waiting");
+        srv.clock.now += 5 * MINUTE + 5;
+        return { a, b };
+      };
+
+      // 1. GET poll on B finds the opening -> A gets admitted first, B stays waiting!
+      {
+        const { a, b } = await setupSilentOpening("poll");
+        const pollB = await readStart(srv, b.start);
+        assert.equal(pollB.status, "waiting", "polling B first must not jump ahead of older waiting start A");
+        const pollA = await readStart(srv, a.start);
+        assert.equal(pollA.status, "admitted", "older waiting start A won the opening discovered by B's poll");
+        await deleteStart(srv, a.start);
+        await deleteStart(srv, b.start);
+      }
+
+      // 2. Repeated POST on B finds the opening -> A gets admitted first, B stays waiting!
+      {
+        const { a, b } = await setupSilentOpening("repeat");
+        const repB = await askStart(srv, { "request-id": "repeat-b", owner: "alpha", "work-type": "building", models: [CLAUDE_MODEL] });
+        assert.equal(repB.status, "waiting", "repeating POST for B must not jump ahead of older waiting start A");
+        assert.equal((await readStart(srv, a.start)).status, "admitted", "older waiting start A won the opening discovered by B's repeated POST");
+        await deleteStart(srv, a.start);
+        await deleteStart(srv, b.start);
+      }
+
+      // 3. Brand-new POST C finds the opening -> A gets admitted first, C stays waiting!
+      {
+        const { a, b } = await setupSilentOpening("newpost");
+        const newC = await askStart(srv, { "request-id": "newpost-c", owner: "alpha", "work-type": "building", models: [CLAUDE_MODEL] });
+        assert.equal(newC.status, "waiting", "brand-new POST C must not jump ahead of older waiting start A");
+        assert.equal((await readStart(srv, a.start)).status, "admitted", "older waiting start A won the opening discovered by new POST C");
+        await deleteStart(srv, a.start);
+        await deleteStart(srv, b.start);
+        await deleteStart(srv, newC.start);
+      }
+
+      // 4. An unblocked start on Codex STILL passes while older start A remains blocked on Claude!
+      const blockedA = (await askStart(srv, { "request-id": "hol-hold", owner: "alpha", "work-type": "building", models: [CLAUDE_MODEL] })) as AdmittedStart;
+      assert.equal(blockedA.status, "admitted");
+      const waitingClaude = (await askStart(srv, { "request-id": "hol-claude", owner: "alpha", "work-type": "building", models: [CLAUDE_MODEL] })) as WaitingStart;
+      assert.equal(waitingClaude.status, "waiting");
+      const openCodex = (await askStart(srv, { "request-id": "hol-codex", owner: "alpha", "work-type": "building", models: [CODEX_MODEL] })) as AdmittedStart;
+      assert.equal(openCodex.status, "admitted", "later unblocked Codex start passes ahead of blocked Claude start");
+    } finally {
+      await srv.stop();
+    }
+  });
 });
