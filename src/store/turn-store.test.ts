@@ -68,5 +68,8 @@ suite("what is kept of turns", () => {
     store.dropOverrideMessage("env-1", "one", "broam:override:p1:one:message");
     assert.equal(store.hasOverrideMessages("env-1", "one"), false);
     assert.deepEqual(store.overrideMessage("env-1", "one", "broam:override:p1:one:message"), []);
+    store.keepOverrideMessage("env-1", "one", "broam:override:p2:one:message", ["override-3"]);
+    store.markOverrideTold("env-1", "one", ["override-3"], "note:run-3");
+    assert.equal(store.hasOverrideMessages("env-1", "one"), false);
   });
 });

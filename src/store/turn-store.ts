@@ -175,7 +175,10 @@ export class TurnStore {
   /** Remembers that a thread's agent was told about these overrides, and by which message or note. */
   markOverrideTold(workspace: string, thread: string, overrideIds: readonly string[], via: string): void {
     this.#db.transaction(() => {
-      for (const id of overrideIds) this.#db.run("INSERT INTO override_told VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING", workspace, thread, id, via);
+      for (const id of overrideIds) {
+        this.#db.run("INSERT INTO override_told VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING", workspace, thread, id, via);
+        this.#db.run("DELETE FROM override_message WHERE workspace = ? AND thread = ? AND override_id = ?", workspace, thread, id);
+      }
     });
   }
 
