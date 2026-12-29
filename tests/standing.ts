@@ -41,7 +41,8 @@ export function poolOf(one: Limit, { by = {}, used, resetsIn = 3 * DAY, hasBegun
   const length = one.length ?? WEEK;
   const present: MeasuredPeriod = { start: MONDAY + resetsIn - length, end: null, resetsAt: MONDAY + resetsIn, from: MONDAY + resetsIn - length, to: MONDAY, divided: whole ?? 0, before: 0, outside: Math.max(0, (whole ?? 0) - sum), charges, workPerPercent: 1 };
   const drawn = lent.drawn ?? totalOf(lent.back ?? new Map()) + totalOf(lent.overrideUsed ?? new Map());
-  return { id: poolId(one), limit: one, latest: null, previous: null, endedAt: null, prevEnd: 0, firstReadAt: null, charges, before: () => [], noted: { ...NOTHING_NOTED, ...lent, drawn }, state: { status: hasBegun ? "begun" : "not-begun", used: whole, estimated: false, readAt: MONDAY, notDivided: 0, present: hasBegun ? present : null } };
+  const paidRows = lent.paid ?? [...(lent.overrideUsed ?? new Map())].map(([allowance, percent]) => ({ interval: MONDAY - INTERVAL, client: null, session: null, model: null, budget: "", kind: "override" as const, allowance, percent }));
+  return { id: poolId(one), limit: one, latest: null, previous: null, endedAt: null, prevEnd: 0, firstReadAt: null, charges, before: () => [], noted: { ...NOTHING_NOTED, ...lent, drawn, paid: paidRows }, state: { status: hasBegun ? "begun" : "not-begun", used: whole, estimated: false, readAt: MONDAY, notDivided: 0, present: hasBegun ? present : null } };
 }
 
 export interface Around extends Partial<Going> {
