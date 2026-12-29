@@ -261,7 +261,7 @@ suite("starts pure helpers and store rules", () => {
     const checkoutStanding = standingOf({
       measured,
       limitedSince: MONDAY,
-      division: checkoutDiv.division,
+      division: { ...checkoutDiv.division, keeps: new Set(["unassigned", "storefront", "storefront/checkout"]) },
       history: labels.history(),
       whoseOf: () => ({ workspace: "ws-1", thread: "seed" }),
       purposeOf: () => ({ owner: "storefront", "work-type": "building", operator: null }),
