@@ -24,6 +24,7 @@
     "dist/cli.mjs",
     "dist/hook.mjs",
     "LICENSE",
-    "README.md"
+    "README.md",
+    "THIRD_PARTY_NOTICES.txt"
   ]
 }

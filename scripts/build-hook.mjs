@@ -69,9 +69,15 @@ async function bundleInto(outDir) {
   if (forbiddenInHook.length > 0) {
     throw new Error(`dist/hook.mjs must not bundle jsonc-parser: ${forbiddenInHook.join(", ")}`);
   }
+  const bundledPackages = new Set();
+  for (const input of [...hookInputs, ...Object.keys(cliResult.metafile?.inputs ?? {})]) {
+    const match = /node_modules\/(?:\.pnpm\/[^/]+\/node_modules\/)?((?:@[^/]+\/)?[^/]+)/u.exec(input);
+    if (match) bundledPackages.add(match[1]);
+  }
+  writeFileSync(join(outDir, "bundled-packages.json"), `${JSON.stringify([...bundledPackages].sort(), null, 2)}\n`);
   chmodSync(join(outDir, "hook.mjs"), 0o755);
   chmodSync(join(outDir, "cli.mjs"), 0o755);
-  return { hookResult, cliResult };
+  return { hookResult, cliResult, bundledPackages: [...bundledPackages].sort() };
 }
 
 function assertOnlyNodeBuiltins(filePath) {
@@ -99,7 +105,7 @@ function verifyBundle(distDir) {
 }
 
 const distDir = join(PKG_DIR, "dist");
-await bundleInto(distDir);
+const { bundledPackages } = await bundleInto(distDir);
 if (values.verify) verifyBundle(distDir);
 
 if (values.pack) {
@@ -115,7 +121,10 @@ if (values.pack) {
     writeFileSync(join(stageDir, "package.json"), `${JSON.stringify(pkgManifest, null, 2)}\n`);
     cpSync(join(REPO_ROOT, "LICENSE"), join(stageDir, "LICENSE"));
     cpSync(join(PKG_DIR, "README.md"), join(stageDir, "README.md"));
-    cpSync(distDir, join(stageDir, "dist"), { recursive: true });
+    cpSync(join(PKG_DIR, "THIRD_PARTY_NOTICES.txt"), join(stageDir, "THIRD_PARTY_NOTICES.txt"));
+    mkdirSync(join(stageDir, "dist"), { recursive: true });
+    cpSync(join(distDir, "cli.mjs"), join(stageDir, "dist", "cli.mjs"));
+    cpSync(join(distDir, "hook.mjs"), join(stageDir, "dist", "hook.mjs"));
 
     const packedName = execFileSync("npm", ["pack", "--ignore-scripts", "--pack-destination", outDir], {
       cwd: stageDir,
@@ -136,7 +145,7 @@ if (values.pack) {
         .trim()
         .split(/\r?\n/u)
         .sort();
-      const expected = ["package/LICENSE", "package/README.md", "package/dist/cli.mjs", "package/dist/hook.mjs", "package/package.json"];
+      const expected = ["package/LICENSE", "package/README.md", "package/THIRD_PARTY_NOTICES.txt", "package/dist/cli.mjs", "package/dist/hook.mjs", "package/package.json"];
       if (JSON.stringify(entries) !== JSON.stringify(expected)) {
         throw new Error(`Unexpected tarball entries:\nexpected: ${expected.join(", ")}\nactual:   ${entries.join(", ")}`);
       }
@@ -145,6 +154,12 @@ if (values.pack) {
       try {
         execFileSync("tar", ["-xzf", tarball, "-C", checkDir]);
         verifyBundle(join(checkDir, "package", "dist"));
+        const notices = readFileSync(join(checkDir, "package", "THIRD_PARTY_NOTICES.txt"), "utf8");
+        for (const pkg of bundledPackages) {
+          if (!notices.includes(`${pkg} (`)) {
+            throw new Error(`Packed THIRD_PARTY_NOTICES.txt is missing notice section for bundled package "${pkg}".`);
+          }
+        }
       } finally {
         rmSync(checkDir, { recursive: true, force: true });
       }
