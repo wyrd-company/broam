@@ -486,4 +486,162 @@ suite("going on with another provider", () => {
     assert.equal(desk.dispatched.length, 0);
     await broam.isHeld("sec-1");
   }));
+
+  test("review round 1 regressions: target closing after final look is refused at hook, archive retires move, restart keeps committed press, concurrent presses pick one, lost-reply auto-move still reports moved, lost command is retried with same ID, and person-run check ends with wait", Holding.with(async (broam, desk) => {
+    const { serving: srv } = broam;
+
+    // 1. Target closes between Broam's final look and the target hook (r...0882): hook enforces ordinary budget and holds on the target provider.
+    await onlyOpen(broam, "antigravity");
+    desk.open("rev-close", "claude-code");
+    const rClose = desk.send("rev-close");
+    assert.equal((await desk.over("rev-close", rClose)).failure?.class, "usage_limit");
+    await broam.isHeld("rev-close");
+    const dispatchGate = Promise.withResolvers<void>();
+    let dispatchReached = false;
+    srv.box.onBeforeDispatch = (sent) => {
+      if (sent.threadId !== "rev-close") return undefined;
+      srv.box.onBeforeDispatch = () => undefined;
+      dispatchReached = true;
+      return dispatchGate.promise;
+    };
+    await srv.change("thread.move", { thread: { workspace: srv.box.id, thread: "rev-close" }, "provider-instance": "antigravity", model: "gemini-3.8-flash" });
+    await until(() => dispatchReached);
+    await closeAll(broam);
+    const checkBlocked = await srv.person("turn.check", { thread: { workspace: srv.box.id, thread: "rev-close" }, project: "shop", "provider-instance": "antigravity", model: "gemini-3.8-flash" });
+    assert.ok(checkBlocked.blocked !== null, "target is now blocked");
+    dispatchGate.resolve();
+    await until(() => desk.runs("rev-close").length === 2 && desk.runs("rev-close")[1]!.endedAt !== null);
+    assert.equal(desk.runs("rev-close")[1]!.failure?.class, "usage_limit", "move run is refused at target hook once target budget closed");
+    assert.equal(desk.antigravity.length, 0, "no provider request sent on closed target");
+    await broam.isHeld("rev-close", true);
+    await onlyOpen(broam, "codex");
+    const heldOnTarget = await srv.person("thread", { thread: { workspace: srv.box.id, thread: "rev-close" } });
+    assert.equal(heldOnTarget.state, "held");
+    assert.match(heldOnTarget.blocked!.reasons[0]!.text, /Gemini/u);
+    assert.equal(heldOnTarget.blocked!["another-provider"]?.["provider-instance"], "codex");
+
+    // 2. Archiving while T3 Code is offline retires the move once observed; unarchiving does not fire it, and pressing again works (r...1301).
+    await onlyOpen(broam, "codex");
+    desk.open("rev-arch", "claude-code");
+    const rArch = desk.send("rev-arch");
+    assert.equal((await desk.over("rev-arch", rArch)).failure?.class, "usage_limit");
+    await broam.isHeld("rev-arch");
+    await srv.box.stop();
+    await srv.change("thread.move", { thread: { workspace: srv.box.id, thread: "rev-arch" }, "provider-instance": "codex", model: "gpt-6.2-sol" });
+    desk.archive("rev-arch");
+    await srv.box.start();
+    await until(() => srv.box.isFollowed);
+    await broam.isHeld("rev-arch", false);
+    const beforeUnarchive = desk.dispatched.filter(({ threadId }) => threadId === "rev-arch").length;
+    desk.unarchive("rev-arch");
+    await broam.isHeld("rev-arch", true);
+    await sleep(400);
+    assert.equal(desk.dispatched.filter(({ threadId }) => threadId === "rev-arch").length, beforeUnarchive, "unarchiving must not fire the retired move");
+    assert.equal(desk.runs("rev-arch").length, 1);
+    await srv.change("thread.move", { thread: { workspace: srv.box.id, thread: "rev-arch" }, "provider-instance": "codex", model: "gpt-6.2-sol" });
+    await until(() => desk.runs("rev-arch").length === 2 && desk.story("rev-arch").at(-1) === "completed");
+    assert.equal(desk.model("rev-arch").instance, "codex");
+
+    // 3. Restart between accepting the press and sending does not lose the committed move (r...1486).
+    await onlyOpen(broam, "codex");
+    desk.open("rev-restart", "claude-code");
+    const rRestart = desk.send("rev-restart");
+    assert.equal((await desk.over("rev-restart", rRestart)).failure?.class, "usage_limit");
+    await broam.isHeld("rev-restart");
+    await srv.box.stop();
+    const pRestart = randomUUID();
+    await srv.change("thread.move", { thread: { workspace: srv.box.id, thread: "rev-restart" }, "provider-instance": "codex", model: "gpt-6.2-sol" }, pRestart);
+    await srv.halt();
+    await srv.box.start();
+    await srv.restart();
+    await until(() => desk.runs("rev-restart").length === 2 && desk.story("rev-restart").at(-1) === "completed");
+    assert.equal(desk.model("rev-restart").instance, "codex");
+    assert.equal(desk.dispatched.some(({ threadId, commandId }) => threadId === "rev-restart" && commandId === `broam:move:${pRestart}:${rRestart}`), true);
+
+    // 4. Two concurrent presses with different change IDs and destinations: exactly one succeeds and only that destination runs (r...1661).
+    await setPools(broam, { "claude-code": 0, codex: 25, antigravity: 25 });
+    desk.open("rev-conc", "claude-code");
+    const rConc = desk.send("rev-conc");
+    assert.equal((await desk.over("rev-conc", rConc)).failure?.class, "usage_limit");
+    await broam.isHeld("rev-conc");
+    await srv.box.stop();
+    const [pConc1, pConc2] = [randomUUID(), randomUUID()];
+    const [ans1, ans2] = await Promise.all([
+      srv.asked("thread.move", { "change-id": pConc1, thread: { workspace: srv.box.id, thread: "rev-conc" }, "provider-instance": "codex", model: "gpt-6.2-sol" }),
+      srv.asked("thread.move", { "change-id": pConc2, thread: { workspace: srv.box.id, thread: "rev-conc" }, "provider-instance": "antigravity", model: "gemini-3.8-flash" }),
+    ]);
+    const accepted = [ans1, ans2].filter((one) => one.result !== undefined);
+    const refused = [ans1, ans2].filter((one) => one.refused !== undefined);
+    assert.equal(accepted.length, 1, "exactly one concurrent press succeeds");
+    assert.equal(refused.length, 1, "the second concurrent press is refused");
+    assert.equal(refused[0]!.refused!.code, "not-held");
+    const winnerInstance = ans1.result !== undefined ? "codex" : "antigravity";
+    await srv.box.start();
+    await until(() => desk.runs("rev-conc").length === 2 && desk.story("rev-conc").at(-1) === "completed");
+    assert.equal(desk.model("rev-conc").instance, winnerInstance);
+
+    // 5. Automatic move whose dispatch reply is lost still reports ThreadView.moved after reconnect and restart (r...1837).
+    await onlyOpen(broam, "codex");
+    desk.open("rev-auto-lost", "claude-code");
+    srv.broam.recordStart(srv.box.id, "rev-auto-lost", [
+      { instance: "claudeAgent", model: "claude-opus-5-6" },
+      { instance: "codex", model: "gpt-6.2-sol" },
+    ], ["start-auto-lost"]);
+    srv.box.loses = "answer";
+    const rAutoLost = desk.send("rev-auto-lost", { messageId: "start-auto-lost" });
+    assert.equal((await desk.over("rev-auto-lost", rAutoLost)).failure?.class, "usage_limit");
+    await until(() => desk.runs("rev-auto-lost").length === 2 && desk.story("rev-auto-lost").at(-1) === "completed");
+    srv.box.loses = null;
+    await srv.restart();
+    await until(() => srv.box.isFollowed);
+    await until(async () => (await srv.person("thread", { thread: { workspace: srv.box.id, thread: "rev-auto-lost" } })).moved !== null);
+    const lostMoved = (await srv.person("thread", { thread: { workspace: srv.box.id, thread: "rev-auto-lost" } })).moved!;
+    assert.equal(lostMoved.from.id, "claude/7d");
+    assert.equal(lostMoved.to.id, "codex/7d");
+    assert.match(lostMoved.text, /Storefront closed on Claude/u);
+    assert.equal(desk.runs("rev-auto-lost").length, 2);
+
+    // 6. Lost dispatch message retries with the exact same commandId and runs only once.
+    await onlyOpen(broam, "codex");
+    desk.open("rev-retry", "claude-code");
+    const rRetry = desk.send("rev-retry");
+    assert.equal((await desk.over("rev-retry", rRetry)).failure?.class, "usage_limit");
+    await broam.isHeld("rev-retry");
+    const pRetry = randomUUID();
+    const expectedCmd = `broam:move:${pRetry}:${rRetry}`;
+    srv.box.loses = "message";
+    await srv.change("thread.move", { thread: { workspace: srv.box.id, thread: "rev-retry" }, "provider-instance": "codex", model: "gpt-6.2-sol" }, pRetry);
+    await until(() => srv.box.droppedCommands.includes(expectedCmd));
+    srv.box.loses = null;
+    await until(() => desk.runs("rev-retry").length === 2 && desk.story("rev-retry").at(-1) === "completed");
+    assert.equal(srv.box.droppedCommands.filter((cmd) => cmd === expectedCmd).length >= 1, true, "first dispatch attempt used expected commandId");
+    assert.equal(desk.dispatched.filter(({ commandId }) => commandId === expectedCmd).length, 1, "retry after dropped message used exact same commandId and ran once");
+
+    // 7. Person-begun held runs on a multi-provider start thread record isPersonRun on the Wait and clear it once the wait ends (r...2017).
+    await onlyOpen(broam, "codex");
+    desk.open("rev-cache", "claude-code");
+    srv.broam.recordStart(srv.box.id, "rev-cache", [
+      { instance: "claudeAgent", model: "claude-opus-5-6" },
+      { instance: "codex", model: "gpt-6.2-sol" },
+    ], ["start-cache"]);
+    for (let i = 0; i < 3; i++) {
+      await onlyOpen(broam, "codex");
+      const rPerson = desk.send("rev-cache", { createdBy: "user" });
+      assert.equal((await desk.over("rev-cache", rPerson)).failure?.class, "usage_limit");
+      await broam.isHeld("rev-cache");
+      await sleep(250);
+      assert.equal(desk.model("rev-cache").instance, "claudeAgent", "person-begun run does not auto-move");
+      await openAll(broam);
+      await until(() => desk.runs("rev-cache").length === (i + 1) * 2 && desk.story("rev-cache").at(-1) === "completed");
+      await broam.isHeld("rev-cache", false);
+    }
+    await srv.halt();
+    const turnStore = srv.turns();
+    try {
+      assert.deepEqual(turnStore.waits().filter(({ thread }) => thread === "rev-cache"), [], "no per-run cache entries survive after waits settle");
+    } finally {
+      turnStore.close();
+    }
+    await srv.restart();
+  }));
 });

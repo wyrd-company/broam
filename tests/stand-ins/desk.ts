@@ -122,6 +122,10 @@ export class Desk {
     this.#threads.get(id)!.isArchived = true;
     this.#show(id);
   }
+  unarchive(id: string): void {
+    this.#threads.get(id)!.isArchived = false;
+    this.#show(id);
+  }
 
   /** A person sends a message. It begins a run, or waits in the queue for the one in progress. */
   send(id: string, script: Script = {}, text?: string): string {

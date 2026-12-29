@@ -116,8 +116,12 @@ export class T3CodeStandIn {
   /** Runs after a renewal rotates its token on the server and before the response goes out. */
   onRenew: () => Promise<void> | void = () => undefined;
   readonly detailsRead: string[] = [];
+  /** Command IDs dropped when `loses === "message"`. */
+  readonly droppedCommands: string[] = [];
   /** Takes what a client sends to a thread, and gives why T3 Code refuses it, or `null`. */
   onDispatch: (sent: Dispatched) => string | null = () => "this stand-in takes no messages";
+  /** Optional pause right before `onDispatch` runs, for testing races between Broam's final look and execution. */
+  onBeforeDispatch: (sent: Dispatched) => Promise<void> | undefined = () => undefined;
   /** What is lost on the way when a client sends something: that itself, or the answer to it. */
   loses: "message" | "answer" | null = null;
   /** How far its clock is ahead, in milliseconds. */
@@ -298,11 +302,19 @@ export class T3CodeStandIn {
       } else if (tag === "subscribeServerConfig") chunk(this.#providerStatuses());
       else if (tag === "orchestration.dispatchCommand") {
         const { payload } = envelope;
-        if (this.loses === "message") return client.terminate();
-        const refused = this.onDispatch(payload);
-        if (this.loses === "answer") return client.terminate();
-        const failure = { _tag: "OrchestrationV2DispatchCommandError", commandId: payload.commandId, commandType: payload.type, message: refused, detail: refused };
-        send({ _tag: "Exit", requestId: id, exit: refused === null ? { _tag: "Success", value: { sequence: ++this.#sequence } } : { _tag: "Failure", cause: [{ _tag: "Fail", error: failure }] } });
+        if (this.loses === "message") {
+          this.droppedCommands.push(payload.commandId);
+          return client.terminate();
+        }
+        const pause = this.onBeforeDispatch(payload);
+        const finish = (): void => {
+          const refused = this.onDispatch(payload);
+          if (this.loses === "answer") return client.terminate();
+          const failure = { _tag: "OrchestrationV2DispatchCommandError", commandId: payload.commandId, commandType: payload.type, message: refused, detail: refused };
+          send({ _tag: "Exit", requestId: id, exit: refused === null ? { _tag: "Success", value: { sequence: ++this.#sequence } } : { _tag: "Failure", cause: [{ _tag: "Fail", error: failure }] } });
+        };
+        if (pause !== undefined) void pause.then(finish);
+        else finish();
         continue;
       } else {
         if (tag === "server.refreshProviders") this.limitsAsked++;

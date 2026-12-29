@@ -55,11 +55,16 @@ async function play(random: Random, broam: Holding, desk: Desk): Promise<void> {
     }
   }
 
-  /** Tracks when each provider's budget was closed (as confirmed by Broam), or `null` when open. */
+  /** Independent test-side oracle tracking provider closed windows, retired presses, and expected auto-move visibility. */
   const closedAt: Record<Agent, number | null> = { "claude-code": null, codex: null, antigravity: null };
+  const retiredCommands = new Set<string>();
+  const archivedNow = new Set<string>();
   const wrong: string[] = [];
   const take = box.onDispatch;
   box.onDispatch = (sent) => {
+    if (retiredCommands.has(sent.commandId)) {
+      wrong.push(`retired move ${sent.commandId} dispatched after archive was observed`);
+    }
     if (sent.commandId.startsWith("broam:")) {
       const targetInstance = sent.modelSelection?.instanceId ?? desk.model(sent.threadId).instance;
       const targetAgent = AGENT_BY_INSTANCE[targetInstance];
@@ -78,7 +83,7 @@ async function play(random: Random, broam: Holding, desk: Desk): Promise<void> {
 
   const isIdle = (id: string): boolean => desk.runs(id).every(({ status }) => status !== "running");
   const isLimited = (id: string): boolean => isIdle(id) && latestExecuted(desk.runs(id))?.failure?.class === "usage_limit";
-  const lastPress = new Map<string, { readonly id: string; readonly target: Agent }>();
+  const lastPress = new Map<string, { readonly id: string; readonly target: Agent; readonly run: string }>();
 
   const slow = { list: 0, question: 0, answer: 0 };
   const chance = randomOf(random() * 1e9);
@@ -90,18 +95,21 @@ async function play(random: Random, broam: Holding, desk: Desk): Promise<void> {
   const calm = (): void => {
     [holds.delay, holds.answersAfter, box.loses, serving.xolotl.isSilent] = [0, 0, null, false];
     [slow.list, slow.question, slow.answer] = [0, 0, 0];
+    box.onBeforeDispatch = () => undefined;
   };
 
   const events: Record<string, (entry: (typeof threads)[number]) => unknown> = {
     "close one provider": () => setPool(one(...AGENTS), false),
     "open one provider": () => setPool(one(...AGENTS), true),
-    "send a message": ({ id, isAuto }) => desk.send(id, isAuto && one(true, false) ? { messageId: `start-${id}`, requests: [one(5, 25)] } : { requests: [one(5, 25)] }),
-    "send two with a queue": ({ id, isAuto }) => [desk.send(id, isAuto ? { messageId: `start-${id}` } : {}), desk.send(id)],
+    "send a message": ({ id, isAuto }) => !archivedNow.has(id) && desk.send(id, isAuto && one(true, false) ? { messageId: `start-${id}`, requests: [one(5, 25)] } : { requests: [one(5, 25)] }),
+    "send two with a queue": ({ id, isAuto }) => !archivedNow.has(id) && [desk.send(id, isAuto ? { messageId: `start-${id}` } : {}), desk.send(id)],
     "press thread.move": async ({ id }) => {
+      if (archivedNow.has(id)) return;
       const target = one(...AGENTS);
       const pressId = randomUUID();
+      const heldRun = latestExecuted(desk.runs(id))?.id ?? "";
       const answer = await serving.asked("thread.move", { "change-id": pressId, thread: { workspace: box.id, thread: id }, "provider-instance": MODEL_OF[target].instance, model: MODEL_OF[target].model });
-      if (answer.result !== undefined) lastPress.set(id, { id: pressId, target });
+      if (answer.result !== undefined) lastPress.set(id, { id: pressId, target, run: heldRun });
     },
     "press thread.move twice (same pressId)": async ({ id }) => {
       const prev = lastPress.get(id);
@@ -109,7 +117,67 @@ async function play(random: Random, broam: Holding, desk: Desk): Promise<void> {
       const answer = await serving.asked("thread.move", { "change-id": prev.id, thread: { workspace: box.id, thread: id }, "provider-instance": MODEL_OF[prev.target].instance, model: MODEL_OF[prev.target].model });
       assert.ok(answer.result !== undefined, "retrying an accepted pressId must return its saved result");
     },
-    "person presses Continue": ({ id }) => isLimited(id) && desk.resume(id),
+    "two concurrent presses (different pressIds)": async ({ id }) => {
+      if (archivedNow.has(id)) return;
+      const [p1, p2] = [randomUUID(), randomUUID()];
+      const [t1, t2] = [one(...AGENTS), one(...AGENTS)];
+      const [a1, a2] = await Promise.all([
+        serving.asked("thread.move", { "change-id": p1, thread: { workspace: box.id, thread: id }, "provider-instance": MODEL_OF[t1].instance, model: MODEL_OF[t1].model }),
+        serving.asked("thread.move", { "change-id": p2, thread: { workspace: box.id, thread: id }, "provider-instance": MODEL_OF[t2].instance, model: MODEL_OF[t2].model }),
+      ]);
+      if (a1.result !== undefined && a2.result !== undefined) {
+        wrong.push(`two concurrent presses both accepted for ${id}: ${p1} and ${p2}`);
+      }
+      const heldRun = latestExecuted(desk.runs(id))?.id ?? "";
+      if (a1.result !== undefined) lastPress.set(id, { id: p1, target: t1, run: heldRun });
+      else if (a2.result !== undefined) lastPress.set(id, { id: p2, target: t2, run: heldRun });
+    },
+    "archive and unarchive": async ({ id }) => {
+      if (!isIdle(id) || archivedNow.has(id)) return;
+      archivedNow.add(id);
+      desk.archive(id);
+      await until(async () => !(await broam.heldNames()).includes(id));
+      const prev = lastPress.get(id);
+      if (prev !== undefined && latestExecuted(desk.runs(id))?.id === prev.run) {
+        retiredCommands.add(`broam:move:${prev.id}:${prev.run}`);
+        retiredCommands.add(`broam:move:${prev.id}:${prev.run}:msg`);
+      }
+      archivedNow.delete(id);
+      desk.unarchive(id);
+    },
+    "restart between accepting and sending": async ({ id }) => {
+      if (archivedNow.has(id) || !isLimited(id)) return;
+      const target = one(...AGENTS);
+      await box.stop();
+      const pressId = randomUUID();
+      const answer = await serving.asked("thread.move", { "change-id": pressId, thread: { workspace: box.id, thread: id }, "provider-instance": MODEL_OF[target].instance, model: MODEL_OF[target].model });
+      await serving.halt();
+      await box.start();
+      await serving.restart();
+      await until(() => box.isFollowed);
+      if (answer.result !== undefined) lastPress.set(id, { id: pressId, target, run: latestExecuted(desk.runs(id))?.id ?? "" });
+    },
+    "target closes between look and run": async ({ id }) => {
+      if (archivedNow.has(id) || !isLimited(id)) return;
+      const target = one(...AGENTS);
+      const gate = Promise.withResolvers<void>();
+      let paused = false;
+      box.onBeforeDispatch = (sent) => {
+        if (sent.threadId !== id || paused) return undefined;
+        paused = true;
+        box.onBeforeDispatch = () => undefined;
+        return gate.promise;
+      };
+      const pressId = randomUUID();
+      const answer = await serving.asked("thread.move", { "change-id": pressId, thread: { workspace: box.id, thread: id }, "provider-instance": MODEL_OF[target].instance, model: MODEL_OF[target].model });
+      if (answer.result !== undefined) {
+        await sleep(60);
+        await setPool(target, false);
+      }
+      box.onBeforeDispatch = () => undefined;
+      gate.resolve();
+    },
+    "person presses Continue": ({ id }) => !archivedNow.has(id) && isLimited(id) && desk.resume(id),
     "T3 Code loses answer": () => (box.loses = one("message", "answer")),
     "connection to T3 Code drops": () => box.disconnect(),
     "T3 Code is slow": () => (slow.question = one(50, 300, 900)),
@@ -122,7 +190,7 @@ async function play(random: Random, broam: Holding, desk: Desk): Promise<void> {
   };
   const weighted = [
     ...Object.keys(events),
-    "close one provider", "open one provider", "send a message", "send two with a queue", "press thread.move", "press thread.move", "press thread.move twice (same pressId)", "all is well",
+    "close one provider", "open one provider", "send a message", "send two with a queue", "press thread.move", "two concurrent presses (different pressIds)", "press thread.move twice (same pressId)", "all is well",
   ];
 
   const story: string[] = [];
@@ -136,6 +204,8 @@ async function play(random: Random, broam: Holding, desk: Desk): Promise<void> {
 
   // Calm everything and open all three providers; verify every thread settles, none is stuck, and none ran twice.
   calm();
+  for (const id of archivedNow) desk.unarchive(id);
+  archivedNow.clear();
   for (const agent of AGENTS) await setPool(agent, true);
   await until(() => box.isFollowed);
   await until(async () => {
@@ -147,6 +217,17 @@ async function play(random: Random, broam: Holding, desk: Desk): Promise<void> {
     const summary = threads.map(({ id }) => `${id}: ${desk.story(id).join(",")} (${desk.model(id).instance})`).join("\n");
     assert.fail(`Did not settle: ${(error as Error).message}\n${summary}\nStory:\n${story.join("\n")}`);
   });
+
+  // Independent oracle: every automated thread whose auto-move run actually started must report ThreadView.moved.
+  for (const { id, isAuto } of threads) {
+    if (!isAuto) continue;
+    const ranAutoMove = desk.runs(id).some(({ message, startedAt }) => message.startsWith("broam:auto-move:") && startedAt !== null);
+    if (ranAutoMove) {
+      await until(async () => (await serving.person("thread", { thread: { workspace: box.id, thread: id } })).moved !== null, 5000).catch(() => {
+        wrong.push(`auto-moved thread ${id} reported moved: null after settling`);
+      });
+    }
+  }
 
   // Verify no held run was continued twice by Broam (ignoring identical commandId retries!).
   for (const { id } of threads) {
