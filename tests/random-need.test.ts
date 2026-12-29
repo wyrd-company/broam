@@ -381,7 +381,15 @@ suite("random sequences of need.ask against an independent oracle", () => {
               if (!allowedNow) {
                 assert.equal(done.failure?.class, "usage_limit", `seed ${seed}: non-ask turn ran while budget closed (step ${step})`);
               }
+            } else if (rand() < 0.5) {
+              // Take a queued message out right away or leave it for a later step.
+              desk.cancelQueued(threadId, runId);
+              await sleep(20);
             }
+          } else if (roll < 0.48) {
+            const queued = desk.runs(threadId).filter((r) => r.status === "queued");
+            if (queued.length > 0) desk.cancelQueued(threadId, queued[Math.floor(rand() * queued.length)]!.id);
+            await sleep(25);
           } else if (roll < 0.54) {
             desk.archive(threadId);
             archived = true;
@@ -775,7 +783,7 @@ suite("random sequences of need.ask against an independent oracle", () => {
     const { Store } = await import("../src/store/store.ts");
     const { Turns } = await import("../src/turns/turns.ts");
     const { idsOfNeed, needsIn } = await import("../src/turns/need.ts");
-    const { isQuestionSatisfied, mayGrantHeldRun } = await import("../src/turns/question.ts");
+    const { isCarryOnHeldBack, isQuestionSatisfied, mayGrantHeldRun } = await import("../src/turns/question.ts");
     const { MONDAY } = await import("./told.ts");
 
     const dir = mkdtempSync(join(tmpdir(), "broam-rnd-r3-"));
@@ -897,20 +905,34 @@ suite("random sequences of need.ask against an independent oracle", () => {
         }
         assert.ok(holdCalls >= 1);
 
-        // 4. End the ask run -> transitions to `owed`. Check queued person message vs taking it out of the queue!
+        // 4. End the ask run -> transitions to `owed`. Verify a queued newer person message holds back dispatch without writing `gone`, and taking it out at any point (also after `#checkOwed` and restart) keeps `owed` intact!
         fakeAskRun.isOver = true;
         fakeAskRun.endedAt = baseNow + 100;
         turns.heard("box", [{ workspace: "box", id: "t1", project: "shop", title: "t1", parent: null, group: null, model: { instance: "claudeAgent", model: "claude-opus-5-6" }, active: null, latest: fakeAskRun, isQueueWaiting: hasQueuedMessage, isGone: false }]);
         const owedRow = turnStore.question("box", "t1")!;
         assert.equal(owedRow.state, "owed");
         if (hasQueuedMessage) {
-          assert.equal(isQuestionSatisfied(owedRow, [fakeAskRun, ...queuedRuns]), true, `seed ${seed}: queued newer person message must supersede owed`);
+          assert.equal(isQuestionSatisfied(owedRow, [fakeAskRun, ...queuedRuns]), false, `seed ${seed}: queued newer person message must NOT end debt permanently`);
+          assert.equal(isCarryOnHeldBack(owedRow, [fakeAskRun, ...queuedRuns]), true, `seed ${seed}: queued newer person message must hold back carry-on dispatch`);
+          // Simulate older pre-existing work running while the newer message is still queued -> `#checkOwed` must NOT write `gone`!
+          const olderWork = { ...fakeAskRun, id: `old-q-${seed}`, message: `older-user-${seed}`, askedAt: baseNow - 500, began: baseNow + 150, hasBegun: true, isOver: false, isStopped: false };
+          queuedRuns.unshift(olderWork);
+          turns.heard("box", [{ workspace: "box", id: "t1", project: "shop", title: "t1", parent: null, group: null, model: { instance: "claudeAgent", model: "claude-opus-5-6" }, active: olderWork.id, latest: olderWork, isQueueWaiting: true, isGone: false }]);
+          await sleep(25);
+          assert.equal(turnStore.question("box", "t1")?.state, "owed", `seed ${seed}: #checkOwed must NOT write gone while replacement is only queued`);
+          // Randomly take the newer queued message out (either before or after restart) -> carry-on becomes due again!
+          queuedRuns[1]!.isStopped = true;
+          queuedRuns[1]!.isOver = true;
           if (rand() < 0.5) {
-            // Take the queued message out again -> owed must be preserved!
-            queuedRuns[0]!.isStopped = true;
-            queuedRuns[0]!.isOver = true;
-            assert.equal(isQuestionSatisfied(owedRow, [fakeAskRun, ...queuedRuns]), false, `seed ${seed}: taken-out queued person message must preserve owed`);
+            await turns.stop();
+            turnStore.close();
+            turnStore = new TurnStore(sub);
+            turns = makeTurns();
           }
+          const afterTakeOut = turnStore.question("box", "t1")!;
+          assert.equal(afterTakeOut.state, "owed", `seed ${seed}: owed must survive taking replacement out and restart`);
+          assert.equal(isQuestionSatisfied(afterTakeOut, [fakeAskRun, ...queuedRuns]), false, `seed ${seed}: taken-out queued person message must preserve owed`);
+          assert.equal(isCarryOnHeldBack(afterTakeOut, [fakeAskRun, ...queuedRuns]), false, `seed ${seed}: taken-out queued person message must release carry-on`);
         }
         // Check undispatched pending-press grant guard: null wait must NEVER match!
         assert.equal(mayGrantHeldRun(press, null, null, false, "h0", []), false, `seed ${seed}: null wait must not match undispatched press`);

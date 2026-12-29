@@ -13,7 +13,7 @@ import type { StoredMove, StoredNeed } from "../store/store.ts";
 import { TurnStore } from "../store/turn-store.ts";
 import { continuationOf, idsAfter, idsOfAutoMove, idsOfMove, idsOfOverride, isAutomationRun, planGoOn } from "./going-on.ts";
 import { AFTER_ASK_CARRY_ON, ASK_END_REASON, idsOfNeed, OVERRIDE_AFTER_ASK_CARRY_ON } from "./need.ts";
-import { dueQuestionOf, idsOfAsked, isQuestionSatisfied } from "./question.ts";
+import { dueQuestionOf, idsOfAsked, isCarryOnHeldBack, isQuestionSatisfied } from "./question.ts";
 import { Turns, unseen, type Parts } from "./turns.ts";
 import type { GoOn, Hold, RunRead, ThreadRead, ThreadSeen } from "./types.ts";
 import { CARRY_ON, OVERRIDE_CARRY_ON, RESUME } from "./words.ts";
@@ -1621,21 +1621,25 @@ suite("a turn", () => {
     assert.equal(continuationOf(idsOfNeed("n1", "r1").message, "r1"), null);
     assert.equal(continuationOf("user-msg-1", "r1"), null);
 
-    // isQuestionSatisfied stays false across pre-existing queued runs and cancelled-before-start runs, and turns true once carry-on begins or a person sends a newer message (also while queued or refused).
+    // isQuestionSatisfied (debt over -> gone) vs isCarryOnHeldBack (queued newer person message only holds back dispatch, never writes gone).
     const ask = over("r-ask", { message: idsOfNeed("n1", "r1").message, askedAt: 2000, began: 2000, endedAt: 2100 });
     const queuedRefused = over("r-q", { message: "q-msg", askedAt: 1500, began: 2200, endedAt: 2300, limit: LIMIT });
     const row = { workspace: "box", thread: "one", number: 5, heldRun: "r1", message: ask.message, run: "r-ask", began: 2000, agent: "claude-code" as const, session: "s1", model: "claude-opus-5-6", boundFrom: 2000, state: "owed" as const };
     assert.equal(isQuestionSatisfied(row, [ask, queuedRefused]), false);
+    assert.equal(isCarryOnHeldBack(row, [ask, queuedRefused]), false);
     const carryQueued = run("r-carry-q", { message: idsOfAsked(5).message, askedAt: 2400, hasBegun: false, isOver: false, isStopped: false });
     assert.equal(isQuestionSatisfied(row, [ask, carryQueued]), false, "carry-on still requires evidence (begun or over)");
     const carryRun = over("r-carry", { message: idsOfAsked(5).message, askedAt: 2400, began: 2400, endedAt: 2500 });
     assert.equal(isQuestionSatisfied(row, [ask, queuedRefused, carryRun]), true);
     const personNewRefused = over("r-user", { message: "new-user-msg", createdBy: "user", askedAt: 2400, began: 2400, endedAt: 2500, limit: LIMIT });
     assert.equal(isQuestionSatisfied(row, [ask, personNewRefused]), true);
+    assert.equal(isCarryOnHeldBack(row, [ask, personNewRefused]), true);
     const personNewQueued = run("r-user-q", { message: "new-queued-msg", createdBy: "user", askedAt: 2400, hasBegun: false, isOver: false, isStopped: false });
-    assert.equal(isQuestionSatisfied(row, [ask, personNewQueued]), true, "new person message supersedes owed as soon as T3 Code has it in queue");
+    assert.equal(isQuestionSatisfied(row, [ask, personNewQueued]), false, "queued newer person message must NOT end the debt permanently");
+    assert.equal(isCarryOnHeldBack(row, [ask, personNewQueued]), true, "queued newer person message holds back carry-on dispatch while waiting");
     const personTakenOut = run("r-user-cancelled", { message: "new-cancelled-msg", createdBy: "user", askedAt: 2400, hasBegun: false, isOver: true, isStopped: true });
     assert.equal(isQuestionSatisfied(row, [ask, personTakenOut]), false, "person message taken out of the queue without running preserves owed");
+    assert.equal(isCarryOnHeldBack(row, [ask, personTakenOut]), false, "taking the newer message out of the queue releases carry-on dispatch");
   });
 
   test("archive keeps draft retired across restart via TurnStore question row, and askHoldAfter polls with immediate quietSince hold", async () => {

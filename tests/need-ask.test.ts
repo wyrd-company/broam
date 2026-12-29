@@ -1454,6 +1454,9 @@ suite("asking a held thread what it needs (need.ask)", () => {
     const outcomes1 = srv.xolotl.holds.asked.slice(askStart1).filter((a) => a.session === sess1).map((a) => (a.isRefused ? "refused" : "answered"));
     assert.deepEqual(outcomes1, ["answered", "refused"], `r5092051504: expected answered, refused after restart with queued msg, got ${outcomes1.join(", ")}`);
     desk.empty("r3-restart-q");
+    // Archive finished sub-case thread so subsequent open/close toggles do not race with its leftover hold.
+    desk.archive("r3-restart-q");
+    await broam.isHeld("r3-restart-q", false);
 
     // --- r5092051643: budget opens briefly and closes while estimate answers -> bound hold stands again ---
     const h2 = desk.send("r3-flip");
@@ -1480,6 +1483,8 @@ suite("asking a held thread what it needs (need.ask)", () => {
     assert.equal((await desk.over("r3-flip", askRun2.id)).failure?.class, "usage_limit");
     const outcomes2 = srv.xolotl.holds.asked.slice(askStart2).filter((a) => a.session === sess2).map((a) => (a.isRefused ? "refused" : "answered"));
     assert.deepEqual(outcomes2, ["answered", "refused"], `r5092051643: bound hold must re-stand when budget re-closes (got ${outcomes2.join(", ")})`);
+    desk.archive("r3-flip");
+    await broam.isHeld("r3-flip", false);
 
     // --- r5092041047 (a): new person message queued during estimate, held by Stop -> budget opens -> runs person's message, NOT broam:asked ---
     const h3 = desk.send("r3-queued-new");
@@ -1502,6 +1507,7 @@ suite("asking a held thread what it needs (need.ask)", () => {
     const dispatchesBefore3 = desk.dispatched.length;
     await broam.open();
     assert.equal((await desk.over("r3-queued-new", newQueued3)).status, "completed", "new queued person message must run when budget opens");
+    await until(() => desk.runs("r3-queued-new").every((r) => r.endedAt !== null));
     const sent3 = desk.dispatched.slice(dispatchesBefore3).filter((d) => d.threadId === "r3-queued-new");
     assert.ok(!sent3.some((d) => d.commandId.startsWith("broam:asked:")), "must NOT dispatch broam:asked ahead of queued newer person message");
     assert.ok(!sent3.some((d) => d.manualContinuationOfRunId === askRun3.id), "must NOT resume the estimate run");
@@ -1558,6 +1564,7 @@ suite("asking a held thread what it needs (need.ask)", () => {
     assert.deepEqual(staleGrant.refused, { code: "not-held", message: "The thread changed since you saw it." }, "r5092051802: grant for stale held-run must be refused when another run took over before dispatch");
     srv.box.onRead = () => undefined;
     readRelease5.resolve();
+    await until(() => desk.runs("r3-stale-grant").every((r) => !r.message.startsWith("broam:need:")));
     takeoverRelease5.resolve();
     await desk.over("r3-stale-grant", takeoverRun);
     assert.deepEqual(srv.said, []);
@@ -1577,6 +1584,149 @@ suite("asking a held thread what it needs (need.ask)", () => {
     srv.xolotl.availableFrom = base - 2 * INTERVAL;
     const at = base - INTERVAL + 10;
     for (const conv of ["conv-r3-restart-q", "conv-r3-flip", "conv-r3-queued-new", "conv-r3-queued-out", "conv-r3-stale-grant"]) {
+      const session = sessionDigest("claude-code", conv);
+      for (let i = 0; i < 4; i++) srv.xolotl.log.push({ at: at + i * 5, client: "agents/build-box", session, provider: "claude", model: "claude-opus-5-6", price: 0.5 });
+    }
+    srv.xolotl.log.push({ at, client: "agents/other", session: "other-claude", provider: "claude", model: "claude-opus-5-6", price: 14 });
+    srv.xolotl.log.push({ at, client: "agents/other", session: "other-codex", provider: "codex", model: "gpt-6.2-sol", price: 14 });
+    srv.xolotl.reads.length = 0;
+    for (const p of ["claude", "codex"]) {
+      srv.xolotl.reads.push({ at: base - 2 * INTERVAL, provider: p, windows: [{ name: "7d", used: 0, resetsAt, length: WEEK }] });
+      srv.xolotl.reads.push({ at: base - 1, provider: p, windows: [{ name: "7d", used: 20, resetsAt, length: WEEK }] });
+    }
+    srv.box.limits = { readAt: base - 2 * INTERVAL, windows: [{ id: "gemini-weekly", minutes: WEEK / MINUTE, used: 0, resetsAt }] };
+  }));
+
+  test("round 4 r5092451796: queued replacement behind older queued work holds back carry-on without writing gone, and removing it restores carry-on (also across restart)", Holding.with(async (broam, desk) => {
+    const srv = broam.serving;
+    await linkThread(srv, desk, "r4-cancel-grant", "claude-code", "conv-r4-cancel-grant");
+    await linkThread(srv, desk, "r4-cancel-restart", "claude-code", "conv-r4-cancel-restart");
+    await broam.close();
+    desk.nextReply = (_t, _r, note) => (note?.includes("model requests") ? "2-4 requests: finish original work" : undefined);
+
+    const askPauseA = Promise.withResolvers<void>();
+    const oldPauseA = Promise.withResolvers<void>();
+    const askPauseB = Promise.withResolvers<void>();
+    const oldPauseB = Promise.withResolvers<void>();
+    try {
+      // --- Case A: reviewer's exact reproduction — pre-existing queued work + queued replacement + grant while paused before Stop ---
+      const hA = desk.send("r4-cancel-grant");
+      // Queue pre-existing work BEFORE asking (`askedAt <= ask.began`) and pause it while it runs under the grant.
+      const qOldA = desk.send("r4-cancel-grant", { beforeEnd: oldPauseA.promise }, "pre-existing queued work A");
+      assert.equal(desk.run("r4-cancel-grant", qOldA).status, "queued");
+      assert.equal((await desk.over("r4-cancel-grant", hA)).failure?.class, "usage_limit");
+      await broam.isHeld("r4-cancel-grant");
+
+      desk.onDispatchedScript = (sent) =>
+        sent.threadId === "r4-cancel-grant" && sent.commandId.startsWith("broam:need:")
+          ? { beforeEnd: askPauseA.promise, reply: "2-4 requests: finish original work" }
+          : {};
+      const pA = randomUUID();
+      await srv.change("need.ask", { thread: { workspace: srv.box.id, thread: "r4-cancel-grant" }, "provider-instance": "claudeAgent", model: "claude-opus-5-6", "held-run": hA }, pA);
+      await until(() => desk.runs("r4-cancel-grant").some((r) => r.message === `broam:need:${pA}:${hA}:message` && r.reply !== undefined));
+      const askRunA = desk.runs("r4-cancel-grant").find((r) => r.message === `broam:need:${pA}:${hA}:message`)!;
+
+      // Queue newer replacement AND grant while the estimate is still paused before Stop.
+      const qNewA = desk.send("r4-cancel-grant", {}, "newer replacement message A");
+      assert.equal(desk.run("r4-cancel-grant", qNewA).status, "queued");
+      await srv.change("override.grant", { thread: { workspace: srv.box.id, thread: "r4-cancel-grant" }, "provider-instance": "claudeAgent", model: "claude-opus-5-6", amount: 5, "held-run": hA });
+
+      // Release Stop -> estimate ends plainly under the grant, and pre-existing `qOldA` begins and pauses.
+      let readsDuringOldA = 0;
+      srv.box.onRead = (tid) => {
+        if (tid === "r4-cancel-grant" && desk.run("r4-cancel-grant", qOldA).status === "running") readsDuringOldA++;
+        return undefined;
+      };
+      askPauseA.resolve();
+      assert.equal((await desk.over("r4-cancel-grant", askRunA.id)).status, "completed");
+      await until(() => desk.run("r4-cancel-grant", qOldA).status === "running" && desk.run("r4-cancel-grant", qOldA).hasWorked === true);
+      // Wait for Broam (`#decide` / `#checkOwed`) to read the thread while `qOldA` is running and `qNewA` is waiting in the queue!
+      await until(() => readsDuringOldA >= 1);
+      srv.box.onRead = () => undefined;
+      await until(async () => (await srv.person("thread", { thread: { workspace: srv.box.id, thread: "r4-cancel-grant" } })).running === true);
+
+      // Remove ONLY the newer replacement `qNewA` from the queue, then let `qOldA` finish!
+      const dispBeforeCarryA = desk.dispatched.length;
+      desk.cancelQueued("r4-cancel-grant", qNewA);
+      oldPauseA.resolve();
+      assert.equal((await desk.over("r4-cancel-grant", qOldA)).status, "completed");
+
+      // Carry-on MUST be sent automatically by Broam because `qNewA` never ran!
+      await until(() => desk.dispatched.slice(dispBeforeCarryA).some((d) => d.threadId === "r4-cancel-grant" && d.commandId.startsWith("broam:asked:")), 6000);
+      const carryA = desk.dispatched.slice(dispBeforeCarryA).find((d) => d.threadId === "r4-cancel-grant" && d.commandId.startsWith("broam:asked:"))!;
+      assert.equal(carryA.text, OVERRIDE_AFTER_ASK_CARRY_ON);
+      await until(() => desk.runs("r4-cancel-grant").every((r) => r.endedAt !== null));
+      // Withdraw the override on Case A before starting Case B.
+      for (const ov of (await srv.person("overview", {})).overrides.filter((o) => o.thread.thread === "r4-cancel-grant" && o.state === "open")) {
+        await srv.change("override.withdraw", { override: ov.id });
+      }
+      desk.archive("r4-cancel-grant");
+
+      // --- Case B: same setup behind pre-existing queued work, with a Broam restart between taking out the replacement and going on ---
+      const hB = desk.send("r4-cancel-restart");
+      const qOldB = desk.send("r4-cancel-restart", { beforeEnd: oldPauseB.promise }, "pre-existing queued work B");
+      assert.equal(desk.run("r4-cancel-restart", qOldB).status, "queued");
+      assert.equal((await desk.over("r4-cancel-restart", hB)).failure?.class, "usage_limit");
+      await broam.isHeld("r4-cancel-restart");
+
+      desk.onDispatchedScript = (sent) =>
+        sent.threadId === "r4-cancel-restart" && sent.commandId.startsWith("broam:need:")
+          ? { beforeEnd: askPauseB.promise, reply: "2-4 requests: finish original work B" }
+          : {};
+      const pB = randomUUID();
+      await srv.change("need.ask", { thread: { workspace: srv.box.id, thread: "r4-cancel-restart" }, "provider-instance": "claudeAgent", model: "claude-opus-5-6", "held-run": hB }, pB);
+      await until(() => desk.runs("r4-cancel-restart").some((r) => r.message === `broam:need:${pB}:${hB}:message` && r.reply !== undefined));
+      const askRunB = desk.runs("r4-cancel-restart").find((r) => r.message === `broam:need:${pB}:${hB}:message`)!;
+
+      const qNewB = desk.send("r4-cancel-restart", {}, "newer replacement message B");
+      assert.equal(desk.run("r4-cancel-restart", qNewB).status, "queued");
+      await srv.change("override.grant", { thread: { workspace: srv.box.id, thread: "r4-cancel-restart" }, "provider-instance": "claudeAgent", model: "claude-opus-5-6", amount: 5, "held-run": hB });
+
+      let readsDuringOldB = 0;
+      srv.box.onRead = (tid) => {
+        if (tid === "r4-cancel-restart" && desk.run("r4-cancel-restart", qOldB).status === "running") readsDuringOldB++;
+        return undefined;
+      };
+      askPauseB.resolve();
+      assert.equal((await desk.over("r4-cancel-restart", askRunB.id)).status, "completed");
+      await until(() => desk.run("r4-cancel-restart", qOldB).status === "running" && desk.run("r4-cancel-restart", qOldB).hasWorked === true);
+      await until(() => readsDuringOldB >= 1);
+      srv.box.onRead = () => undefined;
+
+      // Withdraw grant so thread stays blocked when `qOldB` finishes, take `qNewB` out of the queue, let `qOldB` finish, THEN restart Broam!
+      for (const ov of (await srv.person("overview", {})).overrides.filter((o) => o.thread.thread === "r4-cancel-restart" && o.state === "open")) {
+        await srv.change("override.withdraw", { override: ov.id });
+      }
+      desk.cancelQueued("r4-cancel-restart", qNewB);
+      oldPauseB.resolve();
+      assert.equal((await desk.over("r4-cancel-restart", qOldB)).status, "completed");
+      await broam.isHeld("r4-cancel-restart");
+
+      await srv.restart();
+      await until(() => srv.box.isFollowed);
+      await broam.isHeld("r4-cancel-restart");
+
+      const dispBeforeCarryB = desk.dispatched.length;
+      await broam.open();
+      await until(() => desk.dispatched.slice(dispBeforeCarryB).some((d) => d.threadId === "r4-cancel-restart" && d.commandId.startsWith("broam:asked:")), 6000);
+      const carryB = desk.dispatched.slice(dispBeforeCarryB).find((d) => d.threadId === "r4-cancel-restart" && d.commandId.startsWith("broam:asked:"))!;
+      assert.equal(carryB.text, AFTER_ASK_CARRY_ON);
+      await until(() => desk.runs("r4-cancel-restart").every((r) => r.endedAt !== null));
+      assert.deepEqual(srv.said, []);
+    } finally {
+      desk.onDispatchedScript = undefined;
+      srv.box.onRead = () => undefined;
+      askPauseA.resolve();
+      oldPauseA.resolve();
+      askPauseB.resolve();
+      oldPauseB.resolve();
+    }
+  }, (srv) => {
+    const base = Math.floor(srv.clock.now / INTERVAL) * INTERVAL;
+    const resetsAt = srv.clock.now + 3 * DAY + 17;
+    srv.xolotl.availableFrom = base - 2 * INTERVAL;
+    const at = base - INTERVAL + 10;
+    for (const conv of ["conv-r4-cancel-grant", "conv-r4-cancel-restart"]) {
       const session = sessionDigest("claude-code", conv);
       for (let i = 0; i < 4; i++) srv.xolotl.log.push({ at: at + i * 5, client: "agents/build-box", session, provider: "claude", model: "claude-opus-5-6", price: 0.5 });
     }

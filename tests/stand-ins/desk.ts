@@ -169,6 +169,12 @@ export class Desk {
     for (const run of this.#threads.get(id)!.runs) if (run.status === "queued") Object.assign(run, { status: "cancelled", endedAt: Date.now(), isHeld: false });
     this.#show(id);
   }
+  /** A person takes one queued message out of the queue without touching other queued messages. */
+  cancelQueued(id: string, runId: string): void {
+    const run = this.#threads.get(id)!.runs.find((one) => one.id === runId && one.status === "queued");
+    if (run !== undefined) Object.assign(run, { status: "cancelled", endedAt: Date.now(), isHeld: false });
+    this.#show(id);
+  }
   /** A person lets the queue go on. */
   resumeQueue(id: string): void {
     this.#take({ type: "queue.resume", commandId: randomUUID(), threadId: id, messageId: "", text: "", creationSource: "web" });
