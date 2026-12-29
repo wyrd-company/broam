@@ -609,30 +609,34 @@ suite("automated work asks before it starts (/v1/starts)", () => {
         await srv.automation("PUT", "/v1/threads/{thread}/label", { owner, "work-type": "building" }, { thread: `${owner}-s` });
       }
       await srv.thread("unassigned-s", { conversations: [{ driver: "claudeAgent", id: "unassigned-s" }] });
-      // At 5d (passed = 5/7): Beta = 36.4% (heading = 50.96%, spare = 4.04%, lends = 2.0612%), Alpha = 11.07% (borrowed 1.07%, load 0.107), Gamma = 10.0% (load 0), Unassigned = 0.53% (total = 58.0%).
-      // canBorrow = 2.0612% - 1.07% = 0.9912% (< STEP 1.0 -> nobody borrows yet!).
-      await workOn(srv, "claude", MONDAY, MONDAY + 5 * DAY, [
-        { thread: "alpha-s", percent: 11.07 },
-        { thread: "gamma-s", percent: 10.0 },
-        { thread: "beta-s", percent: 36.4 },
-        { thread: "unassigned-s", percent: 0.53 },
-      ], 58);
+      // At 5d: Beta lends ~2.06%, Alpha borrowed 1.02% (load 0.102), Gamma borrowed 0 (load 0) -> canBorrow ≈ 1.04% (>= STEP 1.0),
+      // while Claude's 5h window is at 96% and resets at 5d + 2m (so neither budget gets a borrowing turn yet, and Alpha's start waits).
+      const shortResetsAt = MONDAY + 5 * DAY + 2 * MINUTE;
+      await workOn(
+        srv,
+        "claude",
+        MONDAY,
+        MONDAY + 5 * DAY,
+        [
+          { thread: "alpha-s", percent: 11.02 },
+          { thread: "gamma-s", percent: 10.0 },
+          { thread: "beta-s", percent: 36.4 },
+          { thread: "unassigned-s", percent: 0.58 },
+        ],
+        58,
+        [{ name: "5h", used: 96, resetsAt: shortResetsAt, length: 5 * HOUR }],
+      );
       await srv.broam.look();
 
       const w = (await askStart(srv, { "request-id": "restart-borrow-alpha", owner: "alpha", "work-type": "building", models: [CLAUDE_MODEL] })) as WaitingStart;
       assert.equal(w.status, "waiting");
 
-      // Halt Broam, advance by ONE 5-minute interval (< WAITING_FOR 10 min!) with no new work:
-      // at 5d + 5m, Beta lends 2.0822% -> canBorrow = 1.0122% >= 1.0% -> OPENS on the first pass after restart!
+      // Halt Broam, advance 3 minutes past the 5h reset (< WAITING_FOR 10m), and restart WITHOUT calling look():
+      // Service.start's very first pass must see Alpha's waiting start in startup `going.held` and give Alpha (NOT idle Gamma with load 0!) the borrowing turn!
       await srv.halt();
-      const later = MONDAY + 5 * DAY + INTERVAL;
-      srv.xolotl.reads.push({ at: later - MINUTE, provider: "claude", windows: [{ name: "7d", used: 58, resetsAt: MONDAY + WEEK, length: WEEK }] });
-      srv.clock.now = later;
+      srv.clock.now = MONDAY + 5 * DAY + 3 * MINUTE;
       await srv.restart();
-      await srv.broam.look();
 
-      // Without waiting starts in startup `going.held`, the first pass after restart would have given the turn to idle Gamma (load 0 < 0.112)!
-      // With waiting starts in startup `going.held`, Alpha got the turn and its waiting start is now ADMITTED!
       const after = (await readStart(srv, w.start)) as AdmittedStart;
       assert.equal(after.status, "admitted", "Alpha's waiting start wins the borrowing turn on the first pass after restart");
     } finally {
