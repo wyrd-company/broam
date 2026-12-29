@@ -358,15 +358,14 @@ export class Turns {
       if (needNumber !== null && run !== null && this.#parts.markNeedRun !== undefined) {
         this.#run(this.#parts.markNeedRun(needNumber, run.id, Math.floor(run.began / 1000)), "A question run is not recorded");
       }
-      const beganMs = run === null ? Date.now() : this.#beganOf(workspace, thread.id, run);
       if (this.#holds.hasSession(session)) {
         const isClear = (await this.#holds.end(session)) && Date.now() < until;
         const out = settle({ decision: "asked", clearSince: isClear ? Date.now() : null, waits }, askText);
-        if (run !== null) this.#scheduleAskBound(workspace, thread.id, run.id, agent, session, model, beganMs);
+        if (run !== null) this.#scheduleAskBound(workspace, thread.id, run.id, agent, session, model, Date.now());
         return out;
       }
       keep({ decision: "asked", clearSince: Date.now(), waits });
-      if (run !== null) this.#scheduleAskBound(workspace, thread.id, run.id, agent, session, model, beganMs);
+      if (run !== null) this.#scheduleAskBound(workspace, thread.id, run.id, agent, session, model, Date.now());
       return answer("asked", decision, askText);
     };
 

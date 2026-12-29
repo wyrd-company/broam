@@ -27,6 +27,8 @@ export class Serving {
   #isRunning = false;
   /** What Broam logged. */
   readonly said: string[] = [];
+  /** Optional override of the 15-second ask-turn waiting hold delay (in ms) for fast deterministic tests. */
+  askHoldAfter: number | undefined;
   readonly kiroshi = new KiroshiStandIn();
   readonly box = new T3CodeStandIn("build-box");
   xolotl!: XolotlStandIn;
@@ -80,7 +82,13 @@ export class Serving {
 
   async restart(): Promise<void> {
     await this.halt();
-    this.broam = await Service.start(loadService({ arguments: ["--config", join(this.#folder, "config.yml")], environment: {}, folder: this.#folder, home: this.#folder }), { log: this.#log, now: () => this.clock.now, runs: this.#isLive, isApart: this.#isLive });
+    this.broam = await Service.start(loadService({ arguments: ["--config", join(this.#folder, "config.yml")], environment: {}, folder: this.#folder, home: this.#folder }), {
+      log: this.#log,
+      now: () => this.clock.now,
+      runs: this.#isLive,
+      isApart: this.#isLive,
+      ...(this.askHoldAfter === undefined ? {} : { askHoldAfter: this.askHoldAfter }),
+    });
     this.#isRunning = true;
     // A connection from before is not used again once it is known to have ended.
     await until(() => fetch(`${this.broam.url}/healthz`).then(({ ok }) => ok, () => false));
@@ -196,6 +204,27 @@ export class Serving {
   read(used: number, at: Seconds): void {
     const week = MONDAY + Math.floor((at - MONDAY) / WEEK) * WEEK;
     this.xolotl.reads.push({ at, provider: "claude", windows: [{ name: "7d", used, resetsAt: week + WEEK, length: WEEK }] });
+  }
+
+  /** Simulates a failed/crashed background `endNeedsOf` write while halted: leaves `broam.db` with `ended_at = NULL` while `turns.db` retains the synchronous `ended_need` mark. */
+  simulateFailedNeedEnd(workspace: string, thread: string): void {
+    const db = new DatabaseSync(join(this.#folder, "data", "broam.db"));
+    let maxNum = 0;
+    try {
+      const row = db.prepare("SELECT max(number) AS n FROM thread_need WHERE workspace = ? AND thread = ?").get(workspace, thread) as { n: number | null } | undefined;
+      maxNum = row?.n ?? 0;
+      db.prepare("UPDATE thread_need SET ended_at = NULL WHERE workspace = ? AND thread = ?").run(workspace, thread);
+    } finally {
+      db.close();
+    }
+    if (maxNum > 0) {
+      const turns = new TurnStore(join(this.#folder, "data"));
+      try {
+        turns.markEndedNeed(workspace, thread, maxNum);
+      } finally {
+        turns.close();
+      }
+    }
   }
 
   /** Has a thread somewhere in the workspace, and waits until Broam knows it. */

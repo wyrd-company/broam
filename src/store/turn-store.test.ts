@@ -74,5 +74,19 @@ suite("what is kept of turns", () => {
     assert.deepEqual([store.wait("env-1", "one")?.isPersonRun, store.wait("env-1", "one")?.endedMove, store.wait("env-1", "one")?.endedNeed, store.wait("env-1", "one")?.isAsked], [undefined, undefined, undefined, undefined]);
     store.moveWait(wait("2"), null);
     assert.equal(store.wait("env-1", "one"), null);
+
+    // Per-thread ended_need survives without a wait row, is monotonic, clears only up to the written number, and forgets with its workspace.
+    assert.equal(store.endedNeed("env-1", "draft-t"), 0);
+    store.markEndedNeed("env-1", "draft-t", 7);
+    store.markEndedNeed("env-1", "draft-t", 3);
+    assert.equal(store.endedNeed("env-1", "draft-t"), 7);
+    assert.deepEqual(store.endedNeeds(), { "env-1\ndraft-t": 7 });
+    store.clearEndedNeed("env-1", "draft-t", 5);
+    assert.equal(store.endedNeed("env-1", "draft-t"), 7, "clearing an older write never drops a newer retirement");
+    store.clearEndedNeed("env-1", "draft-t", 7);
+    assert.equal(store.endedNeed("env-1", "draft-t"), 0);
+    store.markEndedNeed("env-1", "draft-t", 9);
+    store.forgetWorkspace("env-1");
+    assert.equal(store.endedNeed("env-1", "draft-t"), 0);
   });
 });

@@ -95,11 +95,15 @@ suite("a T3 Code server", () => {
       runs: [
         { id: "r-plain", status: "completed", askedAt: AT * 1000, startedAt: AT * 1000, endedAt: AT * 1000 + 100, model: { instance: "claudeAgent", model: "claude-opus-5-6" }, conversation: "c1", message: "m1" },
         { id: "r-ask", status: "completed", askedAt: AT * 1000 + 200, startedAt: AT * 1000 + 200, endedAt: AT * 1000 + 300, model: { instance: "claudeAgent", model: "claude-opus-5-6" }, conversation: "c1", message: "m2", reply: "3-5 requests: finish the patch" },
+        { id: "r-tools", status: "failed", askedAt: AT * 1000 + 400, startedAt: AT * 1000 + 400, endedAt: AT * 1000 + 500, model: { instance: "claudeAgent", model: "claude-opus-5-6" }, conversation: "c1", message: "m3", hasWorked: true, usedTools: true, reply: "2-3 requests: used tools" },
       ],
     });
     const read = await client.read("t-reply", AbortSignal.timeout(5000));
     assert.equal(read?.run("r-plain")?.reply, null);
+    assert.equal(read?.run("r-plain")?.usedTools, false, "T3 Code's own Workspace ready setup item does not count as tool use");
     assert.equal(read?.run("r-ask")?.reply, "3-5 requests: finish the patch");
+    assert.equal(read?.run("r-ask")?.usedTools, false);
+    assert.equal(read?.run("r-tools")?.usedTools, true);
   });
 
   test("is followed again after it was away, and says when it no longer takes the session", async () => {
