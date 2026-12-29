@@ -108,6 +108,10 @@ export class T3CodeStandIn {
   readonly pairingCodes = new Set<string>();
   /** The sessions that the server accepts, by their token. */
   readonly sessions = new Set<string>();
+  /** Lifetime in seconds advertised for issued sessions. */
+  expiresIn = 3600;
+  /** Runs after a renewal rotates its token on the server and before the response goes out. */
+  onRenew: () => Promise<void> | void = () => undefined;
   readonly detailsRead: string[] = [];
   /** Takes what a client sends to a thread, and gives why T3 Code refuses it, or `null`. */
   onDispatch: (sent: Dispatched) => string | null = () => "this stand-in takes no messages";
@@ -235,7 +239,8 @@ export class T3CodeStandIn {
       if (!(isRenewal ? this.sessions : this.pairingCodes).delete(form.get("subject_token") ?? "")) return refuse();
       const token = `session-${randomUUID()}`;
       this.sessions.add(token);
-      return send(200, { access_token: token, issued_token_type: "urn:ietf:params:oauth:token-type:access_token", token_type: "DPoP", expires_in: 3600, scope: form.get("scope") ?? "orchestration:read orchestration:operate" });
+      if (isRenewal) await this.onRenew();
+      return send(200, { access_token: token, issued_token_type: "urn:ietf:params:oauth:token-type:access_token", token_type: "DPoP", expires_in: this.expiresIn, scope: form.get("scope") ?? "orchestration:read orchestration:operate" });
     }
     if (pathname === "/api/auth/session") return send(200, { authenticated: isKnown, auth: { policy: "loopback-browser", bootstrapMethods: ["one-time-token"], sessionMethods: ["dpop-access-token"], sessionCookieName: "t3" } });
     if (!isKnown) return refuse();

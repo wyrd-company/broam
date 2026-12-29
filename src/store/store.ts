@@ -852,9 +852,9 @@ export class Store {
     return (this.#get("SELECT joining.session FROM joining JOIN workspace ON workspace.id = joining.workspace WHERE workspace.removed_at IS NULL AND joining.number = ?", number)?.["session"] as string | undefined) ?? null;
   }
 
-  /** Puts a renewed session in the place of the one it was made from, and says whether that was still there. */
+  /** Puts a renewed session in the place of the one it was made from, and says whether that was still there. Also while its workspace is undoably removed, because T3 Code has already rotated it and an undo needs the new one. */
   renewSession(number: number, previous: string, renewed: string): boolean {
-    return this.#run("UPDATE joining SET session = ? WHERE number = ? AND session = ? AND EXISTS (SELECT 1 FROM workspace WHERE id = joining.workspace AND removed_at IS NULL)", renewed, number, previous) === 1;
+    return this.#run("UPDATE joining SET session = ? WHERE number = ? AND session = ?", renewed, number, previous) === 1;
   }
 
   saveProjects(projects: readonly Project[]): void {
