@@ -88,6 +88,20 @@ suite("a T3 Code server", () => {
     assert.deepEqual((dispatched[0] as { modelSelection?: unknown }).modelSelection, { instanceId: "codex", model: "gpt-6.2-sol" });
   });
 
+  test("extracts and bounds assistant replies on runs from bounded thread projections", async () => {
+    server.setThread({
+      id: "t-reply",
+      project: "shop",
+      runs: [
+        { id: "r-plain", status: "completed", askedAt: AT * 1000, startedAt: AT * 1000, endedAt: AT * 1000 + 100, model: { instance: "claudeAgent", model: "claude-opus-5-6" }, conversation: "c1", message: "m1" },
+        { id: "r-ask", status: "completed", askedAt: AT * 1000 + 200, startedAt: AT * 1000 + 200, endedAt: AT * 1000 + 300, model: { instance: "claudeAgent", model: "claude-opus-5-6" }, conversation: "c1", message: "m2", reply: "3-5 requests: finish the patch" },
+      ],
+    });
+    const read = await client.read("t-reply", AbortSignal.timeout(5000));
+    assert.equal(read?.run("r-plain")?.reply, null);
+    assert.equal(read?.run("r-ask")?.reply, "3-5 requests: finish the patch");
+  });
+
   test("is followed again after it was away, and says when it no longer takes the session", async () => {
     assert.equal(await client.check(), "there");
     await server.stop();

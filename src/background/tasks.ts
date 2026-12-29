@@ -13,6 +13,7 @@ import type { Seconds } from "../pools/types.ts";
 import type { AccountsThere } from "../sources/t3code.ts";
 import { Xolotl, type AccountNow } from "../sources/xolotl.ts";
 import { Store, type Joining, type Project, type StoredMove, type Thread } from "../store/store.ts";
+import type { ParsedNeed } from "../turns/need.ts";
 import { purposesOf, settleRemovals } from "../workspaces/whose.ts";
 
 /** What the thread in the background is started with. */
@@ -140,6 +141,26 @@ export class Tasks {
   /** Ends unrun moves of a thread (archived, deleted, or measured-only), bounded by `upTo` when given. */
   endMovesOf(workspace: string, thread: string, endedAt: Seconds, upTo?: number): number {
     return this.#store.endMovesOf(workspace, thread, endedAt, upTo);
+  }
+
+  /** Records the run ID and begin time of a question turn once observed in T3 Code. */
+  markNeedRun(number: number, askRun: string, askBeganAt: Seconds): boolean {
+    return this.#store.markNeedRun(number, askRun, askBeganAt);
+  }
+
+  /** Records the parsed bounded answer of a question turn once read from T3 Code. */
+  recordNeedAnswer(number: number, askRun: string, askBeganAt: Seconds, answeredAt: Seconds, answer: ParsedNeed): boolean {
+    return this.#store.recordNeedAnswer(number, askRun, askBeganAt, answeredAt, answer);
+  }
+
+  /** Ends one need question (unblocked before dispatch or refused). */
+  endNeed(number: number, endedAt: Seconds): boolean {
+    return this.#store.endNeed(number, endedAt);
+  }
+
+  /** Ends active need questions of a thread (archived, deleted, measured-only, or next admitted run), bounded by `upTo` when given. */
+  endNeedsOf(workspace: string, thread: string, endedAt: Seconds, upTo?: number): number {
+    return this.#store.endNeedsOf(workspace, thread, endedAt, upTo);
   }
 
   /** Keeps whose a conversation is, as its hook says. `thread` is one that nothing has shown before. */

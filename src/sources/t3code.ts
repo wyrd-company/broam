@@ -150,6 +150,7 @@ function readOf(workspace: string, projection: Projection): ThreadRead {
       // What T3 Code itself writes into a run, such as that its folder is ready, belongs to no turn of the provider.
       hasWorked: items.some(({ providerTurnId }) => providerTurnId !== null),
       canResume: session?.capabilities.turns.supportsNativeResume === true,
+      reply: messages.filter((one) => one.runId === run.id && one.role === "assistant").map(({ text }) => text).join("\n").trim().slice(0, 2000) || null,
     };
   };
   const present = runs.filter(({ status }) => ACTIVE.includes(status)).toSorted((one, other) => one.ordinal - other.ordinal).at(-1);

@@ -485,6 +485,30 @@ suite("each interval of a week is counted once", () => {
     const oncePaid = withPaid([raw], [{ interval: now, client: "box", session: "b", model: null, budget: "b", kind: "override", allowance: first, percent: 1 }]);
     assert.throws(() => withPaid(oncePaid, [{ interval: now, client: "box", session: "b", model: null, budget: "b", kind: "returning", allowance: null, percent: 4 }]));
   });
+
+  test("what a need question used is paid from the reserve, keeping the budget's ordinary use unchanged", () => {
+    store.join({ workspace: "box", name: "box", address: "http://box", clients: ["box"], token: "tok", session: "sess" }, MONDAY);
+    budget("a", 20);
+    now = MONDAY + 2 * HOUR;
+    use(now, { a: 20 });
+    count(now);
+    const need = store.addNeed({
+      changeId: "ask-1", workspace: "box", thread: "a", heldRun: "r1", messageId: "m1",
+      provider: "claude", instance: "claudeAgent", model: "claude-opus-5-6", at: now, by: { issuer: "https://id.example.com", subject: "1", name: "Ana Lee" },
+    })!;
+    store.markNeedRun(need.number, "ask-run-1", now + 5);
+    store.recordNeedAnswer(need.number, "ask-run-1", now + 5, now + 15, { kind: "requests", low: 2, high: 4, what: "finish" });
+    // In this interval thread "a" uses 0.5% to answer the question (1 request).
+    used.push({ interval: now, owner: "a", percent: 0.5 });
+    now += INTERVAL;
+    count(now);
+    const noted = counting.noted(CLAUDE, period(now));
+    close(noted.drawn, 0.5);
+    const stand = stands(now);
+    close(slice(stand, "a").used, 20.5);
+    close(slice(stand, "a").ordinary, 20);
+    close(stand.pools.get(POOL)!.reserveLeft!, 9.5);
+  });
 });
 
 test("what was written down for the intervals of a week goes when the week is settled, and what came after it stays", () => {

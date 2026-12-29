@@ -62,11 +62,16 @@ suite("what is kept of turns", () => {
     assert.deepEqual([store.wait("env-1", "one")?.isPersonRun, store.wait("env-1", "one")?.endedMove], [true, 12]);
     store.decide(decided("1"), wait("1", { endedMove: 8 }));
     assert.deepEqual([store.wait("env-1", "one")?.isPersonRun, store.wait("env-1", "one")?.endedMove], [true, 12]);
-    store.moveWait(wait("1"), wait("1", { endedMove: 15 }));
-    assert.equal(store.wait("env-1", "one")?.endedMove, 15);
+    store.moveWait(wait("1"), wait("1", { endedMove: 15, endedNeed: 4, isAsked: true }));
+    assert.deepEqual([store.wait("env-1", "one")?.endedMove, store.wait("env-1", "one")?.endedNeed, store.wait("env-1", "one")?.isAsked], [15, 4, true]);
+    store.decide(decided("1", { decision: "asked" }), wait("1", { endedNeed: 2 }));
+    assert.deepEqual([store.decided("env-1", "1")?.decision, store.wait("env-1", "one")?.endedNeed, store.wait("env-1", "one")?.isAsked], ["asked", 4, true]);
+    assert.equal(store.decided("env-1", "1")?.endActed, undefined);
+    store.markEndActed("env-1", "1");
+    assert.equal(store.decided("env-1", "1")?.endActed, true);
     // Moving to a newer wait run clears the old run's flags.
     store.decide(decided("2"), wait("2", { began: AT * 1000 + 1 }));
-    assert.deepEqual([store.wait("env-1", "one")?.isPersonRun, store.wait("env-1", "one")?.endedMove], [undefined, undefined]);
+    assert.deepEqual([store.wait("env-1", "one")?.isPersonRun, store.wait("env-1", "one")?.endedMove, store.wait("env-1", "one")?.endedNeed, store.wait("env-1", "one")?.isAsked], [undefined, undefined, undefined, undefined]);
     store.moveWait(wait("2"), null);
     assert.equal(store.wait("env-1", "one"), null);
   });

@@ -70,6 +70,8 @@ export interface RunRead extends Run, Model {
   readonly hasWorked: boolean;
   /** Whether its coding agent can go on with it without a message. */
   readonly canResume: boolean;
+  /** The assistant's own text reply on this run, bounded at read time, or `null` when none was recorded. */
+  readonly reply?: string | null;
 }
 
 /** A thread as it is at one moment. */
@@ -104,17 +106,19 @@ export interface GoOn {
   readonly model?: Model;
 }
 
-/** Broam's decision about a run. `paused` is one that background work began and that was let through with a note to end at once. */
+/** Broam's decision about a run. `paused` is a background wake told to end at once; `asked` is a one-request estimate turn. */
 export interface Decided {
   readonly workspace: string;
   readonly thread: string;
   readonly run: string;
-  readonly decision: "admitted" | "refused" | "paused";
+  readonly decision: "admitted" | "refused" | "paused" | "asked";
   readonly at: Seconds;
   /** Why it was admitted although something blocked it, or although nobody could tell. For a refusal of Antigravity, what it was told. `null` otherwise. */
   readonly why: string | null;
   /** Since when its conversation was off hold as it was let through, as far as Broam knew. `null` when nobody could tell. */
   readonly clearSince: Milliseconds | null;
+  /** True once `POST /v1/turn-ends` has already acted on this `asked` run, so a second end hook call never holds or refuses twice. */
+  readonly endActed?: boolean;
 }
 
 /**
@@ -160,8 +164,12 @@ export interface Wait extends Waits {
   readonly state: "waiting" | "sent" | "left" | "passed";
   /** True once Broam confirmed this held run was begun by a person, so automatic moves skip it while this wait lasts. */
   readonly isPersonRun?: boolean;
+  /** True when the run this wait follows was an estimate (`asked`) turn, so going on sends a message rather than resuming it. */
+  readonly isAsked?: boolean;
   /** Highest move number already ended locally for this wait, so stale moves never dispatch before the worker writes `ended_at`. */
   readonly endedMove?: number;
+  /** Highest need-question number already ended locally for this wait, so stale questions never dispatch before the worker writes `ended_at`. */
+  readonly endedNeed?: number;
 }
 
 /** A conversation of Claude Code or Codex that Broam wants the gateway to refuse. */

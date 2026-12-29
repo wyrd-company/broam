@@ -613,4 +613,68 @@ suite("workspaces", () => {
     assert.equal(store.divisionRevision(), 3, "rejoin after removal raises revision");
     store.close();
   });
+
+  test("need questions enforce one active record per held run or message, share the order counter, end on removal without undo restoring them, and clear on rejoin", () => {
+    const store = new Store(null);
+    const by = { issuer: "https://id.example.com", subject: "1", name: "Ana" };
+    store.join(joining("one"), START);
+
+    const first = store.addNeed({
+      changeId: "n1", workspace: "env-1", thread: "t1", heldRun: "run-1", messageId: "broam:need:n1:run-1:message",
+      provider: "claude", instance: "claudeAgent", model: "claude-opus-5-6", at: START + 10, by,
+    });
+    assert.ok(first !== null);
+    assert.equal(store.activeNeed("env-1", "t1", "run-1")?.number, first.number);
+    assert.equal(store.activeNeedByMessage("env-1", "t1", "broam:need:n1:run-1:message")?.number, first.number);
+    assert.equal(store.activeNeedOfThread("env-1", "t1")?.number, first.number);
+    // A second press for the same held run is refused while the first is active.
+    assert.equal(store.addNeed({
+      changeId: "n2", workspace: "env-1", thread: "t1", heldRun: "run-1", messageId: "broam:need:n2:run-1:message",
+      provider: "claude", instance: "claudeAgent", model: "claude-opus-5-6", at: START + 11, by,
+    }), null);
+
+    // Recording run and answer updates the same row.
+    assert.equal(store.markNeedRun(first.number, "ask-run-1", START + 12), true);
+    assert.equal(store.markNeedRun(first.number, "ask-run-2", START + 13), false);
+    assert.equal(store.recordNeedAnswer(first.number, "ask-run-1", START + 12, START + 15, { kind: "requests", low: 2, high: 4, what: "finish" }), true);
+    assert.deepEqual(store.activeNeedOfThread("env-1", "t1")?.answer, { kind: "requests", low: 2, high: 4, what: "finish" });
+
+    // Superseding via endedNeed lets a new press take over even before background endNeedsOf runs, and bounded endNeedsOf leaves the newer press intact.
+    const second = store.addNeed({
+      changeId: "n3", workspace: "env-1", thread: "t1", heldRun: "run-1", messageId: "broam:need:n3:run-1:message",
+      provider: "claude", instance: "claudeAgent", model: "claude-opus-5-6", at: START + 20, by,
+    }, first.number);
+    assert.ok(second !== null && second.number > first.number);
+    assert.equal(store.endNeedsOf("env-1", "t1", START + 21, first.number), 0);
+    assert.equal(store.activeNeed("env-1", "t1", "run-1")?.number, second.number);
+
+    // Draft mode (`heldRun: null`) enforces uniqueness by `messageId`.
+    const draft = store.addNeed({
+      changeId: "d1", workspace: "env-1", thread: "t2", heldRun: null, messageId: "draft-msg-1",
+      provider: "claude", instance: "claudeAgent", model: "claude-opus-5-6", at: START + 25, by,
+    });
+    assert.ok(draft !== null && draft.number > second.number);
+    assert.equal(store.addNeed({
+      changeId: "d2", workspace: "env-1", thread: "t2", heldRun: null, messageId: "draft-msg-1",
+      provider: "claude", instance: "claudeAgent", model: "claude-opus-5-6", at: START + 26, by,
+    }), null);
+
+    // Workspace removal ends active needs atomically; undo does not restore them.
+    const remReplaced = store.changeSettings(new Map<string, unknown>([[WORKSPACE_REMOVED("env-1"), { at: START + 30, clients: ["agents/box"] }], [WORKSPACE_HELD("env-1"), null]]), "rem-n1");
+    store.addChange({ id: "rem-n1", action: "workspace.remove", at: START + 30, by, setsLimit: false, answer: {}, replaced: remReplaced });
+    assert.equal(store.activeNeedOfThread("env-1", "t1"), null);
+    assert.equal(store.activeNeedByMessage("env-1", "t2", "draft-msg-1"), null);
+    assert.equal(store.putBack(store.change("rem-n1")!, "undo-rem-n1", START + 32), "ok");
+    assert.equal(store.activeNeedOfThread("env-1", "t1"), null, "undo does not restore ended needs");
+
+    // threadRequests reads historical usage samples for a thread's sessions.
+    store.saveThreads([{ workspace: "env-1", id: "t1", project: "shop", title: "T1", parent: null, group: null, latestRun: "run-1", latestRunAt: START }]);
+    store.saveSessions("env-1", "t1", "run-1", ["s1"], START);
+    store.recordInterval({ start: START, usage: [used("s1", 6, { requests: 3 })] });
+    assert.deepEqual(store.threadRequests("env-1", "t1", CLAUDE.provider, CLAUDE.account), [{ work: 6, requests: 3 }]);
+
+    // Old needs are pruned with deleteBefore.
+    store.deleteBefore(START + 22);
+    assert.deepEqual(store.needsOf("env-1", "t1"), []);
+  });
 });

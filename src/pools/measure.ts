@@ -13,6 +13,8 @@ export interface Charge {
   readonly model: string | null;
   /** Tokens at list price, in US dollars. Where nothing in the period had a price, it is tokens. */
   readonly work: number;
+  /** Number of provider requests in this charge, when known. */
+  readonly requests?: number;
   /** Percent of the pool's period. */
   readonly percent: number;
   /** The part of `percent` that an allowance paid, and not its budget's share or a loan. Absent where none did. */
@@ -236,7 +238,7 @@ function divide(period: Period, work: readonly Work[], rates: readonly Rate[], l
     divided,
     before,
     outside,
-    charges: work.map((one) => ({ interval: one.usage.interval, workspace: one.usage.workspace, client: one.usage.client, session: one.usage.session, model: one.usage.model, work: one.work, percent: explained(one) * share })),
+    charges: work.map((one) => ({ interval: one.usage.interval, workspace: one.usage.workspace, client: one.usage.client, session: one.usage.session, model: one.usage.model, work: one.work, requests: one.usage.requests, percent: explained(one) * share })),
     workPerPercent: figures.at(-1)?.figure ?? null,
   };
   return { measured, used, estimated, notDivided: used === null ? 0 : used - divided };
@@ -314,7 +316,7 @@ export function between(changesOf: ChangesOf): (charge: Charge) => string {
 
 /** Adds up the charges of each workspace, client key, session and model, apart where `apart` names them differently. */
 export function summed<One extends Charge>(charges: readonly One[], apart: (charge: One) => string = () => ""): One[] {
-  const sums = new Map<string, One & { interval: Seconds; work: number; percent: number; paid?: number }>();
+  const sums = new Map<string, One & { interval: Seconds; work: number; requests?: number; percent: number; paid?: number }>();
   for (const charge of charges) {
     const key = `${charge.workspace}\n${charge.client}\n${charge.session}\n${charge.model}\n${apart(charge)}`;
     const sum = sums.get(key);
@@ -322,6 +324,7 @@ export function summed<One extends Charge>(charges: readonly One[], apart: (char
     else {
       sum.interval = Math.max(sum.interval, charge.interval);
       sum.work += charge.work;
+      if (charge.requests !== undefined) sum.requests = (sum.requests ?? 0) + charge.requests;
       sum.percent += charge.percent;
       if (charge.paid !== undefined) sum.paid = (sum.paid ?? 0) + charge.paid;
     }
