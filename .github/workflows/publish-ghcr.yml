@@ -1,0 +1,62 @@
+# Rendered by Intentional Release's release-chain template. Apply the template again to change it.
+# The release's run calls this to publish the GHCR container image, once every
+# smoke test has passed and any targets ghcr follows have published. It tags
+# the exact verified candidate digest without rebuilding, and succeeds only
+# once GHCR serves every release tag at that digest. To retry, re-run the
+# failed jobs of the release's run.
+name: Publish GHCR container image
+
+on:
+  workflow_call:
+    inputs:
+      release:
+        description: The release's version tag, at which the release's run runs.
+        required: true
+        type: string
+      staged:
+        description: The files the build staged, by publish target, with their SHA-256 digests, as build.yml outputs them.
+        required: true
+        type: string
+      version:
+        description: The release unit version for the GHCR target, verified before the approval gate.
+        required: true
+        type: string
+
+permissions: {}
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+
+  publish:
+    name: Tag the verified image on GHCR
+    environment: "production"
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            .github/actions/intentional-release
+            .github/intentional
+            .intentional/release-model.json
+      - name: Download the staged image descriptor
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: staged-ghcr-image
+          path: ${{ runner.temp }}/ghcr-image
+      - name: Log in to ghcr.io
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: printf '%s\n' "$GH_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+      - name: Promote the verified digest to release tags
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
+          FLOATING_TAGS: "true"
+        run: bash .github/actions/intentional-release/publish/ghcr.sh "$RUNNER_TEMP/ghcr-image/intentional-release-ghcr-image.json"

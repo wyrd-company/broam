@@ -1,0 +1,26 @@
+name: Build and pack @wyrd-company/broam-hook
+description: Bundles the single-file Broam hook and its setup/remove CLI with zero runtime dependencies and writes the verified npm tarball.
+
+inputs:
+  version:
+    description: Semantic version to pack.
+    required: true
+  output-directory:
+    description: Directory where wyrd-company-broam-hook-<version>.tgz is written.
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - name: Install pinned pnpm
+      shell: bash
+      run: npm install --global --allow-scripts=pnpm "$(node -p 'require("./package.json").packageManager')"
+    - name: Install build dependencies
+      shell: bash
+      run: pnpm install --frozen-lockfile
+    - name: Build, pack, and verify @wyrd-company/broam-hook
+      shell: bash
+      env:
+        VERSION: ${{ inputs.version }}
+        OUT_DIR: ${{ inputs.output-directory }}
+      run: node scripts/build-hook.mjs --version "$VERSION" --pack --verify --out "$OUT_DIR"

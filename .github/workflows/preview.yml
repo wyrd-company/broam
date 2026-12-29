@@ -1,0 +1,111 @@
+name: Publish preview
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Base semantic version (for example, 0.1.0)
+        required: true
+        default: '0.1.0'
+        type: string
+      preview:
+        description: Positive preview number appended as -preview.<number>
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  preview:
+    name: Build preview image and hook tarball
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7.2.0
+        with:
+          node-version: '26.14.0'
+      - uses: go-task/setup-task@a00fbb05ce67b35648be3c78cbc9fd85354c757e  # v2.2.0
+        with:
+          version: '3.55.0'
+          checksum: 82ed42072d958476ee5da1619366bcc6bff06cc567eb1403e83be3b03a21dd03
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d  # v10.4.0
+        with:
+          version: '0.13.12'
+          enable-cache: false
+      - name: Install pinned pnpm
+        run: npm install --global --allow-scripts=pnpm "$(node -p 'require("./package.json").packageManager')"
+      - id: version
+        name: Validate preview version
+        env:
+          BASE: ${{ inputs.version }}
+          PREVIEW: ${{ inputs.preview }}
+        run: |
+          set -euo pipefail
+          if [[ ! "$BASE" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Base version must be X.Y.Z: $BASE"
+            exit 1
+          fi
+          if [[ ! "$PREVIEW" =~ ^[1-9][0-9]*$ ]]; then
+            echo "::error::Preview number must be a positive integer: $PREVIEW"
+            exit 1
+          fi
+          echo "preview-version=${BASE}-preview.${PREVIEW}" >> "$GITHUB_OUTPUT"
+      - name: Run repository checks
+        run: task check
+      - name: Pack preview @wyrd-company/broam-hook tarball
+        env:
+          PREVIEW_VERSION: ${{ steps.version.outputs.preview-version }}
+        run: node scripts/build-hook.mjs --version "$PREVIEW_VERSION" --pack --verify --out "$RUNNER_TEMP/hook-preview"
+      - name: Keep packed hook tarball as a workflow run artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: broam-hook-${{ steps.version.outputs.preview-version }}
+          path: ${{ runner.temp }}/hook-preview/wyrd-company-broam-hook-${{ steps.version.outputs.preview-version }}.tgz
+          if-no-files-found: error
+          retention-days: 30
+      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1  # v4.4.0
+        with:
+          platforms: arm64
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069  # v4
+      - name: Build linux/amd64 preview image for smoke test
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc  # v7
+        with:
+          context: .
+          platforms: linux/amd64
+          load: true
+          push: false
+          tags: broam-preview:${{ steps.version.outputs.preview-version }}
+          build-args: |
+            BROAM_VERSION=${{ steps.version.outputs.preview-version }}
+            BROAM_REVISION=${{ github.sha }}
+      - name: Smoke test preview container image
+        env:
+          PREVIEW_VERSION: ${{ steps.version.outputs.preview-version }}
+        run: bash scripts/smoke-container.sh "broam-preview:${PREVIEW_VERSION}" "$PREVIEW_VERSION"
+      - name: Log in to ghcr.io
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: printf '%s\n' "$GH_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+      - name: Build and push multi-arch preview image (never tagged latest)
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc  # v7
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ghcr.io/wyrd-company/broam:${{ steps.version.outputs.preview-version }}
+          build-args: |
+            BROAM_VERSION=${{ steps.version.outputs.preview-version }}
+            BROAM_REVISION=${{ github.sha }}
+          labels: |
+            org.opencontainers.image.title=Broam
+            org.opencontainers.image.description=Subscription usage management system that works with T3 Code
+            org.opencontainers.image.url=https://github.com/${{ github.repository }}
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.version=${{ steps.version.outputs.preview-version }}
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.licenses=Apache-2.0

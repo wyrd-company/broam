@@ -1,0 +1,32 @@
+{
+  "targets": {
+    "npm": {
+      "kind": "npm",
+      "release_unit": "broam",
+      "follows": [],
+      "consumer_path": {
+        "packages": [
+          "@wyrd-company/broam-hook"
+        ],
+        "registry": "https://registry.npmjs.org"
+      }
+    },
+    "ghcr": {
+      "kind": "ghcr",
+      "release_unit": "broam",
+      "follows": [],
+      "consumer_path": {
+        "image": "wyrd-company/broam",
+        "registry": "ghcr.io"
+      }
+    }
+  },
+  "environments": [],
+  "workflows": {
+    "built": "build.yml",
+    "smoked:npm": "smoke.yml",
+    "smoked:ghcr": "smoke.yml",
+    "published:npm": "publish-npm.yml",
+    "published:ghcr": "publish-ghcr.yml"
+  }
+}
