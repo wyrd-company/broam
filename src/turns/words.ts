@@ -3,7 +3,7 @@ import { tenth } from "../budgets/tenths.ts";
 import type { Decision } from "../decisions/decisions.ts";
 import type { Amount, Blocker, Reopening } from "../interface/http-api.generated.ts";
 import { nameOf } from "../pools/limits.ts";
-import { poolId, type Limit, type Seconds } from "../pools/types.ts";
+import { type Limit, type Seconds } from "../pools/types.ts";
 
 /** Everything that blocks a turn, as one text. Each reason can hold a comma. */
 export const reasonOf = (reasons: readonly Pick<Blocker, "text">[]): string => reasons.map(({ text }) => text).join(". ");
@@ -43,7 +43,7 @@ const weekOf = (limit: Limit): string => {
 };
 const formatAmount = (amount: number): string => `${tenth(amount)}%`;
 
-/** Adds up what one or more overrides grant on each weekly pool (`no-limit` wins on that pool). */
+/** Adds up what all overrides in force allow on each weekly pool (`no-limit` wins on that pool). */
 export function amountsByPool(overrides: readonly ActiveOverride[]): { readonly limit: Limit; readonly amount: Amount }[] {
   const byPool = new Map<string, { readonly limit: Limit; amount: Amount }>();
   for (const one of overrides) {
@@ -57,20 +57,21 @@ export function amountsByPool(overrides: readonly ActiveOverride[]): { readonly 
 }
 
 const phraseFor = (amount: Amount, weeks: string): string =>
-  amount === "no-limit" ? `no limit on ${weeks} until the reset` : `${formatAmount(amount)} of ${weeks}`;
+  amount === "no-limit" ? `${weeks} without a limit until the reset` : `${formatAmount(amount)} of ${weeks} in all, beyond its budget`;
 
-/** Summarizes what one or more overrides granted, naming each pool's total separately when amounts differ across pools. */
-function grantedOf(overrides: readonly ActiveOverride[]): string {
+/** Summarizes what every override in force allows the thread to use in all, naming each pool separately when amounts differ across pools. */
+function allowanceOf(overrides: readonly ActiveOverride[]): string {
   const entries = amountsByPool(overrides);
   const first = entries[0]!.amount;
   if (entries.every(({ amount }) => amount === first)) return phraseFor(first, list.format(entries.map(({ limit }) => weekOf(limit))));
+  if (entries.every(({ amount }) => amount !== "no-limit")) return `${list.format(entries.map(({ limit, amount }) => `${formatAmount(amount as number)} of ${weekOf(limit)}`))} in all, beyond its budget`;
   return list.format(entries.map(({ limit, amount }) => phraseFor(amount, weekOf(limit))));
 }
 
-/** What the hook adds to the prompt of the first turn under an override. */
+/** What the hook adds to the prompt when an override has not been told yet. */
 export const overrideNote = (overrides: readonly ActiveOverride[]): string =>
-  `A person granted this thread ${grantedOf(overrides)}. Stop at a good point if that is not enough.`;
+  `A person lets this thread use ${allowanceOf(overrides)}. Stop at a good point if that is not enough.`;
 
 /** What Broam sends to a held thread when a person grants an override, for every coding agent. */
 export const overrideMessage = (overrides: readonly ActiveOverride[]): string =>
-  `This thread had to wait for its budget. A person granted it ${grantedOf(overrides)}. Carry on with what you were asked to do, and stop at a good point if that is not enough.`;
+  `This thread had to wait for its budget. A person lets this thread use ${allowanceOf(overrides)}. Carry on with what you were asked to do, and stop at a good point if that is not enough.`;

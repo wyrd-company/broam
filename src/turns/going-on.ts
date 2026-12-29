@@ -181,17 +181,11 @@ export class GoingOn {
       const isOverride = kind === "message" && untold.length > 0;
       const overrideIds = isOverride ? untold.map(({ id }) => id) : [];
       const ids = isOverride ? idsOfOverride(untold.at(-1)!.changeId, thread) : idsAfter(run, kind);
-      const text = isOverride ? overrideMessage(untold) : kind === "resume" ? RESUME : CARRY_ON;
+      const text = isOverride ? overrideMessage(look.decision.overrides) : kind === "resume" ? RESUME : CARRY_ON;
       if (isSame || isOverride) this.#parts.sends(after, clearSince, ids.message);
-      // Remember which grants this message names until its run actually begins; T3 Code's acknowledgement only queues it.
+      // Remember which grants this message names until its run actually begins; keep the record on a lost reply so an accepted message still counts once it starts.
       if (isOverride) store.keepOverrideMessage(workspace, thread, ids.message, overrideIds);
-      let refused: string | null;
-      try {
-        ({ refused } = await server.goOn({ thread, ...ids, text, continues: kind === "resume" ? run : null }, this.#atOnce()));
-      } catch (error) {
-        if (isOverride) store.dropOverrideMessage(workspace, thread, ids.message);
-        throw error;
-      }
+      const { refused } = await server.goOn({ thread, ...ids, text, continues: kind === "resume" ? run : null }, this.#atOnce());
       if (refused === null) {
         store.moveWait(after, { ...after, state: "sent" });
         return true;

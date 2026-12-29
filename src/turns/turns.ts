@@ -222,9 +222,9 @@ export class Turns {
     if (found === null) return BEGIN;
     const { thread, present: run, last } = found;
     this.#meet(found, session);
-    // A Broam override message tells its grants once its run has begun.
+    // A Broam override message tells its grants once its run has begun: its hook asked, or T3 Code gave it a start time.
     if (run !== null) this.#noteMessageBegun(workspace, thread.id, run.message);
-    if (last !== null && (last.hasBegun || last.isOver)) this.#noteMessageBegun(workspace, thread.id, last.message);
+    if (last !== null && last.hasBegun) this.#noteMessageBegun(workspace, thread.id, last.message);
     // A hook that asked before its run was there can have been for one that has ended since.
     if (last !== null && store.decided(workspace, last.id) === null) this.#join(workspace, thread.id, last, session);
     const keep = (verdict: Verdict): void => this.#keep(workspace, thread.id, run, { session, askedAt }, verdict);
@@ -241,13 +241,13 @@ export class Turns {
     const { reasons, reopens } = decision;
     const told = toldOf(decision, now());
     const pause: TurnAnswer = { action: "begin", note: pauseNote(decision) };
-    /** Names every grant covering this thread that has not been told yet, once the hook answer is still in time to reach the agent. */
+    /** Tells the agent the full in-force allowance whenever any grant covering this thread has not been told yet and the hook answer is still in time. */
     const noteForOverride = (): string | undefined => {
       if (Date.now() >= until) return undefined;
       const untold = decision.overrides.filter(({ id }) => !store.isOverrideTold(workspace, thread.id, id));
       if (untold.length === 0) return undefined;
       store.markOverrideTold(workspace, thread.id, untold.map(({ id }) => id), `note:${run?.id ?? session}`);
-      return overrideNote(untold);
+      return overrideNote(decision.overrides);
     };
     /** Lets the run begin, also in the gateway. That can refuse it until it says that its conversation is off hold, and the hook does not wait for that for ever. */
     const admit = async (why: string | null, wantNote = false): Promise<TurnAnswer> => {
@@ -379,19 +379,20 @@ export class Turns {
     this.#parts.store.dropOverrideMessage(workspace, thread, message);
   }
 
-  /** When T3 Code shows a thread at work while a Broam override message is pending, reads which message began the run so its grants count as told. */
+  /** When T3 Code shows a run with a start time while a Broam override message is pending, reads which message began the run so its grants count as told. A run that is still preparing is watched until it starts or goes away. */
   #checkOverrideMessages(seen: ThreadSeen): void {
     const { workspace, id, active, latest, isGone } = seen;
     if (isGone || !this.#parts.store.hasOverrideMessages(workspace, id)) return;
-    const runId = active ?? (latest !== null && (latest.hasBegun || latest.isOver) ? latest.id : null);
+    const runId = latest !== null && latest.hasBegun ? latest.id : active !== null && latest?.id !== active ? active : null;
     const key = keyOf(workspace, id);
     if (runId === null || this.#checkedMessage.get(key) === runId) return;
     this.#checkedMessage.set(key, runId);
     const check = async (): Promise<void> => {
       const found = await this.#parts.server(workspace)?.read(id, this.#patience());
       if (found == null) return;
-      if (found.present !== null) this.#noteMessageBegun(workspace, id, found.present.message);
-      if (found.last !== null && (found.last.hasBegun || found.last.isOver)) this.#noteMessageBegun(workspace, id, found.last.message);
+      if (found.present !== null && found.present.hasBegun) this.#noteMessageBegun(workspace, id, found.present.message);
+      if (found.last !== null && found.last.hasBegun) this.#noteMessageBegun(workspace, id, found.last.message);
+      if (found.present !== null && found.present.id === runId && !found.present.hasBegun) this.#checkedMessage.delete(key);
     };
     this.#run(check().catch((error: unknown) => {
       this.#checkedMessage.delete(key);

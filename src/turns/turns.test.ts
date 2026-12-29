@@ -1176,7 +1176,7 @@ suite("a turn", () => {
     // T3 Code reports the run before the hook arrives: #takeRunning admits it, and the hook still gets the note once.
     turns.heard("box", [seen("one")]);
     assert.equal(decision("1"), "admitted");
-    assert.deepEqual(await ask(), { action: "begin", note: "A person granted this thread 3% of Claude's week. Stop at a good point if that is not enough." });
+    assert.deepEqual(await ask(), { action: "begin", note: "A person lets this thread use 3% of Claude's week in all, beyond its budget. Stop at a good point if that is not enough." });
     assert.deepEqual(await ask(), { action: "begin" }, "steering in the same run gets no second note");
     has("one", run("2"), over("1"));
     assert.deepEqual(await ask(), { action: "begin" }, "a second run under the same override gets no note");
@@ -1184,7 +1184,7 @@ suite("a turn", () => {
     // A second override (no-limit) tells the agent once on the next turn.
     overrides = [grant("override-2", "no-limit")];
     has("one", run("3"), over("2"));
-    assert.deepEqual(await ask(), { action: "begin", note: "A person granted this thread no limit on Claude's week until the reset. Stop at a good point if that is not enough." });
+    assert.deepEqual(await ask(), { action: "begin", note: "A person lets this thread use Claude's week without a limit until the reset. Stop at a good point if that is not enough." });
   });
 
   test("continues a held thread with a press-derived message for every coding agent when an override opens it", async () => {
@@ -1206,7 +1206,7 @@ suite("a turn", () => {
       thread: "one",
       command: "broam:override:press-9:one",
       message: "broam:override:press-9:one:message",
-      text: "This thread had to wait for its budget. A person granted it 5% of Claude's week. Carry on with what you were asked to do, and stop at a good point if that is not enough.",
+      text: "This thread had to wait for its budget. A person lets this thread use 5% of Claude's week in all, beyond its budget. Carry on with what you were asked to do, and stop at a good point if that is not enough.",
       continues: null,
     });
     // When Broam's own override message triggers the hook, it gets no duplicate note and is admitted even if the budget closed again.
@@ -1245,16 +1245,19 @@ suite("a turn", () => {
     assert.equal(store.overrideToldBy("box", "one", "override-1"), null, "queue acknowledgement alone does not mark the grant told");
     assert.deepEqual(store.overrideMessage("box", "one", "broam:override:press-1:one:message"), ["override-1"]);
 
-    // A 5% top-up arrives while the run's hook is on its way: when the hook asks for that run, 0.3% is marked told by the message and the hook note delivers ONLY the 5% top-up.
+    // A 5% top-up arrives while the run's hook is on its way: when the hook asks for that run, 0.3% is marked told by the message and the hook note states the full 5.3% total in force.
     overrides = [grant("override-1", 0.3, "press-1"), grant("override-2", 5, "press-2")];
     has("one", run("2", { message: "broam:override:press-1:one:message" }), over("1", { limit: LIMIT }));
-    assert.deepEqual(await ask(), { action: "begin", note: "A person granted this thread 5% of Claude's week. Stop at a good point if that is not enough." });
+    assert.deepEqual(await ask(), { action: "begin", note: "A person lets this thread use 5.3% of Claude's week in all, beyond its budget. Stop at a good point if that is not enough." });
     assert.equal(store.overrideToldBy("box", "one", "override-1"), "broam:override:press-1:one:message");
     assert.equal(store.overrideToldBy("box", "one", "override-2"), "note:2");
 
-    // Next turn gets neither grant again.
+    // Next turn gets no note; a later 2.7% top-up states the full 8% in force across all active overrides (including any covering parent).
     has("one", run("3"), over("2"));
     assert.deepEqual(await ask(), { action: "begin" });
+    overrides = [grant("override-1", 0.3, "press-1"), grant("override-2", 5, "press-2"), { ...grant("override-3", 2.7, "press-3"), thread: "parent" }];
+    has("one", run("4"), over("3"));
+    assert.deepEqual(await ask(), { action: "begin", note: "A person lets this thread use 8% of Claude's week in all, beyond its budget. Stop at a good point if that is not enough." });
   });
 
   test("when a queued Broam override message is cancelled before running, the grant stays untold for the next hook; when T3 Code starts it at work, its grants count as told", async () => {
@@ -1284,10 +1287,10 @@ suite("a turn", () => {
 
     // The person's next hooked turn receives the 3% grant note.
     has("one", run("3", { instance: "codex", model: "gpt-6.2-sol", message: "person-next" }), over("2", { instance: "codex", model: "gpt-6.2-sol" }));
-    assert.deepEqual(await ask(codex), { action: "begin", note: "A person granted this thread 3% of Codex's week. Stop at a good point if that is not enough." });
+    assert.deepEqual(await ask(codex), { action: "begin", note: "A person lets this thread use 3% of Codex's week in all, beyond its budget. Stop at a good point if that is not enough." });
     assert.equal(store.overrideToldBy("box", "one", "override-q"), "note:3");
 
-    // Conversely, when T3 Code shows Broam's own override message actively running (even without a hook), its grants count as told.
+    // Conversely, when T3 Code shows Broam's own override message preparing (no start time), it stays untold until T3 Code gives it a start time.
     const claude7d = { provider: "claude" as const, account: "claude-1", window: "7d", length: WEEK };
     const claudeOpus = { provider: "claude" as const, account: "claude-1", window: "7d-opus", length: WEEK };
     const g1: ActiveOverride = { id: "ov-a", changeId: "p-a", workspace: "box", thread: "two", amount: 2, at: 100, pools: new Map([["claude/7d", { limit: claude7d, left: 2, until: 100 + WEEK }]]) };
@@ -1302,12 +1305,56 @@ suite("a turn", () => {
     turns.review();
     await until(() => sent.length === 2);
     // Overlapping grants with different pool totals name each pool separately: 5% on Claude's week and 3% on Claude Opus's week.
-    assert.match(sent[1]!.text, /5% of Claude's week and 3% of Claude Opus's week/u);
+    assert.match(sent[1]!.text, /5% of Claude's week and 3% of Claude Opus's week in all, beyond its budget/u);
     assert.equal(store.overrideToldBy("box", "two", "ov-a"), null);
-    has("two", run("t2", { message: sent[1]!.message }), over("t1", { limit: LIMIT }));
+    // Preparing (hasBegun: false): Broam does NOT mark told yet and keeps watching the run.
+    has("two", run("t2", { hasBegun: false, message: sent[1]!.message }), over("t1", { limit: LIMIT }));
+    turns.heard("box", [seen("two")]);
+    await sleep(20);
+    assert.equal(store.overrideToldBy("box", "two", "ov-a"), null, "a run still preparing has not begun");
+    assert.equal(store.overrideToldBy("box", "two", "ov-b"), null);
+    // Once T3 Code gives the run a start time (hasBegun: true), Broam marks its grants told.
+    has("two", run("t2", { hasBegun: true, message: sent[1]!.message }), over("t1", { limit: LIMIT }));
     turns.heard("box", [seen("two")]);
     await until(() => store.overrideToldBy("box", "two", "ov-a") === sent[1]!.message);
     assert.equal(store.overrideToldBy("box", "two", "ov-b"), sent[1]!.message);
+  });
+
+  test("a run cancelled while preparing leaves its grant untold, and a lost dispatch reply keeps override_message pending", async () => {
+    const grant = (id: string, amount: number, changeId: string): ActiveOverride => ({
+      id, changeId, workspace: "box", thread: "one", amount, at: 100,
+      pools: new Map([["claude/7d", { limit: { provider: "claude", account: "claude-1", window: "7d", length: WEEK }, left: amount, until: 100 + WEEK }]]),
+    });
+    has("one", run("1", { canResume: true }));
+    await ask();
+    has("one", null, over("1", { canResume: true, limit: LIMIT }));
+    turns.heard("box", [seen("one")]);
+
+    // 1. Dispatch answer is lost (transport error), while T3 Code accepted the message and starts preparing it.
+    takes = async () => {
+      throw new Error("reply lost");
+    };
+    isBlocked = false;
+    overrides = [grant("ov-prep", 3, "press-prep")];
+    turns.review();
+    await until(() => sent.length === 1);
+    await sleep(20);
+    assert.deepEqual(store.overrideMessage("box", "one", sent[0]!.message), ["ov-prep"], "pending message record survives a lost dispatch reply");
+
+    // T3 Code reports the run in preparing (hasBegun: false), then cancels it before it ever starts.
+    has("one", run("2", { hasBegun: false, message: sent[0]!.message }), over("1", { limit: LIMIT }));
+    turns.heard("box", [seen("one")]);
+    await sleep(20);
+    assert.equal(store.overrideToldBy("box", "one", "ov-prep"), null, "preparing run does not count as begun");
+    has("one", null, over("2", { hasBegun: false, isStopped: true, message: sent[0]!.message }));
+    turns.heard("box", [seen("one")]);
+    await sleep(20);
+    assert.equal(store.overrideToldBy("box", "one", "ov-prep"), null, "cancelled preparing run with no start time does not count as begun");
+
+    // The next hooked turn delivers the 3% total in force.
+    has("one", run("3", { message: "person-after-cancel" }), over("1", { limit: LIMIT }));
+    assert.deepEqual(await ask(), { action: "begin", note: "A person lets this thread use 3% of Claude's week in all, beyond its budget. Stop at a good point if that is not enough." });
+    assert.equal(store.overrideToldBy("box", "one", "ov-prep"), "note:3");
   });
 
   test("when a person's native Codex Continue wins before Broam dispatches, the grant stays untold until the next hooked turn", async () => {
@@ -1334,7 +1381,7 @@ suite("a turn", () => {
 
     // The native Continue ends, and the next turn whose hook asks gets the 0.1% grant note once.
     has("one", run("3", { instance: "codex", model: "gpt-6.2-sol" }), over("2", { instance: "codex", model: "gpt-6.2-sol" }));
-    assert.deepEqual(await ask(codex), { action: "begin", note: "A person granted this thread 0.1% of Codex's week. Stop at a good point if that is not enough." });
+    assert.deepEqual(await ask(codex), { action: "begin", note: "A person lets this thread use 0.1% of Codex's week in all, beyond its budget. Stop at a good point if that is not enough." });
     assert.equal(store.overrideToldBy("box", "one", "override-codex"), "note:3");
   });
 });
