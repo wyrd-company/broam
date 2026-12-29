@@ -50,6 +50,8 @@ export interface Options {
   readonly runs?: boolean;
   /** Whether what takes long has a thread of its own. */
   readonly isApart?: boolean;
+  /** Override of the 15-second delay before placing a waiting hold on a Claude Code / Codex question turn (for tests). */
+  readonly askHoldAfter?: number;
 }
 
 const clock = (): Seconds => Math.floor(Date.now() / 1000);
@@ -70,7 +72,7 @@ export class Service {
   readonly #stop = new AbortController();
   #loops: Promise<unknown> = Promise.resolve();
 
-  private constructor({ value: configuration, originOf }: Loaded<Configuration>, turnStore: TurnStore, background: Background, actions: readonly string[], { log = consoleLog, now = clock, runs = true }: Options) {
+  private constructor({ value: configuration, originOf }: Loaded<Configuration>, turnStore: TurnStore, background: Background, actions: readonly string[], { log = consoleLog, now = clock, runs = true, askHoldAfter }: Options) {
     this.#configuration = configuration;
     this.#log = log;
     this.#runs = runs;
@@ -165,6 +167,7 @@ export class Service {
       recordNeedAnswer: (number, askRun, askBeganAt, answeredAt, answer) => background.ask("recordNeedAnswer", number, askRun, askBeganAt, answeredAt, answer),
       endNeed: (number, endedAt) => background.ask("endNeed", number, endedAt),
       endNeedsOf: (workspace, thread, endedAt, upTo) => background.ask("endNeedsOf", workspace, thread, endedAt, upTo),
+      ...(askHoldAfter === undefined ? {} : { askHoldAfter }),
       log,
       now,
     });
@@ -301,6 +304,9 @@ export class Service {
       workspaces: this.#workspaces.all().map((one) => ({ ...one, instances: this.#turns.instancesOf(one.id), drivers: this.#workspaces.server(one.id)?.drivers ?? {}, catalog: this.#workspaces.server(one.id)?.instances ?? [] })),
       held: this.#turns.held(),
       running: this.#turns.running(),
+      answering: this.#turns.answering(),
+      continued: this.#turns.continued(),
+      endedNeeds: this.#turns.endedNeeds(),
       going: this.#turns.going(),
     };
   }

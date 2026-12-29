@@ -72,6 +72,8 @@ export interface RunRead extends Run, Model {
   readonly canResume: boolean;
   /** The assistant's own text reply on this run, bounded at read time, or `null` when none was recorded. */
   readonly reply?: string | null;
+  /** Whether the coding agent executed tools during this run (provider-owned tool items, excluding T3 Code's own setup items). */
+  readonly usedTools?: boolean;
 }
 
 /** A thread as it is at one moment. */

@@ -14,9 +14,9 @@ import { effectiveCover, sourceKey, sourceOf, type Covers, type History, type La
 import { kindOf, nameOf } from "../pools/limits.ts";
 import { WORKSPACE_HELD, WORKSPACE_REMOVED, type Person, type Store } from "../store/store.ts";
 import { idsOfNeed, medianPercentPerRequest } from "../turns/need.ts";
-import type { HeldThread } from "../turns/turns.ts";
+import type { AnsweringThread, ContinuedThread, HeldThread } from "../turns/turns.ts";
 import { divisionView, type Drawn } from "./division.ts";
-import { heldRunOf, needOfThread, overrideView, presentOverrides, providerForInstance, threadView, turnCheckView } from "./overrides.ts";
+import { activeNeedOf, endedNeedFloor, heldRunOf, needOfThread, overrideView, presentOverrides, providerForInstance, threadView, turnCheckView } from "./overrides.ts";
 import { overview, typesOf, type Known } from "./overview.ts";
 import type { Actions } from "./server.ts";
 
@@ -37,6 +37,12 @@ export interface Front {
   readonly held: readonly HeldThread[];
   /** The threads that have a run in progress. */
   readonly running: readonly { readonly workspace: string; readonly thread: string }[];
+  /** Threads whose agent is currently answering a `need.ask` question before any carry-on has been sent. */
+  readonly answering?: readonly AnsweringThread[];
+  /** Threads currently running a turn that Broam's own continuation IDs began after a hold. */
+  readonly continued?: readonly ContinuedThread[];
+  /** Highest need-question numbers ended synchronously per thread in TurnStore (covering drafts with no wait). */
+  readonly endedNeeds?: Readonly<Record<string, number>>;
   /** What loans depend on. */
   readonly going: Going;
 }
@@ -121,7 +127,9 @@ export function peopleActions({ store, budgets, labels, changes, standings, draw
         const p = measuredByPool.get(id);
         return p === undefined ? [] : [p];
       });
-      const need = needOfThread(store, state.standing, weeklyPools, one.seen.workspace, one.seen.id, one.after.endedNeed ?? 0);
+      const answeringEntry = f.answering?.find((entry) => entry.workspace === one.seen.workspace && entry.thread === one.seen.id);
+      const storedNeed = activeNeedOf(store, f, one.seen.workspace, one.seen.id, one, answeringEntry);
+      const need = needOfThread(store, state.standing, weeklyPools, one.seen.workspace, one.seen.id, storedNeed);
       return { ...one, label: present(one.seen.workspace, one.seen.id) as Label, need };
     });
   };
@@ -204,28 +212,25 @@ export function peopleActions({ store, budgets, labels, changes, standings, draw
     },
   };
 
-  function activeNeedOf(workspace: string, thread: string, held: HeldThread | undefined) {
-    const raw = store.activeNeedOfThread(workspace, thread);
-    const endedNeed = held?.after.endedNeed ?? 0;
-    return raw !== null && raw.number > endedNeed && removalOf(raw, store.removals()) === null ? raw : null;
-  }
-
   function grantOverride({ "change-id": changeId, thread: { workspace, thread }, "provider-instance": instance, model, amount, "held-run": expectedHeldRun }: OverrideGrantPayload, person: Person): { readonly answer: { readonly override: OverrideGranted["override"] } } {
     const joined = store.workspaces();
     if (!joined.some(({ id }) => id === workspace)) throw new Refused("not-found", "This environment has not joined Broam.");
     const { standing, covers, corrections, now: at } = now();
-    const workspaceInfo = front().workspaces.find(({ id }) => id === workspace);
+    const f = front();
+    const workspaceInfo = f.workspaces.find(({ id }) => id === workspace);
     const provider = providerForInstance(workspaceInfo, instance);
     if (expectedHeldRun != null) {
-      const held = front().held.find(({ after }) => after.workspace === workspace && after.thread === thread);
-      const activeNeed = activeNeedOf(workspace, thread, held);
+      const held = f.held.find(({ after }) => after.workspace === workspace && after.thread === thread);
+      const answering = f.answering?.find((one) => one.workspace === workspace && one.thread === thread);
+      const activeNeed = activeNeedOf(store, f, workspace, thread, held, answering);
       const heldWorkspaces = new Set(joined.filter((one) => one.held).map(({ id }) => id));
       const decision = blockersOf(
         { standing, covers, now: at, held: heldWorkspaces, place: (ws, id) => store.thread(ws, id), said: (ws, id, part) => store.saidOf(ws, id, part), corrections },
         { workspace, thread, provider, model },
       );
-      const isActive = held !== undefined ? (decision.reasons.length > 0 || decision.overrides.length > 0) : decision.reasons.length > 0;
-      if (heldRunOf(held, activeNeed, isActive) !== expectedHeldRun) {
+      // While the thread is held or still answering a question (before any carry-on is sent), concurrent grants naming the same held run both count and add up.
+      const isActive = answering !== undefined || (held !== undefined && (decision.reasons.length > 0 || decision.overrides.length > 0));
+      if (heldRunOf(held, answering, activeNeed, isActive) !== expectedHeldRun) {
         throw new Refused("not-held", "The thread changed since you saw it.");
       }
     }
@@ -267,10 +272,12 @@ export function peopleActions({ store, budgets, labels, changes, standings, draw
     if (!workspaceRecord.held) throw new Refused("not-held", "This environment is measured only.");
     const known = store.thread(workspace, thread);
     if (known === undefined) throw new Refused("not-found", "Broam does not know this thread yet.");
-    const held = front().held.find(({ after }) => after.workspace === workspace && after.thread === thread);
+    const f = front();
+    const held = f.held.find(({ after }) => after.workspace === workspace && after.thread === thread);
     if (held === undefined || held.after.state === "sent") throw new Refused("not-held", "The thread is not held.");
-    const activeNeed = activeNeedOf(workspace, thread, held);
-    if (heldRunOf(held, activeNeed, true) !== expectedHeldRun) throw new Refused("not-held", "The thread changed since you saw it.");
+    const answering = f.answering?.find((one) => one.workspace === workspace && one.thread === thread);
+    const activeNeed = activeNeedOf(store, f, workspace, thread, held, answering);
+    if (heldRunOf(held, answering, activeNeed, true) !== expectedHeldRun) throw new Refused("not-held", "The thread changed since you saw it.");
     const targetRun = held.after.state === "passed" ? (held.seen.latest?.id ?? held.after.run) : held.after.run;
 
     const workspaceInfo = front().workspaces.find(({ id }) => id === workspace);
@@ -337,20 +344,23 @@ export function peopleActions({ store, budgets, labels, changes, standings, draw
     });
     if (!hasPrice) throw new Refused("no-price", "The thread has no requests yet, so an answer could not be turned into a percentage.");
 
-    const held = front().held.find(({ after }) => after.workspace === workspace && after.thread === thread);
+    const f = front();
+    const held = f.held.find(({ after }) => after.workspace === workspace && after.thread === thread);
+    const answering = f.answering?.find((one) => one.workspace === workspace && one.thread === thread);
+    const endedNeed = endedNeedFloor(f, workspace, thread, held, answering);
     if (draftMessageId === undefined) {
       if (store.thread(workspace, thread) === undefined) throw new Refused("not-found", "Broam does not know this thread yet.");
       if (held === undefined || held.after.state === "sent") throw new Refused("not-held", "The thread is not held.");
-      const activeNeed = activeNeedOf(workspace, thread, held);
-      if (heldRunOf(held, activeNeed, true) !== expectedHeldRun) throw new Refused("not-held", "The thread changed since you saw it.");
+      const activeNeed = activeNeedOf(store, f, workspace, thread, held, answering);
+      if (heldRunOf(held, answering, activeNeed, true) !== expectedHeldRun) throw new Refused("not-held", "The thread changed since you saw it.");
       const targetRun = held.after.state === "passed" ? (held.seen.latest?.id ?? held.after.run) : held.after.run;
       const messageId = idsOfNeed(changeId, targetRun).message;
-      const added = store.addNeed({ changeId, workspace, thread, heldRun: targetRun, messageId, provider, instance, model, at, by: person }, held.after.endedNeed);
+      const added = store.addNeed({ changeId, workspace, thread, heldRun: targetRun, messageId, provider, instance, model, at, by: person }, endedNeed);
       if (added === null) throw new Refused("not-held", "Broam is already asking or has an answer for this thread.");
       return {};
     }
 
-    const added = store.addNeed({ changeId, workspace, thread, heldRun: null, messageId: draftMessageId, provider, instance, model, at, by: person }, held?.after.endedNeed);
+    const added = store.addNeed({ changeId, workspace, thread, heldRun: null, messageId: draftMessageId, provider, instance, model, at, by: person }, endedNeed);
     if (added === null) throw new Refused("not-held", "Broam is already asking or has an answer for this thread.");
     return {};
   }

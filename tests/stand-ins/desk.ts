@@ -41,6 +41,8 @@ export interface Script {
   readonly model?: { readonly instance: string; readonly model: string };
   /** Assistant reply text emitted on this run. */
   readonly reply?: string;
+  /** Whether the scripted turn executes tools (also set automatically when `requests` has more than one request). */
+  readonly usedTools?: boolean;
   /** Optional pause right before the coding agent runs its end hook (`Stop` / `PostInvocation`). */
   readonly beforeEnd?: Promise<void>;
 }
@@ -362,7 +364,7 @@ export class Desk {
     if (compacts) assert.equal((await this.#ask(agent, conv, run, 5)).status, 200);
     // Codex goes on with a run without running its hook, and Claude Code runs none for its own commands.
     if ((agent === "claude-code" && !run.text?.startsWith("/")) || (agent === "codex" && run.continues === undefined)) await this.#hook("begin", thread, agent, run.model.model, conv, run.id, 0);
-    for (const takes of requests) {
+    for (const [index, takes] of requests.entries()) {
       const answer = await this.#ask(agent, conv, run, takes);
       if (answer.status === 429) {
         const refusal = (await answer.json()) as { readonly error: Record<string, unknown> };
@@ -371,6 +373,7 @@ export class Desk {
       }
       if (isLimited()) return this.#end(thread, run, { class: "usage_limit", message: PROVIDERS_OWN, resetsAt: Date.now() + 3_600_000 });
       run.hasWorked = true;
+      if (script.usedTools === true || index < requests.length - 1) run.usedTools = true;
       this.#show(thread.id);
       if (fails) return this.#end(thread, run, { class: "provider_error", message: PROVIDER_FAILED, resetsAt: null });
       await (typeof tool === "number" ? sleep(tool) : tool);

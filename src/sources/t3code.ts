@@ -87,6 +87,7 @@ const limitOf = ({ class: kind, message, resetAt }: Failure): LimitReached | nul
 
 const FAILED = "failed";
 const STOPPED: readonly string[] = ["interrupted", "cancelled", "rolled_back"];
+const TOOL_ITEMS = new Set(["file_change", "command_execution", "file_search", "web_search", "subagent", "dynamic_tool", "approval_request", "user_input_request", "secret_request"]);
 
 const seenOf = (workspace: string, shell: Shell["threads"][number]): ThreadSeen => ({
   ...describedOf(workspace, shell),
@@ -149,6 +150,7 @@ function readOf(workspace: string, projection: Projection): ThreadRead {
       isPrompt: message !== undefined && message.notification === undefined && continues === null && !message.text.trimStart().startsWith("/"),
       // What T3 Code itself writes into a run, such as that its folder is ready, belongs to no turn of the provider.
       hasWorked: items.some(({ providerTurnId }) => providerTurnId !== null),
+      usedTools: items.some(({ providerTurnId, type }) => providerTurnId !== null && TOOL_ITEMS.has(type)),
       canResume: session?.capabilities.turns.supportsNativeResume === true,
       reply: messages.filter((one) => one.runId === run.id && one.role === "assistant").map(({ text }) => text).join("\n").trim().slice(0, 2000) || null,
     };

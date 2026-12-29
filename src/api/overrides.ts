@@ -4,17 +4,17 @@ import { NEARLY } from "../budgets/payments.ts";
 import { tenth } from "../budgets/tenths.ts";
 import { WEEKS_BEFORE } from "../budgets/waiting.ts";
 import { blockersOf, otherProviderOf, type BlockersFacts } from "../decisions/blockers.ts";
-import { budgetName, drawnOn, type Decision } from "../decisions/decisions.ts";
+import { budgetName, drawnOn, typeName, type Decision } from "../decisions/decisions.ts";
 import type { PoolNow, Standing } from "../decisions/standing.ts";
 import type { AnotherProvider, AskOffer, Blocked, KnownProvider, Need, Override, OverrideOffer, PoolRef, ThreadView, TurnCheck } from "../interface/http-api.generated.ts";
 import type { Covers, Labels } from "../labels/labels.ts";
-import { nameOf, type Corrections } from "../pools/limits.ts";
+import { kindOf, nameOf, providerName, windowNameOf, type Corrections } from "../pools/limits.ts";
 import type { Pool } from "../pools/pools.ts";
 import { DAY, INTERVAL, poolId, WEEK, type Limit, type Seconds } from "../pools/types.ts";
 import { DRIVERS } from "../sources/sessions.ts";
 import type { KnownThread, Store, StoredMove, StoredNeed, StoredOverride, WorkspaceRemoval } from "../store/store.ts";
 import { amountsWithNeed, askOfferOf, needViewOf } from "../turns/need.ts";
-import type { HeldThread } from "../turns/turns.ts";
+import type { AnsweringThread, ContinuedThread, HeldThread } from "../turns/turns.ts";
 import type { Front } from "./people.ts";
 import { time, timeOrNull } from "./words.ts";
 
@@ -227,33 +227,82 @@ function movedView(stored: StoredMove | null, standing: Standing, now: Seconds, 
   return { from: poolRefOf(fromLimit), to: poolRefOf(toLimit), at: time(stored.ranAt ?? stored.at), text: stored.text };
 }
 
+const waitRunOf = (held: HeldThread): string => (held.after.state === "passed" ? (held.seen.latest?.id ?? held.after.run) : held.after.run);
+
+/** Highest need-question order number already ended synchronously for a thread across its live wait and TurnStore. */
+export const endedNeedFloor = (front: Front, workspace: string, thread: string, heldEntry?: HeldThread, answeringEntry?: AnsweringThread): number =>
+  Math.max(heldEntry?.after.endedNeed ?? 0, answeringEntry?.wait.endedNeed ?? 0, front.endedNeeds?.[`${workspace}\n${thread}`] ?? 0);
+
 /**
- * The run ID that a thread currently waits after (`ThreadView["held-run"]`), staying the same while its agent answers
- * a `need.ask` question and returning `null` when the thread is neither held nor answering.
+ * Returns the thread's currently effective `StoredNeed` (hiding rows ended synchronously, removed with their workspace,
+ * or undispatched held-thread questions whose `heldRun` no longer matches the present wait). Drafts (`heldRun === null`)
+ * stay effective until they run or are retired.
  */
-export function heldRunOf(heldEntry: HeldThread | undefined, activeNeed: StoredNeed | null, isActive: boolean): string | null {
+export function activeNeedOf(
+  store: Store,
+  front: Front,
+  workspace: string,
+  thread: string,
+  heldEntry?: HeldThread,
+  answeringEntry?: AnsweringThread,
+): StoredNeed | null {
+  const raw = store.activeNeedOfThread(workspace, thread);
+  if (raw === null || raw.endedAt !== null || removalOf(raw, store.removals()) !== null) return null;
+  if (raw.number <= endedNeedFloor(front, workspace, thread, heldEntry, answeringEntry)) return null;
+  if (raw.heldRun !== null && raw.askRun === null && raw.answeredAt === null) {
+    const matchesHeld = heldEntry !== undefined && waitRunOf(heldEntry) === raw.heldRun;
+    const matchesAnswering = answeringEntry !== undefined && answeringEntry.wait.run === raw.heldRun;
+    if (!matchesHeld && !matchesAnswering) return null;
+  }
+  return raw;
+}
+
+/**
+ * The run ID that a thread currently waits after (`ThreadView["held-run"]`), derived strictly from the present wait
+ * (either `heldEntry` or `answeringEntry`) and never from an older obsolete question. Stays steady while the agent
+ * answers a question and until the thread has gone on.
+ */
+export function heldRunOf(
+  heldEntry: HeldThread | undefined,
+  answeringEntry: AnsweringThread | undefined,
+  activeNeed: StoredNeed | null,
+  isActive: boolean,
+): string | null {
   if (!isActive) return null;
   if (heldEntry !== undefined) {
-    if (activeNeed !== null && activeNeed.heldRun !== null && (activeNeed.answeredAt === null || heldEntry.after.isAsked === true)) {
+    if (
+      activeNeed !== null &&
+      activeNeed.heldRun !== null &&
+      heldEntry.after.isAsked === true &&
+      (activeNeed.askRun === heldEntry.after.run || activeNeed.askRun === null)
+    ) {
       return activeNeed.heldRun;
     }
-    return heldEntry.after.state === "passed" ? (heldEntry.seen.latest?.id ?? heldEntry.after.run) : heldEntry.after.run;
+    return waitRunOf(heldEntry);
   }
-  if (activeNeed !== null && activeNeed.answeredAt === null) return activeNeed.heldRun ?? activeNeed.askRun;
+  if (answeringEntry !== undefined) {
+    if (
+      activeNeed !== null &&
+      activeNeed.heldRun !== null &&
+      (answeringEntry.wait.run === activeNeed.heldRun ||
+        (answeringEntry.wait.isAsked === true && (activeNeed.askRun === answeringEntry.wait.run || activeNeed.askRun === null)))
+    ) {
+      return activeNeed.heldRun;
+    }
+    return answeringEntry.wait.run;
+  }
   return null;
 }
 
-/** Renders a thread's active need question on its weekly pools, hiding any row already ended locally on a live wait. */
+/** Renders a thread's active need question on its weekly pools, hiding retired or obsolete rows. */
 export function needOfThread(
   store: Store,
   standing: Standing,
   weeklyPools: readonly Pool[],
   workspace: string,
   thread: string,
-  endedNeed = 0,
+  stored: StoredNeed | null,
 ): Need | null {
-  const raw = store.activeNeedOfThread(workspace, thread);
-  const stored = raw !== null && raw.number > endedNeed ? raw : null;
   return needViewOf({
     stored,
     removals: store.removals(),
@@ -261,6 +310,45 @@ export function needOfThread(
     workOf: (charge) => standing.workOf(charge),
     extraSamples: (pool) => store.threadRequests(workspace, thread, pool.limit.provider, pool.limit.account),
   });
+}
+
+const itsPool = (limit: Limit, what: string): string => {
+  const [name, rest] = nameOf(limit).split(", ");
+  return `${name}'s ${what}${rest === undefined ? "" : ` for ${rest}`}`;
+};
+
+/** Describes why Broam continued a previously held thread while that run is still in progress. */
+function continuedView(
+  entry: ContinuedThread | undefined,
+  standing: Standing,
+  budgetId: string,
+  workType: string | null,
+  isWorkspaceHeld: boolean,
+): ThreadView["continued"] {
+  if (entry === undefined) return null;
+  if (entry.kind === "override") return { at: time(entry.at), text: "An override was granted" };
+  if (!isWorkspaceHeld) return { at: time(entry.at), text: "Environment is measured only" };
+  if (!standing.isLimited) return { at: time(entry.at), text: "Limits were cleared" };
+  const first = entry.after.reasons[0];
+  const poolIdOfReason = first?.pool ?? entry.after.pool;
+  const pool = standing.pools.get(poolIdOfReason);
+  const poolLabel = pool !== undefined ? nameOf(pool.limit) : providerName(poolIdOfReason.split("/")[0] as KnownProvider);
+  const resetAt = entry.after.reopens !== null && !entry.after.reopens.about ? Math.floor(Date.parse(entry.after.reopens.at) / 1000) : null;
+  const didReset = (pool?.beganAt != null && entry.after.since < pool.beganAt) || (resetAt !== null && entry.at >= resetAt);
+  if (didReset || first?.kind === "provider-limit") {
+    if (pool !== undefined) {
+      const unit = kindOf(pool.limit) === "weekly" ? "week" : windowNameOf(pool.limit);
+      return { at: time(entry.at), text: `${itsPool(pool.limit, unit)} reset` };
+    }
+    return { at: time(entry.at), text: `${poolLabel}'s week reset` };
+  }
+  if (first?.kind === "short-limit" && pool !== undefined) return { at: time(entry.at), text: `${itsPool(pool.limit, windowNameOf(pool.limit))} opened` };
+  if (first?.kind === "reserve") return { at: time(entry.at), text: pool !== undefined ? `${itsPool(pool.limit, "reserve")} opened` : `${poolLabel}'s reserve opened` };
+  if (first?.kind === "type-cap") {
+    const label = workType !== null ? typeName(workType) : first.text.split(" has ")[0]!;
+    return { at: time(entry.at), text: `${label} opened on ${poolLabel}` };
+  }
+  return { at: time(entry.at), text: `${budgetName(standing.division, budgetId)} opened on ${poolLabel}` };
 }
 
 /** What blocks a thread's next turn and the ways on. */
@@ -325,8 +413,10 @@ export function turnCheckView({ caller, store, standing, covers, corrections, fr
     const found = measuredByPool.get(id);
     return found === undefined ? [] : [found];
   });
-  const endedNeed = front.held.find(({ after }) => after.workspace === workspace && after.thread === thread)?.after.endedNeed ?? 0;
-  const need = decision.reasons.length === 0 ? null : needOfThread(store, standing, weeklyPools, workspace, thread, endedNeed);
+  const heldEntry = front.held.find(({ after }) => after.workspace === workspace && after.thread === thread);
+  const answeringEntry = front.answering?.find((one) => one.workspace === workspace && one.thread === thread);
+  const storedNeed = decision.reasons.length === 0 ? null : activeNeedOf(store, front, workspace, thread, heldEntry, answeringEntry);
+  const need = decision.reasons.length === 0 ? null : needOfThread(store, standing, weeklyPools, workspace, thread, storedNeed);
   const ask = decision.reasons.length === 0
     ? null
     : askOfferOf({
@@ -368,14 +458,14 @@ export function threadView({ caller, store, labels, standing, covers, correction
   });
 
   const heldEntry = front.held.find(({ after }) => after.workspace === workspace && after.thread === thread);
+  const answeringEntry = front.answering?.find((one) => one.workspace === workspace && one.thread === thread);
+  const continuedEntry = front.continued?.find((one) => one.workspace === workspace && one.thread === thread);
   const isThreadHeld = heldEntry !== undefined;
   const running = front.running.some((one) => one.workspace === workspace && one.thread === thread);
-  const endedNeed = heldEntry?.after.endedNeed ?? 0;
-  const rawNeed = store.activeNeedOfThread(workspace, thread);
-  const activeNeed = rawNeed !== null && rawNeed.number > endedNeed && removalOf(rawNeed, store.removals()) === null ? rawNeed : null;
-  const need = decision.reasons.length === 0 ? null : needOfThread(store, standing, weeklyPools, workspace, thread, endedNeed);
+  const activeNeed = activeNeedOf(store, front, workspace, thread, heldEntry, answeringEntry);
+  const need = decision.reasons.length === 0 ? null : needOfThread(store, standing, weeklyPools, workspace, thread, activeNeed);
   const state: ThreadView["state"] = decision.reasons.length === 0 ? "free" : need?.state === "asking" ? "answering" : isThreadHeld ? "held" : "blocked";
-  const heldRun = state === "held" || state === "answering" ? heldRunOf(heldEntry, activeNeed, true) : null;
+  const heldRun = state === "held" || state === "answering" ? heldRunOf(heldEntry, answeringEntry, activeNeed, true) : null;
   // Only a held thread can go on with `thread.move` or be asked without a draft `message-id`.
   const another = state === "held" ? anotherProviderView(store, front, facts, workspace, thread, provider) : null;
   const ask = state === "held"
@@ -423,7 +513,7 @@ export function threadView({ caller, store, labels, standing, covers, correction
     used,
     overrides: presentOverrides(store.overrides(), standing, labels, store.threads(), (limit) => store.paidBack(limit), store.removals(), { workspace, thread }),
     moved: movedView(store.latestAutoMove(workspace, thread), standing, now, store.removals()),
-    continued: null,
+    continued: continuedView(continuedEntry, standing, budgetId, workType, workspaceInfo?.held ?? true),
     release: null,
   };
 }

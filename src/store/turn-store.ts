@@ -46,6 +46,11 @@ CREATE TABLE IF NOT EXISTS thread_start (
   workspace TEXT NOT NULL, thread TEXT NOT NULL, models TEXT NOT NULL, message_ids TEXT NOT NULL, at INTEGER NOT NULL,
   PRIMARY KEY (workspace, thread)
 ) STRICT, WITHOUT ROWID;
+-- Highest need-question order number already ended synchronously for a thread (covers drafts with no wait row too), kept until the worker writes ended_at.
+CREATE TABLE IF NOT EXISTS ended_need (
+  workspace TEXT NOT NULL, thread TEXT NOT NULL, number INTEGER NOT NULL,
+  PRIMARY KEY (workspace, thread)
+) STRICT, WITHOUT ROWID;
 `;
 
 /**
@@ -211,6 +216,34 @@ export class TurnStore {
     };
   }
 
+  /** Highest need-question number ended synchronously for a thread (also when no wait exists, as for a draft). */
+  endedNeed(workspace: string, thread: string): number {
+    const row = this.#db.get("SELECT number FROM ended_need WHERE workspace = ? AND thread = ?", workspace, thread);
+    return row === undefined ? 0 : (row["number"] as number);
+  }
+
+  /** Every thread's synchronously ended need-question number, keyed by `${workspace}\n${thread}`. */
+  endedNeeds(): Record<string, number> {
+    const out: Record<string, number> = {};
+    for (const row of this.#db.all("SELECT workspace, thread, number FROM ended_need")) {
+      out[`${row["workspace"] as string}\n${row["thread"] as string}`] = row["number"] as number;
+    }
+    return out;
+  }
+
+  /** Records synchronously that all need questions up to `upTo` have ended for a thread, surviving restarts if the worker write fails. */
+  markEndedNeed(workspace: string, thread: string, upTo: number): void {
+    this.#db.run(
+      "INSERT INTO ended_need VALUES (?, ?, ?) ON CONFLICT DO UPDATE SET number = max(ended_need.number, excluded.number)",
+      workspace, thread, upTo,
+    );
+  }
+
+  /** Clears a thread's local ended-need mark once the worker has durably written `ended_at` up to that number. */
+  clearEndedNeed(workspace: string, thread: string, upTo: number): void {
+    this.#db.run("DELETE FROM ended_need WHERE workspace = ? AND thread = ? AND number <= ?", workspace, thread, upTo);
+  }
+
   /** Forgets what was decided before a time, the holds that were gone by then of threads of which nothing waits, and everything of workspaces that are gone for good. */
   forget(before: Seconds, kept?: ReadonlySet<string>): void {
     this.#db.transaction(() => {
@@ -219,7 +252,7 @@ export class TurnStore {
       this.#db.run("DELETE FROM thread_start WHERE at < ? AND NOT EXISTS (SELECT 1 FROM wait WHERE wait.workspace = thread_start.workspace AND wait.thread = thread_start.thread)", before);
       if (kept !== undefined) {
         const list = JSON.stringify([...kept]);
-        for (const table of ["turn", "wait", "asking", "thread_start"]) this.#db.run(`DELETE FROM ${table} WHERE workspace NOT IN (SELECT value FROM json_each(?))`, list);
+        for (const table of ["turn", "wait", "asking", "thread_start", "ended_need"]) this.#db.run(`DELETE FROM ${table} WHERE workspace NOT IN (SELECT value FROM json_each(?))`, list);
         this.#db.run("DELETE FROM hold WHERE state = 'gone' AND workspace NOT IN (SELECT value FROM json_each(?))", list);
       }
     });
@@ -228,7 +261,7 @@ export class TurnStore {
   /** Forgets everything remembered of a workspace that joined again after it had been removed. */
   forgetWorkspace(workspace: string): void {
     this.#db.transaction(() => {
-      for (const table of ["turn", "wait", "asking", "thread_start"]) this.#db.run(`DELETE FROM ${table} WHERE workspace = ?`, workspace);
+      for (const table of ["turn", "wait", "asking", "thread_start", "ended_need"]) this.#db.run(`DELETE FROM ${table} WHERE workspace = ?`, workspace);
       this.#db.run("DELETE FROM hold WHERE state = 'gone' AND workspace = ?", workspace);
     });
   }

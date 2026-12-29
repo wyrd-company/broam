@@ -49,6 +49,8 @@ export interface StandInRun {
   readonly heldBy?: string;
   /** Whether its coding agent has done something. */
   readonly hasWorked?: boolean;
+  /** Whether its coding agent executed tools during this run. */
+  readonly usedTools?: boolean;
   readonly failure?: { readonly class: string; readonly message: string; readonly resetsAt: number | null };
 }
 
@@ -396,10 +398,11 @@ export class T3CodeStandIn {
         ? []
         : [{ createdBy: "agent", creationSource: "web", id: `reply-${runId}`, threadId: thread.id, runId, nodeId: null, role: "assistant", text: reply, attachments: [], streaming: false, createdAt: time(endedAt ?? askedAt), updatedAt: time(endedAt ?? askedAt) }]),
     ]);
-    const turnItems = thread.runs.flatMap(({ id: runId, hasWorked, failure }, index) => [
+    const turnItems = thread.runs.flatMap(({ id: runId, hasWorked, usedTools, failure }, index) => [
       // T3 Code makes the folder of a new thread ready before its coding agent begins.
       ...(index === 0 ? [{ ...base, id: `ready-${runId}`, runId, status: "completed", type: "command_execution", title: "Workspace ready", input: "Preparing workspace", exitCode: 0 }] : []),
       ...(hasWorked ? [{ ...base, id: `item-${runId}`, runId, providerTurnId: `turn-${runId}`, status: "completed", type: "reasoning", text: "", streaming: false }] : []),
+      ...(usedTools ? [{ ...base, id: `tool-${runId}`, runId, providerTurnId: `turn-${runId}`, status: "completed", type: "command_execution", title: "Tool call", input: "tool", exitCode: 0 }] : []),
       ...(failure === undefined ? [] : [{ ...base, id: `error-${runId}`, runId, nodeId: `node-${runId}`, status: "failed", type: "error", failure: { class: failure.class, message: failure.message, code: null, retryable: null, resetAt: time(failure.resetsAt) } }]),
     ]);
     const providerSessions = [...new Set(thread.runs.map(({ model }) => model.instance))].map((instance) => ({ id: `session-${instance}`, driver: instance, providerInstanceId: instance, status: "ready", cwd: "/srv", model: null, capabilities: capabilitiesOf(instance), createdAt: iso(0), updatedAt: iso(0), lastError: null }));

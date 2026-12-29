@@ -68,6 +68,85 @@ export function isAutomationRun(runs: readonly RunRead[], runId: string, startMe
 /** The held run named by an automatic move message ID, or `null` for any other message. */
 export const autoMoveHeldRunOf = (message: string): string | null => /^broam:auto-move:(.+?)(?::msg)?:message$/u.exec(message)?.[1] ?? null;
 
+/**
+ * Whether `message` is one of Broam's own continuation IDs for `heldRun` (`resume`, `message`, or `override`), and if
+ * so whether an override drove it. Moves, need questions, and a person's own Continue or message return `null`.
+ */
+export function continuationOf(message: string, heldRun: string): "open" | "override" | null {
+  if (message === idsAfter(heldRun, "resume").message || message === idsAfter(heldRun, "message").message) return "open";
+  const match = /^broam:override:([^:]+):(.+):message$/u.exec(message);
+  if (match !== null && match[2] === heldRun && idsOfOverride(match[1]!, heldRun).message === message) return "override";
+  return null;
+}
+
+export interface GoOnChoice {
+  readonly kind: "resume" | "message";
+  readonly ids: { readonly command: string; readonly message: string };
+  readonly text: string;
+  readonly continues: string | null;
+}
+
+/**
+ * Single source of truth for what Broam sends to continue a held thread across ordinary release, override grant,
+ * post-question carry-on, and provider move. Never resumes a question run or skips an owed post-question carry-on.
+ */
+export function planGoOn(params: {
+  readonly targetRun: string;
+  readonly canResume: boolean;
+  readonly isAfterAsk: boolean;
+  readonly overridePressId: string | null;
+  readonly move?: { readonly kind: "person"; readonly changeId: string } | { readonly kind: "auto" };
+}): readonly GoOnChoice[] {
+  const { targetRun, canResume, isAfterAsk, overridePressId, move } = params;
+  const isOverride = overridePressId !== null;
+  const mayResume = !isAfterAsk && !isOverride && canResume;
+  const kinds: readonly ("resume" | "message")[] = mayResume ? ["resume", "message"] : ["message"];
+  return kinds.map((kind) => {
+    const ids = move !== undefined
+      ? (move.kind === "person" ? idsOfMove(move.changeId, targetRun, kind) : idsOfAutoMove(targetRun, kind))
+      : overridePressId !== null
+        ? idsOfOverride(overridePressId, targetRun)
+        : idsAfter(targetRun, kind);
+    const text = isAfterAsk
+      ? (isOverride ? OVERRIDE_AFTER_ASK_CARRY_ON : AFTER_ASK_CARRY_ON)
+      : isOverride
+        ? OVERRIDE_CARRY_ON
+        : kind === "resume"
+          ? RESUME
+          : CARRY_ON;
+    return { kind, ids, text, continues: kind === "resume" ? targetRun : null };
+  });
+}
+
+/**
+ * Whether the work a thread asked about is still owed: the question's run ended (or was answered), no carry-on
+ * message has run since, and no person has sent a new message since the question began.
+ */
+export function isCarryOnOwed(
+  need: StoredNeed | null,
+  endedNeed: number,
+  found: ThreadRead,
+  after: Pick<Wait, "isAsked" | "run">,
+): boolean {
+  if (after.isAsked === true && need === null) return true;
+  if (need === null || need.endedAt !== null || need.number <= endedNeed) return false;
+  const askRun = need.askRun === null ? (found.runs.find((one) => one.message === need.messageId) ?? null) : found.run(need.askRun);
+  const isAskEnded = need.answeredAt !== null || askRun?.isOver === true;
+  if (!isAskEnded) return false;
+  const askBegan = askRun?.began ?? (need.askBeganAt !== null ? need.askBeganAt * 1000 : need.at * 1000);
+  const askId = askRun?.id ?? need.askRun;
+  for (const one of found.runs) {
+    if (one.id === askId || one.began <= askBegan) continue;
+    // A run that ended on a usage limit did not carry out the work.
+    if (one.limit !== null) continue;
+    // Any non-need Broam dispatch (carry-on or move) that ran without being refused satisfies the obligation.
+    if (one.message.startsWith("broam:") && !one.message.startsWith("broam:need:")) return false;
+    // A brand-new message created by a person after the question began (not one already queued beforehand) supersedes it.
+    if (!one.message.startsWith("broam:") && one.createdBy === "user" && one.askedAt > askBegan) return false;
+  }
+  return true;
+}
+
 /** Whether a run's message ID was produced by Broam for `move`. */
 export const isMoveMessageOf = (message: string, move: Pick<StoredMove, "kind" | "changeId" | "heldRun">): boolean =>
   (["resume", "message"] as const).some((kind) =>
@@ -109,13 +188,15 @@ export function dueNeedOf(
   seen: ThreadSeen | undefined,
   need: StoredNeed | null,
   found?: ThreadRead | null,
+  endedNeed = 0,
 ): { readonly targetRun: string; readonly need: StoredNeed } | null {
   if (after === null || after.state === "sent" || seen === undefined || seen.isGone || seen.active !== null || seen.latest === null || !seen.latest.isOver) return null;
   const isWaitingRun = (after.state === "waiting" || after.state === "left") && seen.latest.id === after.run;
   const isPassedQueue = after.state === "passed" && seen.latest.id !== after.run && !seen.latest.isFailed && seen.isQueueWaiting;
   if (!isWaitingRun && !isPassedQueue) return null;
   const targetRun = seen.latest.id;
-  if (need === null || need.endedAt !== null || need.askRun !== null || need.answeredAt !== null || need.heldRun !== targetRun || need.number <= (after.endedNeed ?? 0)) return null;
+  const floor = Math.max(after.endedNeed ?? 0, endedNeed);
+  if (need === null || need.endedAt !== null || need.askRun !== null || need.answeredAt !== null || need.heldRun !== targetRun || need.number <= floor) return null;
   if (found !== undefined) {
     if (found === null || found.isGone || found.present !== null || found.last?.id !== targetRun) return null;
     if (isPassedQueue && !found.isQueueHeld) return null;
@@ -156,8 +237,8 @@ export type AutoTargetPick = (
 type Server = Pick<T3Code, "isConnected" | "read" | "goOn" | "resumeQueue" | "agentOf" | "instances"> & Partial<Pick<T3Code, "hasCatalog">>;
 
 export interface Parts {
-  readonly store: Pick<TurnStore, "wait" | "waits" | "moveWait" | "startOf">;
-  readonly known?: Partial<Pick<Store, "activeMove" | "activeNeed">>;
+  readonly store: Pick<TurnStore, "wait" | "waits" | "moveWait" | "startOf"> & Partial<Pick<TurnStore, "endedNeed" | "markEndedNeed">>;
+  readonly known?: Partial<Pick<Store, "activeMove" | "activeNeed" | "activeNeedOfThread">>;
   readonly holds: Pick<Holds, "end" | "endFor">;
   readonly claims: Pick<Claims, "make" | "drop">;
   readonly server: (workspace: string) => Server | undefined;
@@ -298,7 +379,7 @@ export class GoingOn {
       const isOpen = (): boolean => decisionNow().reasons.length === 0;
 
       // 2. Whether a recorded need question is due is decided by `dueNeedOf`, shared with `#lookForNeed`.
-      const dueNeed = dueNeedOf(after, seen, this.#parts.known?.activeNeed?.(workspace, id, latest.id) ?? null);
+      const dueNeed = dueNeedOf(after, seen, this.#parts.known?.activeNeed?.(workspace, id, latest.id) ?? null, undefined, store.endedNeed?.(workspace, id) ?? 0);
       if (dueNeed !== null) {
         if (server.hasCatalog === false) continue;
         const decision = decisionNow();
@@ -434,45 +515,51 @@ export class GoingOn {
     if (isSame && !(await holds.end(sessionDigest(agent, last.conversation!)))) return false;
     if (!isSame && agent !== null && !(await holds.endFor(workspace, thread, agent))) return false;
 
-    // After an override or an estimate turn the dispatch is always a message, because Codex runs no hook for a continuation
-    // and resuming an estimate turn would not tell the agent to carry out the earlier request first.
-    const hasOverride = first.decision.overrides.length > 0;
-    const kinds = !after.isAsked && !hasOverride && last.limit !== null && (last.canResume || !isSame) ? (["resume", "message"] as const) : (["message"] as const);
-    for (const kind of kinds) {
+    // Use the single shared dispatch planner so ordinary release, override grant, and post-ask carry-on never diverge.
+    const endedNeed = Math.max(after.endedNeed ?? 0, store.endedNeed?.(workspace, thread) ?? 0);
+    const activeNeed = this.#parts.known?.activeNeedOfThread?.(workspace, thread) ?? null;
+    const isAfterAskFirst = after.isAsked === true || isCarryOnOwed(activeNeed, endedNeed, found, after);
+    const initialOverride = first.decision.overrides.length === 0 ? null : first.decision.overrides.reduce((best, one) => (one.number > best.number ? one : best));
+    const initialPlan = planGoOn({
+      targetRun: run,
+      canResume: last.limit !== null && (last.canResume || !isSame),
+      isAfterAsk: isAfterAskFirst,
+      overridePressId: initialOverride?.changeId ?? null,
+    });
+    for (const step of initialPlan) {
       // T3 Code refuses a continuation when somebody has gone on with the thread, and a message comes after that run as well. So it looks again before each.
       const clearSince = Date.now();
       const look = await this.#look(after, run, server, true);
       if (look === null || look.isBlocked) return look !== null;
-      const isOverride = look.decision.overrides.length > 0;
+      const latest = look.decision.overrides.length === 0 ? null : look.decision.overrides.reduce((best, one) => (one.number > best.number ? one : best));
+      const isAfterAsk = after.isAsked === true || isCarryOnOwed(this.#parts.known?.activeNeedOfThread?.(workspace, thread) ?? null, endedNeed, look.found, after);
       // An override can have arrived between the first look and this one: switch to a message so its hook brings the amount.
-      if (kind === "resume" && isOverride) {
+      if (step.kind === "resume" && (latest !== null || isAfterAsk)) {
         claims.drop(after);
         continue;
       }
-      const latest = isOverride ? look.decision.overrides.reduce((best, one) => (one.number > best.number ? one : best)) : null;
-      const ids = latest !== null ? idsOfOverride(latest.changeId, run) : idsAfter(run, kind);
-      const text = after.isAsked
-        ? (isOverride ? OVERRIDE_AFTER_ASK_CARRY_ON : AFTER_ASK_CARRY_ON)
-        : isOverride
-          ? OVERRIDE_CARRY_ON
-          : kind === "resume"
-            ? RESUME
-            : CARRY_ON;
-      if (isSame || isOverride || after.isAsked || agent !== null) this.#parts.sends(after, clearSince, ids.message, agent);
-      const { refused } = await server.goOn({ thread, ...ids, text, continues: kind === "resume" ? run : null }, this.#atOnce());
+      const chosen = planGoOn({
+        targetRun: run,
+        canResume: step.kind === "resume",
+        isAfterAsk,
+        overridePressId: latest?.changeId ?? null,
+      })[0]!;
+      if (isSame || latest !== null || isAfterAsk || agent !== null) this.#parts.sends(after, clearSince, chosen.ids.message, agent);
+      const { refused } = await server.goOn({ thread, ...chosen.ids, text: chosen.text, continues: chosen.continues }, this.#atOnce());
       if (refused === null) {
         store.moveWait(after, { ...after, state: "sent" });
         return true;
       }
       claims.drop(after);
-      if (kind === "message") this.#parts.log.bad("Turns", `T3 Code does not go on with the thread ${thread}: ${refused}`);
+      if (chosen.kind === "message") this.#parts.log.bad("Turns", `T3 Code does not go on with the thread ${thread}: ${refused}`);
     }
     store.moveWait(after, { ...after, state: "left" });
     return false;
   }
 
-  /** Marks a need question ended synchronously on the thread's wait in TurnStore, then asks the worker to write `ended_at`. */
+  /** Marks a need question ended synchronously on the thread's wait and in TurnStore, then asks the worker to write `ended_at`. */
   #endNeed(after: Wait, number: number): void {
+    this.#parts.store.markEndedNeed?.(after.workspace, after.thread, number);
     const current = this.#parts.store.wait(after.workspace, after.thread);
     if (current !== null && current.run === after.run && (current.endedNeed ?? 0) < number) {
       this.#parts.store.moveWait(current, { ...current, endedNeed: number });
@@ -498,7 +585,7 @@ export class GoingOn {
       const currentWait = store.wait(workspace, thread);
       const currentNeed = known?.activeNeed?.(workspace, thread, targetRun) ?? null;
       const isSameWait = currentWait !== null && currentWait.run === after.run && currentWait.state === after.state;
-      const due = isSameWait && currentNeed?.number === need.number ? dueNeedOf(currentWait, shown(workspace, thread), currentNeed, found) : null;
+      const due = isSameWait && currentNeed?.number === need.number ? dueNeedOf(currentWait, shown(workspace, thread), currentNeed, found, store.endedNeed?.(workspace, thread) ?? 0) : null;
       if (!server.isConnected || due === null || due.targetRun !== targetRun) {
         return { found: found!, last: found?.last!, agent: null, canAsk: false, isDue: false };
       }
@@ -572,9 +659,14 @@ export class GoingOn {
     const agent = server.agentOf(readFound.model.instance);
     const decision = blockers()(workspace, thread, agent, readFound.model.model);
     if (decision.reasons.length > 0) return true;
+    const endedNeed = Math.max(after.endedNeed ?? 0, store.endedNeed?.(workspace, thread) ?? 0);
+    if (!isCarryOnOwed(this.#parts.known?.activeNeedOfThread?.(workspace, thread) ?? null, endedNeed, readFound, after)) {
+      store.moveWait(after, null);
+      return true;
+    }
     const latest = decision.overrides.length === 0 ? null : decision.overrides.reduce((best, one) => (one.number > best.number ? one : best));
-    const ids = latest !== null ? idsOfOverride(latest.changeId, run) : idsAfter(run, "message");
-    if (readFound.runs.some((one) => one.message === ids.message)) {
+    const planned = planGoOn({ targetRun: run, canResume: false, isAfterAsk: true, overridePressId: latest?.changeId ?? null })[0]!;
+    if (readFound.runs.some((one) => one.message === planned.ids.message)) {
       store.moveWait(after, null);
       return true;
     }
@@ -586,20 +678,23 @@ export class GoingOn {
     const clearSince = Date.now();
     const fresh = await server.read(thread, this.#atOnce()).catch(() => null);
     if (fresh === null || fresh.isGone || fresh.present !== null || !fresh.run(run)?.isOver || !server.isConnected || !isCurrent()) return false;
-    if (fresh.runs.some((one) => one.message === ids.message)) {
+    if (!isCarryOnOwed(this.#parts.known?.activeNeedOfThread?.(workspace, thread) ?? null, endedNeed, fresh, after)) {
       store.moveWait(after, null);
       return true;
     }
     const freshDecision = blockers()(workspace, thread, agent, fresh.model.model);
     if (freshDecision.reasons.length > 0) return true;
-    claims.make({ workspace, thread, run: null, after: fresh.last?.id ?? run }, freshDecision);
     const freshOverride = freshDecision.overrides.length === 0 ? null : freshDecision.overrides.reduce((best, one) => (one.number > best.number ? one : best));
-    const sendIds = freshOverride !== null ? idsOfOverride(freshOverride.changeId, run) : idsAfter(run, "message");
-    const text = freshOverride !== null ? OVERRIDE_AFTER_ASK_CARRY_ON : AFTER_ASK_CARRY_ON;
-    this.#parts.sends(after, clearSince, sendIds.message, agent);
-    const { refused } = await server.goOn({ thread, ...sendIds, text, continues: null }, this.#atOnce());
-    if (refused === null) {
+    const chosen = planGoOn({ targetRun: run, canResume: false, isAfterAsk: true, overridePressId: freshOverride?.changeId ?? null })[0]!;
+    if (fresh.runs.some((one) => one.message === chosen.ids.message)) {
       store.moveWait(after, null);
+      return true;
+    }
+    claims.make({ workspace, thread, run: null, after: fresh.last?.id ?? run }, freshDecision);
+    this.#parts.sends(after, clearSince, chosen.ids.message, agent);
+    const { refused } = await server.goOn({ thread, ...chosen.ids, text: chosen.text, continues: chosen.continues }, this.#atOnce());
+    if (refused === null) {
+      store.moveWait(after, { ...after, began: fresh.last?.began ?? after.began, state: "sent" });
       return true;
     }
     claims.drop(after);
@@ -631,8 +726,18 @@ export class GoingOn {
     }
     // End only any stale hold on the target coding agent; the old provider's conversation stays on hold.
     if (!(await holds.endFor(workspace, thread, first.targetAgent))) return false;
-    const kinds = after.state !== "passed" && first.last.limit !== null ? (["resume", "message"] as const) : (["message"] as const);
-    for (const kind of kinds) {
+    const endedNeed = Math.max(after.endedNeed ?? 0, store.endedNeed?.(workspace, thread) ?? 0);
+    const activeNeed = this.#parts.known?.activeNeedOfThread?.(workspace, thread) ?? null;
+    const isAfterAsk = after.isAsked === true || isCarryOnOwed(activeNeed, endedNeed, first.found, after);
+    const moveKind = move.kind === "person" ? ({ kind: "person", changeId: move.changeId! } as const) : ({ kind: "auto" } as const);
+    const plan = planGoOn({
+      targetRun,
+      canResume: after.state !== "passed" && first.last.limit !== null,
+      isAfterAsk,
+      overridePressId: null,
+      move: moveKind,
+    });
+    for (const step of plan) {
       const clearSince = Date.now();
       const look = await this.#lookForMove(after, targetRun, move, server, target, true);
       if (look === null || !look.isDue) return false;
@@ -640,16 +745,14 @@ export class GoingOn {
         this.#endMove(after, move.number);
         return true;
       }
-      const ids = move.kind === "person" ? idsOfMove(move.changeId!, targetRun, kind) : idsOfAutoMove(targetRun, kind);
-      const text = kind === "resume" ? RESUME : CARRY_ON;
-      this.#parts.sends(after, clearSince, ids.message, look.targetAgent);
-      const { refused } = await server.goOn({ thread, ...ids, text, continues: kind === "resume" ? targetRun : null, model: target }, this.#atOnce());
+      this.#parts.sends(after, clearSince, step.ids.message, look.targetAgent);
+      const { refused } = await server.goOn({ thread, ...step.ids, text: step.text, continues: step.continues, model: target }, this.#atOnce());
       if (refused === null) {
         store.moveWait(after, { ...after, run: targetRun, began: look.last.began, state: "sent" });
         return true;
       }
       claims.drop(after);
-      if (kind === "message") {
+      if (step.kind === "message") {
         this.#endMove(after, move.number);
         this.#parts.log.bad("Turns", `T3 Code does not move the thread ${thread}: ${refused}`);
       }
