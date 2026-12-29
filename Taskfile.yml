@@ -59,9 +59,17 @@ tasks:
       - "{{.RUMDL}} fmt ."
       - "{{.RYL}} format ."
 
+  build:
+    desc: Build and pack @wyrd-company/broam-hook
+    deps:
+      - install
+    cmds:
+      - node scripts/build-hook.mjs --pack --verify
+
   check:
     desc: Run everything CI runs, before pushing
     cmds:
       - task: lint
       - task: test
+      - task: build
       - node scripts/check-licenses.mjs

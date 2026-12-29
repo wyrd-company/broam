@@ -1,0 +1,29 @@
+{
+  "name": "@wyrd-company/broam-hook",
+  "version": "0.0.0",
+  "description": "Coding-agent hook and workspace setup command for Broam",
+  "license": "Apache-2.0",
+  "type": "module",
+  "homepage": "https://github.com/wyrd-company/broam#readme",
+  "bugs": "https://github.com/wyrd-company/broam/issues",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/wyrd-company/broam.git",
+    "directory": "packages/broam-hook"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "engines": {
+    "node": ">=26.14.0"
+  },
+  "bin": {
+    "broam-hook": "./dist/cli.mjs"
+  },
+  "files": [
+    "dist/cli.mjs",
+    "dist/hook.mjs",
+    "LICENSE",
+    "README.md"
+  ]
+}
