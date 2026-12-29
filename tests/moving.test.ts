@@ -379,10 +379,12 @@ suite("going on with another provider", () => {
     await broam.isHeld("edge-off", false);
     desk.asksElsewhere.delete("codex");
 
-    // G. Moving back to a still-closed original provider (person picks Claude manually in composer): old hold still refuses and is recognized!
+    // G. Moving back to a still-closed original provider (person picks Claude manually in composer, even if Claude's hook misses): old hold still refuses and #canBeRefused recognizes it because #sent is scoped to Codex!
+    desk.asksElsewhere.set("claude-code", null);
     const backClosed = desk.send("edge-off", { model: { instance: "claudeAgent", model: "claude-opus-5-6" } });
     assert.equal((await desk.over("edge-off", backClosed)).failure?.class, "usage_limit");
     await broam.isHeld("edge-off", true);
+    desk.asksElsewhere.delete("claude-code");
 
     // H. Paused Antigravity wake moved by person dispatches a message (continues: null) with target modelSelection!
     await openAll(broam);
