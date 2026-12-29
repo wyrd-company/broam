@@ -214,7 +214,7 @@ paths:
 
         **Begin within ten minutes.** The usage that is set aside for an admitted start is free again when Broam has not seen a run begin within ten minutes on its own clock. Once released, it does not return: a run that appears later is decided like any other.
 
-        **For a delegate** that an agent starts with T3 Code's own tool, send `delegated` and `for-thread`, and pass the request ID as the tool's `clientRequestId`. The answer has `dispatch` `delegation` and no `command-id` or `message-id`, because T3 Code makes the delegate's. As soon as Broam has seen the delegate begin, a repeated request includes its `thread-id`; a caller that gets a `thread-id` back does not delegate again.
+        **For a delegate** that an agent starts with T3 Code's own tool, send `delegated` and `for-thread`, and pass the request ID as the tool's `clientRequestId`. The answer has `dispatch` `delegation` and no `command-id` or `message-id`, because T3 Code makes the delegate's. As soon as Broam has seen the delegate begin, a repeated request includes its `thread-id`; a caller that gets a `thread-id` back does not delegate again. Broam keeps that `thread-id` for as long as T3 Code still has the child thread or until the workspace is removed.
 
         **For ready work,** which an event `broam.ready.released` announces, send its `launch-id` and `owner`, and its `workflow` when the item is one. **It begins only when it is admitted.** When Broam does not answer, give up, because another workspace may have the same event and nothing else keeps the two from doing the work twice. Broam offers the item again later.
 
@@ -372,7 +372,7 @@ paths:
       tags:
         - Starts
       summary: Give up a start
-      description: The start stops waiting, or gives back what was set aside for it when no run has begun yet. Asking again with the same request ID puts it back, with the same IDs. Once its run has begun, withdrawal is refused and frees nothing, because the room stays held until the interval in which the run ended has been counted.
+      description: The start stops waiting, or gives back what was set aside for it when no run has begun yet. Asking again with the same request ID queues it anew at the end, with the same IDs. Once its run has begun, withdrawal is refused and frees nothing, because the room stays held until the interval in which the run ended has been counted.
       responses:
         '204':
           description: It no longer waits and holds nothing.
