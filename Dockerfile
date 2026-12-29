@@ -23,7 +23,7 @@ LABEL org.opencontainers.image.title="Broam" \
 
 RUN groupadd --gid 10001 broam \
     && useradd --uid 10001 --gid 10001 --home-dir /data --shell /usr/sbin/nologin --no-create-home broam \
-    && mkdir -p /data /etc/broam \
+    && mkdir -p /data /etc/broam /etc/ssl/certs \
     && chown 10001:10001 /data \
     && chmod 0700 /data
 
