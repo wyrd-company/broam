@@ -163,9 +163,9 @@ export function hookEndsOwed(row: Question | null, run: Pick<RunRead, "id" | "me
 }
 
 /**
- * Whether `runs` from T3 Code already show that an `owed` question has been satisfied or superseded: either its
- * carry-on run has begun with evidence, or a person sent a brand-new message since the question began (also while
- * waiting in the queue, unless taken out of the queue before starting). Pre-existing queued messages (`askedAt <= row.began`) never end `owed`.
+ * Whether an `owed` question's debt is over for good (the only condition after which the row becomes `gone`): either
+ * its carry-on run has begun with evidence (or ended after running), or a person's newer message sent after the
+ * question began has begun or was refused. A newer message still waiting in the queue does not end the debt.
  */
 export function isQuestionSatisfied(row: Question, runs: readonly RunRead[]): boolean {
   if (row.state === "gone") return true;
@@ -174,15 +174,27 @@ export function isQuestionSatisfied(row: Question, runs: readonly RunRead[]): bo
   for (const one of runs) {
     if (one.id === row.run) continue;
     if (askedNumberOf(one.message) === row.number && (one.hasBegun || one.isOver)) return true;
-    if (!one.message.startsWith("broam:") && one.createdBy === "user" && one.askedAt > askBegan && (one.hasBegun || !one.isStopped)) return true;
+    if (!one.message.startsWith("broam:") && one.createdBy === "user" && one.askedAt > askBegan && (one.hasBegun || one.limit !== null)) return true;
   }
   return false;
 }
 
-/** Returns the thread's `owed` question if work is still owed (checked against `found` when provided), else `null`. */
+/**
+ * Whether an `owed` carry-on is held back right now because a person's newer message (sent after the question began)
+ * is known to T3 Code and has not been taken out of the queue. Asked each time before sending and never written down.
+ */
+export function isCarryOnHeldBack(row: Question, runs: readonly RunRead[]): boolean {
+  if (row.state !== "owed") return false;
+  const askBegan = row.began ?? 0;
+  return runs.some(
+    (one) => one.id !== row.run && !one.message.startsWith("broam:") && one.createdBy === "user" && one.askedAt > askBegan && (one.hasBegun || !one.isStopped),
+  );
+}
+
+/** Returns the thread's `owed` question if its carry-on should be sent now (debt not over and not held back by a newer person message), else `null`. */
 export function owedQuestionOf(row: Question | null, found?: ThreadRead | null): Question | null {
   if (row === null || row.state !== "owed") return null;
-  if (found !== undefined && found !== null && isQuestionSatisfied(row, found.runs)) return null;
+  if (found !== undefined && found !== null && (isQuestionSatisfied(row, found.runs) || isCarryOnHeldBack(row, found.runs))) return null;
   return row;
 }
 
