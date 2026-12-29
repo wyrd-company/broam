@@ -1159,4 +1159,37 @@ suite("going on with another provider", () => {
       for (const one of pendingGates) one.resolve();
     }
   }));
+
+  test("thread.move and automatic moves name no revision and leave the division revision unchanged", Holding.withCommand(async (broam, desk) => {
+    const { serving: srv } = broam;
+    await onlyOpen(broam, "codex");
+
+    // 1. A person's thread.move names no revision and leaves division.revision unchanged (even if another person raised it meanwhile).
+    desk.open("move-rev-person", "claude-code");
+    const heldRun = desk.send("move-rev-person");
+    assert.equal((await desk.over("move-rev-person", heldRun)).failure?.class, "usage_limit");
+    await broam.isHeld("move-rev-person");
+
+    const beforePersonMove = (await srv.person("overview", {})).division.revision;
+    const personAnswer = await srv.asked("thread.move", {
+      "change-id": randomUUID(),
+      thread: { workspace: srv.box.id, thread: "move-rev-person" },
+      "provider-instance": INSTANCE_OF.codex.instance,
+      model: INSTANCE_OF.codex.model,
+    });
+    assert.ok(personAnswer.result !== undefined, "thread.move succeeds without naming a revision");
+    await until(() => desk.runs("move-rev-person").length === 2 && desk.story("move-rev-person").at(-1) === "completed");
+    assert.equal((await srv.person("overview", {})).division.revision, beforePersonMove, "thread.move must not raise the division revision");
+
+    // 2. An automatic move also leaves division.revision unchanged.
+    desk.open("move-rev-auto", "claude-code");
+    srv.broam.recordStart(srv.box.id, "move-rev-auto", [
+      { instance: INSTANCE_OF["claude-code"].instance, model: INSTANCE_OF["claude-code"].model },
+      { instance: INSTANCE_OF.codex.instance, model: INSTANCE_OF.codex.model },
+    ], ["start-move-rev-auto"]);
+    const autoHeldRun = desk.send("move-rev-auto", { messageId: "start-move-rev-auto" });
+    assert.equal((await desk.over("move-rev-auto", autoHeldRun)).failure?.class, "usage_limit");
+    await until(() => desk.runs("move-rev-auto").length === 2 && desk.story("move-rev-auto").at(-1) === "completed");
+    assert.equal((await srv.person("overview", {})).division.revision, beforePersonMove, "automatic move must not raise the division revision");
+  }));
 });

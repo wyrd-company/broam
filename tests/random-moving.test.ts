@@ -161,7 +161,8 @@ async function play(random: Random, broam: Holding, desk: Desk): Promise<void> {
     "switch workspace.hold": async ({ id }) => {
       if (removedChangeId !== null) return;
       const nextHeld = isMeasuredOnly;
-      const answer = await serving.asked("workspace.hold", { "change-id": randomUUID(), workspace: box.id, held: nextHeld });
+      const { division: { revision } } = await serving.person("overview", {});
+      const answer = await serving.asked("workspace.hold", { "change-id": randomUUID(), revision, workspace: box.id, held: nextHeld });
       if (answer.result === undefined) return;
       isMeasuredOnly = !nextHeld;
       if (isMeasuredOnly) {
@@ -174,7 +175,8 @@ async function play(random: Random, broam: Holding, desk: Desk): Promise<void> {
     "remove workspace": async () => {
       if (removedChangeId !== null) return;
       const remId = randomUUID();
-      const answer = await serving.asked("workspace.remove", { "change-id": remId, workspace: box.id });
+      const { division: { revision } } = await serving.person("overview", {});
+      const answer = await serving.asked("workspace.remove", { "change-id": remId, revision, workspace: box.id });
       if (answer.result === undefined) return;
       removedChangeId = remId;
       retirePendingPresses();
