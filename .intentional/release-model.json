@@ -1,0 +1,60 @@
+{
+  "$schema": "https://intentional.foo/schemas/release-model/1",
+  "paths": {
+    "config": ".intentional/config.yml",
+    "intents": ".intentional/intents",
+    "model": ".intentional/release-model.json"
+  },
+  "release_groups": {
+    "fixed": [],
+    "linked": []
+  },
+  "release_units": {
+    "broam": {
+      "changelog": "CHANGELOG.md",
+      "depends_on": [],
+      "disposition": "managed",
+      "ecosystems": [
+        "npm"
+      ],
+      "path": ".",
+      "projections": [
+        {
+          "adapter": "npm",
+          "file": "package.json",
+          "generic": false,
+          "mode": "committed",
+          "native_identity": "broam",
+          "workspace_file": "package.json"
+        },
+        {
+          "adapter": "npm",
+          "file": "packages/broam-hook/package.json",
+          "generic": false,
+          "mode": "committed",
+          "native_identity": "@wyrd-company/broam-hook",
+          "workspace_file": "packages/broam-hook/package.json"
+        }
+      ],
+      "release_record": "required",
+      "sources": [
+        {
+          "detector": "npm-package",
+          "path": "package.json"
+        },
+        {
+          "detector": "npm-package",
+          "path": "packages/broam-hook/package.json"
+        }
+      ],
+      "tags": {
+        "primary": {
+          "role": "primary",
+          "tag_after": [],
+          "template": "{version}"
+        }
+      }
+    }
+  },
+  "workspace_tags": {}
+}
