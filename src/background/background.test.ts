@@ -21,22 +21,28 @@ suite("the background", () => {
   for (const isApart of [true, false]) {
     test(`says what is wrong as if it were here, ${isApart ? "from a thread of its own" : "in this thread"}`, () =>
       inFolder(async (folder) => {
-        const claim = { workspace: "box", thread: "one", run: "1", after: null, at: 900, endedAt: null, budget: "shop", parts: { "claude/7d": 0.5 }, isRunning: false };
+        const before = new Store(folder);
+        before.join({ workspace: "before", name: "before", address: "http://before", clients: ["agents/before"], token: "t0", session: "{}" }, 800);
+        before.close();
+        const claim = { workspace: "before", thread: "one", run: "1", after: null, at: 900, endedAt: null, budget: "shop", parts: { "claude/7d": 0.5 }, isRunning: false };
         const background = await Background.start(setup(folder), () => 1000, isApart, { held: [], claims: [claim] });
-        assert.deepEqual([background.stands.isLimited, background.stands.pools.size, background.stands.claims], [false, 0, [claim]], "what was set aside before a stop counts from the first pass on");
-        await assert.rejects(background.ask("read"), (error: unknown) => error instanceof XolotlError && error.kind === "silent" && /does not answer/u.test(error.message));
-        // Whoever only reads sees what was written, once the background has said that it is.
-        await background.ask("saveProjects", [{ workspace: "none", id: "p", name: "Shop" }]).catch((error: unknown) => assert.match((error as Error).message, /FOREIGN KEY/u));
-        await background.ask("join", { workspace: "box", name: "box", address: "http://box", clients: ["agents/box"], token: "t", session: "{}" });
-        const thread = { workspace: "box", project: "p", parent: null, group: null, latestRun: "r", latestRunAt: 900 };
-        await background.ask("saveThreads", [{ ...thread, id: "one", title: "One" }]);
-        await background.ask("saveSessions", "box", "one", "r", ["read"]);
-        await background.ask("meet", "box", "two", "shown", { ...thread, id: "two", title: "Two" });
-        const reader = new Store(folder, "read");
-        assert.deepEqual(reader.workspaces().map(({ id }) => id), ["box"]);
-        assert.deepEqual(reader.threadSessions().map(({ session, thread: owner, since }) => [session, owner, since]), [["read", "one", 1000], ["shown", "two", 1000]]);
-        reader.close();
-        await background.stop();
+        try {
+          assert.deepEqual([background.stands.isLimited, background.stands.pools.size, background.stands.claims], [false, 0, [claim]], "what was set aside before a stop counts from the first pass on");
+          await assert.rejects(background.ask("read"), (error: unknown) => error instanceof XolotlError && error.kind === "silent" && /does not answer/u.test(error.message));
+          // Whoever only reads sees what was written, once the background has said that it is.
+          await background.ask("saveProjects", [{ workspace: "none", id: "p", name: "Shop" }]).catch((error: unknown) => assert.match((error as Error).message, /FOREIGN KEY/u));
+          await background.ask("join", { workspace: "box", name: "box", address: "http://box", clients: ["agents/box"], token: "t", session: "{}" });
+          const thread = { workspace: "box", project: "p", parent: null, group: null, latestRun: "r", latestRunAt: 900 };
+          await background.ask("saveThreads", [{ ...thread, id: "one", title: "One" }]);
+          await background.ask("saveSessions", "box", "one", "r", ["read"]);
+          await background.ask("meet", "box", "two", "shown", { ...thread, id: "two", title: "Two" });
+          const reader = new Store(folder, "read");
+          assert.deepEqual(reader.workspaces().map(({ id }) => id), ["before", "box"]);
+          assert.deepEqual(reader.threadSessions().map(({ session, thread: owner, since }) => [session, owner, since]), [["read", "one", 1000], ["shown", "two", 1000]]);
+          reader.close();
+        } finally {
+          await background.stop();
+        }
       }));
   }
 
