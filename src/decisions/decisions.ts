@@ -30,6 +30,8 @@ export interface Asked {
   readonly readyPools?: ReadonlySet<PoolId>;
   /** The thread that it is a turn of (or for a start, the thread whose overrides may cover it). */
   readonly thread?: Pick<Claim, "workspace" | "thread">;
+  /** The specific run being decided, if known. A start reservation is excluded from `openNow` only for its own run, never the whole thread. */
+  readonly run?: string | null;
   /** The thread and those T3 Code recorded as having started it, the thread itself first. */
   readonly ancestors?: readonly string[];
 }
@@ -66,9 +68,20 @@ export const budgetName = ({ budgets }: Standing["division"], budget: BudgetId):
 const usedAll = (who: string, share: number, limit: Limit, more = ""): string => (share === 0 ? `${who} has no share of ${its(limit, "week")}${more}` : `${who} has used its ${tenth(share)} of ${its(limit, "week")}${more}`);
 
 /** What a budget can borrow of a pool at this moment. Only the one whose turn it is can, and what runs have claimed is gone. */
-export function openNow({ id, beganAt, lending, charged, slices }: PoolNow, standing: Pick<Stands, "claims">, budget: BudgetId, own?: Asked["thread"]): number {
+export function openNow(
+  { id, beganAt, lending, charged, slices }: PoolNow,
+  standing: Pick<Stands, "claims">,
+  budget: BudgetId,
+  own?: Asked["thread"],
+  ownRun?: string | null,
+): number {
   if (lending === null || lending.borrower !== budget || !mayBorrow(slices.get(budget)!)) return 0;
-  const others = standing.claims.filter((claim) => isOfPeriod(claim, beganAt) && (claim.endedAt !== null || claim.workspace !== own?.workspace || claim.thread !== own.thread));
+  const isOwn = (claim: Claim): boolean => {
+    if (claim.endedAt !== null || own === undefined || claim.workspace !== own.workspace || claim.thread !== own.thread) return false;
+    if (claim.isReservation === true) return ownRun != null && claim.run === ownRun;
+    return true;
+  };
+  const others = standing.claims.filter((claim) => isOfPeriod(claim, beganAt) && !isOwn(claim));
   return Math.max(0, lending.can - others.reduce((sum, claim) => sum + remainsOf(claim, id, charged), 0));
 }
 
@@ -92,7 +105,7 @@ function blockersOn(
   pool: On,
   standing: Stands,
   budget: BudgetId,
-  { isStart = false, isReserved = false, reservedPools, readyPools, thread, isOverridden = false }: Pick<Asked, "isStart" | "isReserved" | "reservedPools" | "readyPools" | "thread"> & { readonly isOverridden?: boolean } = {},
+  { isStart = false, isReserved = false, reservedPools, readyPools, thread, run, isOverridden = false }: Pick<Asked, "isStart" | "isReserved" | "reservedPools" | "readyPools" | "thread" | "run"> & { readonly isOverridden?: boolean } = {},
 ): Blocker[] {
   const { division } = standing;
   const { id, limit, kind, used, reserve, reserveLeft: left } = pool;
@@ -116,7 +129,7 @@ function blockersOn(
         .reduce((sum, claim) => sum + remainsOf(claim, id, pool.charged), 0)
     : 0;
   const usedUp = isUsedUp({ share: slice.share, ordinary: slice.ordinary + reserved });
-  if (!isOverridden && !isReady && !poolReserved && usedUp && openNow(pool, standing, budget, isStart ? undefined : thread) <= NEARLY) {
+  if (!isOverridden && !isReady && !poolReserved && usedUp && openNow(pool, standing, budget, isStart ? undefined : thread, isStart ? undefined : run) <= NEARLY) {
     const { borrowed, from } = slice.shown;
     add("budget", usedAll(budgetName(division, budget), slice.share, limit, `${epicsOf(division, budget).length === 0 ? "" : " beside its epics"}${slice.share > 0 && borrowed > 0 && from.length > 0 ? ` and ${tenth(borrowed)} borrowed` : ""}`));
   }
@@ -248,7 +261,7 @@ export function roomOn(
     // A returning lender passes `decide` when down to reserve, but moving takes nothing from the reserve.
     if (pool.reserve > 0 && isDownToReserve(pool)) return null;
     const slice = pool.slices.get(budget)!;
-    const budgetLeft = isUsedUp(slice) ? openNow(pool, standing, budget, asked.thread) : Math.max(0, slice.share - slice.ordinary);
+    const budgetLeft = isUsedUp(slice) ? openNow(pool, standing, budget, asked.thread, asked.run) : Math.max(0, slice.share - slice.ordinary);
     const aboveReserve = pool.used === null || pool.reserveLeft === null ? Infinity : Math.max(0, 100 - pool.reserveLeft - pool.used);
     const left = Math.min(budgetLeft, aboveReserve);
     if (left < minLeft - NEARLY) return null;

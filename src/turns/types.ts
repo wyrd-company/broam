@@ -123,6 +123,13 @@ export interface Decided {
   readonly endActed?: boolean;
 }
 
+/** When Broam observed one run of a thread begin and end (Broam's own clock, in seconds). */
+export interface RunSpan {
+  readonly run: string;
+  readonly beganAt: Seconds;
+  readonly endedAt: Seconds | null;
+}
+
 /**
  * What a run that goes on a loan is expected to use, set aside for it when it is admitted. It shrinks by what the run is
  * charged, and ends once the interval in which the run ended is counted, or after ten minutes when none has begun.
@@ -137,6 +144,8 @@ export interface Claim {
   /** The latest run of the thread when it was made. The next one is the claim's. */
   readonly after: string | null;
   readonly at: Seconds;
+  /** When Broam observed a reservation's own run begin (Broam's own clock), or `null` while unbegun. */
+  readonly beganAt?: Seconds | null;
   readonly endedAt: Seconds | null;
   /** The budget (or owner, resolved against the current division) that borrows or reserved. */
   readonly budget: BudgetId;
@@ -144,6 +153,8 @@ export interface Claim {
   readonly parts: Readonly<Record<PoolId, number>>;
   /** True for a start's reservation, which also counts against other starts on its budget's share. */
   readonly isReservation?: boolean;
+  /** Other runs of the same thread recorded in `TurnStore`, used to split interval charges by time for a reservation. */
+  readonly otherRuns?: readonly RunSpan[];
 }
 
 /** Why a thread waits, since when and until when. */

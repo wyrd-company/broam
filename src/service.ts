@@ -27,7 +27,7 @@ import { poolId, type Seconds } from "./pools/types.ts";
 import { NEARLY } from "./budgets/payments.ts";
 import { providerOf } from "./sources/sessions.ts";
 import { Xolotl, XolotlError, type AccountNow } from "./sources/xolotl.ts";
-import { savedProviderOf, startClaimsOf, Starts, waitingStartsOf } from "./starts/starts.ts";
+import { BEGINS_WITHIN, savedProviderOf, startClaimsOf, Starts, WAITING_FOR, waitingStartsOf } from "./starts/starts.ts";
 import type { LaunchLookup } from "./starts/types.ts";
 import { OtherVersionError } from "./store/database.ts";
 import { Store, type LabelPart, type StoredMove } from "./store/store.ts";
@@ -193,7 +193,7 @@ export class Service {
       isRunning: (workspace, thread, run) => this.#turns.isRunActive(workspace, thread, run),
       ...(launch === undefined ? {} : { launch }),
       labelThread: (workspace, thread, parts) => background.ask("label", workspace, thread, parts),
-      recordWorkflow: (workspace, workflow, owner) => background.ask("recordWorkflow", workspace, workflow, owner),
+      recordWorkflow: (workspace, workflow, owner, at) => background.ask("recordWorkflow", workspace, workflow, owner, at),
       onChanged: (change) => {
         if (change === "freed") this.#turns.review();
         this.#scheduleRefresh();
@@ -259,11 +259,11 @@ export class Service {
     const going: Going = {
       held: [
         ...unseen(turnStore.waits()),
-        ...waitingStartsOf(turnStore.waitingStarts(), savedProviderOf(turnStore), () => true, at),
+        ...waitingStartsOf(turnStore.activeWaitingStarts(at - WAITING_FOR), savedProviderOf(turnStore), () => true, at),
       ],
       claims: [
         ...turnStore.claims().map((claim) => ({ ...claim, isRunning: false })),
-        ...startClaimsOf(turnStore.reservedStarts(), 0, at),
+        ...startClaimsOf(turnStore.reservedStarts(0, at - BEGINS_WITHIN), 0, at, () => false, (workspace, thread, from) => turnStore.runSpansOfThread(workspace, thread, from)),
       ],
     };
     const background = await Background.start({ configuration: value, keyFolder: originOf(["xolotl", "key"]).folder }, now, isApart, going).catch((error: unknown) => {
@@ -344,6 +344,7 @@ export class Service {
   /** Works out where the pools stand, then what every budget has of them, and then what that blocks. */
   async #pass(): Promise<Answer<"pass">> {
     const done = await this.#background.ask("pass", this.#front());
+    this.#starts.settle();
     this.#turns.forget(this.#store.keptWorkspaces());
     return done;
   }

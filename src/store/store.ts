@@ -1645,8 +1645,25 @@ export class Store {
     });
   }
 
-  /** Workflows of joined workspaces that named themselves in a start since any standing removal of their workspace. */
-  workflows(): StoredWorkflow[] {
+  /** Workflows of joined workspaces that named themselves in a start since any standing removal of their workspace (and at or after `since`, when given). */
+  workflows(since?: Seconds): StoredWorkflow[] {
+    if (since !== undefined) {
+      return this.#all(
+        `SELECT workflow.workspace, workflow.workflow, workflow.owner, workflow.at, workflow.number
+         FROM workflow
+         JOIN workspace ON workspace.id = workflow.workspace
+         WHERE workspace.removed_at IS NULL
+           AND workflow.at >= ?
+           AND NOT EXISTS (
+             SELECT 1 FROM workspace_removal
+             WHERE workspace_removal.workspace = workflow.workspace
+               AND workspace_removal.number > workflow.number
+               AND workspace_removal.undone_number IS NULL
+           )
+         ORDER BY workflow.workflow, workflow.workspace`,
+        since,
+      ) as unknown as StoredWorkflow[];
+    }
     return this.#all(
       `SELECT workflow.workspace, workflow.workflow, workflow.owner, workflow.at, workflow.number
        FROM workflow
@@ -1660,6 +1677,11 @@ export class Store {
          )
        ORDER BY workflow.workflow, workflow.workspace`,
     ) as unknown as StoredWorkflow[];
+  }
+
+  /** Forgets workflows whose last start is older than `before`. */
+  forgetWorkflows(before: Seconds): void {
+    this.#run("DELETE FROM workflow WHERE at < ?", before);
   }
 }
 

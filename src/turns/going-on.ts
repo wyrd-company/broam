@@ -6,7 +6,7 @@ import type { Seconds } from "../pools/types.ts";
 import { providerOf, sessionDigest } from "../sources/sessions.ts";
 import type { T3Code } from "../sources/t3code.ts";
 import type { Store, StoredMove, StoredNeed } from "../store/store.ts";
-import type { TurnStore } from "../store/turn-store.ts";
+import type { ThreadStartRecord, TurnStore } from "../store/turn-store.ts";
 import type { Claims } from "./claims.ts";
 import type { Holds } from "./holds.ts";
 import { AFTER_ASK_CARRY_ON, ASK_MESSAGE, idsOfNeed, OVERRIDE_AFTER_ASK_CARRY_ON } from "./need.ts";
@@ -64,6 +64,46 @@ export function isAutomationRun(runs: readonly RunRead[], runId: string, startMe
     return false;
   }
   return false;
+}
+
+/**
+ * Resolves the models allowed for a held run from its own originating start — matched by the start's message ID or run
+ * ID along the run's continuation/wake/Broam-message chain, never by a newer unrelated start on the same thread.
+ * Returns `null` when the run was not begun by any recorded start (e.g. a person's turn or an unstarted scheduled task).
+ */
+export function startModelsForRun(
+  runs: readonly RunRead[],
+  runId: string,
+  starts: readonly ThreadStartRecord[],
+): readonly Model[] | null {
+  if (starts.length === 0) return null;
+  const byId = new Map(runs.map((one) => [one.id, one]));
+  const byMessage = new Map<string, ThreadStartRecord>();
+  const byRun = new Map<string, ThreadStartRecord>();
+  for (const one of starts) {
+    if (one.messageId !== null && one.messageId !== "") byMessage.set(one.messageId, one);
+    if (one.runId !== null) byRun.set(one.runId, one);
+  }
+  const visited = new Set<string>();
+  let current = byId.get(runId);
+  while (current !== undefined && !visited.has(current.id)) {
+    visited.add(current.id);
+    const byMsg = byMessage.get(current.message);
+    if (byMsg !== undefined) return byMsg.models;
+    const byOwnRun = byRun.get(current.id);
+    if (byOwnRun !== undefined) return byOwnRun.models;
+    if (current.continues !== null) {
+      current = byId.get(current.continues);
+      continue;
+    }
+    if (current.isWake || current.message.startsWith("broam:")) {
+      const index = runs.findIndex(({ id }) => id === current!.id);
+      current = index > 0 ? runs[index - 1] : undefined;
+      continue;
+    }
+    return null;
+  }
+  return null;
 }
 
 /** The held run named by an automatic move message ID, or `null` for any other message. */
@@ -182,7 +222,7 @@ export type AutoTargetPick = (
 type Server = Pick<T3Code, "isConnected" | "read" | "goOn" | "resumeQueue" | "agentOf" | "instances"> & Partial<Pick<T3Code, "hasCatalog">>;
 
 export interface Parts {
-  readonly store: Pick<TurnStore, "wait" | "waits" | "moveWait" | "startOf"> & Partial<Pick<TurnStore, "keepWait" | "question" | "questions" | "saveQuestion">>;
+  readonly store: Pick<TurnStore, "wait" | "waits" | "moveWait" | "startsOfThread"> & Partial<Pick<TurnStore, "keepWait" | "question" | "questions" | "saveQuestion">>;
   readonly known?: Partial<Pick<Store, "activeMove" | "latestNeed" | "removals">>;
   readonly holds: Pick<Holds, "end" | "endFor">;
   readonly claims: Pick<Claims, "make" | "drop">;
@@ -283,16 +323,18 @@ export class GoingOn {
     });
   }
 
-  #hasMultiProviderStart(workspace: string, thread: string, server: Server): readonly { readonly provider: KnownProvider; readonly instance: string; readonly model: string }[] | null {
-    const start = this.#parts.store.startOf(workspace, thread);
-    if (start === null) return null;
-    const providers = new Set(start.models.flatMap(({ instance }) => {
-      const agent = server.agentOf(instance);
-      return agent === null ? [] : [providerOf(agent)];
-    }));
-    if (providers.size < 2) return null;
-    const available = this.#availableStartModels(server, start.models);
-    return available.length === 0 ? null : available;
+  #multiProviderStarts(workspace: string, thread: string, server: Server): readonly (readonly { readonly provider: KnownProvider; readonly instance: string; readonly model: string }[])[] {
+    const out: { readonly provider: KnownProvider; readonly instance: string; readonly model: string }[][] = [];
+    for (const start of this.#parts.store.startsOfThread(workspace, thread)) {
+      const providers = new Set(start.models.flatMap(({ instance }) => {
+        const agent = server.agentOf(instance);
+        return agent === null ? [] : [providerOf(agent)];
+      }));
+      if (providers.size < 2) continue;
+      const available = this.#availableStartModels(server, start.models);
+      if (available.length > 0) out.push(available);
+    }
+    return out;
   }
 
   /** How `(workspace, thread)` is held right now, through the single `holdOf` function. */
@@ -396,13 +438,13 @@ export class GoingOn {
         continue;
       }
 
-      // 5. Original provider is still blocked: check whether an automated start listed another open provider.
+      // 5. Original provider is still blocked: check whether any start on the thread listed another open provider before reading its runs.
       if (hold.canAuto && autoPick !== undefined) {
         const workKey = `auto-plan ${hold.run}`;
         if (!tried.has(workKey)) {
-          const candidates = this.#hasMultiProviderStart(workspace, id, server);
           const currentProvider = currentAgent === null ? null : providerOf(currentAgent);
-          if (candidates !== null && autoPick(workspace, id, currentProvider, candidates) !== null) {
+          const candidateSets = this.#multiProviderStarts(workspace, id, server);
+          if (candidateSets.some((candidates) => autoPick(workspace, id, currentProvider, candidates) !== null)) {
             return { seen, workKey, action: "auto-plan", hold };
           }
         }
@@ -741,20 +783,30 @@ export class GoingOn {
     if (autoTarget === undefined || recordAutoMove === undefined) return true;
     const server = this.#parts.server(workspace);
     if (server === undefined) return false;
-    const start = store.startOf(workspace, thread);
+    const starts = store.startsOfThread(workspace, thread);
     const check = await this.#look(workspace, thread, run, server);
     if (check === null) return false;
     if (!check.isBlocked) return this.#goOn(workspace, thread, hold);
-    if (start === null || !isAutomationRun(check.found.runs, run, start.messageIds)) {
+    const ownModels = startModelsForRun(check.found.runs, run, starts);
+    if (ownModels === null) {
       // Keep the negative check with the wait so it ends automatically when the wait ends.
+      if (hold.wait !== null) store.moveWait(hold.wait, { ...hold.wait, isPersonRun: true });
+      return true;
+    }
+    const providers = new Set(ownModels.flatMap(({ instance }) => {
+      const agent = server.agentOf(instance);
+      return agent === null ? [] : [providerOf(agent)];
+    }));
+    if (server.hasCatalog !== false && providers.size < 2) {
+      // This held run came from a single-provider start, so it waits rather than borrowing another start's models.
       if (hold.wait !== null) store.moveWait(hold.wait, { ...hold.wait, isPersonRun: true });
       return true;
     }
 
     const currentAgent = server.agentOf(check.found.model.instance);
     const currentProvider = currentAgent === null ? null : providerOf(currentAgent);
-    const candidates = this.#hasMultiProviderStart(workspace, thread, server);
-    const picked = candidates === null ? null : autoTarget()(workspace, thread, currentProvider, candidates);
+    const candidates = this.#availableStartModels(server, ownModels);
+    const picked = candidates.length === 0 ? null : autoTarget()(workspace, thread, currentProvider, candidates);
     if (picked === null) return true;
 
     const fromDecision = blockers()(workspace, thread, currentAgent, check.found.model.model);

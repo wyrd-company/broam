@@ -9,7 +9,7 @@ import { nextReset, Standings } from "../decisions/standing.ts";
 import type { Label, LabelRequest, Owner, PeopleActions, Refusal, SignedCall } from "../interface/http-api.generated.ts";
 import { Labels, type Covers } from "../labels/labels.ts";
 import { Pools, type Measured } from "../pools/pools.ts";
-import type { Seconds } from "../pools/types.ts";
+import { WEEK, type Seconds } from "../pools/types.ts";
 import type { AccountsThere } from "../sources/t3code.ts";
 import { Xolotl, type AccountNow } from "../sources/xolotl.ts";
 import { Store, type Joining, type Project, type StoredMove, type StoredRun, type Thread } from "../store/store.ts";
@@ -93,6 +93,7 @@ export class Tasks {
   pass(front?: Front): Pick<Measured, "accountsLeftOut"> {
     if (front !== undefined) this.#front = this.#filteredFront(front);
     this.#changes.forget();
+    this.#store.forgetWorkflows(this.now - 5 * WEEK);
     this.#pools.pass();
     this.#standings.refresh();
     return { accountsLeftOut: this.#pools.latest.accountsLeftOut };
@@ -198,8 +199,8 @@ export class Tasks {
   }
 
   /** Records a workflow that named itself in a start, updating its owner to the latest start's. */
-  recordWorkflow(workspace: string, workflow: string, owner: Owner): void {
-    this.#store.recordWorkflow(workspace, workflow, owner, this.now);
+  recordWorkflow(workspace: string, workflow: string, owner: Owner, at?: Seconds): void {
+    this.#store.recordWorkflow(workspace, workflow, owner, at ?? this.now);
   }
 
   /** The actions that this version of Broam has. */

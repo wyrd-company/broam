@@ -12,6 +12,7 @@ import type { Going, Standing, Standings } from "../decisions/standing.ts";
 import type { BudgetAdded, BudgetId, BudgetPreviewPayload, BudgetRef, BudgetRemoved, Changed as Made, CoverChange, Effect, GateChange, Label, NeedAskPayload, OverrideGrantPayload, OverrideGranted, OverrideWithdrawPayload, SignedCall, Source, ThreadLabelPayload, ThreadList, ThreadMovePayload } from "../interface/http-api.generated.ts";
 import { effectiveCover, sourceKey, sourceOf, type Covers, type History, type Labels } from "../labels/labels.ts";
 import { kindOf, nameOf } from "../pools/limits.ts";
+import { WEEK } from "../pools/types.ts";
 import { WORKSPACE_HELD, WORKSPACE_REMOVED, type Person, type Store } from "../store/store.ts";
 import { idsOfNeed, medianPercentPerRequest } from "../turns/need.ts";
 import { canPressQuestion, heldRunForView, mayGrantHeldRun } from "../turns/question.ts";
@@ -140,7 +141,7 @@ export function peopleActions({ store, budgets, labels, changes, standings, draw
     overview: (_payload, call, address) => {
       const state = now();
       const threads = store.threads();
-      return overview({ ...state, caller: store.callerKey(by(call)), workspaces: front().workspaces, projects: store.projects(), threads, threadGroups: store.threadGroups(), heldResets: store.heldResets(), xolotlSilentSince: store.state("xolotl-silent-since"), workTypes: store.workTypes(), held: heldThreads(state), overrides: presentOverrides(store.overrides(), state.standing, labels, threads, (limit) => store.paidBack(limit), store.removals()), workflows: store.workflows(), address });
+      return overview({ ...state, caller: store.callerKey(by(call)), workspaces: front().workspaces, projects: store.projects(), threads, threadGroups: store.threadGroups(), heldResets: store.heldResets(), xolotlSilentSince: store.state("xolotl-silent-since"), workTypes: store.workTypes(), held: heldThreads(state), overrides: presentOverrides(store.overrides(), state.standing, labels, threads, (limit) => store.paidBack(limit), store.removals()), workflows: store.workflows(state.now - 5 * WEEK), address });
     },
     thread: ({ thread }, call) => {
       const found = threadView(checkContext(call), thread);

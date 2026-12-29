@@ -826,11 +826,11 @@ suite("automated work asks before it starts (/v1/starts)", () => {
     const lyingResRun = desk.send(lyingResChild, { createdBy: "agent" });
     assert.equal((await desk.over(lyingResChild, lyingResRun)).failure?.class, "usage_limit", "delegate whose real parent mismatches for-thread gets no reservation");
 
-    // 6. Delegate started with multi-provider models auto-moves to Codex if later held on Claude after override withdrawal!
+    // 6. Delegate started with multi-provider models auto-moves to Codex if a wake continuing its run is held on Claude after override withdrawal!
     await srv.change("override.withdraw", { override: (await srv.person("overview", {})).overrides[0]!.id });
     await broam.shareOn("codex/7d", 10);
-    const heldChildRun = desk.send(childId, { createdBy: "agent" });
-    assert.equal((await desk.over(childId, heldChildRun)).failure?.class, "usage_limit");
+    const heldChildWake = await desk.wake(childId);
+    assert.equal((await desk.over(childId, heldChildWake)).failure?.class, "usage_limit");
     await until(() => desk.model(childId).instance === "codex" && desk.runs(childId).at(-1)?.status === "completed");
     assert.equal(desk.runs(childId).at(-1)?.status, "completed");
     assert.deepEqual(srv.said, []);

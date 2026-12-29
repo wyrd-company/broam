@@ -1,4 +1,4 @@
-import { randomBytes } from "node:crypto";
+import { createHash } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
 
 import { budgetFor } from "../budgets/division.ts";
@@ -26,26 +26,47 @@ import type {
 import { ancestorsFrom } from "../labels/labels.ts";
 import type { Log } from "../log.ts";
 import { providerName, type Corrections } from "../pools/limits.ts";
-import { MINUTE, type Seconds } from "../pools/types.ts";
+import { intervalAt, MINUTE, WEEK, type Seconds } from "../pools/types.ts";
 import { DRIVERS, providerOf } from "../sources/sessions.ts";
 import type { Place, Store, Thread } from "../store/store.ts";
 import type { TurnStore } from "../store/turn-store.ts";
-import type { Model, Run, RunRead, ThreadRead, ThreadSeen } from "../turns/types.ts";
+import type { Model, Run, RunRead, RunSpan, ThreadRead, ThreadSeen } from "../turns/types.ts";
 import type { Launch, LaunchLookup, StartRefusal, StoredStart } from "./types.ts";
 
 /** How long a waiting start stays active after its caller last asked. Asking again puts it back. */
 export const WAITING_FOR = 10 * MINUTE;
 /** How long an admitted start's reservation stays live when no run has begun. */
 export const BEGINS_WITHIN = 10 * MINUTE;
+/** How long workflow names from starts stay listed as ready-work candidates. */
+export const WORKFLOW_KEPT = 5 * WEEK;
 /** How long T3 Code can take when inspecting a thread for an unbegun start's run. */
 const PATIENCE = 30_000;
 
 const DELEGATED_PREFIX = "thread:delegated-task:";
 const listed = (names: readonly string[]): string => new Intl.ListFormat("en-GB", { type: "conjunction" }).format(names);
 
-/** Whether an admitted start's reservation expired before its run began (never resurrected by a late run). */
-const isExpiredBeforeBegin = (start: Pick<StoredStart, "admittedAt" | "runId">, beganAt: Seconds, now: Seconds): boolean =>
-  start.runId === null && start.admittedAt !== null && Math.min(now, beganAt) >= start.admittedAt + BEGINS_WITHIN;
+/**
+ * Whether an admitted start's reservation has already expired or been released before its run began, judged strictly
+ * on Broam's own clock and recorded state (never a T3 Code server's clock). Once released, it never comes back.
+ */
+const isExpiredBeforeBegin = (start: Pick<StoredStart, "admittedAt" | "runId" | "reserved">, now: Seconds): boolean =>
+  start.runId === null && (Object.keys(start.reserved).length === 0 || (start.admittedAt !== null && now >= start.admittedAt + BEGINS_WITHIN));
+
+/**
+ * Derives a start's ID deterministically from `(workspace, requestId)` via SHA-256 over length-prefixed UTF-8 parts,
+ * cut to 16 bytes in hexadecimal. Nothing random is in it, so a repeat after any time, cleanup, or an empty store
+ * produces the exact same start ID and T3 Code IDs.
+ */
+export function startIdOf(workspace: string, requestId: string): StartId {
+  const hash = createHash("sha256");
+  for (const part of ["broam-start", workspace, requestId]) {
+    const bytes = Buffer.from(part, "utf8");
+    const length = Buffer.alloc(8);
+    length.writeBigUInt64BE(BigInt(bytes.length));
+    hash.update(length).update(bytes);
+  }
+  return `start-${hash.digest("hex").slice(0, 32)}`;
+}
 
 /** Derives T3 Code thread, command, and message IDs deterministically from a start's ID. */
 export function idsOfStart(id: StartId, requestedThread: string | null): { readonly threadId: string; readonly commandId: string; readonly messageId: string } {
@@ -115,24 +136,30 @@ export function startClaimsOf(
   through: Seconds,
   now: Seconds,
   isRunning: (start: StoredStart) => boolean = () => false,
+  otherRunsOf?: (workspace: string, thread: string, from?: Seconds) => readonly RunSpan[],
 ): GoingClaim[] {
-  const all: GoingClaim[] = starts.flatMap((start): GoingClaim[] =>
-    start.status !== "admitted" || start.admittedAt === null || Object.keys(start.reserved).length === 0
-      ? []
-      : [{
-          id: start.id,
-          workspace: start.workspace,
-          thread: start.threadId ?? "",
-          run: start.runId,
-          after: null,
-          at: start.admittedAt,
-          endedAt: start.runEndedAt,
-          budget: start.owner,
-          parts: start.reserved,
-          isReservation: true,
-          isRunning: isRunning(start),
-        }],
-  );
+  const all: GoingClaim[] = starts.flatMap((start): GoingClaim[] => {
+    if (start.status !== "admitted" || start.admittedAt === null || Object.keys(start.reserved).length === 0) return [];
+    const otherRuns =
+      start.threadId !== null && start.runId !== null && start.runBeganAt !== null && otherRunsOf !== undefined
+        ? otherRunsOf(start.workspace, start.threadId, intervalAt(start.runBeganAt))
+        : undefined;
+    return [{
+      id: start.id,
+      workspace: start.workspace,
+      thread: start.threadId ?? "",
+      run: start.runId,
+      after: null,
+      at: start.admittedAt,
+      beganAt: start.runBeganAt,
+      endedAt: start.runEndedAt,
+      budget: start.owner,
+      parts: start.reserved,
+      isReservation: true,
+      ...(otherRuns === undefined || otherRuns.length === 0 ? {} : { otherRuns }),
+      isRunning: isRunning(start),
+    }];
+  });
   return liveClaims(all, through, now);
 }
 
@@ -165,7 +192,7 @@ export interface Parts {
   /** Records a start's owner and work type on its thread in `broam.db` off the hook path. */
   readonly labelThread: (workspace: string, thread: string, parts: { readonly owner: Owner; readonly "work-type": WorkType }) => Promise<unknown>;
   /** Records a workflow name with the workspace and owner of its last start in `broam.db`. */
-  readonly recordWorkflow: (workspace: string, workflow: string, owner: Owner) => Promise<unknown>;
+  readonly recordWorkflow: (workspace: string, workflow: string, owner: Owner, at?: Seconds) => Promise<unknown>;
   /** Notifies the rest of Broam when waiting starts or reservations change (`"freed"` also wakes held threads). */
   readonly onChanged?: (change: "refresh" | "freed") => void;
   readonly log: Log;
@@ -211,42 +238,52 @@ export class Starts {
 
   /** Active waiting starts for `going.held`. */
   waitingHeld(): Held[] {
+    const now = this.#parts.now();
     return waitingStartsOf(
-      this.#parts.store.waitingStarts(),
+      this.#parts.store.activeWaitingStarts(now - WAITING_FOR),
       (workspace, instance) => this.#providerOf(workspace, instance),
       (workspace) => this.#parts.isHeld(workspace),
-      this.#parts.now(),
+      now,
     );
   }
 
   /** Live reservations of admitted starts for `going.claims` and `standing.claims`. */
   claims(): GoingClaim[] {
+    const through = this.#parts.through();
+    const now = this.#parts.now();
     return startClaimsOf(
-      this.#parts.store.reservedStarts(),
-      this.#parts.through(),
-      this.#parts.now(),
+      this.#parts.store.reservedStarts(through, now - BEGINS_WITHIN),
+      through,
+      now,
       (start) => start.runId !== null && start.threadId !== null && this.#parts.server(start.workspace)?.isConnected === true && this.#parts.isRunning(start.workspace, start.threadId, start.runId),
+      (workspace, thread, from) => this.#parts.store.runSpansOfThread(workspace, thread, from),
     );
   }
 
-  /** Retries any background thread labeling or workflow recording interrupted by a restart. */
+  /** Durably clears reservations that have expired, been counted past their ending interval, or crossed a weekly reset. */
+  settle(): number {
+    return this.#parts.store.transaction(() => this.#settleReservationsInTx(this.#parts.now()));
+  }
+
+  /** Retries any background thread labeling or workflow recording interrupted by a restart (within the 5-week workflow retention window). */
   syncPending(): void {
     const joined = new Set(this.#parts.known.workspaces().map(({ id }) => id));
+    const cutoff = this.#parts.now() - WORKFLOW_KEPT;
     for (const start of this.#parts.store.unlabelledBegunStarts()) {
       if (joined.has(start.workspace) && start.threadId !== null && this.#needsPendingLabel(start, start.threadId, start.runBeganAt ?? start.createdAt)) {
         this.#label(start, start.threadId);
       }
     }
-    const existing = new Map(this.#parts.known.workflows().map((one) => [`${one.workspace}\n${one.workflow}`, one]));
+    const existing = new Map(this.#parts.known.workflows(cutoff).map((one) => [`${one.workspace}\n${one.workflow}`, one]));
     const latest = new Map<string, StoredStart>();
-    for (const start of this.#parts.store.workflowStarts()) {
+    for (const start of this.#parts.store.workflowStarts(cutoff)) {
       if (!joined.has(start.workspace) || start.workflow === null) continue;
       latest.set(`${start.workspace}\n${start.workflow}`, start);
     }
     for (const [key, start] of latest) {
       const saved = existing.get(key);
       if (saved === undefined || start.createdAt > saved.at || (start.createdAt === saved.at && start.owner !== saved.owner)) {
-        this.#track(this.#parts.recordWorkflow(start.workspace, start.workflow!, start.owner), "A workflow is not recorded");
+        this.#track(this.#parts.recordWorkflow(start.workspace, start.workflow!, start.owner, start.createdAt), "A workflow is not recorded");
       }
     }
   }
@@ -258,19 +295,75 @@ export class Starts {
     this.review();
   }
 
-  /** Handles `POST /v1/starts`: idempotent by `(workspace, request-id)`, atomic admission and reservation. */
+  #settleReservationsInTx(now: Seconds): number {
+    const standing = this.#parts.standing();
+    const poolBeganAt = new Map<PoolId, Seconds | null>();
+    for (const pool of standing.pools.values()) {
+      if (pool.kind === "weekly") poolBeganAt.set(pool.id, pool.beganAt);
+    }
+    return this.#parts.store.settleReservations(this.#parts.through(), now - BEGINS_WITHIN, poolBeganAt, now - WEEK);
+  }
+
+  /**
+   * Single FIFO admission pass shared by `review()`, `read()`, and `request()` inside the `TurnStore` transaction,
+   * so polls and repeated or new requests never jump ahead of an older active waiting start.
+   */
+  #admitQueueInTx(
+    now: Seconds,
+    joined: ReadonlySet<string>,
+    knownLaunches?: ReadonlyMap<string, Launch>,
+  ): { readonly admitted: readonly StartId[]; readonly settledAny: boolean } {
+    const settledAny = this.#settleReservationsInTx(now) > 0;
+    const admitted: StartId[] = [];
+    for (const start of this.#parts.store.activeWaitingStarts(now - WAITING_FOR)) {
+      if (!joined.has(start.workspace)) continue;
+      const launch = start.launchId === null ? null : (knownLaunches?.get(start.launchId) ?? null);
+      const evaluated = this.#evaluate(start, launch, now);
+      if (evaluated.admitted) {
+        this.#admitInTx(start, evaluated, now);
+        admitted.push(start.id);
+      }
+    }
+    return { admitted, settledAny };
+  }
+
+  /** Handles `POST /v1/starts`: idempotent by `(workspace, request-id)`, atomic FIFO admission and reservation. */
   async request(workspace: string, request: StartRequest): Promise<StartAnswer | StartRefusal> {
     if (request.delegated === true && request.thread !== undefined) {
       return { status: 400, error: { code: "invalid-request", message: "A delegated start creates a new thread and cannot name an existing thread." } };
     }
     const { store } = this.#parts;
     const supersededIds: StartId[] = [];
-    let shouldRecordWorkflow = false;
+    let admittedIds: readonly StartId[] = [];
+    let workflowRecord: { readonly workflow: string; readonly owner: Owner; readonly at: Seconds } | null = null;
     let notify: "refresh" | "freed" | null = null;
-    let wakeId: StartId | null = null;
 
     const outcome = store.transaction((): StartAnswer | StartRefusal => {
       const now = this.#parts.now();
+      const joined = new Set(this.#parts.known.workspaces().map(({ id }) => id));
+      joined.add(workspace);
+      const knownLaunches = new Map<string, Launch>();
+
+      const settleAndAnswer = (target: StoredStart, launch: Launch | null, changedWaiting: boolean): StartAnswer => {
+        if (launch !== null && target.launchId !== null) knownLaunches.set(target.launchId, launch);
+        const queue = this.#admitQueueInTx(now, joined, knownLaunches);
+        admittedIds = queue.admitted;
+        const current = store.start(target.id)!;
+        if (current.status === "admitted") {
+          notify = supersededIds.length > 0 ? "freed" : queue.admitted.length > 0 || queue.settledAny || Object.keys(current.reserved).length > 0 ? "refresh" : null;
+          return admittedAnswerOf(current);
+        }
+        const evaluated = this.#evaluate(current, launch, now);
+        if (evaluated.admitted) {
+          const admitted = this.#admitInTx(current, evaluated, now);
+          admittedIds = [...admittedIds, admitted.id];
+          notify = supersededIds.length > 0 ? "freed" : "refresh";
+          return admittedAnswerOf(admitted);
+        }
+        notify = supersededIds.length > 0 ? "freed" : changedWaiting || queue.admitted.length > 0 || queue.settledAny ? "refresh" : null;
+        return waitingAnswerOf(current, evaluated.reasons, evaluated.reopens);
+      };
+
       const existing = store.startByRequest(workspace, request["request-id"]);
       if (existing !== null) {
         if (existing.status === "superseded") {
@@ -278,11 +371,6 @@ export class Starts {
         }
         if (existing.status === "admitted") return admittedAnswerOf(existing);
         if (existing.status === "withdrawn") {
-          if (existing.runId !== null) {
-            const restored: StoredStart = { ...existing, status: "admitted", withdrawnAt: null, lastAskedAt: now };
-            store.putStart(restored);
-            return admittedAnswerOf(restored);
-          }
           let launch: Launch | null = null;
           if (existing.launchId !== null) {
             const checked = this.#checkLaunch(workspace, existing.owner, existing.workflow, existing.models, existing.launchId, existing.id);
@@ -296,6 +384,7 @@ export class Starts {
           const revived: StoredStart = {
             ...existing,
             status: "waiting",
+            createdAt: now,
             lastAskedAt: now,
             admittedAt: null,
             chosen: null,
@@ -305,29 +394,14 @@ export class Starts {
             reserved: {},
             withdrawnAt: null,
           };
-          const evaluated = this.#evaluate(revived, launch, now);
-          if (evaluated.admitted) {
-            const admitted = this.#admitInTx(revived, evaluated, now);
-            notify = supersededIds.length > 0 ? "freed" : Object.keys(admitted.reserved).length > 0 ? "refresh" : null;
-            return admittedAnswerOf(admitted);
-          }
           store.putStart(revived);
-          notify = supersededIds.length > 0 ? "freed" : "refresh";
-          return waitingAnswerOf(revived, evaluated.reasons, evaluated.reopens);
+          return settleAndAnswer(revived, launch, true);
         }
-        // Existing waiting start: refresh lastAskedAt and re-check admission right now.
+        // Existing waiting start: refresh lastAskedAt and run the shared FIFO admission pass.
         const wasInactive = now >= existing.lastAskedAt + WAITING_FOR;
-        const refreshed: StoredStart = { ...existing, lastAskedAt: now };
-        const evaluated = this.#evaluate(refreshed, null, now);
-        if (evaluated.admitted) {
-          const admitted = this.#admitInTx(refreshed, evaluated, now);
-          wakeId = admitted.id;
-          notify = "refresh";
-          return admittedAnswerOf(admitted);
-        }
-        store.putStart(refreshed);
-        if (wasInactive) notify = "refresh";
-        return waitingAnswerOf(refreshed, evaluated.reasons, evaluated.reopens);
+        const refreshed: StoredStart = { ...existing, lastAskedAt: Math.max(existing.lastAskedAt, now) };
+        store.touchStartAsked(existing.id, refreshed.lastAskedAt);
+        return settleAndAnswer(refreshed, null, wasInactive);
       }
 
       const models: Model[] = request.models.map((one) => ({ instance: one["provider-instance"], model: one.model }));
@@ -352,7 +426,7 @@ export class Starts {
         }
       }
 
-      const id: StartId = `start-${randomBytes(8).toString("hex")}`;
+      const id = startIdOf(workspace, request["request-id"]);
       const created: StoredStart = {
         id,
         workspace,
@@ -380,23 +454,17 @@ export class Starts {
         labelledAt: null,
         withdrawnAt: null,
       };
-      shouldRecordWorkflow = created.workflow !== null;
-      const evaluated = this.#evaluate(created, launch, now);
-      if (evaluated.admitted) {
-        const admitted = this.#admitInTx(created, evaluated, now);
-        notify = supersededIds.length > 0 ? "freed" : Object.keys(admitted.reserved).length > 0 ? "refresh" : null;
-        return admittedAnswerOf(admitted);
-      }
+      if (created.workflow !== null) workflowRecord = { workflow: created.workflow, owner: created.owner, at: now };
       store.putStart(created);
-      notify = supersededIds.length > 0 ? "freed" : "refresh";
-      return waitingAnswerOf(created, evaluated.reasons, evaluated.reopens);
+      return settleAndAnswer(created, launch, true);
     });
 
     for (const oldId of supersededIds) this.#wake(oldId);
-    if (wakeId !== null) this.#wake(wakeId);
+    for (const id of admittedIds) this.#wake(id);
     // Record workflow history asynchronously off the decision path; syncPending recovers any crash before commit.
-    if (shouldRecordWorkflow && !("error" in outcome)) {
-      this.#track(this.#parts.recordWorkflow(workspace, request.workflow!, request.owner), "A workflow is not recorded");
+    if (workflowRecord !== null && !("error" in outcome)) {
+      const { workflow, owner, at } = workflowRecord;
+      this.#track(this.#parts.recordWorkflow(workspace, workflow, owner, at), "A workflow is not recorded");
     }
     if (notify !== null) this.#parts.onChanged?.(notify);
     return outcome;
@@ -407,11 +475,13 @@ export class Starts {
     const deadline = Date.now() + waitSeconds * 1000;
     let notifiedRevive = false;
     for (;;) {
-      let wakeAdmitted = false;
+      let admittedIds: readonly StartId[] = [];
+      let settledAny = false;
       let shouldRevive = false;
       const snapshot = this.#parts.store.transaction((): StartAnswer | StartRefusal | { readonly waiting: WaitingStart } => {
         const now = this.#parts.now();
-        if (!this.#parts.known.workspaces().some((one) => one.id === workspace)) {
+        const joined = new Set(this.#parts.known.workspaces().map(({ id: ws }) => ws));
+        if (!joined.has(workspace)) {
           return { status: 401, error: { code: "unknown-token", message: "No workspace has this token. Run broam-hook setup again." } };
         }
         const current = this.#parts.store.startOfWorkspace(workspace, id);
@@ -420,23 +490,31 @@ export class Starts {
         }
         if (current.status === "admitted") return admittedAnswerOf(current);
         const wasInactive = now >= current.lastAskedAt + WAITING_FOR;
-        const touched: StoredStart = { ...current, lastAskedAt: Math.max(current.lastAskedAt, now) };
-        const evaluated = this.#evaluate(touched, null, now);
+        const lastAskedAt = Math.max(current.lastAskedAt, now);
+        this.#parts.store.touchStartAsked(id, lastAskedAt);
+        if (wasInactive) shouldRevive = true;
+
+        const queue = this.#admitQueueInTx(now, joined);
+        admittedIds = queue.admitted;
+        settledAny = queue.settledAny;
+
+        const after = this.#parts.store.startOfWorkspace(workspace, id)!;
+        if (after.status === "admitted") return admittedAnswerOf(after);
+        const evaluated = this.#evaluate(after, null, now);
         if (evaluated.admitted) {
-          const admitted = this.#admitInTx(touched, evaluated, now);
-          wakeAdmitted = true;
+          const admitted = this.#admitInTx(after, evaluated, now);
+          admittedIds = [...admittedIds, admitted.id];
           return admittedAnswerOf(admitted);
         }
-        this.#parts.store.touchStartAsked(id, touched.lastAskedAt);
-        if (wasInactive) shouldRevive = true;
-        return { waiting: waitingAnswerOf(touched, evaluated.reasons, evaluated.reopens) };
+        return { waiting: waitingAnswerOf(after, evaluated.reasons, evaluated.reopens) };
       });
 
-      if (wakeAdmitted) {
-        this.#wake(id);
+      for (const admittedId of admittedIds) this.#wake(admittedId);
+      if (admittedIds.length > 0) {
         this.#parts.onChanged?.("refresh");
-      }
-      if (shouldRevive && !notifiedRevive) {
+      } else if (settledAny) {
+        this.#parts.onChanged?.("freed");
+      } else if (shouldRevive && !notifiedRevive) {
         notifiedRevive = true;
         this.#parts.onChanged?.("refresh");
       }
@@ -450,7 +528,10 @@ export class Starts {
     }
   }
 
-  /** Handles `DELETE /v1/starts/{start}`: stops waiting or releases its reservation immediately. */
+  /**
+   * Handles `DELETE /v1/starts/{start}`: stops waiting or releases an unbegun admission immediately.
+   * Once the start's run has begun, withdrawal is refused with `409 start-begun` and frees nothing.
+   */
   withdraw(workspace: string, id: StartId): StartRefusal | null {
     const { store } = this.#parts;
     let freed = false;
@@ -458,6 +539,18 @@ export class Starts {
       const current = store.startOfWorkspace(workspace, id);
       if (current === null || current.status === "withdrawn" || current.status === "superseded") {
         return { status: 404, error: { code: "unknown-start", message: "This workspace has no such start. Ask for it again with POST /v1/starts." } };
+      }
+      if (current.runId !== null) {
+        return {
+          status: 409,
+          error: {
+            code: "start-begun",
+            message:
+              current.threadId === null
+                ? "This start's run has already begun, so withdrawing it frees nothing."
+                : `This start's run has already begun in thread ${current.threadId}, so withdrawing it frees nothing.`,
+          },
+        };
       }
       const now = this.#parts.now();
       freed = current.status === "waiting" || Object.keys(current.reserved).length > 0;
@@ -477,19 +570,10 @@ export class Starts {
   review(): void {
     const now = this.#parts.now();
     const joined = new Set(this.#parts.known.workspaces().map(({ id }) => id));
-    const admitted: StartId[] = [];
-    this.#parts.store.transaction(() => {
-      for (const start of this.#parts.store.waitingStarts()) {
-        if (now >= start.lastAskedAt + WAITING_FOR || !joined.has(start.workspace)) continue;
-        const evaluated = this.#evaluate(start, null, now);
-        if (evaluated.admitted) {
-          this.#admitInTx(start, evaluated, now);
-          admitted.push(start.id);
-        }
-      }
-    });
+    const { admitted, settledAny } = this.#parts.store.transaction(() => this.#admitQueueInTx(now, joined));
     for (const id of admitted) this.#wake(id);
     if (admitted.length > 0) this.#parts.onChanged?.("refresh");
+    else if (settledAny) this.#parts.onChanged?.("freed");
   }
 
   /** Ends waiting starts and reservations of a removed workspace, waking any long-pollers and freeing room. */
@@ -523,66 +607,74 @@ export class Starts {
     const reservedPools = matched.status === "admitted" ? this.#liveReservedPools(matched) : undefined;
     const needsLabel = this.#needsPendingLabel(matched, thread, matched.runBeganAt ?? matched.createdAt);
     return {
+      run,
       ...(reservedPools === undefined ? {} : { reservedPools }),
       ...(needsLabel ? { label: { owner: matched.owner, workType: matched.workType } } : {}),
     };
   }
 
   /**
-   * Matches a run synchronously on the hook path (`Turns.#decide`): records run evidence in `TurnStore`, starts
-   * background thread labeling if needed, and returns live reserved pools plus any pending start label.
+   * Matches a run synchronously on the hook path (`Turns.#decide`): records run evidence in `TurnStore` strictly on
+   * Broam's own clock, starts background thread labeling if needed, and returns live reserved pools plus any pending
+   * start label.
    */
   matchRun(workspace: string, thread: Pick<Thread, "id" | "parent">, run: Pick<RunRead, "id" | "began" | "message">): TurnStartContext | null {
     const { store } = this.#parts;
-    let matched: StoredStart | null = null;
-    const byMsg = store.startByMessage(workspace, run.message);
-    if (
-      byMsg !== null &&
-      !byMsg.delegated &&
-      byMsg.owner !== "" &&
-      byMsg.threadId === thread.id &&
-      (byMsg.status === "admitted" || (byMsg.status === "withdrawn" && byMsg.runId === run.id)) &&
-      (byMsg.runId === null || byMsg.runId === run.id)
-    ) {
-      matched = byMsg;
-    } else if (thread.parent !== null) {
-      const reqId = delegatedRequestIdOf(thread.id);
-      if (reqId !== null) {
-        const byDel = store.startByRequest(workspace, reqId);
-        if (
-          byDel !== null &&
-          byDel.delegated &&
-          byDel.forThread === thread.parent &&
-          (byDel.status === "admitted" || (byDel.status === "withdrawn" && byDel.runId === run.id)) &&
-          (byDel.threadId === null || byDel.threadId === thread.id) &&
-          (byDel.runId === null || byDel.runId === run.id)
-        ) {
-          matched = byDel;
+    let labelStart: StoredStart | null = null;
+    let result: TurnStartContext | null = null;
+    store.transaction(() => {
+      const now = this.#parts.now();
+      store.recordRunBegan(workspace, thread.id, run.id, now);
+      let matched: StoredStart | null = null;
+      const byMsg = store.startByMessage(workspace, run.message);
+      if (
+        byMsg !== null &&
+        !byMsg.delegated &&
+        byMsg.owner !== "" &&
+        byMsg.threadId === thread.id &&
+        byMsg.status === "admitted" &&
+        (byMsg.runId === null || byMsg.runId === run.id)
+      ) {
+        matched = byMsg;
+      } else if (thread.parent !== null) {
+        const reqId = delegatedRequestIdOf(thread.id);
+        if (reqId !== null) {
+          const byDel = store.startByRequest(workspace, reqId);
+          if (
+            byDel !== null &&
+            byDel.delegated &&
+            byDel.forThread === thread.parent &&
+            byDel.status === "admitted" &&
+            (byDel.threadId === null || byDel.threadId === thread.id) &&
+            (byDel.runId === null || byDel.runId === run.id)
+          ) {
+            matched = byDel;
+          }
         }
       }
-    }
-    if (matched === null) return null;
+      if (matched === null) return;
 
-    const now = this.#parts.now();
-    const beganAt = Math.min(now, Math.max(matched.admittedAt ?? 0, Math.floor(run.began / 1000)));
-    const expiredBeforeBegin = isExpiredBeforeBegin(matched, beganAt, now);
-    const hasLiveReservation =
-      matched.status === "admitted" &&
-      !expiredBeforeBegin &&
-      matched.runEndedAt === null &&
-      Object.keys(matched.reserved).length > 0;
-    const reservedPools = hasLiveReservation ? this.#liveReservedPools(matched) : undefined;
-    if (matched.runId === null) {
-      store.markStartBegun(matched.id, thread.id, run.id, beganAt, run.message, expiredBeforeBegin);
-    } else if (matched.messageId === null && run.message !== "") {
-      store.setStartMessageId(matched.id, run.message);
-    }
-    const needsLabel = this.#needsPendingLabel(matched, thread.id, matched.runBeganAt ?? beganAt);
-    if (needsLabel) this.#label(matched, thread.id);
-    return {
-      ...(reservedPools === undefined ? {} : { reservedPools }),
-      ...(needsLabel ? { label: { owner: matched.owner, workType: matched.workType } } : {}),
-    };
+      const expiredBeforeBegin = isExpiredBeforeBegin(matched, now);
+      const hasLiveReservation =
+        !expiredBeforeBegin &&
+        matched.runEndedAt === null &&
+        Object.keys(matched.reserved).length > 0;
+      const reservedPools = hasLiveReservation ? this.#liveReservedPools(matched) : undefined;
+      if (matched.runId === null) {
+        store.markStartBegun(matched.id, thread.id, run.id, now, run.message, expiredBeforeBegin);
+      } else if (matched.messageId === null && run.message !== "") {
+        store.setStartMessageId(matched.id, run.message);
+      }
+      const needsLabel = this.#needsPendingLabel(matched, thread.id, matched.runBeganAt ?? now);
+      if (needsLabel) labelStart = matched;
+      result = {
+        run: run.id,
+        ...(reservedPools === undefined ? {} : { reservedPools }),
+        ...(needsLabel ? { label: { owner: matched.owner, workType: matched.workType } } : {}),
+      };
+    });
+    if (labelStart !== null) this.#label(labelStart, thread.id);
+    return result;
   }
 
   /** Weekly pools on which an admitted start's reservation still belongs to the present period (never across a reset). */
@@ -612,48 +704,62 @@ export class Starts {
     return true;
   }
 
-  /** Tracks start runs from T3 Code's shell updates: observes runs that began without a hook and records when runs end. */
+  /** Tracks start runs from T3 Code's shell updates: observes runs that began without a hook and records when runs end, strictly on Broam's own clock. */
   heard(workspace: string, seen: readonly ThreadSeen[], isWhole = false, gone: readonly string[] = []): void {
     const { store } = this.#parts;
-    const now = this.#parts.now();
-    const endRuns = (threadId: string, active: string | null, latest: Run | null, isGone: boolean): void => {
-      for (const start of store.unendedStartsForThread(workspace, threadId)) {
-        const isOver = isGone || (active !== start.runId && (latest === null || latest.id !== start.runId || latest.isOver));
-        if (!isOver) continue;
-        const endedAt = Math.min(now, latest?.id === start.runId ? Math.ceil((latest.endedAt ?? Infinity) / 1000) : Infinity);
-        store.markStartRunEnded(start.id, endedAt);
-      }
-    };
+    const toLabel: { readonly start: StoredStart; readonly threadId: string }[] = [];
+    const toInspect: string[] = [];
 
-    if (isWhole) {
-      const present = new Set(seen.map(({ id }) => id));
-      for (const start of store.unendedStartsOfWorkspace(workspace)) {
-        if (start.threadId !== null && !present.has(start.threadId)) store.markStartRunEnded(start.id, now);
-      }
-    }
-    for (const id of gone) endRuns(id, null, null, true);
+    store.transaction(() => {
+      const now = this.#parts.now();
+      const endRuns = (threadId: string, active: string | null, latest: Run | null, isGone: boolean): void => {
+        for (const start of store.unendedStartsForThread(workspace, threadId)) {
+          const isOver = isGone || (active !== start.runId && (latest === null || latest.id !== start.runId || latest.isOver));
+          if (!isOver) continue;
+          store.markStartRunEnded(start.id, now);
+          if (start.runId !== null) store.recordRunEnded(workspace, threadId, start.runId, now, false);
+        }
+      };
 
-    for (const one of seen) {
-      endRuns(one.id, one.active, one.latest, one.isGone);
-      if (one.isGone) continue;
-      if (one.parent !== null && one.latest !== null && (one.latest.hasBegun || one.latest.isOver)) {
-        const reqId = delegatedRequestIdOf(one.id);
-        if (reqId !== null) {
-          const start = store.startByRequest(workspace, reqId);
-          if (start !== null && start.delegated && start.forThread === one.parent && start.status === "admitted" && start.runId === null) {
-            const beganAt = Math.min(now, Math.max(start.admittedAt ?? 0, Math.floor(one.latest.began / 1000)));
-            const expired = isExpiredBeforeBegin(start, beganAt, now);
-            store.markStartBegun(start.id, one.id, one.latest.id, beganAt, null, expired);
-            if (one.latest.isOver) store.markStartRunEnded(start.id, Math.min(now, Math.ceil((one.latest.endedAt ?? Infinity) / 1000)));
-            if (this.#needsPendingLabel(start, one.id, beganAt)) this.#label(start, one.id);
+      if (isWhole) {
+        const present = new Set(seen.map(({ id }) => id));
+        for (const start of store.unendedStartsOfWorkspace(workspace)) {
+          if (start.threadId !== null && !present.has(start.threadId)) {
+            store.markStartRunEnded(start.id, now);
+            if (start.runId !== null) store.recordRunEnded(workspace, start.threadId, start.runId, now, false);
           }
         }
       }
-      if (one.active !== null || one.latest !== null) {
-        const unbegun = store.unbegunStartsForThread(workspace, one.id).filter((s) => !s.delegated && s.owner !== "" && s.messageId !== null);
-        if (unbegun.length > 0) this.#inspectThread(workspace, one.id);
+      for (const id of gone) endRuns(id, null, null, true);
+
+      for (const one of seen) {
+        endRuns(one.id, one.active, one.latest, one.isGone);
+        if (one.isGone) continue;
+        if (one.parent !== null && one.latest !== null && (one.latest.hasBegun || one.latest.isOver)) {
+          const reqId = delegatedRequestIdOf(one.id);
+          if (reqId !== null) {
+            const start = store.startByRequest(workspace, reqId);
+            if (start !== null && start.delegated && start.forThread === one.parent && start.status === "admitted" && start.runId === null) {
+              const expired = isExpiredBeforeBegin(start, now);
+              store.markStartBegun(start.id, one.id, one.latest.id, now, null, expired);
+              store.recordRunBegan(workspace, one.id, one.latest.id, now);
+              if (one.latest.isOver) {
+                store.markStartRunEnded(start.id, now);
+                store.recordRunEnded(workspace, one.id, one.latest.id, now, true);
+              }
+              if (this.#needsPendingLabel(start, one.id, now)) toLabel.push({ start, threadId: one.id });
+            }
+          }
+        }
+        if (one.active !== null || one.latest !== null) {
+          const unbegun = store.unbegunStartsForThread(workspace, one.id).filter((s) => !s.delegated && s.owner !== "" && s.messageId !== null);
+          if (unbegun.length > 0) toInspect.push(one.id);
+        }
       }
-    }
+    });
+
+    for (const { start, threadId } of toLabel) this.#label(start, threadId);
+    for (const threadId of toInspect) this.#inspectThread(workspace, threadId);
   }
 
   #inspectThread(workspace: string, threadId: string): void {
@@ -665,17 +771,24 @@ export class Starts {
         try {
           const found = await this.#parts.server(workspace)?.read(threadId, AbortSignal.any([this.#stop.signal, AbortSignal.timeout(PATIENCE)]));
           if (found == null) return;
-          const now = this.#parts.now();
-          for (const start of this.#parts.store.unbegunStartsForThread(workspace, threadId)) {
-            if (start.delegated || start.owner === "" || start.messageId === null) continue;
-            const run = found.runs.find((one) => one.message === start.messageId && (one.hasBegun || one.isOver));
-            if (run === undefined) continue;
-            const beganAt = Math.min(now, Math.max(start.admittedAt ?? 0, Math.floor(run.began / 1000)));
-            const expired = isExpiredBeforeBegin(start, beganAt, now);
-            this.#parts.store.markStartBegun(start.id, threadId, run.id, beganAt, run.message, expired);
-            if (run.isOver) this.#parts.store.markStartRunEnded(start.id, Math.min(now, Math.ceil((run.endedAt ?? Infinity) / 1000)));
-            if (this.#needsPendingLabel(start, threadId, beganAt)) this.#label(start, threadId);
-          }
+          const toLabel: { readonly start: StoredStart; readonly threadId: string }[] = [];
+          this.#parts.store.transaction(() => {
+            const now = this.#parts.now();
+            for (const start of this.#parts.store.unbegunStartsForThread(workspace, threadId)) {
+              if (start.delegated || start.owner === "" || start.messageId === null) continue;
+              const run = found.runs.find((one) => one.message === start.messageId && (one.hasBegun || one.isOver));
+              if (run === undefined) continue;
+              const expired = isExpiredBeforeBegin(start, now);
+              this.#parts.store.markStartBegun(start.id, threadId, run.id, now, run.message, expired);
+              this.#parts.store.recordRunBegan(workspace, threadId, run.id, now);
+              if (run.isOver) {
+                this.#parts.store.markStartRunEnded(start.id, now);
+                this.#parts.store.recordRunEnded(workspace, threadId, run.id, now, true);
+              }
+              if (this.#needsPendingLabel(start, threadId, now)) toLabel.push({ start, threadId });
+            }
+          });
+          for (const item of toLabel) this.#label(item.start, item.threadId);
         } finally {
           this.#inspecting.delete(key);
         }
@@ -907,6 +1020,7 @@ function admittedAnswerOf(start: StoredStart): AdmittedStart | AdmittedDelegatio
       status: "admitted",
       dispatch: "delegation",
       model,
+      ...(start.threadId === null ? {} : { "thread-id": start.threadId }),
     };
   }
   return {

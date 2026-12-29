@@ -16,7 +16,7 @@ import { endOf, intervalAt, intervalFrom, type Limit, type Seconds } from "../po
 import type { Purpose, Store, StoredOverride, WorkspaceRemoval } from "../store/store.ts";
 import type { Claim } from "../turns/types.ts";
 import { borrowersOf, type Borrower, type Work as WaitingWork } from "./borrowers.ts";
-import { claimKey, isOfClaim, isOfPeriod, liveClaims, remainsOf } from "./claims.ts";
+import { chargeShareOf, claimKey, isOfPeriod, liveClaims, remainsOf } from "./claims.ts";
 import { loansFor } from "./decisions.ts";
 
 /** What a budget has of a weekly pool beside its epics, and what it used of that. */
@@ -269,13 +269,21 @@ function opensAt({ own, present, above, forecast, claimed, now }: NonNullable<Di
 
 /** What the runs that claimed something were charged since, as far as nobody else can have used it. */
 function chargedTo(claims: readonly Claim[], charges: readonly Charge[], whoseOf: WhoseOf): ReadonlyMap<string, number> {
-  const since = Math.min(...claims.map(({ at }) => intervalAt(at)));
+  const starts = claims.flatMap((claim) => {
+    if (claim.isReservation === true) return claim.run !== null && claim.beganAt != null ? [intervalAt(claim.beganAt)] : [];
+    return [intervalAt(claim.at)];
+  });
+  if (starts.length === 0) return new Map();
+  const since = Math.min(...starts);
   const own = Map.groupBy(claims, ({ workspace, thread }) => `${workspace}\n${thread}`);
   const charged = new Map<string, number>();
   for (let index = charges.length - 1; index >= 0 && charges[index]!.interval >= since; index--) {
     const { interval, percent } = charges[index]!;
     const { workspace, thread } = whoseOf(charges[index]!);
-    for (const claim of own.get(`${workspace}\n${thread}`) ?? []) if (isOfClaim(claim, interval)) charged.set(claimKey(claim), (charged.get(claimKey(claim)) ?? 0) + percent);
+    for (const claim of own.get(`${workspace}\n${thread}`) ?? []) {
+      const share = chargeShareOf(claim, interval);
+      if (share > 0) charged.set(claimKey(claim), (charged.get(claimKey(claim)) ?? 0) + percent * share);
+    }
   }
   return charged;
 }

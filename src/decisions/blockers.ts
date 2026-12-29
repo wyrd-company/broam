@@ -24,8 +24,9 @@ export interface BlockersFacts {
   readonly corrections: Corrections;
 }
 
-/** Optional start context for a turn that carries an admitted start's run: its live reserved pools and pending start label. */
+/** Optional start context for a turn that carries an admitted start's run: its run ID, live reserved pools, and pending start label. */
 export interface TurnStartContext {
+  readonly run?: string | null;
   readonly reservedPools?: ReadonlySet<PoolId>;
   readonly label?: { readonly owner: string | null; readonly workType: WorkType | null };
 }
@@ -51,6 +52,7 @@ export function blockersOf(
       model,
       isHeld: true,
       ...(start?.reservedPools === undefined || start.reservedPools.size === 0 ? {} : { reservedPools: start.reservedPools }),
+      ...(start?.run === undefined ? {} : { run: start.run }),
       thread: { workspace, thread },
       ancestors,
     },

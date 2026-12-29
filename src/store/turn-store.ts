@@ -3,9 +3,9 @@ import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 
 import type { KnownProvider, PoolId, StartId } from "../interface/http-api.generated.ts";
-import type { Seconds } from "../pools/types.ts";
+import { intervalAt, type Seconds } from "../pools/types.ts";
 import type { StartStatus, StoredStart } from "../starts/types.ts";
-import type { Claim, Decided, Hold, Milliseconds, Model, Question, Wait } from "../turns/types.ts";
+import type { Claim, Decided, Hold, Milliseconds, Model, Question, RunSpan, Wait } from "../turns/types.ts";
 import { Database, type Row } from "./database.ts";
 
 /** What an admitted start handed over for a thread: the models it allowed, and the message IDs that start it. */
@@ -14,6 +14,14 @@ export interface ThreadStart {
   readonly thread: string;
   readonly models: readonly Model[];
   readonly messageIds: readonly string[];
+  readonly at: Seconds;
+}
+
+/** One admitted start recorded for a thread, with the message and run IDs that identify its own run. */
+export interface ThreadStartRecord {
+  readonly models: readonly Model[];
+  readonly messageId: string | null;
+  readonly runId: string | null;
   readonly at: Seconds;
 }
 
@@ -78,7 +86,15 @@ CREATE INDEX IF NOT EXISTS start_of_thread ON start (workspace, thread_id) WHERE
 CREATE INDEX IF NOT EXISTS start_of_message ON start (workspace, message_id) WHERE message_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS start_of_launch ON start (launch_id) WHERE launch_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS start_waiting ON start (created_at) WHERE status = 'waiting';
+CREATE INDEX IF NOT EXISTS start_waiting_active ON start (last_asked_at, created_at) WHERE status = 'waiting';
+CREATE INDEX IF NOT EXISTS start_reserved ON start (admitted_at) WHERE status = 'admitted' AND reserved <> '{}';
 CREATE INDEX IF NOT EXISTS start_delegated_unmatched ON start (workspace, for_thread, request_id) WHERE delegated = 1 AND status = 'admitted' AND thread_id IS NULL;
+-- When Broam observed each run of a thread begin and end (Broam's own clock, in seconds), so a reservation shrinks only by its own run's share of an interval.
+CREATE TABLE IF NOT EXISTS run_span (
+  workspace TEXT NOT NULL, thread TEXT NOT NULL, run TEXT NOT NULL, began_at INTEGER NOT NULL, ended_at INTEGER,
+  PRIMARY KEY (workspace, thread, run)
+) STRICT, WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS run_span_of_thread ON run_span (workspace, thread, began_at);
 -- Last known provider driver per T3 Code provider instance of each workspace, so restarts know custom instance providers before the server's catalog arrives.
 CREATE TABLE IF NOT EXISTS workspace_driver (
   workspace TEXT NOT NULL, instance TEXT NOT NULL, provider TEXT NOT NULL,
@@ -315,8 +331,79 @@ export class TurnStore {
     return this.#db.all("SELECT * FROM start WHERE status = 'waiting' ORDER BY created_at ASC, rowid ASC").map(startRowOf);
   }
 
-  reservedStarts(): StoredStart[] {
+  /** Only active waiting starts whose caller asked more recently than `askedAfter`, in FIFO order. */
+  activeWaitingStarts(askedAfter: Seconds): StoredStart[] {
+    return this.#db.all("SELECT * FROM start WHERE status = 'waiting' AND last_asked_at > ? ORDER BY created_at ASC, rowid ASC", askedAfter).map(startRowOf);
+  }
+
+  /**
+   * Admitted starts that still hold a reservation. When `through` and `unbegunAfter` are provided, SQL filters to only
+   * starts that can still be live (unbegun within the begin window, running, or ended in an interval not yet counted).
+   */
+  reservedStarts(through?: Seconds, unbegunAfter?: Seconds): StoredStart[] {
+    if (through !== undefined && unbegunAfter !== undefined) {
+      return this.#db
+        .all(
+          `SELECT * FROM start
+           WHERE status = 'admitted' AND reserved <> '{}'
+             AND (
+               (run_id IS NULL AND admitted_at > ?)
+               OR (run_id IS NOT NULL AND (run_ended_at IS NULL OR run_ended_at >= ?))
+             )
+           ORDER BY coalesce(admitted_at, created_at) ASC, rowid ASC`,
+          unbegunAfter,
+          intervalAt(through),
+        )
+        .map(startRowOf);
+    }
     return this.#db.all("SELECT * FROM start WHERE status = 'admitted' AND reserved <> '{}' ORDER BY coalesce(admitted_at, created_at) ASC, rowid ASC").map(startRowOf);
+  }
+
+  /**
+   * Durably clears `reserved` on starts whose reservation is over (expired before begin, ended and counted past
+   * `through`, or admitted before the reserved pool's present period began — including unended orphaned runs after a
+   * weekly reset) while keeping the start row intact for replays and automatic moves.
+   */
+  settleReservations(through: Seconds, unbegunBefore: Seconds, poolBeganAt: ReadonlyMap<PoolId, Seconds | null>, weekAgo: Seconds): number {
+    return this.#db.transaction(() => {
+      let settled = 0;
+      settled += this.#db.run(
+        "UPDATE start SET reserved = '{}' WHERE status = 'admitted' AND reserved <> '{}' AND run_id IS NULL AND admitted_at <= ?",
+        unbegunBefore,
+      );
+      settled += this.#db.run(
+        "UPDATE start SET reserved = '{}' WHERE status = 'admitted' AND reserved <> '{}' AND run_id IS NOT NULL AND run_ended_at IS NOT NULL AND run_ended_at < ?",
+        intervalAt(through),
+      );
+      if (poolBeganAt.size > 0) {
+        const rows = this.#db.all("SELECT id, admitted_at, reserved FROM start WHERE status = 'admitted' AND reserved <> '{}'");
+        for (const row of rows) {
+          const admittedAt = row["admitted_at"] as Seconds | null;
+          if (admittedAt === null) continue;
+          const reserved = JSON.parse(row["reserved"] as string) as Record<PoolId, number>;
+          const kept: Record<PoolId, number> = {};
+          let dropped = false;
+          for (const [poolId, amount] of Object.entries(reserved)) {
+            if (poolBeganAt.has(poolId)) {
+              const beganAt = poolBeganAt.get(poolId)!;
+              if (beganAt === null || admittedAt < beganAt) {
+                dropped = true;
+                continue;
+              }
+            } else if (admittedAt < weekAgo) {
+              dropped = true;
+              continue;
+            }
+            kept[poolId] = amount;
+          }
+          if (dropped) {
+            this.#db.run("UPDATE start SET reserved = ? WHERE id = ?", JSON.stringify(kept), row["id"] as string);
+            settled += 1;
+          }
+        }
+      }
+      return settled;
+    });
   }
 
   unbegunStartsForThread(workspace: string, thread: string): StoredStart[] {
@@ -335,8 +422,52 @@ export class TurnStore {
     return this.#db.all("SELECT * FROM start WHERE run_id IS NOT NULL AND thread_id IS NOT NULL AND labelled_at IS NULL AND owner <> ''").map(startRowOf);
   }
 
-  workflowStarts(): StoredStart[] {
+  workflowStarts(since?: Seconds): StoredStart[] {
+    if (since !== undefined) {
+      return this.#db.all("SELECT * FROM start WHERE workflow IS NOT NULL AND status <> 'superseded' AND created_at >= ? ORDER BY created_at ASC, rowid ASC", since).map(startRowOf);
+    }
     return this.#db.all("SELECT * FROM start WHERE workflow IS NOT NULL AND status <> 'superseded' ORDER BY created_at ASC, rowid ASC").map(startRowOf);
+  }
+
+  // Observed run spans per thread (Broam's own clock), for splitting interval usage between runs of one thread.
+
+  recordRunBegan(workspace: string, thread: string, run: string, at: Seconds): void {
+    this.#db.run("INSERT INTO run_span (workspace, thread, run, began_at, ended_at) VALUES (?, ?, ?, ?, NULL) ON CONFLICT DO NOTHING", workspace, thread, run, at);
+  }
+
+  recordRunEnded(workspace: string, thread: string, run: string, at: Seconds, insertIfMissing = false): void {
+    if (insertIfMissing) {
+      this.#db.run(
+        "INSERT INTO run_span (workspace, thread, run, began_at, ended_at) VALUES (?, ?, ?, ?, ?) ON CONFLICT DO UPDATE SET ended_at = coalesce(ended_at, excluded.ended_at)",
+        workspace, thread, run, at, at,
+      );
+    } else {
+      this.#db.run("UPDATE run_span SET ended_at = coalesce(ended_at, ?) WHERE workspace = ? AND thread = ? AND run = ?", at, workspace, thread, run);
+    }
+  }
+
+  endOtherRunsOfThread(workspace: string, thread: string, activeRun: string | null, at: Seconds): void {
+    if (activeRun === null) {
+      this.#db.run("UPDATE run_span SET ended_at = ? WHERE workspace = ? AND thread = ? AND ended_at IS NULL", at, workspace, thread);
+    } else {
+      this.#db.run("UPDATE run_span SET ended_at = ? WHERE workspace = ? AND thread = ? AND ended_at IS NULL AND run <> ?", at, workspace, thread, activeRun);
+    }
+  }
+
+  endMissingThreadRuns(workspace: string, present: ReadonlySet<string>, at: Seconds): void {
+    this.#db.run(
+      "UPDATE run_span SET ended_at = ? WHERE workspace = ? AND ended_at IS NULL AND thread NOT IN (SELECT value FROM json_each(?))",
+      at, workspace, JSON.stringify([...present]),
+    );
+  }
+
+  runSpansOfThread(workspace: string, thread: string, from?: Seconds): RunSpan[] {
+    if (from !== undefined) {
+      return this.#db
+        .all("SELECT run, began_at AS beganAt, ended_at AS endedAt FROM run_span WHERE workspace = ? AND thread = ? AND (ended_at IS NULL OR ended_at >= ?) ORDER BY began_at ASC", workspace, thread, from) as unknown as RunSpan[];
+    }
+    return this.#db
+      .all("SELECT run, began_at AS beganAt, ended_at AS endedAt FROM run_span WHERE workspace = ? AND thread = ? ORDER BY began_at ASC", workspace, thread) as unknown as RunSpan[];
   }
 
   touchStartAsked(id: StartId, at: Seconds): void {
@@ -372,6 +503,7 @@ export class TurnStore {
     this.#db.transaction(() => {
       this.#db.run("UPDATE start SET status = 'withdrawn', withdrawn_at = coalesce(withdrawn_at, ?) WHERE workspace = ? AND status = 'waiting'", at, workspace);
       this.#db.run("UPDATE start SET reserved = '{}', run_ended_at = CASE WHEN run_id IS NOT NULL THEN coalesce(run_ended_at, ?) ELSE run_ended_at END WHERE workspace = ?", at, workspace);
+      this.#db.run("UPDATE run_span SET ended_at = coalesce(ended_at, ?) WHERE workspace = ? AND ended_at IS NULL", at, workspace);
     });
   }
 
@@ -427,23 +559,34 @@ export class TurnStore {
     });
   }
 
-  /** Models of the latest admitted start for a thread, together with all start message IDs recorded for it. */
-  startOf(workspace: string, thread: string): ThreadStart | null {
-    const rows = this.#db
+  /** Every admitted start recorded for a thread, in chronological order, so each held run keeps only its own start's models. */
+  startsOfThread(workspace: string, thread: string): ThreadStartRecord[] {
+    return this.#db
       .all(
-        "SELECT models, message_id, coalesce(admitted_at, created_at) AS at FROM start WHERE workspace = ? AND thread_id = ? AND (status = 'admitted' OR (status = 'withdrawn' AND run_id IS NOT NULL)) ORDER BY coalesce(admitted_at, created_at) ASC, rowid ASC",
+        "SELECT models, message_id, run_id, coalesce(admitted_at, created_at) AS at FROM start WHERE workspace = ? AND thread_id = ? AND status = 'admitted' ORDER BY coalesce(admitted_at, created_at) ASC, rowid ASC",
         workspace,
         thread,
-      );
+      )
+      .map((row) => ({
+        models: JSON.parse(row["models"] as string) as Model[],
+        messageId: row["message_id"] as string | null,
+        runId: row["run_id"] as string | null,
+        at: row["at"] as Seconds,
+      }));
+  }
+
+  /** Models of the latest admitted start for a thread, together with all start message IDs recorded for it. */
+  startOf(workspace: string, thread: string): ThreadStart | null {
+    const rows = this.startsOfThread(workspace, thread);
     if (rows.length === 0) return null;
     const latest = rows.at(-1)!;
-    const messageIds = [...new Set(rows.flatMap(({ message_id }) => (typeof message_id === "string" && message_id !== "" ? [message_id] : [])))];
+    const messageIds = [...new Set(rows.flatMap(({ messageId }) => (messageId !== null && messageId !== "" ? [messageId] : [])))];
     return {
       workspace,
       thread,
-      models: JSON.parse(latest["models"] as string) as Model[],
+      models: latest.models,
       messageIds,
-      at: latest["at"] as Seconds,
+      at: latest.at,
     };
   }
 
@@ -477,6 +620,7 @@ export class TurnStore {
   forget(before: Seconds, kept?: ReadonlySet<string>): void {
     this.#db.transaction(() => {
       this.#db.run("DELETE FROM turn WHERE at < ?", before);
+      this.#db.run("DELETE FROM run_span WHERE coalesce(ended_at, began_at) < ?", before);
       this.#db.run("DELETE FROM hold WHERE state = 'gone' AND gone_at < ? AND NOT EXISTS (SELECT 1 FROM wait WHERE wait.workspace = hold.workspace AND wait.thread = hold.thread)", before * 1000);
       this.#db.run(
         `DELETE FROM start
@@ -488,7 +632,7 @@ export class TurnStore {
       );
       if (kept !== undefined) {
         const list = JSON.stringify([...kept]);
-        for (const table of ["turn", "wait", "asking", "start", "workspace_driver", "question"]) this.#db.run(`DELETE FROM ${table} WHERE workspace NOT IN (SELECT value FROM json_each(?))`, list);
+        for (const table of ["turn", "wait", "asking", "start", "run_span", "workspace_driver", "question"]) this.#db.run(`DELETE FROM ${table} WHERE workspace NOT IN (SELECT value FROM json_each(?))`, list);
         this.#db.run("DELETE FROM hold WHERE state = 'gone' AND workspace NOT IN (SELECT value FROM json_each(?))", list);
       }
     });
@@ -497,7 +641,7 @@ export class TurnStore {
   /** Forgets everything remembered of a workspace that joined again after it had been removed. */
   forgetWorkspace(workspace: string): void {
     this.#db.transaction(() => {
-      for (const table of ["turn", "wait", "asking", "start", "workspace_driver", "question"]) this.#db.run(`DELETE FROM ${table} WHERE workspace = ?`, workspace);
+      for (const table of ["turn", "wait", "asking", "start", "run_span", "workspace_driver", "question"]) this.#db.run(`DELETE FROM ${table} WHERE workspace = ?`, workspace);
       this.#db.run("DELETE FROM hold WHERE state = 'gone' AND workspace = ?", workspace);
     });
   }

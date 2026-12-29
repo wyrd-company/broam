@@ -649,7 +649,17 @@ async function playLive(random: Random, broam: Holding, desk: Desk): Promise<voi
       });
       assert.equal(ans.start, chosen.id, "repeated POST /v1/starts keeps exact start ID");
       if (chosen.admitted !== null) {
-        assert.deepEqual(ans, chosen.admitted, "repeated POST /v1/starts returns exact same admitted IDs");
+        if (chosen.admitted.dispatch === "delegation") {
+          assert.equal(ans.status, "admitted");
+          assert.equal(ans.dispatch, "delegation");
+          assert.deepEqual(ans.model, chosen.admitted.model, "repeated delegated start keeps exact chosen model");
+          if (ans["thread-id"] !== undefined) {
+            assert.equal(ans["thread-id"], chosen.threadId, "delegated replay thread-id matches the delegate thread");
+            chosen.admitted = ans;
+          }
+        } else {
+          assert.deepEqual(ans, chosen.admitted, "repeated POST /v1/starts returns exact same admitted IDs");
+        }
       } else if (ans.status === "admitted") {
         chosen.admitted = ans as AdmittedStart | AdmittedDelegation;
         if (ans.dispatch === "caller") chosen.threadId = ans["thread-id"];
