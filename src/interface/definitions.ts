@@ -24,7 +24,45 @@ export const serviceConfiguration = (): JsonSchema => JSON.parse(read("configura
 /** It is imported and not read, because the hook command is one file. */
 export const hookConfiguration = (): JsonSchema => hook as JsonSchema;
 
-export const validator = <Value>(schema: JsonSchema): z.ZodType<Value> => z.fromJSONSchema(schema as Parameters<typeof z.fromJSONSchema>[0]) as z.ZodType<Value>;
+const PRESENT: JsonSchema = { type: ["string", "number", "boolean", "object", "array", "null"] };
+
+/** Removes `if`/`then`/`else` (which Zod's JSON Schema converter rejects) and turns boolean `true` property schemas into `PRESENT`. */
+function stripConditionals(node: unknown, isSchema = true): unknown {
+  if (isSchema && node === true) return PRESENT;
+  if (Array.isArray(node)) return node.map((item) => stripConditionals(item, isSchema));
+  if (node === null || typeof node !== "object") return node;
+  return Object.fromEntries(
+    Object.entries(node)
+      .filter(([key]) => !(isSchema && (key === "if" || key === "then" || key === "else")))
+      .map(([key, value]) => {
+        if (isSchema && (key === "properties" || key === "$defs") && value !== null && typeof value === "object" && !Array.isArray(value)) {
+          return [key, Object.fromEntries(Object.entries(value).map(([name, sub]) => [name, stripConditionals(sub, true)]))];
+        }
+        const childIsSchema = isSchema && (key === "items" || key === "additionalProperties" || key === "oneOf" || key === "anyOf" || key === "allOf" || key === "not");
+        return [key, stripConditionals(value, childIsSchema)];
+      }),
+  );
+}
+
+/** Converts a JSON Schema object (including top-level `if`/`then`/`else`) into a Zod validator. */
+export function validator<Value>(schema: JsonSchema): z.ZodType<Value> {
+  const base = z.fromJSONSchema(stripConditionals(schema) as Parameters<typeof z.fromJSONSchema>[0]) as z.ZodType<Value>;
+  const root = schema.$ref?.startsWith("#/$defs/") ? schema.$defs?.[schema.$ref.slice("#/$defs/".length)] : schema;
+  if (root === undefined || root["if"] === undefined) return base;
+  const defs = schema.$defs === undefined ? {} : { $defs: stripConditionals(schema.$defs) as Readonly<Record<string, JsonSchema>> };
+  const branch = (part: unknown): z.ZodType => validator({ $schema: "https://json-schema.org/draft/2020-12/schema", type: "object", ...(part as JsonSchema), ...defs });
+  const when = branch(root["if"]);
+  const thenBranch = root["then"] === undefined ? null : branch(root["then"]);
+  const elseBranch = root["else"] === undefined ? null : branch(root["else"]);
+  return base.superRefine((value, context) => {
+    const target = when.safeParse(value).success ? thenBranch : elseBranch;
+    if (target === null) return;
+    const checked = target.safeParse(value);
+    if (!checked.success) {
+      for (const issue of checked.error.issues) context.addIssue({ code: "custom", path: issue.path, message: issue.message });
+    }
+  });
+}
 
 let api: { readonly components: { readonly schemas: Readonly<Record<string, JsonSchema>> } } | undefined;
 const schemas = (): Readonly<Record<string, JsonSchema>> => (api ??= parse(read("http-api.openapi.yml")) as NonNullable<typeof api>).components.schemas;
