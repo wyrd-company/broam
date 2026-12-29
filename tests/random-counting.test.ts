@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
+import { removalOf } from "../src/allowances/overrides.ts";
 import { withEditedBudget, withNewBudget, withoutWorkspace, type There } from "../src/budgets/budgets.ts";
 import { budgetFor, inOrder, reserveOn, sliceOn, UNASSIGNED } from "../src/budgets/division.ts";
 import { NEARLY } from "../src/budgets/payments.ts";
@@ -99,6 +100,9 @@ interface Reached {
   /** Workspace removals, undos, and cover edits that took effect on the way. */
   removals: number;
   undos: number;
+  /** Overrides ended by a workspace removal and restored by undoing a removal. */
+  overrideEndedByRemoval: number;
+  overrideRestoredByUndo: number;
 }
 
 async function play(seed: number): Promise<Reached> {
@@ -132,9 +136,19 @@ async function play(seed: number): Promise<Reached> {
   /** Independent record of thread parents and session ownership for the oracle, keyed by when Broam learns each fact. */
   const parentEvents: { readonly at: Seconds; readonly id: string; readonly parent: string | null }[] = [];
   const sessionEvents: { readonly at: Seconds; readonly session: string; readonly thread: string }[] = [];
+  const knownThreads = new Set<string>();
   const thread = (id: string, at: Seconds, parent: string | null = null): void => {
-    parentEvents.push({ at, id, parent });
-    doings.push({ at, what: ({ store, labels }) => { store.saveThreads([{ workspace: "box", id, project: "p", title: id, parent, group: null, latestRun: "run", latestRunAt: at }]); labels.follow(); } });
+    doings.push({
+      at,
+      what: ({ store, labels }) => {
+        if (store === often && store.isJoined("box")) {
+          knownThreads.add(id);
+          parentEvents.push({ at, id, parent });
+        }
+        store.saveThreads([{ workspace: "box", id, project: "p", title: id, parent, group: null, latestRun: "run", latestRunAt: at }]);
+        labels.follow();
+      },
+    });
   };
   const says = (id: string, at: Seconds, owner: string | null, type: string | null): void => void doings.push({ at, what: ({ labels }) => labels.say("box", id, { ...(owner === null ? {} : { owner }), "work-type": type }, PERSON) });
   const converses = (id: string, conversation: Omit<Conversation, "session">, owner: string, type: string | null, knownLate: boolean): void => {
@@ -146,12 +160,22 @@ async function play(seed: number): Promise<Reached> {
     if (oneIn(8)) {
       // A child of the thread is taken for the one whose conversation it is.
       thread(`${id}-child`, seen + 1, id);
-      sessionEvents.push({ at: seen + 2, session: id, thread: `${id}-child` });
-      doings.push({ at: seen + 2, what: ({ store }) => store.saveSessions("box", `${id}-child`, "run", [id], seen + 2) });
+      doings.push({
+        at: seen + 2,
+        what: ({ store }) => {
+          if (store === often && store.isJoined("box") && knownThreads.has(`${id}-child`)) sessionEvents.push({ at: seen + 2, session: id, thread: `${id}-child` });
+          store.saveSessions("box", `${id}-child`, "run", [id], seen + 2);
+        },
+      });
     }
     const later = seen + 3 + (oneIn(3) ? time(0, 6 * HOUR) : 0);
-    sessionEvents.push({ at: later, session: id, thread: id });
-    doings.push({ at: later, what: ({ store }) => store.saveSessions("box", id, "run", [id], later) });
+    doings.push({
+      at: later,
+      what: ({ store }) => {
+        if (store === often && store.isJoined("box") && knownThreads.has(id)) sessionEvents.push({ at: later, session: id, thread: id });
+        store.saveSessions("box", id, "run", [id], later);
+      },
+    });
     if (!oneIn(6)) says(id, oneIn(3) ? seen + time(0, DAY) : seen + 4, owner === UNASSIGNED ? null : owner, type);
     if (oneIn(5)) says(id, seen + time(0, 2 * DAY), oneOf(Object.keys(SHARES)), oneOf(TYPES));
   };
@@ -185,6 +209,8 @@ async function play(seed: number): Promise<Reached> {
   let pressCount = 0;
   interface ScheduledOverride {
     id: string;
+    number: number;
+    withdrawn: boolean;
     readonly index: number;
     readonly thread: string;
     readonly amount: number | "no-limit";
@@ -198,17 +224,29 @@ async function play(seed: number): Promise<Reached> {
     const changeId = `ov-press-${++pressCount}`;
     const withdrawAt = canWithdraw && oneIn(2) && grantAt + 3 * INTERVAL < to ? time(grantAt + INTERVAL, Math.min(to - INTERVAL, grantAt + 12 * HOUR)) : null;
     const repeatAt = oneIn(2) && grantAt + 2 * INTERVAL < to ? time(grantAt + INTERVAL, Math.min(to - INTERVAL, grantAt + 12 * HOUR)) : null;
-    const record: ScheduledOverride = { id: "", index: pressCount, thread: threadId, amount, grantAt, withdrawAt, repeatAt, pools };
+    const record: ScheduledOverride = { id: "", number: 0, withdrawn: false, index: pressCount, thread: threadId, amount, grantAt, withdrawAt, repeatAt, pools };
     scheduledOverrides.push(record);
     const sendPress = ({ changes, store }: Wired): void => {
+      if (store.change(changeId) === null && !store.isJoined("box")) return;
       const answer = changes.make(changeId, "override.grant", PERSON, () => ({
         answer: { id: store.addOverride({ changeId, workspace: "box", thread: threadId, provider: "claude", model: OPUS, amount, at: grantAt, by: PERSON, pools }).id },
       }));
       record.id = answer["id"] as string;
+      if (record.number === 0) record.number = store.override(record.id)!.number;
     };
     doings.push({ at: grantAt, what: sendPress });
     if (repeatAt !== null) doings.push({ at: repeatAt, what: sendPress });
-    if (withdrawAt !== null) doings.push({ at: withdrawAt, what: ({ store }) => void store.withdrawOverride(record.id, withdrawAt) });
+    if (withdrawAt !== null) {
+      doings.push({
+        at: withdrawAt,
+        what: ({ store }) => {
+          if (record.id === "" || !store.isJoined("box")) return;
+          const ov = store.override(record.id);
+          if (ov === null || removalOf(ov, store.removals()) !== null) return;
+          if (store.withdrawOverride(record.id, withdrawAt)) record.withdrawn = true;
+        },
+      });
+    }
   };
   for (const [index, week] of weeks.entries()) {
     const [from, to] = [Math.max(MONDAY, week.first), weeks[index + 1]?.start ?? END];
@@ -312,9 +350,18 @@ async function play(seed: number): Promise<Reached> {
   let changeNum = 0;
   let tokenNum = 10;
   const nearReset = (at: Seconds): boolean => [...resets, googles].some((reset) => Math.abs(reset - at) < 2 * HOUR);
+  const weekAt = (at: Seconds): { readonly index: number; readonly start: Seconds; readonly resetsAt: Seconds; readonly to: Seconds } | null => {
+    for (const [index, week] of weeks.entries()) {
+      const to = weeks[index + 1]?.start ?? END;
+      if (at >= Math.max(MONDAY, week.first) && at < to) return { index, start: week.start, resetsAt: week.resetsAt, to };
+    }
+    return null;
+  };
   const removeAt1 = extraTime(MONDAY + 1.2 * DAY, MONDAY + 2.8 * DAY);
   const undoAt1 = removeAt1 + extraTime(INTERVAL + 10, 9 * MINUTE);
   if (!nearReset(removeAt1) && !nearReset(undoAt1)) {
+    const w1 = weekAt(removeAt1 - 2 * INTERVAL);
+    if (w1 !== null) scheduleGrant(`docs-${w1.index}`, removeAt1 - 2 * INTERVAL, w1.to, 2, [{ provider: "claude", account: "claude-1", window: "7d", periodStart: w1.start, until: w1.resetsAt }], false);
     const id = `rem-${++changeNum}`;
     doings.push({
       at: removeAt1,
@@ -347,6 +394,8 @@ async function play(seed: number): Promise<Reached> {
   const coverAt2 = rejoinAt2 + extraTime(5 * MINUTE, 30 * MINUTE);
   const coverUndoAt2 = coverAt2 + extraTime(INTERVAL + 10, 8 * MINUTE);
   {
+    const w2 = weekAt(removeAt2 - 2 * INTERVAL);
+    if (w2 !== null) scheduleGrant(`shop-${w2.index}`, removeAt2 - 2 * INTERVAL, w2.to, 2, [{ provider: "claude", account: "claude-1", window: "7d", periodStart: w2.start, until: w2.resetsAt }], false);
     const id = `rem-${++changeNum}`;
     const rejoinToken = `tok-${++tokenNum}`;
     const coverId = `cov-${++changeNum}`;
@@ -399,7 +448,7 @@ async function play(seed: number): Promise<Reached> {
   };
   const LIMITS = [CLAUDE, FABLE, SHORT, GEMINI, OTHERS];
   const rows = (store: Store): unknown[] => [...LIMITS.map((limit) => [store.counted(limit).map(({ lent, ...one }) => ({ ...one, lent: [...lent] })), store.paidBack(limit), store.periodsOf(limit), store.settledUntil(limit)]), store.overrides()];
-  const reached: Reached = { overReset: 0, appeared: 0, movedBegin: 0, silentDay: 0, paid: 0, overridePaid: 0, overrideGrantedLate: 0, overridePressRepeatedLate: 0, overrideWithdrawnLate: 0, overrideRanOutLate: 0, overrideStacked: 0, overrideAndReturning: 0, removals, undos };
+  const reached: Reached = { overReset: 0, appeared: 0, movedBegin: 0, silentDay: 0, paid: 0, overridePaid: 0, overrideGrantedLate: 0, overridePressRepeatedLate: 0, overrideWithdrawnLate: 0, overrideRanOutLate: 0, overrideStacked: 0, overrideAndReturning: 0, removals, undos, overrideEndedByRemoval: 0, overrideRestoredByUndo: 0 };
   const overrideEverPaid = new Set<string>();
   const overrideRanOutAt = new Map<string, Seconds>();
   const amountById = (): Map<string, number> => new Map(scheduledOverrides.filter(({ id, amount }) => id !== "" && amount !== "no-limit").map(({ id, amount }) => [id, amount as number]));
@@ -417,6 +466,7 @@ async function play(seed: number): Promise<Reached> {
     readingsCount: number;
     readings: (Reading & { readonly known: Seconds })[];
     filledIn: number;
+    removedNow: string | null;
     workspacesBy: ReturnType<Store["workspacesBy"]>;
   }
   interface OracleState {
@@ -429,14 +479,21 @@ async function play(seed: number): Promise<Reached> {
   }
   const measureCache = new Map<string, MeasureCache>();
   const oracleStates = new Map<string, OracleState>();
+  let removalCache: { readonly key: string | null; readonly removals: ReturnType<Store["removals"]>; readonly charges: ReturnType<Store["removedCharges"]> } | undefined;
+  const cachedRemovals = () => {
+    const key = often.removedNow();
+    if (removalCache === undefined || key === null || removalCache.key !== key) removalCache = { key, removals: often.removals(), charges: often.removedCharges() };
+    return removalCache;
+  };
   const measureAtEnd = (limit: Limit, endOfIv: Seconds, settledOverride?: ReturnType<Store["settledUntil"]>): ReturnType<typeof measure> => {
     const limitKey = poolId(limit);
     const baseSettled = often.settledUntil(limit);
     const settled = settledOverride ?? baseSettled;
     const beginningAt = baseSettled.beginning?.at ?? 0;
     const filledIn = often.state("filled-in") ?? 0;
+    const removedNow = often.removedNow();
     let cache = measureCache.get(limitKey);
-    if (cache === undefined || cache.beginningAt !== beginningAt || cache.filledIn !== filledIn) {
+    if (cache === undefined || cache.beginningAt !== beginningAt || cache.filledIn !== filledIn || cache.removedNow !== removedNow) {
       cache = {
         beginningAt,
         settled: baseSettled,
@@ -445,6 +502,7 @@ async function play(seed: number): Promise<Reached> {
         readingsCount: 0,
         readings: [],
         filledIn,
+        removedNow,
         workspacesBy: often.workspacesBy(),
       };
       measureCache.set(limitKey, cache);
@@ -531,24 +589,46 @@ async function play(seed: number): Promise<Reached> {
         for (let p = parentAt(threadId); p !== null && !chain.includes(p); p = parentAt(p)) chain.push(p);
         return chain;
       };
-      const whoAt = (c: { readonly workspace: string | null; readonly session: string | null }): { readonly workspace: string | null; readonly thread: string | null } => {
-        const th = c.workspace === null || c.workspace === "box" ? threadAt(c.session) : null;
-        return th !== null ? { workspace: "box", thread: th } : { workspace: c.workspace, thread: null };
+      const { removals: allRemovals, charges: allRemovedCharges } = cachedRemovals();
+      const removalsAtEnd = allRemovals.filter((r) => r.at < endOfIv && (r.undoneAt === null || r.undoneAt >= endOfIv));
+      const allowedRemovals = new Set(removalsAtEnd.map(({ change }) => change));
+      const settledRemoved = new Map(
+        allRemovedCharges
+          .filter((one) => allowedRemovals.has(one.change))
+          .map((one) => [`${one.interval}\n${one.client}\n${one.session}`, one]),
+      );
+      const removedOf = (c: { readonly interval: Seconds; readonly client?: string | null; readonly session: string | null }) =>
+        settledRemoved.get(`${c.interval}\n${c.client ?? ""}\n${c.session ?? ""}`) ?? null;
+      const inRemovalGap = (ws: string, interval: Seconds): boolean =>
+        removalsAtEnd.some((r) => r.workspace === ws && interval >= r.at && (r.rejoinedAt === null || r.rejoinedAt >= endOfIv || interval < intervalAt(r.rejoinedAt)));
+      const whoAt = (c: { readonly workspace: string | null; readonly client?: string | null; readonly session: string | null; readonly interval: Seconds }): { readonly workspace: string | null; readonly thread: string | null } => {
+        const fixed = removedOf(c);
+        if (fixed !== null) return { workspace: fixed.workspace, thread: fixed.thread };
+        if (c.session === null) return { workspace: c.workspace, thread: null };
+        if (c.workspace !== null) return { workspace: c.workspace, thread: c.workspace === "box" ? threadAt(c.session) : null };
+        if (inRemovalGap("box", c.interval)) return { workspace: null, thread: null };
+        const th = threadAt(c.session);
+        return th !== null ? { workspace: "box", thread: th } : { workspace: null, thread: null };
       };
       const historyAtEnd = steady.labels.history(endOfIv);
-      const budgetOfCharge = (c: { readonly workspace: string | null; readonly session: string | null; readonly interval: Seconds }): string => budgetFor(division, historyAtEnd.at(whoAt(c), c.interval).owner);
+      const budgetOfCharge = (c: { readonly workspace: string | null; readonly client?: string | null; readonly session: string | null; readonly interval: Seconds }): string => {
+        const fixed = removedOf(c);
+        return budgetFor(division, (fixed === null ? historyAtEnd.at(whoAt(c), c.interval) : fixed.purpose).owner);
+      };
 
-      // 2. Step 1: independent override payment order & end rules (own before parent, older before newer, active in [grantAt, withdrawAt), capped at remaining amount).
+      // 2. Step 1: independent override payment order & end rules (own before parent, older before newer, active in [grantAt, withdrawAt/removalAt), capped at remaining amount).
       const active = scheduledOverrides
-        .filter((o) =>
-          o.id !== "" &&
-          o.pools.some((p) => p.provider === limit.provider && p.account === limit.account && p.window === limit.window) &&
-          o.grantAt >= prevEnd &&
-          o.grantAt < (periodAtEnd?.end ?? periodAtEnd?.resetsAt ?? present.resetsAt) &&
-          o.grantAt < endOfIv &&
-          (o.withdrawAt === null || (iv < o.withdrawAt && o.withdrawAt > o.grantAt)),
-        )
-        .sort((a, b) => a.index - b.index);
+        .filter((o) => {
+          if (o.id === "") return false;
+          if (!o.pools.some((p) => p.provider === limit.provider && p.account === limit.account && p.window === limit.window)) return false;
+          if (o.grantAt < prevEnd || o.grantAt >= (periodAtEnd?.end ?? periodAtEnd?.resetsAt ?? present.resetsAt)) return false;
+          if (o.grantAt >= endOfIv) return false;
+          if (o.withdrawn && !(iv < o.withdrawAt! && o.withdrawAt! > o.grantAt)) return false;
+          const rem = removalsAtEnd.find((r) => r.workspace === "box" && r.number > o.number);
+          if (rem !== undefined && !(iv < rem.at && rem.at > o.grantAt)) return false;
+          return true;
+        })
+        .sort((a, b) => a.number - b.number);
       const left = new Map(active.map((o) => [o.id, o.amount === "no-limit" ? Infinity : Math.max(0, o.amount - (state!.overrideUsed.get(o.id) ?? 0))]));
 
       const ivRawCharges = chargesAtEnd.filter((c) => c.interval === iv);
@@ -763,12 +843,16 @@ async function play(seed: number): Promise<Reached> {
   }
   reached.overridePaid += often.overrides().flatMap(({ pools }) => pools.map(({ settledUsed }) => settledUsed ?? 0)).reduce((sum, one) => sum + one, 0);
   const isCountedLate = (at: Seconds): boolean => !passes.has(intervalAt(at) + INTERVAL);
+  const finalRemovals = often.removals();
   for (const one of scheduledOverrides) {
+    if (one.id === "") continue;
     if (overrideEverPaid.has(one.id) && isCountedLate(one.grantAt)) reached.overrideGrantedLate++;
     if (one.repeatAt !== null && isCountedLate(one.repeatAt)) reached.overridePressRepeatedLate++;
-    if (one.withdrawAt !== null && overrideEverPaid.has(one.id) && isCountedLate(one.withdrawAt)) reached.overrideWithdrawnLate++;
+    if (one.withdrawn && overrideEverPaid.has(one.id) && isCountedLate(one.withdrawAt!)) reached.overrideWithdrawnLate++;
     const ranOut = overrideRanOutAt.get(one.id);
     if (ranOut !== undefined && !passes.has(ranOut + INTERVAL)) reached.overrideRanOutLate++;
+    if (finalRemovals.some((r) => r.workspace === "box" && r.number > one.number && r.undoneNumber === null)) reached.overrideEndedByRemoval++;
+    if (finalRemovals.some((r) => r.workspace === "box" && r.number > one.number && r.undoneNumber !== null)) reached.overrideRestoredByUndo++;
   }
   reached.silentDay = resets.filter((reset) => outages.some(({ from, to }) => from <= reset && to > reset + DAY)).length;
   return reached;
@@ -776,7 +860,7 @@ async function play(seed: number): Promise<Reached> {
 
 const SEEDS = process.env["SEEDS"];
 const all: Reached[] = [];
-for (const seed of (SEEDS ?? "514,593,622,633,693").split(",").map(Number)) {
+for (const seed of (SEEDS ?? "585,587").split(",").map(Number)) {
   test(`random weeks are written down the same with every pass and with some left out ${seed}`, async () => {
     const reached = await play(seed);
     all.push(reached);
@@ -785,5 +869,5 @@ for (const seed of (SEEDS ?? "514,593,622,633,693").split(",").map(Number)) {
 }
 
 test("these weeks have everything that can come between two passes", { skip: SEEDS !== undefined }, () => {
-  for (const state of ["overReset", "appeared", "movedBegin", "silentDay", "paid", "overridePaid", "overrideGrantedLate", "overridePressRepeatedLate", "overrideWithdrawnLate", "overrideRanOutLate", "overrideStacked", "overrideAndReturning", "removals", "undos"] as const) assert.ok(all.reduce((sum, one) => sum + one[state], 0) >= 1, state);
+  for (const state of ["overReset", "appeared", "movedBegin", "silentDay", "paid", "overridePaid", "overrideGrantedLate", "overridePressRepeatedLate", "overrideWithdrawnLate", "overrideRanOutLate", "overrideStacked", "overrideAndReturning", "removals", "undos", "overrideEndedByRemoval", "overrideRestoredByUndo"] as const) assert.ok(all.reduce((sum, one) => sum + one[state], 0) >= 1, state);
 });

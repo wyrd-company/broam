@@ -5,8 +5,8 @@ import { CLAUDE } from "../../tests/standing.ts";
 import { MONDAY } from "../../tests/told.ts";
 import type { Charge } from "../pools/measure.ts";
 import { INTERVAL, WEEK, type Seconds } from "../pools/types.ts";
-import type { StoredOverride } from "../store/store.ts";
-import { belongsToPeriod, isOverrideActiveInInterval, overrideUsedOn, overridesIn, remainingOf } from "./overrides.ts";
+import type { StoredOverride, WorkspaceRemoval } from "../store/store.ts";
+import { activeOverridesOf, belongsToPeriod, isOverrideActiveInInterval, overrideUsedOn, overridesIn, remainingOf, removalOf } from "./overrides.ts";
 
 const PERSON = { issuer: "https://id.example.com", subject: "1", name: "Ana Lee" };
 const override = (number: number, rest: Partial<StoredOverride> = {}): StoredOverride => ({
@@ -96,5 +96,40 @@ suite("override rules", () => {
       () => "shop",
     );
     assert.deepEqual(paidUnlimited.map(({ allowance, percent }) => [allowance, percent]), [["override-4", 25]]);
+  });
+
+  test("removalOf, isOverrideActiveInInterval, and activeOverridesOf end overrides on removal by sequence number and restore them on undo", () => {
+    const rem = (overrides: Partial<WorkspaceRemoval>): WorkspaceRemoval => ({
+      number: 10, change: "rem-1", workspace: "box", at: MONDAY + 2 * INTERVAL + 60, settledTo: null,
+      undoneAt: null, undoneNumber: null, rejoinedAt: null, rejoinedNumber: null,
+      ...overrides,
+    });
+    const before = override(5, { at: MONDAY + 60 });
+    const sameSecBefore = override(9, { at: MONDAY + 2 * INTERVAL + 60 });
+    const sameSecAfter = override(12, { at: MONDAY + 2 * INTERVAL + 60 });
+    const r = rem({});
+    // Before removal: ended for live state, active up through the removal interval (unless granted in the same second), inactive after.
+    assert.equal(removalOf(before, [r])?.change, "rem-1");
+    assert.equal(isOverrideActiveInInterval(before, MONDAY + INTERVAL, [r]), true, "before removal interval");
+    assert.equal(isOverrideActiveInInterval(before, MONDAY + 2 * INTERVAL, [r]), true, "during removal interval");
+    assert.equal(isOverrideActiveInInterval(before, MONDAY + 3 * INTERVAL, [r]), false, "after removal interval");
+    assert.equal(isOverrideActiveInInterval(sameSecBefore, MONDAY + 2 * INTERVAL, [r]), false, "granted and removed in same second");
+    // Granted after a removal + rejoin in the same second: not ended by the earlier removal.
+    const rejoined = rem({ rejoinedAt: r.at, rejoinedNumber: 11 });
+    assert.equal(removalOf(before, [rejoined])?.change, "rem-1", "rejoin does not bring back pre-removal override");
+    assert.equal(removalOf(sameSecAfter, [rejoined]), null, "post-rejoin override in same second stays open");
+    assert.equal(isOverrideActiveInInterval(sameSecAfter, MONDAY + 2 * INTERVAL, [rejoined]), true);
+    // Undone removal: restores live state, and restores interval activity starting from the undo interval while preserving earlier interval results.
+    const undone = rem({ undoneAt: MONDAY + 4 * INTERVAL + 60, undoneNumber: 20 });
+    assert.equal(removalOf(before, [undone]), null);
+    assert.equal(isOverrideActiveInInterval(before, MONDAY + 3 * INTERVAL, [undone]), false, "still ended in interval before undo");
+    assert.equal(isOverrideActiveInInterval(before, MONDAY + 4 * INTERVAL, [undone]), true, "restored in undo interval");
+    const openPool = {
+      id: "claude/7d", limit: CLAUDE, latest: null, previous: null, endedAt: null, prevEnd: 0, firstReadAt: null, charges: [],
+      noted: { parts: new Map(), back: new Map(), drawn: 0, overrideUsed: new Map(), paid: [] }, before: () => [],
+      state: { status: "begun" as const, used: 90, estimated: false, readAt: MONDAY, notDivided: 0, present: { start: MONDAY, end: null, resetsAt: MONDAY + WEEK, from: MONDAY, to: MONDAY + INTERVAL, divided: 90, before: 0, outside: 0, workPerPercent: 1, charges: [] } },
+    };
+    assert.deepEqual(activeOverridesOf([before, sameSecAfter], [openPool], () => [], [rejoined]).map(({ id }) => id), ["override-12"]);
+    assert.deepEqual(activeOverridesOf([before], [openPool], () => [], [undone]).map(({ id }) => id), ["override-5"]);
   });
 });

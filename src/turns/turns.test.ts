@@ -1228,8 +1228,8 @@ suite("a turn", () => {
       text: "This thread had to wait for its budget, and a person lets it go on. Carry on with what you were asked to do.",
       continues: null,
     });
-    // A 5% top-up arrives before Broam's queued message begins: its hook brings the current 8% total.
-    overrides = [grant("override-9", 3, "press-9", 100), grant("override-10", 5, "press-10", 101)];
+    // A 5% top-up arrives in the same second before Broam's queued message begins (listed first so only `number`, not `at` or order, picks it).
+    overrides = [grant("override-10", 5, "press-10", 100, 10), grant("override-9", 3, "press-9", 100, 9)];
     has("one", run("2", { message: "broam:override:press-9:1:message" }), over("1", { limit: LIMIT }));
     assert.deepEqual(await ask(), { action: "begin", note: "A person lets this thread use 8% of Claude's week in all, beyond its budget. About 8% of that is left. Stop at a good point if it is not enough." });
     assert.equal(decision("2"), "admitted");

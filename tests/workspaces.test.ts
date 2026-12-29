@@ -1001,4 +1001,133 @@ suite("workspace removal accounting, session expiry, and undo refusals", () => {
       await other.stop();
     }
   }));
+
+  test("removing a workspace ends its overrides for good, keeps what overrides paid in the week, and undoing restores them with prior use", serving(async (broam) => {
+    broam.read(0, MONDAY);
+    await broam.broam.look();
+    broam.box.setThread({ id: "parent", project: "shop", ranAt: broam.clock.now, model: { instance: "claudeAgent", model: "claude-opus-5-6" }, conversations: [{ driver: "claudeAgent", id: "parent" }] });
+    broam.box.setThread({ id: "child", project: "shop", parent: "parent", ranAt: broam.clock.now, model: { instance: "claudeAgent", model: "claude-opus-5-6" }, conversations: [{ driver: "claudeAgent", id: "child" }] });
+    await broam.broam.look();
+    await broam.change("budget.add", { budget: { name: "Storefront", product: null, share: 10, covers: [{ kind: "workspace", workspace: broam.box.id }] } satisfies NewBudget });
+    await broam.change("lending.save", { budget: "unassigned", lends: false });
+
+    // Spend Storefront's 10% share so turns are blocked.
+    const t0 = MONDAY + DAY;
+    broam.xolotl.log.push({ at: t0 - INTERVAL + MINUTE, client: "agents/build-box", session: sessionDigest("claude-code", "parent"), price: 100 });
+    broam.read(10, t0 - MINUTE);
+    broam.clock.now = t0;
+    await broam.broam.look();
+    assert.ok((await broam.person("turn.check", { thread: { workspace: broam.box.id, thread: "parent" }, project: "shop", "provider-instance": "claudeAgent", model: "claude-opus-5-6" })).blocked !== null);
+
+    // Grant a 5% override on parent and spend 2% on its child thread.
+    const pressId = randomUUID();
+    const granted = await broam.change("override.grant", { thread: { workspace: broam.box.id, thread: "parent" }, "provider-instance": "claudeAgent", model: "claude-opus-5-6", amount: 5 }, pressId);
+    const ovId = granted.override.id;
+    assert.equal((await broam.person("overview", {})).overrides.map(({ id }) => id).includes(ovId), true);
+    broam.xolotl.log.push({ at: t0 + MINUTE, client: "agents/build-box", session: sessionDigest("claude-code", "child"), price: 20 });
+    broam.read(12, t0 + INTERVAL - 1);
+    broam.clock.now = t0 + INTERVAL + MINUTE;
+    await broam.broam.look();
+    assert.equal((await broam.person("overview", {})).overrides.find(({ id }) => id === ovId)?.pools[0]?.used, 2);
+
+    // Remove the workspace: override ends immediately (not shown, cannot withdraw, turn.check/thread unblocked via blockersOf),
+    // and resending the same grant press does not re-open it.
+    const removeId = randomUUID();
+    await broam.change("workspace.remove", { workspace: broam.box.id }, removeId);
+    assert.deepEqual((await broam.person("overview", {})).overrides, []);
+    assert.deepEqual((await broam.person("thread", { thread: { workspace: broam.box.id, thread: "parent" } })).overrides, []);
+    assert.equal((await broam.person("turn.check", { thread: { workspace: broam.box.id, thread: "parent" }, project: "shop", "provider-instance": "claudeAgent", model: "claude-opus-5-6" })).blocked, null);
+    assert.equal((await broam.person("thread", { thread: { workspace: broam.box.id, thread: "parent" } })).blocked, null);
+    await assert.rejects(() => broam.change("override.withdraw", { override: ovId }), /no longer open|not-found/u);
+    await broam.change("override.grant", { thread: { workspace: broam.box.id, thread: "parent" }, "provider-instance": "claudeAgent", model: "claude-opus-5-6", amount: 5 }, pressId);
+    assert.deepEqual((await broam.person("overview", {})).overrides, [], "retrying the earlier press does not re-open an ended override");
+
+    // Undo the removal: the override returns open with its 2% prior use (3% left) and covers child again.
+    await broam.change("change.undo", { undo: removeId });
+    const restored = (await broam.person("overview", {})).overrides.find(({ id }) => id === ovId);
+    assert.equal(restored?.state, "open");
+    assert.equal(restored?.pools[0]?.used, 2);
+    const childAnswer = (await broam.automation("POST", "/v1/turns", { "coding-agent": "claude-code", conversation: "child", thread: "child", "waits-for": 2000 })) as { action: string; note?: string };
+    assert.equal(childAnswer.action, "begin");
+    assert.match(childAnswer.note ?? "", /About 3% of that is left/u);
+
+    // Remove again and rejoin (instead of undo): pre-removal override stays ended for good, while a new override works.
+    await broam.change("workspace.remove", { workspace: broam.box.id });
+    broam.clock.now += INTERVAL;
+    await broam.join(broam.box, "xol_box");
+    assert.deepEqual((await broam.person("overview", {})).overrides, [], "rejoining never resurrects a pre-removal override");
+    const fresh = await broam.change("override.grant", { thread: { workspace: broam.box.id, thread: "parent" }, "provider-instance": "claudeAgent", model: "claude-opus-5-6", amount: 1 });
+    assert.deepEqual((await broam.person("overview", {})).overrides.map(({ id }) => id), [fresh.override.id]);
+
+    // Settle the week: what the pre-removal override paid (2%) stays recorded on Storefront's settled charges!
+    broam.clock.now = MONDAY + WEEK + 2 * INTERVAL;
+    broam.read(0, MONDAY + WEEK + MINUTE);
+    await broam.broam.look();
+    const [settled] = broam.settled();
+    const storefront = settled!.charges.filter(({ owner }) => owner === "storefront");
+    near(storefront.reduce((sum, { percent }) => sum + percent, 0), 12);
+    near(storefront.reduce((sum, { paid = 0 }) => sum + paid, 0), 2);
+  }));
+
+  test("same-second override grant, second press, workspace removal, and post-rejoin grant are ordered by sequence number", serving(async (broam) => {
+    broam.read(0, MONDAY);
+    await broam.broam.look();
+    await broam.thread("one");
+    await broam.change("budget.add", { budget: { name: "Storefront", product: null, share: 10, covers: [{ kind: "workspace", workspace: broam.box.id }] } satisfies NewBudget });
+    await broam.change("lending.save", { budget: "unassigned", lends: false });
+    broam.clock.now = MONDAY + DAY;
+    broam.xolotl.log.push({ at: MONDAY + DAY - INTERVAL + MINUTE, client: "agents/build-box", session: sessionDigest("claude-code", "one"), price: 100 });
+    broam.read(10, MONDAY + DAY - MINUTE);
+    await broam.broam.look();
+
+    // Two grants in the exact same second: overview orders the newer press first by sequence number.
+    const first = await broam.change("override.grant", { thread: { workspace: broam.box.id, thread: "one" }, "provider-instance": "claudeAgent", model: "claude-opus-5-6", amount: 2 });
+    const second = await broam.change("override.grant", { thread: { workspace: broam.box.id, thread: "one" }, "provider-instance": "claudeAgent", model: "claude-opus-5-6", amount: 3 });
+    assert.deepEqual((await broam.person("overview", {})).overrides.map(({ id }) => id), [second.override.id, first.override.id]);
+
+    // Remove the workspace in the exact same second: both overrides end immediately.
+    await broam.change("workspace.remove", { workspace: broam.box.id });
+    assert.deepEqual((await broam.person("overview", {})).overrides, []);
+
+    // Rejoin and grant a third override in the exact same second: the third override stays open, while the first two stay ended.
+    await broam.join(broam.box, "xol_box");
+    const third = await broam.change("override.grant", { thread: { workspace: broam.box.id, thread: "one" }, "provider-instance": "claudeAgent", model: "claude-opus-5-6", amount: 1 });
+    assert.deepEqual((await broam.person("overview", {})).overrides.map(({ id }) => id), [third.override.id]);
+  }));
+
+  test("workspace.hold measured-only unblocks via blockersOf across hook, turn.check, and thread while an active override still pays for its charges", serving(async (broam) => {
+    broam.read(0, MONDAY);
+    await broam.broam.look();
+    broam.box.setThread({ id: "one", project: "shop", ranAt: broam.clock.now, model: { instance: "claudeAgent", model: "claude-opus-5-6" }, conversations: [{ driver: "claudeAgent", id: "one" }] });
+    await broam.broam.look();
+    await broam.change("budget.add", { budget: { name: "Storefront", product: null, share: 10, covers: [{ kind: "workspace", workspace: broam.box.id }] } satisfies NewBudget });
+    await broam.change("lending.save", { budget: "unassigned", lends: false });
+
+    const t0 = MONDAY + DAY;
+    broam.xolotl.log.push({ at: t0 - INTERVAL + MINUTE, client: "agents/build-box", session: sessionDigest("claude-code", "one"), price: 100 });
+    broam.read(10, t0 - MINUTE);
+    broam.clock.now = t0;
+    await broam.broam.look();
+
+    const granted = await broam.change("override.grant", { thread: { workspace: broam.box.id, thread: "one" }, "provider-instance": "claudeAgent", model: "claude-opus-5-6", amount: 4 });
+    // Switch workspace to measured only: hook, turn.check, and thread all agree via blockersOf that nothing blocks.
+    await broam.change("workspace.hold", { workspace: broam.box.id, held: false });
+    assert.equal((await broam.person("turn.check", { thread: { workspace: broam.box.id, thread: "one" }, project: "shop", "provider-instance": "claudeAgent", model: "claude-opus-5-6" })).blocked, null);
+    const view = await broam.person("thread", { thread: { workspace: broam.box.id, thread: "one" } });
+    assert.deepEqual([view.state, view.blocked], ["free", null]);
+    const hookWhileUnheld = await broam.automation("POST", "/v1/turns", { "coding-agent": "claude-code", conversation: "one", thread: "one", "waits-for": 2000 });
+    assert.deepEqual(hookWhileUnheld, { action: "begin" });
+
+    // Work done while measured only still draws down the active override first (what-pays-for-a-charge).
+    broam.xolotl.log.push({ at: t0 + MINUTE, client: "agents/build-box", session: sessionDigest("claude-code", "one"), price: 20 });
+    broam.read(12, t0 + INTERVAL - 1);
+    broam.clock.now = t0 + INTERVAL + MINUTE;
+    await broam.broam.look();
+    assert.equal((await broam.person("overview", {})).overrides.find(({ id }) => id === granted.override.id)?.pools[0]?.used, 2);
+
+    // Switching back to held sees the remaining 2% on the override.
+    await broam.change("workspace.hold", { workspace: broam.box.id, held: true });
+    const hookBack = (await broam.automation("POST", "/v1/turns", { "coding-agent": "claude-code", conversation: "one", thread: "one", "waits-for": 2000 })) as { action: string; note?: string };
+    assert.match(hookBack.note ?? "", /About 2% of that is left/u);
+  }));
 });
