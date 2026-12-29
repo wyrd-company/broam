@@ -109,8 +109,8 @@ export class Turns {
   readonly #saw = new Map<string, { readonly run: string; readonly at: Milliseconds }>();
   /** After which run Broam sent something last to go on with each thread. Whatever ran since began while its conversation was off hold, which it is since then. */
   readonly #sent = new Map<string, { readonly after: string; readonly clearSince: Milliseconds; readonly message: string }>();
-  /** The exact override IDs named in a Broam message whose dispatch to T3 Code is still in flight. */
-  readonly #sending = new Map<string, readonly string[]>();
+  /** The last run ID of a thread that was checked for pending Broam override messages. */
+  readonly #checkedMessage = new Map<string, string>();
   /** The run behind which Broam looked last for one that it had missed, by the thread. */
   readonly #lookedBack = new Map<string, string>();
   /** The questions that are being decided, by the conversation. */
@@ -137,11 +137,7 @@ export class Turns {
       ...parts,
       holds: this.#holds,
       claims: this.#claims,
-      sends: ({ workspace, thread, run }, clearSince, message, overrides) => {
-        this.#sent.set(keyOf(workspace, thread), { after: run, clearSince, message });
-        if (overrides.length > 0) this.#sending.set(`${keyOf(workspace, thread)}\n${message}`, overrides);
-      },
-      sent: ({ workspace, thread }, message) => void this.#sending.delete(`${keyOf(workspace, thread)}\n${message}`),
+      sends: ({ workspace, thread, run }, clearSince, message) => void this.#sent.set(keyOf(workspace, thread), { after: run, clearSince, message }),
       shown: (workspace, thread) => this.#seen.get(keyOf(workspace, thread)),
       stop: this.#stop.signal,
       wrong: (text) => this.#wrong(text),
@@ -226,6 +222,9 @@ export class Turns {
     if (found === null) return BEGIN;
     const { thread, present: run, last } = found;
     this.#meet(found, session);
+    // A Broam override message tells its grants once its run has begun.
+    if (run !== null) this.#noteMessageBegun(workspace, thread.id, run.message);
+    if (last !== null && (last.hasBegun || last.isOver)) this.#noteMessageBegun(workspace, thread.id, last.message);
     // A hook that asked before its run was there can have been for one that has ended since.
     if (last !== null && store.decided(workspace, last.id) === null) this.#join(workspace, thread.id, last, session);
     const keep = (verdict: Verdict): void => this.#keep(workspace, thread.id, run, { session, askedAt }, verdict);
@@ -245,8 +244,6 @@ export class Turns {
     /** Names every grant covering this thread that has not been told yet, once the hook answer is still in time to reach the agent. */
     const noteForOverride = (): string | undefined => {
       if (Date.now() >= until) return undefined;
-      const inMessage = run === null ? [] : (this.#sending.get(`${keyOf(workspace, thread.id)}\n${run.message}`) ?? []);
-      if (inMessage.length > 0) store.markOverrideTold(workspace, thread.id, inMessage, run!.message);
       const untold = decision.overrides.filter(({ id }) => !store.isOverrideTold(workspace, thread.id, id));
       if (untold.length === 0) return undefined;
       store.markOverrideTold(workspace, thread.id, untold.map(({ id }) => id), `note:${run?.id ?? session}`);
@@ -375,6 +372,33 @@ export class Turns {
     return Math.min(began, saw?.run === id ? saw.at : Date.now());
   }
 
+  #noteMessageBegun(workspace: string, thread: string, message: string): void {
+    const carried = this.#parts.store.overrideMessage(workspace, thread, message);
+    if (carried.length === 0) return;
+    this.#parts.store.markOverrideTold(workspace, thread, carried, message);
+    this.#parts.store.dropOverrideMessage(workspace, thread, message);
+  }
+
+  /** When T3 Code shows a thread at work while a Broam override message is pending, reads which message began the run so its grants count as told. */
+  #checkOverrideMessages(seen: ThreadSeen): void {
+    const { workspace, id, active, latest, isGone } = seen;
+    if (isGone || !this.#parts.store.hasOverrideMessages(workspace, id)) return;
+    const runId = active ?? (latest !== null && (latest.hasBegun || latest.isOver) ? latest.id : null);
+    const key = keyOf(workspace, id);
+    if (runId === null || this.#checkedMessage.get(key) === runId) return;
+    this.#checkedMessage.set(key, runId);
+    const check = async (): Promise<void> => {
+      const found = await this.#parts.server(workspace)?.read(id, this.#patience());
+      if (found == null) return;
+      if (found.present !== null) this.#noteMessageBegun(workspace, id, found.present.message);
+      if (found.last !== null && (found.last.hasBegun || found.last.isOver)) this.#noteMessageBegun(workspace, id, found.last.message);
+    };
+    this.#run(check().catch((error: unknown) => {
+      this.#checkedMessage.delete(key);
+      throw error;
+    }), "Broam could not check whether its override message began");
+  }
+
   #isOverrideMessage(workspace: string, thread: string, message: string, overrides: readonly ActiveOverride[]): boolean {
     return message.startsWith("broam:override:") && (this.#sent.get(keyOf(workspace, thread))?.message === message || overrides.some(({ changeId }) => idsOfOverride(changeId, thread).message === message));
   }
@@ -436,6 +460,7 @@ export class Turns {
     for (const seen of threads) {
       if (seen.active !== null) this.#takeRunning(seen, seen.active, isWhole, known);
       else if (seen.latest?.isOver) this.#takeOver(seen, seen.latest, known);
+      this.#checkOverrideMessages(seen);
       this.#follow(seen);
       this.#holdIdle(seen, known);
     }

@@ -1,7 +1,7 @@
 import type { ActiveOverride } from "../allowances/overrides.ts";
 import { tenth } from "../budgets/tenths.ts";
 import type { Decision } from "../decisions/decisions.ts";
-import type { Blocker, Reopening } from "../interface/http-api.generated.ts";
+import type { Amount, Blocker, Reopening } from "../interface/http-api.generated.ts";
 import { nameOf } from "../pools/limits.ts";
 import { poolId, type Limit, type Seconds } from "../pools/types.ts";
 
@@ -43,18 +43,28 @@ const weekOf = (limit: Limit): string => {
 };
 const formatAmount = (amount: number): string => `${tenth(amount)}%`;
 
-/** Summarizes what one or more overrides granted, in the form "3% of Claude's week" or "no limit on Claude's week until the reset". */
-function grantedOf(overrides: readonly ActiveOverride[]): string {
-  const limits = new Map<string, Limit>();
-  let total = 0;
-  let unlimited = false;
+/** Adds up what one or more overrides grant on each weekly pool (`no-limit` wins on that pool). */
+export function amountsByPool(overrides: readonly ActiveOverride[]): { readonly limit: Limit; readonly amount: Amount }[] {
+  const byPool = new Map<string, { readonly limit: Limit; amount: Amount }>();
   for (const one of overrides) {
-    if (one.amount === "no-limit") unlimited = true;
-    else total += one.amount;
-    for (const { limit } of one.pools.values()) limits.set(poolId(limit), limit);
+    for (const [id, { limit }] of one.pools) {
+      const prev = byPool.get(id);
+      if (prev === undefined) byPool.set(id, { limit, amount: one.amount });
+      else prev.amount = prev.amount === "no-limit" || one.amount === "no-limit" ? "no-limit" : tenth(prev.amount + one.amount);
+    }
   }
-  const weeks = list.format([...limits.values()].map(weekOf));
-  return unlimited ? `no limit on ${weeks} until the reset` : `${formatAmount(total)} of ${weeks}`;
+  return [...byPool.values()];
+}
+
+const phraseFor = (amount: Amount, weeks: string): string =>
+  amount === "no-limit" ? `no limit on ${weeks} until the reset` : `${formatAmount(amount)} of ${weeks}`;
+
+/** Summarizes what one or more overrides granted, naming each pool's total separately when amounts differ across pools. */
+function grantedOf(overrides: readonly ActiveOverride[]): string {
+  const entries = amountsByPool(overrides);
+  const first = entries[0]!.amount;
+  if (entries.every(({ amount }) => amount === first)) return phraseFor(first, list.format(entries.map(({ limit }) => weekOf(limit))));
+  return list.format(entries.map(({ limit, amount }) => phraseFor(amount, weekOf(limit))));
 }
 
 /** What the hook adds to the prompt of the first turn under an override. */

@@ -31,15 +31,13 @@ export interface Waiting {
 type Server = Pick<T3Code, "isConnected" | "read" | "goOn" | "resumeQueue" | "agentOf">;
 
 export interface Parts {
-  readonly store: Pick<TurnStore, "waits" | "moveWait" | "isOverrideTold" | "markOverrideTold">;
+  readonly store: Pick<TurnStore, "waits" | "moveWait" | "isOverrideTold" | "keepOverrideMessage" | "dropOverrideMessage">;
   readonly holds: Pick<Holds, "end">;
   readonly claims: Pick<Claims, "make" | "drop">;
   readonly server: (workspace: string) => Server | undefined;
   readonly shown: (workspace: string, thread: string) => ThreadSeen | undefined;
-  /** Is told before Broam sends something to go on after a run: whatever comes after that began while its conversation was off hold, which it is since then, and which override IDs the message names. */
-  readonly sends: (after: Wait, clearSince: Milliseconds, message: string, overrides: readonly string[]) => void;
-  /** Is told once a send attempt finishes, whether it arrived or failed, so in-flight tracking can be cleared. */
-  readonly sent?: (after: Wait, message: string) => void;
+  /** Is told before Broam sends something to go on after a run: whatever comes after that began while its conversation was off hold, which it is since then. */
+  readonly sends: (after: Wait, clearSince: Milliseconds, message: string) => void;
   readonly isCurrent: () => boolean;
   readonly blockers: () => Blockers;
   readonly stop: AbortSignal;
@@ -184,18 +182,21 @@ export class GoingOn {
       const overrideIds = isOverride ? untold.map(({ id }) => id) : [];
       const ids = isOverride ? idsOfOverride(untold.at(-1)!.changeId, thread) : idsAfter(run, kind);
       const text = isOverride ? overrideMessage(untold) : kind === "resume" ? RESUME : CARRY_ON;
-      if (isSame || isOverride) this.#parts.sends(after, clearSince, ids.message, overrideIds);
+      if (isSame || isOverride) this.#parts.sends(after, clearSince, ids.message);
+      // Remember which grants this message names until its run actually begins; T3 Code's acknowledgement only queues it.
+      if (isOverride) store.keepOverrideMessage(workspace, thread, ids.message, overrideIds);
       let refused: string | null;
       try {
         ({ refused } = await server.goOn({ thread, ...ids, text, continues: kind === "resume" ? run : null }, this.#atOnce()));
-      } finally {
-        this.#parts.sent?.(after, ids.message);
+      } catch (error) {
+        if (isOverride) store.dropOverrideMessage(workspace, thread, ids.message);
+        throw error;
       }
       if (refused === null) {
-        if (isOverride) store.markOverrideTold(workspace, thread, overrideIds, ids.message);
         store.moveWait(after, { ...after, state: "sent" });
         return true;
       }
+      if (isOverride) store.dropOverrideMessage(workspace, thread, ids.message);
       claims.drop(after);
       if (kind === "message") this.#parts.log.bad("Turns", `T3 Code does not go on with the thread ${thread}: ${refused}`);
     }

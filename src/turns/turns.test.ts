@@ -1235,24 +1235,79 @@ suite("a turn", () => {
     await until(() => sent.length === 1);
     assert.equal(store.overrideToldBy("box", "one", "override-1"), null, "a dispatch that did not arrive tells nothing");
 
-    // Next attempt succeeds with 0.3%, and a 5% top-up arrives before the run's hook asks.
+    // Next attempt succeeds with 0.3%: T3 Code only queued it, so the grant stays pending until the run actually begins.
     has("one", null, over("1", { canResume: true, limit: LIMIT }));
     store.moveWait(store.wait("box", "one")!, { ...store.wait("box", "one")!, state: "waiting" });
     takes = async () => null;
     await turns.renew();
     await until(() => sent.length === 2);
     assert.match(sent[1]!.text, /0\.3% of Claude's week/u, "exact tenth-percent amount in message");
-    assert.equal(store.overrideToldBy("box", "one", "override-1"), "broam:override:press-1:one:message");
+    assert.equal(store.overrideToldBy("box", "one", "override-1"), null, "queue acknowledgement alone does not mark the grant told");
+    assert.deepEqual(store.overrideMessage("box", "one", "broam:override:press-1:one:message"), ["override-1"]);
 
-    // A 5% top-up arrives while the run's hook is on its way: the hook note delivers ONLY the 5% top-up even though Broam's own message started the run.
+    // A 5% top-up arrives while the run's hook is on its way: when the hook asks for that run, 0.3% is marked told by the message and the hook note delivers ONLY the 5% top-up.
     overrides = [grant("override-1", 0.3, "press-1"), grant("override-2", 5, "press-2")];
     has("one", run("2", { message: "broam:override:press-1:one:message" }), over("1", { limit: LIMIT }));
     assert.deepEqual(await ask(), { action: "begin", note: "A person granted this thread 5% of Claude's week. Stop at a good point if that is not enough." });
+    assert.equal(store.overrideToldBy("box", "one", "override-1"), "broam:override:press-1:one:message");
     assert.equal(store.overrideToldBy("box", "one", "override-2"), "note:2");
 
     // Next turn gets neither grant again.
     has("one", run("3"), over("2"));
     assert.deepEqual(await ask(), { action: "begin" });
+  });
+
+  test("when a queued Broam override message is cancelled before running, the grant stays untold for the next hook; when T3 Code starts it at work, its grants count as told", async () => {
+    const grant = (id: string, amount: number, changeId: string): ActiveOverride => ({
+      id, changeId, workspace: "box", thread: "one", amount, at: 100,
+      pools: new Map([["codex/7d", { limit: { provider: "codex", account: "codex-1", window: "7d", length: WEEK }, left: amount, until: 100 + WEEK }]]),
+    });
+    const codex = { "coding-agent": "codex" as const, conversation: "c", "waits-for": 1500 };
+    has("one", run("1", { instance: "codex", model: "gpt-6.2-sol", canResume: true }));
+    turns.heard("box", [seen("one")]);
+    await ask(codex);
+    has("one", null, over("1", { instance: "codex", model: "gpt-6.2-sol", canResume: true, limit: LIMIT }));
+    turns.heard("box", [seen("one")]);
+
+    // Broam dispatches a 3% override message and T3 Code acknowledges (queues) it.
+    isBlocked = false;
+    overrides = [grant("override-q", 3, "press-q")];
+    turns.review();
+    await until(() => sent.length === 1);
+    assert.equal(store.overrideToldBy("box", "one", "override-q"), null, "queued message has not begun yet");
+
+    // A native Continue runs first without a hook, and the person cancels Broam's queued 3% message so it never begins.
+    has("one", run("2", { instance: "codex", model: "gpt-6.2-sol", continues: "1", message: "native-continue" }), over("1", { instance: "codex", model: "gpt-6.2-sol", limit: LIMIT }));
+    turns.heard("box", [seen("one")]);
+    await until(() => reads.length >= 2);
+    assert.equal(store.overrideToldBy("box", "one", "override-q"), null, "native Continue is not Broam's message, so grant stays untold");
+
+    // The person's next hooked turn receives the 3% grant note.
+    has("one", run("3", { instance: "codex", model: "gpt-6.2-sol", message: "person-next" }), over("2", { instance: "codex", model: "gpt-6.2-sol" }));
+    assert.deepEqual(await ask(codex), { action: "begin", note: "A person granted this thread 3% of Codex's week. Stop at a good point if that is not enough." });
+    assert.equal(store.overrideToldBy("box", "one", "override-q"), "note:3");
+
+    // Conversely, when T3 Code shows Broam's own override message actively running (even without a hook), its grants count as told.
+    const claude7d = { provider: "claude" as const, account: "claude-1", window: "7d", length: WEEK };
+    const claudeOpus = { provider: "claude" as const, account: "claude-1", window: "7d-opus", length: WEEK };
+    const g1: ActiveOverride = { id: "ov-a", changeId: "p-a", workspace: "box", thread: "two", amount: 2, at: 100, pools: new Map([["claude/7d", { limit: claude7d, left: 2, until: 100 + WEEK }]]) };
+    const g2: ActiveOverride = { id: "ov-b", changeId: "p-b", workspace: "box", thread: "two", amount: 3, at: 101, pools: new Map([["claude/7d", { limit: claude7d, left: 3, until: 100 + WEEK }], ["claude/7d-opus", { limit: claudeOpus, left: 3, until: 100 + WEEK }]]) };
+    isBlocked = true;
+    has("two", run("t1", { canResume: true }));
+    await ask({ "coding-agent": "claude-code", thread: "two", conversation: "c2", "waits-for": 1500 });
+    has("two", null, over("t1", { canResume: true, limit: LIMIT }));
+    turns.heard("box", [seen("two")]);
+    isBlocked = false;
+    overrides = [g1, g2];
+    turns.review();
+    await until(() => sent.length === 2);
+    // Overlapping grants with different pool totals name each pool separately: 5% on Claude's week and 3% on Claude Opus's week.
+    assert.match(sent[1]!.text, /5% of Claude's week and 3% of Claude Opus's week/u);
+    assert.equal(store.overrideToldBy("box", "two", "ov-a"), null);
+    has("two", run("t2", { message: sent[1]!.message }), over("t1", { limit: LIMIT }));
+    turns.heard("box", [seen("two")]);
+    await until(() => store.overrideToldBy("box", "two", "ov-a") === sent[1]!.message);
+    assert.equal(store.overrideToldBy("box", "two", "ov-b"), sent[1]!.message);
   });
 
   test("when a person's native Codex Continue wins before Broam dispatches, the grant stays untold until the next hooked turn", async () => {
@@ -1262,6 +1317,7 @@ suite("a turn", () => {
     };
     const codex = { "coding-agent": "codex" as const, conversation: "c", "waits-for": 1500 };
     has("one", run("1", { instance: "codex", model: "gpt-6.2-sol", canResume: true }));
+    turns.heard("box", [seen("one")]);
     await ask(codex);
     has("one", null, over("1", { instance: "codex", model: "gpt-6.2-sol", canResume: true, limit: LIMIT }));
     turns.heard("box", [seen("one")]);

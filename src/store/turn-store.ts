@@ -36,6 +36,11 @@ CREATE TABLE IF NOT EXISTS override_told (
   workspace TEXT NOT NULL, thread TEXT NOT NULL, override_id TEXT NOT NULL, via TEXT NOT NULL,
   PRIMARY KEY (workspace, thread, override_id)
 ) STRICT, WITHOUT ROWID;
+-- Which override IDs a dispatched Broam message names, until its run actually begins (or the dispatch is refused).
+CREATE TABLE IF NOT EXISTS override_message (
+  workspace TEXT NOT NULL, thread TEXT NOT NULL, message TEXT NOT NULL, override_id TEXT NOT NULL,
+  PRIMARY KEY (workspace, thread, message, override_id)
+) STRICT, WITHOUT ROWID;
 `;
 
 /**
@@ -172,6 +177,28 @@ export class TurnStore {
     this.#db.transaction(() => {
       for (const id of overrideIds) this.#db.run("INSERT INTO override_told VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING", workspace, thread, id, via);
     });
+  }
+
+  /** Remembers which override IDs a dispatched Broam message names, until its run actually begins. */
+  keepOverrideMessage(workspace: string, thread: string, message: string, overrideIds: readonly string[]): void {
+    this.#db.transaction(() => {
+      for (const id of overrideIds) this.#db.run("INSERT INTO override_message VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING", workspace, thread, message, id);
+    });
+  }
+
+  /** The override IDs named in a dispatched Broam message that has not begun yet. */
+  overrideMessage(workspace: string, thread: string, message: string): string[] {
+    return this.#db.all("SELECT override_id FROM override_message WHERE workspace = ? AND thread = ? AND message = ?", workspace, thread, message).map(({ override_id }) => override_id as string);
+  }
+
+  /** Whether any dispatched Broam override message for this thread is still waiting for its run to begin. */
+  hasOverrideMessages(workspace: string, thread: string): boolean {
+    return this.#db.get("SELECT 1 FROM override_message WHERE workspace = ? AND thread = ? LIMIT 1", workspace, thread) !== undefined;
+  }
+
+  /** Forgets the pending override IDs of a dispatched Broam message once its run has begun or its dispatch was refused. */
+  dropOverrideMessage(workspace: string, thread: string, message: string): void {
+    this.#db.run("DELETE FROM override_message WHERE workspace = ? AND thread = ? AND message = ?", workspace, thread, message);
   }
 
   /** Forgets what was decided before a time, and the holds that were gone by then of threads of which nothing waits. */

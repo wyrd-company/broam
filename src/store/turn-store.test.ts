@@ -57,4 +57,16 @@ suite("what is kept of turns", () => {
     assert.equal(store.isOverrideTold("env-1", "two", "override-1"), false);
     assert.equal(store.isOverrideTold("env-2", "one", "override-1"), false);
   });
+
+  test("remembers which overrides a dispatched Broam message names until its run begins or is dropped", () => {
+    const store = new TurnStore(null);
+    assert.equal(store.hasOverrideMessages("env-1", "one"), false);
+    store.keepOverrideMessage("env-1", "one", "broam:override:p1:one:message", ["override-1", "override-2"]);
+    assert.equal(store.hasOverrideMessages("env-1", "one"), true);
+    assert.deepEqual(store.overrideMessage("env-1", "one", "broam:override:p1:one:message"), ["override-1", "override-2"]);
+    assert.deepEqual(store.overrideMessage("env-1", "one", "other"), []);
+    store.dropOverrideMessage("env-1", "one", "broam:override:p1:one:message");
+    assert.equal(store.hasOverrideMessages("env-1", "one"), false);
+    assert.deepEqual(store.overrideMessage("env-1", "one", "broam:override:p1:one:message"), []);
+  });
 });

@@ -676,4 +676,56 @@ suite("overrides, as people and coding agents meet them", () => {
     const checkBoth = await broam.person("turn.check", { thread: { workspace: broam.box.id, thread: "t1" }, project: "shop", "provider-instance": "claudeAgent", model: "claude-fable-5-2" });
     assert.deepEqual(checkBoth.blocked?.reasons.map(({ kind, pool }) => [kind, pool]), [["budget", "claude/7d"]], "claude/7d-fable stays covered by the override while claude/7d blocks");
   }));
+
+  test("cancelled queued override message leaves the grant untold for the next hooked turn, and differing per-pool grants name each pool separately", Holding.with(async (broam, desk) => {
+    const { serving: srv } = broam;
+    await broam.close();
+
+    // 1. Held Codex thread: Broam's 3% message is acknowledged (queued), never starts because the person cancels it after a native Continue, so the next hooked turn still gets the 3% note.
+    desk.open("codex-cancel", "codex");
+    const held = desk.send("codex-cancel");
+    assert.equal((await desk.over("codex-cancel", held)).failure?.class, "usage_limit");
+    await broam.isHeld("codex-cancel");
+
+    const queued = Promise.withResolvers<void>();
+    const origDispatch = srv.box.onDispatch;
+    srv.box.onDispatch = (command) => {
+      if (command.threadId === "codex-cancel") {
+        // Acknowledge (queue) Broam's message without ever starting its run (simulating queue + person cancellation).
+        queued.resolve();
+        return null;
+      }
+      return origDispatch(command);
+    };
+    try {
+      await srv.change("override.grant", { thread: { workspace: srv.box.id, thread: "codex-cancel" }, "provider-instance": "codex", model: "gpt-6.2-sol", amount: 3 });
+      await queued.promise;
+      // Native Codex Continue runs without a hook while Broam's message is cancelled in the queue.
+      const cont = desk.resume("codex-cancel");
+      assert.equal((await desk.over("codex-cancel", cont)).status, "completed");
+    } finally {
+      srv.box.onDispatch = origDispatch;
+    }
+    assert.deepEqual([...desk.notes.values()], []);
+
+    // The next hooked Codex turn receives the 3% note because the cancelled queued message never reached the agent.
+    const hooked = desk.send("codex-cancel");
+    assert.equal((await desk.over("codex-cancel", hooked)).status, "completed");
+    assert.deepEqual([...desk.notes.values()], ["A person granted this thread 3% of Codex's week. Stop at a good point if that is not enough."]);
+
+    // 2. Overlapping grants on claude/7d (2%) and claude/7d + claude/7d-fable (3%) announce 5% on Claude's week and 3% on Claude's week for Fable.
+    const resetsAt = srv.clock.now + 3 * DAY;
+    srv.xolotl.reads.push({ at: srv.clock.now, provider: "claude", windows: [{ name: "7d", used: 20, resetsAt, length: WEEK }, { name: "7d-fable", used: 20, resetsAt, length: WEEK }] });
+    await srv.broam.look();
+    srv.box.setThread({ id: "draft-pools", project: "shop", model: { instance: "claudeAgent", model: "claude-fable-5-2" }, ranAt: srv.clock.now });
+    await srv.change("override.grant", { thread: { workspace: srv.box.id, thread: "draft-pools" }, "provider-instance": "claudeAgent", model: "claude-opus-5-6", amount: 2 });
+    await srv.change("override.grant", { thread: { workspace: srv.box.id, thread: "draft-pools" }, "provider-instance": "claudeAgent", model: "claude-fable-5-2", amount: 3 });
+    const hookAnswer = await fetch(`${srv.broam.url}/v1/turns`, {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: `Bearer ${srv.token}` },
+      body: JSON.stringify({ "coding-agent": "claude-code", thread: "draft-pools", conversation: "conv-pools", model: "claude-fable-5-2", "waits-for": 1500 }),
+    });
+    assert.equal(hookAnswer.status, 200);
+    assert.deepEqual(await hookAnswer.json(), { action: "begin", note: "A person granted this thread 5% of Claude's week and 3% of Claude Fable's week. Stop at a good point if that is not enough." });
+  }));
 });
