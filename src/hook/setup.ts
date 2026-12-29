@@ -334,7 +334,7 @@ export function chooseMachineNode(nodePath: string, adminUid = 0): string {
   if (!checkChain(real)) return "node";
   try {
     const st = statSync(real);
-    if (!st.isFile() || st.uid !== adminUid || (st.mode & 0o022) !== 0 || (st.mode & 0o111) === 0) return "node";
+    if (!st.isFile() || (st.mode & 0o111) === 0) return "node";
   } catch {
     return "node";
   }

@@ -228,10 +228,12 @@ describe("broam-hook setup and remove", () => {
     assert.ok(PRIVILEGED_APPLY_SCRIPT.includes("/etc/codex/hooks.json"));
   });
 
-  test("chooseMachineNode falls back to bare 'node' when nodePath lives in a user's home directory", () => {
+  test("chooseMachineNode uses absolute path only when owned by administrator and falls back to bare 'node' otherwise", () => {
+    // Against a non-matching administrator UID on an otherwise 0755 system Node binary, uid mismatch forces bare "node".
+    assert.equal(chooseMachineNode(process.execPath, 999_999), "node");
+    // A user-home binary is not root-owned -> must return bare "node".
     const userNode = join(home, "node");
     writeFileSync(userNode, "#!/bin/sh\n", { mode: 0o755 });
-    // User-owned binary is NOT owned by root (uid 0) -> must return bare "node".
     if (myUid !== 0) {
       assert.equal(chooseMachineNode(userNode, 0), "node");
     }
