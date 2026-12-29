@@ -951,6 +951,7 @@ components:
               summary: The message can go
               value:
                 result:
+                  caller: 4f8k2mQ9xL7pN1vR3sT6uW8yZ0aB2cD4eF6gH8iJ0kL
                   blocked: null
                   estimated: false
                   read-at: '2027-03-07T09:58:10Z'
@@ -1859,6 +1860,7 @@ components:
                 - no-price
                 - cannot-undo
                 - division-changed
+                - label-changed
             - type: string
           description: |-
             What it is. More can come. For one that you do not know, show the message.
@@ -1872,11 +1874,12 @@ components:
             | `not-found` | There is no such thing, or no longer |
             | `provider-limit` | The provider's own limit is reached, and no override passes that |
             | `no-weekly-pool` | The model draws on no weekly pool, so there is nothing to override |
-            | `not-held` | There is no held run to go on with |
+            | `not-held` | There is no held run to go on with, or the thread no longer waits after the named `held-run` |
             | `no-room` | Something blocks the thread on the other provider too, by now |
             | `no-price` | The thread has no requests yet, so an answer could not be turned into a percentage |
             | `cannot-undo` | The time or a week in which it was made is over, something newer changed the same thing or took what it would need, a thread that it covers was labelled or moved since, or it is a kind of change that cannot be put back |
             | `division-changed` | Somebody else or another window changed the division of the week since the person saw it |
+            | `label-changed` | Somebody else or another window changed the thread's budget or work type since the person saw it |
         message:
           type: string
           description: The same in words for a person.
@@ -3392,11 +3395,13 @@ components:
       then: {properties: {blocked: {type: 'null'}}}
       else: {properties: {blocked: {type: object}}}
       required:
+        - caller
         - thread
         - model
         - label
         - budget
         - state
+        - held-run
         - running
         - blocked
         - used
@@ -3405,6 +3410,10 @@ components:
         - continued
         - release
       properties:
+        caller:
+          type: string
+          minLength: 1
+          description: An opaque key for the signed-in person. It stays the same for one person across restarts, differs between two people, and reveals nothing about who they are. When it changes, drop everything held for the person before.
         thread:
           $ref: '#/components/schemas/ThreadRef'
         model:
@@ -3423,6 +3432,12 @@ components:
             - held
             - answering
           description: '`free`: its next turn may begin. `blocked`: its next turn would be held, and none has been yet. `held`: its last turn was refused, and it goes on by itself when nothing blocks it. `answering`: its agent says what it needs, and the thread is held after that.'
+        held-run:
+          description: The ID of the run that the thread waits after, while its state is `held` or `answering`, else `null`. It stays the same while the agent answers a question.
+          anyOf:
+            - type: string
+              minLength: 1
+            - type: 'null'
         running:
           type: boolean
           description: Whether a turn is in progress. It ends before anything holds the thread.
@@ -3510,11 +3525,13 @@ components:
             - $ref: '#/components/schemas/Release'
             - type: 'null'
       examples:
-        - thread: {workspace: 3e1f0a52-7c4b-4d19-8a26-5b9d0c7e4f11, thread: thread-8b71}
+        - caller: 4f8k2mQ9xL7pN1vR3sT6uW8yZ0aB2cD4eF6gH8iJ0kL
+          thread: {workspace: 3e1f0a52-7c4b-4d19-8a26-5b9d0c7e4f11, thread: thread-8b71}
           model: {provider-instance: claudeAgent, model: claude-opus-5-6}
           label: {owner: {value: storefront/checkout-epic, from: thread-group}, work-type: {value: review, from: thread}, operator: {value: ana, from: thread}}
           budget: {id: storefront/checkout-epic, name: Checkout}
           state: held
+          held-run: run-4a19
           running: false
           blocked:
             reasons:
@@ -3536,11 +3553,13 @@ components:
           moved: null
           continued: null
           release: null
-        - thread: {workspace: 3e1f0a52-7c4b-4d19-8a26-5b9d0c7e4f11, thread: thread-51aa}
+        - caller: 4f8k2mQ9xL7pN1vR3sT6uW8yZ0aB2cD4eF6gH8iJ0kL
+          thread: {workspace: 3e1f0a52-7c4b-4d19-8a26-5b9d0c7e4f11, thread: thread-51aa}
           model: {provider-instance: codex, model: gpt-6.2-sol}
           label: {owner: {value: unassigned, from: thread}, work-type: {value: null, from: null}, operator: {value: null, from: null}}
           budget: {id: unassigned, name: Unassigned}
           state: free
+          held-run: null
           running: true
           blocked: null
           used:
@@ -3752,10 +3771,15 @@ components:
       type: object
       description: What the thread list and its filter menu show, and the choices for a thread's label. The choices are whole in every answer, so with several answers take those of the last.
       required:
+        - caller
         - threads
         - budgets
         - work-types
       properties:
+        caller:
+          type: string
+          minLength: 1
+          description: An opaque key for the signed-in person. It stays the same for one person across restarts, differs between two people, and reveals nothing about who they are. When it changes, drop everything held for the person before.
         threads:
           type: array
           description: One entry for each thread of the call that Broam knows. It does not know the others, so show them without a budget and a work type.
@@ -3788,7 +3812,8 @@ components:
           items:
             $ref: '#/components/schemas/WorkType'
       examples:
-        - threads:
+        - caller: 4f8k2mQ9xL7pN1vR3sT6uW8yZ0aB2cD4eF6gH8iJ0kL
+          threads:
             - {thread: {workspace: 3e1f0a52-7c4b-4d19-8a26-5b9d0c7e4f11, thread: thread-8b71}, budget: storefront/checkout-epic, work-type: review, held: true}
           budgets:
             - {id: storefront, name: Storefront}
@@ -3822,10 +3847,15 @@ components:
       type: object
       description: What would block the thread's next turn. With a turn in progress it is about the one after it. The hook decides when a turn begins, whatever this said. Kiroshi sends the message when the plugin has no result within two seconds, so Broam answers well before that.
       required:
+        - caller
         - blocked
         - estimated
         - read-at
       properties:
+        caller:
+          type: string
+          minLength: 1
+          description: An opaque key for the signed-in person. It stays the same for one person across restarts, differs between two people, and reveals nothing about who they are. When it changes, drop everything held for the person before.
         blocked:
           description: '`null` when the message can go, also in a workspace that has not joined or is measured only.'
           anyOf:
@@ -3840,8 +3870,9 @@ components:
             - $ref: '#/components/schemas/Time'
             - type: 'null'
       examples:
-        - {blocked: null, estimated: false, read-at: '2027-03-07T09:58:10Z'}
-        - blocked:
+        - {caller: 4f8k2mQ9xL7pN1vR3sT6uW8yZ0aB2cD4eF6gH8iJ0kL, blocked: null, estimated: false, read-at: '2027-03-07T09:58:10Z'}
+        - caller: 4f8k2mQ9xL7pN1vR3sT6uW8yZ0aB2cD4eF6gH8iJ0kL
+          blocked:
             reasons:
               - {kind: provider-limit, text: Claude's own limit is reached, pool: claude/7d}
             reopens: {at: '2027-03-10T09:00:00Z', about: false}
@@ -3852,7 +3883,8 @@ components:
             small-threads: null
           estimated: true
           read-at: '2027-03-07T08:55:00Z'
-        - blocked:
+        - caller: 4f8k2mQ9xL7pN1vR3sT6uW8yZ0aB2cD4eF6gH8iJ0kL
+          blocked:
             reasons:
               - {kind: budget, text: "Checkout has used its 40% of Claude's week", pool: claude/7d}
               - {kind: type-cap, text: "Review has used its 20% of Claude's week", pool: claude/7d}
@@ -3871,6 +3903,7 @@ components:
         - change-id
         - thread
         - whole-period
+        - saw
       properties:
         change-id:
           $ref: '#/components/schemas/ChangeId'
@@ -3889,6 +3922,9 @@ components:
         whole-period:
           type: boolean
           description: Whether what it used in the present periods moves to what it is for now, also when nothing else changes. Otherwise a change counts from the interval in progress on.
+        saw:
+          description: The label as `ThreadView.label` gave it to the person. If a field that the person changes is no longer what they saw, Broam refuses with `label-changed` and writes nothing.
+          $ref: '#/components/schemas/Label'
       examples:
         - change-id: 9f3a2c10-6f1c-4b62-8f0e-0c7f5b1d2e34
           thread:
@@ -3896,12 +3932,14 @@ components:
             thread: thread-8b71
           work-type: building
           whole-period: false
+          saw: {owner: {value: storefront/checkout-epic, from: thread-group}, work-type: {value: review, from: thread}, operator: {value: ana, from: thread}}
         - change-id: 9f3a2c10-6f1c-4b62-8f0e-0c7f5b1d2e35
           thread:
             workspace: 3e1f0a52-7c4b-4d19-8a26-5b9d0c7e4f11
             thread: thread-8b71
           owner: unassigned
           whole-period: true
+          saw: {owner: {value: storefront/checkout-epic, from: thread-group}, work-type: {value: review, from: thread}, operator: {value: ana, from: thread}}
     OverrideGrantPayload:
       type: object
       description: Gives a thread more, and releases it when it is held. Another grant for the same thread adds to it. The thread can be a draft, and Broam does not have to have seen it. While its agent answers a question, the thread goes on as soon as the answer has come.
@@ -3923,12 +3961,25 @@ components:
           $ref: '#/components/schemas/ModelName'
         amount:
           $ref: '#/components/schemas/Amount'
+        held-run:
+          description: For a held thread, the `held-run` that `thread` gave. Leave out or pass `null` for a draft or a thread that is not held. When named and the thread no longer waits after this run, Broam refuses with `not-held`.
+          anyOf:
+            - type: string
+              minLength: 1
+            - type: 'null'
       examples:
         - change-id: 1f0c7a52-0d0e-4c57-9a7b-6d6a1c8e2b10
           thread: {workspace: 3e1f0a52-7c4b-4d19-8a26-5b9d0c7e4f11, thread: thread-8b71}
           provider-instance: claudeAgent
           model: claude-opus-5-6
           amount: no-limit
+          held-run: run-4a19
+        - change-id: 1f0c7a52-0d0e-4c57-9a7b-6d6a1c8e2b11
+          thread: {workspace: 3e1f0a52-7c4b-4d19-8a26-5b9d0c7e4f11, thread: thread-draft-19}
+          provider-instance: claudeAgent
+          model: claude-opus-5-6
+          amount: 3
+          held-run: null
     OverrideGranted:
       type: object
       required:
@@ -3966,27 +4017,60 @@ components:
       examples:
         - {change-id: 5f7f6a0b-0c55-4c39-90a5-1f1b7f0e9c21, override: override-32}
     NeedAskPayload:
-      type: object
       description: Has the agent answer once what a message will take, without doing it. The thread is held after that.
       required:
         - change-id
-        - thread
-        - provider-instance
-        - model
-      properties:
-        change-id:
-          $ref: '#/components/schemas/ChangeId'
-        thread:
-          $ref: '#/components/schemas/ThreadRef'
-        provider-instance:
-          $ref: '#/components/schemas/ProviderInstance'
-        model:
-          $ref: '#/components/schemas/ModelName'
-        message-id:
-          type: string
-          minLength: 1
-          description: For a draft, the ID that Kiroshi says its message will have. Send the message with that ID once this has its result. Only the turn that this message begins is asked. Leave it out for a thread that is held, and Broam asks about its last message itself.
+      oneOf:
+        - type: object
+          required:
+            - change-id
+            - thread
+            - provider-instance
+            - model
+            - held-run
+          properties:
+            change-id:
+              $ref: '#/components/schemas/ChangeId'
+            thread:
+              $ref: '#/components/schemas/ThreadRef'
+            provider-instance:
+              $ref: '#/components/schemas/ProviderInstance'
+            model:
+              $ref: '#/components/schemas/ModelName'
+            held-run:
+              type: string
+              minLength: 1
+              description: The `held-run` that `thread` gave. Broam refuses with `not-held` when the thread no longer waits after this run.
+            message-id:
+              type: 'null'
+        - type: object
+          required:
+            - change-id
+            - thread
+            - provider-instance
+            - model
+            - message-id
+          properties:
+            change-id:
+              $ref: '#/components/schemas/ChangeId'
+            thread:
+              $ref: '#/components/schemas/ThreadRef'
+            provider-instance:
+              $ref: '#/components/schemas/ProviderInstance'
+            model:
+              $ref: '#/components/schemas/ModelName'
+            message-id:
+              type: string
+              minLength: 1
+              description: For a draft, the ID that Kiroshi says its message will have. Send the message with that ID once this has its result. Only the turn that this message begins is asked.
+            held-run:
+              type: 'null'
       examples:
+        - change-id: 0b7e1a44-8f0b-4d8e-9d39-3a7a5f6c1d54
+          thread: {workspace: 3e1f0a52-7c4b-4d19-8a26-5b9d0c7e4f11, thread: thread-8b71}
+          provider-instance: claudeAgent
+          model: claude-opus-5-6
+          held-run: run-4a19
         - change-id: 0b7e1a44-8f0b-4d8e-9d39-3a7a5f6c1d55
           thread: {workspace: 3e1f0a52-7c4b-4d19-8a26-5b9d0c7e4f11, thread: thread-8b71}
           provider-instance: claudeAgent
@@ -4000,6 +4084,7 @@ components:
         - thread
         - provider-instance
         - model
+        - held-run
       properties:
         change-id:
           $ref: '#/components/schemas/ChangeId'
@@ -4011,11 +4096,16 @@ components:
         model:
           description: As `another-provider` gave it.
           $ref: '#/components/schemas/ModelName'
+        held-run:
+          type: string
+          minLength: 1
+          description: The `held-run` that `thread` gave. Broam refuses with `not-held` when the thread no longer waits after this run.
       examples:
         - change-id: 7c0fd1b8-51f1-49a9-9a7c-9d8b8f2f6f02
           thread: {workspace: 3e1f0a52-7c4b-4d19-8a26-5b9d0c7e4f11, thread: thread-8b71}
           provider-instance: antigravity
           model: gemini-3.8-flash
+          held-run: run-4a19
     # ---- People: dividing the week ----
     ShareTarget:
       description: What a share belongs to.

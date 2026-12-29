@@ -461,13 +461,14 @@ export interface Refusal {
    * | `not-found` | There is no such thing, or no longer |
    * | `provider-limit` | The provider's own limit is reached, and no override passes that |
    * | `no-weekly-pool` | The model draws on no weekly pool, so there is nothing to override |
-   * | `not-held` | There is no held run to go on with |
+   * | `not-held` | There is no held run to go on with, or the thread no longer waits after the named `held-run` |
    * | `no-room` | Something blocks the thread on the other provider too, by now |
    * | `no-price` | The thread has no requests yet, so an answer could not be turned into a percentage |
    * | `cannot-undo` | The time or a week in which it was made is over, something newer changed the same thing or took what it would need, a thread that it covers was labelled or moved since, or it is a kind of change that cannot be put back |
    * | `division-changed` | Somebody else or another window changed the division of the week since the person saw it |
+   * | `label-changed` | Somebody else or another window changed the thread's budget or work type since the person saw it |
    */
-  readonly code: "unknown-kiroshi" | "cannot-check" | "other-caller" | "not-a-person" | "wrong-time" | "invalid-call" | "share-too-large" | "share-too-small" | "budget-exists" | "not-found" | "provider-limit" | "no-weekly-pool" | "not-held" | "no-room" | "no-price" | "cannot-undo" | "division-changed" | (string & {});
+  readonly code: "unknown-kiroshi" | "cannot-check" | "other-caller" | "not-a-person" | "wrong-time" | "invalid-call" | "share-too-large" | "share-too-small" | "budget-exists" | "not-found" | "provider-limit" | "no-weekly-pool" | "not-held" | "no-room" | "no-price" | "cannot-undo" | "division-changed" | "label-changed" | (string & {});
   /** The same in words for a person. */
   readonly message: string;
   /** Comes with `share-too-large` and `share-too-small`, and with nothing else. */
@@ -995,6 +996,8 @@ export interface ThreadPayload {
 
 /** One thread, for its details and for the choices in place of T3 Code's banner. It changes while the thread is open, as when its agent answers, so read it again every few seconds. A thread that T3 Code has not reported, such as a draft, is refused as `not-found`. Its composer has `turn.check`. */
 export interface ThreadView {
+  /** An opaque key for the signed-in person. It stays the same for one person across restarts, differs between two people, and reveals nothing about who they are. When it changes, drop everything held for the person before. */
+  readonly caller: string;
   readonly thread: ThreadRef;
   /** The model that it is set to in T3 Code. Send it with `override.grant` and `need.ask`. */
   readonly model: ModelChoice;
@@ -1004,6 +1007,8 @@ export interface ThreadView {
   readonly budget: BudgetRef;
   /** `free`: its next turn may begin. `blocked`: its next turn would be held, and none has been yet. `held`: its last turn was refused, and it goes on by itself when nothing blocks it. `answering`: its agent says what it needs, and the thread is held after that. */
   readonly state: "free" | "blocked" | "held" | "answering";
+  /** The ID of the run that the thread waits after, while its state is `held` or `answering`, else `null`. It stays the same while the agent answers a question. */
+  readonly "held-run": string | null;
   /** Whether a turn is in progress. It ends before anything holds the thread. */
   readonly running: boolean;
   /** What blocks it and the ways on. `null` with `free`. */
@@ -1133,6 +1138,8 @@ export interface ThreadsPayload {
 
 /** What the thread list and its filter menu show, and the choices for a thread's label. The choices are whole in every answer, so with several answers take those of the last. */
 export interface ThreadList {
+  /** An opaque key for the signed-in person. It stays the same for one person across restarts, differs between two people, and reveals nothing about who they are. When it changes, drop everything held for the person before. */
+  readonly caller: string;
   /** One entry for each thread of the call that Broam knows. It does not know the others, so show them without a budget and a work type. */
   readonly threads: readonly ({
     readonly thread: ThreadRef;
@@ -1157,6 +1164,8 @@ export interface TurnCheckPayload {
 
 /** What would block the thread's next turn. With a turn in progress it is about the one after it. The hook decides when a turn begins, whatever this said. Kiroshi sends the message when the plugin has no result within two seconds, so Broam answers well before that. */
 export interface TurnCheck {
+  /** An opaque key for the signed-in person. It stays the same for one person across restarts, differs between two people, and reveals nothing about who they are. When it changes, drop everything held for the person before. */
+  readonly caller: string;
   /** `null` when the message can go, also in a workspace that has not joined or is measured only. */
   readonly blocked: Blocked | null;
   /** Whether a reading behind it is old and its use is carried forward. */
@@ -1175,6 +1184,8 @@ export interface ThreadLabelPayload {
   readonly "work-type"?: WorkType | null;
   /** Whether what it used in the present periods moves to what it is for now, also when nothing else changes. Otherwise a change counts from the interval in progress on. */
   readonly "whole-period": boolean;
+  /** The label as `ThreadView.label` gave it to the person. If a field that the person changes is no longer what they saw, Broam refuses with `label-changed` and writes nothing. */
+  readonly saw: Label;
 }
 
 /** Gives a thread more, and releases it when it is held. Another grant for the same thread adds to it. The thread can be a draft, and Broam does not have to have seen it. While its agent answers a question, the thread goes on as soon as the answer has come. */
@@ -1185,6 +1196,8 @@ export interface OverrideGrantPayload {
   /** The model whose pools the amount is for. */
   readonly model: ModelName;
   readonly amount: Amount;
+  /** For a held thread, the `held-run` that `thread` gave. Leave out or pass `null` for a draft or a thread that is not held. When named and the thread no longer waits after this run, Broam refuses with `not-held`. */
+  readonly "held-run"?: string | null;
 }
 
 export interface OverrideGranted {
@@ -1199,14 +1212,23 @@ export interface OverrideWithdrawPayload {
 }
 
 /** Has the agent answer once what a message will take, without doing it. The thread is held after that. */
-export interface NeedAskPayload {
+export type NeedAskPayload = {
   readonly "change-id": ChangeId;
   readonly thread: ThreadRef;
   readonly "provider-instance": ProviderInstance;
   readonly model: ModelName;
-  /** For a draft, the ID that Kiroshi says its message will have. Send the message with that ID once this has its result. Only the turn that this message begins is asked. Leave it out for a thread that is held, and Broam asks about its last message itself. */
-  readonly "message-id"?: string;
-}
+  /** The `held-run` that `thread` gave. Broam refuses with `not-held` when the thread no longer waits after this run. */
+  readonly "held-run": string;
+  readonly "message-id"?: null;
+} | {
+  readonly "change-id": ChangeId;
+  readonly thread: ThreadRef;
+  readonly "provider-instance": ProviderInstance;
+  readonly model: ModelName;
+  /** For a draft, the ID that Kiroshi says its message will have. Send the message with that ID once this has its result. Only the turn that this message begins is asked. */
+  readonly "message-id": string;
+  readonly "held-run"?: null;
+};
 
 /** Continues a held thread with another provider. T3 Code hands the conversation over. A draft needs no call. Send it with the other model. */
 export interface ThreadMovePayload {
@@ -1216,6 +1238,8 @@ export interface ThreadMovePayload {
   readonly "provider-instance": ProviderInstance;
   /** As `another-provider` gave it. */
   readonly model: ModelName;
+  /** The `held-run` that `thread` gave. Broam refuses with `not-held` when the thread no longer waits after this run. */
+  readonly "held-run": string;
 }
 
 /** What a share belongs to. */
