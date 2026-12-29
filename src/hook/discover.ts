@@ -4,6 +4,8 @@ import { accessSync, constants, existsSync, readdirSync, readFileSync } from "no
 import { hostname, networkInterfaces } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
 
+import { parse as parseJsonc } from "jsonc-parser";
+
 import type { CodingAgent } from "../interface/http-api.generated.ts";
 
 export interface RunningT3Server {
@@ -322,7 +324,7 @@ export function parseCodexToml(text: string): {
 function readJsonEnvAndHelper(filePath: string): { readonly env: Record<string, string>; readonly apiKeyHelper?: string } {
   if (!existsSync(filePath)) return { env: {} };
   try {
-    const parsed: unknown = JSON.parse(readFileSync(filePath, "utf8"));
+    const parsed: unknown = parseJsonc(readFileSync(filePath, "utf8"));
     if (!isRecord(parsed)) return { env: {} };
     const env: Record<string, string> = {};
     if (isRecord(parsed["env"])) {
@@ -505,12 +507,10 @@ export function candidateAddresses(options: {
   return candidates;
 }
 
-/** Resolves XDG directories for hook config, state (token), and data (hook script). */
+/** Resolves XDG directories for hook config (`hook.yml`) and user data (`broam-hook.mjs`). */
 export function broamUserPaths(home: string, env: Readonly<Record<string, string | undefined>>): {
   readonly configDir: string;
   readonly configFile: string;
-  readonly stateDir: string;
-  readonly tokenFile: string;
   readonly dataDir: string;
   readonly hookScript: string;
 } {
@@ -519,13 +519,10 @@ export function broamUserPaths(home: string, env: Readonly<Record<string, string
     return value !== undefined && isAbsolute(value) ? value : join(home, fallback);
   };
   const configDir = join(xdg("XDG_CONFIG_HOME", ".config"), "broam");
-  const stateDir = join(xdg("XDG_STATE_HOME", ".local/state"), "broam");
   const dataDir = join(xdg("XDG_DATA_HOME", ".local/share"), "broam");
   return {
     configDir,
     configFile: join(configDir, "hook.yml"),
-    stateDir,
-    tokenFile: join(stateDir, "workspace-token"),
     dataDir,
     hookScript: join(dataDir, "broam-hook.mjs"),
   };

@@ -3,13 +3,13 @@ import { spawnSync } from "node:child_process";
 
 import { VERSION } from "../version.ts";
 import { AGENTS } from "./hook.ts";
-import { REMOVE_HELP, runInternalApplyPlan, runRemove, runSetup, SETUP_HELP } from "./setup.ts";
+import { REMOVE_HELP, runRemove, runSetup, SETUP_HELP } from "./setup.ts";
 
 const HELP = `Usage: broam-hook <command> [options]
 
 Commands:
   setup [<Broam's address>]       Join this workspace to Broam and install the hook.
-  remove                          Remove Broam's hook, settings and token from this workspace.
+  remove                          Remove Broam's hook and settings from this workspace.
   begin ${AGENTS.join("|")}  Ask Broam whether a turn may begin.
   end   ${AGENTS.join("|")}  Ask Broam whether a turn may end.
 
@@ -27,11 +27,6 @@ async function main(argv: readonly string[]): Promise<number> {
   if (command === undefined || command === "-h" || command === "--help") {
     console.log(HELP);
     return command === undefined ? 2 : 0;
-  }
-  if (command === "--internal-apply-plan") {
-    const planFile = rest[0];
-    if (planFile === undefined) return 2;
-    return runInternalApplyPlan(planFile);
   }
   if (command === "setup") return runSetup(rest);
   if (command === "remove") return runRemove(rest);
