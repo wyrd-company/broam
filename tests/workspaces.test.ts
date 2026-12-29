@@ -2,9 +2,13 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { suite, test } from "node:test";
 
+import { Budgets, withoutWorkspace } from "../src/budgets/budgets.ts";
+import { Changes } from "../src/changes/changes.ts";
 import type { Division, GateList, Label, NewBudget, Slice } from "../src/interface/http-api.generated.ts";
+import { Labels } from "../src/labels/labels.ts";
 import { DAY, HOUR, INTERVAL, MINUTE, WEEK, type Seconds } from "../src/pools/types.ts";
 import { sessionDigest } from "../src/sources/sessions.ts";
+import { Store, WORKSPACE_HELD, WORKSPACE_REMOVED } from "../src/store/store.ts";
 import { Holding } from "./holding.ts";
 import { Serving } from "./serving.ts";
 import { T3CodeStandIn } from "./stand-ins/t3code.ts";
@@ -381,6 +385,158 @@ suite("holding a workspace to budgets, only measuring it, or removing it", { con
     assert.equal((await desk.over("stuck", manual)).status, "completed");
     await until(async () => (await broam.heldNames()).length === 0);
   }));
+
+  test("removing a workspace while its run is already running on a loan drops its claim and five-minute grace period at once", Holding.with(async (broam, desk) => {
+    const { serving } = broam;
+    const own = ({ budgets }: Division, id: string): Slice => budgets.find((budget) => budget.id === id)!.pools[0]!.own;
+    const storefront = async (): Promise<Slice> => own((await serving.person("overview", {})).division, "storefront");
+    const billing = async (): Promise<Slice> => own((await serving.person("overview", {})).division, "billing");
+    await until(async () => (await serving.broam.look(), (await storefront()).used > 25));
+
+    const other = await broam.another("other-box");
+    other.box.setThread({ id: "old-b", project: "shop", ranAt: serving.clock.now, conversations: [{ driver: "claudeAgent", id: "old-b" }] });
+    await serving.change("budget.edit", { budget: "storefront", name: "Storefront", covers: [{ kind: "workspace", workspace: serving.box.id }] });
+    await serving.change("budget.add", { budget: { name: "Billing", product: null, share: 10, covers: [{ kind: "workspace", workspace: other.box.id }] } });
+    await serving.change("shares.save", { changes: [{ target: { kind: "budget", budget: "storefront" }, pool: null, share: 25 }] });
+    await until(async () => (await serving.broam.look(), (await billing()).used > 11));
+
+    // Billing waits for the turn to borrow while Storefront starts a REAL running loan turn.
+    other.desk.open("waits-for-turn", "claude-code");
+    assert.equal((await other.desk.over("waits-for-turn", other.desk.send("waits-for-turn"))).failure?.class, "usage_limit");
+    await broam.isHeld("waits-for-turn");
+
+    desk.open("active-loan", "claude-code");
+    const running = desk.send("active-loan", { requests: [20, 20, 20], tool: 4000 });
+    await until(() => desk.run("active-loan", running).hasWorked === true);
+    // Refresh standings while the run is actively in progress so Storefront persists its borrower usedAt/usedBy!
+    await serving.broam.look();
+    assert.equal((await storefront()).state, "open");
+    assert.equal((await billing()).state, "closed");
+
+    // Removing the primary workspace drops both its running claim and its 5-minute grace period in the same step.
+    await serving.change("workspace.remove", { workspace: serving.box.id });
+    assert.equal((await billing()).state, "open");
+    await until(() => other.desk.runs("waits-for-turn").length === 2 && other.desk.story("waits-for-turn").at(-1) === "completed");
+    assert.deepEqual(await broam.heldNames(), []);
+  }, ({ xolotl: { reads, log }, clock, box }: Serving): void => {
+    const { now } = clock;
+    const { resetsAt, ...window } = reads.shift()!.windows[0]!;
+    const began = resetsAt! - WEEK;
+    const read = (at: Seconds, percent: number): (typeof reads)[number] => ({ at, provider: "claude", windows: [{ ...window, used: percent, resetsAt }] });
+    const hours = Math.floor((now - began) / HOUR) - 1;
+    reads.unshift(...Array.from({ length: hours }, (_, hour) => read(began + hour * HOUR + MINUTE, Math.floor((38 * hour) / hours))));
+    reads.push(read(now - 30, 38));
+    for (let hour = 0; hour < hours; hour++) {
+      log.push({ at: began + hour * HOUR + 10 * MINUTE, client: "agents/build-box", session: sessionDigest("claude-code", "old"), price: 26 });
+      log.push({ at: began + hour * HOUR + 10 * MINUTE, client: "agents/other-box", session: sessionDigest("claude-code", "old-b"), price: 12 });
+    }
+    box.setThread({ id: "old", project: "shop", ranAt: now, conversations: [{ driver: "claudeAgent", id: "old" }] });
+  }));
+
+  test("an idle Codex hold refused just before switching to measured only still shows needs-person with its recorded pool", Holding.with(async (broam, desk) => {
+    const { serving } = broam;
+    const workspace = serving.box.id;
+    desk.open("idle-codex", "codex");
+    await desk.over("idle-codex", desk.send("idle-codex"));
+    await broam.close();
+    await until(() => broam.isOnHold("idle-codex", "codex"));
+
+    // Pause shell updates so T3 Code reports the refused run only AFTER the workspace switches to measured only,
+    // and make T3 Code refuse both continuation and message so Broam leaves the thread to a person.
+    const take = serving.box.onDispatch;
+    serving.box.onDispatch = (sent) => (sent.threadId === "idle-codex" ? "T3 Code cannot continue this thread" : take(sent));
+    serving.box.listTakes = () => 600;
+    desk.asksElsewhere.set("codex", null);
+    const refused = desk.send("idle-codex");
+    assert.equal((await desk.over("idle-codex", refused)).failure?.class, "usage_limit");
+
+    // Switch to measured only BEFORE the delayed shell update reports the failure to Broam.
+    await serving.change("workspace.hold", { workspace, held: false });
+    serving.box.listTakes = () => 0;
+
+    // Even though blockers() returned empty reasons when the refusal arrived, the overview shows needs-person with codex/7d!
+    await until(async () => (await broam.held()).some(({ thread, state }) => thread.thread === "idle-codex" && state === "needs-person"));
+    const [stuck] = await broam.held();
+    assert.deepEqual({ thread: stuck!.thread.thread, state: stuck!.state, pool: stuck!.pool.id, provider: stuck!.pool.provider, reasons: stuck!.reasons, reopens: stuck!.reopens }, { thread: "idle-codex", state: "needs-person", pool: "codex/7d", provider: "codex", reasons: [], reopens: null });
+  }));
+
+  test("a crash between committing workspace.remove and cleaning up in memory and Xolotl leaves nothing behind after restart and stays undoable", Holding.with(async (broam, desk) => {
+    const { serving } = broam;
+    const workspace = serving.box.id;
+    const own = ({ budgets }: Division, id: string): Slice => budgets.find((budget) => budget.id === id)!.pools[0]!.own;
+    const billing = async (): Promise<Slice> => own((await serving.person("overview", {})).division, "billing");
+    await until(async () => (await serving.broam.look(), own((await serving.person("overview", {})).division, "storefront").used > 25));
+
+    const other = await broam.another("other-box");
+    other.box.setThread({ id: "old-b", project: "shop", ranAt: serving.clock.now, conversations: [{ driver: "claudeAgent", id: "old-b" }] });
+    await serving.change("budget.edit", { budget: "storefront", name: "Storefront", covers: [{ kind: "workspace", workspace }] });
+    await serving.change("budget.add", { budget: { name: "Billing", product: null, share: 10, covers: [{ kind: "workspace", workspace: other.box.id }] } });
+    await serving.change("shares.save", { changes: [{ target: { kind: "budget", budget: "storefront" }, pool: null, share: 25 }] });
+    await until(async () => (await serving.broam.look(), (await billing()).used > 11));
+
+    // Billing has a held thread waiting for the turn to borrow; primary workspace has a running loan turn AND a held thread on hold in Xolotl.
+    other.desk.open("waits-other", "claude-code");
+    assert.equal((await other.desk.over("waits-other", other.desk.send("waits-other"))).failure?.class, "usage_limit");
+    await broam.isHeld("waits-other");
+
+    desk.open("loan-run", "claude-code");
+    const running = desk.send("loan-run", { requests: [20, 20, 20], tool: 6000 });
+    await until(() => desk.run("loan-run", running).hasWorked === true);
+    await serving.broam.look();
+
+    // Put an idle Codex thread of the primary workspace on hold in Xolotl as well (under a closed cap or closed codex budget).
+    desk.open("held-codex", "codex");
+    await desk.over("held-codex", desk.send("held-codex"));
+    await serving.change("shares.save", { changes: [{ target: { kind: "budget", budget: "storefront" }, pool: "codex/7d", share: 0 }] });
+    await until(() => broam.isOnHold("held-codex", "codex"));
+    const codexSession = sessionDigest("codex", desk.conversation("held-codex"));
+
+    // Halt Broam (leaving Xolotl's hold and turns.db's hold & claim intact), commit workspace.remove directly to broam.db, and start Broam again.
+    await serving.halt();
+    const removeId = randomUUID();
+    const store = new Store(serving.dataDir());
+    try {
+      const budgets = new Budgets(store);
+      const labels = new Labels(store, () => budgets.now().covers, () => serving.clock.now);
+      const changes = new Changes(store, { isSound: () => true, follow: (change) => labels.follow(change, false), nextReset: () => null, lastWeekEnd: () => 0, isChangedSince: () => false }, () => serving.clock.now);
+      const found = store.workspaces().find(({ id }) => id === workspace)!;
+      changes.make(removeId, "workspace.remove", { issuer: "https://id.example.com", subject: "1", name: "Ana" }, () => {
+        const settings = budgets.settingsFor(withoutWorkspace(budgets.now(), workspace));
+        settings.set(WORKSPACE_REMOVED(workspace), { at: serving.clock.now, clients: found.clients });
+        settings.set(WORKSPACE_HELD(workspace), null);
+        return { settings };
+      });
+    } finally {
+      store.close();
+    }
+    // Re-arm the hold in Xolotl as if Broam had been killed abruptly without stop().
+    serving.xolotl.holds.held.push(codexSession);
+
+    await serving.restart();
+    await until(() => !serving.xolotl.holds.held.includes(codexSession));
+    await until(() => other.box.connected === 1);
+    await until(async () => (await serving.broam.look(), (await billing()).state === "open"));
+    await until(() => other.desk.runs("waits-other").length === 2 && other.desk.story("waits-other").at(-1) === "completed");
+    assert.deepEqual((await serving.person("overview", {})).workspaces.map(({ id }) => id), [other.box.id]);
+
+    // Undo still restores the primary workspace cleanly after the crash recovery!
+    await serving.change("change.undo", { undo: removeId });
+    assert.deepEqual((await serving.person("overview", {})).workspaces.map(({ id }) => id).sort(), [workspace, other.box.id].sort());
+    await until(() => serving.box.connected === 1);
+  }, ({ xolotl: { reads, log }, clock, box }: Serving): void => {
+    const { now } = clock;
+    const { resetsAt, ...window } = reads.shift()!.windows[0]!;
+    const began = resetsAt! - WEEK;
+    const read = (at: Seconds, percent: number): (typeof reads)[number] => ({ at, provider: "claude", windows: [{ ...window, used: percent, resetsAt }] });
+    const hours = Math.floor((now - began) / HOUR) - 1;
+    reads.unshift(...Array.from({ length: hours }, (_, hour) => read(began + hour * HOUR + MINUTE, Math.floor((38 * hour) / hours))));
+    reads.push(read(now - 30, 38));
+    for (let hour = 0; hour < hours; hour++) {
+      log.push({ at: began + hour * HOUR + 10 * MINUTE, client: "agents/build-box", session: sessionDigest("claude-code", "old"), price: 26 });
+      log.push({ at: began + hour * HOUR + 10 * MINUTE, client: "agents/other-box", session: sessionDigest("claude-code", "old-b"), price: 12 });
+    }
+    box.setThread({ id: "old", project: "shop", ranAt: now, conversations: [{ driver: "claudeAgent", id: "old" }] });
+  }));
 });
 
 suite("workspace removal accounting, session expiry, and undo refusals", () => {
@@ -481,5 +637,215 @@ suite("workspace removal accounting, session expiry, and undo refusals", () => {
     assert.equal(answer["undo-until"], "2027-03-08T09:00:00Z");
     broam.clock.now = MONDAY + WEEK + MINUTE;
     assert.deepEqual((await broam.asked("change.undo", { "change-id": randomUUID(), undo: r4 })).refused, { code: "cannot-undo", message: "A week in which this was changed is over." });
+  }));
+
+  test("mid-interval removal keeps pre-removal charges with their budget (open and settled), blocks later whole-period covers, and undo lifts the boundary", serving(async (broam) => {
+    await broam.thread("one");
+    await broam.change("budget.add", { budget: { name: "Storefront", product: null, share: 40, covers: [{ kind: "workspace", workspace: broam.box.id }] } satisfies NewBudget });
+    await broam.work(MONDAY + DAY, { one: 0.5 });
+    near(used((await broam.person("overview", {})).division)["storefront"], 12);
+
+    // Log usage inside [MONDAY+DAY, MONDAY+DAY+5m), then remove mid-interval at +2m.
+    const slot = MONDAY + DAY;
+    broam.xolotl.log.push({ at: slot + MINUTE, client: "agents/build-box", session: sessionDigest("claude-code", "one"), price: 40 });
+    broam.clock.now = slot + 2 * MINUTE;
+    const r1 = randomUUID();
+    await broam.change("workspace.remove", { workspace: broam.box.id }, r1);
+    broam.read(16, slot + INTERVAL - 1);
+    broam.clock.now = slot + INTERVAL;
+    await broam.broam.look();
+    // Pre-removal interval stays in Storefront (12 + 4 = 16), NOT unjoined!
+    near(used((await broam.person("overview", {})).division)["storefront"], 16);
+    assert.deepEqual((await broam.person("overview", {})).unjoined, []);
+
+    // Next interval [slot+5m, slot+10m) is measured as unjoined!
+    broam.xolotl.log.push({ at: slot + INTERVAL + MINUTE, client: "agents/build-box", session: sessionDigest("claude-code", "one"), price: 40 });
+    broam.read(20, slot + 2 * INTERVAL - 1);
+    broam.clock.now = slot + 2 * INTERVAL;
+    await broam.broam.look();
+    const afterNext = await broam.person("overview", {});
+    near(used(afterNext.division)["storefront"], 16);
+    near(used(afterNext.division)["unassigned"], 4);
+    near(afterNext.unjoined[0]!.used[0]!.used, 4);
+
+    // Rejoin same server and add a whole-period cover for Billing: pre-removal charges stay in Storefront!
+    await broam.join();
+    await broam.change("budget.add", { budget: { name: "Billing", product: null, share: 30, covers: [{ kind: "workspace", workspace: broam.box.id }] } satisfies NewBudget });
+    broam.xolotl.log.push({ at: slot + 2 * INTERVAL + MINUTE, client: "agents/build-box", session: sessionDigest("claude-code", "one"), price: 40 });
+    broam.read(24, slot + 3 * INTERVAL - 1);
+    broam.clock.now = slot + 3 * INTERVAL;
+    await broam.broam.look();
+    const afterRejoin = await broam.person("overview", {});
+    near(used(afterRejoin.division)["storefront"], 16);
+    // Both post-removal intervals (rejoined key took over open unjoined + new interval) are NOT pulled behind removal into Storefront!
+    near(used(afterRejoin.division)["billing"], 8);
+
+    // Settle the week and confirm the settled period keeps Storefront's 16% and Billing's 8%!
+    broam.clock.now = MONDAY + WEEK + 2 * INTERVAL;
+    broam.read(0, MONDAY + WEEK + MINUTE);
+    await broam.broam.look();
+    const [settled] = broam.settled();
+    const byOwner = new Map<string | null, number>();
+    for (const charge of settled!.charges) byOwner.set(charge.owner, (byOwner.get(charge.owner) ?? 0) + charge.percent);
+    near(byOwner.get("storefront"), 16);
+    near(byOwner.get("billing"), 8);
+
+    // Now verify undo lifts the removal boundary in the new week!
+    const w2 = MONDAY + WEEK + 3 * INTERVAL;
+    broam.clock.now = w2;
+    broam.xolotl.log.push({ at: w2 + MINUTE, client: "agents/build-box", session: sessionDigest("claude-code", "one"), price: 40 });
+    broam.clock.now = w2 + 2 * MINUTE;
+    const r2 = randomUUID();
+    await broam.change("workspace.remove", { workspace: broam.box.id }, r2);
+    broam.read(4, w2 + INTERVAL - 1);
+    broam.clock.now = w2 + INTERVAL;
+    await broam.broam.look();
+    near(used((await broam.person("overview", {})).division)["billing"], 4);
+
+    // Undo r2 and then move workspace to Storefront for the whole week -> w2 moves to Storefront because the boundary was lifted!
+    await broam.change("change.undo", { undo: r2 });
+    await broam.change("budget.edit", { budget: "storefront", name: "Storefront", covers: [{ kind: "workspace", workspace: broam.box.id }] });
+    near(used((await broam.person("overview", {})).division)["storefront"], 4);
+    near(used((await broam.person("overview", {})).division)["billing"], 0);
+  }));
+
+  test("an unregistered client key for a known conversation keeps its pre-removal charges (open and settled) and becomes unjoined after the removal interval", serving(async (broam) => {
+    broam.xolotl.keys.set("xol_extra", "agents/extra");
+    broam.read(0, MONDAY);
+    await broam.broam.look();
+    await broam.thread("one");
+    await broam.change("budget.add", { budget: { name: "Storefront", product: null, share: 40, covers: [{ kind: "project", workspace: broam.box.id, project: "shop" }] } satisfies NewBudget });
+    // Let Broam learn the conversation of `one` through its hook while its coding agent uses an unregistered client key.
+    await broam.automation("POST", "/v1/turns", { "coding-agent": "claude-code", conversation: "one", thread: "one", "waits-for": 2000 });
+    await broam.broam.look();
+
+    // Record usage via unregistered key `agents/extra` for known conversation `one`.
+    const slot = MONDAY + DAY;
+    broam.xolotl.log.push({ at: slot - INTERVAL + MINUTE, client: "agents/extra", session: sessionDigest("claude-code", "one"), price: 60 });
+    broam.xolotl.log.push({ at: slot + MINUTE, client: "agents/extra", session: sessionDigest("claude-code", "one"), price: 40 });
+    broam.read(6, slot - MINUTE);
+    broam.clock.now = slot + 2 * MINUTE;
+    await broam.broam.look();
+    // Before removal: pre-slot usage is in Storefront.
+    near(used((await broam.person("overview", {})).division)["storefront"], 6);
+
+    // Remove mid-interval at slot + 2m: both slot-5m and slot stay in Storefront!
+    const r1 = randomUUID();
+    await broam.change("workspace.remove", { workspace: broam.box.id }, r1);
+    broam.read(10, slot + INTERVAL - 1);
+    broam.clock.now = slot + INTERVAL;
+    await broam.broam.look();
+    const after = await broam.person("overview", {});
+    near(used(after.division)["storefront"], 10);
+    assert.deepEqual(after.unjoined, []);
+
+    // Next interval on the same unregistered key & conversation is measured as unjoined!
+    broam.xolotl.log.push({ at: slot + INTERVAL + MINUTE, client: "agents/extra", session: sessionDigest("claude-code", "one"), price: 50 });
+    broam.read(15, slot + 2 * INTERVAL - 1);
+    broam.clock.now = slot + 2 * INTERVAL;
+    await broam.broam.look();
+    const next = await broam.person("overview", {});
+    near(used(next.division)["storefront"], 10);
+    near(used(next.division)["unassigned"], 5);
+    assert.deepEqual(next.unjoined.map(({ "client-id": id }) => id), ["agents/extra"]);
+    near(next.unjoined[0]!.used[0]!.used, 5);
+
+    // Settle the week: 10% stays in Storefront and 5% stays unjoined (owner null)!
+    broam.clock.now = MONDAY + WEEK + 2 * INTERVAL;
+    broam.read(0, MONDAY + WEEK + MINUTE);
+    await broam.broam.look();
+    const [settled] = broam.settled();
+    const byOwner = new Map<string | null, number>();
+    for (const charge of settled!.charges) byOwner.set(charge.owner, (byOwner.get(charge.owner) ?? 0) + charge.percent);
+    near(byOwner.get("storefront"), 10);
+    near(byOwner.get(null), 5);
+  }));
+
+  test("undo of workspace.remove checks pending join keys and whole budget cover lists before writing anything", serving(async (broam) => {
+    broam.xolotl.keys.set("xol_pending", "agents/pending");
+    broam.xolotl.keys.set("xol_other", "agents/other");
+    const second = await new T3CodeStandIn("second-box").start();
+    try {
+      await broam.join(second, "xol_other");
+      await broam.change("budget.add", { budget: { name: "Storefront", product: null, share: 40, covers: [{ kind: "workspace", workspace: broam.box.id }, { kind: "workspace", workspace: second.id }] } satisfies NewBudget });
+
+      // Finding 4: primary workspace re-joins with `agents/pending` (token unused), is removed, and another server takes `agents/pending`.
+      await broam.join(broam.box, "xol_pending");
+      const r1 = randomUUID();
+      await broam.change("workspace.remove", { workspace: broam.box.id }, r1);
+      const third = await new T3CodeStandIn("third-box").start();
+      try {
+        await broam.join(third, "xol_pending");
+        assert.deepEqual((await broam.asked("change.undo", { "change-id": randomUUID(), undo: r1 })).refused, { code: "cannot-undo", message: "It does not fit any more. Something newer took what it would need." });
+        assert.deepEqual((await broam.person("overview", {})).workspaces.map(({ id }) => id).sort(), [second.id, third.id].sort());
+        await broam.change("workspace.remove", { workspace: third.id });
+      } finally {
+        await third.stop();
+      }
+
+      // Finding 5 (empty save): remove primary workspace from a two-workspace budget, then save Storefront with empty covers -> undo refused!
+      await broam.join();
+      await broam.change("budget.edit", { budget: "storefront", name: "Storefront", covers: [{ kind: "workspace", workspace: broam.box.id }, { kind: "workspace", workspace: second.id }] });
+      const r2 = randomUUID();
+      await broam.change("workspace.remove", { workspace: broam.box.id }, r2);
+      await broam.change("budget.edit", { budget: "storefront", name: "Storefront", covers: [] });
+      assert.deepEqual((await broam.asked("change.undo", { "change-id": randomUUID(), undo: r2 })).refused, { code: "cannot-undo", message: "Something newer changed the same." });
+      assert.deepEqual((await broam.person("overview", {})).workspaces.map(({ id }) => id), [second.id]);
+      assert.equal((await broam.person("overview", {})).workspaces[0]!["covered-by"], null);
+
+      // Finding 5 (no-op save): saving Storefront with the exact same cover list [second] also refuses undo!
+      await broam.join();
+      await broam.change("budget.edit", { budget: "storefront", name: "Storefront", covers: [{ kind: "workspace", workspace: broam.box.id }, { kind: "workspace", workspace: second.id }] });
+      const r3 = randomUUID();
+      await broam.change("workspace.remove", { workspace: broam.box.id }, r3);
+      await broam.change("budget.edit", { budget: "storefront", name: "Storefront", covers: [{ kind: "workspace", workspace: second.id }] });
+      assert.deepEqual((await broam.asked("change.undo", { "change-id": randomUUID(), undo: r3 })).refused, { code: "cannot-undo", message: "Something newer changed the same." });
+      assert.deepEqual((await broam.person("overview", {})).workspaces.map(({ id }) => id), [second.id]);
+    } finally {
+      await second.stop();
+    }
+  }));
+
+  test("removing a workspace while its T3 Code session renewal is in flight leaves nothing behind after expiry and still undoes cleanly", serving(async (broam) => {
+    // Re-join with a short-lived session so the next check triggers automatic DPoP session renewal.
+    broam.box.expiresIn = 1;
+    const joined = await broam.join();
+    broam.token = joined.token;
+    await broam.automation("POST", "/v1/turns", { "coding-agent": "claude-code", conversation: "activate-short", "waits-for": 2000, trial: true });
+    await until(() => broam.box.connected === 1);
+
+    // Pause /oauth/token right AFTER T3 Code rotated the old session away and BEFORE Broam receives the new token.
+    const reached = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    broam.box.onRenew = async () => {
+      reached.resolve();
+      await release.promise;
+    };
+    const looking = broam.broam.look();
+    await reached.promise;
+
+    // Remove the workspace while the renewal is paused in flight, then let the renewal finish!
+    const r1 = randomUUID();
+    await broam.change("workspace.remove", { workspace: broam.box.id }, r1);
+    release.resolve();
+    await looking;
+    await until(() => broam.box.connected === 0);
+    assert.deepEqual((await broam.person("overview", {})).workspaces, []);
+
+    // Undo restores the workspace using the RENEWED session (the old one was already deleted by T3 Code!).
+    broam.box.onRenew = () => undefined;
+    broam.box.expiresIn = 3600;
+    await broam.change("change.undo", { undo: r1 });
+    await until(() => broam.box.connected === 1);
+    broam.box.setThread({ id: "after-undo", project: "shop", ranAt: broam.clock.now });
+    await until(async () => (await broam.person("threads", { threads: [{ workspace: broam.box.id, thread: "after-undo" }] })).threads.length === 1);
+    assert.equal((await broam.person("overview", {})).workspaces[0]!["unreachable-since"], null);
+
+    // Remove again without undoing: after 10 minutes nothing of the session is left behind.
+    const r2 = randomUUID();
+    await broam.change("workspace.remove", { workspace: broam.box.id }, r2);
+    broam.clock.now += 10 * MINUTE + 1;
+    await broam.broam.look();
+    assert.equal(broam.sessionsOf(broam.box.id), 0);
   }));
 });

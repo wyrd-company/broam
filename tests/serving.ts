@@ -107,6 +107,11 @@ export class Serving {
     return new TurnStore(join(this.#folder, "data"));
   }
 
+  /** The folder where Broam keeps its SQLite stores. */
+  dataDir(): string {
+    return join(this.#folder, "data");
+  }
+
   async stop(): Promise<void> {
     await this.halt();
     await Promise.all([this.xolotl.stop(), this.box.stop(), this.kiroshi.stop()]);

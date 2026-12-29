@@ -237,7 +237,7 @@ export class T3CodeStandIn {
       const form = new URLSearchParams(await text(request));
       const isRenewal = form.get("subject_token_type") === "urn:ietf:params:oauth:token-type:access_token";
       if (!(isRenewal ? this.sessions : this.pairingCodes).delete(form.get("subject_token") ?? "")) return refuse();
-      const token = `session-${randomUUID()}`;
+      const token = `${Buffer.from(JSON.stringify({ kind: "session", rnw: 1 })).toString("base64url")}.${randomUUID()}`;
       this.sessions.add(token);
       if (isRenewal) await this.onRenew();
       return send(200, { access_token: token, issued_token_type: "urn:ietf:params:oauth:token-type:access_token", token_type: "DPoP", expires_in: this.expiresIn, scope: form.get("scope") ?? "orchestration:read orchestration:operate" });

@@ -91,7 +91,7 @@ export function overview(known: Known): Overview {
     })),
     "thread-groups": known.threadGroups.map(({ id, name }) => ({ id, name, "covered-by": coveredBy({ kind: "thread-group", "thread-group": id }) })),
     unjoined: unjoined.names().map((client) => ({ "client-id": client, used: unjoined.of(client) })),
-    "held-threads": known.held.map((one) => heldView(known, one)),
+    "held-threads": known.held.flatMap((one) => heldView(known, one)),
     ready: [],
     workflows: [],
     resets: known.heldResets.map(({ provider, expiresAt, count }) => ({ provider: { id: provider, name: providerName(provider) }, count, "expires-at": timeOrNull(expiresAt), "claim-by": null, because: null, pool: null })),
@@ -105,13 +105,15 @@ export function overview(known: Known): Overview {
 /** Every work type that Broam has seen or that has a cap, in the order in which a page names them. */
 export const typesOf = ({ workTypes, standing }: Pick<Known, "workTypes" | "standing">): string[] => [...new Set([...workTypes, ...standing.division.caps.keys()])].sort((one, other) => typeName(one).localeCompare(typeName(other), "en"));
 
-/** A held thread as the page lists it. Its pool, provider and state come from the record of its hold, also when nothing blocks it right now. */
-function heldView({ standing }: Pick<Known, "standing">, { seen, after: { state, pool: poolId, reasons, reopens, since }, label }: Known["held"][number]): HeldView {
+/** A held thread as the page lists it. Its pool, provider and state come from the record of its hold; one that nothing blocks is about to go on unless Broam left it to a person. */
+function heldView({ standing }: Pick<Known, "standing">, { seen, after: { state, pool: poolId, reasons, reopens, since }, label }: Known["held"][number]): HeldView[] {
   const found = standing.pools.get(poolId);
   const provider = (found?.limit.provider ?? poolId.slice(0, poolId.indexOf("/"))) as KnownProvider;
   const pool = { id: poolId, provider, name: found === undefined ? providerName(provider) : nameOf(found.limit) };
   const base = { thread: { workspace: seen.workspace, thread: seen.id }, title: seen.title, budget: budgetFor(standing.division, label.owner.value), "work-type": label["work-type"].value, pool, since: time(since), need: null };
-  return state === "left" ? { ...base, state: "needs-person", reasons: [], reopens: null } : { ...base, state: "waiting", reasons, reopens };
+  if (state === "left") return [{ ...base, state: "needs-person", reasons: [], reopens: null }];
+  if (reopens === null || reasons.length === 0) return [];
+  return [{ ...base, state: "waiting", reasons, reopens }];
 }
 
 const key = (workspace: string, part: string): string => `${workspace}/${part}`;
