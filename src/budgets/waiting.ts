@@ -70,9 +70,9 @@ export function expectedIn(week: MeasuredPeriod | null, before: readonly PastWee
   if (week === null || week.workPerPercent === null) return new Map();
   const { workPerPercent, charges, start, to } = week;
   const all = before.filter(({ end }) => end > start - WEEKS_BEFORE * WEEK && end <= to).flatMap(({ works }) => works);
-  const works = [...all, ...charges.map((charge) => ({ ...charge, "work-type": typeOf(charge) }))].flatMap(({ interval, model, work, "work-type": type, ...charge }): ThreadWork[] => {
+  const works = [...all, ...charges.map((charge) => ({ ...charge, "work-type": typeOf(charge) }))].flatMap((charge): ThreadWork[] => {
     const { workspace, thread } = whoseOf(charge);
-    return workspace === null || thread === null ? [] : [{ type, model, workspace, thread, work, latest: interval }];
+    return workspace === null || thread === null ? [] : [{ type: charge["work-type"], model: charge.model, workspace, thread, work: charge.work, latest: charge.interval }];
   });
   return new Map([...medianWork(works, to)].map(([key, work]) => [key, work / workPerPercent]));
 }

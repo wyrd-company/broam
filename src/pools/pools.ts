@@ -53,7 +53,7 @@ export interface Measured {
 }
 
 /** Whose a charge is: a thread's, or a workspace's or client key's outside any thread. */
-export type WhoseOf = (charge: Pick<Charge, "workspace" | "session">) => { readonly workspace: string | null; readonly thread: string | null };
+export type WhoseOf = (charge: Pick<Charge, "workspace" | "session" | "interval">) => { readonly workspace: string | null; readonly thread: string | null };
 
 /** Whose measured work was and what it was for, as far as that was known at one time. */
 export interface KnownBy {

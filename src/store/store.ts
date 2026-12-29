@@ -99,6 +99,8 @@ CREATE TABLE IF NOT EXISTS joining (
 -- Whose each client key was, and when. "until" is NULL for a key that its workspace still has.
 CREATE TABLE IF NOT EXISTS client_key (client TEXT NOT NULL, workspace TEXT NOT NULL REFERENCES workspace ON DELETE CASCADE, since INTEGER NOT NULL, until INTEGER) STRICT;
 CREATE UNIQUE INDEX IF NOT EXISTS client_key_owner ON client_key (client) WHERE until IS NULL;
+-- From when until when a workspace was joined. "until" is NULL while it still is.
+CREATE TABLE IF NOT EXISTS workspace_span (workspace TEXT NOT NULL REFERENCES workspace ON DELETE CASCADE, since INTEGER NOT NULL, until INTEGER) STRICT;
 CREATE TABLE IF NOT EXISTS project (workspace TEXT NOT NULL REFERENCES workspace ON DELETE CASCADE, id TEXT NOT NULL, name TEXT NOT NULL, PRIMARY KEY (workspace, id)) STRICT;
 CREATE TABLE IF NOT EXISTS thread_group (id TEXT PRIMARY KEY, name TEXT NOT NULL) STRICT;
 CREATE TABLE IF NOT EXISTS thread (
@@ -122,6 +124,7 @@ CREATE TABLE IF NOT EXISTS label_event (
   -- "placed": T3 Code has a thread somewhere. "value" is JSON: {project, parent, group}.
   -- "covered": a source got a budget. "part" is the source's key, and "value" the budget, or NULL for none.
   -- "moved": a person moved a thread's present period to what it is for.
+  -- "removed": a workspace was removed, closing what its threads and sources were for in earlier intervals.
   kind TEXT NOT NULL, workspace TEXT, thread TEXT, part TEXT, value TEXT,
   -- Of what covers a source, whether it holds for all of the period in which it happened, and the change of a person that it comes from.
   whole INTEGER, change TEXT,
@@ -185,6 +188,13 @@ export interface Workspace {
   readonly clients: readonly string[];
 }
 
+/** From when until when a workspace was joined. */
+export interface WorkspaceSpan {
+  readonly workspace: string;
+  readonly since: Seconds;
+  readonly until: Seconds | null;
+}
+
 /** What a workspace sends when it joins, with what Broam made for it. */
 export interface Joining {
   readonly workspace: string;
@@ -243,7 +253,9 @@ export type LabelEvent =
   | { readonly kind: "placed"; readonly workspace: string; readonly thread: string; readonly place: Place }
   /** `isWhole` says whether it holds for all of the period in which it happened, and `change` which one of a person it is undone with. */
   | { readonly kind: "covered"; readonly source: string; readonly budget: string | null; readonly isWhole: boolean; readonly change: string | null }
-  | { readonly kind: "moved"; readonly workspace: string; readonly thread: string; readonly by: Speaker };
+  | { readonly kind: "moved"; readonly workspace: string; readonly thread: string; readonly by: Speaker }
+  /** A workspace was removed at this time, closing what its threads and sources were for in earlier intervals. */
+  | { readonly kind: "removed"; readonly workspace: string; readonly change: string | null };
 type Without<Event, Key extends string> = Event extends unknown ? Omit<Event, Key> : never;
 /** An event as far as it says what something was for, without who said it. */
 export type KnownEvent = Without<LabelEvent, "by">;
@@ -755,6 +767,11 @@ export class Store {
     return new Set(this.#all("SELECT id FROM workspace WHERE removed_at IS NULL OR EXISTS (SELECT 1 FROM joining WHERE joining.workspace = workspace.id)").map(({ id }) => id as string));
   }
 
+  /** From when until when each workspace was joined, in the order in which it happened. */
+  workspaceSpans(): WorkspaceSpan[] {
+    return this.#all("SELECT workspace, since, until FROM workspace_span ORDER BY since, rowid") as unknown as WorkspaceSpan[];
+  }
+
   /** The workspace that has one of these client keys, or that has asked for it and not used its new token yet, when it is another than this one. */
   ownerOf(clients: readonly string[], workspace: string): { readonly client: string; readonly name: string } | null {
     for (const client of clients) {
@@ -783,7 +800,10 @@ export class Store {
         this.#run("DELETE FROM setting WHERE name IN (?, ?)", WORKSPACE_REMOVED(workspace), WORKSPACE_HELD(workspace));
       }
       this.#run("INSERT INTO joining (workspace, token, name, address, session, clients) VALUES (?, ?, ?, ?, ?, ?)", workspace, token, name, address, session, JSON.stringify(clients));
-      if (isFirst) this.#giveKeys(workspace, clients, now);
+      if (isFirst) {
+        this.#run("INSERT INTO workspace_span VALUES (?, ?, NULL)", workspace, now);
+        this.#giveKeys(workspace, clients, now);
+      }
     });
   }
 
@@ -972,6 +992,8 @@ export class Store {
         const { at } = value as RemovedWorkspace;
         this.#run("UPDATE workspace SET removed_at = ? WHERE id = ?", at, workspace);
         this.#run("UPDATE client_key SET until = ? WHERE workspace = ? AND until IS NULL", at, workspace);
+        this.#run("UPDATE workspace_span SET until = ? WHERE workspace = ? AND until IS NULL", at, workspace);
+        this.addLabelEvent({ kind: "removed", workspace, change }, at);
       }
       return { name, before };
     });
@@ -995,6 +1017,7 @@ export class Store {
     if (restore !== null && restore.state !== null) {
       const { workspace, state: { at, clients } } = restore;
       this.#run("UPDATE workspace SET removed_at = NULL WHERE id = ?", workspace);
+      this.#run("UPDATE workspace_span SET until = NULL WHERE rowid = (SELECT max(rowid) FROM workspace_span WHERE workspace = ? AND until = ?)", workspace, at);
       for (const client of clients) {
         this.#run("UPDATE client_key SET until = NULL WHERE rowid = (SELECT max(rowid) FROM client_key WHERE workspace = ? AND client = ? AND until = ?)", workspace, client, at);
         const filled = this.#run("UPDATE usage SET workspace = ? WHERE client = ? AND workspace IS NULL AND start >= ?", workspace, client, at);
@@ -1032,6 +1055,7 @@ export class Store {
     if (event.kind === "said") add(event.workspace, event.thread, event.part, event.value, null, null, event.by);
     else if (event.kind === "placed") add(event.workspace, event.thread, null, JSON.stringify(event.place), null, null, null);
     else if (event.kind === "covered") add(null, null, event.source, event.budget, event.isWhole, event.change, null);
+    else if (event.kind === "removed") add(event.workspace, null, null, null, null, event.change, null);
     else add(event.workspace, event.thread, null, null, null, null, event.by);
   }
 
@@ -1048,6 +1072,7 @@ export class Store {
       const { at, kind, workspace, thread, part, value, whole, change } = row;
       if (kind === "covered") return { at, kind, source: part, budget: value, isWhole: whole === 1, change };
       if (kind === "placed") return { at, kind, workspace, thread, place: JSON.parse(value as string) as Place };
+      if (kind === "removed") return { at, kind, workspace, change };
       return { at, kind, workspace, thread, part, value };
     }) as unknown as ReturnType<typeof this.labelEvents<Kind>>;
   }

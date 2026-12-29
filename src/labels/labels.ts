@@ -1,5 +1,5 @@
 import type { Label, LabelSource, Source } from "../interface/http-api.generated.ts";
-import { intervalAt, type Seconds } from "../pools/types.ts";
+import { intervalAt, intervalFrom, type Seconds } from "../pools/types.ts";
 import { LABEL_PARTS, type KnownEvent, type LabelPart, type Place, type Purpose, type Speaker, type Store } from "../store/store.ts";
 
 /** Which owner each source gives the threads in it, by the source's key. */
@@ -161,6 +161,7 @@ export function ancestorsFrom(workspace: string, thread: string, place: (workspa
 /** A thread, or what a workspace used outside of any, with everything that happened to it. */
 interface Known {
   readonly id: string;
+  readonly workspace: string;
   readonly said: Readonly<Record<LabelPart, Numbered<"said">[]>>;
   readonly placed: { readonly number: number; readonly parent: Known | null; readonly sources: Sources }[];
   readonly moved: number[];
@@ -174,6 +175,8 @@ type Sources = readonly (readonly [Source["kind"], Numbered<"covered">[]])[];
 export class History {
   readonly #threads = new Map<string, Known>();
   readonly #sources = new Map<string, Numbered<"covered">[]>();
+  /** When each workspace was removed, closing what its work was for in earlier intervals. */
+  readonly #removed = new Map<string, { readonly number: number; readonly at: Seconds }[]>();
   /** When each event happened. A clock that was set back does not put one before another. */
   readonly #times: Seconds[] = [];
   // What was worked out already.
@@ -182,8 +185,10 @@ export class History {
 
   constructor(events: readonly (KnownEvent & { readonly at: Seconds })[]) {
     for (const [number, event] of events.entries()) {
-      this.#times.push(Math.max(event.at, this.#times.at(-1) ?? 0));
+      const time = Math.max(event.at, this.#times.at(-1) ?? 0);
+      this.#times.push(time);
       if (event.kind === "covered") this.#source(event.source).push({ ...event, number });
+      else if (event.kind === "removed") this.#removed.getOrInsertComputed(event.workspace, () => []).push({ number, at: time });
       else {
         const { workspace } = event;
         const thread = this.#thread(workspace, event.thread);
@@ -202,9 +207,12 @@ export class History {
     return sources.map((source) => [source.kind, this.#source(sourceKey(source))]);
   }
   #thread(workspace: string, thread: string): Known {
-    return this.#threads.getOrInsertComputed(at(workspace, thread), () => ({ id: thread, said: { owner: [], "work-type": [], operator: [] }, placed: [], moved: [], sources: this.#sourcesOf(workspace) }));
+    return this.#threads.getOrInsertComputed(at(workspace, thread), () => ({ id: thread, workspace, said: { owner: [], "work-type": [], operator: [] }, placed: [], moved: [], sources: this.#sourcesOf(workspace) }));
   }
   #worker = ({ workspace, thread }: Worker): Known => this.#thread(workspace ?? "", thread ?? OUTSIDE);
+  #removalsOf = (workspace: string): readonly { readonly number: number; readonly at: Seconds }[] => this.#removed.get(workspace) ?? [];
+  /** The first removal of a workspace after an interval, which closes what earlier intervals were for. */
+  #cutAt = (workspace: string, interval: Seconds): number => this.#removalsOf(workspace).find(({ at: removedAt }) => interval < removedAt)?.number ?? Infinity;
 
   /** A thread and those T3 Code recorded as having started it, the thread itself first, as far as this history knows. */
   ancestorsOf(workspace: string, thread: string): readonly string[] {
@@ -229,15 +237,19 @@ export class History {
   /** What work in an interval was for. */
   at(worker: Worker, interval: Seconds): Purpose {
     // What it was for changes only where something happened, so each stretch between two of these is worked out once.
-    const { from, purposes } = this.#stretches.getOrInsertComputed(at(worker.workspace ?? "", worker.thread ?? OUTSIDE), () => ({ from: [-Infinity, ...this.#intervalsOf(eventsOf(this.#worker(worker)))], purposes: [] }));
+    const { from, purposes } = this.#stretches.getOrInsertComputed(at(worker.workspace ?? "", worker.thread ?? OUTSIDE), () => {
+      const thread = this.#worker(worker);
+      return { from: [-Infinity, ...this.#intervalsOf(eventsOf(thread), this.#removalsOf(thread.workspace))], purposes: [] };
+    });
     const stretch = countBy(from, (start) => start <= interval) - 1;
     return (purposes[stretch] ??= this.#purposeAt(this.#worker(worker), from[stretch]!));
   }
 
   /** When a worker can have begun to be for something else. What is added up between two of these stays as true as its parts, also when a change of a person is undone. */
   changes(worker: Worker): Seconds[] {
+    const thread = this.#worker(worker);
     // What a person has a budget cover counts for a whole period. A thread was always where it was first seen.
-    return this.#intervalsOf(eventsOf(this.#worker(worker)).filter(({ covered, isFirstSeen }) => (covered === undefined ? !isFirstSeen : !covered.isWhole)));
+    return this.#intervalsOf(eventsOf(thread).filter(({ covered, isFirstSeen }) => (covered === undefined ? !isFirstSeen : !covered.isWhole)), this.#removalsOf(thread.workspace));
   }
 
   /** Whether a thread that a change of a person covers, or covers no more, was labelled or moved after it. */
@@ -249,15 +261,16 @@ export class History {
     });
   }
 
-  /** The intervals from which some events count, in their order. */
-  #intervalsOf(events: readonly { readonly number: number }[]): Seconds[] {
-    return [...new Set(events.map(({ number }) => intervalAt(this.#times[number]!)))].sort((one, other) => one - other);
+  /** The intervals from which some events count, in their order. A removal closes everything up to the end of its interval. */
+  #intervalsOf(events: readonly { readonly number: number }[], removals: readonly { readonly at: Seconds }[]): Seconds[] {
+    return [...new Set([...events.map(({ number }) => intervalAt(this.#times[number]!)), ...removals.map(({ at: removedAt }) => intervalFrom(removedAt))])].sort((one, other) => one - other);
   }
 
   #purposeAt(thread: Known, interval: Seconds): Purpose {
-    const asOf = { known: countBy(this.#times, (time) => intervalAt(time) <= interval), all: Infinity };
+    const cut = this.#cutAt(thread.workspace, interval);
+    const asOf = { known: Math.min(countBy(this.#times, (time) => intervalAt(time) <= interval), cut), all: cut };
     // A period that a person moved is judged by what was known then, until something newer happened.
-    const moved = { known: Math.max(asOf.known, thread.moved.at(-1) ?? 0), all: Infinity };
+    const moved = { known: Math.max(asOf.known, thread.moved.findLast((number) => number < cut) ?? 0), all: cut };
     return {
       owner: (saidBy(thread, "owner", moved, this.#isFirst) ?? coverOf(thread, moved))?.value ?? null,
       "work-type": saidBy(thread, "work-type", moved, this.#isFirst)?.value ?? null,
@@ -275,8 +288,8 @@ export class History {
     );
 }
 
-/** Where a thread was. It was always where it was first seen. */
-const placeAt = ({ placed }: Known, { known }: AsOf): Known["placed"][number] | undefined => placed.findLast(({ number }) => number < known) ?? placed[0];
+/** Where a thread was. It was always where it was first seen, unless that happened after its workspace was removed. */
+const placeAt = ({ placed }: Known, { known, all }: AsOf): Known["placed"][number] | undefined => placed.findLast(({ number }) => number < known) ?? (placed[0] !== undefined && placed[0].number < all ? placed[0] : undefined);
 /** T3 Code's record of who started whom has no end in a loop. */
 function parentAt(thread: Known, asOf: AsOf, below: readonly Known[]): Known | null {
   const parent = placeAt(thread, asOf)?.parent ?? null;
