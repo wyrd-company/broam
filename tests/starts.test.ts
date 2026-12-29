@@ -1087,4 +1087,87 @@ suite("automated work asks before it starts (/v1/starts)", () => {
     assert.equal(desk.runs(admitted["thread-id"]).length, 1);
     assert.deepEqual(srv.said, []);
   }));
+
+  test("self-audit integration: delegated child waits for its hook instead of #takeRunning under Unassigned, and reused-thread start retires a pending auto move", Holding.with(async (broam, desk) => {
+    const { serving: srv } = broam;
+    // 1. Delegated start whose review type-cap closes before its child begins: even if T3 Code emits subscribeShell
+    // with active run (hasBegun: false) BEFORE the hook asks, #takeRunning must NOT admit it under Unassigned!
+    await srv.change("shares.save", { changes: [{ target: { kind: "type-cap", "work-type": "review" }, pool: null, share: 10 }] });
+    desk.open("orch-race", "claude-code");
+    const delAdmitted = (await askStart(srv, {
+      "request-id": "del-race-cap",
+      owner: "storefront",
+      "work-type": "review",
+      "for-thread": "orch-race",
+      delegated: true,
+      models: [CLAUDE_MODEL],
+    })) as AdmittedDelegation;
+    assert.equal(delAdmitted.status, "admitted");
+    // Close review type cap BEFORE the delegated child runs!
+    await srv.change("shares.save", { changes: [{ target: { kind: "type-cap", "work-type": "review" }, pool: null, share: 0 }] });
+
+    const childId = delegatedThreadId("del-race-cap");
+    const childConv = "conv-del-race";
+    // Report the child thread via subscribeShell with active run (hasBegun: false) BEFORE its hook arrives!
+    srv.box.setThread({
+      id: childId,
+      project: "shop",
+      parent: "orch-race",
+      model: { instance: "claudeAgent", model: "claude-opus-5-6" },
+      runs: [{ id: "run-del-race", status: "running", askedAt: Date.now(), startedAt: null, endedAt: null, model: { instance: "claudeAgent", model: "claude-opus-5-6" }, conversation: childConv, message: "msg-del-race" }],
+      conversations: [{ driver: "claudeAgent", id: childConv }],
+    });
+    await sleep(60);
+    // Now the hook asks: must be refused by the closed review type cap (NOT already admitted by #takeRunning)!
+    await srv.automation("POST", "/v1/turns", { "coding-agent": "claude-code", conversation: childConv, thread: childId, model: "claude-opus-5-6", "waits-for": 2000 });
+    assert.equal(srv.xolotl.holds.held.includes(sessionDigest("claude-code", childConv)), true, "delegated child is held by closed type cap rather than pre-admitted by #takeRunning");
+
+    // 2. Reused-thread start on a thread with an unconfirmed pending auto move retires the move instead of falsely setting ThreadView.moved!
+    await srv.change("shares.save", { changes: [{ target: { kind: "type-cap", "work-type": "review" }, pool: null, share: 10 }] });
+    await broam.shareOn("claude/7d", 10);
+    await broam.shareOn("codex/7d", 0);
+    const autoStart = (await askStart(srv, {
+      "request-id": "move-retire-1",
+      owner: "storefront",
+      "work-type": "building",
+      models: [CLAUDE_MODEL, CODEX_MODEL],
+    })) as AdmittedStart;
+    assert.equal(autoStart.status, "admitted");
+    desk.open(autoStart["thread-id"], "claude-code");
+    const r1 = desk.send(autoStart["thread-id"], { messageId: autoStart["message-id"] });
+    assert.equal((await desk.over(autoStart["thread-id"], r1)).status, "completed");
+
+    // Close Claude and open Codex, holding the auto-move dispatch before it starts a run so the move stays pending (`ranAt === null`)!
+    let sawMoveDispatch = false;
+    const origDispatch = srv.box.onDispatch;
+    srv.box.onDispatch = (input) => {
+      if (!sawMoveDispatch && input.messageId.startsWith("broam:auto-move:")) {
+        sawMoveDispatch = true;
+        return null;
+      }
+      return origDispatch(input);
+    };
+    await broam.shareOn("claude/7d", 0);
+    await broam.shareOn("codex/7d", 10);
+    const heldRun = desk.send(autoStart["thread-id"], { messageId: autoStart["message-id"] });
+    assert.equal((await desk.over(autoStart["thread-id"], heldRun)).failure?.class, "usage_limit");
+    await until(() => sawMoveDispatch);
+    srv.box.onDispatch = origDispatch;
+
+    // Now a fresh caller start reuses the SAME thread on Codex (NOT the move's message!): its run must retire the pending move and leave ThreadView.moved === null!
+    const reuse = (await askStart(srv, {
+      "request-id": "move-retire-2",
+      owner: "storefront",
+      "work-type": "building",
+      thread: autoStart["thread-id"],
+      models: [CODEX_MODEL],
+    })) as AdmittedStart;
+    assert.equal(reuse.status, "admitted");
+    const reuseRun = desk.send(autoStart["thread-id"], { messageId: reuse["message-id"], model: { instance: "codex", model: "gpt-6.2-sol" } });
+    assert.equal((await desk.over(autoStart["thread-id"], reuseRun)).status, "completed");
+    await until(async () => (await srv.person("thread", { thread: { workspace: srv.box.id, thread: autoStart["thread-id"] } })).state === "free");
+    const viewAfterReuse = await srv.person("thread", { thread: { workspace: srv.box.id, thread: autoStart["thread-id"] } });
+    assert.equal(viewAfterReuse.moved, null, "reused-thread start retires pending auto move instead of falsely reporting moved");
+    assert.deepEqual(srv.said, []);
+  }));
 });

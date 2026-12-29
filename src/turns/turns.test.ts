@@ -1500,6 +1500,32 @@ suite("a turn", () => {
     await until(() => markedAuto.length === 1);
     assert.deepEqual(markedAuto, [10], "auto-move run is confirmed once from live wait on follow");
     assert.equal(store.wait("box", "auto"), null, "wait clears after later run finishes");
+
+    // Reused-thread start running after a pending auto move retires the move instead of calling #recordAutoMoveRan.
+    const autoMove2: StoredMove = { ...autoMove, number: 12, thread: "reused" };
+    const retiredReused: string[] = [];
+    const markedReused: number[] = [];
+    await turns.stop();
+    turns = make({
+      known: {
+        thread: () => undefined,
+        threadOf: () => null,
+        workspaces: () => [{ id: "box", name: "box", address: "", held: true, joinedAt: 0, clients: ["agents/box"] }],
+        activeMove: (ws, th, heldRun) => (ws === "box" && th === "reused" && heldRun === "r1" ? autoMove2 : null),
+        movesOf: (ws, th) => (ws === "box" && th === "reused" ? [autoMove2] : []),
+      },
+      startContext: (ws, th, run) => (ws === "box" && th === "reused" && run === "r-start" ? {} : null),
+      endMovesOf: async (_ws, th) => (retiredReused.push(th), 1),
+      markMoveRan: async (number) => (markedReused.push(number), true),
+    });
+    store.keepWait({ workspace: "box", thread: "reused", run: "r1", began: r1.began, state: "sent", since: 0, pool: "claude/7d", reasons: BLOCKED.reasons, reopens: BLOCKED.reopens, model: "claude-opus-5-6" });
+    const rStart = over("r-start", { began: Date.now(), instance: "codex", model: "gpt-6.2-sol", message: "broam-reuse-message" });
+    has("reused", null, rStart);
+    threads.set("reused", { ...threads.get("reused")!, runs: [r1, rStart] });
+    turns.heard("box", [seen("reused")]);
+    await until(() => retiredReused.length === 1);
+    assert.deepEqual(retiredReused, ["reused"], "reused-thread start retires pending auto move on #follow");
+    assert.deepEqual(markedReused, [], "reused-thread start does not mark auto move as run");
   });
 
   test("need.ask hook path never waits for store worker writes, admits only the exact message ID, and end() acts once per asked run", async () => {

@@ -10,7 +10,7 @@ import { Labels } from "../labels/labels.ts";
 import { DAY, HOUR, INTERVAL, MINUTE, poolId, WEEK, type Limit, type Seconds } from "../pools/types.ts";
 import { Store, type Person } from "../store/store.ts";
 import { TurnStore } from "../store/turn-store.ts";
-import { BEGINS_WITHIN, delegatedRequestIdOf, idsOfStart, startClaimsOf, WAITING_FOR, waitingStartsOf } from "./starts.ts";
+import { BEGINS_WITHIN, delegatedRequestIdOf, idsOfStart, Starts, startClaimsOf, WAITING_FOR, waitingStartsOf, type StartServer } from "./starts.ts";
 import type { StoredStart } from "./types.ts";
 
 const PERSON: Person = { issuer: "https://id.example.com", subject: "1", name: "Ana" };
@@ -388,5 +388,268 @@ suite("starts pure helpers and store rules", () => {
       at: MONDAY + 60,
     });
     store.close();
+  });
+
+  test("self-audit guards: unknown custom instance waits until catalog arrives, request never awaits worker, same-second workflow recovers, crash-safe labeling, delegated message backfill, and reset boundary", async () => {
+    let clock: Seconds = MONDAY + 3 * DAY;
+    const turnStore = new TurnStore(null);
+    const store = new Store(null);
+    store.join({ workspace: "ws-1", name: "box", address: "http://box", clients: ["agents/box"], token: "t1", session: "{}" }, MONDAY);
+    const labels = new Labels(store, () => new Map(), () => clock);
+
+    let weekStart: Seconds = MONDAY;
+    let claudeShare = 10;
+    let codexShare = 0;
+    const there: There = { pools: new Map([[CLAUDE, "Claude"], [CODEX, "Codex"]]), sources: new Set() };
+    const makeStanding = () => {
+      const base = withNewBudget(
+        { division: { reserve: { share: 10, only: new Map() }, budgets: new Map(), caps: new Map(), keeps: new Set(["unassigned", "storefront"]) }, covers: new Map() },
+        { name: "Storefront", owner: "storefront", product: null, share: claudeShare, covers: [] },
+        there,
+      ).division;
+      const division = {
+        ...base,
+        budgets: new Map([
+          ...base.budgets,
+          ["storefront", { ...base.budgets.get("storefront")!, only: new Map([[CLAUDE, claudeShare], [CODEX, codexShare]]) }],
+        ]),
+      };
+      const measured = {
+        at: clock,
+        through: clock,
+        accountsLeftOut: [],
+        models: [],
+        pools: [
+          {
+            id: CLAUDE,
+            limit: CLAUDE_LIMIT,
+            latest: { at: clock, used: 0, resetsAt: weekStart + WEEK },
+            firstReadAt: weekStart,
+            prevEnd: 0,
+            endedAt: null,
+            previous: null,
+            state: {
+              status: "begun" as const,
+              used: 0,
+              estimated: false,
+              readAt: clock,
+              notDivided: 0,
+              present: { start: weekStart, from: weekStart, to: clock, end: null, resetsAt: weekStart + WEEK, used: 0, before: 0, outside: 0, divided: 0, workPerPercent: 10, charges: [] },
+            },
+            charges: [],
+            noted: { parts: new Map(), back: new Map(), drawn: 0, overrideUsed: new Map(), paid: [] },
+            before: () => [],
+          },
+          {
+            id: CODEX,
+            limit: CODEX_LIMIT,
+            latest: { at: clock, used: 0, resetsAt: weekStart + WEEK },
+            firstReadAt: weekStart,
+            prevEnd: 0,
+            endedAt: null,
+            previous: null,
+            state: {
+              status: "begun" as const,
+              used: 0,
+              estimated: false,
+              readAt: clock,
+              notDivided: 0,
+              present: { start: weekStart, from: weekStart, to: clock, end: null, resetsAt: weekStart + WEEK, used: 0, before: 0, outside: 0, divided: 0, workPerPercent: 10, charges: [] },
+            },
+            charges: [],
+            noted: { parts: new Map(), back: new Map(), drawn: 0, overrideUsed: new Map(), paid: [] },
+            before: () => [],
+          },
+        ],
+      };
+      const baseStanding = standingOf({
+        measured,
+        limitedSince: MONDAY,
+        division,
+        history: labels.history(),
+        whoseOf: () => ({ workspace: "ws-1", thread: "seed" }),
+        going: { held: [], claims: [] },
+        expected: () => new Map(),
+        borrowers: new Map(),
+        corrections: [],
+      });
+      return { ...baseStanding, get claims() { return starts.claims(); } };
+    };
+
+    let server: StartServer = {
+      isConnected: true,
+      hasCatalog: false,
+      enabledInstances: [],
+      drivers: {},
+      agentOf: () => null,
+      read: async () => null,
+    };
+    const workflowGate = Promise.withResolvers<void>();
+    const recordedWorkflows: { readonly workspace: string; readonly workflow: string; readonly owner: string }[] = [];
+    const labelCalls: { readonly workspace: string; readonly thread: string; readonly owner: string; readonly workType: string }[] = [];
+    const starts = new Starts({
+      store: turnStore,
+      known: store,
+      server: (ws) => (ws === "ws-1" ? server : undefined),
+      standing: makeStanding,
+      through: () => clock,
+      corrections: [],
+      place: () => undefined,
+      isHeld: () => true,
+      isRunning: () => false,
+      labelThread: async (workspace, thread, parts) => {
+        labelCalls.push({ workspace, thread, owner: parts.owner, workType: parts["work-type"] });
+      },
+      recordWorkflow: async (workspace, workflow, owner) => {
+        recordedWorkflows.push({ workspace, workflow, owner });
+        await workflowGate.promise;
+      },
+      log: { good: () => undefined, plain: () => undefined, bad: () => undefined },
+      now: () => clock,
+    });
+
+    try {
+      // 1. Custom provider instance while hasCatalog === false must WAIT (never bypass budgets), AND request must return immediately without awaiting broam.db's worker!
+      const customRes = await starts.request("ws-1", {
+        "request-id": "custom-before-catalog",
+        owner: "storefront",
+        "work-type": "building",
+        workflow: "nightly",
+        models: [{ "provider-instance": "codex-team", model: "gpt-6.2-sol" }],
+      });
+      assert.equal("error" in customRes, false);
+      assert.equal((customRes as { readonly status: string }).status, "waiting", "unknown custom instance waits until catalog arrives instead of bypassing budgets");
+      assert.equal(recordedWorkflows.length, 1, "workflow recording was queued asynchronously without blocking request()");
+
+      // Once catalog arrives mapping codex-team -> codex (whose share is 0%), it stays waiting under Codex's real budget!
+      server = {
+        isConnected: true,
+        hasCatalog: true,
+        enabledInstances: ["claudeAgent", "codex-team"],
+        drivers: { claudeAgent: "claude", "codex-team": "codex" },
+        agentOf: (inst) => (inst === "claudeAgent" ? "claude-code" : inst === "codex-team" ? "codex" : null),
+        read: async () => null,
+      };
+      starts.providersChanged("ws-1");
+      assert.equal((await starts.read("ws-1", (customRes as { readonly start: string }).start, 0) as { readonly status: string }).status, "waiting");
+
+      // Opening Codex admits the waiting custom-instance start automatically!
+      codexShare = 10;
+      starts.review();
+      assert.equal((await starts.read("ws-1", (customRes as { readonly start: string }).start, 0) as { readonly status: string }).status, "admitted");
+
+      // 2. Same-second workflow owner crash recovery: broam.db has old owner at `clock`, TurnStore has newer start at same second with different owner -> syncPending re-queues it!
+      store.recordWorkflow("ws-1", "nightly", "billing", clock);
+      const wfCountBefore = recordedWorkflows.length;
+      starts.syncPending();
+      assert.equal(recordedWorkflows.length, wfCountBefore + 1, "syncPending recovers same-second workflow owner mismatch");
+      assert.equal(recordedWorkflows.at(-1)?.owner, "storefront");
+
+      // 3. Delegated start heard before matchRun: matchRun backfills message_id so TurnStore.startOf().messageIds stays populated.
+      const delReq = await starts.request("ws-1", {
+        "request-id": "del-backfill",
+        owner: "storefront",
+        "work-type": "review",
+        "for-thread": "orch-1",
+        delegated: true,
+        models: [{ "provider-instance": "claudeAgent", model: "claude-opus-5-6" }],
+      });
+      assert.equal((delReq as { readonly status: string }).status, "admitted");
+      const delThread = "thread:delegated-task:command%3Amcp%3Ans%3Adelegate-task%3Adel-backfill";
+      starts.heard("ws-1", [{
+        workspace: "ws-1",
+        id: delThread,
+        project: "shop",
+        title: "child",
+        parent: "orch-1",
+        group: null,
+        model: { instance: "claudeAgent", model: "claude-opus-5-6" },
+        active: "run-del-1",
+        latest: { id: "run-del-1", hasBegun: true, isOver: false, askedAt: clock * 1000, began: (clock + 30) * 1000, endedAt: null, isFailed: false, isStopped: false, limit: null },
+        isQueueWaiting: false,
+        isGone: false,
+      }]);
+      // Notice began was 30s ahead of Broam's clock -> clamped to `clock`!
+      assert.equal(turnStore.startByRequest("ws-1", "del-backfill")?.runBeganAt, clock, "future T3 Code run.began is clamped to Broam clock");
+      assert.equal(turnStore.startByRequest("ws-1", "del-backfill")?.messageId, null);
+      starts.matchRun("ws-1", { id: delThread, parent: "orch-1" }, { id: "run-del-1", began: (clock + 30) * 1000, message: "msg-del-1" });
+      assert.deepEqual(turnStore.startOf("ws-1", delThread)?.messageIds, ["msg-del-1"], "matchRun backfills message_id after heard observed the run first");
+
+      // 4. Crash between Labels.say and markStartLabelled:
+      // (a) Person relabelled thread after beganAt -> syncPending marks labelledAt and does NOT overwrite person's label!
+      const crashStartA = makeStart({
+        id: "start-crash-a",
+        requestId: "crash-a",
+        owner: "storefront",
+        workType: "building",
+        status: "admitted",
+        admittedAt: clock,
+        chosen: { instance: "claudeAgent", model: "claude-opus-5-6" },
+        threadId: "thread-crash-a",
+        commandId: "cmd-a",
+        messageId: "msg-a",
+        runId: "run-a",
+        runBeganAt: clock,
+        labelledAt: null,
+      });
+      turnStore.putStart(crashStartA);
+      store.addLabelEvent({ kind: "said", workspace: "ws-1", thread: "thread-crash-a", part: "owner", value: "billing", by: PERSON }, clock + 5);
+      const labelsBeforeA = labelCalls.length;
+      starts.syncPending();
+      assert.equal(labelCalls.length, labelsBeforeA, "syncPending does not overwrite a person's newer relabel");
+      assert.equal(turnStore.startByRequest("ws-1", "crash-a")?.labelledAt, clock + 5);
+
+      // (b) Labels.say already committed the exact same start label at beganAt before crash -> syncPending marks labelledAt without duplicating!
+      const crashStartB = makeStart({
+        id: "start-crash-b",
+        requestId: "crash-b",
+        owner: "storefront",
+        workType: "review",
+        status: "admitted",
+        admittedAt: clock,
+        chosen: { instance: "claudeAgent", model: "claude-opus-5-6" },
+        threadId: "thread-crash-b",
+        commandId: "cmd-b",
+        messageId: "msg-b",
+        runId: "run-b",
+        runBeganAt: clock,
+        labelledAt: null,
+      });
+      turnStore.putStart(crashStartB);
+      store.addLabelEvent({ kind: "said", workspace: "ws-1", thread: "thread-crash-b", part: "owner", value: "storefront", by: { workspace: "ws-1" } }, clock);
+      store.addLabelEvent({ kind: "said", workspace: "ws-1", thread: "thread-crash-b", part: "work-type", value: "review", by: { workspace: "ws-1" } }, clock);
+      const labelsBeforeB = labelCalls.length;
+      starts.syncPending();
+      assert.equal(labelCalls.length, labelsBeforeB, "syncPending does not duplicate an already-committed start label");
+      assert.equal(turnStore.startByRequest("ws-1", "crash-b")?.labelledAt, clock);
+
+      // 5. Weekly reset boundary: reservation from Week 1 neither bypasses Week 2 closed budget NOR consumes Week 2 room!
+      const preReset = (await starts.request("ws-1", {
+        "request-id": "week1-res",
+        owner: "storefront",
+        "work-type": "building",
+        models: [{ "provider-instance": "claudeAgent", model: "claude-opus-5-6" }],
+      })) as { readonly start: string; readonly "thread-id": string; readonly "message-id": string };
+      // Advance across weekly reset by 2 minutes (< 10 minute expiry) and set Week 2 share to 0.4%!
+      weekStart = clock + MINUTE;
+      clock = weekStart + MINUTE;
+      claudeShare = 0.4;
+      // (a) A new Week 2 start sees 0% reserved in Week 2 (Week 1 reservation ignored) and is ADMITTED!
+      const week2Start = await starts.request("ws-1", {
+        "request-id": "week2-fresh",
+        owner: "storefront",
+        "work-type": "building",
+        models: [{ "provider-instance": "claudeAgent", model: "claude-opus-5-6" }],
+      });
+      assert.equal((week2Start as { readonly status: string }).status, "admitted", "Week 1 reservation does not phantom-block Week 2 starts after reset");
+      // (b) Week 1 start's own hook gets reservedPools === undefined after the reset!
+      const ctx = starts.matchRun("ws-1", { id: preReset["thread-id"], parent: null }, { id: "run-pre-reset", began: clock * 1000, message: preReset["message-id"] });
+      assert.equal(ctx?.reservedPools, undefined, "Week 1 reservation does not grant reservedPools after Week 2 reset");
+    } finally {
+      workflowGate.resolve();
+      await starts.stop();
+      turnStore.close();
+      store.close();
+    }
   });
 });
