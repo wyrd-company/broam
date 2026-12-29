@@ -1874,7 +1874,7 @@ components:
             | `not-found` | There is no such thing, or no longer |
             | `provider-limit` | The provider's own limit is reached, and no override passes that |
             | `no-weekly-pool` | The model draws on no weekly pool, so there is nothing to override |
-            | `not-held` | There is no held run to go on with, or the thread no longer waits after the named `held-run` |
+            | `not-held` | The thread is not held, or changed since the person saw it |
             | `no-room` | Something blocks the thread on the other provider too, by now |
             | `no-price` | The thread has no requests yet, so an answer could not be turned into a percentage |
             | `cannot-undo` | The time or a week in which it was made is over, something newer changed the same thing or took what it would need, a thread that it covers was labelled or moved since, or it is a kind of change that cannot be put back |
@@ -2040,7 +2040,7 @@ components:
             $ref: '#/components/schemas/PlannedEpic'
         work-types:
           type: array
-          description: Every work type that Broam has seen or that has a cap, with its use in every budget together.
+          description: The usual work types (`building`, `review`, `orchestration`, `dependency-updates`) together with every other work type that Broam has seen or that has a cap, with each type's use in every budget together.
           items:
             type: object
             required:
@@ -3808,7 +3808,7 @@ components:
             $ref: '#/components/schemas/BudgetRef'
         work-types:
           type: array
-          description: Every work type that Broam has seen or that has a cap.
+          description: The usual work types (`building`, `review`, `orchestration`, `dependency-updates`) together with every other work type that Broam has seen or that has a cap.
           items:
             $ref: '#/components/schemas/WorkType'
       examples:
@@ -3819,7 +3819,7 @@ components:
             - {id: storefront, name: Storefront}
             - {id: storefront/checkout-epic, name: Checkout}
             - {id: unassigned, name: Unassigned}
-          work-types: [building, review, orchestration]
+          work-types: [building, dependency-updates, orchestration, review]
     TurnCheckPayload:
       type: object
       description: What Kiroshi gives the plugin's check, but for the ID that the message will have, which only `need.ask` takes.

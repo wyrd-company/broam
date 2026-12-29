@@ -567,10 +567,28 @@ suite("asking a held thread what it needs (need.ask)", () => {
     // Close only Claude so Codex stays open for thread.move checks.
     await broam.shareOn("claude/7d", 0);
 
-    // Blocked (not held) thread has held-run: null.
+    // Fresh Broam always lists the usual work types in both overview and threads even before any label or cap exists.
+    assert.deepEqual(
+      (await srv.person("overview", {}))["work-types"].map((one) => one["work-type"]),
+      ["building", "dependency-updates", "orchestration", "review"],
+    );
+    assert.deepEqual(
+      (await srv.person("threads", { threads: [ref] }))["work-types"],
+      ["building", "dependency-updates", "orchestration", "review"],
+    );
+
+    // Blocked (not held) thread has held-run: null and refuses move/ask with plain "The thread is not held.".
     const blockedView = await srv.person("thread", { thread: ref });
     assert.equal(blockedView.state, "blocked");
     assert.equal(blockedView["held-run"], null);
+    assert.deepEqual(
+      (await srv.asked("thread.move", { "change-id": randomUUID(), thread: ref, "provider-instance": "codex", model: "gpt-6.2-sol", "held-run": "some-run" })).refused,
+      { code: "not-held", message: "The thread is not held." },
+    );
+    assert.deepEqual(
+      (await srv.asked("need.ask", { "change-id": randomUUID(), thread: ref, "provider-instance": "claudeAgent", model: "claude-opus-5-6", "held-run": "some-run" })).refused,
+      { code: "not-held", message: "The thread is not held." },
+    );
 
     // Hold a turn -> held-run equals heldRun.
     const heldRun = desk.send("guard-1");
@@ -580,10 +598,19 @@ suite("asking a held thread what it needs (need.ask)", () => {
     assert.equal(heldView.state, "held");
     assert.equal(heldView["held-run"], heldRun);
 
-    // Wrong held-run is refused with not-held on thread.move, need.ask, and override.grant.
-    assert.equal((await srv.asked("thread.move", { "change-id": randomUUID(), thread: ref, "provider-instance": "codex", model: "gpt-6.2-sol", "held-run": "wrong-run" })).refused?.code, "not-held");
-    assert.equal((await srv.asked("need.ask", { "change-id": randomUUID(), thread: ref, "provider-instance": "claudeAgent", model: "claude-opus-5-6", "held-run": "wrong-run" })).refused?.code, "not-held");
-    assert.equal((await srv.asked("override.grant", { "change-id": randomUUID(), thread: ref, "provider-instance": "claudeAgent", model: "claude-opus-5-6", amount: 1, "held-run": "wrong-run" })).refused?.code, "not-held");
+    // Wrong held-run is refused with not-held and plain "The thread changed since you saw it." on thread.move, need.ask, and override.grant.
+    assert.deepEqual(
+      (await srv.asked("thread.move", { "change-id": randomUUID(), thread: ref, "provider-instance": "codex", model: "gpt-6.2-sol", "held-run": "wrong-run" })).refused,
+      { code: "not-held", message: "The thread changed since you saw it." },
+    );
+    assert.deepEqual(
+      (await srv.asked("need.ask", { "change-id": randomUUID(), thread: ref, "provider-instance": "claudeAgent", model: "claude-opus-5-6", "held-run": "wrong-run" })).refused,
+      { code: "not-held", message: "The thread changed since you saw it." },
+    );
+    assert.deepEqual(
+      (await srv.asked("override.grant", { "change-id": randomUUID(), thread: ref, "provider-instance": "claudeAgent", model: "claude-opus-5-6", amount: 1, "held-run": "wrong-run" })).refused,
+      { code: "not-held", message: "The thread changed since you saw it." },
+    );
 
     // Pause ask turn while answering: ThreadView.state === "answering" and held-run STAYS heldRun!
     const reachedEnd = Promise.withResolvers<void>();
@@ -614,7 +641,7 @@ suite("asking a held thread what it needs (need.ask)", () => {
 
     // Second person's grant naming the old held-run is refused with not-held.
     const secondGrant = await srv.asked("override.grant", { "change-id": randomUUID(), thread: ref, "provider-instance": "claudeAgent", model: "claude-opus-5-6", amount: 2, "held-run": heldRun }, otherUser);
-    assert.equal(secondGrant.refused?.code, "not-held");
+    assert.deepEqual(secondGrant.refused, { code: "not-held", message: "The thread changed since you saw it." });
     assert.equal((await srv.person("overview", {})).overrides.length, 1, "refused second grant wrote nothing");
 
     // Retrying the known grant press or ask press with its original change-id returns its first answer before checking held-run!

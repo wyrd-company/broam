@@ -563,7 +563,7 @@ suite("workspace removal accounting, session expiry, and undo refusals", () => {
     const after = await broam.person("overview", {});
     assert.deepEqual(after.workspaces, []);
     near(used(after.division)["storefront"], 12);
-    assert.deepEqual([after["work-types"].map((one) => one["work-type"]), after.operators.map(({ operator }) => operator)], [["review"], ["ana"]]);
+    assert.deepEqual([after["work-types"].map((one) => one["work-type"]), after.operators.map(({ operator }) => operator)], [["building", "dependency-updates", "orchestration", "review"], ["ana"]]);
     // Editing the budget afterwards does not erase what the removed workspace used earlier in the week.
     await broam.change("budget.edit", { budget: "storefront", name: "Shop", covers: [] });
     near(used((await broam.person("overview", {})).division)["storefront"], 12);

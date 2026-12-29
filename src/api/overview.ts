@@ -1,7 +1,7 @@
 import { budgetFor } from "../budgets/division.ts";
 import { tenth } from "../budgets/tenths.ts";
 import { typeName } from "../decisions/decisions.ts";
-import type { HeldThread as HeldView, KnownProvider, Label, Need, Override, Overview, Source, UsedByPool, Workspace as WorkspaceView } from "../interface/http-api.generated.ts";
+import type { HeldThread as HeldView, KnownProvider, Label, Need, Override, Overview, Source, UsedByPool, Workspace as WorkspaceView, WorkType } from "../interface/http-api.generated.ts";
 import { sourceKey } from "../labels/labels.ts";
 import { drawsOn, kindOf, nameOf, providerName } from "../pools/limits.ts";
 import type { Seconds } from "../pools/types.ts";
@@ -106,8 +106,12 @@ export function overview(known: Known): Overview {
   };
 }
 
-/** Every work type that Broam has seen or that has a cap, in the order in which a page names them. */
-export const typesOf = ({ workTypes, standing }: Pick<Known, "workTypes" | "standing">): string[] => [...new Set([...workTypes, ...standing.division.caps.keys()])].sort((one, other) => typeName(one).localeCompare(typeName(other), "en"));
+/** The usual work types that Broam always lists alongside any it has seen or that have a cap. */
+export const USUAL_WORK_TYPES: readonly WorkType[] = ["building", "review", "orchestration", "dependency-updates"];
+
+/** The usual work types together with every work type that Broam has seen or that has a cap, in the order in which a page names them. */
+export const typesOf = ({ workTypes, standing }: Pick<Known, "workTypes" | "standing">): WorkType[] =>
+  [...new Set([...USUAL_WORK_TYPES, ...workTypes, ...standing.division.caps.keys()])].sort((one, other) => typeName(one).localeCompare(typeName(other), "en"));
 
 /** A held thread as the page lists it. Its pool, provider and state come from the record of its hold; one that nothing blocks is about to go on unless Broam left it to a person. */
 function heldView({ standing }: Pick<Known, "standing">, { seen, after: { state, pool: poolId, reasons, reopens, since }, label, need = null }: Known["held"][number]): HeldView[] {

@@ -106,7 +106,7 @@ suite("dividing the week, as a person and an agent do it", () => {
     await broam.change("shares.save", { changes: [{ target: cap, pool: null, share: 3 }] });
     const page = await broam.person("overview", {});
     assert.deepEqual(page.division.caps.map(({ share, pools: [claude] }) => [share, claude!.state]), [[3, "closed"]]);
-    near(page["work-types"][0]!.used[0]!.used, 12);
+    near(page["work-types"].find((type) => type["work-type"] === "dependency-updates")!.used[0]!.used, 12);
     assert.equal(page.division.budgets[0]!.pools[0]!.own.state, "open", "a gate says nothing about type caps");
     const away = await broam.person("shares.preview", { changes: [{ target: cap, pool: null, share: null }] });
     assert.deepEqual([away.opens, away.changes[0]!.to, away.division.caps], [[{ target: cap, pool: CLAUDE, until: null }], null, []]);
@@ -129,8 +129,8 @@ suite("dividing the week, as a person and an agent do it", () => {
     near(used(page.division)["storefront"], 18);
     near(used(page.division)["billing"], 18);
     // The work type and the operator came for the first time, so they count for all of it.
-    assert.deepEqual([page.operators.map(({ operator }) => operator), page["work-types"].map((type) => type["work-type"])], [["ana"], ["review"]]);
-    near(page["work-types"][0]!.used[0]!.used, 36);
+    assert.deepEqual([page.operators.map(({ operator }) => operator), page["work-types"].map((type) => type["work-type"])], [["ana"], ["building", "dependency-updates", "orchestration", "review"]]);
+    near(page["work-types"].find((type) => type["work-type"] === "review")!.used[0]!.used, 36);
 
     const thread = { workspace: broam.box.id, thread: "one" };
     assert.deepEqual(await broam.change("thread.label", { thread, "whole-period": true }), { "undo-until": null });
@@ -142,7 +142,7 @@ suite("dividing the week, as a person and an agent do it", () => {
     addsUp(await division());
     const list = await broam.person("threads", { threads: [thread, { ...thread, thread: "child" }, { ...thread, thread: "draft" }] });
     assert.deepEqual(list.threads.map((one) => [one.thread.thread, one.budget, one["work-type"], one.held]), [["one", "unassigned", "review", false], ["child", "unassigned", "review", false]]);
-    assert.deepEqual([list.budgets.map(({ name }) => name), list["work-types"]], [["Storefront", "Billing", "Unassigned"], ["review"]]);
+    assert.deepEqual([list.budgets.map(({ name }) => name), list["work-types"]], [["Storefront", "Billing", "Unassigned"], ["building", "dependency-updates", "orchestration", "review"]]);
 
     // Taking away what the thread says leaves what its project says.
     await broam.change("thread.label", { thread, owner: null, "whole-period": false });

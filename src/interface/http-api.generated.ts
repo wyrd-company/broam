@@ -461,7 +461,7 @@ export interface Refusal {
    * | `not-found` | There is no such thing, or no longer |
    * | `provider-limit` | The provider's own limit is reached, and no override passes that |
    * | `no-weekly-pool` | The model draws on no weekly pool, so there is nothing to override |
-   * | `not-held` | There is no held run to go on with, or the thread no longer waits after the named `held-run` |
+   * | `not-held` | The thread is not held, or changed since the person saw it |
    * | `no-room` | Something blocks the thread on the other provider too, by now |
    * | `no-price` | The thread has no requests yet, so an answer could not be turned into a percentage |
    * | `cannot-undo` | The time or a week in which it was made is over, something newer changed the same thing or took what it would need, a thread that it covers was labelled or moved since, or it is a kind of change that cannot be put back |
@@ -537,7 +537,7 @@ export interface Overview {
   readonly division: Division;
   /** The epics that have an estimate and no budget. */
   readonly planned: readonly PlannedEpic[];
-  /** Every work type that Broam has seen or that has a cap, with its use in every budget together. */
+  /** The usual work types (`building`, `review`, `orchestration`, `dependency-updates`) together with every other work type that Broam has seen or that has a cap, with each type's use in every budget together. */
   readonly "work-types": readonly {
     readonly "work-type": WorkType;
     readonly used: UsedByPool;
@@ -1149,7 +1149,7 @@ export interface ThreadList {
   })[];
   /** Every budget, each product with its epics after it, and Unassigned last. */
   readonly budgets: readonly BudgetRef[];
-  /** Every work type that Broam has seen or that has a cap. */
+  /** The usual work types (`building`, `review`, `orchestration`, `dependency-updates`) together with every other work type that Broam has seen or that has a cap. */
   readonly "work-types": readonly WorkType[];
 }
 

@@ -226,7 +226,7 @@ export function peopleActions({ store, budgets, labels, changes, standings, draw
       );
       const isActive = held !== undefined ? (decision.reasons.length > 0 || decision.overrides.length > 0) : decision.reasons.length > 0;
       if (heldRunOf(held, activeNeed, isActive) !== expectedHeldRun) {
-        throw new Refused("not-held", "This thread is no longer waiting on that run.");
+        throw new Refused("not-held", "The thread changed since you saw it.");
       }
     }
     const drawnPools = provider === null ? [] : drawnOn(standing, provider, model, corrections).filter(({ kind, resetsAt }) => kind !== "other" && resetsAt !== null);
@@ -268,9 +268,9 @@ export function peopleActions({ store, budgets, labels, changes, standings, draw
     const known = store.thread(workspace, thread);
     if (known === undefined) throw new Refused("not-found", "Broam does not know this thread yet.");
     const held = front().held.find(({ after }) => after.workspace === workspace && after.thread === thread);
-    if (held === undefined || held.after.state === "sent") throw new Refused("not-held", "There is no held run to go on with.");
+    if (held === undefined || held.after.state === "sent") throw new Refused("not-held", "The thread is not held.");
     const activeNeed = activeNeedOf(workspace, thread, held);
-    if (heldRunOf(held, activeNeed, true) !== expectedHeldRun) throw new Refused("not-held", "This thread is no longer waiting on that run.");
+    if (heldRunOf(held, activeNeed, true) !== expectedHeldRun) throw new Refused("not-held", "The thread changed since you saw it.");
     const targetRun = held.after.state === "passed" ? (held.seen.latest?.id ?? held.after.run) : held.after.run;
 
     const workspaceInfo = front().workspaces.find(({ id }) => id === workspace);
@@ -340,9 +340,9 @@ export function peopleActions({ store, budgets, labels, changes, standings, draw
     const held = front().held.find(({ after }) => after.workspace === workspace && after.thread === thread);
     if (draftMessageId === undefined) {
       if (store.thread(workspace, thread) === undefined) throw new Refused("not-found", "Broam does not know this thread yet.");
-      if (held === undefined || held.after.state === "sent") throw new Refused("not-held", "There is no held run to ask about.");
+      if (held === undefined || held.after.state === "sent") throw new Refused("not-held", "The thread is not held.");
       const activeNeed = activeNeedOf(workspace, thread, held);
-      if (heldRunOf(held, activeNeed, true) !== expectedHeldRun) throw new Refused("not-held", "This thread is no longer waiting on that run.");
+      if (heldRunOf(held, activeNeed, true) !== expectedHeldRun) throw new Refused("not-held", "The thread changed since you saw it.");
       const targetRun = held.after.state === "passed" ? (held.seen.latest?.id ?? held.after.run) : held.after.run;
       const messageId = idsOfNeed(changeId, targetRun).message;
       const added = store.addNeed({ changeId, workspace, thread, heldRun: targetRun, messageId, provider, instance, model, at, by: person }, held.after.endedNeed);
