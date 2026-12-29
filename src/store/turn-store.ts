@@ -1,7 +1,10 @@
+import { randomBytes } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 
+import type { KnownProvider, PoolId, StartId } from "../interface/http-api.generated.ts";
 import type { Seconds } from "../pools/types.ts";
+import type { StartStatus, StoredStart } from "../starts/types.ts";
 import type { Claim, Decided, Hold, Milliseconds, Model, Question, Wait } from "../turns/types.ts";
 import { Database, type Row } from "./database.ts";
 
@@ -41,10 +44,45 @@ CREATE TABLE IF NOT EXISTS asking (
   workspace TEXT NOT NULL, instance TEXT NOT NULL, at INTEGER NOT NULL, unasked INTEGER NOT NULL, since INTEGER,
   PRIMARY KEY (workspace, instance)
 ) STRICT, WITHOUT ROWID;
--- The models that a start allowed for a thread, and its message IDs.
-CREATE TABLE IF NOT EXISTS thread_start (
-  workspace TEXT NOT NULL, thread TEXT NOT NULL, models TEXT NOT NULL, message_ids TEXT NOT NULL, at INTEGER NOT NULL,
-  PRIMARY KEY (workspace, thread)
+-- Automated starts: waiting, admitted, withdrawn or superseded. One record holds its models, IDs, reservation and run evidence.
+CREATE TABLE IF NOT EXISTS start (
+  id TEXT PRIMARY KEY,
+  workspace TEXT NOT NULL,
+  request_id TEXT NOT NULL,
+  owner TEXT NOT NULL,
+  work_type TEXT NOT NULL,
+  models TEXT NOT NULL,
+  requested_thread TEXT,
+  for_thread TEXT,
+  delegated INTEGER NOT NULL,
+  launch_id TEXT,
+  workflow TEXT,
+  status TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  last_asked_at INTEGER NOT NULL,
+  admitted_at INTEGER,
+  chosen_instance TEXT,
+  chosen_model TEXT,
+  thread_id TEXT,
+  command_id TEXT,
+  message_id TEXT,
+  reserved TEXT NOT NULL,
+  run_id TEXT,
+  run_began_at INTEGER,
+  run_ended_at INTEGER,
+  labelled_at INTEGER,
+  withdrawn_at INTEGER,
+  UNIQUE (workspace, request_id)
+) STRICT;
+CREATE INDEX IF NOT EXISTS start_of_thread ON start (workspace, thread_id) WHERE thread_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS start_of_message ON start (workspace, message_id) WHERE message_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS start_of_launch ON start (launch_id) WHERE launch_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS start_waiting ON start (created_at) WHERE status = 'waiting';
+CREATE INDEX IF NOT EXISTS start_delegated_unmatched ON start (workspace, for_thread, request_id) WHERE delegated = 1 AND status = 'admitted' AND thread_id IS NULL;
+-- Last known provider driver per T3 Code provider instance of each workspace, so restarts know custom instance providers before the server's catalog arrives.
+CREATE TABLE IF NOT EXISTS workspace_driver (
+  workspace TEXT NOT NULL, instance TEXT NOT NULL, provider TEXT NOT NULL,
+  PRIMARY KEY (workspace, instance)
 ) STRICT, WITHOUT ROWID;
 -- One authoritative row per thread with a need question, written synchronously by the process that decides: "asked" (run admitted), "owed" (run over, carry-on owed), or "gone" (retired or satisfied).
 CREATE TABLE IF NOT EXISTS question (
@@ -69,6 +107,10 @@ export class TurnStore {
 
   close(): void {
     this.#db.close();
+  }
+
+  transaction<Result>(work: () => Result): Result {
+    return this.#db.transaction(work);
   }
 
   decided(workspace: string, run: string): Decided | null {
@@ -192,29 +234,212 @@ export class TurnStore {
     return this.#db.all("SELECT instance, unasked, since FROM asking WHERE workspace = ?", workspace) as unknown as { instance: string; unasked: number; since: Seconds | null }[];
   }
 
-  // Starts.
+  // Starts (unified single record for start requests, admissions, reservations, run evidence, and thread models).
 
-  /** Records the models and message IDs that a start handed over for a thread. Reusing a thread keeps earlier start message IDs while replacing the models with the latest start's. */
-  saveStart({ workspace, thread, models, messageIds, at }: ThreadStart): void {
+  putStart(start: StoredStart): void {
+    this.#db.run(
+      `INSERT INTO start (
+        id, workspace, request_id, owner, work_type, models, requested_thread, for_thread, delegated, launch_id, workflow,
+        status, created_at, last_asked_at, admitted_at, chosen_instance, chosen_model, thread_id, command_id, message_id,
+        reserved, run_id, run_began_at, run_ended_at, labelled_at, withdrawn_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT (id) DO UPDATE SET
+        status = excluded.status,
+        last_asked_at = excluded.last_asked_at,
+        admitted_at = excluded.admitted_at,
+        chosen_instance = excluded.chosen_instance,
+        chosen_model = excluded.chosen_model,
+        thread_id = excluded.thread_id,
+        command_id = excluded.command_id,
+        message_id = excluded.message_id,
+        reserved = excluded.reserved,
+        run_id = excluded.run_id,
+        run_began_at = excluded.run_began_at,
+        run_ended_at = excluded.run_ended_at,
+        labelled_at = excluded.labelled_at,
+        withdrawn_at = excluded.withdrawn_at`,
+      start.id,
+      start.workspace,
+      start.requestId,
+      start.owner,
+      start.workType,
+      JSON.stringify(start.models),
+      start.requestedThread,
+      start.forThread,
+      start.delegated ? 1 : 0,
+      start.launchId,
+      start.workflow,
+      start.status,
+      start.createdAt,
+      start.lastAskedAt,
+      start.admittedAt,
+      start.chosen?.instance ?? null,
+      start.chosen?.model ?? null,
+      start.threadId,
+      start.commandId,
+      start.messageId,
+      JSON.stringify(start.reserved),
+      start.runId,
+      start.runBeganAt,
+      start.runEndedAt,
+      start.labelledAt,
+      start.withdrawnAt,
+    );
+  }
+
+  start(id: StartId): StoredStart | null {
+    const row = this.#db.get("SELECT * FROM start WHERE id = ?", id);
+    return row === undefined ? null : startRowOf(row);
+  }
+
+  startOfWorkspace(workspace: string, id: StartId): StoredStart | null {
+    const row = this.#db.get("SELECT * FROM start WHERE workspace = ? AND id = ?", workspace, id);
+    return row === undefined ? null : startRowOf(row);
+  }
+
+  startByRequest(workspace: string, requestId: string): StoredStart | null {
+    const row = this.#db.get("SELECT * FROM start WHERE workspace = ? AND request_id = ?", workspace, requestId);
+    return row === undefined ? null : startRowOf(row);
+  }
+
+  startByMessage(workspace: string, messageId: string): StoredStart | null {
+    const row = this.#db.get("SELECT * FROM start WHERE workspace = ? AND message_id = ? ORDER BY coalesce(admitted_at, created_at) DESC, rowid DESC LIMIT 1", workspace, messageId);
+    return row === undefined ? null : startRowOf(row);
+  }
+
+  startsByLaunch(launchId: string): StoredStart[] {
+    return this.#db.all("SELECT * FROM start WHERE launch_id = ? ORDER BY created_at ASC, rowid ASC", launchId).map(startRowOf);
+  }
+
+  waitingStarts(): StoredStart[] {
+    return this.#db.all("SELECT * FROM start WHERE status = 'waiting' ORDER BY created_at ASC, rowid ASC").map(startRowOf);
+  }
+
+  reservedStarts(): StoredStart[] {
+    return this.#db.all("SELECT * FROM start WHERE status = 'admitted' AND reserved <> '{}' ORDER BY coalesce(admitted_at, created_at) ASC, rowid ASC").map(startRowOf);
+  }
+
+  unbegunStartsForThread(workspace: string, thread: string): StoredStart[] {
+    return this.#db.all("SELECT * FROM start WHERE workspace = ? AND thread_id = ? AND status = 'admitted' AND run_id IS NULL ORDER BY admitted_at ASC, rowid ASC", workspace, thread).map(startRowOf);
+  }
+
+  unendedStartsForThread(workspace: string, thread: string): StoredStart[] {
+    return this.#db.all("SELECT * FROM start WHERE workspace = ? AND thread_id = ? AND run_id IS NOT NULL AND run_ended_at IS NULL", workspace, thread).map(startRowOf);
+  }
+
+  unendedStartsOfWorkspace(workspace: string): StoredStart[] {
+    return this.#db.all("SELECT * FROM start WHERE workspace = ? AND run_id IS NOT NULL AND run_ended_at IS NULL", workspace).map(startRowOf);
+  }
+
+  unlabelledBegunStarts(): StoredStart[] {
+    return this.#db.all("SELECT * FROM start WHERE run_id IS NOT NULL AND thread_id IS NOT NULL AND labelled_at IS NULL AND owner <> ''").map(startRowOf);
+  }
+
+  workflowStarts(): StoredStart[] {
+    return this.#db.all("SELECT * FROM start WHERE workflow IS NOT NULL AND status <> 'superseded' ORDER BY created_at ASC, rowid ASC").map(startRowOf);
+  }
+
+  touchStartAsked(id: StartId, at: Seconds): void {
+    this.#db.run("UPDATE start SET last_asked_at = max(last_asked_at, ?) WHERE id = ?", at, id);
+  }
+
+  markStartBegun(id: StartId, threadId: string, runId: string, beganAt: Seconds, messageId: string | null, clearReserved: boolean): void {
+    this.#db.run(
+      `UPDATE start
+       SET thread_id = coalesce(thread_id, ?),
+           run_id = coalesce(run_id, ?),
+           run_began_at = coalesce(run_began_at, ?),
+           message_id = coalesce(message_id, ?),
+           reserved = CASE WHEN ? = 1 THEN '{}' ELSE reserved END
+       WHERE id = ?`,
+      threadId, runId, beganAt, messageId, clearReserved ? 1 : 0, id,
+    );
+  }
+
+  markStartRunEnded(id: StartId, endedAt: Seconds): void {
+    this.#db.run("UPDATE start SET run_ended_at = coalesce(run_ended_at, ?) WHERE id = ? AND run_id IS NOT NULL", endedAt, id);
+  }
+
+  markStartLabelled(id: StartId, at: Seconds): void {
+    this.#db.run("UPDATE start SET labelled_at = coalesce(labelled_at, ?) WHERE id = ?", at, id);
+  }
+
+  endWorkspaceStarts(workspace: string, at: Seconds): void {
     this.#db.transaction(() => {
-      const before = this.startOf(workspace, thread);
-      const mergedIds = [...new Set([...(before?.messageIds ?? []), ...messageIds])];
-      this.#db.run(
-        "INSERT INTO thread_start VALUES (?, ?, ?, ?, ?) ON CONFLICT DO UPDATE SET models = excluded.models, message_ids = excluded.message_ids, at = excluded.at",
-        workspace, thread, JSON.stringify(models), JSON.stringify(mergedIds), at,
-      );
+      this.#db.run("UPDATE start SET status = 'withdrawn', withdrawn_at = coalesce(withdrawn_at, ?) WHERE workspace = ? AND status = 'waiting'", at, workspace);
+      this.#db.run("UPDATE start SET reserved = '{}', run_ended_at = CASE WHEN run_id IS NOT NULL THEN coalesce(run_ended_at, ?) ELSE run_ended_at END WHERE workspace = ?", at, workspace);
     });
   }
 
+  saveWorkspaceDrivers(workspace: string, drivers: Readonly<Record<string, KnownProvider>>): void {
+    this.#db.transaction(() => {
+      this.#db.run("DELETE FROM workspace_driver WHERE workspace = ?", workspace);
+      for (const [instance, provider] of Object.entries(drivers)) {
+        this.#db.run("INSERT INTO workspace_driver VALUES (?, ?, ?)", workspace, instance, provider);
+      }
+    });
+  }
+
+  workspaceDrivers(workspace: string): Readonly<Record<string, KnownProvider>> {
+    return Object.fromEntries(
+      this.#db.all("SELECT instance, provider FROM workspace_driver WHERE workspace = ?", workspace).map(({ instance, provider }) => [instance as string, provider as KnownProvider]),
+    );
+  }
+
+  /** Records the models and message IDs that an already-admitted start handed over for a thread in the unified `start` table. */
+  saveStart({ workspace, thread, models, messageIds, at }: ThreadStart): void {
+    this.#db.transaction(() => {
+      const ids = messageIds.length === 0 ? [null] : messageIds;
+      for (const messageId of ids) {
+        const stem = randomBytes(8).toString("hex");
+        this.putStart({
+          id: `start-${stem}`,
+          workspace,
+          requestId: `recorded:${thread}:${stem}`,
+          owner: "",
+          workType: "",
+          models,
+          requestedThread: thread,
+          forThread: null,
+          delegated: false,
+          launchId: null,
+          workflow: null,
+          status: "admitted",
+          createdAt: at,
+          lastAskedAt: at,
+          admittedAt: at,
+          chosen: models[0] ?? null,
+          threadId: thread,
+          commandId: null,
+          messageId,
+          reserved: {},
+          runId: null,
+          runBeganAt: null,
+          runEndedAt: null,
+          labelledAt: at,
+          withdrawnAt: null,
+        });
+      }
+    });
+  }
+
+  /** Models of the latest admitted start for a thread, together with all start message IDs recorded for it. */
   startOf(workspace: string, thread: string): ThreadStart | null {
-    const row = this.#db.get("SELECT * FROM thread_start WHERE workspace = ? AND thread = ?", workspace, thread);
-    if (row === undefined) return null;
+    const rows = this.#db
+      .all(
+        "SELECT models, message_id, coalesce(admitted_at, created_at) AS at FROM start WHERE workspace = ? AND thread_id = ? AND (status = 'admitted' OR (status = 'withdrawn' AND run_id IS NOT NULL)) ORDER BY coalesce(admitted_at, created_at) ASC, rowid ASC",
+        workspace,
+        thread,
+      );
+    if (rows.length === 0) return null;
+    const latest = rows.at(-1)!;
+    const messageIds = [...new Set(rows.flatMap(({ message_id }) => (typeof message_id === "string" && message_id !== "" ? [message_id] : [])))];
     return {
-      workspace: row["workspace"] as string,
-      thread: row["thread"] as string,
-      models: JSON.parse(row["models"] as string) as Model[],
-      messageIds: JSON.parse(row["message_ids"] as string) as string[],
-      at: row["at"] as Seconds,
+      workspace,
+      thread,
+      models: JSON.parse(latest["models"] as string) as Model[],
+      messageIds,
+      at: latest["at"] as Seconds,
     };
   }
 
@@ -249,10 +474,17 @@ export class TurnStore {
     this.#db.transaction(() => {
       this.#db.run("DELETE FROM turn WHERE at < ?", before);
       this.#db.run("DELETE FROM hold WHERE state = 'gone' AND gone_at < ? AND NOT EXISTS (SELECT 1 FROM wait WHERE wait.workspace = hold.workspace AND wait.thread = hold.thread)", before * 1000);
-      this.#db.run("DELETE FROM thread_start WHERE at < ? AND NOT EXISTS (SELECT 1 FROM wait WHERE wait.workspace = thread_start.workspace AND wait.thread = thread_start.thread)", before);
+      this.#db.run(
+        `DELETE FROM start
+         WHERE coalesce(admitted_at, created_at) < ?
+           AND NOT (status = 'waiting' AND last_asked_at >= ?)
+           AND NOT (status = 'admitted' AND reserved <> '{}' AND run_id IS NOT NULL AND run_ended_at IS NULL)
+           AND NOT EXISTS (SELECT 1 FROM wait WHERE wait.workspace = start.workspace AND wait.thread = start.thread_id)`,
+        before, before,
+      );
       if (kept !== undefined) {
         const list = JSON.stringify([...kept]);
-        for (const table of ["turn", "wait", "asking", "thread_start", "question"]) this.#db.run(`DELETE FROM ${table} WHERE workspace NOT IN (SELECT value FROM json_each(?))`, list);
+        for (const table of ["turn", "wait", "asking", "start", "workspace_driver", "question"]) this.#db.run(`DELETE FROM ${table} WHERE workspace NOT IN (SELECT value FROM json_each(?))`, list);
         this.#db.run("DELETE FROM hold WHERE state = 'gone' AND workspace NOT IN (SELECT value FROM json_each(?))", list);
       }
     });
@@ -261,7 +493,7 @@ export class TurnStore {
   /** Forgets everything remembered of a workspace that joined again after it had been removed. */
   forgetWorkspace(workspace: string): void {
     this.#db.transaction(() => {
-      for (const table of ["turn", "wait", "asking", "thread_start", "question"]) this.#db.run(`DELETE FROM ${table} WHERE workspace = ?`, workspace);
+      for (const table of ["turn", "wait", "asking", "start", "workspace_driver", "question"]) this.#db.run(`DELETE FROM ${table} WHERE workspace = ?`, workspace);
       this.#db.run("DELETE FROM hold WHERE state = 'gone' AND workspace = ?", workspace);
     });
   }
@@ -289,6 +521,34 @@ const questionOf = ({ held_run: heldRun, bound_from: boundFrom, ...row }: Row): 
   ...(row as unknown as Omit<Question, "heldRun" | "boundFrom">),
   heldRun: heldRun as string | null,
   boundFrom: boundFrom as Milliseconds | null,
+});
+
+const startRowOf = (row: Row): StoredStart => ({
+  id: row["id"] as StartId,
+  workspace: row["workspace"] as string,
+  requestId: row["request_id"] as string,
+  owner: row["owner"] as string,
+  workType: row["work_type"] as string,
+  models: JSON.parse(row["models"] as string) as Model[],
+  requestedThread: row["requested_thread"] as string | null,
+  forThread: row["for_thread"] as string | null,
+  delegated: row["delegated"] === 1,
+  launchId: row["launch_id"] as string | null,
+  workflow: row["workflow"] as string | null,
+  status: row["status"] as StartStatus,
+  createdAt: row["created_at"] as Seconds,
+  lastAskedAt: row["last_asked_at"] as Seconds,
+  admittedAt: row["admitted_at"] as Seconds | null,
+  chosen: row["chosen_instance"] === null ? null : { instance: row["chosen_instance"] as string, model: row["chosen_model"] as string },
+  threadId: row["thread_id"] as string | null,
+  commandId: row["command_id"] as string | null,
+  messageId: row["message_id"] as string | null,
+  reserved: JSON.parse(row["reserved"] as string) as Readonly<Record<PoolId, number>>,
+  runId: row["run_id"] as string | null,
+  runBeganAt: row["run_began_at"] as Seconds | null,
+  runEndedAt: row["run_ended_at"] as Seconds | null,
+  labelledAt: row["labelled_at"] as Seconds | null,
+  withdrawnAt: row["withdrawn_at"] as Seconds | null,
 });
 
 const waitOf = ({ reasons, reopens, is_person: isPerson, ended_move: endedMove, ...row }: Row): Wait => ({

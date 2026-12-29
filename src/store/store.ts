@@ -4,7 +4,7 @@ import { join } from "node:path";
 import type { SQLInputValue, SQLOutputValue } from "node:sqlite";
 
 import type { Borrower } from "../decisions/borrowers.ts";
-import type { Amount, BudgetId, KnownProvider, OverrideId, PoolId } from "../interface/http-api.generated.ts";
+import type { Amount, BudgetId, KnownProvider, OverrideId, Owner, PoolId } from "../interface/http-api.generated.ts";
 import { summed, type Charge, type EndedPeriod, type Learned, type MeasuredPeriod } from "../pools/measure.ts";
 import type { Beginning } from "../pools/periods.ts";
 import { DAY, endOf, HOUR, INTERVAL, MINUTE, type Interval, type Limit, type Reading, type Seconds, type Usage, type UsageIn } from "../pools/types.ts";
@@ -200,6 +200,15 @@ CREATE TABLE IF NOT EXISTS label_event (
 ) STRICT;
 CREATE INDEX IF NOT EXISTS label_event_of_change ON label_event (change) WHERE change IS NOT NULL;
 CREATE INDEX IF NOT EXISTS label_said ON label_event (workspace, thread, part, number) WHERE kind = 'said';
+-- Workflows that have named themselves in a start, with the workspace and owner of their last start, ordered by shared action number.
+CREATE TABLE IF NOT EXISTS workflow (
+  workspace TEXT NOT NULL REFERENCES workspace ON DELETE CASCADE,
+  workflow TEXT NOT NULL,
+  owner TEXT NOT NULL,
+  at INTEGER NOT NULL,
+  number INTEGER NOT NULL,
+  PRIMARY KEY (workspace, workflow)
+) STRICT, WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS state (name TEXT PRIMARY KEY, value INTEGER) STRICT;
 -- Secrets generated once for this store, such as the HMAC key that derives opaque caller keys.
 CREATE TABLE IF NOT EXISTS secret (name TEXT PRIMARY KEY, value BLOB NOT NULL) STRICT;
@@ -398,6 +407,15 @@ export interface OverridePool {
   readonly until: Seconds;
   /** What this override paid on this pool once its period was settled, or `null` while that is open. */
   readonly settledUsed: number | null;
+}
+
+/** One workflow that has named itself in a start, with the owner of its last start. */
+export interface StoredWorkflow {
+  readonly workspace: string;
+  readonly workflow: string;
+  readonly owner: Owner;
+  readonly at: Seconds;
+  readonly number: number;
 }
 
 /** One question asking a thread's coding agent what a message will take, as kept in the store. Later history fields are for showing and reserve paying only, and never decide anything. */
@@ -1607,6 +1625,35 @@ export class Store {
   /** Every work type that a thread was ever said to have. */
   workTypes(): string[] {
     return this.#all("SELECT DISTINCT value FROM label_event WHERE kind = 'said' AND part = 'work-type' AND value IS NOT NULL ORDER BY value").map(({ value }) => value as string);
+  }
+
+  /** Records a workflow that named itself in a start, updating its owner to the latest start's, under the shared action order number. */
+  recordWorkflow(workspace: string, workflow: string, owner: Owner, at: Seconds): void {
+    this.transaction(() => {
+      if (!this.isJoined(workspace)) return;
+      const number = this.#nextNumber();
+      this.#run(
+        "INSERT INTO workflow VALUES (?, ?, ?, ?, ?) ON CONFLICT DO UPDATE SET owner = excluded.owner, at = excluded.at, number = excluded.number",
+        workspace, workflow, owner, at, number,
+      );
+    });
+  }
+
+  /** Workflows of joined workspaces that named themselves in a start since any standing removal of their workspace. */
+  workflows(): StoredWorkflow[] {
+    return this.#all(
+      `SELECT workflow.workspace, workflow.workflow, workflow.owner, workflow.at, workflow.number
+       FROM workflow
+       JOIN workspace ON workspace.id = workflow.workspace
+       WHERE workspace.removed_at IS NULL
+         AND NOT EXISTS (
+           SELECT 1 FROM workspace_removal
+           WHERE workspace_removal.workspace = workflow.workspace
+             AND workspace_removal.number > workflow.number
+             AND workspace_removal.undone_number IS NULL
+         )
+       ORDER BY workflow.workflow, workflow.workspace`,
+    ) as unknown as StoredWorkflow[];
   }
 }
 
