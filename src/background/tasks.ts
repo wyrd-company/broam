@@ -12,7 +12,7 @@ import { Pools, type Measured } from "../pools/pools.ts";
 import type { Seconds } from "../pools/types.ts";
 import type { AccountsThere } from "../sources/t3code.ts";
 import { Xolotl, type AccountNow } from "../sources/xolotl.ts";
-import { Store, type Joining, type Project, type StoredMove, type Thread } from "../store/store.ts";
+import { Store, type Joining, type Project, type StoredMove, type StoredRun, type Thread } from "../store/store.ts";
 import type { ParsedNeed } from "../turns/need.ts";
 import { purposesOf, settleRemovals } from "../workspaces/whose.ts";
 
@@ -143,24 +143,19 @@ export class Tasks {
     return this.#store.endMovesOf(workspace, thread, endedAt, upTo);
   }
 
-  /** Records the run ID and begin time of a question turn once observed in T3 Code. */
+  /** Records the run ID and begin time of a question turn for history/paying only. */
   markNeedRun(number: number, askRun: string, askBeganAt: Seconds): boolean {
     return this.#store.markNeedRun(number, askRun, askBeganAt);
   }
 
-  /** Records the parsed bounded answer of a question turn once read from T3 Code. */
+  /** Records the parsed bounded answer of a question turn once read from T3 Code (display/paying only). */
   recordNeedAnswer(number: number, askRun: string, askBeganAt: Seconds, answeredAt: Seconds, answer: ParsedNeed): boolean {
     return this.#store.recordNeedAnswer(number, askRun, askBeganAt, answeredAt, answer);
   }
 
-  /** Ends one need question (unblocked before dispatch or refused). */
-  endNeed(number: number, endedAt: Seconds): boolean {
-    return this.#store.endNeed(number, endedAt);
-  }
-
-  /** Ends active need questions of a thread (archived, deleted, measured-only, or next admitted run), bounded by `upTo` when given. */
-  endNeedsOf(workspace: string, thread: string, endedAt: Seconds, upTo?: number): number {
-    return this.#store.endNeedsOf(workspace, thread, endedAt, upTo);
+  /** Records the span of an admitted or estimate run for interval reserve accounting. */
+  recordRun(run: StoredRun): void {
+    this.#store.recordRun(run);
   }
 
   /** Keeps whose a conversation is, as its hook says. `thread` is one that nothing has shown before. */

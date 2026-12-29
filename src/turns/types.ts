@@ -166,12 +166,29 @@ export interface Wait extends Waits {
   readonly state: "waiting" | "sent" | "left" | "passed";
   /** True once Broam confirmed this held run was begun by a person, so automatic moves skip it while this wait lasts. */
   readonly isPersonRun?: boolean;
-  /** True when the run this wait follows was an estimate (`asked`) turn, so going on sends a message rather than resuming it. */
-  readonly isAsked?: boolean;
   /** Highest move number already ended locally for this wait, so stale moves never dispatch before the worker writes `ended_at`. */
   readonly endedMove?: number;
-  /** Highest need-question number already ended locally for this wait, so stale questions never dispatch before the worker writes `ended_at`. */
-  readonly endedNeed?: number;
+}
+
+/**
+ * The single authoritative state of a thread's `need.ask` question in `TurnStore`, written synchronously by the
+ * process that decides. A press in `Store.thread_need` whose `number` is larger than this row's is still pending.
+ */
+export interface Question {
+  readonly workspace: string;
+  readonly thread: string;
+  /** Order number of the `thread_need` press this row tracks. */
+  readonly number: number;
+  /** Held run named by a held-thread press, or `null` for a draft press. */
+  readonly heldRun: string | null;
+  /** Exact message ID of the question. */
+  readonly message: string;
+  /** T3 Code run ID of the question turn once admitted, or `null` if ended before running. */
+  readonly run: string | null;
+  /** When the question run began in milliseconds, or `null` before admission. */
+  readonly began: Milliseconds | null;
+  /** `asked`: admitted and running; `owed`: ask run ended (by any end), carry-on owed; `gone`: retired or satisfied. */
+  readonly state: "asked" | "owed" | "gone";
 }
 
 /** A conversation of Claude Code or Codex that Broam wants the gateway to refuse. */

@@ -12,9 +12,11 @@ import { kindOf, nameOf, providerName, windowNameOf, type Corrections } from "..
 import type { Pool } from "../pools/pools.ts";
 import { DAY, INTERVAL, poolId, WEEK, type Limit, type Seconds } from "../pools/types.ts";
 import { DRIVERS } from "../sources/sessions.ts";
-import type { KnownThread, Store, StoredMove, StoredNeed, StoredOverride, WorkspaceRemoval } from "../store/store.ts";
-import { amountsWithNeed, askOfferOf, needViewOf } from "../turns/need.ts";
-import type { AnsweringThread, ContinuedThread, HeldThread } from "../turns/turns.ts";
+import type { KnownThread, Store, StoredMove, StoredOverride, WorkspaceRemoval } from "../store/store.ts";
+import { amountsWithNeed, askOfferOf } from "../turns/need.ts";
+import { heldRunForView, questionViewOf, type QuestionView } from "../turns/question.ts";
+import type { ContinuedThread, HeldThread } from "../turns/turns.ts";
+import type { Question } from "../turns/types.ts";
 import type { Front } from "./people.ts";
 import { time, timeOrNull } from "./words.ts";
 
@@ -227,84 +229,24 @@ function movedView(stored: StoredMove | null, standing: Standing, now: Seconds, 
   return { from: poolRefOf(fromLimit), to: poolRefOf(toLimit), at: time(stored.ranAt ?? stored.at), text: stored.text };
 }
 
-const waitRunOf = (held: HeldThread): string => (held.after.state === "passed" ? (held.seen.latest?.id ?? held.after.run) : held.after.run);
+export const waitRunOf = (held: HeldThread | undefined): string | null => (held === undefined ? null : held.after.state === "passed" ? (held.seen.latest?.id ?? held.after.run) : held.after.run);
 
-/** Highest need-question order number already ended synchronously for a thread across its live wait and TurnStore. */
-export const endedNeedFloor = (front: Front, workspace: string, thread: string, heldEntry?: HeldThread, answeringEntry?: AnsweringThread): number =>
-  Math.max(heldEntry?.after.endedNeed ?? 0, answeringEntry?.wait.endedNeed ?? 0, front.endedNeeds?.[`${workspace}\n${thread}`] ?? 0);
+/** Looks up the thread's single authoritative `TurnStore` question row in `front`. */
+export const questionOf = (front: Front, workspace: string, thread: string): Question | null =>
+  front.questions?.find((one) => one.workspace === workspace && one.thread === thread) ?? null;
 
-/**
- * Returns the thread's currently effective `StoredNeed` (hiding rows ended synchronously, removed with their workspace,
- * or undispatched held-thread questions whose `heldRun` no longer matches the present wait). Drafts (`heldRun === null`)
- * stay effective until they run or are retired.
- */
-export function activeNeedOf(
-  store: Store,
-  front: Front,
-  workspace: string,
-  thread: string,
-  heldEntry?: HeldThread,
-  answeringEntry?: AnsweringThread,
-): StoredNeed | null {
-  const raw = store.activeNeedOfThread(workspace, thread);
-  if (raw === null || raw.endedAt !== null || removalOf(raw, store.removals()) !== null) return null;
-  if (raw.number <= endedNeedFloor(front, workspace, thread, heldEntry, answeringEntry)) return null;
-  if (raw.heldRun !== null && raw.askRun === null && raw.answeredAt === null) {
-    const matchesHeld = heldEntry !== undefined && waitRunOf(heldEntry) === raw.heldRun;
-    const matchesAnswering = answeringEntry !== undefined && answeringEntry.wait.run === raw.heldRun;
-    if (!matchesHeld && !matchesAnswering) return null;
-  }
-  return raw;
-}
-
-/**
- * The run ID that a thread currently waits after (`ThreadView["held-run"]`), derived strictly from the present wait
- * (either `heldEntry` or `answeringEntry`) and never from an older obsolete question. Stays steady while the agent
- * answers a question and until the thread has gone on.
- */
-export function heldRunOf(
-  heldEntry: HeldThread | undefined,
-  answeringEntry: AnsweringThread | undefined,
-  activeNeed: StoredNeed | null,
-  isActive: boolean,
-): string | null {
-  if (!isActive) return null;
-  if (heldEntry !== undefined) {
-    if (
-      activeNeed !== null &&
-      activeNeed.heldRun !== null &&
-      heldEntry.after.isAsked === true &&
-      (activeNeed.askRun === heldEntry.after.run || activeNeed.askRun === null)
-    ) {
-      return activeNeed.heldRun;
-    }
-    return waitRunOf(heldEntry);
-  }
-  if (answeringEntry !== undefined) {
-    if (
-      activeNeed !== null &&
-      activeNeed.heldRun !== null &&
-      (answeringEntry.wait.run === activeNeed.heldRun ||
-        (answeringEntry.wait.isAsked === true && (activeNeed.askRun === answeringEntry.wait.run || activeNeed.askRun === null)))
-    ) {
-      return activeNeed.heldRun;
-    }
-    return answeringEntry.wait.run;
-  }
-  return null;
-}
-
-/** Renders a thread's active need question on its weekly pools, hiding retired or obsolete rows. */
+/** Renders a thread's question phase and `Need` view through the single owning module. */
 export function needOfThread(
   store: Store,
   standing: Standing,
+  front: Front,
   weeklyPools: readonly Pool[],
   workspace: string,
   thread: string,
-  stored: StoredNeed | null,
-): Need | null {
-  return needViewOf({
-    stored,
+): QuestionView {
+  return questionViewOf({
+    press: store.latestNeed(workspace, thread),
+    row: questionOf(front, workspace, thread),
     removals: store.removals(),
     weekly: weeklyPools,
     workOf: (charge) => standing.workOf(charge),
@@ -413,10 +355,8 @@ export function turnCheckView({ caller, store, standing, covers, corrections, fr
     const found = measuredByPool.get(id);
     return found === undefined ? [] : [found];
   });
-  const heldEntry = front.held.find(({ after }) => after.workspace === workspace && after.thread === thread);
-  const answeringEntry = front.answering?.find((one) => one.workspace === workspace && one.thread === thread);
-  const storedNeed = decision.reasons.length === 0 ? null : activeNeedOf(store, front, workspace, thread, heldEntry, answeringEntry);
-  const need = decision.reasons.length === 0 ? null : needOfThread(store, standing, weeklyPools, workspace, thread, storedNeed);
+  const question = decision.reasons.length === 0 ? { phase: "none" as const, need: null } : needOfThread(store, standing, front, weeklyPools, workspace, thread);
+  const need = question.need;
   const ask = decision.reasons.length === 0
     ? null
     : askOfferOf({
@@ -458,14 +398,19 @@ export function threadView({ caller, store, labels, standing, covers, correction
   });
 
   const heldEntry = front.held.find(({ after }) => after.workspace === workspace && after.thread === thread);
-  const answeringEntry = front.answering?.find((one) => one.workspace === workspace && one.thread === thread);
   const continuedEntry = front.continued?.find((one) => one.workspace === workspace && one.thread === thread);
   const isThreadHeld = heldEntry !== undefined;
   const running = front.running.some((one) => one.workspace === workspace && one.thread === thread);
-  const activeNeed = activeNeedOf(store, front, workspace, thread, heldEntry, answeringEntry);
-  const need = decision.reasons.length === 0 ? null : needOfThread(store, standing, weeklyPools, workspace, thread, activeNeed);
-  const state: ThreadView["state"] = decision.reasons.length === 0 ? "free" : need?.state === "asking" ? "answering" : isThreadHeld ? "held" : "blocked";
-  const heldRun = state === "held" || state === "answering" ? heldRunOf(heldEntry, answeringEntry, activeNeed, true) : null;
+  const qView = decision.reasons.length === 0 ? { phase: "none" as const, need: null } : needOfThread(store, standing, front, weeklyPools, workspace, thread);
+  const need = qView.need;
+  const state: ThreadView["state"] = decision.reasons.length === 0 ? "free" : qView.phase === "asking" ? "answering" : isThreadHeld ? "held" : "blocked";
+  const heldRun = heldRunForView(
+    store.latestNeed(workspace, thread),
+    questionOf(front, workspace, thread),
+    waitRunOf(heldEntry),
+    state === "held" || state === "answering",
+    store.removals(),
+  );
   // Only a held thread can go on with `thread.move` or be asked without a draft `message-id`.
   const another = state === "held" ? anotherProviderView(store, front, facts, workspace, thread, provider) : null;
   const ask = state === "held"

@@ -165,8 +165,7 @@ export class Service {
       endMovesOf: (workspace, thread, endedAt, upTo) => background.ask("endMovesOf", workspace, thread, endedAt, upTo),
       markNeedRun: (number, askRun, askBeganAt) => background.ask("markNeedRun", number, askRun, askBeganAt),
       recordNeedAnswer: (number, askRun, askBeganAt, answeredAt, answer) => background.ask("recordNeedAnswer", number, askRun, askBeganAt, answeredAt, answer),
-      endNeed: (number, endedAt) => background.ask("endNeed", number, endedAt),
-      endNeedsOf: (workspace, thread, endedAt, upTo) => background.ask("endNeedsOf", workspace, thread, endedAt, upTo),
+      recordRun: (run) => background.ask("recordRun", run),
       ...(askHoldAfter === undefined ? {} : { askHoldAfter }),
       log,
       now,
@@ -245,11 +244,12 @@ export class Service {
     this.#workspaces.start();
     const joined = this.#store.workspaces();
     const joinedIds = new Set(joined.map(({ id }) => id));
-    // A crash right after removing a workspace can have left holds, claims, waits, or borrower grace periods behind.
+    // A crash right after removing a workspace can have left holds, claims, waits, questions, or borrower grace periods behind.
     const gone = new Set([
       ...this.#turnStore.holds().map(({ hold }) => hold.workspace),
       ...this.#turnStore.claims().map(({ workspace }) => workspace),
       ...this.#turnStore.waits().map(({ workspace }) => workspace),
+      ...this.#turnStore.questions().map(({ workspace }) => workspace),
     ].filter((id) => !joinedIds.has(id)));
     for (const id of gone) this.#turns.remove(id);
     const staleBorrower = [...this.#store.borrowers().values()].some(({ usedBy }) => usedBy !== undefined && Object.keys(usedBy).some((id) => !joinedIds.has(id)));
@@ -304,9 +304,8 @@ export class Service {
       workspaces: this.#workspaces.all().map((one) => ({ ...one, instances: this.#turns.instancesOf(one.id), drivers: this.#workspaces.server(one.id)?.drivers ?? {}, catalog: this.#workspaces.server(one.id)?.instances ?? [] })),
       held: this.#turns.held(),
       running: this.#turns.running(),
-      answering: this.#turns.answering(),
       continued: this.#turns.continued(),
-      endedNeeds: this.#turns.endedNeeds(),
+      questions: this.#turns.questions(),
       going: this.#turns.going(),
     };
   }

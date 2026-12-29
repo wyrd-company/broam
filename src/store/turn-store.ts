@@ -2,7 +2,7 @@ import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 
 import type { Seconds } from "../pools/types.ts";
-import type { Claim, Decided, Hold, Milliseconds, Model, Wait } from "../turns/types.ts";
+import type { Claim, Decided, Hold, Milliseconds, Model, Question, Wait } from "../turns/types.ts";
 import { Database, type Row } from "./database.ts";
 
 /** What an admitted start handed over for a thread: the models it allowed, and the message IDs that start it. */
@@ -20,11 +20,11 @@ CREATE TABLE IF NOT EXISTS turn (
   workspace TEXT NOT NULL, run TEXT NOT NULL, thread TEXT NOT NULL, decision TEXT NOT NULL, at INTEGER NOT NULL, why TEXT, clearSince INTEGER, end_acted INTEGER NOT NULL DEFAULT 0,
   PRIMARY KEY (workspace, run)
 ) STRICT, WITHOUT ROWID;
--- What is remembered of a thread of which something waits: "waiting", "sent", "left" or "passed", after a run that began at a time in milliseconds. "reasons" and "reopens" are JSON, as an answer gives them. "is_person" is 1 once Broam confirmed the held run was begun by a person rather than automation. "is_asked" is 1 when the wait's run only answered a need question. "ended_move" and "ended_need" are the highest move/need numbers already ended locally for this wait.
+-- What is remembered of a thread of which something waits: "waiting", "sent", "left" or "passed", after a run that began at a time in milliseconds. "reasons" and "reopens" are JSON, as an answer gives them. "is_person" is 1 once Broam confirmed the held run was begun by a person rather than automation. "ended_move" is the highest move number already ended locally for this wait.
 CREATE TABLE IF NOT EXISTS wait (
   workspace TEXT NOT NULL, thread TEXT NOT NULL, run TEXT NOT NULL, began INTEGER NOT NULL, state TEXT NOT NULL,
   since INTEGER NOT NULL, pool TEXT NOT NULL, reasons TEXT NOT NULL, reopens TEXT, model TEXT,
-  is_person INTEGER NOT NULL DEFAULT 0, is_asked INTEGER NOT NULL DEFAULT 0, ended_move INTEGER, ended_need INTEGER,
+  is_person INTEGER NOT NULL DEFAULT 0, ended_move INTEGER,
   PRIMARY KEY (workspace, thread)
 ) STRICT, WITHOUT ROWID;
 -- The conversations that Broam has or had on hold in the gateway. "state" is "asked", "up", "ending" while the gateway can still have it, or "gone" at a time in milliseconds. "hold" is JSON: {id, workspace, thread, agent, session, clients: [text], model, reason, reopensAt, quietSince, waitsUntil, askedAt, isUp}.
@@ -46,9 +46,10 @@ CREATE TABLE IF NOT EXISTS thread_start (
   workspace TEXT NOT NULL, thread TEXT NOT NULL, models TEXT NOT NULL, message_ids TEXT NOT NULL, at INTEGER NOT NULL,
   PRIMARY KEY (workspace, thread)
 ) STRICT, WITHOUT ROWID;
--- Highest need-question order number already ended synchronously for a thread (covers drafts with no wait row too), kept until the worker writes ended_at.
-CREATE TABLE IF NOT EXISTS ended_need (
+-- One authoritative row per thread with a need question, written synchronously by the process that decides: "asked" (run admitted), "owed" (run over, carry-on owed), or "gone" (retired or satisfied).
+CREATE TABLE IF NOT EXISTS question (
   workspace TEXT NOT NULL, thread TEXT NOT NULL, number INTEGER NOT NULL,
+  held_run TEXT, message TEXT NOT NULL, run TEXT, began INTEGER, state TEXT NOT NULL,
   PRIMARY KEY (workspace, thread)
 ) STRICT, WITHOUT ROWID;
 `;
@@ -105,10 +106,10 @@ export class TurnStore {
     return this.#db.all("SELECT * FROM wait ORDER BY since, began, run").map(waitOf);
   }
 
-  keepWait({ workspace, thread, run, began, state, since, pool, reasons, reopens, model, isPersonRun, isAsked, endedMove, endedNeed }: Wait): void {
+  keepWait({ workspace, thread, run, began, state, since, pool, reasons, reopens, model, isPersonRun, endedMove }: Wait): void {
     this.#db.run(
-      "INSERT OR REPLACE INTO wait VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-      workspace, thread, run, began, state, since, pool, JSON.stringify(reasons), reopens === null ? null : JSON.stringify(reopens), model, isPersonRun ? 1 : 0, isAsked ? 1 : 0, endedMove ?? null, endedNeed ?? null,
+      "INSERT OR REPLACE INTO wait VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+      workspace, thread, run, began, state, since, pool, JSON.stringify(reasons), reopens === null ? null : JSON.stringify(reopens), model, isPersonRun ? 1 : 0, endedMove ?? null,
     );
   }
 
@@ -216,32 +217,29 @@ export class TurnStore {
     };
   }
 
-  /** Highest need-question number ended synchronously for a thread (also when no wait exists, as for a draft). */
-  endedNeed(workspace: string, thread: string): number {
-    const row = this.#db.get("SELECT number FROM ended_need WHERE workspace = ? AND thread = ?", workspace, thread);
-    return row === undefined ? 0 : (row["number"] as number);
+  // Questions (`need.ask`).
+
+  /** The authoritative question row for a thread, or `null` when none has been written yet. */
+  question(workspace: string, thread: string): Question | null {
+    const row = this.#db.get("SELECT * FROM question WHERE workspace = ? AND thread = ?", workspace, thread);
+    return row === undefined ? null : questionOf(row);
   }
 
-  /** Every thread's synchronously ended need-question number, keyed by `${workspace}\n${thread}`. */
-  endedNeeds(): Record<string, number> {
-    const out: Record<string, number> = {};
-    for (const row of this.#db.all("SELECT workspace, thread, number FROM ended_need")) {
-      out[`${row["workspace"] as string}\n${row["thread"] as string}`] = row["number"] as number;
-    }
-    return out;
+  /** Every thread's question row in the turn store. */
+  questions(): Question[] {
+    return this.#db.all("SELECT * FROM question").map(questionOf);
   }
 
-  /** Records synchronously that all need questions up to `upTo` have ended for a thread, surviving restarts if the worker write fails. */
-  markEndedNeed(workspace: string, thread: string, upTo: number): void {
+  /** Writes a thread's question row synchronously, ignoring any stale older order number. */
+  saveQuestion({ workspace, thread, number, heldRun, message, run, began, state }: Question): void {
     this.#db.run(
-      "INSERT INTO ended_need VALUES (?, ?, ?) ON CONFLICT DO UPDATE SET number = max(ended_need.number, excluded.number)",
-      workspace, thread, upTo,
+      `INSERT INTO question VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT (workspace, thread) DO UPDATE SET
+         number = excluded.number, held_run = excluded.held_run, message = excluded.message,
+         run = excluded.run, began = excluded.began, state = excluded.state
+       WHERE excluded.number >= question.number`,
+      workspace, thread, number, heldRun, message, run, began, state,
     );
-  }
-
-  /** Clears a thread's local ended-need mark once the worker has durably written `ended_at` up to that number. */
-  clearEndedNeed(workspace: string, thread: string, upTo: number): void {
-    this.#db.run("DELETE FROM ended_need WHERE workspace = ? AND thread = ? AND number <= ?", workspace, thread, upTo);
   }
 
   /** Forgets what was decided before a time, the holds that were gone by then of threads of which nothing waits, and everything of workspaces that are gone for good. */
@@ -252,7 +250,7 @@ export class TurnStore {
       this.#db.run("DELETE FROM thread_start WHERE at < ? AND NOT EXISTS (SELECT 1 FROM wait WHERE wait.workspace = thread_start.workspace AND wait.thread = thread_start.thread)", before);
       if (kept !== undefined) {
         const list = JSON.stringify([...kept]);
-        for (const table of ["turn", "wait", "asking", "thread_start", "ended_need"]) this.#db.run(`DELETE FROM ${table} WHERE workspace NOT IN (SELECT value FROM json_each(?))`, list);
+        for (const table of ["turn", "wait", "asking", "thread_start", "question"]) this.#db.run(`DELETE FROM ${table} WHERE workspace NOT IN (SELECT value FROM json_each(?))`, list);
         this.#db.run("DELETE FROM hold WHERE state = 'gone' AND workspace NOT IN (SELECT value FROM json_each(?))", list);
       }
     });
@@ -261,7 +259,7 @@ export class TurnStore {
   /** Forgets everything remembered of a workspace that joined again after it had been removed. */
   forgetWorkspace(workspace: string): void {
     this.#db.transaction(() => {
-      for (const table of ["turn", "wait", "asking", "thread_start", "ended_need"]) this.#db.run(`DELETE FROM ${table} WHERE workspace = ?`, workspace);
+      for (const table of ["turn", "wait", "asking", "thread_start", "question"]) this.#db.run(`DELETE FROM ${table} WHERE workspace = ?`, workspace);
       this.#db.run("DELETE FROM hold WHERE state = 'gone' AND workspace = ?", workspace);
     });
   }
@@ -272,15 +270,11 @@ const maxDefined = (a: number | undefined, b: number | undefined): number | unde
 const preserveWait = (before: Wait | null, next: Wait): Wait => {
   if (before === null || before.run !== next.run) return next;
   const isPersonRun = before.isPersonRun || next.isPersonRun;
-  const isAsked = before.isAsked || next.isAsked;
   const endedMove = maxDefined(before.endedMove, next.endedMove);
-  const endedNeed = maxDefined(before.endedNeed, next.endedNeed);
   return {
     ...next,
     ...(isPersonRun ? { isPersonRun: true } : {}),
-    ...(isAsked ? { isAsked: true } : {}),
     ...(endedMove === undefined ? {} : { endedMove }),
-    ...(endedNeed === undefined ? {} : { endedNeed }),
   };
 };
 
@@ -289,12 +283,15 @@ const decidedOf = ({ end_acted: endActed, ...row }: Row): Decided => ({
   ...(endActed === 1 ? { endActed: true } : {}),
 });
 
-const waitOf = ({ reasons, reopens, is_person: isPerson, is_asked: isAsked, ended_move: endedMove, ended_need: endedNeed, ...row }: Row): Wait => ({
+const questionOf = ({ held_run: heldRun, ...row }: Row): Question => ({
+  ...(row as unknown as Omit<Question, "heldRun">),
+  heldRun: heldRun as string | null,
+});
+
+const waitOf = ({ reasons, reopens, is_person: isPerson, ended_move: endedMove, ...row }: Row): Wait => ({
   ...(row as unknown as Wait),
   reasons: JSON.parse(reasons as string) as Wait["reasons"],
   reopens: reopens === null ? null : (JSON.parse(reopens as string) as Wait["reopens"]),
   ...(isPerson === 1 ? { isPersonRun: true } : {}),
-  ...(isAsked === 1 ? { isAsked: true } : {}),
   ...(endedMove == null ? {} : { endedMove: endedMove as number }),
-  ...(endedNeed == null ? {} : { endedNeed: endedNeed as number }),
 });

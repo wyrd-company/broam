@@ -1,14 +1,13 @@
 import { NEARLY } from "../budgets/payments.ts";
 import { tenth } from "../budgets/tenths.ts";
 import { WEEKS_BEFORE } from "../budgets/waiting.ts";
-import type { AskOffer, BudgetId, Need, NeedStated, OverrideOffer, WorkType } from "../interface/http-api.generated.ts";
+import type { AskOffer, Need, OverrideOffer, WorkType } from "../interface/http-api.generated.ts";
 import { ordinaryOf, type BudgetOf } from "../pools/forecast.ts";
 import type { Charge } from "../pools/measure.ts";
 import type { Pool, WhoseOf } from "../pools/pools.ts";
 import { DAY, INTERVAL, WEEK, type Seconds } from "../pools/types.ts";
-import type { PaidBack, StoredNeed, WorkspaceRemoval } from "../store/store.ts";
+import type { PaidBack, StoredNeed, StoredRun, WorkspaceRemoval } from "../store/store.ts";
 import { removalOf } from "../allowances/overrides.ts";
-import { time } from "../api/words.ts";
 
 /** Hard limits on untrusted text coming back from a coding agent. */
 const MAX_RAW_CHARS = 2000;
@@ -278,64 +277,6 @@ export function askOfferOf(params: {
   };
 }
 
-/** Renders a stored `thread_need` into its API `Need` view (`asking`, `given`, or `none`), or `null` when none stands. */
-export function needViewOf(params: {
-  readonly stored: StoredNeed | null;
-  readonly removals: readonly WorkspaceRemoval[];
-  readonly weekly: readonly Pool[];
-  readonly workOf: (charge: Pick<Charge, "workspace" | "session" | "interval"> & { readonly client?: string | null }) => { readonly workspace: string | null; readonly thread: string | null; readonly purpose: { readonly "work-type": WorkType | null } };
-  readonly extraSamples?: (pool: Pool) => readonly RequestSample[];
-}): Need | null {
-  const { stored, removals, weekly, workOf, extraSamples } = params;
-  if (stored === null || stored.endedAt !== null || removalOf(stored, removals) !== null) return null;
-  if (stored.answeredAt === null) return { state: "asking", since: time(stored.at) };
-  const parsed = stored.answer;
-  if (parsed === null || parsed.kind === "none") return { state: "none" };
-
-  if (parsed.kind === "requests") {
-    let worst: { readonly low: number; readonly high: number; readonly per: number } | null = null;
-    for (const pool of weekly) {
-      const per = medianPercentPerRequest(pool, workOf, stored.workspace, stored.thread, extraSamples?.(pool) ?? []);
-      if (per === null) continue;
-      const candidate = { low: parsed.low * per, high: parsed.high * per, per };
-      if (worst === null || candidate.high > worst.high) worst = candidate;
-    }
-    if (worst === null) return { state: "none" };
-    const low = tenth(worst.low);
-    const high = Math.max(low, tenth(worst.high));
-    const count = parsed.low === parsed.high ? `${parsed.low} ${parsed.low === 1 ? "request" : "requests"}` : `${parsed.low}–${parsed.high} requests`;
-    const result: NeedStated = { state: "given", low, high, what: parsed.what, how: `${count} at ${tenth(worst.per)}%` };
-    return result;
-  }
-
-  // Tasks mode: lower and upper quartile of finished threads of each work type.
-  let worst: { readonly low: number; readonly high: number; readonly how: string } | null = null;
-  for (const pool of weekly) {
-    const { byType, overall } = taskQuartilesOn(pool, workOf);
-    let lowSum = 0;
-    let highSum = 0;
-    const parts: string[] = [];
-    let ok = true;
-    for (const task of parsed.tasks) {
-      const q = byType.get(task.type) ?? overall;
-      if (q === null) {
-        ok = false;
-        break;
-      }
-      lowSum += task.low * q.q1;
-      highSum += task.high * q.q3;
-      parts.push(parsed.tasks.length === 1 ? `${tenth(q.q1)}–${tenth(q.q3)}% a task` : `${task.type} ${tenth(q.q1)}–${tenth(q.q3)}%`);
-    }
-    if (!ok) continue;
-    const candidate = { low: lowSum, high: highSum, how: parts.join(", ") };
-    if (worst === null || candidate.high > worst.high) worst = candidate;
-  }
-  if (worst === null) return { state: "none" };
-  const low = tenth(worst.low);
-  const high = Math.max(low, tenth(worst.high));
-  return { state: "given", low, high, what: parsed.what, how: worst.how };
-}
-
 /** Puts the agent's high estimate first in `OverrideOffer.amounts`, deduplicated and clamped to valid override tenths. */
 export function amountsWithNeed(defaults: readonly number[], need: Need | null): OverrideOffer["amounts"] {
   if (need?.state !== "given") return [...defaults];
@@ -344,9 +285,18 @@ export function amountsWithNeed(defaults: readonly number[], need: Need | null):
   return [high, ...defaults.filter((one) => one !== high)];
 }
 
+/** Overlap in milliseconds between `[began, ended]` and `[from, to)`, returning at least 1 ms when a zero-length span falls inside the interval. */
+function overlapMs(began: number, ended: number, from: number, to: number): number {
+  const start = Math.max(began, from);
+  const stop = Math.min(Math.max(ended, began), to);
+  if (stop > start) return stop - start;
+  return began === ended && began >= from && began < to ? 1 : 0;
+}
+
 /**
- * Pays what a question's answer used in one interval from the reserve (as an override pays), capped to one request's share
- * when other requests ran in the same five-minute interval so earlier ordinary work stays on its budget.
+ * Pays what a question's run used in one five-minute interval from the reserve: all of the thread's charge when the
+ * question's run was its only admitted run in that interval, or the time-proportional share of the interval when other
+ * runs of the thread were admitted in the same interval.
  */
 export function needsIn(
   charges: readonly Charge[],
@@ -355,9 +305,12 @@ export function needsIn(
   whoseOf: WhoseOf,
   budgetOf: BudgetOf,
   removals: readonly WorkspaceRemoval[] = [],
+  runs: readonly StoredRun[] = [],
 ): PaidBack[] {
   if (charges.length === 0 || needs.length === 0) return [];
   const to = interval + INTERVAL;
+  const fromMs = interval * 1000;
+  const toMs = to * 1000;
   const active = needs.filter((one) => {
     const began = one.askBeganAt ?? one.answeredAt;
     if (began === null) return false;
@@ -369,16 +322,41 @@ export function needsIn(
   });
   if (active.length === 0) return [];
   const byThread = Map.groupBy(active, ({ workspace, thread }) => `${workspace}\n${thread}`);
+  const runsByThread = Map.groupBy(runs, ({ workspace, thread }) => `${workspace}\n${thread}`);
   const paid: PaidBack[] = [];
   for (const charge of charges) {
     const { workspace, thread } = whoseOf(charge);
     if (workspace === null || thread === null) continue;
-    const own = byThread.get(`${workspace}\n${thread}`);
+    const key = `${workspace}\n${thread}`;
+    const own = byThread.get(key);
     if (own === undefined || own.length === 0) continue;
     const remaining = ordinaryOf(charge);
     if (remaining <= NEARLY) continue;
-    const reqs = Math.max(1, charge.requests ?? 1);
-    const askShare = Math.min(remaining, (charge.percent * own.length) / reqs);
+
+    const askRunIds = new Set(own.flatMap(({ askRun }) => (askRun === null ? [] : [askRun])));
+    const threadRuns = (runsByThread.get(key) ?? []).filter(({ provider }) => provider === null || provider === own[0]!.provider);
+    let askMs = 0;
+    let otherMs = 0;
+    const countedAskRuns = new Set<string>();
+    for (const one of threadRuns) {
+      const span = overlapMs(one.began, one.ended ?? toMs, fromMs, toMs);
+      if (span <= 0) continue;
+      if (one.kind === "asked" || askRunIds.has(one.run)) {
+        askMs += span;
+        countedAskRuns.add(one.run);
+      } else {
+        otherMs += span;
+      }
+    }
+    for (const one of own) {
+      if (one.askRun !== null && countedAskRuns.has(one.askRun)) continue;
+      const beganMs = (one.askBeganAt ?? one.answeredAt ?? interval) * 1000;
+      const endedMs = (one.answeredAt ?? one.askBeganAt ?? interval) * 1000;
+      askMs += overlapMs(beganMs, endedMs, fromMs, toMs);
+    }
+    if (askMs <= 0) continue;
+    const share = otherMs <= 0 ? 1 : askMs / (askMs + otherMs);
+    const askShare = Math.min(remaining, charge.percent * share);
     if (askShare <= NEARLY) continue;
     paid.push({
       interval: charge.interval,

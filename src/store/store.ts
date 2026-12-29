@@ -159,7 +159,7 @@ CREATE TABLE IF NOT EXISTS thread_move (
 CREATE INDEX IF NOT EXISTS thread_move_of_thread ON thread_move (workspace, thread, number);
 CREATE UNIQUE INDEX IF NOT EXISTS thread_move_active ON thread_move (workspace, thread, held_run) WHERE ended_at IS NULL;
 CREATE UNIQUE INDEX IF NOT EXISTS thread_move_change ON thread_move (change_id) WHERE change_id IS NOT NULL;
--- Questions asking an agent what a message will take, ordered by shared action number.
+-- Questions asking an agent what a message will take, ordered by shared action number. Later fields (ask_run, ask_began_at, answered_at, answer) hold history for display and reserve accounting only and never decide anything.
 CREATE TABLE IF NOT EXISTS thread_need (
   number INTEGER PRIMARY KEY,
   workspace TEXT NOT NULL, thread TEXT NOT NULL,
@@ -168,11 +168,16 @@ CREATE TABLE IF NOT EXISTS thread_need (
   provider TEXT NOT NULL, instance TEXT NOT NULL, model TEXT NOT NULL,
   at INTEGER NOT NULL,
   issuer TEXT NOT NULL, subject TEXT NOT NULL, name TEXT,
-  ask_run TEXT, ask_began_at INTEGER, answered_at INTEGER, answer TEXT, ended_at INTEGER
+  ask_run TEXT, ask_began_at INTEGER, answered_at INTEGER, answer TEXT
 ) STRICT;
 CREATE INDEX IF NOT EXISTS thread_need_of_thread ON thread_need (workspace, thread, number);
-CREATE UNIQUE INDEX IF NOT EXISTS thread_need_active_held ON thread_need (workspace, thread, held_run) WHERE held_run IS NOT NULL AND ended_at IS NULL;
-CREATE UNIQUE INDEX IF NOT EXISTS thread_need_active_message ON thread_need (workspace, thread, message_id) WHERE ended_at IS NULL;
+-- Admitted and question runs of a thread with their span in milliseconds, kept for interval reserve accounting of estimate questions.
+CREATE TABLE IF NOT EXISTS thread_run (
+  workspace TEXT NOT NULL, thread TEXT NOT NULL, run TEXT NOT NULL,
+  provider TEXT, kind TEXT NOT NULL, began INTEGER NOT NULL, ended INTEGER,
+  PRIMARY KEY (workspace, run)
+) STRICT, WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS thread_run_of_thread ON thread_run (workspace, thread, began);
 -- Whose each conversation is, and since when that is known. The last that is known of one counts.
 CREATE TABLE IF NOT EXISTS thread_session (workspace TEXT NOT NULL, session TEXT NOT NULL, thread TEXT NOT NULL, since INTEGER NOT NULL, since_number INTEGER NOT NULL, PRIMARY KEY (workspace, session, thread), FOREIGN KEY (workspace, thread) REFERENCES thread ON DELETE CASCADE) STRICT;
 -- Each change that a person made, once: who made it and when, whether it set a limit or revised the division, what it was answered, and what it replaced for as long as it can be undone.
@@ -395,7 +400,7 @@ export interface OverridePool {
   readonly settledUsed: number | null;
 }
 
-/** One question asking a thread's coding agent what a message will take, as kept in the store. */
+/** One question asking a thread's coding agent what a message will take, as kept in the store. Later history fields are for showing and reserve paying only, and never decide anything. */
 export interface StoredNeed {
   readonly number: number;
   readonly workspace: string;
@@ -409,16 +414,25 @@ export interface StoredNeed {
   readonly model: string;
   readonly at: Seconds;
   readonly by: Person;
-  /** Run ID of the question turn once observed in T3 Code, or `null`. */
+  /** Run ID of the question turn once observed in T3 Code, for display/paying history only. */
   readonly askRun: string | null;
-  /** When the question turn began (seconds), for reserve accounting. */
+  /** When the question turn began (seconds), for reserve accounting only. */
   readonly askBeganAt: Seconds | null;
-  /** When the agent's answer was read from T3 Code, or `null` while still asking. */
+  /** When the agent's answer was read from T3 Code, for display/paying history only. */
   readonly answeredAt: Seconds | null;
-  /** Parsed bounded estimate (`requests`, `tasks`, or `none`), or `null` while asking. */
+  /** Parsed bounded estimate (`requests`, `tasks`, or `none`), for display only. */
   readonly answer: ParsedNeed | null;
-  /** When this question ended (archive, deletion, workspace removal, measured-only, superseded, or next admitted run), or `null`. */
-  readonly endedAt: Seconds | null;
+}
+
+/** One admitted or estimate run of a thread with its span in milliseconds, for interval reserve accounting. */
+export interface StoredRun {
+  readonly workspace: string;
+  readonly thread: string;
+  readonly run: string;
+  readonly provider: KnownProvider | null;
+  readonly kind: "admitted" | "asked";
+  readonly began: number;
+  readonly ended: number | null;
 }
 
 /** One move of a held thread to another provider, as kept in the store. */
@@ -1035,6 +1049,7 @@ export class Store {
       this.#run("DELETE FROM measured_model WHERE hour < ?", until);
       this.#run("DELETE FROM thread_move WHERE at < ?", until);
       this.#run("DELETE FROM thread_need WHERE at < ?", until);
+      this.#run("DELETE FROM thread_run WHERE began < ?", until * 1000);
     });
   }
 
@@ -1097,7 +1112,6 @@ export class Store {
         this.#run("UPDATE workspace SET joined_at = ?, removed_at = NULL WHERE id = ?", now, workspace);
         this.#run("UPDATE workspace_removal SET rejoined_at = ?, rejoined_number = ? WHERE workspace = ? AND undone_at IS NULL AND rejoined_at IS NULL", now, order, workspace);
         this.#run("UPDATE thread_move SET ended_at = ? WHERE workspace = ? AND ended_at IS NULL", now, workspace);
-        this.#run("UPDATE thread_need SET ended_at = ? WHERE workspace = ? AND ended_at IS NULL", now, workspace);
         this.#run("DELETE FROM thread_model WHERE workspace = ?", workspace);
         this.#run("DELETE FROM joining WHERE workspace = ?", workspace);
         this.#run("DELETE FROM setting WHERE name IN (?, ?)", WORKSPACE_REMOVED(workspace), WORKSPACE_HELD(workspace));
@@ -1270,62 +1284,44 @@ export class Store {
   }
 
   /**
-   * Records one active need question for `(workspace, thread)` with a shared action order number. When `endedNeed` is
-   * given, older active rows `<= endedNeed` are ended first so a press after reopening is not blocked by a slow earlier
-   * cancellation. Returns `null` when the workspace is not joined or an active question already stands for the thread.
+   * Records one `need.ask` press for `(workspace, thread)` with a shared action order number. Returns `null` when the
+   * workspace is not joined or a press newer than `goneUpTo` (and not invalidated by a subsequent workspace removal)
+   * already stands for the thread.
    */
-  addNeed(need: Omit<StoredNeed, "number" | "askRun" | "askBeganAt" | "answeredAt" | "answer" | "endedAt">, endedNeed?: number): StoredNeed | null {
+  addNeed(need: Omit<StoredNeed, "number" | "askRun" | "askBeganAt" | "answeredAt" | "answer">, goneUpTo = 0): StoredNeed | null {
     return this.transaction(() => {
       if (!this.isJoined(need.workspace)) return null;
-      if (endedNeed !== undefined) {
-        this.#run("UPDATE thread_need SET ended_at = ? WHERE workspace = ? AND thread = ? AND ended_at IS NULL AND number <= ?", need.at, need.workspace, need.thread, endedNeed);
+      const latest = this.latestNeed(need.workspace, need.thread);
+      if (latest !== null && latest.number > goneUpTo && !this.removals().some((rem) => rem.workspace === need.workspace && rem.number > latest.number)) {
+        return null;
       }
-      const existing = this.#get("SELECT 1 FROM thread_need WHERE workspace = ? AND thread = ? AND ended_at IS NULL", need.workspace, need.thread);
-      if (existing !== undefined) return null;
       const number = this.#nextNumber();
       this.#run(
-        "INSERT INTO thread_need (number, workspace, thread, change_id, held_run, message_id, provider, instance, model, at, issuer, subject, name, ask_run, ask_began_at, answered_at, answer, ended_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL, NULL, NULL)",
+        "INSERT INTO thread_need (number, workspace, thread, change_id, held_run, message_id, provider, instance, model, at, issuer, subject, name, ask_run, ask_began_at, answered_at, answer) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL, NULL)",
         number, need.workspace, need.thread, need.changeId, need.heldRun, need.messageId,
         need.provider, need.instance, need.model, need.at, need.by.issuer, need.by.subject, need.by.name,
       );
-      return { ...need, number, askRun: null, askBeganAt: null, answeredAt: null, answer: null, endedAt: null };
+      return { ...need, number, askRun: null, askBeganAt: null, answeredAt: null, answer: null };
     });
   }
 
-  /** The active (non-ended) need question for a thread's held run, or `null`. */
-  activeNeed(workspace: string, thread: string, heldRun: string): StoredNeed | null {
-    const row = this.#get("SELECT * FROM thread_need WHERE workspace = ? AND thread = ? AND held_run = ? AND ended_at IS NULL", workspace, thread, heldRun);
+  /** The latest `need.ask` press recorded for a thread, or `null`. */
+  latestNeed(workspace: string, thread: string): StoredNeed | null {
+    const row = this.#get("SELECT * FROM thread_need WHERE workspace = ? AND thread = ? ORDER BY number DESC LIMIT 1", workspace, thread);
     return row === undefined ? null : needOf(row);
   }
 
-  /** The active (non-ended) need question matching a specific message ID, or `null`. */
-  activeNeedByMessage(workspace: string, thread: string, messageId: string): StoredNeed | null {
-    const row = this.#get("SELECT * FROM thread_need WHERE workspace = ? AND thread = ? AND message_id = ? AND ended_at IS NULL", workspace, thread, messageId);
-    return row === undefined ? null : needOf(row);
-  }
-
-  /** The latest active (non-ended) need question for a thread, or `null`. */
-  activeNeedOfThread(workspace: string, thread: string): StoredNeed | null {
-    const row = this.#get("SELECT * FROM thread_need WHERE workspace = ? AND thread = ? AND ended_at IS NULL ORDER BY number DESC LIMIT 1", workspace, thread);
-    return row === undefined ? null : needOf(row);
-  }
-
-  /** Every recorded need question, ordered by number (for interval reserve accounting). */
+  /** Every recorded need question, ordered by number (for interval reserve accounting and workspace retirement). */
   needs(): StoredNeed[] {
     return this.#all("SELECT * FROM thread_need ORDER BY number").map(needOf);
   }
 
-  /** Every recorded need question of a thread, newest first by number. */
-  needsOf(workspace: string, thread: string): StoredNeed[] {
-    return this.#all("SELECT * FROM thread_need WHERE workspace = ? AND thread = ? ORDER BY number DESC", workspace, thread).map(needOf);
-  }
-
-  /** Records the run ID and begin time of a question turn once observed in T3 Code. */
+  /** Records the run ID and begin time of a question turn for history/reserve accounting only. */
   markNeedRun(number: number, askRun: string, askBeganAt: Seconds): boolean {
     return this.#run("UPDATE thread_need SET ask_run = ?, ask_began_at = ? WHERE number = ? AND ask_run IS NULL", askRun, askBeganAt, number) > 0;
   }
 
-  /** Records the parsed bounded answer read from T3 Code once the question turn ends. */
+  /** Records the parsed bounded answer read from T3 Code once the question turn ends, for display/paying history only. */
   recordNeedAnswer(number: number, askRun: string, askBeganAt: Seconds, answeredAt: Seconds, answer: ParsedNeed): boolean {
     return this.#run(
       "UPDATE thread_need SET ask_run = coalesce(ask_run, ?), ask_began_at = coalesce(ask_began_at, ?), answered_at = ?, answer = ? WHERE number = ? AND answered_at IS NULL",
@@ -1333,16 +1329,26 @@ export class Store {
     ) > 0;
   }
 
-  /** Ends one need question (when unblocked before dispatch, refused, or cancelled). */
-  endNeed(number: number, endedAt: Seconds): boolean {
-    return this.#run("UPDATE thread_need SET ended_at = ? WHERE number = ? AND ended_at IS NULL", endedAt, number) > 0;
+  /** Records or updates the time span of an admitted or estimate run of a thread for interval reserve accounting. */
+  recordRun({ workspace, thread, run, provider, kind, began, ended }: StoredRun): void {
+    this.#run(
+      `INSERT INTO thread_run VALUES (?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT (workspace, run) DO UPDATE SET
+         provider = coalesce(thread_run.provider, excluded.provider),
+         kind = CASE WHEN thread_run.kind = 'asked' OR excluded.kind = 'asked' THEN 'asked' ELSE excluded.kind END,
+         began = min(thread_run.began, excluded.began),
+         ended = CASE
+           WHEN thread_run.ended IS NULL THEN excluded.ended
+           WHEN excluded.ended IS NULL THEN thread_run.ended
+           ELSE max(thread_run.ended, excluded.ended)
+         END`,
+      workspace, thread, run, provider, kind, began, ended,
+    );
   }
 
-  /** Ends active need questions of a thread, optionally bounded to `number <= upTo` so a late write never ends a newer press. */
-  endNeedsOf(workspace: string, thread: string, endedAt: Seconds, upTo?: number): number {
-    return upTo === undefined
-      ? this.#run("UPDATE thread_need SET ended_at = ? WHERE workspace = ? AND thread = ? AND ended_at IS NULL", endedAt, workspace, thread)
-      : this.#run("UPDATE thread_need SET ended_at = ? WHERE workspace = ? AND thread = ? AND ended_at IS NULL AND number <= ?", endedAt, workspace, thread, upTo);
+  /** Every recorded admitted or estimate run of threads (for interval reserve accounting). */
+  threadRuns(): StoredRun[] {
+    return this.#all("SELECT workspace, thread, run, provider, kind, began, ended FROM thread_run ORDER BY began, run") as unknown as StoredRun[];
   }
 
   /** How many child threads were started by `parent` in `workspace`. */
@@ -1474,7 +1480,6 @@ export class Store {
         this.#run("UPDATE workspace_account SET until = ?, until_number = ? WHERE workspace = ? AND until IS NULL", at, order, workspace);
         this.#run("INSERT INTO workspace_removal VALUES (?, ?, ?, ?, NULL, NULL, NULL, NULL, NULL)", change, workspace, order, at);
         this.#run("UPDATE thread_move SET ended_at = ? WHERE workspace = ? AND ended_at IS NULL AND ran_at IS NULL", at, workspace);
-        this.#run("UPDATE thread_need SET ended_at = ? WHERE workspace = ? AND ended_at IS NULL", at, workspace);
       }
       return { name, before };
     });
@@ -1626,7 +1631,6 @@ const needOf = (row: Row): StoredNeed => ({
   askBeganAt: row["ask_began_at"] as Seconds | null,
   answeredAt: row["answered_at"] as Seconds | null,
   answer: parseStoredNeedAnswer(row["answer"] as string | null),
-  endedAt: row["ended_at"] as Seconds | null,
 });
 
 const moveOf = (row: Row): StoredMove => ({
