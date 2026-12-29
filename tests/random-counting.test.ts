@@ -210,11 +210,11 @@ async function play(seed: number): Promise<Reached> {
   interface ScheduledOverride {
     id: string;
     number: number;
+    grantAt: Seconds;
     withdrawn: boolean;
     readonly index: number;
     readonly thread: string;
     readonly amount: number | "no-limit";
-    readonly grantAt: Seconds;
     readonly withdrawAt: Seconds | null;
     readonly repeatAt: Seconds | null;
     readonly pools: readonly { readonly provider: "claude"; readonly account: string; readonly window: string; readonly periodStart: Seconds; readonly until: Seconds }[];
@@ -224,15 +224,19 @@ async function play(seed: number): Promise<Reached> {
     const changeId = `ov-press-${++pressCount}`;
     const withdrawAt = canWithdraw && oneIn(2) && grantAt + 3 * INTERVAL < to ? time(grantAt + INTERVAL, Math.min(to - INTERVAL, grantAt + 12 * HOUR)) : null;
     const repeatAt = oneIn(2) && grantAt + 2 * INTERVAL < to ? time(grantAt + INTERVAL, Math.min(to - INTERVAL, grantAt + 12 * HOUR)) : null;
-    const record: ScheduledOverride = { id: "", number: 0, withdrawn: false, index: pressCount, thread: threadId, amount, grantAt, withdrawAt, repeatAt, pools };
+    const record: ScheduledOverride = { id: "", number: 0, grantAt, withdrawn: false, index: pressCount, thread: threadId, amount, withdrawAt, repeatAt, pools };
     scheduledOverrides.push(record);
     const sendPress = ({ changes, store }: Wired): void => {
       if (store.change(changeId) === null && !store.isJoined("box")) return;
       const answer = changes.make(changeId, "override.grant", PERSON, () => ({
-        answer: { id: store.addOverride({ changeId, workspace: "box", thread: threadId, provider: "claude", model: OPUS, amount, at: grantAt, by: PERSON, pools }).id },
+        answer: { id: store.addOverride({ changeId, workspace: "box", thread: threadId, provider: "claude", model: OPUS, amount, at: now, by: PERSON, pools }).id },
       }));
       record.id = answer["id"] as string;
-      if (record.number === 0) record.number = store.override(record.id)!.number;
+      if (record.number === 0) {
+        const ov = store.override(record.id)!;
+        record.number = ov.number;
+        record.grantAt = ov.at;
+      }
     };
     doings.push({ at: grantAt, what: sendPress });
     if (repeatAt !== null) doings.push({ at: repeatAt, what: sendPress });
@@ -847,7 +851,7 @@ async function play(seed: number): Promise<Reached> {
   for (const one of scheduledOverrides) {
     if (one.id === "") continue;
     if (overrideEverPaid.has(one.id) && isCountedLate(one.grantAt)) reached.overrideGrantedLate++;
-    if (one.repeatAt !== null && isCountedLate(one.repeatAt)) reached.overridePressRepeatedLate++;
+    if (one.repeatAt !== null && one.repeatAt > one.grantAt && isCountedLate(one.repeatAt)) reached.overridePressRepeatedLate++;
     if (one.withdrawn && overrideEverPaid.has(one.id) && isCountedLate(one.withdrawAt!)) reached.overrideWithdrawnLate++;
     const ranOut = overrideRanOutAt.get(one.id);
     if (ranOut !== undefined && !passes.has(ranOut + INTERVAL)) reached.overrideRanOutLate++;

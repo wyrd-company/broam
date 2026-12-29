@@ -1130,4 +1130,59 @@ suite("workspace removal accounting, session expiry, and undo refusals", () => {
     const hookBack = (await broam.automation("POST", "/v1/turns", { "coding-agent": "claude-code", conversation: "one", thread: "one", "waits-for": 2000 })) as { action: string; note?: string };
     assert.match(hookBack.note ?? "", /About 2% of that is left/u);
   }));
+
+  test("retrying an override press that was refused while a workspace was removed grants at the retry time, not the refused time", serving(async (broam) => {
+    broam.read(0, MONDAY);
+    await broam.broam.look();
+    await broam.thread("one");
+    await broam.change("budget.add", { budget: { name: "Storefront", product: null, share: 10, covers: [{ kind: "workspace", workspace: broam.box.id }] } satisfies NewBudget });
+    await broam.change("lending.save", { budget: "unassigned", lends: false });
+
+    const t0 = MONDAY + DAY;
+    broam.xolotl.log.push({ at: t0 - INTERVAL + MINUTE, client: "agents/build-box", session: sessionDigest("claude-code", "one"), price: 100 });
+    broam.read(10, t0 - MINUTE);
+    broam.clock.now = t0;
+    await broam.broam.look();
+
+    // Remove the workspace and press override.grant while it is removed: refused, nothing recorded.
+    await broam.change("workspace.remove", { workspace: broam.box.id });
+    const refusedAt = t0 + MINUTE;
+    broam.clock.now = refusedAt;
+    const pressId = randomUUID();
+    const refused = await broam.asked("override.grant", { "change-id": pressId, thread: { workspace: broam.box.id, thread: "one" }, "provider-instance": "claudeAgent", model: "claude-opus-5-6", amount: 5 });
+    assert.equal(refused.refused?.code, "not-found");
+
+    // Rejoin in the next interval and spend 2% before retrying the press in the interval after that.
+    const rejoinSlot = t0 + INTERVAL;
+    broam.clock.now = rejoinSlot + MINUTE;
+    await broam.join(broam.box, "xol_box");
+    broam.xolotl.log.push({ at: rejoinSlot + 2 * MINUTE, client: "agents/build-box", session: sessionDigest("claude-code", "one"), price: 20 });
+    broam.read(12, rejoinSlot + INTERVAL - 1);
+
+    // Retry the exact same change-id at retryAt (in the next interval) BEFORE looking, so rejoinSlot is counted late.
+    const retrySlot = rejoinSlot + INTERVAL;
+    const retryAt = retrySlot + MINUTE;
+    broam.clock.now = retryAt;
+    const granted = await broam.change("override.grant", { thread: { workspace: broam.box.id, thread: "one" }, "provider-instance": "claudeAgent", model: "claude-opus-5-6", amount: 5 }, pressId);
+    assert.equal(granted.override.at, new Date(retryAt * 1000).toISOString().replace(".000Z", "Z"), "override records the retry time, not the earlier refused attempt");
+
+    // Spend 1% in the retry interval, then catch up both intervals at once.
+    broam.xolotl.log.push({ at: retrySlot + 2 * MINUTE, client: "agents/build-box", session: sessionDigest("claude-code", "one"), price: 10 });
+    broam.read(13, retrySlot + INTERVAL - 1);
+    broam.clock.now = retrySlot + INTERVAL + MINUTE;
+    await broam.broam.look();
+
+    // Only the retry interval's 1% was paid by the override; the earlier post-rejoin interval's 2% was not paid retroactively.
+    assert.equal((await broam.person("overview", {})).overrides.find(({ id }) => id === granted.override.id)?.pools[0]?.used, 1);
+
+    // Settle the week and verify the per-interval paid amounts directly.
+    broam.clock.now = MONDAY + WEEK + 2 * INTERVAL;
+    broam.read(0, MONDAY + WEEK + MINUTE);
+    await broam.broam.look();
+    const [settled] = broam.settled();
+    const preRetry = settled!.charges.filter(({ interval }) => interval === rejoinSlot);
+    const onRetry = settled!.charges.filter(({ interval }) => interval === retrySlot);
+    near(preRetry.reduce((sum, { paid = 0 }) => sum + paid, 0), 0);
+    near(onRetry.reduce((sum, { paid = 0 }) => sum + paid, 0), 1);
+  }));
 });
