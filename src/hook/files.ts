@@ -164,13 +164,13 @@ export function redactUrl(raw: string): string {
   }
 }
 
-/** Finds events of hook entries in a settings file that mention any path in `hookPaths`, without returning command text. */
+/** Finds events of hook entries in a settings file that mention any filename in `hookNames`, without returning command text. */
 export function findReferencingEvents(
   text: string,
-  hookPaths: ReadonlySet<string>,
+  hookNames: ReadonlySet<string>,
   kind: "prompt-stop" | "antigravity",
 ): string[] {
-  if (hookPaths.size === 0) return [];
+  if (hookNames.size === 0) return [];
   let root: Record<string, unknown>;
   try {
     root = parseJsoncObject(text, "hooks.json").value;
@@ -180,8 +180,8 @@ export function findReferencingEvents(
   const events = new Set<string>();
   const check = (event: string, cmd: string | null): void => {
     if (cmd === null) return;
-    for (const p of hookPaths) {
-      if (cmd.includes(p)) {
+    for (const name of hookNames) {
+      if (cmd.includes(name)) {
         events.add(event);
         return;
       }

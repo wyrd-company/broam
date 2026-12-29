@@ -807,6 +807,88 @@ describe("broam-hook setup and remove", () => {
     assert.deepEqual(discoverClientKeys({ instances, etcDir }).keys, [{ sha256: sha256("xol_raw_secret"), "coding-agents": ["codex"] }]);
   });
 
+  test("keeps referenced hook file and reports retained entry when home path has apostrophe, space, quote, and non-Latin letter (discussion_r5090709412)", async () => {
+    const specialHome = join(root, `O'Brien "dev" 日本語`);
+    const specialStateDir = join(specialHome, ".t3", "userdata");
+    const claudeHome = join(specialHome, ".claude");
+    const codexHome = join(specialHome, ".codex");
+    const agyProfile = antigravityProfileDir(specialStateDir, "antigravity");
+    mkdirSync(claudeHome, { recursive: true });
+    mkdirSync(codexHome, { recursive: true });
+    mkdirSync(join(agyProfile, "config"), { recursive: true });
+
+    writeFileSync(
+      join(claudeHome, "settings.json"),
+      `${JSON.stringify({ env: { ANTHROPIC_BASE_URL: "https://xolotl.example.com/anthropic", ANTHROPIC_AUTH_TOKEN: "xol_secret_claude_key" } }, null, 2)}\n`,
+    );
+    writeFileSync(
+      join(codexHome, "config.toml"),
+      'model_provider = "xolotl"\n[model_providers.xolotl]\nbase_url = "https://xolotl.example.com/openai"\nenv_key = "XOLOTL_CODEX_KEY"\n',
+    );
+    writeFileSync(
+      join(specialStateDir, "settings.json"),
+      JSON.stringify({ providerInstances: { claudeAgent: { driver: "claudeAgent", enabled: true }, codex: { driver: "codex", enabled: true }, antigravity: { driver: "antigravity", enabled: true } } }, null, 2),
+    );
+
+    const specialDeps = (extra: Partial<Parameters<typeof runSetup>[1]> = {}) =>
+      makeDeps({
+        home: specialHome,
+        env: {
+          HOME: specialHome,
+          PATH: process.env["PATH"],
+          XOLOTL_CODEX_KEY: "xol_secret_codex_key",
+          HTTPS_PROXY: "http://x:xol_secret_agy_key@xolotl.example.com:8080",
+        },
+        discoverServer: async () => ({
+          baseDir: join(specialHome, ".t3"),
+          stateDir: specialStateDir,
+          origin: "http://127.0.0.1:3773",
+          host: "127.0.0.1",
+          port: 3773,
+          id: "env-special",
+          name: "special-home-box",
+          serverVersion: "0.1.18",
+        }),
+        ...extra,
+      });
+
+    // 1. Run setup into the special-character home (apostrophe, space, quote, non-Latin letter).
+    assert.equal(await runSetup([broam.url, "--user", "--no-color"], specialDeps()), 0);
+    const installedHook = join(specialHome, ".local", "share", "broam", fakeHookName);
+    assert.equal(existsSync(installedHook), true);
+
+    // 2. Person edits the generated Claude Code command by wrapping it with `env` (preserving shell-escaped apostrophe & quotes!).
+    const claudeSettingsFile = join(claudeHome, "settings.json");
+    const parsed = JSON.parse(readFileSync(claudeSettingsFile, "utf8")) as { hooks: { UserPromptSubmit: { hooks: { command: string }[] }[]; Stop: { hooks: { command: string }[] }[] } };
+    const generatedCmd = parsed.hooks.UserPromptSubmit[0]!.hooks[0]!.command;
+    assert.ok(generatedCmd.includes("'\\''"), `expected apostrophe shell-escape in generated command: ${generatedCmd}`);
+    assert.ok(generatedCmd.includes(fakeHookName));
+    const wrappedCmd = `env CUSTOM_SECRET_5512=1 ${generatedCmd}`;
+    parsed.hooks.UserPromptSubmit[0]!.hooks[0]!.command = wrappedCmd;
+    writeFileSync(claudeSettingsFile, `${JSON.stringify(parsed, null, 2)}\n`);
+
+    // 3. Run remove: must keep the wrapped entry, keep the executable (found by filename despite escaped path!),
+    //    name both the kept hook file and retained entry (file, agent, event), and NEVER print the secret!
+    const rmOut: string[] = [];
+    const rmErr: string[] = [];
+    assert.equal(await runRemove(["--no-color"], specialDeps({ stdout: (l) => rmOut.push(l), stderr: (l) => rmErr.push(l) })), 0);
+    assert.equal(existsSync(installedHook), true, "hook file must stay when retained shell-escaped command references its name");
+    const afterParsed = JSON.parse(readFileSync(claudeSettingsFile, "utf8")) as { hooks: { UserPromptSubmit: { hooks: { command: string }[] }[] } };
+    assert.equal(afterParsed.hooks.UserPromptSubmit[0]!.hooks[0]!.command, wrappedCmd);
+    assert.equal(existsSync(join(codexHome, "hooks.json")), false, "unmodified Codex hooks should be removed");
+    assert.equal(existsSync(join(agyProfile, "config", "hooks.json")), false, "unmodified Antigravity hooks should be removed");
+
+    const allOut = `${rmOut.join("\n")}\n${rmErr.join("\n")}`;
+    assert.ok(!allOut.includes("CUSTOM_SECRET_5512"), `secret leaked: ${allOut}`);
+    assert.ok(allOut.includes("Kept") && allOut.includes(fakeHookName), allOut);
+    assert.ok(allOut.includes("~/.claude/settings.json, Claude Code, UserPromptSubmit"), allOut);
+
+    // 4. Once the person removes their custom wrapper, remove deletes the hook file cleanly!
+    writeFileSync(claudeSettingsFile, `${JSON.stringify({ env: { ANTHROPIC_BASE_URL: "https://xolotl.example.com/anthropic", ANTHROPIC_AUTH_TOKEN: "xol_secret_claude_key" } }, null, 2)}\n`);
+    assert.equal(await runRemove(["--no-color"], specialDeps()), 0);
+    assert.equal(existsSync(installedHook), false);
+  });
+
   test("hookDigestForBytes matches sha256 prefix", () => {
     assert.equal(hookDigestForBytes(fakeHookBytes), sha256(fakeHookBytes.toString("utf8")).slice(0, 16));
   });

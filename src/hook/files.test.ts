@@ -200,7 +200,7 @@ describe("Claude Code and Codex JSON/JSONC hook editing", () => {
     assert.ok(!removed.content.includes(`"${BEGIN_CLAUDE}"`), "exact owned begin command must be removed");
     assert.ok(!removed.content.includes(END_CLAUDE), "exact owned end command must be removed");
 
-    const events = findReferencingEvents(removed.content, new Set([USER_HOOK_A]), "prompt-stop");
+    const events = findReferencingEvents(removed.content, new Set([`broam-hook-${DIGEST_A}.mjs`]), "prompt-stop");
     assert.deepEqual(events, ["UserPromptSubmit"]);
     assert.equal(redactUrl("https://alice:secret@broam.example.com/base/?token=1"), "https://broam.example.com/base");
     assert.equal(redactUrl("not a url"), "[invalid address]");

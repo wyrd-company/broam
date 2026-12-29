@@ -1392,19 +1392,19 @@ export async function runRemove(args: readonly string[], deps: SetupDeps = {}): 
     if (codexExpected === undefined) addConfig(sysPaths.codexFile, sysPaths.codexFile, "codex", "prompt-stop");
 
     const hasUnreadableRemaining = remainingConfigs.some((c) => c.text === null);
-    const isStillReferenced = (hookPath: string): boolean => {
+    const isStillReferenced = (hookName: string): boolean => {
       if (hasUnreadableRemaining) return true;
-      return remainingConfigs.some((c) => c.text !== null && c.text.includes(hookPath));
+      return remainingConfigs.some((c) => c.text !== null && c.text.includes(hookName));
     };
 
-    const recordRetainedEntries = (keptPaths: ReadonlySet<string>): void => {
-      if (keptPaths.size === 0) return;
+    const recordRetainedEntries = (keptNames: ReadonlySet<string>): void => {
+      if (keptNames.size === 0) return;
       const seenKey = new Set<string>();
       for (const cfg of remainingConfigs) {
         if (cfg.text === null) continue;
         if (cfg.kind === "raw") {
-          for (const p of keptPaths) {
-            if (cfg.text.includes(p)) {
+          for (const name of keptNames) {
+            if (cfg.text.includes(name)) {
               const key = `${cfg.display}|${cfg.agent}|hooks`;
               if (!seenKey.has(key)) { seenKey.add(key); keptEntries.push({ file: cfg.display, agent: cfg.agent, event: "hooks" }); }
               break;
@@ -1412,22 +1412,22 @@ export async function runRemove(args: readonly string[], deps: SetupDeps = {}): 
           }
           continue;
         }
-        for (const event of findReferencingEvents(cfg.text, keptPaths, cfg.kind)) {
+        for (const event of findReferencingEvents(cfg.text, keptNames, cfg.kind)) {
           const key = `${cfg.display}|${cfg.agent}|${event}`;
           if (!seenKey.has(key)) { seenKey.add(key); keptEntries.push({ file: cfg.display, agent: cfg.agent, event }); }
         }
       }
     };
 
-    // 7. Partition system and user hook files: delete ONLY when content matches name AND nothing remaining mentions its path.
+    // 7. Partition system and user hook files: delete ONLY when content matches name AND nothing remaining mentions its name.
     const sysHookScan = scanHookDir(sysPaths.hookDir);
     for (const other of sysHookScan.other) kept.push(`${other} (contains changes not written by broam-hook setup)`);
     const sysHooksToRemove: typeof sysHookScan.matched[number][] = [];
-    const keptReferencedHookPaths = new Set<string>();
+    const keptReferencedHookNames = new Set<string>();
     for (const m of sysHookScan.matched) {
-      if (isStillReferenced(m.file)) {
+      if (isStillReferenced(m.name)) {
         kept.push(`${m.file} (still referenced by a retained configuration)`);
-        keptReferencedHookPaths.add(m.file);
+        keptReferencedHookNames.add(m.name);
       } else {
         sysHooksToRemove.push(m);
       }
@@ -1470,9 +1470,9 @@ export async function runRemove(args: readonly string[], deps: SetupDeps = {}): 
     const userHookScan = scanHookDir(paths.dataDir, new Set([basename(paths.tokenDigestFile)]));
     for (const other of userHookScan.other) kept.push(`${shortPath(other, home)} (contains changes not written by broam-hook setup)`);
     for (const m of userHookScan.matched) {
-      if (isStillReferenced(m.file)) {
+      if (isStillReferenced(m.name)) {
         kept.push(`${shortPath(m.file, home)} (still referenced by a retained configuration)`);
-        keptReferencedHookPaths.add(m.file);
+        keptReferencedHookNames.add(m.name);
         continue;
       }
       const liveBytes = tryReadFile(m.file);
@@ -1485,7 +1485,7 @@ export async function runRemove(args: readonly string[], deps: SetupDeps = {}): 
       }
     }
     removeEmptyDir(paths.dataDir);
-    recordRetainedEntries(keptReferencedHookPaths);
+    recordRetainedEntries(keptReferencedHookNames);
   } catch (error) {
     err(formatErrorLine(icons.bad, (error as Error).message));
     return 1;
