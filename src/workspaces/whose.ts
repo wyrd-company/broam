@@ -100,36 +100,44 @@ export function settleRemovals(store: Pick<Store, "removals" | "removedCharges" 
 }
 
 /** Finds what measured use is for, by whose it is. Settled charges of removed workspaces come first, before all other lookups. */
-export const purposesOf = (store: Pick<Store, "threadSessions" | "removals" | "removedCharges">, labels: Pick<Labels, "histories">): Purposes => () => {
-  const [historyBy, sessions, removals, removedAll] = [labels.histories(), store.threadSessions(), store.removals(), store.removedCharges()];
-  /** Mostly nothing became known from one time to the next that is asked for. */
-  let last: { readonly history: History; readonly count: number; readonly remKey: string; readonly known: KnownBy } | undefined;
-  return (time, said = time) => {
-    const history = historyBy(said);
-    const count = sessions.findLastIndex(({ since }) => since < time) + 1;
-    const active = activeRemovals(removals, said);
-    const remKey = active.map(({ change, rejoinedAt }) => `${change}:${rejoinedAt !== null && rejoinedAt < time ? rejoinedAt : ""}`).join(",");
-    if (last === undefined || last.count !== count || last.remKey !== remKey || last.history !== history) {
-      const knownSessions = sessions.slice(0, count);
-      const byWorkspace = Map.groupBy(active, ({ workspace }) => workspace);
-      const removed = indexRemoved(removedAll, active);
-      const fallbackWho = whoseBy(knownSessions, byWorkspace, time);
-      const settledOf: KnownBy["settledOf"] = (charge) => (charge.client === undefined ? null : (removed.get(chargeKey(charge)) ?? null));
-      const whoseOf: WhoseOf = (charge) => {
-        const fixed = settledOf(charge);
-        return fixed === null ? fallbackWho(charge) : { workspace: fixed.workspace, thread: fixed.thread };
-      };
-      const baseApart = between(changesBy(knownSessions, byWorkspace, time, history));
-      const apart: KnownBy["apart"] = (charge) => {
-        const fixed = settledOf(charge);
-        return fixed === null ? baseApart(charge) : `r:${fixed.change}\n${fixed.workspace}\n${fixed.thread ?? ""}\n${fixed.purpose.owner ?? ""}\n${fixed.purpose["work-type"] ?? ""}\n${fixed.purpose.operator ?? ""}`;
-      };
-      const purposeOf: KnownBy["purposeOf"] = (charge) => {
-        const fixed = settledOf(charge);
-        return fixed === null ? history.at(fallbackWho(charge), charge.interval) : fixed.purpose;
-      };
-      last = { history, count, remKey, known: { whoseOf, apart, purposeOf, ancestorsOf: (workspace, thread) => history.ancestorsOf(workspace, thread), settledOf } };
-    }
-    return last.known;
+export const purposesOf = (store: Pick<Store, "threadSessions" | "removals" | "removedCharges" | "removedNow">, labels: Pick<Labels, "histories">): Purposes => {
+  let kept: { readonly now: string | null; readonly removals: WorkspaceRemoval[]; readonly removedAll: RemovedCharge[]; readonly byKey: Map<string, Map<string, RemovedCharge>> } | undefined;
+  return () => {
+    const now = store.removedNow();
+    if (now === null || kept?.now !== now) kept = { now, removals: store.removals(), removedAll: store.removedCharges(), byKey: new Map() };
+    const { removals, removedAll, byKey } = kept;
+    const [historyBy, sessions] = [labels.histories(), store.threadSessions()];
+    /** Mostly nothing became known from one time to the next that is asked for. */
+    let last: { readonly history: History; readonly count: number; readonly remKey: string; readonly known: KnownBy } | undefined;
+    return (time, said = time) => {
+      const history = historyBy(said);
+      const count = sessions.findLastIndex(({ since }) => since < time) + 1;
+      const active = activeRemovals(removals, said);
+      const activeKey = active.map(({ change }) => change).join(",");
+      const remKey = active.map(({ change, rejoinedAt }) => `${change}:${rejoinedAt !== null && rejoinedAt < time ? rejoinedAt : ""}`).join(",");
+      if (last === undefined || last.count !== count || last.remKey !== remKey || last.history !== history) {
+        const knownSessions = sessions.slice(0, count);
+        const byWorkspace = Map.groupBy(active, ({ workspace }) => workspace);
+        if (!byKey.has(activeKey) && byKey.size > 3) byKey.delete(byKey.keys().next().value!);
+        const removed = byKey.getOrInsertComputed(activeKey, () => indexRemoved(removedAll, active));
+        const fallbackWho = whoseBy(knownSessions, byWorkspace, time);
+        const settledOf: KnownBy["settledOf"] = (charge) => (charge.client === undefined ? null : (removed.get(chargeKey(charge)) ?? null));
+        const whoseOf: WhoseOf = (charge) => {
+          const fixed = settledOf(charge);
+          return fixed === null ? fallbackWho(charge) : { workspace: fixed.workspace, thread: fixed.thread };
+        };
+        const baseApart = between(changesBy(knownSessions, byWorkspace, time, history));
+        const apart: KnownBy["apart"] = (charge) => {
+          const fixed = settledOf(charge);
+          return fixed === null ? baseApart(charge) : `r:${fixed.change}\n${fixed.workspace}\n${fixed.thread ?? ""}\n${fixed.purpose.owner ?? ""}\n${fixed.purpose["work-type"] ?? ""}\n${fixed.purpose.operator ?? ""}`;
+        };
+        const purposeOf: KnownBy["purposeOf"] = (charge) => {
+          const fixed = settledOf(charge);
+          return fixed === null ? history.at(fallbackWho(charge), charge.interval) : fixed.purpose;
+        };
+        last = { history, count, remKey, known: { whoseOf, apart, purposeOf, ancestorsOf: (workspace, thread) => history.ancestorsOf(workspace, thread), settledOf } };
+      }
+      return last.known;
+    };
   };
 };

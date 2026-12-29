@@ -789,6 +789,13 @@ export class Store {
     };
   }
 
+  /** Names what `removals` and `removedCharges` give now, so nobody re-reads them while unchanged. `null` inside a transaction. */
+  removedNow(): string | null {
+    if (this.#db.isTransaction) return null;
+    const row = this.#get("SELECT count(*) AS count, coalesce(sum(settled_to), 0) AS settled, count(undone_at) AS undone, count(rejoined_at) AS rejoined, (SELECT count(*) FROM removed_charge) AS charges, (SELECT coalesce(max(interval), 0) FROM removed_charge) AS latest FROM workspace_removal")!;
+    return `${row["count"]} ${row["settled"]} ${row["undone"]} ${row["rejoined"]} ${row["charges"]} ${row["latest"]}`;
+  }
+
   /** Every recorded workspace removal, in the order in which it happened. */
   removals(): WorkspaceRemoval[] {
     return this.#all("SELECT change, workspace, at, label_number AS labelNumber, settled_to AS settledTo, undone_at AS undoneAt, rejoined_at AS rejoinedAt FROM workspace_removal ORDER BY at, rowid") as unknown as WorkspaceRemoval[];

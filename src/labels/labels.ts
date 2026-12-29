@@ -172,7 +172,6 @@ export function ancestorsFrom(workspace: string, thread: string, place: (workspa
 /** A thread, or what a workspace used outside of any, with everything that happened to it. */
 interface Known {
   readonly id: string;
-  readonly workspace: string;
   readonly said: Readonly<Record<LabelPart, Numbered<"said">[]>>;
   readonly placed: { readonly number: number; readonly parent: Known | null; readonly sources: Sources }[];
   readonly moved: number[];
@@ -194,8 +193,7 @@ export class History {
 
   constructor(events: readonly (KnownEvent & { readonly at: Seconds })[]) {
     for (const [number, event] of events.entries()) {
-      const time = Math.max(event.at, this.#times.at(-1) ?? 0);
-      this.#times.push(time);
+      this.#times.push(Math.max(event.at, this.#times.at(-1) ?? 0));
       if (event.kind === "covered") this.#source(event.source).push({ ...event, number });
       else {
         const { workspace } = event;
@@ -215,7 +213,7 @@ export class History {
     return sources.map((source) => [source.kind, this.#source(sourceKey(source))]);
   }
   #thread(workspace: string, thread: string): Known {
-    return this.#threads.getOrInsertComputed(at(workspace, thread), () => ({ id: thread, workspace, said: { owner: [], "work-type": [], operator: [] }, placed: [], moved: [], sources: this.#sourcesOf(workspace) }));
+    return this.#threads.getOrInsertComputed(at(workspace, thread), () => ({ id: thread, said: { owner: [], "work-type": [], operator: [] }, placed: [], moved: [], sources: this.#sourcesOf(workspace) }));
   }
   #worker = ({ workspace, thread }: Worker): Known => this.#thread(workspace ?? "", thread ?? OUTSIDE);
 
@@ -242,10 +240,7 @@ export class History {
   /** What work in an interval was for. */
   at(worker: Worker, interval: Seconds): Purpose {
     // What it was for changes only where something happened, so each stretch between two of these is worked out once.
-    const { from, purposes } = this.#stretches.getOrInsertComputed(at(worker.workspace ?? "", worker.thread ?? OUTSIDE), () => ({
-      from: [-Infinity, ...this.#intervalsOf(eventsOf(this.#worker(worker)))],
-      purposes: [],
-    }));
+    const { from, purposes } = this.#stretches.getOrInsertComputed(at(worker.workspace ?? "", worker.thread ?? OUTSIDE), () => ({ from: [-Infinity, ...this.#intervalsOf(eventsOf(this.#worker(worker)))], purposes: [] }));
     const stretch = countBy(from, (start) => start <= interval) - 1;
     return (purposes[stretch] ??= this.#purposeAt(this.#worker(worker), from[stretch]!));
   }
@@ -291,8 +286,8 @@ export class History {
     );
 }
 
-/** Where a thread was. It was always where it was first seen, unless that happened after its workspace was removed. */
-const placeAt = ({ placed }: Known, { known, all }: AsOf): Known["placed"][number] | undefined => placed.findLast(({ number }) => number < known) ?? (placed[0] !== undefined && placed[0].number < all ? placed[0] : undefined);
+/** Where a thread was. It was always where it was first seen. */
+const placeAt = ({ placed }: Known, { known }: AsOf): Known["placed"][number] | undefined => placed.findLast(({ number }) => number < known) ?? placed[0];
 /** T3 Code's record of who started whom has no end in a loop. */
 function parentAt(thread: Known, asOf: AsOf, below: readonly Known[]): Known | null {
   const parent = placeAt(thread, asOf)?.parent ?? null;

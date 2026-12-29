@@ -161,8 +161,14 @@ export function withoutWorkspace({ division, covers }: Budgeting, workspace: str
 }
 
 /** Whether everything fits, every source is covered by a budget that is there, and every workspace or project source belongs to a joined workspace when checked. */
-export const isSound = ({ division, covers }: Budgeting, isJoined?: (workspace: string) => boolean): boolean =>
-  isWhole(division) && [...covers.entries()].every(([key, budget]) => division.budgets.has(budget) && (isJoined === undefined || sourceOf(key).kind === "thread-group" || isJoined((sourceOf(key) as { readonly workspace: string }).workspace)));
+export function isSound({ division, covers }: Budgeting, isJoined?: (workspace: string) => boolean): boolean {
+  return isWhole(division) && [...covers.entries()].every(([key, budget]) => {
+    if (!division.budgets.has(budget)) return false;
+    if (isJoined === undefined) return true;
+    const source = sourceOf(key);
+    return source.kind === "thread-group" || isJoined(source.workspace);
+  });
+}
 
 // What is set, as the store keeps it: each thing that can be changed and undone by itself under a name of its own.
 
