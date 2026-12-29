@@ -848,4 +848,100 @@ suite("workspace removal accounting, session expiry, and undo refusals", () => {
     await broam.broam.look();
     assert.equal(broam.sessionsOf(broam.box.id), 0);
   }));
+
+  test("undoing a thread-group cover after workspace removal leaves the removed workspace's earlier charges in that budget, open and settled", serving(async (broam) => {
+    broam.read(0, MONDAY);
+    await broam.broam.look();
+    broam.box.setThread({ id: "grouped", project: "shop", group: { id: "g-checkout", name: "Checkout" }, ranAt: broam.clock.now, conversations: [{ driver: "claudeAgent", id: "grouped" }] });
+    await broam.broam.look();
+
+    const addGroupId = randomUUID();
+    await broam.change("budget.add", { budget: { name: "Storefront", product: null, share: 40, covers: [{ kind: "thread-group", "thread-group": "g-checkout" }] } satisfies NewBudget }, addGroupId);
+    const slot = MONDAY + DAY;
+    broam.xolotl.log.push({ at: slot - INTERVAL + MINUTE, client: "agents/build-box", session: sessionDigest("claude-code", "grouped"), price: 60 });
+    broam.xolotl.log.push({ at: slot + MINUTE, client: "agents/build-box", session: sessionDigest("claude-code", "grouped"), price: 40 });
+    broam.read(6, slot - MINUTE);
+    broam.clock.now = slot + 2 * MINUTE;
+    await broam.broam.look();
+    near(used((await broam.person("overview", {})).division)["storefront"], 6);
+
+    // Edit Storefront to add the thread-group cover cleanly inside the undo window, then remove the workspace, then undo the group-cover edit!
+    const clearId = randomUUID();
+    await broam.change("budget.edit", { budget: "storefront", name: "Storefront", covers: [] }, clearId);
+    const groupEditId = randomUUID();
+    await broam.change("budget.edit", { budget: "storefront", name: "Storefront", covers: [{ kind: "thread-group", "thread-group": "g-checkout" }] }, groupEditId);
+    near(used((await broam.person("overview", {})).division)["storefront"], 6);
+
+    // Remove the workspace mid-interval, then immediately undo the thread-group cover BEFORE the removal interval closes!
+    const removeId = randomUUID();
+    await broam.change("workspace.remove", { workspace: broam.box.id }, removeId);
+    await broam.change("change.undo", { undo: groupEditId });
+    near(used((await broam.person("overview", {})).division)["storefront"], 6);
+
+    // Close the removal interval: both the earlier interval (6%) and the removal interval (4%) stay in Storefront!
+    broam.read(10, slot + INTERVAL - 1);
+    broam.clock.now = slot + INTERVAL;
+    await broam.broam.look();
+    near(used((await broam.person("overview", {})).division)["storefront"], 10);
+
+    // Settle the week: 10% stays in Storefront!
+    broam.clock.now = MONDAY + WEEK + 2 * INTERVAL;
+    broam.read(0, MONDAY + WEEK + MINUTE);
+    await broam.broam.look();
+    const [settled] = broam.settled();
+    const byOwner = new Map<string | null, number>();
+    for (const charge of settled!.charges) byOwner.set(charge.owner, (byOwner.get(charge.owner) ?? 0) + charge.percent);
+    near(byOwner.get("storefront"), 10);
+  }));
+
+  test("registering a formerly unregistered key on another workspace after removal leaves the removed workspace's earlier charges in its original budget", serving(async (broam) => {
+    broam.xolotl.keys.set("xol_shared", "agents/shared");
+    broam.read(0, MONDAY);
+    await broam.broam.look();
+    await broam.thread("one");
+    await broam.change("budget.add", { budget: { name: "Storefront", product: null, share: 40, covers: [{ kind: "project", workspace: broam.box.id, project: "shop" }] } satisfies NewBudget });
+    await broam.automation("POST", "/v1/turns", { "coding-agent": "claude-code", conversation: "one", thread: "one", "waits-for": 2000 });
+    await broam.broam.look();
+
+    const slot = MONDAY + DAY;
+    broam.xolotl.log.push({ at: slot - INTERVAL + MINUTE, client: "agents/shared", session: sessionDigest("claude-code", "one"), price: 60 });
+    broam.xolotl.log.push({ at: slot + MINUTE, client: "agents/shared", session: sessionDigest("claude-code", "one"), price: 40 });
+    broam.read(6, slot - MINUTE);
+    broam.clock.now = slot + 2 * MINUTE;
+    await broam.broam.look();
+    near(used((await broam.person("overview", {})).division)["storefront"], 6);
+
+    // Remove the workspace mid-interval, then close the removal interval.
+    await broam.change("workspace.remove", { workspace: broam.box.id });
+    broam.read(10, slot + INTERVAL - 1);
+    broam.clock.now = slot + INTERVAL;
+    await broam.broam.look();
+    near(used((await broam.person("overview", {})).division)["storefront"], 10);
+
+    // Another server now joins with `agents/shared` and gets its own budget `Billing`, and uses `agents/shared` in the next interval.
+    const other = await new T3CodeStandIn("other-box").start();
+    try {
+      await broam.join(other, "xol_shared");
+      await broam.change("budget.add", { budget: { name: "Billing", product: null, share: 30, covers: [{ kind: "workspace", workspace: other.id }] } satisfies NewBudget });
+      broam.xolotl.log.push({ at: slot + INTERVAL + MINUTE, client: "agents/shared", session: sessionDigest("claude-code", "one"), price: 50 });
+      broam.read(15, slot + 2 * INTERVAL - 1);
+      broam.clock.now = slot + 2 * INTERVAL;
+      await broam.broam.look();
+      const open = used((await broam.person("overview", {})).division);
+      near(open["storefront"], 10);
+      near(open["billing"], 5);
+
+      // Settle the week: 10% stays in Storefront and 5% stays in Billing!
+      broam.clock.now = MONDAY + WEEK + 2 * INTERVAL;
+      broam.read(0, MONDAY + WEEK + MINUTE);
+      await broam.broam.look();
+      const [settled] = broam.settled();
+      const byOwner = new Map<string | null, number>();
+      for (const charge of settled!.charges) byOwner.set(charge.owner, (byOwner.get(charge.owner) ?? 0) + charge.percent);
+      near(byOwner.get("storefront"), 10);
+      near(byOwner.get("billing"), 5);
+    } finally {
+      await other.stop();
+    }
+  }));
 });

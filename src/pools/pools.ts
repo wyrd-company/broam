@@ -165,7 +165,8 @@ export class Pools {
           // An interval from before the first start does not say which accounts there are since.
           if (end > this.#store.state("started-at")!) for (const provider of PROVIDERS) this.#settleAccount(provider, namesOf(one.accounts, provider), end);
           const before = this.#store.accountOf("antigravity");
-          this.#settleAccount("antigravity", this.#store.accountsNamed("antigravity", end), end, false);
+          // An interval from before the measured account began does not say whether it is still named since.
+          if (before === null || end > before.since) this.#settleAccount("antigravity", this.#store.accountsNamed("antigravity", end), end, false);
           const after = this.#store.accountOf("antigravity");
           if (after !== null && after.id !== before?.id) this.#keepReported("antigravity", before === null ? 0 : this.#store.accountEndedAt("antigravity", before.id, end), end);
           this.#store.deleteReportedReadingsBefore("antigravity", end);
@@ -195,7 +196,7 @@ export class Pools {
 
   /** Whether the account that is measured was there at the first start already. */
   #wasThere(provider: KnownProvider): boolean {
-    return (this.#store.accountOf(provider)?.since ?? Infinity) <= (this.#store.state("started-at") ?? 0);
+    return (PROVIDERS as readonly string[]).includes(provider) && (this.#store.accountOf(provider)?.since ?? Infinity) <= (this.#store.state("started-at") ?? 0);
   }
 
   /** A pool's beginning became known after the first start. All of it is kept at once, so that no pass sees a part. */
@@ -233,12 +234,21 @@ export class Pools {
     for (const one of this.#store.reportedReadings(provider, account.id, since, until)) this.#store.recordReadings([one], true, one.known);
   }
 
-  /** Takes what a T3 Code server says of Antigravity's limits. Account changes and kept readings take effect in interval order. */
+  /** Takes what a T3 Code server says of Antigravity's limits. The first account begins at once; subsequent handovers and kept readings take effect in interval order. */
   takeLimits(workspace: string, { accounts, limits }: AccountsThere): void {
     this.#store.transaction(() => {
       if (!this.#store.isJoined(workspace)) return;
-      this.#store.setAccountsOf(workspace, "antigravity", accounts, this.#now());
-      this.#store.recordReportedReadings(limits, this.#now());
+      const now = this.#now();
+      this.#store.setAccountsOf(workspace, "antigravity", accounts, now);
+      this.#store.recordReportedReadings(limits, now);
+      if (this.#store.accountOf("antigravity") === null && this.#store.state("antigravity-started") === null) {
+        const [first] = this.#store.accountsNamed("antigravity");
+        if (first !== undefined) {
+          this.#store.beginAccount("antigravity", first, now);
+          this.#store.setState("antigravity-started", now);
+        }
+      }
+      this.#store.recordReadings(limits.filter((one) => this.#isMeasured(one)), false, now);
     });
   }
 

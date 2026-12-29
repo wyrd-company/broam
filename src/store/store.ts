@@ -865,7 +865,7 @@ export class Store {
 
   // How far Xolotl's intervals were read, and since when it has been silent.
 
-  state(name: "started-at" | "intervals-from" | "intervals-to" | "xolotl-silent-since" | "filled-in"): Seconds | null {
+  state(name: "started-at" | "antigravity-started" | "intervals-from" | "intervals-to" | "xolotl-silent-since" | "filled-in"): Seconds | null {
     return (this.#get("SELECT value FROM state WHERE name = ?", name)?.["value"] as number | undefined) ?? null;
   }
 
