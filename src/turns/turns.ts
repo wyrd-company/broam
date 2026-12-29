@@ -12,7 +12,7 @@ import { providerOf, sessionDigest } from "../sources/sessions.ts";
 import type { T3Code } from "../sources/t3code.ts";
 import type { HoldStatus, Xolotl } from "../sources/xolotl.ts";
 import type { KnownThread, Store, StoredMove, StoredNeed, StoredRun, Thread } from "../store/store.ts";
-import type { TurnStore } from "../store/turn-store.ts";
+import { recordRunsFromRead, recordRunsFromSeen, type TurnStore } from "../store/turn-store.ts";
 import { Asking, type InstanceSeen } from "./asking.ts";
 import { Claims } from "./claims.ts";
 import { GoingOn, autoMoveHeldRunOf, continuationOf, idsAfter, idsOfOverride, isMoveMessageOf, type AutoMovePlan, type AutoTargetPick, type RoomCheck, type Waiting } from "./going-on.ts";
@@ -302,7 +302,7 @@ export class Turns {
     if (found === null) return BEGIN;
     const { thread, present: run, last } = found;
     this.#meet(found, session);
-    if (run !== null) store.recordRunBegan(workspace, thread.id, run.id, now());
+    store.transaction(() => recordRunsFromRead(store, workspace, found, now(), run?.id ?? null));
     // Record that an automatic move's run was seen off the hook's path so a slow or failed write never delays admission.
     const movedFrom = run === null ? null : autoMoveHeldRunOf(run.message);
     if (movedFrom !== null && this.#parts.markMoveRan !== undefined) {
@@ -850,7 +850,6 @@ export class Turns {
       this.#endQuestion(workspace, id);
       this.#continued.delete(keyOf(workspace, id));
       this.#checkedOwed.delete(keyOf(workspace, id));
-      this.#parts.store.endOtherRunsOfThread(workspace, id, null, at);
       const before = this.#seen.get(keyOf(workspace, id));
       if (before === undefined) return;
       this.#seen.set(keyOf(workspace, id), { ...before, isGone: true });
@@ -859,7 +858,6 @@ export class Turns {
     };
     if (isWhole) {
       const there = new Set(seen.map(({ id }) => id));
-      this.#parts.store.endMissingThreadRuns(workspace, there, at);
       for (const { workspace: of, id } of this.#seen.values()) if (of === workspace && !there.has(id)) leave(id);
       for (const wait of this.#parts.store.waits()) if (wait.workspace === workspace && !there.has(wait.thread)) leave(wait.thread);
       for (const q of this.#parts.store.questions()) if (q.workspace === workspace && !there.has(q.thread)) leave(q.thread);
@@ -868,22 +866,13 @@ export class Turns {
     const changed = isWhole ? seen : seen.filter((one) => JSON.stringify(this.#seen.get(keyOf(workspace, one.id))) !== JSON.stringify(one));
     for (const one of changed) {
       const key = keyOf(workspace, one.id);
-      const before = this.#seen.get(key);
       if (one.isGone) {
         this.#retireMove(workspace, one.id);
         this.#endQuestion(workspace, one.id);
         this.#continued.delete(keyOf(workspace, one.id));
         this.#checkedOwed.delete(keyOf(workspace, one.id));
-        this.#parts.store.endOtherRunsOfThread(workspace, one.id, null, at);
-      } else if (one.active !== null) {
-        this.#parts.store.endOtherRunsOfThread(workspace, one.id, one.active, at);
-        this.#parts.store.recordRunBegan(workspace, one.id, one.active, at);
-      } else {
-        this.#parts.store.endOtherRunsOfThread(workspace, one.id, null, at);
-        if (!isWhole && one.latest?.isOver && before?.latest?.id !== one.latest.id) {
-          this.#parts.store.recordRunEnded(workspace, one.id, one.latest.id, at, true);
-        }
       }
+      recordRunsFromSeen(this.#parts.store, workspace, one, isWhole, at);
       const run = one.active ?? one.latest?.id;
       if (run !== undefined && this.#saw.get(key)?.run !== run) this.#saw.set(key, { run, at: Date.now() });
       this.#seen.set(key, one);

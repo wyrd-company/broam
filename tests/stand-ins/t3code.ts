@@ -22,6 +22,7 @@ export interface StandInThread {
   /** Its runs, in the order in which they were asked for. With them, `ranAt` and `isRunning` say nothing. */
   readonly runs?: readonly StandInRun[];
   readonly isArchived?: boolean;
+  readonly isDeleted?: boolean;
 }
 
 /** A run as T3 Code keeps it. Its times are in Unix milliseconds. */
@@ -213,6 +214,12 @@ export class T3CodeStandIn {
     this.#tell("orchestration.subscribeShell", { kind: "thread.updated", sequence: ++this.#sequence, location: "active", thread: this.#shell(thread) });
   }
 
+  /** Removes a thread from the server completely and tells who follows. */
+  deleteThread(id: string): void {
+    this.threads.delete(id);
+    this.#tell("orchestration.subscribeShell", { kind: "thread.removed", sequence: ++this.#sequence, location: "active", threadId: id });
+  }
+
   setLimits(limits: StandInLimits): void {
     this.limits = limits;
     this.#tell("subscribeServerConfig", this.#providerStatuses());
@@ -343,7 +350,7 @@ export class T3CodeStandIn {
     return { id, title: this.projects.get(id), workspaceRoot: `/srv/${id}`, defaultModelSelection: null, scripts: [], createdAt: iso(0), updatedAt: iso(0) };
   }
 
-  #shell({ id, project = "project-1", title = id, parent, group, ranAt, isRunning = false, model = CLAUDE, runs, isArchived = false }: StandInThread): Record<string, unknown> {
+  #shell({ id, project = "project-1", title = id, parent, group, ranAt, isRunning = false, model = CLAUDE, runs, isArchived = false, isDeleted = false }: StandInThread): Record<string, unknown> {
     return {
       createdBy: "user", creationSource: "web", id, projectId: project, title, group: group ?? null,
       providerInstanceId: model.instance, modelSelection: { instanceId: model.instance, model: model.model },
@@ -353,7 +360,7 @@ export class T3CodeStandIn {
       latestRunId: ranAt === undefined ? null : `run-${id}-${ranAt}`, latestRunRequestedAt: ranAt === undefined ? null : iso(ranAt),
       activeRunId: isRunning ? `run-${id}-${ranAt}` : null, status: ranAt === undefined ? "idle" : isRunning ? "running" : "completed",
       pendingRuntimeRequest: null, latestVisibleMessage: null, latestUserMessageAt: null, hasActionableProposedPlan: false,
-      itemCount: 0, visibleItemCount: 0, createdAt: iso(0), updatedAt: iso(ranAt ?? 0), archivedAt: isArchived ? iso(0) : null, settledOverride: null, settledAt: null, deletedAt: null,
+      itemCount: 0, visibleItemCount: 0, createdAt: iso(0), updatedAt: iso(ranAt ?? 0), archivedAt: isArchived ? iso(0) : null, settledOverride: null, settledAt: null, deletedAt: isDeleted ? iso(0) : null,
       ...(runs === undefined ? {} : this.#latest(runs)),
     };
   }

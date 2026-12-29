@@ -48,6 +48,8 @@ export interface ThreadSeen extends Omit<Thread, "latestRun" | "latestRunAt"> {
   readonly isQueueWaiting: boolean;
   /** Whether it was archived or deleted. */
   readonly isGone: boolean;
+  /** Whether T3 Code deleted the thread (as distinct from archiving it). */
+  readonly isDeleted?: boolean;
 }
 
 /** A run as the whole thread has it. */
@@ -94,6 +96,8 @@ export interface ThreadRead {
   /** The conversations that its coding agents have or had, and whether the thread's own runs use them or a subagent. */
   readonly conversations: readonly { readonly id: string; readonly isOwn: boolean }[];
   readonly isGone: boolean;
+  /** Whether T3 Code deleted the thread (as distinct from archiving it). */
+  readonly isDeleted?: boolean;
 }
 
 /** What Broam sends to go on with a thread. T3 Code runs a command ID once, so sending it again is harmless. */

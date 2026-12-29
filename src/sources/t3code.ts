@@ -110,6 +110,7 @@ const seenOf = (workspace: string, shell: Shell["threads"][number]): ThreadSeen 
   // What blocks a handoff to another server is a run in progress or a message in the queue, also one that is held.
   isQueueWaiting: shell.handoffBlocked === true,
   isGone: shell.archivedAt !== null || shell.deletedAt !== null,
+  isDeleted: shell.deletedAt !== null,
 });
 
 /** The run that T3 Code would continue: the one that ended last. One that was taken out of the queue never ran. */
@@ -171,6 +172,7 @@ function readOf(workspace: string, projection: Projection): ThreadRead {
     isQueueHeld: runs.some(({ status, queueHeld }) => status === "queued" && queueHeld === true),
     conversations: providerThreads.flatMap(({ id, nativeThreadRef }) => (nativeThreadRef?.nativeId ? [{ id: nativeThreadRef.nativeId, isOwn: own.has(id) }] : [])),
     isGone: thread.archivedAt !== null || thread.deletedAt !== null,
+    isDeleted: thread.deletedAt !== null,
   };
 }
 
@@ -272,7 +274,7 @@ export class T3Code {
       if (item.kind === "snapshot" && item.resolvedRepositoryIdentityRoots === undefined) {
         report({ projects: item.snapshot.projects.map(project), ...both(item.snapshot.threads), isWhole: true });
       } else if (item.kind === "thread.updated") report(both([item.thread]));
-      else if (item.kind === "thread.removed" && item.location === "active") report({ gone: [item.threadId] });
+      else if (item.kind === "thread.removed") report({ gone: [item.threadId] });
       else if (item.kind === "project.updated") report({ projects: [project(item.project)] });
     }
   }
