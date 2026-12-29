@@ -468,7 +468,7 @@ suite("overrides, as people and coding agents meet them", () => {
     await until(async () => (await broam.broam.look(), (await broam.person("overview", {})).workspaces[0]!["without-thread"].length === 0));
     await broam.change("budget.add", { budget: { name: "Storefront", product: null, share: 10, covers: [{ kind: "project", workspace: broam.box.id, project: "shop" }] } satisfies NewBudget });
 
-    const granted = await broam.change("override.grant", { thread: { workspace: broam.box.id, thread: "t1" }, "provider-instance": "claudeAgent", model: "claude-fable-5-2", amount: 5 });
+    const granted = await broam.change("override.grant", { thread: { workspace: broam.box.id, thread: "t1" }, "provider-instance": "claudeAgent", model: "claude-fable-5-2", amount: 10 });
     assert.equal(granted.override.pools.length, 2);
 
     // Spend on both pools in the next interval under the override.
@@ -625,5 +625,55 @@ suite("overrides, as people and coding agents meet them", () => {
       assert.deepEqual(await askHook(conv), { action: "begin" });
       assert.equal(broam.xolotl.holds.held.includes(sessionDigest("claude-code", conv)), false, `hook places no hold at ${age}s`);
     }
+  }));
+
+  test("an early reset on one pool moves later intervals to the next week and ends the override there while keeping it open on the other pool", serving(async (broam) => {
+    await broam.thread("t1", { model: { instance: "claudeAgent", model: "claude-fable-5-2" } });
+    const scheduledReset = MONDAY + WEEK;
+    const readBoth = (mainUsed: number, fableUsed: number, at: number, mainReset = scheduledReset): void => {
+      broam.xolotl.reads.push({ at, provider: "claude", windows: [{ name: "7d", used: mainUsed, resetsAt: mainReset, length: WEEK }, { name: "7d-fable", used: fableUsed, resetsAt: scheduledReset, length: WEEK }] });
+    };
+    // Initial interval so both pools are read and t1's conversation is linked.
+    broam.xolotl.log.push({ at: MONDAY + 60, client: "agents/build-box", session: sessionDigest("claude-code", "t1"), model: "claude-fable-5-2", price: 100 });
+    readBoth(20, 20, MONDAY + INTERVAL - MINUTE);
+    broam.clock.now = MONDAY + INTERVAL;
+    await until(async () => (await broam.broam.look(), (await broam.person("overview", {})).workspaces[0]!["without-thread"].length === 0));
+    await broam.change("budget.add", { budget: { name: "Storefront", product: null, share: 10, covers: [{ kind: "project", workspace: broam.box.id, project: "shop" }] } satisfies NewBudget });
+    await broam.change("lending.save", { budget: "unassigned", lends: false });
+
+    const granted = await broam.change("override.grant", { thread: { workspace: broam.box.id, thread: "t1" }, "provider-instance": "claudeAgent", model: "claude-fable-5-2", amount: 20 });
+    // Interval 1 under the override: both pools read and count it.
+    broam.xolotl.log.push({ at: MONDAY + INTERVAL + 60, client: "agents/build-box", session: sessionDigest("claude-code", "t1"), model: "claude-fable-5-2", price: 10 });
+    readBoth(22, 22, MONDAY + 2 * INTERVAL - MINUTE);
+    broam.clock.now = MONDAY + 2 * INTERVAL;
+    await broam.broam.look();
+
+    // Interval 2: claude/7d is silent (no reading), so Broam carries forward and counts interval 2 under the override in the old week.
+    broam.xolotl.log.push({ at: MONDAY + 2 * INTERVAL + 60, client: "agents/build-box", session: sessionDigest("claude-code", "t1"), model: "claude-fable-5-2", price: 20 });
+    broam.xolotl.reads.push({ at: MONDAY + 3 * INTERVAL - MINUTE, provider: "claude", windows: [{ name: "7d-fable", used: 26, resetsAt: scheduledReset, length: WEEK }] });
+    broam.clock.now = MONDAY + 3 * INTERVAL;
+    await broam.broam.look();
+    const usedBeforeMove = (await broam.person("overview", {})).overrides.find(({ id }) => id === granted.override.id)!.pools.find(({ pool }) => pool.id === "claude/7d")!.used;
+
+    // Interval 3: a reading reveals claude/7d reset early at MONDAY + 2*INTERVAL, moving interval 2 into the new week, and Storefront spends >10% in the new week of claude/7d.
+    const earlyReset = MONDAY + 2 * INTERVAL;
+    broam.xolotl.log.push({ at: MONDAY + 3 * INTERVAL + 60, client: "agents/build-box", session: sessionDigest("claude-code", "t1"), model: "claude-fable-5-2", price: 20 });
+    readBoth(4, 28, MONDAY + 4 * INTERVAL - MINUTE, earlyReset + WEEK);
+    broam.clock.now = MONDAY + 4 * INTERVAL;
+    await broam.broam.look();
+    broam.xolotl.log.push({ at: MONDAY + 4 * INTERVAL + 60, client: "agents/build-box", session: sessionDigest("claude-code", "t1"), model: "claude-fable-5-2", price: 60 });
+    readBoth(16, 34, MONDAY + 5 * INTERVAL - MINUTE, earlyReset + WEEK);
+    broam.clock.now = MONDAY + 5 * INTERVAL;
+    await broam.broam.look();
+
+    // Interval 2 moved out of claude/7d's old week so the override's used on claude/7d decreased, and the override is ended on claude/7d (blocks as before) while still covering claude/7d-fable.
+    const ov = (await broam.person("overview", {})).overrides.find(({ id }) => id === granted.override.id)!;
+    assert.equal(ov.state, "open", "override remains open on claude/7d-fable");
+    const usedAfterMove = ov.pools.find(({ pool }) => pool.id === "claude/7d")!.used;
+    assert.ok(usedAfterMove < usedBeforeMove, `expected claude/7d used to drop after interval moved to next week (${usedAfterMove} < ${usedBeforeMove})`);
+    const checkMainOnly = await broam.person("turn.check", { thread: { workspace: broam.box.id, thread: "t1" }, project: "shop", "provider-instance": "claudeAgent", model: "claude-opus-5-6" });
+    assert.deepEqual(checkMainOnly.blocked?.reasons.map(({ kind, pool }) => [kind, pool]), [["budget", "claude/7d"]], "ended override on claude/7d gives nothing and blocks as before");
+    const checkBoth = await broam.person("turn.check", { thread: { workspace: broam.box.id, thread: "t1" }, project: "shop", "provider-instance": "claudeAgent", model: "claude-fable-5-2" });
+    assert.deepEqual(checkBoth.blocked?.reasons.map(({ kind, pool }) => [kind, pool]), [["budget", "claude/7d"]], "claude/7d-fable stays covered by the override while claude/7d blocks");
   }));
 });
