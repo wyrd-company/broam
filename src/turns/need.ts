@@ -311,14 +311,18 @@ export function needsIn(
   const to = interval + INTERVAL;
   const fromMs = interval * 1000;
   const toMs = to * 1000;
-  const active = needs.filter((one) => {
+  const runsById = new Map(runs.map((one) => [`${one.workspace}\n${one.run}`, one]));
+  const askSpanMs = (one: StoredNeed): number => {
+    const known = one.askRun === null ? undefined : runsById.get(`${one.workspace}\n${one.askRun}`);
+    if (known !== undefined) return overlapMs(known.began, known.ended ?? toMs, fromMs, toMs);
     const began = one.askBeganAt ?? one.answeredAt;
-    if (began === null) return false;
-    const ended = one.answeredAt ?? began;
-    if (began >= to || ended < interval) return false;
+    if (began === null) return 0;
+    return overlapMs(began * 1000, (one.answeredAt ?? began) * 1000, fromMs, toMs);
+  };
+  const active = needs.filter((one) => {
+    if (askSpanMs(one) <= 0) return false;
     const removed = removalOf(one, removals, to);
-    if (removed !== null && !(interval < removed.at && removed.at > one.at)) return false;
-    return true;
+    return removed === null || (interval < removed.at && removed.at > one.at);
   });
   if (active.length === 0) return [];
   const byThread = Map.groupBy(active, ({ workspace, thread }) => `${workspace}\n${thread}`);
@@ -334,27 +338,13 @@ export function needsIn(
     if (remaining <= NEARLY) continue;
 
     const askRunIds = new Set(own.flatMap(({ askRun }) => (askRun === null ? [] : [askRun])));
-    const threadRuns = (runsByThread.get(key) ?? []).filter(({ provider }) => provider === null || provider === own[0]!.provider);
-    let askMs = 0;
-    let otherMs = 0;
-    const countedAskRuns = new Set<string>();
-    for (const one of threadRuns) {
-      const span = overlapMs(one.began, one.ended ?? toMs, fromMs, toMs);
-      if (span <= 0) continue;
-      if (one.kind === "asked" || askRunIds.has(one.run)) {
-        askMs += span;
-        countedAskRuns.add(one.run);
-      } else {
-        otherMs += span;
-      }
-    }
-    for (const one of own) {
-      if (one.askRun !== null && countedAskRuns.has(one.askRun)) continue;
-      const beganMs = (one.askBeganAt ?? one.answeredAt ?? interval) * 1000;
-      const endedMs = (one.answeredAt ?? one.askBeganAt ?? interval) * 1000;
-      askMs += overlapMs(beganMs, endedMs, fromMs, toMs);
-    }
+    const askMs = own.reduce((sum, one) => sum + askSpanMs(one), 0);
     if (askMs <= 0) continue;
+    let otherMs = 0;
+    for (const one of runsByThread.get(key) ?? []) {
+      if ((one.provider !== null && one.provider !== own[0]!.provider) || one.kind === "asked" || askRunIds.has(one.run)) continue;
+      otherMs += overlapMs(one.began, one.ended ?? toMs, fromMs, toMs);
+    }
     const share = otherMs <= 0 ? 1 : askMs / (askMs + otherMs);
     const askShare = Math.min(remaining, charge.percent * share);
     if (askShare <= NEARLY) continue;

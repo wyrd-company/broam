@@ -18,7 +18,7 @@ import { canPressQuestion, heldRunForView, mayGrantHeldRun } from "../turns/ques
 import type { ContinuedThread, HeldThread } from "../turns/turns.ts";
 import type { Question } from "../turns/types.ts";
 import { divisionView, type Drawn } from "./division.ts";
-import { needOfThread, overrideView, presentOverrides, providerForInstance, questionOf, threadView, turnCheckView, waitRunOf } from "./overrides.ts";
+import { needOfThread, overrideView, presentOverrides, presentWaitRunOf, providerForInstance, questionOf, threadView, turnCheckView, waitRunOf } from "./overrides.ts";
 import { overview, typesOf, type Known } from "./overview.ts";
 import type { Actions } from "./server.ts";
 
@@ -43,6 +43,8 @@ export interface Front {
   readonly continued?: readonly ContinuedThread[];
   /** Authoritative per-thread question rows from `TurnStore`. */
   readonly questions?: readonly Question[];
+  /** Waits whose dispatch is currently on its way (`state === "sent"`). */
+  readonly sentWaits?: readonly { readonly workspace: string; readonly thread: string; readonly run: string }[];
   /** What loans depend on. */
   readonly going: Going;
 }
@@ -225,7 +227,7 @@ export function peopleActions({ store, budgets, labels, changes, standings, draw
         { workspace, thread, provider, model },
       );
       const isHeldActive = held !== undefined && (decision.reasons.length > 0 || decision.overrides.length > 0);
-      if (!mayGrantHeldRun(store.latestNeed(workspace, thread), questionOf(f, workspace, thread), waitRunOf(held), isHeldActive, expectedHeldRun, store.removals())) {
+      if (!mayGrantHeldRun(store.latestNeed(workspace, thread), questionOf(f, workspace, thread), presentWaitRunOf(f, workspace, thread, held), isHeldActive, expectedHeldRun, store.removals())) {
         throw new Refused("not-held", "The thread changed since you saw it.");
       }
     }

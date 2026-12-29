@@ -231,6 +231,10 @@ function movedView(stored: StoredMove | null, standing: Standing, now: Seconds, 
 
 export const waitRunOf = (held: HeldThread | undefined): string | null => (held === undefined ? null : held.after.state === "passed" ? (held.seen.latest?.id ?? held.after.run) : held.after.run);
 
+/** The run named by a thread's present wait, including a dispatched `sent` wait whose question is on its way. */
+export const presentWaitRunOf = (front: Front, workspace: string, thread: string, held: HeldThread | undefined): string | null =>
+  waitRunOf(held) ?? front.sentWaits?.find((one) => one.workspace === workspace && one.thread === thread)?.run ?? null;
+
 /** Looks up the thread's single authoritative `TurnStore` question row in `front`. */
 export const questionOf = (front: Front, workspace: string, thread: string): Question | null =>
   front.questions?.find((one) => one.workspace === workspace && one.thread === thread) ?? null;
@@ -407,7 +411,7 @@ export function threadView({ caller, store, labels, standing, covers, correction
   const heldRun = heldRunForView(
     store.latestNeed(workspace, thread),
     questionOf(front, workspace, thread),
-    waitRunOf(heldEntry),
+    presentWaitRunOf(front, workspace, thread, heldEntry),
     state === "held" || state === "answering",
     store.removals(),
   );

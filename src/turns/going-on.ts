@@ -10,7 +10,7 @@ import type { TurnStore } from "../store/turn-store.ts";
 import type { Claims } from "./claims.ts";
 import type { Holds } from "./holds.ts";
 import { AFTER_ASK_CARRY_ON, ASK_MESSAGE, idsOfNeed, OVERRIDE_AFTER_ASK_CARRY_ON } from "./need.ts";
-import { askedNumberOf, dueQuestionOf, gonePendingQuestion, goneQuestion, idsOfAsked, isQuestionOwed, owedQuestionOf } from "./question.ts";
+import { dueQuestionOf, gonePendingQuestion, goneQuestion, idsOfAsked, isQuestionOwed, owedQuestionOf } from "./question.ts";
 import type { Blockers } from "./turns.ts";
 import type { Milliseconds, Model, RunRead, ThreadRead, ThreadSeen, Wait } from "./types.ts";
 import { CARRY_ON, OVERRIDE_CARRY_ON, RESUME } from "./words.ts";
@@ -258,15 +258,13 @@ export class GoingOn {
         const isDone = await (
           action === "follow"
             ? this.#letFollow(after, seen.latest!.id)
-            : action === "after-ask"
-              ? this.#goOnAfterAsk(after)
-              : action === "move"
-                ? this.#dispatchMove(after, seen.latest!.id, next.move!)
-                : action === "need"
-                  ? this.#dispatchNeed(after, seen.latest!.id, next.need!)
-                  : action === "auto-plan"
-                    ? this.#autoPlan(after)
-                    : this.#goOn(after)
+            : action === "move"
+              ? this.#dispatchMove(after, seen.latest!.id, next.move!)
+              : action === "need"
+                ? this.#dispatchNeed(after, seen.latest!.id, next.need!)
+                : action === "auto-plan"
+                  ? this.#autoPlan(after)
+                  : this.#goOn(after, seen.latest!.id)
         ).catch((error: unknown) => (this.#parts.wrong(`The thread ${seen.title} does not go on yet: ${(error as Error).message}`), false));
         const key = `${workspace}\n${after.run}`;
         if (isDone) this.#stuck.delete(key);
@@ -298,7 +296,7 @@ export class GoingOn {
     return available.length === 0 ? null : available;
   }
 
-  #next(workspace: string, tried: ReadonlySet<string>): (Waiting & { readonly workKey: string; readonly action: "release" | "follow" | "after-ask" | "move" | "need" | "auto-plan"; readonly move?: StoredMove; readonly need?: StoredNeed }) | undefined {
+  #next(workspace: string, tried: ReadonlySet<string>): (Waiting & { readonly workKey: string; readonly action: "release" | "follow" | "move" | "need" | "auto-plan"; readonly move?: StoredMove; readonly need?: StoredNeed }) | undefined {
     const { store, shown } = this.#parts;
     const server = this.#parts.server(workspace);
     // A server that is gone costs its round nothing. Its threads have their turn once it is back.
@@ -351,7 +349,7 @@ export class GoingOn {
       if (after.state === "passed") {
         if (isOwed && latest.id !== after.run && isOpen()) {
           const workKey = `after-ask ${question.number} ${after.run}`;
-          if (!tried.has(workKey)) return { seen, after, workKey, action: "after-ask" };
+          if (!tried.has(workKey)) return { seen, after, workKey, action: "release" };
           continue;
         }
         const workKey = `passed ${latest.id}`;
@@ -453,13 +451,23 @@ export class GoingOn {
     return AbortSignal.any([this.#parts.stop, AbortSignal.timeout(AT_ONCE)]);
   }
 
-  /** Goes on with a thread, and says whether that worked or its budget is what stops it. */
-  async #goOn(after: Wait): Promise<boolean> {
+  /** Returns the owed question number for `(workspace, thread)` against `found`, or `null` when none or superseded. */
+  #owedIn(workspace: string, thread: string, found: ThreadRead, retire = false): number | null {
+    const row = this.#parts.store.question?.(workspace, thread) ?? null;
+    if (row?.state !== "owed") return null;
+    const owed = owedQuestionOf(row, found);
+    if (owed !== null) return owed.number;
+    if (retire) this.#parts.store.saveQuestion?.(goneQuestion(row));
+    return null;
+  }
+
+  /** Goes on with a thread (for a waiting run or a passed wait with owed post-ask work), and says whether that worked or its budget is what stops it. */
+  async #goOn(after: Wait, targetRun = after.run): Promise<boolean> {
     const { store, holds, claims } = this.#parts;
-    const { workspace, thread, run } = after;
+    const { workspace, thread } = after;
     const server = this.#parts.server(workspace);
     if (server === undefined) return false;
-    const first = await this.#look(after, run, server);
+    const first = await this.#look(after, targetRun, server);
     if (first === null || first.isBlocked) return first !== null;
     const { found, last } = first;
     const agent = server.agentOf(found.model.instance);
@@ -468,40 +476,48 @@ export class GoingOn {
     if (isSame && !(await holds.end(sessionDigest(agent, last.conversation!)))) return false;
     if (!isSame && agent !== null && !(await holds.endFor(workspace, thread, agent))) return false;
 
-    /** Reads the thread's `owed` question from `TurnStore`, retiring it synchronously if `found` shows it was satisfied. */
-    const owedIn = (readFound: ThreadRead): number | null => {
-      const row = store.question?.(workspace, thread) ?? null;
-      if (row?.state !== "owed") return null;
-      const owed = owedQuestionOf(row, readFound);
-      if (owed === null) {
-        store.saveQuestion?.(goneQuestion(row));
-        return null;
+    const isAskedRun = store.question?.(workspace, thread)?.run === targetRun;
+    const isPassed = after.state === "passed";
+    const initialAsked = this.#owedIn(workspace, thread, found);
+    // On a `passed` wait (only kept for owed post-ask work), if a newer person message superseded the debt, send nothing and let `#letFollow` handle any held queue.
+    if (isPassed && initialAsked === null) {
+      if (!found.isQueueHeld) {
+        this.#owedIn(workspace, thread, found, true);
+        store.moveWait(after, null);
       }
-      return owed.number;
-    };
+      return true;
+    }
 
     // Use the single shared dispatch planner so ordinary release, override grant, and post-ask carry-on never diverge.
     const initialOverride = first.decision.overrides.length === 0 ? null : first.decision.overrides.reduce((best, one) => (one.number > best.number ? one : best));
     const initialPlan = planGoOn({
-      targetRun: run,
-      canResume: last.limit !== null && (last.canResume || !isSame),
-      askedNumber: owedIn(found),
+      targetRun,
+      canResume: !isAskedRun && !isPassed && last.limit !== null && (last.canResume || !isSame),
+      askedNumber: initialAsked,
       overridePressId: initialOverride?.changeId ?? null,
     });
     for (const step of initialPlan) {
       // T3 Code refuses a continuation when somebody has gone on with the thread, and a message comes after that run as well. So it looks again before each.
       const clearSince = Date.now();
-      const look = await this.#look(after, run, server, true);
+      const look = await this.#look(after, targetRun, server, true);
       if (look === null || look.isBlocked) return look !== null;
       const latest = look.decision.overrides.length === 0 ? null : look.decision.overrides.reduce((best, one) => (one.number > best.number ? one : best));
-      const askedNumber = owedIn(look.found);
+      const askedNumber = this.#owedIn(workspace, thread, look.found);
+      if (isPassed && askedNumber === null) {
+        claims.drop(after);
+        if (!look.found.isQueueHeld) {
+          this.#owedIn(workspace, thread, look.found, true);
+          store.moveWait(after, null);
+        }
+        return true;
+      }
       // An override or owed carry-on can have arrived between the first look and this one: switch to a message so its hook brings the amount.
       if (step.kind === "resume" && (latest !== null || askedNumber !== null)) {
         claims.drop(after);
         continue;
       }
       const chosen = planGoOn({
-        targetRun: run,
+        targetRun,
         canResume: step.kind === "resume",
         askedNumber,
         overridePressId: latest?.changeId ?? null,
@@ -509,7 +525,8 @@ export class GoingOn {
       if (isSame || latest !== null || askedNumber !== null || agent !== null) this.#parts.sends(after, clearSince, chosen.ids.message, agent);
       const { refused } = await server.goOn({ thread, ...chosen.ids, text: chosen.text, continues: chosen.continues }, this.#atOnce());
       if (refused === null) {
-        store.moveWait(after, { ...after, state: "sent" });
+        if (askedNumber === null) this.#owedIn(workspace, thread, look.found, true);
+        store.moveWait(after, { ...after, began: look.last.began, state: "sent" });
         return true;
       }
       claims.drop(after);
@@ -590,72 +607,6 @@ export class GoingOn {
     return false;
   }
 
-  /** Sends Broam's post-ask carry-on message when an ask turn ended and a pre-existing queued message ran ahead of it. */
-  async #goOnAfterAsk(after: Wait): Promise<boolean> {
-    const { store, holds, claims, blockers, isCurrent, shown } = this.#parts;
-    const { workspace, thread, run } = after;
-    const server = this.#parts.server(workspace);
-    if (server === undefined) return false;
-    let found: ThreadRead | null = null;
-    for (let left = LOOKS; left > 0 && server.isConnected; left--) {
-      const isYoung = this.#atOnce();
-      const read = await server.read(thread, isYoung).catch((error: unknown) => {
-        if (!isYoung.aborted) throw error;
-      });
-      if (read === undefined) continue;
-      found = read;
-      break;
-    }
-    const readFound = found;
-    if (readFound === null || readFound.isGone || readFound.present !== null) return false;
-    const seen = shown(workspace, thread);
-    if (!server.isConnected || seen === undefined || seen.active !== null || !isCurrent()) return false;
-    const agent = server.agentOf(readFound.model.instance);
-    const decision = blockers()(workspace, thread, agent, readFound.model.model);
-    if (decision.reasons.length > 0) return true;
-    const row = store.question?.(workspace, thread) ?? null;
-    const owed = owedQuestionOf(row, readFound);
-    if (owed === null) {
-      if (row?.state === "owed") store.saveQuestion?.(goneQuestion(row));
-      if (!readFound.isQueueHeld) store.moveWait(after, null);
-      return true;
-    }
-    const last = readFound.last;
-    const isSame = agent !== null && last?.conversation != null && agent === server.agentOf(last.instance);
-    if (isSame && !(await holds.end(sessionDigest(agent, last.conversation!)))) return false;
-    if (!isSame && agent !== null && !(await holds.endFor(workspace, thread, agent))) return false;
-
-    const clearSince = Date.now();
-    const fresh = await server.read(thread, this.#atOnce()).catch(() => null);
-    if (fresh === null || fresh.isGone || fresh.present !== null || !server.isConnected || !isCurrent()) return false;
-    const freshRow = store.question?.(workspace, thread) ?? null;
-    const freshOwed = owedQuestionOf(freshRow, fresh);
-    if (freshOwed === null) {
-      if (freshRow?.state === "owed") store.saveQuestion?.(goneQuestion(freshRow));
-      if (!fresh.isQueueHeld) store.moveWait(after, null);
-      return true;
-    }
-    const freshDecision = blockers()(workspace, thread, agent, fresh.model.model);
-    if (freshDecision.reasons.length > 0) return true;
-    const freshOverride = freshDecision.overrides.length === 0 ? null : freshDecision.overrides.reduce((best, one) => (one.number > best.number ? one : best));
-    const chosen = planGoOn({ targetRun: fresh.last?.id ?? run, canResume: false, askedNumber: freshOwed.number, overridePressId: freshOverride?.changeId ?? null })[0]!;
-    if (fresh.runs.some((one) => askedNumberOf(one.message) === freshOwed.number && (one.hasBegun || one.isOver))) {
-      store.saveQuestion?.(goneQuestion(freshOwed));
-      if (!fresh.isQueueHeld) store.moveWait(after, null);
-      return true;
-    }
-    claims.make({ workspace, thread, run: null, after: fresh.last?.id ?? run }, freshDecision);
-    this.#parts.sends(after, clearSince, chosen.ids.message, agent);
-    const { refused } = await server.goOn({ thread, ...chosen.ids, text: chosen.text, continues: chosen.continues }, this.#atOnce());
-    if (refused === null) {
-      store.moveWait(after, { ...after, began: fresh.last?.began ?? after.began, state: "sent" });
-      return true;
-    }
-    claims.drop(after);
-    this.#parts.log.bad("Turns", `T3 Code does not go on with the thread ${thread}: ${refused}`);
-    return false;
-  }
-
   /** Marks a move ended synchronously on the thread's wait in TurnStore, then asks the worker to write `ended_at`. */
   #endMove(after: Wait, number: number): void {
     const current = this.#parts.store.wait(after.workspace, after.thread);
@@ -680,21 +631,12 @@ export class GoingOn {
     }
     // End only any stale hold on the target coding agent; the old provider's conversation stays on hold.
     if (!(await holds.endFor(workspace, thread, first.targetAgent))) return false;
-    const owedIn = (readFound: ThreadRead): number | null => {
-      const row = store.question?.(workspace, thread) ?? null;
-      if (row?.state !== "owed") return null;
-      const owed = owedQuestionOf(row, readFound);
-      if (owed === null) {
-        store.saveQuestion?.(goneQuestion(row));
-        return null;
-      }
-      return owed.number;
-    };
+    const isAskedRun = store.question?.(workspace, thread)?.run === targetRun;
     const moveKind = move.kind === "person" ? ({ kind: "person", changeId: move.changeId! } as const) : ({ kind: "auto" } as const);
     const plan = planGoOn({
       targetRun,
-      canResume: after.state !== "passed" && first.last.limit !== null,
-      askedNumber: owedIn(first.found),
+      canResume: !isAskedRun && after.state !== "passed" && first.last.limit !== null,
+      askedNumber: this.#owedIn(workspace, thread, first.found),
       overridePressId: null,
       move: moveKind,
     });
@@ -706,7 +648,7 @@ export class GoingOn {
         this.#endMove(after, move.number);
         return true;
       }
-      const askedNumber = owedIn(look.found);
+      const askedNumber = this.#owedIn(workspace, thread, look.found);
       if (step.kind === "resume" && askedNumber !== null) {
         claims.drop(after);
         continue;
@@ -721,6 +663,7 @@ export class GoingOn {
       this.#parts.sends(after, clearSince, chosen.ids.message, look.targetAgent);
       const { refused } = await server.goOn({ thread, ...chosen.ids, text: chosen.text, continues: chosen.continues, model: target }, this.#atOnce());
       if (refused === null) {
+        if (askedNumber === null) this.#owedIn(workspace, thread, look.found, true);
         store.moveWait(after, { ...after, run: targetRun, began: look.last.began, state: "sent" });
         return true;
       }

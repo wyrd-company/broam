@@ -126,7 +126,7 @@ function readOf(workspace: string, projection: Projection): ThreadRead {
     const session = conversation?.providerSessionId == null ? providerSessions.findLast((one) => one.providerInstanceId === run.providerInstanceId) : providerSessions.find(({ id }) => id === conversation.providerSessionId);
     const items = turnItems.filter((item) => item.runId === run.id);
     const { failure } = (run.status !== "failed" ? undefined : items.findLast((item) => item.type === "error" && item.nodeId === run.rootNodeId)) as { readonly failure?: Failure } | undefined ?? {};
-    const isOver = !ACTIVE.includes(run.status);
+    const isOver = run.status !== "queued" && !ACTIVE.includes(run.status);
     const message = messages.find(({ id }) => id === run.userMessageId);
     const continues = run.manualContinuationOfRunId ?? run.usageLimitContinuationOfRunId ?? run.restartContinuationOfRunId ?? null;
     return {

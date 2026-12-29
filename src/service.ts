@@ -306,6 +306,7 @@ export class Service {
       running: this.#turns.running(),
       continued: this.#turns.continued(),
       questions: this.#turns.questions(),
+      sentWaits: this.#turns.sentWaits(),
       going: this.#turns.going(),
     };
   }

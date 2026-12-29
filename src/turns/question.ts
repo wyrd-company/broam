@@ -1,5 +1,5 @@
 import { time } from "../api/words.ts";
-import type { Blocker, Need, NeedStated, WorkType } from "../interface/http-api.generated.ts";
+import type { Blocker, CodingAgent, Need, NeedStated, WorkType } from "../interface/http-api.generated.ts";
 import type { Charge } from "../pools/measure.ts";
 import type { Pool } from "../pools/pools.ts";
 import type { StoredNeed, WorkspaceRemoval } from "../store/store.ts";
@@ -52,7 +52,11 @@ export function canPressQuestion(
 }
 
 /** Transitions a pending press into `asked` once its run is admitted at the hook. */
-export function askedQuestion(press: Pick<StoredNeed, "workspace" | "thread" | "number" | "heldRun" | "messageId">, run: Pick<Run, "id" | "began">): Question {
+export function askedQuestion(
+  press: Pick<StoredNeed, "workspace" | "thread" | "number" | "heldRun" | "messageId">,
+  run: Pick<Run, "id" | "began">,
+  bound: { readonly agent: CodingAgent; readonly session: string; readonly model: string | null; readonly boundFrom: Milliseconds },
+): Question {
   return {
     workspace: press.workspace,
     thread: press.thread,
@@ -61,6 +65,10 @@ export function askedQuestion(press: Pick<StoredNeed, "workspace" | "thread" | "
     message: press.messageId,
     run: run.id,
     began: run.began,
+    agent: bound.agent,
+    session: bound.session,
+    model: bound.model,
+    boundFrom: bound.boundFrom,
     state: "asked",
   };
 }
@@ -81,6 +89,10 @@ export function gonePendingQuestion(press: Pick<StoredNeed, "workspace" | "threa
     message: press.messageId,
     run: null,
     began: null,
+    agent: null,
+    session: null,
+    model: null,
+    boundFrom: null,
     state: "gone",
   };
 }
@@ -152,8 +164,8 @@ export function hookEndsOwed(row: Question | null, run: Pick<RunRead, "id" | "me
 
 /**
  * Whether `runs` from T3 Code already show that an `owed` question has been satisfied or superseded: either its
- * carry-on run has begun with evidence, or a person sent a brand-new message since the question began (also when
- * refused). Pre-existing queued messages (`askedAt <= row.began`) never end `owed`.
+ * carry-on run has begun with evidence, or a person sent a brand-new message since the question began (also while
+ * waiting in the queue, unless taken out of the queue before starting). Pre-existing queued messages (`askedAt <= row.began`) never end `owed`.
  */
 export function isQuestionSatisfied(row: Question, runs: readonly RunRead[]): boolean {
   if (row.state === "gone") return true;
@@ -162,7 +174,7 @@ export function isQuestionSatisfied(row: Question, runs: readonly RunRead[]): bo
   for (const one of runs) {
     if (one.id === row.run) continue;
     if (askedNumberOf(one.message) === row.number && (one.hasBegun || one.isOver)) return true;
-    if (!one.message.startsWith("broam:") && one.createdBy === "user" && one.askedAt > askBegan && (one.hasBegun || one.isOver || one.limit !== null)) return true;
+    if (!one.message.startsWith("broam:") && one.createdBy === "user" && one.askedAt > askBegan && (one.hasBegun || !one.isStopped)) return true;
   }
   return false;
 }
@@ -185,14 +197,14 @@ export function heldRunForView(
   if (!isActive) return null;
   if (row !== null && (row.state === "asked" || row.state === "owed")) return row.heldRun ?? row.run;
   const pending = pendingPress(press, row, removals);
-  if (pending !== null && pending.heldRun !== null && (heldRunFromWait === null || heldRunFromWait === pending.heldRun)) return pending.heldRun;
+  if (pending !== null && pending.heldRun !== null && heldRunFromWait === pending.heldRun) return pending.heldRun;
   return heldRunFromWait;
 }
 
 /**
- * Whether an `override.grant` naming `expectedHeldRun` counts now. While a question row is pending for that held run,
- * `asked`, or `owed`, every grant naming the same held run counts and adds up, whatever runs in between (such as a
- * pre-existing queued message).
+ * Whether an `override.grant` naming `expectedHeldRun` counts now. While a question row is `asked` or `owed`, every
+ * grant naming the same held run counts and adds up, whatever runs in between. An undispatched pending press requires
+ * positive agreement with the present wait's run (`heldRunFromWait === pending.heldRun`, including a `sent` wait).
  */
 export function mayGrantHeldRun(
   press: StoredNeed | null,
@@ -206,7 +218,7 @@ export function mayGrantHeldRun(
     return expectedHeldRun === (row.heldRun ?? row.run);
   }
   const pending = pendingPress(press, row, removals);
-  if (pending !== null && pending.heldRun !== null && (heldRunFromWait === null || heldRunFromWait === pending.heldRun)) {
+  if (pending !== null && pending.heldRun !== null && heldRunFromWait === pending.heldRun) {
     return expectedHeldRun === pending.heldRun;
   }
   return isHeldActive && heldRunFromWait !== null && expectedHeldRun === heldRunFromWait;

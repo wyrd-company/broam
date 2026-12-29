@@ -49,7 +49,8 @@ CREATE TABLE IF NOT EXISTS thread_start (
 -- One authoritative row per thread with a need question, written synchronously by the process that decides: "asked" (run admitted), "owed" (run over, carry-on owed), or "gone" (retired or satisfied).
 CREATE TABLE IF NOT EXISTS question (
   workspace TEXT NOT NULL, thread TEXT NOT NULL, number INTEGER NOT NULL,
-  held_run TEXT, message TEXT NOT NULL, run TEXT, began INTEGER, state TEXT NOT NULL,
+  held_run TEXT, message TEXT NOT NULL, run TEXT, began INTEGER,
+  agent TEXT, session TEXT, model TEXT, bound_from INTEGER, state TEXT NOT NULL,
   PRIMARY KEY (workspace, thread)
 ) STRICT, WITHOUT ROWID;
 `;
@@ -231,14 +232,15 @@ export class TurnStore {
   }
 
   /** Writes a thread's question row synchronously, ignoring any stale older order number. */
-  saveQuestion({ workspace, thread, number, heldRun, message, run, began, state }: Question): void {
+  saveQuestion({ workspace, thread, number, heldRun, message, run, began, agent, session, model, boundFrom, state }: Question): void {
     this.#db.run(
-      `INSERT INTO question VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+      `INSERT INTO question VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT (workspace, thread) DO UPDATE SET
          number = excluded.number, held_run = excluded.held_run, message = excluded.message,
-         run = excluded.run, began = excluded.began, state = excluded.state
+         run = excluded.run, began = excluded.began, agent = excluded.agent,
+         session = excluded.session, model = excluded.model, bound_from = excluded.bound_from, state = excluded.state
        WHERE excluded.number >= question.number`,
-      workspace, thread, number, heldRun, message, run, began, state,
+      workspace, thread, number, heldRun, message, run, began, agent, session, model, boundFrom, state,
     );
   }
 
@@ -283,9 +285,10 @@ const decidedOf = ({ end_acted: endActed, ...row }: Row): Decided => ({
   ...(endActed === 1 ? { endActed: true } : {}),
 });
 
-const questionOf = ({ held_run: heldRun, ...row }: Row): Question => ({
-  ...(row as unknown as Omit<Question, "heldRun">),
+const questionOf = ({ held_run: heldRun, bound_from: boundFrom, ...row }: Row): Question => ({
+  ...(row as unknown as Omit<Question, "heldRun" | "boundFrom">),
   heldRun: heldRun as string | null,
+  boundFrom: boundFrom as Milliseconds | null,
 });
 
 const waitOf = ({ reasons, reopens, is_person: isPerson, ended_move: endedMove, ...row }: Row): Wait => ({

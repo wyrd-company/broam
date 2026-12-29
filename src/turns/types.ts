@@ -187,6 +187,11 @@ export interface Question {
   readonly run: string | null;
   /** When the question run began in milliseconds, or `null` before admission. */
   readonly began: Milliseconds | null;
+  /** Coding agent, conversation digest, model, and Broam admission clock of the admitted question run, kept so the bound survives restarts without clock skew or reading T3 Code. */
+  readonly agent: CodingAgent | null;
+  readonly session: string | null;
+  readonly model: string | null;
+  readonly boundFrom: Milliseconds | null;
   /** `asked`: admitted and running; `owed`: ask run ended (by any end), carry-on owed; `gone`: retired or satisfied. */
   readonly state: "asked" | "owed" | "gone";
 }
