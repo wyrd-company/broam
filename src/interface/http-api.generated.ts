@@ -115,7 +115,7 @@ export type Operator = string;
 export interface ErrorAnswer {
   readonly error: {
     /** What is wrong. More can come. For one that you do not know, go by the status and show the message. */
-    readonly code: "invalid-request" | "unknown-token" | "unknown-start" | "unknown-provider-instance" | "launch-taken" | "launch-over" | "launch-mismatch" | "model-needed" | "model-without-pool" | "unknown-client-key" | "client-key-taken" | "server-unreachable" | "pairing-refused" | "xolotl-unreachable" | (string & {});
+    readonly code: "invalid-request" | "unknown-token" | "unknown-start" | "start-begun" | "unknown-provider-instance" | "launch-taken" | "launch-over" | "launch-mismatch" | "model-needed" | "model-without-pool" | "unknown-client-key" | "client-key-taken" | "server-unreachable" | "pairing-refused" | "xolotl-unreachable" | (string & {});
     /** The same in words for a person, with what to do. */
     readonly message: string;
     /** Comes with `server-unreachable`, and with nothing else. Each address that Broam tried. */
@@ -203,14 +203,14 @@ export interface StartRequest {
   readonly delegated?: boolean;
   /** For ready work, the `launch-id` of the event `broam.ready.released`. The work then begins only when it is admitted, and may use what was released for it. */
   readonly "launch-id"?: string;
-  /** The name of the workflow that asks, the same in every run. Broam offers the workflows that it has seen this way as ready work, with their owner and workspace. Leave it out when an agent asks. */
+  /** The name of the workflow that asks, the same in every run. Broam offers the workflows that it has seen this way as ready work, with their owner and workspace, for five weeks from the last start that named them. Leave it out when an agent asks. */
   readonly workflow?: string;
 }
 
 /** The start as it is. With `admitted`, `dispatch` says who begins the run. */
 export type StartAnswer = AdmittedStart | AdmittedDelegation | WaitingStart;
 
-/** Begin the work with the three IDs. A repeated request gets the same answer, also after the work has begun. */
+/** Begin the work with the three IDs. The start ID and the three T3 Code IDs are derived deterministically from the workspace ID and the request ID, so a repeated request gets the same answer, also after the work has begun, after cleanup, or against an empty store. */
 export interface AdmittedStart {
   readonly start: StartId;
   readonly "request-id": string;
@@ -219,15 +219,15 @@ export interface AdmittedStart {
   readonly dispatch: "caller";
   /** The model to use, one of those named. */
   readonly model: ModelChoice;
-  /** The ID to give the new thread. When the request named a `thread`, it is that one. */
+  /** The ID to give the new thread, derived from the start ID. When the request named a `thread`, it is that one. */
   readonly "thread-id": ThreadId;
-  /** The ID of the T3 Code command that begins the work. */
+  /** The ID of the T3 Code command that begins the work, derived from the start ID. */
   readonly "command-id": string;
-  /** The ID of the message that begins the work. The thread takes the start's owner and work type when the run with it begins. */
+  /** The ID of the message that begins the work, derived from the start ID. The thread takes the start's owner and work type when the run with it begins. */
   readonly "message-id": string;
 }
 
-/** Begin the work with T3 Code's own tool, which makes the thread's ID. It is the answer to a `delegated` start. */
+/** Begin the work with T3 Code's own tool, which makes the thread's ID. It is the answer to a `delegated` start. Once Broam has seen the delegate begin, a repeated request includes its `thread-id`, and a caller that gets one back does not delegate again. */
 export interface AdmittedDelegation {
   readonly start: StartId;
   /** Pass it as the tool's `clientRequestId`. */
@@ -237,7 +237,8 @@ export interface AdmittedDelegation {
   readonly dispatch: "delegation";
   /** The model to use, one of those named. */
   readonly model: ModelChoice;
-  readonly "thread-id"?: never;
+  /** The delegate's thread ID in T3 Code, present once Broam has seen the delegate begin. When present, the delegate already exists and the caller does not delegate again. */
+  readonly "thread-id"?: ThreadId;
   readonly "command-id"?: never;
   readonly "message-id"?: never;
 }
@@ -253,7 +254,7 @@ export interface WaitingStart {
   readonly reopens: Reopening;
 }
 
-/** Broam's ID for the start, for `/v1/starts/{start}`. */
+/** Broam's deterministic ID for the start, derived as a digest of the workspace ID and the request ID, for `/v1/starts/{start}`. */
 export type StartId = string;
 
 export interface GateList {

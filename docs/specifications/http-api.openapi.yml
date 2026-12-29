@@ -206,15 +206,15 @@ paths:
       description: |-
         A workflow, or an agent about to dispatch a task, asks this before it creates a thread or sends the message that begins the work. Broam answers at once.
 
-        1. **Ask,** with a request ID that is the same each time this piece of work is asked for. The same request ID from the same workspace is the same start, whatever else the call says.
+        1. **Ask,** with a request ID that is the same each time this piece of work is asked for. The same request ID from the same workspace is the same start, whatever else the call says. Broam derives the start ID and its T3 Code IDs deterministically from the workspace ID and the request ID, so a repeat after any time, a cleanup or an empty store yields the exact same command ID and T3 Code runs it once.
         2. **`admitted`, with `dispatch` `caller`:** start the work with the `model` of the answer and its three IDs. With `t3c` from version 0.3.5 on, that is `t3c thread start --thread-id <thread-id>` for a new thread, or `t3c thread start --thread <thread-id>` for one that the request named, each with `--provider <provider-instance> --model <model> --command-id <command-id> --message-id <message-id>`. T3 Code runs a command ID once, so a repeat after a lost answer joins the same run.
         3. **`waiting`:** ask `GET /v1/starts/{start}?wait=50` again and again until it is admitted. Waiting is a decision and not a failure. A start whose caller has not asked for ten minutes stops waiting, and asking again puts it back.
 
         **When Broam cannot be reached, ordinary work starts anyway:** when this first request has no answer within five seconds, twice, or when no later one has an answer for two minutes. The caller then takes the first model that it listed and IDs of its own. Ready work never does this.
 
-        **Begin within ten minutes.** The usage that is set aside for an admitted start is free again when no run has begun by then. The run can still begin, and is decided like any other.
+        **Begin within ten minutes.** The usage that is set aside for an admitted start is free again when Broam has not seen a run begin within ten minutes on its own clock. Once released, it does not return: a run that appears later is decided like any other.
 
-        **For a delegate** that an agent starts with T3 Code's own tool, send `delegated` and `for-thread`, and pass the request ID as the tool's `clientRequestId`. The answer has `dispatch` `delegation` and no IDs, because T3 Code makes the delegate's.
+        **For a delegate** that an agent starts with T3 Code's own tool, send `delegated` and `for-thread`, and pass the request ID as the tool's `clientRequestId`. The answer has `dispatch` `delegation` and no `command-id` or `message-id`, because T3 Code makes the delegate's. As soon as Broam has seen the delegate begin, a repeated request includes its `thread-id`; a caller that gets a `thread-id` back does not delegate again.
 
         **For ready work,** which an event `broam.ready.released` announces, send its `launch-id` and `owner`, and its `workflow` when the item is one. **It begins only when it is admitted.** When Broam does not answer, give up, because another workspace may have the same event and nothing else keeps the two from doing the work twice. Broam offers the item again later.
 
@@ -372,7 +372,7 @@ paths:
       tags:
         - Starts
       summary: Give up a start
-      description: The start stops waiting, or gives back what was set aside for it. Its run is not changed when it has begun. Asking again with the same request ID puts it back, with the same IDs.
+      description: The start stops waiting, or gives back what was set aside for it when no run has begun yet. Asking again with the same request ID puts it back, with the same IDs. Once its run has begun, withdrawal is refused and frees nothing, because the room stays held until the interval in which the run ended has been counted.
       responses:
         '204':
           description: It no longer waits and holds nothing.
@@ -380,6 +380,16 @@ paths:
           $ref: '#/components/responses/UnknownToken'
         '404':
           $ref: '#/components/responses/UnknownStart'
+        '409':
+          description: The start's run has already begun, so withdrawing it frees nothing and its room stays held until the run's last interval has been counted.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorAnswer'
+              example:
+                error:
+                  code: start-begun
+                  message: This start's run has already begun in thread broam-5c1f, so withdrawing it frees nothing.
   /v1/gates:
     get:
       operationId: listGates
@@ -919,6 +929,17 @@ components:
                 model:
                   provider-instance: claudeAgent
                   model: claude-opus-5-6
+            admitted-delegation-begun:
+              summary: Repeated request for a delegated start whose delegate has already begun
+              value:
+                start: start-77a0
+                request-id: checkout-epic-task-12-review-1
+                status: admitted
+                dispatch: delegation
+                model:
+                  provider-instance: claudeAgent
+                  model: claude-opus-5-6
+                thread-id: thread:delegated-task:command%3Amcp%3Asession-1%3Adelegate-task%3Acheckout-epic-task-12-review-1
             waiting:
               summary: Ask again
               value:
@@ -1235,6 +1256,7 @@ components:
                     - invalid-request
                     - unknown-token
                     - unknown-start
+                    - start-begun
                     - unknown-provider-instance
                     - launch-taken
                     - launch-over
@@ -1449,7 +1471,7 @@ components:
           type: string
           minLength: 1
           maxLength: 100
-          description: The name of the workflow that asks, the same in every run. Broam offers the workflows that it has seen this way as ready work, with their owner and workspace. Leave it out when an agent asks.
+          description: The name of the workflow that asks, the same in every run. Broam offers the workflows that it has seen this way as ready work, with their owner and workspace, for five weeks from the last start that named them. Leave it out when an agent asks.
     StartAnswer:
       description: The start as it is. With `admitted`, `dispatch` says who begins the run.
       oneOf:
@@ -1458,7 +1480,7 @@ components:
         - $ref: '#/components/schemas/WaitingStart'
     AdmittedStart:
       type: object
-      description: Begin the work with the three IDs. A repeated request gets the same answer, also after the work has begun.
+      description: Begin the work with the three IDs. The start ID and the three T3 Code IDs are derived deterministically from the workspace ID and the request ID, so a repeated request gets the same answer, also after the work has begun, after cleanup, or against an empty store.
       required:
         - start
         - request-id
@@ -1482,19 +1504,19 @@ components:
           description: The model to use, one of those named.
           $ref: '#/components/schemas/ModelChoice'
         thread-id:
-          description: The ID to give the new thread. When the request named a `thread`, it is that one.
+          description: The ID to give the new thread, derived from the start ID. When the request named a `thread`, it is that one.
           $ref: '#/components/schemas/ThreadId'
         command-id:
           type: string
           minLength: 1
-          description: The ID of the T3 Code command that begins the work.
+          description: The ID of the T3 Code command that begins the work, derived from the start ID.
         message-id:
           type: string
           minLength: 1
-          description: The ID of the message that begins the work. The thread takes the start's owner and work type when the run with it begins.
+          description: The ID of the message that begins the work, derived from the start ID. The thread takes the start's owner and work type when the run with it begins.
     AdmittedDelegation:
       type: object
-      description: Begin the work with T3 Code's own tool, which makes the thread's ID. It is the answer to a `delegated` start.
+      description: Begin the work with T3 Code's own tool, which makes the thread's ID. It is the answer to a `delegated` start. Once Broam has seen the delegate begin, a repeated request includes its `thread-id`, and a caller that gets one back does not delegate again.
       required:
         - start
         - request-id
@@ -1515,7 +1537,9 @@ components:
         model:
           description: The model to use, one of those named.
           $ref: '#/components/schemas/ModelChoice'
-        thread-id: false
+        thread-id:
+          description: The delegate's thread ID in T3 Code, present once Broam has seen the delegate begin. When present, the delegate already exists and the caller does not delegate again.
+          $ref: '#/components/schemas/ThreadId'
         command-id: false
         message-id: false
     WaitingStart:
@@ -1545,7 +1569,7 @@ components:
     StartId:
       type: string
       minLength: 1
-      description: Broam's ID for the start, for `/v1/starts/{start}`.
+      description: Broam's deterministic ID for the start, derived as a digest of the workspace ID and the request ID, for `/v1/starts/{start}`.
     GateList:
       type: object
       required:
