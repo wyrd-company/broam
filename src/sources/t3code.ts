@@ -216,6 +216,8 @@ export interface Followed {
   /** The threads that were archived or deleted. */
   readonly gone?: readonly string[];
   readonly antigravity?: AccountsThere;
+  /** Whether the server's list of provider instances arrived or changed. */
+  readonly providers?: boolean;
 }
 
 /** One T3 Code server that Broam follows. */
@@ -229,6 +231,8 @@ export class T3Code {
   #drivers: ReadonlyMap<string, string> = new Map();
   /** Every provider instance of a coding agent that Broam can hold, by the name and models that T3 Code shows. */
   instances: readonly ProviderInstanceInfo[] = [];
+  /** Whether the server's list of provider instances has arrived since the current connection opened. */
+  hasCatalog = false;
 
   /** Follows a workspace's server with the session that is in effect now. */
   constructor(store: Sessions, workspace: string, address: string) {
@@ -269,23 +273,29 @@ export class T3Code {
   }
 
   async #followLimits(report: (followed: Followed) => void, stop: AbortSignal): Promise<void> {
-    const watched = this.#client.server.watchConfig({ signal: stop, omitKeybindings: true, workspaceSnapshotsOnDemand: true, providerCatalogsOnDemand: true, modelCapabilityProfiles: true });
-    for await (const event of watched) {
-      if (!("type" in event)) continue;
-      const providers: readonly ProviderStatus[] | null = event.type === "snapshot" ? event.config.providers : event.type === "providerStatuses" ? event.payload.providers : null;
-      if (providers === null) continue;
-      this.#drivers = new Map(providers.map(({ instanceId, driver }) => [instanceId, driver]));
-      this.instances = providers.flatMap(({ instanceId, driver, displayName, enabled, installed, status, auth, availability, models }) => {
-        if (!enabled || !installed || DRIVERS[driver] === undefined) return [];
-        const catalog: ProviderModel[] = models.map((one) => ({ slug: one.slug, name: displayModelName(one), isDefault: one.isDefault === true, isLegacy: one.isLegacy === true }));
-        const isAvailable = availability !== "unavailable" && status !== "error" && auth.status !== "unauthenticated";
-        return [{ instance: instanceId, name: displayName ?? instanceId, provider: DRIVERS[driver].provider, isAvailable, models: catalog, defaultModel: defaultModelOf(catalog) }];
-      });
-      const own = providers.filter(({ driver, enabled }) => driver === "antigravity" && enabled);
-      this.#limited = own.map(({ instanceId }) => instanceId);
-      // Without a reading, the server has not found out yet which account it is.
-      const limits = own.flatMap(limitsOf);
-      if (limits.length > 0) report({ antigravity: { accounts: [...new Set(limits.map(({ account }) => account))], limits } });
+    this.hasCatalog = false;
+    try {
+      const watched = this.#client.server.watchConfig({ signal: stop, omitKeybindings: true, workspaceSnapshotsOnDemand: true, providerCatalogsOnDemand: true, modelCapabilityProfiles: true });
+      for await (const event of watched) {
+        if (!("type" in event)) continue;
+        const providers: readonly ProviderStatus[] | null = event.type === "snapshot" ? event.config.providers : event.type === "providerStatuses" ? event.payload.providers : null;
+        if (providers === null) continue;
+        this.#drivers = new Map(providers.map(({ instanceId, driver }) => [instanceId, driver]));
+        this.instances = providers.flatMap(({ instanceId, driver, displayName, enabled, installed, status, auth, availability, models }) => {
+          if (!enabled || !installed || DRIVERS[driver] === undefined) return [];
+          const catalog: ProviderModel[] = models.map((one) => ({ slug: one.slug, name: displayModelName(one), isDefault: one.isDefault === true, isLegacy: one.isLegacy === true }));
+          const isAvailable = availability !== "unavailable" && status !== "error" && auth.status !== "unauthenticated";
+          return [{ instance: instanceId, name: displayName ?? instanceId, provider: DRIVERS[driver].provider, isAvailable, models: catalog, defaultModel: defaultModelOf(catalog) }];
+        });
+        this.hasCatalog = true;
+        const own = providers.filter(({ driver, enabled }) => driver === "antigravity" && enabled);
+        this.#limited = own.map(({ instanceId }) => instanceId);
+        // Without a reading, the server has not found out yet which account it is.
+        const limits = own.flatMap(limitsOf);
+        report({ providers: true, ...(limits.length > 0 ? { antigravity: { accounts: [...new Set(limits.map(({ account }) => account))], limits } } : {}) });
+      }
+    } finally {
+      this.hasCatalog = false;
     }
   }
 

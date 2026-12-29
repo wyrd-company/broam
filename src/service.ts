@@ -174,7 +174,7 @@ export class Service {
       workspaceOf: (...given) => background.ask("workspaceOf", ...given),
       renewSession: (...given) => background.ask("renewSession", ...given),
     };
-    this.#workspaces = new Workspaces(store, writer, this.#xolotl, { heard: (...said) => this.#turns.heard(...said), isLimited: () => background.stands.isLimited, rejoined: (id) => this.#turns.forgetWorkspace(id) }, log, now);
+    this.#workspaces = new Workspaces(store, writer, this.#xolotl, { heard: (...said) => this.#turns.heard(...said), isLimited: () => background.stands.isLimited, rejoined: (id) => this.#turns.forgetWorkspace(id), providers: () => this.#turns.review() }, log, now);
     const app = api({
       workspaces: this.#workspaces,
       kiroshi: this.#kiroshi,

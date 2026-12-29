@@ -34,6 +34,8 @@ export interface Others {
   readonly isLimited: () => boolean;
   /** A workspace that had been removed joined again as a fresh one. */
   readonly rejoined?: (workspace: string) => void;
+  /** A server's list of provider instances arrived or changed. */
+  readonly providers?: () => void;
 }
 
 /** The workspaces that have joined: whose they are, and what their T3 Code servers have. */
@@ -197,12 +199,13 @@ export class Workspaces {
     const server = this.#connect(workspace);
     const stop = new AbortController();
     this.#followed.set(id, { server, stop });
-    const report = ({ projects = [], threads = [], seen = [], isWhole, gone, antigravity }: Followed): void => {
+    const report = ({ projects = [], threads = [], seen = [], isWhole, gone, antigravity, providers }: Followed): void => {
       if (stop.signal.aborted) return;
       // Nobody waits for what is written, and what threads do is taken at once.
       const writes = [projects.length > 0 && this.#writer.saveProjects(projects), threads.length > 0 && this.#writer.saveThreads(threads, server.drivers), antigravity !== undefined && this.#writer.takeLimits(id, antigravity)];
       void Promise.all(writes).catch((error: unknown) => this.#failed(id, error));
-      this.#others.heard(id, seen, isWhole, gone);
+      if (seen.length > 0 || isWhole || (gone?.length ?? 0) > 0) this.#others.heard(id, seen, isWhole, gone);
+      if (providers) this.#others.providers?.();
     };
     this.#failures.set(id, onChange((text) => this.#log.bad("Workspaces", `${name} at ${address}: ${text}`)));
     void server.follow(report, (error) => this.#failed(id, error), stop.signal);

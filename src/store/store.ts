@@ -957,6 +957,7 @@ export class Store {
       this.#run("DELETE FROM interval WHERE start < ?", until);
       this.#run("DELETE FROM measured_session WHERE latest < ?", until);
       this.#run("DELETE FROM measured_model WHERE hour < ?", until);
+      this.#run("DELETE FROM thread_move WHERE at < ?", until);
     });
   }
 
@@ -1151,19 +1152,6 @@ export class Store {
   activeMove(workspace: string, thread: string, heldRun: string): StoredMove | null {
     const row = this.#get("SELECT * FROM thread_move WHERE workspace = ? AND thread = ? AND held_run = ? AND ended_at IS NULL", workspace, thread, heldRun);
     return row === undefined ? null : moveOf(row);
-  }
-
-  /** Active moves not yet confirmed to have run, optionally for one workspace, oldest first. */
-  activeMoves(workspace?: string): StoredMove[] {
-    const rows = workspace === undefined
-      ? this.#all("SELECT * FROM thread_move WHERE ended_at IS NULL AND ran_at IS NULL ORDER BY number ASC")
-      : this.#all("SELECT * FROM thread_move WHERE workspace = ? AND ended_at IS NULL AND ran_at IS NULL ORDER BY number ASC", workspace);
-    return rows.map(moveOf);
-  }
-
-  /** Active automatic moves for a thread whose run has not been observed yet, oldest first. */
-  unconfirmedAutoMoves(workspace: string, thread: string): StoredMove[] {
-    return this.#all("SELECT * FROM thread_move WHERE workspace = ? AND thread = ? AND kind = 'auto' AND ran_at IS NULL AND ended_at IS NULL ORDER BY number ASC", workspace, thread).map(moveOf);
   }
 
   /** Marks a move as confirmed to have run, once Broam observes evidence of its run. */

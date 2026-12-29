@@ -64,11 +64,39 @@ export function isAutomationRun(runs: readonly RunRead[], runId: string, startMe
   return false;
 }
 
+/** The held run named by an automatic move message ID, or `null` for any other message. */
+export const autoMoveHeldRunOf = (message: string): string | null => /^broam:auto-move:(.+?)(?::msg)?:message$/u.exec(message)?.[1] ?? null;
+
 /** Whether a run's message ID was produced by Broam for `move`. */
 export const isMoveMessageOf = (message: string, move: Pick<StoredMove, "kind" | "changeId" | "heldRun">): boolean =>
   (["resume", "message"] as const).some((kind) =>
     move.kind === "person" ? move.changeId !== null && idsOfMove(move.changeId, move.heldRun, kind).message === message : idsOfAutoMove(move.heldRun, kind).message === message,
   );
+
+/**
+ * Whether a recorded move is due for a waiting thread, shared by `#next` and `#lookForMove` so their conditions cannot
+ * part. When `found` is given, the fresh thread read must also agree: not archived/deleted, no run in progress, the
+ * same latest executed run, and (when only the held queue waits) a held queue still present.
+ */
+export function dueMoveOf(
+  after: Wait | null,
+  seen: ThreadSeen | undefined,
+  move: StoredMove | null,
+  found?: ThreadRead | null,
+): { readonly targetRun: string; readonly move: StoredMove } | null {
+  if (after === null || after.state === "sent" || seen === undefined || seen.isGone || seen.active !== null || seen.latest === null || !seen.latest.isOver) return null;
+  const isWaitingRun = (after.state === "waiting" || after.state === "left") && seen.latest.id === after.run;
+  const isPassedQueue = after.state === "passed" && seen.latest.id !== after.run && !seen.latest.isFailed && seen.isQueueWaiting;
+  if (!isWaitingRun && !isPassedQueue) return null;
+  const targetRun = seen.latest.id;
+  if (move === null || move.ranAt !== null || move.heldRun !== targetRun) return null;
+  if (move.kind === "auto" && after.state !== "waiting") return null;
+  if (found !== undefined) {
+    if (found === null || found.isGone || found.present !== null || found.last?.id !== targetRun) return null;
+    if (isPassedQueue && !found.isQueueHeld) return null;
+  }
+  return { targetRun, move };
+}
 
 /** What a thread that waits stands on, and whether anything can be done about it at this moment. */
 export interface Waiting {
@@ -98,10 +126,10 @@ export type AutoTargetPick = (
   candidates: readonly { readonly provider: KnownProvider; readonly instance: string; readonly model: string }[],
 ) => { readonly provider: KnownProvider; readonly instance: string; readonly model: string; readonly pool: PoolNow; readonly left: number; readonly decision: Decision } | null;
 
-type Server = Pick<T3Code, "isConnected" | "read" | "goOn" | "resumeQueue" | "agentOf" | "instances">;
+type Server = Pick<T3Code, "isConnected" | "read" | "goOn" | "resumeQueue" | "agentOf" | "instances"> & Partial<Pick<T3Code, "hasCatalog">>;
 
 export interface Parts {
-  readonly store: Pick<TurnStore, "waits" | "moveWait" | "startOf">;
+  readonly store: Pick<TurnStore, "wait" | "waits" | "moveWait" | "startOf">;
   readonly known?: Partial<Pick<Store, "activeMove">>;
   readonly holds: Pick<Holds, "end" | "endFor">;
   readonly claims: Pick<Claims, "make" | "drop">;
@@ -115,12 +143,8 @@ export interface Parts {
   readonly autoTarget?: () => AutoTargetPick;
   /** Records an automatic move in the store before dispatching, returning the durable row or `null` if another move owns this held run. */
   readonly recordAutoMove?: (plan: AutoMovePlan) => Promise<StoredMove | null>;
-  /** Ends a move that could not be dispatched (target closed, refused, or superseded before running). */
-  readonly endMove?: (number: number) => Promise<void>;
-  /** Inspects a thread snapshot after a move was superseded to either confirm the move ran or end it. */
-  readonly settleMoveFrom?: (move: StoredMove, found: ThreadRead | null) => Promise<void>;
-  /** Whether a move or its thread currently has a retirement write in flight. */
-  readonly isMoveEnding?: (number: number, workspace: string, thread: string) => boolean;
+  /** Ends a move that could not be dispatched (target closed, unavailable, or refused). */
+  readonly endMove?: (number: number, endedAt: Seconds) => Promise<boolean>;
   readonly now?: () => Seconds;
   readonly stop: AbortSignal;
   readonly wrong: (text: string) => void;
@@ -192,6 +216,7 @@ export class GoingOn {
   }
 
   #availableStartModels(server: Server, models: readonly Model[]): { readonly provider: KnownProvider; readonly instance: string; readonly model: string }[] {
+    if (server.hasCatalog === false) return [];
     const available = new Map(server.instances.filter(({ isAvailable }) => isAvailable).map((one) => [one.instance, one]));
     return models.flatMap(({ instance, model }) => {
       const info = available.get(instance);
@@ -225,14 +250,14 @@ export class GoingOn {
       const { id, latest, active, isQueueWaiting, model } = seen;
       if (active !== null || !latest.isOver) continue;
 
-      // 1. Whether a recorded move is due is worked out from the thread's current held run and the non-ended move row.
-      const move = this.#parts.known?.activeMove?.(workspace, id, latest.id) ?? null;
-      if (move !== null && move.ranAt === null && !this.#parts.isMoveEnding?.(move.number, workspace, id) && after.state !== "sent") {
-        if (move.kind === "person" || (move.kind === "auto" && after.state === "waiting" && latest.id === after.run)) {
-          const workKey = `move ${move.number} ${latest.id}`;
-          if (!tried.has(workKey)) return { seen, after, workKey, action: "move", move };
-          continue;
-        }
+      // 1. Whether a recorded move is due is decided by `dueMoveOf`, shared with `#lookForMove`.
+      const due = dueMoveOf(after, seen, this.#parts.known?.activeMove?.(workspace, id, latest.id) ?? null);
+      if (due !== null) {
+        // Wait with nothing written while the server's provider catalog has not arrived since connecting.
+        if (server.hasCatalog === false) continue;
+        const workKey = `move ${due.move.number} ${due.targetRun}`;
+        if (!tried.has(workKey)) return { seen, after, workKey, action: "move", move: due.move };
+        continue;
       }
 
       const currentAgent = server.agentOf(model.instance);
@@ -298,29 +323,37 @@ export class GoingOn {
     return null;
   }
 
-  /** Fresh look right before dispatching a move to a target model on another provider. */
+  /** Fresh look right before dispatching a move, re-checking the exact `dueMoveOf` condition and provider catalog. */
   async #lookForMove(
-    { workspace, thread }: Wait,
-    run: string,
+    after: Wait,
+    targetRun: string,
+    move: StoredMove,
     server: Server,
     target: Model,
     isLast = false,
-  ): Promise<{ readonly found: ThreadRead; readonly last: RunRead; readonly targetAgent: CodingAgent | null; readonly room: ReturnType<RoomCheck>; readonly movedOn: boolean } | null> {
-    const { isCurrent, shown, claims, room } = this.#parts;
+  ): Promise<{ readonly found: ThreadRead; readonly last: RunRead; readonly targetAgent: CodingAgent | null; readonly room: ReturnType<RoomCheck>; readonly isDue: boolean } | null> {
+    const { store, known, isCurrent, shown, claims, room } = this.#parts;
+    const { workspace, thread } = after;
     for (let left = LOOKS; left > 0 && server.isConnected; left--) {
       const isYoung = this.#atOnce();
       const found = await server.read(thread, isYoung).catch((error: unknown) => {
         if (!isYoung.aborted) throw error;
       });
       if (found === undefined) continue;
-      if (found === null || found.isGone || found.present !== null || found.last?.id !== run) return { found: found!, last: found?.last!, targetAgent: null, room: null, movedOn: true };
-      const seen = shown(workspace, thread);
-      if (!server.isConnected || seen === undefined || seen.active !== null || seen.latest?.id !== run) return { found, last: found.last, targetAgent: null, room: null, movedOn: true };
+      const currentWait = store.wait(workspace, thread);
+      const currentMove = known?.activeMove?.(workspace, thread, targetRun) ?? null;
+      const isSameWait = currentWait !== null && currentWait.run === after.run && currentWait.state === after.state;
+      const due = isSameWait && currentMove?.number === move.number ? dueMoveOf(currentWait, shown(workspace, thread), currentMove, found) : null;
+      if (!server.isConnected || due === null || due.targetRun !== targetRun) {
+        return { found: found!, last: found?.last!, targetAgent: null, room: null, isDue: false };
+      }
+      // Do not end the move while the provider catalog has not arrived since connecting or standing is behind.
+      if (server.hasCatalog === false || !isCurrent()) return null;
       const info = server.instances.find((one) => one.instance === target.instance && one.isAvailable);
       const targetAgent = info === undefined ? null : server.agentOf(target.instance);
-      const available = !isCurrent() || info === undefined || targetAgent === null || room === undefined ? null : room()(workspace, thread, info.provider, target.model);
-      if (isLast && available !== null) claims.make({ workspace, thread, run: null, after: run }, available.decision);
-      return { found, last: found.last, targetAgent, room: available, movedOn: false };
+      const available = info === undefined || targetAgent === null || room === undefined ? null : room()(workspace, thread, info.provider, target.model);
+      if (isLast && available !== null) claims.make({ workspace, thread, run: null, after: targetRun }, available.decision);
+      return { found: found!, last: found!.last!, targetAgent, room: available, isDue: true };
     }
     if (server.isConnected) this.#parts.wrong(`T3 Code takes too long to say how the thread ${thread} stands. Broam tries again.`);
     return null;
@@ -383,14 +416,11 @@ export class GoingOn {
     const server = this.#parts.server(workspace);
     if (server === undefined) return false;
     const target: Model = { instance: move.to.instance, model: move.to.model };
-    const first = await this.#lookForMove(after, targetRun, server, target);
-    if (first === null) return false;
-    if (first.movedOn) {
-      await this.#parts.settleMoveFrom?.(move, first.found ?? null);
-      return false;
-    }
+    const first = await this.#lookForMove(after, targetRun, move, server, target);
+    if (first === null || !first.isDue) return false;
+    const endedAt = (): Seconds => this.#parts.now?.() ?? Math.floor(Date.now() / 1000);
     if (first.room === null || first.targetAgent === null) {
-      await this.#parts.endMove?.(move.number);
+      await this.#parts.endMove?.(move.number, endedAt());
       return true;
     }
     // End only any stale hold on the target coding agent; the old provider's conversation stays on hold.
@@ -398,14 +428,10 @@ export class GoingOn {
     const kinds = after.state !== "passed" && first.last.limit !== null ? (["resume", "message"] as const) : (["message"] as const);
     for (const kind of kinds) {
       const clearSince = Date.now();
-      const look = await this.#lookForMove(after, targetRun, server, target, true);
-      if (look === null) return false;
-      if (look.movedOn) {
-        await this.#parts.settleMoveFrom?.(move, look.found ?? null);
-        return false;
-      }
+      const look = await this.#lookForMove(after, targetRun, move, server, target, true);
+      if (look === null || !look.isDue) return false;
       if (look.room === null || look.targetAgent === null) {
-        await this.#parts.endMove?.(move.number);
+        await this.#parts.endMove?.(move.number, endedAt());
         return true;
       }
       const ids = move.kind === "person" ? idsOfMove(move.changeId!, targetRun, kind) : idsOfAutoMove(targetRun, kind);
@@ -418,7 +444,7 @@ export class GoingOn {
       }
       claims.drop(after);
       if (kind === "message") {
-        await this.#parts.endMove?.(move.number);
+        await this.#parts.endMove?.(move.number, endedAt());
         this.#parts.log.bad("Turns", `T3 Code does not move the thread ${thread}: ${refused}`);
       }
     }
