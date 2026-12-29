@@ -594,4 +594,23 @@ suite("workspaces", () => {
       rmSync(folder, { recursive: true, force: true });
     }
   });
+
+  test("division revision rises on first join, rejoin after removal, and activating a pending join, not before a pending token is used", () => {
+    const store = new Store(null);
+    assert.equal(store.divisionRevision(), 0);
+    store.join({ workspace: "w1", name: "box", address: "http://box", clients: ["agents/k1"], token: "tok-1", session: "s1" }, START);
+    assert.equal(store.divisionRevision(), 1, "first join raises revision");
+    // Pending join for an already-joined workspace leaves revision unchanged until its token takes effect.
+    store.join({ workspace: "w1", name: "box", address: "http://box", clients: ["agents/k2"], token: "tok-2", session: "s2" }, START + 10);
+    assert.equal(store.divisionRevision(), 1, "pending join does not raise revision before token use");
+    assert.deepEqual(store.workspaceOf("tok-1", START + 15), { id: "w1", isNew: false });
+    assert.equal(store.divisionRevision(), 1, "using existing token does not raise revision");
+    assert.deepEqual(store.workspaceOf("tok-2", START + 20), { id: "w1", isNew: true });
+    assert.equal(store.divisionRevision(), 2, "activating pending join raises revision");
+    // Removing and rejoining raises revision at rejoin.
+    store.changeSettings(new Map([[WORKSPACE_REMOVED("w1"), { at: START + 30, clients: ["agents/k2"] }]]), "rem-1");
+    store.join({ workspace: "w1", name: "box", address: "http://box", clients: ["agents/k2"], token: "tok-3", session: "s3" }, START + 40);
+    assert.equal(store.divisionRevision(), 3, "rejoin after removal raises revision");
+    store.close();
+  });
 });

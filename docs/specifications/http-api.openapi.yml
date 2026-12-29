@@ -4104,30 +4104,37 @@ components:
           revision: 4
           changes:
             - {target: {kind: type-cap, work-type: dependency-updates}, pool: null, share: null}
+    CoverRoute:
+      type: object
+      description: One resolved budget-to-budget move for a workspace, project or thread group whose effective budget changes.
+      required:
+        - from
+        - to
+        - used
+      properties:
+        from:
+          description: Where it went before.
+          $ref: '#/components/schemas/BudgetRef'
+        to:
+          description: Where it goes now.
+          $ref: '#/components/schemas/BudgetRef'
+        used:
+          description: What of this week's use moves along this route, on each weekly pool.
+          $ref: '#/components/schemas/UsedByPool'
     CoverChange:
       type: object
       description: One workspace, project or thread group that changes hands when a budget is added or edited.
       required:
         - source
-        - from
-        - to
-        - used
+        - routes
       properties:
         source:
           $ref: '#/components/schemas/Source'
-        from:
-          description: Where it went before. `null` for a thread group that had no budget of its own.
-          anyOf:
-            - $ref: '#/components/schemas/BudgetRef'
-            - type: 'null'
-        to:
-          description: Where it goes now. `null` for a thread group that falls back to each thread's project or workspace.
-          anyOf:
-            - $ref: '#/components/schemas/BudgetRef'
-            - type: 'null'
-        used:
-          description: What of this week's use moves with it, on each weekly pool.
-          $ref: '#/components/schemas/UsedByPool'
+        routes:
+          type: array
+          description: Each resolved budget-to-budget move for this source, with what of this week's use moves along it. A thread group can leave to or come from several budgets.
+          items:
+            $ref: '#/components/schemas/CoverRoute'
     Effect:
       type: object
       description: What a change to the division would do. A change that is not possible is refused instead, with the most or the least that the share can be. While a person drags, keep the share between `least` and `most`, and ask for this when they stop.
@@ -4268,9 +4275,10 @@ components:
           closes: []
           covers:
             - source: {kind: project, workspace: 3e1f0a52-7c4b-4d19-8a26-5b9d0c7e4f11, project: project-store}
-              from: {id: storefront, name: Storefront}
-              to: {id: billing, name: Billing}
-              used: [{pool: claude/7d, used: 8.4}]
+              routes:
+                - from: {id: storefront, name: Storefront}
+                  to: {id: billing, name: Billing}
+                  used: [{pool: claude/7d, used: 8.4}]
           offers: []
     GateChange:
       type: object
@@ -4585,31 +4593,37 @@ components:
       type: object
       required:
         - change-id
+        - revision
         - workspace
         - held
       properties:
         change-id:
           $ref: '#/components/schemas/ChangeId'
+        revision:
+          $ref: '#/components/schemas/DivisionRevision'
         workspace:
           $ref: '#/components/schemas/WorkspaceId'
         held:
           type: boolean
           description: '`true` holds it to budgets. `false` only measures it, lets its held threads go on, and admits every turn and start there.'
       examples:
-        - {change-id: 01234567-89ab-4abc-8c23-1e2f3a4b5c6d, workspace: 3e1f0a52-7c4b-4d19-8a26-5b9d0c7e4f11, held: false}
+        - {change-id: 01234567-89ab-4abc-8c23-1e2f3a4b5c6d, revision: 4, workspace: 3e1f0a52-7c4b-4d19-8a26-5b9d0c7e4f11, held: false}
     WorkspaceRemovePayload:
       type: object
       description: Its token stops working at once. It is measured by its client keys from then on, and can join again.
       required:
         - change-id
+        - revision
         - workspace
       properties:
         change-id:
           $ref: '#/components/schemas/ChangeId'
+        revision:
+          $ref: '#/components/schemas/DivisionRevision'
         workspace:
           $ref: '#/components/schemas/WorkspaceId'
       examples:
-        - {change-id: 12345678-9abc-4bcd-9d34-2f3a4b5c6d7e, workspace: 3e1f0a52-7c4b-4d19-8a26-5b9d0c7e4f11}
+        - {change-id: 12345678-9abc-4bcd-9d34-2f3a4b5c6d7e, revision: 4, workspace: 3e1f0a52-7c4b-4d19-8a26-5b9d0c7e4f11}
     ChangeUndoPayload:
       type: object
       description: Puts back exactly what a change replaced, or is refused. It is a change like any other, with the person who made it, and cannot be undone itself. Work that went on because of the change is not stopped.

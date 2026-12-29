@@ -70,7 +70,7 @@ interface SettingEntry {
 
 interface ChangeRecord {
   readonly id: string;
-  readonly action: "budget.add" | "budget.edit" | "workspace.remove";
+  readonly action: "budget.add" | "budget.edit" | "workspace.remove" | "workspace.hold";
   readonly at: Seconds;
   readonly nextReset: Seconds | null;
   readonly replaced: readonly { readonly name: string; readonly before: SettingEntry | null }[];
@@ -99,6 +99,7 @@ const cKey = (interval: Seconds, client: string, session: string): string => `${
 /** Plain independent record of workspaces, keys, covers, settings, undo rules, removals, and charge attribution. */
 class PlainOracle {
   #seq = 0;
+  revision = 0;
   readonly joined = new Set<WorkspaceId>();
   readonly activeClients = new Map<WorkspaceId, string[]>();
   readonly pendingJoins = new Map<WorkspaceId, { readonly token: string; readonly clients: readonly string[] }[]>();
@@ -181,6 +182,7 @@ class PlainOracle {
       this.pendingJoins.set(workspace, []);
       this.activeTokens.set(workspace, [token]);
       this.giveKeys(workspace, clients, at);
+      this.revision += 1;
     } else {
       this.pendingJoins.getOrInsertComputed(workspace, () => []).push({ token, clients });
       this.activeTokens.getOrInsertComputed(workspace, () => []).push(token);
@@ -197,6 +199,7 @@ class PlainOracle {
     const chosen = pending[pIdx]!;
     pending.splice(0, pIdx + 1);
     this.giveKeys(workspace, chosen.clients, at);
+    this.revision += 1;
     return true;
   }
 
@@ -235,6 +238,7 @@ class PlainOracle {
     const replaced = this.#applySettings(id, write);
     const coveredIndices = this.#recordCoverEvents(at, nextCovers, id, true);
     this.changes.set(id, { id, action: "budget.add", at, nextReset, replaced, coveredIndices, undoneBy: null, forgotten: false });
+    this.revision += 1;
   }
 
   editBudget(id: string, budget: string, chosen: readonly Source[], at: Seconds, nextReset: Seconds | null): void {
@@ -253,6 +257,14 @@ class PlainOracle {
     const replaced = this.#applySettings(id, write);
     const coveredIndices = this.#recordCoverEvents(at, nextCovers, id, true);
     this.changes.set(id, { id, action: "budget.edit", at, nextReset, replaced, coveredIndices, undoneBy: null, forgotten: false });
+    this.revision += 1;
+  }
+
+  holdWorkspace(id: string, workspace: WorkspaceId, held: boolean, at: Seconds, nextReset: Seconds | null): void {
+    this.#forgetOld(at - UNDOABLE);
+    const replaced = this.#applySettings(id, new Map([[WORKSPACE_HELD(workspace), held]]));
+    this.changes.set(id, { id, action: "workspace.hold", at, nextReset, replaced, coveredIndices: [], undoneBy: null, forgotten: false });
+    this.revision += 1;
   }
 
   removeWorkspace(id: string, workspace: WorkspaceId, at: Seconds, nextReset: Seconds | null): void {
@@ -292,6 +304,7 @@ class PlainOracle {
     this.removals.push({ number: removalNumber, change: id, workspace, at, undoneAt: null, undoneNumber: null, rejoinedAt: null, rejoinedNumber: null, settled });
     const coveredIndices = this.#recordCoverEvents(at, nextCovers, id, false);
     this.changes.set(id, { id, action: "workspace.remove", at, nextReset, replaced, coveredIndices, removed: { workspace, activeClients: active, allClients, tokens }, undoneBy: null, forgotten: false });
+    this.revision += 1;
   }
 
   say(at: Seconds, workspace: WorkspaceId, thread: string, owner: string | null): void {
@@ -375,6 +388,7 @@ class PlainOracle {
     }
     target.undoneBy = undoId;
     target.forgotten = true;
+    this.revision += 1;
     return true;
   }
 
@@ -555,7 +569,7 @@ interface PendingJoin {
 
 interface Undoable {
   readonly id: string;
-  readonly action: "workspace.remove" | "budget.edit";
+  readonly action: "workspace.remove" | "workspace.hold" | "budget.edit";
   readonly at: Seconds;
   readonly workspace?: WorkspaceId;
 }
@@ -600,9 +614,12 @@ async function play(seed: number): Promise<Record<string, number>> {
   const pending = new Map<WorkspaceId, PendingJoin[]>();
   const activeTokens = new Map<WorkspaceId, string[]>();
   const undoable: Undoable[] = [];
+  const savedPresses: { readonly id: string; readonly action: string; readonly revision: number; readonly answer: Record<string, unknown> }[] = [];
+  let revState = seed * 65537 + 313;
+  const revRandom: Random = () => (revState = (revState * 48271) % 2147483647) / 2147483647;
   let seq = 0;
   let lastReadAt = 0;
-  const counts: Record<string, number> = { remove: 0, rejoin: 0, pendingJoin: 0, activatePending: 0, undoOk: 0, undoRefused: 0, coverEdit: 0, groupCover: 0, takeUnregKey: 0, label: 0, loanClaim: 0, loanRemoved: 0, sameSecond: 0 };
+  const counts: Record<string, number> = { remove: 0, hold: 0, rejoin: 0, pendingJoin: 0, activatePending: 0, undoOk: 0, undoRefused: 0, coverEdit: 0, groupCover: 0, takeUnregKey: 0, label: 0, loanClaim: 0, loanRemoved: 0, sameSecond: 0, stale: 0, repeat: 0 };
 
   for (const [index, workspace] of WORKSPACES.entries()) {
     const client = REGISTERED_KEYS[index]!;
@@ -645,9 +662,12 @@ async function play(seed: number): Promise<Record<string, number>> {
   };
   for (const budget of BUDGETS) {
     const id = `init-${budget}`;
-    changes.make(id, "budget.add", PERSON, () => ({ settings: budgets.settingsFor(withNewBudget(budgets.now(), { name: budget, owner: budget, product: null, share: 20, covers: initialCovers[budget] }, there())), setsLimit: true }));
+    const rev = oracle.revision;
+    const answer = changes.make(id, "budget.add", PERSON, () => ({ settings: budgets.settingsFor(withNewBudget(budgets.now(), { name: budget, owner: budget, product: null, share: 20, covers: initialCovers[budget] }, there())), setsLimit: true }), rev);
+    savedPresses.push({ id, action: "budget.add", revision: rev, answer });
     oracle.addBudget(id, budget, initialCovers[budget], now, oracleNextReset());
     assert.deepEqual(budgets.now().covers, oracle.covers, `initial covers after ${id}`);
+    assert.equal(store.divisionRevision(), oracle.revision, `initial revision after ${id}`);
   }
 
   /** Measures the raw period at the exact timestamp `pools.latest` used, cached while `pools.latest` and filled keys are unchanged. */
@@ -664,6 +684,7 @@ async function play(seed: number): Promise<Record<string, number>> {
     const { division, covers } = budgets.now();
     assert.ok(isSound({ division, covers }, (workspace) => store.isJoined(workspace)), `sound: ${context}`);
     assert.deepEqual(covers, oracle.covers, `covers mismatch: ${context}`);
+    assert.equal(store.divisionRevision(), oracle.revision, `revision mismatch: ${context}`);
     const joined = store.workspaces();
     const joinedIds = new Set(joined.map(({ id }) => id));
     assert.deepEqual(joinedIds, oracle.joined, `joined workspaces mismatch: ${context}`);
@@ -750,20 +771,55 @@ async function play(seed: number): Promise<Record<string, number>> {
   const act = (): void => {
     const joined = store.workspaces().map(({ id }) => id as WorkspaceId);
     const removed = WORKSPACES.filter((ws) => !joined.includes(ws));
+    // Independent sub-stream probes for workspace.hold, stale revisions, and old-revision known-ID repeats without shifting the main scenario PRNG.
+    if (oracle.revision > 0 && joined.length > 0 && revRandom() < 0.12) {
+      const ws = joined[Math.floor(revRandom() * joined.length)]!;
+      const staleId = `stale-${++seq}`;
+      assert.throws(
+        () => changes.make(staleId, "workspace.remove", PERSON, () => assert.fail("stale revision must not run work"), oracle.revision - 1),
+        (error: unknown) => error instanceof Refused && error.refusal.code === "division-changed",
+      );
+      assert.equal(store.divisionRevision(), oracle.revision, "stale remove must not raise revision");
+      counts["stale"]!++;
+      void ws;
+    }
+    const olderSaved = savedPresses.filter(({ revision }) => revision < oracle.revision);
+    if (olderSaved.length > 0 && revRandom() < 0.12) {
+      const older = olderSaved[Math.floor(revRandom() * olderSaved.length)]!;
+      const replayed = changes.make(older.id, older.action, PERSON, () => assert.fail("known change-id must not run work again"), older.revision);
+      assert.deepEqual(replayed, older.answer);
+      assert.equal(store.divisionRevision(), oracle.revision, "repeated press must not raise revision");
+      counts["repeat"]!++;
+    }
+    if (joined.length > 0 && revRandom() < 0.12) {
+      const ws = joined[Math.floor(revRandom() * joined.length)]!;
+      const held = revRandom() < 0.5;
+      const id = `hold-${++seq}`;
+      const rev = oracle.revision;
+      const nextReset = oracleNextReset();
+      const answer = changes.make(id, "workspace.hold", PERSON, () => ({ settings: new Map([[WORKSPACE_HELD(ws), held]]) }), rev);
+      savedPresses.push({ id, action: "workspace.hold", revision: rev, answer });
+      oracle.holdWorkspace(id, ws, held, now, nextReset);
+      undoable.push({ id, action: "workspace.hold", at: now, workspace: ws });
+      counts["hold"]!++;
+    }
+
     const op = oneOf(["remove", "rejoin", "pendingJoin", "activatePending", "undo", "undo", "coverEdit", "coverEdit", "label", "loanClaim"]);
 
     if (op === "remove" && joined.length > 0) {
       const ws = oneOf(joined);
       const found = store.workspaces().find(({ id }) => id === ws)!;
       const id = `rem-${++seq}`;
+      const rev = oracle.revision;
       const hadClaim = turnStore.claims().some((c) => c.workspace === ws);
       const nextReset = oracleNextReset();
-      changes.make(id, "workspace.remove", PERSON, () => {
+      const answer = changes.make(id, "workspace.remove", PERSON, () => {
         const settings = budgets.settingsFor(withoutWorkspace(budgets.now(), ws));
         settings.set(WORKSPACE_REMOVED(ws), { at: now, clients: found.clients });
         settings.set(WORKSPACE_HELD(ws), null);
         return { settings };
-      });
+      }, rev);
+      savedPresses.push({ id, action: "workspace.remove", revision: rev, answer });
       claims.remove(ws);
       heldWorkspaces.delete(ws);
       for (const key of [...runningRuns]) if (key.startsWith(`${ws}:`)) runningRuns.delete(key);
@@ -838,8 +894,10 @@ async function play(seed: number): Promise<Record<string, number>> {
       // Sometimes save an empty or identical cover list to exercise Rule C.
       const chosen = random() < 0.25 ? [] : available.filter(() => random() < 0.35);
       const id = `edit-${++seq}`;
+      const rev = oracle.revision;
       const nextReset = oracleNextReset();
-      changes.make(id, "budget.edit", PERSON, () => ({ settings: budgets.settingsFor(withEditedBudget(budgets.now(), budget, budget, chosen, there())) }));
+      const answer = changes.make(id, "budget.edit", PERSON, () => ({ settings: budgets.settingsFor(withEditedBudget(budgets.now(), budget, budget, chosen, there())) }), rev);
+      savedPresses.push({ id, action: "budget.edit", revision: rev, answer });
       oracle.editBudget(id, budget, chosen, now, nextReset);
       undoable.push({ id, action: "budget.edit", at: now });
       counts["coverEdit"]!++;
@@ -907,7 +965,7 @@ suite("random multi-week workspace sequences against plain oracle", { concurrenc
 });
 
 test("all random workspace scenarios exercised every kind of event", { skip: process.env["SEEDS"] !== undefined }, () => {
-  for (const key of ["remove", "rejoin", "pendingJoin", "activatePending", "undoOk", "undoRefused", "coverEdit", "groupCover", "takeUnregKey", "label", "loanClaim", "loanRemoved", "sameSecond"]) {
+  for (const key of ["remove", "hold", "rejoin", "pendingJoin", "activatePending", "undoOk", "undoRefused", "coverEdit", "groupCover", "takeUnregKey", "label", "loanClaim", "loanRemoved", "sameSecond", "stale", "repeat"]) {
     assert.ok((totals[key] ?? 0) >= 1, `${key} never happened (${JSON.stringify(totals)})`);
   }
 });

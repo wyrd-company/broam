@@ -9,7 +9,7 @@ import { roomOnOf } from "../decisions/blockers.ts";
 import { budgetName, capGateOf, drawnOn, gateOf } from "../decisions/decisions.ts";
 import type { Going, Standing, Standings } from "../decisions/standing.ts";
 import type { BudgetAdded, BudgetId, BudgetPreviewPayload, BudgetRef, BudgetRemoved, Changed as Made, CoverChange, Effect, GateChange, Label, OverrideGrantPayload, OverrideGranted, OverrideWithdrawPayload, SignedCall, Source, ThreadLabelPayload, ThreadList, ThreadMovePayload } from "../interface/http-api.generated.ts";
-import { effectiveCover, sourceKey, sourceOf, type Covers, type Labels } from "../labels/labels.ts";
+import { effectiveCover, sourceKey, sourceOf, type Covers, type History, type Labels } from "../labels/labels.ts";
 import { kindOf, nameOf } from "../pools/limits.ts";
 import { WORKSPACE_HELD, WORKSPACE_REMOVED, type Person, type Store } from "../store/store.ts";
 import type { HeldThread } from "../turns/turns.ts";
@@ -87,12 +87,14 @@ export function peopleActions({ store, budgets, labels, changes, standings, draw
       const revision = store.divisionRevision();
       const before = current();
       const beforeCovers = budgets.now().covers;
+      const beforeHistory = labels.history();
       const changed = change();
       changes.make(randomUUID(), action, { issuer: "", subject: "", name: null }, () => ({ settings: budgets.settingsFor(changed), setsLimit }), revision);
       const after = standings.work();
+      const afterHistory = labels.history();
       const { opens, closes } = gatesBetween(before, after);
       const budget = changed.budget ?? null;
-      const covers = action === "budget.add" || action === "budget.edit" ? coverChangesBetween(store, labels, before, beforeCovers, after, changed.covers) : [];
+      const covers = action === "budget.add" || action === "budget.edit" ? coverChangesBetween(store, before, beforeCovers, beforeHistory, after, changed.covers, afterHistory) : [];
       return {
         division: divisionView({ ...drawn(), standing: after, covers: changed.covers, revision }),
         budget,
@@ -164,21 +166,20 @@ export function peopleActions({ store, budgets, labels, changes, standings, draw
     "thread.label": (payload, call) => make<Made>(payload["change-id"], "thread.label", call, () => label(payload, by(call))),
     "override.grant": (payload, call) => make<OverrideGranted>(payload["change-id"], "override.grant", call, () => grantOverride(payload, by(call))),
     "override.withdraw": (payload, call) => make<Made>(payload["change-id"], "override.withdraw", call, () => withdrawOverride(payload)),
-    "workspace.hold": ({ "change-id": id, workspace, held }, call) =>
+    "workspace.hold": ({ "change-id": id, revision, workspace, held }, call) =>
       make<Made>(id, "workspace.hold", call, () => {
         if (!store.isJoined(workspace)) throw new Refused("not-found", "This environment has not joined Broam.");
         return { settings: new Map([[WORKSPACE_HELD(workspace), held]]) };
-      }),
-    "workspace.remove": ({ "change-id": id, workspace }, call) =>
+      }, revision),
+    "workspace.remove": ({ "change-id": id, revision, workspace }, call) =>
       make<Made>(id, "workspace.remove", call, () => {
         const found = store.workspaces().find(({ id: of }) => of === workspace);
         if (found === undefined) throw new Refused("not-found", "This environment has not joined Broam.");
         const settings = budgets.settingsFor(withoutWorkspace(budgets.now(), workspace));
-        const revises = settings.size > 0;
         settings.set(WORKSPACE_REMOVED(workspace), { at: drawn().now, clients: found.clients });
         settings.set(WORKSPACE_HELD(workspace), null);
-        return { settings, revises };
-      }),
+        return { settings };
+      }, revision),
     "thread.move": (payload, call) => make<Made>(payload["change-id"], "thread.move", call, () => moveThread(payload, by(call))),
     "change.undo": ({ "change-id": id, undo }, call) => {
       const answer = changes.undo(id, undo, by(call));
@@ -302,8 +303,8 @@ function offersFor(after: Standing, budget: BudgetId, changed: Changed): Effect[
   });
 }
 
-/** Every workspace, project and thread group whose effective budget changes, with where it goes from and to and what of this week's use moves with it. */
-function coverChangesBetween(store: Store, labels: Labels, before: Standing, beforeCovers: Covers, after: Standing, afterCovers: Covers): CoverChange[] {
+/** Every workspace, project and thread group whose effective budget changes, with each resolved budget-to-budget route and what of this week's use moves along it. */
+function coverChangesBetween(store: Store, before: Standing, beforeCovers: Covers, beforeHistory: History, after: Standing, afterCovers: Covers, afterHistory: History): CoverChange[] {
   const allSources: Source[] = [];
   const seen = new Set<string>();
   const add = (source: Source): void => {
@@ -312,51 +313,87 @@ function coverChangesBetween(store: Store, labels: Labels, before: Standing, bef
     seen.add(key);
     allSources.push(source);
   };
+  const joined = new Set<string>();
   const projects = store.projects();
   for (const ws of store.workspaces()) {
+    joined.add(ws.id);
     add({ kind: "workspace", workspace: ws.id });
     for (const proj of projects) if (proj.workspace === ws.id) add({ kind: "project", workspace: ws.id, project: proj.id });
   }
   for (const tg of store.threadGroups()) add({ kind: "thread-group", "thread-group": tg.id });
   for (const key of [...beforeCovers.keys(), ...afterCovers.keys()]) add(sourceOf(key));
 
-  const ref = (division: Standing["division"], source: Source, covers: Covers): BudgetRef | null => {
-    const owner = effectiveCover(source, covers);
-    if (source.kind === "thread-group" && owner === null) return null;
-    const id = budgetFor(division, owner);
-    return { id, name: budgetName(division, id) };
-  };
+  const routesBySource = new Map<string, { readonly source: Source; readonly routes: Map<string, Map<string, number>> }>();
+  const routeMapOf = (source: Source) => routesBySource.getOrInsertComputed(sourceKey(source), () => ({ source, routes: new Map<string, Map<string, number>>() }));
+  const addRoute = (source: Source, from: BudgetId, to: BudgetId): Map<string, number> =>
+    routeMapOf(source).routes.getOrInsertComputed(`${from}\n${to}`, () => new Map<string, number>());
 
-  const changed: { readonly key: string; readonly source: Source; readonly from: BudgetRef | null; readonly to: BudgetRef | null }[] = [];
+  const changedKeys = new Set<string>();
   for (const source of allSources) {
-    const from = ref(before.division, source, beforeCovers);
-    const to = ref(after.division, source, afterCovers);
-    if ((from?.id ?? null) !== (to?.id ?? null)) changed.push({ key: sourceKey(source), source, from, to });
+    const key = sourceKey(source);
+    if (source.kind === "thread-group") {
+      const beforeDirect = beforeCovers.get(key) ?? null;
+      const afterDirect = afterCovers.get(key) ?? null;
+      if (beforeDirect === afterDirect) continue;
+      changedKeys.add(key);
+      if (beforeDirect !== null && afterDirect !== null) {
+        const from = budgetFor(before.division, beforeDirect);
+        const to = budgetFor(after.division, afterDirect);
+        if (from !== to) addRoute(source, from, to);
+      }
+      continue;
+    }
+    const from = budgetFor(before.division, effectiveCover(source, beforeCovers));
+    const to = budgetFor(after.division, effectiveCover(source, afterCovers));
+    if (from === to) continue;
+    changedKeys.add(key);
+    addRoute(source, from, to);
   }
-  if (changed.length === 0) return [];
+  if (changedKeys.size === 0) return [];
 
-  const changedKeys = new Set(changed.map(({ key }) => key));
-  const usedBySource = new Map<string, Map<string, number>>();
-  const history = labels.history();
+  for (const thread of store.threads()) {
+    if (!joined.has(thread.workspace)) continue;
+    const worker = { workspace: thread.workspace, thread: thread.id };
+    const from = budgetFor(before.division, beforeHistory.present(worker).owner.value);
+    const to = budgetFor(after.division, afterHistory.present(worker).owner.value);
+    if (from === to) continue;
+    const governing = afterHistory.sourcesAt(worker, Infinity).find((source) => changedKeys.has(sourceKey(source)));
+    if (governing?.kind === "thread-group") addRoute(governing, from, to);
+  }
+
   const weeklyPools = after.measured.pools.filter(({ limit }) => kindOf(limit) === "weekly");
   for (const { id: pool, state } of weeklyPools) {
     for (const charge of state?.present?.charges ?? []) {
       const beforeWork = before.workOf(charge);
       const afterWork = after.workOf(charge);
-      if (budgetFor(before.division, beforeWork.purpose.owner) === budgetFor(after.division, afterWork.purpose.owner)) continue;
-      const governing = history.sourcesAt(afterWork, charge.interval).find((source) => changedKeys.has(sourceKey(source)));
+      const from = budgetFor(before.division, beforeWork.purpose.owner);
+      const to = budgetFor(after.division, afterWork.purpose.owner);
+      if (from === to) continue;
+      const governing = afterHistory.sourcesAt(afterWork, charge.interval).find((source) => changedKeys.has(sourceKey(source)));
       if (governing === undefined) continue;
-      const byPool = usedBySource.getOrInsertComputed(sourceKey(governing), () => new Map<string, number>());
+      const byPool = addRoute(governing, from, to);
       byPool.set(pool, (byPool.get(pool) ?? 0) + charge.percent);
     }
   }
 
-  return changed.map(({ key, source, from, to }) => {
-    const byPool = usedBySource.get(key);
-    const used = byPool === undefined ? [] : weeklyPools.flatMap(({ id: pool }) => {
-      const amount = tenth(byPool.get(pool) ?? 0);
-      return amount > 0 ? [{ pool, used: amount }] : [];
-    });
-    return { source, from, to, used };
-  });
+  const afterOrder = new Map(inOrder(after.division).map((id, index) => [id, index]));
+  const beforeOrder = new Map(inOrder(before.division).map((id, index) => [id, index]));
+  const orderOf = (map: ReadonlyMap<BudgetId, number>, id: BudgetId): number => map.get(id) ?? Number.MAX_SAFE_INTEGER;
+  const ref = (division: Standing["division"], id: BudgetId): BudgetRef => ({ id, name: budgetName(division, id) });
+
+  return [...routesBySource.values()]
+    .filter(({ routes }) => routes.size > 0)
+    .map(({ source, routes }) => ({
+      source,
+      routes: [...routes.entries()]
+        .map(([pair, byPool]) => {
+          const [fromId, toId] = pair.split("\n") as [BudgetId, BudgetId];
+          const used = weeklyPools.flatMap(({ id: pool }) => {
+            const amount = tenth(byPool.get(pool) ?? 0);
+            return amount > 0 ? [{ pool, used: amount }] : [];
+          });
+          return { from: ref(before.division, fromId), to: ref(after.division, toId), used };
+        })
+        .sort((a, b) => orderOf(afterOrder, a.to.id) - orderOf(afterOrder, b.to.id) || orderOf(beforeOrder, a.from.id) - orderOf(beforeOrder, b.from.id)),
+    }));
 }

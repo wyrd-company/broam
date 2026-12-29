@@ -1252,15 +1252,21 @@ export interface SharesSavePayload {
   readonly changes: ShareChanges;
 }
 
+/** One resolved budget-to-budget move for a workspace, project or thread group whose effective budget changes. */
+export interface CoverRoute {
+  /** Where it went before. */
+  readonly from: BudgetRef;
+  /** Where it goes now. */
+  readonly to: BudgetRef;
+  /** What of this week's use moves along this route, on each weekly pool. */
+  readonly used: UsedByPool;
+}
+
 /** One workspace, project or thread group that changes hands when a budget is added or edited. */
 export interface CoverChange {
   readonly source: Source;
-  /** Where it went before. `null` for a thread group that had no budget of its own. */
-  readonly from: BudgetRef | null;
-  /** Where it goes now. `null` for a thread group that falls back to each thread's project or workspace. */
-  readonly to: BudgetRef | null;
-  /** What of this week's use moves with it, on each weekly pool. */
-  readonly used: UsedByPool;
+  /** Each resolved budget-to-budget move for this source, with what of this week's use moves along it. A thread group can leave to or come from several budgets. */
+  readonly routes: readonly CoverRoute[];
 }
 
 /** What a change to the division would do. A change that is not possible is refused instead, with the most or the least that the share can be. While a person drags, keep the share between `least` and `most`, and ask for this when they stop. */
@@ -1424,6 +1430,7 @@ export interface PromotionRemovePayload {
 
 export interface WorkspaceHoldPayload {
   readonly "change-id": ChangeId;
+  readonly revision: DivisionRevision;
   readonly workspace: WorkspaceId;
   /** `true` holds it to budgets. `false` only measures it, lets its held threads go on, and admits every turn and start there. */
   readonly held: boolean;
@@ -1432,6 +1439,7 @@ export interface WorkspaceHoldPayload {
 /** Its token stops working at once. It is measured by its client keys from then on, and can join again. */
 export interface WorkspaceRemovePayload {
   readonly "change-id": ChangeId;
+  readonly revision: DivisionRevision;
   readonly workspace: WorkspaceId;
 }
 

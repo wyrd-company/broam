@@ -147,7 +147,7 @@ export class Serving {
   }
   /** Makes a change with an ID of its own. For saves of the division, fills in the present revision unless the caller names one. */
   async change<Action extends keyof PeopleActions>(action: Action, payload: Omit<PeopleActions[Action]["payload"], "change-id" | "revision"> & Partial<Pick<PeopleActions[Action]["payload"], Extract<"revision", keyof PeopleActions[Action]["payload"]>>>, id: string = randomUUID(), changed?: Record<string, unknown>): Promise<PeopleActions[Action]["result"]> {
-    const needsRevision = action === "shares.save" || action === "budget.add" || action === "budget.edit" || action === "budget.remove" || action === "lending.save";
+    const needsRevision = action === "shares.save" || action === "budget.add" || action === "budget.edit" || action === "budget.remove" || action === "lending.save" || action === "workspace.hold" || action === "workspace.remove";
     const revision = needsRevision && !("revision" in payload) ? { revision: (await this.person("overview", {})).division.revision } : {};
     return this.person(action, { "change-id": id, ...revision, ...payload } as PeopleActions[Action]["payload"], changed);
   }

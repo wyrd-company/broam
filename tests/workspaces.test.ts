@@ -22,7 +22,7 @@ suite("holding a workspace to budgets, only measuring it, or removing it", { con
     const { serving } = broam;
     const workspace = serving.box.id;
     assert.equal((await serving.person("overview", {})).workspaces[0]!.held, true);
-    assert.equal((await serving.asked("workspace.hold", { "change-id": randomUUID(), workspace: "no-such", held: false })).refused!.code, "not-found");
+    assert.equal((await serving.asked("workspace.hold", { "change-id": randomUUID(), revision: (await serving.person("overview", {})).division.revision, workspace: "no-such", held: false })).refused!.code, "not-found");
 
     await broam.close();
     for (const agent of AGENTS) {
@@ -215,7 +215,7 @@ suite("holding a workspace to budgets, only measuring it, or removing it", { con
     const removeId = randomUUID();
     const removed = await serving.change("workspace.remove", { workspace }, removeId);
     assert.ok(removed["undo-until"] !== null);
-    assert.equal((await serving.asked("workspace.remove", { "change-id": randomUUID(), workspace })).refused!.code, "not-found");
+    assert.equal((await serving.asked("workspace.remove", { "change-id": randomUUID(), revision: (await serving.person("overview", {})).division.revision, workspace })).refused!.code, "not-found");
 
     // Token stops working at once.
     await serving.automation("GET", "/v1/gates", undefined, {}, 401);

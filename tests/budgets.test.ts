@@ -452,15 +452,17 @@ suite("dividing the week, as a person and an agent do it", () => {
     const ana = { caller: { origin: "person", place: "controller", pluginId: "wyrd.broam", user: { issuer: "https://id.example.com", subject: "user-ana", name: "Ana Lee" } } };
     const ben = { caller: { origin: "person", place: "controller", pluginId: "wyrd.broam", user: { issuer: "https://id.example.com", subject: "user-ben", name: "Ben Ito" } } };
 
+    const baseRev = (await broam.person("overview", {}, ana)).division.revision;
+    assert.equal(baseRev, 1, "initial workspace join sets revision to 1");
     await broam.change("budget.add", { budget: budget("Storefront", 40, { covers: [shop()] }) }, randomUUID(), ana);
     const rev1 = (await broam.person("overview", {}, ana)).division.revision;
-    assert.equal(rev1, 1);
+    assert.equal(rev1, baseRev + 1);
 
     // Two people at once: Ana and Ben both open Storefront at rev1. Ben adds docs to Covers; Ana tries to rename with the old covers at rev1.
     const benEditId = randomUUID();
     await broam.change("budget.edit", { revision: rev1, budget: "storefront", name: "Storefront", covers: [shop(), docs()] }, benEditId, ben);
     const rev2 = (await broam.person("overview", {}, ben)).division.revision;
-    assert.equal(rev2, 2);
+    assert.equal(rev2, rev1 + 1);
 
     const anaConflict = await broam.asked("budget.edit", { "change-id": randomUUID(), revision: rev1, budget: "storefront", name: "Shop", covers: [shop()] }, ana);
     assert.deepEqual(anaConflict.refused, { code: "division-changed", message: "The division of the week changed since you saw it." });
@@ -498,72 +500,184 @@ suite("dividing the week, as a person and an agent do it", () => {
     assert.equal(afterUndoConflict.refused?.code, "division-changed");
     assert.equal((await division()).budgets[0]!.share, 40, "undo stayed intact");
 
-    // Measuring, counting, a new period, overrides, thread labels, and workspace.hold do not raise division.revision.
+    // Measuring, counting, a new period, overrides, and thread labels do not raise division.revision.
     const steadyRev = (await division()).revision;
     await broam.work(MONDAY + 2 * DAY, { one: 0.25 });
     await broam.change("thread.label", { thread: { workspace: broam.box.id, thread: "one" }, "work-type": "review", "whole-period": false });
     const granted = await broam.change("override.grant", { thread: { workspace: broam.box.id, thread: "one" }, "provider-instance": "claudeAgent", model: "claude-opus-5-6", amount: 1 });
     await broam.change("override.withdraw", { override: granted.override.id });
-    const holdId = randomUUID();
-    await broam.change("workspace.hold", { workspace: broam.box.id, held: false }, holdId);
-    await broam.change("change.undo", { undo: holdId });
     assert.equal((await division()).revision, steadyRev);
 
-    // Removing a workspace that budgets cover raises revision, and undoing it raises revision too.
-    const rmId = randomUUID();
-    await broam.change("workspace.remove", { workspace: broam.box.id }, rmId);
+    // workspace.hold checks revision (known press first), raises revision on save and on undo.
+    const staleHold = await broam.asked("workspace.hold", { "change-id": randomUUID(), revision: steadyRev - 1, workspace: broam.box.id, held: false }, ana);
+    assert.deepEqual(staleHold.refused, { code: "division-changed", message: "The division of the week changed since you saw it." });
+    assert.equal((await division()).revision, steadyRev);
+    const holdId = randomUUID();
+    const holdAns = await broam.change("workspace.hold", { revision: steadyRev, workspace: broam.box.id, held: false }, holdId, ana);
     assert.equal((await division()).revision, steadyRev + 1);
-    await broam.change("change.undo", { undo: rmId });
+    // Repeated hold press with old revision returns its first answer instead of refusing.
+    assert.deepEqual((await broam.asked("workspace.hold", { "change-id": holdId, revision: steadyRev, workspace: broam.box.id, held: false }, ana)).result, holdAns);
+    assert.equal((await division()).revision, steadyRev + 1);
+    await broam.change("change.undo", { undo: holdId }, randomUUID(), ben);
     assert.equal((await division()).revision, steadyRev + 2);
+
+    // Reproduction (review finding 1): read overview in session 1, add a budget covering that environment in session 2, then send session 1's workspace.remove with old revision -> refused, environment stays joined and new budget's covers stay intact.
+    const revBeforeEnvBudget = (await broam.person("overview", {}, ana)).division.revision;
+    await broam.change("budget.add", { revision: revBeforeEnvBudget, budget: budget("EnvBudget", 20, { covers: [{ kind: "workspace", workspace: broam.box.id }] }) }, randomUUID(), ben);
+    const revAfterEnvBudget = (await division()).revision;
+    assert.equal(revAfterEnvBudget, revBeforeEnvBudget + 1);
+    const staleRemove = await broam.asked("workspace.remove", { "change-id": randomUUID(), revision: revBeforeEnvBudget, workspace: broam.box.id }, ana);
+    assert.deepEqual(staleRemove.refused, { code: "division-changed", message: "The division of the week changed since you saw it." });
+    assert.equal((await broam.person("overview", {}, ana)).workspaces.length, 1, "environment stays joined after stale remove refusal");
+    assert.equal((await division()).budgets.find((b) => b.id === "envbudget")?.covers.length, 1, "new budget cover stays intact");
+
+    // Removing with the current revision succeeds and raises revision; repeating with old revision returns first answer; undo puts it back and raises revision.
+    const rmId = randomUUID();
+    const rmAns = await broam.change("workspace.remove", { revision: revAfterEnvBudget, workspace: broam.box.id }, rmId, ana);
+    assert.equal((await division()).revision, revAfterEnvBudget + 1);
+    assert.deepEqual((await broam.asked("workspace.remove", { "change-id": rmId, revision: revAfterEnvBudget, workspace: broam.box.id }, ana)).result, rmAns);
+    await broam.change("change.undo", { undo: rmId }, randomUUID(), ben);
+    assert.equal((await division()).revision, revAfterEnvBudget + 2);
   });
 
-  test("budget.preview previews an edit and resolves where unticked projects, workspaces and thread groups go with moved use", async () => {
+  test("environment removal without direct workspace/project covers, its undo, and rejoin all advance division revision and invalidate stale previews", async () => {
+    const grpSource = { kind: "thread-group", "thread-group": "g-shared" } as const;
+    await broam.thread("one", { project: "shop", group: { id: "g-shared", name: "Shared" } });
+    await broam.work(MONDAY + DAY, { one: 0.5 });
+    // Budget covers ONLY the thread group (no direct workspace or project covers).
+    await broam.change("budget.add", { budget: budget("Storefront", 40, { covers: [grpSource] }) });
+    const previewBeforeRemove = await broam.person("budget.preview", { budget: "storefront", name: "Storefront", covers: [] });
+    assert.ok(previewBeforeRemove.covers.some((c) => c.source.kind === "thread-group" && c.routes.some((r) => r.used.length > 0)));
+
+    // Remove the environment (no direct workspace/project covers) -> revision must advance so the old preview cannot save!
+    const rmId = randomUUID();
+    await broam.change("workspace.remove", { revision: previewBeforeRemove.division.revision, workspace: broam.box.id }, rmId);
+    const revAfterRemove = (await division()).revision;
+    assert.equal(revAfterRemove, previewBeforeRemove.division.revision + 1);
+    const staleEdit = await broam.asked("budget.edit", { "change-id": randomUUID(), revision: previewBeforeRemove.division.revision, budget: "storefront", name: "Storefront", covers: [] });
+    assert.equal(staleEdit.refused?.code, "division-changed");
+
+    // Undo puts the environment back and advances revision again.
+    await broam.change("change.undo", { undo: rmId });
+    const revAfterUndo = (await division()).revision;
+    assert.equal(revAfterUndo, revAfterRemove + 1);
+
+    // Remove again, record usage on its former client key while absent, preview unticking the group, then rejoin -> rejoin must advance revision and invalidate that preview!
+    await broam.change("workspace.remove", { revision: revAfterUndo, workspace: broam.box.id });
+    const revWhileAbsent = (await division()).revision;
+    assert.equal(revWhileAbsent, revAfterUndo + 1);
+    const absentEnd = MONDAY + DAY + 4 * HOUR;
+    for (let at = broam.clock.now; at < absentEnd; at += INTERVAL) {
+      broam.xolotl.log.push({ at, client: "agents/build-box", session: sessionDigest("claude-code", "one"), price: 10 });
+    }
+    broam.read(20, absentEnd - MINUTE);
+    broam.clock.now = absentEnd;
+    await broam.broam.look();
+    const previewWhileAbsent = await broam.person("budget.preview", { budget: "storefront", name: "Storefront", covers: [] });
+    assert.equal(previewWhileAbsent.division.revision, revWhileAbsent);
+    assert.deepEqual(previewWhileAbsent.covers, [], "while removed, frozen usage does not move");
+
+    broam.token = (await broam.join()).token;
+    await broam.broam.look();
+    const revAfterRejoin = (await division()).revision;
+    assert.equal(revAfterRejoin, revWhileAbsent + 1, "rejoin must advance revision");
+    const previewAfterRejoin = await broam.person("budget.preview", { budget: "storefront", name: "Storefront", covers: [] });
+    assert.equal(previewAfterRejoin.division.revision, revAfterRejoin);
+    assert.ok(previewAfterRejoin.covers.some((c) => c.source.kind === "thread-group" && c.routes.some((r) => r.used.length > 0)), "after rejoin, usage recorded while absent moves with the group");
+    const staleAfterRejoin = await broam.asked("budget.edit", { "change-id": randomUUID(), revision: previewWhileAbsent.division.revision, budget: "storefront", name: "Storefront", covers: [] });
+    assert.equal(staleAfterRejoin.refused?.code, "division-changed");
+  });
+
+  test("budget.preview previews an edit and resolves routes for projects, workspaces and multi-budget thread groups with moved use", async () => {
     const wsSource = { kind: "workspace", workspace: broam.box.id } as const;
     const grpSource = { kind: "thread-group", "thread-group": "g-checkout" } as const;
+    const multiGrp = { kind: "thread-group", "thread-group": "g-multi" } as const;
+    const zeroGrp = { kind: "thread-group", "thread-group": "g-zero" } as const;
     await broam.thread("one", { project: "shop" });
     await broam.thread("two", { project: "docs" });
     await broam.thread("three", { project: "shop" });
     await broam.thread("four", { project: "docs", group: { id: "g-checkout", name: "Checkout" } });
+    // Two threads in one thread group belonging to two differently budgeted projects (shop -> Storefront, docs -> Billing) plus a third in an uncovered project -> Unassigned.
+    await broam.thread("five", { project: "shop", group: { id: "g-multi", name: "Cross" } });
+    await broam.thread("six", { project: "docs", group: { id: "g-multi", name: "Cross" } });
+    // Thread group with zero usage yet, in a project covered by Billing.
+    await broam.thread("seven", { project: "docs", group: { id: "g-zero", name: "Quiet" } });
     // Thread three has a thread-level label, so unticking shop must not count three's usage as moving.
     await broam.automation<Label>("PUT", "/v1/threads/{thread}/label", { owner: "billing" }, { thread: "three" });
-    await broam.work(MONDAY + DAY, { one: 0.5, two: 0.25, three: 0.25, four: 0.25 });
+    await broam.work(MONDAY + DAY, { one: 0.5, two: 0.25, three: 0.25, four: 0.25, five: 0.125, six: 0.125 });
 
-    // Billing covers the workspace; Storefront covers project shop (small share so Billing closes when shop falls back to it).
+    // Billing covers the workspace; Storefront covers project shop (small share so Billing closes when shop falls back to it); Ops covers g-multi.
     await broam.change("budget.add", { budget: budget("Billing", 20, { covers: [wsSource] }) });
     await broam.change("budget.add", { budget: budget("Storefront", 15, { covers: [shop(), grpSource] }) });
+    await broam.change("budget.add", { budget: budget("Ops", 15, { covers: [multiGrp] }) });
     await broam.change("lending.save", { budget: "unassigned", lends: false });
     const before = await broam.person("overview", {});
 
-    // Preview editing Storefront to untick shop and thread group g-checkout:
-    // - shop must fall back to Billing (its workspace's budget), NOT Unassigned, carrying one's usage (not three's).
-    // - g-checkout falls back to null (thread group has no single fallback), carrying four's usage.
+    // 1. Unticking multiGrp from Ops must report BOTH resolved routes (to Storefront for five, to Billing for six) with each route's moved usage, and NO null destination!
+    const untickMulti = await broam.person("budget.preview", { budget: "ops", name: "Ops", covers: [] });
+    const multiMove = untickMulti.covers.find((c) => c.source.kind === "thread-group" && c.source["thread-group"] === "g-multi");
+    assert.ok(multiMove, "g-multi must appear in preview.covers");
+    assert.equal(multiMove.routes.length, 2, "g-multi must report both resolved routes");
+    const toBilling = multiMove.routes.find((r) => r.to.id === "billing");
+    const toStorefront = multiMove.routes.find((r) => r.to.id === "storefront");
+    assert.deepEqual(toBilling?.from, { id: "ops", name: "Ops" });
+    assert.deepEqual(toBilling?.to, { id: "billing", name: "Billing" });
+    near(toBilling?.used[0]?.used, 3);
+    assert.deepEqual(toStorefront?.from, { id: "ops", name: "Ops" });
+    assert.deepEqual(toStorefront?.to, { id: "storefront", name: "Storefront" });
+    near(toStorefront?.used[0]?.used, 3);
+
+    // 2. Adding a new budget covering an uncovered multi-budget group reports each origin route (from Billing and from Storefront) and zero-usage group route!
+    await broam.change("budget.edit", { budget: "ops", name: "Ops", covers: [] });
+    const addMulti = await broam.person("budget.preview", { budget: budget("Special", 15, { covers: [multiGrp, zeroGrp] }) });
+    const addMultiMove = addMulti.covers.find((c) => c.source.kind === "thread-group" && c.source["thread-group"] === "g-multi");
+    assert.ok(addMultiMove);
+    assert.equal(addMultiMove.routes.length, 2, "adding g-multi must report both origin routes");
+    const fromBilling = addMultiMove.routes.find((r) => r.from.id === "billing");
+    const fromStorefront = addMultiMove.routes.find((r) => r.from.id === "storefront");
+    assert.deepEqual(fromBilling?.to, { id: "special", name: "Special" });
+    near(fromBilling?.used[0]?.used, 3);
+    assert.deepEqual(fromStorefront?.to, { id: "special", name: "Special" });
+    near(fromStorefront?.used[0]?.used, 3);
+    const addZeroMove = addMulti.covers.find((c) => c.source.kind === "thread-group" && c.source["thread-group"] === "g-zero");
+    assert.deepEqual(addZeroMove?.routes, [{ from: { id: "billing", name: "Billing" }, to: { id: "special", name: "Special" }, used: [] }]);
+
+    // Restore Ops covering multiGrp to check single-route project + group fallback and gates.
+    await broam.change("budget.edit", { budget: "ops", name: "Ops", covers: [multiGrp] });
+    const beforeEdit = await broam.person("overview", {});
+
+    // 3. Preview editing Storefront to untick shop and thread group g-checkout:
+    // - shop falls back to Billing (its workspace's budget), NOT Unassigned, carrying one's usage (not three's).
+    // - g-checkout resolves to Billing (four's workspace budget), carrying four's usage.
     const editPreview = await broam.person("budget.preview", { budget: "storefront", name: "Shop", covers: [] });
     assert.equal(editPreview.budget, "storefront");
-    assert.equal(editPreview.division.revision, before.division.revision);
+    assert.equal(editPreview.division.revision, beforeEdit.division.revision);
     assert.deepEqual(editPreview.offers, []);
     assert.deepEqual(editPreview.changes, []);
     assert.deepEqual(editPreview.notes, []);
 
     const shopMove = editPreview.covers.find((c) => c.source.kind === "project" && c.source.project === "shop");
     assert.ok(shopMove, "shop must appear in preview.covers");
-    assert.deepEqual(shopMove.from, { id: "storefront", name: "Storefront" });
-    assert.deepEqual(shopMove.to, { id: "billing", name: "Billing" });
-    assert.equal(shopMove.used.length, 1);
-    near(shopMove.used[0]!.used, 12);
+    assert.equal(shopMove.routes.length, 1);
+    assert.deepEqual(shopMove.routes[0]!.from, { id: "storefront", name: "Storefront" });
+    assert.deepEqual(shopMove.routes[0]!.to, { id: "billing", name: "Billing" });
+    assert.equal(shopMove.routes[0]!.used.length, 1);
+    near(shopMove.routes[0]!.used[0]!.used, 12);
 
-    const groupMove = editPreview.covers.find((c) => c.source.kind === "thread-group");
+    const groupMove = editPreview.covers.find((c) => c.source.kind === "thread-group" && c.source["thread-group"] === "g-checkout");
     assert.ok(groupMove, "thread group must appear in preview.covers");
-    assert.deepEqual(groupMove.from, { id: "storefront", name: "Storefront" });
-    assert.equal(groupMove.to, null);
-    assert.equal(groupMove.used.length, 1);
-    near(groupMove.used[0]!.used, 6);
+    assert.equal(groupMove.routes.length, 1);
+    assert.deepEqual(groupMove.routes[0]!.from, { id: "storefront", name: "Storefront" });
+    assert.deepEqual(groupMove.routes[0]!.to, { id: "billing", name: "Billing" });
+    assert.equal(groupMove.routes[0]!.used.length, 1);
+    near(groupMove.routes[0]!.used[0]!.used, 6);
 
     // Billing receives shop + four (pushing it over 20%), so preview.closes reports Billing and preview.opens reports Storefront.
     assert.ok(editPreview.closes.some((g) => g.target.kind === "budget" && g.target.budget === "billing"));
     assert.ok(editPreview.opens.some((g) => g.target.kind === "budget" && g.target.budget === "storefront"));
 
     // Preview changed nothing.
-    assert.deepEqual({ ...(await broam.person("overview", {})), at: "" }, { ...before, at: "" });
+    assert.deepEqual({ ...(await broam.person("overview", {})), at: "" }, { ...beforeEdit, at: "" });
 
     // Saving the edit matches the previewed division (with revision raised by 1).
     await broam.change("budget.edit", { revision: editPreview.division.revision, budget: "storefront", name: "Shop", covers: [] });
@@ -574,10 +688,11 @@ suite("dividing the week, as a person and an agent do it", () => {
     const untickWs = await broam.person("budget.preview", { budget: "billing", name: "Billing", covers: [] });
     const wsMove = untickWs.covers.find((c) => c.source.kind === "workspace");
     const docsMove = untickWs.covers.find((c) => c.source.kind === "project" && c.source.project === "docs");
-    assert.deepEqual(wsMove?.to, { id: "unassigned", name: "Unassigned" });
-    assert.deepEqual(docsMove?.from, { id: "billing", name: "Billing" });
-    assert.deepEqual(docsMove?.to, { id: "unassigned", name: "Unassigned" });
-    near(docsMove?.used[0]?.used, 12);
+    assert.deepEqual(wsMove?.routes[0]?.to, { id: "unassigned", name: "Unassigned" });
+    assert.deepEqual(docsMove?.routes[0]?.from, { id: "billing", name: "Billing" });
+    assert.deepEqual(docsMove?.routes[0]?.to, { id: "unassigned", name: "Unassigned" });
+    near(docsMove?.routes[0]?.used[0]?.used, 12);
+    void before;
   });
 
   test("overview carries an opaque caller key that stays stable across restarts and differs between people", async () => {

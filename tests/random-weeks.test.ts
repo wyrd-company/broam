@@ -160,7 +160,7 @@ for (const seed of [8, 13]) {
     const there: There = { pools: new Map(LIMITS.map((limit) => [poolId(limit), limit.window])), sources: new Set(SOURCES.map(sourceKey)) };
     const undoable: { readonly id: string; readonly at: Seconds }[] = [];
     const saved: { readonly id: string; readonly action: string; readonly revision: number; readonly answer: unknown }[] = [];
-    let expectedRevision = 0;
+    let expectedRevision = 1;
     let raws: ReturnType<typeof measured> = [];
     /** Why an undo has to be refused, by the test's own count, or `null` when only something newer or its shares can stand in its way. */
     const refusalOf = ({ id, at }: (typeof undoable)[number]): string | null => {

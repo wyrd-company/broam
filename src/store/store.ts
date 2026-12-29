@@ -1060,7 +1060,10 @@ export class Store {
         this.#run("DELETE FROM setting WHERE name IN (?, ?)", WORKSPACE_REMOVED(workspace), WORKSPACE_HELD(workspace));
       }
       this.#run("INSERT INTO joining (workspace, token, name, address, session, clients) VALUES (?, ?, ?, ?, ?, ?)", workspace, token, name, address, session, JSON.stringify(clients));
-      if (isFirst) this.#giveKeys(workspace, clients, now);
+      if (isFirst) {
+        this.#giveKeys(workspace, clients, now);
+        this.bumpDivisionRevision();
+      }
     });
   }
 
@@ -1095,7 +1098,10 @@ export class Store {
       if (found === undefined) return null;
       const id = found["workspace"] as string;
       const isNew = this.#run("DELETE FROM joining WHERE workspace = ? AND number < ?", id, found["number"]!) > 0;
-      if (isNew) this.#giveKeys(id, JSON.parse(found["clients"] as string) as string[], now);
+      if (isNew) {
+        this.#giveKeys(id, JSON.parse(found["clients"] as string) as string[], now);
+        this.bumpDivisionRevision();
+      }
       return { id, isNew };
     });
   }

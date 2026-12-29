@@ -148,10 +148,8 @@ suite("the changes that people make", () => {
     // A refused save at the current revision leaves revision untouched.
     assert.throws(() => changes.make("c4", "shares.save", ANA, () => { throw new Refused("share-too-large", "At most 5%"); }, 2), Refused);
     assert.equal(store.divisionRevision(), 2);
-    // A non-division change (like workspace.hold or override) and its undo do not raise revision.
-    changes.make("hold-1", "workspace.hold", ANA, () => ({ settings: new Map([["workspace:w:held", false]]) }));
-    assert.equal(store.divisionRevision(), 2);
-    changes.undo("undo-hold-1", "hold-1", BEN);
+    // A non-division change (like thread.label or override) does not raise revision.
+    changes.make("label-1", "thread.label", ANA, () => ({}));
     assert.equal(store.divisionRevision(), 2);
     // Undoing a division change raises revision without naming one.
     changes.undo("undo-c2", "c2", BEN);
