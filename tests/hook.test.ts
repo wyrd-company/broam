@@ -113,6 +113,12 @@ suite("the hook command", () => {
     assert.deepEqual([leaked.code, leaked.output], [0, ""]);
     assert.ok(!leaked.said.includes(SECRET) && !leaked.output.includes(SECRET), `secret leaked in hook output: ${leaked.said}`);
     assert.match(leaked.said, /hook\.yml.*line \d+/u);
+
+    const PROMPT_SECRET = "USER_PROMPT_SECRET_9921";
+    const badStdin = await run(["begin", "claude-code"], `{"prompt": "${PROMPT_SECRET}`);
+    assert.deepEqual([badStdin.code, badStdin.output], [0, ""]);
+    assert.ok(!badStdin.said.includes(PROMPT_SECRET), `stdin leaked in hook output: ${badStdin.said}`);
+    assert.match(badStdin.said, /stdin is not valid JSON/u);
   });
 
   test("takes its settings from the user's folder, a named file or the environment", async () => {

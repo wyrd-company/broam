@@ -4,7 +4,7 @@ import { describe, test } from "node:test";
 import {
   ANTIGRAVITY_GROUP,
   classifyHookYaml,
-  findCommandsReferencingPaths,
+  findReferencingEvents,
   formatSystemHookJson,
   hasBroamAntigravityHook,
   hasBroamCodexTomlHook,
@@ -19,6 +19,7 @@ import {
   mergeHookYaml,
   mergePromptAndStopHooks,
   parseContentAddressedHookName,
+  redactUrl,
   removeAntigravityHooks,
   removeHookYaml,
   removePromptAndStopHooks,
@@ -199,8 +200,10 @@ describe("Claude Code and Codex JSON/JSONC hook editing", () => {
     assert.ok(!removed.content.includes(`"${BEGIN_CLAUDE}"`), "exact owned begin command must be removed");
     assert.ok(!removed.content.includes(END_CLAUDE), "exact owned end command must be removed");
 
-    const refs = findCommandsReferencingPaths(removed.content, new Set([USER_HOOK_A]), "prompt-stop");
-    assert.deepEqual(refs, [printfCmd, statCmd, wrapped]);
+    const events = findReferencingEvents(removed.content, new Set([USER_HOOK_A]), "prompt-stop");
+    assert.deepEqual(events, ["UserPromptSubmit"]);
+    assert.equal(redactUrl("https://alice:secret@broam.example.com/base/?token=1"), "https://broam.example.com/base");
+    assert.equal(redactUrl("not a url"), "[invalid address]");
   });
 
   test("returns content null when removing our hooks leaves an empty object with no comments", () => {

@@ -33,7 +33,7 @@ import { antigravityProfileDir, broamUserPaths, candidateAddresses, discoverClie
 import {
   ANTIGRAVITY_GROUP,
   classifyHookYaml,
-  findCommandsReferencingPaths,
+  findReferencingEvents,
   formatSystemHookJson,
   hasBroamAntigravityHook,
   hasBroamCodexTomlHook,
@@ -46,6 +46,7 @@ import {
   mergeHookYaml,
   mergePromptAndStopHooks,
   parseContentAddressedHookName,
+  redactUrl,
   removeAntigravityHooks,
   removeHookYaml,
   removePromptAndStopHooks,
@@ -94,13 +95,12 @@ Exit codes: 0 when done, 1 when it could not finish, 2 for a command that is non
 
 /**
  * Constant POSIX shell script for machine-wide creation/upgrade.
- * Receives 6 lines over stdin directly from memory:
+ * Receives 5 lines over stdin directly from memory (`setup` never deletes any hook file):
  *   1. hook_b64            (empty = skip; filename derived IN SCRIPT from sha256sum; create-only via ln)
  *   2. claude_b64          (empty = skip)
  *   3. claude_expected_b64 (empty = create-only via ln; non-empty = upgrade after cmp -s)
  *   4. codex_b64           (empty = skip)
  *   5. codex_expected_b64  (empty = create-only via ln; non-empty = upgrade after cmp -s)
- *   6. old_hook_hashes     (space-separated 16-hex digests to prune ONLY when sha256sum matches name)
  */
 export const PRIVILEGED_INSTALL_SCRIPT = `set -eu
 tmp=""
@@ -121,7 +121,6 @@ IFS= read -r claude_b64
 IFS= read -r claude_expected_b64
 IFS= read -r codex_b64
 IFS= read -r codex_expected_b64
-IFS= read -r old_hook_hashes
 if [ -n "$hook_b64" ]; then
   [ -d /usr/local/lib/broam ] || /usr/bin/install -d -o 0 -g 0 -m 0755 /usr/local/lib/broam
   tmp="$(/usr/bin/mktemp /usr/local/lib/broam/.broam-tmp.XXXXXX)"
@@ -170,20 +169,6 @@ if [ -n "$codex_b64" ]; then
   fi
   tmp=""
 fi
-for h in $old_hook_hashes; do
-  case "$h" in
-    [0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]) ;;
-    *) exit ${UNSAFE_PATH_EXIT_CODE} ;;
-  esac
-  f="/usr/local/lib/broam/broam-hook-\${h}.mjs"
-  check_no_link "$f"
-  if [ -f "$f" ]; then
-    actual="$(/usr/bin/sha256sum "$f" | /usr/bin/cut -c1-16)"
-    if [ "$actual" = "$h" ]; then
-      /usr/bin/rm -f "$f"
-    fi
-  fi
-done
 `;
 
 /**
@@ -241,7 +226,6 @@ export interface SystemInstallPayload {
   readonly claudeExpected?: Buffer;
   readonly codex?: Buffer;
   readonly codexExpected?: Buffer;
-  readonly oldHookHashes?: readonly string[];
 }
 
 export interface SystemRemovePayload {
@@ -362,8 +346,7 @@ function runPrivilegedPipe(script: string, stdinLines: readonly string[], option
 }
 
 function defaultApplySystemInstall(payload: SystemInstallPayload, opts: { readonly systemRoot: string; readonly adminUid: number; readonly isRoot: boolean; readonly isInteractive: boolean }): PrivilegedResult {
-  const oldHashes = payload.oldHookHashes ?? [];
-  if (!payload.hook && !payload.claude && !payload.codex && oldHashes.length === 0) return "ok";
+  if (!payload.hook && !payload.claude && !payload.codex) return "ok";
   if (resolve(opts.systemRoot) === "/") {
     return runPrivilegedPipe(
       PRIVILEGED_INSTALL_SCRIPT,
@@ -373,7 +356,6 @@ function defaultApplySystemInstall(payload: SystemInstallPayload, opts: { readon
         payload.claudeExpected?.toString("base64") ?? "",
         payload.codex?.toString("base64") ?? "",
         payload.codexExpected?.toString("base64") ?? "",
-        oldHashes.join(" "),
       ],
       opts,
     );
@@ -382,7 +364,6 @@ function defaultApplySystemInstall(payload: SystemInstallPayload, opts: { readon
   const paths = systemPathsFor(opts.systemRoot);
   const targets = [paths.claudeFile, paths.codexFile];
   if (payload.hook) targets.push(join(paths.hookDir, hookFilenameForBytes(payload.hook)));
-  for (const h of oldHashes) targets.push(join(paths.hookDir, `broam-hook-${h}.mjs`));
   for (const t of targets) if (checkAdminPath(t, opts.adminUid, opts.systemRoot) !== null) return "unsafe";
 
   if (payload.hook) {
@@ -403,11 +384,6 @@ function defaultApplySystemInstall(payload: SystemInstallPayload, opts: { readon
   };
   if (payload.claude && applyConfig(paths.claudeFile, payload.claude, payload.claudeExpected) !== "ok") return "conflict";
   if (payload.codex && applyConfig(paths.codexFile, payload.codex, payload.codexExpected) !== "ok") return "conflict";
-  for (const h of oldHashes) {
-    const f = join(paths.hookDir, `broam-hook-${h}.mjs`);
-    const bytes = tryReadFile(f);
-    if (bytes !== null && hookFileMatchesName(f, bytes)) rmSync(f, { force: true });
-  }
   return "ok";
 }
 
@@ -720,13 +696,23 @@ function readTokenDigests(file: string): Set<string> {
 const formatTokenDigests = (digests: Iterable<string>): Buffer => Buffer.from(`${[...new Set(digests)].join("\n")}\n`, "utf8");
 
 function defaultCreatePairingCode(baseDir: string, env: Readonly<Record<string, string | undefined>>): string {
-  const output = execFileSync("t3", ["auth", "pairing", "create", "--base-dir", baseDir, "--scope", "orchestration:read", "--scope", "orchestration:operate", "--ttl", "5m", "--label", "Broam", "--json"], {
-    env: env as NodeJS.ProcessEnv,
-    encoding: "utf8",
-    timeout: 15_000,
-    stdio: ["ignore", "pipe", "pipe"],
-  });
-  const parsed = JSON.parse(output) as { readonly credential?: unknown };
+  let output: string;
+  try {
+    output = execFileSync("t3", ["auth", "pairing", "create", "--base-dir", baseDir, "--scope", "orchestration:read", "--scope", "orchestration:operate", "--ttl", "5m", "--label", "Broam", "--json"], {
+      env: env as NodeJS.ProcessEnv,
+      encoding: "utf8",
+      timeout: 15_000,
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+  } catch {
+    throw new Error("t3 auth pairing create failed.");
+  }
+  let parsed: { readonly credential?: unknown };
+  try {
+    parsed = JSON.parse(output) as { readonly credential?: unknown };
+  } catch {
+    throw new Error("t3 returned invalid JSON.");
+  }
   if (typeof parsed.credential !== "string" || parsed.credential === "") throw new Error("t3 did not return a pairing code.");
   return parsed.credential;
 }
@@ -846,7 +832,7 @@ export async function runSetup(args: readonly string[], deps: SetupDeps = {}): P
 
   const rawBroamUrl = parsed.positionals[0]?.trim() || env["BROAM_HOOK_BROAM_URL"]?.trim() || readExistingHookSetting([paths.configFile, join(sysPaths.etcDir, "broam", "hook.yml")], "broam-url");
   if (!rawBroamUrl) { err(`Missing Broam's address.\n\n${SETUP_HELP}`); return 2; }
-  if (!/^https?:\/\/[^\s/?#@]+(\/[^\s?#]*)?$/u.test(rawBroamUrl)) { err(formatErrorLine(icons.bad, `"${rawBroamUrl}" is not an http:// or https:// address. Nothing was changed.`)); return 2; }
+  if (!/^https?:\/\/[^\s/?#@]+(\/[^\s?#]*)?$/u.test(rawBroamUrl)) { err(formatErrorLine(icons.bad, "Broam's address must be an http:// or https:// address without credentials. Nothing was changed.")); return 2; }
   const broamUrl = rawBroamUrl.replace(/\/+$/u, "");
 
   const explicitCaFile = (typeof parsed.values["ca-file"] === "string" ? parsed.values["ca-file"].trim() : undefined) || env["BROAM_HOOK_CA_FILE"]?.trim() || env["NODE_EXTRA_CA_CERTS"]?.trim();
@@ -892,7 +878,6 @@ export async function runSetup(args: readonly string[], deps: SetupDeps = {}): P
   let hookBytes: Buffer;
   try { hookBytes = readFileSync(hookSourceFile); } catch (error) { err(formatErrorLine(icons.bad, `Could not read hook script at ${hookSourceFile}: ${(error as Error).message} Nothing was changed.`)); return 1; }
 
-  const hookDigest = hookDigestForBytes(hookBytes);
   const hookFilename = hookFilenameForBytes(hookBytes);
   const sysHookFile = join(sysPaths.hookDir, hookFilename);
   const userHookFile = join(paths.dataDir, hookFilename);
@@ -933,28 +918,15 @@ export async function runSetup(args: readonly string[], deps: SetupDeps = {}): P
     if (codexSys.state === "create" || codexSys.state === "upgrade") codexSys = { state: "skip" };
   }
 
-  // Find obsolete content-addressed system hooks eligible for pruning after upgrade (not referenced by any kept file).
-  const sysHookScan = scanHookDir(sysPaths.hookDir);
-  const keptSysConfigTexts = [
-    claudeSys.state === "existing-other" ? claudeSys.existing?.toString("utf8") : undefined,
-    codexSys.state === "existing-other" ? codexSys.existing?.toString("utf8") : undefined,
-  ].filter((t): t is string => t !== undefined);
-  const oldSysHookHashes = !userOnly
-    ? sysHookScan.matched
-      .filter((m) => m.digest !== hookDigest && !keptSysConfigTexts.some((t) => t.includes(m.file)))
-      .map((m) => m.digest)
-    : [];
-
   const needSysConfigWrite = claudeSys.state === "create" || claudeSys.state === "upgrade" || codexSys.state === "create" || codexSys.state === "upgrade";
   const needSysHookCreate = sysHookState === "create" && (needSysConfigWrite || claudeSys.state === "already" || codexSys.state === "already");
-  let wantSystemAdmin = needSysConfigWrite || needSysHookCreate || (oldSysHookHashes.length > 0 && (claudeSys.state === "already" || codexSys.state === "already" || needSysConfigWrite));
+  let wantSystemAdmin = needSysConfigWrite || needSysHookCreate;
 
   if (wantSystemAdmin) {
     const checkTargets = [
       sysHookFile,
       ...(claudeSys.state === "create" || claudeSys.state === "upgrade" ? [sysPaths.claudeFile] : []),
       ...(codexSys.state === "create" || codexSys.state === "upgrade" ? [sysPaths.codexFile] : []),
-      ...oldSysHookHashes.map((h) => join(sysPaths.hookDir, `broam-hook-${h}.mjs`)),
     ];
     let trustProblem: string | null = null;
     for (const target of checkTargets) {
@@ -1068,9 +1040,9 @@ export async function runSetup(args: readonly string[], deps: SetupDeps = {}): P
     if (response.status !== 200 || body === null || !("token" in body)) {
       const apiError = body !== null && "error" in body ? body.error : undefined;
       if (apiError?.code === "server-unreachable") {
-        const tried = apiError.tried ?? [];
+        const tried = (apiError.tried ?? []).map((item) => ({ address: redactUrl(item.address), result: item.result.toLowerCase() }));
         const maxLen = tried.reduce((m, item) => Math.max(m, item.address.length), 0);
-        err(formatErrorLine(icons.bad, ["Broam cannot reach this T3 Code server. It tried", ...tried.map((i) => `  ${i.address.padEnd(maxLen)}   ${i.result.toLowerCase()}`), "If it only listens on this computer, start it with", "  t3 serve --lan", "If it has another address, add it to the command:", "  --t3-code-url <address>", "Nothing was changed."].join("\n")));
+        err(formatErrorLine(icons.bad, ["Broam cannot reach this T3 Code server. It tried", ...tried.map((i) => `  ${i.address.padEnd(maxLen)}   ${i.result}`), "If it only listens on this computer, start it with", "  t3 serve --lan", "If it has another address, add it to the command:", "  --t3-code-url <address>", "Nothing was changed."].join("\n")));
       } else {
         err(formatErrorLine(icons.bad, `${apiError?.message ?? `${broamUrl}/v1/workspaces answered with status ${response.status}.`}\nNothing was changed.`));
       }
@@ -1082,7 +1054,7 @@ export async function runSetup(args: readonly string[], deps: SetupDeps = {}): P
     return 1;
   }
 
-  // 6. Execute single piped administrator call when creating/upgrading our own system files.
+  // 6. Execute single piped administrator call when creating/upgrading our own system files (`setup` never deletes hook files).
   let claudeMachineOk = claudeSys.state === "already";
   let codexMachineOk = codexSys.state === "already";
   try {
@@ -1092,7 +1064,6 @@ export async function runSetup(args: readonly string[], deps: SetupDeps = {}): P
         ...(needSysHookCreate ? { hook: hookBytes } : {}),
         ...(claudeSys.state === "create" || claudeSys.state === "upgrade" ? { claude: expectedClaudeBytes, ...(claudeSys.state === "upgrade" ? { claudeExpected: claudeSys.existing } : {}) } : {}),
         ...(codexSys.state === "create" || codexSys.state === "upgrade" ? { codex: expectedCodexBytes, ...(codexSys.state === "upgrade" ? { codexExpected: codexSys.existing } : {}) } : {}),
-        ...(oldSysHookHashes.length > 0 ? { oldHookHashes: oldSysHookHashes } : {}),
       });
       if (outcome === "ok") {
         if (claudeSys.state === "create" || claudeSys.state === "upgrade") claudeMachineOk = true;
@@ -1121,12 +1092,11 @@ export async function runSetup(args: readonly string[], deps: SetupDeps = {}): P
     try { preflightUserFiles(claudeInHomes, codexInHomes); } catch (error) { err(formatErrorLine(icons.bad, `${(error as Error).message} Nothing was changed.`)); return 1; }
   }
 
-  // 7. Install user-home hooks (create-only hook executable, atomic-only settings edits, prune obsolete user hooks).
+  // 7. Install user-home hooks (create-only hook executable, atomic-only settings edits; setup never deletes hook files).
   const hookLines: string[] = [];
   const trialEntries: { readonly command: string; readonly agent: CodingAgent }[] = [];
   const recordTrial = (command: string, agent: CodingAgent): void => { if (!trialEntries.some((e) => e.command === command)) trialEntries.push({ command, agent }); };
   const editOpts = { ...(deps.beforeWrite ? { beforeWrite: deps.beforeWrite } : {}), ...(deps.writeSyncImpl ? { writeSyncImpl: deps.writeSyncImpl } : {}) };
-  const touchedUserSettingsFiles: string[] = [];
 
   try {
     if (claudeInHomes || codexInHomes || antigravityInstances.length > 0) {
@@ -1144,7 +1114,6 @@ export async function runSetup(args: readonly string[], deps: SetupDeps = {}): P
         const target = join(inst.homeDir, fileName);
         if (seen.has(target) || !existsSync(target)) continue;
         seen.add(target);
-        touchedUserSettingsFiles.push(target);
         const res = commitUserEdit(target, (text) => removePromptAndStopHooks(text!, ownedHookDirs, target), editOpts);
         if (res.changed) deps.onStep?.(`user:edit:${target}`);
       }
@@ -1158,7 +1127,6 @@ export async function runSetup(args: readonly string[], deps: SetupDeps = {}): P
         const target = join(inst.homeDir, fileName);
         if (!seen.has(target)) {
           seen.add(target);
-          touchedUserSettingsFiles.push(target);
           const res = commitUserEdit(target, (text) => mergePromptAndStopHooks(text, begin, end, ownedHookDirs, target), { newMode: 0o644, ...editOpts });
           if (res.changed) deps.onStep?.(`user:edit:${target}`);
         }
@@ -1214,7 +1182,6 @@ export async function runSetup(args: readonly string[], deps: SetupDeps = {}): P
       const end = userCmd("end", "antigravity");
       for (const inst of antigravityInstances) {
         const target = join(inst.homeDir, "config", "hooks.json");
-        touchedUserSettingsFiles.push(target);
         const label = instanceLabel(antigravityInstances, inst);
         const info = inspectUserTarget(target);
         if (info.isLink && info.bytes !== null && hasBroamAntigravityHook(info.bytes.toString("utf8"))) {
@@ -1228,22 +1195,7 @@ export async function runSetup(args: readonly string[], deps: SetupDeps = {}): P
       }
     }
 
-    // Prune obsolete content-addressed user hooks whose content matches their name and nothing still references.
-    const userHookScan = scanHookDir(paths.dataDir, new Set([basename(paths.tokenDigestFile)]));
-    const liveSettingsTexts = touchedUserSettingsFiles.map((f) => tryReadFile(f)?.toString("utf8")).filter((t): t is string => t !== undefined);
-    let prunedUserHook = false;
-    for (const old of userHookScan.matched) {
-      if (old.digest === hookDigest) continue;
-      if (liveSettingsTexts.some((t) => t.includes(old.file))) continue;
-      const liveBytes = tryReadFile(old.file);
-      if (liveBytes !== null && hookFileMatchesName(old.file, liveBytes)) {
-        rmSync(old.file, { force: true });
-        prunedUserHook = true;
-      }
-    }
-    if (prunedUserHook) deps.onStep?.("user:prune-old-hooks");
-
-    // 8. Crash-safe dual-digest commit (Round 3 Ruling 3):
+    // 8. Crash-safe dual-digest commit (Round 3 Ruling 3): `setup` never deletes any hook file.
     //    Step A: add new token digest beside existing digest BEFORE writing hook.yml.
     //    Step B: atomically write hook.yml (mode 0600).
     //    Step C: narrow setup-token.sha256 to the new digest alone AFTER hook.yml succeeds.
@@ -1284,17 +1236,17 @@ export async function runSetup(args: readonly string[], deps: SetupDeps = {}): P
   for (const entry of trialEntries) {
     const res = await runTrial(entry.command, entry.agent, trialEnv);
     trialMs = Math.max(trialMs, res.elapsedMs);
-    if (!res.ok) { err(formatErrorLine(icons.bad, `Trial question failed running "${entry.command}": ${res.error ?? "unknown error"}`)); return 1; }
+    if (!res.ok) { err(formatErrorLine(icons.bad, `Trial question for ${AGENT_NAMES[entry.agent]} failed: ${res.error ?? "unknown error"}`)); return 1; }
   }
 
   // 10. Report every provider instance and status.
-  out(`${icons.ok} Broam ${joined["broam-version"]} at ${broamUrl}`);
+  out(`${icons.ok} Broam ${joined["broam-version"]} at ${redactUrl(broamUrl)}`);
   out(`${icons.ok} T3 Code${server.serverVersion ? ` ${server.serverVersion}` : ""}, server "${joined.workspace.name}"`);
   for (const key of joined["client-keys"]) {
     const matching = keyResult.keys.find((e) => e.sha256 === key.sha256);
     out(`${icons.ok} Xolotl key of ${matching ? listNames(matching["coding-agents"].map((a) => AGENT_NAMES[a])) : "this workspace"}: ${key["client-id"]}`);
   }
-  out(`${icons.ok} Broam reaches this server at ${joined.address}`);
+  out(`${icons.ok} Broam reaches this server at ${redactUrl(joined.address)}`);
   for (const line of hookLines) out(line);
   out(`${icons.ok} Trial question answered by Broam in ${trialMs} ms\n`);
   out(`${joined.workspace.name} has joined. The budget page shows each agent as "holds threads" once its hook has asked, at its next turn.`);
@@ -1331,85 +1283,40 @@ export async function runRemove(args: readonly string[], deps: SetupDeps = {}): 
 
   const removed: string[] = [];
   const kept: string[] = [];
-  const keptCustomEntries: { readonly file: string; readonly command: string }[] = [];
-  const removedHookPaths = new Set<string>();
+  const keptEntries: { readonly file: string; readonly agent: CodingAgent; readonly event: string }[] = [];
 
   try {
-    // 1. Machine-wide removal: only exact setup-written configs and content-verified hook files; leave and name anything else.
-    let claudeExpected: Buffer | undefined;
-    let codexExpected: Buffer | undefined;
-    if (existsSync(sysPaths.claudeFile)) {
-      const bytes = tryReadFile(sysPaths.claudeFile);
-      if (bytes !== null && isRecognizedSystemHookFile(bytes, "claude-code", sysPaths.hookDir)) claudeExpected = bytes;
-      else kept.push(sysPaths.claudeFile);
-    }
-    if (existsSync(sysPaths.codexFile)) {
-      const bytes = tryReadFile(sysPaths.codexFile);
-      if (bytes !== null && isRecognizedSystemHookFile(bytes, "codex", sysPaths.hookDir)) codexExpected = bytes;
-      else kept.push(sysPaths.codexFile);
-    }
-    const sysHookScan = scanHookDir(sysPaths.hookDir);
-    for (const other of sysHookScan.other) kept.push(other);
-    const sysHookHashes = sysHookScan.matched.map((m) => m.digest);
-
-    if (claudeExpected || codexExpected || sysHookHashes.length > 0) {
-      const checkTargets = [
-        ...(claudeExpected ? [sysPaths.claudeFile] : []),
-        ...(codexExpected ? [sysPaths.codexFile] : []),
-        ...sysHookScan.matched.map((m) => m.file),
-      ];
-      for (const target of checkTargets) {
-        const problem = checkAdminPath(target, adminUid, systemRoot);
-        if (problem !== null) { err(formatErrorLine(icons.bad, `Refusing to modify machine-wide path: ${problem}.`)); return 1; }
-      }
-      const isRoot = deps.isRoot ?? (typeof process.getuid === "function" && process.getuid() === 0);
-      const isInteractive = deps.isInteractive ?? process.stdin.isTTY === true;
-      const applyRemove = deps.applySystemRemove ?? ((p: SystemRemovePayload) => defaultApplySystemRemove(p, { systemRoot, adminUid, isRoot, isInteractive }));
-      const outcome = applyRemove({ ...(claudeExpected ? { claudeExpected } : {}), ...(codexExpected ? { codexExpected } : {}), ...(sysHookHashes.length > 0 ? { hookHashes: sysHookHashes } : {}) });
-      if (outcome === "conflict") {
-        err(formatErrorLine(icons.bad, "A machine-wide hook file changed before removal and was left untouched. Run the command again."));
-        return 1;
-      }
-      if (outcome === "unsafe") {
-        err(formatErrorLine(icons.bad, "Machine-wide destination failed safety checks before removal."));
-        return 1;
-      }
-      if (outcome === "denied") {
-        const list = [claudeExpected ? sysPaths.claudeFile : null, codexExpected ? sysPaths.codexFile : null, ...sysHookScan.matched.map((m) => m.file)].filter(Boolean);
-        err(formatErrorLine(icons.bad, `Administrator rights are needed to remove Broam's machine-wide hooks (${list.join(", ")}).`));
-        return 1;
-      }
-      if (claudeExpected) removed.push(sysPaths.claudeFile);
-      if (codexExpected) removed.push(sysPaths.codexFile);
-      for (const m of sysHookScan.matched) {
-        removed.push(m.file);
-        removedHookPaths.add(m.file);
-      }
-      deps.onStep?.("system:remove");
-    }
-
-    // 2. Collect user-home Claude Code, Codex, and Antigravity files.
+    // 1. Collect every configuration location `setup` knows (including disabled/skipped instances and `/etc/` files).
     const baseDirFlag = typeof parsed.values["t3-base-dir"] === "string" ? parsed.values["t3-base-dir"] : undefined;
     const baseDir = resolve(expandHome(baseDirFlag ?? env["T3CODE_HOME"] ?? join(home, ".t3"), home));
-    const promptStopFiles = new Set<string>([join(home, ".claude", "settings.json"), join(home, ".codex", "hooks.json")]);
+    const claudeFiles = new Set<string>([join(home, ".claude", "settings.json")]);
+    const codexFiles = new Set<string>([join(home, ".codex", "hooks.json")]);
+    const codexTomlFiles = new Set<string>([join(home, ".codex", "config.toml"), join(sysPaths.etcDir, "codex", "config.toml")]);
     const antigravityFiles = new Set<string>();
-    if (env["CLAUDE_CONFIG_DIR"]?.trim()) promptStopFiles.add(join(resolve(expandHome(env["CLAUDE_CONFIG_DIR"].trim(), home)), "settings.json"));
-    if (env["CODEX_HOME"]?.trim()) promptStopFiles.add(join(resolve(expandHome(env["CODEX_HOME"].trim(), home)), "hooks.json"));
+    if (env["CLAUDE_CONFIG_DIR"]?.trim()) claudeFiles.add(join(resolve(expandHome(env["CLAUDE_CONFIG_DIR"].trim(), home)), "settings.json"));
+    if (env["CODEX_HOME"]?.trim()) {
+      const ch = resolve(expandHome(env["CODEX_HOME"].trim(), home));
+      codexFiles.add(join(ch, "hooks.json"));
+      codexTomlFiles.add(join(ch, "config.toml"));
+    }
 
     for (const variant of ["userdata", "dev"] as const) {
       const stateDir = join(baseDir, variant);
       if (!existsSync(stateDir)) continue;
-      for (const inst of (deps.discoverInstancesFn ?? discoverInstances)({ home, stateDir, env })) {
-        if (inst.agent === "claude-code") promptStopFiles.add(join(inst.homeDir, "settings.json"));
-        else if (inst.agent === "codex") promptStopFiles.add(join(inst.homeDir, "hooks.json"));
-        else antigravityFiles.add(join(inst.homeDir, "config", "hooks.json"));
+      for (const inst of (deps.discoverInstancesFn ?? discoverInstances)({ home, stateDir, env, includeDisabled: true })) {
+        if (inst.agent === "claude-code") claudeFiles.add(join(inst.homeDir, "settings.json"));
+        else if (inst.agent === "codex") {
+          codexFiles.add(join(inst.homeDir, "hooks.json"));
+          codexTomlFiles.add(join(inst.homeDir, "config.toml"));
+        } else antigravityFiles.add(join(inst.homeDir, "config", "hooks.json"));
       }
       antigravityFiles.add(join(antigravityProfileDir(stateDir, "antigravity"), "config", "hooks.json"));
       const agyRoot = join(stateDir, "providers", "antigravity");
       if (existsSync(agyRoot)) for (const child of readdirSync(agyRoot)) antigravityFiles.add(join(agyRoot, child, "config", "hooks.json"));
     }
 
-    for (const file of promptStopFiles) {
+    // 2. Remove exact owned entries from user-home config files first so we see what stays.
+    for (const file of [...claudeFiles, ...codexFiles]) {
       if (!existsSync(file)) continue;
       if (commitUserEdit(file, (text) => removePromptAndStopHooks(text!, ownedHookDirs, file), editOpts).changed) {
         removed.push(shortPath(file, home));
@@ -1445,48 +1352,149 @@ export async function runRemove(args: readonly string[], deps: SetupDeps = {}): 
       deps.onStep?.("user:token-digest-remove");
     }
 
-    // 5. Remove content-verified user hook files; leave and name any edited or unrecognized files in dataDir.
+    // 5. Decide which machine-wide config files are exact setup-written files vs kept.
+    let claudeExpected: Buffer | undefined;
+    let codexExpected: Buffer | undefined;
+    if (existsSync(sysPaths.claudeFile)) {
+      const bytes = tryReadFile(sysPaths.claudeFile);
+      if (bytes !== null && isRecognizedSystemHookFile(bytes, "claude-code", sysPaths.hookDir)) claudeExpected = bytes;
+      else kept.push(`${sysPaths.claudeFile} (contains changes not written by broam-hook setup)`);
+    }
+    if (existsSync(sysPaths.codexFile)) {
+      const bytes = tryReadFile(sysPaths.codexFile);
+      if (bytes !== null && isRecognizedSystemHookFile(bytes, "codex", sysPaths.hookDir)) codexExpected = bytes;
+      else kept.push(`${sysPaths.codexFile} (contains changes not written by broam-hook setup)`);
+    }
+
+    // 6. Inspect EVERY configuration file that stays (user homes + /etc/ files) to see which hook paths are still referenced.
+    const remainingConfigs: { readonly file: string; readonly display: string; readonly agent: CodingAgent; readonly kind: "prompt-stop" | "antigravity" | "raw"; readonly text: string | null }[] = [];
+    const addConfig = (file: string, display: string, agent: CodingAgent, kind: "prompt-stop" | "antigravity" | "raw"): void => {
+      if (!existsSync(file)) return;
+      const bytes = tryReadFile(file);
+      remainingConfigs.push({ file, display, agent, kind, text: bytes?.toString("utf8") ?? null });
+    };
+    for (const file of claudeFiles) addConfig(file, shortPath(file, home), "claude-code", "prompt-stop");
+    for (const file of codexFiles) addConfig(file, shortPath(file, home), "codex", "prompt-stop");
+    for (const file of codexTomlFiles) addConfig(file, shortPath(file, home), "codex", "raw");
+    for (const file of antigravityFiles) addConfig(file, shortPath(file, home), "antigravity", "antigravity");
+
+    addConfig(join(sysPaths.etcDir, "claude-code", "managed-settings.json"), join(sysPaths.etcDir, "claude-code", "managed-settings.json"), "claude-code", "prompt-stop");
+    const claudeManagedDir = join(sysPaths.etcDir, "claude-code", "managed-settings.d");
+    if (existsSync(claudeManagedDir)) {
+      try {
+        for (const name of readdirSync(claudeManagedDir).filter((n) => n.endsWith(".json")).sort()) {
+          const f = join(claudeManagedDir, name);
+          if (f === sysPaths.claudeFile && claudeExpected !== undefined) continue;
+          addConfig(f, f, "claude-code", "prompt-stop");
+        }
+      } catch { /* ignore */ }
+    }
+    if (codexExpected === undefined) addConfig(sysPaths.codexFile, sysPaths.codexFile, "codex", "prompt-stop");
+
+    const hasUnreadableRemaining = remainingConfigs.some((c) => c.text === null);
+    const isStillReferenced = (hookPath: string): boolean => {
+      if (hasUnreadableRemaining) return true;
+      return remainingConfigs.some((c) => c.text !== null && c.text.includes(hookPath));
+    };
+
+    const recordRetainedEntries = (keptPaths: ReadonlySet<string>): void => {
+      if (keptPaths.size === 0) return;
+      const seenKey = new Set<string>();
+      for (const cfg of remainingConfigs) {
+        if (cfg.text === null) continue;
+        if (cfg.kind === "raw") {
+          for (const p of keptPaths) {
+            if (cfg.text.includes(p)) {
+              const key = `${cfg.display}|${cfg.agent}|hooks`;
+              if (!seenKey.has(key)) { seenKey.add(key); keptEntries.push({ file: cfg.display, agent: cfg.agent, event: "hooks" }); }
+              break;
+            }
+          }
+          continue;
+        }
+        for (const event of findReferencingEvents(cfg.text, keptPaths, cfg.kind)) {
+          const key = `${cfg.display}|${cfg.agent}|${event}`;
+          if (!seenKey.has(key)) { seenKey.add(key); keptEntries.push({ file: cfg.display, agent: cfg.agent, event }); }
+        }
+      }
+    };
+
+    // 7. Partition system and user hook files: delete ONLY when content matches name AND nothing remaining mentions its path.
+    const sysHookScan = scanHookDir(sysPaths.hookDir);
+    for (const other of sysHookScan.other) kept.push(`${other} (contains changes not written by broam-hook setup)`);
+    const sysHooksToRemove: typeof sysHookScan.matched[number][] = [];
+    const keptReferencedHookPaths = new Set<string>();
+    for (const m of sysHookScan.matched) {
+      if (isStillReferenced(m.file)) {
+        kept.push(`${m.file} (still referenced by a retained configuration)`);
+        keptReferencedHookPaths.add(m.file);
+      } else {
+        sysHooksToRemove.push(m);
+      }
+    }
+
+    const sysHookHashes = sysHooksToRemove.map((m) => m.digest);
+    if (claudeExpected || codexExpected || sysHookHashes.length > 0) {
+      const checkTargets = [
+        ...(claudeExpected ? [sysPaths.claudeFile] : []),
+        ...(codexExpected ? [sysPaths.codexFile] : []),
+        ...sysHooksToRemove.map((m) => m.file),
+      ];
+      for (const target of checkTargets) {
+        const problem = checkAdminPath(target, adminUid, systemRoot);
+        if (problem !== null) { err(formatErrorLine(icons.bad, `Refusing to modify machine-wide path: ${problem}.`)); return 1; }
+      }
+      const isRoot = deps.isRoot ?? (typeof process.getuid === "function" && process.getuid() === 0);
+      const isInteractive = deps.isInteractive ?? process.stdin.isTTY === true;
+      const applyRemove = deps.applySystemRemove ?? ((p: SystemRemovePayload) => defaultApplySystemRemove(p, { systemRoot, adminUid, isRoot, isInteractive }));
+      const outcome = applyRemove({ ...(claudeExpected ? { claudeExpected } : {}), ...(codexExpected ? { codexExpected } : {}), ...(sysHookHashes.length > 0 ? { hookHashes: sysHookHashes } : {}) });
+      if (outcome === "conflict") {
+        err(formatErrorLine(icons.bad, "A machine-wide hook file changed before removal and was left untouched. Run the command again."));
+        return 1;
+      }
+      if (outcome === "unsafe") {
+        err(formatErrorLine(icons.bad, "Machine-wide destination failed safety checks before removal."));
+        return 1;
+      }
+      if (outcome === "denied") {
+        const list = [claudeExpected ? sysPaths.claudeFile : null, codexExpected ? sysPaths.codexFile : null, ...sysHooksToRemove.map((m) => m.file)].filter(Boolean);
+        err(formatErrorLine(icons.bad, `Administrator rights are needed to remove Broam's machine-wide hooks (${list.join(", ")}).`));
+        return 1;
+      }
+      if (claudeExpected) removed.push(sysPaths.claudeFile);
+      if (codexExpected) removed.push(sysPaths.codexFile);
+      for (const m of sysHooksToRemove) removed.push(m.file);
+      deps.onStep?.("system:remove");
+    }
+
     const userHookScan = scanHookDir(paths.dataDir, new Set([basename(paths.tokenDigestFile)]));
-    for (const other of userHookScan.other) kept.push(shortPath(other, home));
+    for (const other of userHookScan.other) kept.push(`${shortPath(other, home)} (contains changes not written by broam-hook setup)`);
     for (const m of userHookScan.matched) {
+      if (isStillReferenced(m.file)) {
+        kept.push(`${shortPath(m.file, home)} (still referenced by a retained configuration)`);
+        keptReferencedHookPaths.add(m.file);
+        continue;
+      }
       const liveBytes = tryReadFile(m.file);
       if (liveBytes !== null && hookFileMatchesName(m.file, liveBytes)) {
         rmSync(m.file, { force: true });
         removed.push(shortPath(m.file, home));
-        removedHookPaths.add(m.file);
         deps.onStep?.(`user:hook-script-remove:${m.name}`);
       } else {
-        kept.push(shortPath(m.file, home));
+        kept.push(`${shortPath(m.file, home)} (contains changes not written by broam-hook setup)`);
       }
     }
     removeEmptyDir(paths.dataDir);
-
-    // 6. Warn about any user-modified/custom hook entries that still reference a hook file we just removed (Ruling 2).
-    if (removedHookPaths.size > 0) {
-      for (const file of promptStopFiles) {
-        const text = tryReadFile(file)?.toString("utf8");
-        if (text === undefined) continue;
-        for (const cmd of findCommandsReferencingPaths(text, removedHookPaths, "prompt-stop")) {
-          keptCustomEntries.push({ file: shortPath(file, home), command: cmd });
-        }
-      }
-      for (const file of antigravityFiles) {
-        const text = tryReadFile(file)?.toString("utf8");
-        if (text === undefined) continue;
-        for (const cmd of findCommandsReferencingPaths(text, removedHookPaths, "antigravity")) {
-          keptCustomEntries.push({ file: shortPath(file, home), command: cmd });
-        }
-      }
-    }
+    recordRetainedEntries(keptReferencedHookPaths);
   } catch (error) {
     err(formatErrorLine(icons.bad, (error as Error).message));
     return 1;
   }
 
-  for (const item of kept) out(`${icons.warn} Kept ${item} (contains changes not written by broam-hook setup)`);
-  for (const entry of keptCustomEntries) out(`${icons.warn} Kept custom entry in ${entry.file} (the hook file it runs was removed): ${entry.command}`);
+  for (const item of kept) out(`${icons.warn} Kept ${item}`);
+  for (const entry of keptEntries) out(`${icons.warn} Kept entry: ${entry.file}, ${AGENT_NAMES[entry.agent]}, ${entry.event}`);
   if (removed.length === 0) {
-    if (kept.length === 0 && keptCustomEntries.length === 0) out("Nothing of Broam was installed here.");
+    if (kept.length === 0 && keptEntries.length === 0) out("Nothing of Broam was installed here.");
     return 0;
   }
   for (const item of removed) out(`${icons.ok} Removed ${item}`);

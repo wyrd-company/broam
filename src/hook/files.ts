@@ -152,55 +152,61 @@ export function isOwnedHookCommand(
   return command === shellCommand([nodeWord, hookWord, moment, agent]);
 }
 
-/** Finds non-owned hook commands in a settings file that still mention any of `removedPaths`. */
-export function findCommandsReferencingPaths(
+/** Strips credentials, query strings, and fragments from a URL before printing it in messages. */
+export function redactUrl(raw: string): string {
+  try {
+    const parsed = new URL(raw);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return "[invalid address]";
+    const path = parsed.pathname.replace(/\/+$/u, "");
+    return `${parsed.origin}${path}`;
+  } catch {
+    return "[invalid address]";
+  }
+}
+
+/** Finds events of hook entries in a settings file that mention any path in `hookPaths`, without returning command text. */
+export function findReferencingEvents(
   text: string,
-  removedPaths: ReadonlySet<string>,
+  hookPaths: ReadonlySet<string>,
   kind: "prompt-stop" | "antigravity",
 ): string[] {
-  if (removedPaths.size === 0) return [];
+  if (hookPaths.size === 0) return [];
   let root: Record<string, unknown>;
   try {
     root = parseJsoncObject(text, "hooks.json").value;
   } catch {
     return [];
   }
-  const commands: string[] = [];
+  const events = new Set<string>();
+  const check = (event: string, cmd: string | null): void => {
+    if (cmd === null) return;
+    for (const p of hookPaths) {
+      if (cmd.includes(p)) {
+        events.add(event);
+        return;
+      }
+    }
+  };
   if (kind === "prompt-stop") {
     if (isRecord(root["hooks"])) {
-      for (const groups of Object.values(root["hooks"])) {
+      for (const [event, groups] of Object.entries(root["hooks"])) {
         if (!Array.isArray(groups)) continue;
         for (const group of groups) {
           if (!isRecord(group) || !Array.isArray(group["hooks"])) continue;
-          for (const entry of group["hooks"]) {
-            const cmd = commandOf(entry);
-            if (cmd !== null) commands.push(cmd);
-          }
+          for (const entry of group["hooks"]) check(event, commandOf(entry));
         }
       }
     }
   } else {
     for (const group of Object.values(root)) {
       if (!isRecord(group)) continue;
-      for (const event of Object.values(group)) {
-        if (!Array.isArray(event)) continue;
-        for (const entry of event) {
-          const cmd = commandOf(entry);
-          if (cmd !== null) commands.push(cmd);
-        }
+      for (const [event, entries] of Object.entries(group)) {
+        if (!Array.isArray(entries)) continue;
+        for (const entry of entries) check(event, commandOf(entry));
       }
     }
   }
-  const matches: string[] = [];
-  for (const cmd of commands) {
-    for (const p of removedPaths) {
-      if (cmd.includes(p)) {
-        matches.push(cmd);
-        break;
-      }
-    }
-  }
-  return matches;
+  return [...events];
 }
 
 /** Deterministic exact JSON written by `setup` for a machine-wide Claude Code or Codex file. */

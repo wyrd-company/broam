@@ -149,6 +149,7 @@ export function discoverInstances(options: {
   readonly stateDir: string;
   readonly env: Readonly<Record<string, string | undefined>>;
   readonly hasCommand?: (cmd: string, env: Readonly<Record<string, string | undefined>>, extraDirs: readonly string[]) => boolean;
+  readonly includeDisabled?: boolean;
 }): DiscoveredInstance[] {
   const { home, stateDir, env, hasCommand = commandExists } = options;
   const settingsFile = join(stateDir, "settings.json");
@@ -222,7 +223,7 @@ export function discoverInstances(options: {
     const agent = DRIVER_TO_AGENT[entry.driver]!;
     const defaultEnabled = entry.driver !== "antigravity";
     const isEnabled = entry.enabled ?? defaultEnabled;
-    if (!isEnabled) continue;
+    if (!isEnabled && !options.includeDisabled) continue;
 
     const mergedEnv = instanceEnv(env, entry.environment);
     const configuredBin = typeof entry.config["binaryPath"] === "string" && entry.config["binaryPath"].trim() !== "" ? expandHome(entry.config["binaryPath"].trim(), home) : undefined;

@@ -250,7 +250,7 @@ describe("broam-hook setup and remove", () => {
     assert.ok(rmOut.some((l) => l.includes("Kept") && l.includes(installedSysHook)), rmOut.join("\n"));
     assert.ok(rmOut.some((l) => l.includes("Kept") && l.includes(benignPath)), rmOut.join("\n"));
 
-    // Clean up edited file; verify normal upgrade from v1 to v2 creates v2 file, updates configs, and prunes unedited v1!
+    // Clean up edited file; verify upgrade from v1 to v2 creates v2 file, updates configs, and NEVER deletes v1 (Round 4 Ruling 2)!
     rmSync(installedSysHook);
     assert.equal(await runSetup([broam.url, "--no-color"], makeDeps()), 0);
     assert.equal(existsSync(installedSysHook), true);
@@ -260,13 +260,42 @@ describe("broam-hook setup and remove", () => {
     const v2Name = hookFilenameForBytes(v2Bytes);
     writeFileSync(v2Src, v2Bytes, { mode: 0o755 });
 
+    // Exact Round 4 reproduction (discussion_r5090532409): disable Codex in T3 Code before upgrading Claude Code!
+    writeFileSync(
+      join(stateDir, "settings.json"),
+      JSON.stringify({ providerInstances: { claudeAgent: { driver: "claudeAgent", enabled: true }, codex: { driver: "codex", enabled: false }, antigravity: { driver: "antigravity", enabled: true } } }, null, 2),
+    );
     assert.equal(await runSetup([broam.url, "--no-color"], makeDeps({ hookSourceFile: v2Src })), 0);
     const v2SysHook = join(sysHookDir, v2Name);
     assert.equal(existsSync(v2SysHook), true, "v2 system hook file must be created");
-    assert.equal(existsSync(installedSysHook), false, "unedited v1 system hook file must be pruned after upgrade");
+    assert.equal(existsSync(installedSysHook), true, "setup MUST NEVER delete v1 system hook file (Codex still points to it)");
     assert.equal(readFileSync(benignPath, "utf8"), benignContent, "benign admin file must STILL be untouched");
     assert.ok(readFileSync(join(etcDir, "claude-code", "managed-settings.d", "broam.json"), "utf8").includes(v2Name));
-    assert.ok(readFileSync(join(etcDir, "codex", "hooks.json"), "utf8").includes(v2Name));
+    assert.ok(readFileSync(join(etcDir, "codex", "hooks.json"), "utf8").includes(fakeHookName), "skipped Codex config stays pointing at v1");
+
+    // If an admin edited /etc/codex/hooks.json (adding a sibling hook) while it still references v1,
+    // remove MUST keep BOTH /etc/codex/hooks.json AND v1 (so Codex keeps working), while deleting unreferenced v2!
+    const sysCodexFile = join(etcDir, "codex", "hooks.json");
+    const codexData = JSON.parse(readFileSync(sysCodexFile, "utf8")) as { hooks: Record<string, unknown> };
+    codexData.hooks["PreToolUse"] = [{ hooks: [{ type: "command", command: "echo admin-pre-hook SECRET_ADMIN_ARG_771" }] }];
+    writeFileSync(sysCodexFile, `${JSON.stringify(codexData, null, 2)}\n`);
+
+    const rmKeepOut: string[] = [];
+    assert.equal(await runRemove(["--no-color"], makeDeps({ stdout: (l) => rmKeepOut.push(l) })), 0);
+    assert.equal(existsSync(sysCodexFile), true, "edited /etc/codex/hooks.json must stay");
+    assert.equal(existsSync(installedSysHook), true, "v1 system hook still referenced by /etc/codex/hooks.json must stay");
+    assert.equal(existsSync(v2SysHook), false, "unreferenced v2 system hook must be removed");
+    assert.equal(readFileSync(benignPath, "utf8"), benignContent);
+    const rmKeepText = rmKeepOut.join("\n");
+    assert.ok(!rmKeepText.includes("SECRET_ADMIN_ARG_771"), `admin command leaked: ${rmKeepText}`);
+    assert.ok(rmKeepText.includes("Kept") && rmKeepText.includes(fakeHookName), rmKeepText);
+    assert.ok(rmKeepText.includes(`${sysCodexFile}, Codex, UserPromptSubmit`), rmKeepText);
+
+    // Once /etc/codex/hooks.json is gone, remove deletes the now-unreferenced v1 system hook cleanly while benign stays!
+    rmSync(sysCodexFile);
+    assert.equal(await runRemove(["--no-color"], makeDeps()), 0);
+    assert.equal(existsSync(installedSysHook), false);
+    assert.equal(readFileSync(benignPath, "utf8"), benignContent);
   });
 
   test("same content-addressed create-only and edit-preserving remove rule applies in user data folder (Round 3 Ruling 1)", async () => {
@@ -292,16 +321,18 @@ describe("broam-hook setup and remove", () => {
     assert.equal(readFileSync(userHookV1, "utf8"), edited);
   });
 
-  test("leaves printf, stat, and user-wrapped commands untouched on remove and names kept entries whose hook file was removed (r5090316008)", async () => {
+  test("never prints retained command text/secrets, keeps referenced hook files so custom entries keep working, and never prints credentials in addresses or trial commands (discussion_r5090532214, Round 4 Rulings 1 & 2)", async () => {
     const { claudeHome } = setupWorkspaceFixtures();
     assert.equal(await runSetup([broam.url, "--user", "--no-color"], makeDeps()), 0);
 
+    // Exact Round 4 reproduction (discussion_r5090532214): wrap installed hook with env + private value!
+    const secretVal = "PRIVATE_WRAPPER_SECRET_4123";
     const settingsFile = join(claudeHome, "settings.json");
     const installedPath = join(home, ".local/share/broam", fakeHookName);
     const independent = "/usr/local/bin/broam-hook begin claude-code";
     const printfCmd = `printf '%s %s %s' ${installedPath} begin claude-code`;
     const statCmd = `stat ${installedPath}`;
-    const wrappedCmd = `my-wrapper node ${installedPath} begin claude-code`;
+    const wrappedCmd = `env MY_SECRET=${secretVal} node ${installedPath} begin claude-code`;
 
     const parsed = JSON.parse(readFileSync(settingsFile, "utf8")) as { hooks: { UserPromptSubmit: { hooks: { type: string; command: string; timeout?: number }[] }[] } };
     parsed.hooks.UserPromptSubmit.unshift(
@@ -313,18 +344,38 @@ describe("broam-hook setup and remove", () => {
     writeFileSync(settingsFile, `${JSON.stringify(parsed, null, 2)}\n`);
 
     const rmOut: string[] = [];
-    assert.equal(await runRemove(["--no-color"], makeDeps({ stdout: (l) => rmOut.push(l) })), 0);
+    const rmErr: string[] = [];
+    assert.equal(await runRemove(["--no-color"], makeDeps({ stdout: (l) => rmOut.push(l), stderr: (l) => rmErr.push(l) })), 0);
     const after = readFileSync(settingsFile, "utf8");
     assert.ok(after.includes(independent), "independent Broam hook must stay");
     assert.ok(after.includes(printfCmd), "printf command must stay");
     assert.ok(after.includes(statCmd), "stat command must stay");
     assert.ok(after.includes(wrappedCmd), "user-wrapped command is theirs and must stay");
-    assert.equal(existsSync(installedPath), false, "unmodified content-addressed hook file must be removed");
 
-    // Output MUST name the kept custom entries whose hook file was just removed!
-    const outText = rmOut.join("\n");
-    assert.ok(outText.includes("Kept custom entry") && outText.includes(wrappedCmd), outText);
-    assert.ok(outText.includes(printfCmd), outText);
+    // Ruling 2: because a retained config still mentions installedPath, the hook file MUST STAY so the entry keeps working!
+    assert.equal(existsSync(installedPath), true, "referenced content-addressed hook file must stay");
+
+    // Ruling 1: stdout/stderr MUST name the kept file and entry (file, agent, event) and NEVER print command text or private values!
+    const allOut = `${rmOut.join("\n")}\n${rmErr.join("\n")}`;
+    assert.ok(!allOut.includes(secretVal), `private wrapper secret leaked: ${allOut}`);
+    assert.ok(!allOut.includes("env MY_SECRET"), `command text leaked: ${allOut}`);
+    assert.ok(!allOut.includes("printf"), `command text leaked: ${allOut}`);
+    assert.ok(allOut.includes("Kept") && allOut.includes(fakeHookName), allOut);
+    assert.ok(allOut.includes("~/.claude/settings.json, Claude Code, UserPromptSubmit"), allOut);
+
+    // Also verify credentialed URL passed to setup never echoes credentials, and trial error never echoes command line!
+    const urlOut: string[] = [];
+    const urlErr: string[] = [];
+    assert.equal(await runSetup(["https://alice:SUPER_SECRET_PASS_8812@broam.example.com", "--no-color"], makeDeps({ stdout: (l) => urlOut.push(l), stderr: (l) => urlErr.push(l) })), 2);
+    const urlAll = `${urlOut.join("\n")}\n${urlErr.join("\n")}`;
+    assert.ok(!urlAll.includes("SUPER_SECRET_PASS_8812") && !urlAll.includes("alice"), `credentials leaked: ${urlAll}`);
+
+    const trialErr: string[] = [];
+    assert.equal(
+      await runSetup([broam.url, "--user", "--no-color"], makeDeps({ stderr: (l) => trialErr.push(l), runTrialCommand: () => ({ ok: false, elapsedMs: 5, error: "exited 1" }) })),
+      1,
+    );
+    assert.ok(!trialErr.join("\n").includes(fakeHookName), `trial error must not echo command line: ${trialErr.join("\n")}`);
   });
 
   test("recovers cleanly from late ENOSPC during digest narrowing after hook.yml is updated (r5090316435)", async () => {
@@ -472,7 +523,6 @@ describe("broam-hook setup and remove", () => {
       assert.equal(await runSetup([broam.url, "--user", "--no-color"], depsFor(probe)), 0);
       broam.setToken("brm_v2_token");
       assert.equal(await runSetup([broam.url, "--user", "--no-color"], depsFor(probe, { hookSourceFile: v2Src, onStep: (s) => upgradeSteps.push(s) })), 0);
-      assert.ok(upgradeSteps.includes("user:prune-old-hooks"), `expected prune step in ${upgradeSteps.join(", ")}`);
       assert.ok(upgradeSteps.includes("user:token-digest-add"));
       assert.ok(upgradeSteps.includes("user:hook-yml"));
       assert.ok(upgradeSteps.includes("user:token-digest-commit"));
@@ -494,7 +544,7 @@ describe("broam-hook setup and remove", () => {
       assert.equal(await runSetup([broam.url, "--user", "--no-color"], depsFor(ws, { hookSourceFile: v2Src })), 0, `upgrade retry failed after step ${k} (${upgradeSteps[k]})`);
       assertUserDataPreserved(ws);
       assert.equal(existsSync(join(ws.h, ".local", "share", "broam", v2Name)), true);
-      assert.equal(existsSync(join(ws.h, ".local", "share", "broam", fakeHookName)), false);
+      assert.equal(existsSync(join(ws.h, ".local", "share", "broam", fakeHookName)), true, "setup never deletes old hook files");
       assert.ok(readFileSync(join(ws.h, ".config", "broam", "hook.yml"), "utf8").includes(`brm_upg_v2_retry_${k}`));
       assert.equal(readFileSync(join(ws.h, ".local", "share", "broam", "setup-token.sha256"), "utf8").trim(), sha256(`brm_upg_v2_retry_${k}`));
     }
@@ -558,7 +608,7 @@ describe("broam-hook setup and remove", () => {
       assert.equal(await runSetup([broam.url, "--no-color"], depsFor(ws, { hookSourceFile: v2Src })), 0, `sys-upgrade retry failed after step ${k} (${sysUpgradeSteps[k]})`);
       assertUserDataPreserved(ws);
       assert.equal(existsSync(join(ws.sr, "usr", "local", "lib", "broam", v2Name)), true);
-      assert.equal(existsSync(join(ws.sr, "usr", "local", "lib", "broam", fakeHookName)), false);
+      assert.equal(existsSync(join(ws.sr, "usr", "local", "lib", "broam", fakeHookName)), true, "setup never deletes old system hook files");
       assert.ok(readFileSync(join(ws.h, ".config", "broam", "hook.yml"), "utf8").includes(`brm_sys_v2_retry_${k}`));
       assert.equal(readFileSync(join(ws.h, ".local", "share", "broam", "setup-token.sha256"), "utf8").trim(), sha256(`brm_sys_v2_retry_${k}`));
     }

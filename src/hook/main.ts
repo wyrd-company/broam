@@ -23,8 +23,23 @@ Example: broam-hook begin claude-code
 const left = (): number => Math.max(0, WAITS - performance.now());
 const PATHS: Record<Moment, string> = { begin: "v1/turns", end: "v1/turn-ends" };
 
+const redactAddress = (raw: string): string => {
+  try {
+    const u = new URL(raw);
+    return `${u.origin}${u.pathname}`;
+  } catch {
+    return "[invalid address]";
+  }
+};
+
 async function ask(moment: Moment, agent: CodingAgent, given: readonly string[]): Promise<string> {
-  const { environment, input } = { environment: process.env, input: JSON.parse(await text(process.stdin)) as Record<string, unknown> };
+  let input: Record<string, unknown>;
+  try {
+    input = JSON.parse(await text(process.stdin)) as Record<string, unknown>;
+  } catch {
+    throw new Error("stdin is not valid JSON.");
+  }
+  const environment = process.env;
   const question = questionOf(moment, agent, input, environment);
   if (question === null) return goesOn(agent);
   const { value: settings, originOf } = loadHook({ arguments: given, environment, folder: process.cwd(), home: homedir() });
@@ -36,7 +51,7 @@ async function ask(moment: Moment, agent: CodingAgent, given: readonly string[])
     yield Buffer.from(JSON.stringify({ ...question, "waits-for": Math.floor(left()) }));
   })();
   const answer = await fetch(address, { method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${token}` }, body, duplex: "half", redirect: "error" });
-  if (answer.status !== 200) throw new Error(`${address} answered with status ${answer.status}.`);
+  if (answer.status !== 200) throw new Error(`${redactAddress(address)} answered with status ${answer.status}.`);
   return printed(moment, agent, await answer.json());
 }
 
