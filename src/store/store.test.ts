@@ -429,4 +429,26 @@ suite("workspaces", () => {
       store.close();
     });
   });
+
+  test("same-second removal, key takeover, and second removal are ordered by sequence number", () => {
+    const store = new Store(null);
+    const by = { issuer: "https://id.example.com", subject: "1", name: "Ana" };
+    const at = START + INTERVAL;
+    store.join(joining("t1"), START);
+    const r1 = store.changeSettings(new Map<string, unknown>([[WORKSPACE_REMOVED("env-1"), { at, clients: ["agents/box"] }], [WORKSPACE_HELD("env-1"), null]]), "r1");
+    store.addChange({ id: "r1", action: "workspace.remove", at, by, setsLimit: false, answer: {}, replaced: r1 });
+    // Another workspace takes the key and is itself removed in the exact same second.
+    store.join(joining("t2", { workspace: "env-2", name: "other" }), at);
+    const r2 = store.changeSettings(new Map<string, unknown>([[WORKSPACE_REMOVED("env-2"), { at, clients: ["agents/box"] }], [WORKSPACE_HELD("env-2"), null]]), "r2");
+    store.addChange({ id: "r2", action: "workspace.remove", at, by, setsLimit: false, answer: {}, replaced: r2 });
+    const [rem1, rem2] = store.removals();
+    assert.ok(rem1!.number < rem2!.number);
+    assert.equal(store.workspacesBefore(rem1!.number)({ client: "agents/box", workspace: "env-1", interval: START }), "env-1");
+    assert.equal(store.workspacesBefore(rem2!.number)({ client: "agents/box", workspace: "env-2", interval: at }), "env-2");
+    // Undoing env-1's removal is refused because env-2 took and released the key after rem1 in the same second.
+    assert.equal(store.putBack(store.change("r1")!, "u-r1", at), "taken");
+    // Undoing env-2's removal succeeds because nothing took the key after rem2.
+    assert.equal(store.putBack(store.change("r2")!, "u-r2", at), "ok");
+    store.close();
+  });
 });

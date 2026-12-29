@@ -82,12 +82,14 @@ interface ChangeRecord {
 }
 
 interface OracleRemoval {
+  readonly number: number;
   readonly change: string;
   readonly workspace: WorkspaceId;
   readonly at: Seconds;
-  readonly eventCut: number;
   undoneAt: Seconds | null;
+  undoneNumber: number | null;
   rejoinedAt: Seconds | null;
+  rejoinedNumber: number | null;
   /** Charges settled once for this removal, keyed by `interval\nclient\nsession`. */
   readonly settled: Map<string, { readonly workspace: WorkspaceId; readonly thread: string | null; readonly owner: string | null }>;
 }
@@ -96,24 +98,29 @@ const cKey = (interval: Seconds, client: string, session: string): string => `${
 
 /** Plain independent record of workspaces, keys, covers, settings, undo rules, removals, and charge attribution. */
 class PlainOracle {
+  #seq = 0;
   readonly joined = new Set<WorkspaceId>();
   readonly activeClients = new Map<WorkspaceId, string[]>();
   readonly pendingJoins = new Map<WorkspaceId, { readonly token: string; readonly clients: readonly string[] }[]>();
   readonly activeTokens = new Map<WorkspaceId, string[]>();
   readonly removedAt = new Map<WorkspaceId, Seconds>();
-  readonly keySpans: { readonly client: string; readonly workspace: WorkspaceId; readonly since: Seconds; until: Seconds | null }[] = [];
+  readonly keySpans: { readonly client: string; readonly workspace: WorkspaceId; readonly since: Seconds; readonly sinceNumber: number; until: Seconds | null; untilNumber: number | null }[] = [];
   readonly covers = new Map<string, string>();
   readonly settings = new Map<string, SettingEntry>();
   readonly changes = new Map<string, ChangeRecord>();
   readonly removals: OracleRemoval[] = [];
   readonly events: (
-    | { readonly at: Seconds; readonly kind: "covered"; readonly source: string; readonly budget: string | null; readonly isWhole: boolean; readonly change: string | null; undoneAt: Seconds | null }
-    | { readonly at: Seconds; readonly kind: "said"; readonly workspace: WorkspaceId; readonly thread: string; readonly owner: string | null; undoneAt: Seconds | null }
+    | { readonly number: number; readonly at: Seconds; readonly kind: "covered"; readonly source: string; readonly budget: string | null; readonly isWhole: boolean; readonly change: string | null; undoneAt: Seconds | null; undoneNumber: number | null }
+    | { readonly number: number; readonly at: Seconds; readonly kind: "said"; readonly workspace: WorkspaceId; readonly thread: string; readonly owner: string | null; undoneAt: Seconds | null; undoneNumber: number | null }
   )[] = [];
   readonly #usageByInterval: ReadonlyMap<Seconds, readonly Usage[]>;
 
   constructor(usageByInterval: ReadonlyMap<Seconds, readonly Usage[]>) {
     this.#usageByInterval = usageByInterval;
+  }
+
+  #next(): number {
+    return ++this.#seq;
   }
 
   /** Computes the current settings map from the oracle's own cover map and budget list. */
@@ -146,7 +153,7 @@ class PlainOracle {
       const next = nextCovers.get(source) ?? null;
       if ((current.get(source) ?? null) !== next) {
         indices.push(this.events.length);
-        this.events.push({ at, kind: "covered", source, budget: next, isWhole, change, undoneAt: null });
+        this.events.push({ number: this.#next(), at, kind: "covered", source, budget: next, isWhole, change, undoneAt: null, undoneNumber: null });
       }
     }
     return indices;
@@ -160,7 +167,13 @@ class PlainOracle {
     if (isFirst) {
       if (this.removedAt.has(workspace)) {
         this.removedAt.delete(workspace);
-        for (const rem of this.removals) if (rem.workspace === workspace && rem.undoneAt === null && rem.rejoinedAt === null) rem.rejoinedAt = at;
+        const rejoinNumber = this.#next();
+        for (const rem of this.removals) {
+          if (rem.workspace === workspace && rem.undoneAt === null && rem.rejoinedAt === null) {
+            rem.rejoinedAt = at;
+            rem.rejoinedNumber = rejoinNumber;
+          }
+        }
         this.settings.delete(WORKSPACE_REMOVED(workspace));
         this.settings.delete(WORKSPACE_HELD(workspace));
       }
@@ -188,11 +201,17 @@ class PlainOracle {
   }
 
   giveKeys(workspace: WorkspaceId, clients: readonly string[], at: Seconds): void {
+    const order = this.#next();
     this.activeClients.set(workspace, [...clients]);
-    for (const span of this.keySpans) if (span.workspace === workspace && span.until === null && !clients.includes(span.client)) span.until = at;
+    for (const span of this.keySpans) {
+      if (span.workspace === workspace && span.until === null && !clients.includes(span.client)) {
+        span.until = at;
+        span.untilNumber = order;
+      }
+    }
     for (const client of clients) {
       if (this.keySpans.some((span) => span.client === client && span.workspace === workspace && span.until === null)) continue;
-      this.keySpans.push({ client, workspace, since: at, until: null });
+      this.keySpans.push({ client, workspace, since: at, sinceNumber: order, until: null, untilNumber: null });
     }
   }
 
@@ -238,9 +257,9 @@ class PlainOracle {
 
   removeWorkspace(id: string, workspace: WorkspaceId, at: Seconds, nextReset: Seconds | null): void {
     this.#forgetOld(at - UNDOABLE);
-    // Snapshot charges of this workspace up to the end of the removal interval using what is known right BEFORE removal!
-    const eventCut = this.events.length;
-    const settled = this.#settleWorkspaceAt(workspace, at, eventCut);
+    // Snapshot charges of this workspace up to the end of the removal interval using what stood strictly before this removal's sequence number!
+    const removalNumber = this.#next();
+    const settled = this.#settleWorkspaceAt(workspace, at, removalNumber);
     const active = [...(this.activeClients.get(workspace) ?? [])];
     const pending = this.pendingJoins.get(workspace) ?? [];
     const allClients = [...new Set([...active, ...pending.flatMap((p) => p.clients)])];
@@ -264,14 +283,19 @@ class PlainOracle {
     const replaced = this.#applySettings(id, write);
     this.joined.delete(workspace);
     this.removedAt.set(workspace, at);
-    for (const span of this.keySpans) if (span.workspace === workspace && span.until === null) span.until = at;
-    this.removals.push({ change: id, workspace, at, eventCut, undoneAt: null, rejoinedAt: null, settled });
+    for (const span of this.keySpans) {
+      if (span.workspace === workspace && span.until === null) {
+        span.until = at;
+        span.untilNumber = removalNumber;
+      }
+    }
+    this.removals.push({ number: removalNumber, change: id, workspace, at, undoneAt: null, undoneNumber: null, rejoinedAt: null, rejoinedNumber: null, settled });
     const coveredIndices = this.#recordCoverEvents(at, nextCovers, id, false);
     this.changes.set(id, { id, action: "workspace.remove", at, nextReset, replaced, coveredIndices, removed: { workspace, activeClients: active, allClients, tokens }, undoneBy: null, forgotten: false });
   }
 
   say(at: Seconds, workspace: WorkspaceId, thread: string, owner: string | null): void {
-    this.events.push({ at, kind: "said", workspace, thread, owner, undoneAt: null });
+    this.events.push({ number: this.#next(), at, kind: "said", workspace, thread, owner, undoneAt: null, undoneNumber: null });
   }
 
   /** Independently decides whether undoing `targetId` at `at` must succeed or be refused, and applies it if allowed. */
@@ -299,7 +323,9 @@ class PlainOracle {
         const otherTokens = new Set(this.activeTokens.get(other) ?? []);
         if (tokens.some((t) => otherTokens.has(t))) return false;
       }
-      if (activeClients.some((k) => this.keySpans.some((s) => s.client === k && s.workspace !== workspace && (s.until === null || s.until > target.at)))) return false;
+      const rem = this.removals.find((r) => r.change === target.id);
+      if (rem === undefined || rem.undoneAt !== null || rem.rejoinedAt !== null) return false;
+      if (activeClients.some((k) => this.keySpans.some((s) => s.client === k && s.workspace !== workspace && (s.until === null || s.untilNumber! > rem.number)))) return false;
     }
 
     // Check joined-workspace soundness of the restored cover map BEFORE mutating anything!
@@ -318,6 +344,7 @@ class PlainOracle {
     }
 
     // Apply undo!
+    const undoNumber = this.#next();
     for (const { name, before } of target.replaced) {
       if (before === null) this.settings.delete(name);
       else this.settings.set(name, before);
@@ -326,17 +353,26 @@ class PlainOracle {
     for (const [k, v] of nextCovers) this.covers.set(k, v);
     if (target.removed !== undefined) {
       const { workspace, activeClients } = target.removed;
+      const rem = this.removals.find((r) => r.change === target.id)!;
       this.joined.add(workspace);
       this.removedAt.delete(workspace);
       this.activeClients.set(workspace, [...activeClients]);
       for (const client of activeClients) {
-        const lastKey = this.keySpans.findLast((span) => span.workspace === workspace && span.client === client && span.until === target.at);
-        if (lastKey !== undefined) lastKey.until = null;
+        const lastKey = this.keySpans.findLast((span) => span.workspace === workspace && span.client === client && span.untilNumber === rem.number);
+        if (lastKey !== undefined) {
+          lastKey.until = null;
+          lastKey.untilNumber = null;
+        }
       }
-      const rem = this.removals.find((r) => r.change === target.id);
-      if (rem !== undefined) rem.undoneAt = at;
+      rem.undoneAt = at;
+      rem.undoneNumber = undoNumber;
     }
-    for (const event of this.events) if ("change" in event && event.change === target.id && event.undoneAt === null) event.undoneAt = at;
+    for (const event of this.events) {
+      if ("change" in event && event.change === target.id && event.undoneAt === null) {
+        event.undoneAt = at;
+        event.undoneNumber = undoNumber;
+      }
+    }
     target.undoneBy = undoId;
     target.forgotten = true;
     return true;
@@ -357,13 +393,13 @@ class PlainOracle {
     return false;
   }
 
-  /** Settles charges of `workspace` up to `intervalFrom(at)` using only events `< eventCut` and keys/removals before `at`. */
-  #settleWorkspaceAt(workspace: WorkspaceId, at: Seconds, eventCut: number): Map<string, { readonly workspace: WorkspaceId; readonly thread: string | null; readonly owner: string | null }> {
+  /** Settles charges of `workspace` up to `intervalFrom(at)` using only events, keys, and removals strictly before `beforeNumber`. */
+  #settleWorkspaceAt(workspace: WorkspaceId, at: Seconds, beforeNumber: number): Map<string, { readonly workspace: WorkspaceId; readonly thread: string | null; readonly owner: string | null }> {
     const closeAt = intervalFrom(at);
-    const activeBefore = this.removals.filter((r) => r.at < at && (r.undoneAt === null || r.undoneAt >= at));
+    const activeBefore = this.removals.filter((r) => r.number < beforeNumber && (r.undoneNumber === null || r.undoneNumber > beforeNumber));
     const already = new Map<string, { readonly workspace: WorkspaceId; readonly thread: string | null; readonly owner: string | null }>();
     for (const r of activeBefore) for (const [k, v] of r.settled) already.set(k, v);
-    const evalOwner = this.#ownerEvaluator(this.events.slice(0, eventCut).filter((e) => e.undoneAt === null || e.undoneAt >= at));
+    const evalOwner = this.#ownerEvaluator(this.events.filter((e) => e.number < beforeNumber && (e.undoneNumber === null || e.undoneNumber > beforeNumber)));
     const out = new Map<string, { readonly workspace: WorkspaceId; readonly thread: string | null; readonly owner: string | null }>();
     for (const [interval, items] of this.#usageByInterval) {
       if (interval >= closeAt) break;
@@ -371,12 +407,12 @@ class PlainOracle {
         const key = cKey(interval, item.client!, item.session!);
         if (already.has(key)) continue;
         const known = BY_SESSION.get(item.session!)!;
-        const byKey = this.keyOwnerAt(item.client!, interval, at);
+        const byKey = this.keyOwnerBefore(item.client!, interval, beforeNumber);
         let ws: WorkspaceId | null = byKey;
         let thread: string | null = null;
         if (byKey !== null) {
           if (known.workspace === byKey) thread = known.id;
-        } else if (!this.#isInRemovalGap(known.workspace, interval, activeBefore, at)) {
+        } else if (!activeBefore.some((r) => r.workspace === known.workspace && interval >= r.at && (r.rejoinedNumber === null || r.rejoinedNumber >= beforeNumber || interval < intervalAt(r.rejoinedAt!)))) {
           ws = known.workspace;
           thread = known.id;
         }
@@ -391,11 +427,21 @@ class PlainOracle {
     return active.some((r) => r.workspace === workspace && interval >= r.at && (r.rejoinedAt === null || r.rejoinedAt >= asOf || interval < intervalAt(r.rejoinedAt)));
   }
 
-  /** Who owned `client` at `interval` as of `asOf`, following Broam's key-ownership rule. */
+  /** Who owned `client` at `interval` strictly before action `beforeNumber`. */
+  keyOwnerBefore(client: string, interval: Seconds, beforeNumber: number): WorkspaceId | null {
+    const candidates = this.keySpans.filter((span) => span.client === client && span.sinceNumber < beforeNumber && (span.untilNumber === null || span.untilNumber >= beforeNumber || span.until! > interval));
+    if (candidates.length === 0) return null;
+    candidates.sort((a, b) => Number(b.since <= interval) - Number(a.since <= interval) || a.since - b.since || a.sinceNumber - b.sinceNumber);
+    const chosen = candidates[0]!.workspace;
+    if (this.removals.some((r) => r.workspace === chosen && r.number < beforeNumber && r.undoneNumber !== null && r.undoneNumber > beforeNumber && interval >= r.at)) return null;
+    return chosen;
+  }
+
+  /** Who owned `client` at `interval` as of interval end `asOf`, following Broam's key-ownership rule. */
   keyOwnerAt(client: string, interval: Seconds, asOf: Seconds): WorkspaceId | null {
     const candidates = this.keySpans.filter((span) => span.client === client && span.since < asOf && (span.until === null || span.until > interval));
     if (candidates.length === 0) return null;
-    candidates.sort((a, b) => Number(b.since <= interval) - Number(a.since <= interval) || a.since - b.since);
+    candidates.sort((a, b) => Number(b.since <= interval) - Number(a.since <= interval) || a.since - b.since || a.sinceNumber - b.sinceNumber);
     const chosen = candidates[0]!.workspace;
     if (this.removals.some((r) => r.workspace === chosen && r.at < asOf && r.undoneAt !== null && r.undoneAt >= asOf && interval >= r.at)) return null;
     return chosen;
@@ -556,7 +602,7 @@ async function play(seed: number): Promise<Record<string, number>> {
   const undoable: Undoable[] = [];
   let seq = 0;
   let lastReadAt = 0;
-  const counts: Record<string, number> = { remove: 0, rejoin: 0, pendingJoin: 0, activatePending: 0, undoOk: 0, undoRefused: 0, coverEdit: 0, groupCover: 0, takeUnregKey: 0, label: 0, loanClaim: 0, loanRemoved: 0 };
+  const counts: Record<string, number> = { remove: 0, rejoin: 0, pendingJoin: 0, activatePending: 0, undoOk: 0, undoRefused: 0, coverEdit: 0, groupCover: 0, takeUnregKey: 0, label: 0, loanClaim: 0, loanRemoved: 0, sameSecond: 0 };
 
   for (const [index, workspace] of WORKSPACES.entries()) {
     const client = REGISTERED_KEYS[index]!;
@@ -829,8 +875,13 @@ async function play(seed: number): Promise<Record<string, number>> {
     for (let k = 0; k < 5; k++) {
       act();
       check(`after act ${step}.${k}`, false);
-      // Advance a few seconds or minutes so undos happen both within and across interval boundaries.
-      now = Math.min(now + Math.floor(random() * 4 * MINUTE), END - INTERVAL);
+      // Keep the same second often so consecutive actions (undo + remove, join + remove, remove + rejoin) share a timestamp,
+      // and advance by seconds/minutes otherwise so undos also cross interval boundaries.
+      if (random() < 0.45) {
+        counts["sameSecond"]!++;
+      } else {
+        now = Math.min(now + Math.floor(random() * 4 * MINUTE), END - INTERVAL);
+      }
     }
   }
   now = END;
@@ -856,7 +907,7 @@ suite("random multi-week workspace sequences against plain oracle", { concurrenc
 });
 
 test("all random workspace scenarios exercised every kind of event", { skip: process.env["SEEDS"] !== undefined }, () => {
-  for (const key of ["remove", "rejoin", "pendingJoin", "activatePending", "undoOk", "undoRefused", "coverEdit", "groupCover", "takeUnregKey", "label", "loanClaim", "loanRemoved"]) {
+  for (const key of ["remove", "rejoin", "pendingJoin", "activatePending", "undoOk", "undoRefused", "coverEdit", "groupCover", "takeUnregKey", "label", "loanClaim", "loanRemoved", "sameSecond"]) {
     assert.ok((totals[key] ?? 0) >= 1, `${key} never happened (${JSON.stringify(totals)})`);
   }
 });

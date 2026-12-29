@@ -318,4 +318,23 @@ suite("what threads are for", () => {
     labels.say("box", "one", { owner: "billing" }, BY);
     assert.equal(ownerAt("one", MONDAY), "billing");
   });
+
+  test("historyBefore orders an undo and a removal in the same second by sequence number", () => {
+    const by = { issuer: "https://id.example.com", subject: "1", name: "Ana" };
+    store.join({ workspace: "box", name: "box", address: "http://box", clients: ["agents/box"], token: "t1", session: "{}" }, MONDAY);
+    thread("one", { group: { id: "g", name: "Checkout" } });
+    cover(PROJECT, "storefront");
+    labels.follow("init", true);
+    now = MONDAY + DAY;
+    const replaced = store.changeSettings(new Map([["cover:g", "billing"]]), "edit-1");
+    store.addChange({ id: "edit-1", action: "budget.edit", at: now, by, setsLimit: false, answer: {}, replaced });
+    cover(GROUP, "billing");
+    labels.follow("edit-1", true);
+    // Undo edit-1 BEFORE removing box, both at the exact same second.
+    assert.equal(store.putBack(store.change("edit-1")!, "undo-1", now), "ok");
+    const removed = store.changeSettings(new Map<string, unknown>([["workspace:box:removed", { at: now, clients: ["agents/box"] }]]), "rem-1");
+    store.addChange({ id: "rem-1", action: "workspace.remove", at: now, by, setsLimit: false, answer: {}, replaced: removed });
+    const [rem] = store.removals();
+    assert.equal(labels.historyBefore(rem!.number).at({ workspace: "box", thread: "one" }, MONDAY).owner, "storefront");
+  });
 });
