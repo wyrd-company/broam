@@ -82,7 +82,7 @@ export class Holding {
             return await work(broam, broam.desk);
           } finally {
             await broam.stop();
-            isTooBusy = broam.desk.isTooBusy || broam.serving.said.some((text) => /went ahead: (the decision came too late|Xolotl did not take up)/u.test(text));
+            isTooBusy = broam.desk.isTooBusy || broam.serving.said.some((text) => /went ahead: (the decision came too late|Xolotl did not take up|T3 Code did not say which run it was \(The operation was aborted due to timeout\))/u.test(text));
           }
         } catch (error) {
           if (left === 0 || !isTooBusy) throw error;

@@ -279,7 +279,7 @@ export class Turns {
       const { reasons } = decision;
       this.#claims.make({ workspace, thread, run: seen?.active ?? null, after: seen?.latest?.id ?? null }, decision);
       const isClear = !this.#holds.hasSession(session);
-      const why = alreadyLate || Date.now() >= until ? "the decision came too late" : `T3 Code did not say which run it was (${(error as Error).message})`;
+      const why = alreadyLate ? "the decision came too late" : `T3 Code did not say which run it was (${(error as Error).message})`;
       this.#keep(workspace, thread, null, { session, askedAt }, { decision: "admitted", why: reasons.length > 0 ? why : isClear ? null : STILL_ON_HOLD, clearSince: isClear ? Date.now() : null });
       this.#retirePendingQuestion(workspace, thread);
       return answer("admitted", decision);
