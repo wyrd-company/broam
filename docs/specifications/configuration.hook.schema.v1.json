@@ -18,7 +18,7 @@
       ]
     },
     "token": {
-      "description": "What this workspace shows Broam to say who it is. `broam-hook setup` gets it from Broam and keeps it in a file only you can read.",
+      "description": "What this workspace shows Broam to say who it is. `broam-hook setup` gets it from Broam and stores it in `hook.yml`, which only the user can read.",
       "$ref": "#/$defs/Secret"
     },
     "ca-file": {

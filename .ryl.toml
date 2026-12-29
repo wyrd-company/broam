@@ -14,7 +14,6 @@ exclude = [
   ".github/workflows/publish-npm.yml",
   ".github/workflows/release.yml",
   ".github/workflows/smoke.yml",
-  ".github/workflows/version.yml",
 ]
 
 [files]

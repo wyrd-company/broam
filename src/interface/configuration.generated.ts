@@ -44,7 +44,7 @@ export interface ServiceConfiguration {
 export interface HookConfiguration {
   /** Broam's address. */
   readonly "broam-url": HttpUrl;
-  /** What this workspace shows Broam to say who it is. `broam-hook setup` gets it from Broam and keeps it in a file only you can read. */
+  /** What this workspace shows Broam to say who it is. `broam-hook setup` gets it from Broam and stores it in `hook.yml`, which only the user can read. */
   readonly token: Secret;
   /** A PEM file of certificate authorities to trust besides the ones that the computer trusts. `broam-hook setup` fills it in when `NODE_EXTRA_CA_CERTS` is set. */
   readonly "ca-file"?: Path;

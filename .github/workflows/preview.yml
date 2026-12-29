@@ -13,32 +13,22 @@ on:
         required: true
         type: string
 
-permissions:
-  contents: read
-  packages: write
+permissions: {}
 
 jobs:
-  preview:
-    name: Build preview image and hook tarball
+  build:
+    name: Build and check preview
     runs-on: ubuntu-24.04
     timeout-minutes: 20
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      preview-version: ${{ steps.version.outputs.preview-version }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7.2.0
-        with:
-          node-version: '26.14.0'
-      - uses: go-task/setup-task@a00fbb05ce67b35648be3c78cbc9fd85354c757e  # v2.2.0
-        with:
-          version: '3.55.0'
-          checksum: 82ed42072d958476ee5da1619366bcc6bff06cc567eb1403e83be3b03a21dd03
-      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d  # v10.4.0
-        with:
-          version: '0.13.12'
-          enable-cache: false
-      - name: Install pinned pnpm
-        run: npm install --global --allow-scripts=pnpm "$(node -p 'require("./package.json").packageManager')"
       - id: version
         name: Validate preview version
         env:
@@ -55,6 +45,23 @@ jobs:
             exit 1
           fi
           echo "preview-version=${BASE}-preview.${PREVIEW}" >> "$GITHUB_OUTPUT"
+      - name: Check the approval environment
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash .github/actions/intentional-release/release/check-environment.sh "production"
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7.2.0
+        with:
+          node-version: '26.14.0'
+      - uses: go-task/setup-task@a00fbb05ce67b35648be3c78cbc9fd85354c757e  # v2.2.0
+        with:
+          version: '3.55.0'
+          checksum: 82ed42072d958476ee5da1619366bcc6bff06cc567eb1403e83be3b03a21dd03
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d  # v10.4.0
+        with:
+          version: '0.13.12'
+          enable-cache: false
+      - name: Install pinned pnpm
+        run: npm install --global --allow-scripts=pnpm "$(node -p 'require("./package.json").packageManager')"
       - name: Run repository checks
         run: task check
       - name: Pack preview @wyrd-company/broam-hook tarball
@@ -83,29 +90,60 @@ jobs:
           build-args: |
             BROAM_VERSION=${{ steps.version.outputs.preview-version }}
             BROAM_REVISION=${{ github.sha }}
+          cache-to: type=gha,mode=max,scope=docker-preview-${{ github.run_id }}
       - name: Smoke test preview container image
         env:
           PREVIEW_VERSION: ${{ steps.version.outputs.preview-version }}
         run: bash scripts/smoke-container.sh "broam-preview:${PREVIEW_VERSION}" "$PREVIEW_VERSION"
+      - name: Verify multi-arch preview build (linux/amd64, linux/arm64)
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc  # v7
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: false
+          build-args: |
+            BROAM_VERSION=${{ steps.version.outputs.preview-version }}
+            BROAM_REVISION=${{ github.sha }}
+          cache-from: type=gha,scope=docker-preview-${{ github.run_id }}
+          cache-to: type=gha,mode=max,scope=docker-preview-${{ github.run_id }}
+
+  publish:
+    name: Push preview image
+    needs: build
+    environment: production
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1  # v4.4.0
+        with:
+          platforms: arm64
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069  # v4
       - name: Log in to ghcr.io
         env:
           GH_TOKEN: ${{ github.token }}
         run: printf '%s\n' "$GH_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
-      - name: Build and push multi-arch preview image (never tagged latest)
+      - name: Push multi-arch preview image (never tagged latest)
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc  # v7
         with:
           context: .
           platforms: linux/amd64,linux/arm64
           push: true
-          tags: ghcr.io/wyrd-company/broam:${{ steps.version.outputs.preview-version }}
+          tags: ghcr.io/wyrd-company/broam:${{ needs.build.outputs.preview-version }}
           build-args: |
-            BROAM_VERSION=${{ steps.version.outputs.preview-version }}
+            BROAM_VERSION=${{ needs.build.outputs.preview-version }}
             BROAM_REVISION=${{ github.sha }}
+          cache-from: type=gha,scope=docker-preview-${{ github.run_id }}
           labels: |
             org.opencontainers.image.title=Broam
             org.opencontainers.image.description=Subscription usage management system that works with T3 Code
             org.opencontainers.image.url=https://github.com/${{ github.repository }}
             org.opencontainers.image.source=https://github.com/${{ github.repository }}
-            org.opencontainers.image.version=${{ steps.version.outputs.preview-version }}
+            org.opencontainers.image.version=${{ needs.build.outputs.preview-version }}
             org.opencontainers.image.revision=${{ github.sha }}
             org.opencontainers.image.licenses=Apache-2.0
