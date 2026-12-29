@@ -807,6 +807,24 @@ suite("automated work asks before it starts (/v1/starts)", () => {
     desk.open(lyingChild, "claude-code", { parent: "other-orch" });
     const lyingRun = desk.send(lyingChild, { createdBy: "agent" });
     assert.equal((await desk.over(lyingChild, lyingRun)).failure?.class, "usage_limit", "delegate whose real parent has no override gains nothing");
+    assert.equal((await srv.person("thread", { thread: { workspace: srv.box.id, thread: lyingChild } })).label["work-type"].value, null, "delegate with wrong parent does not take the start's label");
+
+    // A delegated start admitted on a reservation also refuses a thread whose real parent does not match for-thread.
+    await broam.shareOn("codex/7d", 10);
+    const delRes = (await askStart(srv, {
+      "request-id": "del-res-lying",
+      owner: "storefront",
+      "work-type": "review",
+      "for-thread": "orch-1",
+      delegated: true,
+      models: [CODEX_MODEL],
+    })) as AdmittedDelegation;
+    assert.equal(delRes.status, "admitted");
+    await broam.shareOn("codex/7d", 0);
+    const lyingResChild = delegatedThreadId("del-res-lying");
+    desk.open(lyingResChild, "codex", { parent: "other-orch" });
+    const lyingResRun = desk.send(lyingResChild, { createdBy: "agent" });
+    assert.equal((await desk.over(lyingResChild, lyingResRun)).failure?.class, "usage_limit", "delegate whose real parent mismatches for-thread gets no reservation");
 
     // 6. Delegate started with multi-provider models auto-moves to Codex if later held on Claude after override withdrawal!
     await srv.change("override.withdraw", { override: (await srv.person("overview", {})).overrides[0]!.id });
