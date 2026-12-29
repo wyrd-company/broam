@@ -43,6 +43,10 @@ const PATIENCE = 30_000;
 const DELEGATED_PREFIX = "thread:delegated-task:";
 const listed = (names: readonly string[]): string => new Intl.ListFormat("en-GB", { type: "conjunction" }).format(names);
 
+/** Whether an admitted start's reservation expired before its run began (never resurrected by a late run). */
+const isExpiredBeforeBegin = (start: Pick<StoredStart, "admittedAt" | "runId">, beganAt: Seconds, now: Seconds): boolean =>
+  start.runId === null && start.admittedAt !== null && Math.min(now, beganAt) >= start.admittedAt + BEGINS_WITHIN;
+
 /** Derives T3 Code thread, command, and message IDs deterministically from a start's ID. */
 export function idsOfStart(id: StartId, requestedThread: string | null): { readonly threadId: string; readonly commandId: string; readonly messageId: string } {
   const stem = id.startsWith("start-") ? id.slice("start-".length) : id;
@@ -549,7 +553,7 @@ export class Starts {
 
     const now = this.#parts.now();
     const beganAt = Math.floor(run.began / 1000);
-    const expiredBeforeBegin = matched.runId === null && matched.admittedAt !== null && Math.min(now, beganAt) >= matched.admittedAt + BEGINS_WITHIN;
+    const expiredBeforeBegin = isExpiredBeforeBegin(matched, beganAt, now);
     const hasLiveReservation =
       matched.status === "admitted" &&
       !expiredBeforeBegin &&
@@ -595,7 +599,7 @@ export class Starts {
           const start = store.startByRequest(workspace, reqId);
           if (start !== null && start.delegated && start.forThread === one.parent && start.status === "admitted" && start.runId === null) {
             const beganAt = Math.floor(one.latest.began / 1000);
-            const expired = start.admittedAt !== null && Math.min(now, beganAt) >= start.admittedAt + BEGINS_WITHIN;
+            const expired = isExpiredBeforeBegin(start, beganAt, now);
             store.markStartBegun(start.id, one.id, one.latest.id, beganAt, null, expired);
             if (one.latest.isOver) store.markStartRunEnded(start.id, Math.min(now, Math.ceil((one.latest.endedAt ?? Infinity) / 1000)));
             if (start.labelledAt === null && start.owner !== "") this.#label(start, one.id);
@@ -624,7 +628,7 @@ export class Starts {
             const run = found.runs.find((one) => one.message === start.messageId && (one.hasBegun || one.isOver));
             if (run === undefined) continue;
             const beganAt = Math.floor(run.began / 1000);
-            const expired = start.admittedAt !== null && Math.min(now, beganAt) >= start.admittedAt + BEGINS_WITHIN;
+            const expired = isExpiredBeforeBegin(start, beganAt, now);
             this.#parts.store.markStartBegun(start.id, threadId, run.id, beganAt, run.message, expired);
             if (run.isOver) this.#parts.store.markStartRunEnded(start.id, Math.min(now, Math.ceil((run.endedAt ?? Infinity) / 1000)));
             if (start.labelledAt === null) this.#label(start, threadId);
