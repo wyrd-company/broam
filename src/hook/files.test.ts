@@ -3,17 +3,21 @@ import { describe, test } from "node:test";
 
 import {
   ANTIGRAVITY_GROUP,
+  classifyHookYaml,
+  formatSystemHookJson,
   hasBroamAntigravityHook,
   hasBroamCodexTomlHook,
   hasBroamPromptAndStopHooks,
   isBroamHookCommand,
   isOwnedHookCommand,
+  isRecognizedSystemHookFile,
   mergeAntigravityHooks,
   mergeHookYaml,
   mergePromptAndStopHooks,
   removeAntigravityHooks,
   removeHookYaml,
   removePromptAndStopHooks,
+  sha256Hex,
   shellCommand,
   splitShellWords,
 } from "./files.ts";
@@ -26,7 +30,7 @@ const END_CLAUDE = shellCommand(["node", OWNED_USER, "end", "claude-code"]);
 const BEGIN_AGY = shellCommand(["node", OWNED_USER, "begin", "antigravity"]);
 const END_AGY = shellCommand(["node", OWNED_USER, "end", "antigravity"]);
 
-describe("shell command helpers and path-based ownership", () => {
+describe("shell command helpers and invocation-based ownership (Rule 5)", () => {
   test("quotes paths with spaces and splits them back cleanly", () => {
     const cmd = shellCommand(["/opt/My Node/node", "/home/jane doe/.local/share/broam/broam-hook.mjs", "begin", "claude-code"]);
     assert.deepEqual(splitShellWords(cmd), ["/opt/My Node/node", "/home/jane doe/.local/share/broam/broam-hook.mjs", "begin", "claude-code"]);
@@ -34,17 +38,60 @@ describe("shell command helpers and path-based ownership", () => {
     assert.equal(isBroamHookCommand(cmd, { moment: "end", agent: "claude-code" }), false);
   });
 
-  test("recognizes ownership strictly by installed hook file path, including wrapped commands, while leaving other Broam hooks alone", () => {
+  test("recognizes ownership ONLY when the command runs the installed hook file with begin|end and a coding agent", () => {
     assert.equal(isOwnedHookCommand(BEGIN_CLAUDE, OWNED, "/home/user"), true);
     assert.equal(isOwnedHookCommand(`/usr/bin/env my-wrapper node ${OWNED_USER} begin claude-code`, OWNED, "/home/user"), true);
     assert.equal(isOwnedHookCommand(`sh -c "exec node '${OWNED_SYS}' begin codex"`, OWNED, "/home/user"), true);
     assert.equal(isOwnedHookCommand("node ~/.local/share/broam/broam-hook.mjs begin claude-code", OWNED, "/home/user"), true);
+    assert.equal(isOwnedHookCommand(`${OWNED_USER} end antigravity`, OWNED, "/home/user"), true);
+
+    // Naming the path in any other command (such as stat or ls) is NOT running it!
+    assert.equal(isOwnedHookCommand(`stat ${OWNED_USER}`, OWNED, "/home/user"), false);
+    assert.equal(isOwnedHookCommand(`ls -l ${OWNED_USER}`, OWNED, "/home/user"), false);
+    assert.equal(isOwnedHookCommand(`sha256sum ${OWNED_USER} /tmp/other`, OWNED, "/home/user"), false);
+    assert.equal(isOwnedHookCommand(`node ${OWNED_USER} --help`, OWNED, "/home/user"), false);
+    assert.equal(isOwnedHookCommand(`node ${OWNED_USER} begin unknown-agent`, OWNED, "/home/user"), false);
+    assert.equal(isOwnedHookCommand(`echo ${OWNED_USER} begin`, OWNED, "/home/user"), false);
 
     // Independently provisioned Broam hooks from any other location are NOT ours.
     assert.equal(isOwnedHookCommand("/usr/local/bin/broam-hook begin claude-code", OWNED, "/home/user"), false);
     assert.equal(isOwnedHookCommand("node /opt/company/broam-hook.mjs begin claude-code", OWNED, "/home/user"), false);
     assert.equal(isOwnedHookCommand("broam-hook begin codex", OWNED, "/home/user"), false);
     assert.equal(isOwnedHookCommand("echo hello", OWNED, "/home/user"), false);
+  });
+});
+
+describe("machine-wide exact-byte recognition (Rules 1 & 3)", () => {
+  test("recognizes exact setup-written system JSON (including older node paths) and rejects any manual edit", () => {
+    const exactCurrent = Buffer.from(formatSystemHookJson(`node ${OWNED_SYS} begin codex`, `node ${OWNED_SYS} end codex`), "utf8");
+    assert.equal(isRecognizedSystemHookFile(exactCurrent, "codex", OWNED_SYS), true);
+    assert.equal(isRecognizedSystemHookFile(exactCurrent, "claude-code", OWNED_SYS), false);
+
+    const exactOlderNode = Buffer.from(formatSystemHookJson(`/usr/bin/node ${OWNED_SYS} begin claude-code`, `/usr/bin/node ${OWNED_SYS} end claude-code`), "utf8");
+    assert.equal(isRecognizedSystemHookFile(exactOlderNode, "claude-code", OWNED_SYS), true);
+
+    // Any extra hook, comment, whitespace change, or external hook path is NOT recognized.
+    const withExtra = Buffer.from(
+      JSON.stringify(
+        {
+          hooks: {
+            UserPromptSubmit: [{ hooks: [{ type: "command", command: `node ${OWNED_SYS} begin codex`, timeout: 10 }] }],
+            Stop: [{ hooks: [{ type: "command", command: `node ${OWNED_SYS} end codex`, timeout: 10 }] }],
+            PreToolUse: [{ hooks: [{ type: "command", command: "echo admin" }] }],
+          },
+        },
+        null,
+        2,
+      ) + "\n",
+      "utf8",
+    );
+    assert.equal(isRecognizedSystemHookFile(withExtra, "codex", OWNED_SYS), false);
+
+    const editedWhitespace = Buffer.from(`${exactCurrent.toString("utf8")}\n`, "utf8");
+    assert.equal(isRecognizedSystemHookFile(editedWhitespace, "codex", OWNED_SYS), false);
+
+    const externalPath = Buffer.from(formatSystemHookJson("broam-hook begin codex", "broam-hook end codex"), "utf8");
+    assert.equal(isRecognizedSystemHookFile(externalPath, "codex", OWNED_SYS), false);
   });
 });
 
@@ -86,14 +133,16 @@ describe("Claude Code and Codex JSON/JSONC hook editing", () => {
     assert.equal(hasBroamPromptAndStopHooks(removed.content, "claude-code"), false);
   });
 
-  test("removes a wrapped copy of our hook while leaving an independently provisioned Broam hook untouched", () => {
+  test("removes a wrapped copy of our hook while leaving stat <hook> and independently provisioned Broam hooks untouched", () => {
     const wrapped = `my-wrapper node ${OWNED_USER} begin claude-code`;
     const external = "/usr/local/bin/broam-hook begin claude-code";
+    const statCmd = `stat ${OWNED_USER}`;
     const text = JSON.stringify(
       {
         hooks: {
           UserPromptSubmit: [
             { hooks: [{ type: "command", command: external, timeout: 10 }] },
+            { hooks: [{ type: "command", command: statCmd, timeout: 10 }] },
             { hooks: [{ type: "command", command: wrapped, timeout: 10 }] },
           ],
           Stop: [{ hooks: [{ type: "command", command: END_CLAUDE, timeout: 10 }] }],
@@ -107,12 +156,13 @@ describe("Claude Code and Codex JSON/JSONC hook editing", () => {
     assert.equal(removed.changed, true);
     assert.ok(removed.content !== null);
     assert.ok(removed.content.includes(external), "independent Broam hook must stay");
+    assert.ok(removed.content.includes(statCmd), "command merely naming hook path (stat) must stay");
     assert.ok(!removed.content.includes(wrapped), "wrapped owned hook must be removed");
     assert.ok(!removed.content.includes(END_CLAUDE), "owned Stop hook must be removed");
   });
 
   test("leaves files without owned entries byte-for-byte untouched on remove", () => {
-    const raw = '{\n  "hooks": { "UserPromptSubmit": [{ "hooks": [{ "type": "command", "command": "/opt/custom/broam-hook begin codex" }] }] }\n}\n';
+    const raw = `{\n  "hooks": { "UserPromptSubmit": [{ "hooks": [{ "type": "command", "command": "stat ${OWNED_USER}" }] }] }\n}\n`;
     const removed = removePromptAndStopHooks(raw, OWNED, "hooks.json", "/home/user");
     assert.equal(removed.changed, false);
     assert.equal(removed.content, raw);
@@ -150,10 +200,8 @@ describe("Antigravity hooks.json dedicated group", () => {
     assert.equal(merged.disabled, false);
     assert.ok(merged.content !== null);
     const parsed = JSON.parse(merged.content) as Record<string, Record<string, unknown>>;
-    // User's "broam" group stays completely untouched and disabled!
     assert.equal(parsed["broam"]!["enabled"], false);
     assert.deepEqual(parsed["broam"]!["PreInvocation"], [{ type: "command", command: "echo third-party" }]);
-    // Our dedicated "broam-hook" group is enabled and carries our hooks.
     assert.equal(parsed[ANTIGRAVITY_GROUP]!["enabled"], true);
     assert.equal(hasBroamAntigravityHook(merged.content), true);
 
@@ -182,10 +230,8 @@ describe("Antigravity hooks.json dedicated group", () => {
     assert.equal(res.disabled, true);
     assert.equal(res.content, disabledByUser);
 
-    // Even when updating commands inside a disabled broam-hook group, keep enabled: false!
-    const oldBegin = shellCommand(["node", OWNED_USER, "begin", "antigravity"]);
     const newBegin = shellCommand(["/usr/bin/node", OWNED_USER, "begin", "antigravity"]);
-    const updated = mergeAntigravityHooks(disabledByUser.replace(BEGIN_AGY, oldBegin), newBegin, END_AGY, OWNED, "hooks.json", "/home/user");
+    const updated = mergeAntigravityHooks(disabledByUser, newBegin, END_AGY, OWNED, "hooks.json", "/home/user");
     assert.equal(updated.disabled, true);
     assert.equal((JSON.parse(updated.content!) as Record<string, Record<string, unknown>>)[ANTIGRAVITY_GROUP]!["enabled"], false);
   });
@@ -193,36 +239,18 @@ describe("Antigravity hooks.json dedicated group", () => {
 
 describe("Codex TOML managed hook detection", () => {
   test("ignores developer_instructions, comments, and single-event hooks; requires both real hook entries", () => {
-    // Exact reproduction from review thread 8:
-    assert.equal(
-      hasBroamCodexTomlHook('developer_instructions = "Do not bypass broam-hook begin codex or broam-hook end codex."\n'),
-      false,
-    );
-    assert.equal(
-      hasBroamCodexTomlHook('developer_instructions = """\n[[hooks.UserPromptSubmit]]\ncommand = "broam-hook begin codex"\n"""\n'),
-      false,
-    );
+    assert.equal(hasBroamCodexTomlHook('developer_instructions = "Do not bypass broam-hook begin codex or broam-hook end codex."\n'), false);
+    assert.equal(hasBroamCodexTomlHook('developer_instructions = """\n[[hooks.UserPromptSubmit]]\ncommand = "broam-hook begin codex"\n"""\n'), false);
     assert.equal(hasBroamCodexTomlHook("# broam-hook begin codex\n# broam-hook end codex\n"), false);
-    // Only UserPromptSubmit without Stop:
+    assert.equal(hasBroamCodexTomlHook('[[hooks.UserPromptSubmit]]\nhooks = [{ type = "command", command = "broam-hook begin codex" }]\n'), false);
     assert.equal(
-      hasBroamCodexTomlHook('[[hooks.UserPromptSubmit]]\nhooks = [{ type = "command", command = "broam-hook begin codex" }]\n'),
+      hasBroamCodexTomlHook('[[hooks.UserPromptSubmit]]\nhooks = [{ type = "command", command = "broam-hook begin claude-code" }]\n[[hooks.Stop]]\nhooks = [{ type = "command", command = "broam-hook end claude-code" }]\n'),
       false,
     );
-    // Wrong agent (claude-code instead of codex):
     assert.equal(
-      hasBroamCodexTomlHook(
-        '[[hooks.UserPromptSubmit]]\nhooks = [{ type = "command", command = "broam-hook begin claude-code" }]\n[[hooks.Stop]]\nhooks = [{ type = "command", command = "broam-hook end claude-code" }]\n',
-      ),
-      false,
-    );
-    // Both real Codex hooks (inline array form):
-    assert.equal(
-      hasBroamCodexTomlHook(
-        '[[hooks.UserPromptSubmit]]\nhooks = [{ type = "command", command = "node /usr/local/lib/broam/broam-hook.mjs begin codex" }]\n[[hooks.Stop]]\nhooks = [{ type = "command", command = "node /usr/local/lib/broam/broam-hook.mjs end codex" }]\n',
-      ),
+      hasBroamCodexTomlHook('[[hooks.UserPromptSubmit]]\nhooks = [{ type = "command", command = "node /usr/local/lib/broam/broam-hook.mjs begin codex" }]\n[[hooks.Stop]]\nhooks = [{ type = "command", command = "node /usr/local/lib/broam/broam-hook.mjs end codex" }]\n'),
       true,
     );
-    // Both real Codex hooks (nested array-of-tables form):
     assert.equal(
       hasBroamCodexTomlHook(
         [
@@ -241,59 +269,92 @@ describe("Codex TOML managed hook detection", () => {
   });
 });
 
-describe("hook.yml YAML preservation", () => {
-  test("creates fresh hook.yml with broam-url and token.value, and removes it completely when nothing else exists", () => {
-    const created = mergeHookYaml(null, { broamUrl: "https://broam.example.com", token: "brm_secret_1" }, "hook.yml");
+describe("hook.yml token-digest ownership and secret-safe parse errors (Rules 6 & 7)", () => {
+  test("creates fresh hook.yml, recognizes our token via digest, and deletes it when nothing else exists", () => {
+    assert.equal(classifyHookYaml(null, null, "hook.yml"), "absent");
+    const created = mergeHookYaml(null, null, { broamUrl: "https://broam.example.com", token: "brm_secret_1" }, "hook.yml");
     assert.equal(created.changed, true);
     assert.ok(created.content!.includes("broam-url: https://broam.example.com"));
     assert.ok(created.content!.includes("value: brm_secret_1"));
 
-    const again = mergeHookYaml(created.content, { broamUrl: "https://broam.example.com", token: "brm_secret_1" }, "hook.yml");
+    const digest = sha256Hex("brm_secret_1");
+    assert.equal(classifyHookYaml(created.content, digest, "hook.yml"), "ours");
+    assert.equal(classifyHookYaml(created.content, null, "hook.yml"), "external");
+    assert.equal(classifyHookYaml(created.content, sha256Hex("other"), "hook.yml"), "external");
+
+    const again = mergeHookYaml(created.content, digest, { broamUrl: "https://broam.example.com", token: "brm_secret_1" }, "hook.yml");
     assert.equal(again.changed, false);
     assert.equal(again.content, created.content);
 
-    const removed = removeHookYaml(created.content!, "hook.yml");
+    const removed = removeHookYaml(created.content!, digest, "hook.yml");
     assert.equal(removed.changed, true);
     assert.equal(removed.content, null);
   });
 
-  test("preserves existing comments and other settings across setup and remove", () => {
-    const manual = [
-      "# Manually configured hook settings",
-      "broam-url: https://old.example.com",
-      "token:",
-      "  file: ~/.local/state/broam/manual-token",
-      "vault:",
-      "  address: unix:///run/openbao/bao.sock",
-      "",
-    ].join("\n");
+  test("adds our fields to ca-file-only hook.yml and removes only ours while keeping comments and ca-file", () => {
+    const caOnly = "# Corporate root CA\nca-file: /etc/ssl/corp.pem\n";
+    assert.equal(classifyHookYaml(caOnly, null, "hook.yml"), "unconfigured");
 
-    // Removing before setup ever touched it leaves manual token.file untouched!
-    const untouched = removeHookYaml(manual, "hook.yml");
+    // Remove before setup ever wrote a token leaves it untouched.
+    const untouched = removeHookYaml(caOnly, null, "hook.yml");
     assert.equal(untouched.changed, false);
-    assert.equal(untouched.content, manual);
+    assert.equal(untouched.content, caOnly);
 
-    // Setup updates only broam-url and token.value, preserving comment and vault.
-    const updated = mergeHookYaml(manual, { broamUrl: "https://new.example.com", token: "brm_new_2" }, "hook.yml");
+    const updated = mergeHookYaml(caOnly, null, { broamUrl: "https://broam.example.com", token: "brm_owned_2" }, "hook.yml");
     assert.equal(updated.changed, true);
-    assert.ok(updated.content!.includes("# Manually configured hook settings"));
-    assert.ok(updated.content!.includes("address: unix:///run/openbao/bao.sock"));
-    assert.ok(updated.content!.includes("broam-url: https://new.example.com"));
-    assert.ok(updated.content!.includes("value: brm_new_2"));
+    assert.ok(updated.content!.includes("# Corporate root CA"));
+    assert.ok(updated.content!.includes("ca-file: /etc/ssl/corp.pem"));
+    assert.ok(updated.content!.includes("broam-url: https://broam.example.com"));
+    assert.ok(updated.content!.includes("value: brm_owned_2"));
 
-    // Remove takes out broam-url and token.value, keeping comment and vault (file is NOT deleted).
-    const removed = removeHookYaml(updated.content!, "hook.yml");
+    const removed = removeHookYaml(updated.content!, sha256Hex("brm_owned_2"), "hook.yml");
     assert.equal(removed.changed, true);
     assert.ok(removed.content !== null);
-    assert.ok(removed.content.includes("# Manually configured hook settings"));
-    assert.ok(removed.content.includes("address: unix:///run/openbao/bao.sock"));
+    assert.ok(removed.content.includes("# Corporate root CA"));
+    assert.ok(removed.content.includes("ca-file: /etc/ssl/corp.pem"));
     assert.ok(!removed.content.includes("broam-url"));
-    assert.ok(!removed.content.includes("brm_new_2"));
+    assert.ok(!removed.content.includes("brm_owned_2"));
+  });
+
+  test("refuses hand-written hook.yml (token.value without digest, token.file, or broam-url only) on setup and leaves it untouched on remove", () => {
+    const cases = [
+      "broam-url: https://hand.example.com\ntoken:\n  value: brm_hand_written_token\n",
+      "broam-url: https://old.example.com\ntoken:\n  file: ~/.local/state/broam/manual-token\n",
+      "broam-url: https://only-url.example.com\n",
+    ];
+    for (const raw of cases) {
+      assert.equal(classifyHookYaml(raw, null, "hook.yml"), "external");
+      assert.throws(() => mergeHookYaml(raw, null, { broamUrl: "https://new.example.com", token: "brm_new" }, "hook.yml"), /was set up another way/u);
+      const removed = removeHookYaml(raw, null, "hook.yml");
+      assert.equal(removed.changed, false);
+      assert.equal(removed.content, raw);
+    }
+  });
+
+  test("never leaks secret markers from malformed hook.yml in parse errors (Rule 7)", () => {
+    const marker = "SECRET_FILES_MARKER_4429";
+    const malformedCases = [
+      `broam-url: https://broam.example.com\ntoken:\n  value: "${marker}\n`,
+      `broam-url: https://broam.example.com\ntoken:\n\tvalue: ${marker}\n`,
+      `broam-url: https://broam.example.com\ntoken: { value: ${marker}\n`,
+    ];
+    for (const text of malformedCases) {
+      assert.throws(
+        () => classifyHookYaml(text, null, "/tmp/hook.yml"),
+        (error: unknown) => {
+          assert.ok(error instanceof Error);
+          assert.match(error.message, /\/tmp\/hook\.yml/u);
+          assert.match(error.message, /line \d+/u);
+          assert.ok(!error.message.includes(marker), `secret leaked in error: ${error.message}`);
+          return true;
+        },
+      );
+    }
   });
 
   test("keeps file when only comments remain after removing our settings", () => {
     const commented = "# Keep this note\nbroam-url: https://broam.example.com\ntoken:\n  value: brm_1\n";
-    const removed = removeHookYaml(commented, "hook.yml");
+    const removed = removeHookYaml(commented, sha256Hex("brm_1"), "hook.yml");
     assert.equal(removed.changed, true);
     assert.ok(removed.content !== null);
     assert.ok(removed.content.includes("# Keep this note"));
