@@ -11,12 +11,12 @@ import { providerOf, sessionDigest } from "../sources/sessions.ts";
 import type { T3Code } from "../sources/t3code.ts";
 import type { HoldStatus, Xolotl } from "../sources/xolotl.ts";
 import type { KnownThread, Store, Thread } from "../store/store.ts";
-import type { TurnStore } from "../store/turn-store.ts";
+import type { PendingMove, TurnStore } from "../store/turn-store.ts";
 import { Asking, type InstanceSeen } from "./asking.ts";
 import { Claims } from "./claims.ts";
-import { GoingOn, idsAfter, idsOfOverride, type Waiting } from "./going-on.ts";
+import { GoingOn, idsAfter, idsOfAutoMove, idsOfMove, idsOfOverride, type AutoMoved, type AutoTargetPick, type RoomCheck, type Waiting } from "./going-on.ts";
 import { Holds } from "./holds.ts";
-import type { Decided, Hold, Milliseconds, Run, ThreadRead, ThreadSeen, Wait, Waits } from "./types.ts";
+import type { Decided, Hold, Milliseconds, Model, Run, ThreadRead, ThreadSeen, Wait, Waits } from "./types.ts";
 import { overrideNote, pauseNote, reasonOf, refusalOf, toldOf } from "./words.ts";
 
 /** How long a hook waits at most, whatever it says. */
@@ -50,7 +50,7 @@ const WHY: Record<Exclude<HoldStatus, "held">, string> = {
 export interface Parts {
   readonly store: TurnStore;
   /** What was written about threads and workspaces. It can be a little behind what a hook or a server showed. */
-  readonly known: Pick<Store, "thread" | "threadOf" | "workspaces">;
+  readonly known: Pick<Store, "thread" | "threadOf" | "workspaces"> & Partial<Pick<Store, "movesOf">>;
   /** Keeps whose a conversation is, and the thread itself when only its hook has shown it. */
   readonly meet: (workspace: string, id: string, session: string, thread: Thread | null) => void;
   readonly xolotl: Pick<Xolotl, "hold">;
@@ -64,6 +64,12 @@ export interface Parts {
   readonly through: () => Seconds;
   /** Reads what is known now, and says what blocks a turn of a thread. Nothing blocks a coding agent that Broam does not know. */
   readonly blockers: () => Blockers;
+  /** Checks whether a thread has room on a target provider/model without taking from the reserve. */
+  readonly room?: () => RoomCheck;
+  /** Picks the best open model on another provider for an automatic move. */
+  readonly autoTarget?: () => AutoTargetPick;
+  /** Called once Broam automatically moved a held automated thread to another provider. */
+  readonly onAutoMoved?: (moved: AutoMoved) => void;
   readonly log: Log;
   readonly now: () => Seconds;
 }
@@ -107,8 +113,8 @@ export class Turns {
   readonly #met = new Map<string, Thread>();
   /** When Broam first saw the latest run of each thread. */
   readonly #saw = new Map<string, { readonly run: string; readonly at: Milliseconds }>();
-  /** After which run Broam sent something last to go on with each thread. Whatever ran since began while its conversation was off hold, which it is since then. */
-  readonly #sent = new Map<string, { readonly after: string; readonly clearSince: Milliseconds; readonly message: string }>();
+  /** After which run Broam sent something last to go on with each thread, and on which coding agent. Whatever ran since on that agent began while its conversation was off hold. */
+  readonly #sent = new Map<string, { readonly after: string; readonly clearSince: Milliseconds; readonly message: string; readonly agent: CodingAgent | null }>();
   /** The run behind which Broam looked last for one that it had missed, by the thread. */
   readonly #lookedBack = new Map<string, string>();
   /** The questions that are being decided, by the conversation. */
@@ -135,7 +141,7 @@ export class Turns {
       ...parts,
       holds: this.#holds,
       claims: this.#claims,
-      sends: ({ workspace, thread, run }, clearSince, message) => void this.#sent.set(keyOf(workspace, thread), { after: run, clearSince, message }),
+      sends: ({ workspace, thread, run }, clearSince, message, agent) => void this.#sent.set(keyOf(workspace, thread), { after: run, clearSince, message, agent }),
       shown: (workspace, thread) => this.#seen.get(keyOf(workspace, thread)),
       stop: this.#stop.signal,
       wrong: (text) => this.#wrong(text),
@@ -225,7 +231,7 @@ export class Turns {
       const decision = blockers()(workspace, thread, agent, question.model ?? seen?.model.model ?? null);
       const { reasons } = decision;
       this.#claims.make({ workspace, thread, run: seen?.active ?? null, after: seen?.latest?.id ?? null }, decision);
-      const isClear = !this.#holds.has(workspace, thread);
+      const isClear = !this.#holds.hasSession(session);
       this.#keep(workspace, thread, null, { session, askedAt }, { decision: "admitted", why: reasons.length > 0 ? `T3 Code did not say which run it was (${(error as Error).message})` : isClear ? null : STILL_ON_HOLD, clearSince: isClear ? Date.now() : null });
       return answer("admitted", decision);
     }
@@ -249,7 +255,7 @@ export class Turns {
     };
     /** Lets the run begin, also in the gateway. That can refuse it until it says that its conversation is off hold, and the hook does not wait for that for ever. */
     const admit = async (why: string | null): Promise<TurnAnswer> => {
-      if (this.#holds.has(workspace, thread.id)) {
+      if (this.#holds.hasSession(session)) {
         const isClear = (await this.#holds.end(session)) && Date.now() < until;
         return settle({ decision: "admitted", why: why ?? (isClear ? null : STILL_ON_HOLD), clearSince: isClear ? Date.now() : null });
       }
@@ -373,8 +379,37 @@ export class Turns {
     return message.startsWith("broam:override:") && ((sent?.after === after && sent.message === message) || overrides.some(({ changeId }) => idsOfOverride(changeId, after).message === message));
   }
 
+  #isMoveMessage(workspace: string, thread: string, message: string, after: string): boolean {
+    if ((["resume", "message"] as const).some((kind) => idsOfAutoMove(after, kind).message === message)) return true;
+    if (!message.startsWith("broam:move:")) return false;
+    const sent = this.#sent.get(keyOf(workspace, thread));
+    if (sent?.after === after && sent.message === message) return true;
+    const pending = this.#parts.store.pendingMove(workspace, thread);
+    if (pending?.kind === "person" && pending.pressId !== null && (["resume", "message"] as const).some((kind) => idsOfMove(pending.pressId!, after, kind).message === message)) return true;
+    return (this.#parts.known.movesOf?.(workspace, thread) ?? []).some(
+      ({ kind, changeId, heldRun }) => kind === "person" && changeId !== null && heldRun === after && (["resume", "message"] as const).some((way) => idsOfMove(changeId, after, way).message === message),
+    );
+  }
+
   #isOwn(workspace: string, thread: string, message: string, after: string, overrides: readonly ActiveOverride[]): boolean {
-    return (["resume", "message"] as const).some((kind) => idsAfter(after, kind).message === message) || this.#isOverrideMessage(workspace, thread, message, after, overrides);
+    return (["resume", "message"] as const).some((kind) => idsAfter(after, kind).message === message) || this.#isOverrideMessage(workspace, thread, message, after, overrides) || this.#isMoveMessage(workspace, thread, message, after);
+  }
+
+  /** Records the models and message IDs that an admitted start allows for a thread, and reviews held threads at once. */
+  recordStart(workspace: string, thread: string, models: readonly Model[], messageIds: readonly string[] = []): void {
+    this.#parts.store.saveStart({ workspace, thread, models, messageIds, at: this.#parts.now() });
+    this.review();
+  }
+
+  /** Queues a person's move of a held thread to another provider, and starts going on at once. */
+  requestMove(move: PendingMove): void {
+    this.#parts.store.keepPendingMove(move);
+    this.review();
+  }
+
+  /** Moves currently waiting to be sent to T3 Code. */
+  pendingMoves(): PendingMove[] {
+    return this.#parts.store.pendingMoves();
   }
 
   #clientsOf(workspace: string): readonly string[] {
@@ -515,7 +550,7 @@ export class Turns {
   #refusingHold(workspace: string, thread: string, agent: CodingAgent | null, run: Pick<Run, "id" | "began" | "endedAt">): Hold | undefined {
     const { store } = this.#parts;
     const sent = this.#sent.get(keyOf(workspace, thread));
-    const clearSince = store.decided(workspace, run.id)?.clearSince ?? (sent !== undefined && sent.after !== run.id ? sent.clearSince : null);
+    const clearSince = store.decided(workspace, run.id)?.clearSince ?? (sent !== undefined && sent.after !== run.id && sent.agent === agent ? sent.clearSince : null);
     return store
       .holdsOf(workspace, thread, clearSince ?? this.#beganOf(workspace, thread, run))
       .filter((hold) => hold.agent === agent && hold.askedAt <= (run.endedAt ?? Infinity) && hold.askedAt >= (clearSince ?? 0))
@@ -558,8 +593,12 @@ export class Turns {
     if (wait === null || latest === null) return;
     const isLater = this.#isLater(latest, wait);
     // T3 Code lets the queue follow what Broam sent.
-    if (isLater && wait.state === "sent") return store.moveWait(wait, null);
+    if (isLater && wait.state === "sent") {
+      store.dropPendingMove(workspace, id, wait.run);
+      return store.moveWait(wait, null);
+    }
     const now: Wait = isLater ? { ...wait, state: "passed" } : wait;
+    if (isLater) store.dropPendingMove(workspace, id, wait.run);
     // Behind a run that got through nothing is left to do once the queue is empty, and whoever stopped a run decides about it. One that failed can be T3 Code's own resume of a coding agent that needs a message.
     const isDone = now.state === "passed" && latest.isOver && (latest.isStopped || (!isQueueWaiting && (!latest.isFailed || latest.id === now.run)));
     if (isDone || now.state !== wait.state) store.moveWait(wait, isDone ? null : now);

@@ -7,7 +7,7 @@ import { UNASSIGNED, withShare } from "../budgets/division.ts";
 import type { ShareTarget } from "../interface/http-api.generated.ts";
 import { DAY, HOUR, type Seconds } from "../pools/types.ts";
 import type { StoredOverride } from "../store/store.ts";
-import { decide, gateOf, type Asked } from "./decisions.ts";
+import { decide, gateOf, otherProvider, roomOn, type Asked } from "./decisions.ts";
 import { asTimePasses, type Standing } from "./standing.ts";
 
 const FABLE = limit("claude", "7d-fable");
@@ -189,5 +189,85 @@ suite("where everything stands", () => {
     assert.equal(Math.round(free.forecast!.pool.forecast), 105);
     const down = standing(keeping({ storefront: 50, billing: 20 }), [poolOf(CLAUDE, { by, used: 90 })]).pools.get("claude/7d")!;
     assert.deepEqual([...down.forecast!.budgets.values()].map((course) => course.forecast), [40, 10, 10]);
+  });
+});
+
+suite("another provider with room", () => {
+  const GEMINI = limit("antigravity", "gemini-weekly");
+  const week = keeping({ storefront: 50, billing: 20 }, { review: 20 });
+
+  test("picks the other provider furthest behind its line where at least 1% is left, skipping the current one", () => {
+    const stands = standing(week, [
+      poolOf(CLAUDE, { by: { billing: 20 } }),
+      poolOf(CODEX, { by: { billing: 10 } }),
+      poolOf(GEMINI, { by: { billing: 2 } }),
+    ]);
+    const candidates = [
+      { provider: "claude" as const, model: "claude-opus-5-6" },
+      { provider: "codex" as const, model: "gpt-6.2-sol" },
+      { provider: "antigravity" as const, model: "gemini-3.8-flash" },
+    ];
+    const picked = otherProvider(stands, { owner: "billing", "work-type": null }, "claude", candidates, []);
+    assert.equal(picked?.provider, "antigravity");
+    assert.equal(picked?.pool.id, "antigravity/gemini-weekly");
+    assert.equal(Math.round(picked!.left * 10) / 10, 18);
+  });
+
+  test("requires at least 1% when offering, takes nothing from the reserve (neither returning lender nor override), and uses openNow when borrowing", () => {
+    // Codex has only 0.8% left: refused when offering (minLeft = 1), allowed for auto-move (minLeft = NEARLY).
+    const small = standing(week, [poolOf(CLAUDE, { by: { billing: 20 } }), poolOf(CODEX, { by: { billing: 19.2 } })]);
+    assert.equal(otherProvider(small, { owner: "billing", "work-type": null }, "claude", [{ provider: "codex", model: "gpt-6.2-sol" }], [], 1), null);
+    assert.equal(otherProvider(small, { owner: "billing", "work-type": null }, "claude", [{ provider: "codex", model: "gpt-6.2-sol" }], [], 1e-9)?.provider, "codex");
+
+    // Pool down to reserve: even a returning lender (back > 0) is rejected because moving takes nothing from the reserve.
+    const returning = standing(week, [
+      poolOf(CLAUDE, { by: { billing: 20 } }),
+      poolOf(CODEX, { by: { billing: 10, storefront: 55 }, used: 90, lent: { parts: new Map([["billing", 5]]) } }),
+    ]);
+    assert.equal(decide(returning, asked("billing", { provider: "codex", model: "gpt-6.2-sol" }), []).reasons.length, 0, "returning lender can run directly");
+    assert.equal(roomOn(returning, { owner: "billing", "work-type": null, provider: "codex", model: "gpt-6.2-sol" }, []), null, "but moving takes nothing from reserve");
+
+    // An active override on the candidate provider does not count as room there.
+    const override: StoredOverride = {
+      number: 1, id: "override-1", changeId: "p1", workspace: "box", thread: "t1", provider: "codex", model: "gpt-6.2-sol",
+      amount: 5, at: MONDAY - HOUR, by: { issuer: "i", subject: "s", name: "Ana" }, withdrawnAt: null,
+      pools: [{ provider: "codex", account: "codex-1", window: "7d", periodStart: MONDAY - 4 * DAY, until: MONDAY + 3 * DAY, settledUsed: null }],
+    };
+    const overridden = standing(week, [poolOf(CLAUDE, { by: { billing: 20 } }), poolOf(CODEX, { by: { billing: 20 } })], { overrides: [override] });
+    assert.equal(roomOn(overridden, { owner: "billing", "work-type": null, provider: "codex", model: "gpt-6.2-sol", thread: { workspace: "box", thread: "t1" } }, []), null);
+
+    // Where a budget can borrow, roomOn reports openNow and preserves the loan claim.
+    const lendingWeek = divided({ storefront: 50, billing: 20 });
+    const borrowing = standing(lendingWeek, [
+      poolOf(CLAUDE, { by: { billing: 20 } }),
+      poolOf(CODEX, { by: { billing: 20, storefront: 2 } }),
+    ], { borrowers: { "codex/7d": { budget: "billing", since: MONDAY, usedAt: null, passed: [] } } });
+    const borrowed = roomOn(borrowing, { owner: "billing", "work-type": null, provider: "codex", model: "gpt-6.2-sol" }, [], 1);
+    assert.ok(borrowed !== null && borrowed.left >= 1);
+    assert.ok("codex/7d" in borrowed.decision.loans);
+  });
+
+  test("when a model draws on several weekly pools, reports the one with least left and takes the first unblocked model per provider", () => {
+    const stands = standing(week, [
+      poolOf(CLAUDE, { by: { billing: 5 } }),
+      poolOf(FABLE, { by: { billing: 18 } }),
+      poolOf(CODEX, { by: { billing: 20 } }),
+    ]);
+    const fableRoom = roomOn(stands, { owner: "billing", "work-type": null, provider: "claude", model: "claude-fable-5-2" }, [], 1);
+    assert.equal(fableRoom?.pool.id, "claude/7d-fable");
+    assert.equal(Math.round(fableRoom!.left * 10) / 10, 2);
+
+    // If the first model on Claude (fable) is blocked on 7d-fable, the second model (opus) on Claude is chosen.
+    const fableBlocked = standing(week, [
+      poolOf(CLAUDE, { by: { billing: 5 } }),
+      poolOf(FABLE, { by: { billing: 20 } }),
+      poolOf(CODEX, { by: { billing: 20 } }),
+    ]);
+    const picked = otherProvider(fableBlocked, { owner: "billing", "work-type": null }, "codex", [
+      { provider: "claude", model: "claude-fable-5-2" },
+      { provider: "claude", model: "claude-opus-5-6" },
+    ], [], 1);
+    assert.equal(picked?.model, "claude-opus-5-6");
+    assert.equal(picked?.pool.id, "claude/7d");
   });
 });

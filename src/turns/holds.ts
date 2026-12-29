@@ -1,5 +1,6 @@
 import { setTimeout as sleep } from "node:timers/promises";
 
+import type { CodingAgent } from "../interface/http-api.generated.ts";
 import type { HoldStatus, Xolotl } from "../sources/xolotl.ts";
 import type { TurnStore } from "../store/turn-store.ts";
 import type { Hold, Milliseconds } from "./types.ts";
@@ -61,6 +62,15 @@ export class Holds {
     return this.#holds.has(session) || [...this.#ending.values()].some(({ hold, until }) => hold.session === session && until > Date.now());
   }
 
+  /** Ends every hold of one coding agent on a thread, leaving holds of other coding agents on that thread intact. */
+  async endFor(workspace: string, thread: string, agent: CodingAgent): Promise<boolean> {
+    const matches = (hold: Hold): boolean => hold.workspace === workspace && hold.thread === thread && hold.agent === agent;
+    for (const hold of this.all().filter(matches)) this.#drop(hold, "late");
+    const isEnding = (): boolean => [...this.#ending.values()].some(({ hold, until }) => matches(hold) && until > Date.now());
+    if (!isEnding()) return !this.all().some(matches);
+    await this.send().catch(() => undefined);
+    return !isEnding() && !this.all().some(matches);
+  }
   /**
    * Asks the gateway to hold a conversation, and says what became of it. While the hook that asks for it waits, a
    * request that fails is sent again. After that the next set still names it, so that Broam learns whether it stands.

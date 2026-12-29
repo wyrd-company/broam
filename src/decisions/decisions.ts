@@ -191,6 +191,54 @@ export function furthestBehind<One extends { readonly provider: KnownProvider; r
   return first.length === 0 ? null : first.reduce((best, next) => (next.behind > best.behind + NEARLY ? next : best)).one;
 }
 
+/** What a budget has left on one candidate model without taking from the reserve, or `null` when something blocks it or no weekly pool fits. */
+export function roomOn(
+  standing: Stands,
+  asked: Omit<Asked, "isHeld">,
+  corrections: Corrections,
+  minLeft: number = NEARLY,
+): { readonly pool: PoolNow; readonly left: number; readonly decision: Decision } | null {
+  if (!standing.isLimited) return null;
+  // Moving to another provider takes nothing from the reserve, so ignore any override on the candidate provider.
+  const withoutOverrides: Stands = standing.overrides.length === 0 ? standing : { ...standing, overrides: [] };
+  const decision = decide(withoutOverrides, { ...asked, isHeld: true }, corrections);
+  if (decision.reasons.length > 0) return null;
+  const weekly = drawnOn(standing, asked.provider, asked.model, corrections).filter(({ kind }) => kind === "weekly");
+  if (weekly.length === 0) return null;
+  const budget = budgetFor(standing.division, asked.owner);
+  let least: { readonly pool: PoolNow; readonly left: number } | null = null;
+  for (const pool of weekly) {
+    // A returning lender passes `decide` when down to reserve, but moving takes nothing from the reserve.
+    if (pool.reserve > 0 && isDownToReserve(pool)) return null;
+    const slice = pool.slices.get(budget)!;
+    const budgetLeft = isUsedUp(slice) ? openNow(pool, standing, budget, asked.thread) : Math.max(0, slice.share - slice.ordinary);
+    const aboveReserve = pool.used === null || pool.reserveLeft === null ? Infinity : Math.max(0, 100 - pool.reserveLeft - pool.used);
+    const left = Math.min(budgetLeft, aboveReserve);
+    if (left < minLeft - NEARLY) return null;
+    if (least === null || left < least.left) least = { pool, left };
+  }
+  return least === null ? null : { ...least, decision };
+}
+
+/** Picks the best candidate on another provider where the budget has room without taking from the reserve: furthest behind its line. */
+export function otherProvider<One extends { readonly provider: KnownProvider; readonly model: string | null }>(
+  standing: Stands,
+  asked: Omit<Asked, "isHeld" | "provider" | "model">,
+  currentProvider: KnownProvider | null,
+  candidates: readonly One[],
+  corrections: Corrections,
+  minLeft: number = 1,
+): (One & { readonly pool: PoolNow; readonly left: number; readonly decision: Decision }) | null {
+  if (!standing.isLimited) return null;
+  const budget = budgetFor(standing.division, asked.owner);
+  const open = candidates.flatMap((one) => {
+    if (one.provider === currentProvider) return [];
+    const room = roomOn(standing, { ...asked, provider: one.provider, model: one.model }, corrections, minLeft);
+    return room === null ? [] : [{ ...one, ...room }];
+  });
+  return furthestBehind(standing, budget, open, corrections);
+}
+
 /** The gate of a budget on a weekly pool: closed while the pool or the budget blocks the budget's work. */
 export function gateOf(standing: Stands, budget: BudgetId, id: PoolId): Gate {
   const pool = standing.pools.get(id)!;

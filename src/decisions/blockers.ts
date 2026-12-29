@@ -1,9 +1,11 @@
+import { NEARLY } from "../budgets/payments.ts";
 import type { KnownProvider } from "../interface/http-api.generated.ts";
 import { ancestorsFrom, labelNow, type Covers } from "../labels/labels.ts";
 import type { Corrections } from "../pools/limits.ts";
 import { MINUTE, type Seconds } from "../pools/types.ts";
 import type { LabelPart, Place } from "../store/store.ts";
-import { decide, NOTHING, type Decision, type Stands } from "./decisions.ts";
+import { decide, NOTHING, otherProvider, roomOn, type Decision, type Stands } from "./decisions.ts";
+import type { PoolNow } from "./standing.ts";
 
 /** How old what the background worked out can be before Broam acts as if it had stopped. It is worked out every minute. */
 export const BEHIND = 10 * MINUTE;
@@ -35,4 +37,29 @@ export function blockersOf(
   const { owner, "work-type": type } = labelNow(workspace, thread, { covers, place, said });
   const ancestors = ancestorsFrom(workspace, thread, place);
   return decide(standing, { owner: owner.value, "work-type": type.value, provider, model, isHeld: true, thread: { workspace, thread }, ancestors }, corrections);
+}
+
+/** Whether a thread has room on a target provider/model without taking from the reserve, by the same freshness and label rules as `blockersOf`. */
+export function roomOnOf(
+  { standing, covers, now, held, place, said, corrections }: BlockersFacts,
+  { workspace, thread, provider, model }: { readonly workspace: string; readonly thread: string; readonly provider: KnownProvider | null; readonly model: string | null },
+  minLeft: number = NEARLY,
+): { readonly pool: PoolNow; readonly left: number; readonly decision: Decision } | null {
+  if (provider === null || !standing.isLimited || !held.has(workspace) || !isCurrentStanding(standing, now)) return null;
+  const { owner, "work-type": type } = labelNow(workspace, thread, { covers, place, said });
+  const ancestors = ancestorsFrom(workspace, thread, place);
+  return roomOn(standing, { owner: owner.value, "work-type": type.value, provider, model, thread: { workspace, thread }, ancestors }, corrections, minLeft);
+}
+
+/** Picks the best candidate on another provider where a thread has room without taking from the reserve, shared by `thread`, `turn.check` and automatic moves. */
+export function otherProviderOf<One extends { readonly provider: KnownProvider; readonly model: string | null }>(
+  { standing, covers, now, held, place, said, corrections }: BlockersFacts,
+  { workspace, thread, provider }: { readonly workspace: string; readonly thread: string; readonly provider: KnownProvider | null },
+  candidates: readonly One[],
+  minLeft: number = 1,
+): (One & { readonly pool: PoolNow; readonly left: number; readonly decision: Decision }) | null {
+  if (!standing.isLimited || !held.has(workspace) || !isCurrentStanding(standing, now)) return null;
+  const { owner, "work-type": type } = labelNow(workspace, thread, { covers, place, said });
+  const ancestors = ancestorsFrom(workspace, thread, place);
+  return otherProvider(standing, { owner: owner.value, "work-type": type.value, thread: { workspace, thread }, ancestors }, provider, candidates, corrections, minLeft);
 }
