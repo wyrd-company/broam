@@ -71,7 +71,7 @@ export class Holding {
   }
 
   /** The same with the real hook command. On a machine that is too busy to start it in time, turns go ahead, and it is tried again. */
-  static withCommand(work: (broam: Holding, desk: Desk) => Promise<void>): () => Promise<void> {
+  static withCommand(work: (broam: Holding, desk: Desk) => Promise<void>, prepare?: (serving: Serving) => void): () => Promise<void> {
     return async () => {
       for (let left = 3; ; left--) {
         let isTooBusy = false;
@@ -79,7 +79,7 @@ export class Holding {
           return await Holding.with(async (broam, desk) => {
             desk.startsCommand = true;
             await work(broam, desk).finally(() => (isTooBusy = desk.isTooBusy || broam.serving.said.some((text) => /went ahead: (the decision came too late|Xolotl did not take up)/u.test(text))));
-          })();
+          }, prepare)();
         } catch (error) {
           if (left === 0 || !isTooBusy) throw error;
         }

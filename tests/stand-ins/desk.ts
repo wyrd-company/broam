@@ -39,6 +39,10 @@ export interface Script {
   readonly scheduledTaskId?: string;
   /** Model override for sending a message on another provider/model. */
   readonly model?: { readonly instance: string; readonly model: string };
+  /** Assistant reply text emitted on this run. */
+  readonly reply?: string;
+  /** Optional pause right before the coding agent runs its end hook (`Stop` / `PostInvocation`). */
+  readonly beforeEnd?: Promise<void>;
 }
 type Mutable<Value> = { -readonly [Name in keyof Value]: Value[Name] };
 interface Thread extends Pick<StandInThread, "project" | "parent"> {
@@ -80,6 +84,10 @@ export class Desk {
   isTooBusy = false;
   /** The coding agents whose hook asks at another address than Broam's, or is gone when that is `null`. */
   readonly asksElsewhere = new Map<Agent, string | null>();
+  /** Optional callback providing the assistant's reply for a run (given the hook note, if any). */
+  nextReply: ((threadId: string, run: StandInRun, note: string | undefined) => string | undefined) | undefined;
+  /** Optional callback attaching a `Script` to a Broam-dispatched command (e.g. to pause an ask run before `end`). */
+  onDispatchedScript: ((sent: Dispatched) => Script) | undefined;
   readonly #box: T3CodeStandIn;
   readonly #hookAt: { readonly home: string; readonly broam: string; readonly token: string };
   readonly #gateway: string;
@@ -97,10 +105,10 @@ export class Desk {
     box.onDispatch = (sent) => this.#take(sent);
   }
 
-  open(id: string, agent: Agent, rest: Pick<StandInThread, "project" | "parent"> & { readonly model?: string } = {}): void {
+  open(id: string, agent: Agent, rest: Pick<StandInThread, "project" | "parent"> & { readonly model?: string; readonly conversation?: string } = {}): void {
     const base = MODELS[agent];
     const model = rest.model === undefined ? base : { instance: base.instance, model: rest.model };
-    this.#threads.set(id, { id, agent, model, conversations: new Map([[agent, randomUUID()]]), runs: [], isArchived: false, suggestion: undefined, ...(rest.project === undefined ? {} : { project: rest.project }), ...(rest.parent === undefined ? {} : { parent: rest.parent }) });
+    this.#threads.set(id, { id, agent, model, conversations: new Map([[agent, rest.conversation ?? randomUUID()]]), runs: [], isArchived: false, suggestion: undefined, ...(rest.project === undefined ? {} : { project: rest.project }), ...(rest.parent === undefined ? {} : { parent: rest.parent }) });
     this.#show(id);
   }
 
@@ -295,7 +303,7 @@ export class Desk {
         if (nextAgent !== undefined) thread.agent = nextAgent;
         thread.model = { instance: sent.modelSelection.instanceId, model: sent.modelSelection.model };
       }
-      this.#add(thread, sent.messageId, source === undefined ? {} : { continues: source }, {}, sent.creationSource === "web");
+      this.#add(thread, sent.messageId, source === undefined ? {} : { continues: source }, this.onDispatchedScript?.(sent) ?? {}, sent.creationSource === "web");
     }
     return answer;
   }
@@ -367,7 +375,22 @@ export class Desk {
       if (fails) return this.#end(thread, run, { class: "provider_error", message: PROVIDER_FAILED, resetsAt: null });
       await (typeof tool === "number" ? sleep(tool) : tool);
     }
-    await this.#hook("end", thread, agent, run.model.model, conv, run.id, 0);
+    const reply = script.reply ?? this.nextReply?.(thread.id, run, this.notes.get(run.id));
+    if (reply !== undefined) {
+      run.reply = reply;
+      this.#show(thread.id);
+    }
+    if (script.beforeEnd !== undefined) await script.beforeEnd;
+    const endAnswer = await this.#hook("end", thread, agent, run.model.model, conv, run.id, 0);
+    if (endAnswer.decision === "block") {
+      // Stop hook asked the agent to continue: one more request hits Xolotl's hold and ends the run in a usage-limit refusal.
+      const follow = await this.#ask(agent, conv, run, 10);
+      if (follow.status === 429) {
+        const refusal = (await follow.json()) as { readonly error: Record<string, unknown> };
+        if (agent === "claude-code") this.said.set(run.id, `API Error: Request rejected (429) · ${refusal.error["message"]}`);
+        return this.#end(thread, run, reported(agent, refusal));
+      }
+    }
     if (suggests > 0) {
       thread.suggestion = new AbortController();
       void this.#ask(agent, conv, null, suggests, thread.suggestion.signal).catch(() => undefined);
@@ -378,6 +401,7 @@ export class Desk {
   }
 
   async #antigravity(thread: Thread, run: Mutable<StandInRun>, conv: string, requests: readonly number[], tool: number | Promise<void>, isLimited: () => boolean): Promise<void> {
+    const script = this.#scripts.get(run.id) ?? {};
     const continued = run.continues === undefined ? undefined : thread.runs.find(({ id }) => id === run.continues);
     // Antigravity cannot resume a run of its own without a message, but T3 Code hands over a refused run from another provider with a prompt.
     if (run.continues !== undefined && (continued === undefined || continued.model.instance === run.model.instance)) {
@@ -397,8 +421,18 @@ export class Desk {
       await sleep(takes);
       if (isLimited()) return this.#end(thread, run, { class: "usage_limit", message: PROVIDERS_OWN, resetsAt: Date.now() + 3_600_000 });
       run.hasWorked = true;
+      if (index === requests.length - 1) {
+        const reply = script.reply ?? this.nextReply?.(thread.id, run, this.notes.get(run.id));
+        if (reply !== undefined) run.reply = reply;
+      }
       this.#show(thread.id);
-      await this.#hook("end", thread, "antigravity", run.model.model, conv, run.id, index);
+      if (index === requests.length - 1 && script.beforeEnd !== undefined) await script.beforeEnd;
+      const endAnswer = await this.#hook("end", thread, "antigravity", run.model.model, conv, run.id, index);
+      if (endAnswer.terminationBehavior === "terminate") {
+        const said = endAnswer.injectSteps[0].errorMessage.userMessage as string;
+        const [, message, h, m, s] = /^Error 429, Message: (.+ Resets in (\d+)h(\d+)m(\d+)s), Status: RESOURCE_EXHAUSTED$/u.exec(said) ?? assert.fail(`T3 Code reads no limit in: ${said}`);
+        return this.#end(thread, run, { class: "usage_limit", message: message!, resetsAt: Date.now() + (Number(h) * 3600 + Number(m) * 60 + Number(s)) * 1000 });
+      }
       await (typeof tool === "number" ? sleep(tool) : tool);
     }
     this.#end(thread, run);
