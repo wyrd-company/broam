@@ -84,7 +84,7 @@ suite("a turn", () => {
           reading.now--;
           return threads.get(id) ?? null;
         },
-        instances: Object.keys(AGENTS).map((instance) => ({ instance, name: instance, provider: "claude" as const })),
+        instances: Object.keys(AGENTS).map((instance) => ({ instance, name: instance, provider: (instance === "codex" ? "codex" : instance === "antigravity" ? "antigravity" : "claude") as "claude" | "codex" | "antigravity", isAvailable: true, models: [], defaultModel: null })),
         goOn: async (one) => {
           sent.push(one);
           return { refused: await takes(one) };
@@ -114,11 +114,12 @@ suite("a turn", () => {
     store.close();
   });
 
-  const run = (id: string, rest: Partial<RunRead> = {}): RunRead => ({ id, hasBegun: true, isOver: false, askedAt: Date.now(), began: Date.now(), endedAt: null, limit: null, isFailed: rest.limit != null, isStopped: false, instance: "claudeAgent", model: "claude-opus-5-6", conversation: "c", message: `message of ${id}`, isWake: false, isPrompt: true, continues: null, hasWorked: false, canResume: true, ...rest });
+  const run = (id: string, rest: Partial<RunRead> = {}): RunRead => ({ id, hasBegun: true, isOver: false, askedAt: Date.now(), began: Date.now(), endedAt: null, limit: null, isFailed: rest.limit != null, isStopped: false, instance: "claudeAgent", model: "claude-opus-5-6", conversation: "c", message: `message of ${id}`, createdBy: "user", scheduledTaskId: null, isWake: false, isPrompt: true, continues: null, hasWorked: false, canResume: true, ...rest });
   const over = (id: string, rest: Partial<RunRead> = {}): RunRead => run(id, { isOver: true, endedAt: Date.now(), ...rest });
   const has = (id: string, present: RunRead | null, last: RunRead | null = null, workspace = "box"): void => {
     const { instance, model } = present ?? last ?? run("none");
-    threads.set(id, { thread: { workspace, id, project: "shop", title: id, parent: null, group: null, latestRun: null, latestRunAt: null }, model: { instance, model }, present, last, conversations: [present, last].flatMap((one) => (one?.conversation ? [{ id: one.conversation, isOwn: true }] : [])), run: (one) => [present, last].find((there) => there?.id === one) ?? null, limited: [last].filter((one) => one?.limit != null) as RunRead[], isQueueHeld: false, isGone: false });
+    const runs = [last, present].filter((one): one is RunRead => one !== null && one !== last ? true : one === last && last !== null);
+    threads.set(id, { thread: { workspace, id, project: "shop", title: id, parent: null, group: null, latestRun: null, latestRunAt: null }, model: { instance, model }, present, last, runs, conversations: [present, last].flatMap((one) => (one?.conversation ? [{ id: one.conversation, isOwn: true }] : [])), run: (one) => [present, last].find((there) => there?.id === one) ?? null, limited: [last].filter((one) => one?.limit != null) as RunRead[], isQueueHeld: false, isGone: false });
   };
   const seen = (id: string): ThreadSeen => {
     const { thread: { latestRun: _, latestRunAt: __, ...thread }, model, present, last, isQueueHeld } = threads.get(id)!;

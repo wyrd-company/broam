@@ -36,6 +36,8 @@ export interface StandInRun {
   readonly conversation: string | null;
   readonly message: string;
   readonly text?: string;
+  readonly createdBy?: "user" | "agent" | "system";
+  readonly scheduledTaskId?: string;
   /** Whether background work began it. */
   readonly isWake?: boolean;
   /** The run that it continues without a message. */
@@ -57,6 +59,7 @@ export interface Dispatched {
   readonly text: string;
   readonly creationSource: string;
   readonly manualContinuationOfRunId?: string;
+  readonly modelSelection?: { readonly instanceId: string; readonly model: string };
 }
 
 /** The run that T3 Code would continue: one in progress, or the one that ended last. */
@@ -137,6 +140,8 @@ export class T3CodeStandIn {
   limits: StandInLimits | undefined;
   /** The Google account that its Antigravity is signed in to. */
   email = "Ana@example.com";
+  /** Overrides of provider statuses for tests (disabled, unavailable, or custom models). */
+  providerOverrides = new Map<string, { readonly enabled?: boolean; readonly installed?: boolean; readonly status?: string; readonly availability?: string; readonly auth?: { readonly status: string; readonly email?: string }; readonly displayName?: string; readonly models?: readonly { readonly slug: string; readonly name: string; readonly shortName?: string; readonly subProvider?: string; readonly isDefault?: boolean; readonly isLegacy?: boolean }[] }>();
   url = "";
   readonly #server: Server;
   readonly #sockets = new WebSocketServer({ noServer: true });
@@ -200,6 +205,11 @@ export class T3CodeStandIn {
 
   setLimits(limits: StandInLimits): void {
     this.limits = limits;
+    this.#tell("subscribeServerConfig", this.#providerStatuses());
+  }
+
+  /** Pushes updated provider statuses (e.g. after changing `providerOverrides`). */
+  pushProviders(): void {
     this.#tell("subscribeServerConfig", this.#providerStatuses());
   }
 
@@ -357,8 +367,8 @@ export class T3CodeStandIn {
       providerThreadId: run.conversation === null ? null : `provider-thread-${run.conversation}`, userMessageId: run.message, rootNodeId: `node-${run.id}`, activeAttemptId: null, status: run.status,
       requestedAt: time(run.askedAt), startedAt: time(run.startedAt), completedAt: time(run.endedAt), checkpointId: null, contextHandoffId: null, ...(run.isHeld ? { queueHeld: true } : {}), ...(run.continues === undefined ? {} : { manualContinuationOfRunId: run.continues }),
     }));
-    const messages = thread.runs.map(({ id: runId, message: id, text, isWake, continues, askedAt }) => ({
-      createdBy: "user", creationSource: "web", id, threadId: thread.id, runId, nodeId: null, role: "user", text: text ?? "do it", attachments: [], streaming: false, createdAt: time(askedAt), updatedAt: time(askedAt),
+    const messages = thread.runs.map(({ id: runId, message: id, text, createdBy = "user", scheduledTaskId, isWake, continues, askedAt }) => ({
+      createdBy, creationSource: createdBy === "agent" ? "mcp" : "web", ...(scheduledTaskId === undefined ? {} : { scheduledTaskId }), id, threadId: thread.id, runId, nodeId: null, role: "user", text: text ?? "do it", attachments: [], streaming: false, createdAt: time(askedAt), updatedAt: time(askedAt),
       // T3 Code's own resume has a message that looks like a person's.
       ...(isWake || (continues !== undefined && text === undefined) ? { notification: { source: { kind: isWake ? "command" : "system" }, outcome: "updated", summary: isWake ? "Background activity updated" : "Resumed thread" } } : {}),
     }));
@@ -379,8 +389,28 @@ export class T3CodeStandIn {
         windows: this.limits.windows.map(({ id, minutes, used, resetsAt }) => ({ id, kind: "weekly", label: id, usedPercent: used, windowDurationMins: minutes, ...(resetsAt === undefined ? {} : { resetsAt: iso(resetsAt) }) })),
       },
     };
-    const antigravity = { instanceId: "antigravity", driver: "antigravity", displayName: "Antigravity", enabled: true, installed: true, version: "1.6.4", status: "ready", auth: { status: "authenticated", email: this.email }, checkedAt: iso(0), models: [], ...usageLimits };
-    const others = [["claudeAgent", "Claude"], ["codex", "Codex"]].map(([driver, displayName]) => ({ ...antigravity, instanceId: driver, driver, displayName, auth: { status: "authenticated" }, usageLimits: undefined }));
-    return { version: 1, type: "providerStatuses", payload: { providers: [...others, antigravity, { ...others[0], instanceId: "claudeAgent_off", enabled: false }, { ...others[0], instanceId: "cursor", driver: "cursor", displayName: "Cursor" }] } };
+    const model = (slug: string, name: string, shortName: string | undefined, isDefault = false) => ({ slug, name, ...(shortName === undefined ? {} : { shortName }), isCustom: false, isDefault, capabilities: null });
+    const defaults = new Map<string, readonly ReturnType<typeof model>[]>([
+      ["claudeAgent", [model("claude-opus-5-6", "Claude Opus 5.6", "Opus 5.6", true), model("claude-fable-5-1", "Claude Fable 5.1", "Fable 5.1")]],
+      ["codex", [model("gpt-6.2-sol", "GPT-6.2 Sol", undefined, true), model("gpt-6.3-astra", "GPT-6.3 Astra", undefined)]],
+      ["antigravity", [model("gemini-3.8-flash", "Gemini 3.8 Flash", undefined, true), model("gemini-3.8-pro", "Gemini 3.8 Pro", undefined)]],
+    ]);
+    const build = (instanceId: string, driver: string, displayName: string, extra: Record<string, unknown> = {}) => {
+      const over = this.providerOverrides.get(instanceId);
+      const baseModels = defaults.get(instanceId) ?? [];
+      const models = over?.models !== undefined ? over.models.map((one) => ({ isCustom: false, capabilities: null, ...one })) : baseModels;
+      return {
+        instanceId, driver, displayName: over?.displayName ?? displayName, enabled: over?.enabled ?? true, installed: over?.installed ?? true,
+        version: "1.6.4", status: over?.status ?? "ready", auth: over?.auth ?? { status: "authenticated" }, checkedAt: iso(0), models,
+        ...(over?.availability === undefined ? {} : { availability: over.availability }),
+        ...extra,
+      };
+    };
+    const antigravity = build("antigravity", "antigravity", "Antigravity", { auth: this.providerOverrides.get("antigravity")?.auth ?? { status: "authenticated", email: this.email }, ...usageLimits });
+    const claude = build("claudeAgent", "claudeAgent", "Claude");
+    const codex = build("codex", "codex", "Codex");
+    const disabled = { ...claude, instanceId: "claudeAgent_off", enabled: false };
+    const cursor = { ...claude, instanceId: "cursor", driver: "cursor", displayName: "Cursor", models: [] };
+    return { version: 1, type: "providerStatuses", payload: { providers: [claude, codex, antigravity, disabled, cursor] } };
   }
 }

@@ -8,6 +8,41 @@ import type { LimitReading, Project, Store, Thread } from "../store/store.ts";
 import type { GoOn, LimitReached, Milliseconds, RunRead, ThreadRead, ThreadSeen } from "../turns/types.ts";
 import { DRIVERS, sessionDigest } from "./sessions.ts";
 
+/** One model that a T3 Code provider instance offers, with the name T3 Code shows for it. */
+export interface ProviderModel {
+  readonly slug: string;
+  readonly name: string;
+  readonly isDefault: boolean;
+  readonly isLegacy: boolean;
+}
+
+/** One provider instance of a T3 Code server that Broam can hold. */
+export interface ProviderInstanceInfo {
+  readonly instance: string;
+  readonly name: string;
+  readonly provider: KnownProvider;
+  readonly isAvailable: boolean;
+  readonly models: readonly ProviderModel[];
+  readonly defaultModel: ProviderModel | null;
+}
+
+function stripLeadingQualifier(value: string, qualifier: string | undefined): string {
+  const trimmed = qualifier?.trim();
+  if (!trimmed) return value;
+  const escaped = trimmed.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
+  return value.replace(new RegExp(`^${escaped}(?:\\s*[.:/-]\\s*|\\s+)`, "iu"), "").trim() || value;
+}
+
+/** The name that T3 Code shows for a model in its picker. */
+export function displayModelName(model: { readonly name: string; readonly shortName?: string | undefined; readonly subProvider?: string | undefined }): string {
+  return stripLeadingQualifier(model.shortName || model.name, model.subProvider);
+}
+
+/** Picks the default model of a provider instance from its catalog, preferring a non-legacy default. */
+export function defaultModelOf(models: readonly ProviderModel[]): ProviderModel | null {
+  return models.find(({ isDefault, isLegacy }) => isDefault && !isLegacy) ?? models.find(({ isDefault }) => isDefault) ?? models.find(({ isLegacy }) => !isLegacy) ?? models[0] ?? null;
+}
+
 /** What Broam needs of a T3 Code server: to read its threads, and to continue them. */
 const SCOPES: ("orchestration:read" | "orchestration:operate")[] = ["orchestration:read", "orchestration:operate"];
 
@@ -107,6 +142,8 @@ function readOf(workspace: string, projection: Projection): ThreadRead {
       model: run.modelSelection.model,
       conversation: conversation?.nativeThreadRef?.nativeId ?? null,
       message: run.userMessageId,
+      createdBy: message?.createdBy === "agent" ? "agent" : message?.createdBy === "system" ? "system" : "user",
+      scheduledTaskId: message?.scheduledTaskId ?? null,
       isWake: run.manualContinuationOfRunId === undefined && (message?.notification !== undefined || (items.some(({ type }) => type === "notification") && !items.some(({ type }) => type === "user_message"))),
       continues,
       isPrompt: message !== undefined && message.notification === undefined && continues === null && !message.text.trimStart().startsWith("/"),
@@ -119,12 +156,14 @@ function readOf(workspace: string, projection: Projection): ThreadRead {
   const last = lastRun(runs);
   const own = new Set(runs.map(({ providerThreadId }) => providerThreadId));
   const latest = present ?? last;
+  const allRuns = runs.toSorted((one, other) => one.ordinal - other.ordinal).map(runOf);
   return {
     thread: { ...describedOf(workspace, thread), latestRun: null, latestRunAt: latest === null ? null : seconds(latest.requestedAt), model: { instance: thread.modelSelection.instanceId, model: thread.modelSelection.model } },
     model: { instance: thread.modelSelection.instanceId, model: thread.modelSelection.model },
     present: present === undefined ? null : runOf(present),
     last: last === null ? null : runOf(last),
-    run: (id) => runs.filter((one) => one.id === id).map(runOf)[0] ?? null,
+    run: (id) => allRuns.find((one) => one.id === id) ?? null,
+    runs: allRuns,
     limited: runs.filter(({ status }) => status === FAILED).map(runOf).filter(({ limit }) => limit !== null),
     isQueueHeld: runs.some(({ status, queueHeld }) => status === "queued" && queueHeld === true),
     conversations: providerThreads.flatMap(({ id, nativeThreadRef }) => (nativeThreadRef?.nativeId ? [{ id: nativeThreadRef.nativeId, isOwn: own.has(id) }] : [])),
@@ -188,8 +227,8 @@ export class T3Code {
   #limited: readonly ProviderStatus["instanceId"][] = [];
   /** T3 Code's driver of each provider instance. One that nothing has said yet has the name of its driver, as every first one has. */
   #drivers: ReadonlyMap<string, string> = new Map();
-  /** Every provider instance of a coding agent that Broam can hold, by the name that T3 Code shows. */
-  instances: readonly { readonly instance: string; readonly name: string; readonly provider: KnownProvider }[] = [];
+  /** Every provider instance of a coding agent that Broam can hold, by the name and models that T3 Code shows. */
+  instances: readonly ProviderInstanceInfo[] = [];
 
   /** Follows a workspace's server with the session that is in effect now. */
   constructor(store: Sessions, workspace: string, address: string) {
@@ -236,7 +275,12 @@ export class T3Code {
       const providers: readonly ProviderStatus[] | null = event.type === "snapshot" ? event.config.providers : event.type === "providerStatuses" ? event.payload.providers : null;
       if (providers === null) continue;
       this.#drivers = new Map(providers.map(({ instanceId, driver }) => [instanceId, driver]));
-      this.instances = providers.flatMap(({ instanceId, driver, displayName, enabled, installed }) => (enabled && installed && DRIVERS[driver] !== undefined ? [{ instance: instanceId, name: displayName ?? instanceId, provider: DRIVERS[driver].provider }] : []));
+      this.instances = providers.flatMap(({ instanceId, driver, displayName, enabled, installed, status, auth, availability, models }) => {
+        if (!enabled || !installed || DRIVERS[driver] === undefined) return [];
+        const catalog: ProviderModel[] = models.map((one) => ({ slug: one.slug, name: displayModelName(one), isDefault: one.isDefault === true, isLegacy: one.isLegacy === true }));
+        const isAvailable = availability !== "unavailable" && status !== "error" && auth.status !== "unauthenticated";
+        return [{ instance: instanceId, name: displayName ?? instanceId, provider: DRIVERS[driver].provider, isAvailable, models: catalog, defaultModel: defaultModelOf(catalog) }];
+      });
       const own = providers.filter(({ driver, enabled }) => driver === "antigravity" && enabled);
       this.#limited = own.map(({ instanceId }) => instanceId);
       // Without a reading, the server has not found out yet which account it is.
@@ -286,7 +330,7 @@ export class T3Code {
   }
 
   /** Goes on with a thread, and says whether T3 Code took it or why not. It fails when there is no answer. */
-  async goOn({ thread, command, message, text, continues }: GoOn, signal: AbortSignal): Promise<{ readonly refused: string | null }> {
+  async goOn({ thread, command, message, text, continues, model }: GoOn, signal: AbortSignal): Promise<{ readonly refused: string | null }> {
     type Message = Extract<Dispatched, { type: "message.dispatch" }>;
     const sent: Message = {
       type: "message.dispatch",
@@ -300,6 +344,7 @@ export class T3Code {
       creationSource: "web",
       dispatchMode: { type: "start_immediately" },
       ...(continues === null ? {} : { manualContinuationOfRunId: continues as NonNullable<Message["manualContinuationOfRunId"]> }),
+      ...(model === undefined ? {} : { modelSelection: { instanceId: model.instance as NonNullable<Message["modelSelection"]>["instanceId"], model: model.model } }),
     };
     return this.#dispatch(sent, signal);
   }

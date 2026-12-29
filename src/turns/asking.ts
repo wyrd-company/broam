@@ -19,7 +19,7 @@ export interface InstanceSeen {
 
 export interface Parts {
   readonly store: Pick<TurnStore, "hookAsked" | "setupRan" | "wentAhead" | "lastAsked" | "asking">;
-  readonly server: (workspace: string) => Pick<T3Code, "agentOf" | "instances"> | undefined;
+  readonly server: (workspace: string) => { readonly agentOf: T3Code["agentOf"]; readonly instances: readonly Pick<T3Code["instances"][number], "instance" | "name" | "provider">[] } | undefined;
   readonly read: (workspace: string, thread: string) => Promise<ThreadRead | null>;
 }
 

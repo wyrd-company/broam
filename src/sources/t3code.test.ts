@@ -7,7 +7,7 @@ import { until } from "../../tests/until.ts";
 import { WEEK } from "../pools/types.ts";
 import { Store, type LimitReading, type Project, type Thread } from "../store/store.ts";
 import { sessionDigest } from "./sessions.ts";
-import { describe, pair, T3Code, type Followed } from "./t3code.ts";
+import { describe, displayModelName, pair, T3Code, type Followed } from "./t3code.ts";
 
 /** The first ten characters of the SHA-256 of the address that the stand-in is signed in with. */
 const ACCOUNT = `antigravity-${createHash("sha256").update("ana@example.com").digest("hex").slice(0, 10)}`;
@@ -69,6 +69,23 @@ suite("a T3 Code server", () => {
     ]);
     await client.refreshLimits();
     assert.equal(server.limitsAsked, 1);
+  });
+
+  test("exposes enabled provider instances with their model display names and defaults, and dispatches with modelSelection", async () => {
+    await until(() => client.instances.length === 3);
+    const claude = client.instances.find(({ instance }) => instance === "claudeAgent")!;
+    assert.equal(claude.name, "Claude");
+    assert.equal(claude.isAvailable, true);
+    assert.equal(claude.defaultModel?.slug, "claude-opus-5-6");
+    assert.equal(claude.defaultModel?.name, "Opus 5.6");
+    assert.equal(displayModelName({ name: "OpenAI: GPT-6.2 Sol", subProvider: "OpenAI" }), "GPT-6.2 Sol");
+    assert.equal(displayModelName({ name: "Claude Opus 5.6", shortName: "Opus 5.6" }), "Opus 5.6");
+
+    const dispatched: unknown[] = [];
+    server.onDispatch = (sent) => (dispatched.push(sent), null);
+    const { refused } = await client.goOn({ thread: "t1", command: "cmd-1", message: "msg-1", text: "Continue.", continues: "run-1", model: { instance: "codex", model: "gpt-6.2-sol" } }, AbortSignal.timeout(5000));
+    assert.equal(refused, null);
+    assert.deepEqual((dispatched[0] as { modelSelection?: unknown }).modelSelection, { instanceId: "codex", model: "gpt-6.2-sol" });
   });
 
   test("is followed again after it was away, and says when it no longer takes the session", async () => {

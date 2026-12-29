@@ -56,6 +56,10 @@ export interface RunRead extends Run, Model {
   readonly conversation: string | null;
   /** The message that began it. */
   readonly message: string;
+  /** Who created the message, as T3 Code recorded it. */
+  readonly createdBy: "user" | "agent" | "system";
+  /** The scheduled task that began it, or `null`. */
+  readonly scheduledTaskId: string | null;
   /** Whether background work began it, so that it has a notification in the place of a message. */
   readonly isWake: boolean;
   /** Whether it begins with a message that is no command. For these alone every coding agent runs its hook: Claude Code runs none for its own commands, such as `/compact`. */
@@ -77,6 +81,8 @@ export interface ThreadRead {
   readonly last: RunRead | null;
   /** The run with an ID, or `null` when T3 Code has it no more. */
   readonly run: (id: string) => RunRead | null;
+  /** Every run in the bounded snapshot, in the order in which it was asked for. */
+  readonly runs: readonly RunRead[];
   /** The runs that ended on a usage limit, in the order in which they began. */
   readonly limited: readonly RunRead[];
   /** Whether T3 Code holds messages in the queue until somebody lets them follow. */
@@ -94,6 +100,8 @@ export interface GoOn {
   readonly text: string;
   /** The run that it continues without a message. */
   readonly continues: string | null;
+  /** Another model to go on with, when moving a held thread to another provider. */
+  readonly model?: Model;
 }
 
 /** Broam's decision about a run. `paused` is one that background work began and that was let through with a note to end at once. */

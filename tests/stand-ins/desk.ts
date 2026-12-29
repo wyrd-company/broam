@@ -13,6 +13,7 @@ export const PROVIDER_FAILED = "The provider closed the connection";
 export const PROVIDERS_OWN = "You've reached your weekly limit";
 export type Agent = "claude-code" | "codex" | "antigravity";
 const MODELS = { "claude-code": { instance: "claudeAgent", model: "claude-opus-5-6" }, codex: { instance: "codex", model: "gpt-6.2-sol" }, antigravity: { instance: "antigravity", model: "gemini-3.8-flash" } } as const;
+const AGENT_BY_INSTANCE: Readonly<Record<string, Agent>> = { claudeAgent: "claude-code", codex: "codex", antigravity: "antigravity" };
 
 /** What a coding agent does in one turn. */
 export interface Script {
@@ -30,12 +31,21 @@ export interface Script {
   readonly fails?: boolean;
   /** What T3 Code waits for before it hands the run to the coding agent, as it does for a script that prepares the thread's folder. */
   readonly prepares?: Promise<void>;
+  /** Custom message ID (e.g. a start's message ID). */
+  readonly messageId?: string;
+  /** Who began the message. */
+  readonly createdBy?: "user" | "agent" | "system";
+  /** Scheduled task ID when a scheduled task began it. */
+  readonly scheduledTaskId?: string;
+  /** Model override for sending a message on another provider/model. */
+  readonly model?: { readonly instance: string; readonly model: string };
 }
 type Mutable<Value> = { -readonly [Name in keyof Value]: Value[Name] };
 interface Thread extends Pick<StandInThread, "project" | "parent"> {
   readonly id: string;
-  readonly agent: Agent;
-  readonly conversation: string;
+  agent: Agent;
+  model: { readonly instance: string; readonly model: string };
+  readonly conversations: Map<Agent, string>;
   runs: Mutable<StandInRun>[];
   isArchived: boolean;
   suggestion: AbortController | undefined;
@@ -87,8 +97,10 @@ export class Desk {
     box.onDispatch = (sent) => this.#take(sent);
   }
 
-  open(id: string, agent: Agent, rest: Pick<StandInThread, "project" | "parent"> = {}): void {
-    this.#threads.set(id, { id, agent, conversation: randomUUID(), runs: [], isArchived: false, suggestion: undefined, ...rest });
+  open(id: string, agent: Agent, rest: Pick<StandInThread, "project" | "parent"> & { readonly model?: string } = {}): void {
+    const base = MODELS[agent];
+    const model = rest.model === undefined ? base : { instance: base.instance, model: rest.model };
+    this.#threads.set(id, { id, agent, model, conversations: new Map([[agent, randomUUID()]]), runs: [], isArchived: false, suggestion: undefined, ...(rest.project === undefined ? {} : { project: rest.project }), ...(rest.parent === undefined ? {} : { parent: rest.parent }) });
     this.#show(id);
   }
 
@@ -98,8 +110,13 @@ export class Desk {
   run(id: string, run: string): StandInRun {
     return this.runs(id).find((one) => one.id === run)!;
   }
-  conversation(id: string): string {
-    return this.#threads.get(id)!.conversation;
+  conversation(id: string, agent?: Agent): string {
+    const thread = this.#threads.get(id)!;
+    const which = agent ?? thread.agent;
+    return thread.conversations.getOrInsertComputed(which, () => randomUUID());
+  }
+  model(id: string): { readonly instance: string; readonly model: string } {
+    return this.#threads.get(id)!.model;
   }
   archive(id: string): void {
     this.#threads.get(id)!.isArchived = true;
@@ -108,7 +125,18 @@ export class Desk {
 
   /** A person sends a message. It begins a run, or waits in the queue for the one in progress. */
   send(id: string, script: Script = {}, text?: string): string {
-    return this.#add(this.#threads.get(id)!, `message-${randomUUID()}`, text === undefined ? {} : { text }, script);
+    const thread = this.#threads.get(id)!;
+    if (script.model !== undefined) {
+      const nextAgent = AGENT_BY_INSTANCE[script.model.instance];
+      if (nextAgent !== undefined) thread.agent = nextAgent;
+      thread.model = script.model;
+    }
+    return this.#add(
+      thread,
+      script.messageId ?? `message-${randomUUID()}`,
+      { ...(text === undefined ? {} : { text }), ...(script.createdBy === undefined ? {} : { createdBy: script.createdBy }), ...(script.scheduledTaskId === undefined ? {} : { scheduledTaskId: script.scheduledTaskId }) },
+      script,
+    );
   }
   /** A person presses Continue. */
   resume(id: string): string {
@@ -138,13 +166,15 @@ export class Desk {
   }
   /** A message that a person sends into the turn in progress. The coding agent runs its hook for it as well. */
   async steer(id: string): Promise<void> {
-    await this.#hook("begin", this.#threads.get(id)!, "", 0);
+    const thread = this.#threads.get(id)!;
+    await this.#hook("begin", thread, thread.agent, thread.model.model, this.conversation(id, thread.agent), "", 0);
   }
 
   /** Background work begins a turn. T3 Code shows its run a while after the hook of Claude Code, and before Antigravity's. */
   async wake(id: string, script: Script = {}, appears = 250): Promise<string> {
     const thread = this.#threads.get(id)!;
-    const run = this.#newRun(thread, `wake-${randomUUID()}`, { isWake: true, status: "running", startedAt: Date.now(), conversation: thread.conversation });
+    const conv = this.conversation(id, thread.agent);
+    const run = this.#newRun(thread, `wake-${randomUUID()}`, { isWake: true, status: "running", startedAt: Date.now(), conversation: conv });
     this.#scripts.set(run.id, script);
     const show = (): void => {
       thread.runs.push(Object.assign(run, { askedAt: Date.now() }));
@@ -173,7 +203,7 @@ export class Desk {
   }
 
   #newRun(thread: Thread, message: string, rest: Partial<StandInRun> = {}): Mutable<StandInRun> {
-    return { id: `run-${thread.id}-${randomUUID().slice(0, 8)}`, status: "queued", askedAt: Date.now(), startedAt: null, endedAt: null, model: MODELS[thread.agent], conversation: null, message, ...rest };
+    return { id: `run-${thread.id}-${randomUUID().slice(0, 8)}`, status: "queued", askedAt: Date.now(), startedAt: null, endedAt: null, model: thread.model, conversation: null, message, ...rest };
   }
 
   #add(thread: Thread, message: string, rest: Partial<StandInRun> = {}, script: Script = {}, isPersons = true): string {
@@ -193,15 +223,19 @@ export class Desk {
   }
 
   #start(thread: Thread, run: Mutable<StandInRun>): void {
+    // Queued messages follow the thread's current provider/model when they begin (unless they carried an explicit model override).
+    if (this.#scripts.get(run.id)?.model === undefined) run.model = thread.model;
+    const runAgent = AGENT_BY_INSTANCE[run.model.instance] ?? thread.agent;
+    const conv = this.conversation(thread.id, runAgent);
     Object.assign(run, { status: "running", startedAt: Date.now() });
     // A run that waited takes its place after those that began before it.
     thread.runs = [...thread.runs.filter((one) => one !== run), run];
-    const isNew = !thread.runs.some(({ conversation }) => conversation !== null);
+    const isNew = !thread.runs.some(({ conversation }) => conversation === conv);
     const know = (): void => {
-      run.conversation = thread.conversation;
+      run.conversation = conv;
       this.#show(thread.id);
     };
-    if (isNew && thread.agent === "codex" && this.learnsLate > 0) {
+    if (isNew && runAgent === "codex" && this.learnsLate > 0) {
       this.#show(thread.id);
       setTimeout(know, this.learnsLate);
     } else know();
@@ -247,23 +281,32 @@ export class Desk {
       return refused;
     }
     const isRefused = source !== undefined && (last?.id !== source || last.failure?.class !== "usage_limit");
-    const answer = isRefused ? "This thread can no longer be resumed from that run." : null;
+    const targetOverride = sent.modelSelection === undefined ? undefined : this.#box.providerOverrides.get(sent.modelSelection.instanceId);
+    const isUnavailable = sent.modelSelection !== undefined && (targetOverride?.enabled === false || targetOverride?.installed === false || targetOverride?.availability === "unavailable");
+    const answer = isUnavailable ? `Provider ${sent.modelSelection!.instanceId} is not available.` : isRefused ? "This thread can no longer be resumed from that run." : null;
     this.commands.set(sent.commandId, answer);
-    if (!isRefused) this.#add(thread, sent.messageId, source === undefined ? {} : { continues: source }, {}, sent.creationSource === "web");
+    if (answer === null) {
+      if (sent.modelSelection !== undefined) {
+        const nextAgent = AGENT_BY_INSTANCE[sent.modelSelection.instanceId];
+        if (nextAgent !== undefined) thread.agent = nextAgent;
+        thread.model = { instance: sent.modelSelection.instanceId, model: sent.modelSelection.model };
+      }
+      this.#add(thread, sent.messageId, source === undefined ? {} : { continues: source }, {}, sent.creationSource === "web");
+    }
     return answer;
   }
 
   #show(id: string): void {
-    const { project = "shop", parent, agent, runs, conversation, isArchived } = this.#threads.get(id)!;
-    const isKnown = runs.some((run) => run.conversation !== null);
-    this.#box.setThread({ id, project, title: id, runs: runs.map((run) => ({ ...run })), isArchived, model: MODELS[agent], conversations: isKnown ? [{ driver: MODELS[agent].instance, id: conversation }] : [], ...(parent === undefined ? {} : { parent }) });
+    const { project = "shop", parent, model, runs, isArchived } = this.#threads.get(id)!;
+    const conversations = [...new Map(runs.flatMap((run) => (run.conversation === null ? [] : [[`${run.model.instance}\n${run.conversation}`, { driver: run.model.instance, id: run.conversation }]]))).values()];
+    this.#box.setThread({ id, project, title: id, runs: runs.map((run) => ({ ...run })), isArchived, model, conversations, ...(parent === undefined ? {} : { parent }) });
   }
 
   /** Runs the hook as the coding agent does, and gives what it printed. */
-  async #hook(moment: Moment, { id, agent, conversation }: Thread, run: string, invocation: number): Promise<any> {
+  async #hook(moment: Moment, { id }: Thread, agent: Agent, modelName: string, conversation: string, run: string, invocation: number): Promise<any> {
     if (this.asksElsewhere.get(agent) === null) return {};
     this.hooks.push(`${moment} ${id}`);
-    const input = agent === "antigravity" ? { conversationId: conversation, rootConversationId: conversation, invocationNum: invocation, modelName: MODELS[agent].model, lastUserInput: "do it" } : { session_id: conversation, hook_event_name: moment === "begin" ? "UserPromptSubmit" : "Stop", prompt: "do it", ...(agent === "codex" ? { model: MODELS[agent].model } : {}) };
+    const input = agent === "antigravity" ? { conversationId: conversation, rootConversationId: conversation, invocationNum: invocation, modelName, lastUserInput: "do it" } : { session_id: conversation, hook_event_name: moment === "begin" ? "UserPromptSubmit" : "Stop", prompt: "do it", ...(agent === "codex" ? { model: modelName } : {}) };
     const environment: Record<string, string> = agent === "codex" ? {} : { T3CODE_THREAD_ID: id };
     const output = await (this.startsCommand ? this.#command(moment, agent, input, environment) : this.#call(moment, agent, input, environment));
     const answer = output.trim() === "" ? {} : JSON.parse(output);
@@ -290,7 +333,7 @@ export class Desk {
   }
 
   /** Sends one request in the conversation, for a run or for none. */
-  async #ask({ agent, conversation }: Thread, run: StandInRun | null, takes: number, signal?: AbortSignal): Promise<Response> {
+  async #ask(agent: Agent, conversation: string, run: StandInRun | null, takes: number, signal?: AbortSignal): Promise<Response> {
     const isClaude = agent === "claude-code";
     const headers: Record<string, string> = isClaude ? { "x-claude-code-session-id": conversation } : { "session-id": conversation, "thread-id": conversation };
     return fetch(`${this.#gateway}/${isClaude ? "claude/v1/messages" : "codex/v1/responses"}`, { method: "POST", headers: { authorization: `Bearer ${this.#key}`, "x-takes": String(takes), ...(run === null ? {} : { "x-run": run.id }), ...headers }, ...(signal === undefined ? {} : { signal }) });
@@ -298,19 +341,21 @@ export class Desk {
 
   async #turn(thread: Thread, run: Mutable<StandInRun>): Promise<void> {
     const { requests = [20], tool = 0, suggests = 0, compacts = false, fails = false, ...script } = this.#scripts.get(run.id) ?? {};
-    const isLimited = (): boolean => script.isLimited === true || this.limited.has(thread.agent);
-    if (thread.agent === "antigravity") return this.#antigravity(thread, run, requests, tool, isLimited);
+    const agent = AGENT_BY_INSTANCE[run.model.instance] ?? thread.agent;
+    const conv = this.conversation(thread.id, agent);
+    const isLimited = (): boolean => script.isLimited === true || this.limited.has(agent);
+    if (agent === "antigravity") return this.#antigravity(thread, run, conv, requests, tool, isLimited);
     // Claude Code drops the request for a suggestion before it runs its hook.
     thread.suggestion?.abort();
-    if (compacts) assert.equal((await this.#ask(thread, run, 5)).status, 200);
+    if (compacts) assert.equal((await this.#ask(agent, conv, run, 5)).status, 200);
     // Codex goes on with a run without running its hook, and Claude Code runs none for its own commands.
-    if ((thread.agent === "claude-code" && !run.text?.startsWith("/")) || (thread.agent === "codex" && run.continues === undefined)) await this.#hook("begin", thread, run.id, 0);
+    if ((agent === "claude-code" && !run.text?.startsWith("/")) || (agent === "codex" && run.continues === undefined)) await this.#hook("begin", thread, agent, run.model.model, conv, run.id, 0);
     for (const takes of requests) {
-      const answer = await this.#ask(thread, run, takes);
+      const answer = await this.#ask(agent, conv, run, takes);
       if (answer.status === 429) {
         const refusal = (await answer.json()) as { readonly error: Record<string, unknown> };
-        if (thread.agent === "claude-code") this.said.set(run.id, `API Error: Request rejected (429) · ${refusal.error["message"]}`);
-        return this.#end(thread, run, reported(thread.agent, refusal));
+        if (agent === "claude-code") this.said.set(run.id, `API Error: Request rejected (429) · ${refusal.error["message"]}`);
+        return this.#end(thread, run, reported(agent, refusal));
       }
       if (isLimited()) return this.#end(thread, run, { class: "usage_limit", message: PROVIDERS_OWN, resetsAt: Date.now() + 3_600_000 });
       run.hasWorked = true;
@@ -318,20 +363,24 @@ export class Desk {
       if (fails) return this.#end(thread, run, { class: "provider_error", message: PROVIDER_FAILED, resetsAt: null });
       await (typeof tool === "number" ? sleep(tool) : tool);
     }
-    await this.#hook("end", thread, run.id, 0);
+    await this.#hook("end", thread, agent, run.model.model, conv, run.id, 0);
     if (suggests > 0) {
       thread.suggestion = new AbortController();
-      void this.#ask(thread, null, suggests, thread.suggestion.signal).catch(() => undefined);
+      void this.#ask(agent, conv, null, suggests, thread.suggestion.signal).catch(() => undefined);
       // The request is under way before T3 Code shows that the run is over.
       await sleep(20);
     }
     this.#end(thread, run);
   }
 
-  async #antigravity(thread: Thread, run: Mutable<StandInRun>, requests: readonly number[], tool: number | Promise<void>, isLimited: () => boolean): Promise<void> {
-    if (run.continues !== undefined) return this.#end(thread, run, { class: "validation_error", message: "This provider cannot resume without a new message", resetsAt: null });
+  async #antigravity(thread: Thread, run: Mutable<StandInRun>, conv: string, requests: readonly number[], tool: number | Promise<void>, isLimited: () => boolean): Promise<void> {
+    const continued = run.continues === undefined ? undefined : thread.runs.find(({ id }) => id === run.continues);
+    // Antigravity cannot resume a run of its own without a message, but T3 Code hands over a refused run from another provider with a prompt.
+    if (run.continues !== undefined && (continued === undefined || continued.model.instance === run.model.instance)) {
+      return this.#end(thread, run, { class: "validation_error", message: "This provider cannot resume without a new message", resetsAt: null });
+    }
     for (;;) {
-      const answer = await this.#hook("begin", thread, run.id, 0);
+      const answer = await this.#hook("begin", thread, "antigravity", run.model.model, conv, run.id, 0);
       if (answer.terminationBehavior !== "terminate") break;
       const said = answer.injectSteps[0].errorMessage.userMessage as string;
       const [, message, h, m, s] = /^Error 429, Message: (.+ Resets in (\d+)h(\d+)m(\d+)s), Status: RESOURCE_EXHAUSTED$/u.exec(said) ?? assert.fail(`T3 Code reads no limit in: ${said}`);
@@ -345,7 +394,7 @@ export class Desk {
       if (isLimited()) return this.#end(thread, run, { class: "usage_limit", message: PROVIDERS_OWN, resetsAt: Date.now() + 3_600_000 });
       run.hasWorked = true;
       this.#show(thread.id);
-      await this.#hook("end", thread, run.id, index);
+      await this.#hook("end", thread, "antigravity", run.model.model, conv, run.id, index);
       await (typeof tool === "number" ? sleep(tool) : tool);
     }
     this.#end(thread, run);
