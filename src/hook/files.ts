@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { basename, join, resolve } from "node:path";
+import { basename, dirname } from "node:path";
 import { applyEdits, createScanner, getNodeValue, modify, parseTree, printParseErrorCode, type FormattingOptions, type Node as JsoncNode, type ParseError } from "jsonc-parser";
 import { Document, isMap, isPair, isScalar, parseDocument, Scalar, YAMLMap } from "yaml";
 
@@ -22,6 +22,9 @@ export type HookYamlOwnership = "absent" | "unconfigured" | "ours" | "external";
 /** Dedicated Antigravity hook group owned by `broam-hook setup`. */
 export const ANTIGRAVITY_GROUP = "broam-hook";
 
+/** Content-addressed hook filename pattern: `broam-hook-<first 16 hex of sha256>.mjs`. */
+export const HOOK_FILENAME_PATTERN = /^broam-hook-([0-9a-f]{16})\.mjs$/u;
+
 const KNOWN_AGENTS: ReadonlySet<string> = new Set(["claude-code", "codex", "antigravity"]);
 const MOMENTS: ReadonlySet<string> = new Set(["begin", "end"]);
 const HOOK_TIMEOUT_SECONDS = 10;
@@ -32,7 +35,22 @@ const JSONC_EOF = 17;
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
 const commandOf = (entry: unknown): string | null => (isRecord(entry) && typeof entry["command"] === "string" ? entry["command"] : null);
 
-export const sha256Hex = (text: string): string => createHash("sha256").update(text).digest("hex");
+export const sha256Hex = (data: string | Buffer): string => createHash("sha256").update(data).digest("hex");
+
+/** Returns the 16-character lowercase hex digest prefix used in content-addressed hook filenames. */
+export const hookDigestForBytes = (bytes: Buffer): string => sha256Hex(bytes).slice(0, 16);
+
+/** Returns the content-addressed filename `broam-hook-<16 hex>.mjs` for `bytes`. */
+export const hookFilenameForBytes = (bytes: Buffer): string => `broam-hook-${hookDigestForBytes(bytes)}.mjs`;
+
+/** Extracts the 16-character hex digest from a content-addressed hook filename, or null if not one. */
+export const parseContentAddressedHookName = (filename: string): string | null => HOOK_FILENAME_PATTERN.exec(filename)?.[1] ?? null;
+
+/** True when `filePath`'s basename is `broam-hook-<16 hex>.mjs` and `bytes`'s SHA-256 starts with that digest. */
+export function hookFileMatchesName(filePath: string, bytes: Buffer): boolean {
+  const expected = parseContentAddressedHookName(basename(filePath));
+  return expected !== null && hookDigestForBytes(bytes) === expected;
+}
 
 /** Quotes one shell word only when needed, keeping plain paths readable. */
 export function shellQuote(word: string): string {
@@ -83,7 +101,10 @@ export function splitShellWords(command: string): string[] {
   return words;
 }
 
-const isHookBinary = (word: string): boolean => basename(word) === "broam-hook" || basename(word) === "broam-hook.mjs";
+const isHookBinary = (word: string): boolean => {
+  const name = basename(word);
+  return name === "broam-hook" || name === "broam-hook.mjs" || HOOK_FILENAME_PATTERN.test(name);
+};
 const isNodeBinary = (word: string): boolean => basename(word) === "node" || basename(word) === "node.exe";
 
 /** Whether a command invokes any Broam hook (used only to detect admin-managed configurations). */
@@ -107,45 +128,79 @@ export function isBroamHookCommand(command: string, expected?: { readonly moment
   return false;
 }
 
-function normalizePathWord(word: string, home?: string): string {
-  const expanded = home !== undefined && (word === "~" || word.startsWith("~/")) ? (word === "~" ? home : join(home, word.slice(2))) : word;
-  return expanded.startsWith("/") ? resolve(expanded) : expanded;
-}
-
 /**
- * Ownership rule: an entry is ours if and only if its command runs an installed hook file
- * with our arguments (`begin|end` and a coding agent). Naming the path in any other command
- * (such as `stat <path>`) is not running it.
+ * Anchored character-for-character ownership rule (Round 3 Ruling 2):
+ * An entry is ours if and only if the ENTIRE command is, character for character,
+ * `shellCommand([anyNodePath, "<ownedDir>/broam-hook-<16hex>.mjs", begin|end, agent])`.
+ * No searching inside commands; any command wrapped or edited by a person is theirs.
  */
 export function isOwnedHookCommand(
   command: string,
-  ownedHookPaths: ReadonlySet<string>,
-  home?: string,
+  ownedHookDirs: ReadonlySet<string>,
   expected?: { readonly moment?: "begin" | "end"; readonly agent?: CodingAgent },
 ): boolean {
-  if (ownedHookPaths.size === 0) return false;
-  const normalizedOwned = new Set([...ownedHookPaths].map((path) => normalizePathWord(path, home)));
+  if (ownedHookDirs.size === 0) return false;
+  const words = splitShellWords(command);
+  if (words.length !== 4) return false;
+  const [nodeWord, hookWord, moment, agent] = words as [string, string, string, string];
+  if (!isNodeBinary(nodeWord)) return false;
+  if (!MOMENTS.has(moment) || !KNOWN_AGENTS.has(agent)) return false;
+  if (expected?.moment !== undefined && moment !== expected.moment) return false;
+  if (expected?.agent !== undefined && agent !== expected.agent) return false;
+  if (parseContentAddressedHookName(basename(hookWord)) === null) return false;
+  if (!ownedHookDirs.has(dirname(hookWord))) return false;
+  return command === shellCommand([nodeWord, hookWord, moment, agent]);
+}
 
-  const visit = (text: string, depth: number): boolean => {
-    const words = splitShellWords(text.trim());
-    for (let i = 0; i < words.length; i++) {
-      if (i + 2 < words.length && normalizedOwned.has(normalizePathWord(words[i]!, home))) {
-        const moment = words[i + 1]!;
-        const agent = words[i + 2]!;
-        if (
-          MOMENTS.has(moment) &&
-          KNOWN_AGENTS.has(agent) &&
-          (expected?.moment === undefined || moment === expected.moment) &&
-          (expected?.agent === undefined || agent === expected.agent)
-        ) {
-          return true;
+/** Finds non-owned hook commands in a settings file that still mention any of `removedPaths`. */
+export function findCommandsReferencingPaths(
+  text: string,
+  removedPaths: ReadonlySet<string>,
+  kind: "prompt-stop" | "antigravity",
+): string[] {
+  if (removedPaths.size === 0) return [];
+  let root: Record<string, unknown>;
+  try {
+    root = parseJsoncObject(text, "hooks.json").value;
+  } catch {
+    return [];
+  }
+  const commands: string[] = [];
+  if (kind === "prompt-stop") {
+    if (isRecord(root["hooks"])) {
+      for (const groups of Object.values(root["hooks"])) {
+        if (!Array.isArray(groups)) continue;
+        for (const group of groups) {
+          if (!isRecord(group) || !Array.isArray(group["hooks"])) continue;
+          for (const entry of group["hooks"]) {
+            const cmd = commandOf(entry);
+            if (cmd !== null) commands.push(cmd);
+          }
         }
       }
-      if (depth < 4 && /\s/u.test(words[i]!) && visit(words[i]!, depth + 1)) return true;
     }
-    return false;
-  };
-  return visit(command, 0);
+  } else {
+    for (const group of Object.values(root)) {
+      if (!isRecord(group)) continue;
+      for (const event of Object.values(group)) {
+        if (!Array.isArray(event)) continue;
+        for (const entry of event) {
+          const cmd = commandOf(entry);
+          if (cmd !== null) commands.push(cmd);
+        }
+      }
+    }
+  }
+  const matches: string[] = [];
+  for (const cmd of commands) {
+    for (const p of removedPaths) {
+      if (cmd.includes(p)) {
+        matches.push(cmd);
+        break;
+      }
+    }
+  }
+  return matches;
 }
 
 /** Deterministic exact JSON written by `setup` for a machine-wide Claude Code or Codex file. */
@@ -164,9 +219,9 @@ export function formatSystemHookJson(beginCommand: string, endCommand: string): 
 
 /**
  * Recognizes a machine-wide file whose exact bytes are what `setup` writes (this version or an
- * older one using a different node path to the same `systemHookFile`). Any manual edit returns false.
+ * older one with any node path and any 16-hex content-addressed filename inside `systemHookDir`).
  */
-export function isRecognizedSystemHookFile(bytes: Buffer, agent: "claude-code" | "codex", systemHookFile: string): boolean {
+export function isRecognizedSystemHookFile(bytes: Buffer, agent: "claude-code" | "codex", systemHookDir: string): boolean {
   let parsed: unknown;
   try {
     parsed = JSON.parse(bytes.toString("utf8"));
@@ -175,12 +230,13 @@ export function isRecognizedSystemHookFile(bytes: Buffer, agent: "claude-code" |
   }
   if (!isRecord(parsed) || Object.keys(parsed).length !== 1 || !isRecord(parsed["hooks"])) return false;
   const hooks = parsed["hooks"];
+  const dirs = new Set([systemHookDir]);
   const extract = (event: "UserPromptSubmit" | "Stop", moment: "begin" | "end"): string | null => {
     const groups = hooks[event];
     if (!Array.isArray(groups) || groups.length !== 1 || !isRecord(groups[0]) || !Array.isArray(groups[0]["hooks"]) || groups[0]["hooks"].length !== 1) return null;
     const entry = groups[0]["hooks"][0];
     if (!isRecord(entry) || entry["type"] !== "command" || entry["timeout"] !== HOOK_TIMEOUT_SECONDS || typeof entry["command"] !== "string") return null;
-    return isOwnedHookCommand(entry["command"], new Set([systemHookFile]), undefined, { moment, agent }) ? entry["command"] : null;
+    return isOwnedHookCommand(entry["command"], dirs, { moment, agent }) ? entry["command"] : null;
   };
   const begin = extract("UserPromptSubmit", "begin");
   const end = extract("Stop", "end");
@@ -447,7 +503,7 @@ export function hasBroamAntigravityHook(text: string): boolean {
 
 // --- User-home JSON/JSONC surgical edits ---
 
-function exactPromptStopOwnedPresent(root: Record<string, unknown>, beginCommand: string, endCommand: string, ownedHookPaths: ReadonlySet<string>, home?: string): boolean {
+function exactPromptStopOwnedPresent(root: Record<string, unknown>, beginCommand: string, endCommand: string, ownedHookDirs: ReadonlySet<string>): boolean {
   if (!isRecord(root["hooks"])) return false;
   const hooks = root["hooks"];
   const check = (event: "UserPromptSubmit" | "Stop", expected: string): boolean => {
@@ -458,7 +514,7 @@ function exactPromptStopOwnedPresent(root: Record<string, unknown>, beginCommand
       if (!isRecord(g) || !Array.isArray(g["hooks"])) continue;
       for (const e of g["hooks"]) {
         const cmd = commandOf(e);
-        if (cmd === null || !isOwnedHookCommand(cmd, ownedHookPaths, home)) continue;
+        if (cmd === null || !isOwnedHookCommand(cmd, ownedHookDirs)) continue;
         if (cmd === expected && e["type"] === "command") count++;
         else return false;
       }
@@ -468,9 +524,9 @@ function exactPromptStopOwnedPresent(root: Record<string, unknown>, beginCommand
   return check("UserPromptSubmit", beginCommand) && check("Stop", endCommand);
 }
 
-export function mergePromptAndStopHooks(existingText: string | null, beginCommand: string, endCommand: string, ownedHookPaths: ReadonlySet<string>, fileLabel: string, home?: string): FileChange {
+export function mergePromptAndStopHooks(existingText: string | null, beginCommand: string, endCommand: string, ownedHookDirs: ReadonlySet<string>, fileLabel: string): FileChange {
   const { value: root } = parseJsoncObject(existingText, fileLabel);
-  if (existingText !== null && exactPromptStopOwnedPresent(root, beginCommand, endCommand, ownedHookPaths, home)) {
+  if (existingText !== null && exactPromptStopOwnedPresent(root, beginCommand, endCommand, ownedHookDirs)) {
     return { changed: false, content: existingText };
   }
   if (existingText === null) return { changed: true, content: formatSystemHookJson(beginCommand, endCommand) };
@@ -485,7 +541,7 @@ export function mergePromptAndStopHooks(existingText: string | null, beginComman
         const group = groups[g];
         if (!isRecord(group) || !Array.isArray(group["hooks"])) continue;
         const inner = group["hooks"];
-        const ownedIdx = inner.flatMap((e, h) => (commandOf(e) !== null && isOwnedHookCommand(commandOf(e)!, ownedHookPaths, home) ? [h] : []));
+        const ownedIdx = inner.flatMap((e, h) => (commandOf(e) !== null && isOwnedHookCommand(commandOf(e)!, ownedHookDirs) ? [h] : []));
         if (ownedIdx.length === 0) continue;
         if (ownedIdx.length === inner.length) text = applyJsoncModify(text, ["hooks", event, g], undefined, fmt);
         else for (let k = ownedIdx.length - 1; k >= 0; k--) text = applyJsoncModify(text, ["hooks", event, g, "hooks", ownedIdx[k]!], undefined, fmt);
@@ -498,7 +554,7 @@ export function mergePromptAndStopHooks(existingText: string | null, beginComman
   return { changed: text !== existingText, content: text };
 }
 
-export function removePromptAndStopHooks(existingText: string, ownedHookPaths: ReadonlySet<string>, fileLabel: string, home?: string): FileChange {
+export function removePromptAndStopHooks(existingText: string, ownedHookDirs: ReadonlySet<string>, fileLabel: string): FileChange {
   const { value: initial } = parseJsoncObject(existingText, fileLabel);
   if (!isRecord(initial["hooks"])) return { changed: false, content: existingText };
 
@@ -515,7 +571,7 @@ export function removePromptAndStopHooks(existingText: string, ownedHookPaths: R
       const group = groups[g];
       if (!isRecord(group) || !Array.isArray(group["hooks"])) continue;
       const inner = group["hooks"];
-      const ownedIdx = inner.flatMap((e, h) => (commandOf(e) !== null && isOwnedHookCommand(commandOf(e)!, ownedHookPaths, home) ? [h] : []));
+      const ownedIdx = inner.flatMap((e, h) => (commandOf(e) !== null && isOwnedHookCommand(commandOf(e)!, ownedHookDirs) ? [h] : []));
       if (ownedIdx.length === 0) continue;
       eventRemoved = removedAny = true;
       if (ownedIdx.length === inner.length) text = applyJsoncModify(text, ["hooks", event, g], undefined, fmt);
@@ -535,7 +591,7 @@ export function removePromptAndStopHooks(existingText: string, ownedHookPaths: R
   return Object.keys(finalRoot).length === 0 && !hasJsoncComments(text) ? { changed: true, content: null } : { changed: true, content: text };
 }
 
-export function mergeAntigravityHooks(existingText: string | null, beginCommand: string, endCommand: string, ownedHookPaths: ReadonlySet<string>, fileLabel: string, home?: string): AntigravityMergeResult {
+export function mergeAntigravityHooks(existingText: string | null, beginCommand: string, endCommand: string, ownedHookDirs: ReadonlySet<string>, fileLabel: string): AntigravityMergeResult {
   const { value: root } = parseJsoncObject(existingText, fileLabel);
   const existingGroup = isRecord(root[ANTIGRAVITY_GROUP]) ? root[ANTIGRAVITY_GROUP] : undefined;
   const disabled = existingGroup !== undefined && existingGroup["enabled"] === false;
@@ -548,7 +604,7 @@ export function mergeAntigravityHooks(existingText: string | null, beginCommand:
       let count = 0;
       for (const e of entries) {
         const cmd = commandOf(e);
-        if (cmd === null || !isOwnedHookCommand(cmd, ownedHookPaths, home)) continue;
+        if (cmd === null || !isOwnedHookCommand(cmd, ownedHookDirs)) continue;
         if (cmd === expected && e["type"] === "command") count++;
         else return false;
       }
@@ -578,7 +634,7 @@ export function mergeAntigravityHooks(existingText: string | null, beginCommand:
     if (entries !== undefined) {
       for (let idx = entries.length - 1; idx >= 0; idx--) {
         const cmd = commandOf(entries[idx]);
-        if (cmd !== null && isOwnedHookCommand(cmd, ownedHookPaths, home)) text = applyJsoncModify(text, [ANTIGRAVITY_GROUP, event, idx], undefined, fmt);
+        if (cmd !== null && isOwnedHookCommand(cmd, ownedHookDirs)) text = applyJsoncModify(text, [ANTIGRAVITY_GROUP, event, idx], undefined, fmt);
       }
       text = applyJsoncModify(text, [ANTIGRAVITY_GROUP, event, -1], { type: "command", command, timeout: HOOK_TIMEOUT_SECONDS }, fmt);
     } else {
@@ -588,7 +644,7 @@ export function mergeAntigravityHooks(existingText: string | null, beginCommand:
   return { changed: text !== existingText, content: text, disabled };
 }
 
-export function removeAntigravityHooks(existingText: string, ownedHookPaths: ReadonlySet<string>, fileLabel: string, home?: string): FileChange {
+export function removeAntigravityHooks(existingText: string, ownedHookDirs: ReadonlySet<string>, fileLabel: string): FileChange {
   const { value: root } = parseJsoncObject(existingText, fileLabel);
   if (!isRecord(root[ANTIGRAVITY_GROUP])) return { changed: false, content: existingText };
 
@@ -602,7 +658,7 @@ export function removeAntigravityHooks(existingText: string, ownedHookPaths: Rea
     let eventRemoved = false;
     for (let idx = entries.length - 1; idx >= 0; idx--) {
       const cmd = commandOf(entries[idx]);
-      if (cmd !== null && isOwnedHookCommand(cmd, ownedHookPaths, home)) {
+      if (cmd !== null && isOwnedHookCommand(cmd, ownedHookDirs)) {
         text = applyJsoncModify(text, [ANTIGRAVITY_GROUP, event, idx], undefined, fmt);
         eventRemoved = removedAny = true;
       }
@@ -621,7 +677,7 @@ export function removeAntigravityHooks(existingText: string, ownedHookPaths: Rea
   return Object.keys(finalRoot).length === 0 && !hasJsoncComments(text) ? { changed: true, content: null } : { changed: true, content: text };
 }
 
-// --- Secret-safe YAML edits and digest-tracked ownership for `hook.yml` (Rules 6 & 7) ---
+// --- Secret-safe YAML edits and multi-digest ownership for `hook.yml` ---
 
 function parseHookYamlDoc(existingText: string, fileLabel: string): ReturnType<typeof parseDocument> {
   const doc = parseDocument(existingText, { keepSourceTokens: true });
@@ -648,8 +704,8 @@ function deleteYamlKeyPreservingComments(doc: ReturnType<typeof parseDocument>, 
   return true;
 }
 
-/** Classifies whether `hook.yml` can be managed by `setup`/`remove` using the recorded token SHA-256 digest. */
-export function classifyHookYaml(existingText: string | null, recordedDigest: string | null, fileLabel: string): HookYamlOwnership {
+/** Classifies whether `hook.yml` belongs to `setup` using any recorded token SHA-256 digest (in-use or in-flight). */
+export function classifyHookYaml(existingText: string | null, recordedDigests: ReadonlySet<string>, fileLabel: string): HookYamlOwnership {
   if (existingText === null) return "absent";
   const doc = parseHookYamlDoc(existingText, fileLabel);
   if (doc.contents === null) return "unconfigured";
@@ -658,7 +714,7 @@ export function classifyHookYaml(existingText: string | null, recordedDigest: st
   const tokenPair = map.items.find((item) => isPair(item) && isScalar(item.key) && item.key.value === "token");
   if (!hasUrl && tokenPair === undefined) return "unconfigured";
   if (
-    recordedDigest !== null &&
+    recordedDigests.size > 0 &&
     tokenPair !== undefined &&
     isPair(tokenPair) &&
     isMap(tokenPair.value) &&
@@ -666,7 +722,7 @@ export function classifyHookYaml(existingText: string | null, recordedDigest: st
     tokenPair.value.has("value")
   ) {
     const valPair = tokenPair.value.items[0]!;
-    if (isPair(valPair) && isScalar(valPair.value) && typeof valPair.value.value === "string" && sha256Hex(valPair.value.value) === recordedDigest) {
+    if (isPair(valPair) && isScalar(valPair.value) && typeof valPair.value.value === "string" && recordedDigests.has(sha256Hex(valPair.value.value))) {
       return "ours";
     }
   }
@@ -675,11 +731,11 @@ export function classifyHookYaml(existingText: string | null, recordedDigest: st
 
 export function mergeHookYaml(
   existingText: string | null,
-  recordedDigest: string | null,
+  recordedDigests: ReadonlySet<string>,
   input: { readonly broamUrl: string; readonly token: string; readonly caFile?: string },
   fileLabel: string,
 ): FileChange {
-  const ownership = classifyHookYaml(existingText, recordedDigest, fileLabel);
+  const ownership = classifyHookYaml(existingText, recordedDigests, fileLabel);
   if (ownership === "external") {
     throw new Error(`${fileLabel} was set up another way and has to be changed there.`);
   }
@@ -722,8 +778,8 @@ export function mergeHookYaml(
   return { changed: next !== existingText, content: next };
 }
 
-export function removeHookYaml(existingText: string, recordedDigest: string | null, fileLabel: string): FileChange {
-  if (classifyHookYaml(existingText, recordedDigest, fileLabel) !== "ours") {
+export function removeHookYaml(existingText: string, recordedDigests: ReadonlySet<string>, fileLabel: string): FileChange {
+  if (classifyHookYaml(existingText, recordedDigests, fileLabel) !== "ours") {
     return { changed: false, content: existingText };
   }
   const doc = parseHookYamlDoc(existingText, fileLabel);

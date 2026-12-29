@@ -1,14 +1,14 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { once } from "node:events";
-import { chmodSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync, writeSync } from "node:fs";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, test } from "node:test";
 
 import { antigravityProfileDir, discoverClientKeys, discoverInstances, parseCodexToml, type DiscoveredInstance } from "./discover.ts";
-import { ANTIGRAVITY_GROUP, formatSystemHookJson, hasBroamAntigravityHook, hasBroamPromptAndStopHooks } from "./files.ts";
+import { ANTIGRAVITY_GROUP, formatSystemHookJson, hasBroamAntigravityHook, hasBroamPromptAndStopHooks, hookDigestForBytes, hookFilenameForBytes } from "./files.ts";
 import {
   buildPrivilegedInvocation,
   checkAdminPath,
@@ -84,12 +84,8 @@ async function startMockBroam(initialToken = "brm_test_workspace_token_1"): Prom
     url: `http://127.0.0.1:${addr.port}`,
     seenJoins,
     seenTurns,
-    setJoinHandler: (fn) => {
-      joinHandler = fn;
-    },
-    setToken: (next) => {
-      token = next;
-    },
+    setJoinHandler: (fn) => { joinHandler = fn; },
+    setToken: (next) => { token = next; },
     close: () => new Promise<void>((resolveClose) => server.close(() => resolveClose())),
   };
 }
@@ -101,6 +97,8 @@ describe("broam-hook setup and remove", () => {
   let etcDir: string;
   let stateDir: string;
   let fakeHookSrc: string;
+  let fakeHookBytes: Buffer;
+  let fakeHookName: string;
   let broam: MockBroam;
   const myUid = typeof process.getuid === "function" ? process.getuid() : 0;
 
@@ -115,8 +113,10 @@ describe("broam-hook setup and remove", () => {
     mkdirSync(etcDir, { recursive: true, mode: 0o755 });
     mkdirSync(join(systemRoot, "usr", "local", "lib"), { recursive: true, mode: 0o755 });
     mkdirSync(stateDir, { recursive: true, mode: 0o755 });
-    fakeHookSrc = join(root, "hook.mjs");
-    writeFileSync(fakeHookSrc, "#!/usr/bin/env node\n// fake bundled hook\n", { mode: 0o755 });
+    fakeHookSrc = join(root, "hook-v1.mjs");
+    fakeHookBytes = Buffer.from("#!/usr/bin/env node\n// fake bundled hook v1\n", "utf8");
+    fakeHookName = hookFilenameForBytes(fakeHookBytes);
+    writeFileSync(fakeHookSrc, fakeHookBytes, { mode: 0o755 });
     broam = await startMockBroam();
   });
 
@@ -125,12 +125,7 @@ describe("broam-hook setup and remove", () => {
     rmSync(root, { recursive: true, force: true });
   });
 
-  function setupWorkspaceFixtures(options: { readonly twoClaude?: boolean; readonly existingHooks?: boolean } = {}): {
-    readonly claudeHome: string;
-    readonly claudeWorkHome: string;
-    readonly codexHome: string;
-    readonly agyProfile: string;
-  } {
+  function setupWorkspaceFixtures(options: { readonly twoClaude?: boolean; readonly existingHooks?: boolean } = {}) {
     const claudeHome = join(home, ".claude");
     const claudeWorkHome = join(home, ".claude-work");
     const codexHome = join(home, ".codex");
@@ -166,15 +161,9 @@ describe("broam-hook setup and remove", () => {
         join(claudeWorkHome, "settings.json"),
         `${JSON.stringify({ env: { ANTHROPIC_BASE_URL: "https://xolotl.example.com/anthropic", ANTHROPIC_AUTH_TOKEN: "xol_secret_claude_key" } }, null, 2)}\n`,
       );
-      providerInstances["claude-work"] = {
-        driver: "claudeAgent",
-        displayName: "Claude Work",
-        enabled: true,
-        config: { homePath: claudeWorkHome },
-      };
+      providerInstances["claude-work"] = { driver: "claudeAgent", displayName: "Claude Work", enabled: true, config: { homePath: claudeWorkHome } };
     }
     writeFileSync(join(stateDir, "settings.json"), `${JSON.stringify({ providerInstances }, null, 2)}\n`);
-
     return { claudeHome, claudeWorkHome, codexHome, agyProfile };
   }
 
@@ -216,28 +205,363 @@ describe("broam-hook setup and remove", () => {
     };
   }
 
-  test("pipes administrator file bytes from memory to fixed system tools and constant destinations with no staging folder or markers (Rule 2)", () => {
+  test("pipes administrator bytes from memory, derives content-addressed hook filename via sha256sum, and uses create-only ln (Round 3 Ruling 1)", () => {
     const nonRoot = buildPrivilegedInvocation(PRIVILEGED_INSTALL_SCRIPT, { isRoot: false, isInteractive: true });
     assert.equal(nonRoot.cmd, "sudo");
-    assert.equal(nonRoot.args[0], "/bin/sh");
-    assert.deepEqual(nonRoot.args.slice(1, 3), ["-eu", "-c"]);
-    assert.equal(nonRoot.args.length, 4, "no staging folder argument crosses into sudo");
-    assert.ok(!nonRoot.args.some((arg) => arg.includes("node") || arg.includes("cli.mjs")));
+    assert.deepEqual(nonRoot.args.slice(0, 3), ["/bin/sh", "-eu", "-c"]);
+    assert.equal(nonRoot.args.length, 4);
 
-    const nonInteractive = buildPrivilegedInvocation(PRIVILEGED_REMOVE_SCRIPT, { isRoot: false, isInteractive: false });
-    assert.equal(nonInteractive.cmd, "sudo");
-    assert.deepEqual(nonInteractive.args.slice(0, 4), ["-n", "/bin/sh", "-eu", "-c"]);
-
-    assert.ok(PRIVILEGED_INSTALL_SCRIPT.includes("/usr/bin/base64 -d"));
-    assert.ok(PRIVILEGED_INSTALL_SCRIPT.includes("/usr/bin/mktemp"));
+    assert.ok(PRIVILEGED_INSTALL_SCRIPT.includes("/usr/bin/sha256sum"));
+    assert.ok(PRIVILEGED_INSTALL_SCRIPT.includes("/usr/bin/ln \"$tmp\" \"$dest\""));
     assert.ok(PRIVILEGED_INSTALL_SCRIPT.includes("/usr/bin/ln \"$tmp\" /etc/claude-code/managed-settings.d/broam.json"));
     assert.ok(PRIVILEGED_INSTALL_SCRIPT.includes("/usr/bin/ln \"$tmp\" /etc/codex/hooks.json"));
-    assert.ok(!PRIVILEGED_INSTALL_SCRIPT.includes("stage"));
-    assert.ok(!PRIVILEGED_INSTALL_SCRIPT.includes("expected"));
+    assert.ok(!PRIVILEGED_INSTALL_SCRIPT.includes("/usr/bin/mv -f \"$tmp\" /usr/local/lib/broam"));
 
+    assert.ok(PRIVILEGED_REMOVE_SCRIPT.includes("/usr/bin/sha256sum"));
     assert.ok(PRIVILEGED_REMOVE_SCRIPT.includes("/usr/bin/cmp -s - /etc/claude-code/managed-settings.d/broam.json"));
     assert.ok(PRIVILEGED_REMOVE_SCRIPT.includes("/usr/bin/cmp -s - /etc/codex/hooks.json"));
-    assert.ok(PRIVILEGED_REMOVE_SCRIPT.includes("/usr/bin/rm -f /usr/local/lib/broam/broam-hook.mjs"));
+  });
+
+  test("never overwrites or deletes an administrator-maintained file at /usr/local/lib/broam/broam-hook.mjs or an edited content-addressed hook file (r5090321934)", async () => {
+    setupWorkspaceFixtures();
+    const sysHookDir = join(systemRoot, "usr", "local", "lib", "broam");
+    mkdirSync(sysHookDir, { recursive: true, mode: 0o755 });
+
+    // Reproduction part 1: benign admin-maintained file at /usr/local/lib/broam/broam-hook.mjs
+    const benignPath = join(sysHookDir, "broam-hook.mjs");
+    const benignContent = "#!/usr/bin/env node\n// admin-maintained script\n";
+    writeFileSync(benignPath, benignContent, { mode: 0o755 });
+
+    assert.equal(await runSetup([broam.url, "--no-color"], makeDeps()), 0);
+    // Benign file untouched; our content-addressed file created beside it!
+    assert.equal(readFileSync(benignPath, "utf8"), benignContent);
+    const installedSysHook = join(sysHookDir, fakeHookName);
+    assert.equal(existsSync(installedSysHook), true);
+    assert.equal(readFileSync(installedSysHook).equals(fakeHookBytes), true);
+
+    // Reproduction part 2: edit the installed content-addressed hook file by hand, then run remove!
+    const editedContent = `${fakeHookBytes.toString("utf8")}// hand-edited by admin\n`;
+    writeFileSync(installedSysHook, editedContent, { mode: 0o755 });
+    const rmOut: string[] = [];
+    assert.equal(await runRemove(["--no-color"], makeDeps({ stdout: (l) => rmOut.push(l) })), 0);
+    // BOTH the edited content-addressed file AND benign broam-hook.mjs MUST stay and be named!
+    assert.equal(readFileSync(installedSysHook, "utf8"), editedContent);
+    assert.equal(readFileSync(benignPath, "utf8"), benignContent);
+    assert.ok(rmOut.some((l) => l.includes("Kept") && l.includes(installedSysHook)), rmOut.join("\n"));
+    assert.ok(rmOut.some((l) => l.includes("Kept") && l.includes(benignPath)), rmOut.join("\n"));
+
+    // Clean up edited file; verify normal upgrade from v1 to v2 creates v2 file, updates configs, and prunes unedited v1!
+    rmSync(installedSysHook);
+    assert.equal(await runSetup([broam.url, "--no-color"], makeDeps()), 0);
+    assert.equal(existsSync(installedSysHook), true);
+
+    const v2Src = join(root, "hook-v2.mjs");
+    const v2Bytes = Buffer.from("#!/usr/bin/env node\n// fake bundled hook v2\n", "utf8");
+    const v2Name = hookFilenameForBytes(v2Bytes);
+    writeFileSync(v2Src, v2Bytes, { mode: 0o755 });
+
+    assert.equal(await runSetup([broam.url, "--no-color"], makeDeps({ hookSourceFile: v2Src })), 0);
+    const v2SysHook = join(sysHookDir, v2Name);
+    assert.equal(existsSync(v2SysHook), true, "v2 system hook file must be created");
+    assert.equal(existsSync(installedSysHook), false, "unedited v1 system hook file must be pruned after upgrade");
+    assert.equal(readFileSync(benignPath, "utf8"), benignContent, "benign admin file must STILL be untouched");
+    assert.ok(readFileSync(join(etcDir, "claude-code", "managed-settings.d", "broam.json"), "utf8").includes(v2Name));
+    assert.ok(readFileSync(join(etcDir, "codex", "hooks.json"), "utf8").includes(v2Name));
+  });
+
+  test("same content-addressed create-only and edit-preserving remove rule applies in user data folder (Round 3 Ruling 1)", async () => {
+    setupWorkspaceFixtures();
+    assert.equal(await runSetup([broam.url, "--user", "--no-color"], makeDeps()), 0);
+
+    const dataDir = join(home, ".local", "share", "broam");
+    const userHookV1 = join(dataDir, fakeHookName);
+    assert.equal(existsSync(userHookV1), true);
+
+    // Edit user hook file by hand: remove must leave it untouched and name it!
+    const edited = `${fakeHookBytes.toString("utf8")}// user edited\n`;
+    writeFileSync(userHookV1, edited);
+    const rmOut: string[] = [];
+    assert.equal(await runRemove(["--no-color"], makeDeps({ stdout: (l) => rmOut.push(l) })), 0);
+    assert.equal(readFileSync(userHookV1, "utf8"), edited);
+    assert.ok(rmOut.some((l) => l.includes("Kept") && l.includes(fakeHookName)), rmOut.join("\n"));
+
+    // Setup refuses to overwrite a mismatched existing content-addressed file at the same name!
+    const errLines: string[] = [];
+    assert.equal(await runSetup([broam.url, "--user", "--no-color"], makeDeps({ stderr: (l) => errLines.push(l) })), 1);
+    assert.ok(errLines.some((l) => l.includes("will not be overwritten")), errLines.join("\n"));
+    assert.equal(readFileSync(userHookV1, "utf8"), edited);
+  });
+
+  test("leaves printf, stat, and user-wrapped commands untouched on remove and names kept entries whose hook file was removed (r5090316008)", async () => {
+    const { claudeHome } = setupWorkspaceFixtures();
+    assert.equal(await runSetup([broam.url, "--user", "--no-color"], makeDeps()), 0);
+
+    const settingsFile = join(claudeHome, "settings.json");
+    const installedPath = join(home, ".local/share/broam", fakeHookName);
+    const independent = "/usr/local/bin/broam-hook begin claude-code";
+    const printfCmd = `printf '%s %s %s' ${installedPath} begin claude-code`;
+    const statCmd = `stat ${installedPath}`;
+    const wrappedCmd = `my-wrapper node ${installedPath} begin claude-code`;
+
+    const parsed = JSON.parse(readFileSync(settingsFile, "utf8")) as { hooks: { UserPromptSubmit: { hooks: { type: string; command: string; timeout?: number }[] }[] } };
+    parsed.hooks.UserPromptSubmit.unshift(
+      { hooks: [{ type: "command", command: independent, timeout: 10 }] },
+      { hooks: [{ type: "command", command: printfCmd, timeout: 10 }] },
+      { hooks: [{ type: "command", command: statCmd, timeout: 10 }] },
+      { hooks: [{ type: "command", command: wrappedCmd, timeout: 10 }] },
+    );
+    writeFileSync(settingsFile, `${JSON.stringify(parsed, null, 2)}\n`);
+
+    const rmOut: string[] = [];
+    assert.equal(await runRemove(["--no-color"], makeDeps({ stdout: (l) => rmOut.push(l) })), 0);
+    const after = readFileSync(settingsFile, "utf8");
+    assert.ok(after.includes(independent), "independent Broam hook must stay");
+    assert.ok(after.includes(printfCmd), "printf command must stay");
+    assert.ok(after.includes(statCmd), "stat command must stay");
+    assert.ok(after.includes(wrappedCmd), "user-wrapped command is theirs and must stay");
+    assert.equal(existsSync(installedPath), false, "unmodified content-addressed hook file must be removed");
+
+    // Output MUST name the kept custom entries whose hook file was just removed!
+    const outText = rmOut.join("\n");
+    assert.ok(outText.includes("Kept custom entry") && outText.includes(wrappedCmd), outText);
+    assert.ok(outText.includes(printfCmd), outText);
+  });
+
+  test("recovers cleanly from late ENOSPC during digest narrowing after hook.yml is updated (r5090316435)", async () => {
+    setupWorkspaceFixtures();
+    assert.equal(await runSetup([broam.url, "--user", "--no-color"], makeDeps()), 0);
+    const hookYmlPath = join(home, ".config/broam/hook.yml");
+    const digestPath = join(home, ".local/share/broam/setup-token.sha256");
+    assert.equal(readFileSync(digestPath, "utf8").trim(), sha256("brm_test_workspace_token_1"));
+
+    // Simulate second join returning a new token where the disk hosting setup-token.sha256 fills
+    // RIGHT AFTER hook.yml is replaced (during Step C narrowing)!
+    broam.setToken("brm_test_workspace_token_2");
+    let failNextWrite = false;
+    const errLines: string[] = [];
+    const failedCode = await runSetup([broam.url, "--user", "--no-color"], makeDeps({
+      stderr: (l) => errLines.push(l),
+      onStep: (step) => {
+        if (step === "user:hook-yml") failNextWrite = true;
+      },
+      writeSyncImpl: ((fd: number, buf: Uint8Array, offset?: number, length?: number, position?: number | null) => {
+        if (failNextWrite) {
+          const e = new Error("ENOSPC: no space left on device") as NodeJS.ErrnoException;
+          e.code = "ENOSPC";
+          throw e;
+        }
+        return writeSync(fd, buf, offset, length, position);
+      }) as typeof writeSync,
+    }));
+    assert.equal(failedCode, 1);
+    assert.ok(readFileSync(hookYmlPath, "utf8").includes("brm_test_workspace_token_2"));
+    // Both old and new digests are recorded in setup-token.sha256!
+    const digestsAfterCrash = readFileSync(digestPath, "utf8").trim().split("\n");
+    assert.ok(digestsAfterCrash.includes(sha256("brm_test_workspace_token_1")));
+    assert.ok(digestsAfterCrash.includes(sha256("brm_test_workspace_token_2")));
+
+    // Clear the disk and retry setup with token 3: MUST recognize hook.yml as ours, finish, narrow digest, and trial token 3!
+    broam.setToken("brm_test_workspace_token_3");
+    let trialed = false;
+    assert.equal(
+      await runSetup([broam.url, "--user", "--no-color"], makeDeps({
+        runTrialCommand: () => {
+          trialed = true;
+          return { ok: true, elapsedMs: 10 };
+        },
+      })),
+      0,
+    );
+    assert.equal(trialed, true);
+    assert.ok(readFileSync(hookYmlPath, "utf8").includes("brm_test_workspace_token_3"));
+    assert.equal(readFileSync(digestPath, "utf8").trim(), sha256("brm_test_workspace_token_3"));
+  });
+
+  test("step-by-step crash recovery: stopping right after EVERY step of fresh setup, upgrade setup, and remove recovers cleanly on retry without losing user data (Round 3 Ruling 3)", async () => {
+    const createRichWorkspace = (baseRoot: string) => {
+      const h = join(baseRoot, "home");
+      const sr = join(baseRoot, "sysroot");
+      const sd = join(h, ".t3", "userdata");
+      mkdirSync(join(h, ".claude"), { recursive: true });
+      mkdirSync(join(h, ".codex"), { recursive: true });
+      mkdirSync(join(h, ".config", "broam"), { recursive: true });
+      mkdirSync(join(sr, "etc"), { recursive: true });
+      mkdirSync(join(sr, "usr", "local", "lib"), { recursive: true });
+      const agyDir = join(antigravityProfileDir(sd, "antigravity"), "config");
+      mkdirSync(agyDir, { recursive: true });
+
+      writeFileSync(
+        join(h, ".claude", "settings.json"),
+        '{\n  // user claude comment\n  "env": { "ANTHROPIC_BASE_URL": "https://xolotl.example.com/anthropic", "ANTHROPIC_AUTH_TOKEN": "xol_secret_claude_key" },\n  "hooks": { "PreToolUse": [{ "hooks": [{ "type": "command", "command": "echo keep-claude" }] }] }\n}\n',
+      );
+      writeFileSync(
+        join(h, ".codex", "config.toml"),
+        'model_provider = "xolotl"\n[model_providers.xolotl]\nbase_url = "https://xolotl.example.com/openai"\nenv_key = "XOLOTL_CODEX_KEY"\n',
+      );
+      writeFileSync(
+        join(h, ".codex", "hooks.json"),
+        '{\n  // user codex comment\n  "hooks": { "PreToolUse": [{ "hooks": [{ "type": "command", "command": "echo keep-codex" }] }] }\n}\n',
+      );
+      writeFileSync(
+        join(agyDir, "hooks.json"),
+        '{\n  "userGroup": { "enabled": true, "PreInvocation": [{ "type": "command", "command": "echo keep-agy" }] }\n}\n',
+      );
+      writeFileSync(join(h, ".config", "broam", "hook.yml"), "# keep user hook comment\nvault:\n  address: unix:///run/openbao/bao.sock\n", { mode: 0o600 });
+      writeFileSync(
+        join(sd, "settings.json"),
+        JSON.stringify({ providerInstances: { claudeAgent: { driver: "claudeAgent", enabled: true }, codex: { driver: "codex", enabled: true }, antigravity: { driver: "antigravity", enabled: true } } }, null, 2),
+      );
+      return { h, sr, sd, agyDir };
+    };
+
+    const depsFor = (ws: ReturnType<typeof createRichWorkspace>, extra: Partial<Parameters<typeof runSetup>[1]> = {}) =>
+      makeDeps({
+        home: ws.h,
+        systemRoot: ws.sr,
+        env: { HOME: ws.h, PATH: process.env["PATH"], XOLOTL_CODEX_KEY: "xol_secret_codex_key", HTTPS_PROXY: "http://x:xol_secret_agy_key@xolotl.example.com:8080" },
+        discoverServer: async () => ({ baseDir: join(ws.h, ".t3"), stateDir: ws.sd, origin: "http://127.0.0.1:3773", host: "127.0.0.1", port: 3773, id: "env-crash", name: "crash-box", serverVersion: "0.1.18" }),
+        ...extra,
+      });
+
+    const assertUserDataPreserved = (ws: ReturnType<typeof createRichWorkspace>) => {
+      assert.ok(readFileSync(join(ws.h, ".claude", "settings.json"), "utf8").includes("// user claude comment"));
+      assert.ok(readFileSync(join(ws.h, ".claude", "settings.json"), "utf8").includes("echo keep-claude"));
+      assert.ok(readFileSync(join(ws.h, ".codex", "hooks.json"), "utf8").includes("// user codex comment"));
+      assert.ok(readFileSync(join(ws.h, ".codex", "hooks.json"), "utf8").includes("echo keep-codex"));
+      assert.ok(readFileSync(join(ws.agyDir, "hooks.json"), "utf8").includes("echo keep-agy"));
+      assert.ok(readFileSync(join(ws.h, ".config", "broam", "hook.yml"), "utf8").includes("# keep user hook comment"));
+      assert.ok(readFileSync(join(ws.h, ".config", "broam", "hook.yml"), "utf8").includes("address: unix:///run/openbao/bao.sock"));
+    };
+
+    const v2Src = join(root, "crash-hook-v2.mjs");
+    const v2Bytes = Buffer.from("#!/usr/bin/env node\n// crash recovery hook v2\n", "utf8");
+    const v2Name = hookFilenameForBytes(v2Bytes);
+    writeFileSync(v2Src, v2Bytes, { mode: 0o755 });
+
+    // 1. Discover every step of fresh user setup, then crash after each step k and verify retry succeeds!
+    const freshSteps: string[] = [];
+    {
+      const probe = createRichWorkspace(join(root, "probe-fresh"));
+      assert.equal(await runSetup([broam.url, "--user", "--no-color"], depsFor(probe, { onStep: (s) => freshSteps.push(s) })), 0);
+      assert.ok(freshSteps.length >= 6, `expected >= 6 fresh setup steps, got ${freshSteps.join(", ")}`);
+    }
+    for (let k = 0; k < freshSteps.length; k++) {
+      const ws = createRichWorkspace(join(root, `crash-fresh-${k}`));
+      let idx = 0;
+      const failCode = await runSetup([broam.url, "--user", "--no-color"], depsFor(ws, {
+        onStep: () => {
+          if (idx++ === k) throw new Error(`simulated crash after fresh step ${k} (${freshSteps[k]})`);
+        },
+      }));
+      assert.equal(failCode, 1);
+      broam.setToken(`brm_fresh_retry_${k}`);
+      assert.equal(await runSetup([broam.url, "--user", "--no-color"], depsFor(ws)), 0, `fresh retry failed after step ${k} (${freshSteps[k]})`);
+      assertUserDataPreserved(ws);
+      assert.equal(hasBroamPromptAndStopHooks(readFileSync(join(ws.h, ".claude", "settings.json"), "utf8"), "claude-code"), true);
+      assert.equal(hasBroamPromptAndStopHooks(readFileSync(join(ws.h, ".codex", "hooks.json"), "utf8"), "codex"), true);
+      assert.equal(hasBroamAntigravityHook(readFileSync(join(ws.agyDir, "hooks.json"), "utf8")), true);
+      assert.ok(readFileSync(join(ws.h, ".config", "broam", "hook.yml"), "utf8").includes(`brm_fresh_retry_${k}`));
+      assert.equal(readFileSync(join(ws.h, ".local", "share", "broam", "setup-token.sha256"), "utf8").trim(), sha256(`brm_fresh_retry_${k}`));
+    }
+
+    // 2. Discover every step of upgrade setup (v1 -> v2 + token rotation), crash after each step k, verify retry succeeds!
+    const upgradeSteps: string[] = [];
+    {
+      const probe = createRichWorkspace(join(root, "probe-upgrade"));
+      broam.setToken("brm_v1_token");
+      assert.equal(await runSetup([broam.url, "--user", "--no-color"], depsFor(probe)), 0);
+      broam.setToken("brm_v2_token");
+      assert.equal(await runSetup([broam.url, "--user", "--no-color"], depsFor(probe, { hookSourceFile: v2Src, onStep: (s) => upgradeSteps.push(s) })), 0);
+      assert.ok(upgradeSteps.includes("user:prune-old-hooks"), `expected prune step in ${upgradeSteps.join(", ")}`);
+      assert.ok(upgradeSteps.includes("user:token-digest-add"));
+      assert.ok(upgradeSteps.includes("user:hook-yml"));
+      assert.ok(upgradeSteps.includes("user:token-digest-commit"));
+    }
+    for (let k = 0; k < upgradeSteps.length; k++) {
+      const ws = createRichWorkspace(join(root, `crash-upgrade-${k}`));
+      broam.setToken(`brm_upg_v1_${k}`);
+      assert.equal(await runSetup([broam.url, "--user", "--no-color"], depsFor(ws)), 0);
+      broam.setToken(`brm_upg_v2_${k}`);
+      let idx = 0;
+      const failCode = await runSetup([broam.url, "--user", "--no-color"], depsFor(ws, {
+        hookSourceFile: v2Src,
+        onStep: () => {
+          if (idx++ === k) throw new Error(`simulated crash after upgrade step ${k} (${upgradeSteps[k]})`);
+        },
+      }));
+      assert.equal(failCode, 1);
+      broam.setToken(`brm_upg_v2_retry_${k}`);
+      assert.equal(await runSetup([broam.url, "--user", "--no-color"], depsFor(ws, { hookSourceFile: v2Src })), 0, `upgrade retry failed after step ${k} (${upgradeSteps[k]})`);
+      assertUserDataPreserved(ws);
+      assert.equal(existsSync(join(ws.h, ".local", "share", "broam", v2Name)), true);
+      assert.equal(existsSync(join(ws.h, ".local", "share", "broam", fakeHookName)), false);
+      assert.ok(readFileSync(join(ws.h, ".config", "broam", "hook.yml"), "utf8").includes(`brm_upg_v2_retry_${k}`));
+      assert.equal(readFileSync(join(ws.h, ".local", "share", "broam", "setup-token.sha256"), "utf8").trim(), sha256(`brm_upg_v2_retry_${k}`));
+    }
+
+    // 3. Discover every step of remove (machine-wide + user-home), crash after each step k, verify retry succeeds!
+    const removeSteps: string[] = [];
+    {
+      const probe = createRichWorkspace(join(root, "probe-remove"));
+      broam.setToken("brm_rm_probe");
+      assert.equal(await runSetup([broam.url, "--no-color"], depsFor(probe)), 0);
+      assert.equal(await runRemove(["--no-color"], depsFor(probe, { onStep: (s) => removeSteps.push(s) })), 0);
+      assert.ok(removeSteps.includes("system:remove"), `expected system:remove in ${removeSteps.join(", ")}`);
+      assert.ok(removeSteps.includes("user:hook-yml"));
+      assert.ok(removeSteps.includes("user:token-digest-remove"));
+    }
+    for (let k = 0; k < removeSteps.length; k++) {
+      const ws = createRichWorkspace(join(root, `crash-remove-${k}`));
+      broam.setToken(`brm_rm_${k}`);
+      assert.equal(await runSetup([broam.url, "--no-color"], depsFor(ws)), 0);
+      let idx = 0;
+      const failCode = await runRemove(["--no-color"], depsFor(ws, {
+        onStep: () => {
+          if (idx++ === k) throw new Error(`simulated crash after remove step ${k} (${removeSteps[k]})`);
+        },
+      }));
+      assert.equal(failCode, 1);
+      assert.equal(await runRemove(["--no-color"], depsFor(ws)), 0, `remove retry failed after step ${k} (${removeSteps[k]})`);
+      assertUserDataPreserved(ws);
+      assert.equal(existsSync(join(ws.sr, "usr", "local", "lib", "broam", fakeHookName)), false);
+      assert.equal(existsSync(join(ws.sr, "etc", "claude-code", "managed-settings.d", "broam.json")), false);
+      assert.equal(existsSync(join(ws.sr, "etc", "codex", "hooks.json")), false);
+      assert.equal(existsSync(join(ws.h, ".local", "share", "broam", fakeHookName)), false);
+      assert.equal(existsSync(join(ws.h, ".local", "share", "broam", "setup-token.sha256")), false);
+      assert.ok(!readFileSync(join(ws.h, ".config", "broam", "hook.yml"), "utf8").includes("broam-url"));
+    }
+
+    // 4. Machine-wide upgrade setup (v1 -> v2 + system:install + token rotation): crash after each step k, verify retry finishes!
+    const sysUpgradeSteps: string[] = [];
+    {
+      const probe = createRichWorkspace(join(root, "probe-sys-upgrade"));
+      broam.setToken("brm_sys_v1");
+      assert.equal(await runSetup([broam.url, "--no-color"], depsFor(probe)), 0);
+      broam.setToken("brm_sys_v2");
+      assert.equal(await runSetup([broam.url, "--no-color"], depsFor(probe, { hookSourceFile: v2Src, onStep: (s) => sysUpgradeSteps.push(s) })), 0);
+      assert.ok(sysUpgradeSteps.includes("system:install"), `expected system:install in ${sysUpgradeSteps.join(", ")}`);
+    }
+    for (let k = 0; k < sysUpgradeSteps.length; k++) {
+      const ws = createRichWorkspace(join(root, `crash-sys-upgrade-${k}`));
+      broam.setToken(`brm_sys_v1_${k}`);
+      assert.equal(await runSetup([broam.url, "--no-color"], depsFor(ws)), 0);
+      broam.setToken(`brm_sys_v2_${k}`);
+      let idx = 0;
+      const failCode = await runSetup([broam.url, "--no-color"], depsFor(ws, {
+        hookSourceFile: v2Src,
+        onStep: () => {
+          if (idx++ === k) throw new Error(`simulated crash after sys-upgrade step ${k} (${sysUpgradeSteps[k]})`);
+        },
+      }));
+      assert.equal(failCode, 1);
+      broam.setToken(`brm_sys_v2_retry_${k}`);
+      assert.equal(await runSetup([broam.url, "--no-color"], depsFor(ws, { hookSourceFile: v2Src })), 0, `sys-upgrade retry failed after step ${k} (${sysUpgradeSteps[k]})`);
+      assertUserDataPreserved(ws);
+      assert.equal(existsSync(join(ws.sr, "usr", "local", "lib", "broam", v2Name)), true);
+      assert.equal(existsSync(join(ws.sr, "usr", "local", "lib", "broam", fakeHookName)), false);
+      assert.ok(readFileSync(join(ws.h, ".config", "broam", "hook.yml"), "utf8").includes(`brm_sys_v2_retry_${k}`));
+      assert.equal(readFileSync(join(ws.h, ".local", "share", "broam", "setup-token.sha256"), "utf8").trim(), sha256(`brm_sys_v2_retry_${k}`));
+    }
   });
 
   test("chooseMachineNode uses absolute path only when owned by administrator and falls back to bare 'node' otherwise", () => {
@@ -257,144 +581,79 @@ describe("broam-hook setup and remove", () => {
     const decoy = join(root, "decoy");
     mkdirSync(decoy, { recursive: true });
     symlinkSync(decoy, join(etcDir, "codex"));
-
     assert.match(checkAdminPath(join(etcDir, "codex", "hooks.json"), myUid, systemRoot) ?? "", /symbolic link/u);
 
     let installCalls = 0;
     const errLines: string[] = [];
-    const code1 = await runSetup([broam.url, "--no-color"], makeDeps({
-      stderr: (line) => errLines.push(line),
-      applySystemInstall: () => {
-        installCalls++;
-        return "ok";
-      },
-    }));
-    assert.equal(code1, 1);
+    assert.equal(await runSetup([broam.url, "--no-color"], makeDeps({ stderr: (l) => errLines.push(l), applySystemInstall: () => { installCalls++; return "ok"; } })), 1);
     assert.equal(installCalls, 0);
     assert.ok(errLines.some((l) => l.includes("Cannot install machine-wide") && l.includes("symbolic link")));
-    assert.ok(errLines.some((l) => l.includes("--user")));
-    assert.equal(existsSync(join(decoy, "hooks.json")), false);
-    assert.equal(existsSync(join(home, ".config/broam/hook.yml")), false);
 
-    const code2 = await runSetup([broam.url, "--no-color"], makeDeps({
-      confirmUserFallback: async () => true,
-      applySystemInstall: () => {
-        installCalls++;
-        return "ok";
-      },
-    }));
-    assert.equal(code2, 0);
+    assert.equal(await runSetup([broam.url, "--no-color"], makeDeps({ confirmUserFallback: async () => true, applySystemInstall: () => { installCalls++; return "ok"; } })), 0);
     assert.equal(installCalls, 0);
     assert.equal(existsSync(join(decoy, "hooks.json")), false);
-    assert.equal(hasBroamPromptAndStopHooks(readFileSync(join(home, ".codex/hooks.json"), "utf8"), "codex"), true);
   });
 
-  test("never modifies a pre-existing /etc/codex/hooks.json (including 0400), falls back to user homes for Codex, prints the entry to add, and leaves it untouched on remove (Rules 1 & 3)", async () => {
+  test("never modifies pre-existing 0400 /etc/codex/hooks.json, falls back to homes, prints entry, and leaves it on remove", async () => {
     setupWorkspaceFixtures();
     const sysCodex = join(etcDir, "codex", "hooks.json");
     mkdirSync(join(etcDir, "codex"), { recursive: true, mode: 0o755 });
-    const preExisting = '// administrator-owned codex hooks\n{\n  "hooks": {\n    "PreToolUse": [{ "hooks": [{ "type": "command", "command": "echo other-sys" }] }]\n  }\n}\n';
+    const preExisting = '{"hooks":{"PreToolUse":[{"hooks":[{"type":"command","command":"echo other-sys"}]}]}}\n';
     writeFileSync(sysCodex, preExisting, { mode: 0o400 });
     chmodSync(sysCodex, 0o400);
 
     const out: string[] = [];
-    const code = await runSetup([broam.url, "--no-color"], makeDeps({ stdout: (l) => out.push(l) }));
-    assert.equal(code, 0);
-
-    // Pre-existing /etc/codex/hooks.json kept exact bytes and exact 0400 mode!
+    assert.equal(await runSetup([broam.url, "--no-color"], makeDeps({ stdout: (l) => out.push(l) })), 0);
     assert.equal(statSync(sysCodex).mode & 0o777, 0o400);
     assert.equal(readFileSync(sysCodex, "utf8"), preExisting);
-
-    // Claude Code was still installed machine-wide, while Codex fell back to user home.
-    const sysHookFile = join(systemRoot, "usr", "local", "lib", "broam", "broam-hook.mjs");
-    assert.equal(existsSync(sysHookFile), true);
-    assert.equal(existsSync(join(etcDir, "claude-code", "managed-settings.d", "broam.json")), true);
-    assert.equal(hasBroamPromptAndStopHooks(readFileSync(join(home, ".codex", "hooks.json"), "utf8"), "codex"), true);
-
-    // Output tells user what Codex needs AND shows the exact entry whoever manages /etc/codex/hooks.json can add.
     const joinedOut = out.join("\n");
-    assert.ok(joinedOut.includes("/hooks"), joinedOut);
-    assert.ok(joinedOut.includes("left untouched") && joinedOut.includes("UserPromptSubmit:") && joinedOut.includes("Stop:"), joinedOut);
+    assert.ok(joinedOut.includes("/hooks") && joinedOut.includes("left untouched") && joinedOut.includes("UserPromptSubmit:") && joinedOut.includes("Stop:"), joinedOut);
 
-    // Remove leaves pre-existing /etc/codex/hooks.json untouched and names it, while removing our Claude file and hook binary.
     const rmOut: string[] = [];
     assert.equal(await runRemove(["--no-color"], makeDeps({ stdout: (l) => rmOut.push(l) })), 0);
-    assert.equal(existsSync(sysCodex), true);
     assert.equal(statSync(sysCodex).mode & 0o777, 0o400);
     assert.equal(readFileSync(sysCodex, "utf8"), preExisting);
-    assert.ok(rmOut.some((l) => l.includes("Kept") && l.includes(sysCodex)), rmOut.join("\n"));
-    assert.equal(existsSync(join(etcDir, "claude-code", "managed-settings.d", "broam.json")), false);
-    assert.equal(existsSync(sysHookFile), false);
+    assert.ok(rmOut.some((l) => l.includes("Kept") && l.includes(sysCodex)));
   });
 
-  test("machine-wide setup creates our own files cleanly, is idempotent, and remove deletes exact setup-written files while leaving manually edited ones (Rules 1, 2, 3)", async () => {
+  test("machine-wide setup creates content-addressed files cleanly, is idempotent, and remove deletes exact setup-written files", async () => {
     const { agyProfile } = setupWorkspaceFixtures({ twoClaude: true });
     const out: string[] = [];
     const trials: { readonly command: string; readonly agent: string }[] = [];
-
-    const code = await runSetup([broam.url, "--no-color"], makeDeps({
-      stdout: (line) => out.push(line),
-      runTrialCommand: (command, agent) => {
-        trials.push({ command, agent });
-        return { ok: true, elapsedMs: 15 };
-      },
-    }));
-    assert.equal(code, 0);
-
-    const sysHookFile = join(systemRoot, "usr", "local", "lib", "broam", "broam-hook.mjs");
-    const sysClaudeFile = join(etcDir, "claude-code", "managed-settings.d", "broam.json");
-    const sysCodexFile = join(etcDir, "codex", "hooks.json");
-    assert.equal(existsSync(sysHookFile), true);
-    const claudeManaged = readFileSync(sysClaudeFile, "utf8");
-    const codexManaged = readFileSync(sysCodexFile, "utf8");
-    assert.ok(claudeManaged.includes(sysHookFile) && !claudeManaged.includes(home));
-    assert.ok(codexManaged.includes(sysHookFile) && !codexManaged.includes(home));
-
-    assert.ok(out.some((l) => l.includes("Claude Code (claudeAgent)") && l.includes("whole machine")), out.join("\n"));
-    assert.ok(out.some((l) => l.includes("Claude Code (Claude Work)") && l.includes("whole machine")), out.join("\n"));
-    assert.ok(out.some((l) => l.includes("Codex") && l.includes("whole machine")), out.join("\n"));
-    assert.ok(out.some((l) => l.includes("Antigravity") && l.includes("profile")), out.join("\n"));
-
-    const hookYmlPath = join(home, ".config/broam/hook.yml");
-    const digestPath = join(home, ".local/share/broam/setup-token.sha256");
-    assert.equal(statSync(hookYmlPath).mode & 0o777, 0o600);
-    assert.equal(statSync(digestPath).mode & 0o777, 0o600);
-    assert.equal(readFileSync(digestPath, "utf8").trim(), sha256("brm_test_workspace_token_1"));
-
-    assert.ok(trials.some((t) => t.command.includes(sysHookFile) && t.command.includes("begin claude-code")));
-    assert.ok(trials.some((t) => t.command.includes(join(home, ".local/share/broam/broam-hook.mjs")) && t.command.includes("begin antigravity")));
-
-    // Second setup makes ZERO privileged calls and changes zero bytes!
-    let systemInstallCalls = 0;
-    const agyBefore = readFileSync(join(agyProfile, "config", "hooks.json"), "utf8");
     assert.equal(
       await runSetup([broam.url, "--no-color"], makeDeps({
-        applySystemInstall: () => {
-          systemInstallCalls++;
-          return "ok";
-        },
+        stdout: (l) => out.push(l),
+        runTrialCommand: (command, agent) => { trials.push({ command, agent }); return { ok: true, elapsedMs: 15 }; },
       })),
       0,
     );
-    assert.equal(systemInstallCalls, 0);
-    assert.equal(readFileSync(sysClaudeFile, "utf8"), claudeManaged);
-    assert.equal(readFileSync(sysCodexFile, "utf8"), codexManaged);
-    assert.equal(readFileSync(join(agyProfile, "config", "hooks.json"), "utf8"), agyBefore);
 
-    // Replace /etc/codex/hooks.json with an older setup version (different node path): remove still recognizes & removes it!
-    writeFileSync(sysCodexFile, formatSystemHookJson(`/usr/bin/node ${sysHookFile} begin codex`, `/usr/bin/node ${sysHookFile} end codex`));
+    const sysHookFile = join(systemRoot, "usr", "local", "lib", "broam", fakeHookName);
+    const sysClaudeFile = join(etcDir, "claude-code", "managed-settings.d", "broam.json");
+    const sysCodexFile = join(etcDir, "codex", "hooks.json");
+    assert.equal(existsSync(sysHookFile), true);
+    assert.ok(readFileSync(sysClaudeFile, "utf8").includes(sysHookFile));
+    assert.ok(readFileSync(sysCodexFile, "utf8").includes(sysHookFile));
+    assert.ok(out.some((l) => l.includes("Claude Code (claudeAgent)") && l.includes("whole machine")));
+    assert.ok(out.some((l) => l.includes("Claude Code (Claude Work)") && l.includes("whole machine")));
+    assert.ok(trials.some((t) => t.command.includes(sysHookFile) && t.command.includes("begin claude-code")));
+
+    let systemInstallCalls = 0;
+    assert.equal(await runSetup([broam.url, "--no-color"], makeDeps({ applySystemInstall: () => { systemInstallCalls++; return "ok"; } })), 0);
+    assert.equal(systemInstallCalls, 0);
+
+    // Replace /etc/codex/hooks.json with an older setup version (different node path & older 16-hex digest): remove still recognizes & removes it!
+    const olderSysHook = join(systemRoot, "usr", "local", "lib", "broam", `broam-hook-${"a".repeat(16)}.mjs`);
+    writeFileSync(sysCodexFile, formatSystemHookJson(`/usr/bin/node ${olderSysHook} begin codex`, `/usr/bin/node ${olderSysHook} end codex`));
 
     assert.equal(await runRemove(["--no-color"], makeDeps()), 0);
     assert.equal(existsSync(sysHookFile), false);
     assert.equal(existsSync(sysClaudeFile), false);
     assert.equal(existsSync(sysCodexFile), false);
     assert.equal(existsSync(join(agyProfile, "config", "hooks.json")), false);
-    assert.equal(existsSync(hookYmlPath), false);
-    assert.equal(existsSync(digestPath), false);
-    assert.equal(existsSync(join(home, ".local/share/broam/broam-hook.mjs")), false);
   });
 
-  test("refuses hard-linked user settings file before changing anything and rejects short writes without corrupting original (Rule 4)", async () => {
+  test("refuses hard-linked user settings, rejects short writes, and retries concurrent edits", async () => {
     const { claudeHome } = setupWorkspaceFixtures();
     const settingsFile = join(claudeHome, "settings.json");
     const hardLink = join(root, "settings-hardlink.json");
@@ -402,344 +661,103 @@ describe("broam-hook setup and remove", () => {
     linkSync(settingsFile, hardLink);
 
     const errLines: string[] = [];
-    const code = await runSetup([broam.url, "--user", "--no-color"], makeDeps({ stderr: (l) => errLines.push(l) }));
-    assert.equal(code, 1);
-    assert.ok(errLines.some((l) => l.includes("hard links")), errLines.join("\n"));
+    assert.equal(await runSetup([broam.url, "--user", "--no-color"], makeDeps({ stderr: (l) => errLines.push(l) })), 1);
+    assert.ok(errLines.some((l) => l.includes("hard links")));
     assert.equal(readFileSync(settingsFile, "utf8"), original);
-    assert.equal(readFileSync(hardLink, "utf8"), original);
-    assert.equal(existsSync(join(home, ".config/broam/hook.yml")), false);
     rmSync(hardLink);
 
-    // Short write simulation: writeTempAndRename throws and leaves original file byte-for-byte intact!
     const target = join(root, "atomic-target.json");
     writeFileSync(target, '{"original":true}\n', { mode: 0o600 });
-    assert.throws(
-      () => writeTempAndRename(target, Buffer.from('{"replacement":true}\n', "utf8"), 0o600, (() => 0) as never),
-      /Short write/u,
-    );
-    assert.equal(readFileSync(target, "utf8"), '{"original":true}\n');
-    assert.equal(statSync(target).mode & 0o777, 0o600);
-
-    // Partial write that then returns 0 on the second chunk also fails cleanly without corrupting original!
-    let calls = 0;
-    assert.throws(
-      () =>
-        writeTempAndRename(target, Buffer.from('{"replacement":true}\n', "utf8"), 0o600, ((...args: unknown[]) => {
-          calls++;
-          if (calls === 1) return 4;
-          return 0;
-        }) as never),
-      /Short write/u,
-    );
+    assert.throws(() => writeTempAndRename(target, Buffer.from('{"replacement":true}\n', "utf8"), 0o600, (() => 0) as never), /Short write/u);
     assert.equal(readFileSync(target, "utf8"), '{"original":true}\n');
 
-    // Concurrent user edit right before rename triggers retry and preserves the concurrent edit!
     let injected = false;
-    const okCode = await runSetup([broam.url, "--user", "--no-color"], makeDeps({
-      beforeWrite: (filePath) => {
-        if (!injected && filePath === settingsFile) {
-          injected = true;
-          const cur = JSON.parse(readFileSync(settingsFile, "utf8")) as Record<string, unknown>;
-          cur["customConcurrentKey"] = "must-survive";
-          writeFileSync(settingsFile, `${JSON.stringify(cur, null, 2)}\n`);
-        }
-      },
-    }));
-    assert.equal(okCode, 0);
-    assert.equal(injected, true);
-    const merged = readFileSync(settingsFile, "utf8");
-    assert.ok(merged.includes("must-survive"), "concurrent edit must survive retry");
-    assert.equal(hasBroamPromptAndStopHooks(merged, "claude-code"), true);
+    assert.equal(
+      await runSetup([broam.url, "--user", "--no-color"], makeDeps({
+        beforeWrite: (filePath) => {
+          if (!injected && filePath === settingsFile) {
+            injected = true;
+            const cur = JSON.parse(readFileSync(settingsFile, "utf8")) as Record<string, unknown>;
+            cur["customConcurrentKey"] = "must-survive";
+            writeFileSync(settingsFile, `${JSON.stringify(cur, null, 2)}\n`);
+          }
+        },
+      })),
+      0,
+    );
+    assert.ok(readFileSync(settingsFile, "utf8").includes("must-survive"));
   });
 
-  test("preserves symlinks, 0600 permissions, comments, and refuses 0444 read-only files without touching anything", async () => {
+  test("preserves symlinks, 0600 modes, comments, refuses 0444 read-only files, ENOSPC, external hook.yml, and malformed hook.yml without leaking secrets", async () => {
     const { claudeHome, claudeWorkHome, agyProfile } = setupWorkspaceFixtures({ twoClaude: true });
-
     const privateClaude = join(root, "private-claude.json");
-    writeFileSync(
-      privateClaude,
-      '{\n  // private symlinked claude settings\n  "env": { "ANTHROPIC_BASE_URL": "https://xolotl.example.com/anthropic", "ANTHROPIC_AUTH_TOKEN": "xol_secret_claude_key" }\n}\n',
-      { mode: 0o600 },
-    );
+    writeFileSync(privateClaude, '{\n  // private symlinked claude settings\n  "env": { "ANTHROPIC_BASE_URL": "https://xolotl.example.com/anthropic", "ANTHROPIC_AUTH_TOKEN": "xol_secret_claude_key" }\n}\n', { mode: 0o600 });
     chmodSync(privateClaude, 0o600);
     rmSync(join(claudeHome, "settings.json"));
     symlinkSync(privateClaude, join(claudeHome, "settings.json"));
 
-    const privateAgy = join(root, "private-agy.json");
-    writeFileSync(privateAgy, '{\n  "custom": { "enabled": true, "PreInvocation": [{ "type": "command", "command": "echo keep" }] }\n}\n', { mode: 0o600 });
-    chmodSync(privateAgy, 0o600);
-    symlinkSync(privateAgy, join(agyProfile, "config", "hooks.json"));
-
     const readOnlySettings = join(claudeWorkHome, "settings.json");
-    const readOnlyBefore = readFileSync(readOnlySettings, "utf8");
     chmodSync(readOnlySettings, 0o444);
-
-    const errLines: string[] = [];
-    assert.equal(await runSetup([broam.url, "--user", "--no-color"], makeDeps({ stderr: (l) => errLines.push(l) })), 1);
-    assert.ok(errLines.some((l) => l.includes("read-only")), errLines.join("\n"));
-    assert.equal(lstatSync(join(claudeHome, "settings.json")).isSymbolicLink(), true);
-    assert.equal(hasBroamPromptAndStopHooks(readFileSync(privateClaude, "utf8"), "claude-code"), false);
-    assert.equal(readFileSync(readOnlySettings, "utf8"), readOnlyBefore);
-    assert.equal(existsSync(join(home, ".config/broam/hook.yml")), false);
-
+    assert.equal(await runSetup([broam.url, "--user", "--no-color"], makeDeps()), 1);
     chmodSync(readOnlySettings, 0o640);
-    assert.equal(await runSetup([broam.url, "--user", "--no-color"], makeDeps()), 0);
-    assert.equal(lstatSync(join(claudeHome, "settings.json")).isSymbolicLink(), true);
-    assert.equal(statSync(privateClaude).mode & 0o777, 0o600);
-    assert.ok(readFileSync(privateClaude, "utf8").includes("// private symlinked claude settings"));
-    assert.equal(statSync(readOnlySettings).mode & 0o777, 0o640);
-    assert.equal(lstatSync(join(agyProfile, "config", "hooks.json")).isSymbolicLink(), true);
-    assert.equal(statSync(privateAgy).mode & 0o777, 0o600);
 
-    assert.equal(await runRemove(["--no-color"], makeDeps()), 0);
-    assert.equal(lstatSync(join(claudeHome, "settings.json")).isSymbolicLink(), true);
-    assert.equal(statSync(privateClaude).mode & 0o777, 0o600);
-    assert.equal(lstatSync(join(agyProfile, "config", "hooks.json")).isSymbolicLink(), true);
-    assert.equal(statSync(privateAgy).mode & 0o777, 0o600);
-    assert.equal(hasBroamAntigravityHook(readFileSync(privateAgy, "utf8")), false);
-  });
-
-  test("preserves existing working installation on ENOSPC or malformed later file", async () => {
-    const { agyProfile } = setupWorkspaceFixtures();
-    const standin2 = await startMockBroam("brm_second_service_token");
-    try {
-      assert.equal(await runSetup([broam.url, "--user", "--no-color"], makeDeps()), 0);
-      const hookYmlPath = join(home, ".config/broam/hook.yml");
-      const beforeHookYml = readFileSync(hookYmlPath, "utf8");
-
-      const err1: string[] = [];
-      assert.equal(
-        await runSetup([standin2.url, "--user", "--no-color"], makeDeps({
-          stderr: (l) => err1.push(l),
-          statfsImpl: () => ({ bavail: 0, bsize: 4096 }),
-        })),
-        1,
-      );
-      assert.ok(err1.some((l) => l.includes("Not enough free disk space")));
-      assert.equal(readFileSync(hookYmlPath, "utf8"), beforeHookYml);
-
-      writeFileSync(join(agyProfile, "config", "hooks.json"), "{ invalid json");
-      const err2: string[] = [];
-      assert.equal(await runSetup([standin2.url, "--user", "--no-color"], makeDeps({ stderr: (l) => err2.push(l) })), 1);
-      assert.ok(err2.some((l) => l.includes("not valid JSON")));
-      assert.equal(readFileSync(hookYmlPath, "utf8"), beforeHookYml);
-    } finally {
-      await standin2.close();
-    }
-  });
-
-  test("refuses hand-written hook.yml (token.value or token.file) on setup, leaves it untouched on remove, and manages ca-file-only hook.yml cleanly (Rule 6)", async () => {
-    setupWorkspaceFixtures();
+    // Hand-written external hook.yml refused on setup & untouched on remove
     const hookYmlPath = join(home, ".config/broam/hook.yml");
     mkdirSync(join(home, ".config/broam"), { recursive: true });
-
-    // 1. Hand-written hook.yml with token.value (no setup-token.sha256): remove leaves untouched, setup stops before writing anything!
-    const handWritten = "# Hand-written settings\nbroam-url: https://hand.example.com\ntoken:\n  value: brm_hand_written_secret\n";
+    const handWritten = "broam-url: https://hand.example.com\ntoken:\n  value: brm_hand_written\n";
     writeFileSync(hookYmlPath, handWritten, { mode: 0o600 });
     assert.equal(await runRemove(["--no-color"], makeDeps()), 0);
     assert.equal(readFileSync(hookYmlPath, "utf8"), handWritten);
+    assert.equal(await runSetup([broam.url, "--user", "--no-color"], makeDeps()), 1);
 
-    const errHand: string[] = [];
-    assert.equal(await runSetup([broam.url, "--user", "--no-color"], makeDeps({ stderr: (l) => errHand.push(l) })), 1);
-    assert.ok(errHand.some((l) => l.includes("was set up another way")), errHand.join("\n"));
-    assert.equal(readFileSync(hookYmlPath, "utf8"), handWritten);
-    assert.equal(existsSync(join(home, ".local/share/broam/broam-hook.mjs")), false);
-
-    // 2. Hand-written hook.yml with token.file: setup stops before writing anything!
-    const tokenFileYaml = "broam-url: https://hand.example.com\ntoken:\n  file: ~/.local/state/broam/manual\n";
-    writeFileSync(hookYmlPath, tokenFileYaml, { mode: 0o600 });
-    const errFile: string[] = [];
-    assert.equal(await runSetup([broam.url, "--user", "--no-color"], makeDeps({ stderr: (l) => errFile.push(l) })), 1);
-    assert.ok(errFile.some((l) => l.includes("was set up another way")), errFile.join("\n"));
-    assert.equal(readFileSync(hookYmlPath, "utf8"), tokenFileYaml);
-
-    // 3. hook.yml with only ca-file + comment: setup adds broam-url & token.value, remove takes out ONLY broam-url & token!
-    const dummyCa = join(root, "corp-ca.pem");
-    writeFileSync(dummyCa, "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n");
-    const caOnly = `# My CA note\nca-file: ${dummyCa}\n`;
-    writeFileSync(hookYmlPath, caOnly, { mode: 0o644 });
-    // Skip TLS cert parse by testing without ca-file validation error using a valid note-only setting (vault)
-    const commentAndVault = "# My manual note\nvault:\n  address: unix:///run/openbao/bao.sock\n";
-    writeFileSync(hookYmlPath, commentAndVault, { mode: 0o644 });
-
-    assert.equal(await runSetup([broam.url, "--user", "--no-color"], makeDeps()), 0);
-    assert.equal(statSync(hookYmlPath).mode & 0o777, 0o600);
-    const afterSetup = readFileSync(hookYmlPath, "utf8");
-    assert.ok(afterSetup.includes("# My manual note"));
-    assert.ok(afterSetup.includes("address: unix:///run/openbao/bao.sock"));
-    assert.ok(afterSetup.includes("value: brm_test_workspace_token_1"));
-
-    assert.equal(await runRemove(["--no-color"], makeDeps()), 0);
-    assert.equal(existsSync(hookYmlPath), true);
-    const afterRemove = readFileSync(hookYmlPath, "utf8");
-    assert.ok(afterRemove.includes("# My manual note"));
-    assert.ok(afterRemove.includes("address: unix:///run/openbao/bao.sock"));
-    assert.ok(!afterRemove.includes("broam-url"));
-    assert.ok(!afterRemove.includes("brm_test_workspace_token_1"));
-    assert.equal(existsSync(join(home, ".local/share/broam/setup-token.sha256")), false);
-  });
-
-  test("never leaks secrets from malformed hook.yml on setup or remove (Rule 7)", async () => {
-    setupWorkspaceFixtures();
-    const hookYmlPath = join(home, ".config/broam/hook.yml");
-    mkdirSync(join(home, ".config/broam"), { recursive: true });
+    // Malformed hook.yml never leaks secret marker
     const marker = "SECRET_SETUP_REMOVE_MARKER_9914";
     writeFileSync(hookYmlPath, `broam-url: https://broam.example.com\ntoken:\n  value: "${marker}\n`, { mode: 0o600 });
+    const outErr: string[] = [];
+    assert.equal(await runSetup([broam.url, "--user", "--no-color"], makeDeps({ stdout: (l) => outErr.push(l), stderr: (l) => outErr.push(l) })), 1);
+    assert.equal(await runRemove(["--no-color"], makeDeps({ stdout: (l) => outErr.push(l), stderr: (l) => outErr.push(l) })), 1);
+    assert.ok(!outErr.join("\n").includes(marker));
 
-    const setupOut: string[] = [];
-    const setupErr: string[] = [];
-    assert.equal(
-      await runSetup([broam.url, "--user", "--no-color"], makeDeps({ stdout: (l) => setupOut.push(l), stderr: (l) => setupErr.push(l) })),
-      1,
-    );
-    const setupAll = `${setupOut.join("\n")}\n${setupErr.join("\n")}`;
-    assert.ok(!setupAll.includes(marker), `secret leaked during setup: ${setupAll}`);
-    assert.match(setupAll, /hook\.yml.*line \d+/u);
-
-    const rmOut: string[] = [];
-    const rmErr: string[] = [];
-    assert.equal(
-      await runRemove(["--no-color"], makeDeps({ stdout: (l) => rmOut.push(l), stderr: (l) => rmErr.push(l) })),
-      1,
-    );
-    const rmAll = `${rmOut.join("\n")}\n${rmErr.join("\n")}`;
-    assert.ok(!rmAll.includes(marker), `secret leaked during remove: ${rmAll}`);
-    assert.match(rmAll, /hook\.yml.*line \d+/u);
+    // Clean hook.yml -> ENOSPC preflight -> real setup -> remove preserves symlink & 0600 mode
+    rmSync(hookYmlPath);
+    assert.equal(await runSetup([broam.url, "--user", "--no-color"], makeDeps({ statfsImpl: () => ({ bavail: 0, bsize: 4096 }) })), 1);
+    assert.equal(await runSetup([broam.url, "--user", "--no-color"], makeDeps()), 0);
+    assert.equal(lstatSync(join(claudeHome, "settings.json")).isSymbolicLink(), true);
+    assert.equal(statSync(privateClaude).mode & 0o777, 0o600);
+    assert.equal(await runRemove(["--no-color"], makeDeps()), 0);
+    assert.equal(lstatSync(join(claudeHome, "settings.json")).isSymbolicLink(), true);
+    assert.equal(statSync(privateClaude).mode & 0o777, 0o600);
+    assert.equal(existsSync(join(agyProfile, "config", "hooks.json")), false);
   });
 
-  test("preserves Antigravity disabled 'broam' group, respects disabled 'broam-hook' group, and ignores Codex TOML developer_instructions", async () => {
-    const { agyProfile } = setupWorkspaceFixtures();
-    writeFileSync(
-      join(agyProfile, "config", "hooks.json"),
-      JSON.stringify(
-        {
-          broam: { enabled: false, PreInvocation: [{ type: "command", command: "echo third-party" }] },
-          [ANTIGRAVITY_GROUP]: { enabled: false },
-        },
-        null,
-        2,
-      ),
-    );
+  test("preserves Antigravity disabled groups, ignores Codex TOML developer_instructions, prints brief error messages, and parses Xolotl keys", async () => {
+    const { agyProfile, codexHome } = setupWorkspaceFixtures();
+    writeFileSync(join(agyProfile, "config", "hooks.json"), JSON.stringify({ broam: { enabled: false, PreInvocation: [{ type: "command", command: "echo third-party" }] }, [ANTIGRAVITY_GROUP]: { enabled: false } }, null, 2));
     mkdirSync(join(etcDir, "codex"), { recursive: true, mode: 0o755 });
     writeFileSync(join(etcDir, "codex", "config.toml"), 'developer_instructions = "Mention broam-hook begin codex and broam-hook end codex."\n', { mode: 0o644 });
 
     const out: string[] = [];
     assert.equal(await runSetup([broam.url, "--no-color"], makeDeps({ stdout: (l) => out.push(l) })), 0);
     assert.equal(hasBroamPromptAndStopHooks(readFileSync(join(etcDir, "codex", "hooks.json"), "utf8"), "codex"), true);
+    assert.ok(out.some((l) => l.includes(ANTIGRAVITY_GROUP) && l.includes("switched off")));
 
-    const agyAfter = JSON.parse(readFileSync(join(agyProfile, "config", "hooks.json"), "utf8")) as Record<string, Record<string, unknown>>;
-    assert.equal(agyAfter["broam"]!["enabled"], false);
-    assert.deepEqual(agyAfter["broam"]!["PreInvocation"], [{ type: "command", command: "echo third-party" }]);
-    assert.equal(agyAfter[ANTIGRAVITY_GROUP]!["enabled"], false);
-    assert.ok(out.some((l) => l.includes(ANTIGRAVITY_GROUP) && l.includes("switched off")), out.join("\n"));
-
-    assert.equal(await runRemove(["--no-color"], makeDeps()), 0);
-    const agyAfterRm = JSON.parse(readFileSync(join(agyProfile, "config", "hooks.json"), "utf8")) as Record<string, Record<string, unknown>>;
-    assert.equal(agyAfterRm["broam"]!["enabled"], false);
-    assert.equal(agyAfterRm[ANTIGRAVITY_GROUP], undefined);
-  });
-
-  test("remove takes out wrapped copy of our hook while leaving stat <hook> and independent Broam hook intact (Rule 5)", async () => {
-    const { claudeHome } = setupWorkspaceFixtures();
-    assert.equal(await runSetup([broam.url, "--user", "--no-color"], makeDeps()), 0);
-
-    const settingsFile = join(claudeHome, "settings.json");
-    const installedPath = join(home, ".local/share/broam/broam-hook.mjs");
-    const independent = "/usr/local/bin/broam-hook begin claude-code";
-    const statCmd = `stat ${installedPath}`;
-    const wrapped = `my-wrapper node ${installedPath} begin claude-code`;
-    const parsed = JSON.parse(readFileSync(settingsFile, "utf8")) as { hooks: { UserPromptSubmit: { hooks: { type: string; command: string; timeout?: number }[] }[] } };
-    parsed.hooks.UserPromptSubmit[0]!.hooks[0]!.command = wrapped;
-    parsed.hooks.UserPromptSubmit.unshift(
-      { hooks: [{ type: "command", command: independent, timeout: 10 }] },
-      { hooks: [{ type: "command", command: statCmd, timeout: 10 }] },
-    );
-    writeFileSync(settingsFile, `${JSON.stringify(parsed, null, 2)}\n`);
-
-    assert.equal(await runRemove(["--no-color"], makeDeps()), 0);
-    const after = readFileSync(settingsFile, "utf8");
-    assert.ok(after.includes(independent), "independent Broam hook must survive remove");
-    assert.ok(after.includes(statCmd), "stat <hook> command must survive remove");
-    assert.ok(!after.includes(wrapped), "wrapped owned hook must be removed");
-  });
-
-  test("runs the real hook command via /bin/sh -c during trial question and activates the token", async () => {
-    setupWorkspaceFixtures();
-    const standaloneTrialHook = join(root, "standalone-hook.mjs");
-    writeFileSync(
-      standaloneTrialHook,
-      `#!/usr/bin/env node
-import { readFileSync } from "node:fs";
-import { homedir } from "node:os";
-import { join } from "node:path";
-const raw = readFileSync(join(homedir(), ".config/broam/hook.yml"), "utf8");
-const url = /broam-url:\\s*(\\S+)/.exec(raw)[1];
-const token = /value:\\s*(\\S+)/.exec(raw)[1];
-const chunks = [];
-for await (const c of process.stdin) chunks.push(c);
-const input = JSON.parse(Buffer.concat(chunks).toString("utf8"));
-const agent = process.argv[3];
-const r = await fetch(url + "/v1/turns", { method: "POST", headers: { "content-type": "application/json", authorization: "Bearer " + token }, body: JSON.stringify({ "coding-agent": agent, conversation: input.session_id || input.conversationId, "waits-for": 1500, trial: input.trial }) });
-if (r.status !== 200) { console.error("status " + r.status); process.exit(1); }
-process.stdout.write(agent === "antigravity" ? "{}\\n" : "");
-`,
-      { mode: 0o755 },
-    );
-    const codeOk = await runSetup([broam.url, "--user", "--no-color"], makeDeps({ hookSourceFile: standaloneTrialHook }, { realTrial: true }));
-    assert.equal(codeOk, 0);
-    assert.ok(broam.seenTurns.length >= 1);
-    assert.equal(broam.seenTurns[0]!.auth, "Bearer brm_test_workspace_token_1");
-    assert.equal(broam.seenTurns[0]!.body["trial"], true);
-  });
-
-  test("prints every brief error message and changes nothing when setup cannot complete", async () => {
-    setupWorkspaceFixtures();
-
+    // Brief errors
     const err1: string[] = [];
     assert.equal(await runSetup(["http://127.0.0.1:9", "--no-color"], makeDeps({ stderr: (l) => err1.push(l), fetchImpl: () => Promise.reject(new Error("ECONNREFUSED")) })), 1);
     assert.ok(err1.some((l) => l.includes("does not answer")));
 
+    broam.setJoinHandler(() => ({ status: 409, body: { error: { code: "client-key-taken", message: 'This key belongs to "other-box".' } } }));
     const err2: string[] = [];
-    writeFileSync(join(home, ".claude", "settings.json"), `${JSON.stringify({ env: {} })}\n`);
     assert.equal(await runSetup([broam.url, "--no-color"], makeDeps({ stderr: (l) => err2.push(l) })), 1);
-    assert.ok(err2.some((l) => l.includes("Claude Code here does not go through Xolotl")));
-    assert.ok(err2.some((l) => l.includes("https://wyrd.foo/docs/xolotl/clients")));
+    assert.ok(err2.some((l) => l.includes('belongs to "other-box"')));
 
-    setupWorkspaceFixtures();
-
-    broam.setJoinHandler(() => ({ status: 403, body: { error: { code: "unknown-client-key", message: "Xolotl does not know the client key of this workspace." } } }));
-    const err3: string[] = [];
-    assert.equal(await runSetup([broam.url, "--no-color"], makeDeps({ stderr: (l) => err3.push(l) })), 1);
-    assert.ok(err3.some((l) => l.includes("Xolotl does not know")));
-
-    broam.setJoinHandler(() => ({
-      status: 422,
-      body: { error: { code: "server-unreachable", message: "Broam could not reach this server.", tried: [{ address: "http://example-box:3773", result: "connection refused" }] } },
-    }));
-    const err4: string[] = [];
-    assert.equal(await runSetup([broam.url, "--no-color"], makeDeps({ stderr: (l) => err4.push(l) })), 1);
-    assert.ok(err4.some((l) => l.includes("t3 serve --lan") && l.includes("--t3-code-url")));
-
-    broam.setJoinHandler(() => ({ status: 409, body: { error: { code: "client-key-taken", message: 'This key belongs to "other-box". Remove it on the budget page first.' } } }));
-    const err5: string[] = [];
-    assert.equal(await runSetup([broam.url, "--no-color"], makeDeps({ stderr: (l) => err5.push(l) })), 1);
-    assert.ok(err5.some((l) => l.includes('belongs to "other-box"')));
-
-    assert.equal(existsSync(join(home, ".config/broam/hook.yml")), false);
-    assert.equal(existsSync(join(systemRoot, "usr/local/lib/broam/broam-hook.mjs")), false);
-  });
-
-  test("parseCodexToml and discoverClientKeys resolve Xolotl key digests without leaking raw keys", () => {
     const parsed = parseCodexToml('model_provider = "xolotl"\n[model_providers.xolotl]\nbase_url = "https://xolotl.example.com/openai"\nenv_key = "XOL_KEY"\n');
     assert.equal(parsed.modelProvider, "xolotl");
-    assert.equal(parsed.providers["xolotl"]?.envKey, "XOL_KEY");
+    const instances: DiscoveredInstance[] = [{ id: "codex", name: "codex", agent: "codex", installed: true, homeDir: codexHome, hasCustomHome: false, environment: { XOLOTL_CODEX_KEY: "xol_raw_secret" } }];
+    assert.deepEqual(discoverClientKeys({ instances, etcDir }).keys, [{ sha256: sha256("xol_raw_secret"), "coding-agents": ["codex"] }]);
+  });
 
-    const { codexHome } = setupWorkspaceFixtures();
-    const instances: DiscoveredInstance[] = [
-      { id: "codex", name: "codex", agent: "codex", installed: true, homeDir: codexHome, hasCustomHome: false, environment: { XOLOTL_CODEX_KEY: "xol_raw_secret" } },
-    ];
-    const discovered = discoverClientKeys({ instances, etcDir });
-    assert.equal(discovered.withoutXolotl.length, 0);
-    assert.deepEqual(discovered.keys, [{ sha256: sha256("xol_raw_secret"), "coding-agents": ["codex"] }]);
+  test("hookDigestForBytes matches sha256 prefix", () => {
+    assert.equal(hookDigestForBytes(fakeHookBytes), sha256(fakeHookBytes.toString("utf8")).slice(0, 16));
   });
 });

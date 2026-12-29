@@ -507,12 +507,11 @@ export function candidateAddresses(options: {
   return candidates;
 }
 
-/** Resolves XDG directories for hook config (`hook.yml`) and user data (`broam-hook.mjs`, `setup-token.sha256`). */
+/** Resolves XDG directories for hook config (`hook.yml`) and user data (`broam-hook-<digest>.mjs`, `setup-token.sha256`). */
 export function broamUserPaths(home: string, env: Readonly<Record<string, string | undefined>>): {
   readonly configDir: string;
   readonly configFile: string;
   readonly dataDir: string;
-  readonly hookScript: string;
   readonly tokenDigestFile: string;
 } {
   const xdg = (name: string, fallback: string): string => {
@@ -525,7 +524,6 @@ export function broamUserPaths(home: string, env: Readonly<Record<string, string
     configDir,
     configFile: join(configDir, "hook.yml"),
     dataDir,
-    hookScript: join(dataDir, "broam-hook.mjs"),
     tokenDigestFile: join(dataDir, "setup-token.sha256"),
   };
 }
