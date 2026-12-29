@@ -77,10 +77,10 @@ suite("what is kept of turns", () => {
 
     // Single authoritative `question` row per thread is monotonic by order number, survives without a wait row, and forgets with its workspace.
     assert.equal(store.question("env-1", "draft-t"), null);
-    store.saveQuestion({ workspace: "env-1", thread: "draft-t", number: 7, heldRun: null, message: "m7", run: "r7", began: AT * 1000, state: "asked" });
-    store.saveQuestion({ workspace: "env-1", thread: "draft-t", number: 3, heldRun: null, message: "m3", run: null, began: null, state: "gone" });
-    assert.deepEqual(store.question("env-1", "draft-t"), { workspace: "env-1", thread: "draft-t", number: 7, heldRun: null, message: "m7", run: "r7", began: AT * 1000, state: "asked" });
-    store.saveQuestion({ workspace: "env-1", thread: "draft-t", number: 7, heldRun: null, message: "m7", run: "r7", began: AT * 1000, state: "owed" });
+    store.saveQuestion({ workspace: "env-1", thread: "draft-t", number: 7, heldRun: null, message: "m7", run: "r7", began: AT * 1000, agent: "claude-code", session: "s7", model: "claude-opus-5-6", boundFrom: AT * 1000, state: "asked" });
+    store.saveQuestion({ workspace: "env-1", thread: "draft-t", number: 3, heldRun: null, message: "m3", run: null, began: null, agent: null, session: null, model: null, boundFrom: null, state: "gone" });
+    assert.deepEqual(store.question("env-1", "draft-t"), { workspace: "env-1", thread: "draft-t", number: 7, heldRun: null, message: "m7", run: "r7", began: AT * 1000, agent: "claude-code", session: "s7", model: "claude-opus-5-6", boundFrom: AT * 1000, state: "asked" });
+    store.saveQuestion({ workspace: "env-1", thread: "draft-t", number: 7, heldRun: null, message: "m7", run: "r7", began: AT * 1000, agent: "claude-code", session: "s7", model: "claude-opus-5-6", boundFrom: AT * 1000, state: "owed" });
     assert.equal(store.question("env-1", "draft-t")?.state, "owed");
     assert.equal(store.questions().length, 1);
     store.forgetWorkspace("env-1");

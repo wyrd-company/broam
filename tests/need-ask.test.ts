@@ -1335,9 +1335,11 @@ suite("asking a held thread what it needs (need.ask)", () => {
     store.saveThreads([
       { workspace: "env-1", id: "t-solo", project: "shop", title: "Solo", parent: null, group: null, latestRun: "r-solo", latestRunAt: MONDAY },
       { workspace: "env-1", id: "t-mixed", project: "shop", title: "Mixed", parent: null, group: null, latestRun: "r-mixed", latestRunAt: MONDAY },
+      { workspace: "env-1", id: "t-boundary", project: "shop", title: "Boundary", parent: null, group: null, latestRun: "r-b", latestRunAt: MONDAY },
     ]);
     store.saveSessions("env-1", "t-solo", "r-solo", ["s-solo"], MONDAY);
     store.saveSessions("env-1", "t-mixed", "r-mixed", ["s-mixed"], MONDAY);
+    store.saveSessions("env-1", "t-boundary", "r-b", ["s-boundary"], MONDAY);
     store.beginAccount("claude", "acc-1", MONDAY);
     const resetsAt = MONDAY + WEEK;
     const limit = { provider: "claude" as const, account: "acc-1", window: "7d", length: WEEK };
@@ -1371,6 +1373,21 @@ suite("asking a held thread what it needs (need.ask)", () => {
       usage: [{ account: "acc-1", client: "c1", session: "s-mixed", provider: "claude", model: "claude-opus-5-6", requests: 4, tokens: 4000, price: 200, unpricedTokens: 0 }],
     });
 
+    // Interval 3 (`MONDAY + 2 * INTERVAL`): r5092040667 — ask run ended 1 ms before boundary, answeredAt recorded 2 s after boundary, ordinary run lasts 4 s in new interval -> reserve pays 0!
+    const t3 = MONDAY + 2 * INTERVAL;
+    store.recordReadings([{ ...limit, at: t3 + INTERVAL - 10, used: 60, resetsAt }], true, t3 + INTERVAL - 10);
+    store.setState("intervals-to", t3 + INTERVAL);
+    now = t3 + INTERVAL;
+    const bPress = store.addNeed({ changeId: "p-boundary", workspace: "env-1", thread: "t-boundary", heldRun: "h3", messageId: "m-boundary", provider: "claude", instance: "claudeAgent", model: "claude-opus-5-6", at: t3 - 10, by })!;
+    store.markNeedRun(bPress.number, "ask-boundary", t3 - 10);
+    store.recordNeedAnswer(bPress.number, "ask-boundary", t3 - 10, t3 + 2, { kind: "none" });
+    store.recordRun({ workspace: "env-1", thread: "t-boundary", run: "ask-boundary", provider: "claude", kind: "asked", began: (t3 - 10) * 1000, ended: t3 * 1000 - 1 });
+    store.recordRun({ workspace: "env-1", thread: "t-boundary", run: "ord-t3", provider: "claude", kind: "admitted", began: t3 * 1000 + 100, ended: t3 * 1000 + 4100 });
+    store.recordInterval({
+      start: t3,
+      usage: [{ account: "acc-1", client: "c1", session: "s-boundary", provider: "claude", model: "claude-opus-5-6", requests: 2, tokens: 2000, price: 200, unpricedTokens: 0 }],
+    });
+
     const budgets = new Budgets(store);
     const labels = new Labels(store, () => budgets.now().covers, () => now);
     const counting = new Counting(store, { budgets, held: () => [] });
@@ -1380,8 +1397,196 @@ suite("asking a held thread what it needs (need.ask)", () => {
     const paid = store.paidBack(limit).filter(({ kind }) => kind === "need");
     const paidSolo = paid.find(({ interval }) => interval === MONDAY);
     const paidMixed = paid.find(({ interval }) => interval === t2);
+    const paidBoundary = paid.find(({ interval }) => interval === t3);
     assert.ok(paidSolo !== undefined && Math.abs(paidSolo.percent - 20) < 0.05, `solo interval must pay all 20% from reserve (got ${paidSolo?.percent})`);
     assert.ok(paidMixed !== undefined && Math.abs(paidMixed.percent - 5) < 0.05, `mixed interval must pay time-proportional 5% from reserve (got ${paidMixed?.percent})`);
+    assert.equal(paidBoundary, undefined, `r5092040667: interval after ended ask span must pay 0 from reserve (got ${paidBoundary?.percent})`);
     store.close();
   });
+
+  test("round 3 r5092051504 + r5092051643 + r5092041047 + r5092051802: restart with queued message, open/close during answer, queued newer person message vs taken out, and undispatched press grant guard", Holding.with(async (broam, desk) => {
+    const srv = broam.serving;
+    srv.askHoldAfter = 250;
+    await srv.restart();
+    await until(() => srv.box.isFollowed);
+
+    await linkThread(srv, desk, "r3-restart-q", "claude-code", "conv-r3-restart-q");
+    await linkThread(srv, desk, "r3-flip", "claude-code", "conv-r3-flip");
+    await linkThread(srv, desk, "r3-queued-new", "claude-code", "conv-r3-queued-new");
+    await linkThread(srv, desk, "r3-queued-out", "claude-code", "conv-r3-queued-out");
+    await linkThread(srv, desk, "r3-stale-grant", "claude-code", "conv-r3-stale-grant");
+    await broam.close();
+    desk.nextReply = (_t, _r, note) => (note?.includes("model requests") ? "2-4 requests: finish work" : undefined);
+
+    // --- r5092051504: queued message during estimate + restart still resumes polling bound from TurnStore.question ---
+    const r1Release = Promise.withResolvers<void>();
+    const r2Release = Promise.withResolvers<void>();
+    const r3Release = Promise.withResolvers<void>();
+    const r4Release = Promise.withResolvers<void>();
+    const readPaused5 = Promise.withResolvers<void>();
+    const readRelease5 = Promise.withResolvers<void>();
+    const takeoverRelease5 = Promise.withResolvers<void>();
+    try {
+    const h1 = desk.send("r3-restart-q");
+    assert.equal((await desk.over("r3-restart-q", h1)).failure?.class, "usage_limit");
+    await broam.isHeld("r3-restart-q");
+    desk.onDispatchedScript = (sent) =>
+      sent.threadId === "r3-restart-q" && sent.commandId.startsWith("broam:need:")
+        ? { requests: [10, 10, 10], tool: r1Release.promise, reply: "2-4 requests: work" }
+        : {};
+    const p1 = randomUUID();
+    const sess1 = sessionDigest("claude-code", "conv-r3-restart-q");
+    const askStart1 = srv.xolotl.holds.asked.length;
+    await srv.change("need.ask", { thread: { workspace: srv.box.id, thread: "r3-restart-q" }, "provider-instance": "claudeAgent", model: "claude-opus-5-6", "held-run": h1 }, p1);
+    // Wait until the ask run's begin hook has admitted it AND request 1 completed (now paused in `tool` between request 1 and request 2).
+    await until(() => desk.runs("r3-restart-q").some((r) => r.message === `broam:need:${p1}:${h1}:message` && r.hasWorked));
+    // Queue another message while ask is running, then restart Broam so ThreadSeen.latest is null!
+    const q1 = desk.send("r3-restart-q");
+    assert.equal(desk.run("r3-restart-q", q1).status, "queued");
+    await srv.restart();
+    await until(() => srv.box.isFollowed);
+    await until(async () => (await srv.person("thread", { thread: { workspace: srv.box.id, thread: "r3-restart-q" } })).state === "answering");
+    // Wait longer than askHoldAfter (250 ms) + several 200 ms poll periods so the single timer catches the quiet gap.
+    await until(() => srv.xolotl.holds.held.includes(sess1), 4000);
+    r1Release.resolve();
+    const askRun1 = desk.runs("r3-restart-q").find((r) => r.message === `broam:need:${p1}:${h1}:message`)!;
+    assert.equal((await desk.over("r3-restart-q", askRun1.id)).failure?.class, "usage_limit");
+    const outcomes1 = srv.xolotl.holds.asked.slice(askStart1).filter((a) => a.session === sess1).map((a) => (a.isRefused ? "refused" : "answered"));
+    assert.deepEqual(outcomes1, ["answered", "refused"], `r5092051504: expected answered, refused after restart with queued msg, got ${outcomes1.join(", ")}`);
+    desk.empty("r3-restart-q");
+
+    // --- r5092051643: budget opens briefly and closes while estimate answers -> bound hold stands again ---
+    const h2 = desk.send("r3-flip");
+    assert.equal((await desk.over("r3-flip", h2)).failure?.class, "usage_limit");
+    await broam.isHeld("r3-flip");
+    desk.onDispatchedScript = (sent) =>
+      sent.threadId === "r3-flip" && sent.commandId.startsWith("broam:need:")
+        ? { requests: [10, 10, 10], tool: r2Release.promise, reply: "2-4 requests: work" }
+        : {};
+    const p2 = randomUUID();
+    const sess2 = sessionDigest("claude-code", "conv-r3-flip");
+    const askStart2 = srv.xolotl.holds.asked.length;
+    await srv.change("need.ask", { thread: { workspace: srv.box.id, thread: "r3-flip" }, "provider-instance": "claudeAgent", model: "claude-opus-5-6", "held-run": h2 }, p2);
+    await until(() => desk.runs("r3-flip").some((r) => r.message === `broam:need:${p2}:${h2}:message` && r.hasWorked));
+    await until(() => srv.xolotl.holds.held.includes(sess2), 4000);
+    await broam.open();
+    await until(() => !srv.xolotl.holds.held.includes(sess2), 4000);
+    await broam.close();
+    const check2 = await srv.person("turn.check", { thread: { workspace: srv.box.id, thread: "r3-flip" }, project: "project-1", "provider-instance": "claudeAgent", model: "claude-opus-5-6" });
+    assert.ok(check2.blocked !== null, "turn.check must report blocked after budget re-closes");
+    await until(() => srv.xolotl.holds.held.includes(sess2), 1500);
+    r2Release.resolve();
+    const askRun2 = desk.runs("r3-flip").find((r) => r.message === `broam:need:${p2}:${h2}:message`)!;
+    assert.equal((await desk.over("r3-flip", askRun2.id)).failure?.class, "usage_limit");
+    const outcomes2 = srv.xolotl.holds.asked.slice(askStart2).filter((a) => a.session === sess2).map((a) => (a.isRefused ? "refused" : "answered"));
+    assert.deepEqual(outcomes2, ["answered", "refused"], `r5092051643: bound hold must re-stand when budget re-closes (got ${outcomes2.join(", ")})`);
+
+    // --- r5092041047 (a): new person message queued during estimate, held by Stop -> budget opens -> runs person's message, NOT broam:asked ---
+    const h3 = desk.send("r3-queued-new");
+    assert.equal((await desk.over("r3-queued-new", h3)).failure?.class, "usage_limit");
+    await broam.isHeld("r3-queued-new");
+    desk.onDispatchedScript = (sent) =>
+      sent.threadId === "r3-queued-new" && sent.commandId.startsWith("broam:need:")
+        ? { beforeEnd: r3Release.promise, reply: "2-4 requests: old work" }
+        : {};
+    const p3 = randomUUID();
+    await srv.change("need.ask", { thread: { workspace: srv.box.id, thread: "r3-queued-new" }, "provider-instance": "claudeAgent", model: "claude-opus-5-6", "held-run": h3 }, p3);
+    await until(() => desk.runs("r3-queued-new").some((r) => r.message === `broam:need:${p3}:${h3}:message` && r.reply !== undefined));
+    const newQueued3 = desk.send("r3-queued-new", {}, "new person replacement message");
+    assert.equal(desk.run("r3-queued-new", newQueued3).status, "queued");
+    r3Release.resolve();
+    const askRun3 = desk.runs("r3-queued-new").find((r) => r.message === `broam:need:${p3}:${h3}:message`)!;
+    assert.equal((await desk.over("r3-queued-new", askRun3.id)).failure?.class, "usage_limit");
+    assert.equal(desk.run("r3-queued-new", newQueued3).status, "queued", "new person message stays held in queue behind Stop refusal");
+    await broam.isHeld("r3-queued-new");
+    const dispatchesBefore3 = desk.dispatched.length;
+    await broam.open();
+    assert.equal((await desk.over("r3-queued-new", newQueued3)).status, "completed", "new queued person message must run when budget opens");
+    const sent3 = desk.dispatched.slice(dispatchesBefore3).filter((d) => d.threadId === "r3-queued-new");
+    assert.ok(!sent3.some((d) => d.commandId.startsWith("broam:asked:")), "must NOT dispatch broam:asked ahead of queued newer person message");
+    assert.ok(!sent3.some((d) => d.manualContinuationOfRunId === askRun3.id), "must NOT resume the estimate run");
+    await broam.close();
+
+    // --- r5092041047 (b): if that queued new person message is taken out of the queue before reopening, owed stays and broam:asked runs ---
+    const h4 = desk.send("r3-queued-out");
+    assert.equal((await desk.over("r3-queued-out", h4)).failure?.class, "usage_limit");
+    await broam.isHeld("r3-queued-out");
+    desk.onDispatchedScript = (sent) =>
+      sent.threadId === "r3-queued-out" && sent.commandId.startsWith("broam:need:")
+        ? { beforeEnd: r4Release.promise, reply: "2-4 requests: old work" }
+        : {};
+    const p4 = randomUUID();
+    await srv.change("need.ask", { thread: { workspace: srv.box.id, thread: "r3-queued-out" }, "provider-instance": "claudeAgent", model: "claude-opus-5-6", "held-run": h4 }, p4);
+    await until(() => desk.runs("r3-queued-out").some((r) => r.message === `broam:need:${p4}:${h4}:message` && r.reply !== undefined));
+    const removedMsg4 = desk.send("r3-queued-out", {}, "temporary queued message");
+    assert.equal(desk.run("r3-queued-out", removedMsg4).status, "queued");
+    r4Release.resolve();
+    const askRun4 = desk.runs("r3-queued-out").find((r) => r.message === `broam:need:${p4}:${h4}:message`)!;
+    assert.equal((await desk.over("r3-queued-out", askRun4.id)).failure?.class, "usage_limit");
+    desk.empty("r3-queued-out");
+    await broam.isHeld("r3-queued-out");
+    const dispatchesBefore4 = desk.dispatched.length;
+    await broam.open();
+    await until(() => desk.dispatched.slice(dispatchesBefore4).some((d) => d.threadId === "r3-queued-out" && d.commandId.startsWith("broam:asked:")));
+    await until(() => desk.runs("r3-queued-out").every((r) => r.endedAt !== null));
+    await broam.close();
+    desk.onDispatchedScript = undefined;
+
+    // --- r5092051802: undispatched need.ask press must NOT make stale held-run grantable when another person message takes over in preparing ---
+    const h5 = desk.send("r3-stale-grant");
+    assert.equal((await desk.over("r3-stale-grant", h5)).failure?.class, "usage_limit");
+    await broam.isHeld("r3-stale-grant");
+    let pausedFirst5 = false;
+    srv.box.onRead = (tid) => {
+      if (tid === "r3-stale-grant" && !pausedFirst5) {
+        pausedFirst5 = true;
+        readPaused5.resolve();
+        return readRelease5.promise;
+      }
+      return undefined;
+    };
+    const p5 = randomUUID();
+    await srv.change("need.ask", { thread: { workspace: srv.box.id, thread: "r3-stale-grant" }, "provider-instance": "claudeAgent", model: "claude-opus-5-6", "held-run": h5 }, p5);
+    await readPaused5.promise;
+    // Different person's message starts and stays in preparing (`prepares`) so thread is running and estimate has NOT been dispatched!
+    const takeoverRun = desk.send("r3-stale-grant", { prepares: takeoverRelease5.promise }, "different person takeover");
+    await until(() => desk.run("r3-stale-grant", takeoverRun).status === "preparing");
+    await until(async () => (await srv.person("thread", { thread: { workspace: srv.box.id, thread: "r3-stale-grant" } })).running === true);
+    const staleView = await srv.person("thread", { thread: { workspace: srv.box.id, thread: "r3-stale-grant" } });
+    assert.equal(staleView["held-run"], null, "r5092051802: undispatched press with active takeover run must NOT expose stale held-run");
+    const staleGrant = await srv.asked("override.grant", { "change-id": randomUUID(), thread: { workspace: srv.box.id, thread: "r3-stale-grant" }, "provider-instance": "claudeAgent", model: "claude-opus-5-6", amount: 1, "held-run": h5 });
+    assert.deepEqual(staleGrant.refused, { code: "not-held", message: "The thread changed since you saw it." }, "r5092051802: grant for stale held-run must be refused when another run took over before dispatch");
+    srv.box.onRead = () => undefined;
+    readRelease5.resolve();
+    takeoverRelease5.resolve();
+    await desk.over("r3-stale-grant", takeoverRun);
+    assert.deepEqual(srv.said, []);
+    } finally {
+      desk.onDispatchedScript = undefined;
+      srv.box.onRead = () => undefined;
+      r1Release.resolve();
+      r2Release.resolve();
+      r3Release.resolve();
+      r4Release.resolve();
+      readRelease5.resolve();
+      takeoverRelease5.resolve();
+    }
+  }, (srv) => {
+    const base = Math.floor(srv.clock.now / INTERVAL) * INTERVAL;
+    const resetsAt = srv.clock.now + 3 * DAY + 17;
+    srv.xolotl.availableFrom = base - 2 * INTERVAL;
+    const at = base - INTERVAL + 10;
+    for (const conv of ["conv-r3-restart-q", "conv-r3-flip", "conv-r3-queued-new", "conv-r3-queued-out", "conv-r3-stale-grant"]) {
+      const session = sessionDigest("claude-code", conv);
+      for (let i = 0; i < 4; i++) srv.xolotl.log.push({ at: at + i * 5, client: "agents/build-box", session, provider: "claude", model: "claude-opus-5-6", price: 0.5 });
+    }
+    srv.xolotl.log.push({ at, client: "agents/other", session: "other-claude", provider: "claude", model: "claude-opus-5-6", price: 14 });
+    srv.xolotl.log.push({ at, client: "agents/other", session: "other-codex", provider: "codex", model: "gpt-6.2-sol", price: 14 });
+    srv.xolotl.reads.length = 0;
+    for (const p of ["claude", "codex"]) {
+      srv.xolotl.reads.push({ at: base - 2 * INTERVAL, provider: p, windows: [{ name: "7d", used: 0, resetsAt, length: WEEK }] });
+      srv.xolotl.reads.push({ at: base - 1, provider: p, windows: [{ name: "7d", used: 20, resetsAt, length: WEEK }] });
+    }
+    srv.box.limits = { readAt: base - 2 * INTERVAL, windows: [{ id: "gemini-weekly", minutes: WEEK / MINUTE, used: 0, resetsAt }] };
+  }));
 });

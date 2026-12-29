@@ -1580,7 +1580,7 @@ suite("a turn", () => {
     const found = threads.get("one")!;
     assert.equal(dueQuestionOf(need, null, wait, s, [], found)?.press.number, 5);
     assert.equal(
-      dueQuestionOf(need, { workspace: "box", thread: "one", number: 5, heldRun: "r1", message: need.messageId, run: null, began: null, state: "gone" }, wait, s, [], found),
+      dueQuestionOf(need, { workspace: "box", thread: "one", number: 5, heldRun: "r1", message: need.messageId, run: null, began: null, agent: null, session: null, model: null, boundFrom: null, state: "gone" }, wait, s, [], found),
       null,
       "TurnStore question row >= press.number suppresses stale press locally",
     );
@@ -1621,15 +1621,21 @@ suite("a turn", () => {
     assert.equal(continuationOf(idsOfNeed("n1", "r1").message, "r1"), null);
     assert.equal(continuationOf("user-msg-1", "r1"), null);
 
-    // isQuestionSatisfied stays false across pre-existing queued runs (admitted or refused), and turns true once carry-on begins or a person sends a newer message (even when refused).
+    // isQuestionSatisfied stays false across pre-existing queued runs and cancelled-before-start runs, and turns true once carry-on begins or a person sends a newer message (also while queued or refused).
     const ask = over("r-ask", { message: idsOfNeed("n1", "r1").message, askedAt: 2000, began: 2000, endedAt: 2100 });
     const queuedRefused = over("r-q", { message: "q-msg", askedAt: 1500, began: 2200, endedAt: 2300, limit: LIMIT });
-    const row = { workspace: "box", thread: "one", number: 5, heldRun: "r1", message: ask.message, run: "r-ask", began: 2000, state: "owed" as const };
+    const row = { workspace: "box", thread: "one", number: 5, heldRun: "r1", message: ask.message, run: "r-ask", began: 2000, agent: "claude-code" as const, session: "s1", model: "claude-opus-5-6", boundFrom: 2000, state: "owed" as const };
     assert.equal(isQuestionSatisfied(row, [ask, queuedRefused]), false);
+    const carryQueued = run("r-carry-q", { message: idsOfAsked(5).message, askedAt: 2400, hasBegun: false, isOver: false, isStopped: false });
+    assert.equal(isQuestionSatisfied(row, [ask, carryQueued]), false, "carry-on still requires evidence (begun or over)");
     const carryRun = over("r-carry", { message: idsOfAsked(5).message, askedAt: 2400, began: 2400, endedAt: 2500 });
     assert.equal(isQuestionSatisfied(row, [ask, queuedRefused, carryRun]), true);
     const personNewRefused = over("r-user", { message: "new-user-msg", createdBy: "user", askedAt: 2400, began: 2400, endedAt: 2500, limit: LIMIT });
     assert.equal(isQuestionSatisfied(row, [ask, personNewRefused]), true);
+    const personNewQueued = run("r-user-q", { message: "new-queued-msg", createdBy: "user", askedAt: 2400, hasBegun: false, isOver: false, isStopped: false });
+    assert.equal(isQuestionSatisfied(row, [ask, personNewQueued]), true, "new person message supersedes owed as soon as T3 Code has it in queue");
+    const personTakenOut = run("r-user-cancelled", { message: "new-cancelled-msg", createdBy: "user", askedAt: 2400, hasBegun: false, isOver: true, isStopped: true });
+    assert.equal(isQuestionSatisfied(row, [ask, personTakenOut]), false, "person message taken out of the queue without running preserves owed");
   });
 
   test("archive keeps draft retired across restart via TurnStore question row, and askHoldAfter polls with immediate quietSince hold", async () => {

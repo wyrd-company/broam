@@ -766,4 +766,189 @@ suite("random sequences of need.ask against an independent oracle", () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  test("across 25 seeds: round 3 random play covers restart with queued message during question, budget open/close during answer, queued vs removed person message, and interval-boundary reserve spans", async () => {
+    const { mkdtempSync, rmSync } = await import("node:fs");
+    const { tmpdir } = await import("node:os");
+    const { join } = await import("node:path");
+    const { TurnStore } = await import("../src/store/turn-store.ts");
+    const { Store } = await import("../src/store/store.ts");
+    const { Turns } = await import("../src/turns/turns.ts");
+    const { idsOfNeed, needsIn } = await import("../src/turns/need.ts");
+    const { isQuestionSatisfied, mayGrantHeldRun } = await import("../src/turns/question.ts");
+    const { MONDAY } = await import("./told.ts");
+
+    const dir = mkdtempSync(join(tmpdir(), "broam-rnd-r3-"));
+    const by = { issuer: "https://id.example.com", subject: "1", name: "Ana" };
+    const BLOCKED = { reasons: [{ kind: "budget" as const, text: "Storefront has used its 10%", pool: "claude/7d" }], reopens: { at: "2027-03-06T00:00:00Z", about: false }, budget: "storefront", loans: {}, overrides: [] };
+    const OPEN = { reasons: [], reopens: null, budget: "storefront", loans: {}, overrides: [] };
+
+    try {
+      for (let seed = 1; seed <= 25; seed++) {
+        const rand = mulberry32(seed * 2654435761 + 19);
+        const sub = join(dir, `seed-${seed}`);
+        const store = new Store(sub);
+        store.join({ workspace: "box", name: "box", address: "http://box", clients: ["agents/box"], token: "t", session: "{}" }, MONDAY);
+        let turnStore = new TurnStore(sub);
+        let isBlocked = true;
+        const standing = new Set<string>();
+        let holdCalls = 0;
+
+        const baseNow = Date.now();
+        const askRunId = `ask-${seed}`;
+        const cid = randomUUID();
+        const press = store.addNeed({ changeId: cid, workspace: "box", thread: "t1", heldRun: "h0", messageId: idsOfNeed(cid, "h0").message, provider: "claude", instance: "claudeAgent", model: "claude-opus-5-6", at: MONDAY, by })!;
+        const fakeAskRun = {
+          id: askRunId, hasBegun: true, isOver: false, askedAt: baseNow, began: baseNow, endedAt: null as number | null,
+          limit: null, isFailed: false, isStopped: false, instance: "claudeAgent", model: "claude-opus-5-6", conversation: `conv-${seed}`,
+          message: press.messageId, createdBy: "user" as const, scheduledTaskId: null, isWake: false, isPrompt: true, continues: null, hasWorked: false, canResume: true,
+        };
+        let hasQueuedMessage = false;
+        const queuedRuns: (typeof fakeAskRun)[] = [];
+
+        const makeTurns = () =>
+          new Turns({
+            store: turnStore,
+            known: {
+              thread: () => undefined,
+              threadOf: () => null,
+              workspaces: () => [{ id: "box", name: "box", address: "", held: true, joinedAt: 0, clients: ["agents/box"] }],
+              latestNeed: (ws, th) => (ws === "box" && th === "t1" ? store.latestNeed(ws, th) : null),
+              needs: () => store.needs(),
+              removals: () => store.removals(),
+              childCount: () => 0,
+              workTypes: () => [],
+            },
+            meet: () => undefined,
+            xolotl: {
+              hold: async (list) => {
+                holdCalls++;
+                standing.clear();
+                for (const one of list) standing.add(one.session);
+                return new Map(list.map(({ id }) => [id, "held" as const]));
+              },
+            },
+            server: () => ({
+              isConnected: true,
+              agentOf: () => "claude-code",
+              instances: [{ instance: "claudeAgent", name: "Claude", provider: "claude", isAvailable: true, models: [], defaultModel: null }],
+              read: async () => ({
+                thread: { workspace: "box", id: "t1", project: "shop", title: "t1", parent: null, group: null, latestRun: null, latestRunAt: null },
+                model: { instance: "claudeAgent", model: "claude-opus-5-6" },
+                present: fakeAskRun.isOver ? null : fakeAskRun,
+                last: fakeAskRun.isOver ? fakeAskRun : null,
+                runs: [fakeAskRun, ...queuedRuns],
+                conversations: [{ id: `conv-${seed}`, isOwn: true }],
+                run: (id) => [fakeAskRun, ...queuedRuns].find((r) => r.id === id) ?? null,
+                limited: [],
+                isQueueHeld: queuedRuns.some((r) => !r.hasBegun && !r.isStopped),
+                isGone: false,
+              }),
+              goOn: async () => ({ refused: null }),
+              resumeQueue: async () => ({ refused: null }),
+            }),
+            isLimited: () => true,
+            isCurrent: () => true,
+            through: () => 0,
+            blockers: () => () => (isBlocked ? BLOCKED : OPEN),
+            askHoldAfter: 25,
+            log: { good: () => undefined, bad: () => undefined, plain: () => undefined },
+            now: () => MONDAY,
+          });
+
+        let turns = makeTurns();
+        // 1. Admit the ask run.
+        await turns.begin("box", { "coding-agent": "claude-code", conversation: `conv-${seed}`, thread: "t1", "waits-for": 1000 });
+        assert.equal(turnStore.question("box", "t1")?.state, "asked");
+
+        // 2. Randomly queue a message during the answer and restart Broam (simulating ThreadSeen.latest === null while active === askRunId).
+        if (rand() < 0.7) {
+          hasQueuedMessage = true;
+          queuedRuns.push({
+            ...fakeAskRun,
+            id: `q-new-${seed}`,
+            message: `user-queued-${seed}`,
+            askedAt: baseNow + 10,
+            began: baseNow + 10,
+            hasBegun: false,
+            isOver: false,
+            isStopped: false,
+          });
+        }
+        if (rand() < 0.7) {
+          await turns.stop();
+          turnStore.close();
+          standing.clear();
+          turnStore = new TurnStore(sub);
+          turns = makeTurns();
+          turns.heard("box", [{ workspace: "box", id: "t1", project: "shop", title: "t1", parent: null, group: null, model: { instance: "claudeAgent", model: "claude-opus-5-6" }, active: askRunId, latest: hasQueuedMessage ? null : fakeAskRun, isQueueWaiting: hasQueuedMessage, isGone: false }], true);
+        }
+
+        // Wait for the single bound timer to stand the hold even after restart with a queued message.
+        await until(() => standing.size === 1, 2000);
+        // 3. Open and re-close budget while still answering -> hold must drop and then re-stand from the same timer!
+        if (rand() < 0.7) {
+          isBlocked = false;
+          turns.review();
+          await until(() => standing.size === 0, 2000);
+          isBlocked = true;
+          turns.review();
+          await until(() => standing.size === 1, 2000);
+        }
+        assert.ok(holdCalls >= 1);
+
+        // 4. End the ask run -> transitions to `owed`. Check queued person message vs taking it out of the queue!
+        fakeAskRun.isOver = true;
+        fakeAskRun.endedAt = baseNow + 100;
+        turns.heard("box", [{ workspace: "box", id: "t1", project: "shop", title: "t1", parent: null, group: null, model: { instance: "claudeAgent", model: "claude-opus-5-6" }, active: null, latest: fakeAskRun, isQueueWaiting: hasQueuedMessage, isGone: false }]);
+        const owedRow = turnStore.question("box", "t1")!;
+        assert.equal(owedRow.state, "owed");
+        if (hasQueuedMessage) {
+          assert.equal(isQuestionSatisfied(owedRow, [fakeAskRun, ...queuedRuns]), true, `seed ${seed}: queued newer person message must supersede owed`);
+          if (rand() < 0.5) {
+            // Take the queued message out again -> owed must be preserved!
+            queuedRuns[0]!.isStopped = true;
+            queuedRuns[0]!.isOver = true;
+            assert.equal(isQuestionSatisfied(owedRow, [fakeAskRun, ...queuedRuns]), false, `seed ${seed}: taken-out queued person message must preserve owed`);
+          }
+        }
+        // Check undispatched pending-press grant guard: null wait must NEVER match!
+        assert.equal(mayGrantHeldRun(press, null, null, false, "h0", []), false, `seed ${seed}: null wait must not match undispatched press`);
+        assert.equal(mayGrantHeldRun(press, null, "h0", false, "h0", []), true, `seed ${seed}: matching sent wait must allow grant`);
+
+        // 5. Interval-boundary reserve accounting checked against an independent exact-overlap oracle!
+        const boundarySec = MONDAY + INTERVAL;
+        const askStartMs = boundarySec * 1000 - Math.floor(rand() * 20_000) - 500;
+        const crosses = rand() < 0.5;
+        const askEndMs = crosses ? boundarySec * 1000 + Math.floor(rand() * 15_000) + 500 : boundarySec * 1000 - 1 - Math.floor(rand() * 100);
+        const answeredSec = boundarySec + 1 + Math.floor(rand() * 5);
+        const ordStartMs = boundarySec * 1000 + Math.floor(rand() * 2000);
+        const ordEndMs = ordStartMs + 2000 + Math.floor(rand() * 10_000);
+        const bNeed = { ...press, askRun: askRunId, askBeganAt: Math.floor(askStartMs / 1000), answeredAt: answeredSec };
+        const spanRuns = [
+          { workspace: "box", thread: "t1", run: askRunId, provider: "claude" as const, kind: "asked" as const, began: askStartMs, ended: askEndMs },
+          { workspace: "box", thread: "t1", run: `ord-${seed}`, provider: "claude" as const, kind: "admitted" as const, began: ordStartMs, ended: ordEndMs },
+        ];
+        const nextCharge = { interval: boundarySec, workspace: "box", client: "c", session: "t1", model: "claude-opus-5-6", work: 20, percent: 2.0, requests: 3 };
+        const paidNext = needsIn([nextCharge], [bNeed], boundarySec, () => ({ workspace: "box", thread: "t1" }), () => "shop", [], spanRuns);
+        const fromMs = boundarySec * 1000;
+        const toMs = (boundarySec + INTERVAL) * 1000;
+        const expectedAskMs = Math.max(0, Math.min(askEndMs, toMs) - Math.max(askStartMs, fromMs));
+        const expectedOrdMs = Math.max(0, Math.min(ordEndMs, toMs) - Math.max(ordStartMs, fromMs));
+        if (expectedAskMs === 0) {
+          assert.deepEqual(paidNext, [], `seed ${seed}: ended-before-boundary ask span must pay 0 in next interval`);
+        } else {
+          assert.equal(paidNext.length, 1);
+          const expectedPct = 2.0 * (expectedAskMs / (expectedAskMs + expectedOrdMs));
+          assert.ok(Math.abs(paidNext[0]!.percent - expectedPct) < 1e-6, `seed ${seed}: expected ${expectedPct}, got ${paidNext[0]!.percent}`);
+        }
+
+        await turns.stop();
+        turnStore.close();
+        store.close();
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

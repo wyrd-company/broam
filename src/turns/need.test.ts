@@ -158,7 +158,7 @@ suite("need question parsing, pricing, offers, and reserve accounting", () => {
       provider: "claude", instance: "claudeAgent", model: "m", at: MONDAY + DAY, by: BY, askRun: null, askBeganAt: null, answeredAt: null, answer: null,
     };
     const owedRow: Question = {
-      workspace: "env-1", thread: "t1", number: 1, heldRun: "r1", message: "m1", run: "ask-1", began: (MONDAY + DAY) * 1000, state: "owed",
+      workspace: "env-1", thread: "t1", number: 1, heldRun: "r1", message: "m1", run: "ask-1", began: (MONDAY + DAY) * 1000, agent: "claude-code", session: "s1", model: "m", boundFrom: (MONDAY + DAY) * 1000, state: "owed",
     };
     assert.deepEqual(questionViewOf({ press: baseNeed, row: null, removals: [], weekly: [pool], workOf }).phase, "asking");
     assert.equal(questionViewOf({ press: baseNeed, row: null, removals: [], weekly: [pool], workOf }).need?.state, "asking");
@@ -210,5 +210,15 @@ suite("need question parsing, pricing, offers, and reserve accounting", () => {
     const paidMixed = needsIn([solo], [need], MONDAY, whoseOf, budgetOf, [], [askRun, otherRun]);
     assert.equal(paidMixed.length, 1);
     close(paidMixed[0]!.percent, 0.5);
+
+    // Round 3 r5092040667: when the real span ended 1 ms before the next interval boundary, reserve pays 0 in the new interval even if answeredAt was recorded 2 s after the boundary.
+    const nextInterval = MONDAY + INTERVAL;
+    const boundaryNeed: StoredNeed = {
+      ...need, number: 8, askRun: "ask-boundary", askBeganAt: nextInterval - 10, answeredAt: nextInterval + 2,
+    };
+    const boundaryAskRun: StoredRun = { workspace: "env-1", thread: "t1", run: "ask-boundary", provider: "claude", kind: "asked", began: (nextInterval - 10) * 1000, ended: nextInterval * 1000 - 1 };
+    const nextOrdinaryRun: StoredRun = { workspace: "env-1", thread: "t1", run: "ord-next", provider: "claude", kind: "admitted", began: nextInterval * 1000 + 500, ended: nextInterval * 1000 + 4500 };
+    const nextCharge: Charge = { interval: nextInterval, workspace: "env-1", client: "c", session: "t1", model: "m", work: 20, percent: 2.0, requests: 2 };
+    assert.deepEqual(needsIn([nextCharge], [boundaryNeed], nextInterval, whoseOf, budgetOf, [], [boundaryAskRun, nextOrdinaryRun]), []);
   });
 });
