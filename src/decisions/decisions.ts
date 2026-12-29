@@ -8,7 +8,7 @@ import { elapsed } from "../pools/forecast.ts";
 import { drawsOn, isShortOf, nameOf, windowNameOf, type Corrections } from "../pools/limits.ts";
 import type { Limit, Seconds } from "../pools/types.ts";
 import type { Claim } from "../turns/types.ts";
-import { remainsOf } from "./claims.ts";
+import { isOfPeriod, remainsOf } from "./claims.ts";
 import type { PoolNow, Standing } from "./standing.ts";
 
 /** A start or a turn, by what decides whether it may go on. */
@@ -66,9 +66,9 @@ export const budgetName = ({ budgets }: Standing["division"], budget: BudgetId):
 const usedAll = (who: string, share: number, limit: Limit, more = ""): string => (share === 0 ? `${who} has no share of ${its(limit, "week")}${more}` : `${who} has used its ${tenth(share)} of ${its(limit, "week")}${more}`);
 
 /** What a budget can borrow of a pool at this moment. Only the one whose turn it is can, and what runs have claimed is gone. */
-export function openNow({ id, lending, charged, slices }: PoolNow, standing: Pick<Stands, "claims">, budget: BudgetId, own?: Asked["thread"]): number {
+export function openNow({ id, beganAt, lending, charged, slices }: PoolNow, standing: Pick<Stands, "claims">, budget: BudgetId, own?: Asked["thread"]): number {
   if (lending === null || lending.borrower !== budget || !mayBorrow(slices.get(budget)!)) return 0;
-  const others = standing.claims.filter(({ endedAt, workspace, thread }) => endedAt !== null || workspace !== own?.workspace || thread !== own.thread);
+  const others = standing.claims.filter((claim) => isOfPeriod(claim, beganAt) && (claim.endedAt !== null || claim.workspace !== own?.workspace || claim.thread !== own.thread));
   return Math.max(0, lending.can - others.reduce((sum, claim) => sum + remainsOf(claim, id, charged), 0));
 }
 
@@ -112,7 +112,7 @@ function blockersOn(
   const isReady = readyPools?.has(id) ?? false;
   const reserved = isStart
     ? standing.claims
-        .filter((claim) => claim.isReservation === true && budgetFor(division, claim.budget) === budget)
+        .filter((claim) => claim.isReservation === true && isOfPeriod(claim, pool.beganAt) && budgetFor(division, claim.budget) === budget)
         .reduce((sum, claim) => sum + remainsOf(claim, id, pool.charged), 0)
     : 0;
   const usedUp = isUsedUp({ share: slice.share, ordinary: slice.ordinary + reserved });
@@ -216,7 +216,7 @@ export function behindLine(standing: Stands, budget: BudgetId, provider: KnownPr
   if (provider === null) return 0;
   const distances = drawnOn(standing, provider, model, corrections).filter(({ kind }) => kind === "weekly").map(({ id, slices, beganAt, resetsAt, charged }) => {
     const { share, ordinary } = slices.get(budget)!;
-    const claimed = standing.claims.filter((claim) => budgetFor(standing.division, claim.budget) === budget).reduce((sum, claim) => sum + remainsOf(claim, id, charged), 0);
+    const claimed = standing.claims.filter((claim) => isOfPeriod(claim, beganAt) && budgetFor(standing.division, claim.budget) === budget).reduce((sum, claim) => sum + remainsOf(claim, id, charged), 0);
     return share * (beganAt === null || resetsAt === null ? 0 : elapsed({ start: beganAt, resetsAt }, standing.at)) - ordinary - claimed;
   });
   return distances.length === 0 ? 0 : Math.min(...distances);

@@ -1622,6 +1622,12 @@ export class Store {
     return (this.#get("SELECT value FROM label_event WHERE workspace = ? AND thread = ? AND part = ? AND kind = 'said' ORDER BY number DESC LIMIT 1", workspace, thread, part)?.["value"] as string | null | undefined) ?? undefined;
   }
 
+  /** Timestamp of the newest `said` label event recorded for a thread, or `null` when none was ever written. */
+  latestSaidAt(workspace: string, thread: string): Seconds | null {
+    const row = this.#get("SELECT max(at) AS at FROM label_event WHERE workspace = ? AND thread = ? AND kind = 'said'", workspace, thread);
+    return (row?.["at"] as Seconds | null | undefined) ?? null;
+  }
+
   /** Every work type that a thread was ever said to have. */
   workTypes(): string[] {
     return this.#all("SELECT DISTINCT value FROM label_event WHERE kind = 'said' AND part = 'work-type' AND value IS NOT NULL ORDER BY value").map(({ value }) => value as string);

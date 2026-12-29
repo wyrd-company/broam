@@ -176,7 +176,7 @@ export class Service {
       ...(askHoldAfter === undefined ? {} : { askHoldAfter }),
       matchStart: (workspace, thread, run) => this.#starts.matchRun(workspace, thread, run),
       startContext: (workspace, thread, run) => this.#starts.startContext(workspace, thread, run),
-      hasUnbegunStart: (workspace, thread) => this.#starts.hasUnbegunStart(workspace, thread),
+      hasUnbegunStart: (workspace, thread, parent) => this.#starts.hasUnbegunStart(workspace, thread, parent),
       startsHeard: (workspace, seen, isWhole, gone) => this.#starts.heard(workspace, seen, isWhole, gone),
       log,
       now,

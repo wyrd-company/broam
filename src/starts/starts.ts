@@ -4,7 +4,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { budgetFor } from "../budgets/division.ts";
 import type { Held } from "../budgets/waiting.ts";
 import { isCurrentStanding, type TurnStartContext } from "../decisions/blockers.ts";
-import { liveClaims } from "../decisions/claims.ts";
+import { isOfPeriod, liveClaims } from "../decisions/claims.ts";
 import { decide, drawnOn, furthestBehind, reserveFor, type Stands } from "../decisions/decisions.ts";
 import type { GoingClaim } from "../decisions/standing.ts";
 import type {
@@ -151,7 +151,7 @@ export interface StartServer {
 
 export interface Parts {
   readonly store: TurnStore;
-  readonly known: Pick<Store, "workspaces" | "workflows">;
+  readonly known: Pick<Store, "workspaces" | "workflows" | "saidOf" | "latestSaidAt">;
   readonly server: (workspace: string) => StartServer | undefined;
   readonly standing: () => Stands;
   readonly through: () => Seconds;
@@ -233,7 +233,9 @@ export class Starts {
   syncPending(): void {
     const joined = new Set(this.#parts.known.workspaces().map(({ id }) => id));
     for (const start of this.#parts.store.unlabelledBegunStarts()) {
-      if (joined.has(start.workspace) && start.threadId !== null) this.#label(start, start.threadId);
+      if (joined.has(start.workspace) && start.threadId !== null && this.#needsPendingLabel(start, start.threadId, start.runBeganAt ?? start.createdAt)) {
+        this.#label(start, start.threadId);
+      }
     }
     const existing = new Map(this.#parts.known.workflows().map((one) => [`${one.workspace}\n${one.workflow}`, one]));
     const latest = new Map<string, StoredStart>();
@@ -243,7 +245,7 @@ export class Starts {
     }
     for (const [key, start] of latest) {
       const saved = existing.get(key);
-      if (saved === undefined || start.createdAt > saved.at) {
+      if (saved === undefined || start.createdAt > saved.at || (start.createdAt === saved.at && start.owner !== saved.owner)) {
         this.#track(this.#parts.recordWorkflow(start.workspace, start.workflow!, start.owner), "A workflow is not recorded");
       }
     }
@@ -392,8 +394,9 @@ export class Starts {
 
     for (const oldId of supersededIds) this.#wake(oldId);
     if (wakeId !== null) this.#wake(wakeId);
+    // Record workflow history asynchronously off the decision path; syncPending recovers any crash before commit.
     if (shouldRecordWorkflow && !("error" in outcome)) {
-      await this.#parts.recordWorkflow(workspace, request.workflow!, request.owner);
+      this.#track(this.#parts.recordWorkflow(workspace, request.workflow!, request.owner), "A workflow is not recorded");
     }
     if (notify !== null) this.#parts.onChanged?.(notify);
     return outcome;
@@ -500,19 +503,28 @@ export class Starts {
     if (affected.length > 0) this.review();
   }
 
-  /** Whether an admitted caller start on `(workspace, thread)` still waits for its first run's evidence. */
-  hasUnbegunStart(workspace: string, thread: string): boolean {
-    return this.#parts.store.unbegunStartsForThread(workspace, thread).some((s) => !s.delegated && s.owner !== "" && s.messageId !== null);
+  /** Whether an unbegun admitted caller or delegated start expects its first run on `(workspace, thread)`. */
+  hasUnbegunStart(workspace: string, thread: string, parent: string | null = null): boolean {
+    if (this.#parts.store.unbegunStartsForThread(workspace, thread).some((s) => !s.delegated && s.owner !== "" && s.messageId !== null)) return true;
+    if (parent !== null) {
+      const reqId = delegatedRequestIdOf(thread);
+      if (reqId !== null) {
+        const byDel = this.#parts.store.startByRequest(workspace, reqId);
+        if (byDel !== null && byDel.delegated && byDel.forThread === parent && byDel.status === "admitted" && byDel.runId === null) return true;
+      }
+    }
+    return false;
   }
 
   /** Returns live reserved pools and any pending start label for an already-matched run (used when T3 Code reports a run already active). */
   startContext(workspace: string, thread: string, run: string): TurnStartContext | null {
     const matched = this.#parts.store.unendedStartsForThread(workspace, thread).find((one) => one.runId === run && one.owner !== "");
     if (matched === undefined) return null;
-    const hasLiveReservation = matched.status === "admitted" && Object.keys(matched.reserved).length > 0;
+    const reservedPools = matched.status === "admitted" ? this.#liveReservedPools(matched) : undefined;
+    const needsLabel = this.#needsPendingLabel(matched, thread, matched.runBeganAt ?? matched.createdAt);
     return {
-      ...(hasLiveReservation ? { reservedPools: new Set(Object.keys(matched.reserved)) } : {}),
-      ...(matched.labelledAt === null ? { label: { owner: matched.owner, workType: matched.workType } } : {}),
+      ...(reservedPools === undefined ? {} : { reservedPools }),
+      ...(needsLabel ? { label: { owner: matched.owner, workType: matched.workType } } : {}),
     };
   }
 
@@ -552,21 +564,52 @@ export class Starts {
     if (matched === null) return null;
 
     const now = this.#parts.now();
-    const beganAt = Math.floor(run.began / 1000);
+    const beganAt = Math.min(now, Math.max(matched.admittedAt ?? 0, Math.floor(run.began / 1000)));
     const expiredBeforeBegin = isExpiredBeforeBegin(matched, beganAt, now);
     const hasLiveReservation =
       matched.status === "admitted" &&
       !expiredBeforeBegin &&
       matched.runEndedAt === null &&
       Object.keys(matched.reserved).length > 0;
+    const reservedPools = hasLiveReservation ? this.#liveReservedPools(matched) : undefined;
     if (matched.runId === null) {
       store.markStartBegun(matched.id, thread.id, run.id, beganAt, run.message, expiredBeforeBegin);
+    } else if (matched.messageId === null && run.message !== "") {
+      store.setStartMessageId(matched.id, run.message);
     }
-    if (matched.labelledAt === null && matched.owner !== "") this.#label(matched, thread.id);
+    const needsLabel = this.#needsPendingLabel(matched, thread.id, matched.runBeganAt ?? beganAt);
+    if (needsLabel) this.#label(matched, thread.id);
     return {
-      ...(hasLiveReservation ? { reservedPools: new Set(Object.keys(matched.reserved)) } : {}),
-      ...(matched.labelledAt === null && matched.owner !== "" ? { label: { owner: matched.owner, workType: matched.workType } } : {}),
+      ...(reservedPools === undefined ? {} : { reservedPools }),
+      ...(needsLabel ? { label: { owner: matched.owner, workType: matched.workType } } : {}),
     };
+  }
+
+  /** Weekly pools on which an admitted start's reservation still belongs to the present period (never across a reset). */
+  #liveReservedPools(start: Pick<StoredStart, "admittedAt" | "reserved">): ReadonlySet<PoolId> | undefined {
+    const pools = this.#parts.standing().pools;
+    const live = Object.keys(start.reserved).filter((poolId) => {
+      const beganAt = pools.get(poolId)?.beganAt ?? null;
+      return start.admittedAt !== null && isOfPeriod({ at: start.admittedAt }, beganAt);
+    });
+    return live.length > 0 ? new Set(live) : undefined;
+  }
+
+  /** Whether a start's label still needs to be written (marks `labelledAt` locally if `broam.db` already has it or a newer person relabel). */
+  #needsPendingLabel(start: StoredStart, threadId: string, beganAt: Seconds): boolean {
+    if (start.labelledAt !== null || start.owner === "") return false;
+    const saidAt = this.#parts.known.latestSaidAt(start.workspace, threadId);
+    if (
+      saidAt !== null &&
+      (saidAt > beganAt ||
+        (saidAt === beganAt &&
+          this.#parts.known.saidOf(start.workspace, threadId, "owner") === start.owner &&
+          this.#parts.known.saidOf(start.workspace, threadId, "work-type") === start.workType))
+    ) {
+      this.#parts.store.markStartLabelled(start.id, saidAt);
+      return false;
+    }
+    return true;
   }
 
   /** Tracks start runs from T3 Code's shell updates: observes runs that began without a hook and records when runs end. */
@@ -598,11 +641,11 @@ export class Starts {
         if (reqId !== null) {
           const start = store.startByRequest(workspace, reqId);
           if (start !== null && start.delegated && start.forThread === one.parent && start.status === "admitted" && start.runId === null) {
-            const beganAt = Math.floor(one.latest.began / 1000);
+            const beganAt = Math.min(now, Math.max(start.admittedAt ?? 0, Math.floor(one.latest.began / 1000)));
             const expired = isExpiredBeforeBegin(start, beganAt, now);
             store.markStartBegun(start.id, one.id, one.latest.id, beganAt, null, expired);
             if (one.latest.isOver) store.markStartRunEnded(start.id, Math.min(now, Math.ceil((one.latest.endedAt ?? Infinity) / 1000)));
-            if (start.labelledAt === null && start.owner !== "") this.#label(start, one.id);
+            if (this.#needsPendingLabel(start, one.id, beganAt)) this.#label(start, one.id);
           }
         }
       }
@@ -627,11 +670,11 @@ export class Starts {
             if (start.delegated || start.owner === "" || start.messageId === null) continue;
             const run = found.runs.find((one) => one.message === start.messageId && (one.hasBegun || one.isOver));
             if (run === undefined) continue;
-            const beganAt = Math.floor(run.began / 1000);
+            const beganAt = Math.min(now, Math.max(start.admittedAt ?? 0, Math.floor(run.began / 1000)));
             const expired = isExpiredBeforeBegin(start, beganAt, now);
             this.#parts.store.markStartBegun(start.id, threadId, run.id, beganAt, run.message, expired);
             if (run.isOver) this.#parts.store.markStartRunEnded(start.id, Math.min(now, Math.ceil((run.endedAt ?? Infinity) / 1000)));
-            if (start.labelledAt === null) this.#label(start, threadId);
+            if (this.#needsPendingLabel(start, threadId, beganAt)) this.#label(start, threadId);
           }
         } finally {
           this.#inspecting.delete(key);
@@ -774,9 +817,15 @@ export class Starts {
         }
       }
     } else {
+      const hasCatalog = this.#parts.server(start.workspace)?.hasCatalog === true;
       for (const candidate of candidates) {
         if (candidate.provider === null) {
-          open.push(candidate);
+          if (!isHeld || hasCatalog) {
+            open.push(candidate);
+          } else {
+            addReason({ kind: "budget", text: "Waiting for this workspace's provider list", pool: "unknown/7d" });
+            reopenings.push({ at: new Date((now + 60) * 1000).toISOString().replace(".000Z", "Z"), about: true });
+          }
           continue;
         }
         const decision = decide(

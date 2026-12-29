@@ -16,7 +16,7 @@ import { endOf, intervalAt, intervalFrom, type Limit, type Seconds } from "../po
 import type { Purpose, Store, StoredOverride, WorkspaceRemoval } from "../store/store.ts";
 import type { Claim } from "../turns/types.ts";
 import { borrowersOf, type Borrower, type Work as WaitingWork } from "./borrowers.ts";
-import { claimKey, isOfClaim, liveClaims, remainsOf } from "./claims.ts";
+import { claimKey, isOfClaim, isOfPeriod, liveClaims, remainsOf } from "./claims.ts";
 import { loansFor } from "./decisions.ts";
 
 /** What a budget has of a weekly pool beside its epics, and what it used of that. */
@@ -181,7 +181,7 @@ export function standingOf({ measured, history, purposeOf, going, borrowers, joi
   });
   const underBudgetsNow = (all: readonly GoingClaim[]): GoingClaim[] => all.map((claim) => ({ ...claim, budget: budgetFor(division, claim.budget) }));
   const own = underBudgetsNow(claims);
-  const claimedOn = ({ id, charged }: Pick<PoolNow, "id" | "charged">, budget?: BudgetId): number => own.filter((claim) => budget === undefined || claim.budget === budget).reduce((sum, claim) => sum + remainsOf(claim, id, charged), 0);
+  const claimedOn = ({ id, beganAt, charged }: Pick<PoolNow, "id" | "beganAt" | "charged">, budget?: BudgetId): number => own.filter((claim) => isOfPeriod(claim, beganAt) && (budget === undefined || claim.budget === budget)).reduce((sum, claim) => sum + remainsOf(claim, id, charged), 0);
 
   const lendable = divided.flatMap(({ pool, toLend }) => (toLend === null ? [] : [{ pool, ...toLend, can: canBorrow(toLend.own, toLend.above), claimed: claimedOn(pool) }]));
   const pools = lendable.map(({ pool, own: all, can, claimed }) => ({

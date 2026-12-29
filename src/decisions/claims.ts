@@ -11,6 +11,9 @@ export const claimKey = ({ id, workspace, thread, at }: Pick<Claim, "id" | "work
 /** The claims that count at a time. `through` is the end of the last interval that is measured. */
 export const liveClaims = <One extends Claim>(claims: readonly One[], through: Seconds, now: Seconds): One[] => claims.filter(({ run, at, endedAt }) => (run === null ? now < at + BEGINS_WITHIN : endedAt === null || endOf({ start: intervalAt(endedAt) }) > through));
 
+/** Whether a claim belongs to a pool's current period (never carried across a weekly reset). */
+export const isOfPeriod = ({ at }: Pick<Claim, "at">, beganAt: Seconds | null): boolean => beganAt === null || at >= beganAt;
+
 /** Whether a charge in an interval can only be the work of a claim's own run. The run before it in the same thread can have worked in the interval in which the claim was made. */
 export const isOfClaim = ({ at }: Pick<Claim, "at">, interval: Seconds): boolean => interval > at;
 

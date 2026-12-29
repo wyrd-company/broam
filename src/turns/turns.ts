@@ -96,8 +96,8 @@ export interface Parts {
   readonly matchStart?: (workspace: string, thread: Pick<Thread, "id" | "parent">, run: Pick<RunRead, "id" | "began" | "message">) => TurnStartContext | null;
   /** Returns live reservation and pending label context for a run already matched to a start. */
   readonly startContext?: (workspace: string, thread: string, run: string) => TurnStartContext | null;
-  /** Whether an unbegun admitted caller start expects its run on this thread (so `#takeRunning` lets the hook decide it). */
-  readonly hasUnbegunStart?: (workspace: string, thread: string) => boolean;
+  /** Whether an unbegun admitted caller or delegated start expects its first run on this thread (so `#takeRunning` lets the hook decide it). */
+  readonly hasUnbegunStart?: (workspace: string, thread: string, parent: string | null) => boolean;
   /** Notifies `Starts` of thread updates from T3 Code before turns act on them. */
   readonly startsHeard?: (workspace: string, seen: readonly ThreadSeen[], isWhole: boolean, gone: readonly string[]) => void;
   readonly log: Log;
@@ -954,7 +954,7 @@ export class Turns {
     const run = latest?.id === active ? latest : null;
     if (agent === null || this.#parts.store.decided(workspace, active) !== null || (run !== null && this.#join(workspace, id, run) !== null)) return;
     // It began while nothing blocked it or while Broam was away. Otherwise its hook is about to ask, or the gateway can have refused it.
-    if (!isWhole && this.#parts.hasUnbegunStart?.(workspace, id) === true) return;
+    if (!isWhole && this.#parts.hasUnbegunStart?.(workspace, id, seen.parent) === true) return;
     if (!isWhole && (run === null || this.#refusingHold(workspace, id, agent, run) !== undefined)) return;
     const startContext = this.#parts.startContext?.(workspace, id, active) ?? undefined;
     const decision = known()(workspace, id, agent, seen.model.model, startContext);
@@ -1070,9 +1070,13 @@ export class Turns {
     const isLater = this.#isLater(latest, wait);
     if (isLater) {
       const move = this.#parts.known.activeMove?.(workspace, id, wait.run) ?? null;
-      if (move !== null && move.kind === "auto" && move.ranAt === null) {
-        if (!latest.hasBegun && !latest.isOver) return;
-        this.#recordAutoMoveRan(workspace, id, move);
+      if (move !== null && move.ranAt === null) {
+        if (this.#parts.startContext?.(workspace, id, latest.id) != null) {
+          this.#retireMove(workspace, id);
+        } else if (move.kind === "auto") {
+          if (!latest.hasBegun && !latest.isOver) return;
+          this.#recordAutoMoveRan(workspace, id, move);
+        }
       }
     }
     // T3 Code lets the queue follow what Broam sent. Keep the `sent` wait while the following run is in progress so `continued` works (also across restarts), and clear it once the run ends.

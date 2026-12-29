@@ -364,6 +364,10 @@ export class TurnStore {
     this.#db.run("UPDATE start SET labelled_at = coalesce(labelled_at, ?) WHERE id = ?", at, id);
   }
 
+  setStartMessageId(id: StartId, messageId: string): void {
+    this.#db.run("UPDATE start SET message_id = coalesce(message_id, ?) WHERE id = ?", messageId, id);
+  }
+
   endWorkspaceStarts(workspace: string, at: Seconds): void {
     this.#db.transaction(() => {
       this.#db.run("UPDATE start SET status = 'withdrawn', withdrawn_at = coalesce(withdrawn_at, ?) WHERE workspace = ? AND status = 'waiting'", at, workspace);
