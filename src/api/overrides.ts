@@ -222,7 +222,7 @@ function movedView(stored: StoredMove | null, standing: Standing, now: Seconds):
   );
   const fromLimit: Limit = fromMeasured?.limit ?? { provider: stored.from.provider, account: stored.from.account, window: stored.from.window, length: WEEK };
   const toLimit: Limit = toMeasured?.limit ?? { provider: stored.to.provider, account: stored.to.account, window: stored.to.window, length: WEEK };
-  return { from: poolRefOf(fromLimit), to: poolRefOf(toLimit), at: time(stored.at), text: stored.text };
+  return { from: poolRefOf(fromLimit), to: poolRefOf(toLimit), at: time(stored.ranAt ?? stored.at), text: stored.text };
 }
 
 /** What blocks a thread's next turn and the ways on. */

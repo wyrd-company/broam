@@ -151,10 +151,12 @@ CREATE TABLE IF NOT EXISTS thread_move (
   to_provider TEXT NOT NULL, to_account TEXT NOT NULL, to_window TEXT NOT NULL,
   to_instance TEXT NOT NULL, to_model TEXT NOT NULL,
   at INTEGER NOT NULL, text TEXT NOT NULL,
-  issuer TEXT, subject TEXT, name TEXT
+  issuer TEXT, subject TEXT, name TEXT,
+  ran_at INTEGER, ended_at INTEGER
 ) STRICT;
 CREATE INDEX IF NOT EXISTS thread_move_of_thread ON thread_move (workspace, thread, number);
-CREATE UNIQUE INDEX IF NOT EXISTS thread_auto_move_once ON thread_move (workspace, thread, held_run) WHERE kind = 'auto';
+CREATE UNIQUE INDEX IF NOT EXISTS thread_move_active ON thread_move (workspace, thread, held_run) WHERE ended_at IS NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS thread_move_change ON thread_move (change_id) WHERE change_id IS NOT NULL;
 -- Whose each conversation is, and since when that is known. The last that is known of one counts.
 CREATE TABLE IF NOT EXISTS thread_session (workspace TEXT NOT NULL, session TEXT NOT NULL, thread TEXT NOT NULL, since INTEGER NOT NULL, since_number INTEGER NOT NULL, PRIMARY KEY (workspace, session, thread), FOREIGN KEY (workspace, thread) REFERENCES thread ON DELETE CASCADE) STRICT;
 -- Each change that a person made, once: who made it and when, whether it set a limit, what it was answered, and what it replaced for as long as it can be undone.
@@ -386,6 +388,10 @@ export interface StoredMove {
   readonly at: Seconds;
   readonly text: string;
   readonly by: Person | null;
+  /** When Broam observed evidence that this move's run began in T3 Code, or `null` until observed. */
+  readonly ranAt: Seconds | null;
+  /** When this move ended without running (archive, delete, workspace removal, or closed/superseded before dispatch), or `null`. */
+  readonly endedAt: Seconds | null;
 }
 
 /** One override that a person granted, as kept in the store. */
@@ -1118,40 +1124,74 @@ export class Store {
     );
   }
 
-  /** Records a move of a held thread to another provider. Automatic moves for the same held run are recorded once. */
-  addMove(move: Omit<StoredMove, "number">): StoredMove {
+  /** Records one active move for `(workspace, thread, heldRun)`. Returns `null` when an active move already exists for that held run (except idempotent automatic retries). */
+  addMove(move: Omit<StoredMove, "number" | "ranAt" | "endedAt">): StoredMove | null {
     return this.transaction(() => {
-      if (move.kind === "auto") {
-        const existing = this.#get("SELECT * FROM thread_move WHERE workspace = ? AND thread = ? AND held_run = ? AND kind = 'auto'", move.workspace, move.thread, move.heldRun);
-        if (existing !== undefined) return moveOf(existing);
+      const existing = this.#get("SELECT * FROM thread_move WHERE workspace = ? AND thread = ? AND held_run = ? AND ended_at IS NULL", move.workspace, move.thread, move.heldRun);
+      if (existing !== undefined) {
+        const found = moveOf(existing);
+        return move.kind === "auto" && found.kind === "auto" ? found : null;
       }
       this.#run(
-        "INSERT INTO thread_move (workspace, thread, kind, change_id, held_run, from_provider, from_account, from_window, from_period_start, from_until, to_provider, to_account, to_window, to_instance, to_model, at, text, issuer, subject, name) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        "INSERT INTO thread_move (workspace, thread, kind, change_id, held_run, from_provider, from_account, from_window, from_period_start, from_until, to_provider, to_account, to_window, to_instance, to_model, at, text, issuer, subject, name, ran_at, ended_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL)",
         move.workspace, move.thread, move.kind, move.changeId, move.heldRun,
         move.from.provider, move.from.account, move.from.window, move.from.periodStart, move.from.until,
         move.to.provider, move.to.account, move.to.window, move.to.instance, move.to.model,
         move.at, move.text, move.by?.issuer ?? null, move.by?.subject ?? null, move.by?.name ?? null,
       );
       const number = this.#get("SELECT last_insert_rowid() AS number")!["number"] as number;
-      return { ...move, number };
+      return { ...move, number, ranAt: null, endedAt: null };
     });
   }
 
-  /** The latest automatic move of a thread, ordered by its number, or `null`. */
+  /** The active (non-ended) move for a thread's held run, or `null`. */
+  activeMove(workspace: string, thread: string, heldRun: string): StoredMove | null {
+    const row = this.#get("SELECT * FROM thread_move WHERE workspace = ? AND thread = ? AND held_run = ? AND ended_at IS NULL", workspace, thread, heldRun);
+    return row === undefined ? null : moveOf(row);
+  }
+
+  /** Active moves not yet confirmed to have run, optionally for one workspace, oldest first. */
+  activeMoves(workspace?: string): StoredMove[] {
+    const rows = workspace === undefined
+      ? this.#all("SELECT * FROM thread_move WHERE ended_at IS NULL AND ran_at IS NULL ORDER BY number ASC")
+      : this.#all("SELECT * FROM thread_move WHERE workspace = ? AND ended_at IS NULL AND ran_at IS NULL ORDER BY number ASC", workspace);
+    return rows.map(moveOf);
+  }
+
+  /** Active automatic moves for a thread whose run has not been observed yet, oldest first. */
+  unconfirmedAutoMoves(workspace: string, thread: string): StoredMove[] {
+    return this.#all("SELECT * FROM thread_move WHERE workspace = ? AND thread = ? AND kind = 'auto' AND ran_at IS NULL AND ended_at IS NULL ORDER BY number ASC", workspace, thread).map(moveOf);
+  }
+
+  /** Marks a move as confirmed to have run, once Broam observes evidence of its run. */
+  markMoveRan(number: number, ranAt: Seconds): boolean {
+    return this.#run("UPDATE thread_move SET ran_at = ? WHERE number = ? AND ran_at IS NULL", ranAt, number) > 0;
+  }
+
+  /** Ends one move that has not run. */
+  endMove(number: number, endedAt: Seconds): boolean {
+    return this.#run("UPDATE thread_move SET ended_at = ? WHERE number = ? AND ended_at IS NULL AND ran_at IS NULL", endedAt, number) > 0;
+  }
+
+  /** Ends every move of a thread that has not run (e.g. when the thread is archived or deleted). */
+  endMovesOf(workspace: string, thread: string, endedAt: Seconds): number {
+    return this.#run("UPDATE thread_move SET ended_at = ? WHERE workspace = ? AND thread = ? AND ended_at IS NULL AND ran_at IS NULL", endedAt, workspace, thread);
+  }
+
+  /** Ends every move of a workspace that has not run (e.g. when the workspace is removed). */
+  endMovesOfWorkspace(workspace: string, endedAt: Seconds): number {
+    return this.#run("UPDATE thread_move SET ended_at = ? WHERE workspace = ? AND ended_at IS NULL AND ran_at IS NULL", endedAt, workspace);
+  }
+
+  /** The latest automatic move of a thread that was observed to have run, ordered by its number, or `null`. */
   latestAutoMove(workspace: string, thread: string): StoredMove | null {
-    const row = this.#get("SELECT * FROM thread_move WHERE workspace = ? AND thread = ? AND kind = 'auto' ORDER BY number DESC LIMIT 1", workspace, thread);
+    const row = this.#get("SELECT * FROM thread_move WHERE workspace = ? AND thread = ? AND kind = 'auto' AND ran_at IS NOT NULL ORDER BY number DESC LIMIT 1", workspace, thread);
     return row === undefined ? null : moveOf(row);
   }
 
   /** Every recorded move of a thread, newest first by number. */
   movesOf(workspace: string, thread: string): StoredMove[] {
     return this.#all("SELECT * FROM thread_move WHERE workspace = ? AND thread = ? ORDER BY number DESC", workspace, thread).map(moveOf);
-  }
-
-  /** One move by its person press ID, or `null`. */
-  moveByChange(changeId: string): StoredMove | null {
-    const row = this.#get("SELECT * FROM thread_move WHERE change_id = ?", changeId);
-    return row === undefined ? null : moveOf(row);
   }
 
   /** Every thread, with the ID of its group. */
@@ -1426,6 +1466,8 @@ const moveOf = (row: Row): StoredMove => ({
   at: row["at"] as Seconds,
   text: row["text"] as string,
   by: row["issuer"] === null ? null : { issuer: row["issuer"] as string, subject: row["subject"] as string, name: row["name"] as string | null },
+  ranAt: row["ran_at"] as Seconds | null,
+  endedAt: row["ended_at"] as Seconds | null,
 });
 
 const overrideOf = ({ number, id, change_id: changeId, workspace, thread, provider, model, amount, at, issuer, subject, name, withdrawn_at: withdrawnAt, withdrawn_number: withdrawnNumber }: Row, pools: readonly OverridePool[]): StoredOverride => ({

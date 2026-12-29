@@ -5,7 +5,8 @@ import type { Log } from "../log.ts";
 import type { Seconds } from "../pools/types.ts";
 import { providerOf, sessionDigest } from "../sources/sessions.ts";
 import type { T3Code } from "../sources/t3code.ts";
-import type { PendingMove, TurnStore } from "../store/turn-store.ts";
+import type { Store, StoredMove } from "../store/store.ts";
+import type { TurnStore } from "../store/turn-store.ts";
 import type { Claims } from "./claims.ts";
 import type { Holds } from "./holds.ts";
 import type { Blockers } from "./turns.ts";
@@ -63,14 +64,20 @@ export function isAutomationRun(runs: readonly RunRead[], runId: string, startMe
   return false;
 }
 
+/** Whether a run's message ID was produced by Broam for `move`. */
+export const isMoveMessageOf = (message: string, move: Pick<StoredMove, "kind" | "changeId" | "heldRun">): boolean =>
+  (["resume", "message"] as const).some((kind) =>
+    move.kind === "person" ? move.changeId !== null && idsOfMove(move.changeId, move.heldRun, kind).message === message : idsOfAutoMove(move.heldRun, kind).message === message,
+  );
+
 /** What a thread that waits stands on, and whether anything can be done about it at this moment. */
 export interface Waiting {
   readonly seen: ThreadSeen;
   readonly after: Wait;
 }
 
-/** Details reported once Broam automatically moved a held automated thread to another provider. */
-export interface AutoMoved {
+/** Details written before Broam dispatches an automatic move of a held automated thread. */
+export interface AutoMovePlan {
   readonly workspace: string;
   readonly thread: string;
   readonly heldRun: string;
@@ -94,7 +101,8 @@ export type AutoTargetPick = (
 type Server = Pick<T3Code, "isConnected" | "read" | "goOn" | "resumeQueue" | "agentOf" | "instances">;
 
 export interface Parts {
-  readonly store: Pick<TurnStore, "waits" | "moveWait" | "startOf" | "pendingMove" | "keepPendingMove" | "dropPendingMove">;
+  readonly store: Pick<TurnStore, "waits" | "moveWait" | "startOf">;
+  readonly known?: Partial<Pick<Store, "activeMove">>;
   readonly holds: Pick<Holds, "end" | "endFor">;
   readonly claims: Pick<Claims, "make" | "drop">;
   readonly server: (workspace: string) => Server | undefined;
@@ -105,7 +113,14 @@ export interface Parts {
   readonly blockers: () => Blockers;
   readonly room?: () => RoomCheck;
   readonly autoTarget?: () => AutoTargetPick;
-  readonly onAutoMoved?: (moved: AutoMoved) => void;
+  /** Records an automatic move in the store before dispatching, returning the durable row or `null` if another move owns this held run. */
+  readonly recordAutoMove?: (plan: AutoMovePlan) => Promise<StoredMove | null>;
+  /** Ends a move that could not be dispatched (target closed, refused, or superseded before running). */
+  readonly endMove?: (number: number) => Promise<void>;
+  /** Inspects a thread snapshot after a move was superseded to either confirm the move ran or end it. */
+  readonly settleMoveFrom?: (move: StoredMove, found: ThreadRead | null) => Promise<void>;
+  /** Whether a move or its thread currently has a retirement write in flight. */
+  readonly isMoveEnding?: (number: number, workspace: string, thread: string) => boolean;
   readonly now?: () => Seconds;
   readonly stop: AbortSignal;
   readonly wrong: (text: string) => void;
@@ -119,8 +134,6 @@ export class GoingOn {
   readonly #tried = new Map<string, Set<string>>();
   /** The runs after which a thread did not go on when Broam tried last, each with until when that is taken to be so. */
   readonly #stuck = new Map<string, Milliseconds>();
-  /** Held runs already checked and found to have been begun by a person (not automation), so we do not re-read T3 Code every round. */
-  readonly #notAuto = new Set<string>();
   /** The workspaces whose round is under way. */
   readonly #atWork = new Set<string>();
 
@@ -163,10 +176,10 @@ export class GoingOn {
         const isDone = await (
           action === "follow"
             ? this.#letFollow(after, seen.latest!.id)
-            : action === "person-move"
-              ? this.#personMove(after, seen.latest!.id)
-              : action === "auto-move"
-                ? this.#autoMove(after)
+            : action === "move"
+              ? this.#dispatchMove(after, seen.latest!.id, next.move!)
+              : action === "auto-plan"
+                ? this.#autoPlan(after)
                 : this.#goOn(after)
         ).catch((error: unknown) => (this.#parts.wrong(`The thread ${seen.title} does not go on yet: ${(error as Error).message}`), false));
         const key = `${workspace}\n${after.run}`;
@@ -198,7 +211,7 @@ export class GoingOn {
     return available.length === 0 ? null : available;
   }
 
-  #next(workspace: string, tried: ReadonlySet<string>): (Waiting & { readonly workKey: string; readonly action: "release" | "follow" | "person-move" | "auto-move" }) | undefined {
+  #next(workspace: string, tried: ReadonlySet<string>): (Waiting & { readonly workKey: string; readonly action: "release" | "follow" | "move" | "auto-plan"; readonly move?: StoredMove }) | undefined {
     const { store, shown } = this.#parts;
     const server = this.#parts.server(workspace);
     // A server that is gone costs its round nothing. Its threads have their turn once it is back.
@@ -212,21 +225,14 @@ export class GoingOn {
       const { id, latest, active, isQueueWaiting, model } = seen;
       if (active !== null || !latest.isOver) continue;
 
-      // 1. Pending move recorded before a restart or from a person's press.
-      let pending = store.pendingMove(workspace, id);
-      if (pending !== null && pending.run !== after.run) {
-        store.dropPendingMove(workspace, id, pending.run);
-        pending = null;
-      }
-      if (pending !== null && pending.kind === "person" && after.state !== "sent") {
-        const workKey = `move ${pending.pressId ?? ""} ${latest.id}`;
-        if (!tried.has(workKey)) return { seen, after, workKey, action: "person-move" };
-        continue;
-      }
-      if (pending !== null && pending.kind === "auto" && after.state === "waiting" && latest.id === after.run) {
-        const workKey = `auto-move ${after.run}`;
-        if (!tried.has(workKey)) return { seen, after, workKey, action: "auto-move" };
-        continue;
+      // 1. Whether a recorded move is due is worked out from the thread's current held run and the non-ended move row.
+      const move = this.#parts.known?.activeMove?.(workspace, id, latest.id) ?? null;
+      if (move !== null && move.ranAt === null && !this.#parts.isMoveEnding?.(move.number, workspace, id) && after.state !== "sent") {
+        if (move.kind === "person" || (move.kind === "auto" && after.state === "waiting" && latest.id === after.run)) {
+          const workKey = `move ${move.number} ${latest.id}`;
+          if (!tried.has(workKey)) return { seen, after, workKey, action: "move", move };
+          continue;
+        }
       }
 
       const currentAgent = server.agentOf(model.instance);
@@ -251,13 +257,13 @@ export class GoingOn {
       }
 
       // 4. Original provider is still blocked: check whether an automated start listed another open provider.
-      if (autoPick !== undefined && !this.#notAuto.has(`${workspace}\n${after.run}`)) {
-        const workKey = `auto-move ${after.run}`;
+      if (!after.isPersonRun && autoPick !== undefined) {
+        const workKey = `auto-plan ${after.run}`;
         if (!tried.has(workKey)) {
           const candidates = this.#hasMultiProviderStart(workspace, id, server);
           const currentProvider = currentAgent === null ? null : providerOf(currentAgent);
           if (candidates !== null && autoPick(workspace, id, currentProvider, candidates) !== null) {
-            return { seen, after, workKey, action: "auto-move" };
+            return { seen, after, workKey, action: "auto-plan" };
           }
         }
       }
@@ -370,21 +376,22 @@ export class GoingOn {
     return false;
   }
 
-  /** Moves a held thread to another provider because a person pressed `thread.move`. */
-  async #personMove(after: Wait, latestRunId: string): Promise<boolean> {
+  /** Dispatches one recorded move (person or automatic) for `targetRun` through the single unified move path. */
+  async #dispatchMove(after: Wait, targetRun: string, move: StoredMove): Promise<boolean> {
     const { store, holds, claims } = this.#parts;
     const { workspace, thread } = after;
-    const pending = store.pendingMove(workspace, thread);
-    if (pending === null || pending.kind !== "person" || pending.run !== after.run) return true;
     const server = this.#parts.server(workspace);
     if (server === undefined) return false;
-    const targetRun = after.state === "passed" ? latestRunId : after.run;
-    const target: Model = { instance: pending.instance, model: pending.model };
+    const target: Model = { instance: move.to.instance, model: move.to.model };
     const first = await this.#lookForMove(after, targetRun, server, target);
     if (first === null) return false;
-    if (first.movedOn || first.room === null || first.targetAgent === null) {
-      store.dropPendingMove(workspace, thread, after.run);
-      return !first.movedOn;
+    if (first.movedOn) {
+      await this.#parts.settleMoveFrom?.(move, first.found ?? null);
+      return false;
+    }
+    if (first.room === null || first.targetAgent === null) {
+      await this.#parts.endMove?.(move.number);
+      return true;
     }
     // End only any stale hold on the target coding agent; the old provider's conversation stays on hold.
     if (!(await holds.endFor(workspace, thread, first.targetAgent))) return false;
@@ -393,118 +400,70 @@ export class GoingOn {
       const clearSince = Date.now();
       const look = await this.#lookForMove(after, targetRun, server, target, true);
       if (look === null) return false;
-      if (look.movedOn || look.room === null || look.targetAgent === null) {
-        store.dropPendingMove(workspace, thread, after.run);
-        return !look.movedOn;
+      if (look.movedOn) {
+        await this.#parts.settleMoveFrom?.(move, look.found ?? null);
+        return false;
       }
-      const ids = idsOfMove(pending.pressId!, targetRun, kind);
+      if (look.room === null || look.targetAgent === null) {
+        await this.#parts.endMove?.(move.number);
+        return true;
+      }
+      const ids = move.kind === "person" ? idsOfMove(move.changeId!, targetRun, kind) : idsOfAutoMove(targetRun, kind);
       const text = kind === "resume" ? RESUME : CARRY_ON;
       this.#parts.sends(after, clearSince, ids.message, look.targetAgent);
       const { refused } = await server.goOn({ thread, ...ids, text, continues: kind === "resume" ? targetRun : null, model: target }, this.#atOnce());
       if (refused === null) {
-        store.dropPendingMove(workspace, thread, after.run);
         store.moveWait(after, { ...after, run: targetRun, began: look.last.began, state: "sent" });
         return true;
       }
       claims.drop(after);
       if (kind === "message") {
-        store.dropPendingMove(workspace, thread, after.run);
+        await this.#parts.endMove?.(move.number);
         this.#parts.log.bad("Turns", `T3 Code does not move the thread ${thread}: ${refused}`);
       }
     }
     return false;
   }
 
-  /** Moves a held automated thread to another provider named in its start. */
-  async #autoMove(after: Wait): Promise<boolean> {
-    const { store, holds, claims, autoTarget, blockers, now } = this.#parts;
+  /** Records an automatic move row before dispatching, then takes the same `#dispatchMove` path as a person's move. */
+  async #autoPlan(after: Wait): Promise<boolean> {
+    const { store, autoTarget, blockers, recordAutoMove, now } = this.#parts;
     const { workspace, thread, run } = after;
-    if (autoTarget === undefined) return true;
+    if (autoTarget === undefined || recordAutoMove === undefined) return true;
     const server = this.#parts.server(workspace);
     if (server === undefined) return false;
     const start = store.startOf(workspace, thread);
-    let pending = store.pendingMove(workspace, thread);
-    if (pending !== null && (pending.kind !== "auto" || pending.run !== run)) pending = null;
-
-    // First look verifies the held run is still latest, was begun by automation, and is still blocked where it is.
     const check = await this.#look(after, run, server);
-    if (check === null) {
-      if (pending !== null) store.dropPendingMove(workspace, thread, run);
-      return false;
-    }
-    if (!check.isBlocked && pending === null) return this.#goOn(after);
+    if (check === null) return false;
+    if (!check.isBlocked) return this.#goOn(after);
     if (start === null || !isAutomationRun(check.found.runs, run, start.messageIds)) {
-      this.#notAuto.add(`${workspace}\n${run}`);
-      if (pending !== null) store.dropPendingMove(workspace, thread, run);
+      // Keep the negative check with the wait so it ends automatically when the wait ends.
+      store.moveWait(after, { ...after, isPersonRun: true });
       return true;
     }
 
     const currentAgent = server.agentOf(check.found.model.instance);
     const currentProvider = currentAgent === null ? null : providerOf(currentAgent);
-    // If a pre-restart auto-move was already persisted for this run, reuse its target while still open so the same commandId joins any in-flight run.
-    let target: Model | null = null;
-    if (pending !== null) {
-      const reused = await this.#lookForMove(after, run, server, { instance: pending.instance, model: pending.model });
-      if (reused === null) return false;
-      if (reused.movedOn) {
-        store.dropPendingMove(workspace, thread, run);
-        return false;
-      }
-      if (reused.room !== null) target = { instance: pending.instance, model: pending.model };
-      else store.dropPendingMove(workspace, thread, run);
-    }
-    if (target === null) {
-      // Original provider may have opened while the stale pending target closed: release normally instead of moving.
-      if (!check.isBlocked) return this.#goOn(after);
-      const candidates = this.#hasMultiProviderStart(workspace, thread, server);
-      const picked = candidates === null ? null : autoTarget()(workspace, thread, currentProvider, candidates);
-      if (picked === null) return true;
-      target = { instance: picked.instance, model: picked.model };
-      // Write the chosen target before sending to T3 Code so a restart repeats the same commandId and target.
-      store.keepPendingMove({ workspace, thread, run, kind: "auto", pressId: null, instance: target.instance, model: target.model, at: now?.() ?? Math.floor(Date.now() / 1000) });
-    }
+    const candidates = this.#hasMultiProviderStart(workspace, thread, server);
+    const picked = candidates === null ? null : autoTarget()(workspace, thread, currentProvider, candidates);
+    if (picked === null) return true;
 
-    const targetAgent = server.agentOf(target.instance);
-    if (targetAgent === null || !(await holds.endFor(workspace, thread, targetAgent))) return false;
-    const kinds = check.last.limit !== null ? (["resume", "message"] as const) : (["message"] as const);
-    for (const kind of kinds) {
-      const clearSince = Date.now();
-      const look = await this.#lookForMove(after, run, server, target, true);
-      if (look === null) return false;
-      if (look.movedOn || look.room === null || look.targetAgent === null) {
-        store.dropPendingMove(workspace, thread, run);
-        return !look.movedOn;
-      }
-      const ids = idsOfAutoMove(run, kind);
-      const text = kind === "resume" ? RESUME : CARRY_ON;
-      this.#parts.sends(after, clearSince, ids.message, look.targetAgent);
-      const { refused } = await server.goOn({ thread, ...ids, text, continues: kind === "resume" ? run : null, model: target }, this.#atOnce());
-      if (refused === null) {
-        store.dropPendingMove(workspace, thread, run);
-        store.moveWait(after, { ...after, state: "sent" });
-        const fromDecision = blockers()(workspace, thread, currentAgent, check.found.model.model);
-        const reasons = fromDecision.reasons.length > 0 ? fromDecision.reasons : after.reasons;
-        this.#parts.onAutoMoved?.({
-          workspace,
-          thread,
-          heldRun: run,
-          fromPoolId: reasons[0]?.pool ?? null,
-          toPool: look.room.pool,
-          toInstance: target.instance,
-          toModel: target.model,
-          reasons,
-          budget: fromDecision.budget ?? look.room.decision.budget,
-          at: now?.() ?? Math.floor(Date.now() / 1000),
-        });
-        return true;
-      }
-      claims.drop(after);
-      if (kind === "message") {
-        store.dropPendingMove(workspace, thread, run);
-        this.#parts.log.bad("Turns", `T3 Code does not move the thread ${thread}: ${refused}`);
-      }
-    }
-    return false;
+    const fromDecision = blockers()(workspace, thread, currentAgent, check.found.model.model);
+    const reasons = fromDecision.reasons.length > 0 ? fromDecision.reasons : after.reasons;
+    const move = await recordAutoMove({
+      workspace,
+      thread,
+      heldRun: run,
+      fromPoolId: reasons[0]?.pool ?? null,
+      toPool: picked.pool,
+      toInstance: picked.instance,
+      toModel: picked.model,
+      reasons,
+      budget: fromDecision.budget ?? picked.decision.budget,
+      at: now?.() ?? Math.floor(Date.now() / 1000),
+    });
+    if (move === null) return true;
+    return this.#dispatchMove(after, run, move);
   }
 
   /** Looks at the run that followed a held one without Broam, and has the queue follow it. T3 Code holds one that waited while it started again, and lets it follow only what a person sends. */

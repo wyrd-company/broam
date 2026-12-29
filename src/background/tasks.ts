@@ -122,9 +122,24 @@ export class Tasks {
     this.#store.saveSessions(workspace, thread, run, sessions, this.now);
   }
 
-  /** Records an automatic move of a held automated thread so `thread` details show it for the rest of the period. */
-  recordMove(move: Omit<StoredMove, "number">): void {
-    this.#store.addMove(move);
+  /** Records an automatic move before dispatch, returning the durable row or `null` if another active move owns that held run. */
+  recordMove(move: Omit<StoredMove, "number" | "ranAt" | "endedAt">): StoredMove | null {
+    return this.#store.addMove(move);
+  }
+
+  /** Marks a move as confirmed once Broam observes evidence of its run. */
+  markMoveRan(number: number, ranAt: Seconds): boolean {
+    return this.#store.markMoveRan(number, ranAt);
+  }
+
+  /** Ends one unrun move. */
+  endMove(number: number, endedAt: Seconds): boolean {
+    return this.#store.endMove(number, endedAt);
+  }
+
+  /** Ends every unrun move of a thread (archived or deleted). */
+  endMovesOf(workspace: string, thread: string, endedAt: Seconds): number {
+    return this.#store.endMovesOf(workspace, thread, endedAt);
   }
 
   /** Keeps whose a conversation is, as its hook says. `thread` is one that nothing has shown before. */

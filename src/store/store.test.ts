@@ -468,26 +468,51 @@ suite("workspaces", () => {
       from: { provider: "claude", account: "claude-1", window: "7d", periodStart: START, until: START + WEEK },
       to: { provider: "codex", account: "codex-1", window: "7d", instance: "codex", model: "gpt-6.2-sol" },
       at: START + 100, text: "Storefront closed on Claude", by: null,
-    });
+    })!;
+    assert.equal(store.latestAutoMove("env-1", "t1"), null, "unconfirmed auto move is not shown until its run is observed");
     assert.equal(store.addMove({
       workspace: "env-1", thread: "t1", kind: "auto", changeId: null, heldRun: "run-1",
       from: { provider: "claude", account: "claude-1", window: "7d", periodStart: START, until: START + WEEK },
       to: { provider: "codex", account: "codex-1", window: "7d", instance: "codex", model: "gpt-6.2-sol" },
       at: START + 101, text: "Storefront closed on Claude", by: null,
-    }).number, first.number);
+    })?.number, first.number);
+    assert.equal(store.markMoveRan(first.number, START + 105), true);
+    assert.equal(store.latestAutoMove("env-1", "t1")?.number, first.number);
+
     const second = store.addMove({
       workspace: "env-1", thread: "t1", kind: "auto", changeId: null, heldRun: "run-2",
       from: { provider: "codex", account: "codex-1", window: "7d", periodStart: START, until: START + WEEK },
       to: { provider: "antigravity", account: "agy-1", window: "gemini-weekly", instance: "antigravity", model: "gemini-3.8-flash" },
       at: START + 100, text: "Storefront closed on Codex", by: null,
-    });
-    store.addMove({
+    })!;
+    assert.equal(store.markMoveRan(second.number, START + 106), true);
+
+    // One active move per held run: a second press for run-3 is refused until the first is ended.
+    const third = store.addMove({
       workspace: "env-1", thread: "t1", kind: "person", changeId: "press-1", heldRun: "run-3",
       from: { provider: "antigravity", account: "agy-1", window: "gemini-weekly", periodStart: START, until: START + WEEK },
       to: { provider: "claude", account: "claude-1", window: "7d", instance: "claudeAgent", model: "claude-opus-5-6" },
       at: START + 100, text: "Moved to Claude", by,
     });
-    assert.equal(store.latestAutoMove("env-1", "t1")?.number, second.number);
-    assert.equal(store.movesOf("env-1", "t1").length, 3);
+    assert.ok(third !== null);
+    assert.equal(store.addMove({
+      workspace: "env-1", thread: "t1", kind: "person", changeId: "press-2", heldRun: "run-3",
+      from: { provider: "antigravity", account: "agy-1", window: "gemini-weekly", periodStart: START, until: START + WEEK },
+      to: { provider: "codex", account: "codex-1", window: "7d", instance: "codex", model: "gpt-6.2-sol" },
+      at: START + 100, text: "Moved to Codex", by,
+    }), null);
+    assert.equal(store.endMovesOf("env-1", "t1", START + 110), 1, "ends only unrun active move; ran moves stay intact");
+    assert.equal(store.activeMove("env-1", "t1", "run-3"), null);
+    const replacement = store.addMove({
+      workspace: "env-1", thread: "t1", kind: "person", changeId: "press-2", heldRun: "run-3",
+      from: { provider: "antigravity", account: "agy-1", window: "gemini-weekly", periodStart: START, until: START + WEEK },
+      to: { provider: "codex", account: "codex-1", window: "7d", instance: "codex", model: "gpt-6.2-sol" },
+      at: START + 112, text: "Moved to Codex", by,
+    });
+    assert.ok(replacement !== null && replacement.number > third.number);
+    assert.equal(store.endMovesOfWorkspace("env-1", START + 120), 1);
+    assert.equal(store.activeMove("env-1", "t1", "run-3"), null);
+    assert.equal(store.latestAutoMove("env-1", "t1")?.number, second.number, "ran auto moves remain visible after ending pending moves");
+    assert.equal(store.movesOf("env-1", "t1").length, 4);
   });
 });

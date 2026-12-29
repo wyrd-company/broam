@@ -14,28 +14,16 @@ export interface ThreadStart {
   readonly at: Seconds;
 }
 
-/** A move of a held thread to another provider waiting to be sent to T3 Code. */
-export interface PendingMove {
-  readonly workspace: string;
-  readonly thread: string;
-  readonly run: string;
-  readonly kind: "person" | "auto";
-  readonly pressId: string | null;
-  readonly instance: string;
-  readonly model: string;
-  readonly at: Seconds;
-}
-
 const SCHEMA = `
 -- What was decided about each run: "admitted", "refused" or "paused", and since when its conversation was off hold then, in milliseconds.
 CREATE TABLE IF NOT EXISTS turn (
   workspace TEXT NOT NULL, run TEXT NOT NULL, thread TEXT NOT NULL, decision TEXT NOT NULL, at INTEGER NOT NULL, why TEXT, clearSince INTEGER,
   PRIMARY KEY (workspace, run)
 ) STRICT, WITHOUT ROWID;
--- What is remembered of a thread of which something waits: "waiting", "sent", "left" or "passed", after a run that began at a time in milliseconds. "reasons" and "reopens" are JSON, as an answer gives them.
+-- What is remembered of a thread of which something waits: "waiting", "sent", "left" or "passed", after a run that began at a time in milliseconds. "reasons" and "reopens" are JSON, as an answer gives them. "is_person" is 1 once Broam confirmed the held run was begun by a person rather than automation.
 CREATE TABLE IF NOT EXISTS wait (
   workspace TEXT NOT NULL, thread TEXT NOT NULL, run TEXT NOT NULL, began INTEGER NOT NULL, state TEXT NOT NULL,
-  since INTEGER NOT NULL, pool TEXT NOT NULL, reasons TEXT NOT NULL, reopens TEXT, model TEXT,
+  since INTEGER NOT NULL, pool TEXT NOT NULL, reasons TEXT NOT NULL, reopens TEXT, model TEXT, is_person INTEGER NOT NULL DEFAULT 0,
   PRIMARY KEY (workspace, thread)
 ) STRICT, WITHOUT ROWID;
 -- The conversations that Broam has or had on hold in the gateway. "state" is "asked", "up", "ending" while the gateway can still have it, or "gone" at a time in milliseconds. "hold" is JSON: {id, workspace, thread, agent, session, clients: [text], model, reason, reopensAt, quietSince, waitsUntil, askedAt, isUp}.
@@ -55,12 +43,6 @@ CREATE TABLE IF NOT EXISTS asking (
 -- The models that a start allowed for a thread, and its message IDs.
 CREATE TABLE IF NOT EXISTS thread_start (
   workspace TEXT NOT NULL, thread TEXT NOT NULL, models TEXT NOT NULL, message_ids TEXT NOT NULL, at INTEGER NOT NULL,
-  PRIMARY KEY (workspace, thread)
-) STRICT, WITHOUT ROWID;
--- A move of a held thread to another provider that is waiting to be sent to T3 Code.
-CREATE TABLE IF NOT EXISTS pending_move (
-  workspace TEXT NOT NULL, thread TEXT NOT NULL, run TEXT NOT NULL, kind TEXT NOT NULL,
-  press_id TEXT, instance TEXT NOT NULL, model TEXT NOT NULL, at INTEGER NOT NULL,
   PRIMARY KEY (workspace, thread)
 ) STRICT, WITHOUT ROWID;
 `;
@@ -108,8 +90,8 @@ export class TurnStore {
     return this.#db.all("SELECT * FROM wait ORDER BY since, began, run").map(waitOf);
   }
 
-  keepWait({ workspace, thread, run, began, state, since, pool, reasons, reopens, model }: Wait): void {
-    this.#db.run("INSERT OR REPLACE INTO wait VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", workspace, thread, run, began, state, since, pool, JSON.stringify(reasons), reopens === null ? null : JSON.stringify(reopens), model);
+  keepWait({ workspace, thread, run, began, state, since, pool, reasons, reopens, model, isPersonRun }: Wait): void {
+    this.#db.run("INSERT OR REPLACE INTO wait VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", workspace, thread, run, began, state, since, pool, JSON.stringify(reasons), reopens === null ? null : JSON.stringify(reopens), model, isPersonRun ? 1 : 0);
   }
 
   /** Puts something in the place of what was remembered, or nothing with `null`. Something newer can have come while Broam waited for an answer, and that stays. */
@@ -188,7 +170,7 @@ export class TurnStore {
     return this.#db.all("SELECT instance, unasked, since FROM asking WHERE workspace = ?", workspace) as unknown as { instance: string; unasked: number; since: Seconds | null }[];
   }
 
-  // Starts and pending moves.
+  // Starts.
 
   /** Records the models and message IDs that a start handed over for a thread. Reusing a thread keeps earlier start message IDs while replacing the models with the latest start's. */
   saveStart({ workspace, thread, models, messageIds, at }: ThreadStart): void {
@@ -214,25 +196,6 @@ export class TurnStore {
     };
   }
 
-  keepPendingMove({ workspace, thread, run, kind, pressId, instance, model, at }: PendingMove): void {
-    this.#db.run("INSERT OR REPLACE INTO pending_move VALUES (?, ?, ?, ?, ?, ?, ?, ?)", workspace, thread, run, kind, pressId, instance, model, at);
-  }
-
-  pendingMove(workspace: string, thread: string): PendingMove | null {
-    const row = this.#db.get("SELECT * FROM pending_move WHERE workspace = ? AND thread = ?", workspace, thread);
-    return row === undefined ? null : pendingMoveOf(row);
-  }
-
-  pendingMoves(): PendingMove[] {
-    return this.#db.all("SELECT * FROM pending_move ORDER BY at").map(pendingMoveOf);
-  }
-
-  /** Drops a pending move for a thread, optionally only when it belongs to `run`. */
-  dropPendingMove(workspace: string, thread: string, run?: string): void {
-    if (run === undefined) this.#db.run("DELETE FROM pending_move WHERE workspace = ? AND thread = ?", workspace, thread);
-    else this.#db.run("DELETE FROM pending_move WHERE workspace = ? AND thread = ? AND run = ?", workspace, thread, run);
-  }
-
   /** Forgets what was decided before a time, the holds that were gone by then of threads of which nothing waits, and everything of workspaces that are gone for good. */
   forget(before: Seconds, kept?: ReadonlySet<string>): void {
     this.#db.transaction(() => {
@@ -241,7 +204,7 @@ export class TurnStore {
       this.#db.run("DELETE FROM thread_start WHERE at < ? AND NOT EXISTS (SELECT 1 FROM wait WHERE wait.workspace = thread_start.workspace AND wait.thread = thread_start.thread)", before);
       if (kept !== undefined) {
         const list = JSON.stringify([...kept]);
-        for (const table of ["turn", "wait", "asking", "thread_start", "pending_move"]) this.#db.run(`DELETE FROM ${table} WHERE workspace NOT IN (SELECT value FROM json_each(?))`, list);
+        for (const table of ["turn", "wait", "asking", "thread_start"]) this.#db.run(`DELETE FROM ${table} WHERE workspace NOT IN (SELECT value FROM json_each(?))`, list);
         this.#db.run("DELETE FROM hold WHERE state = 'gone' AND workspace NOT IN (SELECT value FROM json_each(?))", list);
       }
     });
@@ -250,20 +213,15 @@ export class TurnStore {
   /** Forgets everything remembered of a workspace that joined again after it had been removed. */
   forgetWorkspace(workspace: string): void {
     this.#db.transaction(() => {
-      for (const table of ["turn", "wait", "asking", "thread_start", "pending_move"]) this.#db.run(`DELETE FROM ${table} WHERE workspace = ?`, workspace);
+      for (const table of ["turn", "wait", "asking", "thread_start"]) this.#db.run(`DELETE FROM ${table} WHERE workspace = ?`, workspace);
       this.#db.run("DELETE FROM hold WHERE state = 'gone' AND workspace = ?", workspace);
     });
   }
 }
 
-const waitOf = ({ reasons, reopens, ...row }: Row): Wait => ({ ...(row as unknown as Wait), reasons: JSON.parse(reasons as string) as Wait["reasons"], reopens: reopens === null ? null : (JSON.parse(reopens as string) as Wait["reopens"]) });
-const pendingMoveOf = (row: Row): PendingMove => ({
-  workspace: row["workspace"] as string,
-  thread: row["thread"] as string,
-  run: row["run"] as string,
-  kind: row["kind"] as PendingMove["kind"],
-  pressId: row["press_id"] as string | null,
-  instance: row["instance"] as string,
-  model: row["model"] as string,
-  at: row["at"] as Seconds,
+const waitOf = ({ reasons, reopens, is_person: isPerson, ...row }: Row): Wait => ({
+  ...(row as unknown as Wait),
+  reasons: JSON.parse(reasons as string) as Wait["reasons"],
+  reopens: reopens === null ? null : (JSON.parse(reopens as string) as Wait["reopens"]),
+  ...(isPerson === 1 ? { isPersonRun: true } : {}),
 });

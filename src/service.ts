@@ -20,7 +20,7 @@ import { blockersOf, isCurrentStanding, otherProviderOf, roomOnOf, type Blockers
 import { budgetName, gateOf } from "./decisions/decisions.ts";
 import { asTimePasses } from "./decisions/standing.ts";
 import type { Secret } from "./interface/configuration.generated.ts";
-import type { PeopleAnswer, ThreadMovePayload } from "./interface/http-api.generated.ts";
+import type { PeopleAnswer } from "./interface/http-api.generated.ts";
 import { consoleLog, onChange, type Log } from "./log.ts";
 import { kindOf, nameOf, providerName, windowNameOf } from "./pools/limits.ts";
 import { poolId, type Seconds } from "./pools/types.ts";
@@ -28,9 +28,9 @@ import { NEARLY } from "./budgets/payments.ts";
 import { providerOf } from "./sources/sessions.ts";
 import { Xolotl, XolotlError, type AccountNow } from "./sources/xolotl.ts";
 import { OtherVersionError } from "./store/database.ts";
-import { Store, type LabelPart } from "./store/store.ts";
+import { Store, type LabelPart, type StoredMove } from "./store/store.ts";
 import { TurnStore } from "./store/turn-store.ts";
-import type { AutoMoved } from "./turns/going-on.ts";
+import type { AutoMovePlan } from "./turns/going-on.ts";
 import { Turns, unseen, type Blockers } from "./turns/turns.ts";
 import type { Model } from "./turns/types.ts";
 import { VERSION } from "./version.ts";
@@ -114,7 +114,7 @@ export class Service {
       return (workspace: string, thread: string, currentProvider: "claude" | "codex" | "antigravity" | null, candidates: readonly { readonly provider: "claude" | "codex" | "antigravity"; readonly instance: string; readonly model: string }[]) =>
         otherProviderOf(current, { workspace, thread, provider: currentProvider }, candidates, NEARLY);
     };
-    const onAutoMoved = ({ workspace, thread, heldRun, fromPoolId, toPool, toInstance, toModel, reasons, budget, at }: AutoMoved): void => {
+    const recordAutoMove = ({ workspace, thread, heldRun, fromPoolId, toPool, toInstance, toModel, reasons, budget, at }: AutoMovePlan): Promise<StoredMove | null> => {
       const stands = standing();
       const fromPool = fromPoolId === null ? undefined : stands.pools.get(fromPoolId);
       const first = reasons[0];
@@ -126,7 +126,7 @@ export class Service {
           : first.kind === "type-cap"
             ? `${first.text.split(" has ")[0]} closed on ${where}`
             : first.text;
-      void background.ask("recordMove", {
+      return background.ask("recordMove", {
         workspace,
         thread,
         kind: "auto",
@@ -143,7 +143,7 @@ export class Service {
         at,
         text,
         by: null,
-      }).catch(failed);
+      });
     };
     this.#turns = new Turns({
       store: turnStore,
@@ -157,7 +157,10 @@ export class Service {
       blockers,
       room,
       autoTarget,
-      onAutoMoved,
+      recordAutoMove,
+      markMoveRan: (number, ranAt) => background.ask("markMoveRan", number, ranAt),
+      endMove: (number, endedAt) => background.ask("endMove", number, endedAt),
+      endMovesOf: (workspace, thread, endedAt) => background.ask("endMovesOf", workspace, thread, endedAt),
       log,
       now,
     });
@@ -187,16 +190,7 @@ export class Service {
       act: async (action, payload, call, address) => {
         const answer = (await background.ask("act", action, payload, call, address, this.#front())) as PeopleAnswer;
         if ("result" in answer && (action === "workspace.hold" || action === "workspace.remove" || action === "change.undo")) await this.#syncWorkspaces();
-        if (action === "thread.move" && "result" in answer) {
-          const { "change-id": pressId } = payload as ThreadMovePayload;
-          const recorded = store.moveByChange(pressId);
-          if (recorded !== null) {
-            const wait = turnStore.wait(recorded.workspace, recorded.thread);
-            if (wait?.run === recorded.heldRun && wait.state !== "sent") {
-              this.#turns.requestMove({ workspace: recorded.workspace, thread: recorded.thread, run: recorded.heldRun, kind: "person", pressId, instance: recorded.to.instance, model: recorded.to.model, at: recorded.at });
-            }
-          }
-        }
+        if (action === "thread.move" && "result" in answer) this.#turns.review();
         return answer;
       },
     });
@@ -303,7 +297,6 @@ export class Service {
       workspaces: this.#workspaces.all().map((one) => ({ ...one, instances: this.#turns.instancesOf(one.id), drivers: this.#workspaces.server(one.id)?.drivers ?? {}, catalog: this.#workspaces.server(one.id)?.instances ?? [] })),
       held: this.#turns.held(),
       running: this.#turns.running(),
-      pendingMoves: this.#turns.pendingMoves(),
       going: this.#turns.going(),
     };
   }

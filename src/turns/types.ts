@@ -158,6 +158,8 @@ export interface Wait extends Waits {
   readonly run: string;
   readonly began: Milliseconds;
   readonly state: "waiting" | "sent" | "left" | "passed";
+  /** True once Broam confirmed this held run was begun by a person, so automatic moves skip it while this wait lasts. */
+  readonly isPersonRun?: boolean;
 }
 
 /** A conversation of Claude Code or Codex that Broam wants the gateway to refuse. */

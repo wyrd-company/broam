@@ -11,7 +11,6 @@ import type { BudgetAdded, BudgetId, BudgetRemoved, Changed as Made, Effect, Gat
 import { sourceKey, type Labels } from "../labels/labels.ts";
 import { nameOf } from "../pools/limits.ts";
 import { WORKSPACE_HELD, WORKSPACE_REMOVED, type Person, type Store } from "../store/store.ts";
-import type { PendingMove } from "../store/turn-store.ts";
 import type { HeldThread } from "../turns/turns.ts";
 import { divisionView, type Drawn } from "./division.ts";
 import { overrideView, presentOverrides, providerForInstance, threadView, turnCheckView } from "./overrides.ts";
@@ -35,8 +34,6 @@ export interface Front {
   readonly held: readonly HeldThread[];
   /** The threads that have a run in progress. */
   readonly running: readonly { readonly workspace: string; readonly thread: string }[];
-  /** Moves waiting to be sent to T3 Code. */
-  readonly pendingMoves?: readonly PendingMove[];
   /** What loans depend on. */
   readonly going: Going;
 }
@@ -192,9 +189,8 @@ export function peopleActions({ store, budgets, labels, changes, standings, draw
     const known = store.thread(workspace, thread);
     if (known === undefined) throw new Refused("not-found", "Broam does not know this thread yet.");
     const held = front().held.find(({ after }) => after.workspace === workspace && after.thread === thread);
-    if (held === undefined) throw new Refused("not-held", "There is no held run to go on with.");
-    const pending = (front().pendingMoves ?? []).find((one) => one.workspace === workspace && one.thread === thread && one.kind === "person" && one.run === held.after.run);
-    if (pending !== undefined && pending.pressId !== changeId) throw new Refused("not-held", "This thread is already moving to another provider.");
+    if (held === undefined || held.after.state === "sent") throw new Refused("not-held", "There is no held run to go on with.");
+    const heldRun = held.after.state === "passed" ? (held.seen.latest?.id ?? held.after.run) : held.after.run;
 
     const workspaceInfo = front().workspaces.find(({ id }) => id === workspace);
     const info = (workspaceInfo?.catalog ?? []).find((one) => one.instance === instance && one.isAvailable);
@@ -208,18 +204,20 @@ export function peopleActions({ store, budgets, labels, changes, standings, draw
 
     const fromPool = standing.pools.get(held.after.reasons[0]?.pool ?? "");
     const fromProvider = fromPool?.limit.provider ?? providerForInstance(workspaceInfo, known.model?.instance ?? "") ?? info.provider;
-    store.addMove({
+    // Decides ownership of this held run in the same SQLite transaction that commits the press.
+    const added = store.addMove({
       workspace,
       thread,
       kind: "person",
       changeId,
-      heldRun: held.after.run,
+      heldRun,
       from: { provider: fromProvider, account: fromPool?.limit.account ?? "", window: fromPool?.limit.window ?? "", periodStart: fromPool?.beganAt ?? null, until: fromPool?.resetsAt ?? null },
       to: { provider: room.pool.limit.provider, account: room.pool.limit.account, window: room.pool.limit.window, instance, model },
       at,
       text: `Moved to ${nameOf(room.pool.limit)}`,
       by: person,
     });
+    if (added === null) throw new Refused("not-held", "This thread is already moving to another provider.");
     return {};
   }
 

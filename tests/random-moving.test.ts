@@ -165,12 +165,11 @@ async function play(random: Random, broam: Holding, desk: Desk): Promise<void> {
     }
   }
 
-  // After halting Broam, TurnStore has no lingering waits or pending moves.
+  // After halting Broam, TurnStore has no lingering waits.
   await serving.halt();
   const turnStore = serving.turns();
   try {
     assert.deepEqual(turnStore.waits(), [], `lingering waits after settling:\n${story.join("\n")}`);
-    assert.deepEqual(turnStore.pendingMoves(), [], `lingering pending moves after settling:\n${story.join("\n")}`);
   } finally {
     turnStore.close();
   }

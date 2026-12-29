@@ -10,13 +10,13 @@ import { WEEK, type Seconds } from "../pools/types.ts";
 import { providerOf, sessionDigest } from "../sources/sessions.ts";
 import type { T3Code } from "../sources/t3code.ts";
 import type { HoldStatus, Xolotl } from "../sources/xolotl.ts";
-import type { KnownThread, Store, Thread } from "../store/store.ts";
-import type { PendingMove, TurnStore } from "../store/turn-store.ts";
+import type { KnownThread, Store, StoredMove, Thread } from "../store/store.ts";
+import type { TurnStore } from "../store/turn-store.ts";
 import { Asking, type InstanceSeen } from "./asking.ts";
 import { Claims } from "./claims.ts";
-import { GoingOn, idsAfter, idsOfAutoMove, idsOfMove, idsOfOverride, type AutoMoved, type AutoTargetPick, type RoomCheck, type Waiting } from "./going-on.ts";
+import { GoingOn, idsAfter, idsOfOverride, isMoveMessageOf, type AutoMovePlan, type AutoTargetPick, type RoomCheck, type Waiting } from "./going-on.ts";
 import { Holds } from "./holds.ts";
-import type { Decided, Hold, Milliseconds, Model, Run, ThreadRead, ThreadSeen, Wait, Waits } from "./types.ts";
+import type { Decided, Hold, Milliseconds, Model, Run, RunRead, ThreadRead, ThreadSeen, Wait, Waits } from "./types.ts";
 import { overrideNote, pauseNote, reasonOf, refusalOf, toldOf } from "./words.ts";
 
 /** How long a hook waits at most, whatever it says. */
@@ -50,7 +50,7 @@ const WHY: Record<Exclude<HoldStatus, "held">, string> = {
 export interface Parts {
   readonly store: TurnStore;
   /** What was written about threads and workspaces. It can be a little behind what a hook or a server showed. */
-  readonly known: Pick<Store, "thread" | "threadOf" | "workspaces"> & Partial<Pick<Store, "movesOf">>;
+  readonly known: Pick<Store, "thread" | "threadOf" | "workspaces"> & Partial<Pick<Store, "activeMove" | "activeMoves" | "unconfirmedAutoMoves" | "movesOf">>;
   /** Keeps whose a conversation is, and the thread itself when only its hook has shown it. */
   readonly meet: (workspace: string, id: string, session: string, thread: Thread | null) => void;
   readonly xolotl: Pick<Xolotl, "hold">;
@@ -68,8 +68,14 @@ export interface Parts {
   readonly room?: () => RoomCheck;
   /** Picks the best open model on another provider for an automatic move. */
   readonly autoTarget?: () => AutoTargetPick;
-  /** Called once Broam automatically moved a held automated thread to another provider. */
-  readonly onAutoMoved?: (moved: AutoMoved) => void;
+  /** Records an automatic move in the store before dispatching. */
+  readonly recordAutoMove?: (plan: AutoMovePlan) => Promise<StoredMove | null>;
+  /** Marks a recorded move as confirmed once Broam observes evidence of its run. */
+  readonly markMoveRan?: (number: number, ranAt: Seconds) => Promise<boolean>;
+  /** Ends one recorded move that has not run. */
+  readonly endMove?: (number: number, endedAt: Seconds) => Promise<boolean>;
+  /** Ends every unrun move of a thread (archived or deleted). */
+  readonly endMovesOf?: (workspace: string, thread: string, endedAt: Seconds) => Promise<number>;
   readonly log: Log;
   readonly now: () => Seconds;
 }
@@ -125,6 +131,11 @@ export class Turns {
   readonly #placing = new Map<string, ThreadSeen>();
   /** The run after which there was nothing to put on hold in an idle thread, and until when that is taken to be so. */
   readonly #left = new Map<string, { readonly run: string; readonly until: Milliseconds }>();
+  /** Move numbers and thread keys with a retirement write currently in flight to the store worker. */
+  readonly #endingMoves = new Set<number>();
+  readonly #endingThreads = new Set<string>();
+  /** Unconfirmed automatic move numbers currently being inspected against T3 Code. */
+  readonly #checkingMoves = new Set<number>();
   readonly #stop = new AbortController();
   readonly #work = new Set<Promise<unknown>>();
   /** What was said to be wrong, so that it is said once. */
@@ -143,6 +154,9 @@ export class Turns {
       claims: this.#claims,
       sends: ({ workspace, thread, run }, clearSince, message, agent) => void this.#sent.set(keyOf(workspace, thread), { after: run, clearSince, message, agent }),
       shown: (workspace, thread) => this.#seen.get(keyOf(workspace, thread)),
+      endMove: (number) => this.#retireMove(number),
+      settleMoveFrom: (move, found) => this.#settleMoveFrom(move, found),
+      isMoveEnding: (number, workspace, thread) => this.#endingMoves.has(number) || this.#endingThreads.has(keyOf(workspace, thread)),
       stop: this.#stop.signal,
       wrong: (text) => this.#wrong(text),
     });
@@ -243,6 +257,7 @@ export class Turns {
     if (found === null) return BEGIN;
     const { thread, present: run, last } = found;
     this.#meet(found, session);
+    await this.#confirmMovesFrom(workspace, thread.id, found, run);
     // A hook that asked before its run was there can have been for one that has ended since.
     if (last !== null && store.decided(workspace, last.id) === null) this.#join(workspace, thread.id, last, session);
     const keep = (verdict: Verdict): void => this.#keep(workspace, thread.id, run, { session, askedAt }, verdict);
@@ -384,37 +399,81 @@ export class Turns {
     return message.startsWith("broam:override:") && ((sent?.after === after && sent.message === message) || overrides.some(({ changeId }) => idsOfOverride(changeId, after).message === message));
   }
 
-  #isMoveMessage(workspace: string, thread: string, message: string, after: string): boolean {
-    if ((["resume", "message"] as const).some((kind) => idsOfAutoMove(after, kind).message === message)) return true;
-    if (!message.startsWith("broam:move:")) return false;
-    const sent = this.#sent.get(keyOf(workspace, thread));
-    if (sent?.after === after && sent.message === message) return true;
-    const pending = this.#parts.store.pendingMove(workspace, thread);
-    if (pending?.kind === "person" && pending.pressId !== null && (["resume", "message"] as const).some((kind) => idsOfMove(pending.pressId!, after, kind).message === message)) return true;
-    return (this.#parts.known.movesOf?.(workspace, thread) ?? []).some(
-      ({ kind, changeId, heldRun }) => kind === "person" && changeId !== null && heldRun === after && (["resume", "message"] as const).some((way) => idsOfMove(changeId, after, way).message === message),
-    );
+  #isOwn(workspace: string, thread: string, message: string, after: string, overrides: readonly ActiveOverride[]): boolean {
+    return (["resume", "message"] as const).some((kind) => idsAfter(after, kind).message === message) || this.#isOverrideMessage(workspace, thread, message, after, overrides);
   }
 
-  #isOwn(workspace: string, thread: string, message: string, after: string, overrides: readonly ActiveOverride[]): boolean {
-    return (["resume", "message"] as const).some((kind) => idsAfter(after, kind).message === message) || this.#isOverrideMessage(workspace, thread, message, after, overrides) || this.#isMoveMessage(workspace, thread, message, after);
+  async #retireMove(number: number): Promise<void> {
+    if (this.#parts.endMove === undefined) return;
+    this.#endingMoves.add(number);
+    try {
+      await this.#parts.endMove(number, this.#parts.now());
+    } finally {
+      this.#endingMoves.delete(number);
+    }
+  }
+
+  async #retireMovesOf(workspace: string, thread: string): Promise<void> {
+    if (this.#parts.endMovesOf === undefined) return;
+    const key = keyOf(workspace, thread);
+    this.#endingThreads.add(key);
+    try {
+      await this.#parts.endMovesOf(workspace, thread, this.#parts.now());
+    } finally {
+      this.#endingThreads.delete(key);
+    }
+  }
+
+  async #confirmMoveRan(move: StoredMove, ranAt: Seconds): Promise<void> {
+    if (this.#parts.markMoveRan === undefined || move.ranAt !== null) return;
+    await this.#parts.markMoveRan(move.number, ranAt);
+  }
+
+  /** Confirms any unconfirmed automatic move whose run is evidenced by this hook call or by a started run in `found.runs`. */
+  async #confirmMovesFrom(workspace: string, thread: string, found: ThreadRead, activeRun: RunRead | null): Promise<void> {
+    const unconfirmed = this.#parts.known.unconfirmedAutoMoves?.(workspace, thread) ?? [];
+    for (const move of unconfirmed) {
+      if (activeRun !== null && isMoveMessageOf(activeRun.message, move)) {
+        await this.#confirmMoveRan(move, Math.floor(activeRun.began / 1000));
+        continue;
+      }
+      const started = found.runs.find((one) => one.hasBegun && isMoveMessageOf(one.message, move));
+      if (started !== undefined) await this.#confirmMoveRan(move, Math.floor(started.began / 1000));
+    }
+  }
+
+  /** Settles an active move after a newer run appeared: confirms `ranAt` if the move's own run started, else ends it. */
+  async #settleMoveFrom(move: StoredMove, found: ThreadRead | null): Promise<void> {
+    if (found === null) return;
+    const started = found.runs.find((one) => one.hasBegun && isMoveMessageOf(one.message, move));
+    if (started !== undefined) await this.#confirmMoveRan(move, Math.floor(started.began / 1000));
+    else if (found.present === null && found.last?.id !== move.heldRun) await this.#retireMove(move.number);
+  }
+
+  /** Reads a thread once when an unconfirmed automatic move has a newer run, so lost replies or restarts still report `moved`. */
+  #checkAutoMoves({ workspace, id, active, latest, isGone }: ThreadSeen): void {
+    if (isGone) return;
+    const unconfirmed = this.#parts.known.unconfirmedAutoMoves?.(workspace, id) ?? [];
+    for (const move of unconfirmed) {
+      if (this.#checkingMoves.has(move.number)) continue;
+      if (active === null && (latest === null || latest.id === move.heldRun)) continue;
+      this.#checkingMoves.add(move.number);
+      const check = async (): Promise<void> => {
+        try {
+          const found = await this.#parts.server(workspace)?.read(id, this.#patience());
+          if (found !== undefined) await this.#settleMoveFrom(move, found);
+        } finally {
+          this.#checkingMoves.delete(move.number);
+        }
+      };
+      this.#run(check(), "An automatic move is not checked");
+    }
   }
 
   /** Records the models and message IDs that an admitted start allows for a thread, and reviews held threads at once. */
   recordStart(workspace: string, thread: string, models: readonly Model[], messageIds: readonly string[] = []): void {
     this.#parts.store.saveStart({ workspace, thread, models, messageIds, at: this.#parts.now() });
     this.review();
-  }
-
-  /** Queues a person's move of a held thread to another provider, and starts going on at once. */
-  requestMove(move: PendingMove): void {
-    this.#parts.store.keepPendingMove(move);
-    this.review();
-  }
-
-  /** Moves currently waiting to be sent to T3 Code. */
-  pendingMoves(): PendingMove[] {
-    return this.#parts.store.pendingMoves();
   }
 
   #clientsOf(workspace: string): readonly string[] {
@@ -426,6 +485,7 @@ export class Turns {
   /** Takes what a server says of its threads. `isWhole` is the list of all that are not archived, as it comes when Broam begins to follow the server. */
   heard(workspace: string, seen: readonly ThreadSeen[], isWhole = false, gone: readonly string[] = []): void {
     const leave = (id: string): void => {
+      this.#run(this.#retireMovesOf(workspace, id), "A move of an archived thread does not end");
       const before = this.#seen.get(keyOf(workspace, id));
       if (before === undefined) return;
       this.#seen.set(keyOf(workspace, id), { ...before, isGone: true });
@@ -435,16 +495,19 @@ export class Turns {
     if (isWhole) {
       const there = new Set(seen.map(({ id }) => id));
       for (const { workspace: of, id } of this.#seen.values()) if (of === workspace && !there.has(id)) leave(id);
+      for (const move of this.#parts.known.activeMoves?.(workspace) ?? []) if (!there.has(move.thread)) this.#run(this.#retireMovesOf(workspace, move.thread), "A move of an archived thread does not end");
     }
     gone.forEach(leave);
     const changed = isWhole ? seen : seen.filter((one) => JSON.stringify(this.#seen.get(keyOf(workspace, one.id))) !== JSON.stringify(one));
     for (const one of changed) {
+      if (one.isGone) this.#run(this.#retireMovesOf(workspace, one.id), "A move of an archived thread does not end");
       const key = keyOf(workspace, one.id);
       const run = one.active ?? one.latest?.id;
       if (run !== undefined && this.#saw.get(key)?.run !== run) this.#saw.set(key, { run, at: Date.now() });
       this.#seen.set(key, one);
       this.#met.delete(key);
       this.#claims.follow(one);
+      this.#checkAutoMoves(one);
     }
     if (isWhole) {
       this.#listed.add(workspace);
@@ -598,12 +661,8 @@ export class Turns {
     if (wait === null || latest === null) return;
     const isLater = this.#isLater(latest, wait);
     // T3 Code lets the queue follow what Broam sent.
-    if (isLater && wait.state === "sent") {
-      store.dropPendingMove(workspace, id, wait.run);
-      return store.moveWait(wait, null);
-    }
+    if (isLater && wait.state === "sent") return store.moveWait(wait, null);
     const now: Wait = isLater ? { ...wait, state: "passed" } : wait;
-    if (isLater) store.dropPendingMove(workspace, id, wait.run);
     // Behind a run that got through nothing is left to do once the queue is empty, and whoever stopped a run decides about it. One that failed can be T3 Code's own resume of a coding agent that needs a message.
     const isDone = now.state === "passed" && latest.isOver && (latest.isStopped || (!isQueueWaiting && (!latest.isFailed || latest.id === now.run)));
     if (isDone || now.state !== wait.state) store.moveWait(wait, isDone ? null : now);
@@ -640,9 +699,14 @@ export class Turns {
       const isSame = pool === after.pool && reasonOf(reasons) === reasonOf(after.reasons) && reopens?.at === after.reopens?.at && reopens?.about === after.reopens?.about && model === after.model;
       if (pool !== undefined && !isSame) this.#parts.store.moveWait(after, { ...after, pool, reasons, reopens, model });
     }
+    const knownWorkspaces = new Set(this.#parts.known.workspaces().map(({ id }) => id));
+    for (const move of this.#parts.known.activeMoves?.() ?? []) {
+      if (!knownWorkspaces.has(move.workspace)) this.#run(this.#retireMove(move.number), "A move of a removed workspace does not end");
+    }
     for (const seen of this.#seen.values()) {
       this.#lookBack(seen);
       this.#holdIdle(seen, () => known);
+      this.#checkAutoMoves(seen);
     }
     this.#run(this.#goingOn.work(), "A held thread does not go on");
   }
