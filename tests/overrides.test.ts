@@ -580,4 +580,50 @@ suite("overrides, as people and coding agents meet them", () => {
     assert.equal((await desk.over("codex-race", nextRun)).status, "completed");
     assert.deepEqual([...desk.notes.values()], ["A person granted this thread 0.1% of Codex's week. Stop at a good point if that is not enough."]);
   }));
+
+  test("hook, turn.check, and thread agree on the 10-minute freshness deadline: all block just before and admit just after while showing the figure age", serving(async (broam) => {
+    await broam.thread("t1");
+    await broam.change("budget.add", { budget: { name: "Storefront", product: null, share: 10, covers: [{ kind: "project", workspace: broam.box.id, project: "shop" }] } satisfies NewBudget });
+    await broam.change("lending.save", { budget: "unassigned", lends: false });
+    await broam.work(MONDAY + 10 * HOUR, { t1: 1.2 });
+    const freshAt = broam.clock.now;
+
+    const askHook = async (conversation: string): Promise<{ readonly action: string }> => {
+      const response = await fetch(`${broam.broam.url}/v1/turns`, {
+        method: "POST",
+        headers: { "content-type": "application/json", authorization: `Bearer ${broam.token}` },
+        body: JSON.stringify({ "coding-agent": "claude-code", thread: "t1", conversation, model: "claude-opus-5-6", "waits-for": 1500 }),
+      });
+      assert.equal(response.status, 200);
+      return (await response.json()) as { readonly action: string };
+    };
+    const checkTurn = () =>
+      broam.person("turn.check", { thread: { workspace: broam.box.id, thread: "t1" }, project: "shop", "provider-instance": "claudeAgent", model: "claude-opus-5-6" });
+    const readThread = () => broam.person("thread", { thread: { workspace: broam.box.id, thread: "t1" } });
+
+    // Just before 10 minutes (9m59s): hook places a hold, and turn.check and thread both report the budget blocker.
+    broam.clock.now = freshAt + 10 * MINUTE - 1;
+    const beforeCheck = await checkTurn();
+    const beforeThread = await readThread();
+    assert.equal(beforeCheck.blocked?.reasons[0]?.kind, "budget", "turn.check blocks just before 10 minutes");
+    assert.equal(beforeThread.state, "blocked", "thread blocks just before 10 minutes");
+    assert.equal(beforeThread.blocked?.reasons[0]?.kind, "budget");
+    await askHook("conv-before");
+    assert.ok(broam.xolotl.holds.held.includes(sessionDigest("claude-code", "conv-before")), "hook places a hold just before 10 minutes");
+
+    // Just at/after 10 minutes (10m00s and 11m): hook places no hold, and turn.check and thread say nothing blocks while keeping the stale read-at timestamp.
+    for (const age of [10 * MINUTE, 11 * MINUTE]) {
+      broam.clock.now = freshAt + age;
+      const afterCheck = await checkTurn();
+      const afterThread = await readThread();
+      assert.equal(afterCheck.blocked, null, `turn.check does not block at ${age}s`);
+      assert.equal(afterCheck["read-at"], beforeCheck["read-at"], "turn.check keeps the figure age");
+      assert.equal(afterThread.state, "free", `thread is free at ${age}s`);
+      assert.equal(afterThread.blocked, null);
+      assert.equal(afterThread.used[0]!["read-at"], beforeThread.used[0]!["read-at"], "thread keeps the figure age");
+      const conv = `conv-after-${age}`;
+      assert.deepEqual(await askHook(conv), { action: "begin" });
+      assert.equal(broam.xolotl.holds.held.includes(sessionDigest("claude-code", conv)), false, `hook places no hold at ${age}s`);
+    }
+  }));
 });

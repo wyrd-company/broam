@@ -3,10 +3,11 @@ import { budgetFor } from "../budgets/division.ts";
 import { NEARLY } from "../budgets/payments.ts";
 import { tenth } from "../budgets/tenths.ts";
 import { WEEKS_BEFORE } from "../budgets/waiting.ts";
-import { budgetName, decide, drawnOn, NOTHING } from "../decisions/decisions.ts";
+import { blockersOf } from "../decisions/blockers.ts";
+import { budgetName, drawnOn, type Decision } from "../decisions/decisions.ts";
 import type { PoolNow, Standing } from "../decisions/standing.ts";
 import type { Blocked, KnownProvider, Override, OverrideOffer, PoolRef, ThreadView, TurnCheck } from "../interface/http-api.generated.ts";
-import { ancestorsFrom, labelNow, type Covers, type Labels } from "../labels/labels.ts";
+import type { Covers, Labels } from "../labels/labels.ts";
 import { nameOf, type Corrections } from "../pools/limits.ts";
 import type { Pool } from "../pools/pools.ts";
 import { DAY, INTERVAL, poolId, WEEK, type Limit, type Seconds } from "../pools/types.ts";
@@ -154,7 +155,7 @@ function overrideOfferOf(standing: Standing, weekly: readonly PoolNow[], measure
 }
 
 /** What blocks a thread's next turn and the ways on. */
-function blockedView(standing: Standing, decision: ReturnType<typeof decide>, weekly: readonly PoolNow[], measuredByPool: ReadonlyMap<string, Pool>, workspace: string, thread: string, now: Seconds): Blocked {
+function blockedView(standing: Standing, decision: Decision, weekly: readonly PoolNow[], measuredByPool: ReadonlyMap<string, Pool>, workspace: string, thread: string, now: Seconds): Blocked {
   const isProviderLimit = decision.reasons.some(({ kind }) => kind === "provider-limit");
   return {
     reasons: decision.reasons,
@@ -192,11 +193,9 @@ export function turnCheckView({ store, standing, covers, corrections, front, now
   });
   const readAt = readAts.length === 0 ? null : time(Math.min(...readAts));
 
-  const isHeld = workspaceInfo !== undefined && workspaceInfo.held;
+  const held = new Set(front.workspaces.filter((one) => one.held).map(({ id }) => id));
   const place = (ws: string, id: string) => store.thread(ws, id) ?? (ws === workspace && id === thread ? { project, parent: null, group: null } : undefined);
-  const label = labelNow(workspace, thread, { covers, place, said: (ws, id, part) => store.saidOf(ws, id, part) });
-  const ancestors = ancestorsFrom(workspace, thread, place);
-  const decision = decide(standing, { owner: label.owner.value, "work-type": label["work-type"].value, provider, model, isHeld, thread: { workspace, thread }, ancestors }, corrections);
+  const decision = blockersOf({ standing, covers, now, held, place, said: (ws, id, part) => store.saidOf(ws, id, part), corrections }, { workspace, thread, provider, model });
   const weekly = drawn.filter(({ kind }) => kind === "weekly");
   return {
     blocked: decision.reasons.length === 0 ? null : blockedView(standing, decision, weekly, measuredByPool, workspace, thread, now),
@@ -206,18 +205,17 @@ export function turnCheckView({ store, standing, covers, corrections, front, now
 }
 
 /** Reads one known thread: its model, label, what blocks it, what it used and its overrides. `null` when Broam does not know the thread. */
-export function threadView({ store, labels, standing, corrections, front, now }: CheckContext, { workspace, thread }: { readonly workspace: string; readonly thread: string }): ThreadView | null {
+export function threadView({ store, labels, standing, covers, corrections, front, now }: CheckContext, { workspace, thread }: { readonly workspace: string; readonly thread: string }): ThreadView | null {
   const known = store.thread(workspace, thread);
   if (known === undefined || known.model == null) return null;
 
   const { instance, model } = known.model;
   const workspaceInfo = front.workspaces.find(({ id }) => id === workspace);
   const provider = providerForInstance(workspaceInfo, instance);
-  const isHeld = workspaceInfo !== undefined && workspaceInfo.held;
+  const held = new Set(front.workspaces.filter((one) => one.held).map(({ id }) => id));
   const label = labels.labelOf(workspace, thread);
   const budgetId = budgetFor(standing.division, label.owner.value);
-  const ancestors = ancestorsFrom(workspace, thread, (ws, id) => store.thread(ws, id));
-  const decision = provider === null ? NOTHING : decide(standing, { owner: label.owner.value, "work-type": label["work-type"].value, provider, model, isHeld, thread: { workspace, thread }, ancestors }, corrections);
+  const decision = blockersOf({ standing, covers, now, held, place: (ws, id) => store.thread(ws, id), said: (ws, id, part) => store.saidOf(ws, id, part), corrections }, { workspace, thread, provider, model });
   const measuredByPool = new Map(standing.measured.pools.map((pool) => [pool.id, pool]));
   const weekly = provider === null ? [] : drawnOn(standing, provider, model, corrections).filter(({ kind }) => kind === "weekly");
 

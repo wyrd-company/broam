@@ -16,14 +16,14 @@ import { trust } from "./configuration/authorities.ts";
 import { ConfigurationError } from "./configuration/configuration.ts";
 import { readSecret, SecretError } from "./configuration/secrets.ts";
 import type { Configuration } from "./configuration/service.ts";
-import { decide, gateOf, NOTHING } from "./decisions/decisions.ts";
+import { blockersOf, isCurrentStanding } from "./decisions/blockers.ts";
+import { gateOf } from "./decisions/decisions.ts";
 import { asTimePasses } from "./decisions/standing.ts";
 import type { Secret } from "./interface/configuration.generated.ts";
 import type { PeopleAnswer } from "./interface/http-api.generated.ts";
-import { ancestorsFrom, labelNow } from "./labels/labels.ts";
 import { consoleLog, onChange, type Log } from "./log.ts";
 import { kindOf, nameOf, providerName, windowNameOf } from "./pools/limits.ts";
-import { MINUTE, poolId, type Seconds } from "./pools/types.ts";
+import { poolId, type Seconds } from "./pools/types.ts";
 import { providerOf } from "./sources/sessions.ts";
 import { Xolotl, XolotlError, type AccountNow } from "./sources/xolotl.ts";
 import { OtherVersionError } from "./store/database.ts";
@@ -38,8 +38,6 @@ const EVERY = 60_000;
 const AGAIN = 5000;
 /** How often Broam sends Xolotl the conversations on hold, which Xolotl keeps for 15 seconds. */
 const RENEWS = 5000;
-/** How old what the background worked out can be before Broam acts as if it had stopped. It is worked out every minute. */
-const BEHIND = 10 * MINUTE;
 const SETUP = "npx @wyrd-company/broam-hook setup";
 
 export interface Options {
@@ -89,16 +87,17 @@ export class Service {
     /** The workspaces that budgets hold, once there is a limit. */
     const heldToBudgets = (): Set<string> => new Set(background.stands.isLimited ? store.workspaces().flatMap(({ id, held }) => (held ? [id] : [])) : []);
     const blockers = (): Blockers => {
-      const held = heldToBudgets();
-      if (held.size === 0) return () => NOTHING;
       const stands = standing();
-      const facts = { covers: stands.covers, place: (workspace: string, id: string) => this.#turns.thread(workspace, id), said: (workspace: string, id: string, part: LabelPart) => store.saidOf(workspace, id, part) };
-      return (workspace, thread, agent, model) => {
-        if (agent === null) return NOTHING;
-        const { owner, "work-type": type } = labelNow(workspace, thread, facts);
-        const ancestors = ancestorsFrom(workspace, thread, facts.place);
-        return decide(stands, { owner: owner.value, "work-type": type.value, provider: providerOf(agent), model, isHeld: held.has(workspace), thread: { workspace, thread }, ancestors }, configuration.pools);
+      const facts = {
+        standing: stands,
+        covers: stands.covers,
+        now: now(),
+        held: heldToBudgets(),
+        place: (workspace: string, id: string) => this.#turns.thread(workspace, id),
+        said: (workspace: string, id: string, part: LabelPart) => store.saidOf(workspace, id, part),
+        corrections: configuration.pools,
       };
+      return (workspace, thread, agent, model) => blockersOf(facts, { workspace, thread, provider: agent === null ? null : providerOf(agent), model });
     };
     this.#turns = new Turns({
       store: turnStore,
@@ -107,7 +106,7 @@ export class Service {
       xolotl: this.#xolotl,
       server: (workspace) => this.#workspaces.server(workspace),
       isLimited: (workspace) => heldToBudgets().has(workspace),
-      isCurrent: () => now() - background.stands.at < BEHIND,
+      isCurrent: () => isCurrentStanding(background.stands, now()),
       through: () => background.stands.through,
       blockers,
       log,
