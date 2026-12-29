@@ -6,7 +6,7 @@ import type { Borrower } from "../decisions/borrowers.ts";
 import type { Amount, BudgetId, KnownProvider, OverrideId, PoolId } from "../interface/http-api.generated.ts";
 import { summed, type Charge, type EndedPeriod, type Learned, type MeasuredPeriod } from "../pools/measure.ts";
 import type { Beginning } from "../pools/periods.ts";
-import { DAY, endOf, HOUR, INTERVAL, type Interval, type Limit, type Reading, type Seconds, type Usage, type UsageIn } from "../pools/types.ts";
+import { DAY, endOf, HOUR, INTERVAL, MINUTE, type Interval, type Limit, type Reading, type Seconds, type Usage, type UsageIn } from "../pools/types.ts";
 import { Database, type Access, type Row } from "./database.ts";
 
 const SCHEMA = `
@@ -42,6 +42,12 @@ CREATE TABLE IF NOT EXISTS reading (
   PRIMARY KEY (provider, account, window, at)
 ) STRICT, WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS reading_not_kept ON reading (provider, account, window, at) WHERE kept = 0;
+-- Readings reported by T3 Code servers for providers Xolotl holds no account of, until the interval in which they arrived closes.
+CREATE TABLE IF NOT EXISTS reported_reading (
+  provider TEXT NOT NULL, account TEXT NOT NULL, window TEXT NOT NULL, length INTEGER,
+  at INTEGER NOT NULL, used REAL NOT NULL, resets_at INTEGER, known INTEGER NOT NULL,
+  PRIMARY KEY (provider, account, window, at)
+) STRICT, WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS held_reset (provider TEXT NOT NULL, expires_at INTEGER, count INTEGER NOT NULL) STRICT;
 -- A period that is over and settled. It is written once, with what each conversation was charged in it and what that was for when the period ended. Nothing changes a row of it. "latest" is the last interval of what is added up.
 CREATE TABLE IF NOT EXISTS period (
@@ -360,6 +366,8 @@ export type Used = Omit<Usage, "account" | "workspace"> & { readonly account: st
 /** The providers whose accounts Xolotl holds, so that a request without one was not made from a subscription. */
 const HELD_BY_XOLOTL: ReadonlySet<string> = new Set(["claude", "codex"]);
 
+/** For how long a workspace removal stays undoable, during which its Antigravity account stays open so an undo restores it intact. */
+const REMOVAL_UNDOABLE = 10 * MINUTE;
 /** What stands for an account where nothing said which it was. Such use counts with the measured account when Xolotl holds none for the provider. */
 const unnamedAs = ({ provider, account }: Pick<Limit, "provider" | "account">): string => (HELD_BY_XOLOTL.has(provider) ? account : "");
 
@@ -420,10 +428,32 @@ export class Store {
   /** The account from which a workspace used a provider by the end of an interval, where its T3 Code server is all that can tell. What was used before that was known is taken to be of the first. With several, it is the one that is measured when that is among them. */
   #accountFrom(workspace: string, provider: string, start: Seconds): string {
     const at = endOf({ start }) - 1;
-    const rows = this.#all("SELECT account, since FROM workspace_account WHERE workspace = ? AND provider = ? AND (until IS NULL OR until > ?) ORDER BY since, account", workspace, provider, at) as unknown as { account: string; since: Seconds }[];
+    let rows = this.#all("SELECT account, since FROM workspace_account WHERE workspace = ? AND provider = ? AND since <= ? AND (until IS NULL OR until > ?) ORDER BY since, account", workspace, provider, at, at) as unknown as { account: string; since: Seconds }[];
+    if (rows.length === 0) rows = this.#all("SELECT account, since FROM workspace_account WHERE workspace = ? AND provider = ? AND since <= ? AND (until IS NULL OR until > ?) ORDER BY since, account", workspace, provider, at, start) as unknown as { account: string; since: Seconds }[];
+    if (rows.length === 0) rows = this.#all("SELECT account, since FROM workspace_account WHERE workspace = ? AND provider = ? AND (until IS NULL OR until > ?) ORDER BY since, account", workspace, provider, at) as unknown as { account: string; since: Seconds }[];
+    if (rows.length === 0) return "";
     const accounts = rows.filter(({ since }) => since <= Math.max(at, rows[0]!.since)).map(({ account }) => account);
     const measured = this.accountOf(provider as KnownProvider)?.id;
     return measured !== undefined && accounts.includes(measured) ? measured : (accounts[0] ?? "");
+  }
+
+  /** Keeps readings reported by a T3 Code server until the interval in which they arrived closes. */
+  recordReportedReadings(readings: readonly LimitReading[], known: Seconds): void {
+    this.transaction(() => {
+      for (const { provider, account, window, length, at, used, resetsAt } of readings) {
+        this.#run("INSERT INTO reported_reading VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING", provider, account, window, length, at, used, resetsAt, known);
+      }
+    });
+  }
+
+  /** Reported readings of one account whose arrival time falls in `[since, until)`. */
+  reportedReadings(provider: KnownProvider, account: string, since: Seconds, until: Seconds): (LimitReading & { readonly known: Seconds })[] {
+    return this.#all("SELECT provider, account, window, length, at, used, resets_at AS resetsAt, known FROM reported_reading WHERE provider = ? AND account = ? AND known >= ? AND known < ? ORDER BY known, at", provider, account, since, Math.min(until, Number.MAX_SAFE_INTEGER)) as unknown as (LimitReading & { readonly known: Seconds })[];
+  }
+
+  /** Removes reported readings from before a closed interval end once that interval has been processed. */
+  deleteReportedReadingsBefore(provider: KnownProvider, until: Seconds): void {
+    this.#run("DELETE FROM reported_reading WHERE provider = ? AND known < ?", provider, until);
   }
 
   /** Keeps readings. One taken since the last interval is kept until an interval brings a later one, so that a time in which Broam was stopped leaves no other record than one in which it ran. */
@@ -517,7 +547,7 @@ export class Store {
     this.transaction(() => {
       if (!this.isJoined(workspace)) return;
       this.#run("UPDATE workspace_account SET until = ? WHERE workspace = ? AND provider = ? AND until IS NULL AND account NOT IN (SELECT value FROM json_each(?))", now, workspace, provider, JSON.stringify(accounts));
-      for (const account of accounts) this.#run("INSERT INTO workspace_account SELECT ?1, ?2, ?3, ?4, NULL WHERE NOT EXISTS (SELECT 1 FROM workspace_account WHERE workspace = ?1 AND provider = ?2 AND account = ?3 AND until IS NULL)", workspace, provider, account, now);
+      for (const account of accounts.toSorted()) this.#run("INSERT INTO workspace_account SELECT ?1, ?2, ?3, ?4, NULL WHERE NOT EXISTS (SELECT 1 FROM workspace_account WHERE workspace = ?1 AND provider = ?2 AND account = ?3 AND until IS NULL)", workspace, provider, account, now);
       if (accounts.length > 0) this.#fillAccounts(workspace);
     });
   }
@@ -531,9 +561,32 @@ export class Store {
     }
   }
 
-  /** The accounts of a provider that any joined T3 Code server names now. */
-  accountsNamed(provider: KnownProvider): string[] {
-    return this.#all("SELECT DISTINCT account FROM workspace_account JOIN workspace ON workspace.id = workspace_account.workspace WHERE workspace.removed_at IS NULL AND provider = ? AND until IS NULL ORDER BY account", provider).map(({ account }) => account as string);
+  /** The accounts of a provider that any joined T3 Code server names now, or named at a time (in the order they were first named). A workspace removal keeps its account open while undoable. */
+  accountsNamed(provider: KnownProvider, at?: Seconds): string[] {
+    if (at === undefined) {
+      return this.#all("SELECT DISTINCT account FROM workspace_account JOIN workspace ON workspace.id = workspace_account.workspace WHERE workspace.removed_at IS NULL AND provider = ? AND until IS NULL ORDER BY account", provider).map(({ account }) => account as string);
+    }
+    return this.#all(
+      `SELECT wa.account FROM workspace_account AS wa
+       WHERE wa.provider = ?1 AND wa.since < ?2
+         AND (
+           wa.until IS NULL
+           OR wa.until >= ?2
+           OR EXISTS (
+             SELECT 1 FROM workspace_removal AS r
+             WHERE r.workspace = wa.workspace AND r.at = wa.until AND r.undone_at IS NULL
+               AND ?2 <= r.at + ?3 AND (r.rejoined_at IS NULL OR r.rejoined_at >= ?2)
+           )
+         )
+       GROUP BY wa.account ORDER BY min(wa.since), min(wa.rowid), wa.account`,
+      provider, at, REMOVAL_UNDOABLE,
+    ).map(({ account }) => account as string);
+  }
+
+  /** When an account stopped being named before a time, or `0` when none had stopped it. */
+  accountEndedAt(provider: KnownProvider, account: string, until: Seconds): Seconds {
+    const row = this.#get("SELECT max(until) AS ended FROM workspace_account WHERE provider = ?1 AND account = ?2 AND until IS NOT NULL AND until < ?3", provider, account, until);
+    return (row?.["ended"] as number | null | undefined) ?? 0;
   }
 
   /** Counts how often something was filled in that was measured before, so that whoever read it knows to read it again. */
@@ -803,6 +856,7 @@ export class Store {
       }
       for (const { provider } of this.#all("SELECT DISTINCT provider FROM usage")) this.#run("DELETE FROM usage WHERE provider = ? AND start < ?", provider!, needed.get(provider as string) ?? until);
       this.#run("DELETE FROM removed_charge WHERE interval < ?", Math.min(until, ...needed.values()));
+      this.#run("DELETE FROM reported_reading WHERE known < ?", until);
       this.#run("DELETE FROM interval WHERE start < ?", until);
       this.#run("DELETE FROM measured_session WHERE latest < ?", until);
       this.#run("DELETE FROM measured_model WHERE hour < ?", until);
@@ -1059,6 +1113,7 @@ export class Store {
         const { at } = value as RemovedWorkspace;
         this.#run("UPDATE workspace SET removed_at = ? WHERE id = ?", at, workspace);
         this.#run("UPDATE client_key SET until = ? WHERE workspace = ? AND until IS NULL", at, workspace);
+        this.#run("UPDATE workspace_account SET until = ? WHERE workspace = ? AND until IS NULL", at, workspace);
         this.#run("INSERT INTO workspace_removal VALUES (?, ?, ?, coalesce((SELECT max(number) FROM label_event), 0), NULL, NULL, NULL)", change, workspace, at);
       }
       return { name, before };
@@ -1103,6 +1158,7 @@ export class Store {
       if (plan.workspace !== null) {
         const { id: workspace, at, activeClients } = plan.workspace;
         this.#run("UPDATE workspace SET removed_at = NULL WHERE id = ?", workspace);
+        this.#run("UPDATE workspace_account SET until = NULL WHERE workspace = ? AND until = ?", workspace, at);
         this.#run("UPDATE workspace_removal SET undone_at = ? WHERE change = ? AND undone_at IS NULL", undoneAt, change.id);
         for (const client of activeClients) {
           this.#run("UPDATE client_key SET until = NULL WHERE rowid = (SELECT max(rowid) FROM client_key WHERE workspace = ? AND client = ? AND until = ?)", workspace, client, at);

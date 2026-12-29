@@ -6,6 +6,7 @@ import { XolotlStandIn } from "../../tests/stand-ins/xolotl.ts";
 import { MONDAY, told, used, type Told } from "../../tests/told.ts";
 import type { AccountsThere } from "../sources/t3code.ts";
 import { Xolotl, XolotlError } from "../sources/xolotl.ts";
+import { WORKSPACE_HELD, WORKSPACE_REMOVED } from "../store/store.ts";
 import type { MeasuredPeriod } from "./measure.ts";
 import { DAY, HOUR, INTERVAL, MINUTE, WEEK, type Limit, type Seconds, type Usage } from "./types.ts";
 
@@ -365,6 +366,44 @@ suite("an account that is gone", () => {
     const second = stateOf(broam, "antigravity/gemini-weekly");
     assert.deepEqual([second.used, second.present!.before, second.present!.charges.map(({ session }) => session).sort()], [91, 81, ["one", "two"]]);
     assert.deepEqual(broam.pools.latest.accountsLeftOut, []);
+  });
+
+  test("of Google's settles identically whether a reader runs steadily or catches up after the sole workspace naming it is removed", async () => {
+    const { xolotl, clock, live } = await world();
+    live(RESET + HOUR);
+    const steady = running(xolotl, () => clock.now);
+    const delayed = running(xolotl, () => clock.now);
+    const both = (work: (broam: typeof steady) => void): void => [steady, delayed].forEach(work);
+    both((broam) => {
+      broam.store.join({ workspace: "one", name: "one", address: "http://one:3773", clients: ["agents/one"], token: "one", session: "{}" }, clock.now);
+      broam.store.join({ workspace: "two", name: "two", address: "http://two:3773", clients: ["agents/two"], token: "two", session: "{}" }, clock.now + 1);
+    });
+    await steady.look();
+    await delayed.look();
+
+    both((broam) => broam.pools.takeLimits("one", google("google-1", clock.now, 10)));
+    for (let step = 0; step < 6; step++) {
+      xolotl.log.push({ at: clock.now + MINUTE, client: "agents/one", provider: "cloudcode-pa.googleapis.com", model: "gemini-3.8-flash", session: "one", price: 1 });
+      clock.now += INTERVAL;
+      both((broam) => broam.pools.takeLimits("one", google("google-1", clock.now - MINUTE, 10 + step + 1)));
+      await steady.look();
+    }
+
+    // Remove `one` (sole workspace naming `google-1`), then `two` reports `google-2` BEFORE `delayed` has read the closed intervals!
+    both((broam) => {
+      broam.store.changeSettings(new Map<string, unknown>([[WORKSPACE_REMOVED("one"), { at: clock.now, clients: ["agents/one"] }], [WORKSPACE_HELD("one"), null]]), "rem-1");
+      broam.pools.takeLimits("two", google("google-2", clock.now, 50));
+    });
+    // Once the ten-minute undo window of the removal expires, `google-1` settles identically on both readers and `google-2` takes over.
+    clock.now += 15 * MINUTE;
+    both((broam) => broam.pools.takeLimits("two", google("google-2", clock.now - MINUTE, 55)));
+    await steady.look();
+    await delayed.look();
+
+    const GEMINI = { provider: "antigravity", window: "gemini-weekly" } as const;
+    assert.deepEqual(delayed.store.periodsOf({ ...GEMINI, account: "google-1" }), steady.store.periodsOf({ ...GEMINI, account: "google-1" }));
+    assert.equal(steady.store.periodsOf({ ...GEMINI, account: "google-1" })[0]!.divided, 16);
+    assert.deepEqual(workedOut(delayed), workedOut(steady));
   });
 });
 

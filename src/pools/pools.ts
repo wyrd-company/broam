@@ -120,6 +120,11 @@ export class Pools {
           this.#store.recordReadings(readings, false, this.#now());
           this.#store.setHeldResets(provider, heldResets ?? []);
         }
+        const antigravity = this.#store.accountOf("antigravity");
+        if (antigravity !== null) {
+          const through = this.#store.state("intervals-to") ?? 0;
+          for (const one of this.#store.reportedReadings("antigravity", antigravity.id, through, Infinity)) this.#store.recordReadings([one], false, one.known);
+        }
       };
       this.#store.transaction(() => {
         // At the first start, what is there now is chosen from. After that, the intervals say which accounts there are, so that a stop changes nothing.
@@ -156,8 +161,14 @@ export class Pools {
           this.#store.recordInterval(one.interval);
           const end = endOf(one.interval);
           this.#store.setState("intervals-to", end);
+          this.#keepReported("antigravity", 0, end);
           // An interval from before the first start does not say which accounts there are since.
           if (end > this.#store.state("started-at")!) for (const provider of PROVIDERS) this.#settleAccount(provider, namesOf(one.accounts, provider), end);
+          const before = this.#store.accountOf("antigravity");
+          this.#settleAccount("antigravity", this.#store.accountsNamed("antigravity", end), end, false);
+          const after = this.#store.accountOf("antigravity");
+          if (after !== null && after.id !== before?.id) this.#keepReported("antigravity", before === null ? 0 : this.#store.accountEndedAt("antigravity", before.id, end), end);
+          this.#store.deleteReportedReadingsBefore("antigravity", end);
           this.#keepReadings(one, end);
         }
         this.#store.setState("intervals-to", page.next);
@@ -215,13 +226,19 @@ export class Pools {
     for (const one of accounts) if (this.#isMeasured(one)) this.#store.recordReadings(one.readings, true, end - 1);
   }
 
-  /** Takes what a T3 Code server says of Antigravity's limits. Every server can be signed in to another account, and only the one that is measured counts. */
+  /** Keeps reported readings of the measured account whose arrival time falls in `[since, until)`. */
+  #keepReported(provider: KnownProvider, since: Seconds, until: Seconds): void {
+    const account = this.#store.accountOf(provider);
+    if (account === null) return;
+    for (const one of this.#store.reportedReadings(provider, account.id, since, until)) this.#store.recordReadings([one], true, one.known);
+  }
+
+  /** Takes what a T3 Code server says of Antigravity's limits. Account changes and kept readings take effect in interval order. */
   takeLimits(workspace: string, { accounts, limits }: AccountsThere): void {
     this.#store.transaction(() => {
       if (!this.#store.isJoined(workspace)) return;
       this.#store.setAccountsOf(workspace, "antigravity", accounts, this.#now());
-      this.#settleAccount("antigravity", this.#store.accountsNamed("antigravity"), this.#now());
-      this.#store.recordReadings(limits.filter((one) => this.#isMeasured(one)), true, this.#now());
+      this.#store.recordReportedReadings(limits, this.#now());
     });
   }
 
@@ -229,11 +246,11 @@ export class Pools {
    * Settles which account of a provider is measured. It is chosen once, and stays until it is gone. Its pools end then,
    * and those of the next one are seen for the first time. So nothing of one account is ever in the figures of another.
    */
-  #settleAccount(provider: KnownProvider, present: readonly string[], at: Seconds): void {
+  #settleAccount(provider: KnownProvider, present: readonly string[], at: Seconds, sort = true): void {
     const measured = this.#store.accountOf(provider);
     if (measured !== null && present.includes(measured.id)) return;
     if (measured !== null) this.#endAccount(measured, at);
-    const [first] = present.toSorted();
+    const [first] = sort ? present.toSorted() : present;
     if (first !== undefined) this.#store.beginAccount(provider, first, at);
   }
 
