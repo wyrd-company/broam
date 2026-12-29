@@ -277,7 +277,7 @@ function buildConfigMarkdown(service, hook) {
     "",
     "## Secret sources",
     "",
-    `${cell(service.$defs.Secret.description)} ${cell(service.$defs.OwnSecret.description)}`,
+    `${cell(service.$defs.Secret.description)} ${cell(service.$defs.OwnSecret.description)} Never pass a secret literal on a command line or type one where shell history records it; prefer \`file\` or \`vault\`, and write secret files directly from OpenBao or with \`read -rs\`.`,
     "",
     renderSecretSources(service),
     "",

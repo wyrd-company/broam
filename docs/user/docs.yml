@@ -1,6 +1,9 @@
 # yaml-language-server: $schema=https://wyrd.foo/schemas/docs/v1.json
 schemaVersion: 1
 assets:
+  - assets/first-budget.png
+  - assets/held-thread.png
+  - assets/plugin-connection.png
   - definitions/configuration.service.schema.v1.json
   - definitions/configuration.hook.schema.v1.json
   - examples/compose.yml

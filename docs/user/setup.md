@@ -1,12 +1,12 @@
 ---
 title: Set up Broam
-description: Step-by-step guide to deploying Broam, adding its Kiroshi plugin, joining a T3 Code workspace, creating your first budget, seeing a thread wait, and troubleshooting.
+description: Step-by-step guide to deploying Broam, connecting T3 Code Desktop through Kiroshi, joining a workspace, creating your first budget, seeing a thread wait, and troubleshooting.
 product: broam
 ---
 
 # Set up Broam
 
-In this guide we deploy Broam, connect it to Xolotl and Kiroshi, join a T3 Code workspace, create our first budget, watch a thread wait at a closed gate, and grant an override so it continues. At the end we also cover updating Broam, handling common mistakes, and taking a workspace or all of Broam back out.
+In this guide we deploy Broam, add its Kiroshi plugin and open it in T3 Code Desktop, join a T3 Code workspace, create our first budget, watch a thread wait at a closed gate, and grant an override so Broam continues it automatically. At the end we cover troubleshooting, updating to a newer image, taking a workspace out, and removing every piece of Broam.
 
 ## Before you start
 
@@ -14,6 +14,7 @@ Make sure these parts are running and reachable over the network:
 
 - **Xolotl `0.9.4` or later** (with your provider accounts added and your workspace's coding agents already routed through it). Once Broam sends hold timestamps on Xolotl's clock, Xolotl `0.9.5` or later is required.
 - **Kiroshi `0.6.0` or later** running outside the workspaces as a Kiroshi Controller with sign-in enabled, reachable over HTTPS (or localhost HTTP on the same host).
+- **T3 Code Desktop** matching your Kiroshi build (Broam's Budget page and plugin settings appear in T3 Code Desktop when connected to Kiroshi, not in the stock T3 Code web page).
 - **A T3 Code workspace** running a T3 Code server reachable from Broam (`t3 serve --lan` or `t3 up`), with Node.js `26.14.0` or later installed so `npx` can run `@wyrd-company/broam-hook`.
 - **Docker with Docker Compose** on the machine that will run Broam.
 
@@ -23,33 +24,35 @@ Broam does not hold provider credentials or sign users in. Xolotl keeps provider
 
 Broam needs a Xolotl client key whose policy grants only the `budget` scope. That key can read usage intervals and hold conversations, and cannot call LLM models or manage other keys.
 
-Write a policy file named `budget-policy.toml`:
+Create the policy and issue the key in the Xolotl web UI:
 
-```toml
-name = "budget"
-description = "Reads usage and holds conversations"
-scopes = ["budget"]
-```
+1. Open your Xolotl web UI and go to **Policies** → **New policy**.
+2. Enter the **Name** `budget`, uncheck **proxy**, check **budget (read usage, hold conversations)**, and choose **Create policy**.
+3. Open **Client keys**. Under **Issue a key**, choose policy `budget`, enter client name `broam`, and choose **Issue key**.
 
-Create the policy and issue a key named `broam`:
+Xolotl stores the key in OpenBao at `secret/xolotl/keys/budget/broam` under field `api_key` and never prints it in the browser. (Prefer the CLI? Set `XOLOTL_URL` and load Xolotl's bootstrap admin token from OpenBao `secret/xolotl/admin`, field `token`, into `XOLOTL_ADMIN_TOKEN` without typing it on the command line, then run `xolotl policies put` and `xolotl keys issue --policy budget --name broam`; see [Xolotl's budget service guide](https://wyrd.foo/docs/xolotl/budget-service).)
 
-```sh
-xolotl policies put budget-policy.toml
-xolotl keys issue --policy budget --name broam
-```
+Now write that key into a file next to your Broam configuration on the machine that will run Broam, without ever typing or pasting the key onto a command line or into shell history. Because the Broam container runs as non-root UID `10001` (`broam`), make the file readable only by UID `10001`.
 
-You can also do this in the Xolotl web UI: open **Policies** → **New policy**, enter the name `budget`, uncheck **proxy**, check **budget (read usage, hold conversations)**, create the policy, and issue a key under **Client keys**.
-
-Xolotl stores the key in OpenBao at `secret/xolotl/keys/budget/broam` under the field `api_key`. Copy that key into a file next to your Broam configuration on the machine that will run Broam. Because the Broam container runs as non-root UID `10001` (`broam`), make the file readable only by UID `10001`:
+If OpenBao (`bao`) is configured on the Broam host, write the key straight from OpenBao:
 
 ```sh
 mkdir -p broam && cd broam
-(umask 077 && printf '%s' '<xolotl-budget-key>' > xolotl-key)
+(umask 077 && bao kv get -field=api_key secret/xolotl/keys/budget/broam > xolotl-key)
 sudo chown 10001:10001 xolotl-key
 sudo chmod 400 xolotl-key
 ```
 
-Replace `<xolotl-budget-key>` with the `api_key` value from OpenBao (with no trailing newline or spaces). If Broam can reach your OpenBao server directly, you can read the key from OpenBao instead of a file; see the [Configuration reference](configuration.md#openbao-sign-in-modes).
+If OpenBao is on another machine, read the key silently from standard input so nothing is echoed to the terminal or recorded in shell history:
+
+```sh
+mkdir -p broam && cd broam
+(umask 077 && IFS= read -rs -p "Xolotl budget key: " key && printf '%s' "$key" > xolotl-key && echo)
+sudo chown 10001:10001 xolotl-key
+sudo chmod 400 xolotl-key
+```
+
+If Broam itself can reach OpenBao, you can point `xolotl.key.vault` at OpenBao in `config.yml` instead of storing `xolotl-key` on disk; see the [Configuration reference](configuration.md#openbao-sign-in-modes).
 
 ## 2. Start Broam
 
@@ -124,18 +127,22 @@ Expected output:
 ok
 ```
 
-Put Broam behind HTTPS if workspaces or Kiroshi reach it over a shared network. Keep the address that workspaces and Kiroshi will use handy (for example `https://broam.example.com`).
+Note that `/healthz` reports that Broam's HTTP server is running; check `docker compose logs broam` to verify the `✓ Kiroshi` and `✓ Xolotl` lines as well. Put Broam behind HTTPS if workspaces or Kiroshi reach it over a shared network, and keep the address handy (for example `https://broam.example.com`).
 
-## 3. Add the Broam plugin in Kiroshi
+## 3. Add the Broam plugin and open it in T3 Code Desktop
 
-Broam's user interface runs inside T3 Code as a Kiroshi plugin (`@wyrd-company/kiroshi-plugin-broam`).
+Broam's **Budget** page runs inside **T3 Code Desktop** through your Kiroshi Controller (`@wyrd-company/kiroshi-plugin-broam`).
 
 1. Open your Kiroshi Controller web interface at `https://<kiroshi-host>/controller` and go to **Plugins**.
 2. Choose **Add plugin**, select `@wyrd-company/kiroshi-plugin-broam` (from npm or a GitHub organization you added; note that a plugin installed from one source cannot later be updated from a different source), choose **View**, pick where it runs and who uses it, and press **Add**.
-3. Open the **Broam** plugin's **Settings** → **Connections** → **Broam**, enter Broam's address in **Address** (for example `https://broam.example.com`), and press **Save connection**.
-4. Open T3 Code connected to your Kiroshi Controller. If you added the plugin yourself, its permission is already approved for you; every other user opens **Settings** → **Plugins** in T3 Code and presses **Allow** beside **Broam**.
+3. On the **Broam** plugin page, open **Settings** → **Connections** → **Broam**, enter Broam's address in **Address** (for example `https://broam.example.com`), and press **Save connection**. You should see **Saved. Broam can call it now.**
 
-A **Budget** entry now appears in T3 Code's sidebar. Open it: you should see your provider limits from Xolotl and an empty **Environments** section with the setup command to run in each workspace.
+![Kiroshi Controller showing the Broam plugin Settings tab with Broam's address saved under Connections](assets/plugin-connection.png)
+
+4. Open **T3 Code Desktop** and connect it to your Kiroshi Controller if it is not already using Kiroshi: choose **View → Use Custom Frontend…** (tap **Alt** on Linux or Windows to show the menu), enter your Kiroshi Controller's root URL (`https://kiroshi.example.com`), compare the signing fingerprint, and choose **Trust and Use** (see [Start Kiroshi and open it in T3 Code Desktop](https://wyrd.foo/docs/kiroshi/getting-started)).
+5. Sign in to Kiroshi in T3 Code Desktop (**Sign in** at the bottom of the sidebar or in **Settings → Plugins**; see [Use and configure plugins](https://wyrd.foo/docs/kiroshi/use-plugins)). Connect your workspace's T3 Code server in Desktop (**Settings → Environments → Add environment**) if it is not already connected. If someone else added the plugin in Kiroshi, open **Settings → Plugins** and press **Allow** beside **Broam** (if you added the plugin yourself, its permission is already approved).
+
+When it works, a **Budget** icon appears at the bottom of T3 Code Desktop's sidebar. Open **Budget**: you should see your provider limits from Xolotl and an **Environments** section with the setup command to run in each workspace.
 
 ## 4. Join a workspace
 
@@ -155,9 +162,11 @@ What `setup` does:
    - **Claude Code:** writes `/etc/claude-code/managed-settings.d/broam.json` when running with administrator rights, or updates each instance's `settings.json` with `--user` or when `/etc/claude-code/managed-settings.d/broam.json` already exists with other contents.
    - **Codex:** writes `/etc/codex/hooks.json` when running with administrator rights and that file does not already exist. If `/etc/codex/hooks.json` already exists with other contents, or if you pass `--user` or have no administrator rights, `setup` leaves `/etc/codex/hooks.json` untouched, installs Codex's hook in each instance's `hooks.json` instead, and prints the exact entries someone who manages `/etc/codex/hooks.json` can add.
    - **Antigravity:** adds a `Broam` hook group in each T3 Code Antigravity profile's `config/hooks.json`.
-   - Any other hooks already in your user files are preserved byte for byte. Running `setup` twice changes nothing the second time.
+   - Any other hooks already in your user files are preserved byte for byte.
 4. Writes `broam-url` and `token` into `~/.config/broam/hook.yml` with mode `0600` (readable only by you), keeping any other settings and comments you already have there (see [hook.yml](examples/hook.yml)).
 5. Runs a live trial question through the exact hook command it wrote and prints the round-trip time.
+
+Running `setup` a second time is safe and keeps all of the workspace's budget settings and existing hook entries intact. Each rejoin issues a fresh workspace token in `~/.config/broam/hook.yml` and a new T3 Code session (active as soon as the trial question uses the new token); if you do not want to wait for the older `client: Broam` session in `t3 auth session list` to expire, you can revoke the older one with `t3 auth session revoke <session-id>`.
 
 Expected output:
 
@@ -185,28 +194,32 @@ If Codex's hook was written into your home folder (because you passed `--user`, 
 
 Start `codex`, type `/hooks`, and choose to trust `broam-hook`. Once approved, Codex calls the hook on every turn.
 
-Open the **Budget** page in T3 Code and check **Environments**: your workspace is listed with each coding agent showing **No message yet**. Send one short message in a thread of that workspace; the agent's status changes to **Asks before each turn** (or **Held to budgets** once you have a budget).
+Open the **Budget** page in T3 Code Desktop and check **Environments**: your workspace is listed with each coding agent showing **No message yet**. Send one short message in a thread of that workspace; the agent's status changes to **Asks before each turn** (or **Held to budgets** once you have a budget).
 
 ## 5. Make your first budget
 
-1. Open the **Budget** page in T3 Code.
-2. Press **Add budget**.
-3. Enter the **Name** of a project from your workspace, set its **Share** (for example `40%`), and leave **Reserve** at the suggested `10%` (or adjust it as needed).
-4. Press **Add budget** to save.
+1. Open the **Budget** page in T3 Code Desktop.
+2. Under **This week so far**, press **Add budget** (beside the project you want to budget or at the top of the section).
+3. Enter a **Name** (for example `storefront`), set **Share** (for example `40`), leave **Reserve** at `10` (or adjust it), and check the project in the **Covers** checklist. The **Add budget** submit button stays disabled until a name, a share, and at least one workspace or project in **Covers** are chosen.
+4. Press **Add budget**.
 
-Broam divides the weekly limit across your budgets, **Reserve**, and **Everything else** (unassigned work). Existing usage from this week counts immediately against the matching project's budget.
+![T3 Code Desktop Budget page with the Add budget form filled for storefront at a 40% share, 10% reserve, and storefront checked in Covers](assets/first-budget.png)
+
+Broam divides the weekly limit across your budgets, **Unassigned**, and **Reserve**. Existing usage from this week counts immediately against the matching project's budget.
 
 ## 6. See a thread wait and override it
 
-Now let us confirm end-to-end that Broam holds a thread when its budget runs out and lets it continue when you grant an override:
+Now let us confirm end-to-end that Broam holds a thread when its budget runs out and continues it automatically when you grant an override:
 
-1. In a thread belonging to the project you just budgeted, send one short message so the thread is active and has recorded usage.
-2. On the **Budget** page, lower that project's share below what it has already used (for example `0%`) and press **Save**.
-3. Notice the project's gate changes to **Closed** until the pool resets.
-4. Send another message in that thread. The hook asks Broam before the turn starts; Broam refuses the turn and holds the conversation in Xolotl.
-5. Open the **Budget** page: the thread appears under **Held threads**. Click it (or open the thread directly) and check the **Budget** panel in the thread details sidebar, which shows why it is waiting and when the gate reopens.
-6. In the thread's **Budget** details panel, press an **Override** amount (for example a small percentage, or enter a custom amount and press **Override**) to let this thread continue past the closed gate—or raise the project's share back on the **Budget** page and press **Save**.
-7. Send the message again: the thread continues immediately.
+1. In a thread belonging to the project you just budgeted, send one short message so the thread is active.
+2. On the **Budget** page, click that project's budget bar under **Shares**, lower its share below what it has already used (for example `0`), and press **Save**.
+3. Send another message in that thread. The hook asks Broam before the turn starts; Broam holds the conversation in Xolotl, which refuses the turn with the budget reason.
+4. In the sidebar, the thread shows a **Limited** badge, and on the **Budget** page it appears under **Held threads**. Open the thread and open the right-hand thread details panel (toggle it in the top-right bar if it is closed) to see the **Budget** card showing **Held until ...**, why it is waiting, and the **Override** buttons.
+
+![T3 Code Desktop showing a held storefront thread and its right-hand Budget thread details panel with the hold reason and Override buttons](assets/held-thread.png)
+
+5. In the thread's **Budget** details card, press an **Override** amount (for example `5%`, or choose **Another amount** or **No limit until ...**) to let this thread continue past the closed gate—or raise the project's share back on the **Budget** page and press **Save**.
+6. Watch the thread continue on its own: Broam lifts the hold and dispatches the continuation automatically, so do not send the message again. (Only if a held thread shows **Needs a person**—meaning automatic continuation could not run—send a message yourself to resume it.)
 
 You now have Broam measuring usage, enforcing budgets across your workspace's coding agents, and letting operators override individual threads when needed. For all configuration options, environment variables, OpenBao authentication modes, and CLI flags, see the [Configuration reference](configuration.md).
 
@@ -217,9 +230,8 @@ Look up the message printed by Broam, `broam-hook`, or the Budget page below:
 | Symptom or message | Cause and fix |
 | --- | --- |
 | `<file>, xolotl.key:` followed by `is not there.`, `cannot be read (EACCES)`, or `Xolotl keeps this key in OpenBao, at .../keys/<policy>/<name>, field api_key.` | `xolotl.key` is missing, empty, or not readable by container UID `10001` (`broam`). Verify `./xolotl-key` exists, is non-empty, matches `xolotl.key.file` in `config.yml`, and is owned by UID `10001` (`sudo chown 10001:10001 xolotl-key && sudo chmod 400 xolotl-key`). |
-| `Cannot install machine-wide: ... Run again with --user to install in each provider's home folder instead.` | A system destination such as `/usr/local` or `/etc` is not owned by the administrator (`uid 0`) or is writable by other users, so `broam-hook setup` refuses to write machine-wide hooks there. Re-run with `--user` (and approve `broam-hook` in Codex via `/hooks` if you use Codex). |
-| `<xolotl-url> does not know this key. Copy it again from OpenBao, where Xolotl keeps it. If it is not there, make it: xolotl keys issue` | Xolotl rejected `xolotl.key` with `401`. Re-copy `api_key` from OpenBao (with no trailing newline or spaces) or issue a fresh key under the `budget` policy, then restart Broam. |
-| `... Broam needs a key whose policy has the scope "budget".` | Xolotl returned `403` because the key's policy lacks the `budget` scope. Create a policy with `scopes = ["budget"]`, issue a key under it, update `xolotl-key`, and restart Broam. |
+| `<xolotl-url> does not know this key. Copy it again from OpenBao, where Xolotl keeps it. If it is not there, make it: xolotl keys issue` | Xolotl rejected `xolotl.key` with `401`. Re-write `./xolotl-key` from OpenBao (or with `read -rs`, with no trailing newline or spaces), or issue a fresh key under the `budget` policy, then restart Broam. |
+| `... Broam needs a key whose policy has the scope "budget".` | Xolotl returned `403` because the key's policy lacks the `budget` scope. Create a policy with only the `budget` scope, issue a key under it, update `xolotl-key`, and restart Broam. |
 | `<url> does not answer.` | Broam or `broam-hook` could not connect to Xolotl, Kiroshi, or Broam. Check the URL, port, firewall, and container networking (`docker compose ps` and `curl -fsS <url>/healthz`). |
 | `<url> has a certificate that Broam does not trust. Set ca-file to the root certificate behind it.` | Xolotl, Kiroshi, or OpenBao uses a private CA certificate. Mount the root CA PEM into the Broam container and set `ca-file` in `config.yml`. |
 | `<url> has a certificate that Node.js does not trust. Pass --ca-file <file> or set NODE_EXTRA_CA_CERTS.` | `broam-hook setup` connected to a Broam endpoint using a private CA. Re-run `npx @wyrd-company/broam-hook setup <url> --ca-file <path-to-ca.pem>`. |
@@ -230,6 +242,7 @@ Look up the message printed by Broam, `broam-hook`, or the Budget page below:
 | `No running T3 Code server was found here. Start it with t3 serve --lan or t3 up and run this again.` | No live T3 Code server was discovered in the workspace. Start T3 Code with `t3 serve --lan` or `t3 up` (or pass `--t3-base-dir <dir>` if you use a custom `T3CODE_HOME`) and run `setup` again. |
 | `Broam cannot reach this T3 Code server. It tried ...` | Broam could not connect back to the workspace's T3 Code server. Start T3 Code with `t3 serve --lan` so it listens beyond loopback, or pass `--t3-code-url <address>` with an address reachable from the Broam container. |
 | `<agent> here does not go through Xolotl, so Broam cannot see what it uses.` | The coding agent in this workspace is not pointed at Xolotl yet. Configure the agent's client key and base URL for Xolotl first, then re-run `setup`. |
+| `Cannot install machine-wide: ... Run again with --user to install in each provider's home folder instead.` | A system destination such as `/usr/local` or `/etc` is not owned by the administrator (`uid 0`) or is writable by other users, so `broam-hook setup` refuses to write machine-wide hooks there. Re-run with `--user` (and approve `broam-hook` in Codex via `/hooks` if you use Codex). |
 | `The Xolotl key <client-id> already belongs to the server "<name>". If that one is gone, remove it on the budget page and run this again.` | Another joined workspace already owns that Xolotl client key. Either issue a separate Xolotl key for this workspace, or press **Remove** beside the old workspace on the **Budget** page and re-run `setup`. |
 | `<N> turns since <time> without asking` (on the Budget page under **Environments**) | A coding agent ran turns without calling `broam-hook`. Re-run `npx @wyrd-company/broam-hook setup <Broam's address>` in that workspace. For Codex with a user-home hook, start `codex`, run `/hooks`, and approve `broam-hook`. For Antigravity, make sure the `Broam` hook group is enabled in its `config/hooks.json`. |
 | `state-dir: another Broam uses /data.` | Two Broam processes tried to open the same SQLite database in `state-dir`. Stop the existing container before starting a new one. |
@@ -237,15 +250,18 @@ Look up the message printed by Broam, `broam-hook`, or the Budget page below:
 
 ## Updating Broam
 
-Broam keeps an exclusive lock on its SQLite database in `/data` and refuses to start a second container on the same state folder (`state-dir: another Broam uses /data.`). Always stop the running container before starting the updated image:
+Broam keeps an exclusive lock on its SQLite database in `/data` and refuses to start a second container on the same state folder (`state-dir: another Broam uses /data.`).
 
-```sh
-docker compose pull broam
-docker compose stop broam
-docker compose up -d broam
-```
+1. In `compose.yml`, update the `image:` tag to the release you want to move to (for example, change `ghcr.io/wyrd-company/broam:0.1.0` to `ghcr.io/wyrd-company/broam:0.2.0`), keeping the same Compose project directory and `broam-data` volume so your database stays intact.
+2. Pull the new image, stop the running container, and then start the new one:
 
-Check `docker compose logs broam` and `curl -fsS http://127.0.0.1:8420/healthz` after the restart. Workspaces keep working automatically; if you also want the latest workspace hook bundle, re-run `npx @wyrd-company/broam-hook setup <Broam's address>` in each workspace.
+   ```sh
+   docker compose pull broam
+   docker compose stop broam
+   docker compose up -d broam
+   ```
+
+3. Verify the new version in `docker compose logs broam` and check `curl -fsS http://127.0.0.1:8420/healthz`. Workspaces keep working automatically; if you also want the latest workspace hook bundle, re-run `npx @wyrd-company/broam-hook setup <Broam's address>` in each workspace.
 
 ## Taking a workspace out and removing Broam
 
@@ -259,23 +275,33 @@ Check `docker compose logs broam` and `curl -fsS http://127.0.0.1:8420/healthz` 
 
    `remove` takes out only the exact files and entries that `setup` wrote. Any other hooks in your files stay untouched, and any file you edited by hand is kept and named in the output.
 
-2. Open the **Budget** page in T3 Code, find the workspace under **Environments**, and press **Remove**. Broam stops following the workspace and deletes its bearer key.
-3. End Broam's old session in T3 Code if you do not want to wait for it to expire. After removal, Broam has already deleted its key so nobody can use that session, but T3 Code keeps listing it until expiry. Inside the workspace, list active sessions and revoke Broam's session ID:
+2. Open the **Budget** page in T3 Code Desktop, find the workspace under **Environments**, and press **Remove**. Broam stops following the workspace and deletes its bearer key.
+3. End Broam's old session in T3 Code if you do not want to wait for it to expire. After removal, Broam has already deleted its key so nobody can use that session, but T3 Code keeps listing it until expiry. Inside the workspace, list active sessions and revoke each entry whose `client:` line starts with `Broam`:
 
    ```sh
    t3 auth session list
    t3 auth session revoke <session-id>
    ```
 
-   Replace `<session-id>` with the UUID shown for the entry whose `client:` line starts with `Broam`.
+   Replace `<session-id>` with the UUID shown for each `client: Broam` session, then run `t3 auth session list` again to confirm none remain.
 
 ### Remove all of Broam
 
-1. Remove each joined workspace as above.
-2. On the machine running Broam, stop and remove the container (add `-v` if you also want to delete the `broam-data` database volume):
+1. Remove each joined workspace as above, confirming `t3 auth session list` no longer lists any `client: Broam` session.
+2. On the machine running Broam, stop and remove the container. Add `-v` if you also want to delete the `broam-data` database volume (omit `-v` to keep the database in case you reinstall Broam later):
 
    ```sh
-   docker compose down
+   docker compose down -v
    ```
 
-3. Remove the **Broam** plugin from Kiroshi `/controller` → **Plugins**, and optionally revoke Broam's `budget/broam` client key in Xolotl.
+   Confirm `docker compose ps` lists no Broam container.
+
+3. Delete the local Xolotl budget key file and revoke Broam's key in Xolotl (or remove Broam's OpenBao AppRole and policy if you configured `xolotl.key.vault`):
+
+   ```sh
+   sudo rm -f xolotl-key
+   ```
+
+   In Xolotl's web UI, open **Client keys** and revoke `budget/broam` (or run `xolotl keys revoke budget/broam` with `XOLOTL_URL` and `XOLOTL_ADMIN_TOKEN` loaded). Confirm `budget/broam` is revoked in Xolotl and `xolotl-key` is gone.
+
+4. Remove the **Broam** plugin in Kiroshi: open `https://<kiroshi-host>/controller` → **Plugins** → **Broam** → **Versions**, press **Remove Broam**, and confirm. Verify **Broam** is no longer listed under **Plugins** and the **Budget** icon disappears from T3 Code Desktop's sidebar.
