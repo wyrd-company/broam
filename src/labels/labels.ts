@@ -98,9 +98,9 @@ export class Labels {
     return this.histories()(until);
   }
 
-  /** What everything was for right before a recorded label event number at a time, for settling a workspace removal once. */
-  historyBefore(maxNumber: number, at: Seconds): History {
-    return new History(this.#store.labelHistory().filter(({ number, undoneAt }) => number <= maxNumber && (undoneAt === null || undoneAt >= at)));
+  /** What everything was for strictly before a recorded action order number, for settling a workspace removal once. */
+  historyBefore(beforeNumber: number): History {
+    return new History(this.#store.labelHistory().filter(({ number, undoneNumber }) => number < beforeNumber && (undoneNumber === null || undoneNumber > beforeNumber)));
   }
 
   /** Reads what happened, and gives what follows from as much of it as stood at a time. */

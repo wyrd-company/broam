@@ -25,7 +25,10 @@ CREATE TABLE IF NOT EXISTS measured_session (workspace TEXT NOT NULL, client TEX
 -- The account of each provider that Broam measures, and since when. Limits and readings are kept of these alone.
 CREATE TABLE IF NOT EXISTS account (provider TEXT PRIMARY KEY, id TEXT NOT NULL, since INTEGER NOT NULL) STRICT;
 -- The accounts from which a workspace uses a provider that Xolotl holds no account of, as its T3 Code server said, and from when until when it did.
-CREATE TABLE IF NOT EXISTS workspace_account (workspace TEXT NOT NULL REFERENCES workspace ON DELETE CASCADE, provider TEXT NOT NULL, account TEXT NOT NULL, since INTEGER NOT NULL, until INTEGER) STRICT;
+CREATE TABLE IF NOT EXISTS workspace_account (
+  workspace TEXT NOT NULL REFERENCES workspace ON DELETE CASCADE, provider TEXT NOT NULL, account TEXT NOT NULL,
+  since INTEGER NOT NULL, since_number INTEGER NOT NULL, until INTEGER, until_number INTEGER
+) STRICT;
 CREATE INDEX IF NOT EXISTS account_of_workspace ON workspace_account (workspace, provider);
 CREATE TABLE IF NOT EXISTS usage_limit (
   provider TEXT NOT NULL, account TEXT NOT NULL, window TEXT NOT NULL, length INTEGER,
@@ -103,12 +106,16 @@ CREATE TABLE IF NOT EXISTS joining (
   token TEXT NOT NULL UNIQUE, name TEXT NOT NULL, address TEXT NOT NULL, session TEXT NOT NULL, clients TEXT NOT NULL
 ) STRICT;
 -- Whose each client key was, and when. "until" is NULL for a key that its workspace still has.
-CREATE TABLE IF NOT EXISTS client_key (client TEXT NOT NULL, workspace TEXT NOT NULL REFERENCES workspace ON DELETE CASCADE, since INTEGER NOT NULL, until INTEGER) STRICT;
+CREATE TABLE IF NOT EXISTS client_key (
+  client TEXT NOT NULL, workspace TEXT NOT NULL REFERENCES workspace ON DELETE CASCADE,
+  since INTEGER NOT NULL, since_number INTEGER NOT NULL, until INTEGER, until_number INTEGER
+) STRICT;
 CREATE UNIQUE INDEX IF NOT EXISTS client_key_owner ON client_key (client) WHERE until IS NULL;
--- Each removal of a workspace, with when it happened, the last label event before it, until which interval end its open-period charges are written down, and when it was undone or rejoined.
+-- Each removal of a workspace, with its action order number, when it happened, until which interval end its open-period charges are written down, and when/at which order number it was undone or rejoined.
 CREATE TABLE IF NOT EXISTS workspace_removal (
   change TEXT PRIMARY KEY, workspace TEXT NOT NULL REFERENCES workspace ON DELETE CASCADE,
-  at INTEGER NOT NULL, label_number INTEGER NOT NULL, settled_to INTEGER, undone_at INTEGER, rejoined_at INTEGER
+  number INTEGER NOT NULL, at INTEGER NOT NULL, settled_to INTEGER,
+  undone_at INTEGER, undone_number INTEGER, rejoined_at INTEGER, rejoined_number INTEGER
 ) STRICT;
 -- What a removed workspace used in open periods up to and including the interval in which it was removed, written down once.
 CREATE TABLE IF NOT EXISTS removed_charge (
@@ -127,7 +134,7 @@ CREATE TABLE IF NOT EXISTS thread (
   PRIMARY KEY (workspace, id)
 ) STRICT;
 -- Whose each conversation is, and since when that is known. The last that is known of one counts.
-CREATE TABLE IF NOT EXISTS thread_session (workspace TEXT NOT NULL, session TEXT NOT NULL, thread TEXT NOT NULL, since INTEGER NOT NULL, PRIMARY KEY (workspace, session, thread), FOREIGN KEY (workspace, thread) REFERENCES thread ON DELETE CASCADE) STRICT;
+CREATE TABLE IF NOT EXISTS thread_session (workspace TEXT NOT NULL, session TEXT NOT NULL, thread TEXT NOT NULL, since INTEGER NOT NULL, since_number INTEGER NOT NULL, PRIMARY KEY (workspace, session, thread), FOREIGN KEY (workspace, thread) REFERENCES thread ON DELETE CASCADE) STRICT;
 -- Each change that a person made, once: who made it and when, whether it set a limit, what it was answered, and what it replaced for as long as it can be undone.
 CREATE TABLE IF NOT EXISTS change (id TEXT PRIMARY KEY, action TEXT NOT NULL, at INTEGER NOT NULL, issuer TEXT NOT NULL, subject TEXT NOT NULL, name TEXT, sets_limit INTEGER NOT NULL, answer TEXT NOT NULL, replaced TEXT, undone_by TEXT) STRICT;
 CREATE INDEX IF NOT EXISTS change_undoable ON change (at) WHERE replaced IS NOT NULL;
@@ -135,7 +142,7 @@ CREATE INDEX IF NOT EXISTS change_undoable ON change (at) WHERE replaced IS NOT 
 CREATE TABLE IF NOT EXISTS setting (name TEXT PRIMARY KEY, value TEXT, change TEXT NOT NULL) STRICT;
 -- Everything that says what threads are for, in the order in which it happened. What each was for in an interval follows from it, and is worked out when it is asked for.
 CREATE TABLE IF NOT EXISTS label_event (
-  number INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL,
+  number INTEGER PRIMARY KEY, at INTEGER NOT NULL,
   -- "said": a thread itself is said to be for something. "part" is what of its label, and "value" is NULL when that was taken away. A thread can be labelled before Broam has seen it.
   -- "placed": T3 Code has a thread somewhere. "value" is JSON: {project, parent, group}.
   -- "covered": a source got a budget. "part" is the source's key, and "value" the budget, or NULL for none.
@@ -143,8 +150,8 @@ CREATE TABLE IF NOT EXISTS label_event (
   kind TEXT NOT NULL, workspace TEXT, thread TEXT, part TEXT, value TEXT,
   -- Of what covers a source, whether it holds for all of the period in which it happened, and the change of a person that it comes from.
   whole INTEGER, change TEXT,
-  -- Who said or moved it, as JSON: a person, or {workspace}. When undone, "undone_at" is when that happened.
-  by TEXT, undone_at INTEGER
+  -- Who said or moved it, as JSON: a person, or {workspace}. When undone, "undone_at" and "undone_number" record when and in what order that happened.
+  by TEXT, undone_at INTEGER, undone_number INTEGER
 ) STRICT;
 CREATE INDEX IF NOT EXISTS label_event_of_change ON label_event (change) WHERE change IS NOT NULL;
 CREATE INDEX IF NOT EXISTS label_said ON label_event (workspace, thread, part, number) WHERE kind = 'said';
@@ -203,15 +210,17 @@ export interface Workspace {
   readonly clients: readonly string[];
 }
 
-/** A recorded removal of a workspace, with when it was settled, undone, or rejoined. */
+/** A recorded removal of a workspace, with its action order number and when it was settled, undone, or rejoined. */
 export interface WorkspaceRemoval {
+  readonly number: number;
   readonly change: string;
   readonly workspace: string;
   readonly at: Seconds;
-  readonly labelNumber: number;
   readonly settledTo: Seconds | null;
   readonly undoneAt: Seconds | null;
+  readonly undoneNumber: number | null;
   readonly rejoinedAt: Seconds | null;
+  readonly rejoinedNumber: number | null;
 }
 
 /** What a removed workspace used in one interval, written down once when its removal was settled. */
@@ -287,8 +296,8 @@ export type LabelEvent =
 type Without<Event, Key extends string> = Event extends unknown ? Omit<Event, Key> : never;
 /** An event as far as it says what something was for, without who said it. */
 export type KnownEvent = Without<LabelEvent, "by">;
-/** A recorded label event, with its order number, when it happened, and when its change was undone, if ever. */
-export type RecordedLabelEvent = KnownEvent & { readonly number: number; readonly at: Seconds; readonly undoneAt: Seconds | null };
+/** A recorded label event, with its order number, when it happened, and when/in what order its change was undone, if ever. */
+export type RecordedLabelEvent = KnownEvent & { readonly number: number; readonly at: Seconds; readonly undoneAt: Seconds | null; readonly undoneNumber: number | null };
 
 /** An account that Broam measures, and since when. */
 export interface Account {
@@ -318,6 +327,7 @@ export interface KnownSession {
   readonly session: string;
   readonly thread: string;
   readonly since: Seconds;
+  readonly sinceNumber: number;
 }
 /** Which kind of allowance paid for a charge. */
 export type AllowanceKind = "override" | "release" | "returning";
@@ -390,6 +400,11 @@ export class Store {
   #run(sql: string, ...values: SQLInputValue[]): number {
     return this.#db.run(sql, ...values);
   }
+
+  /** Allocates the next monotonic sequence number for ordering people's actions, label events, removals, undos, and joins independently of wall-clock seconds. */
+  #nextNumber(): number {
+    return this.#get("INSERT INTO state VALUES ('order', 1) ON CONFLICT DO UPDATE SET value = value + 1 RETURNING value")!["value"] as number;
+  }
   #all(sql: string, ...values: SQLInputValue[]): Row[] {
     return this.#db.all(sql, ...values);
   }
@@ -424,16 +439,16 @@ export class Store {
 
   /** The workspace that had a client key at a time. What was used before a workspace had it, and while no other did, is that workspace's too. */
   #ownerAt(client: string, at: Seconds): string | null {
-    const owner = this.#get("SELECT workspace FROM client_key WHERE client = ?1 AND (until IS NULL OR until > ?2) ORDER BY since <= ?2 DESC, since LIMIT 1", client, at);
+    const owner = this.#get("SELECT workspace FROM client_key WHERE client = ?1 AND (until IS NULL OR until > ?2) ORDER BY since <= ?2 DESC, since, since_number LIMIT 1", client, at);
     return (owner?.["workspace"] as string | undefined) ?? null;
   }
 
   /** The account from which a workspace used a provider by the end of an interval, where its T3 Code server is all that can tell. What was used before that was known is taken to be of the first. With several, it is the one that is measured when that is among them. */
   #accountFrom(workspace: string, provider: string, start: Seconds): string {
     const at = endOf({ start }) - 1;
-    let rows = this.#all("SELECT account, since FROM workspace_account WHERE workspace = ? AND provider = ? AND since <= ? AND (until IS NULL OR until > ?) ORDER BY since, account", workspace, provider, at, at) as unknown as { account: string; since: Seconds }[];
-    if (rows.length === 0) rows = this.#all("SELECT account, since FROM workspace_account WHERE workspace = ? AND provider = ? AND since <= ? AND (until IS NULL OR until > ?) ORDER BY since, account", workspace, provider, at, start) as unknown as { account: string; since: Seconds }[];
-    if (rows.length === 0) rows = this.#all("SELECT account, since FROM workspace_account WHERE workspace = ? AND provider = ? AND (until IS NULL OR until > ?) ORDER BY since, account", workspace, provider, at) as unknown as { account: string; since: Seconds }[];
+    let rows = this.#all("SELECT account, since FROM workspace_account WHERE workspace = ? AND provider = ? AND since <= ? AND (until IS NULL OR until > ?) ORDER BY since, since_number, account", workspace, provider, at, at) as unknown as { account: string; since: Seconds }[];
+    if (rows.length === 0) rows = this.#all("SELECT account, since FROM workspace_account WHERE workspace = ? AND provider = ? AND since <= ? AND (until IS NULL OR until > ?) ORDER BY since, since_number, account", workspace, provider, at, start) as unknown as { account: string; since: Seconds }[];
+    if (rows.length === 0) rows = this.#all("SELECT account, since FROM workspace_account WHERE workspace = ? AND provider = ? AND (until IS NULL OR until > ?) ORDER BY since, since_number, account", workspace, provider, at) as unknown as { account: string; since: Seconds }[];
     if (rows.length === 0) return "";
     const accounts = rows.filter(({ since }) => since <= Math.max(at, rows[0]!.since)).map(({ account }) => account);
     const measured = this.accountOf(provider as KnownProvider)?.id;
@@ -554,8 +569,9 @@ export class Store {
   setAccountsOf(workspace: string, provider: KnownProvider, accounts: readonly string[], now: Seconds): void {
     this.transaction(() => {
       if (!this.isJoined(workspace)) return;
-      this.#run("UPDATE workspace_account SET until = ? WHERE workspace = ? AND provider = ? AND until IS NULL AND account NOT IN (SELECT value FROM json_each(?))", now, workspace, provider, JSON.stringify(accounts));
-      for (const account of accounts.toSorted()) this.#run("INSERT INTO workspace_account SELECT ?1, ?2, ?3, ?4, NULL WHERE NOT EXISTS (SELECT 1 FROM workspace_account WHERE workspace = ?1 AND provider = ?2 AND account = ?3 AND until IS NULL)", workspace, provider, account, now);
+      const order = this.#nextNumber();
+      this.#run("UPDATE workspace_account SET until = ?, until_number = ? WHERE workspace = ? AND provider = ? AND until IS NULL AND account NOT IN (SELECT value FROM json_each(?))", now, order, workspace, provider, JSON.stringify(accounts));
+      for (const account of accounts.toSorted()) this.#run("INSERT INTO workspace_account SELECT ?1, ?2, ?3, ?4, ?5, NULL, NULL WHERE NOT EXISTS (SELECT 1 FROM workspace_account WHERE workspace = ?1 AND provider = ?2 AND account = ?3 AND until IS NULL)", workspace, provider, account, now, order);
       if (accounts.length > 0) this.#fillAccounts(workspace);
     });
   }
@@ -582,11 +598,11 @@ export class Store {
            OR wa.until >= ?2
            OR EXISTS (
              SELECT 1 FROM workspace_removal AS r
-             WHERE r.workspace = wa.workspace AND r.at = wa.until AND r.undone_at IS NULL
+             WHERE r.workspace = wa.workspace AND r.number = wa.until_number AND r.undone_at IS NULL
                AND ?2 <= r.at + ?3 AND (r.rejoined_at IS NULL OR r.rejoined_at >= ?2)
            )
          )
-       GROUP BY wa.account ORDER BY min(wa.since), min(wa.rowid), wa.account`,
+       GROUP BY wa.account ORDER BY min(wa.since), min(wa.since_number), wa.account`,
       provider, at, REMOVAL_UNDOABLE,
     ).map(({ account }) => account as string);
   }
@@ -797,6 +813,24 @@ export class Store {
     };
   }
 
+  /** Whose what was used with a key is, as it stood strictly before an action order number, for settling a workspace removal once. */
+  workspacesBefore(beforeNumber: number): (use: Pick<Charge, "client" | "workspace" | "interval">) => string | null {
+    const keys = this.#all("SELECT client, workspace, until, until_number AS untilNumber FROM client_key WHERE since_number < ?", beforeNumber) as unknown as {
+      client: string; workspace: string; until: Seconds | null; untilNumber: number | null;
+    }[];
+    const byClient = Map.groupBy(keys, ({ client }) => client);
+    const removedThen = Map.groupBy(
+      this.#all("SELECT workspace, at FROM workspace_removal WHERE number < ?1 AND undone_number IS NOT NULL AND undone_number > ?1", beforeNumber) as unknown as { workspace: string; at: Seconds }[],
+      ({ workspace }) => workspace,
+    );
+    return ({ client, workspace, interval }) => {
+      if (workspace === null || client === null) return null;
+      if (!byClient.get(client)?.some((key) => key.workspace === workspace && (key.untilNumber === null || key.untilNumber >= beforeNumber || key.until! > interval))) return null;
+      if (removedThen.get(workspace)?.some(({ at }) => interval >= at)) return null;
+      return workspace;
+    };
+  }
+
   /** Names what `removals` and `removedCharges` give now, so nobody re-reads them while unchanged. `null` inside a transaction. */
   removedNow(): string | null {
     if (this.#db.isTransaction) return null;
@@ -806,7 +840,7 @@ export class Store {
 
   /** Every recorded workspace removal, in the order in which it happened. */
   removals(): WorkspaceRemoval[] {
-    return this.#all("SELECT change, workspace, at, label_number AS labelNumber, settled_to AS settledTo, undone_at AS undoneAt, rejoined_at AS rejoinedAt FROM workspace_removal ORDER BY at, rowid") as unknown as WorkspaceRemoval[];
+    return this.#all("SELECT number, change, workspace, at, settled_to AS settledTo, undone_at AS undoneAt, undone_number AS undoneNumber, rejoined_at AS rejoinedAt, rejoined_number AS rejoinedNumber FROM workspace_removal ORDER BY number") as unknown as WorkspaceRemoval[];
   }
 
   /** Every settled charge of a removed workspace. */
@@ -933,8 +967,9 @@ export class Store {
       if (before === undefined) {
         this.#run("INSERT INTO workspace VALUES (?, ?, NULL)", workspace, now);
       } else if (before["removed_at"] !== null) {
+        const order = this.#nextNumber();
         this.#run("UPDATE workspace SET joined_at = ?, removed_at = NULL WHERE id = ?", now, workspace);
-        this.#run("UPDATE workspace_removal SET rejoined_at = ? WHERE workspace = ? AND undone_at IS NULL AND rejoined_at IS NULL", now, workspace);
+        this.#run("UPDATE workspace_removal SET rejoined_at = ?, rejoined_number = ? WHERE workspace = ? AND undone_at IS NULL AND rejoined_at IS NULL", now, order, workspace);
         this.#run("DELETE FROM joining WHERE workspace = ?", workspace);
         this.#run("DELETE FROM setting WHERE name IN (?, ?)", WORKSPACE_REMOVED(workspace), WORKSPACE_HELD(workspace));
       }
@@ -945,9 +980,10 @@ export class Store {
 
   /** From now on a workspace has these keys and no others. What it used with one that it gives up stays its own. What was used with one while no workspace had it becomes this one's, but for the periods that are settled. */
   #giveKeys(workspace: string, clients: readonly string[], now: Seconds): void {
-    this.#run("UPDATE client_key SET until = ? WHERE workspace = ? AND until IS NULL AND client NOT IN (SELECT value FROM json_each(?))", now, workspace, JSON.stringify(clients));
+    const order = this.#nextNumber();
+    this.#run("UPDATE client_key SET until = ?, until_number = ? WHERE workspace = ? AND until IS NULL AND client NOT IN (SELECT value FROM json_each(?))", now, order, workspace, JSON.stringify(clients));
     for (const client of clients) {
-      if (this.#run("INSERT INTO client_key VALUES (?, ?, ?, NULL) ON CONFLICT DO NOTHING", client, workspace, now) === 0) continue;
+      if (this.#run("INSERT INTO client_key VALUES (?, ?, ?, ?, NULL, NULL) ON CONFLICT DO NOTHING", client, workspace, now, order) === 0) continue;
       const filled = this.#run("UPDATE usage SET workspace = ? WHERE client = ? AND workspace IS NULL", workspace, client);
       this.#run("UPDATE OR REPLACE measured_session SET workspace = ? WHERE client = ? AND workspace = ''", workspace, client);
       if (filled > 0) this.#noteFilled();
@@ -1046,9 +1082,10 @@ export class Store {
     this.transaction(() => {
       if (!this.isJoined(workspace) || this.thread(workspace, thread) === undefined) return;
       for (const session of sessions) {
+        const order = this.#nextNumber();
         this.#run(
-          `INSERT INTO thread_session SELECT ?1, ?2, ?3, ?4 WHERE coalesce((SELECT parent FROM thread WHERE workspace = ?1 AND id = ?5) = ?3, ?5 IS NULL) ON CONFLICT DO NOTHING`,
-          workspace, session, thread, since, this.threadOf(workspace, session),
+          `INSERT INTO thread_session SELECT ?1, ?2, ?3, ?4, ?5 WHERE coalesce((SELECT parent FROM thread WHERE workspace = ?1 AND id = ?6) = ?3, ?6 IS NULL) ON CONFLICT DO NOTHING`,
+          workspace, session, thread, since, order, this.threadOf(workspace, session),
         );
       }
       this.#run("UPDATE thread SET sessions_read_for = ? WHERE workspace = ? AND id = ?", run, workspace, thread);
@@ -1057,13 +1094,15 @@ export class Store {
 
   /** Keeps whose a conversation is, as its hook says, unless that is known. A thread that Broam has not seen has none yet. */
   saveSession(workspace: string, session: string, thread: string, since: Seconds): void {
-    if (!this.isJoined(workspace)) return;
-    if (this.threadOf(workspace, session) === null) this.#run("INSERT INTO thread_session SELECT workspace, ?, id, ? FROM thread WHERE workspace = ? AND id = ?", session, since, workspace, thread);
+    this.transaction(() => {
+      if (!this.isJoined(workspace)) return;
+      if (this.threadOf(workspace, session) === null) this.#run("INSERT INTO thread_session SELECT workspace, ?, id, ?, ? FROM thread WHERE workspace = ? AND id = ?", session, since, this.#nextNumber(), workspace, thread);
+    });
   }
 
   /** The thread that is known to have a conversation. */
   threadOf(workspace: string, session: string): string | null {
-    return (this.#get("SELECT thread FROM thread_session WHERE workspace = ? AND session = ? ORDER BY since DESC, rowid DESC LIMIT 1", workspace, session)?.["thread"] as string | undefined) ?? null;
+    return (this.#get("SELECT thread FROM thread_session WHERE workspace = ? AND session = ? ORDER BY since DESC, since_number DESC LIMIT 1", workspace, session)?.["thread"] as string | undefined) ?? null;
   }
 
   /** Whether a workspace had a conversation since a time that none of its threads is known to have. */
@@ -1078,7 +1117,7 @@ export class Store {
 
   /** Whose every conversation is, in the order in which that became known. A later one takes the place of an earlier one. */
   threadSessions(): KnownSession[] {
-    return this.#all("SELECT * FROM thread_session ORDER BY since, rowid") as unknown as KnownSession[];
+    return this.#all("SELECT workspace, session, thread, since, since_number AS sinceNumber FROM thread_session ORDER BY since, since_number") as unknown as KnownSession[];
   }
 
   // What people changed.
@@ -1126,10 +1165,11 @@ export class Store {
       if (name.startsWith("workspace:") && name.endsWith(":removed") && value !== null) {
         const workspace = name.slice("workspace:".length, -":removed".length);
         const { at } = value as RemovedWorkspace;
+        const order = this.#nextNumber();
         this.#run("UPDATE workspace SET removed_at = ? WHERE id = ?", at, workspace);
-        this.#run("UPDATE client_key SET until = ? WHERE workspace = ? AND until IS NULL", at, workspace);
-        this.#run("UPDATE workspace_account SET until = ? WHERE workspace = ? AND until IS NULL", at, workspace);
-        this.#run("INSERT INTO workspace_removal VALUES (?, ?, ?, coalesce((SELECT max(number) FROM label_event), 0), NULL, NULL, NULL)", change, workspace, at);
+        this.#run("UPDATE client_key SET until = ?, until_number = ? WHERE workspace = ? AND until IS NULL", at, order, workspace);
+        this.#run("UPDATE workspace_account SET until = ?, until_number = ? WHERE workspace = ? AND until IS NULL", at, order, workspace);
+        this.#run("INSERT INTO workspace_removal VALUES (?, ?, ?, ?, NULL, NULL, NULL, NULL, NULL)", change, workspace, order, at);
       }
       return { name, before };
     });
@@ -1141,7 +1181,7 @@ export class Store {
     | {
         readonly conflict: null;
         readonly settings: readonly Replaced[];
-        readonly workspace: { readonly id: string; readonly at: Seconds; readonly activeClients: readonly string[]; readonly allClients: readonly string[]; readonly tokens: readonly string[] } | null;
+        readonly workspace: { readonly id: string; readonly at: Seconds; readonly removalNumber: number; readonly activeClients: readonly string[]; readonly allClients: readonly string[]; readonly tokens: readonly string[] } | null;
       } {
     if (replaced === null || replaced.some(({ name }) => this.#setting(name)?.change !== id)) return { conflict: "changed" };
     const removed = replaced.find(({ name }) => name.startsWith("workspace:") && name.endsWith(":removed"));
@@ -1150,15 +1190,17 @@ export class Store {
 
     const workspace = removed.name.slice("workspace:".length, -":removed".length);
     const { at, clients: activeClients } = state;
-    if (this.#get("SELECT removed_at FROM workspace WHERE id = ?", workspace)?.["removed_at"] !== at) return { conflict: "changed" };
+    const rem = this.#get("SELECT number FROM workspace_removal WHERE change = ? AND undone_at IS NULL AND rejoined_at IS NULL", id);
+    if (rem === undefined || this.#get("SELECT removed_at FROM workspace WHERE id = ?", workspace)?.["removed_at"] !== at) return { conflict: "changed" };
+    const removalNumber = rem["number"] as number;
     const joinings = this.#all("SELECT token, clients FROM joining WHERE workspace = ? ORDER BY number", workspace) as unknown as { token: string; clients: string }[];
     if (joinings.length === 0) return { conflict: "taken" };
     const tokens = joinings.map(({ token }) => token);
     const allClients = [...new Set([...activeClients, ...joinings.flatMap(({ clients }) => JSON.parse(clients) as string[])])];
     if (this.ownerOf(allClients, workspace) !== null) return { conflict: "taken" };
-    if (activeClients.length > 0 && this.#get("SELECT 1 FROM client_key WHERE client IN (SELECT value FROM json_each(?)) AND workspace <> ? AND (until IS NULL OR until > ?)", JSON.stringify(activeClients), workspace, at) !== undefined) return { conflict: "taken" };
+    if (activeClients.length > 0 && this.#get("SELECT 1 FROM client_key WHERE client IN (SELECT value FROM json_each(?)) AND workspace <> ? AND (until IS NULL OR until_number > ?)", JSON.stringify(activeClients), workspace, removalNumber) !== undefined) return { conflict: "taken" };
     if (tokens.length > 0 && this.#get("SELECT 1 FROM joining WHERE workspace <> ? AND token IN (SELECT value FROM json_each(?))", workspace, JSON.stringify(tokens)) !== undefined) return { conflict: "taken" };
-    return { conflict: null, settings: replaced, workspace: { id: workspace, at, activeClients, allClients, tokens } };
+    return { conflict: null, settings: replaced, workspace: { id: workspace, at, removalNumber, activeClients, allClients, tokens } };
   }
 
   /** Puts back what a change replaced, with what followed from it for the labels, and says whether it did. It changes nothing when something newer had set the same or took what it needs. */
@@ -1166,24 +1208,25 @@ export class Store {
     return this.transaction(() => {
       const plan = this.#planPutBack(change);
       if (plan.conflict !== null) return plan.conflict;
+      const undoNumber = this.#nextNumber();
       for (const { name, before } of plan.settings) {
         if (before === null) this.#run("DELETE FROM setting WHERE name = ?", name);
         else this.#set(name, before.value, before.change);
       }
       if (plan.workspace !== null) {
-        const { id: workspace, at, activeClients } = plan.workspace;
+        const { id: workspace, at, removalNumber, activeClients } = plan.workspace;
         this.#run("UPDATE workspace SET removed_at = NULL WHERE id = ?", workspace);
-        this.#run("UPDATE workspace_account SET until = NULL WHERE workspace = ? AND until = ?", workspace, at);
-        this.#run("UPDATE workspace_removal SET undone_at = ? WHERE change = ? AND undone_at IS NULL", undoneAt, change.id);
+        this.#run("UPDATE workspace_account SET until = NULL, until_number = NULL WHERE workspace = ? AND until_number = ?", workspace, removalNumber);
+        this.#run("UPDATE workspace_removal SET undone_at = ?, undone_number = ? WHERE change = ? AND undone_at IS NULL", undoneAt, undoNumber, change.id);
         for (const client of activeClients) {
-          this.#run("UPDATE client_key SET until = NULL WHERE rowid = (SELECT max(rowid) FROM client_key WHERE workspace = ? AND client = ? AND until = ?)", workspace, client, at);
+          this.#run("UPDATE client_key SET until = NULL, until_number = NULL WHERE workspace = ? AND client = ? AND until_number = ?", workspace, client, removalNumber);
           const filled = this.#run("UPDATE usage SET workspace = ? WHERE client = ? AND workspace IS NULL AND start >= ?", workspace, client, at);
           this.#run("UPDATE OR REPLACE measured_session SET workspace = ? WHERE client = ? AND workspace = '' AND latest >= ?", workspace, client, at);
           if (filled > 0) this.#noteFilled();
         }
         if (activeClients.length > 0) this.#fillAccounts(workspace);
       }
-      this.#run("UPDATE label_event SET undone_at = ? WHERE change = ? AND undone_at IS NULL", undoneAt, change.id);
+      this.#run("UPDATE label_event SET undone_at = ?, undone_number = ? WHERE change = ? AND undone_at IS NULL", undoneAt, undoNumber, change.id);
       this.#run("UPDATE change SET undone_by = ?, replaced = NULL WHERE id = ?", by, change.id);
       return "ok";
     });
@@ -1208,12 +1251,15 @@ export class Store {
   // What threads are for.
 
   addLabelEvent(event: LabelEvent, at: Seconds): void {
-    const add = (workspace: string | null, thread: string | null, part: string | null, value: string | null, isWhole: boolean | null, change: string | null, by: Speaker | null): void =>
-      void this.#run("INSERT INTO label_event (at, kind, workspace, thread, part, value, whole, change, by, undone_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)", at, event.kind, workspace, thread, part, value, isWhole === null ? null : Number(isWhole), change, by === null ? null : JSON.stringify(by));
-    if (event.kind === "said") add(event.workspace, event.thread, event.part, event.value, null, null, event.by);
-    else if (event.kind === "placed") add(event.workspace, event.thread, null, JSON.stringify(event.place), null, null, null);
-    else if (event.kind === "covered") add(null, null, event.source, event.budget, event.isWhole, event.change, null);
-    else add(event.workspace, event.thread, null, null, null, null, event.by);
+    this.transaction(() => {
+      const order = this.#nextNumber();
+      const add = (workspace: string | null, thread: string | null, part: string | null, value: string | null, isWhole: boolean | null, change: string | null, by: Speaker | null): void =>
+        void this.#run("INSERT INTO label_event (number, at, kind, workspace, thread, part, value, whole, change, by, undone_at, undone_number) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL)", order, at, event.kind, workspace, thread, part, value, isWhole === null ? null : Number(isWhole), change, by === null ? null : JSON.stringify(by));
+      if (event.kind === "said") add(event.workspace, event.thread, event.part, event.value, null, null, event.by);
+      else if (event.kind === "placed") add(event.workspace, event.thread, null, JSON.stringify(event.place), null, null, null);
+      else if (event.kind === "covered") add(null, null, event.source, event.budget, event.isWhole, event.change, null);
+      else add(event.workspace, event.thread, null, null, null, null, event.by);
+    });
   }
 
   /** Names what `labelHistory` gives now, so that nobody has to read it again while it is the same. `null` while a change is under way, which can still be taken back. */
@@ -1233,13 +1279,13 @@ export class Store {
     }) as unknown as ReturnType<typeof this.labelEvents<Kind>>;
   }
 
-  /** Every label event ever recorded, including those later undone with when they were undone, so past intervals see what stood then. */
+  /** Every label event ever recorded, including those later undone with when and in what order they were undone, so past intervals and removal snapshots see what stood then. */
   labelHistory(): RecordedLabelEvent[] {
-    return this.#db.prepared("SELECT number, at, undone_at AS undoneAt, kind, workspace, thread, part, value, whole, change FROM label_event ORDER BY number").all().map((row) => {
-      const { number, at, undoneAt, kind, workspace, thread, part, value, whole, change } = row;
-      if (kind === "covered") return { number, at, undoneAt, kind, source: part, budget: value, isWhole: whole === 1, change };
-      if (kind === "placed") return { number, at, undoneAt, kind, workspace, thread, place: JSON.parse(value as string) as Place };
-      return { number, at, undoneAt, kind, workspace, thread, part, value };
+    return this.#db.prepared("SELECT number, at, undone_at AS undoneAt, undone_number AS undoneNumber, kind, workspace, thread, part, value, whole, change FROM label_event ORDER BY number").all().map((row) => {
+      const { number, at, undoneAt, undoneNumber, kind, workspace, thread, part, value, whole, change } = row;
+      if (kind === "covered") return { number, at, undoneAt, undoneNumber, kind, source: part, budget: value, isWhole: whole === 1, change };
+      if (kind === "placed") return { number, at, undoneAt, undoneNumber, kind, workspace, thread, place: JSON.parse(value as string) as Place };
+      return { number, at, undoneAt, undoneNumber, kind, workspace, thread, part, value };
     }) as unknown as RecordedLabelEvent[];
   }
 

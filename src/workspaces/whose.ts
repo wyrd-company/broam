@@ -29,10 +29,14 @@ function indexSessions(sessions: readonly KnownSession[]): {
   return { byWorkspace, bySession };
 }
 
-function whoseBy(sessions: readonly KnownSession[], byWorkspaceRemovals: ReadonlyMap<string, readonly WorkspaceRemoval[]>, time: Seconds): WhoseOf {
+function whoseBy(sessions: readonly KnownSession[], byWorkspaceRemovals: ReadonlyMap<string, readonly WorkspaceRemoval[]>, cutoff: Seconds | { readonly beforeNumber: number }): WhoseOf {
   const { byWorkspace, bySession } = indexSessions(sessions);
   const isRemoved = (workspace: string, interval: Seconds): boolean =>
-    byWorkspaceRemovals.get(workspace)?.some(({ at, rejoinedAt }) => interval >= at && (rejoinedAt === null || rejoinedAt >= time || interval < intervalAt(rejoinedAt))) ?? false;
+    byWorkspaceRemovals.get(workspace)?.some(({ at, rejoinedAt, rejoinedNumber }) => {
+      if (interval < at) return false;
+      if (typeof cutoff === "number") return rejoinedAt === null || rejoinedAt >= cutoff || interval < intervalAt(rejoinedAt);
+      return rejoinedNumber === null || rejoinedNumber >= cutoff.beforeNumber || interval < intervalAt(rejoinedAt!);
+    }) ?? false;
   return ({ workspace, session, interval }) => {
     if (session === null) return { workspace, thread: null };
     if (workspace !== null) return byWorkspace.get(`${workspace}/${session}`) ?? { workspace, thread: null };
@@ -62,13 +66,12 @@ function changesBy(sessions: readonly KnownSession[], byWorkspaceRemovals: Reado
  * earlier intervals). Each settled charge records whose it was and what it was for at the removal, so nothing later
  * changes it.
  */
-export function settleRemovals(store: Pick<Store, "removals" | "removedCharges" | "usageEntries" | "recordRemovedCharges" | "threadSessions" | "workspacesBy">, labels: Pick<Labels, "historyBefore">, until: Seconds, onlyFrom?: Seconds): void {
+export function settleRemovals(store: Pick<Store, "removals" | "removedCharges" | "usageEntries" | "recordRemovedCharges" | "threadSessions" | "workspacesBefore">, labels: Pick<Labels, "historyBefore">, until: Seconds, onlyFrom?: Seconds): void {
   if (until <= 0) return;
   const removals = store.removals();
   if (removals.length === 0) return;
   let allCharges: RemovedCharge[] | undefined;
   let sessions: KnownSession[] | undefined;
-  let workspacesBy: ReturnType<Store["workspacesBy"]> | undefined;
   for (const rem of removals) {
     const closeAt = intervalFrom(rem.at);
     const to = Math.min(until, closeAt);
@@ -81,16 +84,15 @@ export function settleRemovals(store: Pick<Store, "removals" | "removedCharges" 
     }
     allCharges ??= store.removedCharges();
     sessions ??= store.threadSessions();
-    workspacesBy ??= store.workspacesBy();
-    const earlier = activeRemovals(removals, rem.at);
+    const earlier = removals.filter(({ number, undoneNumber }) => number < rem.number && (undoneNumber === null || undoneNumber > rem.number));
     const settledBefore = indexRemoved(allCharges, earlier);
-    const workspaceOf = workspacesBy(rem.at);
-    const whoOf = whoseBy(sessions.filter(({ since }) => since <= rem.at), Map.groupBy(earlier, ({ workspace }) => workspace), rem.at);
-    const history = labels.historyBefore(rem.labelNumber, rem.at);
+    const workspaceOf = store.workspacesBefore(rem.number);
+    const whoOf = whoseBy(sessions.filter(({ sinceNumber }) => sinceNumber < rem.number), Map.groupBy(earlier, ({ workspace }) => workspace), { beforeNumber: rem.number });
+    const history = labels.historyBefore(rem.number);
     const rows: Omit<RemovedCharge, "change">[] = [];
     for (const entry of store.usageEntries(from, to)) {
       if (settledBefore.has(chargeKey(entry))) continue;
-      const who = whoOf(workspaceOf === null ? entry : { ...entry, workspace: workspaceOf(entry) });
+      const who = whoOf({ ...entry, workspace: workspaceOf(entry) });
       if (who.workspace !== rem.workspace) continue;
       rows.push({ interval: entry.interval, client: entry.client ?? "", session: entry.session ?? "", workspace: who.workspace, thread: who.thread, purpose: history.at(who, entry.interval) });
     }
