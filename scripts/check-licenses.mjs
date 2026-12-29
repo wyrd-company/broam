@@ -44,8 +44,9 @@ if (!existsSync(bundledFile)) {
       continue;
     }
     const upstream = normalize(readFileSync(join(dir, licenseName), "utf8"));
-    if (!notices.includes(upstream)) {
-      console.error(`packages/broam-hook/THIRD_PARTY_NOTICES.txt is missing the upstream license text of bundled package "${name}".`);
+    const header = `\n${name} (`;
+    if (!notices.includes(header) || !notices.includes(upstream)) {
+      console.error(`packages/broam-hook/THIRD_PARTY_NOTICES.txt is missing the heading or upstream license text of bundled package "${name}".`);
       process.exitCode = 1;
     }
   }
