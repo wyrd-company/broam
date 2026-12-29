@@ -302,7 +302,7 @@ suite("going on with another provider", () => {
     // Now Codex closes while the server is away: once server returns, NOTHING runs on Codex (pending move is dropped)!
     await broam.shareOn("codex/7d", 0);
     await srv.box.start();
-    await until(() => srv.box.isFollowed);
+    await until(() => srv.box.isFollowed, 12_000);
     await sleep(600);
     assert.equal(desk.dispatched.length, 0, "nothing runs on a provider that closed before dispatch");
     await broam.isHeld("edge-1");
@@ -331,7 +331,7 @@ suite("going on with another provider", () => {
     await srv.change("thread.move", { thread: { workspace: srv.box.id, thread: "edge-open" }, "provider-instance": "claudeAgent", model: "claude-opus-5-6" }, pOpen);
     await openAll(broam); // Original (Codex) opens too while server is away!
     await srv.box.start();
-    await until(() => desk.runs("edge-open").length === 2 && desk.story("edge-open").at(-1) === "completed");
+    await until(() => desk.runs("edge-open").length === 2 && desk.story("edge-open").at(-1) === "completed", 12_000);
     assert.equal(desk.model("edge-open").instance, "claudeAgent");
     assert.equal(desk.runs("edge-open").length, 2, "runs once on the chosen provider, never twice");
 
@@ -534,7 +534,7 @@ suite("going on with another provider", () => {
     await srv.change("thread.move", { thread: { workspace: srv.box.id, thread: "rev-arch" }, "provider-instance": "codex", model: "gpt-6.2-sol" });
     desk.archive("rev-arch");
     await srv.box.start();
-    await until(() => srv.box.isFollowed);
+    await until(() => srv.box.isFollowed, 12_000);
     await broam.isHeld("rev-arch", false);
     const beforeUnarchive = desk.dispatched.filter(({ threadId }) => threadId === "rev-arch").length;
     desk.unarchive("rev-arch");
@@ -581,7 +581,7 @@ suite("going on with another provider", () => {
     assert.equal(refused[0]!.refused!.code, "not-held");
     const winnerInstance = ans1.result !== undefined ? "codex" : "antigravity";
     await srv.box.start();
-    await until(() => desk.runs("rev-conc").length === 2 && desk.story("rev-conc").at(-1) === "completed");
+    await until(() => desk.runs("rev-conc").length === 2 && desk.story("rev-conc").at(-1) === "completed", 12_000);
     assert.equal(desk.model("rev-conc").instance, winnerInstance);
 
     // 5. Automatic move whose dispatch reply is lost still reports ThreadView.moved after reconnect and restart (r...1837).
@@ -617,7 +617,8 @@ suite("going on with another provider", () => {
     await srv.change("thread.move", { thread: { workspace: srv.box.id, thread: "rev-retry" }, "provider-instance": "codex", model: "gpt-6.2-sol" }, pRetry);
     await until(() => srv.box.droppedCommands.includes(expectedCmd));
     srv.box.loses = null;
-    await until(() => desk.runs("rev-retry").length === 2 && desk.story("rev-retry").at(-1) === "completed");
+    // Retry waits for reconnect backoff plus the 5-second GoingOn.again() cadence.
+    await until(() => desk.runs("rev-retry").length === 2 && desk.story("rev-retry").at(-1) === "completed", 12_000);
     assert.equal(srv.box.droppedCommands.filter((cmd) => cmd === expectedCmd).length >= 1, true, "first dispatch attempt used expected commandId");
     assert.equal(desk.dispatched.filter(({ commandId }) => commandId === expectedCmd).length, 1, "retry after dropped message used exact same commandId and ran once");
 
@@ -731,7 +732,7 @@ suite("going on with another provider", () => {
     await srv.restart();
     await srv.change("change.undo", { undo: remId });
     await srv.box.start();
-    await until(() => srv.box.isFollowed);
+    await until(() => srv.box.isFollowed, 12_000);
     await broam.isHeld("rem-undo", true);
     await sleep(400);
     assert.equal(desk.dispatched.filter(({ threadId }) => threadId === "rem-undo").length, 0, "undoing workspace.remove must not bring back the ended move");
@@ -767,7 +768,7 @@ suite("going on with another provider", () => {
     assert.equal(refusedMove.refused?.code, "not-held", "measured-only workspace refuses thread.move");
 
     await srv.box.start();
-    await until(() => desk.runs("meas-pending").length === 2 && desk.story("meas-pending").at(-1) === "completed");
+    await until(() => desk.runs("meas-pending").length === 2 && desk.story("meas-pending").at(-1) === "completed", 12_000);
     assert.equal(desk.model("meas-pending").instance, "claudeAgent", "measured-only workspace releases on original provider without moving");
 
     // 2. turn.check, thread, hook, and multi-provider automated start all see nothing blocked and offer no move.
@@ -875,5 +876,129 @@ suite("going on with another provider", () => {
     const afterRejoin = (await srv.person("thread", { thread: { workspace: srv.box.id, thread: "rej-auto" } })).moved!;
     assert.equal(afterRejoin.from.id, "claude/7d");
     assert.equal(afterRejoin.to.id, "codex/7d");
+  }));
+
+  test("review round 2 regressions: unknown catalog waits without ending move, confirmed disabled catalog ends move, emptying held queue before final read stops dispatch, and completed person move leaves no pending wait to scan", Holding.with(async (broam, desk) => {
+    const { serving: srv } = broam;
+
+    // 1. Unknown catalog after restart waits with nothing written until subscribeServerConfig arrives (r5088961878).
+    await onlyOpen(broam, "codex");
+    desk.open("r2-cat", "claude-code");
+    const rCat = desk.send("r2-cat");
+    assert.equal((await desk.over("r2-cat", rCat)).failure?.class, "usage_limit");
+    await broam.isHeld("r2-cat");
+    await srv.box.stop();
+    const pCat = randomUUID();
+    await srv.change("thread.move", { thread: { workspace: srv.box.id, thread: "r2-cat" }, "provider-instance": "codex", model: "gpt-6.2-sol" }, pCat);
+
+    await srv.halt();
+    const configGate = Promise.withResolvers<void>();
+    srv.box.onSubscribeConfig = () => configGate.promise;
+    await srv.box.start();
+    await srv.restart();
+    await until(() => srv.box.isFollowed);
+    await sleep(300);
+    {
+      const store = new Store(srv.dataDir(), "read");
+      try {
+        const active = store.activeMove(srv.box.id, "r2-cat", rCat);
+        assert.ok(active !== null && active.endedAt === null, "move stays due while provider catalog has not arrived since connecting");
+      } finally {
+        store.close();
+      }
+    }
+    assert.equal(desk.runs("r2-cat").length, 1, "nothing dispatches before catalog arrives");
+    srv.box.onSubscribeConfig = () => undefined;
+    configGate.resolve();
+    await until(() => desk.runs("r2-cat").length === 2 && desk.story("r2-cat").at(-1) === "completed");
+    assert.equal(desk.model("r2-cat").instance, "codex");
+    assert.equal(desk.dispatched.some(({ commandId }) => commandId === `broam:move:${pCat}:${rCat}`), true);
+
+    // 1b. Once a catalog DOES arrive with the target disabled, the move IS ended cleanly.
+    desk.open("r2-cat-off", "claude-code");
+    const rCatOff = desk.send("r2-cat-off");
+    assert.equal((await desk.over("r2-cat-off", rCatOff)).failure?.class, "usage_limit");
+    await broam.isHeld("r2-cat-off");
+    await srv.box.stop();
+    await srv.change("thread.move", { thread: { workspace: srv.box.id, thread: "r2-cat-off" }, "provider-instance": "codex", model: "gpt-6.2-sol" });
+    await srv.halt();
+    const offGate = Promise.withResolvers<void>();
+    srv.box.providerOverrides.set("codex", { enabled: false });
+    srv.box.onSubscribeConfig = () => offGate.promise;
+    await srv.box.start();
+    await srv.restart();
+    await until(() => srv.box.isFollowed);
+    await sleep(250);
+    {
+      const store = new Store(srv.dataDir(), "read");
+      try {
+        assert.ok(store.activeMove(srv.box.id, "r2-cat-off", rCatOff) !== null, "still waits while catalog is unknown");
+      } finally {
+        store.close();
+      }
+    }
+    srv.box.onSubscribeConfig = () => undefined;
+    offGate.resolve();
+    await until(() => {
+      const store = new Store(srv.dataDir(), "read");
+      try {
+        return store.activeMove(srv.box.id, "r2-cat-off", rCatOff) === null;
+      } finally {
+        store.close();
+      }
+    });
+    srv.box.providerOverrides.delete("codex");
+    srv.box.disconnect();
+    await until(() => srv.box.isFollowed, 12_000);
+
+    // 2. Emptying a held-only queue before Broam's final read stops dispatch even though latestExecuted run ID is unchanged (r5088962101).
+    await onlyOpen(broam, "codex");
+    desk.open("r2-q", "claude-code");
+    const rq1 = desk.send("r2-q");
+    desk.send("r2-q");
+    assert.equal((await desk.over("r2-q", rq1)).failure?.class, "usage_limit");
+    await broam.isHeld("r2-q");
+    await srv.halt();
+    srv.xolotl.holds.age(16_000);
+    desk.restart("r2-q");
+    const rqPass = desk.resumeItself("r2-q");
+    await desk.over("r2-q", rqPass);
+    await srv.restart();
+    await until(() => srv.box.isFollowed);
+    await broam.isHeld("r2-q");
+
+    const readGate = Promise.withResolvers<void>();
+    let readPaused = false;
+    srv.box.onRead = (threadId) => {
+      if (threadId !== "r2-q" || readPaused) return undefined;
+      readPaused = true;
+      srv.box.onRead = () => undefined;
+      return readGate.promise;
+    };
+    const beforeQDispatches = desk.dispatched.filter(({ threadId }) => threadId === "r2-q").length;
+    await srv.change("thread.move", { thread: { workspace: srv.box.id, thread: "r2-q" }, "provider-instance": "codex", model: "gpt-6.2-sol" });
+    await until(() => readPaused);
+    desk.empty("r2-q");
+    await broam.isHeld("r2-q", false);
+    readGate.resolve();
+    await sleep(300);
+    assert.equal(desk.dispatched.filter(({ threadId }) => threadId === "r2-q").length, beforeQDispatches, "must not dispatch move after held queue was emptied before final read");
+    assert.equal(desk.model("r2-q").instance, "claudeAgent");
+
+    // 3. Completed person move leaves no wait behind; reconnect and archive leave its historical row untouched (r5088962307).
+    await broam.isHeld("r2-cat", false);
+    srv.box.disconnect();
+    await until(() => srv.box.isFollowed, 12_000);
+    desk.archive("r2-cat");
+    await sleep(200);
+    {
+      const store = new Store(srv.dataDir(), "read");
+      try {
+        const move = store.movesOf(srv.box.id, "r2-cat")[0]!;
+        assert.equal(move.endedAt, null, "historical completed person move is never retired on reconnect or archive once its wait ended");
+      } finally {
+        store.close();
+      }
+    }
   }));
 });

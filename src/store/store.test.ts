@@ -536,5 +536,9 @@ suite("workspaces", () => {
     assert.deepEqual(store.threadModels("env-1", "t1"), new Map(), "rejoining clears pre-removal remembered thread models");
     assert.equal(store.activeMove("env-1", "t1", "run-1"), null, "rejoining clears active-move slot for reused held runs");
     assert.equal(store.movesOf("env-1", "t1").length, 4);
+
+    // Old move rows go with deleteBefore when decisions of that age go, while newer ones stay.
+    store.deleteBefore(START + 110);
+    assert.deepEqual(store.movesOf("env-1", "t1").map(({ heldRun }) => heldRun), ["run-3"]);
   });
 });

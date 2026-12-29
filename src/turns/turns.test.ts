@@ -9,9 +9,10 @@ import type { CodingAgent, TurnAnswer, TurnRequest } from "../interface/http-api
 import { WEEK } from "../pools/types.ts";
 import { sessionDigest } from "../sources/sessions.ts";
 import type { HoldStatus } from "../sources/xolotl.ts";
+import type { StoredMove } from "../store/store.ts";
 import { TurnStore } from "../store/turn-store.ts";
 import { idsOfAutoMove, idsOfMove, isAutomationRun } from "./going-on.ts";
-import { Turns, unseen } from "./turns.ts";
+import { Turns, unseen, type Parts } from "./turns.ts";
 import type { GoOn, Hold, RunRead, ThreadRead, ThreadSeen } from "./types.ts";
 
 const AGENTS: Record<string, CodingAgent> = { claudeAgent: "claude-code", claude_work: "claude-code", codex: "codex", antigravity: "antigravity" };
@@ -41,7 +42,7 @@ suite("a turn", () => {
   let holds: Hold[];
   let gateway: (set: readonly Hold[]) => Promise<HoldStatus>;
   /** Starts Broam's part of turns, also once more on the same store. */
-  let make: () => Turns;
+  let make: (extra?: Partial<Parts>) => Turns;
   let sent: GoOn[];
   /** The workspaces whose server is gone. */
   const gone = new Set<string>();
@@ -60,7 +61,7 @@ suite("a turn", () => {
     [room, through, blocked, overrides] = [null, 0, BLOCKED, []];
     takes = () => null;
     gone.clear();
-    make = () => new Turns({
+    make = (extra = {}) => new Turns({
       store,
       known: { thread: () => undefined, threadOf: () => null, workspaces: () => [{ id: "box", name: "box", address: "", held: true, joinedAt: 0, clients: ["agents/box"] }] },
       meet: () => undefined,
@@ -107,6 +108,7 @@ suite("a turn", () => {
       },
       log: { good: () => undefined, bad: (_system, text) => void said.push(text), plain: () => undefined },
       now: () => Math.floor(Date.now() / 1000),
+      ...extra,
     });
     turns = make();
   });
@@ -1405,5 +1407,95 @@ suite("a turn", () => {
     assert.deepEqual(await turns.begin("box", { "coding-agent": "claude-code", conversation: "claude-late-1", thread: "one", "waits-for": 400 }), { action: "begin" });
     await until(() => said.some((text) => text.includes("went ahead: the decision came too late")));
     assert.equal(said.some((text) => text.includes("T3 Code did not say")), false);
+  });
+
+  test("never waits for move-history writes on the hook path, even when markMoveRan stalls or rejects", async () => {
+    const move: StoredMove = {
+      number: 7, workspace: "box", thread: "one", kind: "auto", changeId: null, heldRun: "r1",
+      from: { provider: "claude", account: "c1", window: "7d", periodStart: 0, until: 1000 },
+      to: { provider: "antigravity", account: "a1", window: "gemini-weekly", instance: "antigravity", model: "gemini-3.8-flash" },
+      at: 100, text: "Storefront closed on Claude", by: null, ranAt: null, endedAt: null,
+    };
+    const pendingMark = Promise.withResolvers<boolean>();
+    const marked: [number, number][] = [];
+    await turns.stop();
+    turns = make({
+      known: {
+        thread: () => undefined,
+        threadOf: () => null,
+        workspaces: () => [{ id: "box", name: "box", address: "", held: true, joinedAt: 0, clients: ["agents/box"] }],
+        activeMove: (ws, th, heldRun) => (ws === "box" && th === "one" && heldRun === "r1" ? move : null),
+      },
+      markMoveRan: (number, ranAt) => {
+        marked.push([number, ranAt]);
+        return pendingMark.promise;
+      },
+    });
+
+    isBlocked = true;
+    const movedRun = run("r2", { instance: "antigravity", model: "gemini-3.8-flash", conversation: "ca", message: idsOfAutoMove("r1", "resume").message });
+    has("one", movedRun, over("r1", { limit: LIMIT }));
+    const refused = await turns.begin("box", { "coding-agent": "antigravity", conversation: "ca", thread: "one", "waits-for": 700 });
+    assert.equal(refused.action, "refuse", "closed target refuses immediately without waiting for markMoveRan");
+    assert.equal(marked.length, 1, "markMoveRan was queued asynchronously off the hook path");
+    assert.equal(marked[0]![0], 7);
+    pendingMark.reject(new Error("store worker failed"));
+    await until(() => said.some((text) => text.includes("An automatic move is not recorded")));
+  });
+
+  test("looks up moves strictly from live waits: completed person moves need no settling or scanning on reconnect/archive", async () => {
+    const personMove: StoredMove = {
+      number: 9, workspace: "box", thread: "done", kind: "person", changeId: "p1", heldRun: "r1",
+      from: { provider: "claude", account: "c1", window: "7d", periodStart: 0, until: 1000 },
+      to: { provider: "codex", account: "x1", window: "7d", instance: "codex", model: "gpt-6.2-sol" },
+      at: 100, text: "Moved to Codex", by: { issuer: "i", subject: "s", name: "Ana" }, ranAt: null, endedAt: null,
+    };
+    const activeLookups: string[] = [];
+    const retired: string[] = [];
+    await turns.stop();
+    turns = make({
+      known: {
+        thread: () => undefined,
+        threadOf: () => null,
+        workspaces: () => [{ id: "box", name: "box", address: "", held: true, joinedAt: 0, clients: ["agents/box"] }],
+        activeMove: (ws, th, heldRun) => {
+          activeLookups.push(`${ws}:${th}:${heldRun}`);
+          return ws === "box" && th === "done" && heldRun === "r1" ? personMove : null;
+        },
+      },
+      endMovesOf: async (_ws, th) => (retired.push(th), 0),
+    });
+
+    // Completed person move: wait already cleared (no wait in TurnStore), even though personMove has ranAt === null and endedAt === null.
+    has("done", null, over("r2", { instance: "codex", model: "gpt-6.2-sol", began: Date.now() + 1000 }));
+    turns.heard("box", [seen("done")], true);
+    turns.heard("box", [], true);
+    turns.heard("box", [], false, ["done"]);
+    await sleep(50);
+    assert.deepEqual(activeLookups, [], "no move lookup occurs for a thread without a wait");
+    assert.deepEqual(retired, [], "archiving or reconnecting does not touch completed person moves with no wait");
+
+    // Automatic move on a live wait is confirmed once from #follow when a later run appears without a hook call.
+    const autoMove: StoredMove = { ...personMove, number: 10, thread: "auto", kind: "auto", changeId: null, by: null };
+    const markedAuto: number[] = [];
+    await turns.stop();
+    turns = make({
+      known: {
+        thread: () => undefined,
+        threadOf: () => null,
+        workspaces: () => [{ id: "box", name: "box", address: "", held: true, joinedAt: 0, clients: ["agents/box"] }],
+        activeMove: (ws, th, heldRun) => (ws === "box" && th === "auto" && heldRun === "r1" ? autoMove : null),
+      },
+      markMoveRan: async (number) => (markedAuto.push(number), true),
+    });
+    const r1 = over("r1", { began: Date.now() - 2000, limit: LIMIT });
+    store.keepWait({ workspace: "box", thread: "auto", run: "r1", began: r1.began, state: "waiting", since: 0, pool: "claude/7d", reasons: BLOCKED.reasons, reopens: BLOCKED.reopens, model: "claude-opus-5-6" });
+    const r2 = over("r2", { began: Date.now(), instance: "codex", model: "gpt-6.2-sol", message: idsOfAutoMove("r1", "resume").message });
+    has("auto", null, r2);
+    threads.set("auto", { ...threads.get("auto")!, runs: [r1, r2] });
+    turns.heard("box", [seen("auto")]);
+    await until(() => markedAuto.length === 1);
+    assert.deepEqual(markedAuto, [10], "auto-move run is confirmed once from live wait on follow");
+    assert.equal(store.wait("box", "auto"), null, "wait clears after later run finishes");
   });
 });

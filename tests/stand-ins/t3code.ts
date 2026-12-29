@@ -122,6 +122,8 @@ export class T3CodeStandIn {
   onDispatch: (sent: Dispatched) => string | null = () => "this stand-in takes no messages";
   /** Optional pause right before `onDispatch` runs, for testing races between Broam's final look and execution. */
   onBeforeDispatch: (sent: Dispatched) => Promise<void> | undefined = () => undefined;
+  /** Optional pause before the initial `subscribeServerConfig` catalog snapshot is delivered. */
+  onSubscribeConfig: () => Promise<void> | undefined = () => undefined;
   /** What is lost on the way when a client sends something: that itself, or the answer to it. */
   loses: "message" | "answer" | null = null;
   /** How far its clock is ahead, in milliseconds. */
@@ -299,8 +301,11 @@ export class T3CodeStandIn {
         // Whoever begins to follow gets the list first, and then what changes.
         const snapshot = this.#snapshot();
         this.#arrive(() => chunk({ kind: "snapshot", snapshot }));
-      } else if (tag === "subscribeServerConfig") chunk(this.#providerStatuses());
-      else if (tag === "orchestration.dispatchCommand") {
+      } else if (tag === "subscribeServerConfig") {
+        const pause = this.onSubscribeConfig();
+        if (pause === undefined) chunk(this.#providerStatuses());
+        else void pause.then(() => chunk(this.#providerStatuses()));
+      } else if (tag === "orchestration.dispatchCommand") {
         const { payload } = envelope;
         if (this.loses === "message") {
           this.droppedCommands.push(payload.commandId);
