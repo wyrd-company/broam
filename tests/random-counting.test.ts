@@ -776,7 +776,7 @@ async function play(seed: number): Promise<Reached> {
 
 const SEEDS = process.env["SEEDS"];
 const all: Reached[] = [];
-for (const seed of (SEEDS ?? "514,593").split(",").map(Number)) {
+for (const seed of (SEEDS ?? "514,593,622,633,693").split(",").map(Number)) {
   test(`random weeks are written down the same with every pass and with some left out ${seed}`, async () => {
     const reached = await play(seed);
     all.push(reached);

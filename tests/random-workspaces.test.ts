@@ -480,16 +480,18 @@ class PlainOracle {
     for (const r of activeRemovals) for (const [k, v] of r.settled) settled.set(k, v);
     const activeEvents = this.events.filter((event) => event.at < end && (event.undoneAt === null || event.undoneAt >= end));
     const ownerAt = this.#ownerEvaluator(activeEvents);
+    const byKeyCache = new Map<string, WorkspaceId | null>();
+    const gapCache = new Map<string, boolean>();
     return (client, session, interval) => {
       const fixed = settled.get(cKey(interval, client, session));
       if (fixed !== undefined) return fixed;
       const known = BY_SESSION.get(session)!;
-      const byKey = this.keyOwnerAt(client, interval, end);
+      const byKey = byKeyCache.getOrInsertComputed(`${client}\n${interval}`, () => this.keyOwnerAt(client, interval, end));
       let workspace: WorkspaceId | null = byKey;
       let thread: string | null = null;
       if (byKey !== null) {
         if (known.workspace === byKey) thread = known.id;
-      } else if (!this.#isInRemovalGap(known.workspace, interval, activeRemovals, end)) {
+      } else if (!gapCache.getOrInsertComputed(`${known.workspace}\n${interval}`, () => this.#isInRemovalGap(known.workspace, interval, activeRemovals, end))) {
         workspace = known.workspace;
         thread = known.id;
       }
@@ -840,7 +842,7 @@ async function play(seed: number): Promise<Record<string, number>> {
   return counts;
 }
 
-const SEEDS = (process.env["SEEDS"] ?? "11,23,37,41").split(",").map(Number);
+const SEEDS = (process.env["SEEDS"] ?? "188,248,287,292").split(",").map(Number);
 const totals: Record<string, number> = {};
 
 suite("random multi-week workspace sequences against plain oracle", { concurrency: 6 }, () => {
@@ -848,6 +850,7 @@ suite("random multi-week workspace sequences against plain oracle", { concurrenc
     test(`removals, rejoins, undos, covers, unregistered keys, and loan claims match oracle (seed ${seed})`, async () => {
       const counts = await play(seed);
       for (const [k, v] of Object.entries(counts)) totals[k] = (totals[k] ?? 0) + v;
+      if (process.env["SEEDS"] !== undefined) console.log(`seed ${seed}: ${JSON.stringify(counts)}`);
     });
   }
 });

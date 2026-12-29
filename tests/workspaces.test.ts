@@ -878,6 +878,18 @@ suite("workspace removal accounting, session expiry, and undo refusals", () => {
     await broam.change("change.undo", { undo: groupEditId });
     near(used((await broam.person("overview", {})).division)["storefront"], 6);
 
+    // Undoing the removal lifts the cutoff, so the undone thread-group cover now takes effect on those charges.
+    await broam.change("change.undo", { undo: removeId });
+    near(used((await broam.person("overview", {})).division)["storefront"], 0);
+
+    // Re-add the thread-group cover, remove the workspace again, and undo the cover edit without undoing the removal.
+    const groupEditId2 = randomUUID();
+    await broam.change("budget.edit", { budget: "storefront", name: "Storefront", covers: [{ kind: "thread-group", "thread-group": "g-checkout" }] }, groupEditId2);
+    near(used((await broam.person("overview", {})).division)["storefront"], 6);
+    await broam.change("workspace.remove", { workspace: broam.box.id });
+    await broam.change("change.undo", { undo: groupEditId2 });
+    near(used((await broam.person("overview", {})).division)["storefront"], 6);
+
     // Close the removal interval: both the earlier interval (6%) and the removal interval (4%) stay in Storefront!
     broam.read(10, slot + INTERVAL - 1);
     broam.clock.now = slot + INTERVAL;
