@@ -107,6 +107,12 @@ suite("the hook command", () => {
     await goesOn(/there is no setting "tokn"/u);
     configure("token: {file: token}\n");
     await goesOn(/\.config\/broam\/hook\.yml, broam-url: is missing/u);
+    const SECRET = "SECRET_HOOK_MARKER_8812";
+    configure(`broam-url: ${url}\ntoken:\n  value: "${SECRET}\n`);
+    const leaked = await run(["begin", "claude-code"], CLAUDE);
+    assert.deepEqual([leaked.code, leaked.output], [0, ""]);
+    assert.ok(!leaked.said.includes(SECRET) && !leaked.output.includes(SECRET), `secret leaked in hook output: ${leaked.said}`);
+    assert.match(leaked.said, /hook\.yml.*line \d+/u);
   });
 
   test("takes its settings from the user's folder, a named file or the environment", async () => {

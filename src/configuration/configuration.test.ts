@@ -111,6 +111,50 @@ suite("the configuration of the hook", () => {
     // A file that is named takes the place of both.
     assert.throws(() => read({ BROAM_HOOK_CONFIG: file("token: {value: brm_2}\n", "named.yml") }), (error: unknown) => error instanceof ConfigurationError && /named\.yml, broam-url: is missing/u.test(error.problems[0]!));
   });
+  test("never echoes secret values in parse or validation errors for service config.yml or hook.yml", () => {
+    const SECRET = "SECRET_MARKER_DO_NOT_LEAK_7741";
+    const serviceSamples = [
+      `xolotl:\n  url: https://xolotl.example.com\n  key:\n    value: "${SECRET}\nkiroshi:\n  url: https://kiroshi.example.com\n`,
+      `xolotl:\n  url: https://xolotl.example.com\n  key:\n\tvalue: ${SECRET}\nkiroshi:\n  url: https://kiroshi.example.com\n`,
+      `xolotl:\n  url: https://xolotl.example.com\n  key:\n    value: ${SECRET}: bad\nkiroshi:\n  url: https://kiroshi.example.com\n`,
+      `xolotl:\n  url: https://xolotl.example.com\n  key: [${SECRET}\n`,
+      `xolotl:\n  url: https://xolotl.example.com\n  key: ${SECRET}\nkiroshi:\n  url: https://kiroshi.example.com\n`,
+      `xolotl:\n  url: https://xolotl.example.com\n  key:\n    value: ${SECRET}\n    file: xolotl-key\nkiroshi:\n  url: https://kiroshi.example.com\n`,
+      `xolotl:\n  url: https://xolotl.example.com\n  key:\n    file: xolotl-key\nkiroshi:\n  url: https://kiroshi.example.com\nnats:\n  url: nats://nats.example.com:4222\n  credentials:\n    value: "${SECRET}\n`,
+      `xolotl:\n  url: https://xolotl.example.com\n  key:\n    file: xolotl-key\nkiroshi:\n  url: https://kiroshi.example.com\nvault:\n  address: https://bao.example.com\n  auth:\n    mode: token\n    token:\n      value: "${SECRET}\n`,
+      `- ${SECRET}\n`,
+    ];
+    for (const sample of serviceSamples) {
+      const errs = problems(withFile(sample));
+      const combined = errs.join("\n");
+      assert.ok(!combined.includes(SECRET), `service config error leaked secret: ${combined}`);
+      assert.match(combined, /config\.yml/u);
+    }
+
+    const hookSamples = [
+      `broam-url: https://broam.example.com\ntoken:\n  value: "${SECRET}\n`,
+      `broam-url: https://broam.example.com\ntoken:\n\tvalue: ${SECRET}\n`,
+      `broam-url: https://broam.example.com\ntoken:\n  value: ${SECRET}: broken\n`,
+      `broam-url: https://broam.example.com\ntoken: [${SECRET}\n`,
+      `broam-url: https://broam.example.com\ntoken: ${SECRET}\n`,
+      `broam-url: https://broam.example.com\ntoken:\n  value: ${SECRET}\n  file: /tmp/t\n`,
+      `broam-url: https://broam.example.com\ntoken:\n  vault:\n    path: p\n    key: k\nvault:\n  address: https://bao.example.com\n  auth:\n    mode: approle\n    role-id: broam\n    secret-id:\n      value: "${SECRET}\n`,
+      `- ${SECRET}\n`,
+    ];
+    for (const sample of hookSamples) {
+      const path = file(sample, "bad-hook.yml");
+      let caught: unknown;
+      try {
+        load(HOOK, given({ environment: { BROAM_HOOK_CONFIG: path } }));
+      } catch (error) {
+        caught = error;
+      }
+      assert.ok(caught instanceof ConfigurationError, "expected ConfigurationError for bad hook.yml");
+      const combined = caught.problems.join("\n");
+      assert.ok(!combined.includes(SECRET), `hook config error leaked secret: ${combined}`);
+      assert.match(combined, /bad-hook\.yml/u);
+    }
+  });
 });
 
 suite("a secret", () => {

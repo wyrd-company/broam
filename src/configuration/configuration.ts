@@ -167,6 +167,14 @@ function fileSources(program: Program, given: Given, flags: Record<string, strin
   return named === undefined ? usualFiles(program, given).flatMap((file) => fileSource(file, false) ?? []) : [fileSource(resolve(given.folder, named), true)!];
 }
 
+/** Formats a YAML syntax error using only file, line number, and error code — never echoing file source text that may contain secrets. */
+export function formatYamlParseError(file: string, error: unknown): string {
+  const err = error as { readonly code?: unknown; readonly linePos?: readonly { readonly line?: unknown }[] };
+  const line = Array.isArray(err?.linePos) && typeof err.linePos[0]?.line === "number" ? err.linePos[0].line : undefined;
+  const code = typeof err?.code === "string" ? err.code : "syntax error";
+  return line !== undefined ? `${file} is not YAML that Broam can read (line ${line}: ${code}).` : `${file} is not YAML that Broam can read (${code}).`;
+}
+
 function fileSource(file: string, isNamed: boolean): Source | null {
   let text: string;
   try {
@@ -176,13 +184,16 @@ function fileSource(file: string, isNamed: boolean): Source | null {
     throw new ConfigurationError([`${file} cannot be read (${(error as NodeJS.ErrnoException).code}).`]);
   }
   const origin = { name: file, folder: dirname(file) };
+  let values: unknown;
   try {
-    const values: unknown = parse(text) ?? {};
-    if (!isMapping(values)) throw new Error("it has to hold settings by their names");
-    return { values, originOf: () => origin };
+    values = parse(text) ?? {};
   } catch (error) {
-    throw new ConfigurationError([`${file} is not YAML that Broam can read: ${(error as Error).message}`]);
+    throw new ConfigurationError([formatYamlParseError(file, error)]);
   }
+  if (!isMapping(values)) {
+    throw new ConfigurationError([`${file} is not YAML that Broam can read (it has to hold settings by their names).`]);
+  }
+  return { values, originOf: () => origin };
 }
 
 /** Settings that are given one by one, each under a name of its own. */
