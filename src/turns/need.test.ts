@@ -7,7 +7,7 @@ import { MONDAY } from "../../tests/told.ts";
 import type { Charge } from "../pools/measure.ts";
 import type { Pool } from "../pools/pools.ts";
 import { DAY, INTERVAL, WEEK, type Seconds } from "../pools/types.ts";
-import type { StoredNeed } from "../store/store.ts";
+import type { StoredNeed, StoredRun } from "../store/store.ts";
 import {
   amountsWithNeed,
   askNote,
@@ -16,11 +16,12 @@ import {
   medianPercentPerRequest,
   needIdsFromMessage,
   needsIn,
-  needViewOf,
   parseNeedAnswer,
   parseStoredNeedAnswer,
   taskQuartilesOn,
 } from "./need.ts";
+import { questionViewOf } from "./question.ts";
+import type { Question } from "./types.ts";
 
 const BY = { issuer: "https://id.example.com", subject: "1", name: "Ana" };
 
@@ -154,51 +155,60 @@ suite("need question parsing, pricing, offers, and reserve accounting", () => {
 
     const baseNeed: StoredNeed = {
       number: 1, changeId: "p1", workspace: "env-1", thread: "t1", heldRun: "r1", messageId: "m1",
-      provider: "claude", instance: "claudeAgent", model: "m", at: MONDAY + DAY, by: BY, askRun: null, askBeganAt: null, answeredAt: null, answer: null, endedAt: null,
+      provider: "claude", instance: "claudeAgent", model: "m", at: MONDAY + DAY, by: BY, askRun: null, askBeganAt: null, answeredAt: null, answer: null,
     };
-    assert.equal(needViewOf({ stored: baseNeed, removals: [], weekly: [pool], workOf })?.state, "asking");
+    const owedRow: Question = {
+      workspace: "env-1", thread: "t1", number: 1, heldRun: "r1", message: "m1", run: "ask-1", began: (MONDAY + DAY) * 1000, state: "owed",
+    };
+    assert.deepEqual(questionViewOf({ press: baseNeed, row: null, removals: [], weekly: [pool], workOf }).phase, "asking");
+    assert.equal(questionViewOf({ press: baseNeed, row: null, removals: [], weekly: [pool], workOf }).need?.state, "asking");
 
-    const reqGiven = needViewOf({
-      stored: { ...baseNeed, answeredAt: MONDAY + DAY + 10, answer: { kind: "requests", low: 4, high: 8, what: "finish tests" } },
+    const reqGiven = questionViewOf({
+      press: { ...baseNeed, answeredAt: MONDAY + DAY + 10, answer: { kind: "requests", low: 4, high: 8, what: "finish tests" } },
+      row: owedRow,
       removals: [], weekly: [pool], workOf,
-    });
+    }).need;
     assert.deepEqual(reqGiven, { state: "given", low: 1, high: 2, what: "finish tests", how: "4–8 requests at 0.3%" });
     assert.deepEqual(amountsWithNeed([1, 3, 5], reqGiven), [2, 1, 3, 5]);
-    assert.deepEqual(amountsWithNeed([1, 3, 5], { ...reqGiven!, high: 3 } as typeof reqGiven), [3, 1, 5]);
+    assert.deepEqual(amountsWithNeed([1, 3, 5], { ...(reqGiven as Extract<typeof reqGiven, { state: "given" }>), high: 3 }), [3, 1, 5]);
 
-    const taskGiven = needViewOf({
-      stored: { ...baseNeed, answeredAt: MONDAY + DAY + 10, answer: { kind: "tasks", tasks: [{ type: "building", low: 1, high: 2 }], what: "two slices" } },
+    const taskGiven = questionViewOf({
+      press: { ...baseNeed, answeredAt: MONDAY + DAY + 10, answer: { kind: "tasks", tasks: [{ type: "building", low: 1, high: 2 }], what: "two slices" } },
+      row: owedRow,
       removals: [], weekly: [pool], workOf,
-    });
+    }).need;
     assert.deepEqual(taskGiven, { state: "given", low: 4, high: 16, what: "two slices", how: "4–8% a task" });
 
-    // Removed workspace hides its need.
-    assert.equal(needViewOf({
-      stored: baseNeed,
+    // Removed workspace hides a pending press.
+    assert.equal(questionViewOf({
+      press: baseNeed,
+      row: null,
       removals: [{ workspace: "env-1", change: "rem-1", at: MONDAY + DAY + 5, number: 2, settledTo: null, undoneAt: null, undoneNumber: null, rejoinedAt: null, rejoinedNumber: null }],
       weekly: [pool], workOf,
-    }), null);
+    }).need, null);
   });
 
-  test("needsIn pays solo interval in full and caps shared interval to one request's share", () => {
+  test("needsIn pays solo interval in full (also with multiple requests) and splits mixed interval by run time", () => {
     const need: StoredNeed = {
       number: 7, changeId: "p7", workspace: "env-1", thread: "t1", heldRun: "r1", messageId: "m1",
-      provider: "claude", instance: "claudeAgent", model: "m", at: MONDAY, by: BY, askRun: "ask-1", askBeganAt: MONDAY + 10, answeredAt: MONDAY + 20, answer: { kind: "none" }, endedAt: null,
+      provider: "claude", instance: "claudeAgent", model: "m", at: MONDAY, by: BY, askRun: "ask-1", askBeganAt: MONDAY + 10, answeredAt: MONDAY + 30, answer: { kind: "none" },
     };
     const whoseOf = ({ session }: Pick<Charge, "session">) => ({ workspace: "env-1", thread: session });
     const budgetOf = () => "shop";
 
-    const solo: Charge = { interval: MONDAY, workspace: "env-1", client: "c", session: "t1", model: "m", work: 2, percent: 0.4, requests: 1 };
-    const paidSolo = needsIn([solo], [need], MONDAY, whoseOf, budgetOf);
+    // Solo interval: question run was the thread's only admitted run, even with 4 model requests -> reserve pays all 2.0%.
+    const askRun: StoredRun = { workspace: "env-1", thread: "t1", run: "ask-1", provider: "claude", kind: "asked", began: (MONDAY + 10) * 1000, ended: (MONDAY + 30) * 1000 };
+    const solo: Charge = { interval: MONDAY, workspace: "env-1", client: "c", session: "t1", model: "m", work: 20, percent: 2.0, requests: 4 };
+    const paidSolo = needsIn([solo], [need], MONDAY, whoseOf, budgetOf, [], [askRun]);
     assert.equal(paidSolo.length, 1);
-    close(paidSolo[0]!.percent, 0.4);
+    close(paidSolo[0]!.percent, 2.0);
     assert.equal(paidSolo[0]!.kind, "need");
     assert.equal(paidSolo[0]!.allowance, "need-7");
 
-    // Shared interval: 3 ordinary requests + 1 ask request = 4 requests totaling 2.0% -> ask pays 0.5%, leaving 1.5% ordinary.
-    const shared: Charge = { interval: MONDAY, workspace: "env-1", client: "c", session: "t1", model: "m", work: 20, percent: 2.0, requests: 4 };
-    const paidShared = needsIn([shared], [need], MONDAY, whoseOf, budgetOf);
-    assert.equal(paidShared.length, 1);
-    close(paidShared[0]!.percent, 0.5);
+    // Mixed interval: another admitted run ran 60s in the same interval while ask ran 20s -> reserve pays 20 / (20 + 60) = 25% of 2.0% = 0.5%.
+    const otherRun: StoredRun = { workspace: "env-1", thread: "t1", run: "ord-1", provider: "claude", kind: "admitted", began: (MONDAY + 40) * 1000, ended: (MONDAY + 100) * 1000 };
+    const paidMixed = needsIn([solo], [need], MONDAY, whoseOf, budgetOf, [], [askRun, otherRun]);
+    assert.equal(paidMixed.length, 1);
+    close(paidMixed[0]!.percent, 0.5);
   });
 });

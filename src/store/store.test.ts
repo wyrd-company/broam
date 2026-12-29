@@ -614,7 +614,7 @@ suite("workspaces", () => {
     store.close();
   });
 
-  test("need questions enforce one active record per held run or message, share the order counter, end on removal without undo restoring them, and clear on rejoin", () => {
+  test("need questions enforce one pending press per thread, share the order counter, respect workspace removal, and record run spans", () => {
     const store = new Store(null);
     const by = { issuer: "https://id.example.com", subject: "1", name: "Ana" };
     store.join(joining("one"), START);
@@ -624,31 +624,28 @@ suite("workspaces", () => {
       provider: "claude", instance: "claudeAgent", model: "claude-opus-5-6", at: START + 10, by,
     });
     assert.ok(first !== null);
-    assert.equal(store.activeNeed("env-1", "t1", "run-1")?.number, first.number);
-    assert.equal(store.activeNeedByMessage("env-1", "t1", "broam:need:n1:run-1:message")?.number, first.number);
-    assert.equal(store.activeNeedOfThread("env-1", "t1")?.number, first.number);
-    // A second press for the same held run is refused while the first is active.
+    assert.equal(store.latestNeed("env-1", "t1")?.number, first.number);
+    // A second press is refused while the first is still newer than goneUpTo.
     assert.equal(store.addNeed({
       changeId: "n2", workspace: "env-1", thread: "t1", heldRun: "run-1", messageId: "broam:need:n2:run-1:message",
       provider: "claude", instance: "claudeAgent", model: "claude-opus-5-6", at: START + 11, by,
     }), null);
 
-    // Recording run and answer updates the same row.
+    // Recording run and answer updates history on the same row.
     assert.equal(store.markNeedRun(first.number, "ask-run-1", START + 12), true);
     assert.equal(store.markNeedRun(first.number, "ask-run-2", START + 13), false);
     assert.equal(store.recordNeedAnswer(first.number, "ask-run-1", START + 12, START + 15, { kind: "requests", low: 2, high: 4, what: "finish" }), true);
-    assert.deepEqual(store.activeNeedOfThread("env-1", "t1")?.answer, { kind: "requests", low: 2, high: 4, what: "finish" });
+    assert.deepEqual(store.latestNeed("env-1", "t1")?.answer, { kind: "requests", low: 2, high: 4, what: "finish" });
 
-    // Superseding via endedNeed lets a new press take over even before background endNeedsOf runs, and bounded endNeedsOf leaves the newer press intact.
+    // Once TurnStore has retired `first.number`, passing `goneUpTo = first.number` lets a new press take over.
     const second = store.addNeed({
       changeId: "n3", workspace: "env-1", thread: "t1", heldRun: "run-1", messageId: "broam:need:n3:run-1:message",
       provider: "claude", instance: "claudeAgent", model: "claude-opus-5-6", at: START + 20, by,
     }, first.number);
     assert.ok(second !== null && second.number > first.number);
-    assert.equal(store.endNeedsOf("env-1", "t1", START + 21, first.number), 0);
-    assert.equal(store.activeNeed("env-1", "t1", "run-1")?.number, second.number);
+    assert.equal(store.latestNeed("env-1", "t1")?.number, second.number);
 
-    // Draft mode (`heldRun: null`) enforces uniqueness by `messageId`.
+    // Draft mode (`heldRun: null`) also enforces one pending press per thread.
     const draft = store.addNeed({
       changeId: "d1", workspace: "env-1", thread: "t2", heldRun: null, messageId: "draft-msg-1",
       provider: "claude", instance: "claudeAgent", model: "claude-opus-5-6", at: START + 25, by,
@@ -659,13 +656,20 @@ suite("workspaces", () => {
       provider: "claude", instance: "claudeAgent", model: "claude-opus-5-6", at: START + 26, by,
     }), null);
 
-    // Workspace removal ends active needs atomically; undo does not restore them.
+    // Workspace removal records a higher order number so even after undo a fresh press is allowed without goneUpTo.
     const remReplaced = store.changeSettings(new Map<string, unknown>([[WORKSPACE_REMOVED("env-1"), { at: START + 30, clients: ["agents/box"] }], [WORKSPACE_HELD("env-1"), null]]), "rem-n1");
     store.addChange({ id: "rem-n1", action: "workspace.remove", at: START + 30, by, setsLimit: false, answer: {}, replaced: remReplaced });
-    assert.equal(store.activeNeedOfThread("env-1", "t1"), null);
-    assert.equal(store.activeNeedByMessage("env-1", "t2", "draft-msg-1"), null);
     assert.equal(store.putBack(store.change("rem-n1")!, "undo-rem-n1", START + 32), "ok");
-    assert.equal(store.activeNeedOfThread("env-1", "t1"), null, "undo does not restore ended needs");
+    const afterUndo = store.addNeed({
+      changeId: "n4", workspace: "env-1", thread: "t1", heldRun: "run-1", messageId: "broam:need:n4:run-1:message",
+      provider: "claude", instance: "claudeAgent", model: "claude-opus-5-6", at: START + 33, by,
+    });
+    assert.ok(afterUndo !== null && afterUndo.number > second.number, "removal invalidated prior press even after undo");
+
+    // thread_run records and merges run spans idempotently.
+    store.recordRun({ workspace: "env-1", thread: "t1", run: "ask-run-1", provider: "claude", kind: "asked", began: (START + 12) * 1000, ended: null });
+    store.recordRun({ workspace: "env-1", thread: "t1", run: "ask-run-1", provider: "claude", kind: "admitted", began: (START + 13) * 1000, ended: (START + 25) * 1000 });
+    assert.deepEqual(store.threadRuns(), [{ workspace: "env-1", thread: "t1", run: "ask-run-1", provider: "claude", kind: "asked", began: (START + 12) * 1000, ended: (START + 25) * 1000 }]);
 
     // threadRequests reads historical usage samples for a thread's sessions.
     store.saveThreads([{ workspace: "env-1", id: "t1", project: "shop", title: "T1", parent: null, group: null, latestRun: "run-1", latestRunAt: START }]);
@@ -673,8 +677,9 @@ suite("workspaces", () => {
     store.recordInterval({ start: START, usage: [used("s1", 6, { requests: 3 })] });
     assert.deepEqual(store.threadRequests("env-1", "t1", CLAUDE.provider, CLAUDE.account), [{ work: 6, requests: 3 }]);
 
-    // Old needs are pruned with deleteBefore.
-    store.deleteBefore(START + 22);
-    assert.deepEqual(store.needsOf("env-1", "t1"), []);
+    // Old needs and runs are pruned with deleteBefore.
+    store.deleteBefore(START + 40);
+    assert.deepEqual(store.needs(), []);
+    assert.deepEqual(store.threadRuns(), []);
   });
 });

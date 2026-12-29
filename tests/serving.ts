@@ -206,24 +206,13 @@ export class Serving {
     this.xolotl.reads.push({ at, provider: "claude", windows: [{ name: "7d", used, resetsAt: week + WEEK, length: WEEK }] });
   }
 
-  /** Simulates a failed/crashed background `endNeedsOf` write while halted: leaves `broam.db` with `ended_at = NULL` while `turns.db` retains the synchronous `ended_need` mark. */
-  simulateFailedNeedEnd(workspace: string, thread: string): void {
+  /** Simulates a failed/dropped background history write (`markNeedRun` / `recordNeedAnswer`) while halted: clears `ask_run`/`ask_began_at`/`answered_at`/`answer` in `broam.db` while `turns.db` retains its authoritative `question` row. */
+  simulateLostNeedHistory(workspace: string, thread: string): void {
     const db = new DatabaseSync(join(this.#folder, "data", "broam.db"));
-    let maxNum = 0;
     try {
-      const row = db.prepare("SELECT max(number) AS n FROM thread_need WHERE workspace = ? AND thread = ?").get(workspace, thread) as { n: number | null } | undefined;
-      maxNum = row?.n ?? 0;
-      db.prepare("UPDATE thread_need SET ended_at = NULL WHERE workspace = ? AND thread = ?").run(workspace, thread);
+      db.prepare("UPDATE thread_need SET ask_run = NULL, ask_began_at = NULL, answered_at = NULL, answer = NULL WHERE workspace = ? AND thread = ?").run(workspace, thread);
     } finally {
       db.close();
-    }
-    if (maxNum > 0) {
-      const turns = new TurnStore(join(this.#folder, "data"));
-      try {
-        turns.markEndedNeed(workspace, thread, maxNum);
-      } finally {
-        turns.close();
-      }
     }
   }
 

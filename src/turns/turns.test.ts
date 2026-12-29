@@ -11,8 +11,9 @@ import { sessionDigest } from "../sources/sessions.ts";
 import type { HoldStatus } from "../sources/xolotl.ts";
 import type { StoredMove, StoredNeed } from "../store/store.ts";
 import { TurnStore } from "../store/turn-store.ts";
-import { continuationOf, dueNeedOf, idsAfter, idsOfAutoMove, idsOfMove, idsOfOverride, isAutomationRun, isCarryOnOwed, planGoOn } from "./going-on.ts";
+import { continuationOf, idsAfter, idsOfAutoMove, idsOfMove, idsOfOverride, isAutomationRun, planGoOn } from "./going-on.ts";
 import { AFTER_ASK_CARRY_ON, ASK_END_REASON, idsOfNeed, OVERRIDE_AFTER_ASK_CARRY_ON } from "./need.ts";
+import { dueQuestionOf, idsOfAsked, isQuestionSatisfied } from "./question.ts";
 import { Turns, unseen, type Parts } from "./turns.ts";
 import type { GoOn, Hold, RunRead, ThreadRead, ThreadSeen } from "./types.ts";
 import { CARRY_ON, OVERRIDE_CARRY_ON, RESUME } from "./words.ts";
@@ -1505,20 +1506,17 @@ suite("a turn", () => {
     const need: StoredNeed = {
       number: 11, changeId: "ask-p1", workspace: "box", thread: "one", heldRun: null, messageId: "draft-msg-1",
       provider: "claude", instance: "claudeAgent", model: "claude-opus-5-6", at: 100,
-      by: { issuer: "i", subject: "s", name: "Ana" }, askRun: null, askBeganAt: null, answeredAt: null, answer: null, endedAt: null,
+      by: { issuer: "i", subject: "s", name: "Ana" }, askRun: null, askBeganAt: null, answeredAt: null, answer: null,
     };
     const stallMark = Promise.withResolvers<boolean>();
     const marked: [number, string][] = [];
-    const retired: [string, number | undefined][] = [];
     await turns.stop();
     turns = make({
       known: {
         thread: () => undefined,
         threadOf: () => null,
         workspaces: () => [{ id: "box", name: "box", address: "", held: true, joinedAt: 0, clients: ["agents/box"] }],
-        activeNeedByMessage: (ws, th, msg) => (ws === "box" && th === "one" && msg === "draft-msg-1" ? need : null),
-        activeNeedOfThread: (ws, th) => (ws === "box" && th === "one" ? need : null),
-        needsOf: (ws, th) => (ws === "box" && th === "one" ? [need] : []),
+        latestNeed: (ws, th) => (ws === "box" && th === "one" ? need : null),
         childCount: () => 0,
         workTypes: () => [],
       },
@@ -1526,7 +1524,6 @@ suite("a turn", () => {
         marked.push([number, askRun]);
         return stallMark.promise;
       },
-      endNeedsOf: async (_ws, th, _at, upTo) => (retired.push([th, upTo]), 1),
     });
 
     // A different message while blocked is refused as usual and keeps the draft need intact.
@@ -1535,7 +1532,7 @@ suite("a turn", () => {
     const otherRes = await turns.begin("box", { "coding-agent": "claude-code", conversation: "c1", thread: "one", "waits-for": 1000 });
     assert.deepEqual(otherRes, { action: "begin" });
     assert.equal(decision("r-other"), "refused");
-    assert.deepEqual(retired, [], "refused other message does not retire the draft need");
+    assert.equal(store.question("box", "one"), null, "refused other message does not retire the draft need");
 
     // The exact draft message is admitted as "asked" immediately without waiting for markNeedRun.
     has("one", run("r-ask", { message: "draft-msg-1" }), over("r-other", { limit: LIMIT }));
@@ -1543,7 +1540,8 @@ suite("a turn", () => {
     assert.equal(askRes.action, "begin");
     assert.match(askRes.note ?? "", /requests/u);
     assert.equal(decision("r-ask"), "asked");
-    assert.equal(store.wait("box", "one")?.isAsked, true);
+    assert.equal(store.question("box", "one")?.state, "asked");
+    assert.equal(store.question("box", "one")?.run, "r-ask");
     assert.deepEqual(marked, [[11, "r-ask"]]);
 
     // POST /v1/turn-ends places a quietSince: null hold on Claude/Codex and returns go-on once; a second call returns end.
@@ -1558,53 +1556,58 @@ suite("a turn", () => {
     const subEnd = await turns.end("box", { "coding-agent": "claude-code", conversation: "sub-1", "root-conversation": "c1", thread: "one", "waits-for": 1000 });
     assert.deepEqual(subEnd, { action: "end" });
 
-    // Refused ending of an asked run does NOT overwrite decision: "asked" or drop isAsked.
+    // Refused ending of an asked run keeps decision: "asked" and transitions the TurnStore question row to "owed".
     has("one", null, over("r-ask", { message: "draft-msg-1", limit: LIMIT }));
     turns.heard("box", [seen("one")]);
     assert.equal(decision("r-ask"), "asked");
-    assert.equal(store.wait("box", "one")?.isAsked, true);
+    assert.equal(store.question("box", "one")?.state, "owed");
 
     // Rejecting stalled markNeedRun logs asynchronously without ever having blocked the hook.
     stallMark.reject(new Error("worker slow"));
     await until(() => said.some((text) => text.includes("A question run is not recorded")));
   });
 
-  test("dueNeedOf shares exact gating rules between chooser and last look", () => {
+  test("dueQuestionOf shares exact gating rules between chooser and last look", () => {
     const r1 = over("r1", { limit: LIMIT });
     const wait = { workspace: "box", thread: "one", run: "r1", began: r1.began, state: "waiting" as const, since: 0, pool: "claude/7d", reasons: BLOCKED.reasons, reopens: BLOCKED.reopens, model: "claude-opus-5-6" };
     const need: StoredNeed = {
       number: 5, changeId: "p1", workspace: "box", thread: "one", heldRun: "r1", messageId: idsOfNeed("p1", "r1").message,
       provider: "claude", instance: "claudeAgent", model: "claude-opus-5-6", at: 100,
-      by: { issuer: "i", subject: "s", name: "Ana" }, askRun: null, askBeganAt: null, answeredAt: null, answer: null, endedAt: null,
+      by: { issuer: "i", subject: "s", name: "Ana" }, askRun: null, askBeganAt: null, answeredAt: null, answer: null,
     };
     has("one", null, r1);
     const s = seen("one");
     const found = threads.get("one")!;
-    assert.equal(dueNeedOf(wait, s, need, found)?.need.number, 5);
-    assert.equal(dueNeedOf({ ...wait, endedNeed: 5 }, s, need, found), null, "endedNeed suppresses stale need locally");
-    assert.equal(dueNeedOf(wait, s, { ...need, answeredAt: 105 }, found), null, "answered need is not due");
-    assert.equal(dueNeedOf(wait, s, need, { ...found, runs: [r1, over("r2", { message: need.messageId })] }), null, "already-dispatched messageId in T3 Code suppresses duplicate dispatch");
+    assert.equal(dueQuestionOf(need, null, wait, s, [], found)?.press.number, 5);
+    assert.equal(
+      dueQuestionOf(need, { workspace: "box", thread: "one", number: 5, heldRun: "r1", message: need.messageId, run: null, began: null, state: "gone" }, wait, s, [], found),
+      null,
+      "TurnStore question row >= press.number suppresses stale press locally",
+    );
+    // Later worker history fields (answeredAt) never decide whether a press is due.
+    assert.equal(dueQuestionOf({ ...need, answeredAt: 105 }, null, wait, s, [], found)?.press.number, 5);
+    assert.equal(dueQuestionOf(need, null, wait, s, [], { ...found, runs: [r1, over("r2", { message: need.messageId })] }), null, "already-dispatched messageId in T3 Code suppresses duplicate dispatch");
   });
 
-  test("planGoOn, continuationOf, and isCarryOnOwed enforce unified dispatch across release, grant, move, and post-ask", () => {
+  test("planGoOn, continuationOf, and isQuestionSatisfied enforce unified dispatch and broam:asked IDs", () => {
     // One function plans release, override grant, post-ask carry-on, and move; never resumes an estimate or skips owed carry-on.
-    assert.deepEqual(planGoOn({ targetRun: "r1", canResume: true, isAfterAsk: false, overridePressId: null }).map((c) => [c.kind, c.text, c.continues]), [
+    assert.deepEqual(planGoOn({ targetRun: "r1", canResume: true, askedNumber: null, overridePressId: null }).map((c) => [c.kind, c.text, c.continues]), [
       ["resume", RESUME, "r1"],
       ["message", CARRY_ON, null],
     ]);
-    assert.deepEqual(planGoOn({ targetRun: "r1", canResume: true, isAfterAsk: false, overridePressId: "p1" }).map((c) => [c.kind, c.text, c.continues, c.ids.message]), [
+    assert.deepEqual(planGoOn({ targetRun: "r1", canResume: true, askedNumber: null, overridePressId: "p1" }).map((c) => [c.kind, c.text, c.continues, c.ids.message]), [
       ["message", OVERRIDE_CARRY_ON, null, idsOfOverride("p1", "r1").message],
     ]);
-    assert.deepEqual(planGoOn({ targetRun: "r1", canResume: true, isAfterAsk: true, overridePressId: null }).map((c) => [c.kind, c.text, c.continues]), [
-      ["message", AFTER_ASK_CARRY_ON, null],
+    assert.deepEqual(planGoOn({ targetRun: "r1", canResume: true, askedNumber: 5, overridePressId: null }).map((c) => [c.kind, c.text, c.continues, c.ids.message]), [
+      ["message", AFTER_ASK_CARRY_ON, null, idsOfAsked(5).message],
     ]);
-    assert.deepEqual(planGoOn({ targetRun: "r1", canResume: true, isAfterAsk: true, overridePressId: "p1" }).map((c) => [c.kind, c.text, c.continues]), [
-      ["message", OVERRIDE_AFTER_ASK_CARRY_ON, null],
+    assert.deepEqual(planGoOn({ targetRun: "r1", canResume: true, askedNumber: 5, overridePressId: "p1" }).map((c) => [c.kind, c.text, c.continues, c.ids.message]), [
+      ["message", OVERRIDE_AFTER_ASK_CARRY_ON, null, idsOfAsked(5).message],
     ]);
-    assert.deepEqual(planGoOn({ targetRun: "r-ask", canResume: true, isAfterAsk: true, overridePressId: null, move: { kind: "person", changeId: "m1" } }).map((c) => [c.kind, c.text, c.continues, c.ids.message]), [
-      ["message", AFTER_ASK_CARRY_ON, null, idsOfMove("m1", "r-ask", "message").message],
+    assert.deepEqual(planGoOn({ targetRun: "r-ask", canResume: true, askedNumber: 5, overridePressId: null, move: { kind: "person", changeId: "m1" } }).map((c) => [c.kind, c.text, c.continues, c.ids.message]), [
+      ["message", AFTER_ASK_CARRY_ON, null, idsOfAsked(5).message],
     ]);
-    assert.deepEqual(planGoOn({ targetRun: "r1", canResume: true, isAfterAsk: false, overridePressId: null, move: { kind: "auto" } }).map((c) => [c.kind, c.text, c.continues, c.ids.message]), [
+    assert.deepEqual(planGoOn({ targetRun: "r1", canResume: true, askedNumber: null, overridePressId: null, move: { kind: "auto" } }).map((c) => [c.kind, c.text, c.continues, c.ids.message]), [
       ["resume", RESUME, "r1", idsOfAutoMove("r1", "resume").message],
       ["message", CARRY_ON, null, idsOfAutoMove("r1", "message").message],
     ]);
@@ -1618,55 +1621,47 @@ suite("a turn", () => {
     assert.equal(continuationOf(idsOfNeed("n1", "r1").message, "r1"), null);
     assert.equal(continuationOf("user-msg-1", "r1"), null);
 
-    // isCarryOnOwed stays true across a queued refusal, and clears once a carry-on or newer person message runs.
+    // isQuestionSatisfied stays false across pre-existing queued runs (admitted or refused), and turns true once carry-on begins or a person sends a newer message (even when refused).
     const ask = over("r-ask", { message: idsOfNeed("n1", "r1").message, askedAt: 2000, began: 2000, endedAt: 2100 });
     const queuedRefused = over("r-q", { message: "q-msg", askedAt: 1500, began: 2200, endedAt: 2300, limit: LIMIT });
-    const need: StoredNeed = {
-      number: 5, changeId: "n1", workspace: "box", thread: "one", heldRun: "r1", messageId: ask.message,
-      provider: "claude", instance: "claudeAgent", model: "claude-opus-5-6", at: 2,
-      by: { issuer: "i", subject: "s", name: "Ana" }, askRun: "r-ask", askBeganAt: 2, answeredAt: 2, answer: { kind: "requests", low: 2, high: 4, what: "x" }, endedAt: null,
-    };
-    has("one", null, queuedRefused);
-    const baseFound = { ...threads.get("one")!, runs: [ask, queuedRefused], run: (id: string) => [ask, queuedRefused].find((r) => r.id === id) ?? null };
-    assert.equal(isCarryOnOwed(need, 0, baseFound, { run: "r-q", isAsked: false }), true);
-    const carryRun = over("r-carry", { message: idsAfter("r-q", "message").message, askedAt: 2400, began: 2400, endedAt: 2500 });
-    assert.equal(isCarryOnOwed(need, 0, { ...baseFound, runs: [ask, queuedRefused, carryRun] }, { run: "r-q", isAsked: false }), false);
-    const personNew = over("r-user", { message: "new-user-msg", createdBy: "user", askedAt: 2400, began: 2400, endedAt: 2500 });
-    assert.equal(isCarryOnOwed(need, 0, { ...baseFound, runs: [ask, personNew] }, { run: "r-q", isAsked: false }), false);
+    const row = { workspace: "box", thread: "one", number: 5, heldRun: "r1", message: ask.message, run: "r-ask", began: 2000, state: "owed" as const };
+    assert.equal(isQuestionSatisfied(row, [ask, queuedRefused]), false);
+    const carryRun = over("r-carry", { message: idsOfAsked(5).message, askedAt: 2400, began: 2400, endedAt: 2500 });
+    assert.equal(isQuestionSatisfied(row, [ask, queuedRefused, carryRun]), true);
+    const personNewRefused = over("r-user", { message: "new-user-msg", createdBy: "user", askedAt: 2400, began: 2400, endedAt: 2500, limit: LIMIT });
+    assert.equal(isQuestionSatisfied(row, [ask, personNewRefused]), true);
   });
 
-  test("failed endNeedsOf after archive keeps draft retired across restart via TurnStore ended_need, and askHoldAfter places waiting hold", async () => {
+  test("archive keeps draft retired across restart via TurnStore question row, and askHoldAfter polls with immediate quietSince hold", async () => {
     const draftNeed: StoredNeed = {
       number: 21, changeId: "draft-arch", workspace: "box", thread: "draft-t", heldRun: null, messageId: "draft-msg-arch",
       provider: "claude", instance: "claudeAgent", model: "claude-opus-5-6", at: 100,
-      by: { issuer: "i", subject: "s", name: "Ana" }, askRun: null, askBeganAt: null, answeredAt: null, answer: null, endedAt: null,
+      by: { issuer: "i", subject: "s", name: "Ana" }, askRun: null, askBeganAt: null, answeredAt: null, answer: null,
     };
     await turns.stop();
     const knownWithDraft: Parts["known"] = {
       thread: () => undefined,
       threadOf: () => null,
       workspaces: () => [{ id: "box", name: "box", address: "", held: true, joinedAt: 0, clients: ["agents/box"] }],
-      activeNeedByMessage: (ws, th, msg) => (ws === "box" && th === "draft-t" && msg === "draft-msg-arch" ? draftNeed : null),
-      activeNeedOfThread: (ws, th) => (ws === "box" && th === "draft-t" ? draftNeed : null),
-      needsOf: (ws, th) => (ws === "box" && th === "draft-t" ? [draftNeed] : []),
+      latestNeed: (ws, th) => (ws === "box" && th === "draft-t" ? draftNeed : null),
+      needs: () => [draftNeed],
       childCount: () => 0,
       workTypes: () => [],
     };
     turns = make({
       known: knownWithDraft,
-      endNeedsOf: async () => Promise.reject(new Error("worker write failed")),
       askHoldAfter: 15,
     });
 
-    // Archive idle draft thread with no wait row; worker write rejects, yet TurnStore keeps ended_need = 21.
+    // Archive idle draft thread with no wait row; TurnStore synchronously records question(number: 21, state: "gone").
     has("draft-t", null, over("r0"));
     turns.heard("box", [seen("draft-t")]);
     turns.heard("box", [], false, ["draft-t"]);
-    await until(() => said.some((text) => text.includes("worker write failed")));
     assert.equal(store.wait("box", "draft-t"), null);
-    assert.equal(store.endedNeed("box", "draft-t"), 21);
+    assert.deepEqual(store.question("box", "draft-t")?.state, "gone");
+    assert.equal(store.question("box", "draft-t")?.number, 21);
 
-    // Restart Turns on the same TurnStore (simulating Broam restart with broam.db still showing ended_at = NULL).
+    // Restart Turns on the same TurnStore (worker store still holds press #21).
     await turns.stop();
     turns = make({ known: knownWithDraft, askHoldAfter: 15 });
     isBlocked = true;
@@ -1676,15 +1671,14 @@ suite("a turn", () => {
     assert.deepEqual(res, { action: "begin" }, "retired draft must NOT receive estimate note after restart");
     assert.equal(decision("r-after-arch"), "refused");
 
-    // Verify askHoldAfter places a waiting hold (quietSince: null) automatically after 15ms while an ask run is active.
+    // Verify askHoldAfter polls with an immediate quietSince hold (waitsUntil: null, quietSince !== null) after 15ms.
     const liveNeed: StoredNeed = { ...draftNeed, number: 25, thread: "bound-t", messageId: "bound-msg" };
     await turns.stop();
     turns = make({
       known: {
         ...knownWithDraft,
-        activeNeedByMessage: (ws, th, msg) => (ws === "box" && th === "bound-t" && msg === "bound-msg" ? liveNeed : null),
-        activeNeedOfThread: (ws, th) => (ws === "box" && th === "bound-t" ? liveNeed : null),
-        needsOf: (ws, th) => (ws === "box" && th === "bound-t" ? [liveNeed] : []),
+        latestNeed: (ws, th) => (ws === "box" && th === "bound-t" ? liveNeed : null),
+        needs: () => [liveNeed],
       },
       askHoldAfter: 15,
     });
@@ -1694,7 +1688,76 @@ suite("a turn", () => {
     const askAns = await turns.begin("box", { "coding-agent": "claude-code", conversation: "c-bound", thread: "bound-t", "waits-for": 1000 });
     assert.equal(askAns.action, "begin");
     assert.equal(decision("r-bound"), "asked");
-    await until(() => holds.some((h) => h.thread === "bound-t" && h.quietSince === null), 2000);
-    assert.equal(holds.at(-1)?.quietSince, null);
+    await until(() => holds.some((h) => h.thread === "bound-t" && h.quietSince !== null && h.waitsUntil === null), 2000);
+    assert.equal(holds.at(-1)?.waitsUntil, null);
+    assert.ok(holds.at(-1)?.quietSince !== null);
+  });
+
+  test("round 2 r5091026620 + r5091035735: repeated begin hook touches neither standing hold nor timer, and rejecting worker history writes never erases owed", async () => {
+    const press: StoredNeed = {
+      number: 31, changeId: "p-rep", workspace: "box", thread: "rep-t", heldRun: "h0", messageId: "broam:need:p-rep:h0:message",
+      provider: "claude", instance: "claudeAgent", model: "claude-opus-5-6", at: 100,
+      by: { issuer: "i", subject: "s", name: "Ana" }, askRun: null, askBeganAt: null, answeredAt: null, answer: null,
+    };
+    await turns.stop();
+    let holdCalls = 0;
+    turns = make({
+      known: {
+        thread: () => undefined,
+        threadOf: () => null,
+        workspaces: () => [{ id: "box", name: "box", address: "", held: true, joinedAt: 0, clients: ["agents/box"] }],
+        latestNeed: (ws, th) => (ws === "box" && th === "rep-t" ? press : null),
+        needs: () => [press],
+        childCount: () => 0,
+        workTypes: () => [],
+      },
+      xolotl: {
+        hold: async (list) => {
+          holdCalls++;
+          holds.push(...list);
+          return new Map(list.map(({ id }) => [id, "held" as HoldStatus]));
+        },
+      },
+      markNeedRun: async () => Promise.reject(new Error("markNeedRun rejected")),
+      recordNeedAnswer: async () => Promise.reject(new Error("recordNeedAnswer rejected")),
+      askHoldAfter: 15,
+    });
+
+    isBlocked = true;
+    has("rep-t", run("r-ask-rep", { message: press.messageId }), over("h0", { limit: LIMIT }));
+    turns.heard("box", [seen("rep-t")]);
+    const first = await turns.begin("box", { "coding-agent": "claude-code", conversation: "c-rep", thread: "rep-t", "waits-for": 1000 });
+    assert.equal(first.action, "begin");
+    assert.match(first.note ?? "", /requests/u);
+    assert.equal(store.question("box", "rep-t")?.state, "asked");
+
+    // Wait for the polling hold to stand.
+    await until(() => holds.some((h) => h.thread === "rep-t" && h.quietSince !== null && h.waitsUntil === null), 2000);
+    const callsBeforeRepeat = holdCalls;
+
+    // Second begin hook for the SAME running ask run gets the exact same note and touches NEITHER the standing hold NOR the timer.
+    const second = await turns.begin("box", { "coding-agent": "claude-code", conversation: "c-rep", thread: "rep-t", "waits-for": 1000 });
+    assert.deepEqual(second, first);
+    assert.equal(holdCalls, callsBeforeRepeat, "repeated begin hook must not drop or re-send the standing hold");
+
+    // Ask run ends and a pre-existing queued run is refused while BOTH markNeedRun and recordNeedAnswer rejected: TurnStore question MUST stay `owed`!
+    const tAsk = Date.now();
+    has("rep-t", null, over("r-ask-rep", { message: press.messageId, askedAt: tAsk, began: tAsk, endedAt: tAsk + 100 }));
+    turns.heard("box", [seen("rep-t")]);
+    assert.equal(store.question("box", "rep-t")?.state, "owed");
+    await until(() => said.some((text) => text.includes("markNeedRun rejected")) && said.some((text) => text.includes("recordNeedAnswer rejected")));
+
+    has("rep-t", run("r-q-old", { message: "queued-old", askedAt: tAsk - 500, began: tAsk + 200 }), over("r-ask-rep", { message: press.messageId, askedAt: tAsk, began: tAsk, endedAt: tAsk + 100 }));
+    await turns.begin("box", { "coding-agent": "claude-code", conversation: "c-rep", thread: "rep-t", "waits-for": 1000 });
+    assert.equal(decision("r-q-old"), "refused");
+    assert.equal(store.question("box", "rep-t")?.state, "owed", "pre-existing queued refusal with failed worker writes must NOT erase owed");
+
+    // Opening the budget while worker history is still permanently NULL must STILL dispatch `broam:asked:31` carry-on (never reading worker history for decisions).
+    has("rep-t", null, over("r-q-old", { message: "queued-old", canResume: true, limit: LIMIT, askedAt: tAsk - 500, began: tAsk + 200, endedAt: tAsk + 250 }));
+    turns.heard("box", [seen("rep-t")]);
+    isBlocked = false;
+    turns.review();
+    await until(() => sent.some((s) => s.thread === "rep-t"), 2000);
+    assert.equal(sent.find((s) => s.thread === "rep-t")?.command, "broam:asked:31");
   });
 });

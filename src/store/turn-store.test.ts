@@ -62,31 +62,28 @@ suite("what is kept of turns", () => {
     assert.deepEqual([store.wait("env-1", "one")?.isPersonRun, store.wait("env-1", "one")?.endedMove], [true, 12]);
     store.decide(decided("1"), wait("1", { endedMove: 8 }));
     assert.deepEqual([store.wait("env-1", "one")?.isPersonRun, store.wait("env-1", "one")?.endedMove], [true, 12]);
-    store.moveWait(wait("1"), wait("1", { endedMove: 15, endedNeed: 4, isAsked: true }));
-    assert.deepEqual([store.wait("env-1", "one")?.endedMove, store.wait("env-1", "one")?.endedNeed, store.wait("env-1", "one")?.isAsked], [15, 4, true]);
-    store.decide(decided("1", { decision: "asked" }), wait("1", { endedNeed: 2 }));
-    assert.deepEqual([store.decided("env-1", "1")?.decision, store.wait("env-1", "one")?.endedNeed, store.wait("env-1", "one")?.isAsked], ["asked", 4, true]);
+    store.moveWait(wait("1"), wait("1", { endedMove: 15 }));
+    assert.equal(store.wait("env-1", "one")?.endedMove, 15);
+    store.decide(decided("1", { decision: "asked" }), wait("1"));
+    assert.deepEqual([store.decided("env-1", "1")?.decision, store.wait("env-1", "one")?.endedMove], ["asked", 15]);
     assert.equal(store.decided("env-1", "1")?.endActed, undefined);
     store.markEndActed("env-1", "1");
     assert.equal(store.decided("env-1", "1")?.endActed, true);
     // Moving to a newer wait run clears the old run's flags.
     store.decide(decided("2"), wait("2", { began: AT * 1000 + 1 }));
-    assert.deepEqual([store.wait("env-1", "one")?.isPersonRun, store.wait("env-1", "one")?.endedMove, store.wait("env-1", "one")?.endedNeed, store.wait("env-1", "one")?.isAsked], [undefined, undefined, undefined, undefined]);
+    assert.deepEqual([store.wait("env-1", "one")?.isPersonRun, store.wait("env-1", "one")?.endedMove], [undefined, undefined]);
     store.moveWait(wait("2"), null);
     assert.equal(store.wait("env-1", "one"), null);
 
-    // Per-thread ended_need survives without a wait row, is monotonic, clears only up to the written number, and forgets with its workspace.
-    assert.equal(store.endedNeed("env-1", "draft-t"), 0);
-    store.markEndedNeed("env-1", "draft-t", 7);
-    store.markEndedNeed("env-1", "draft-t", 3);
-    assert.equal(store.endedNeed("env-1", "draft-t"), 7);
-    assert.deepEqual(store.endedNeeds(), { "env-1\ndraft-t": 7 });
-    store.clearEndedNeed("env-1", "draft-t", 5);
-    assert.equal(store.endedNeed("env-1", "draft-t"), 7, "clearing an older write never drops a newer retirement");
-    store.clearEndedNeed("env-1", "draft-t", 7);
-    assert.equal(store.endedNeed("env-1", "draft-t"), 0);
-    store.markEndedNeed("env-1", "draft-t", 9);
+    // Single authoritative `question` row per thread is monotonic by order number, survives without a wait row, and forgets with its workspace.
+    assert.equal(store.question("env-1", "draft-t"), null);
+    store.saveQuestion({ workspace: "env-1", thread: "draft-t", number: 7, heldRun: null, message: "m7", run: "r7", began: AT * 1000, state: "asked" });
+    store.saveQuestion({ workspace: "env-1", thread: "draft-t", number: 3, heldRun: null, message: "m3", run: null, began: null, state: "gone" });
+    assert.deepEqual(store.question("env-1", "draft-t"), { workspace: "env-1", thread: "draft-t", number: 7, heldRun: null, message: "m7", run: "r7", began: AT * 1000, state: "asked" });
+    store.saveQuestion({ workspace: "env-1", thread: "draft-t", number: 7, heldRun: null, message: "m7", run: "r7", began: AT * 1000, state: "owed" });
+    assert.equal(store.question("env-1", "draft-t")?.state, "owed");
+    assert.equal(store.questions().length, 1);
     store.forgetWorkspace("env-1");
-    assert.equal(store.endedNeed("env-1", "draft-t"), 0);
+    assert.equal(store.question("env-1", "draft-t"), null);
   });
 });

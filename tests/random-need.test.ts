@@ -144,21 +144,27 @@ suite("random sequences of need.ask against an independent oracle", () => {
 
         await broam.close();
         // Start each seed with a freshly held turn so the thread enters the seed in a held state.
+        // For Scenario B (`seed % 6 === 2`), also queue a pre-existing message BEFORE `need.ask` (`askedAt <= ask.began`).
+        const special = seed % 6;
         const initialHeld = desk.send(threadId);
+        let preQueuedId: string | null = null;
+        if (special === 2) {
+          preQueuedId = desk.send(threadId);
+          assert.equal(desk.run(threadId, preQueuedId).status, "queued");
+        }
         assert.equal((await desk.over(threadId, initialHeld)).failure?.class, "usage_limit", `seed ${seed}: initial turn must be held`);
         await broam.isHeld(threadId);
 
-        // Dedicated scenario injection on selected seeds so all 6 round-1 scenarios are guaranteed and interleaved with random steps.
-        const special = seed % 6;
+        // Dedicated scenario injection on selected seeds so all 6 scenarios are guaranteed and interleaved with random steps.
         if (special === 1) {
-          // Scenario A: model ignores the note (`requests: [220, 60]`) -> waiting hold (or Antigravity PostInvocation) bounds it to <= 1 answered request and never yields state: "given".
+          // Scenario A: model ignores the note (`requests: [220, 60]`) -> polling hold (or Antigravity PostInvocation) bounds it to <= 1 answered request and never yields state: "given".
           const current = currentOf();
           const view = await srv.person("thread", { thread: { workspace: srv.box.id, thread: threadId } });
           const heldRun = view["held-run"]!;
           const pressId = randomUUID();
           const expectedMsg = `broam:need:${pressId}:${heldRun}:message`;
           ignoredAskMsgs.add(expectedMsg);
-          desk.onDispatchedScript = (sent) => (sent.messageId === expectedMsg ? { requests: [220, 60], tool: 25, reply: "2-3 requests: ignored the note" } : {});
+          desk.onDispatchedScript = (sent) => (sent.messageId === expectedMsg ? { requests: [220, 60], tool: 300, reply: "2-3 requests: ignored the note" } : {});
           const res = await srv.asked("need.ask", { "change-id": pressId, thread: { workspace: srv.box.id, thread: threadId }, "provider-instance": current.instance, model: current.model, "held-run": heldRun });
           assert.notEqual(res.result, undefined);
           acceptedAskPresses.add(pressId);
@@ -169,7 +175,7 @@ suite("random sequences of need.ask against an independent oracle", () => {
           desk.onDispatchedScript = undefined;
           hit.ignoredNote++;
         } else if (special === 2) {
-          // Scenario B: queue refused during a question (delayed end-hold so ask ends plainly and queued turn gets refused) -> work remains owed, so opening sends carry-on first (never resumes queued run).
+          // Scenario B: pre-existing queued message (`askedAt <= ask.began`) refused behind plain-ended ask -> work remains owed, so opening sends carry-on first (never resumes queued run).
           const current = currentOf();
           const view = await srv.person("thread", { thread: { workspace: srv.box.id, thread: threadId } });
           const heldRun = view["held-run"]!;
@@ -181,7 +187,7 @@ suite("random sequences of need.ask against an independent oracle", () => {
           assert.notEqual(res.result, undefined);
           acceptedAskPresses.add(pressId);
           await until(() => desk.runs(threadId).some((r) => r.message === expectedMsg && r.status === "running"));
-          const queuedId = desk.send(threadId);
+          const queuedId = preQueuedId!;
           assert.equal(desk.run(threadId, queuedId).status, "queued");
           // Delay Xolotl's hold briefly on Claude/Codex so the ask finishes plainly and the queued turn hits the hook and is refused.
           if (current.provider !== "antigravity") srv.xolotl.holds.takes = () => [200, 0];
@@ -216,7 +222,7 @@ suite("random sequences of need.ask against an independent oracle", () => {
           const res = await srv.asked("need.ask", { "change-id": pressId, thread: { workspace: srv.box.id, thread: threadId }, "provider-instance": current.instance, model: current.model, "held-run": heldRun });
           assert.notEqual(res.result, undefined);
           acceptedAskPresses.add(pressId);
-          await until(async () => (await srv.person("thread", { thread: { workspace: srv.box.id, thread: threadId } })).state === "answering");
+          await until(async () => desk.runs(threadId).some((r) => r.message === expectedMsg && r.status === "running") && (await srv.person("thread", { thread: { workspace: srv.box.id, thread: threadId } })).state === "answering");
           const [g1, g2] = await Promise.all([
             srv.asked("override.grant", { "change-id": randomUUID(), thread: { workspace: srv.box.id, thread: threadId }, "provider-instance": current.instance, model: current.model, amount: 1, "held-run": heldRun }),
             srv.asked("override.grant", { "change-id": randomUUID(), thread: { workspace: srv.box.id, thread: threadId }, "provider-instance": current.instance, model: current.model, amount: 2, "held-run": heldRun }),
@@ -258,8 +264,8 @@ suite("random sequences of need.ask against an independent oracle", () => {
             model: target.model,
             "held-run": viewBeforeMove["held-run"]!,
           });
-          await until(() => desk.dispatched.slice(beforeMoveDisp).some((d) => d.threadId === threadId && d.commandId.startsWith("broam:move:")));
-          const moveDisp = desk.dispatched.slice(beforeMoveDisp).find((d) => d.threadId === threadId && d.commandId.startsWith("broam:move:"))!;
+          await until(() => desk.dispatched.slice(beforeMoveDisp).some((d) => d.threadId === threadId && d.commandId.startsWith("broam:asked:")));
+          const moveDisp = desk.dispatched.slice(beforeMoveDisp).find((d) => d.threadId === threadId && d.commandId.startsWith("broam:asked:"))!;
           assert.equal(moveDisp.manualContinuationOfRunId, undefined, `seed ${seed}: move after answer must NOT resume the estimate run`);
           assert.equal(moveDisp.text, AFTER_ASK_CARRY_ON, `seed ${seed}: move after answer must send AFTER_ASK_CARRY_ON`);
           assert.equal(moveDisp.modelSelection?.instanceId, target.instance);
@@ -303,12 +309,12 @@ suite("random sequences of need.ask against an independent oracle", () => {
           assert.notEqual(res.result, undefined);
           acceptedAskPresses.add(draftPress);
           desk.archive(threadId);
-          await sleep(40);
+          await until(async () => (await srv.person("thread", { thread: { workspace: srv.box.id, thread: threadId } })).blocked?.need === null);
           await srv.halt();
-          srv.simulateFailedNeedEnd(srv.box.id, threadId);
+          srv.simulateLostNeedHistory(srv.box.id, threadId);
           desk.unarchive(threadId);
           await srv.restart();
-          await until(() => srv.box.isFollowed);
+          await broam.isHeld(threadId);
           const sentDraft = desk.send(threadId, { messageId: draftMsg });
           const doneDraft = await desk.over(threadId, sentDraft);
           assert.equal(doneDraft.failure?.class, "usage_limit", `seed ${seed}: retired draft after failed worker write + restart must be refused`);
@@ -347,7 +353,7 @@ suite("random sequences of need.ask against an independent oracle", () => {
             if (!isRetry && rand() < 0.25 && heldRun !== "none") {
               const targetMsg = `broam:need:${pressId}:${heldRun}:message`;
               ignoredAskMsgs.add(targetMsg);
-              desk.onDispatchedScript = (sent) => (sent.messageId === targetMsg ? { requests: [220, 60], tool: 25, reply: "2-3 requests: ignored" } : {});
+              desk.onDispatchedScript = (sent) => (sent.messageId === targetMsg ? { requests: [220, 60], tool: 300, reply: "2-3 requests: ignored" } : {});
             }
             const [res1, res2] = await Promise.all([
               srv.asked("need.ask", { "change-id": pressId, thread: { workspace: srv.box.id, thread: threadId }, "provider-instance": current.instance, model: current.model, "held-run": heldRun }),
@@ -479,6 +485,285 @@ suite("random sequences of need.ask against an independent oracle", () => {
       }
     } finally {
       await broam.stop();
+    }
+  });
+
+  test("across 30 seeds: fault-injecting worker (late, failing, duplicate writes) and crash/restart between any two writes match independent question oracle", async () => {
+    const { mkdtempSync, rmSync } = await import("node:fs");
+    const { tmpdir } = await import("node:os");
+    const { join } = await import("node:path");
+    const { TurnStore } = await import("../src/store/turn-store.ts");
+    const { Store } = await import("../src/store/store.ts");
+    const { Turns } = await import("../src/turns/turns.ts");
+    const { idsOfNeed } = await import("../src/turns/need.ts");
+    const { askedNumberOf, mayGrantHeldRun, canPressQuestion, questionViewOf } = await import("../src/turns/question.ts");
+
+    const dir = mkdtempSync(join(tmpdir(), "broam-rnd-fault-"));
+    const by = { issuer: "https://id.example.com", subject: "1", name: "Ana" };
+    const LIMIT = { message: "Storefront has used its 10% of Claude's week", resetsAt: 2000 };
+    const BLOCKED = { reasons: [{ kind: "budget" as const, text: "Storefront has used its 10%", pool: "claude/7d" }], reopens: { at: "2027-03-06T00:00:00Z", about: false }, budget: "storefront", loans: {}, overrides: [] };
+    const OPEN = { reasons: [], reopens: null, budget: "storefront", loans: {}, overrides: [] };
+
+    try {
+      for (let seed = 1; seed <= 30; seed++) {
+        const rand = mulberry32(seed * 104729 + 7);
+        const sub = join(dir, `seed-${seed}`);
+        const store = new Store(sub);
+        store.join({ workspace: "box", name: "box", address: "http://box", clients: ["agents/box"], token: "t", session: "{}" }, 100);
+        let turnStore = new TurnStore(sub);
+        let isBlocked = true;
+        let clockMs = 10_000;
+        let runSeq = 0;
+
+        interface FakeRun {
+          id: string;
+          message: string;
+          createdBy: "user" | "agent" | "system";
+          askedAt: number;
+          began: number;
+          endedAt: number | null;
+          hasBegun: boolean;
+          isOver: boolean;
+          limit: typeof LIMIT | null;
+          reply: string | null;
+          instance: string;
+          model: string;
+          conversation: string;
+          scheduledTaskId: null;
+          isWake: boolean;
+          isPrompt: boolean;
+          continues: string | null;
+          hasWorked: boolean;
+          canResume: boolean;
+          isFailed: boolean;
+          isStopped: boolean;
+        }
+        const runs: FakeRun[] = [];
+        let archived = false;
+        const pendingWorkerWrites: { readonly flush: () => void; readonly drop: () => void }[] = [];
+
+        /** Fault-injecting wrapper: randomly drops/rejects, delays, duplicates, or executes worker writes. */
+        const faultWrite = (fn: () => void): Promise<boolean> => {
+          const mode = rand();
+          if (mode < 0.3) return Promise.reject(new Error("simulated worker failure"));
+          if (mode < 0.6) {
+            const deferred = Promise.withResolvers<boolean>();
+            pendingWorkerWrites.push({
+              flush: () => {
+                fn();
+                if (rand() < 0.5) fn(); // duplicate delivery
+                deferred.resolve(true);
+              },
+              drop: () => deferred.reject(new Error("simulated crash before worker write")),
+            });
+            return deferred.promise;
+          }
+          fn();
+          if (rand() < 0.5) fn(); // immediate duplicate delivery
+          return Promise.resolve(true);
+        };
+
+        const seenNow = () => {
+          const active = runs.find((r) => !r.isOver) ?? null;
+          const latest = active ?? runs.at(-1) ?? null;
+          return {
+            workspace: "box", id: "t1", project: "shop", title: "T1", parent: null, group: null,
+            model: { instance: "claudeAgent", model: "claude-opus-5-6" },
+            active: active?.id ?? null,
+            latest: latest === null ? null : { id: latest.id, hasBegun: latest.hasBegun, isOver: latest.isOver, askedAt: latest.askedAt, began: latest.began, endedAt: latest.endedAt, limit: latest.limit, isFailed: latest.isFailed, isStopped: latest.isStopped },
+            isQueueWaiting: false,
+            isGone: archived,
+          };
+        };
+
+        const readNow = () => {
+          const present = runs.find((r) => !r.isOver) ?? null;
+          const last = runs.filter((r) => r.isOver).at(-1) ?? null;
+          return {
+            thread: { workspace: "box", id: "t1", project: "shop", title: "T1", parent: null, group: null, latestRun: last?.id ?? null, latestRunAt: 100, model: { instance: "claudeAgent", model: "claude-opus-5-6" } },
+            model: { instance: "claudeAgent", model: "claude-opus-5-6" },
+            present,
+            last,
+            run: (id: string) => runs.find((r) => r.id === id) ?? null,
+            runs: [...runs],
+            limited: runs.filter((r) => r.limit !== null),
+            isQueueHeld: false,
+            conversations: [{ id: "conv-1", isOwn: true }],
+            isGone: archived,
+          };
+        };
+
+        let dispatched: { command: string; message: string; text: string; continues: string | null }[] = [];
+        const makeTurns = () =>
+          new Turns({
+            store: turnStore,
+            known: store,
+            meet: () => undefined,
+            xolotl: { hold: async (list) => new Map(list.map(({ id }) => [id, "held" as const])) },
+            server: () => ({
+              isConnected: true,
+              hasCatalog: true,
+              instances: [{ instance: "claudeAgent", name: "Claude", provider: "claude", isAvailable: true, models: [{ slug: "claude-opus-5-6", name: "Opus", isDefault: true, isLegacy: false }], defaultModel: { slug: "claude-opus-5-6", name: "Opus", isDefault: true, isLegacy: false } }],
+              agentOf: () => "claude-code" as const,
+              read: async () => readNow(),
+              goOn: async (cmd) => {
+                dispatched.push({ command: cmd.command, message: cmd.message, text: cmd.text, continues: cmd.continues });
+                return { refused: null };
+              },
+              resumeQueue: async () => ({ refused: null }),
+            }),
+            isLimited: () => true,
+            isCurrent: () => true,
+            through: () => Math.floor(clockMs / 1000),
+            blockers: () => () => (isBlocked ? BLOCKED : OPEN),
+            markNeedRun: (num, runId, beganAt) => faultWrite(() => store.markNeedRun(num, runId, beganAt)),
+            recordNeedAnswer: (num, runId, beganAt, ansAt, ans) => faultWrite(() => store.recordNeedAnswer(num, runId, beganAt, ansAt, ans)),
+            recordRun: async (r) => { await faultWrite(() => store.recordRun(r)).catch(() => undefined); },
+            askHoldAfter: 5000,
+            log: { good: () => undefined, bad: () => undefined, plain: () => undefined },
+            now: () => Math.floor(clockMs / 1000),
+          });
+
+        let turns = makeTurns();
+        const crashAndRestart = async () => {
+          // Simulate a crash: any in-flight worker writes are randomly either lost (rejected) or committed just before death.
+          while (pendingWorkerWrites.length > 0) {
+            const item = pendingWorkerWrites.shift()!;
+            if (rand() < 0.5) item.drop();
+            else item.flush();
+          }
+          await turns.stop();
+          turnStore.close();
+          turnStore = new TurnStore(sub);
+          turns = makeTurns();
+          turns.heard("box", [seenNow()], true);
+        };
+
+        // Independent oracle for this thread's question lifecycle:
+        type OracleState =
+          | { phase: "none" }
+          | { phase: "pending"; number: number; heldRun: string; message: string }
+          | { phase: "asked"; number: number; heldRun: string; run: string; began: number }
+          | { phase: "owed"; number: number; heldRun: string; run: string; began: number };
+        let oracle: OracleState = { phase: "none" };
+        let currentHeldRun: string | null = null;
+
+        const addRefusedRun = async (msg: string, createdBy: "user" | "system", askedAt: number) => {
+          clockMs += 100;
+          const id = `r-${++runSeq}`;
+          const activeRun: FakeRun = {
+            id, message: msg, createdBy, askedAt, began: clockMs, endedAt: null, hasBegun: true, isOver: false,
+            limit: null, reply: null, instance: "claudeAgent", model: "claude-opus-5-6", conversation: "conv-1",
+            scheduledTaskId: null, isWake: false, isPrompt: true, continues: null, hasWorked: false, canResume: true, isFailed: false, isStopped: false,
+          };
+          runs.push(activeRun);
+          turns.heard("box", [seenNow()]);
+          const ans = await turns.begin("box", { "coding-agent": "claude-code", conversation: "conv-1", thread: "t1", "waits-for": 1000 });
+          if (oracle.phase === "pending" && msg === oracle.message && !archived) {
+            assert.equal(ans.action, "begin");
+            assert.match((ans.action === "begin" ? ans.note : undefined) ?? "", /requests/u, `seed ${seed}: pending question must get ask note`);
+            oracle = { phase: "asked", number: oracle.number, heldRun: oracle.heldRun, run: id, began: activeRun.began };
+            // End the ask run (either refused or plain).
+            clockMs += 50;
+            activeRun.isOver = true;
+            activeRun.endedAt = clockMs;
+            activeRun.limit = rand() < 0.5 ? LIMIT : null;
+            activeRun.isFailed = activeRun.limit !== null;
+            activeRun.reply = "2-3 requests: work";
+            turns.heard("box", [seenNow()]);
+            oracle = { phase: "owed", number: oracle.number, heldRun: oracle.heldRun, run: id, began: activeRun.began };
+          } else {
+            // Check Rule B1: newer person message ends owed even when refused; carry-on ends owed when its hook asks!
+            if (oracle.phase === "owed" && (askedNumberOf(msg) === oracle.number || (!msg.startsWith("broam:") && createdBy === "user" && askedAt > oracle.began))) {
+              oracle = { phase: "none" };
+            }
+            if (oracle.phase === "pending" && oracle.heldRun !== id) {
+              oracle = { phase: "none" };
+            }
+            clockMs += 50;
+            activeRun.isOver = true;
+            activeRun.endedAt = clockMs;
+            activeRun.limit = isBlocked ? LIMIT : null;
+            activeRun.isFailed = isBlocked;
+            turns.heard("box", [seenNow()]);
+            if (isBlocked) currentHeldRun = id;
+          }
+          return id;
+        };
+
+        // Start with one refused run so thread is held.
+        await addRefusedRun("m-init", "user", clockMs);
+
+        for (let step = 0; step < 12; step++) {
+          // Randomly flush some delayed worker writes or crash/restart between writes.
+          if (pendingWorkerWrites.length > 0 && rand() < 0.4) {
+            pendingWorkerWrites.shift()!.flush();
+          }
+          if (rand() < 0.25) {
+            await crashAndRestart();
+          }
+
+          const press = store.latestNeed("box", "t1");
+          const row = turnStore.question("box", "t1");
+          const removals = store.removals();
+          const cur = oracle as OracleState;
+
+          // Oracle check 1: canPressQuestion matches oracle.phase === "none".
+          assert.equal(canPressQuestion(press, row, removals), cur.phase === "none", `seed ${seed} step ${step}: canPressQuestion mismatch (oracle=${cur.phase})`);
+          // Oracle check 2: mayGrantHeldRun accepts oracle.heldRun while asked/owed/pending, regardless of worker history!
+          if (cur.phase === "asked" || cur.phase === "owed") {
+            assert.equal(mayGrantHeldRun(press, row, null, false, cur.heldRun, removals), true, `seed ${seed} step ${step}: grant for heldRun must count while ${cur.phase}`);
+          }
+          // Oracle check 3: questionViewOf phase matches oracle.
+          const qv = questionViewOf({ press, row, removals, weekly: [], workOf: () => ({ workspace: "box", thread: "t1", purpose: { "work-type": null } }) });
+          const expectedPhase: "none" | "asking" | "owed" = cur.phase === "pending" || cur.phase === "asked" ? "asking" : cur.phase === "owed" ? "owed" : "none";
+          assert.equal(qv.phase, expectedPhase, `seed ${seed} step ${step}: questionViewOf phase mismatch`);
+
+          const roll = rand();
+          if (cur.phase === "none" && !archived && currentHeldRun !== null && roll < 0.45) {
+            // Press need.ask.
+            const cid = randomUUID();
+            const msgId = idsOfNeed(cid, currentHeldRun).message;
+            const goneUpTo = row?.state === "gone" ? row.number : 0;
+            const added = store.addNeed({ changeId: cid, workspace: "box", thread: "t1", heldRun: currentHeldRun, messageId: msgId, provider: "claude", instance: "claudeAgent", model: "claude-opus-5-6", at: Math.floor(clockMs / 1000), by }, goneUpTo);
+            assert.ok(added !== null);
+            oracle = { phase: "pending", number: added.number, heldRun: currentHeldRun, message: msgId };
+          } else if (cur.phase === "pending" && !archived && roll < 0.7) {
+            // Execute the pending ask turn.
+            await addRefusedRun(cur.message, "user", clockMs);
+          } else if (cur.phase === "owed" && !archived && roll < 0.5) {
+            // Pre-existing queued message (askedAt <= oracle.began) arrives and is refused -> MUST NOT end `owed`!
+            await addRefusedRun(`q-old-${step}`, "user", cur.began - 500);
+            assert.equal(turnStore.question("box", "t1")?.state, "owed", `seed ${seed}: pre-existing queued refusal must keep owed`);
+          } else if (cur.phase === "owed" && !archived && roll < 0.75) {
+            // Brand-new person message (askedAt > oracle.began) arrives while blocked -> REFUSED and MUST end `owed`!
+            await addRefusedRun(`user-new-${step}`, "user", clockMs + 10);
+            assert.equal(turnStore.question("box", "t1")?.state, "gone", `seed ${seed}: newer refused person message must end owed`);
+          } else if (cur.phase === "owed" && !archived && roll < 0.9) {
+            // Carry-on arrives (`broam:asked:<number>:message`) while blocked -> gets NO #isOwn admission (refused!) AND ends `owed`!
+            const carryMsg = `broam:asked:${cur.number}:message`;
+            await addRefusedRun(carryMsg, "user", clockMs + 10);
+            assert.equal(turnStore.question("box", "t1")?.state, "gone", `seed ${seed}: carry-on hook ends owed`);
+            assert.equal(turnStore.decided("box", runs.at(-1)!.id)?.decision, "refused", `seed ${seed}: broam:asked carry-on gets NO #isOwn admission`);
+          } else if (!archived) {
+            // Archive then unarchive -> ends pending/asked/owed synchronously!
+            archived = true;
+            turns.heard("box", [seenNow()]);
+            oracle = { phase: "none" };
+            if (rand() < 0.5) await crashAndRestart();
+            archived = false;
+            turns.heard("box", [seenNow()]);
+          }
+        }
+
+        // Flush any remaining delayed worker writes cleanly before closing.
+        while (pendingWorkerWrites.length > 0) pendingWorkerWrites.shift()!.flush();
+        await turns.stop();
+        turnStore.close();
+        store.close();
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
     }
   });
 });

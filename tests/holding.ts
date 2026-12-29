@@ -76,10 +76,14 @@ export class Holding {
       for (let left = 3; ; left--) {
         let isTooBusy = false;
         try {
-          return await Holding.with(async (broam, desk) => {
-            desk.startsCommand = true;
-            await work(broam, desk).finally(() => (isTooBusy = desk.isTooBusy || broam.serving.said.some((text) => /went ahead: (the decision came too late|Xolotl did not take up)/u.test(text))));
-          }, prepare)();
+          const broam = await Holding.start(prepare);
+          try {
+            broam.desk.startsCommand = true;
+            return await work(broam, broam.desk);
+          } finally {
+            await broam.stop();
+            isTooBusy = broam.desk.isTooBusy || broam.serving.said.some((text) => /went ahead: (the decision came too late|Xolotl did not take up)/u.test(text));
+          }
         } catch (error) {
           if (left === 0 || !isTooBusy) throw error;
         }
