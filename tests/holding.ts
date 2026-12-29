@@ -19,7 +19,15 @@ export class Holding {
   private constructor(serving: Serving, home: string) {
     this.serving = serving;
     this.#home = home;
-    this.desk = new Desk(serving.box, { home, broam: serving.broam.url, token: serving.token }, serving.xolotl.url, "xol_box");
+    this.desk = new Desk(serving.box, { home, broam: serving.broam.url, get token() { return serving.token; } }, serving.xolotl.url, "xol_box");
+  }
+
+  /** Re-joins the main workspace after it was removed, updates the hook token, and waits for Broam to follow it again. */
+  async rejoin(): Promise<void> {
+    const joined = await this.serving.join();
+    this.serving.token = joined.token;
+    writeFileSync(join(this.#home, ".config/broam/hook.yml"), `broam-url: ${this.serving.broam.url}\ntoken: {value: ${this.serving.token}}\n`);
+    await until(() => this.serving.box.isFollowed);
   }
 
   /** Has another workspace join, with a server of its own and under the same budget. */

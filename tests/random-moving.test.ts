@@ -55,17 +55,21 @@ async function play(random: Random, broam: Holding, desk: Desk): Promise<void> {
     }
   }
 
-  /** Independent test-side oracle tracking provider closed windows, retired presses, and expected auto-move visibility. */
+  /** Independent test-side oracle tracking provider closed windows, workspace hold/removal state, retired presses, and expected auto-move visibility. */
   const closedAt: Record<Agent, number | null> = { "claude-code": null, codex: null, antigravity: null };
+  let isMeasuredOnly = false;
+  let removedChangeId: string | null = null;
   const retiredCommands = new Set<string>();
   const archivedNow = new Set<string>();
+  /** Number of runs each thread already had at the latest rejoin, so pre-rejoin auto-moves are excluded from the post-rejoin oracle. */
+  const runsAtRejoin = new Map<string, number>();
   const wrong: string[] = [];
   const take = box.onDispatch;
   box.onDispatch = (sent) => {
     if (retiredCommands.has(sent.commandId)) {
-      wrong.push(`retired move ${sent.commandId} dispatched after archive was observed`);
+      wrong.push(`retired move ${sent.commandId} dispatched after archive or workspace removal was observed`);
     }
-    if (sent.commandId.startsWith("broam:")) {
+    if (sent.commandId.startsWith("broam:") && !isMeasuredOnly && removedChangeId === null) {
       const targetInstance = sent.modelSelection?.instanceId ?? desk.model(sent.threadId).instance;
       const targetAgent = AGENT_BY_INSTANCE[targetInstance];
       if (targetAgent !== undefined && closedAt[targetAgent] !== null && Date.now() - closedAt[targetAgent]! > 150) {
@@ -84,6 +88,14 @@ async function play(random: Random, broam: Holding, desk: Desk): Promise<void> {
   const isIdle = (id: string): boolean => desk.runs(id).every(({ status }) => status !== "running");
   const isLimited = (id: string): boolean => isIdle(id) && latestExecuted(desk.runs(id))?.failure?.class === "usage_limit";
   const lastPress = new Map<string, { readonly id: string; readonly target: Agent; readonly run: string }>();
+  const retirePendingPresses = (): void => {
+    for (const [id, prev] of lastPress) {
+      if (latestExecuted(desk.runs(id))?.id === prev.run) {
+        retiredCommands.add(`broam:move:${prev.id}:${prev.run}`);
+        retiredCommands.add(`broam:move:${prev.id}:${prev.run}:msg`);
+      }
+    }
+  };
 
   const slow = { list: 0, question: 0, answer: 0 };
   const chance = randomOf(random() * 1e9);
@@ -101,14 +113,15 @@ async function play(random: Random, broam: Holding, desk: Desk): Promise<void> {
   const events: Record<string, (entry: (typeof threads)[number]) => unknown> = {
     "close one provider": () => setPool(one(...AGENTS), false),
     "open one provider": () => setPool(one(...AGENTS), true),
-    "send a message": ({ id, isAuto }) => !archivedNow.has(id) && desk.send(id, isAuto && one(true, false) ? { messageId: `start-${id}`, requests: [one(5, 25)] } : { requests: [one(5, 25)] }),
-    "send two with a queue": ({ id, isAuto }) => !archivedNow.has(id) && [desk.send(id, isAuto ? { messageId: `start-${id}` } : {}), desk.send(id)],
+    "send a message": ({ id, isAuto }) => removedChangeId === null && !archivedNow.has(id) && desk.send(id, isAuto && one(true, false) ? { messageId: `start-${id}`, requests: [one(5, 25)] } : { requests: [one(5, 25)] }),
+    "send two with a queue": ({ id, isAuto }) => removedChangeId === null && !archivedNow.has(id) && [desk.send(id, isAuto ? { messageId: `start-${id}` } : {}), desk.send(id)],
     "press thread.move": async ({ id }) => {
-      if (archivedNow.has(id)) return;
+      if (removedChangeId !== null || archivedNow.has(id)) return;
       const target = one(...AGENTS);
       const pressId = randomUUID();
       const heldRun = latestExecuted(desk.runs(id))?.id ?? "";
       const answer = await serving.asked("thread.move", { "change-id": pressId, thread: { workspace: box.id, thread: id }, "provider-instance": MODEL_OF[target].instance, model: MODEL_OF[target].model });
+      if (isMeasuredOnly && answer.result !== undefined) wrong.push(`thread.move accepted on measured-only workspace for ${id}`);
       if (answer.result !== undefined) lastPress.set(id, { id: pressId, target, run: heldRun });
     },
     "press thread.move twice (same pressId)": async ({ id }) => {
@@ -118,7 +131,7 @@ async function play(random: Random, broam: Holding, desk: Desk): Promise<void> {
       assert.ok(answer.result !== undefined, "retrying an accepted pressId must return its saved result");
     },
     "two concurrent presses (different pressIds)": async ({ id }) => {
-      if (archivedNow.has(id)) return;
+      if (removedChangeId !== null || archivedNow.has(id)) return;
       const [p1, p2] = [randomUUID(), randomUUID()];
       const [t1, t2] = [one(...AGENTS), one(...AGENTS)];
       const [a1, a2] = await Promise.all([
@@ -133,7 +146,7 @@ async function play(random: Random, broam: Holding, desk: Desk): Promise<void> {
       else if (a2.result !== undefined) lastPress.set(id, { id: p2, target: t2, run: heldRun });
     },
     "archive and unarchive": async ({ id }) => {
-      if (!isIdle(id) || archivedNow.has(id)) return;
+      if (removedChangeId !== null || !isIdle(id) || archivedNow.has(id)) return;
       archivedNow.add(id);
       desk.archive(id);
       await until(async () => !(await broam.heldNames()).includes(id));
@@ -145,8 +158,54 @@ async function play(random: Random, broam: Holding, desk: Desk): Promise<void> {
       archivedNow.delete(id);
       desk.unarchive(id);
     },
+    "switch workspace.hold": async ({ id }) => {
+      if (removedChangeId !== null) return;
+      const nextHeld = isMeasuredOnly;
+      const answer = await serving.asked("workspace.hold", { "change-id": randomUUID(), workspace: box.id, held: nextHeld });
+      if (answer.result === undefined) return;
+      isMeasuredOnly = !nextHeld;
+      if (isMeasuredOnly) {
+        const check = await serving.person("turn.check", { thread: { workspace: box.id, thread: id }, project: "shop", "provider-instance": MODEL_OF["claude-code"].instance, model: MODEL_OF["claude-code"].model });
+        if (check.blocked !== null) wrong.push(`turn.check blocked ${id} while workspace was measured-only`);
+      } else {
+        for (const agent of AGENTS) if (closedAt[agent] !== null) closedAt[agent] = Date.now();
+      }
+    },
+    "remove workspace": async () => {
+      if (removedChangeId !== null) return;
+      const remId = randomUUID();
+      const answer = await serving.asked("workspace.remove", { "change-id": remId, workspace: box.id });
+      if (answer.result === undefined) return;
+      removedChangeId = remId;
+      retirePendingPresses();
+    },
+    "undo workspace removal": async () => {
+      if (removedChangeId === null) return;
+      const answer = await serving.asked("change.undo", { "change-id": randomUUID(), undo: removedChangeId });
+      if (answer.result === undefined) return;
+      removedChangeId = null;
+      for (const agent of AGENTS) if (closedAt[agent] !== null) closedAt[agent] = Date.now();
+      await until(() => box.isFollowed);
+    },
+    "rejoin workspace": async () => {
+      if (removedChangeId === null) return;
+      calm();
+      await broam.rejoin();
+      await serving.change("budget.edit", { budget: "storefront", name: "Storefront", covers: [{ kind: "workspace", workspace: box.id }] });
+      removedChangeId = null;
+      isMeasuredOnly = false;
+      for (const agent of AGENTS) if (closedAt[agent] !== null) closedAt[agent] = Date.now();
+      for (const { id, isAuto } of threads) {
+        runsAtRejoin.set(id, desk.runs(id).length);
+        if (isAuto) {
+          const view = await serving.person("thread", { thread: { workspace: box.id, thread: id } }).catch(() => null);
+          if (view?.moved != null) wrong.push(`auto-moved thread ${id} still showed moved immediately after rejoin`);
+          serving.broam.recordStart(box.id, id, AGENTS.map((which) => MODEL_OF[which]), [`start-${id}`]);
+        }
+      }
+    },
     "restart between accepting and sending": async ({ id }) => {
-      if (archivedNow.has(id) || !isLimited(id)) return;
+      if (removedChangeId !== null || archivedNow.has(id) || !isLimited(id)) return;
       const target = one(...AGENTS);
       await box.stop();
       const pressId = randomUUID();
@@ -158,7 +217,7 @@ async function play(random: Random, broam: Holding, desk: Desk): Promise<void> {
       if (answer.result !== undefined) lastPress.set(id, { id: pressId, target, run: latestExecuted(desk.runs(id))?.id ?? "" });
     },
     "target closes between look and run": async ({ id }) => {
-      if (archivedNow.has(id) || !isLimited(id)) return;
+      if (removedChangeId !== null || isMeasuredOnly || archivedNow.has(id) || !isLimited(id)) return;
       const target = one(...AGENTS);
       const gate = Promise.withResolvers<void>();
       let paused = false;
@@ -177,9 +236,9 @@ async function play(random: Random, broam: Holding, desk: Desk): Promise<void> {
       box.onBeforeDispatch = () => undefined;
       gate.resolve();
     },
-    "person presses Continue": ({ id }) => !archivedNow.has(id) && isLimited(id) && desk.resume(id),
+    "person presses Continue": ({ id }) => removedChangeId === null && !archivedNow.has(id) && isLimited(id) && desk.resume(id),
     "T3 Code loses answer": () => (box.loses = one("message", "answer")),
-    "connection to T3 Code drops": () => box.disconnect(),
+    "connection to T3 Code drops": () => removedChangeId === null && box.disconnect(),
     "T3 Code is slow": () => (slow.question = one(50, 300, 900)),
     "Xolotl is slow": () => (holds.delay = one(50, 300, 900)),
     "Broam restarts": async () => {
@@ -190,7 +249,9 @@ async function play(random: Random, broam: Holding, desk: Desk): Promise<void> {
   };
   const weighted = [
     ...Object.keys(events),
-    "close one provider", "open one provider", "send a message", "send two with a queue", "press thread.move", "two concurrent presses (different pressIds)", "press thread.move twice (same pressId)", "all is well",
+    "close one provider", "open one provider", "send a message", "send two with a queue", "press thread.move",
+    "two concurrent presses (different pressIds)", "press thread.move twice (same pressId)",
+    "switch workspace.hold", "remove workspace", "undo workspace removal", "rejoin workspace", "all is well",
   ];
 
   const story: string[] = [];
@@ -202,8 +263,21 @@ async function play(random: Random, broam: Holding, desk: Desk): Promise<void> {
     await sleep(one(0, 15, 60, 150));
   }
 
-  // Calm everything and open all three providers; verify every thread settles, none is stuck, and none ran twice.
+  // Calm everything, restore workspace if removed, and open all three providers; verify every thread settles, none is stuck, and none ran twice.
   calm();
+  if (removedChangeId !== null) {
+    const undone = await serving.asked("change.undo", { "change-id": randomUUID(), undo: removedChangeId });
+    if (undone.result === undefined) {
+      await broam.rejoin();
+      await serving.change("budget.edit", { budget: "storefront", name: "Storefront", covers: [{ kind: "workspace", workspace: box.id }] });
+      for (const { id } of threads) runsAtRejoin.set(id, desk.runs(id).length);
+    }
+    removedChangeId = null;
+  }
+  if (isMeasuredOnly) {
+    await serving.change("workspace.hold", { workspace: box.id, held: true });
+    isMeasuredOnly = false;
+  }
   for (const id of archivedNow) desk.unarchive(id);
   archivedNow.clear();
   for (const agent of AGENTS) await setPool(agent, true);
@@ -218,10 +292,11 @@ async function play(random: Random, broam: Holding, desk: Desk): Promise<void> {
     assert.fail(`Did not settle: ${(error as Error).message}\n${summary}\nStory:\n${story.join("\n")}`);
   });
 
-  // Independent oracle: every automated thread whose auto-move run actually started must report ThreadView.moved.
+  // Independent oracle: every automated thread whose auto-move run started after the latest rejoin must report ThreadView.moved.
   for (const { id, isAuto } of threads) {
     if (!isAuto) continue;
-    const ranAutoMove = desk.runs(id).some(({ message, startedAt }) => message.startsWith("broam:auto-move:") && startedAt !== null);
+    const since = runsAtRejoin.get(id) ?? 0;
+    const ranAutoMove = desk.runs(id).slice(since).some(({ message, startedAt }) => message.startsWith("broam:auto-move:") && startedAt !== null);
     if (ranAutoMove) {
       await until(async () => (await serving.person("thread", { thread: { workspace: box.id, thread: id } })).moved !== null, 5000).catch(() => {
         wrong.push(`auto-moved thread ${id} reported moved: null after settling`);

@@ -3,9 +3,13 @@ import { randomUUID } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
 import { suite, test } from "node:test";
 
+import { Budgets, withoutWorkspace } from "../src/budgets/budgets.ts";
+import { Changes } from "../src/changes/changes.ts";
 import type { PeopleAnswer } from "../src/interface/http-api.generated.ts";
+import { Labels } from "../src/labels/labels.ts";
 import { DAY, HOUR, INTERVAL, MINUTE, WEEK } from "../src/pools/types.ts";
 import { sessionDigest } from "../src/sources/sessions.ts";
+import { Store, WORKSPACE_HELD, WORKSPACE_REMOVED } from "../src/store/store.ts";
 import { Holding } from "./holding.ts";
 import { Serving } from "./serving.ts";
 import type { Agent } from "./stand-ins/desk.ts";
@@ -643,5 +647,233 @@ suite("going on with another provider", () => {
       turnStore.close();
     }
     await srv.restart();
+  }));
+
+  test("moves share state('order') with overrides and removals, even in the same second", Holding.with(async (broam, desk) => {
+    const { serving: srv } = broam;
+    await setPools(broam, { "claude-code": 0, codex: 25, antigravity: 25 });
+    desk.open("ord-1", "claude-code");
+    desk.open("ord-2", "claude-code");
+    const r1 = desk.send("ord-1");
+    const r2 = desk.send("ord-2");
+    assert.equal((await desk.over("ord-1", r1)).failure?.class, "usage_limit");
+    assert.equal((await desk.over("ord-2", r2)).failure?.class, "usage_limit");
+    await broam.isHeld("ord-1");
+    await broam.isHeld("ord-2");
+
+    // Stop T3 Code briefly so moves stay recorded cleanly while we interleave actions.
+    await srv.box.stop();
+    await srv.change("thread.move", { thread: { workspace: srv.box.id, thread: "ord-1" }, "provider-instance": "codex", model: "gpt-6.2-sol" });
+    const granted = await srv.change("override.grant", { thread: { workspace: srv.box.id, thread: "ord-1" }, "provider-instance": "claudeAgent", model: "claude-opus-5-6", amount: 2 });
+    await srv.change("thread.move", { thread: { workspace: srv.box.id, thread: "ord-2" }, "provider-instance": "antigravity", model: "gemini-3.8-flash" });
+    await srv.change("workspace.remove", { workspace: srv.box.id });
+
+    const store = new Store(srv.dataDir(), "read");
+    try {
+      const m1 = store.movesOf(srv.box.id, "ord-1")[0]!;
+      const ov = store.override(granted.override.id)!;
+      const m2 = store.movesOf(srv.box.id, "ord-2")[0]!;
+      const rem = store.removals().at(-1)!;
+      assert.ok(m1.number < ov.number, `move 1 (${m1.number}) must precede override (${ov.number}) in shared state('order')`);
+      assert.ok(ov.number < m2.number, `override (${ov.number}) must precede move 2 (${m2.number}) in shared state('order')`);
+      assert.ok(m2.number < rem.number, `move 2 (${m2.number}) must precede removal (${rem.number}) in shared state('order')`);
+    } finally {
+      store.close();
+    }
+    await srv.box.start();
+  }));
+
+  test("workspace.remove ends pending moves in the same transaction, and change.undo does not bring them back", Holding.with(async (broam, desk) => {
+    const { serving: srv } = broam;
+    await onlyOpen(broam, "codex");
+    desk.open("rem-undo", "claude-code");
+    const r1 = desk.send("rem-undo");
+    assert.equal((await desk.over("rem-undo", r1)).failure?.class, "usage_limit");
+    await broam.isHeld("rem-undo");
+
+    // Record a person move while T3 Code is offline so it has not dispatched yet.
+    await srv.box.stop();
+    const p1 = randomUUID();
+    await srv.change("thread.move", { thread: { workspace: srv.box.id, thread: "rem-undo" }, "provider-instance": "codex", model: "gpt-6.2-sol" }, p1);
+    {
+      const store = new Store(srv.dataDir(), "read");
+      try {
+        assert.ok(store.activeMove(srv.box.id, "rem-undo", r1) !== null);
+      } finally {
+        store.close();
+      }
+    }
+
+    // Commit workspace.remove directly to broam.db while halted (simulating a crash right after the SQLite transaction commits, before Turns.remove can run).
+    await srv.halt();
+    const remId = randomUUID();
+    {
+      const store = new Store(srv.dataDir());
+      try {
+        const budgets = new Budgets(store);
+        const labels = new Labels(store, () => budgets.now().covers, () => srv.clock.now);
+        const changes = new Changes(store, { isSound: () => true, follow: (change) => labels.follow(change, false), nextReset: () => null, lastWeekEnd: () => 0, isChangedSince: () => false }, () => srv.clock.now);
+        const found = store.workspaces().find(({ id }) => id === srv.box.id)!;
+        changes.make(remId, "workspace.remove", { issuer: "https://id.example.com", subject: "1", name: "Ana" }, () => {
+          const settings = budgets.settingsFor(withoutWorkspace(budgets.now(), srv.box.id));
+          settings.set(WORKSPACE_REMOVED(srv.box.id), { at: srv.clock.now, clients: found.clients });
+          settings.set(WORKSPACE_HELD(srv.box.id), null);
+          return { settings };
+        });
+        assert.equal(store.activeMove(srv.box.id, "rem-undo", r1), null, "workspace.remove ends unrun moves in the same transaction");
+        assert.ok(store.movesOf(srv.box.id, "rem-undo")[0]!.endedAt !== null);
+      } finally {
+        store.close();
+      }
+    }
+
+    // Restart Broam, undo the removal, and bring T3 Code back: the ended move does NOT fire, while a new press works.
+    await srv.restart();
+    await srv.change("change.undo", { undo: remId });
+    await srv.box.start();
+    await until(() => srv.box.isFollowed);
+    await broam.isHeld("rem-undo", true);
+    await sleep(400);
+    assert.equal(desk.dispatched.filter(({ threadId }) => threadId === "rem-undo").length, 0, "undoing workspace.remove must not bring back the ended move");
+    assert.equal(desk.runs("rem-undo").length, 1);
+
+    const p2 = randomUUID();
+    await srv.change("thread.move", { thread: { workspace: srv.box.id, thread: "rem-undo" }, "provider-instance": "codex", model: "gpt-6.2-sol" }, p2);
+    await until(() => desk.runs("rem-undo").length === 2 && desk.story("rem-undo").at(-1) === "completed");
+    assert.equal(desk.model("rem-undo").instance, "codex");
+    assert.equal(desk.dispatched.some(({ commandId }) => commandId === `broam:move:${p2}:${r1}`), true);
+  }));
+
+  test("a workspace that is only measured offers no move, blocks nothing, refuses thread.move, and releases any pending move on its original provider", Holding.with(async (broam, desk) => {
+    const { serving: srv } = broam;
+    await onlyOpen(broam, "codex");
+
+    // 1. A thread held while gated with a pending move: switching to measured-only ends the move and lets it continue on Claude.
+    desk.open("meas-pending", "claude-code");
+    const rPending = desk.send("meas-pending");
+    assert.equal((await desk.over("meas-pending", rPending)).failure?.class, "usage_limit");
+    await broam.isHeld("meas-pending");
+    await srv.box.stop();
+    await srv.change("thread.move", { thread: { workspace: srv.box.id, thread: "meas-pending" }, "provider-instance": "codex", model: "gpt-6.2-sol" });
+
+    // Switch workspace to measured-only.
+    await srv.change("workspace.hold", { workspace: srv.box.id, held: false });
+    const refusedMove = await srv.asked("thread.move", {
+      "change-id": randomUUID(),
+      thread: { workspace: srv.box.id, thread: "meas-pending" },
+      "provider-instance": "codex",
+      model: "gpt-6.2-sol",
+    });
+    assert.equal(refusedMove.refused?.code, "not-held", "measured-only workspace refuses thread.move");
+
+    await srv.box.start();
+    await until(() => desk.runs("meas-pending").length === 2 && desk.story("meas-pending").at(-1) === "completed");
+    assert.equal(desk.model("meas-pending").instance, "claudeAgent", "measured-only workspace releases on original provider without moving");
+
+    // 2. turn.check, thread, hook, and multi-provider automated start all see nothing blocked and offer no move.
+    desk.open("meas-auto", "claude-code");
+    srv.broam.recordStart(srv.box.id, "meas-auto", [
+      { instance: "claudeAgent", model: "claude-opus-5-6" },
+      { instance: "codex", model: "gpt-6.2-sol" },
+    ], ["start-meas-auto"]);
+    const check = await srv.person("turn.check", {
+      thread: { workspace: srv.box.id, thread: "meas-auto" },
+      project: "shop",
+      "provider-instance": "claudeAgent",
+      model: "claude-opus-5-6",
+    });
+    assert.equal(check.blocked, null, "measured-only workspace blocks nothing and offers no move in turn.check");
+
+    const rAuto = desk.send("meas-auto", { messageId: "start-meas-auto" });
+    assert.equal((await desk.over("meas-auto", rAuto)).status, "completed");
+    assert.equal(desk.model("meas-auto").instance, "claudeAgent", "automated thread runs directly on Claude without moving when measured-only");
+    const view = await srv.person("thread", { thread: { workspace: srv.box.id, thread: "meas-auto" } });
+    assert.equal(view.state, "free");
+    assert.equal(view.blocked, null);
+    assert.equal(view.moved, null);
+  }));
+
+  test("a thread's move in a workspace that joins again starts clean: clears moved, remembered models, and start models, and works fresh", Holding.with(async (broam, desk) => {
+    const { serving: srv } = broam;
+    await onlyOpen(broam, "codex");
+
+    // 1. Automated thread auto-moves from Claude to Codex, so ThreadView.moved is populated.
+    desk.open("rej-auto", "claude-code");
+    srv.broam.recordStart(srv.box.id, "rej-auto", [
+      { instance: "claudeAgent", model: "claude-opus-5-6" },
+      { instance: "codex", model: "gpt-6.2-sol" },
+    ], ["start-rej-auto"]);
+    const rAuto1 = desk.send("rej-auto", { messageId: "start-rej-auto" });
+    assert.equal((await desk.over("rej-auto", rAuto1)).failure?.class, "usage_limit");
+    await until(() => desk.runs("rej-auto").length === 2 && desk.story("rej-auto").at(-1) === "completed");
+    await until(async () => (await srv.person("thread", { thread: { workspace: srv.box.id, thread: "rej-auto" } })).moved !== null);
+
+    // 2. Person thread runs on Codex with non-default gpt-6.3-astra, then switches to Claude so codex->gpt-6.3-astra is only in thread_model.
+    desk.open("rej-model", "codex", { model: "gpt-6.3-astra" });
+    await until(async () => {
+      const store = new Store(srv.dataDir(), "read");
+      try {
+        return store.threadModels(srv.box.id, "rej-model").get("codex")?.model === "gpt-6.3-astra";
+      } finally {
+        store.close();
+      }
+    });
+    const rCodex = desk.send("rej-model");
+    assert.equal((await desk.over("rej-model", rCodex)).status, "completed");
+    await openAll(broam);
+    const rSwitchClaude = desk.send("rej-model", { model: { instance: "claudeAgent", model: "claude-opus-5-6" } });
+    assert.equal((await desk.over("rej-model", rSwitchClaude)).status, "completed");
+    await until(async () => {
+      const store = new Store(srv.dataDir(), "read");
+      try {
+        return store.thread(srv.box.id, "rej-model")?.model?.instance === "claudeAgent";
+      } finally {
+        store.close();
+      }
+    });
+
+    // 3. Remove workspace and join again (not undo).
+    await srv.change("workspace.remove", { workspace: srv.box.id });
+    assert.equal((await srv.person("thread", { thread: { workspace: srv.box.id, thread: "rej-auto" } })).moved, null, "removed workspace hides prior auto-move via removalOf");
+
+    await broam.rejoin();
+    await srv.change("budget.edit", { budget: "storefront", name: "Storefront", covers: [{ kind: "workspace", workspace: srv.box.id }] });
+    await onlyOpen(broam, "codex");
+
+    // Pre-removal moved banner is gone; pre-removal codex entry in thread_model is cleared; pre-removal thread_start is gone.
+    assert.equal((await srv.person("thread", { thread: { workspace: srv.box.id, thread: "rej-auto" } })).moved, null, "rejoined workspace does not show pre-removal auto-move");
+    {
+      const store = new Store(srv.dataDir(), "read");
+      try {
+        assert.equal(store.threadModels(srv.box.id, "rej-model").get("codex"), undefined, "rejoined workspace clears pre-removal remembered per-provider models");
+      } finally {
+        store.close();
+      }
+    }
+
+    // Without a new start after rejoin, rej-auto is held on Claude and does NOT auto-move using pre-removal start models.
+    const rAuto2 = desk.send("rej-auto", { messageId: "start-rej-auto", model: { instance: "claudeAgent", model: "claude-opus-5-6" } });
+    assert.equal((await desk.over("rej-auto", rAuto2)).failure?.class, "usage_limit");
+    await broam.isHeld("rej-auto", true);
+    await sleep(300);
+    assert.equal(desk.model("rej-auto").instance, "claudeAgent", "pre-removal start models do not survive rejoin");
+
+    // Offering another provider on rej-model uses T3 Code's default model (gpt-6.2-sol), not the pre-removal gpt-6.3-astra.
+    const rModelHeld = desk.send("rej-model", { model: { instance: "claudeAgent", model: "claude-opus-5-6" } });
+    assert.equal((await desk.over("rej-model", rModelHeld)).failure?.class, "usage_limit");
+    await broam.isHeld("rej-model", true);
+    const modelView = await srv.person("thread", { thread: { workspace: srv.box.id, thread: "rej-model" } });
+    assert.equal(modelView.blocked?.["another-provider"]?.model, "gpt-6.2-sol", "rejoined workspace offers default model rather than pre-removal remembered model");
+
+    // Recording a fresh start after rejoin auto-moves cleanly and shows the new ThreadView.moved.
+    srv.broam.recordStart(srv.box.id, "rej-auto", [
+      { instance: "claudeAgent", model: "claude-opus-5-6" },
+      { instance: "codex", model: "gpt-6.2-sol" },
+    ], ["start-rej-auto"]);
+    await until(() => desk.runs("rej-auto").length === 4 && desk.story("rej-auto").at(-1) === "completed");
+    await until(async () => (await srv.person("thread", { thread: { workspace: srv.box.id, thread: "rej-auto" } })).moved !== null);
+    const afterRejoin = (await srv.person("thread", { thread: { workspace: srv.box.id, thread: "rej-auto" } })).moved!;
+    assert.equal(afterRejoin.from.id, "claude/7d");
+    assert.equal(afterRejoin.to.id, "codex/7d");
   }));
 });
