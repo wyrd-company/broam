@@ -284,6 +284,34 @@ suite("starts pure helpers and store rules", () => {
     );
     assert.deepEqual(syncDecision.reasons, [], "synchronous start.label.owner admits under Checkout without waiting for broam.db write");
 
+    // And synchronous start.label.workType enforces a closed type cap even with a live reservation and before broam.db is written.
+    const cappedDiv = { ...checkoutDiv.division, caps: new Map([["review", { share: 0, only: new Map() }]]), keeps: new Set(["unassigned", "storefront", "storefront/checkout"]) };
+    const cappedStanding = standingOf({
+      measured,
+      limitedSince: MONDAY,
+      division: cappedDiv,
+      history: labels.history(),
+      whoseOf: () => ({ workspace: "ws-1", thread: "seed" }),
+      purposeOf: () => ({ owner: "storefront", "work-type": "building", operator: null }),
+      going: { held: [], claims: [] },
+      expected: () => new Map(),
+      borrowers: new Map(),
+      corrections: [],
+    });
+    const syncCap = blockersOf(
+      {
+        standing: cappedStanding,
+        covers: checkoutDiv.covers,
+        now,
+        held: new Set(["ws-1"]),
+        place: () => undefined,
+        said: () => undefined,
+        corrections: [],
+      },
+      { workspace: "ws-1", thread: "unlabelled-cap-thread", provider: "claude", model: "claude-opus-5-6", start: { reservedPools: new Set([CLAUDE]), label: { owner: "storefront/checkout", workType: "review" } } },
+    );
+    assert.deepEqual(syncCap.reasons.map(({ kind }) => kind), ["type-cap"], "synchronous start.label.workType enforces closed type cap without waiting for broam.db write");
+
     // On Codex (1% used vs 10% * 3/7 line), furthestBehind picks Codex even when listed last, and reserveFor sets aside 0.5%.
     const picked = furthestBehind(standing, "storefront", [{ provider: "claude", model: "claude-opus-5-6" }, { provider: "codex", model: "gpt-6.2-sol" }], []);
     assert.equal(picked?.provider, "codex");
