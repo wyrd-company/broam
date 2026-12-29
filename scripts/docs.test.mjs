@@ -2,15 +2,42 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { suite, test } from "node:test";
+import { parse } from "yaml";
 
 import { settingsOf } from "../src/configuration/settings.ts";
-import { checkUserDocs } from "./check-docs.mjs";
+import { checkComposeExample, checkUserDocs } from "./check-docs.mjs";
 import { generate } from "./generate-docs.mjs";
 import { hookConfiguration, ROOT, serviceConfiguration } from "./specifications.mjs";
 
 suite("user documentation", () => {
   test("passes published link, nav, asset, and example checks", () => {
     checkUserDocs();
+  });
+
+  test("rejects compose.yml when required service mounts or secret grants are removed", () => {
+    const baseCompose = parse(readFileSync(join(ROOT, "docs/user/examples/compose.yml"), "utf8"));
+    const minimalConfig = parse(readFileSync(join(ROOT, "docs/user/examples/config-minimal.yml"), "utf8"));
+    checkComposeExample(baseCompose, minimalConfig);
+
+    const noServiceSecret = structuredClone(baseCompose);
+    delete noServiceSecret.services.broam.secrets;
+    assert.throws(() => checkComposeExample(noServiceSecret, minimalConfig), /\/run\/secrets\/xolotl-key/u);
+
+    const wrongSecretTarget = structuredClone(baseCompose);
+    wrongSecretTarget.services.broam.secrets = [{ source: "xolotl-key", target: "/run/secrets/other-key" }];
+    assert.throws(() => checkComposeExample(wrongSecretTarget, minimalConfig), /\/run\/secrets\/xolotl-key/u);
+
+    const noTopLevelSecret = structuredClone(baseCompose);
+    delete noTopLevelSecret.secrets["xolotl-key"];
+    assert.throws(() => checkComposeExample(noTopLevelSecret, minimalConfig), /secrets\.xolotl-key/u);
+
+    const noConfigMount = structuredClone(baseCompose);
+    noConfigMount.services.broam.volumes = noConfigMount.services.broam.volumes.filter((v) => !String(v).includes("/etc/broam/config.yml"));
+    assert.throws(() => checkComposeExample(noConfigMount, minimalConfig), /\/etc\/broam\/config\.yml/u);
+
+    const noDataMount = structuredClone(baseCompose);
+    noDataMount.services.broam.volumes = noDataMount.services.broam.volumes.filter((v) => !String(v).includes(":/data"));
+    assert.throws(() => checkComposeExample(noDataMount, minimalConfig), /\/data/u);
   });
 
   test("matches the schema-generated configuration reference and published schema copies", () => {

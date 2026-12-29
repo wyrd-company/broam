@@ -159,14 +159,55 @@ export function checkUserDocs() {
     assert.ok(assets.includes(used), `docs/user/docs.yml is missing linked asset "${used}".`);
   }
 
-  // Verify docs/user/examples/compose.yml is valid Compose YAML matching Broam's container contract.
+  // Verify docs/user/examples/compose.yml is valid Compose YAML matching config-minimal.yml mounts and secrets.
   const composePath = join(DOCS_DIR, "examples", "compose.yml");
   assert.ok(existsSync(composePath), "docs/user/examples/compose.yml is missing.");
   const compose = parse(readFileSync(composePath, "utf8"));
-  assert.ok(compose?.services?.broam, "compose.yml must define services.broam.");
-  assert.match(String(compose.services.broam.image ?? ""), /^ghcr\.io\/wyrd-company\/broam:/u, "compose.yml must use ghcr.io/wyrd-company/broam.");
-  assert.ok(compose.secrets?.["xolotl-key"], "compose.yml must declare secrets.xolotl-key.");
-  assert.ok(Array.isArray(compose.services.broam.volumes) && compose.services.broam.volumes.some((v) => String(v).includes(":/data")), "compose.yml must mount /data.");
+  const minimalConfig = parse(readFileSync(join(DOCS_DIR, "examples", "config-minimal.yml"), "utf8"));
+  checkComposeExample(compose, minimalConfig);
+}
+
+/** Resolve container paths mounted by a Compose service's `volumes` and `secrets` entries. */
+export function checkComposeExample(compose, minimalConfig) {
+  const broam = compose?.services?.broam;
+  assert.ok(broam && typeof broam === "object", "compose.yml must define services.broam.");
+  assert.match(String(broam.image ?? ""), /^ghcr\.io\/wyrd-company\/broam:/u, "compose.yml must use ghcr.io/wyrd-company/broam.");
+
+  const volumeTargets = new Set();
+  for (const entry of broam.volumes ?? []) {
+    if (typeof entry === "string") {
+      const parts = entry.split(":");
+      if (parts.length >= 2) volumeTargets.add(parts[1]);
+    } else if (entry && typeof entry === "object" && typeof entry.target === "string") {
+      volumeTargets.add(entry.target);
+    }
+  }
+  assert.ok(volumeTargets.has("/etc/broam/config.yml"), "compose.yml services.broam.volumes must mount /etc/broam/config.yml.");
+  assert.ok(volumeTargets.has("/data"), "compose.yml services.broam.volumes must mount /data.");
+
+  const expectedKeyPath = minimalConfig?.xolotl?.key?.file;
+  assert.ok(typeof expectedKeyPath === "string" && expectedKeyPath.length > 0, "config-minimal.yml must set xolotl.key.file.");
+
+  const secretTargets = new Map();
+  for (const entry of broam.secrets ?? []) {
+    if (typeof entry === "string") {
+      secretTargets.set(`/run/secrets/${entry}`, entry);
+    } else if (entry && typeof entry === "object" && typeof entry.source === "string") {
+      const target = typeof entry.target === "string" ? (entry.target.startsWith("/") ? entry.target : `/run/secrets/${entry.target}`) : `/run/secrets/${entry.source}`;
+      secretTargets.set(target, entry.source);
+    }
+  }
+
+  const secretName = secretTargets.get(expectedKeyPath);
+  const mountedAsVolume = volumeTargets.has(expectedKeyPath);
+  assert.ok(
+    secretName !== undefined || mountedAsVolume,
+    `compose.yml services.broam must grant or mount ${expectedKeyPath} required by config-minimal.yml.`,
+  );
+  if (secretName !== undefined) {
+    const def = compose.secrets?.[secretName];
+    assert.ok(def && typeof def.file === "string" && def.file.length > 0, `compose.yml top-level secrets.${secretName} must declare a file.`);
+  }
 }
 
 if (import.meta.main) {
