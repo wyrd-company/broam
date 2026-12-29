@@ -3,8 +3,10 @@ import { afterEach, beforeEach, mock, suite, test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 
 import { until } from "../../tests/until.ts";
+import type { ActiveOverride } from "../allowances/overrides.ts";
 import type { Decision } from "../decisions/decisions.ts";
 import type { CodingAgent, TurnAnswer, TurnRequest } from "../interface/http-api.generated.ts";
+import { WEEK } from "../pools/types.ts";
 import { sessionDigest } from "../sources/sessions.ts";
 import type { HoldStatus } from "../sources/xolotl.ts";
 import { TurnStore } from "../store/turn-store.ts";
@@ -21,8 +23,9 @@ suite("a turn", () => {
   let isBlocked: boolean;
   /** What can be borrowed when the budget is on a loan, before what runs have claimed. Each is expected to use 0.75. */
   let room: number | null;
-  /** What is said of a turn that something blocks. */
+  /** What is said of a turn that something blocks, and open overrides on an admitted turn. */
   let blocked: Decision;
+  let overrides: readonly ActiveOverride[];
   let through: number;
   let isLimited: boolean;
   let isCurrent: boolean;
@@ -53,7 +56,7 @@ suite("a turn", () => {
     long.clear();
     [store, isBlocked, isLimited, isCurrent, reads, reading, holds, sent, released, said] = [new TurnStore(null), true, true, true, [], { now: 0, most: 0, takes: 0 }, [], [], [], []];
     gateway = async () => "held";
-    [room, through, blocked] = [null, 0, BLOCKED];
+    [room, through, blocked, overrides] = [null, 0, BLOCKED, []];
     takes = () => null;
     gone.clear();
     make = () => new Turns({
@@ -97,9 +100,9 @@ suite("a turn", () => {
       isCurrent: () => isCurrent,
       through: () => through,
       blockers: () => (workspace, thread, agent) => {
-        if (room === null || agent === null) return isBlocked && agent !== null ? blocked : OPEN;
+        if (room === null || agent === null) return isBlocked && agent !== null ? blocked : { ...OPEN, overrides };
         const others = turns.claims().filter((claim) => claim.endedAt !== null || claim.workspace !== workspace || claim.thread !== thread);
-        return others.reduce((left, { parts }) => left - parts["claude/7d"]!, room) > 0 ? { ...OPEN, loans: { "claude/7d": 0.75 } } : BLOCKED;
+        return others.reduce((left, { parts }) => left - parts["claude/7d"]!, room) > 0 ? { ...OPEN, loans: { "claude/7d": 0.75 }, overrides } : BLOCKED;
       },
       log: { good: () => undefined, bad: (_system, text) => void said.push(text), plain: () => undefined },
       now: () => Math.floor(Date.now() / 1000),
@@ -1160,5 +1163,56 @@ suite("a turn", () => {
     await until(() => sent.length > 0);
     await turns.renew();
     assert.deepEqual(sent.map(({ command, continues }) => [command, continues]), [["broam:message:2", null]]);
+  });
+
+  test("tells the agent how much an override granted once in the hook note, also when T3 Code reported the run first", async () => {
+    const grant = (id: string, amount: ActiveOverride["amount"], changeId = `press-${id}`): ActiveOverride => ({
+      id, changeId, workspace: "box", thread: "one", amount, at: 100,
+      pools: new Map([["claude/7d", { limit: { provider: "claude", account: "claude-1", window: "7d", length: WEEK }, left: amount === "no-limit" ? Infinity : amount, until: 100 + WEEK }]]),
+    });
+    isBlocked = false;
+    overrides = [grant("override-1", 3)];
+    has("one", run("1"));
+    // T3 Code reports the run before the hook arrives: #takeRunning admits it, and the hook still gets the note once.
+    turns.heard("box", [seen("one")]);
+    assert.equal(decision("1"), "admitted");
+    assert.deepEqual(await ask(), { action: "begin", note: "A person granted this thread 3% of Claude's week. Stop at a good point if that is not enough." });
+    assert.deepEqual(await ask(), { action: "begin" }, "steering in the same run gets no second note");
+    has("one", run("2"), over("1"));
+    assert.deepEqual(await ask(), { action: "begin" }, "a second run under the same override gets no note");
+
+    // A second override (no-limit) tells the agent once on the next turn.
+    overrides = [grant("override-2", "no-limit")];
+    has("one", run("3"), over("2"));
+    assert.deepEqual(await ask(), { action: "begin", note: "A person granted this thread no limit on Claude's week until the reset. Stop at a good point if that is not enough." });
+  });
+
+  test("continues a held thread with a press-derived message for every coding agent when an override opens it", async () => {
+    const grant: ActiveOverride = {
+      id: "override-9", changeId: "press-9", workspace: "box", thread: "one", amount: 5, at: 100,
+      pools: new Map([["claude/7d", { limit: { provider: "claude", account: "claude-1", window: "7d", length: WEEK }, left: 5, until: 100 + WEEK }]]),
+    };
+    has("one", run("1", { canResume: true }));
+    await ask();
+    has("one", null, over("1", { canResume: true, limit: LIMIT }));
+    turns.heard("box", [seen("one")]);
+    assert.equal(turns.held().length, 1);
+
+    isBlocked = false;
+    overrides = [grant];
+    turns.review();
+    await until(() => sent.length === 1);
+    assert.deepEqual(sent[0], {
+      thread: "one",
+      command: "broam:override:press-9:one",
+      message: "broam:override:press-9:one:message",
+      text: "This thread had to wait for its budget. A person granted it 5% of Claude's week. Carry on with what you were asked to do, and stop at a good point if that is not enough.",
+      continues: null,
+    });
+    // When Broam's own override message triggers the hook, it gets no duplicate note and is admitted even if the budget closed again.
+    isBlocked = true;
+    has("one", run("2", { message: "broam:override:press-9:one:message" }), over("1", { limit: LIMIT }));
+    assert.deepEqual(await ask(), { action: "begin" });
+    assert.equal(decision("2"), "admitted");
   });
 });

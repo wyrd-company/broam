@@ -1,3 +1,4 @@
+import type { Decision } from "../decisions/decisions.ts";
 import type { Log } from "../log.ts";
 import type { T3Code } from "../sources/t3code.ts";
 import { sessionDigest } from "../sources/sessions.ts";
@@ -6,7 +7,7 @@ import type { Claims } from "./claims.ts";
 import type { Holds } from "./holds.ts";
 import type { Blockers } from "./turns.ts";
 import type { Milliseconds, RunRead, ThreadRead, ThreadSeen, Wait } from "./types.ts";
-import { CARRY_ON, RESUME } from "./words.ts";
+import { CARRY_ON, overrideMessage, RESUME } from "./words.ts";
 
 /** How long T3 Code can take to say how a thread stands, and to take a command. A person can go on with the thread meanwhile, and a slow T3 Code still has to get its threads continued. */
 const AT_ONCE = 2000;
@@ -18,6 +19,9 @@ const STUCK_FOR = 10 * 60_000;
 /** The IDs of what goes on after a run. They follow from the run alone, so that sending it again after a lost answer or a restart begins nothing twice. */
 export const idsAfter = (run: string, kind: "resume" | "message"): { readonly command: string; readonly message: string } => ({ command: `broam:${kind}:${run}`, message: `broam:${kind}:${run}:message` });
 
+/** The IDs of what goes on after an override press. They follow from the press and the thread alone, so that a retry joins the same run and sibling threads never collide. */
+export const idsOfOverride = (pressId: string, thread: string): { readonly command: string; readonly message: string } => ({ command: `broam:override:${pressId}:${thread}`, message: `broam:override:${pressId}:${thread}:message` });
+
 /** What a thread that waits stands on, and whether anything can be done about it at this moment. */
 export interface Waiting {
   readonly seen: ThreadSeen;
@@ -27,13 +31,13 @@ export interface Waiting {
 type Server = Pick<T3Code, "isConnected" | "read" | "goOn" | "resumeQueue" | "agentOf">;
 
 export interface Parts {
-  readonly store: Pick<TurnStore, "waits" | "moveWait">;
+  readonly store: Pick<TurnStore, "waits" | "moveWait" | "isOverrideTold" | "markOverrideTold">;
   readonly holds: Pick<Holds, "end">;
   readonly claims: Pick<Claims, "make" | "drop">;
   readonly server: (workspace: string) => Server | undefined;
   readonly shown: (workspace: string, thread: string) => ThreadSeen | undefined;
   /** Is told before Broam sends something to go on after a run: whatever comes after that began while its conversation was off hold, which it is since then. */
-  readonly sends: (after: Wait, clearSince: Milliseconds) => void;
+  readonly sends: (after: Wait, clearSince: Milliseconds, message: string) => void;
   readonly isCurrent: () => boolean;
   readonly blockers: () => Blockers;
   readonly stop: AbortSignal;
@@ -120,7 +124,7 @@ export class GoingOn {
    * thread by now, or when Broam has fallen behind and cannot tell. With `isLast`, what the run needs of a loan is set
    * aside at once, before anything else is decided.
    */
-  async #look({ workspace, thread }: Wait, run: string, server: Server, isLast = false): Promise<{ readonly found: ThreadRead; readonly last: RunRead; readonly isBlocked: boolean } | null> {
+  async #look({ workspace, thread }: Wait, run: string, server: Server, isLast = false): Promise<{ readonly found: ThreadRead; readonly last: RunRead; readonly isBlocked: boolean; readonly decision: Decision } | null> {
     const { blockers, isCurrent, shown, claims } = this.#parts;
     for (let left = LOOKS; left > 0 && server.isConnected; left--) {
       const isYoung = this.#atOnce();
@@ -135,7 +139,7 @@ export class GoingOn {
       const decision = blockers()(workspace, thread, server.agentOf(found.model.instance), found.model.model);
       const isBlocked = !isCurrent() || decision.reasons.length > 0;
       if (isLast && !isBlocked) claims.make({ workspace, thread, run: null, after: run }, decision);
-      return { found, last: found.last, isBlocked };
+      return { found, last: found.last, isBlocked, decision };
     }
     if (server.isConnected) this.#parts.wrong(`T3 Code takes too long to say how the thread ${thread} stands. Broam tries again.`);
     return null;
@@ -159,15 +163,23 @@ export class GoingOn {
     const isSame = agent !== null && last.conversation !== null && agent === server.agentOf(last.instance);
     if (isSame && !(await holds.end(sessionDigest(agent, last.conversation!)))) return false;
 
-    // A coding agent that cannot resume needs a message, and so does a wake that was paused, because it did not fail.
-    for (const kind of last.canResume && last.limit !== null ? (["resume", "message"] as const) : (["message"] as const)) {
+    // After an override the dispatch is a message for every coding agent, because it has to tell the amount and Codex runs no hook for a continuation.
+    const untoldOf = (decision: Decision) => decision.overrides.filter(({ id }) => !store.isOverrideTold(workspace, thread, id));
+    const hasOverride = untoldOf(first.decision).length > 0;
+    const kinds = !hasOverride && last.canResume && last.limit !== null ? (["resume", "message"] as const) : (["message"] as const);
+    for (const kind of kinds) {
       // T3 Code refuses a continuation when somebody has gone on with the thread, and a message comes after that run as well. So it looks again before each.
       const clearSince = Date.now();
       const look = await this.#look(after, run, server, true);
       if (look === null || look.isBlocked) return look !== null;
-      if (isSame) this.#parts.sends(after, clearSince);
-      const { refused } = await server.goOn({ thread, ...idsAfter(run, kind), text: kind === "resume" ? RESUME : CARRY_ON, continues: kind === "resume" ? run : null }, this.#atOnce());
+      const untold = untoldOf(look.decision);
+      const isOverride = kind === "message" && untold.length > 0;
+      const ids = isOverride ? idsOfOverride(untold.at(-1)!.changeId, thread) : idsAfter(run, kind);
+      const text = isOverride ? overrideMessage(untold) : kind === "resume" ? RESUME : CARRY_ON;
+      if (isSame) this.#parts.sends(after, clearSince, ids.message);
+      const { refused } = await server.goOn({ thread, ...ids, text, continues: kind === "resume" ? run : null }, this.#atOnce());
       if (refused === null) {
+        if (isOverride) store.markOverrideTold(workspace, thread, untold.map(({ id }) => id));
         store.moveWait(after, { ...after, state: "sent" });
         return true;
       }

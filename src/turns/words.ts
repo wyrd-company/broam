@@ -1,6 +1,8 @@
+import type { ActiveOverride } from "../allowances/overrides.ts";
 import type { Decision } from "../decisions/decisions.ts";
 import type { Blocker, Reopening } from "../interface/http-api.generated.ts";
-import type { Seconds } from "../pools/types.ts";
+import { nameOf } from "../pools/limits.ts";
+import { poolId, type Limit, type Seconds } from "../pools/types.ts";
 
 /** Everything that blocks a turn, as one text. Each reason can hold a comma. */
 export const reasonOf = (reasons: readonly Pick<Blocker, "text">[]): string => reasons.map(({ text }) => text).join(". ");
@@ -32,3 +34,32 @@ export const pauseNote = ({ reasons, reopens }: Pick<Decision, "reasons" | "reop
 export const CARRY_ON = "This thread had to wait for its budget, and that is open now. Carry on with what you were asked to do.";
 /** T3 Code sends this to nobody. It is what its own applications write there. */
 export const RESUME = "Continue where you left off.";
+
+const list = new Intl.ListFormat("en-GB", { type: "conjunction" });
+const weekOf = (limit: Limit): string => {
+  const [name, rest] = nameOf(limit).split(", ");
+  return `${name}'s week${rest === undefined ? "" : ` for ${rest}`}`;
+};
+const formatAmount = (amount: number): string => `${Number(amount.toFixed(2))}%`;
+
+/** Summarizes what one or more overrides granted, in the form "3% of Claude's week" or "no limit on Claude's week until the reset". */
+function grantedOf(overrides: readonly ActiveOverride[]): string {
+  const limits = new Map<string, Limit>();
+  let total = 0;
+  let unlimited = false;
+  for (const one of overrides) {
+    if (one.amount === "no-limit") unlimited = true;
+    else total += one.amount;
+    for (const { limit } of one.pools.values()) limits.set(poolId(limit), limit);
+  }
+  const weeks = list.format([...limits.values()].map(weekOf));
+  return unlimited ? `no limit on ${weeks} until the reset` : `${formatAmount(total)} of ${weeks}`;
+}
+
+/** What the hook adds to the prompt of the first turn under an override. */
+export const overrideNote = (overrides: readonly ActiveOverride[]): string =>
+  `A person granted this thread ${grantedOf(overrides)}. Stop at a good point if that is not enough.`;
+
+/** What Broam sends to a held thread when a person grants an override, for every coding agent. */
+export const overrideMessage = (overrides: readonly ActiveOverride[]): string =>
+  `This thread had to wait for its budget. A person granted it ${grantedOf(overrides)}. Carry on with what you were asked to do, and stop at a good point if that is not enough.`;

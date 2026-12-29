@@ -1,5 +1,6 @@
 import { setTimeout as sleep } from "node:timers/promises";
 
+import type { ActiveOverride } from "../allowances/overrides.ts";
 import type { Decision } from "../decisions/decisions.ts";
 import type { Held } from "../budgets/waiting.ts";
 import type { Going, GoingClaim } from "../decisions/standing.ts";
@@ -13,10 +14,10 @@ import type { KnownThread, Store, Thread } from "../store/store.ts";
 import type { TurnStore } from "../store/turn-store.ts";
 import { Asking, type InstanceSeen } from "./asking.ts";
 import { Claims } from "./claims.ts";
-import { GoingOn, idsAfter, type Waiting } from "./going-on.ts";
+import { GoingOn, idsAfter, idsOfOverride, type Waiting } from "./going-on.ts";
 import { Holds } from "./holds.ts";
 import type { Decided, Milliseconds, Run, ThreadRead, ThreadSeen, Wait, Waits } from "./types.ts";
-import { pauseNote, reasonOf, refusalOf, toldOf } from "./words.ts";
+import { overrideNote, pauseNote, reasonOf, refusalOf, toldOf } from "./words.ts";
 
 /** How long a hook waits at most, whatever it says. */
 const HOOK_WAITS = 2000;
@@ -107,7 +108,7 @@ export class Turns {
   /** When Broam first saw the latest run of each thread. */
   readonly #saw = new Map<string, { readonly run: string; readonly at: Milliseconds }>();
   /** After which run Broam sent something last to go on with each thread. Whatever ran since began while its conversation was off hold, which it is since then. */
-  readonly #sent = new Map<string, { readonly after: string; readonly clearSince: Milliseconds }>();
+  readonly #sent = new Map<string, { readonly after: string; readonly clearSince: Milliseconds; readonly message: string }>();
   /** The run behind which Broam looked last for one that it had missed, by the thread. */
   readonly #lookedBack = new Map<string, string>();
   /** The questions that are being decided, by the conversation. */
@@ -130,7 +131,7 @@ export class Turns {
     this.#instances = new Asking({ store: parts.store, server: parts.server, read: async (workspace, id) => (await parts.server(workspace)?.read(id, this.#patience())) ?? null });
     this.#holds = new Holds(parts.store, parts.xolotl);
     this.#claims = new Claims(parts);
-    this.#goingOn = new GoingOn({ ...parts, holds: this.#holds, claims: this.#claims, sends: ({ workspace, thread, run }, clearSince) => void this.#sent.set(keyOf(workspace, thread), { after: run, clearSince }), shown: (workspace, thread) => this.#seen.get(keyOf(workspace, thread)), stop: this.#stop.signal, wrong: (text) => this.#wrong(text) });
+    this.#goingOn = new GoingOn({ ...parts, holds: this.#holds, claims: this.#claims, sends: ({ workspace, thread, run }, clearSince, message) => void this.#sent.set(keyOf(workspace, thread), { after: run, clearSince, message }), shown: (workspace, thread) => this.#seen.get(keyOf(workspace, thread)), stop: this.#stop.signal, wrong: (text) => this.#wrong(text) });
   }
 
   #wrong(text: string): void {
@@ -223,32 +224,42 @@ export class Turns {
       return BEGIN;
     };
     /** Lets the run begin, also in the gateway. That can refuse it until it says that its conversation is off hold, and the hook does not wait for that for ever. */
-    const admit = async (why: string | null): Promise<TurnAnswer> => {
+    const admit = async (why: string | null, note?: string): Promise<TurnAnswer> => {
+      const answer: TurnAnswer = note === undefined ? BEGIN : { action: "begin", note };
       if (this.#holds.has(workspace, thread.id)) {
         const isClear = (await this.#holds.end(session)) && Date.now() < until;
-        return settle({ decision: "admitted", why: why ?? (isClear ? null : STILL_ON_HOLD), clearSince: isClear ? Date.now() : null });
+        settle({ decision: "admitted", why: why ?? (isClear ? null : STILL_ON_HOLD), clearSince: isClear ? Date.now() : null });
+        return answer;
       }
       if (before?.decision !== "admitted" || before.clearSince === null) keep({ decision: "admitted", why, clearSince: Date.now() });
-      return BEGIN;
+      return answer;
     };
     const model = question.model ?? (run ?? found.model).model;
     const decision = blockers()(workspace, thread.id, agent, model);
     const { reasons, reopens } = decision;
     const told = toldOf(decision, now());
     const pause: TurnAnswer = { action: "begin", note: pauseNote(decision) };
+    /** What to tell the model on the first turn under an override, unless Broam's own message already told it. */
+    const noteForOverride = (): string | undefined => {
+      const untold = decision.overrides.filter(({ id }) => !store.isOverrideTold(workspace, thread.id, id));
+      if (untold.length === 0) return undefined;
+      store.markOverrideTold(workspace, thread.id, untold.map(({ id }) => id));
+      if (run !== null && this.#isOverrideMessage(workspace, thread.id, run.message, decision.overrides)) return undefined;
+      return overrideNote(untold);
+    };
 
-    if (before?.decision === "admitted") return admit(before.why);
+    if (before?.decision === "admitted") return admit(before.why, reasons.length === 0 ? noteForOverride() : undefined);
     if (before?.decision === "paused" && reasons.length > 0) return pause;
     // A refusal that arrives ends its run, so the first one was lost or came too late. A hold stands, and needs no second one.
     if (before?.decision === "refused") return agent === "antigravity" ? admit("its refusal did not arrive") : BEGIN;
 
     if (reasons.length === 0) {
       this.#claims.make({ workspace, thread: thread.id, run: run?.id ?? null, after: last?.id ?? null }, decision);
-      return admit(null);
+      return admit(null, noteForOverride());
     }
     // It began before Broam was asked, or it is what Broam itself sent to go on with the thread.
     if (run?.hasWorked) return admit(BEGAN_UNSEEN);
-    if (run !== null && last !== null && this.#isOwn(run.message, last.id) && ["refused", "paused"].includes(store.decided(workspace, last.id)?.decision ?? "")) return admit(null);
+    if (run !== null && last !== null && this.#isOwn(workspace, thread.id, run.message, last.id, decision.overrides) && ["refused", "paused"].includes(store.decided(workspace, last.id)?.decision ?? "")) return admit(null);
 
     if (Date.now() >= until) return admit("the decision came too late");
     const waits: Waits = { reasons, reopens, model, since: this.#waitsSince(workspace, thread.id) };
@@ -347,8 +358,12 @@ export class Turns {
     return Math.min(began, saw?.run === id ? saw.at : Date.now());
   }
 
-  #isOwn(message: string, after: string): boolean {
-    return (["resume", "message"] as const).some((kind) => idsAfter(after, kind).message === message);
+  #isOverrideMessage(workspace: string, thread: string, message: string, overrides: readonly ActiveOverride[]): boolean {
+    return message.startsWith("broam:override:") && (this.#sent.get(keyOf(workspace, thread))?.message === message || overrides.some(({ changeId }) => idsOfOverride(changeId, thread).message === message));
+  }
+
+  #isOwn(workspace: string, thread: string, message: string, after: string, overrides: readonly ActiveOverride[]): boolean {
+    return (["resume", "message"] as const).some((kind) => idsAfter(after, kind).message === message) || this.#isOverrideMessage(workspace, thread, message, overrides);
   }
 
   #clientsOf(workspace: string): readonly string[] {
