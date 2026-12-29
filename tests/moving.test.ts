@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
 import { suite, test } from "node:test";
 
+import { Background } from "../src/background/background.ts";
 import { Budgets, withoutWorkspace } from "../src/budgets/budgets.ts";
 import { Changes } from "../src/changes/changes.ts";
 import type { PeopleAnswer } from "../src/interface/http-api.generated.ts";
@@ -999,6 +1000,163 @@ suite("going on with another provider", () => {
       } finally {
         store.close();
       }
+    }
+  }));
+
+  test("review round 3 regression: archive and unavailable target end moves synchronously on wait across quick unarchive, restart, and new press while worker write hangs", Holding.with(async (broam, desk) => {
+    const { serving: srv } = broam;
+    await setPools(broam, { "claude-code": 0, codex: 25, antigravity: 25 });
+
+    const origAsk = Background.prototype.ask;
+    const pendingGates: PromiseWithResolvers<void>[] = [];
+    const gate = (): PromiseWithResolvers<void> => {
+      const next = Promise.withResolvers<void>();
+      pendingGates.push(next);
+      return next;
+    };
+    let intercept: ((task: string, given: readonly unknown[], run: () => Promise<unknown>) => Promise<unknown> | undefined) | null = null;
+    Background.prototype.ask = (function (this: Background, task: string, ...given: readonly unknown[]): Promise<unknown> {
+      const run = (): Promise<unknown> => origAsk.apply(this, [task, ...given] as never);
+      return intercept?.(task, given, run) ?? run();
+    }) as typeof origAsk;
+
+    try {
+      // 1 & 2. Reviewer's reproduction + new press after reopening while the old endMovesOf write still hangs (r5089310738).
+      desk.open("r3-hang", "claude-code");
+      const rHang = desk.send("r3-hang");
+      assert.equal((await desk.over("r3-hang", rHang)).failure?.class, "usage_limit");
+      await broam.isHeld("r3-hang");
+      await srv.box.stop();
+      const pOld = randomUUID();
+      await srv.change("thread.move", { thread: { workspace: srv.box.id, thread: "r3-hang" }, "provider-instance": "codex", model: "gpt-6.2-sol" }, pOld);
+      desk.archive("r3-hang");
+
+      const endGate = gate();
+      let endCalls = 0;
+      let endFinished = false;
+      intercept = (task, _given, run) => {
+        if (task !== "endMovesOf") return undefined;
+        endCalls++;
+        return endGate.promise.then(run).finally(() => (endFinished = true));
+      };
+      await srv.box.start();
+      await until(() => srv.box.isFollowed && endCalls > 0, 12_000);
+      await broam.isHeld("r3-hang", false);
+      {
+        const store = new Store(srv.dataDir(), "read");
+        try {
+          assert.ok(store.activeMove(srv.box.id, "r3-hang", rHang) !== null, "worker endMovesOf is still hanging so broam.db still has ended_at IS NULL");
+        } finally {
+          store.close();
+        }
+      }
+
+      // Unarchive before the hanging endMovesOf completes and trigger a continuation pass.
+      desk.unarchive("r3-hang");
+      await broam.isHeld("r3-hang", true);
+      await broam.shareOn("codex/7d", 25);
+      await sleep(400);
+      assert.equal(desk.dispatched.filter(({ threadId }) => threadId === "r3-hang").length, 0, "quick unarchive while endMovesOf hangs must not revive cancelled move");
+      assert.equal(desk.runs("r3-hang").length, 1);
+
+      // Press a new move while the old endMovesOf STILL hangs, pause before dispatch so the late endMovesOf finishes first, and verify the new move still runs.
+      const readGate = gate();
+      let readPaused = false;
+      srv.box.onRead = (threadId) => {
+        if (threadId !== "r3-hang" || readPaused) return undefined;
+        readPaused = true;
+        srv.box.onRead = () => undefined;
+        return readGate.promise;
+      };
+      const pNew = randomUUID();
+      await srv.change("thread.move", { thread: { workspace: srv.box.id, thread: "r3-hang" }, "provider-instance": "antigravity", model: "gemini-3.8-flash" }, pNew);
+      await until(() => readPaused);
+      endGate.resolve();
+      await until(() => endFinished);
+      readGate.resolve();
+      await until(() => desk.runs("r3-hang").length === 2 && desk.story("r3-hang").at(-1) === "completed");
+      assert.equal(desk.model("r3-hang").instance, "antigravity");
+      assert.equal(desk.dispatched.some(({ threadId, commandId }) => threadId === "r3-hang" && commandId === `broam:move:${pNew}:${rHang}`), true);
+      assert.equal(desk.dispatched.some(({ threadId, commandId }) => threadId === "r3-hang" && commandId === `broam:move:${pOld}:${rHang}`), false);
+
+      // 3. Same with a Broam restart between archive and reopening (worker write lost before restart; turns.db preserves endedMove).
+      desk.open("r3-restart", "claude-code");
+      const rRestart = desk.send("r3-restart");
+      assert.equal((await desk.over("r3-restart", rRestart)).failure?.class, "usage_limit");
+      await broam.isHeld("r3-restart");
+      await srv.box.stop();
+      await srv.change("thread.move", { thread: { workspace: srv.box.id, thread: "r3-restart" }, "provider-instance": "codex", model: "gpt-6.2-sol" });
+      desk.archive("r3-restart");
+
+      let dropped = false;
+      intercept = (task) => {
+        if (task !== "endMovesOf") return undefined;
+        dropped = true;
+        return Promise.reject(new Error("simulated lost endMovesOf before restart"));
+      };
+      await srv.box.start();
+      await until(() => srv.box.isFollowed && dropped, 12_000);
+      await broam.isHeld("r3-restart", false);
+      {
+        const store = new Store(srv.dataDir(), "read");
+        try {
+          assert.ok(store.activeMove(srv.box.id, "r3-restart", rRestart) !== null, "broam.db still has ended_at IS NULL after lost endMovesOf");
+        } finally {
+          store.close();
+        }
+      }
+      // Restart Broam while the thread is still archived and broam.db still lacks ended_at.
+      intercept = (task) => (task === "endMovesOf" ? Promise.reject(new Error("still unavailable")) : undefined);
+      await srv.restart();
+      await until(() => srv.box.isFollowed, 12_000);
+      desk.unarchive("r3-restart");
+      await broam.isHeld("r3-restart", true);
+      await broam.shareOn("codex/7d", 25);
+      await sleep(400);
+      assert.equal(desk.dispatched.filter(({ threadId }) => threadId === "r3-restart").length, 0, "reopening after restart with lost endMovesOf must not revive cancelled move");
+      assert.equal(desk.runs("r3-restart").length, 1);
+
+      // A new press after restart still works even while endMovesOf never wrote ended_at.
+      intercept = null;
+      const pAfterRestart = randomUUID();
+      await srv.change("thread.move", { thread: { workspace: srv.box.id, thread: "r3-restart" }, "provider-instance": "antigravity", model: "gemini-3.8-flash" }, pAfterRestart);
+      await until(() => desk.runs("r3-restart").length === 2 && desk.story("r3-restart").at(-1) === "completed");
+      assert.equal(desk.model("r3-restart").instance, "antigravity");
+
+      // 4. Target gone / disabled while endMove hangs: wait.endedMove ends the move at once, so a new press succeeds while endMove still hangs and the old Codex move never revives.
+      desk.open("r3-target", "claude-code");
+      const rTarget = desk.send("r3-target");
+      assert.equal((await desk.over("r3-target", rTarget)).failure?.class, "usage_limit");
+      await broam.isHeld("r3-target");
+      await srv.box.stop();
+      const pTargetOld = randomUUID();
+      await srv.change("thread.move", { thread: { workspace: srv.box.id, thread: "r3-target" }, "provider-instance": "codex", model: "gpt-6.2-sol" }, pTargetOld);
+      srv.box.providerOverrides.set("codex", { enabled: false });
+
+      const endMoveGate = gate();
+      let endMovePaused = false;
+      intercept = (task, _given, run) => {
+        if (task !== "endMove") return undefined;
+        endMovePaused = true;
+        return endMoveGate.promise.then(run);
+      };
+      await srv.box.start();
+      await until(() => srv.box.isFollowed && endMovePaused, 12_000);
+      srv.box.providerOverrides.delete("codex");
+      srv.box.pushProviders();
+      const pTargetNew = randomUUID();
+      await srv.change("thread.move", { thread: { workspace: srv.box.id, thread: "r3-target" }, "provider-instance": "antigravity", model: "gemini-3.8-flash" }, pTargetNew);
+      await until(() => desk.runs("r3-target").length === 2 && desk.story("r3-target").at(-1) === "completed");
+      assert.equal(desk.model("r3-target").instance, "antigravity");
+      assert.equal(desk.dispatched.some(({ threadId, commandId }) => threadId === "r3-target" && commandId === `broam:move:${pTargetOld}:${rTarget}`), false);
+      endMoveGate.resolve();
+      intercept = null;
+    } finally {
+      intercept = null;
+      Background.prototype.ask = origAsk;
+      srv.box.onRead = () => undefined;
+      srv.box.providerOverrides.delete("codex");
+      for (const one of pendingGates) one.resolve();
     }
   }));
 });

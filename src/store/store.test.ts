@@ -540,5 +540,30 @@ suite("workspaces", () => {
     // Old move rows go with deleteBefore when decisions of that age go, while newer ones stay.
     store.deleteBefore(START + 110);
     assert.deepEqual(store.movesOf("env-1", "t1").map(({ heldRun }) => heldRun), ["run-3"]);
+
+    // addMove with endedMove supersedes an unrun move <= endedMove, and bounded endMovesOf never ends a newer press.
+    const oldMove = store.addMove({
+      workspace: "env-1", thread: "t2", kind: "person", changeId: "p-old", heldRun: "run-9",
+      from: { provider: "claude", account: "c1", window: "7d", periodStart: START, until: START + WEEK },
+      to: { provider: "codex", account: "codex-1", window: "7d", instance: "codex", model: "gpt-6.2-sol" },
+      at: START + 140, text: "Moved to Codex", by,
+    });
+    assert.ok(oldMove !== null);
+    const newerMove = store.addMove({
+      workspace: "env-1", thread: "t2", kind: "person", changeId: "p-new", heldRun: "run-9",
+      from: { provider: "claude", account: "c1", window: "7d", periodStart: START, until: START + WEEK },
+      to: { provider: "antigravity", account: "agy-1", window: "gemini-weekly", instance: "antigravity", model: "gemini-3.8-flash" },
+      at: START + 145, text: "Moved to Antigravity", by,
+    }, oldMove.number);
+    assert.ok(newerMove !== null && newerMove.number > oldMove.number);
+    assert.equal(store.activeMove("env-1", "t2", "run-9")?.number, newerMove.number);
+    assert.equal(store.endMovesOf("env-1", "t2", START + 146, oldMove.number), 0, "late bounded endMovesOf leaves newer press untouched");
+    assert.equal(store.activeMove("env-1", "t2", "run-9")?.number, newerMove.number);
+    assert.equal(store.addMove({
+      workspace: "env-1", thread: "t2", kind: "person", changeId: "p-dup", heldRun: "run-9",
+      from: { provider: "claude", account: "c1", window: "7d", periodStart: START, until: START + WEEK },
+      to: { provider: "codex", account: "codex-1", window: "7d", instance: "codex", model: "gpt-6.2-sol" },
+      at: START + 147, text: "Moved to Codex", by,
+    }, oldMove.number), null, "still refuses concurrent press when active move is newer than endedMove");
   });
 });

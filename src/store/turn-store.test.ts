@@ -54,9 +54,20 @@ suite("what is kept of turns", () => {
     assert.deepEqual(store.startOf("env-1", "one")?.models, [{ instance: "codex", model: "gpt-6.2-sol" }]);
     assert.deepEqual(store.startOf("env-1", "one")?.messageIds, ["start-msg-1", "start-msg-2"]);
 
-    store.keepWait(wait("1", { isPersonRun: true }));
+    store.keepWait(wait("1", { isPersonRun: true, endedMove: 12 }));
     assert.equal(store.wait("env-1", "one")?.isPersonRun, true);
-    store.moveWait(wait("1", { isPersonRun: true }), null);
+    assert.equal(store.wait("env-1", "one")?.endedMove, 12);
+    // Updating the same wait run via moveWait or decide preserves endedMove and isPersonRun monotonically.
+    store.moveWait(wait("1"), wait("1", { model: "claude-fable-5-1" }));
+    assert.deepEqual([store.wait("env-1", "one")?.isPersonRun, store.wait("env-1", "one")?.endedMove], [true, 12]);
+    store.decide(decided("1"), wait("1", { endedMove: 8 }));
+    assert.deepEqual([store.wait("env-1", "one")?.isPersonRun, store.wait("env-1", "one")?.endedMove], [true, 12]);
+    store.moveWait(wait("1"), wait("1", { endedMove: 15 }));
+    assert.equal(store.wait("env-1", "one")?.endedMove, 15);
+    // Moving to a newer wait run clears the old run's flags.
+    store.decide(decided("2"), wait("2", { began: AT * 1000 + 1 }));
+    assert.deepEqual([store.wait("env-1", "one")?.isPersonRun, store.wait("env-1", "one")?.endedMove], [undefined, undefined]);
+    store.moveWait(wait("2"), null);
     assert.equal(store.wait("env-1", "one"), null);
   });
 });
