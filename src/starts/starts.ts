@@ -162,8 +162,8 @@ export interface Parts {
   readonly labelThread: (workspace: string, thread: string, parts: { readonly owner: Owner; readonly "work-type": WorkType }) => Promise<unknown>;
   /** Records a workflow name with the workspace and owner of its last start in `broam.db`. */
   readonly recordWorkflow: (workspace: string, workflow: string, owner: Owner) => Promise<unknown>;
-  /** Notifies the rest of Broam when waiting starts or reservations change (`refresh` requests a background standings refresh). */
-  readonly onChanged?: (refresh: boolean) => void;
+  /** Notifies the rest of Broam when waiting starts or reservations change (`"freed"` also wakes held threads). */
+  readonly onChanged?: (change: "refresh" | "freed") => void;
   readonly log: Log;
   readonly now: () => Seconds;
 }
@@ -260,7 +260,7 @@ export class Starts {
     const { store } = this.#parts;
     const supersededIds: StartId[] = [];
     let shouldRecordWorkflow = false;
-    let notifyRefresh: boolean | null = null;
+    let notify: "refresh" | "freed" | null = null;
     let wakeId: StartId | null = null;
 
     const outcome = store.transaction((): StartAnswer | StartRefusal => {
@@ -302,11 +302,11 @@ export class Starts {
           const evaluated = this.#evaluate(revived, launch, now);
           if (evaluated.admitted) {
             const admitted = this.#admitInTx(revived, evaluated, now);
-            notifyRefresh = supersededIds.length > 0;
+            notify = supersededIds.length > 0 ? "freed" : Object.keys(admitted.reserved).length > 0 ? "refresh" : null;
             return admittedAnswerOf(admitted);
           }
           store.putStart(revived);
-          notifyRefresh = true;
+          notify = supersededIds.length > 0 ? "freed" : "refresh";
           return waitingAnswerOf(revived, evaluated.reasons, evaluated.reopens);
         }
         // Existing waiting start: refresh lastAskedAt and re-check admission right now.
@@ -316,10 +316,11 @@ export class Starts {
         if (evaluated.admitted) {
           const admitted = this.#admitInTx(refreshed, evaluated, now);
           wakeId = admitted.id;
+          notify = "refresh";
           return admittedAnswerOf(admitted);
         }
         store.putStart(refreshed);
-        if (wasInactive) notifyRefresh = true;
+        if (wasInactive) notify = "refresh";
         return waitingAnswerOf(refreshed, evaluated.reasons, evaluated.reopens);
       }
 
@@ -377,11 +378,11 @@ export class Starts {
       const evaluated = this.#evaluate(created, launch, now);
       if (evaluated.admitted) {
         const admitted = this.#admitInTx(created, evaluated, now);
-        if (supersededIds.length > 0) notifyRefresh = true;
+        notify = supersededIds.length > 0 ? "freed" : Object.keys(admitted.reserved).length > 0 ? "refresh" : null;
         return admittedAnswerOf(admitted);
       }
       store.putStart(created);
-      notifyRefresh = true;
+      notify = supersededIds.length > 0 ? "freed" : "refresh";
       return waitingAnswerOf(created, evaluated.reasons, evaluated.reopens);
     });
 
@@ -390,7 +391,7 @@ export class Starts {
     if (shouldRecordWorkflow && !("error" in outcome)) {
       await this.#parts.recordWorkflow(workspace, request.workflow!, request.owner);
     }
-    if (notifyRefresh !== null) this.#parts.onChanged?.(notifyRefresh);
+    if (notify !== null) this.#parts.onChanged?.(notify);
     return outcome;
   }
 
@@ -424,10 +425,13 @@ export class Starts {
         return { waiting: waitingAnswerOf(touched, evaluated.reasons, evaluated.reopens) };
       });
 
-      if (wakeAdmitted) this.#wake(id);
+      if (wakeAdmitted) {
+        this.#wake(id);
+        this.#parts.onChanged?.("refresh");
+      }
       if (shouldRevive && !notifiedRevive) {
         notifiedRevive = true;
-        this.#parts.onChanged?.(true);
+        this.#parts.onChanged?.("refresh");
       }
       if (!("waiting" in snapshot)) return snapshot;
       const left = deadline - Date.now();
@@ -457,7 +461,7 @@ export class Starts {
     this.#wake(id);
     if (freed) {
       this.review();
-      this.#parts.onChanged?.(true);
+      this.#parts.onChanged?.("freed");
     }
     return null;
   }
@@ -478,6 +482,7 @@ export class Starts {
       }
     });
     for (const id of admitted) this.#wake(id);
+    if (admitted.length > 0) this.#parts.onChanged?.("refresh");
   }
 
   /** Ends waiting starts and reservations of a removed workspace, waking any long-pollers and freeing room. */

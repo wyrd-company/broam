@@ -194,9 +194,9 @@ export class Service {
       ...(launch === undefined ? {} : { launch }),
       labelThread: (workspace, thread, parts) => background.ask("label", workspace, thread, parts),
       recordWorkflow: (workspace, workflow, owner) => background.ask("recordWorkflow", workspace, workflow, owner),
-      onChanged: (refresh) => {
-        this.#turns.review();
-        if (refresh) this.#scheduleRefresh();
+      onChanged: (change) => {
+        if (change === "freed") this.#turns.review();
+        this.#scheduleRefresh();
       },
       log,
       now,
