@@ -13,7 +13,7 @@ import { kindOf, type Corrections, type LimitKind } from "../pools/limits.ts";
 import type { Charge, MeasuredPeriod } from "../pools/measure.ts";
 import type { Measured, Pool, Pools, Purposes, WhoseOf } from "../pools/pools.ts";
 import { endOf, intervalAt, intervalFrom, type Limit, type Seconds } from "../pools/types.ts";
-import type { Purpose, Store, StoredOverride } from "../store/store.ts";
+import type { Purpose, Store, StoredOverride, WorkspaceRemoval } from "../store/store.ts";
 import type { Claim } from "../turns/types.ts";
 import { borrowersOf, type Borrower, type Work as WaitingWork } from "./borrowers.ts";
 import { claimKey, isOfClaim, liveClaims, remainsOf } from "./claims.ts";
@@ -127,6 +127,7 @@ export interface Known {
   readonly borrowers: ReadonlyMap<PoolId, Borrower>;
   readonly overrides?: readonly StoredOverride[];
   readonly paidOf?: PaidOf;
+  readonly removals?: readonly WorkspaceRemoval[];
   readonly corrections: Corrections;
   /** The workspaces that are currently joined. Claims and grace periods of removed workspaces count for nothing. */
   readonly joined?: ReadonlySet<string>;
@@ -163,7 +164,7 @@ export function standingOf({ measured, history, purposeOf, going, borrowers, joi
   const divided = measured.pools.map((pool) => dividedOf(pool, { ...known, isLimited, workOf, claims, held, limits: measured.pools.map(({ limit }) => limit) }));
 
   const paidOf: PaidOf = known.paidOf ?? ((limit) => measured.pools.find((p) => p.limit.provider === limit.provider && p.limit.account === limit.account && p.limit.window === limit.window)?.noted.paid ?? []);
-  const stand = { at, through, measured, isLimited, division, claims, overrides: activeOverridesOf(known.overrides ?? [], measured.pools, paidOf), workOf };
+  const stand = { at, through, measured, isLimited, division, claims, overrides: activeOverridesOf(known.overrides ?? [], measured.pools, paidOf, known.removals ?? []), workOf };
   const before: Standing = { ...stand, borrowers, pools: new Map(divided.map(({ pool }) => [pool.id, { ...pool, lending: null }])) };
   /** What would go on if its budget could borrow. */
   const works = held.flatMap(({ workspace, thread, provider, model, label, goesOn }): WaitingWork[] => {
@@ -303,7 +304,7 @@ interface Parts {
   readonly pools: Pick<Pools, "latest">;
   readonly budgets: Budgets;
   readonly labels: Labels;
-  readonly store: Pick<Store, "borrowers" | "keepBorrower" | "overrides" | "paidBack" | "workspaces">;
+  readonly store: Pick<Store, "borrowers" | "keepBorrower" | "overrides" | "paidBack" | "removals" | "workspaces">;
   readonly purposes?: Purposes;
   readonly whoseOf?: () => WhoseOf;
   /** What is known now where turns are decided. */
@@ -377,7 +378,7 @@ export class Standings {
     const { pools, budgets, labels, store, purposes, whoseOf, going, corrections, clock } = this.#parts;
     const joined = new Set(store.workspaces().map(({ id }) => id));
     const current = purposes?.()(Infinity);
-    const known = { measured: pools.latest, limitedSince: budgets.limitedSince(), division: budgets.now().division, history: labels.history(), whoseOf: current?.whoseOf ?? whoseOf!(), ...(current === undefined ? {} : { purposeOf: current.purposeOf }), going: going(), borrowers: this.#borrowers, overrides: store.overrides(), paidOf: (limit: Pick<Limit, "provider" | "account" | "window">) => store.paidBack(limit), corrections, joined };
+    const known = { measured: pools.latest, limitedSince: budgets.limitedSince(), division: budgets.now().division, history: labels.history(), whoseOf: current?.whoseOf ?? whoseOf!(), ...(current === undefined ? {} : { purposeOf: current.purposeOf }), going: going(), borrowers: this.#borrowers, overrides: store.overrides(), paidOf: (limit: Pick<Limit, "provider" | "account" | "window">) => store.paidBack(limit), removals: store.removals(), corrections, joined };
     return asTimePasses(standingOf({ ...known, expected: (pool) => this.#expectedOf(pool, known) }), clock());
   }
 

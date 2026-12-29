@@ -85,7 +85,7 @@ export function peopleActions({ store, budgets, labels, changes, standings, draw
     overview: (_payload, _call, address) => {
       const state = now();
       const threads = store.threads();
-      return overview({ ...state, workspaces: front().workspaces, projects: store.projects(), threads, threadGroups: store.threadGroups(), heldResets: store.heldResets(), xolotlSilentSince: store.state("xolotl-silent-since"), workTypes: store.workTypes(), held: heldThreads(), overrides: presentOverrides(store.overrides(), state.standing, labels, threads, (limit) => store.paidBack(limit)), address });
+      return overview({ ...state, workspaces: front().workspaces, projects: store.projects(), threads, threadGroups: store.threadGroups(), heldResets: store.heldResets(), xolotlSilentSince: store.state("xolotl-silent-since"), workTypes: store.workTypes(), held: heldThreads(), overrides: presentOverrides(store.overrides(), state.standing, labels, threads, (limit) => store.paidBack(limit), store.removals()), address });
     },
     thread: ({ thread }) => {
       const found = threadView(checkContext(), thread);
@@ -168,7 +168,7 @@ export function peopleActions({ store, budgets, labels, changes, standings, draw
     });
     const known = store.thread(workspace, thread);
     const byKey = new Map(known === undefined ? [] : [[`${workspace}\n${thread}`, known]]);
-    return { answer: { override: overrideView(stored, standing, labels, byKey, (limit) => store.paidBack(limit)) } };
+    return { answer: { override: overrideView(stored, standing, labels, byKey, (limit) => store.paidBack(limit), store.removals()) } };
   }
 
   function withdrawOverride({ override: id }: OverrideWithdrawPayload): Record<string, never> {
@@ -177,7 +177,7 @@ export function peopleActions({ store, budgets, labels, changes, standings, draw
     const standing = current();
     const known = store.thread(stored.workspace, stored.thread);
     const byKey = new Map(known === undefined ? [] : [[`${stored.workspace}\n${stored.thread}`, known]]);
-    if (overrideView(stored, standing, labels, byKey, (limit) => store.paidBack(limit)).state !== "open") throw new Refused("not-found", "This override is no longer open.");
+    if (overrideView(stored, standing, labels, byKey, (limit) => store.paidBack(limit), store.removals()).state !== "open") throw new Refused("not-found", "This override is no longer open.");
     store.withdrawOverride(id, drawn().now);
     return {};
   }

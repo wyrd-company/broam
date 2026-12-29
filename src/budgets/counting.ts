@@ -5,7 +5,7 @@ import { summed, type Charge, type MeasuredPeriod } from "../pools/measure.ts";
 import type { Corrections } from "../pools/limits.ts";
 import type { KnownAt } from "../pools/pools.ts";
 import { DAY, INTERVAL, intervalAt, intervalFrom, poolId, type Limit, type Seconds } from "../pools/types.ts";
-import type { Counted, PaidBack, Store, StoredOverride } from "../store/store.ts";
+import type { Counted, PaidBack, Store, StoredOverride, WorkspaceRemoval } from "../store/store.ts";
 import type { Budgets } from "./budgets.ts";
 import { budgetFor, reserveOn, type Division } from "./division.ts";
 import { borrowedOf, comesBack, inProportion, lendersOf, lentOf, loansOf, totalOf, weigh, type Percents, type Weighed } from "./lending.ts";
@@ -82,10 +82,10 @@ export function withPaid<One extends Charge>(charges: readonly One[], paid: read
  * it is counted, together with what, or on what is settled by then. So everything else is handed to it, as it was then.
  */
 export class Counting {
-  readonly #store: Pick<Store, "transaction" | "counted" | "paidBack" | "keepCounted" | "uncountFrom" | "overrides">;
+  readonly #store: Pick<Store, "transaction" | "counted" | "paidBack" | "keepCounted" | "uncountFrom" | "overrides" | "removals">;
   readonly #known: Known;
 
-  constructor(store: Pick<Store, "transaction" | "counted" | "paidBack" | "keepCounted" | "uncountFrom" | "overrides">, known: Known) {
+  constructor(store: Pick<Store, "transaction" | "counted" | "paidBack" | "keepCounted" | "uncountFrom" | "overrides" | "removals">, known: Known) {
     this.#store = store;
     this.#known = known;
   }
@@ -114,7 +114,7 @@ export class Counting {
       return null;
     }
     const first = intervalAt(Math.min(limitedSince ?? Infinity, ...poolOverrides.map(({ at }) => at)));
-    const facts = { corrections, limit, pool: poolId(limit), division: budgets.now().division, held: held(), knownAt };
+    const facts = { corrections, limit, pool: poolId(limit), division: budgets.now().division, held: held(), knownAt, removals: this.#store.removals() };
     let counted = this.#store.counted(limit);
     const isIn = ({ interval, start, from }: Counted, week: OpenWeek): boolean => start === week.start && from === week.from && interval >= week.from && (week.end === null || interval < week.end);
     const count: Counter["count"] = (weeks, through) => this.#store.transaction(() => {
@@ -139,7 +139,7 @@ export class Counting {
     return { first, count };
   }
 
-  #countOne(interval: Seconds, before: readonly Counted[], { start, from, asOf, before: weeksBefore }: OpenWeek, weekOverrides: readonly StoredOverride[], { limit, pool, division, held, knownAt, corrections }: Facts): Counted {
+  #countOne(interval: Seconds, before: readonly Counted[], { start, from, asOf, before: weeksBefore }: OpenWeek, weekOverrides: readonly StoredOverride[], { limit, pool, division, held, knownAt, corrections, removals }: Facts): Counted {
     const { period, used, limits } = asOf(interval + INTERVAL);
     const { whoseOf, apart, purposeOf, ancestorsOf } = knownAt(interval + INTERVAL);
     const budgetOf: BudgetOf = (charge) => budgetFor(division, purposeOf(charge).owner);
@@ -155,7 +155,7 @@ export class Counting {
     const raw = period?.charges ?? [];
     const charges = withPaid(raw, paid);
     // 1. Overrides pay first, in the order of what-pays-for-a-charge.
-    const activeOverrides = weekOverrides.filter((one) => isOverrideActiveInInterval(one, interval));
+    const activeOverrides = weekOverrides.filter((one) => isOverrideActiveInInterval(one, interval, removals));
     const overrideUsedBefore = sumsOf(paid.filter(({ kind, allowance }) => kind === "override" && allowance !== null).map(({ allowance, percent }) => [allowance!, percent]));
     const overridePaid = overridesIn(charges.filter((charge) => charge.interval === interval), activeOverrides, overrideUsedBefore, whoseOf, ancestorsOf, budgetOf);
     const paidAfterOverrides = overridePaid.length === 0 ? paid : [...paid, ...overridePaid];
@@ -184,6 +184,7 @@ interface Facts {
   readonly held: readonly HeldFor[];
   readonly knownAt: KnownAt;
   readonly corrections: Corrections;
+  readonly removals: readonly WorkspaceRemoval[];
 }
 
 const sumsOf = (parts: Iterable<readonly [BudgetId, number]>): Percents => {

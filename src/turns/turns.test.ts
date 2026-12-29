@@ -1168,8 +1168,9 @@ suite("a turn", () => {
   test("tells the agent what active overrides allow and about how much is left on every hooked turn, and nothing once none is in force", async () => {
     const claude7d = { provider: "claude" as const, account: "claude-1", window: "7d", length: WEEK };
     const claudeOpus = { provider: "claude" as const, account: "claude-1", window: "7d-opus", length: WEEK };
+    let nextNumber = 0;
     const grant = (id: string, amount: ActiveOverride["amount"], left = amount === "no-limit" ? Infinity : amount, changeId = `press-${id}`, thread = "one"): ActiveOverride => ({
-      id, changeId, workspace: "box", thread, amount, at: 100,
+      number: ++nextNumber, id, changeId, workspace: "box", thread, amount, at: 100,
       pools: new Map([["claude/7d", { limit: claude7d, left, until: 100 + WEEK }]]),
     });
     isBlocked = false;
@@ -1190,8 +1191,8 @@ suite("a turn", () => {
 
     // Differing per-pool totals and remaining amounts name each pool separately.
     overrides = [
-      { id: "ov-a", changeId: "p-a", workspace: "box", thread: "one", amount: 2, at: 100, pools: new Map([["claude/7d", { limit: claude7d, left: 1.5, until: 100 + WEEK }]]) },
-      { id: "ov-b", changeId: "p-b", workspace: "box", thread: "one", amount: 3, at: 101, pools: new Map([["claude/7d", { limit: claude7d, left: 2.5, until: 100 + WEEK }], ["claude/7d-opus", { limit: claudeOpus, left: 2.5, until: 100 + WEEK }]]) },
+      { number: 1, id: "ov-a", changeId: "p-a", workspace: "box", thread: "one", amount: 2, at: 100, pools: new Map([["claude/7d", { limit: claude7d, left: 1.5, until: 100 + WEEK }]]) },
+      { number: 2, id: "ov-b", changeId: "p-b", workspace: "box", thread: "one", amount: 3, at: 101, pools: new Map([["claude/7d", { limit: claude7d, left: 2.5, until: 100 + WEEK }], ["claude/7d-opus", { limit: claudeOpus, left: 2.5, until: 100 + WEEK }]]) },
     ];
     has("one", run("4"), over("3"));
     assert.deepEqual(await ask(), { action: "begin", note: "A person lets this thread use 5% of Claude's week and 3% of Claude Opus's week in all, beyond its budget. About 4% of Claude's week and 2.5% of Claude Opus's week is left. Stop at a good point if it is not enough." });
@@ -1206,8 +1207,8 @@ suite("a turn", () => {
   });
 
   test("continues a held thread with an amount-free press-and-run message, gets new IDs on later holds or grants, and #isOwn matches by the same rule", async () => {
-    const grant = (id: string, amount: number, changeId: string, at: number): ActiveOverride => ({
-      id, changeId, workspace: "box", thread: "one", amount, at,
+    const grant = (id: string, amount: number, changeId: string, at: number, number = at): ActiveOverride => ({
+      number, id, changeId, workspace: "box", thread: "one", amount, at,
       pools: new Map([["claude/7d", { limit: { provider: "claude", account: "claude-1", window: "7d", length: WEEK }, left: amount, until: 100 + WEEK }]]),
     });
     has("one", run("1", { canResume: true }));
@@ -1235,7 +1236,7 @@ suite("a turn", () => {
 
     // If someone took press-9's message out of the queue and granted press-10 for the same held run, press-10 gets fresh IDs.
     has("one", null, over("1", { canResume: true, limit: LIMIT }));
-    store.keepWait({ workspace: "box", thread: "one", run: "1", began: Date.now(), state: "waiting", since: 100, reasons: BLOCKED.reasons, reopens: BLOCKED.reopens, model: "claude-opus-5-6" });
+    store.keepWait({ workspace: "box", thread: "one", run: "1", began: Date.now(), state: "waiting", since: 100, pool: "claude/7d", reasons: BLOCKED.reasons, reopens: BLOCKED.reopens, model: "claude-opus-5-6" });
     await turns.renew();
     await until(() => sent.length === 2);
     assert.equal(sent[1]!.command, "broam:override:press-10:1");
@@ -1270,7 +1271,7 @@ suite("a turn", () => {
     overrides = [];
     has("one", null, over("6", { canResume: true, limit: LIMIT }));
     turns.heard("box", [seen("one")]);
-    store.decide({ workspace: "box", thread: "one", run: "6", decision: "refused", at: 100, why: null, clearSince: null }, { workspace: "box", thread: "one", run: "6", began: Date.now(), state: "waiting", since: 100, reasons: BLOCKED.reasons, reopens: BLOCKED.reopens, model: "claude-opus-5-6" });
+    store.decide({ workspace: "box", thread: "one", run: "6", decision: "refused", at: 100, why: null, clearSince: null }, { workspace: "box", thread: "one", run: "6", began: Date.now(), state: "waiting", since: 100, pool: "claude/7d", reasons: BLOCKED.reasons, reopens: BLOCKED.reopens, model: "claude-opus-5-6" });
     isBlocked = false;
     overrides = [grant("override-9", 3, "press-9", 100)];
     turns.review();
@@ -1285,7 +1286,7 @@ suite("a turn", () => {
 
   test("every way out of #decide includes the override note when a turn is admitted, except a paused wake", async () => {
     const ov: ActiveOverride = {
-      id: "ov-all", changeId: "press-all", workspace: "box", thread: "one", amount: 3, at: 100,
+      number: 1, id: "ov-all", changeId: "press-all", workspace: "box", thread: "one", amount: 3, at: 100,
       pools: new Map([["claude/7d", { limit: { provider: "claude", account: "claude-1", window: "7d", length: WEEK }, left: 3, until: 100 + WEEK }]]),
     };
     const note = "A person lets this thread use 3% of Claude's week in all, beyond its budget. About 3% of that is left. Stop at a good point if it is not enough.";

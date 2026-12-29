@@ -183,7 +183,7 @@ export class GoingOn {
         claims.drop(after);
         continue;
       }
-      const latest = isOverride ? look.decision.overrides.reduce((best, one) => (one.at >= best.at ? one : best)) : null;
+      const latest = isOverride ? look.decision.overrides.reduce((best, one) => (one.number > best.number ? one : best)) : null;
       const ids = latest !== null ? idsOfOverride(latest.changeId, run) : idsAfter(run, kind);
       const text = isOverride ? OVERRIDE_CARRY_ON : kind === "resume" ? RESUME : CARRY_ON;
       if (isSame || isOverride) this.#parts.sends(after, clearSince, ids.message);

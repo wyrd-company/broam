@@ -1,4 +1,4 @@
-import { belongsToPeriod, overrideUsedOn, remainingOf, type PaidOf } from "../allowances/overrides.ts";
+import { belongsToPeriod, overrideUsedOn, remainingOf, removalOf, type PaidOf } from "../allowances/overrides.ts";
 import { budgetFor } from "../budgets/division.ts";
 import { NEARLY } from "../budgets/payments.ts";
 import { tenth } from "../budgets/tenths.ts";
@@ -12,7 +12,7 @@ import { nameOf, type Corrections } from "../pools/limits.ts";
 import type { Pool } from "../pools/pools.ts";
 import { DAY, INTERVAL, poolId, WEEK, type Limit, type Seconds } from "../pools/types.ts";
 import { DRIVERS } from "../sources/sessions.ts";
-import type { KnownThread, Store, StoredOverride } from "../store/store.ts";
+import type { KnownThread, Store, StoredOverride, WorkspaceRemoval } from "../store/store.ts";
 import type { Front } from "./people.ts";
 import { time, timeOrNull } from "./words.ts";
 
@@ -37,7 +37,7 @@ const cachedPaidOf = (paidOf: PaidOf): PaidOf => {
 };
 
 /** One override as the people interface shows it, with its present state and use on each pool. */
-export function overrideView(one: StoredOverride, standing: Standing, labels: Labels, threads: ReadonlyMap<string, KnownThread>, paidOf: PaidOf): Override {
+export function overrideView(one: StoredOverride, standing: Standing, labels: Labels, threads: ReadonlyMap<string, KnownThread>, paidOf: PaidOf, removals: readonly WorkspaceRemoval[] = []): Override {
   const presentPools = standing.measured.pools.filter((pool) => pool.state?.present != null);
   const entries = one.pools.map((pool) => {
     const measured = presentPools.find(
@@ -53,7 +53,7 @@ export function overrideView(one: StoredOverride, standing: Standing, labels: La
     const limit: Limit = measured?.limit ?? { provider: pool.provider, account: pool.account, window: pool.window, length: WEEK };
     return { pool: poolRefOf(limit), used, until, isPresent, hasLeft: isPresent && remainingOf(one.amount, used) > NEARLY };
   });
-  const state: Override["state"] = !entries.some(({ isPresent }) => isPresent)
+  const state: Override["state"] = removalOf(one, removals) !== null || !entries.some(({ isPresent }) => isPresent)
     ? "ended"
     : one.withdrawnAt !== null
       ? "withdrawn"
@@ -77,13 +77,13 @@ export function overrideView(one: StoredOverride, standing: Standing, labels: La
 }
 
 /** All overrides of the present periods, newest first, optionally filtered to one thread. */
-export function presentOverrides(overrides: readonly StoredOverride[], standing: Standing, labels: Labels, threads: readonly KnownThread[], paidOf: PaidOf, only?: { readonly workspace: string; readonly thread: string }): Override[] {
+export function presentOverrides(overrides: readonly StoredOverride[], standing: Standing, labels: Labels, threads: readonly KnownThread[], paidOf: PaidOf, removals: readonly WorkspaceRemoval[] = [], only?: { readonly workspace: string; readonly thread: string }): Override[] {
   const byKey = new Map(threads.map((one) => [`${one.workspace}\n${one.id}`, one]));
   const paid = cachedPaidOf(paidOf);
   return overrides
     .filter((one) => only === undefined || (one.workspace === only.workspace && one.thread === only.thread))
-    .toSorted((a, b) => b.at - a.at || b.number - a.number)
-    .map((one) => overrideView(one, standing, labels, byKey, paid))
+    .toSorted((a, b) => b.number - a.number)
+    .map((one) => overrideView(one, standing, labels, byKey, paid, removals))
     .filter(({ state }) => state !== "ended");
 }
 
@@ -252,7 +252,7 @@ export function threadView({ store, labels, standing, covers, corrections, front
     running,
     blocked: decision.reasons.length === 0 ? null : blockedView(standing, decision, weekly, measuredByPool, workspace, thread, now),
     used,
-    overrides: presentOverrides(store.overrides(), standing, labels, store.threads(), (limit) => store.paidBack(limit), { workspace, thread }),
+    overrides: presentOverrides(store.overrides(), standing, labels, store.threads(), (limit) => store.paidBack(limit), store.removals(), { workspace, thread }),
     moved: null,
     continued: null,
     release: null,

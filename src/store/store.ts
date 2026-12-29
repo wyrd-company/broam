@@ -81,12 +81,12 @@ CREATE TABLE IF NOT EXISTS paid (
 CREATE INDEX IF NOT EXISTS paid_of_pool ON paid (provider, account, window, interval);
 -- Each override that a person granted, with who, which thread, how much and when. "amount" is JSON: a number or "no-limit".
 CREATE TABLE IF NOT EXISTS override (
-  number INTEGER PRIMARY KEY AUTOINCREMENT,
+  number INTEGER PRIMARY KEY,
   id TEXT NOT NULL UNIQUE, change_id TEXT NOT NULL UNIQUE,
   workspace TEXT NOT NULL, thread TEXT NOT NULL, provider TEXT NOT NULL, model TEXT NOT NULL,
   amount TEXT NOT NULL, at INTEGER NOT NULL,
   issuer TEXT NOT NULL, subject TEXT NOT NULL, name TEXT,
-  withdrawn_at INTEGER
+  withdrawn_at INTEGER, withdrawn_number INTEGER
 ) STRICT;
 CREATE INDEX IF NOT EXISTS override_of_thread ON override (workspace, thread);
 -- Each weekly pool that an override counts on, with its period when granted and what it paid once that period is settled.
@@ -364,10 +364,11 @@ export interface StoredOverride {
   readonly at: Seconds;
   readonly by: Person;
   readonly withdrawnAt: Seconds | null;
+  readonly withdrawnNumber: number | null;
   readonly pools: readonly OverridePool[];
 }
 
-export interface NewOverride extends Omit<StoredOverride, "number" | "id" | "withdrawnAt" | "pools"> {
+export interface NewOverride extends Omit<StoredOverride, "number" | "id" | "withdrawnAt" | "withdrawnNumber" | "pools"> {
   readonly pools: readonly Omit<OverridePool, "settledUsed">[];
 }
 
@@ -724,9 +725,10 @@ export class Store {
   /** Keeps a new override with the weekly pools that it counts on, and gives it with its ID. */
   addOverride({ changeId, workspace, thread, provider, model, amount, at, by, pools }: NewOverride): StoredOverride {
     return this.transaction(() => {
-      const next = ((this.#get("SELECT coalesce(max(number), 0) AS last FROM override")!["last"] as number) + 1);
-      const id = `override-${next}`;
-      this.#run("INSERT INTO override (number, id, change_id, workspace, thread, provider, model, amount, at, issuer, subject, name, withdrawn_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)", next, id, changeId, workspace, thread, provider, model, JSON.stringify(amount), at, by.issuer, by.subject, by.name);
+      const order = this.#nextNumber();
+      const seq = (this.#get("SELECT count(*) AS count FROM override")!["count"] as number) + 1;
+      const id = `override-${seq}`;
+      this.#run("INSERT INTO override (number, id, change_id, workspace, thread, provider, model, amount, at, issuer, subject, name, withdrawn_at, withdrawn_number) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL)", order, id, changeId, workspace, thread, provider, model, JSON.stringify(amount), at, by.issuer, by.subject, by.name);
       for (const pool of pools) this.#run("INSERT INTO override_pool VALUES (?, ?, ?, ?, ?, ?, NULL)", id, pool.provider, pool.account, pool.window, pool.periodStart, pool.until);
       return this.override(id)!;
     });
@@ -750,7 +752,10 @@ export class Store {
 
   /** Marks an override as withdrawn, if it was not yet. */
   withdrawOverride(id: OverrideId, at: Seconds): boolean {
-    return this.#run("UPDATE override SET withdrawn_at = ? WHERE id = ? AND withdrawn_at IS NULL", at, id) === 1;
+    return this.transaction(() => {
+      const order = this.#nextNumber();
+      return this.#run("UPDATE override SET withdrawn_at = ?, withdrawn_number = ? WHERE id = ? AND withdrawn_at IS NULL", at, order, id) === 1;
+    });
   }
 
   /** Forgets what was written down from an interval on, so that it is counted again. */
@@ -1305,7 +1310,7 @@ const knownThreadOf = ({ provider_instance: instance, model, ...row }: Row): Kno
   ...(typeof instance === "string" && typeof model === "string" ? { model: { instance, model } } : {}),
 });
 
-const overrideOf = ({ number, id, change_id: changeId, workspace, thread, provider, model, amount, at, issuer, subject, name, withdrawn_at: withdrawnAt }: Row, pools: readonly OverridePool[]): StoredOverride => ({
+const overrideOf = ({ number, id, change_id: changeId, workspace, thread, provider, model, amount, at, issuer, subject, name, withdrawn_at: withdrawnAt, withdrawn_number: withdrawnNumber }: Row, pools: readonly OverridePool[]): StoredOverride => ({
   number: number as number,
   id: id as OverrideId,
   changeId: changeId as string,
@@ -1317,5 +1322,6 @@ const overrideOf = ({ number, id, change_id: changeId, workspace, thread, provid
   at: at as Seconds,
   by: { issuer: issuer as string, subject: subject as string, name: name as string | null },
   withdrawnAt: withdrawnAt as Seconds | null,
+  withdrawnNumber: withdrawnNumber as number | null,
   pools,
 });

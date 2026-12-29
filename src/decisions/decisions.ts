@@ -73,7 +73,7 @@ export function overridesFor(standing: Pick<Stands, "overrides">, weekly: readon
   const weeklyIds = new Set(weekly.map(({ id }) => id));
   return standing.overrides
     .filter((one) => one.workspace === thread.workspace && chain.includes(one.thread) && [...one.pools].some(([id, { left }]) => weeklyIds.has(id) && left > NEARLY))
-    .sort((one, other) => chain.indexOf(one.thread) - chain.indexOf(other.thread) || one.at - other.at);
+    .sort((one, other) => chain.indexOf(one.thread) - chain.indexOf(other.thread) || one.number - other.number);
 }
 
 /** Which weekly pool IDs have an active override with room left. */

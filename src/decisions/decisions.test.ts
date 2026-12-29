@@ -126,7 +126,7 @@ suite("what blocks a start or a turn", () => {
   test("an override passes short-pool, reserve, budget and type-cap, never provider-limit, takes no loan, covers descendants and ends at reset", () => {
     const grant = (thread: string, windows: readonly string[] = ["7d"], rest: Partial<StoredOverride> = {}): StoredOverride => ({
       number: 1, id: "override-1", changeId: "press-1", workspace: "box", thread, provider: "claude", model: "claude-opus-5-6",
-      amount: 3, at: MONDAY - HOUR, by: { issuer: "https://id.example.com", subject: "1", name: "Ana Lee" }, withdrawnAt: null,
+      amount: 3, at: MONDAY - HOUR, by: { issuer: "https://id.example.com", subject: "1", name: "Ana Lee" }, withdrawnAt: null, withdrawnNumber: null,
       pools: windows.map((window) => ({ provider: "claude", account: "claude-1", window, periodStart: MONDAY - 4 * DAY, until: MONDAY + 3 * DAY, settledUsed: null })),
       ...rest,
     });

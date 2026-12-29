@@ -4,7 +4,7 @@ import { ordinaryOf, type BudgetOf } from "../pools/forecast.ts";
 import type { Charge } from "../pools/measure.ts";
 import type { Pool, WhoseOf } from "../pools/pools.ts";
 import { INTERVAL, poolId, type Limit, type Seconds } from "../pools/types.ts";
-import type { OverridePool, PaidBack, StoredOverride } from "../store/store.ts";
+import type { OverridePool, PaidBack, StoredOverride, WorkspaceRemoval } from "../store/store.ts";
 
 /** Reads all recorded allowance payments of a pool whose period has not settled yet. */
 export type PaidOf = (pool: Pick<Limit, "provider" | "account" | "window">) => readonly Pick<PaidBack, "kind" | "allowance" | "percent">[];
@@ -18,6 +18,7 @@ export interface ActiveOverridePool {
 
 /** An open override as decisions and turns need it, on each weekly pool that it still covers. */
 export interface ActiveOverride {
+  readonly number: number;
   readonly id: OverrideId;
   readonly changeId: string;
   readonly workspace: string;
@@ -45,12 +46,33 @@ export function belongsToPeriod(override: Pick<StoredOverride, "at" | "pools">, 
 }
 
 /**
- * Whether an override pays for charges in an interval: it was granted before the interval ended, and not withdrawn
- * before it began (nor at the moment it was granted). Because an interval is counted only once it has ended, this
- * depends only on what was recorded until then, never on when the interval is counted.
+ * The earliest removal of the override's workspace that happened after the override was granted (by action order number)
+ * and still stands (`undoneNumber === null` for live state, or active at interval end `asOf` for interval counting).
  */
-export function isOverrideActiveInInterval(override: Pick<StoredOverride, "at" | "withdrawnAt">, interval: Seconds): boolean {
-  return override.at < interval + INTERVAL && (override.withdrawnAt === null || (interval < override.withdrawnAt && override.withdrawnAt > override.at));
+export function removalOf(override: Pick<StoredOverride, "workspace" | "number">, removals: readonly WorkspaceRemoval[], asOf?: Seconds): WorkspaceRemoval | null {
+  for (const rem of removals) {
+    if (rem.workspace !== override.workspace || rem.number <= override.number) continue;
+    if (asOf === undefined ? rem.undoneNumber === null : rem.at < asOf && (rem.undoneAt === null || rem.undoneAt >= asOf)) return rem;
+  }
+  return null;
+}
+
+/**
+ * Whether an override pays for charges in an interval: it was granted before the interval ended, and neither withdrawn
+ * nor ended by a workspace removal before it began (nor in the same second it was granted). Because an interval is
+ * counted only once it has ended, this depends only on what was recorded until then, never on when the interval is counted.
+ */
+export function isOverrideActiveInInterval(
+  override: Pick<StoredOverride, "workspace" | "number" | "at" | "withdrawnAt">,
+  interval: Seconds,
+  removals: readonly WorkspaceRemoval[] = [],
+): boolean {
+  const to = interval + INTERVAL;
+  if (override.at >= to) return false;
+  if (override.withdrawnAt !== null && !(interval < override.withdrawnAt && override.withdrawnAt > override.at)) return false;
+  const removed = removalOf(override, removals, to);
+  if (removed !== null && !(interval < removed.at && removed.at > override.at)) return false;
+  return true;
 }
 
 /**
@@ -112,11 +134,11 @@ export function overridesIn(
 }
 
 /** The open overrides on the present periods of all weekly pools, for decisions and turns. */
-export function activeOverridesOf(overrides: readonly StoredOverride[], pools: readonly Pool[], paidOf: PaidOf): ActiveOverride[] {
+export function activeOverridesOf(overrides: readonly StoredOverride[], pools: readonly Pool[], paidOf: PaidOf, removals: readonly WorkspaceRemoval[] = []): ActiveOverride[] {
   const openPools = pools.filter((pool) => pool.state?.present != null);
   const active: ActiveOverride[] = [];
   for (const one of overrides) {
-    if (one.withdrawnAt !== null) continue;
+    if (one.withdrawnAt !== null || removalOf(one, removals) !== null) continue;
     const covered = new Map<PoolId, ActiveOverridePool>();
     for (const pool of openPools) {
       const present = pool.state!.present!;
@@ -125,7 +147,7 @@ export function activeOverridesOf(overrides: readonly StoredOverride[], pools: r
       const left = remainingOf(one.amount, overrideUsedOn(one, ovPool, paidOf));
       if (left > NEARLY) covered.set(poolId(pool.limit), { limit: pool.limit, left, until: present.resetsAt });
     }
-    if (covered.size > 0) active.push({ id: one.id, changeId: one.changeId, workspace: one.workspace, thread: one.thread, amount: one.amount, at: one.at, pools: covered });
+    if (covered.size > 0) active.push({ number: one.number, id: one.id, changeId: one.changeId, workspace: one.workspace, thread: one.thread, amount: one.amount, at: one.at, pools: covered });
   }
   return active;
 }

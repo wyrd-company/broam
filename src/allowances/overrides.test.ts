@@ -21,6 +21,7 @@ const override = (number: number, rest: Partial<StoredOverride> = {}): StoredOve
   at: MONDAY + 60,
   by: PERSON,
   withdrawnAt: null,
+  withdrawnNumber: null,
   pools: [{ provider: "claude", account: "claude-1", window: "7d", periodStart: MONDAY, until: MONDAY + WEEK, settledUsed: null }],
   ...rest,
 });
