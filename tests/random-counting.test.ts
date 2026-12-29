@@ -2,12 +2,14 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import { withNewBudget, type There } from "../src/budgets/budgets.ts";
-import { UNASSIGNED } from "../src/budgets/division.ts";
+import { budgetFor, inOrder, sliceOn, UNASSIGNED } from "../src/budgets/division.ts";
 import { NEARLY } from "../src/budgets/payments.ts";
 import type { Going } from "../src/decisions/standing.ts";
+import { measure } from "../src/pools/measure.ts";
+import type { Pool } from "../src/pools/pools.ts";
 import type { AccountReadings } from "../src/sources/xolotl.ts";
-import { DAY, HOUR, INTERVAL, intervalAt, MINUTE, WEEK, type Interval, type Limit, type Reading, type Seconds, type Usage } from "../src/pools/types.ts";
-import { Store, type Person } from "../src/store/store.ts";
+import { DAY, HOUR, INTERVAL, intervalAt, MINUTE, poolId, WEEK, type Interval, type Limit, type Reading, type Seconds, type Usage } from "../src/pools/types.ts";
+import { Store, type PaidBack, type Person } from "../src/store/store.ts";
 import { workedOut } from "./running.ts";
 import { MONDAY, used } from "./told.ts";
 import { wired, type Wired } from "./wired.ts";
@@ -90,6 +92,10 @@ interface Reached {
   overrideWithdrawnLate: number;
   /** Finite overrides that ran out inside a late-counted stretch. */
   overrideRanOutLate: number;
+  /** Intervals where stacked overrides (two or more) paid for charges on the same thread. */
+  overrideStacked: number;
+  /** Charges paid together by both an override and a returning lender's allowance. */
+  overrideAndReturning: number;
 }
 
 async function play(seed: number): Promise<Reached> {
@@ -120,7 +126,13 @@ async function play(seed: number): Promise<Reached> {
   // Who works, for whom, and when anybody knows it.
   const doings: Doing[] = [];
   const conversations: Conversation[] = [];
-  const thread = (id: string, at: Seconds, parent: string | null = null): void => void doings.push({ at, what: ({ store, labels }) => { store.saveThreads([{ workspace: "box", id, project: "p", title: id, parent, group: null, latestRun: "run", latestRunAt: at }]); labels.follow(); } });
+  /** Independent record of thread parents and session ownership for the oracle, keyed by when Broam learns each fact. */
+  const parentEvents: { readonly at: Seconds; readonly id: string; readonly parent: string | null }[] = [];
+  const sessionEvents: { readonly at: Seconds; readonly session: string; readonly thread: string }[] = [];
+  const thread = (id: string, at: Seconds, parent: string | null = null): void => {
+    parentEvents.push({ at, id, parent });
+    doings.push({ at, what: ({ store, labels }) => { store.saveThreads([{ workspace: "box", id, project: "p", title: id, parent, group: null, latestRun: "run", latestRunAt: at }]); labels.follow(); } });
+  };
   const says = (id: string, at: Seconds, owner: string | null, type: string | null): void => void doings.push({ at, what: ({ labels }) => labels.say("box", id, { ...(owner === null ? {} : { owner }), "work-type": type }, PERSON) });
   const converses = (id: string, conversation: Omit<Conversation, "session">, owner: string, type: string | null, knownLate: boolean): void => {
     const { from } = conversation;
@@ -131,9 +143,11 @@ async function play(seed: number): Promise<Reached> {
     if (oneIn(8)) {
       // A child of the thread is taken for the one whose conversation it is.
       thread(`${id}-child`, seen + 1, id);
+      sessionEvents.push({ at: seen + 2, session: id, thread: `${id}-child` });
       doings.push({ at: seen + 2, what: ({ store }) => store.saveSessions("box", `${id}-child`, "run", [id], seen + 2) });
     }
     const later = seen + 3 + (oneIn(3) ? time(0, 6 * HOUR) : 0);
+    sessionEvents.push({ at: later, session: id, thread: id });
     doings.push({ at: later, what: ({ store }) => store.saveSessions("box", id, "run", [id], later) });
     if (!oneIn(6)) says(id, oneIn(3) ? seen + time(0, DAY) : seen + 4, owner === UNASSIGNED ? null : owner, type);
     if (oneIn(5)) says(id, seen + time(0, 2 * DAY), oneOf(Object.keys(SHARES)), oneOf(TYPES));
@@ -164,34 +178,61 @@ async function play(seed: number): Promise<Reached> {
     const from = time(MONDAY, END);
     converses(`google-${one}`, { model: oneOf([GEM, GEM, "claude-opus-5-6-thinking"]), client: oneIn(5) ? "agents/den" : client(), from, to: from + time(INTERVAL, 12 * HOUR), pace: within(0.02, 0.2) }, oneOf(OWNERS), oneOf(TYPES), oneIn(3));
   }
-  // Grant random overrides (including day 1, multi-pool, stacked, small finite ones that run out, no-limit, on parent threads), resend presses, and withdraw some.
+  // Grant random overrides (including day 1, multi-pool, stacked on the same thread, small finite ones that run out, returning lenders, no-limit, on parent threads), resend presses, and withdraw some.
   let pressCount = 0;
-  const scheduledOverrides: { id: string; readonly amount: number | "no-limit"; readonly grantAt: Seconds; readonly withdrawAt: Seconds | null; readonly repeatAt: Seconds | null }[] = [];
+  interface ScheduledOverride {
+    id: string;
+    readonly index: number;
+    readonly thread: string;
+    readonly amount: number | "no-limit";
+    readonly grantAt: Seconds;
+    readonly withdrawAt: Seconds | null;
+    readonly repeatAt: Seconds | null;
+    readonly pools: readonly { readonly provider: "claude"; readonly account: string; readonly window: string; readonly periodStart: Seconds; readonly until: Seconds }[];
+  }
+  const scheduledOverrides: ScheduledOverride[] = [];
+  const scheduleGrant = (threadId: string, grantAt: Seconds, to: Seconds, amount: number | "no-limit", pools: ScheduledOverride["pools"], canWithdraw = true): void => {
+    const changeId = `ov-press-${++pressCount}`;
+    const withdrawAt = canWithdraw && oneIn(2) && grantAt + 3 * INTERVAL < to ? time(grantAt + INTERVAL, Math.min(to - INTERVAL, grantAt + 12 * HOUR)) : null;
+    const repeatAt = oneIn(2) && grantAt + 2 * INTERVAL < to ? time(grantAt + INTERVAL, Math.min(to - INTERVAL, grantAt + 12 * HOUR)) : null;
+    const record: ScheduledOverride = { id: "", index: pressCount, thread: threadId, amount, grantAt, withdrawAt, repeatAt, pools };
+    scheduledOverrides.push(record);
+    const sendPress = ({ changes, store }: Wired): void => {
+      const answer = changes.make(changeId, "override.grant", PERSON, () => ({
+        answer: { id: store.addOverride({ changeId, workspace: "box", thread: threadId, provider: "claude", model: OPUS, amount, at: grantAt, by: PERSON, pools }).id },
+      }));
+      record.id = answer["id"] as string;
+    };
+    doings.push({ at: grantAt, what: sendPress });
+    if (repeatAt !== null) doings.push({ at: repeatAt, what: sendPress });
+    if (withdrawAt !== null) doings.push({ at: withdrawAt, what: ({ store }) => void store.withdrawOverride(record.id, withdrawAt) });
+  };
   for (const [index, week] of weeks.entries()) {
     const [from, to] = [Math.max(MONDAY, week.first), weeks[index + 1]?.start ?? END];
     if (to - from < 2 * HOUR) continue;
     for (const owner of OWNERS) {
-      if (!oneIn(2)) continue;
+      // Grant a small override late in the week on returning-lender threads (when the pool is down to its reserve) so one charge is paid by both an override and a returning lender's allowance.
+      const backConv = conversations.find((one) => one.session === `${owner}-${index}-back`);
+      if (backConv !== undefined && backConv.from + 2 * INTERVAL < to) {
+        const lateFrom = Math.max(backConv.from, Math.floor(from + 0.85 * (to - from)));
+        if (lateFrom + INTERVAL < to) {
+          const backAt = time(lateFrom, to - INTERVAL);
+          scheduleGrant(`${owner}-${index}-back`, backAt, to, 0.1, [{ provider: "claude", account: "claude-1", window: "7d", periodStart: week.start, until: week.resetsAt }], false);
+        }
+      }
+      if (!oneIn(3)) continue;
       const grantAt = time(from + INTERVAL, to - INTERVAL);
       const threadId = `${owner}-${index}`;
-      const amount = oneIn(5) ? ("no-limit" as const) : oneOf([0.5, 1, 2, 3, 5]);
-      const changeId = `ov-press-${++pressCount}`;
+      const amount = oneIn(6) ? ("no-limit" as const) : oneOf([0.2, 0.5, 1, 2]);
       const pools = oneIn(3)
         ? [{ provider: "claude" as const, account: "claude-1", window: "7d", periodStart: week.start, until: week.resetsAt }, { provider: "claude" as const, account: "claude-1", window: "7d-fable", periodStart: week.start, until: week.resetsAt }]
         : [{ provider: "claude" as const, account: "claude-1", window: "7d", periodStart: week.start, until: week.resetsAt }];
-      const withdrawAt = oneIn(2) && grantAt + 3 * INTERVAL < to ? time(grantAt + INTERVAL, Math.min(to - INTERVAL, grantAt + 12 * HOUR)) : null;
-      const repeatAt = oneIn(2) && grantAt + 2 * INTERVAL < to ? time(grantAt + INTERVAL, Math.min(to - INTERVAL, grantAt + 12 * HOUR)) : null;
-      const record = { id: "", amount, grantAt, withdrawAt, repeatAt };
-      scheduledOverrides.push(record);
-      const sendPress = ({ changes, store }: Wired): void => {
-        const answer = changes.make(changeId, "override.grant", PERSON, () => ({
-          answer: { id: store.addOverride({ changeId, workspace: "box", thread: threadId, provider: "claude", model: OPUS, amount, at: grantAt, by: PERSON, pools }).id },
-        }));
-        record.id = answer["id"] as string;
-      };
-      doings.push({ at: grantAt, what: sendPress });
-      if (repeatAt !== null) doings.push({ at: repeatAt, what: sendPress });
-      if (withdrawAt !== null) doings.push({ at: withdrawAt, what: ({ store }) => void store.withdrawOverride(record.id, withdrawAt) });
+      scheduleGrant(threadId, grantAt, to, amount, pools);
+      // Stack a second finite override on the same thread so payment order (older before newer) is exercised and checked by the oracle.
+      if (amount !== "no-limit" && oneIn(2) && grantAt + 4 * INTERVAL < to) {
+        const secondAt = time(grantAt + 1, Math.min(to - INTERVAL, grantAt + 3 * INTERVAL));
+        scheduleGrant(threadId, secondAt, to, oneOf([0.2, 0.5, 1]), pools, false);
+      }
     }
   }
   const isGoogle = ({ session }: Conversation): boolean => session.startsWith("google");
@@ -265,10 +306,161 @@ async function play(seed: number): Promise<Reached> {
   };
   const LIMITS = [CLAUDE, FABLE, SHORT, GEMINI, OTHERS];
   const rows = (store: Store): unknown[] => [...LIMITS.map((limit) => [store.counted(limit).map(({ lent, ...one }) => ({ ...one, lent: [...lent] })), store.paidBack(limit), store.periodsOf(limit), store.settledUntil(limit)]), store.overrides()];
-  const reached: Reached = { overReset: 0, appeared: 0, movedBegin: 0, silentDay: 0, paid: 0, overridePaid: 0, overrideGrantedLate: 0, overridePressRepeatedLate: 0, overrideWithdrawnLate: 0, overrideRanOutLate: 0 };
+  const reached: Reached = { overReset: 0, appeared: 0, movedBegin: 0, silentDay: 0, paid: 0, overridePaid: 0, overrideGrantedLate: 0, overridePressRepeatedLate: 0, overrideWithdrawnLate: 0, overrideRanOutLate: 0, overrideStacked: 0, overrideAndReturning: 0 };
   const overrideEverPaid = new Set<string>();
   const overrideRanOutAt = new Map<string, Seconds>();
   const amountById = (): Map<string, number> => new Map(scheduledOverrides.filter(({ id, amount }) => id !== "" && amount !== "no-limit").map(({ id, amount }) => [id, amount as number]));
+
+  /**
+   * Plain independent expectation of override payments and combined-payment loan totals for a counted interval, worked
+   * out directly from the presses, raw charges, lineage events, and design rules — never reusing `overridesIn` or `withPaid`.
+   */
+  const oracleChecked = new Map<string, Set<string>>();
+  const oracleCheck = (limit: Limit, pool: Pool | undefined, to: Seconds): void => {
+    if (limit === SHORT || pool?.state?.present == null) return;
+    const present = pool.state.present;
+    const counted = often.counted(limit).filter((one) => one.start === present.start && one.from === present.from);
+    const latest = counted.at(-1);
+    if (latest === undefined || latest.interval !== to - INTERVAL) return;
+    const limitKey = poolId(limit);
+    const seenKeys = oracleChecked.getOrInsertComputed(limitKey, () => new Set());
+    const periodIntervalKey = `${present.start}:${present.from}:${latest.interval}`;
+    if (seenKeys.has(periodIntervalKey)) return;
+    seenKeys.add(periodIntervalKey);
+
+    const iv = latest.interval;
+    const endOfIv = iv + INTERVAL;
+    const openIntervals = new Set(counted.map(({ interval }) => interval));
+    const allPaid = often.paidBack(limit).filter(({ interval }) => openIntervals.has(interval));
+    const priorPaid = allPaid.filter(({ interval }) => interval < iv);
+    const ivPaid = allPaid.filter(({ interval }) => interval === iv);
+
+    // Use `pool.charges` directly in the common case, falling back to `measure` at `endOfIv` only if a reading/key/limit became known between `endOfIv` and `to + 20`.
+    const periodChargesAtEnd = (): { readonly charges: typeof pool.charges; readonly end: Seconds | null; readonly resetsAt: Seconds } | null => {
+      const settled = often.settledUntil(limit);
+      const knownLimits = often.limits().filter((one) => poolId(one) === limitKey || (often.knownSince(one).known ?? Infinity) < endOfIv);
+      const workspaceOf = often.workspacesBy()(endOfIv);
+      const rawUsage = often.usageOf(limit, settled.beginning?.at ?? 0, endOfIv).filter(({ named }) => named === undefined || named >= endOfIv);
+      const measuredAtEnd = measure(
+        { ...limit, length: limit.length! },
+        knownLimits,
+        [],
+        {
+          ...settled,
+          readings: often.knownReadings(limit, settled.beginning?.at ?? 0).filter(({ known }) => known < endOfIv),
+          usage: workspaceOf === null ? rawUsage : rawUsage.map((one) => ({ ...one, workspace: workspaceOf(one) })),
+          through: endOfIv,
+        },
+        endOfIv,
+      );
+      const found = measuredAtEnd.ended.find(({ period }) => period.start === present.start && period.from === present.from)?.period ?? measuredAtEnd.state.present;
+      return found === null || found.start !== present.start || found.from !== present.from ? null : found;
+    };
+    const hasEventAfterEnd = often.knownReadings(limit, endOfIv - INTERVAL).some(({ known }) => known >= endOfIv) || (joins >= endOfIv && joins <= to + 20);
+    const periodAtEnd = hasEventAfterEnd ? periodChargesAtEnd() : { charges: pool.charges, end: present.end, resetsAt: present.resetsAt };
+    if (periodAtEnd === null) return;
+
+    // 1. Independent thread & lineage lookup as known strictly before this interval ended.
+    const threadAt = (session: string | null): string | null => {
+      if (session === null) return null;
+      let owner: string | null = null;
+      for (const ev of sessionEvents) if (ev.session === session && ev.at < endOfIv) owner = ev.thread;
+      return owner;
+    };
+    const parentAt = (id: string): string | null => {
+      let parent: string | null = null;
+      for (const ev of parentEvents) if (ev.id === id && ev.at < endOfIv) parent = ev.parent;
+      return parent;
+    };
+    const lineageAt = (threadId: string): string[] => {
+      const chain = [threadId];
+      for (let p = parentAt(threadId); p !== null && !chain.includes(p); p = parentAt(p)) chain.push(p);
+      return chain;
+    };
+    const whoAt = (c: { readonly workspace: string | null; readonly session: string | null }): { readonly workspace: string | null; readonly thread: string | null } => {
+      const th = c.workspace === null || c.workspace === "box" ? threadAt(c.session) : null;
+      return th !== null ? { workspace: "box", thread: th } : { workspace: c.workspace, thread: null };
+    };
+
+    // 2. Independent override payment order & end rules (own before parent, older before newer, active in [grantAt, withdrawAt), capped at remaining amount).
+    const usedBefore = new Map<string, number>();
+    for (const row of priorPaid) if (row.kind === "override" && row.allowance !== null) usedBefore.set(row.allowance, (usedBefore.get(row.allowance) ?? 0) + row.percent);
+    const active = scheduledOverrides
+      .filter((o) =>
+        o.id !== "" &&
+        o.pools.some((p) => p.provider === limit.provider && p.account === limit.account && p.window === limit.window) &&
+        o.grantAt >= pool.prevEnd &&
+        o.grantAt < (periodAtEnd.end ?? periodAtEnd.resetsAt) &&
+        o.grantAt < endOfIv &&
+        (o.withdrawAt === null || (iv < o.withdrawAt && o.withdrawAt > o.grantAt)),
+      )
+      .sort((a, b) => a.index - b.index);
+    const left = new Map(active.map((o) => [o.id, o.amount === "no-limit" ? Infinity : Math.max(0, o.amount - (usedBefore.get(o.id) ?? 0))]));
+
+    const expectedOv: { readonly client: string | null; readonly session: string | null; readonly model: string | null; readonly allowance: string; readonly percent: number }[] = [];
+    const ivRawCharges = periodAtEnd.charges.filter((c) => c.interval === iv);
+    const chargeKey = ({ interval, client, session, model }: Pick<PaidBack, "interval" | "client" | "session" | "model">): string => JSON.stringify([interval, client, session, model]);
+    const ivGrantsByThread = new Map<string, Set<string>>();
+    for (const c of ivRawCharges) {
+      const { workspace: ws, thread: th } = whoAt(c);
+      if (ws !== "box" || th === null) continue;
+      let rem = c.percent;
+      if (rem <= NEARLY) continue;
+      for (const covered of lineageAt(th)) {
+        for (const o of active) {
+          if (o.thread !== covered) continue;
+          const avail = left.get(o.id) ?? 0;
+          if (avail <= NEARLY || rem <= NEARLY) continue;
+          const part = Math.min(rem, avail);
+          expectedOv.push({ client: c.client, session: c.session, model: c.model, allowance: o.id, percent: part });
+          left.set(o.id, avail - part);
+          rem -= part;
+          ivGrantsByThread.getOrInsertComputed(th, () => new Set()).add(o.id);
+        }
+      }
+    }
+    const actualOv = ivPaid.filter((row) => row.kind === "override");
+    assert.equal(actualOv.length, expectedOv.length, `oracle override payment count mismatch on ${limitKey} at ${iv} (seed ${seed})`);
+    for (let i = 0; i < expectedOv.length; i++) {
+      const [got, want] = [actualOv[i]!, expectedOv[i]!];
+      assert.deepEqual([got.client, got.session, got.model, got.allowance], [want.client, want.session, want.model, want.allowance], `oracle override payment order/target mismatch on ${limitKey} at ${iv} (seed ${seed})`);
+      assert.ok(Math.abs(got.percent - want.percent) < 1e-6, `oracle override payment amount mismatch on ${limitKey} at ${iv} (seed ${seed}): got ${got.percent}, want ${want.percent}`);
+    }
+    for (const ids of ivGrantsByThread.values()) if (ids.size >= 2) reached.overrideStacked++;
+
+    // 3. Independent sum-of-payments check: ordinary use subtracts ALL allowance payments on each charge, and stored loans match.
+    const paidSumByCharge = new Map<string, number>();
+    const kindsByCharge = new Map<string, Set<string>>();
+    for (const row of allPaid) {
+      const k = chargeKey(row);
+      paidSumByCharge.set(k, (paidSumByCharge.get(k) ?? 0) + row.percent);
+      kindsByCharge.getOrInsertComputed(k, () => new Set()).add(row.kind);
+    }
+    for (const c of ivRawCharges) {
+      const kinds = kindsByCharge.get(chargeKey(c));
+      if (kinds?.has("override") && kinds.has("returning")) reached.overrideAndReturning++;
+    }
+    const division = steady.budgets.now().division;
+    const historyAtEnd = steady.labels.history(endOfIv);
+    const ordinaryByBudget = new Map<string, number>();
+    for (const c of periodAtEnd.charges) {
+      const paidTotal = Math.min(c.percent, paidSumByCharge.get(chargeKey(c)) ?? 0);
+      const owner = historyAtEnd.at(whoAt(c), c.interval).owner;
+      const budget = budgetFor(division, owner);
+      ordinaryByBudget.set(budget, (ordinaryByBudget.get(budget) ?? 0) + Math.max(0, c.percent - paidTotal));
+    }
+    for (const c of pool.charges) {
+      const paidTotal = Math.min(c.percent, paidSumByCharge.get(chargeKey(c)) ?? 0);
+      assert.ok(Math.abs((c.paid ?? 0) - paidTotal) < 1e-6, `oracle charge.paid sum mismatch on ${limitKey} at ${c.interval} (seed ${seed}): got ${c.paid ?? 0}, want ${paidTotal}`);
+    }
+    let expectedLoans = 0;
+    for (const budget of inOrder(division)) {
+      const share = sliceOn(division, budget, limitKey);
+      const ord = ordinaryByBudget.get(budget) ?? 0;
+      if (ord > share + NEARLY) expectedLoans += ord - share;
+    }
+    assert.ok(Math.abs(latest.loans - expectedLoans) < 1e-5, `oracle stored loans mismatch on ${limitKey} at ${iv} (seed ${seed}): got ${latest.loans}, want ${expectedLoans}`);
+  };
   for (const broam of [steady, rare, again]) await pass(broam);
   const begins = new Map(LIMITS.map((limit) => [limit, new Set<Seconds>()]));
   doings.sort((one, other) => one.at - other.at);
@@ -287,9 +479,11 @@ async function play(seed: number): Promise<Reached> {
     }
     until(to + 20);
     await pass(steady);
-    // Track which overrides paid and the interval in which any finite override ran out, before settlement clears open-week rows.
+    // Run the independent oracle on every newly counted interval and track override coverage before settlement clears open-week rows.
+    const poolsById = new Map(steady.pools.latest.pools.map((p) => [p.id, p]));
     const finite = amountById();
     for (const limit of LIMITS) {
+      oracleCheck(limit, poolsById.get(poolId(limit)), to);
       const sums = new Map<string, number>();
       for (const row of often.paidBack(limit)) {
         if (row.kind !== "override" || row.allowance === null) continue;
@@ -353,5 +547,5 @@ for (const seed of (SEEDS ?? "403,411").split(",").map(Number)) {
 }
 
 test("these weeks have everything that can come between two passes", { skip: SEEDS !== undefined }, () => {
-  for (const state of ["overReset", "appeared", "movedBegin", "silentDay", "paid", "overridePaid", "overrideGrantedLate", "overridePressRepeatedLate", "overrideWithdrawnLate", "overrideRanOutLate"] as const) assert.ok(all.reduce((sum, one) => sum + one[state], 0) >= 1, state);
+  for (const state of ["overReset", "appeared", "movedBegin", "silentDay", "paid", "overridePaid", "overrideGrantedLate", "overridePressRepeatedLate", "overrideWithdrawnLate", "overrideRanOutLate", "overrideStacked", "overrideAndReturning"] as const) assert.ok(all.reduce((sum, one) => sum + one[state], 0) >= 1, state);
 });
