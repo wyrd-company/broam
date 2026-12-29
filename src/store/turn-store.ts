@@ -20,10 +20,10 @@ CREATE TABLE IF NOT EXISTS turn (
   workspace TEXT NOT NULL, run TEXT NOT NULL, thread TEXT NOT NULL, decision TEXT NOT NULL, at INTEGER NOT NULL, why TEXT, clearSince INTEGER,
   PRIMARY KEY (workspace, run)
 ) STRICT, WITHOUT ROWID;
--- What is remembered of a thread of which something waits: "waiting", "sent", "left" or "passed", after a run that began at a time in milliseconds. "reasons" and "reopens" are JSON, as an answer gives them. "is_person" is 1 once Broam confirmed the held run was begun by a person rather than automation.
+-- What is remembered of a thread of which something waits: "waiting", "sent", "left" or "passed", after a run that began at a time in milliseconds. "reasons" and "reopens" are JSON, as an answer gives them. "is_person" is 1 once Broam confirmed the held run was begun by a person rather than automation. "ended_move" is the highest move number already ended locally for this wait.
 CREATE TABLE IF NOT EXISTS wait (
   workspace TEXT NOT NULL, thread TEXT NOT NULL, run TEXT NOT NULL, began INTEGER NOT NULL, state TEXT NOT NULL,
-  since INTEGER NOT NULL, pool TEXT NOT NULL, reasons TEXT NOT NULL, reopens TEXT, model TEXT, is_person INTEGER NOT NULL DEFAULT 0,
+  since INTEGER NOT NULL, pool TEXT NOT NULL, reasons TEXT NOT NULL, reopens TEXT, model TEXT, is_person INTEGER NOT NULL DEFAULT 0, ended_move INTEGER,
   PRIMARY KEY (workspace, thread)
 ) STRICT, WITHOUT ROWID;
 -- The conversations that Broam has or had on hold in the gateway. "state" is "asked", "up", "ending" while the gateway can still have it, or "gone" at a time in milliseconds. "hold" is JSON: {id, workspace, thread, agent, session, clients: [text], model, reason, reopensAt, quietSince, waitsUntil, askedAt, isUp}.
@@ -73,7 +73,8 @@ export class TurnStore {
     this.#db.transaction(() => {
       this.#db.run("INSERT INTO turn VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO UPDATE SET decision = excluded.decision, at = excluded.at, why = excluded.why, clearSince = excluded.clearSince", workspace, run, thread, decision, at, why, clearSince);
       if (wait !== null) {
-        if ((this.wait(workspace, thread)?.began ?? 0) <= wait.began) this.keepWait(wait);
+        const before = this.wait(workspace, thread);
+        if ((before?.began ?? 0) <= wait.began) this.keepWait(preserveWait(before, wait));
       } else this.#db.run("DELETE FROM wait WHERE workspace = ? AND thread = ? AND run = ?", workspace, thread, run);
     });
   }
@@ -90,15 +91,17 @@ export class TurnStore {
     return this.#db.all("SELECT * FROM wait ORDER BY since, began, run").map(waitOf);
   }
 
-  keepWait({ workspace, thread, run, began, state, since, pool, reasons, reopens, model, isPersonRun }: Wait): void {
-    this.#db.run("INSERT OR REPLACE INTO wait VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", workspace, thread, run, began, state, since, pool, JSON.stringify(reasons), reopens === null ? null : JSON.stringify(reopens), model, isPersonRun ? 1 : 0);
+  keepWait({ workspace, thread, run, began, state, since, pool, reasons, reopens, model, isPersonRun, endedMove }: Wait): void {
+    this.#db.run("INSERT OR REPLACE INTO wait VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", workspace, thread, run, began, state, since, pool, JSON.stringify(reasons), reopens === null ? null : JSON.stringify(reopens), model, isPersonRun ? 1 : 0, endedMove ?? null);
   }
 
   /** Puts something in the place of what was remembered, or nothing with `null`. Something newer can have come while Broam waited for an answer, and that stays. */
   moveWait({ workspace, thread, run, state }: Wait, to: Wait | null): void {
     this.#db.transaction(() => {
-      const isThere = this.#db.run("DELETE FROM wait WHERE workspace = ? AND thread = ? AND run = ? AND state = ?", workspace, thread, run, state) > 0;
-      if (isThere && to !== null) this.keepWait(to);
+      const before = this.wait(workspace, thread);
+      if (before === null || before.run !== run || before.state !== state) return;
+      this.#db.run("DELETE FROM wait WHERE workspace = ? AND thread = ? AND run = ? AND state = ?", workspace, thread, run, state);
+      if (to !== null) this.keepWait(preserveWait(before, to));
     });
   }
 
@@ -219,9 +222,17 @@ export class TurnStore {
   }
 }
 
-const waitOf = ({ reasons, reopens, is_person: isPerson, ...row }: Row): Wait => ({
+const preserveWait = (before: Wait | null, next: Wait): Wait => {
+  if (before === null || before.run !== next.run) return next;
+  const isPersonRun = before.isPersonRun || next.isPersonRun;
+  const endedMove = before.endedMove !== undefined && next.endedMove !== undefined ? Math.max(before.endedMove, next.endedMove) : (before.endedMove ?? next.endedMove);
+  return { ...next, ...(isPersonRun ? { isPersonRun: true } : {}), ...(endedMove === undefined ? {} : { endedMove }) };
+};
+
+const waitOf = ({ reasons, reopens, is_person: isPerson, ended_move: endedMove, ...row }: Row): Wait => ({
   ...(row as unknown as Wait),
   reasons: JSON.parse(reasons as string) as Wait["reasons"],
   reopens: reopens === null ? null : (JSON.parse(reopens as string) as Wait["reopens"]),
   ...(isPerson === 1 ? { isPersonRun: true } : {}),
+  ...(endedMove == null ? {} : { endedMove: endedMove as number }),
 });

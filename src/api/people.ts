@@ -208,18 +208,21 @@ export function peopleActions({ store, budgets, labels, changes, standings, draw
     const fromPool = standing.pools.get(held.after.reasons[0]?.pool ?? "");
     const fromProvider = fromPool?.limit.provider ?? providerForInstance(workspaceInfo, known.model?.instance ?? "") ?? info.provider;
     // Decides ownership of this held run in the same SQLite transaction that commits the press.
-    const added = store.addMove({
-      workspace,
-      thread,
-      kind: "person",
-      changeId,
-      heldRun,
-      from: { provider: fromProvider, account: fromPool?.limit.account ?? "", window: fromPool?.limit.window ?? "", periodStart: fromPool?.beganAt ?? null, until: fromPool?.resetsAt ?? null },
-      to: { provider: room.pool.limit.provider, account: room.pool.limit.account, window: room.pool.limit.window, instance, model },
-      at,
-      text: `Moved to ${nameOf(room.pool.limit)}`,
-      by: person,
-    });
+    const added = store.addMove(
+      {
+        workspace,
+        thread,
+        kind: "person",
+        changeId,
+        heldRun,
+        from: { provider: fromProvider, account: fromPool?.limit.account ?? "", window: fromPool?.limit.window ?? "", periodStart: fromPool?.beganAt ?? null, until: fromPool?.resetsAt ?? null },
+        to: { provider: room.pool.limit.provider, account: room.pool.limit.account, window: room.pool.limit.window, instance, model },
+        at,
+        text: `Moved to ${nameOf(room.pool.limit)}`,
+        by: person,
+      },
+      held.after.endedMove,
+    );
     if (added === null) throw new Refused("not-held", "This thread is already moving to another provider.");
     return {};
   }

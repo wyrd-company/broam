@@ -123,8 +123,8 @@ export class Tasks {
   }
 
   /** Records an automatic move before dispatch, returning the durable row or `null` if another active move owns that held run. */
-  recordMove(move: Omit<StoredMove, "number" | "ranAt" | "endedAt">): StoredMove | null {
-    return this.#store.addMove(move);
+  recordMove(move: Omit<StoredMove, "number" | "ranAt" | "endedAt">, endedMove?: number): StoredMove | null {
+    return this.#store.addMove(move, endedMove);
   }
 
   /** Marks a move as confirmed once Broam observes evidence of its run. */
@@ -137,9 +137,9 @@ export class Tasks {
     return this.#store.endMove(number, endedAt);
   }
 
-  /** Ends every unrun move of a thread (archived or deleted). */
-  endMovesOf(workspace: string, thread: string, endedAt: Seconds): number {
-    return this.#store.endMovesOf(workspace, thread, endedAt);
+  /** Ends unrun moves of a thread (archived, deleted, or measured-only), bounded by `upTo` when given. */
+  endMovesOf(workspace: string, thread: string, endedAt: Seconds, upTo?: number): number {
+    return this.#store.endMovesOf(workspace, thread, endedAt, upTo);
   }
 
   /** Keeps whose a conversation is, as its hook says. `thread` is one that nothing has shown before. */

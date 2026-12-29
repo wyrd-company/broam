@@ -1127,10 +1127,13 @@ export class Store {
     );
   }
 
-  /** Records one active move for `(workspace, thread, heldRun)` with a shared action order number. Returns `null` when the workspace is not joined or an active move already exists for that held run (except idempotent automatic retries). */
-  addMove(move: Omit<StoredMove, "number" | "ranAt" | "endedAt">): StoredMove | null {
+  /** Records one active move for `(workspace, thread, heldRun)` with a shared action order number. When `endedMove` is given, any older unrun move at or below that number is ended first so a press after reopening is not blocked by a slow earlier cancellation. Returns `null` when the workspace is not joined or an active move already exists for that held run (except idempotent automatic retries). */
+  addMove(move: Omit<StoredMove, "number" | "ranAt" | "endedAt">, endedMove?: number): StoredMove | null {
     return this.transaction(() => {
       if (!this.isJoined(move.workspace)) return null;
+      if (endedMove !== undefined) {
+        this.#run("UPDATE thread_move SET ended_at = ? WHERE workspace = ? AND thread = ? AND held_run = ? AND ended_at IS NULL AND ran_at IS NULL AND number <= ?", move.at, move.workspace, move.thread, move.heldRun, endedMove);
+      }
       const existing = this.#get("SELECT * FROM thread_move WHERE workspace = ? AND thread = ? AND held_run = ? AND ended_at IS NULL", move.workspace, move.thread, move.heldRun);
       if (existing !== undefined) {
         const found = moveOf(existing);
@@ -1164,9 +1167,11 @@ export class Store {
     return this.#run("UPDATE thread_move SET ended_at = ? WHERE number = ? AND ended_at IS NULL AND ran_at IS NULL", endedAt, number) > 0;
   }
 
-  /** Ends every move of a thread that has not run (e.g. when the thread is archived or deleted). */
-  endMovesOf(workspace: string, thread: string, endedAt: Seconds): number {
-    return this.#run("UPDATE thread_move SET ended_at = ? WHERE workspace = ? AND thread = ? AND ended_at IS NULL AND ran_at IS NULL", endedAt, workspace, thread);
+  /** Ends unrun moves of a thread, optionally bounded to `number <= upTo` so a late write never ends a newer press. */
+  endMovesOf(workspace: string, thread: string, endedAt: Seconds, upTo?: number): number {
+    return upTo === undefined
+      ? this.#run("UPDATE thread_move SET ended_at = ? WHERE workspace = ? AND thread = ? AND ended_at IS NULL AND ran_at IS NULL", endedAt, workspace, thread)
+      : this.#run("UPDATE thread_move SET ended_at = ? WHERE workspace = ? AND thread = ? AND ended_at IS NULL AND ran_at IS NULL AND number <= ?", endedAt, workspace, thread, upTo);
   }
 
   /** The latest automatic move of a thread that was observed to have run, ordered by its number, or `null`. */

@@ -160,6 +160,8 @@ export interface Wait extends Waits {
   readonly state: "waiting" | "sent" | "left" | "passed";
   /** True once Broam confirmed this held run was begun by a person, so automatic moves skip it while this wait lasts. */
   readonly isPersonRun?: boolean;
+  /** Highest move number already ended locally for this wait, so stale moves never dispatch before the worker writes `ended_at`. */
+  readonly endedMove?: number;
 }
 
 /** A conversation of Claude Code or Codex that Broam wants the gateway to refuse. */

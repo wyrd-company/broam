@@ -114,7 +114,7 @@ export class Service {
       return (workspace: string, thread: string, currentProvider: "claude" | "codex" | "antigravity" | null, candidates: readonly { readonly provider: "claude" | "codex" | "antigravity"; readonly instance: string; readonly model: string }[]) =>
         otherProviderOf(current, { workspace, thread, provider: currentProvider }, candidates, NEARLY);
     };
-    const recordAutoMove = ({ workspace, thread, heldRun, fromPoolId, toPool, toInstance, toModel, reasons, budget, at }: AutoMovePlan): Promise<StoredMove | null> => {
+    const recordAutoMove = ({ workspace, thread, heldRun, fromPoolId, toPool, toInstance, toModel, reasons, budget, at, endedMove }: AutoMovePlan): Promise<StoredMove | null> => {
       const stands = standing();
       const fromPool = fromPoolId === null ? undefined : stands.pools.get(fromPoolId);
       const first = reasons[0];
@@ -143,7 +143,7 @@ export class Service {
         at,
         text,
         by: null,
-      });
+      }, endedMove);
     };
     this.#turns = new Turns({
       store: turnStore,
@@ -160,7 +160,7 @@ export class Service {
       recordAutoMove,
       markMoveRan: (number, ranAt) => background.ask("markMoveRan", number, ranAt),
       endMove: (number, endedAt) => background.ask("endMove", number, endedAt),
-      endMovesOf: (workspace, thread, endedAt) => background.ask("endMovesOf", workspace, thread, endedAt),
+      endMovesOf: (workspace, thread, endedAt, upTo) => background.ask("endMovesOf", workspace, thread, endedAt, upTo),
       log,
       now,
     });

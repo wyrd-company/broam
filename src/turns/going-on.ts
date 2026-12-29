@@ -89,7 +89,7 @@ export function dueMoveOf(
   const isPassedQueue = after.state === "passed" && seen.latest.id !== after.run && !seen.latest.isFailed && seen.isQueueWaiting;
   if (!isWaitingRun && !isPassedQueue) return null;
   const targetRun = seen.latest.id;
-  if (move === null || move.ranAt !== null || move.heldRun !== targetRun) return null;
+  if (move === null || move.ranAt !== null || move.heldRun !== targetRun || move.number <= (after.endedMove ?? 0)) return null;
   if (move.kind === "auto" && after.state !== "waiting") return null;
   if (found !== undefined) {
     if (found === null || found.isGone || found.present !== null || found.last?.id !== targetRun) return null;
@@ -116,6 +116,7 @@ export interface AutoMovePlan {
   readonly reasons: readonly Blocker[];
   readonly budget: BudgetId | null;
   readonly at: Seconds;
+  readonly endedMove?: number;
 }
 
 export type RoomCheck = (workspace: string, thread: string, provider: KnownProvider, model: string) => { readonly pool: PoolNow; readonly left: number; readonly decision: Decision } | null;
@@ -143,8 +144,8 @@ export interface Parts {
   readonly autoTarget?: () => AutoTargetPick;
   /** Records an automatic move in the store before dispatching, returning the durable row or `null` if another move owns this held run. */
   readonly recordAutoMove?: (plan: AutoMovePlan) => Promise<StoredMove | null>;
-  /** Ends a move that could not be dispatched (target closed, unavailable, or refused). */
-  readonly endMove?: (number: number, endedAt: Seconds) => Promise<boolean>;
+  /** Ends a move in the background store after its local `Wait.endedMove` has already been recorded. */
+  readonly endMove?: (number: number, endedAt: Seconds) => void;
   readonly now?: () => Seconds;
   readonly stop: AbortSignal;
   readonly wrong: (text: string) => void;
@@ -409,6 +410,15 @@ export class GoingOn {
     return false;
   }
 
+  /** Marks a move ended synchronously on the thread's wait in TurnStore, then asks the worker to write `ended_at`. */
+  #endMove(after: Wait, number: number): void {
+    const current = this.#parts.store.wait(after.workspace, after.thread);
+    if (current !== null && current.run === after.run && (current.endedMove ?? 0) < number) {
+      this.#parts.store.moveWait(current, { ...current, endedMove: number });
+    }
+    this.#parts.endMove?.(number, this.#parts.now?.() ?? Math.floor(Date.now() / 1000));
+  }
+
   /** Dispatches one recorded move (person or automatic) for `targetRun` through the single unified move path. */
   async #dispatchMove(after: Wait, targetRun: string, move: StoredMove): Promise<boolean> {
     const { store, holds, claims } = this.#parts;
@@ -418,9 +428,8 @@ export class GoingOn {
     const target: Model = { instance: move.to.instance, model: move.to.model };
     const first = await this.#lookForMove(after, targetRun, move, server, target);
     if (first === null || !first.isDue) return false;
-    const endedAt = (): Seconds => this.#parts.now?.() ?? Math.floor(Date.now() / 1000);
     if (first.room === null || first.targetAgent === null) {
-      await this.#parts.endMove?.(move.number, endedAt());
+      this.#endMove(after, move.number);
       return true;
     }
     // End only any stale hold on the target coding agent; the old provider's conversation stays on hold.
@@ -431,7 +440,7 @@ export class GoingOn {
       const look = await this.#lookForMove(after, targetRun, move, server, target, true);
       if (look === null || !look.isDue) return false;
       if (look.room === null || look.targetAgent === null) {
-        await this.#parts.endMove?.(move.number, endedAt());
+        this.#endMove(after, move.number);
         return true;
       }
       const ids = move.kind === "person" ? idsOfMove(move.changeId!, targetRun, kind) : idsOfAutoMove(targetRun, kind);
@@ -444,7 +453,7 @@ export class GoingOn {
       }
       claims.drop(after);
       if (kind === "message") {
-        await this.#parts.endMove?.(move.number, endedAt());
+        this.#endMove(after, move.number);
         this.#parts.log.bad("Turns", `T3 Code does not move the thread ${thread}: ${refused}`);
       }
     }
@@ -487,6 +496,7 @@ export class GoingOn {
       reasons,
       budget: fromDecision.budget ?? picked.decision.budget,
       at: now?.() ?? Math.floor(Date.now() / 1000),
+      ...(after.endedMove === undefined ? {} : { endedMove: after.endedMove }),
     });
     if (move === null) return true;
     return this.#dispatchMove(after, run, move);

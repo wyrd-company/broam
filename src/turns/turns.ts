@@ -50,7 +50,7 @@ const WHY: Record<Exclude<HoldStatus, "held">, string> = {
 export interface Parts {
   readonly store: TurnStore;
   /** What was written about threads and workspaces. It can be a little behind what a hook or a server showed. */
-  readonly known: Pick<Store, "thread" | "threadOf" | "workspaces"> & Partial<Pick<Store, "activeMove">>;
+  readonly known: Pick<Store, "thread" | "threadOf" | "workspaces"> & Partial<Pick<Store, "activeMove" | "movesOf">>;
   /** Keeps whose a conversation is, and the thread itself when only its hook has shown it. */
   readonly meet: (workspace: string, id: string, session: string, thread: Thread | null) => void;
   readonly xolotl: Pick<Xolotl, "hold">;
@@ -75,7 +75,7 @@ export interface Parts {
   /** Ends one recorded move that has not run. */
   readonly endMove?: (number: number, endedAt: Seconds) => Promise<boolean>;
   /** Ends every unrun move of a thread (archived or deleted). */
-  readonly endMovesOf?: (workspace: string, thread: string, endedAt: Seconds) => Promise<number>;
+  readonly endMovesOf?: (workspace: string, thread: string, endedAt: Seconds, upTo?: number) => Promise<number>;
   readonly log: Log;
   readonly now: () => Seconds;
 }
@@ -143,8 +143,10 @@ export class Turns {
     this.#instances = new Asking({ store: parts.store, server: parts.server, read: async (workspace, id) => (await parts.server(workspace)?.read(id, this.#patience())) ?? null });
     this.#holds = new Holds(parts.store, parts.xolotl);
     this.#claims = new Claims(parts);
+    const { endMove, ...goingParts } = parts;
     this.#goingOn = new GoingOn({
-      ...parts,
+      ...goingParts,
+      ...(endMove === undefined ? {} : { endMove: (number, endedAt) => this.#run(endMove(number, endedAt), "A move does not end") }),
       holds: this.#holds,
       claims: this.#claims,
       sends: ({ workspace, thread, run }, clearSince, message, agent) => void this.#sent.set(keyOf(workspace, thread), { after: run, clearSince, message, agent }),
@@ -426,17 +428,31 @@ export class Turns {
     return this.#parts.known.workspaces().find(({ id }) => id === workspace)?.clients ?? [];
   }
 
+  /** Records synchronously on a live wait that its active moves have ended, then asks the worker to write `ended_at` up to that move number. */
+  #retireMove(workspace: string, id: string): void {
+    const wait = this.#parts.store.wait(workspace, id);
+    if (wait === null) return;
+    const active = this.#parts.known.movesOf?.(workspace, id).filter(({ endedAt, ranAt }) => endedAt === null && ranAt === null)
+      ?? (() => {
+        const seen = this.#seen.get(keyOf(workspace, id));
+        const run = wait.state === "passed" ? (seen?.latest?.id ?? wait.run) : wait.run;
+        const one = this.#parts.known.activeMove?.(workspace, id, run) ?? null;
+        return one !== null && one.ranAt === null ? [one] : [];
+      })();
+    if (active.length === 0) return;
+    const upTo = Math.max(...active.map(({ number }) => number));
+    if ((wait.endedMove ?? 0) < upTo) this.#parts.store.moveWait(wait, { ...wait, endedMove: upTo });
+    if (this.#parts.endMovesOf !== undefined) {
+      this.#run(this.#parts.endMovesOf(workspace, id, this.#parts.now(), upTo), "A move of an archived thread does not end");
+    }
+  }
+
   // T3 Code reports.
 
   /** Takes what a server says of its threads. `isWhole` is the list of all that are not archived, as it comes when Broam begins to follow the server. */
   heard(workspace: string, seen: readonly ThreadSeen[], isWhole = false, gone: readonly string[] = []): void {
-    const retire = (id: string): void => {
-      if (this.#parts.store.wait(workspace, id) !== null && this.#parts.endMovesOf !== undefined) {
-        this.#run(this.#parts.endMovesOf(workspace, id, this.#parts.now()), "A move of an archived thread does not end");
-      }
-    };
     const leave = (id: string): void => {
-      retire(id);
+      this.#retireMove(workspace, id);
       const before = this.#seen.get(keyOf(workspace, id));
       if (before === undefined) return;
       this.#seen.set(keyOf(workspace, id), { ...before, isGone: true });
@@ -451,7 +467,7 @@ export class Turns {
     gone.forEach(leave);
     const changed = isWhole ? seen : seen.filter((one) => JSON.stringify(this.#seen.get(keyOf(workspace, one.id))) !== JSON.stringify(one));
     for (const one of changed) {
-      if (one.isGone) retire(one.id);
+      if (one.isGone) this.#retireMove(workspace, one.id);
       const key = keyOf(workspace, one.id);
       const run = one.active ?? one.latest?.id;
       if (run !== undefined && this.#saw.get(key)?.run !== run) this.#saw.set(key, { run, at: Date.now() });
@@ -482,8 +498,9 @@ export class Turns {
     return this.#instances.runningOf(workspace);
   }
 
-  /** Ends every hold of a workspace that is set to be measured only. */
+  /** Ends every hold and pending move of a workspace that is set to be measured only. */
   unhold(workspace: string): void {
+    for (const wait of this.#parts.store.waits()) if (wait.workspace === workspace) this.#retireMove(workspace, wait.thread);
     this.#run(this.#holds.endWorkspace(workspace), "A hold does not end");
   }
 
