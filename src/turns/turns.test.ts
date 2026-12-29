@@ -1810,4 +1810,64 @@ suite("a turn", () => {
     await until(() => sent.some((s) => s.thread === "rep-t"), 2000);
     assert.equal(sent.find((s) => s.thread === "rep-t")?.command, "broam:asked:31");
   });
+
+  test("queued, unknown-status, and cancelled-before-start runs never trigger #goOnAfterAsk or confirm an auto-move as ran", async () => {
+    // 1. Turns.#follow: a later run cancelled before starting (hasBegun: false, isOver: true, isStopped: true) must NOT mark an auto-move as ran.
+    const autoMove: StoredMove = {
+      number: 21, workspace: "box", thread: "auto-canc", kind: "auto", changeId: null, heldRun: "r1",
+      from: { provider: "claude", account: "c1", window: "7d", periodStart: 0, until: 1000 },
+      to: { provider: "codex", account: "x1", window: "7d", instance: "codex", model: "gpt-6.2-sol" },
+      at: 100, text: "Auto move", by: null, ranAt: null, endedAt: null,
+    };
+    const markedAuto: number[] = [];
+    await turns.stop();
+    turns = make({
+      known: {
+        thread: () => undefined,
+        threadOf: () => null,
+        workspaces: () => [{ id: "box", name: "box", address: "", held: true, joinedAt: 0, clients: ["agents/box"] }],
+        activeMove: (ws, th, heldRun) => (ws === "box" && th === "auto-canc" && heldRun === "r1" ? autoMove : null),
+      },
+      markMoveRan: async (number) => (markedAuto.push(number), true),
+    });
+    const r1 = over("r1", { began: Date.now() - 2000, limit: LIMIT });
+    store.keepWait({ workspace: "box", thread: "auto-canc", run: "r1", began: r1.began, state: "waiting", since: 0, pool: "claude/7d", reasons: BLOCKED.reasons, reopens: BLOCKED.reopens, model: "claude-opus-5-6" });
+    const rCanc = over("r-canc", { hasBegun: false, isStopped: true, began: Date.now(), instance: "codex", model: "gpt-6.2-sol", message: "cancelled-msg" });
+    has("auto-canc", null, rCanc);
+    threads.set("auto-canc", { ...threads.get("auto-canc")!, runs: [r1, rCanc] });
+    turns.heard("box", [seen("auto-canc")]);
+    await sleep(30);
+    assert.deepEqual(markedAuto, [], "cancelled-before-start run must not confirm an auto-move as ran");
+    assert.notEqual(store.wait("box", "auto-canc"), null, "cancelled-before-start run must not clear pending auto-move wait");
+
+    // Once a real begun run appears, the auto-move IS confirmed.
+    const rBegun = run("r-begun", { hasBegun: true, began: Date.now() + 10, instance: "codex", model: "gpt-6.2-sol", message: idsOfAutoMove("r1", "resume").message });
+    has("auto-canc", rBegun, rCanc);
+    threads.set("auto-canc", { ...threads.get("auto-canc")!, runs: [r1, rCanc, rBegun] });
+    turns.heard("box", [seen("auto-canc")]);
+    await until(() => markedAuto.length === 1);
+    assert.deepEqual(markedAuto, [21], "begun run confirms the auto-move");
+
+    // 2. GoingOn.#goOnAfterAsk: must not dispatch post-ask carry-on while the ask run is queued or in an unknown non-final state (isOver: false); dispatches once final.
+    isBlocked = false;
+    const tryAfterAsk = async (threadId: string, askRun: RunRead, expectSent: boolean): Promise<void> => {
+      const rAfter = over(`after-${threadId}`, { began: Date.now() - 500 });
+      store.keepWait({ workspace: "box", thread: threadId, run: askRun.id, began: askRun.began, state: "passed", isAsked: true, since: 0, pool: "claude/7d", reasons: BLOCKED.reasons, reopens: BLOCKED.reopens, model: "claude-opus-5-6" });
+      has(threadId, null, rAfter);
+      const list = [askRun, rAfter];
+      threads.set(threadId, { ...threads.get(threadId)!, runs: list, run: (id) => list.find((one) => one.id === id) ?? null });
+      const before = sent.length;
+      turns.heard("box", [seen(threadId)]);
+      if (expectSent) {
+        await until(() => sent.length > before);
+        assert.equal(sent.at(-1)?.thread, threadId);
+      } else {
+        await sleep(60);
+        assert.equal(sent.length, before, `#goOnAfterAsk must not fire on ${threadId}`);
+      }
+    };
+    await tryAfterAsk("ask-queued", run("r-ask-q", { hasBegun: false, isOver: false, isQueued: true, began: Date.now() - 1000 }), false);
+    await tryAfterAsk("ask-unknown", run("r-ask-u", { hasBegun: false, isOver: false, isQueued: false, began: Date.now() - 1000 }), false);
+    await tryAfterAsk("ask-done", over("r-ask-d", { hasBegun: true, began: Date.now() - 1000 }), true);
+  });
 });

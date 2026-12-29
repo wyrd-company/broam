@@ -2120,4 +2120,171 @@ suite("automated work asks before it starts (/v1/starts)", () => {
       await srv.stop();
     }
   });
+
+  test("PR 52 r5092322113: queued, cancelled-before-start, and unknown-status runs never end an active run or create spans, archived threads are read like any other, and deleted threads end active runs", async () => {
+    const srv = await Serving.start(false, (one) => setupManualPools(one, { at: MONDAY + 2 * DAY }));
+    const inspectDb = async (startId: string, threadId: string, runId: string) => {
+      await srv.halt();
+      const ts = new TurnStore(srv.dataDir());
+      let res;
+      try {
+        const spans = ts.runSpansOfThread(srv.box.id, threadId);
+        res = { start: ts.start(startId), span: spans.find(({ run }) => run === runId) ?? null, spanIds: spans.map(({ run }) => run) };
+      } finally {
+        ts.close();
+      }
+      await srv.restart();
+      await until(() => srv.box.isFollowed);
+      return res;
+    };
+    const awaitDetailRead = async (threadId: string, trigger: () => void): Promise<void> => {
+      let read = false;
+      const prev = srv.box.onRead;
+      srv.box.onRead = (id) => {
+        if (id === threadId) read = true;
+        return prev(id);
+      };
+      try {
+        trigger();
+        await until(() => read, 5000);
+      } finally {
+        srv.box.onRead = prev;
+      }
+      await sleep(30);
+    };
+    try {
+      await srv.broam.look();
+      await srv.change("budget.add", { budget: { name: "Alpha", product: null, share: 10, covers: [] } });
+      await srv.change("budget.add", { budget: { name: "Beta", product: null, share: 20, covers: [] } });
+      await srv.thread("alpha-seed", { conversations: [{ driver: "claudeAgent", id: "alpha-seed" }] });
+      await srv.thread("other-seed", { conversations: [{ driver: "claudeAgent", id: "other-seed" }] });
+      await srv.automation("PUT", "/v1/threads/{thread}/label", { owner: "alpha", "work-type": "building" }, { thread: "alpha-seed" });
+      await workOn(srv, "claude", MONDAY + 2 * DAY, MONDAY + 2 * DAY + 4 * INTERVAL, [{ thread: "alpha-seed", percent: 9.6 }, { thread: "other-seed", percent: 10.4 }], 20);
+
+      // 1. Alpha admits Start 1 on reused thread t-r3 (taking Alpha's last 0.4% room); Alpha Start Wait waits; Start 1 begins run-s1.
+      const reused = "reused-r3-queued-cancel";
+      const conv = "conv-r3";
+      await srv.automation("PUT", "/v1/threads/{thread}/label", { owner: "alpha", "work-type": "building" }, { thread: reused });
+      const s1 = (await askStart(srv, { "request-id": "r3-s1", owner: "alpha", "work-type": "building", thread: reused, models: [CLAUDE_MODEL] })) as AdmittedStart;
+      assert.equal(s1.status, "admitted");
+      const sWait = (await askStart(srv, { "request-id": "r3-wait", owner: "alpha", "work-type": "building", models: [CLAUDE_MODEL] })) as WaitingStart;
+      assert.equal(sWait.status, "waiting");
+
+      const t1 = srv.clock.now * 1000;
+      const runS1 = { id: "run-s1", status: "running" as const, askedAt: t1, startedAt: t1, endedAt: null, model: { instance: "claudeAgent", model: "claude-opus-5-6" }, conversation: conv, message: s1["message-id"] };
+      srv.box.setThread({ id: reused, project: "shop", model: { instance: "claudeAgent", model: "claude-opus-5-6" }, runs: [runS1], conversations: [{ driver: "claudeAgent", id: conv }] });
+      await srv.automation("POST", "/v1/turns", { "coding-agent": "claude-code", conversation: conv, thread: reused, model: "claude-opus-5-6", "waits-for": 2000 });
+      assert.equal((await srv.automation<ErrorAnswer>("DELETE", "/v1/starts/{start}", undefined, { start: s1.start }, 409)).error.code, "start-begun");
+
+      // 2. Reviewer case 1: Beta admits a second start on the SAME thread and queues run-q behind active run-s1!
+      const sBeta = (await askStart(srv, { "request-id": "r3-beta-queued", owner: "beta", "work-type": "building", thread: reused, models: [CLAUDE_MODEL] })) as AdmittedStart;
+      assert.equal(sBeta.status, "admitted");
+      srv.clock.now += 10;
+      const tQ = srv.clock.now * 1000;
+      await awaitDetailRead(reused, () => {
+        srv.box.setThread({
+          id: reused,
+          project: "shop",
+          model: { instance: "claudeAgent", model: "claude-opus-5-6" },
+          runs: [
+            runS1,
+            { id: "run-q", status: "queued", askedAt: tQ, startedAt: null, endedAt: null, model: { instance: "claudeAgent", model: "claude-opus-5-6" }, conversation: null, message: sBeta["message-id"] },
+          ],
+          conversations: [{ driver: "claudeAgent", id: conv }],
+        });
+      });
+
+      const afterQueued = await inspectDb(s1.start, reused, "run-s1");
+      assert.equal(afterQueued.start?.runEndedAt, null, "queued run behind active run must not end active start");
+      assert.equal(afterQueued.span?.endedAt, null, "queued run behind active run must not end active run_span");
+      assert.deepEqual(afterQueued.spanIds, ["run-s1"], "queued run creates no run_span");
+      await workOn(srv, "claude", srv.clock.now, srv.clock.now + INTERVAL, [], 20);
+      assert.equal((await readStart(srv, sWait.start)).status, "waiting", "Alpha waiter stays waiting while run-s1 is still active behind queued run");
+
+      // 3. Reviewer case 2: Cancel run-q before it starts AND add an unknown future status run behind active run-s1!
+      srv.clock.now += 10;
+      const tCanc = srv.clock.now * 1000;
+      await awaitDetailRead(reused, () => {
+        srv.box.setThread({
+          id: reused,
+          project: "shop",
+          model: { instance: "claudeAgent", model: "claude-opus-5-6" },
+          runs: [
+            runS1,
+            { id: "run-q", status: "cancelled", askedAt: tQ, startedAt: null, endedAt: tCanc, model: { instance: "claudeAgent", model: "claude-opus-5-6" }, conversation: null, message: sBeta["message-id"] },
+            { id: "run-unknown", status: "paused_custom", askedAt: tCanc, startedAt: null, endedAt: null, model: { instance: "claudeAgent", model: "claude-opus-5-6" }, conversation: null, message: "msg-unknown" },
+          ],
+          conversations: [{ driver: "claudeAgent", id: conv }],
+        });
+      });
+
+      const afterCancelled = await inspectDb(s1.start, reused, "run-s1");
+      assert.equal(afterCancelled.start?.runEndedAt, null, "cancelled-before-start run behind active run must not end active start");
+      assert.equal(afterCancelled.span?.endedAt, null, "cancelled-before-start run behind active run must not end active run_span");
+      assert.deepEqual(afterCancelled.spanIds, ["run-s1"], "cancelled-before-start and unknown-status runs create no run_span");
+      await workOn(srv, "claude", srv.clock.now, srv.clock.now + INTERVAL, [], 20);
+      assert.equal((await readStart(srv, sWait.start)).status, "waiting", "Alpha waiter still waits after cancelled-before-start run behind active run");
+
+      // 4. Archived thread is read like any other: archiving t-r3 while run-s1 is active triggers a real detail read (since sBeta is still unbegun on it) and leaves run-s1 open until run-s1 gets its own final state!
+      srv.clock.now += 10;
+      await awaitDetailRead(reused, () => {
+        srv.box.setThread({
+          id: reused,
+          project: "shop",
+          isArchived: true,
+          model: { instance: "claudeAgent", model: "claude-opus-5-6" },
+          runs: [
+            runS1,
+            { id: "run-q", status: "cancelled", askedAt: tQ, startedAt: null, endedAt: tCanc, model: { instance: "claudeAgent", model: "claude-opus-5-6" }, conversation: null, message: sBeta["message-id"] },
+          ],
+          conversations: [{ driver: "claudeAgent", id: conv }],
+        });
+      });
+      // Beta's cancelled-before-start run still never began even on the archived thread, so withdrawing sBeta succeeds with 204!
+      await deleteStart(srv, sBeta.start);
+      const afterArchive = await inspectDb(s1.start, reused, "run-s1");
+      assert.equal(afterArchive.start?.runEndedAt, null, "archiving a thread with an active run must not end that run");
+      assert.equal(afterArchive.span?.endedAt, null, "archiving a thread with an active run must not end its run_span");
+      await workOn(srv, "claude", srv.clock.now, srv.clock.now + INTERVAL, [], 20);
+      assert.equal((await readStart(srv, sWait.start)).status, "waiting", "Alpha waiter still waits while archived thread's run is still active");
+
+      // Finishing run-s1 on the archived thread ends run-s1 by its own final state and admits sWait once its ending interval is counted!
+      srv.clock.now += 10;
+      srv.box.setThread({
+        id: reused,
+        project: "shop",
+        isArchived: true,
+        model: { instance: "claudeAgent", model: "claude-opus-5-6" },
+        runs: [
+          { ...runS1, status: "completed", endedAt: srv.clock.now * 1000 },
+          { id: "run-q", status: "cancelled", askedAt: tQ, startedAt: null, endedAt: tCanc, model: { instance: "claudeAgent", model: "claude-opus-5-6" }, conversation: null, message: sBeta["message-id"] },
+        ],
+        conversations: [{ driver: "claudeAgent", id: conv }],
+      });
+      await sleep(40);
+      await workOn(srv, "claude", srv.clock.now, srv.clock.now + INTERVAL, [], 20);
+      const sWaitAdmitted = (await readStart(srv, sWait.start)) as AdmittedStart;
+      assert.equal(sWaitAdmitted.status, "admitted", "Alpha waiter is admitted once run-s1 reaches a final state on the archived thread and its interval is counted");
+
+      // 5. Deleting a thread DOES end its active run and frees its room after its ending interval!
+      const sAfterDel = (await askStart(srv, { "request-id": "r3-after-del", owner: "alpha", "work-type": "building", models: [CLAUDE_MODEL] })) as WaitingStart;
+      assert.equal(sAfterDel.status, "waiting");
+      const tDel = srv.clock.now * 1000;
+      srv.box.setThread({
+        id: sWaitAdmitted["thread-id"],
+        project: "shop",
+        model: { instance: "claudeAgent", model: "claude-opus-5-6" },
+        runs: [{ id: "run-to-delete", status: "running", askedAt: tDel, startedAt: tDel, endedAt: null, model: { instance: "claudeAgent", model: "claude-opus-5-6" }, conversation: "conv-del", message: sWaitAdmitted["message-id"] }],
+        conversations: [{ driver: "claudeAgent", id: "conv-del" }],
+      });
+      await srv.automation("POST", "/v1/turns", { "coding-agent": "claude-code", conversation: "conv-del", thread: sWaitAdmitted["thread-id"], model: "claude-opus-5-6", "waits-for": 2000 });
+      srv.clock.now += 10;
+      srv.box.deleteThread(sWaitAdmitted["thread-id"]);
+      await sleep(40);
+      await workOn(srv, "claude", srv.clock.now, srv.clock.now + INTERVAL, [], 20);
+      assert.equal((await readStart(srv, sAfterDel.start)).status, "admitted", "deleting a thread ends its active run and admits the next waiter once its interval is counted");
+    } finally {
+      await srv.stop();
+    }
+  });
 });

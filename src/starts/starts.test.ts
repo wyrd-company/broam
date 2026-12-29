@@ -867,6 +867,87 @@ suite("starts pure helpers and store rules", () => {
       recordRunsFromRead(tStore, "ws-1", mkRead([r1, { ...r2, isOver: true, endedAt: (MONDAY + 50) * 1000 }]), MONDAY + 50, null);
       assert.equal(spanOf("run-2")?.endedAt, MONDAY + 50);
 
+      // Exhaustive per-state table for recordRunsFromRead: what every T3 Code run state means for begin, end, run_span, and an adjacent active start.
+      const stateTable: readonly {
+        readonly status: string;
+        readonly hasBegun: boolean;
+        readonly isOver: boolean;
+        readonly isQueued: boolean;
+        readonly isFailed: boolean;
+        readonly isStopped: boolean;
+        readonly createsFreshSpan: boolean;
+        readonly endsOwnBegunSpan: boolean;
+        readonly endsAdjacentActive: boolean;
+      }[] = [
+        { status: "queued", hasBegun: false, isOver: false, isQueued: true, isFailed: false, isStopped: false, createsFreshSpan: false, endsOwnBegunSpan: false, endsAdjacentActive: false },
+        { status: "preparing-unbegun", hasBegun: false, isOver: false, isQueued: false, isFailed: false, isStopped: false, createsFreshSpan: false, endsOwnBegunSpan: false, endsAdjacentActive: false },
+        { status: "preparing-begun", hasBegun: true, isOver: false, isQueued: false, isFailed: false, isStopped: false, createsFreshSpan: true, endsOwnBegunSpan: false, endsAdjacentActive: false },
+        { status: "starting-unbegun", hasBegun: false, isOver: false, isQueued: false, isFailed: false, isStopped: false, createsFreshSpan: false, endsOwnBegunSpan: false, endsAdjacentActive: false },
+        { status: "starting-begun", hasBegun: true, isOver: false, isQueued: false, isFailed: false, isStopped: false, createsFreshSpan: true, endsOwnBegunSpan: false, endsAdjacentActive: false },
+        { status: "running", hasBegun: true, isOver: false, isQueued: false, isFailed: false, isStopped: false, createsFreshSpan: true, endsOwnBegunSpan: false, endsAdjacentActive: false },
+        { status: "waiting", hasBegun: true, isOver: false, isQueued: false, isFailed: false, isStopped: false, createsFreshSpan: true, endsOwnBegunSpan: false, endsAdjacentActive: false },
+        { status: "completed-begun", hasBegun: true, isOver: true, isQueued: false, isFailed: false, isStopped: false, createsFreshSpan: false, endsOwnBegunSpan: true, endsAdjacentActive: false },
+        { status: "completed-unbegun", hasBegun: false, isOver: true, isQueued: false, isFailed: false, isStopped: false, createsFreshSpan: false, endsOwnBegunSpan: true, endsAdjacentActive: false },
+        { status: "failed-begun", hasBegun: true, isOver: true, isQueued: false, isFailed: true, isStopped: false, createsFreshSpan: false, endsOwnBegunSpan: true, endsAdjacentActive: false },
+        { status: "failed-unbegun", hasBegun: false, isOver: true, isQueued: false, isFailed: true, isStopped: false, createsFreshSpan: false, endsOwnBegunSpan: true, endsAdjacentActive: false },
+        { status: "interrupted-begun", hasBegun: true, isOver: true, isQueued: false, isFailed: false, isStopped: true, createsFreshSpan: false, endsOwnBegunSpan: true, endsAdjacentActive: false },
+        { status: "interrupted-unbegun", hasBegun: false, isOver: true, isQueued: false, isFailed: false, isStopped: true, createsFreshSpan: false, endsOwnBegunSpan: true, endsAdjacentActive: false },
+        { status: "cancelled-begun", hasBegun: true, isOver: true, isQueued: false, isFailed: false, isStopped: true, createsFreshSpan: false, endsOwnBegunSpan: true, endsAdjacentActive: false },
+        { status: "cancelled-unbegun", hasBegun: false, isOver: true, isQueued: false, isFailed: false, isStopped: true, createsFreshSpan: false, endsOwnBegunSpan: true, endsAdjacentActive: false },
+        { status: "rolled_back-begun", hasBegun: true, isOver: true, isQueued: false, isFailed: false, isStopped: true, createsFreshSpan: false, endsOwnBegunSpan: true, endsAdjacentActive: false },
+        { status: "rolled_back-unbegun", hasBegun: false, isOver: true, isQueued: false, isFailed: false, isStopped: true, createsFreshSpan: false, endsOwnBegunSpan: true, endsAdjacentActive: false },
+        { status: "unknown-unbegun", hasBegun: false, isOver: false, isQueued: false, isFailed: false, isStopped: false, createsFreshSpan: false, endsOwnBegunSpan: false, endsAdjacentActive: false },
+        { status: "unknown-begun", hasBegun: true, isOver: false, isQueued: false, isFailed: false, isStopped: false, createsFreshSpan: true, endsOwnBegunSpan: false, endsAdjacentActive: false },
+      ];
+      for (const [idx, row] of stateTable.entries()) {
+        const thread = `t-table-${idx}`;
+        const activeId = `active-${idx}`;
+        const probeId = `probe-${idx}`;
+        const ownBegunId = `own-${idx}`;
+        const startId = `start-table-${idx}`;
+        tStore.putStart(makeStart({ id: startId, requestId: `req-table-${idx}`, status: "admitted", admittedAt: MONDAY + 10, threadId: thread, runId: activeId, runBeganAt: MONDAY + 10, runEndedAt: null, reserved: { [CLAUDE]: 0.5 } }));
+        tStore.recordRunBegan("ws-1", thread, activeId, MONDAY + 10);
+        tStore.recordRunBegan("ws-1", thread, ownBegunId, MONDAY + 12);
+        const activeRun = mkReadRun(activeId, (MONDAY + 10) * 1000, { hasBegun: true, isOver: false });
+        const probeRun = mkReadRun(probeId, (MONDAY + 20) * 1000, { hasBegun: row.hasBegun, isOver: row.isOver, isQueued: row.isQueued, isFailed: row.isFailed, isStopped: row.isStopped, endedAt: row.isOver ? (MONDAY + 25) * 1000 : null });
+        const ownRun = mkReadRun(ownBegunId, (MONDAY + 12) * 1000, { hasBegun: row.hasBegun, isOver: row.isOver, isQueued: row.isQueued, isFailed: row.isFailed, isStopped: row.isStopped, endedAt: row.isOver ? (MONDAY + 25) * 1000 : null });
+        const readForThread: ThreadRead = {
+          ...mkRead([activeRun, probeRun, ownRun]),
+          thread: { workspace: "ws-1", id: thread, project: "p", title: "t", parent: null, group: null, latestRun: null, latestRunAt: MONDAY + 25, model: { instance: "claudeAgent", model: "claude-opus-5-6" } },
+        };
+        recordRunsFromRead(tStore, "ws-1", readForThread, MONDAY + 30, null);
+        const spans = new Map(tStore.runSpansOfThread("ws-1", thread).map((s) => [s.run, s]));
+        assert.equal(spans.has(probeId), row.createsFreshSpan, `${row.status}: fresh run_span`);
+        assert.equal(spans.get(ownBegunId)?.endedAt !== null, row.endsOwnBegunSpan, `${row.status}: ends own begun run_span`);
+        assert.equal(spans.get(activeId)?.endedAt !== null, row.endsAdjacentActive, `${row.status}: adjacent active run_span`);
+        assert.equal(tStore.start(startId)?.runEndedAt !== null, row.endsAdjacentActive, `${row.status}: adjacent active start`);
+      }
+
+      // Archived thread (isGone: true, isDeleted: false) is read like any other; deleted thread (isDeleted: true) ends all unended runs/starts.
+      const archThread = "t-arch-unit";
+      tStore.putStart(makeStart({ id: "start-arch-unit", requestId: "req-arch-unit", status: "admitted", admittedAt: MONDAY + 10, threadId: archThread, runId: "r-arch-1", runBeganAt: MONDAY + 10, runEndedAt: null, reserved: { [CLAUDE]: 0.5 } }));
+      tStore.recordRunBegan("ws-1", archThread, "r-arch-1", MONDAY + 10);
+      const archActive = mkReadRun("r-arch-1", (MONDAY + 10) * 1000, { hasBegun: true, isOver: false });
+      recordRunsFromRead(
+        tStore,
+        "ws-1",
+        { ...mkRead([archActive], { isGone: true, isDeleted: false }), thread: { workspace: "ws-1", id: archThread, project: "p", title: "t", parent: null, group: null, latestRun: null, latestRunAt: MONDAY + 10, model: { instance: "claudeAgent", model: "claude-opus-5-6" } } },
+        MONDAY + 40,
+        null,
+      );
+      assert.equal(tStore.start("start-arch-unit")?.runEndedAt, null, "archived thread does not end active start");
+      assert.equal(tStore.runSpansOfThread("ws-1", archThread).find(({ run }) => run === "r-arch-1")?.endedAt, null, "archived thread does not end active span");
+
+      recordRunsFromRead(
+        tStore,
+        "ws-1",
+        { ...mkRead([archActive], { isGone: true, isDeleted: true }), thread: { workspace: "ws-1", id: archThread, project: "p", title: "t", parent: null, group: null, latestRun: null, latestRunAt: MONDAY + 10, model: { instance: "claudeAgent", model: "claude-opus-5-6" } } },
+        MONDAY + 50,
+        null,
+      );
+      assert.equal(tStore.start("start-arch-unit")?.runEndedAt, MONDAY + 50, "deleted thread ends active start");
+      assert.equal(tStore.runSpansOfThread("ws-1", archThread).find(({ run }) => run === "r-arch-1")?.endedAt, MONDAY + 50, "deleted thread ends active span");
+
       // 2. Ruling 2 (r5092036727): seen delegated start survives 5-week forget, while unseen delegated & ordinary starts go; deleting child or removing workspace deletes it.
       tStore.putStart(makeStart({ id: "start-del-seen", requestId: "del-seen", delegated: true, forThread: "orch-1", status: "admitted", createdAt: MONDAY, lastAskedAt: MONDAY, admittedAt: MONDAY, threadId: "child-seen", runId: "r-del", runBeganAt: MONDAY, runEndedAt: MONDAY + 5, reserved: {} }));
       tStore.putStart(makeStart({ id: "start-del-unseen", requestId: "del-unseen", delegated: true, forThread: "orch-1", status: "admitted", createdAt: MONDAY, lastAskedAt: MONDAY, admittedAt: MONDAY, threadId: null, runId: null, reserved: {} }));

@@ -155,6 +155,7 @@ async function playManual(random: Random): Promise<void> {
     const starts = new Map<string, ManualStart>();
     const activeRuns = new Map<string, { readonly start: ManualStart; readonly provider: "claude" | "codex" }>();
     const reusedThreads = new Map<string, { readonly owner: "alpha" | "beta" | "gamma"; readonly provider: "claude" | "codex"; readonly conv: string }>();
+    const neverBegunRuns = new Map<string, string>();
     /** Random server clock skew in seconds (both behind and ahead of Broam's clock). */
     const skewedMs = (at: Seconds): number => (at + one(-25, -12, -5, 5, 12, 25)) * 1000;
     let removedChangeId: string | null = null;
@@ -228,7 +229,8 @@ async function playManual(random: Random): Promise<void> {
     const runManualStep = async (step: number): Promise<void> => {
       const action = one(
         "new-start", "new-start", "reused-thread-start", "concurrent-pair", "repeat-start", "poll-waiting",
-        "withdraw-start", "withdraw-running", "begin-start", "begin-start", "finish-run", "person-turn",
+        "withdraw-start", "withdraw-running", "begin-start", "begin-start", "queued-and-cancelled-behind-active",
+        "queued-and-cancelled-behind-active", "finish-run", "person-turn",
         "advance-interval", "expire-unbegun", "toggle-lending", "adjust-share", "restart",
         "remove-and-undo",
       );
@@ -427,6 +429,50 @@ async function playManual(random: Random): Promise<void> {
         chosen.runCount++;
         assert.equal(chosen.runCount, 1, "nothing begun twice");
         activeRuns.set(chosen.id, { start: chosen, provider });
+      } else if (action === "queued-and-cancelled-behind-active") {
+        // Queue a later run and then cancel it before it starts behind an active run: must never end the active run or create a span!
+        const running = [...activeRuns.values()];
+        if (running.length === 0) return;
+        const { start: chosen } = one(...running);
+        const adm = chosen.admitted!;
+        const activeRun = {
+          id: chosen.runId!,
+          status: "running" as const,
+          askedAt: skewedMs(chosen.begunAt!),
+          startedAt: skewedMs(chosen.begunAt!),
+          endedAt: null,
+          model: { instance: adm.model["provider-instance"], model: adm.model.model },
+          conversation: chosen.conv!,
+          message: adm["message-id"],
+        };
+        const qId = `run-q-${++seq}`;
+        neverBegunRuns.set(qId, adm["thread-id"]);
+        const askedMs = skewedMs(srv.clock.now);
+        srv.box.setThread({
+          id: adm["thread-id"],
+          project: "shop",
+          model: { instance: adm.model["provider-instance"], model: adm.model.model },
+          runs: [
+            activeRun,
+            { id: qId, status: "queued", askedAt: askedMs, startedAt: null, endedAt: null, model: { instance: adm.model["provider-instance"], model: adm.model.model }, conversation: null, message: `msg-q-${seq}` },
+          ],
+          conversations: [{ driver: adm.model["provider-instance"], id: chosen.conv! }],
+        });
+        await sleep(15);
+        srv.box.setThread({
+          id: adm["thread-id"],
+          project: "shop",
+          model: { instance: adm.model["provider-instance"], model: adm.model.model },
+          runs: [
+            activeRun,
+            { id: qId, status: "cancelled", askedAt: askedMs, startedAt: null, endedAt: askedMs + 1000, model: { instance: adm.model["provider-instance"], model: adm.model.model }, conversation: null, message: `msg-q-${seq}` },
+          ],
+          conversations: [{ driver: adm.model["provider-instance"], id: chosen.conv! }],
+        });
+        await sleep(15);
+        // Active start must still be begun and unwithdrawable.
+        const stillRefused = await srv.automation<ErrorAnswer>("DELETE", "/v1/starts/{start}", undefined, { start: chosen.id }, 409);
+        if (stillRefused.error.code !== "start-begun") wrong.push(`active start ${chosen.id} lost begun state after queued/cancelled run behind it`);
       } else if (action === "finish-run") {
         const running = [...activeRuns.values()];
         if (running.length === 0) return;
@@ -500,6 +546,23 @@ async function playManual(random: Random): Promise<void> {
         await srv.change("shares.save", { changes: [{ target: { kind: "budget", budget: owner }, pool, share }] });
       } else if (action === "restart") {
         await srv.halt();
+        // Verify invariants in TurnStore while halted: no active run ended early, and no queued/cancelled-before-start run created a span!
+        const tsCheck = new TurnStore(srv.dataDir());
+        try {
+          for (const { start: active } of activeRuns.values()) {
+            const row = tsCheck.start(active.id);
+            if (row !== null && row.runEndedAt !== null) wrong.push(`active start ${active.id} ended early at ${row.runEndedAt}`);
+            const span = active.admitted === null || active.runId === null ? null : tsCheck.runSpansOfThread(srv.box.id, active.admitted["thread-id"]).find(({ run }) => run === active.runId) ?? null;
+            if (span !== null && span.endedAt !== null) wrong.push(`active run_span ${active.runId} ended early at ${span.endedAt}`);
+          }
+          for (const [qId, tid] of neverBegunRuns) {
+            if (tsCheck.runSpansOfThread(srv.box.id, tid).some(({ run }) => run === qId)) {
+              wrong.push(`queued/cancelled-before-start run ${qId} created a run_span`);
+            }
+          }
+        } finally {
+          tsCheck.close();
+        }
         await srv.restart();
         await until(() => srv.box.isFollowed);
       } else if (action === "remove-and-undo") {
@@ -802,7 +865,7 @@ async function playLive(random: Random, broam: Holding, desk: Desk): Promise<voi
     const step = one(
       "toggle-pool", "toggle-pool", "post-start", "post-start", "post-delegated",
       "repeat-start", "launch-admitted", "launch-admitted", "delete-start", "delete-running",
-      "person-send", "person-move", "toggle-override", "toggle-hold", "remove-undo", "chaos", "restart",
+      "queue-and-cancel", "person-send", "person-move", "toggle-override", "toggle-hold", "remove-undo", "chaos", "restart",
     );
     story.push(`${i}: ${step}`);
 
@@ -938,6 +1001,14 @@ async function playLive(random: Random, broam: Holding, desk: Desk): Promise<voi
       } else {
         wrong.push(`live withdraw of start ${chosen.id} returned unexpected status ${res.status}`);
       }
+    } else if (step === "queue-and-cancel") {
+      // Queue a follow-up behind a currently running thread and cancel it before it begins: must leave active run untouched and create no run_span!
+      const busy = [...openedThreads].filter((id) => desk.runs(id).some(({ status }) => status === "running"));
+      if (busy.length === 0) continue;
+      const target = one(...busy);
+      desk.send(target, { requests: [one(5, 20)] });
+      await sleep(15);
+      desk.empty(target);
     } else if (step === "person-send") {
       const id = one(...personIds);
       desk.send(id, { requests: [one(5, 20)] });
@@ -1053,11 +1124,19 @@ async function playLive(random: Random, broam: Holding, desk: Desk): Promise<voi
     }
   }
 
-  // After halting, TurnStore has no lingering waits.
+  // After halting, TurnStore has no lingering waits and zero run_spans for runs that never began.
   await serving.halt();
   const ts = serving.turns();
   try {
     assert.deepEqual(ts.waits(), [], `lingering waits after settling:\n${story.join("\n")}`);
+    for (const id of openedThreads) {
+      const spans = new Set(ts.runSpansOfThread(box.id, id).map(({ run }) => run));
+      for (const r of desk.runs(id)) {
+        if (r.startedAt === null && spans.has(r.id)) {
+          wrong.push(`never-begun run ${r.id} (status=${r.status}) on ${id} created a run_span`);
+        }
+      }
+    }
   } finally {
     ts.close();
   }

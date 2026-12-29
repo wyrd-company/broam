@@ -208,6 +208,16 @@ suite("a provider instance", () => {
     assert.equal(states()[0], "not-asking 2");
   });
 
+  test("never counts a queued or unknown-status run as over or unasked", async () => {
+    await begins("queued-run", { hasBegun: false, isOver: false, isQueued: true, hasWorked: true, limit: { message: "limit", resetsAt: null } });
+    await asking.heard(shown("one", null), false);
+    assert.equal(states()[0], "waiting", "queued run is not over and does not count as unasked");
+
+    await begins("unknown-run", { hasBegun: false, isOver: false, isQueued: false, hasWorked: true, limit: { message: "limit", resetsAt: null } });
+    await asking.heard(shown("one", null), false);
+    assert.equal(states()[0], "waiting", "unknown-status run is not over and does not count as unasked");
+  });
+
   test("waits again after the setup command until a hook asks or a run a minute later does not, also after a restart", async () => {
     asks();
     await begins("1");

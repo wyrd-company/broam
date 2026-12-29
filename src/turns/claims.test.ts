@@ -79,4 +79,14 @@ suite("what a run on a loan sets aside", () => {
     assert.deepEqual(live(), [["next", "1", now], ["gone", "1", now], ["ahead", "1", now], ["unlisted", "1", null], ["unlisted", "1", now]]);
     assert.equal(claims.live().find(({ endedAt }) => endedAt === null)!.workspace, "laptop");
   });
+
+  test("a queued/empty or non-final shell update does not end an active loan claim", () => {
+    claims.make({ workspace: "box", thread: "queued", run: "1", after: null }, LOAN);
+    claims.follow(seen({ id: "queued", active: null, latest: null, isGone: false }));
+    claims.follow(seen({ id: "queued", active: null, latest: { ...run("1"), isOver: false, endedAt: null }, isGone: false }));
+    assert.deepEqual(live(), [["queued", "1", null]], "queued/idle and unknown non-final updates leave active loan claim open");
+
+    claims.follow(seen({ id: "queued", active: null, latest: run("1", now), isGone: false }));
+    assert.deepEqual(live(), [["queued", "1", now]], "final state for the claim's run ends it");
+  });
 });

@@ -6,6 +6,7 @@ import { T3CodeStandIn } from "../../tests/stand-ins/t3code.ts";
 import { until } from "../../tests/until.ts";
 import { WEEK } from "../pools/types.ts";
 import { Store, type LimitReading, type Project, type Thread } from "../store/store.ts";
+import type { ThreadSeen } from "../turns/types.ts";
 import { sessionDigest } from "./sessions.ts";
 import { describe, displayModelName, pair, T3Code, type Followed } from "./t3code.ts";
 
@@ -16,7 +17,7 @@ const AT = Date.UTC(2027, 2, 1, 9) / 1000;
 suite("a T3 Code server", () => {
   const server = new T3CodeStandIn();
   const store = new Store(null);
-  const seen = { projects: new Map<string, Project>(), threads: new Map<string, Thread>(), limits: [] as LimitReading[] };
+  const seen = { projects: new Map<string, Project>(), threads: new Map<string, Thread>(), shells: new Map<string, ThreadSeen>(), limits: [] as LimitReading[] };
   const stop = new AbortController();
   let client: T3Code;
 
@@ -27,9 +28,10 @@ suite("a T3 Code server", () => {
     const session = (await pair(server.url, server.pairingCode())) ?? assert.fail("the code was refused");
     store.join({ workspace: server.id, name: server.name, address: server.url, clients: ["agents/box"], token: "digest", session }, AT);
     client = new T3Code(store, server.id, server.url);
-    void client.follow(({ projects = [], threads = [], antigravity }: Followed) => {
+    void client.follow(({ projects = [], threads = [], seen: shells = [], antigravity }: Followed) => {
       for (const project of projects) seen.projects.set(project.id, project);
       for (const thread of threads) seen.threads.set(thread.id, thread);
+      for (const shell of shells) seen.shells.set(shell.id, shell);
       seen.limits.push(...(antigravity?.limits ?? []));
     }, (error) => void error, stop.signal);
   });
@@ -104,6 +106,101 @@ suite("a T3 Code server", () => {
     assert.equal(read?.run("r-ask")?.reply, "3-5 requests: finish the patch");
     assert.equal(read?.run("r-ask")?.usedTools, false);
     assert.equal(read?.run("r-tools")?.usedTools, true);
+  });
+
+  test("classifies every T3 Code run status explicitly across read() and follow() (named final states only, queued separate, unknown not final)", async () => {
+    const model = { instance: "claudeAgent", model: "claude-opus-5-6" };
+    const askedAt = AT * 1000;
+    const startedAt = AT * 1000 + 50;
+    const endedAt = AT * 1000 + 150;
+    const cases: readonly {
+      readonly name: string;
+      readonly status: string;
+      readonly started: boolean;
+      readonly ended: boolean;
+      readonly isActive: boolean;
+      readonly isQueued: boolean;
+      readonly isOver: boolean;
+      readonly isFailed: boolean;
+      readonly isStopped: boolean;
+      readonly inLast: boolean;
+      readonly shellLatestNull: boolean;
+    }[] = [
+      { name: "queued", status: "queued", started: false, ended: false, isActive: false, isQueued: true, isOver: false, isFailed: false, isStopped: false, inLast: false, shellLatestNull: true },
+      { name: "preparing-unbegun", status: "preparing", started: false, ended: false, isActive: true, isQueued: false, isOver: false, isFailed: false, isStopped: false, inLast: false, shellLatestNull: false },
+      { name: "preparing-begun", status: "preparing", started: true, ended: false, isActive: true, isQueued: false, isOver: false, isFailed: false, isStopped: false, inLast: false, shellLatestNull: false },
+      { name: "starting-unbegun", status: "starting", started: false, ended: false, isActive: true, isQueued: false, isOver: false, isFailed: false, isStopped: false, inLast: false, shellLatestNull: false },
+      { name: "starting-begun", status: "starting", started: true, ended: false, isActive: true, isQueued: false, isOver: false, isFailed: false, isStopped: false, inLast: false, shellLatestNull: false },
+      { name: "running", status: "running", started: true, ended: false, isActive: true, isQueued: false, isOver: false, isFailed: false, isStopped: false, inLast: false, shellLatestNull: false },
+      { name: "waiting", status: "waiting", started: true, ended: false, isActive: true, isQueued: false, isOver: false, isFailed: false, isStopped: false, inLast: false, shellLatestNull: false },
+      { name: "completed-begun", status: "completed", started: true, ended: true, isActive: false, isQueued: false, isOver: true, isFailed: false, isStopped: false, inLast: true, shellLatestNull: false },
+      { name: "completed-unbegun", status: "completed", started: false, ended: true, isActive: false, isQueued: false, isOver: true, isFailed: false, isStopped: false, inLast: false, shellLatestNull: false },
+      { name: "failed-begun", status: "failed", started: true, ended: true, isActive: false, isQueued: false, isOver: true, isFailed: true, isStopped: false, inLast: true, shellLatestNull: false },
+      { name: "failed-unbegun", status: "failed", started: false, ended: true, isActive: false, isQueued: false, isOver: true, isFailed: true, isStopped: false, inLast: true, shellLatestNull: false },
+      { name: "interrupted-begun", status: "interrupted", started: true, ended: true, isActive: false, isQueued: false, isOver: true, isFailed: false, isStopped: true, inLast: true, shellLatestNull: false },
+      { name: "interrupted-unbegun", status: "interrupted", started: false, ended: true, isActive: false, isQueued: false, isOver: true, isFailed: false, isStopped: true, inLast: false, shellLatestNull: false },
+      { name: "cancelled-begun", status: "cancelled", started: true, ended: true, isActive: false, isQueued: false, isOver: true, isFailed: false, isStopped: true, inLast: true, shellLatestNull: false },
+      { name: "cancelled-unbegun", status: "cancelled", started: false, ended: true, isActive: false, isQueued: false, isOver: true, isFailed: false, isStopped: true, inLast: false, shellLatestNull: false },
+      { name: "rolled_back-begun", status: "rolled_back", started: true, ended: true, isActive: false, isQueued: false, isOver: true, isFailed: false, isStopped: true, inLast: true, shellLatestNull: false },
+      { name: "rolled_back-unbegun", status: "rolled_back", started: false, ended: true, isActive: false, isQueued: false, isOver: true, isFailed: false, isStopped: true, inLast: false, shellLatestNull: false },
+      { name: "unknown-unbegun", status: "paused_custom", started: false, ended: false, isActive: false, isQueued: false, isOver: false, isFailed: false, isStopped: false, inLast: false, shellLatestNull: false },
+      { name: "unknown-begun", status: "paused_custom", started: true, ended: false, isActive: false, isQueued: false, isOver: false, isFailed: false, isStopped: false, inLast: false, shellLatestNull: false },
+    ];
+
+    for (const row of cases) {
+      const tid = `t-state-${row.name}`;
+      const rid = `r-state-${row.name}`;
+      server.setThread({
+        id: tid,
+        project: "shop",
+        runs: [{ id: rid, status: row.status, askedAt, startedAt: row.started ? startedAt : null, endedAt: row.ended ? endedAt : null, model, conversation: "c1", message: `m-${row.name}` }],
+      });
+      await until(() => seen.shells.has(tid));
+      const read = (await client.read(tid, AbortSignal.timeout(5000)))!;
+      const run = read.run(rid)!;
+      assert.equal(run.hasBegun, row.started, `${row.name}: read.hasBegun`);
+      assert.equal(run.isQueued, row.isQueued, `${row.name}: read.isQueued`);
+      assert.equal(run.isOver, row.isOver, `${row.name}: read.isOver`);
+      assert.equal(run.isFailed, row.isFailed, `${row.name}: read.isFailed`);
+      assert.equal(run.isStopped, row.isStopped, `${row.name}: read.isStopped`);
+      assert.equal(run.endedAt !== null, row.isOver, `${row.name}: read.endedAt present iff final`);
+      assert.equal(read.present?.id ?? null, row.isActive ? rid : null, `${row.name}: read.present`);
+      assert.equal(read.last?.id ?? null, row.inLast ? rid : null, `${row.name}: read.last`);
+
+      const shell = seen.shells.get(tid)!;
+      assert.equal(shell.active, row.isActive ? rid : null, `${row.name}: shell.active`);
+      if (row.shellLatestNull) {
+        assert.equal(shell.latest, null, `${row.name}: shell.latest is null`);
+      } else {
+        assert.equal(shell.latest?.id, rid, `${row.name}: shell.latest.id`);
+        assert.equal(shell.latest?.hasBegun, row.started, `${row.name}: shell.latest.hasBegun`);
+        assert.equal(shell.latest?.isOver, row.isOver, `${row.name}: shell.latest.isOver`);
+        assert.equal(shell.latest?.isFailed, row.isFailed, `${row.name}: shell.latest.isFailed`);
+        assert.equal(shell.latest?.isStopped, row.isStopped, `${row.name}: shell.latest.isStopped`);
+        assert.equal(shell.latest?.endedAt !== null, row.isOver, `${row.name}: shell.latest.endedAt present iff final`);
+      }
+    }
+
+    // Idle thread (no runs): shell has active: null and latest: null; archived thread is still readable via read().
+    server.setThread({ id: "t-state-idle", project: "shop", runs: [] });
+    await until(() => seen.shells.has("t-state-idle"));
+    assert.equal(seen.shells.get("t-state-idle")!.active, null);
+    assert.equal(seen.shells.get("t-state-idle")!.latest, null);
+
+    server.setThread({
+      id: "t-state-archived",
+      project: "shop",
+      isArchived: true,
+      runs: [{ id: "r-arch", status: "running", askedAt, startedAt, endedAt: null, model, conversation: "c1", message: "m-arch" }],
+    });
+    await until(() => seen.shells.has("t-state-archived"));
+    const archShell = seen.shells.get("t-state-archived")!;
+    assert.equal(archShell.isGone, true);
+    assert.equal(archShell.isDeleted, false);
+    const archRead = (await client.read("t-state-archived", AbortSignal.timeout(5000)))!;
+    assert.equal(archRead.isGone, true);
+    assert.equal(archRead.isDeleted, false);
+    assert.equal(archRead.run("r-arch")?.isOver, false);
   });
 
   test("is followed again after it was away, and says when it no longer takes the session", async () => {
