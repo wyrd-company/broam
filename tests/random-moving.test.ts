@@ -119,29 +119,29 @@ async function play(random: Random, broam: Holding, desk: Desk): Promise<void> {
       if (removedChangeId !== null || archivedNow.has(id)) return;
       const target = one(...AGENTS);
       const pressId = randomUUID();
-      const heldRun = latestExecuted(desk.runs(id))?.id ?? "";
-      const answer = await serving.asked("thread.move", { "change-id": pressId, thread: { workspace: box.id, thread: id }, "provider-instance": MODEL_OF[target].instance, model: MODEL_OF[target].model });
+      const heldRun = latestExecuted(desk.runs(id))?.id ?? "none";
+      const answer = await serving.asked("thread.move", { "change-id": pressId, thread: { workspace: box.id, thread: id }, "provider-instance": MODEL_OF[target].instance, model: MODEL_OF[target].model, "held-run": heldRun });
       if (isMeasuredOnly && answer.result !== undefined) wrong.push(`thread.move accepted on measured-only workspace for ${id}`);
       if (answer.result !== undefined) lastPress.set(id, { id: pressId, target, run: heldRun });
     },
     "press thread.move twice (same pressId)": async ({ id }) => {
       const prev = lastPress.get(id);
       if (prev === undefined) return;
-      const answer = await serving.asked("thread.move", { "change-id": prev.id, thread: { workspace: box.id, thread: id }, "provider-instance": MODEL_OF[prev.target].instance, model: MODEL_OF[prev.target].model });
+      const answer = await serving.asked("thread.move", { "change-id": prev.id, thread: { workspace: box.id, thread: id }, "provider-instance": MODEL_OF[prev.target].instance, model: MODEL_OF[prev.target].model, "held-run": prev.run });
       assert.ok(answer.result !== undefined, "retrying an accepted pressId must return its saved result");
     },
     "two concurrent presses (different pressIds)": async ({ id }) => {
       if (removedChangeId !== null || archivedNow.has(id)) return;
       const [p1, p2] = [randomUUID(), randomUUID()];
       const [t1, t2] = [one(...AGENTS), one(...AGENTS)];
+      const heldRun = latestExecuted(desk.runs(id))?.id ?? "none";
       const [a1, a2] = await Promise.all([
-        serving.asked("thread.move", { "change-id": p1, thread: { workspace: box.id, thread: id }, "provider-instance": MODEL_OF[t1].instance, model: MODEL_OF[t1].model }),
-        serving.asked("thread.move", { "change-id": p2, thread: { workspace: box.id, thread: id }, "provider-instance": MODEL_OF[t2].instance, model: MODEL_OF[t2].model }),
+        serving.asked("thread.move", { "change-id": p1, thread: { workspace: box.id, thread: id }, "provider-instance": MODEL_OF[t1].instance, model: MODEL_OF[t1].model, "held-run": heldRun }),
+        serving.asked("thread.move", { "change-id": p2, thread: { workspace: box.id, thread: id }, "provider-instance": MODEL_OF[t2].instance, model: MODEL_OF[t2].model, "held-run": heldRun }),
       ]);
       if (a1.result !== undefined && a2.result !== undefined) {
         wrong.push(`two concurrent presses both accepted for ${id}: ${p1} and ${p2}`);
       }
-      const heldRun = latestExecuted(desk.runs(id))?.id ?? "";
       if (a1.result !== undefined) lastPress.set(id, { id: p1, target: t1, run: heldRun });
       else if (a2.result !== undefined) lastPress.set(id, { id: p2, target: t2, run: heldRun });
     },
@@ -211,12 +211,13 @@ async function play(random: Random, broam: Holding, desk: Desk): Promise<void> {
       const target = one(...AGENTS);
       await box.stop();
       const pressId = randomUUID();
-      const answer = await serving.asked("thread.move", { "change-id": pressId, thread: { workspace: box.id, thread: id }, "provider-instance": MODEL_OF[target].instance, model: MODEL_OF[target].model });
+      const heldRun = latestExecuted(desk.runs(id))?.id ?? "none";
+      const answer = await serving.asked("thread.move", { "change-id": pressId, thread: { workspace: box.id, thread: id }, "provider-instance": MODEL_OF[target].instance, model: MODEL_OF[target].model, "held-run": heldRun });
       await serving.halt();
       await box.start();
       await serving.restart();
       await until(() => box.isFollowed);
-      if (answer.result !== undefined) lastPress.set(id, { id: pressId, target, run: latestExecuted(desk.runs(id))?.id ?? "" });
+      if (answer.result !== undefined) lastPress.set(id, { id: pressId, target, run: heldRun });
     },
     "target closes between look and run": async ({ id }) => {
       if (removedChangeId !== null || isMeasuredOnly || archivedNow.has(id) || !isLimited(id)) return;
@@ -230,7 +231,8 @@ async function play(random: Random, broam: Holding, desk: Desk): Promise<void> {
         return gate.promise;
       };
       const pressId = randomUUID();
-      const answer = await serving.asked("thread.move", { "change-id": pressId, thread: { workspace: box.id, thread: id }, "provider-instance": MODEL_OF[target].instance, model: MODEL_OF[target].model });
+      const heldRun = latestExecuted(desk.runs(id))?.id ?? "none";
+      const answer = await serving.asked("thread.move", { "change-id": pressId, thread: { workspace: box.id, thread: id }, "provider-instance": MODEL_OF[target].instance, model: MODEL_OF[target].model, "held-run": heldRun });
       if (answer.result !== undefined) {
         await sleep(60);
         await setPool(target, false);

@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 
+import { removalOf } from "../allowances/overrides.ts";
 import { withEditedBudget, withLending, withNewBudget, withoutOne, withoutWorkspace, withShares, Refused, type Budgets, type Changed, type There } from "../budgets/budgets.ts";
 import { boundsOf, budgetFor, inOrder, UNASSIGNED } from "../budgets/division.ts";
 import { isUsedUp, NEARLY } from "../budgets/payments.ts";
@@ -15,7 +16,7 @@ import { WORKSPACE_HELD, WORKSPACE_REMOVED, type Person, type Store } from "../s
 import { idsOfNeed, medianPercentPerRequest } from "../turns/need.ts";
 import type { HeldThread } from "../turns/turns.ts";
 import { divisionView, type Drawn } from "./division.ts";
-import { needOfThread, overrideView, presentOverrides, providerForInstance, threadView, turnCheckView } from "./overrides.ts";
+import { heldRunOf, needOfThread, overrideView, presentOverrides, providerForInstance, threadView, turnCheckView } from "./overrides.ts";
 import { overview, typesOf, type Known } from "./overview.ts";
 import type { Actions } from "./server.ts";
 
@@ -125,7 +126,7 @@ export function peopleActions({ store, budgets, labels, changes, standings, draw
     });
   };
 
-  const checkContext = () => ({ store, labels, ...now(), front: front() });
+  const checkContext = (call: SignedCall) => ({ caller: store.callerKey(by(call)), store, labels, ...now(), front: front() });
 
   return {
     overview: (_payload, call, address) => {
@@ -133,18 +134,19 @@ export function peopleActions({ store, budgets, labels, changes, standings, draw
       const threads = store.threads();
       return overview({ ...state, caller: store.callerKey(by(call)), workspaces: front().workspaces, projects: store.projects(), threads, threadGroups: store.threadGroups(), heldResets: store.heldResets(), xolotlSilentSince: store.state("xolotl-silent-since"), workTypes: store.workTypes(), held: heldThreads(state), overrides: presentOverrides(store.overrides(), state.standing, labels, threads, (limit) => store.paidBack(limit), store.removals()), address });
     },
-    thread: ({ thread }) => {
-      const found = threadView(checkContext(), thread);
+    thread: ({ thread }, call) => {
+      const found = threadView(checkContext(call), thread);
       if (found === null) throw new Refused("not-found", "Broam does not know this thread yet.");
       return found;
     },
-    "turn.check": (payload) => turnCheckView(checkContext(), payload),
-    threads: ({ threads }): ThreadList => {
+    "turn.check": (payload, call) => turnCheckView(checkContext(call), payload),
+    threads: ({ threads }, call): ThreadList => {
       const { division } = standings.now;
       const isKnown = new Set(store.threads().map(({ workspace, id }) => JSON.stringify([workspace, id])));
       const present = labels.present();
       const isHeld = new Set(front().held.map(({ after }) => JSON.stringify([after.workspace, after.thread])));
       return {
+        caller: store.callerKey(by(call)),
         threads: threads.filter(({ workspace, thread }) => isKnown.has(JSON.stringify([workspace, thread]))).map((thread) => {
           const label = present(thread.workspace, thread.thread);
           return { thread, budget: budgetFor(division, label.owner.value), "work-type": label["work-type"].value, held: isHeld.has(JSON.stringify([thread.workspace, thread.thread])) };
@@ -192,12 +194,8 @@ export function peopleActions({ store, budgets, labels, changes, standings, draw
         settings.set(WORKSPACE_REMOVED(workspace), { at: drawn().now, clients: found.clients });
         settings.set(WORKSPACE_HELD(workspace), null);
         return { settings };
-<<<<<<< HEAD
       }, revision),
-=======
-      }),
     "need.ask": (payload, call) => make<Made>(payload["change-id"], "need.ask", call, () => askNeed(payload, by(call))),
->>>>>>> 12a1562 (feat(turns,api): Wire need.ask dispatch, /v1/turn-ends, views, and post-ask carry-on)
     "thread.move": (payload, call) => make<Made>(payload["change-id"], "thread.move", call, () => moveThread(payload, by(call))),
     "change.undo": ({ "change-id": id, undo }, call) => {
       const answer = changes.undo(id, undo, by(call));
@@ -206,11 +204,31 @@ export function peopleActions({ store, budgets, labels, changes, standings, draw
     },
   };
 
-  function grantOverride({ "change-id": changeId, thread: { workspace, thread }, "provider-instance": instance, model, amount }: OverrideGrantPayload, person: Person): { readonly answer: { readonly override: OverrideGranted["override"] } } {
-    if (!store.workspaces().some(({ id }) => id === workspace)) throw new Refused("not-found", "This environment has not joined Broam.");
-    const { standing, corrections, now: at } = now();
+  function activeNeedOf(workspace: string, thread: string, held: HeldThread | undefined) {
+    const raw = store.activeNeedOfThread(workspace, thread);
+    const endedNeed = held?.after.endedNeed ?? 0;
+    return raw !== null && raw.number > endedNeed && removalOf(raw, store.removals()) === null ? raw : null;
+  }
+
+  function grantOverride({ "change-id": changeId, thread: { workspace, thread }, "provider-instance": instance, model, amount, "held-run": expectedHeldRun }: OverrideGrantPayload, person: Person): { readonly answer: { readonly override: OverrideGranted["override"] } } {
+    const joined = store.workspaces();
+    if (!joined.some(({ id }) => id === workspace)) throw new Refused("not-found", "This environment has not joined Broam.");
+    const { standing, covers, corrections, now: at } = now();
     const workspaceInfo = front().workspaces.find(({ id }) => id === workspace);
     const provider = providerForInstance(workspaceInfo, instance);
+    if (expectedHeldRun != null) {
+      const held = front().held.find(({ after }) => after.workspace === workspace && after.thread === thread);
+      const activeNeed = activeNeedOf(workspace, thread, held);
+      const heldWorkspaces = new Set(joined.filter((one) => one.held).map(({ id }) => id));
+      const decision = blockersOf(
+        { standing, covers, now: at, held: heldWorkspaces, place: (ws, id) => store.thread(ws, id), said: (ws, id, part) => store.saidOf(ws, id, part), corrections },
+        { workspace, thread, provider, model },
+      );
+      const isActive = held !== undefined ? (decision.reasons.length > 0 || decision.overrides.length > 0) : decision.reasons.length > 0;
+      if (heldRunOf(held, activeNeed, isActive) !== expectedHeldRun) {
+        throw new Refused("not-held", "This thread is no longer waiting on that run.");
+      }
+    }
     const drawnPools = provider === null ? [] : drawnOn(standing, provider, model, corrections).filter(({ kind, resetsAt }) => kind !== "other" && resetsAt !== null);
     if (drawnPools.some(({ used }) => used !== null && used >= 100)) throw new Refused("provider-limit", "The provider's own limit is reached, and no override passes that.");
     const weekly = drawnPools.filter(({ kind }) => kind === "weekly");
@@ -242,7 +260,7 @@ export function peopleActions({ store, budgets, labels, changes, standings, draw
     return {};
   }
 
-  function moveThread({ "change-id": changeId, thread: { workspace, thread }, "provider-instance": instance, model }: ThreadMovePayload, person: Person): Record<string, never> {
+  function moveThread({ "change-id": changeId, thread: { workspace, thread }, "provider-instance": instance, model, "held-run": expectedHeldRun }: ThreadMovePayload, person: Person): Record<string, never> {
     const joined = store.workspaces();
     const workspaceRecord = joined.find(({ id }) => id === workspace);
     if (workspaceRecord === undefined) throw new Refused("not-found", "This environment has not joined Broam.");
@@ -251,7 +269,9 @@ export function peopleActions({ store, budgets, labels, changes, standings, draw
     if (known === undefined) throw new Refused("not-found", "Broam does not know this thread yet.");
     const held = front().held.find(({ after }) => after.workspace === workspace && after.thread === thread);
     if (held === undefined || held.after.state === "sent") throw new Refused("not-held", "There is no held run to go on with.");
-    const heldRun = held.after.state === "passed" ? (held.seen.latest?.id ?? held.after.run) : held.after.run;
+    const activeNeed = activeNeedOf(workspace, thread, held);
+    if (heldRunOf(held, activeNeed, true) !== expectedHeldRun) throw new Refused("not-held", "This thread is no longer waiting on that run.");
+    const targetRun = held.after.state === "passed" ? (held.seen.latest?.id ?? held.after.run) : held.after.run;
 
     const workspaceInfo = front().workspaces.find(({ id }) => id === workspace);
     const info = (workspaceInfo?.catalog ?? []).find((one) => one.instance === instance && one.isAvailable);
@@ -272,7 +292,7 @@ export function peopleActions({ store, budgets, labels, changes, standings, draw
         thread,
         kind: "person",
         changeId,
-        heldRun,
+        heldRun: targetRun,
         from: { provider: fromProvider, account: fromPool?.limit.account ?? "", window: fromPool?.limit.window ?? "", periodStart: fromPool?.beganAt ?? null, until: fromPool?.resetsAt ?? null },
         to: { provider: room.pool.limit.provider, account: room.pool.limit.account, window: room.pool.limit.window, instance, model },
         at,
@@ -285,7 +305,10 @@ export function peopleActions({ store, budgets, labels, changes, standings, draw
     return {};
   }
 
-  function askNeed({ "change-id": changeId, thread: { workspace, thread }, "provider-instance": instance, model, "message-id": draftMessageId }: NeedAskPayload, person: Person): Record<string, never> {
+  function askNeed(payload: NeedAskPayload, person: Person): Record<string, never> {
+    const { "change-id": changeId, thread: { workspace, thread }, "provider-instance": instance, model } = payload;
+    const draftMessageId = payload["message-id"] ?? undefined;
+    const expectedHeldRun = payload["held-run"] ?? undefined;
     const joined = store.workspaces();
     const workspaceRecord = joined.find(({ id }) => id === workspace);
     if (workspaceRecord === undefined) throw new Refused("not-found", "This environment has not joined Broam.");
@@ -318,9 +341,11 @@ export function peopleActions({ store, budgets, labels, changes, standings, draw
     if (draftMessageId === undefined) {
       if (store.thread(workspace, thread) === undefined) throw new Refused("not-found", "Broam does not know this thread yet.");
       if (held === undefined || held.after.state === "sent") throw new Refused("not-held", "There is no held run to ask about.");
-      const heldRun = held.after.state === "passed" ? (held.seen.latest?.id ?? held.after.run) : held.after.run;
-      const messageId = idsOfNeed(changeId, heldRun).message;
-      const added = store.addNeed({ changeId, workspace, thread, heldRun, messageId, provider, instance, model, at, by: person }, held.after.endedNeed);
+      const activeNeed = activeNeedOf(workspace, thread, held);
+      if (heldRunOf(held, activeNeed, true) !== expectedHeldRun) throw new Refused("not-held", "This thread is no longer waiting on that run.");
+      const targetRun = held.after.state === "passed" ? (held.seen.latest?.id ?? held.after.run) : held.after.run;
+      const messageId = idsOfNeed(changeId, targetRun).message;
+      const added = store.addNeed({ changeId, workspace, thread, heldRun: targetRun, messageId, provider, instance, model, at, by: person }, held.after.endedNeed);
       if (added === null) throw new Refused("not-held", "Broam is already asking or has an answer for this thread.");
       return {};
     }
@@ -330,8 +355,15 @@ export function peopleActions({ store, budgets, labels, changes, standings, draw
     return {};
   }
 
-  function label({ thread: { workspace, thread }, owner, "work-type": type, "whole-period": isWhole }: ThreadLabelPayload, person: Person): Record<string, never> {
+  function label({ thread: { workspace, thread }, owner, "work-type": type, "whole-period": isWhole, saw }: ThreadLabelPayload, person: Person): Record<string, never> {
     if (!store.workspaces().some(({ id }) => id === workspace)) throw new Refused("not-found", "This environment has not joined Broam.");
+    const present = labels.labelOf(workspace, thread);
+    if (owner !== undefined && (present.owner.value !== saw.owner.value || present.owner.from !== saw.owner.from)) {
+      throw new Refused("label-changed", "The thread's budget changed since you saw it.");
+    }
+    if (type !== undefined && (present["work-type"].value !== saw["work-type"].value || present["work-type"].from !== saw["work-type"].from)) {
+      throw new Refused("label-changed", "The thread's type of work changed since you saw it.");
+    }
     labels.say(workspace, thread, { ...(owner === undefined ? {} : { owner }), ...(type === undefined ? {} : { "work-type": type }) }, person);
     if (isWhole) labels.movePeriod(workspace, thread, person);
     return {};

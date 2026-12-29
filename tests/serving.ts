@@ -145,11 +145,30 @@ export class Serving {
     const { result, refused } = await this.asked(action, payload, changed);
     return result ?? assert.fail(JSON.stringify(refused));
   }
-  /** Makes a change with an ID of its own. For saves of the division, fills in the present revision unless the caller names one. */
-  async change<Action extends keyof PeopleActions>(action: Action, payload: Omit<PeopleActions[Action]["payload"], "change-id" | "revision"> & Partial<Pick<PeopleActions[Action]["payload"], Extract<"revision", keyof PeopleActions[Action]["payload"]>>>, id: string = randomUUID(), changed?: Record<string, unknown>): Promise<PeopleActions[Action]["result"]> {
+  /** Makes a change with an ID of its own. Fills in `revision`, `saw`, or `held-run` from the current view unless the caller names one. */
+  async change<Action extends keyof PeopleActions>(
+    action: Action,
+    payload: Action extends "need.ask"
+      ? (Omit<Extract<PeopleActions["need.ask"]["payload"], { readonly "held-run": string }>, "change-id" | "held-run"> & { readonly "held-run"?: string })
+        | Omit<Extract<PeopleActions["need.ask"]["payload"], { readonly "message-id": string }>, "change-id">
+      : Omit<PeopleActions[Action]["payload"], "change-id" | "revision" | "saw" | "held-run"> &
+          Partial<Pick<PeopleActions[Action]["payload"], Extract<"revision" | "saw" | "held-run", keyof PeopleActions[Action]["payload"]>>>,
+    id: string = randomUUID(),
+    changed?: Record<string, unknown>,
+  ): Promise<PeopleActions[Action]["result"]> {
     const needsRevision = action === "shares.save" || action === "budget.add" || action === "budget.edit" || action === "budget.remove" || action === "lending.save" || action === "workspace.hold" || action === "workspace.remove";
     const revision = needsRevision && !("revision" in payload) ? { revision: (await this.person("overview", {})).division.revision } : {};
-    return this.person(action, { "change-id": id, ...revision, ...payload } as PeopleActions[Action]["payload"], changed);
+    let extra: Record<string, unknown> = {};
+    if (action === "thread.label" && !("saw" in payload)) {
+      const ref = (payload as { readonly thread: { readonly workspace: string; readonly thread: string } }).thread;
+      const view = await this.asked("thread", { thread: ref });
+      extra = { saw: view.result?.label ?? { owner: { value: null, from: null }, "work-type": { value: null, from: null }, operator: { value: null, from: null } } };
+    } else if ((action === "thread.move" || (action === "need.ask" && !("message-id" in payload))) && !("held-run" in payload)) {
+      const ref = (payload as { readonly thread: { readonly workspace: string; readonly thread: string } }).thread;
+      const view = await this.asked("thread", { thread: ref });
+      extra = { "held-run": view.result?.["held-run"] ?? "missing-held-run" };
+    }
+    return this.person(action, { "change-id": id, ...revision, ...extra, ...payload } as PeopleActions[Action]["payload"], changed);
   }
 
   /** Has threads work until a time, each at so many percent of Claude's week an hour. A thread's conversation has its name. */

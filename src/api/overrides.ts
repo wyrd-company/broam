@@ -12,8 +12,9 @@ import { nameOf, type Corrections } from "../pools/limits.ts";
 import type { Pool } from "../pools/pools.ts";
 import { DAY, INTERVAL, poolId, WEEK, type Limit, type Seconds } from "../pools/types.ts";
 import { DRIVERS } from "../sources/sessions.ts";
-import type { KnownThread, Store, StoredMove, StoredOverride, WorkspaceRemoval } from "../store/store.ts";
+import type { KnownThread, Store, StoredMove, StoredNeed, StoredOverride, WorkspaceRemoval } from "../store/store.ts";
 import { amountsWithNeed, askOfferOf, needViewOf } from "../turns/need.ts";
+import type { HeldThread } from "../turns/turns.ts";
 import type { Front } from "./people.ts";
 import { time, timeOrNull } from "./words.ts";
 
@@ -226,6 +227,22 @@ function movedView(stored: StoredMove | null, standing: Standing, now: Seconds, 
   return { from: poolRefOf(fromLimit), to: poolRefOf(toLimit), at: time(stored.ranAt ?? stored.at), text: stored.text };
 }
 
+/**
+ * The run ID that a thread currently waits after (`ThreadView["held-run"]`), staying the same while its agent answers
+ * a `need.ask` question and returning `null` when the thread is neither held nor answering.
+ */
+export function heldRunOf(heldEntry: HeldThread | undefined, activeNeed: StoredNeed | null, isActive: boolean): string | null {
+  if (!isActive) return null;
+  if (heldEntry !== undefined) {
+    if (activeNeed !== null && activeNeed.heldRun !== null && (activeNeed.answeredAt === null || heldEntry.after.isAsked === true)) {
+      return activeNeed.heldRun;
+    }
+    return heldEntry.after.state === "passed" ? (heldEntry.seen.latest?.id ?? heldEntry.after.run) : heldEntry.after.run;
+  }
+  if (activeNeed !== null && activeNeed.answeredAt === null) return activeNeed.heldRun ?? activeNeed.askRun;
+  return null;
+}
+
 /** Renders a thread's active need question on its weekly pools, hiding any row already ended locally on a live wait. */
 export function needOfThread(
   store: Store,
@@ -274,6 +291,7 @@ function blockedView(
 }
 
 export interface CheckContext {
+  readonly caller: string;
   readonly store: Store;
   readonly labels: Labels;
   readonly standing: Standing;
@@ -284,10 +302,10 @@ export interface CheckContext {
 }
 
 /** Says what would block the next turn of a thread or a draft, recording nothing, by the same decision as the hook. */
-export function turnCheckView({ store, standing, covers, corrections, front, now }: CheckContext, { thread: { workspace, thread }, project, "provider-instance": instance, model }: { readonly thread: { readonly workspace: string; readonly thread: string }; readonly project: string; readonly "provider-instance": string; readonly model: string }): TurnCheck {
+export function turnCheckView({ caller, store, standing, covers, corrections, front, now }: CheckContext, { thread: { workspace, thread }, project, "provider-instance": instance, model }: { readonly thread: { readonly workspace: string; readonly thread: string }; readonly project: string; readonly "provider-instance": string; readonly model: string }): TurnCheck {
   const workspaceInfo = front.workspaces.find(({ id }) => id === workspace);
   const provider = providerForInstance(workspaceInfo, instance);
-  if (provider === null) return { blocked: null, estimated: false, "read-at": null };
+  if (provider === null) return { caller, blocked: null, estimated: false, "read-at": null };
 
   const measuredByPool = new Map(standing.measured.pools.map((pool) => [pool.id, pool]));
   const drawn = drawnOn(standing, provider, model, corrections).filter(({ kind }) => kind !== "other");
@@ -322,6 +340,7 @@ export function turnCheckView({ store, standing, covers, corrections, front, now
       });
   const another = decision.reasons.length === 0 ? null : anotherProviderView(store, front, facts, workspace, thread, provider);
   return {
+    caller,
     blocked: decision.reasons.length === 0 ? null : blockedView(standing, decision, weekly, measuredByPool, workspace, thread, now, another, need, ask),
     estimated,
     "read-at": readAt,
@@ -329,7 +348,7 @@ export function turnCheckView({ store, standing, covers, corrections, front, now
 }
 
 /** Reads one known thread: its model, label, what blocks it, what it used and its overrides. `null` when Broam does not know the thread. */
-export function threadView({ store, labels, standing, covers, corrections, front, now }: CheckContext, { workspace, thread }: { readonly workspace: string; readonly thread: string }): ThreadView | null {
+export function threadView({ caller, store, labels, standing, covers, corrections, front, now }: CheckContext, { workspace, thread }: { readonly workspace: string; readonly thread: string }): ThreadView | null {
   const known = store.thread(workspace, thread);
   if (known === undefined || known.model == null) return null;
 
@@ -351,8 +370,12 @@ export function threadView({ store, labels, standing, covers, corrections, front
   const heldEntry = front.held.find(({ after }) => after.workspace === workspace && after.thread === thread);
   const isThreadHeld = heldEntry !== undefined;
   const running = front.running.some((one) => one.workspace === workspace && one.thread === thread);
-  const need = decision.reasons.length === 0 ? null : needOfThread(store, standing, weeklyPools, workspace, thread, heldEntry?.after.endedNeed ?? 0);
+  const endedNeed = heldEntry?.after.endedNeed ?? 0;
+  const rawNeed = store.activeNeedOfThread(workspace, thread);
+  const activeNeed = rawNeed !== null && rawNeed.number > endedNeed && removalOf(rawNeed, store.removals()) === null ? rawNeed : null;
+  const need = decision.reasons.length === 0 ? null : needOfThread(store, standing, weeklyPools, workspace, thread, endedNeed);
   const state: ThreadView["state"] = decision.reasons.length === 0 ? "free" : need?.state === "asking" ? "answering" : isThreadHeld ? "held" : "blocked";
+  const heldRun = state === "held" || state === "answering" ? heldRunOf(heldEntry, activeNeed, true) : null;
   // Only a held thread can go on with `thread.move` or be asked without a draft `message-id`.
   const another = state === "held" ? anotherProviderView(store, front, facts, workspace, thread, provider) : null;
   const ask = state === "held"
@@ -388,11 +411,13 @@ export function threadView({ store, labels, standing, covers, corrections, front
   });
 
   return {
+    caller,
     thread: { workspace, thread },
     model: { "provider-instance": instance, model },
     label,
     budget: { id: budgetId, name: budgetName(standing.division, budgetId) },
     state,
+    "held-run": heldRun,
     running,
     blocked: decision.reasons.length === 0 ? null : blockedView(standing, decision, weekly, measuredByPool, workspace, thread, now, another, need, ask),
     used,

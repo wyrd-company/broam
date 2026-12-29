@@ -141,10 +141,12 @@ suite("random sequences of need.ask against an independent oracle", () => {
             const pressId = isRetry ? lastPress.id! : randomUUID();
             const loseAnswer = rand() < 0.25;
             if (loseAnswer) srv.box.loses = "answer";
+            const currentView = await srv.asked("thread", { thread: { workspace: srv.box.id, thread: threadId } });
+            const heldRun = currentView.result?.["held-run"] ?? "none";
             const [res1, res2] = await Promise.all([
-              srv.asked("need.ask", { "change-id": pressId, thread: { workspace: srv.box.id, thread: threadId }, "provider-instance": instance, model }),
+              srv.asked("need.ask", { "change-id": pressId, thread: { workspace: srv.box.id, thread: threadId }, "provider-instance": instance, model, "held-run": heldRun }),
               !isRetry && rand() < 0.5
-                ? srv.asked("need.ask", { "change-id": randomUUID(), thread: { workspace: srv.box.id, thread: threadId }, "provider-instance": instance, model })
+                ? srv.asked("need.ask", { "change-id": randomUUID(), thread: { workspace: srv.box.id, thread: threadId }, "provider-instance": instance, model, "held-run": heldRun })
                 : Promise.resolve(null),
             ]);
             if (res1.result !== undefined) {
@@ -161,12 +163,14 @@ suite("random sequences of need.ask against an independent oracle", () => {
             }
             await sleep(40);
           } else if (roll < 0.40) {
-            // Send a user message (may be refused or admitted depending on budget/override/wsHeld).
+            // Send a user message (may run immediately or queue behind an in-flight ask/carry-on run).
             const allowedNow = budgetOpen || hasOverride || !wsHeld;
             const runId = desk.send(threadId);
-            const done = await desk.over(threadId, runId);
-            if (!allowedNow) {
-              assert.equal(done.failure?.class, "usage_limit", `seed ${seed}: non-ask turn ran while budget closed (step ${step})`);
+            if (desk.run(threadId, runId).status !== "queued") {
+              const done = await desk.over(threadId, runId);
+              if (!allowedNow) {
+                assert.equal(done.failure?.class, "usage_limit", `seed ${seed}: non-ask turn ran while budget closed (step ${step})`);
+              }
             }
           } else if (roll < 0.52) {
             // Toggle archive.

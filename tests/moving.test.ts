@@ -144,7 +144,7 @@ suite("going on with another provider", () => {
     const blockedView = await srv.person("thread", { thread: { workspace: srv.box.id, thread: "idle-blocked" } });
     assert.equal(blockedView.state, "blocked");
     assert.equal(blockedView.blocked!["another-provider"], null, "a blocked thread with no draft and no held run has nothing to move");
-    const refused = await srv.asked("thread.move", { "change-id": randomUUID(), thread: { workspace: srv.box.id, thread: "idle-blocked" }, "provider-instance": "codex", model: "gpt-6.2-sol" });
+    const refused = await srv.asked("thread.move", { "change-id": randomUUID(), thread: { workspace: srv.box.id, thread: "idle-blocked" }, "provider-instance": "codex", model: "gpt-6.2-sol", "held-run": "run-none" });
     assert.equal(refused.refused!.code, "not-held");
 
     // Under provider-limit on a held thread: override is null, but another-provider IS offered and thread.move succeeds!
@@ -298,7 +298,7 @@ suite("going on with another provider", () => {
     ]);
     assert.deepEqual([a1["undo-until"], a2["undo-until"]], [null, null]);
     // A second press with a DIFFERENT change-id while p1 is pending is refused with not-held.
-    const dup = await srv.asked("thread.move", { "change-id": randomUUID(), thread: { workspace: srv.box.id, thread: "edge-1" }, "provider-instance": "codex", model: "gpt-6.2-sol" });
+    const dup = await srv.asked("thread.move", { "change-id": randomUUID(), thread: { workspace: srv.box.id, thread: "edge-1" }, "provider-instance": "codex", model: "gpt-6.2-sol", "held-run": r1 });
     assert.equal(dup.refused!.code, "not-held");
     // Now Codex closes while the server is away: once server returns, NOTHING runs on Codex (pending move is dropped)!
     await broam.shareOn("codex/7d", 0);
@@ -372,7 +372,7 @@ suite("going on with another provider", () => {
     srv.box.providerOverrides.set("codex", { enabled: false });
     srv.box.pushProviders();
     await until(async () => (await srv.person("thread", { thread: { workspace: srv.box.id, thread: "edge-off" } })).blocked!["another-provider"] === null);
-    assert.equal((await srv.asked("thread.move", { "change-id": randomUUID(), thread: { workspace: srv.box.id, thread: "edge-off" }, "provider-instance": "codex", model: "gpt-6.2-sol" })).refused!.code, "not-found");
+    assert.equal((await srv.asked("thread.move", { "change-id": randomUUID(), thread: { workspace: srv.box.id, thread: "edge-off" }, "provider-instance": "codex", model: "gpt-6.2-sol", "held-run": rOff })).refused!.code, "not-found");
     srv.box.providerOverrides.delete("codex");
     srv.box.pushProviders();
     await until(async () => (await srv.person("thread", { thread: { workspace: srv.box.id, thread: "edge-off" } })).blocked!["another-provider"] !== null);
@@ -415,7 +415,7 @@ suite("going on with another provider", () => {
     await srv.change("override.grant", { thread: { workspace: srv.box.id, thread: "edge-ov" }, "provider-instance": "codex", model: "gpt-6.2-sol", amount: 5 });
     const ovView = await srv.person("thread", { thread: { workspace: srv.box.id, thread: "edge-ov" } });
     assert.equal(ovView.blocked!["another-provider"], null, "override on Codex does not make Codex appear as another-provider");
-    const ovRefused = await srv.asked("thread.move", { "change-id": randomUUID(), thread: { workspace: srv.box.id, thread: "edge-ov" }, "provider-instance": "codex", model: "gpt-6.2-sol" });
+    const ovRefused = await srv.asked("thread.move", { "change-id": randomUUID(), thread: { workspace: srv.box.id, thread: "edge-ov" }, "provider-instance": "codex", model: "gpt-6.2-sol", "held-run": rOv });
     assert.equal(ovRefused.refused!.code, "no-room");
 
     // J. Queue-held thread (state "passed" with held queue after T3 Code restart while Broam was away) moved by person switches provider and releases queue!
@@ -572,8 +572,8 @@ suite("going on with another provider", () => {
     await srv.box.stop();
     const [pConc1, pConc2] = [randomUUID(), randomUUID()];
     const [ans1, ans2] = await Promise.all([
-      srv.asked("thread.move", { "change-id": pConc1, thread: { workspace: srv.box.id, thread: "rev-conc" }, "provider-instance": "codex", model: "gpt-6.2-sol" }),
-      srv.asked("thread.move", { "change-id": pConc2, thread: { workspace: srv.box.id, thread: "rev-conc" }, "provider-instance": "antigravity", model: "gemini-3.8-flash" }),
+      srv.asked("thread.move", { "change-id": pConc1, thread: { workspace: srv.box.id, thread: "rev-conc" }, "provider-instance": "codex", model: "gpt-6.2-sol", "held-run": rConc }),
+      srv.asked("thread.move", { "change-id": pConc2, thread: { workspace: srv.box.id, thread: "rev-conc" }, "provider-instance": "antigravity", model: "gemini-3.8-flash", "held-run": rConc }),
     ]);
     const accepted = [ans1, ans2].filter((one) => one.result !== undefined);
     const refused = [ans1, ans2].filter((one) => one.refused !== undefined);
@@ -765,6 +765,7 @@ suite("going on with another provider", () => {
       thread: { workspace: srv.box.id, thread: "meas-pending" },
       "provider-instance": "codex",
       model: "gpt-6.2-sol",
+      "held-run": "run-meas",
     });
     assert.equal(refusedMove.refused?.code, "not-held", "measured-only workspace refuses thread.move");
 
@@ -1176,6 +1177,7 @@ suite("going on with another provider", () => {
       thread: { workspace: srv.box.id, thread: "move-rev-person" },
       "provider-instance": INSTANCE_OF.codex.instance,
       model: INSTANCE_OF.codex.model,
+      "held-run": heldRun,
     });
     assert.ok(personAnswer.result !== undefined, "thread.move succeeds without naming a revision");
     await until(() => desk.runs("move-rev-person").length === 2 && desk.story("move-rev-person").at(-1) === "completed");
