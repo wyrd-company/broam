@@ -99,8 +99,18 @@ CREATE TABLE IF NOT EXISTS joining (
 -- Whose each client key was, and when. "until" is NULL for a key that its workspace still has.
 CREATE TABLE IF NOT EXISTS client_key (client TEXT NOT NULL, workspace TEXT NOT NULL REFERENCES workspace ON DELETE CASCADE, since INTEGER NOT NULL, until INTEGER) STRICT;
 CREATE UNIQUE INDEX IF NOT EXISTS client_key_owner ON client_key (client) WHERE until IS NULL;
--- From when until when a workspace was joined. "until" is NULL while it still is.
-CREATE TABLE IF NOT EXISTS workspace_span (workspace TEXT NOT NULL REFERENCES workspace ON DELETE CASCADE, since INTEGER NOT NULL, until INTEGER) STRICT;
+-- Each removal of a workspace, with when it happened, the last label event before it, until which interval end its open-period charges are written down, and when it was undone or rejoined.
+CREATE TABLE IF NOT EXISTS workspace_removal (
+  change TEXT PRIMARY KEY, workspace TEXT NOT NULL REFERENCES workspace ON DELETE CASCADE,
+  at INTEGER NOT NULL, label_number INTEGER NOT NULL, settled_to INTEGER, undone_at INTEGER, rejoined_at INTEGER
+) STRICT;
+-- What a removed workspace used in open periods up to and including the interval in which it was removed, written down once.
+CREATE TABLE IF NOT EXISTS removed_charge (
+  change TEXT NOT NULL REFERENCES workspace_removal ON DELETE CASCADE,
+  interval INTEGER NOT NULL, client TEXT NOT NULL, session TEXT NOT NULL,
+  workspace TEXT NOT NULL, thread TEXT, owner TEXT, work_type TEXT, operator TEXT,
+  PRIMARY KEY (change, interval, client, session)
+) STRICT, WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS project (workspace TEXT NOT NULL REFERENCES workspace ON DELETE CASCADE, id TEXT NOT NULL, name TEXT NOT NULL, PRIMARY KEY (workspace, id)) STRICT;
 CREATE TABLE IF NOT EXISTS thread_group (id TEXT PRIMARY KEY, name TEXT NOT NULL) STRICT;
 CREATE TABLE IF NOT EXISTS thread (
@@ -124,7 +134,6 @@ CREATE TABLE IF NOT EXISTS label_event (
   -- "placed": T3 Code has a thread somewhere. "value" is JSON: {project, parent, group}.
   -- "covered": a source got a budget. "part" is the source's key, and "value" the budget, or NULL for none.
   -- "moved": a person moved a thread's present period to what it is for.
-  -- "removed": a workspace was removed, closing what its threads and sources were for in earlier intervals.
   kind TEXT NOT NULL, workspace TEXT, thread TEXT, part TEXT, value TEXT,
   -- Of what covers a source, whether it holds for all of the period in which it happened, and the change of a person that it comes from.
   whole INTEGER, change TEXT,
@@ -188,11 +197,26 @@ export interface Workspace {
   readonly clients: readonly string[];
 }
 
-/** From when until when a workspace was joined. */
-export interface WorkspaceSpan {
+/** A recorded removal of a workspace, with when it was settled, undone, or rejoined. */
+export interface WorkspaceRemoval {
+  readonly change: string;
   readonly workspace: string;
-  readonly since: Seconds;
-  readonly until: Seconds | null;
+  readonly at: Seconds;
+  readonly labelNumber: number;
+  readonly settledTo: Seconds | null;
+  readonly undoneAt: Seconds | null;
+  readonly rejoinedAt: Seconds | null;
+}
+
+/** What a removed workspace used in one interval, written down once when its removal was settled. */
+export interface RemovedCharge {
+  readonly change: string;
+  readonly interval: Seconds;
+  readonly client: string;
+  readonly session: string;
+  readonly workspace: string;
+  readonly thread: string | null;
+  readonly purpose: Purpose;
 }
 
 /** What a workspace sends when it joins, with what Broam made for it. */
@@ -253,14 +277,12 @@ export type LabelEvent =
   | { readonly kind: "placed"; readonly workspace: string; readonly thread: string; readonly place: Place }
   /** `isWhole` says whether it holds for all of the period in which it happened, and `change` which one of a person it is undone with. */
   | { readonly kind: "covered"; readonly source: string; readonly budget: string | null; readonly isWhole: boolean; readonly change: string | null }
-  | { readonly kind: "moved"; readonly workspace: string; readonly thread: string; readonly by: Speaker }
-  /** A workspace was removed at this time, closing what its threads and sources were for in earlier intervals. */
-  | { readonly kind: "removed"; readonly workspace: string; readonly change: string | null };
+  | { readonly kind: "moved"; readonly workspace: string; readonly thread: string; readonly by: Speaker };
 type Without<Event, Key extends string> = Event extends unknown ? Omit<Event, Key> : never;
 /** An event as far as it says what something was for, without who said it. */
 export type KnownEvent = Without<LabelEvent, "by">;
-/** A recorded label event, with when it happened and when its change was undone, if ever. */
-export type RecordedLabelEvent = KnownEvent & { readonly at: Seconds; readonly undoneAt: Seconds | null };
+/** A recorded label event, with its order number, when it happened, and when its change was undone, if ever. */
+export type RecordedLabelEvent = KnownEvent & { readonly number: number; readonly at: Seconds; readonly undoneAt: Seconds | null };
 
 /** An account that Broam measures, and since when. */
 export interface Account {
@@ -437,7 +459,7 @@ export class Store {
          SELECT rowid AS number, *, max(
            coalesce((SELECT min(since) FROM client_key AS key WHERE key.client = usage.client AND key.workspace = usage.workspace AND (until IS NULL OR until > start)), 0),
            coalesce((SELECT min(since) FROM workspace_account AS own WHERE own.workspace = usage.workspace AND own.provider = usage.provider AND (until IS NULL OR until >= start + ${INTERVAL})), 0),
-           coalesce((SELECT max(undone_at) FROM label_event WHERE kind = 'removed' AND workspace = usage.workspace AND at <= start AND undone_at IS NOT NULL), 0)) AS named
+           coalesce((SELECT max(undone_at) FROM workspace_removal WHERE workspace = usage.workspace AND at <= start AND undone_at IS NOT NULL), 0)) AS named
          FROM usage WHERE provider = ? AND account NOT IN (?, '') AND start >= ? AND start < ?) WHERE named > start`,
     ).iterate(provider, account, since, to);
     for (const rows of isHeld ? [() => of(account)] : [() => of(account), () => of(""), later]) {
@@ -578,11 +600,11 @@ export class Store {
   }
 
   /** Writes a period that is over, once, with what each charge was for and where the next period goes on from. Nothing of it is worked out again. */
-  settle({ provider, account, window }: Pool, { period, next, learned }: EndedPeriod, purposeOf: (charge: Charge) => Purpose): void {
+  settle({ provider, account, window }: Pool, { period, next, learned }: EndedPeriod, purposeOf: (charge: Charge) => Purpose, settledOf?: (charge: Charge) => { readonly workspace: string; readonly purpose: Purpose } | null): void {
     const { start, end, resetsAt, from, to, divided, before, outside, workPerPercent } = period;
     this.transaction(() => {
       this.#run("INSERT INTO period VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", provider, account, window, start, end, resetsAt, from, to, divided, before, outside, workPerPercent);
-      for (const { interval, workspace, client, session, model, owner, "work-type": type, operator, work, percent, paid = 0 } of this.settledCharges(period, purposeOf)) {
+      for (const { interval, workspace, client, session, model, owner, "work-type": type, operator, work, percent, paid = 0 } of this.settledCharges(period, purposeOf, settledOf)) {
         this.#run("INSERT INTO period_charge VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", provider, account, window, end, interval, workspace, client, session, model, owner, type, operator, work, percent, paid);
       }
       this.#run(
@@ -678,20 +700,28 @@ export class Store {
     return this.#all("SELECT account, end FROM period WHERE provider = ? AND window = ? AND end > ? AND work_per_percent IS NOT NULL ORDER BY end, account", provider, window, since) as unknown as { account: string; end: Seconds }[];
   }
   /** What was done in one settled period. */
-  workIn({ provider, account, window }: Pool, end: Seconds): Pick<SettledCharge, "interval" | "workspace" | "session" | "model" | "work" | "work-type">[] {
-    return this.#all('SELECT latest AS interval, workspace, session, model, work, work_type AS "work-type" FROM period_charge WHERE provider = ? AND account = ? AND window = ? AND end = ? ORDER BY rowid', provider, account, window, end) as unknown as SettledCharge[];
+  workIn({ provider, account, window }: Pool, end: Seconds): Pick<SettledCharge, "interval" | "workspace" | "client" | "session" | "model" | "work" | "work-type">[] {
+    return this.#all('SELECT latest AS interval, workspace, client, session, model, work, work_type AS "work-type" FROM period_charge WHERE provider = ? AND account = ? AND window = ? AND end = ? ORDER BY rowid', provider, account, window, end) as unknown as SettledCharge[];
   }
 
   /** The charges of a period that is over as they are written when it is settled, each with what it was for. */
-  settledCharges({ end, charges }: MeasuredPeriod, purposeOf: (charge: Charge) => Purpose): SettledCharge[] {
+  settledCharges({ end, charges }: MeasuredPeriod, purposeOf: (charge: Charge) => Purpose, settledOf?: (charge: Charge) => { readonly workspace: string; readonly purpose: Purpose } | null): SettledCharge[] {
     const workspaceOf = this.workspacesBy()(end!);
-    return summed(charges.map((charge): SettledCharge => ({ ...charge, workspace: workspaceOf === null ? charge.workspace : workspaceOf(charge), ...purposeOf(charge) })), (one) => `${one.owner}\n${one["work-type"]}\n${one.operator}`);
+    return summed(
+      charges.map((charge): SettledCharge => {
+        const fixed = settledOf?.(charge);
+        if (fixed !== null && fixed !== undefined) return { ...charge, workspace: fixed.workspace, ...fixed.purpose };
+        const mapped = workspaceOf === null ? charge : { ...charge, workspace: workspaceOf(charge) };
+        return { ...mapped, ...purposeOf(mapped) };
+      }),
+      (one) => `${one.owner}\n${one["work-type"]}\n${one.operator}`,
+    );
   }
 
   /** Whose what was used with a key is, as it was known at a time. What nobody had the key for then is nobody's, also when a workspace has joined with it since or its removal was undone since. Where none has, it gives `null`. */
   workspacesBy(): (time: Seconds) => ((use: Pick<Charge, "client" | "workspace" | "interval">) => string | null) | null {
     const keys = this.#all("SELECT client, workspace, since, until FROM client_key") as unknown as { client: string; workspace: string; since: Seconds; until: Seconds | null }[];
-    const undone = this.undoneRemovals();
+    const undone = this.#all("SELECT workspace, at, undone_at AS undoneAt FROM workspace_removal WHERE undone_at IS NOT NULL ORDER BY at, rowid") as unknown as { workspace: string; at: Seconds; undoneAt: Seconds }[];
     const latest = Math.max(keys.reduce((last, { since }) => Math.max(last, since), 0), undone.reduce((last, { undoneAt }) => Math.max(last, undoneAt), 0));
     return (time) => {
       if (latest < time) return null;
@@ -706,9 +736,37 @@ export class Store {
     };
   }
 
-  /** Removals of workspaces that were later undone, each with when it happened and when it was undone. */
-  undoneRemovals(): { readonly workspace: string; readonly at: Seconds; readonly undoneAt: Seconds }[] {
-    return this.#all("SELECT workspace, at, undone_at AS undoneAt FROM label_event WHERE kind = 'removed' AND undone_at IS NOT NULL ORDER BY at, number") as unknown as { workspace: string; at: Seconds; undoneAt: Seconds }[];
+  /** Every recorded workspace removal, in the order in which it happened. */
+  removals(): WorkspaceRemoval[] {
+    return this.#all("SELECT change, workspace, at, label_number AS labelNumber, settled_to AS settledTo, undone_at AS undoneAt, rejoined_at AS rejoinedAt FROM workspace_removal ORDER BY at, rowid") as unknown as WorkspaceRemoval[];
+  }
+
+  /** Every settled charge of a removed workspace. */
+  removedCharges(): RemovedCharge[] {
+    return this.#all("SELECT change, interval, client, session, workspace, thread, owner, work_type AS workType, operator FROM removed_charge").map(({ change, interval, client, session, workspace, thread, owner, workType, operator }) => ({
+      change: change as string,
+      interval: interval as Seconds,
+      client: client as string,
+      session: session as string,
+      workspace: workspace as string,
+      thread: thread as string | null,
+      purpose: { owner: owner as string | null, "work-type": workType as string | null, operator: operator as string | null },
+    }));
+  }
+
+  /** Distinct `(interval, workspace, client, session)` entries recorded in `usage` within `[from, to)`. */
+  usageEntries(from: Seconds, to: Seconds): { readonly interval: Seconds; readonly workspace: string | null; readonly client: string | null; readonly session: string | null }[] {
+    return this.#all("SELECT DISTINCT start AS interval, workspace, client, session FROM usage WHERE start >= ? AND start < ? ORDER BY start", from, to) as unknown as { interval: Seconds; workspace: string | null; client: string | null; session: string | null }[];
+  }
+
+  /** Writes settled charges for a workspace removal once, and advances its settled watermark when given. */
+  recordRemovedCharges(change: string, settledTo: Seconds | null, rows: readonly Omit<RemovedCharge, "change">[]): void {
+    this.transaction(() => {
+      for (const { interval, client, session, workspace, thread, purpose } of rows) {
+        this.#run("INSERT INTO removed_charge VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING", change, interval, client, session, workspace, thread, purpose.owner, purpose["work-type"], purpose.operator);
+      }
+      if (settledTo !== null) this.#run("UPDATE workspace_removal SET settled_to = max(coalesce(settled_to, 0), ?) WHERE change = ?", settledTo, change);
+    });
   }
 
   /** The settled periods of a pool, the latest first. */
@@ -744,6 +802,7 @@ export class Store {
         else needed.set(provider, Math.min(needed.get(provider) ?? until, since));
       }
       for (const { provider } of this.#all("SELECT DISTINCT provider FROM usage")) this.#run("DELETE FROM usage WHERE provider = ? AND start < ?", provider!, needed.get(provider as string) ?? until);
+      this.#run("DELETE FROM removed_charge WHERE interval < ?", Math.min(until, ...needed.values()));
       this.#run("DELETE FROM interval WHERE start < ?", until);
       this.#run("DELETE FROM measured_session WHERE latest < ?", until);
       this.#run("DELETE FROM measured_model WHERE hour < ?", until);
@@ -782,11 +841,6 @@ export class Store {
     return new Set(this.#all("SELECT id FROM workspace WHERE removed_at IS NULL OR EXISTS (SELECT 1 FROM joining WHERE joining.workspace = workspace.id)").map(({ id }) => id as string));
   }
 
-  /** From when until when each workspace was joined, in the order in which it happened. */
-  workspaceSpans(): WorkspaceSpan[] {
-    return this.#all("SELECT workspace, since, until FROM workspace_span ORDER BY since, rowid") as unknown as WorkspaceSpan[];
-  }
-
   /** The workspace that has one of these client keys, or that has asked for it and not used its new token yet, when it is another than this one. */
   ownerOf(clients: readonly string[], workspace: string): { readonly client: string; readonly name: string } | null {
     for (const client of clients) {
@@ -811,14 +865,12 @@ export class Store {
         this.#run("INSERT INTO workspace VALUES (?, ?, NULL)", workspace, now);
       } else if (before["removed_at"] !== null) {
         this.#run("UPDATE workspace SET joined_at = ?, removed_at = NULL WHERE id = ?", now, workspace);
+        this.#run("UPDATE workspace_removal SET rejoined_at = ? WHERE workspace = ? AND undone_at IS NULL AND rejoined_at IS NULL", now, workspace);
         this.#run("DELETE FROM joining WHERE workspace = ?", workspace);
         this.#run("DELETE FROM setting WHERE name IN (?, ?)", WORKSPACE_REMOVED(workspace), WORKSPACE_HELD(workspace));
       }
       this.#run("INSERT INTO joining (workspace, token, name, address, session, clients) VALUES (?, ?, ?, ?, ?, ?)", workspace, token, name, address, session, JSON.stringify(clients));
-      if (isFirst) {
-        this.#run("INSERT INTO workspace_span VALUES (?, ?, NULL)", workspace, now);
-        this.#giveKeys(workspace, clients, now);
-      }
+      if (isFirst) this.#giveKeys(workspace, clients, now);
     });
   }
 
@@ -1007,8 +1059,7 @@ export class Store {
         const { at } = value as RemovedWorkspace;
         this.#run("UPDATE workspace SET removed_at = ? WHERE id = ?", at, workspace);
         this.#run("UPDATE client_key SET until = ? WHERE workspace = ? AND until IS NULL", at, workspace);
-        this.#run("UPDATE workspace_span SET until = ? WHERE workspace = ? AND until IS NULL", at, workspace);
-        this.addLabelEvent({ kind: "removed", workspace, change }, at);
+        this.#run("INSERT INTO workspace_removal VALUES (?, ?, ?, coalesce((SELECT max(number) FROM label_event), 0), NULL, NULL, NULL)", change, workspace, at);
       }
       return { name, before };
     });
@@ -1052,7 +1103,7 @@ export class Store {
       if (plan.workspace !== null) {
         const { id: workspace, at, activeClients } = plan.workspace;
         this.#run("UPDATE workspace SET removed_at = NULL WHERE id = ?", workspace);
-        this.#run("UPDATE workspace_span SET until = NULL WHERE rowid = (SELECT max(rowid) FROM workspace_span WHERE workspace = ? AND until = ?)", workspace, at);
+        this.#run("UPDATE workspace_removal SET undone_at = ? WHERE change = ? AND undone_at IS NULL", undoneAt, change.id);
         for (const client of activeClients) {
           this.#run("UPDATE client_key SET until = NULL WHERE rowid = (SELECT max(rowid) FROM client_key WHERE workspace = ? AND client = ? AND until = ?)", workspace, client, at);
           const filled = this.#run("UPDATE usage SET workspace = ? WHERE client = ? AND workspace IS NULL AND start >= ?", workspace, client, at);
@@ -1091,7 +1142,6 @@ export class Store {
     if (event.kind === "said") add(event.workspace, event.thread, event.part, event.value, null, null, event.by);
     else if (event.kind === "placed") add(event.workspace, event.thread, null, JSON.stringify(event.place), null, null, null);
     else if (event.kind === "covered") add(null, null, event.source, event.budget, event.isWhole, event.change, null);
-    else if (event.kind === "removed") add(event.workspace, null, null, null, null, event.change, null);
     else add(event.workspace, event.thread, null, null, null, null, event.by);
   }
 
@@ -1108,19 +1158,17 @@ export class Store {
       const { at, kind, workspace, thread, part, value, whole, change } = row;
       if (kind === "covered") return { at, kind, source: part, budget: value, isWhole: whole === 1, change };
       if (kind === "placed") return { at, kind, workspace, thread, place: JSON.parse(value as string) as Place };
-      if (kind === "removed") return { at, kind, workspace, change };
       return { at, kind, workspace, thread, part, value };
     }) as unknown as ReturnType<typeof this.labelEvents<Kind>>;
   }
 
   /** Every label event ever recorded, including those later undone with when they were undone, so past intervals see what stood then. */
   labelHistory(): RecordedLabelEvent[] {
-    return this.#db.prepared("SELECT at, undone_at AS undoneAt, kind, workspace, thread, part, value, whole, change FROM label_event ORDER BY number").all().map((row) => {
-      const { at, undoneAt, kind, workspace, thread, part, value, whole, change } = row;
-      if (kind === "covered") return { at, undoneAt, kind, source: part, budget: value, isWhole: whole === 1, change };
-      if (kind === "placed") return { at, undoneAt, kind, workspace, thread, place: JSON.parse(value as string) as Place };
-      if (kind === "removed") return { at, undoneAt, kind, workspace, change };
-      return { at, undoneAt, kind, workspace, thread, part, value };
+    return this.#db.prepared("SELECT number, at, undone_at AS undoneAt, kind, workspace, thread, part, value, whole, change FROM label_event ORDER BY number").all().map((row) => {
+      const { number, at, undoneAt, kind, workspace, thread, part, value, whole, change } = row;
+      if (kind === "covered") return { number, at, undoneAt, kind, source: part, budget: value, isWhole: whole === 1, change };
+      if (kind === "placed") return { number, at, undoneAt, kind, workspace, thread, place: JSON.parse(value as string) as Place };
+      return { number, at, undoneAt, kind, workspace, thread, part, value };
     }) as unknown as RecordedLabelEvent[];
   }
 

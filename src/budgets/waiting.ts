@@ -60,7 +60,7 @@ export function medianWork(all: Iterable<ThreadWork>, now: Seconds): Expected {
 /** What was done in a week that is over, whether it is settled or not, as it stood at its end. */
 export interface PastWeek {
   readonly end: Seconds;
-  readonly works: readonly Pick<SettledCharge, "interval" | "workspace" | "session" | "model" | "work" | "work-type">[];
+  readonly works: readonly (Pick<SettledCharge, "interval" | "workspace" | "session" | "model" | "work" | "work-type"> & { readonly client?: string | null })[];
 }
 /** How many weeks before the present one say what a run is expected to use. */
 export const WEEKS_BEFORE = 3;

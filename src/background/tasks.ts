@@ -7,13 +7,13 @@ import type { Configuration } from "../configuration/service.ts";
 import type { Stands as Decidable } from "../decisions/decisions.ts";
 import { nextReset, Standings } from "../decisions/standing.ts";
 import type { Label, LabelRequest, PeopleActions, Refusal, SignedCall } from "../interface/http-api.generated.ts";
-import { Labels, sourceOf, type Covers } from "../labels/labels.ts";
+import { Labels, type Covers } from "../labels/labels.ts";
 import { Pools, type Measured } from "../pools/pools.ts";
 import type { Seconds } from "../pools/types.ts";
 import type { AccountsThere } from "../sources/t3code.ts";
 import { Xolotl, type AccountNow } from "../sources/xolotl.ts";
 import { Store, type Joining, type Project, type Thread } from "../store/store.ts";
-import { purposesOf, whose } from "../workspaces/whose.ts";
+import { purposesOf, settleRemovals } from "../workspaces/whose.ts";
 
 /** What the thread in the background is started with. */
 export interface Setup {
@@ -51,22 +51,19 @@ export class Tasks {
     const labels = new Labels(store, () => budgets.now().covers, time);
     const purposes = purposesOf(store, labels);
     const counting = new Counting(store, { budgets, held: () => labels.withLabels(this.#front.going.held) });
-    const pools = new Pools(store, xolotl, configuration.pools, purposes, counting, time);
-    const standings: Standings = new Standings({ pools, budgets, labels, store, whoseOf: () => whose(store), going: () => this.#front.going, corrections: configuration.pools, clock: time, refreshed: () => {
+    const pools = new Pools(store, xolotl, configuration.pools, purposes, counting, time, (until, onlyFrom) => settleRemovals(store, labels, until, onlyFrom));
+    const standings: Standings = new Standings({ pools, budgets, labels, store, purposes, going: () => this.#front.going, corrections: configuration.pools, clock: time, refreshed: () => {
       const { workOf: _, measured: __, ...standing } = standings.now;
       stands({ ...standing, covers: budgets.now().covers });
     } });
     // A stop can have come between a thread and what it is for.
     labels.follow();
     const changes = new Changes(store, {
-      isSound: () => {
-        const now = budgets.now();
-        return isSound(now) && [...now.covers.keys()].every((key) => {
-          const source = sourceOf(key);
-          return source.kind === "thread-group" || store.isJoined(source.workspace);
-        });
+      isSound: () => isSound(budgets.now(), (workspace) => store.isJoined(workspace)),
+      follow: (change, action) => {
+        labels.follow(change, COVERING.includes(action));
+        if (action === "workspace.remove") pools.settleRemovals();
       },
-      follow: (change, action) => labels.follow(change, COVERING.includes(action)),
       nextReset: () => nextReset(standings.now),
       lastWeekEnd: () => pools.lastWeekEnd(),
       isChangedSince: (change) => labels.history().isChangedSince(change),

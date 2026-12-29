@@ -7,7 +7,7 @@ import { Pools } from "../src/pools/pools.ts";
 import type { Seconds } from "../src/pools/types.ts";
 import type { Xolotl } from "../src/sources/xolotl.ts";
 import type { Store } from "../src/store/store.ts";
-import { purposesOf, whose } from "../src/workspaces/whose.ts";
+import { purposesOf, settleRemovals } from "../src/workspaces/whose.ts";
 
 export interface Wired {
   readonly store: Store;
@@ -23,8 +23,17 @@ export function wired(store: Store, source: Pick<Xolotl, "accounts" | "intervals
   const labels = new Labels(store, () => budgets.now().covers, now);
   const purposes = purposesOf(store, labels);
   const counting = new Counting(store, { budgets, held: () => labels.withLabels(going().held) });
-  const pools = new Pools(store, source, [], purposes, counting, now);
-  const standings: Standings = new Standings({ pools, budgets, labels, store, whoseOf: () => whose(store), going, corrections: [], clock: now });
-  const changes = new Changes(store, { isSound: () => isSound(budgets.now()), follow: (change, action) => labels.follow(change, COVERING.includes(action)), nextReset: () => nextReset(standings.now), lastWeekEnd: () => pools.lastWeekEnd(), isChangedSince: (change) => labels.history().isChangedSince(change) }, now);
+  const pools = new Pools(store, source, [], purposes, counting, now, (until, onlyFrom) => settleRemovals(store, labels, until, onlyFrom));
+  const standings: Standings = new Standings({ pools, budgets, labels, store, purposes, going, corrections: [], clock: now });
+  const changes = new Changes(store, {
+    isSound: () => isSound(budgets.now(), (workspace) => store.isJoined(workspace)),
+    follow: (change, action) => {
+      labels.follow(change, COVERING.includes(action));
+      if (action === "workspace.remove") pools.settleRemovals();
+    },
+    nextReset: () => nextReset(standings.now),
+    lastWeekEnd: () => pools.lastWeekEnd(),
+    isChangedSince: (change) => labels.history().isChangedSince(change),
+  }, now);
   return { store, budgets, labels, pools, standings, changes };
 }

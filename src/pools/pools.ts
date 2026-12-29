@@ -53,16 +53,18 @@ export interface Measured {
 }
 
 /** Whose a charge is: a thread's, or a workspace's or client key's outside any thread. */
-export type WhoseOf = (charge: Pick<Charge, "workspace" | "session" | "interval">) => { readonly workspace: string | null; readonly thread: string | null };
+export type WhoseOf = (charge: Pick<Charge, "workspace" | "session" | "interval"> & { readonly client?: string | null }) => { readonly workspace: string | null; readonly thread: string | null };
 
 /** Whose measured work was and what it was for, as far as that was known at one time. */
 export interface KnownBy {
   readonly whoseOf: WhoseOf;
   /** Names between which changes of what it was for a charge was made. */
   readonly apart: (charge: Charge) => string;
-  readonly purposeOf: (charge: Pick<Charge, "workspace" | "session" | "interval">) => Purpose;
+  readonly purposeOf: (charge: Pick<Charge, "workspace" | "session" | "interval"> & { readonly client?: string | null }) => Purpose;
   /** A thread and those T3 Code recorded as having started it, as known by then. */
   readonly ancestorsOf: (workspace: string, thread: string) => readonly string[];
+  /** What was written down for a charge of a removed workspace, or `null` when none was. */
+  readonly settledOf?: (charge: Pick<Charge, "workspace" | "session" | "interval"> & { readonly client?: string | null }) => { readonly change: string; readonly workspace: string; readonly thread: string | null; readonly purpose: Purpose } | null;
 }
 /** Gives what was known before a time. `said` is until when what was said of a thread counts, where that is earlier. */
 export type KnownAt = (time: Seconds, said?: Seconds) => KnownBy;
@@ -81,19 +83,26 @@ export class Pools {
   readonly #purposes: Purposes;
   readonly #counting: Pick<Counting, "counter" | "noted">;
   readonly #now: () => Seconds;
+  readonly #settleRemovals: (until: Seconds, onlyFrom?: Seconds) => void;
   #latest: Measured = { at: 0, through: 0, pools: [], models: [], accountsLeftOut: [] };
   /** What was done in the latest settled periods, which nothing changes any more. */
   readonly #settledWork = new Map<string, PastWeek>();
   /** What the last pass read of each provider's open periods, from what was committed, so that the next one reads only what came since. */
   readonly #open = new Map<KnownProvider, { readonly from: Seconds; readonly through: Seconds; readonly state: string; readonly usage: UsageIn[] }>();
 
-  constructor(store: Store, xolotl: Pick<Xolotl, "accounts" | "intervals">, corrections: Corrections, purposes: Purposes, counting: Pick<Counting, "counter" | "noted">, now: () => Seconds) {
+  constructor(store: Store, xolotl: Pick<Xolotl, "accounts" | "intervals">, corrections: Corrections, purposes: Purposes, counting: Pick<Counting, "counter" | "noted">, now: () => Seconds, settleRemovals: (until: Seconds, onlyFrom?: Seconds) => void = () => undefined) {
     this.#store = store;
     this.#xolotl = xolotl;
     this.#corrections = corrections;
     this.#purposes = purposes;
     this.#counting = counting;
     this.#now = now;
+    this.#settleRemovals = settleRemovals;
+  }
+
+  /** Writes down settled charges for any removed workspace up to the last closed interval. */
+  settleRemovals(): void {
+    this.#settleRemovals(this.#store.state("intervals-to") ?? 0);
   }
 
   /** What the last pass worked out. */
@@ -192,6 +201,7 @@ export class Pools {
         for (const { interval, accounts } of intervals) if (interval.start < until && this.#store.recordInterval(interval)) this.#keepReadings({ accounts: accounts.filter(({ provider }) => this.#wasThere(provider)) }, endOf(interval));
       }
       this.#store.setState("intervals-from", since);
+      this.#settleRemovals(until, since);
     });
   }
 
@@ -230,6 +240,7 @@ export class Pools {
   /** Settles everything that is open of an account that is gone, by what is kept of it. */
   #endAccount(account: Account, at: Seconds): void {
     const through = this.#store.state("intervals-to") ?? 0;
+    this.#settleRemovals(through);
     const limits = this.#store.limits().filter(({ provider }) => provider === account.provider);
     // This is read from the store and not from what the last pass kept, because all of it can still be undone.
     const usage = limits.some(isDivided) ? this.#store.usageOf(limits[0]!, this.#openSince(limits), through) : [];
@@ -252,6 +263,7 @@ export class Pools {
   pass(): void {
     const now = this.#now();
     const through = this.#store.state("intervals-to") ?? 0;
+    this.#settleRemovals(through);
     const limits = this.#store.limits().toSorted((one, other) => ORDER.indexOf(one.provider) - ORDER.indexOf(other.provider));
     const usages = new Map<KnownProvider, readonly UsageIn[]>();
     const usageOf = (limit: Limit): readonly UsageIn[] => (isDivided(limit) ? usages.getOrInsertComputed(limit.provider, () => this.#openUsage(limits.filter(({ provider }) => provider === limit.provider), through)) : []);
@@ -392,7 +404,10 @@ export class Pools {
   #before(limit: Limit, ended: readonly MeasuredPeriod[], start: Seconds, knownBy: (end: Seconds) => KnownBy): () => readonly PastWeek[] {
     return lazy(() => [
       ...this.#store.settledEnds(limit, start - WEEKS_BEFORE * WEEK).map(({ account, end }) => this.#workIn({ ...limit, account }, end)),
-      ...ended.filter(({ workPerPercent }) => workPerPercent !== null).map((period) => ({ end: period.end!, works: this.#store.settledCharges(period, knownBy(period.end!).purposeOf) })),
+      ...ended.filter(({ workPerPercent }) => workPerPercent !== null).map((period) => {
+        const known = knownBy(period.end!);
+        return { end: period.end!, works: this.#store.settledCharges(period, known.purposeOf, known.settledOf) };
+      }),
     ]);
   }
 
@@ -405,9 +420,9 @@ export class Pools {
   }
 
   /** Writes a period for good, with what its work was for as it was known when it ended, and what paid for it. */
-  #settle(limit: Limit, ended: EndedPeriod, { purposeOf }: KnownBy): void {
+  #settle(limit: Limit, ended: EndedPeriod, { purposeOf, settledOf }: KnownBy): void {
     const period = { ...ended.period, charges: withPaid(ended.period.charges, this.#counting.noted(limit, ended.period).paid) };
-    this.#store.settle(limit, { ...ended, period }, purposeOf);
+    this.#store.settle(limit, { ...ended, period }, purposeOf, settledOf);
   }
 }
 

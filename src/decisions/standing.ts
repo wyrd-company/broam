@@ -11,7 +11,7 @@ import type { History, Labels } from "../labels/labels.ts";
 import { forecastOf, lasting, type Forecast } from "../pools/forecast.ts";
 import { kindOf, type Corrections, type LimitKind } from "../pools/limits.ts";
 import type { Charge, MeasuredPeriod } from "../pools/measure.ts";
-import type { Measured, Pool, Pools, WhoseOf } from "../pools/pools.ts";
+import type { Measured, Pool, Pools, Purposes, WhoseOf } from "../pools/pools.ts";
 import { endOf, intervalAt, intervalFrom, type Limit, type Seconds } from "../pools/types.ts";
 import type { Purpose, Store, StoredOverride } from "../store/store.ts";
 import type { Claim } from "../turns/types.ts";
@@ -82,7 +82,7 @@ export interface PoolNow {
 }
 
 /** What says whose a charge is and when it was made. */
-type Work = Pick<Charge, "workspace" | "session" | "interval">;
+type Work = Pick<Charge, "workspace" | "session" | "interval"> & { readonly client?: string | null };
 
 /** Everything that a decision depends on, at one time. It is worked out after each pass and each change, and whoever decides or answers reads it. */
 export interface Standing {
@@ -120,6 +120,7 @@ export interface Known {
   readonly division: Division;
   readonly history: History;
   readonly whoseOf: WhoseOf;
+  readonly purposeOf?: (charge: Work) => Purpose;
   readonly going: Going;
   /** What a run is expected to use of a pool. */
   readonly expected: (pool: Pool) => Expected;
@@ -147,13 +148,13 @@ interface Divided {
 }
 
 /** Divides what every pool measured between the budgets, by what the work was for, and works out what they lend each other. */
-export function standingOf({ measured, history, going, borrowers, joined, ...known }: Known): Standing {
+export function standingOf({ measured, history, purposeOf, going, borrowers, joined, ...known }: Known): Standing {
   const { at, through } = measured;
   const { division, limitedSince, whoseOf, corrections } = known;
   const isLimited = limitedSince !== null;
   const workOf: Standing["workOf"] = (charge) => {
     const who = whoseOf(charge);
-    return { ...who, purpose: history.at(who, charge.interval) };
+    return { ...who, purpose: purposeOf === undefined ? history.at(who, charge.interval) : purposeOf(charge) };
   };
   const goingClaims = joined === undefined ? going.claims : going.claims.filter(({ workspace }) => joined.has(workspace));
   const goingHeld = joined === undefined ? going.held : going.held.filter(({ workspace }) => joined.has(workspace));
@@ -303,7 +304,8 @@ interface Parts {
   readonly budgets: Budgets;
   readonly labels: Labels;
   readonly store: Pick<Store, "borrowers" | "keepBorrower" | "overrides" | "paidBack" | "workspaces">;
-  readonly whoseOf: () => WhoseOf;
+  readonly purposes?: Purposes;
+  readonly whoseOf?: () => WhoseOf;
   /** What is known now where turns are decided. */
   readonly going: () => Going;
   readonly corrections: Corrections;
@@ -372,15 +374,16 @@ export class Standings {
 
   /** Works it out from what is set at this moment, and keeps nothing. */
   work(): Standing {
-    const { pools, budgets, labels, store, whoseOf, going, corrections, clock } = this.#parts;
+    const { pools, budgets, labels, store, purposes, whoseOf, going, corrections, clock } = this.#parts;
     const joined = new Set(store.workspaces().map(({ id }) => id));
-    const known = { measured: pools.latest, limitedSince: budgets.limitedSince(), division: budgets.now().division, history: labels.history(), whoseOf: whoseOf(), going: going(), borrowers: this.#borrowers, overrides: store.overrides(), paidOf: (limit: Pick<Limit, "provider" | "account" | "window">) => store.paidBack(limit), corrections, joined };
+    const current = purposes?.()(Infinity);
+    const known = { measured: pools.latest, limitedSince: budgets.limitedSince(), division: budgets.now().division, history: labels.history(), whoseOf: current?.whoseOf ?? whoseOf!(), ...(current === undefined ? {} : { purposeOf: current.purposeOf }), going: going(), borrowers: this.#borrowers, overrides: store.overrides(), paidOf: (limit: Pick<Limit, "provider" | "account" | "window">) => store.paidBack(limit), corrections, joined };
     return asTimePasses(standingOf({ ...known, expected: (pool) => this.#expectedOf(pool, known) }), clock());
   }
 
   /** What runs are expected to use changes only with what was measured. */
-  #expectedOf(pool: Pool, { measured, history, whoseOf }: Pick<Known, "measured" | "history" | "whoseOf">): Expected {
+  #expectedOf(pool: Pool, { measured, history, whoseOf, purposeOf }: Pick<Known, "measured" | "history" | "whoseOf" | "purposeOf">): Expected {
     if (this.#expected?.of !== measured) this.#expected = { of: measured, byPool: new Map() };
-    return this.#expected.byPool.getOrInsertComputed(pool.id, () => expectedIn(pool.state?.present ?? null, pool.before(), whoseOf, (charge) => history.at(whoseOf(charge), charge.interval)["work-type"]));
+    return this.#expected.byPool.getOrInsertComputed(pool.id, () => expectedIn(pool.state?.present ?? null, pool.before(), whoseOf, (charge) => (purposeOf === undefined ? history.at(whoseOf(charge), charge.interval) : purposeOf(charge))["work-type"]));
   }
 }

@@ -2,22 +2,17 @@ import type { History, Labels } from "../labels/labels.ts";
 import { between, type ChangesOf } from "../pools/measure.ts";
 import type { KnownBy, Purposes, WhoseOf } from "../pools/pools.ts";
 import { intervalAt, intervalFrom, type Seconds } from "../pools/types.ts";
-import type { KnownSession, Store, WorkspaceSpan } from "../store/store.ts";
+import type { KnownSession, RemovedCharge, Store, WorkspaceRemoval } from "../store/store.ts";
 
-type UndoneRemoval = { readonly workspace: string; readonly at: Seconds; readonly undoneAt: Seconds };
+const chargeKey = ({ interval, client, session }: { readonly interval: Seconds; readonly client?: string | null; readonly session: string | null }): string => `${interval}\n${client ?? ""}\n${session ?? ""}`;
+const activeRemovals = (all: readonly WorkspaceRemoval[], at: Seconds): WorkspaceRemoval[] => all.filter(({ at: removedAt, undoneAt }) => removedAt < at && (undoneAt === null || undoneAt >= at));
 
-/**
- * Finds whose measured use is, by what is known now. A conversation is its thread's. One that no thread has is the
- * workspace's that had the client key then, and moves to the thread when one appears.
- */
-export const whose = (store: Pick<Store, "threadSessions" | "workspaceSpans">): WhoseOf => whoseBy(store.threadSessions(), Map.groupBy(store.workspaceSpans(), ({ workspace }) => workspace), new Map());
-
-/** Whether a workspace was joined for an interval: up to the end of the interval in which it was removed. */
-function wasJoined(spans: readonly WorkspaceSpan[] | undefined, removedThen: readonly UndoneRemoval[] | undefined, interval: Seconds): boolean {
-  if (spans === undefined || spans.length === 0) return false;
-  if (removedThen?.some(({ at }) => interval >= at)) return false;
-  if (interval < spans[0]!.since) return spans[0]!.until === null || interval < spans[0]!.until;
-  return spans.some(({ since, until }) => intervalAt(since) <= interval && (until === null || interval < until));
+function indexRemoved(all: readonly RemovedCharge[], active: readonly WorkspaceRemoval[]): Map<string, RemovedCharge> {
+  if (active.length === 0 || all.length === 0) return new Map();
+  const allowed = new Set(active.map(({ change }) => change));
+  const byKey = new Map<string, RemovedCharge>();
+  for (const one of all) if (allowed.has(one.change)) byKey.set(chargeKey(one), one);
+  return byKey;
 }
 
 function indexSessions(sessions: readonly KnownSession[]): {
@@ -34,18 +29,20 @@ function indexSessions(sessions: readonly KnownSession[]): {
   return { byWorkspace, bySession };
 }
 
-function whoseBy(sessions: readonly KnownSession[], spans: ReadonlyMap<string, readonly WorkspaceSpan[]>, removedThen: ReadonlyMap<string, readonly UndoneRemoval[]>): WhoseOf {
+function whoseBy(sessions: readonly KnownSession[], byWorkspaceRemovals: ReadonlyMap<string, readonly WorkspaceRemoval[]>, time: Seconds): WhoseOf {
   const { byWorkspace, bySession } = indexSessions(sessions);
+  const isRemoved = (workspace: string, interval: Seconds): boolean =>
+    byWorkspaceRemovals.get(workspace)?.some(({ at, rejoinedAt }) => interval >= at && (rejoinedAt === null || rejoinedAt >= time || interval < intervalAt(rejoinedAt))) ?? false;
   return ({ workspace, session, interval }) => {
     if (session === null) return { workspace, thread: null };
     if (workspace !== null) return byWorkspace.get(`${workspace}/${session}`) ?? { workspace, thread: null };
     // A coding agent can use a key that its workspace did not name when it joined.
-    return bySession.get(session)?.findLast((one) => wasJoined(spans.get(one.workspace), removedThen.get(one.workspace), interval)) ?? { workspace: null, thread: null };
+    return bySession.get(session)?.findLast((one) => !isRemoved(one.workspace, interval)) ?? { workspace: null, thread: null };
   };
 }
 
-/** When what a charge was for can have changed, also across removal and rejoin boundaries for an unregistered key. */
-function changesBy(sessions: readonly KnownSession[], spans: ReadonlyMap<string, readonly WorkspaceSpan[]>, removedThen: ReadonlyMap<string, readonly UndoneRemoval[]>, history: History): ChangesOf {
+/** When what a charge was for can have changed, also across removal and rejoin gaps for an unregistered key. */
+function changesBy(sessions: readonly KnownSession[], byWorkspaceRemovals: ReadonlyMap<string, readonly WorkspaceRemoval[]>, time: Seconds, history: History): ChangesOf {
   const { byWorkspace, bySession } = indexSessions(sessions);
   return ({ workspace, session }) => {
     if (session === null) return history.changes({ workspace, thread: null });
@@ -54,44 +51,84 @@ function changesBy(sessions: readonly KnownSession[], spans: ReadonlyMap<string,
     if (candidates === undefined) return [];
     const times = candidates.flatMap((one) => [
       ...history.changes(one),
-      ...(spans.get(one.workspace) ?? []).flatMap(({ since, until }) => [intervalAt(since), ...(until === null ? [] : [intervalFrom(until)])]),
-      ...(removedThen.get(one.workspace) ?? []).map(({ at }) => intervalFrom(at)),
+      ...(byWorkspaceRemovals.get(one.workspace) ?? []).flatMap(({ at, rejoinedAt }) => [intervalFrom(at), ...(rejoinedAt !== null && rejoinedAt < time ? [intervalAt(rejoinedAt)] : [])]),
     ]);
     return [...new Set(times)].sort((one, other) => one - other);
   };
 }
 
-/** Finds what measured use is for, by whose it is. */
-export const purposesOf = (store: Pick<Store, "threadSessions" | "workspaceSpans" | "undoneRemovals">, labels: Pick<Labels, "histories">): Purposes => () => {
-  const [historyBy, sessions, allSpans, undone] = [labels.histories(), store.threadSessions(), store.workspaceSpans(), store.undoneRemovals()];
+/**
+ * Settles removed workspaces' open-period charges once, up to `until` (and within `[onlyFrom, until)` when backfilling
+ * earlier intervals). Each settled charge records whose it was and what it was for at the removal, so nothing later
+ * changes it.
+ */
+export function settleRemovals(store: Pick<Store, "removals" | "removedCharges" | "usageEntries" | "recordRemovedCharges" | "threadSessions" | "workspacesBy">, labels: Pick<Labels, "historyBefore">, until: Seconds, onlyFrom?: Seconds): void {
+  if (until <= 0) return;
+  const removals = store.removals();
+  if (removals.length === 0) return;
+  let allCharges: RemovedCharge[] | undefined;
+  let sessions: KnownSession[] | undefined;
+  let workspacesBy: ReturnType<Store["workspacesBy"]> | undefined;
+  for (const rem of removals) {
+    const closeAt = intervalFrom(rem.at);
+    const to = Math.min(until, closeAt);
+    const from = onlyFrom ?? (rem.settledTo ?? 0);
+    if (to <= from) continue;
+    // A removal already undone before its own interval ended is never active at any interval end.
+    if (rem.undoneAt !== null && rem.undoneAt < closeAt) {
+      if (onlyFrom === undefined) store.recordRemovedCharges(rem.change, to, []);
+      continue;
+    }
+    allCharges ??= store.removedCharges();
+    sessions ??= store.threadSessions();
+    workspacesBy ??= store.workspacesBy();
+    const earlier = activeRemovals(removals, rem.at);
+    const settledBefore = indexRemoved(allCharges, earlier);
+    const workspaceOf = workspacesBy(rem.at);
+    const whoOf = whoseBy(sessions.filter(({ since }) => since <= rem.at), Map.groupBy(earlier, ({ workspace }) => workspace), rem.at);
+    const history = labels.historyBefore(rem.labelNumber, rem.at);
+    const rows: Omit<RemovedCharge, "change">[] = [];
+    for (const entry of store.usageEntries(from, to)) {
+      if (settledBefore.has(chargeKey(entry))) continue;
+      const who = whoOf(workspaceOf === null ? entry : { ...entry, workspace: workspaceOf(entry) });
+      if (who.workspace !== rem.workspace) continue;
+      rows.push({ interval: entry.interval, client: entry.client ?? "", session: entry.session ?? "", workspace: who.workspace, thread: who.thread, purpose: history.at(who, entry.interval) });
+    }
+    store.recordRemovedCharges(rem.change, onlyFrom === undefined ? to : null, rows);
+    for (const row of rows) allCharges.push({ change: rem.change, ...row });
+  }
+}
+
+/** Finds what measured use is for, by whose it is. Settled charges of removed workspaces come first, before all other lookups. */
+export const purposesOf = (store: Pick<Store, "threadSessions" | "removals" | "removedCharges">, labels: Pick<Labels, "histories">): Purposes => () => {
+  const [historyBy, sessions, removals, removedAll] = [labels.histories(), store.threadSessions(), store.removals(), store.removedCharges()];
   /** Mostly nothing became known from one time to the next that is asked for. */
-  let last: { readonly history: History; readonly count: number; readonly spanKey: string; readonly known: KnownBy } | undefined;
+  let last: { readonly history: History; readonly count: number; readonly remKey: string; readonly known: KnownBy } | undefined;
   return (time, said = time) => {
     const history = historyBy(said);
     const count = sessions.findLastIndex(({ since }) => since < time) + 1;
-    const spanCount = allSpans.findLastIndex(({ since }) => since < time) + 1;
-    const activeUndone: number[] = [];
-    for (let index = 0; index < undone.length; index++) {
-      const { at, undoneAt } = undone[index]!;
-      if (at < time && undoneAt >= time) activeUndone.push(index);
-    }
-    const spanKey = activeUndone.length === 0 ? `${spanCount}` : `${spanCount}:${activeUndone.join(",")}`;
-    if (last === undefined || last.count !== count || last.spanKey !== spanKey || last.history !== history) {
+    const active = activeRemovals(removals, said);
+    const remKey = active.map(({ change, rejoinedAt }) => `${change}:${rejoinedAt !== null && rejoinedAt < time ? rejoinedAt : ""}`).join(",");
+    if (last === undefined || last.count !== count || last.remKey !== remKey || last.history !== history) {
       const knownSessions = sessions.slice(0, count);
-      const spans = Map.groupBy(allSpans.slice(0, spanCount), ({ workspace }) => workspace);
-      const removedThen = Map.groupBy(activeUndone.map((index) => undone[index]!), ({ workspace }) => workspace);
-      const whoseOf = last?.count === count && last.spanKey === spanKey ? last.known.whoseOf : whoseBy(knownSessions, spans, removedThen);
-      last = {
-        history,
-        count,
-        spanKey,
-        known: {
-          whoseOf,
-          apart: between(changesBy(knownSessions, spans, removedThen, history)),
-          purposeOf: (charge) => history.at(whoseOf(charge), charge.interval),
-          ancestorsOf: (workspace, thread) => history.ancestorsOf(workspace, thread),
-        },
+      const byWorkspace = Map.groupBy(active, ({ workspace }) => workspace);
+      const removed = indexRemoved(removedAll, active);
+      const fallbackWho = whoseBy(knownSessions, byWorkspace, time);
+      const settledOf: KnownBy["settledOf"] = (charge) => (charge.client === undefined ? null : (removed.get(chargeKey(charge)) ?? null));
+      const whoseOf: WhoseOf = (charge) => {
+        const fixed = settledOf(charge);
+        return fixed === null ? fallbackWho(charge) : { workspace: fixed.workspace, thread: fixed.thread };
       };
+      const baseApart = between(changesBy(knownSessions, byWorkspace, time, history));
+      const apart: KnownBy["apart"] = (charge) => {
+        const fixed = settledOf(charge);
+        return fixed === null ? baseApart(charge) : `r:${fixed.change}\n${fixed.workspace}\n${fixed.thread ?? ""}\n${fixed.purpose.owner ?? ""}\n${fixed.purpose["work-type"] ?? ""}\n${fixed.purpose.operator ?? ""}`;
+      };
+      const purposeOf: KnownBy["purposeOf"] = (charge) => {
+        const fixed = settledOf(charge);
+        return fixed === null ? history.at(fallbackWho(charge), charge.interval) : fixed.purpose;
+      };
+      last = { history, count, remKey, known: { whoseOf, apart, purposeOf, ancestorsOf: (workspace, thread) => history.ancestorsOf(workspace, thread), settledOf } };
     }
     return last.known;
   };
