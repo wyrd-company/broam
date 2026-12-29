@@ -239,6 +239,18 @@ suite("starts pure helpers and store rules", () => {
     assert.deepEqual(ownRun.reasons, []);
     assert.deepEqual(ownRun.loans, {});
 
+    // On a loan, a new start reusing the same thread STILL counts that thread's existing claim in openNow (unlike the thread's own running turn).
+    const claudePool = standing.pools.get(CLAUDE)!;
+    const borrowingStanding = {
+      ...standing,
+      pools: new Map([
+        ...standing.pools,
+        [CLAUDE, { ...claudePool, slices: new Map([...claudePool.slices, ["storefront", { ...claudePool.slices.get("storefront")!, ordinary: 10.0 }]]), lending: { can: 0.5, borrower: "storefront", next: null } }],
+      ]),
+    };
+    const reusedStart = decide(borrowingStanding, { owner: "storefront", "work-type": "building", provider: "claude", model: "claude-opus-5-6", isHeld: true, isStart: true, thread: { workspace: "ws-1", thread: "broam-1" } }, []);
+    assert.deepEqual(reusedStart.reasons.map(({ kind }) => kind), ["budget"], "new start on reused thread never excludes existing claim from openNow");
+
     // On Codex (1% used vs 10% * 3/7 line), furthestBehind picks Codex even when listed last, and reserveFor sets aside 0.5%.
     const picked = furthestBehind(standing, "storefront", [{ provider: "claude", model: "claude-opus-5-6" }, { provider: "codex", model: "gpt-6.2-sol" }], []);
     assert.equal(picked?.provider, "codex");
