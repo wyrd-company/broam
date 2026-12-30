@@ -35,9 +35,9 @@ export const estimateFrom = ({ name, tasks, "finished-tasks": finishedTasks, wor
 export function problemWith({ work }: Pick<Estimate, "work">, limits: readonly Limit[], corrections: Corrections): Pick<ErrorAnswer["error"], "code" | "message"> | null {
   for (const { provider, model } of work) {
     if (poolsOf({ provider, model }, limits, corrections).length > 0) continue;
+    if (!limits.some((limit) => limit.provider === provider && kindOf(limit) === "weekly")) return { code: "model-without-pool", message: `Broam knows no weekly limit of ${provider} yet, so it cannot compare this work with a budget. Send the estimate again later, once Broam has read one, or leave the line out.` };
     if (model !== null) return { code: "model-without-pool", message: `${model} of ${provider} has no weekly limit, so its work counts on none. Name another model, or leave the line out.` };
-    if (limits.some((limit) => limit.provider === provider && kindOf(limit) === "weekly")) return { code: "model-needed", message: `Name a model for ${provider}: its limits are for families of models, and each line has to say which it counts on.` };
-    return { code: "model-without-pool", message: `Broam knows no weekly limit of ${provider}, so its work counts on none. Leave the line out.` };
+    return { code: "model-needed", message: `Name a model for ${provider}: its limits are for families of models, and each line has to say which it counts on.` };
   }
   return null;
 }
