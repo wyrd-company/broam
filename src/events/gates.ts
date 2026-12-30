@@ -1,0 +1,146 @@
+import { setTimeout as sleep } from "node:timers/promises";
+
+import { inOrder } from "../budgets/division.ts";
+import { SecretError } from "../configuration/secrets.ts";
+import { gateOf, type Stands } from "../decisions/decisions.ts";
+import type { GateEvent } from "../interface/gate-events.generated.ts";
+import type { BudgetId, GateState, PoolId } from "../interface/http-api.generated.ts";
+import { onChange, type Log } from "../log.ts";
+import type { Seconds } from "../pools/types.ts";
+import { STREAM, type EventSink } from "../sources/nats.ts";
+import type { StoredGateState, TurnStore } from "../store/turn-store.ts";
+
+const DEFAULT_RETRY_MS = 2000;
+
+const EVENT_TYPE: Readonly<Record<GateState, GateEvent["type"]>> = {
+  open: "broam.gate.opened",
+  narrowed: "broam.gate.narrowed",
+  closed: "broam.gate.closed",
+};
+
+/**
+ * Deterministic event ID and `Nats-Msg-Id` derived strictly from the gate (`budget`, `pool`), its `state`, and its
+ * monotonic transition `number`. Never depends on randomness or unsettled period boundaries.
+ */
+export const gateEventId = (budget: BudgetId, pool: PoolId, state: GateState, number: number): string =>
+  `gate:${budget}:${pool.replaceAll("%", "%25").replaceAll(":", "%3A")}:${state}:${number}`;
+
+/** Turns one stored gate row into its wire `GateEvent` payload. */
+export const gateEventOf = ({ budget, pool, state, number, at, gate }: StoredGateState): GateEvent => ({
+  id: gateEventId(budget, pool, state, number),
+  type: EVENT_TYPE[state],
+  at: new Date(at * 1000).toISOString().replace(".000Z", "Z"),
+  gate,
+});
+
+export interface GateEventsParts {
+  readonly store: Pick<TurnStore, "syncGates" | "pendingGateStates" | "markGatePublished">;
+  readonly sink: EventSink;
+  readonly standing: () => Stands;
+  readonly now: () => Seconds;
+  readonly log: Log;
+  readonly url: string;
+  readonly retryMs?: number;
+}
+
+/**
+ * Persists gate transitions atomically in `TurnStore` (one row per budget × weekly pool) and publishes unacknowledged
+ * present states asynchronously to NATS JetStream without ever blocking hooks, starts, or passes.
+ */
+export class GateEvents {
+  readonly #parts: GateEventsParts;
+  readonly #retryMs: number;
+  readonly #stop = new AbortController();
+  readonly #good: (text: string) => void;
+  readonly #bad: (text: string) => void;
+  #waker: (() => void) | null = null;
+  #dirty = false;
+  #loop: Promise<void> | null = null;
+
+  constructor(parts: GateEventsParts) {
+    this.#parts = parts;
+    this.#retryMs = parts.retryMs ?? DEFAULT_RETRY_MS;
+    this.#good = onChange((text) => parts.log.good("Events", text));
+    this.#bad = onChange((text) => parts.log.bad("Events", text));
+  }
+
+  /** Starts the background publisher loop and checks current gates immediately. Never blocks on NATS. */
+  start(): void {
+    this.sync();
+    if (this.#loop === null) this.#loop = this.#run();
+  }
+
+  /**
+   * Synchronously compares every weekly gate against what was last recorded, writing any state changes in one SQLite
+   * transaction and waking the background publisher. Never awaits NATS.
+   */
+  sync(): void {
+    if (this.#stop.signal.aborted) return;
+    const stands = this.#parts.standing();
+    const weekly = [...stands.pools.values()].filter(({ kind }) => kind === "weekly");
+    const gates = inOrder(stands.division).flatMap((budget) => weekly.map(({ id }) => gateOf(stands, budget, id)));
+    if (this.#parts.store.syncGates(gates, this.#parts.now())) this.#wake();
+  }
+
+  /** Stops the publisher loop cleanly and closes the NATS connection. */
+  async stop(): Promise<void> {
+    this.#stop.abort();
+    this.#wake();
+    if (this.#loop !== null) await this.#loop;
+    await this.#parts.sink.close().catch(() => undefined);
+  }
+
+  #wake(): void {
+    this.#dirty = true;
+    const wake = this.#waker;
+    this.#waker = null;
+    wake?.();
+  }
+
+  async #waitForWake(): Promise<void> {
+    if (this.#dirty || this.#stop.signal.aborted) {
+      this.#dirty = false;
+      return;
+    }
+    await new Promise<void>((resolve) => {
+      this.#waker = resolve;
+    });
+    this.#dirty = false;
+  }
+
+  async #run(): Promise<void> {
+    const { store, sink, url } = this.#parts;
+    const signal = this.#stop.signal;
+    let probed = false;
+    while (!signal.aborted) {
+      try {
+        if (!probed) {
+          await sink.ready(signal);
+          probed = true;
+          this.#bad("");
+          this.#good(`${url}, stream ${STREAM}`);
+        }
+        let sentAny = false;
+        for (const row of store.pendingGateStates()) {
+          if (signal.aborted) return;
+          const event = gateEventOf(row);
+          await sink.publish(event, signal);
+          if (signal.aborted) return;
+          store.markGatePublished(row.budget, row.pool, row.number);
+          sentAny = true;
+          this.#bad("");
+          this.#good(`${url}, stream ${STREAM}`);
+        }
+        if (sentAny && store.pendingGateStates().length > 0) continue;
+        await this.#waitForWake();
+      } catch (error) {
+        if (signal.aborted) return;
+        probed = false;
+        const message = error instanceof SecretError ? error.message : error instanceof Error ? error.message : String(error);
+        this.#good("");
+        this.#bad(`${url}: ${message}\nTrying again every ${this.#retryMs / 1000} seconds.`);
+        await sleep(this.#retryMs, undefined, { signal, ref: false }).catch(() => undefined);
+      }
+    }
+  }
+}

@@ -18,13 +18,15 @@ import { readSecret, SecretError } from "./configuration/secrets.ts";
 import type { Configuration } from "./configuration/service.ts";
 import { blockersOf, isCurrentStanding, otherProviderOf, roomOnOf, type BlockersFacts } from "./decisions/blockers.ts";
 import { budgetName, drawnOn, gateOf } from "./decisions/decisions.ts";
-import { asTimePasses, type Going } from "./decisions/standing.ts";
+import { asTimePasses, nextReset, type Going } from "./decisions/standing.ts";
+import { GateEvents } from "./events/gates.ts";
 import type { Secret } from "./interface/configuration.generated.ts";
 import type { PeopleAnswer } from "./interface/http-api.generated.ts";
 import { consoleLog, onChange, type Log } from "./log.ts";
 import { kindOf, nameOf, providerName, windowNameOf } from "./pools/limits.ts";
 import { poolId, type Seconds } from "./pools/types.ts";
 import { NEARLY } from "./budgets/payments.ts";
+import { NatsSink, type EventSink } from "./sources/nats.ts";
 import { providerOf } from "./sources/sessions.ts";
 import { Xolotl, XolotlError, type AccountNow } from "./sources/xolotl.ts";
 import { BEGINS_WITHIN, savedProviderOf, startClaimsOf, Starts, WAITING_FOR, waitingStartsOf } from "./starts/starts.ts";
@@ -56,6 +58,10 @@ export interface Options {
   readonly askHoldAfter?: number;
   /** Seam for open ready-work launches; omitted until ready work supplies it. */
   readonly launch?: LaunchLookup;
+  /** Optional NATS JetStream event sink override for stand-in tests. */
+  readonly events?: EventSink;
+  /** Retry interval in milliseconds when NATS is unreachable. */
+  readonly eventRetryMs?: number;
 }
 
 const clock = (): Seconds => Math.floor(Date.now() / 1000);
@@ -73,16 +79,21 @@ export class Service {
   readonly #workspaces: Workspaces;
   readonly #turns: Turns;
   readonly #starts: Starts;
+  readonly #events: GateEvents | null;
+  readonly #standing: () => Stands;
+  readonly #now: () => Seconds;
   readonly #server: Server;
   readonly #stop = new AbortController();
   #loops: Promise<unknown> = Promise.resolve();
   #refreshing: Promise<void> | null = null;
   #refreshAgain = false;
+  #resetWake: (() => void) | null = null;
 
-  private constructor({ value: configuration, originOf }: Loaded<Configuration>, turnStore: TurnStore, background: Background, actions: readonly string[], { log = consoleLog, now = clock, runs = true, askHoldAfter, launch }: Options) {
+  private constructor({ value: configuration, originOf }: Loaded<Configuration>, turnStore: TurnStore, background: Background, actions: readonly string[], { log = consoleLog, now = clock, runs = true, askHoldAfter, launch, events, eventRetryMs }: Options) {
     this.#configuration = configuration;
     this.#log = log;
     this.#runs = runs;
+    this.#now = now;
     this.#background = background;
     this.#turnStore = turnStore;
     const store = new Store(configuration["state-dir"], "read");
@@ -100,6 +111,7 @@ export class Service {
         get narrowedHolders() { return [...turns.narrowedHolders(), ...starts.narrowedHolders()]; },
       };
     };
+    this.#standing = standing;
     /** The workspaces that budgets hold, once there is a limit. */
     const heldToBudgets = (): Set<string> => new Set(background.stands.isLimited ? store.workspaces().flatMap(({ id, held }) => (held ? [id] : [])) : []);
     const facts = (): BlockersFacts => {
@@ -184,6 +196,7 @@ export class Service {
       startsHeard: (workspace, seen, isWhole, gone) => this.#starts.heard(workspace, seen, isWhole, gone),
       drawnPools: (provider, model) => drawnOn(standing(), provider, model, configuration.pools).filter(({ kind, resetsAt }) => kind === "weekly" && resetsAt !== null).map(({ id }) => id),
       onRunEnded: () => this.#starts.review(),
+      onClaimsChanged: () => this.#events?.sync(),
       log,
       now,
     });
@@ -202,14 +215,31 @@ export class Service {
       recordWorkflow: (workspace, workflow, owner, at) => background.ask("recordWorkflow", workspace, workflow, owner, at),
       onChanged: (change) => {
         if (change === "freed") this.#turns.review(true);
+        this.#events?.sync();
         this.#scheduleRefresh();
       },
       log,
       now,
     });
+    const nats = configuration.nats;
+    const sink = events ?? (nats === undefined ? null : new NatsSink({
+      url: nats.url,
+      ...(nats.credentials === undefined ? {} : { credentials: () => readSecret(nats.credentials!, configuration.vault, originOf(["nats", "credentials"]).folder) }),
+    }));
+    this.#events = sink === null ? null : new GateEvents({
+      store: turnStore,
+      sink,
+      standing,
+      now,
+      log,
+      url: nats?.url ?? "nats://stand-in",
+      ...(eventRetryMs === undefined ? {} : { retryMs: eventRetryMs }),
+    });
     background.changed = () => {
       this.#starts.review();
       this.#turns.review();
+      this.#events?.sync();
+      this.#wakeResetWatch();
     };
     const writer: Writer = {
       saveProjects: (...given) => background.ask("saveProjects", ...given),
@@ -323,12 +353,14 @@ export class Service {
     const staleBorrower = [...this.#store.borrowers().values()].some(({ usedBy }) => usedBy !== undefined && Object.keys(usedBy).some((id) => !joinedIds.has(id)));
     if (gone.size > 0 || staleBorrower) await this.#background.ask("refresh", this.#front());
     this.#log.plain("Workspaces", joined.length === 0 ? `none has joined. In each one, run:\n${SETUP} <Broam's address>` : joined.map(({ name }) => name).join(", "));
-    this.#log.plain("Events", this.#configuration.nats === undefined ? "off, because nats is not set" : "this version of Broam publishes none yet");
-    if (this.#runs) this.#loops = Promise.all([this.#askKiroshi(), this.#askXolotl(), this.#repeat(EVERY, async () => void this.#workspaces.look()), this.#renew()]);
+    if (this.#events === null) this.#log.plain("Events", "off, because nats is not set");
+    else this.#events.start();
+    if (this.#runs) this.#loops = Promise.all([this.#askKiroshi(), this.#askXolotl(), this.#repeat(EVERY, async () => void this.#workspaces.look()), this.#renew(), this.#watchResets()]);
   }
 
   async stop(): Promise<void> {
     this.#stop.abort();
+    this.#wakeResetWatch();
     this.#server.close();
     this.#server.closeAllConnections();
     await this.#starts.stop();
@@ -336,9 +368,17 @@ export class Service {
     await this.#workspaces.stop();
     await this.#loops;
     await this.#refreshing;
+    await this.#events?.stop();
     await this.#background.stop();
     this.#store.close();
     this.#turnStore.close();
+  }
+
+  /** Re-evaluates starts, held threads, and gate events against the current clock (for example after a week passes its reset without a pass). */
+  checkGates(): void {
+    this.#starts.review();
+    this.#turns.review();
+    this.#events?.sync();
   }
 
   /** Asks every system for what is new and works out where the pools stand, once. */
@@ -353,6 +393,7 @@ export class Service {
   async #pass(): Promise<Answer<"pass">> {
     const done = await this.#background.ask("pass", this.#front());
     this.#starts.settle();
+    this.#events?.sync();
     this.#turns.forget(this.#store.keptWorkspaces());
     return done;
   }
@@ -420,8 +461,39 @@ export class Service {
     const failed = onChange((text) => this.#log.bad("Holds", text));
     while (!this.#stop.signal.aborted) {
       this.#starts.review();
+      this.#events?.sync();
       await this.#turns.renew().then(() => failed(""), (error: unknown) => failed(error instanceof XolotlError || error instanceof SecretError ? `No conversation is on hold. ${error.message}` : String((error as Error).stack ?? error)));
       await this.#sleep(RENEWS);
+    }
+  }
+
+  #wakeResetWatch(): void {
+    const wake = this.#resetWake;
+    this.#resetWake = null;
+    wake?.();
+  }
+
+  /** Wakes right when the next weekly pool passes its advertised reset so gates open and publish without waiting for a pass. */
+  async #watchResets(): Promise<void> {
+    const MAX_SLEEP_MS = 2_000_000_000;
+    while (!this.#stop.signal.aborted) {
+      const resetAt = nextReset(this.#standing());
+      if (resetAt === null) {
+        await new Promise<void>((resolve) => {
+          if (this.#stop.signal.aborted) return resolve();
+          this.#resetWake = resolve;
+        });
+        continue;
+      }
+      const waitMs = Math.max(0, Math.min(MAX_SLEEP_MS, (resetAt - this.#now()) * 1000 + 25));
+      if (waitMs > 0) {
+        const controller = new AbortController();
+        this.#resetWake = () => controller.abort();
+        await sleep(waitMs, undefined, { signal: AbortSignal.any([this.#stop.signal, controller.signal]), ref: false }).catch(() => undefined);
+        this.#resetWake = null;
+      }
+      if (this.#stop.signal.aborted) return;
+      if (this.#now() >= resetAt) this.checkGates();
     }
   }
 

@@ -9,6 +9,7 @@ import { loadService } from "../src/configuration/service.ts";
 import type { JoinAnswer, PeopleActions, Refusal } from "../src/interface/http-api.generated.ts";
 import { DAY, INTERVAL, MINUTE, WEEK, type Seconds } from "../src/pools/types.ts";
 import { Service } from "../src/service.ts";
+import type { EventSink } from "../src/sources/nats.ts";
 import { sessionDigest } from "../src/sources/sessions.ts";
 import type { LaunchLookup } from "../src/starts/types.ts";
 import { Store, type SettledPeriod } from "../src/store/store.ts";
@@ -38,7 +39,17 @@ export class Serving {
   broam!: Service;
   token = "";
   launch: LaunchLookup = () => null;
-  readonly #log = { good: () => undefined, bad: (system: string, text: string) => void this.said.push(`${system}: ${text}`), plain: () => undefined };
+  events: EventSink | undefined = undefined;
+  eventRetryMs: number | undefined = undefined;
+  natsUrl: string | undefined = undefined;
+  natsCredentialsFile: string | undefined = undefined;
+  /** Non-error log entries emitted by Broam (`system: text`). */
+  readonly noted: string[] = [];
+  readonly #log = {
+    good: (system: string, text: string) => void this.noted.push(`${system}: ${text}`),
+    bad: (system: string, text: string) => void this.said.push(`${system}: ${text}`),
+    plain: (system: string, text: string) => void this.noted.push(`${system}: ${text}`),
+  };
   readonly #folder = mkdtempSync(join(tmpdir(), "broam-serving-"));
   readonly #used = new Map<string, number>();
 
@@ -58,6 +69,7 @@ export class Serving {
     writeFileSync(join(serving.#folder, "key"), serving.xolotl.key);
     if (isLive) serving.#beginWeeks();
     prepare(serving);
+    serving.#configure("127.0.0.1:0");
     await serving.restart();
     // A hook finds Broam where it was, also after a restart.
     if (isLive) serving.#configure(serving.broam.url.replace("http://", ""));
@@ -67,7 +79,8 @@ export class Serving {
   }
 
   #configure(listen: string): void {
-    writeFileSync(join(this.#folder, "config.yml"), `xolotl:\n  url: ${this.xolotl.url}\n  key: {file: key}\nkiroshi:\n  url: ${this.kiroshi.url}\nlisten-address: ${listen}\nstate-dir: data\n`);
+    const nats = this.natsUrl === undefined ? "" : `nats:\n  url: ${this.natsUrl}\n${this.natsCredentialsFile === undefined ? "" : `  credentials: {file: ${this.natsCredentialsFile}}\n`}`;
+    writeFileSync(join(this.#folder, "config.yml"), `xolotl:\n  url: ${this.xolotl.url}\n  key: {file: key}\nkiroshi:\n  url: ${this.kiroshi.url}\n${nats}listen-address: ${listen}\nstate-dir: data\n`);
   }
 
   /** Every provider's week is under way, and three days are left of it. */
@@ -94,6 +107,8 @@ export class Serving {
       isApart: this.#isLive,
       ...(this.askHoldAfter === undefined ? {} : { askHoldAfter: this.askHoldAfter }),
       launch: (id) => this.launch(id),
+      ...(this.events === undefined ? {} : { events: this.events }),
+      ...(this.eventRetryMs === undefined ? {} : { eventRetryMs: this.eventRetryMs }),
     });
     this.#isRunning = true;
     // A connection from before is not used again once it is known to have ended.

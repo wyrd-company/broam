@@ -6,6 +6,7 @@ import { parse } from "yaml";
 
 type Json = Record<string, any>;
 const api = parse(readFileSync(new URL("../docs/specifications/http-api.openapi.yml", import.meta.url), "utf8")) as Json;
+const gateEventsSchema = JSON.parse(readFileSync(new URL("../docs/specifications/gate-events.schema.v1.json", import.meta.url), "utf8")) as Json;
 
 /** The definition with every object closed and only the values there are, because Broam may not say what it does not define. */
 function closed(schema: any): any {
@@ -19,7 +20,13 @@ const ajv = new Ajv2020({ strict: false, allErrors: true, multipleOfPrecision: 6
 (addFormats as unknown as (ajv: Ajv2020) => void)(ajv);
 const rebased = (schema: Json): Json => JSON.parse(JSON.stringify(closed(schema)).replaceAll("#/components/schemas/", "api#/$defs/")) as Json;
 ajv.addSchema({ $id: "api", $defs: JSON.parse(JSON.stringify(closed(api["components"].schemas)).replaceAll("#/components/schemas/", "#/$defs/")) as Json });
+const validateGateEvent = ajv.compile(closed({ ...gateEventsSchema, $ref: "#/$defs/GateEvent" }));
 const resolve = (part: Json): Json => (part["$ref"] === undefined ? part : (part["$ref"] as string).split("/").slice(1).reduce((at, name) => at[name], api));
+
+/** Fails when an event does not fit `GateEvent` in `docs/specifications/gate-events.schema.v1.json`. */
+export function assertGateEvent(event: unknown): void {
+  assert.ok(validateGateEvent(event), `GateEvent: ${validateGateEvent.errors?.map(({ instancePath, message, params }) => `${instancePath} ${message} ${JSON.stringify(params)}`).join("\n")}`);
+}
 
 /** Fails when an answer is not as the definition has it for its operation. */
 export function assertDefined(method: string, path: string, status: number, body: unknown): void {

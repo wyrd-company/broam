@@ -2,7 +2,7 @@ import { randomBytes } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 
-import type { KnownProvider, PoolId, StartId } from "../interface/http-api.generated.ts";
+import type { BudgetId, Gate, GateState, KnownProvider, PoolId, StartId } from "../interface/http-api.generated.ts";
 import { intervalAt, type Seconds } from "../pools/types.ts";
 import type { StartStatus, StoredStart } from "../starts/types.ts";
 import { classifyRunSpan } from "../turns/origin.ts";
@@ -107,6 +107,17 @@ export interface ThreadStartRecord {
   readonly at: Seconds;
 }
 
+/** Last observed gate state and publication acknowledgement for one `(budget, pool)` gate. */
+export interface StoredGateState {
+  readonly budget: BudgetId;
+  readonly pool: PoolId;
+  readonly state: GateState;
+  readonly number: number;
+  readonly at: Seconds;
+  readonly gate: Gate;
+  readonly publishedNumber: number;
+}
+
 const SCHEMA = `
 -- What was decided about each run: "admitted", "refused", "paused" or "asked", and since when its conversation was off hold then, in milliseconds. "end_acted" is 1 once POST /v1/turn-ends acted on an "asked" run.
 CREATE TABLE IF NOT EXISTS turn (
@@ -199,6 +210,18 @@ CREATE TABLE IF NOT EXISTS question (
   held_run TEXT, message TEXT NOT NULL, run TEXT, began INTEGER,
   agent TEXT, session TEXT, model TEXT, bound_from INTEGER, state TEXT NOT NULL,
   PRIMARY KEY (workspace, thread)
+) STRICT, WITHOUT ROWID;
+-- Present state of each budget's gate on each weekly pool and what was last acknowledged by NATS.
+-- One row per (budget, pool), updated in the transaction that finds a change so pending events never pile up.
+CREATE TABLE IF NOT EXISTS gate_state (
+  budget TEXT NOT NULL,
+  pool TEXT NOT NULL,
+  state TEXT NOT NULL,
+  number INTEGER NOT NULL,
+  at INTEGER NOT NULL,
+  gate TEXT NOT NULL,
+  published_number INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (budget, pool)
 ) STRICT, WITHOUT ROWID;
 `;
 
@@ -818,6 +841,98 @@ export class TurnStore {
     );
   }
 
+  // Gate event state (one row per budget × weekly pool).
+
+  gateStates(): StoredGateState[] {
+    return this.#db
+      .all("SELECT budget, pool, state, number, at, gate, published_number FROM gate_state WHERE state <> 'removed' ORDER BY budget ASC, pool ASC")
+      .map(gateStateRowOf);
+  }
+
+  pendingGateStates(): StoredGateState[] {
+    return this.#db
+      .all("SELECT budget, pool, state, number, at, gate, published_number FROM gate_state WHERE state <> 'removed' AND published_number < number ORDER BY number ASC, budget ASC, pool ASC")
+      .map(gateStateRowOf);
+  }
+
+  /**
+   * Atomically compares the current gates with what was last recorded: seeds newly seen open gates without publishing,
+   * increments a gate's sequence number in place whenever its state changes (without touching unchanged rows so pending
+   * retries keep the exact same ID and payload), and retires removed budgets while preserving monotonic numbers.
+   * Returns `true` when at least one gate has an unacknowledged change to publish.
+   */
+  syncGates(gates: readonly Gate[], at: Seconds): boolean {
+    return this.#db.transaction(() => {
+      const existing = new Map<string, { readonly budget: BudgetId; readonly pool: PoolId; readonly state: string; readonly number: number; readonly publishedNumber: number }>();
+      for (const row of this.#db.all("SELECT budget, pool, state, number, published_number FROM gate_state")) {
+        const budget = row["budget"] as BudgetId;
+        const pool = row["pool"] as PoolId;
+        existing.set(`${budget}\n${pool}`, {
+          budget,
+          pool,
+          state: row["state"] as string,
+          number: row["number"] as number,
+          publishedNumber: row["published_number"] as number,
+        });
+      }
+      const seen = new Set<string>();
+      let hasPending = false;
+      for (const gate of gates) {
+        const key = `${gate.budget}\n${gate.pool}`;
+        seen.add(key);
+        const prev = existing.get(key);
+        if (prev === undefined) {
+          const number = gate.state === "open" ? 0 : 1;
+          this.#db.run(
+            "INSERT INTO gate_state (budget, pool, state, number, at, gate, published_number) VALUES (?, ?, ?, ?, ?, ?, 0)",
+            gate.budget,
+            gate.pool,
+            gate.state,
+            number,
+            at,
+            JSON.stringify(gate),
+          );
+          if (number > 0) hasPending = true;
+        } else if (prev.state !== gate.state) {
+          const next = prev.number + 1;
+          this.#db.run(
+            "UPDATE gate_state SET state = ?, number = ?, at = ?, gate = ? WHERE budget = ? AND pool = ?",
+            gate.state,
+            next,
+            at,
+            JSON.stringify(gate),
+            gate.budget,
+            gate.pool,
+          );
+          hasPending = true;
+        } else if (prev.publishedNumber < prev.number) {
+          hasPending = true;
+        }
+      }
+      if (gates.length > 0) {
+        for (const [key, prev] of existing) {
+          if (seen.has(key) || prev.state === "removed") continue;
+          this.#db.run(
+            "UPDATE gate_state SET state = 'removed', published_number = number WHERE budget = ? AND pool = ?",
+            prev.budget,
+            prev.pool,
+          );
+        }
+      }
+      return hasPending;
+    });
+  }
+
+  /** Records that NATS acknowledged the gate's event up through `number`. */
+  markGatePublished(budget: BudgetId, pool: PoolId, number: number): void {
+    this.#db.run(
+      "UPDATE gate_state SET published_number = max(published_number, ?) WHERE budget = ? AND pool = ?",
+      number,
+      budget,
+      pool,
+    );
+  }
+
   /** Forgets what was decided before a time, the holds that were gone by then of threads of which nothing waits, and everything of workspaces that are gone for good. */
   forget(before: Seconds, kept?: ReadonlySet<string>): void {
     this.#db.transaction(() => {
@@ -922,6 +1037,16 @@ const startRowOf = (row: Row): StoredStart => ({
   runEndedAt: row["run_ended_at"] as Seconds | null,
   labelledAt: row["labelled_at"] as Seconds | null,
   withdrawnAt: row["withdrawn_at"] as Seconds | null,
+});
+
+const gateStateRowOf = (row: Row): StoredGateState => ({
+  budget: row["budget"] as BudgetId,
+  pool: row["pool"] as PoolId,
+  state: row["state"] as GateState,
+  number: row["number"] as number,
+  at: row["at"] as Seconds,
+  gate: JSON.parse(row["gate"] as string) as Gate,
+  publishedNumber: row["published_number"] as number,
 });
 
 const waitOf = ({ reasons, reopens, is_person: isPerson, is_automation: isAutomation, ended_move: endedMove, ...row }: Row): Wait => ({
