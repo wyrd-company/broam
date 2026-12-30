@@ -63,20 +63,31 @@ const deleteStart = (srv: Serving, id: StartId): Promise<void> =>
 
 suite("random play of starts with loans, reservations, people's turns, restarts, lost answers, and removals", () => {
   for (let seed = FIRST; seed < FIRST + SEQUENCES; seed++) {
-    test(`manual-clock room, lending, and reservation oracle (sequence ${seed})`, () => playManual(randomOf(seed * 31 + 7)));
+    test(`manual-clock room, lending, and reservation oracle (sequence ${seed})`, () => playManual(seed, randomOf(seed * 31 + 7)));
   }
 });
 
 suite("random live play of starts with people's turns, held threads, overrides, moves, restarts, lost answers, and removals", { concurrency: 4 }, () => {
   for (let seed = FIRST; seed < FIRST + SEQUENCES; seed++) {
-    test(`live holding, delegation, moves, and settlement oracle (sequence ${seed})`, Holding.with((broam, desk) => playLive(randomOf(seed * 97 + 13), broam, desk)));
+    const skew = Math.round((randomOf(seed * 97 + 53)() * 2 - 1) * 30_000);
+    test(
+      `live holding, delegation, moves, and settlement oracle (sequence ${seed})`,
+      Holding.with((broam, desk) => playLive(seed, randomOf(seed * 97 + 13), broam, desk), (serving) => serving.xolotl.holds.restart(skew)),
+    );
   }
 });
 
 suite("combined random live play of starts, questions, moves, grants, queues, restarts, and lost answers", { concurrency: 4 }, () => {
   const hit = { starts: 0, delegated: 0, questions: 0, carriedOn: 0, moves: 0, grants: 0, t3cStartOnOwed: 0, secondStartBeforeCarryOn: 0, cancelledPrepRestart: 0, lateHistoryRecount: 0, looksBeforeHook: 0, looksAfterHook: 0, slowBoundaryReads: 0 };
   for (let seed = FIRST; seed < FIRST + SEQUENCES; seed++) {
-    test(`combined starts + need.ask + moves + grants + queues oracle (sequence ${seed})`, Holding.with((broam, desk) => playCombined(seed, randomOf(seed * 131 + 19), broam, desk, hit), prepareCombined));
+    const skew = Math.round((randomOf(seed * 131 + 53)() * 2 - 1) * 30_000);
+    test(
+      `combined starts + need.ask + moves + grants + queues oracle (sequence ${seed})`,
+      Holding.with((broam, desk) => playCombined(seed, randomOf(seed * 131 + 19), broam, desk, hit), (srv) => {
+        prepareCombined(srv);
+        srv.xolotl.holds.restart(skew);
+      }),
+    );
   }
   after(() => {
     if (SEQUENCES >= 4) {
@@ -118,17 +129,22 @@ interface ManualStart {
   reservedPool: "claude/7d" | "codex/7d" | null;
 }
 
-async function playManual(random: Random): Promise<void> {
+async function playManual(seed: number, random: Random): Promise<void> {
   const one = <Value>(...items: readonly Value[]): Value => items[Math.floor(random() * items.length)]!;
+  const netRng = randomOf(seed * 31 + 53);
+  const xolotlSkew = Math.round((netRng() * 2 - 1) * 30_000);
   const startAt = MONDAY + 5 * DAY + 12 * HOUR;
   let resetsAt = MONDAY + WEEK;
   const srv = await Serving.start(false, (s) => {
     s.clock.now = startAt;
     s.xolotl.availableFrom = startAt;
+    s.xolotl.holds.restart(xolotlSkew);
     for (const provider of ["claude", "codex"] as const) {
       s.xolotl.reads.push({ at: startAt - 60, provider, windows: [{ name: "7d", used: 0, resetsAt, length: WEEK }] });
     }
   });
+  let settledMode = false;
+  srv.xolotl.holds.takes = () => (settledMode ? [0, 0] : [Math.floor(netRng() * 40), Math.floor(netRng() * 80)]);
   try {
     await srv.broam.look();
     await srv.change("budget.add", { budget: { name: "Alpha", product: null, share: 10, covers: [] } });
@@ -844,6 +860,7 @@ async function playManual(random: Random): Promise<void> {
     for (let step = 20; step < 30; step++) await runManualStep(step);
 
     // Settle: flush any delayed shell updates, restore workspace, finish every active run, open shares wide, advance past expiry, and verify nothing is stuck!
+    settledMode = true;
     srv.box.listTakes = () => 0;
     if (removedChangeId !== null) {
       const undone = await srv.asked("change.undo", { "change-id": randomUUID(), undo: removedChangeId });
@@ -908,11 +925,19 @@ interface LiveStart {
   threadId: string | null;
 }
 
-async function playLive(random: Random, broam: Holding, desk: Desk): Promise<void> {
+async function playLive(seed: number, random: Random, broam: Holding, desk: Desk): Promise<void> {
   const { serving } = broam;
   const { box } = serving;
   const { holds } = serving.xolotl;
   const one = <Value>(...items: readonly Value[]): Value => items[Math.floor(random() * items.length)]!;
+  const netRng = randomOf(seed * 97 + 71);
+  const takes = (most: number): number => (most <= 0 ? 0 : Math.floor(netRng() * most));
+  const baseDelay = 40 + Math.floor(netRng() * 80);
+  const baseReply = 80 + Math.floor(netRng() * 140);
+  const baseHook = 40 + Math.floor(netRng() * 140);
+  let settledMode = false;
+  holds.takes = () => (settledMode ? [0, 0] : [takes(holds.delay || baseDelay), takes(holds.answersAfter || baseReply)]);
+  desk.hookTransit = () => (settledMode ? 0 : takes(baseHook));
 
   // Two budgets: Storefront (covers workspace) and its epic Checkout.
   await serving.change("budget.add", { budget: { name: "Checkout", product: "storefront", share: 10, covers: [] } });
@@ -1215,6 +1240,8 @@ async function playLive(random: Random, broam: Holding, desk: Desk): Promise<voi
       box.loses = one(null, "answer", "message");
       box.listTakes = () => one(0, 80, 220, 350);
       holds.delay = one(0, 40, 120);
+      holds.answersAfter = one(0, 40, 120, 260);
+      if (netRng() < 0.25) holds.restart(Math.max(-30_000, holds.behind - [0, 5_000, 15_000, 30_000][Math.floor(netRng() * 4)]!));
       if (random() < 0.3) box.disconnect();
     } else if (step === "restart") {
       await serving.halt();
@@ -1225,6 +1252,7 @@ async function playLive(random: Random, broam: Holding, desk: Desk): Promise<voi
   }
 
   // Calm everything, flush any delayed shell updates, restore workspace, open every provider on both budgets, and verify nothing is stuck or begun twice!
+  settledMode = true;
   calm();
   await sleep(400);
   await restoreWorkspace();
@@ -1283,6 +1311,8 @@ async function playLive(random: Random, broam: Holding, desk: Desk): Promise<voi
       const accepted = commands.filter((cmd) => desk.commands.get(cmd) === null);
       if (accepted.length > 1) wrong.push(`${id} went on twice after ${run}: ${accepted.join(", ")}`);
     }
+    const halfStopped = desk.runs(id).filter(({ hasWorked, status }) => hasWorked && status !== "completed");
+    if (halfStopped.length > 0) wrong.push(`${id}: a turn that had begun was stopped in its middle (${halfStopped.map((r) => r.id).join(", ")})`);
   }
 
   // After halting, TurnStore has no lingering waits and zero run_spans for runs that never began.
@@ -1357,6 +1387,14 @@ async function playCombined(
   const { box } = serving;
   const { holds } = serving.xolotl;
   const one = <Value>(...items: readonly Value[]): Value => items[Math.floor(random() * items.length)]!;
+  const netRng = randomOf(seed * 131 + 71);
+  const takes = (most: number): number => (most <= 0 ? 0 : Math.floor(netRng() * most));
+  const baseDelay = 40 + Math.floor(netRng() * 60);
+  const baseReply = 80 + Math.floor(netRng() * 120);
+  const baseHook = 40 + Math.floor(netRng() * 120);
+  let settledMode = false;
+  holds.takes = () => (settledMode ? [0, 0] : [takes(holds.delay || baseDelay), takes(holds.answersAfter || baseReply)]);
+  desk.hookTransit = () => (settledMode ? 0 : takes(baseHook));
 
   // Establish Antigravity rise so all 3 providers have a learned per-request price for need.ask.
   const base = Math.floor(serving.clock.now / INTERVAL) * INTERVAL;
@@ -2128,6 +2166,8 @@ async function playCombined(
       box.listTakes = () => one(0, 80, 220);
       box.readTakes = () => [one(0, 60, 180, 420), one(0, 60, 180, 420)];
       holds.delay = one(0, 40, 120);
+      holds.answersAfter = one(0, 40, 120, 260);
+      if (netRng() < 0.25) holds.restart(Math.max(-30_000, holds.behind - [0, 5_000, 15_000, 30_000][Math.floor(netRng() * 4)]!));
       if (random() < 0.25) box.disconnect();
     } else if (step === "restart") {
       await serving.halt();
@@ -2141,6 +2181,7 @@ async function playCombined(
   desk.onBeforeHook = undefined;
   desk.onAfterHook = undefined;
   box.onRead = origOnRead;
+  settledMode = true;
   calm();
   await sleep(400);
   await restoreWorkspace();
@@ -2277,6 +2318,8 @@ async function playCombined(
     for (const [cmd, count] of askedAccepted) {
       if (count > 1) wrong.push(`${id}: carry-on ${cmd} accepted ${count} times`);
     }
+    const halfStopped = desk.runs(id).filter(({ hasWorked, status, message }) => hasWorked && status !== "completed" && !message.startsWith("broam:need:"));
+    if (halfStopped.length > 0) wrong.push(`${id}: a turn that had begun was stopped in its middle (${halfStopped.map((r) => r.id).join(", ")})`);
   }
 
   // 6. Clean TurnStore invariants after halting: no lingering waits, no lingering asked/owed questions, no never-begun run_spans, and no start bound to a broam: need/asked message!
