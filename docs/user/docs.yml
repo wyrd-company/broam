@@ -4,6 +4,10 @@ assets:
   - assets/first-budget.png
   - assets/held-thread.png
   - assets/plugin-connection.png
+  - assets/logo.svg
+  - assets/logo-dark.svg
+  - assets/favicon.svg
+  - assets/social.png
   - definitions/configuration.service.schema.v1.json
   - definitions/configuration.hook.schema.v1.json
   - examples/compose.yml
@@ -19,6 +23,10 @@ products:
     blurb: A self-hosted usage budget service for T3 Code workspaces that measures subscription usage through Xolotl, enforces shares and limits with a lightweight workspace hook, and puts budget controls inside T3 Code through a Kiroshi plugin.
     status: preview
     category: Agent Infrastructure
+    logo: assets/logo.svg
+    logo-dark: assets/logo-dark.svg
+    favicon: assets/favicon.svg
+    social-image: assets/social.png
     highlights:
       - See each provider's weekly usage, reset date, and forecast on one Budget page in T3 Code.
       - Divide each provider's week across products, epics, and a shared reserve, and cap types of work.
