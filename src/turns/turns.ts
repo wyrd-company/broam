@@ -1,27 +1,27 @@
 import { setTimeout as sleep } from "node:timers/promises";
 
 import type { ActiveOverride } from "../allowances/overrides.ts";
+import { UNASSIGNED } from "../budgets/division.ts";
+import type { Held } from "../budgets/waiting.ts";
 import type { TurnStartContext } from "../decisions/blockers.ts";
 import type { Decision, NarrowedHolder } from "../decisions/decisions.ts";
-import type { Held } from "../budgets/waiting.ts";
 import type { Going, GoingClaim } from "../decisions/standing.ts";
-import type { CodingAgent, KnownProvider, PoolId, TurnAnswer, TurnEndAnswer, TurnEndRequest, TurnRequest } from "../interface/http-api.generated.ts";
+import type { BudgetId, CodingAgent, KnownProvider, PoolId, TurnAnswer, TurnEndAnswer, TurnEndRequest, TurnRequest } from "../interface/http-api.generated.ts";
 import { onChange, type Log } from "../log.ts";
-import { WEEK, type Seconds } from "../pools/types.ts";
+import { MINUTE, WEEK, type Seconds } from "../pools/types.ts";
 import { providerOf, sessionDigest } from "../sources/sessions.ts";
 import type { T3Code } from "../sources/t3code.ts";
 import type { HoldStatus, Xolotl } from "../sources/xolotl.ts";
 import type { KnownThread, Store, StoredMove, StoredNeed, Thread } from "../store/store.ts";
 import { readObserved, recordRunsFromRead, type ObservedRead, type TurnStore } from "../store/turn-store.ts";
 import { Asking, type InstanceSeen } from "./asking.ts";
-import { AutoRuns } from "./auto-runs.ts";
 import { Claims } from "./claims.ts";
-import { GoingOn, autoMoveHeldRunOf, continuationOf, idsAfter, idsOfOverride, isAutomationRun, isMoveMessageOf, type AutoMovePlan, type AutoTargetPick, type RoomCheck, type Waiting } from "./going-on.ts";
+import { GoingOn, autoMoveHeldRunOf, continuationOf, idsAfter, idsOfOverride, isMoveMessageOf, type AutoMovePlan, type AutoTargetPick, type QuestionHeldRunOf, type RoomCheck, type Waiting } from "./going-on.ts";
 import { Holds } from "./holds.ts";
 import { ASK_END_REASON, askNote, needIdsFromMessage, parseNeedAnswer, type ParsedNeed } from "./need.ts";
-import { classifyRunSpan, type RunSpanContext } from "./origin.ts";
+import { classifyRunSpan, runOriginOf, type RunSpanContext } from "./origin.ts";
 import { askedNumberOf, askedQuestion, displayWaitOf, gonePendingQuestion, goneQuestion, holdOf, hookEndsOwed, hookQuestionOf, isQuestionOwed, isQuestionSatisfied, owedQuestion, pendingPress, type ActiveHold } from "./question.ts";
-import type { Decided, Hold, Milliseconds, Model, Question, Run, RunRead, ThreadRead, ThreadSeen, Wait, Waits } from "./types.ts";
+import type { Decided, Hold, Milliseconds, Model, Question, Run, RunOrigin, RunRead, ThreadRead, ThreadSeen, Wait, Waits } from "./types.ts";
 import { overrideNote, pauseNote, reasonOf, refusalOf, toldOf } from "./words.ts";
 
 /** How long a hook waits at most, whatever it says. */
@@ -57,6 +57,8 @@ const IN_USE = 2 * WEEK;
 const ASK_HOLD_AFTER = 15_000;
 /** How often Broam polls Xolotl with an immediate quiet-time hold once `ASK_HOLD_AFTER` has elapsed. */
 const ASK_HOLD_POLL = 200;
+/** How long an unbegun start or pending Broam continuation holds its narrowed place before expiring. */
+const BEGINS_WITHIN = 10 * MINUTE;
 /** How long what was decided is kept. */
 const KEPT = 5 * WEEK;
 
@@ -121,8 +123,10 @@ export interface Parts {
   readonly hasUnbegunStart?: (workspace: string, thread: string, parent: string | null) => boolean;
   /** Notifies `Starts` of thread updates from T3 Code before turns act on them. */
   readonly startsHeard?: (workspace: string, seen: readonly ThreadSeen[], isWhole: boolean, gone: readonly string[]) => void;
-  /** Begun weekly pools that a provider and model draw on (for recording unstarted automation holders on narrowed gates). */
+  /** Begun weekly pools that a provider and model draw on (for narrowed-gate holder derivation). */
   readonly drawnPools?: (provider: KnownProvider, model: string | null) => readonly PoolId[];
+  /** Present budget covering `(workspace, thread)` against the current division (for narrowed-gate holder derivation). */
+  readonly budgetOf?: (workspace: string, thread: string) => BudgetId;
   /** Notifies `Starts` whenever a run ends or a narrowed place frees so waiting starts can be admitted at once. */
   readonly onRunEnded?: () => void;
   /** Notifies gate events whenever live loan claims change. */
@@ -172,18 +176,24 @@ function once<Value>(work: () => Value): () => Value {
 }
 
 const keyOf = (workspace: string, thread: string): string => `${workspace}\n${thread}`;
+const runKeyOf = (workspace: string, thread: string, run: string): string => `${workspace}\n${thread}\n${run}`;
+const hasFreedHolder = (before: ReadonlySet<string>, after: ReadonlySet<string>): boolean => {
+  for (const key of before) if (!after.has(key)) return true;
+  return false;
+};
 /** What is decided of a run. */
-type Verdict = Pick<Decided, "decision"> & { readonly why?: string | null; readonly clearSince?: Milliseconds | null; readonly waits?: Waits | null; readonly isAutomation?: boolean };
+type Verdict = Pick<Decided, "decision"> & { readonly why?: string | null; readonly clearSince?: Milliseconds | null; readonly waits?: Waits | null; readonly isAutomation?: boolean; readonly model?: string | null; readonly origin?: RunOrigin | null };
 
 /** Decides about each run once, keeps the conversations of blocked threads on hold, and goes on with held threads when nothing blocks them. */
 export class Turns {
   readonly #parts: Parts;
   readonly #holds: Holds;
   readonly #claims: Claims;
-  readonly #autoRuns: AutoRuns;
   readonly #goingOn: GoingOn;
   readonly #instances: Asking;
   readonly #seen = new Map<string, ThreadSeen>();
+  /** In-memory origin cache for active/preparing runs whose thread detail was already read (cleaned on run end or workspace removal). */
+  readonly #runOrigin = new Map<string, RunOrigin>();
   /** The workspaces whose server has given all of its threads since Broam started. */
   readonly #listed = new Set<string>();
   /** The threads that a hook has shown before their server did. */
@@ -221,9 +231,9 @@ export class Turns {
   readonly #checkingContinued = new Set<string>();
   /** Shell-sighted runs currently being read from T3 Code so `classifyRunSpan` can see their message ID. */
   readonly #inspectingSpans = new Set<string>();
-  /** Threads whose open loan claims are currently being inspected via a T3 Code thread detail read. */
-  readonly #inspectingClaims = new Set<string>();
-  readonly #inspectClaimsAgain = new Set<string>();
+  /** Threads currently being inspected via a T3 Code thread detail read (claims, run origins, pending sends, or deleted/archived runs). */
+  readonly #inspectingThreads = new Set<string>();
+  readonly #inspectThreadsAgain = new Set<string>();
   /** What was said to be wrong, so that it is said once. */
   readonly #said = new Set<string>();
   readonly #behind: (text: string) => void;
@@ -234,15 +244,13 @@ export class Turns {
     this.#instances = new Asking({ store: parts.store, server: parts.server, read: async (workspace, id) => (await parts.server(workspace)?.read(id, this.#patience())) ?? null });
     this.#holds = new Holds(parts.store, parts.xolotl);
     this.#claims = new Claims(parts);
-    this.#autoRuns = new AutoRuns(parts);
     const { endMove, ...goingParts } = parts;
     this.#goingOn = new GoingOn({
       ...goingParts,
       ...(endMove === undefined ? {} : { endMove: (number, endedAt) => this.#run(endMove(number, endedAt), "A move does not end") }),
       holds: this.#holds,
       claims: this.#claims,
-      autoRuns: this.#autoRuns,
-      onAutoRunDropped: () => {
+      onPendingSendDropped: () => {
         this.#parts.onRunEnded?.();
         this.review(true);
       },
@@ -371,15 +379,16 @@ export class Turns {
     const { found, at: observedAt } = observed;
     const { thread, present: run, last } = found;
     this.#meet(found, session);
+    const questionHeldRun = this.#questionHeldRunOf(workspace, thread.id);
     const readUpdates = store.transaction(() => {
-      const endedStart = recordRunsFromRead(store, workspace, found, observedAt, null, {
+      const endedAny = recordRunsFromRead(store, workspace, found, observedAt, null, {
         skipBeginRunId: run?.id ?? null,
         providerOf: (instance) => this.#providerOfInstance(workspace, instance),
         presses: this.#needPressesOf(workspace, thread.id),
+        questionHeldRun,
       });
       const claimChanged = this.#claims.followRead(workspace, thread.id, found, observedAt);
-      const autoChanged = this.#autoRuns.followRead(workspace, thread.id, found);
-      return { endedAny: endedStart || autoChanged.ended, claimChanged };
+      return { endedAny, claimChanged };
     });
     if (readUpdates.endedAny) this.#parts.onRunEnded?.();
     if (readUpdates.claimChanged) this.#parts.onClaimsChanged?.();
@@ -404,27 +413,46 @@ export class Turns {
     const before = run === null ? this.#joining(workspace, thread.id, session) : (store.decided(workspace, run.id) ?? this.#join(workspace, thread.id, run, session, observedAt));
     const model = question.model ?? (run ?? found.model).model;
     const startContext = run === null ? null : (this.#parts.matchStart?.(workspace, thread, run, observedAt) ?? null);
-    const startMessageIds = store.startOf(workspace, thread.id)?.messageIds ?? [];
+    const starts = store.startsOfThread(workspace, thread.id);
+    const pendingMessages = new Set(store.pendingSendsOfThread(workspace, thread.id).map(({ messageId }) => messageId));
+    const spanKind = run === null ? null : classifyRunSpan(run, this.#spanContext(workspace, thread.id)).kind;
+    // Ruling 3: only what is known to be automation is narrowed. When the hook arrives before T3 Code shows its run,
+    // pass the narrowed gate like a person's; as soon as the run shows as automation, it counts for the place.
     const isAutomation =
       startContext !== null ||
-      (run !== null
-        ? isAutomationRun(found.runs, run.id, startMessageIds)
-        : last !== null && isAutomationRun(found.runs, last.id, startMessageIds));
+      (run !== null && (pendingMessages.has(run.message) || runOriginOf(found.runs, run.id, starts, questionHeldRun, spanKind!) === "automation"));
+    const knownOrigin: RunOrigin | null = run === null ? null : (isAutomation ? "automation" : "person");
+    if (run !== null) {
+      const rKey = runKeyOf(workspace, thread.id, run.id);
+      const prevOrigin = store.runSpan(workspace, thread.id, run.id)?.origin ?? this.#runOrigin.get(rKey) ?? null;
+      this.#runOrigin.set(rKey, knownOrigin!);
+      if (prevOrigin === null && knownOrigin === "person" && this.#seen.get(keyOf(workspace, thread.id))?.active === run.id) {
+        this.#parts.onRunEnded?.();
+        this.review(true);
+      }
+    }
     const turnContext: TurnStartContext | undefined =
       startContext !== null
-        ? { ...startContext, isAutomation: true }
-        : isAutomation
-          ? { isAutomation: true, ...(run === null ? {} : { run: run.id }) }
+        ? { ...startContext, isAutomation: true, ...(run === null ? {} : { run: run.id, messageId: run.message }) }
+        : isAutomation && run !== null
+          ? { isAutomation: true, run: run.id, messageId: run.message }
           : undefined;
     const decision = blockers()(workspace, thread.id, agent, model, turnContext);
-    const recordAuto = (): void => {
-      if (isAutomation && startContext?.startId == null && decision.budget !== null) {
-        this.#autoRuns.make(
-          { workspace, thread: thread.id, run: run?.id ?? null, after: last?.id ?? null },
-          decision.budget,
-          this.#parts.drawnPools?.(providerOf(agent), model) ?? [],
-        );
-      }
+    /** Persists an admitted run's span metadata (and drops any matching pending send) when needed before or without `keep`. */
+    const persistSpanNow = (): void => {
+      if (run === null) return;
+      store.transaction(() => {
+        const classified = classifyRunSpan(run, this.#spanContext(workspace, thread.id));
+        store.recordRunBegan(workspace, thread.id, run.id, observedAt, {
+          provider: providerOf(agent),
+          model,
+          origin: knownOrigin,
+          ...classified,
+          needAdmittedAt: null,
+          beganMs: run.began,
+        });
+        store.deletePendingSend(workspace, thread.id, run.message);
+      });
     };
     const { reasons, reopens } = decision;
     const told = toldOf(decision, observedAt);
@@ -462,11 +490,14 @@ export class Turns {
     /** Lets the run begin, also in the gateway. That can refuse it until it says that its conversation is off hold, and the hook does not wait for that for ever. */
     const admit = async (why: string | null): Promise<TurnAnswer> => {
       if (this.#holds.hasSession(session)) {
+        // An untracked automated run (neither a start nor a pending send) claims its narrowed place before awaiting Xolotl; starts, pending sends, and person runs date `run_span` at post-`holds.end` `settledAt`.
+        if (run !== null && isAutomation && startContext === null && !pendingMessages.has(run.message)) persistSpanNow();
         const isClear = (await this.#holds.end(session)) && this.#mono() < until;
         const settledAt = now();
-        return settle({ decision: "admitted", why: why ?? (isClear ? null : STILL_ON_HOLD), clearSince: isClear ? Date.now() : null }, undefined, settledAt);
+        return settle({ decision: "admitted", why: why ?? (isClear ? null : STILL_ON_HOLD), clearSince: isClear ? Date.now() : null, model, origin: knownOrigin }, undefined, settledAt);
       }
-      if (before?.decision !== "admitted" || before.clearSince === null) keep({ decision: "admitted", why, clearSince: Date.now() }, observedAt);
+      if (before?.decision !== "admitted" || before.clearSince === null) keep({ decision: "admitted", why, clearSince: Date.now(), model, origin: knownOrigin }, observedAt);
+      else persistSpanNow();
       this.#retirePendingQuestion(workspace, thread.id);
       return answer("admitted", decision, undefined, observedAt);
     };
@@ -489,6 +520,8 @@ export class Turns {
           const classified = classifyRunSpan(run, this.#spanContext(workspace, thread.id));
           store.recordRunBegan(workspace, thread.id, run.id, observedAt, {
             provider: providerOf(agent),
+            model,
+            origin: "person",
             ...classified,
             needAdmittedAt: observedAt,
             beganMs: run.began,
@@ -502,7 +535,7 @@ export class Turns {
       if (this.#holds.hasSession(session)) {
         const isClear = (await this.#holds.end(session)) && this.#mono() < until;
         const settledAt = now();
-        const out = settle({ decision: "asked", clearSince: isClear ? Date.now() : null, waits: makeWaits(settledAt) }, askText, settledAt);
+        const out = settle({ decision: "asked", clearSince: isClear ? Date.now() : null, waits: makeWaits(settledAt), model, origin: "person" }, askText, settledAt);
         if (run !== null && store.question(workspace, thread.id)?.state === "asked" && store.question(workspace, thread.id)?.run === run.id) {
           const started = this.clock();
           store.saveQuestion(askedQuestion(press, run, { agent, session, model, boundFrom: started.wall }));
@@ -511,15 +544,12 @@ export class Turns {
         this.#syncAskBound();
         return out;
       }
-      keep({ decision: "asked", clearSince: Date.now(), waits: makeWaits(observedAt) }, observedAt);
+      keep({ decision: "asked", clearSince: Date.now(), waits: makeWaits(observedAt), model, origin: "person" }, observedAt);
       this.#syncAskBound();
       return answer("asked", decision, askText, observedAt);
     };
 
-    if (before?.decision === "admitted") {
-      recordAuto();
-      return admit(before.why);
-    }
+    if (before?.decision === "admitted") return admit(before.why);
     // Repeated begin hook for the same `asked` run gets the exact same answer and touches neither hold nor timer.
     const latestPress = this.#parts.known.latestNeed?.(workspace, thread.id) ?? null;
     const removals = this.#parts.known.removals?.() ?? [];
@@ -534,18 +564,11 @@ export class Turns {
     if (reasons.length === 0) {
       this.#claims.make({ workspace, thread: thread.id, run: run?.id ?? null, after: last?.id ?? null }, decision, observedAt);
       if (Object.keys(decision.loans).length > 0) this.#parts.onClaimsChanged?.();
-      recordAuto();
       return admit(null);
     }
     // It began before Broam was asked, or it is what Broam itself sent to go on with the thread.
-    if (run?.hasWorked) {
-      recordAuto();
-      return admit(BEGAN_UNSEEN);
-    }
-    if (run !== null && last !== null && this.#isOwn(workspace, thread.id, run.message, last.id, decision.overrides) && ["refused", "paused"].includes(store.decided(workspace, last.id)?.decision ?? "")) {
-      recordAuto();
-      return admit(null);
-    }
+    if (run?.hasWorked) return admit(BEGAN_UNSEEN);
+    if (run !== null && last !== null && this.#isOwn(workspace, thread.id, run.message, last.id, decision.overrides) && ["refused", "paused"].includes(store.decided(workspace, last.id)?.decision ?? "")) return admit(null);
 
     if (this.#mono() >= until) return admit("the decision came too late");
     const pool = reasons[0]!.pool;
@@ -553,10 +576,10 @@ export class Turns {
       const waits: Waits = { pool, reasons, reopens, model, since: this.#waitsSince(workspace, thread.id, observedAt) };
       if (run === null || run.isWake) {
         // Antigravity begins a turn that its own background work began again when a hook ends it.
-        keep({ decision: "paused", waits, isAutomation }, observedAt);
+        keep({ decision: "paused", waits, isAutomation, model, origin: knownOrigin }, observedAt);
         return answer("paused", decision, undefined, observedAt);
       }
-      keep({ decision: "refused", why: told.reason, waits, isAutomation }, observedAt);
+      keep({ decision: "refused", why: told.reason, waits, isAutomation, model, origin: knownOrigin }, observedAt);
       return answer("refused", decision, undefined, observedAt);
     }
     const hookAskedAt = askedMono + Math.min(question["waits-for"], HOOK_WAITS) - ASKED_AT_TRANSIT_MARGIN;
@@ -572,8 +595,7 @@ export class Turns {
     if (this.#stop.signal.aborted) return answer("admitted", decision);
     const heldAt = now();
     const waits: Waits = { pool, reasons, reopens, model, since: this.#waitsSince(workspace, thread.id, heldAt) };
-    if (became !== "held") recordAuto();
-    return settle(became === "held" ? { decision: "refused", waits, isAutomation } : { decision: "admitted", why: WHY[became] }, undefined, heldAt);
+    return settle(became === "held" ? { decision: "refused", waits, isAutomation, model, origin: knownOrigin } : { decision: "admitted", why: WHY[became], model, origin: knownOrigin }, undefined, heldAt);
   }
 
   /**
@@ -691,43 +713,59 @@ export class Turns {
   }
 
   /** Keeps what was decided. `asked` says whose question it was and when, for one whose run is not there yet. */
-  #keep(workspace: string, thread: string, run: (Pick<Run, "id" | "began"> & Partial<Pick<RunRead, "message">>) | null, asked: Pick<Unjoined, "session" | "askedAt" | "askedMono" | "provider">, { decision, why = null, clearSince = null, waits = null, isAutomation = false }: Verdict, at: Seconds = this.#parts.now()): void {
+  #keep(workspace: string, thread: string, run: (Pick<Run, "id" | "began"> & Partial<Pick<RunRead, "message">>) | null, asked: Pick<Unjoined, "session" | "askedAt" | "askedMono" | "provider">, { decision, why = null, clearSince = null, waits = null, isAutomation = false, model = null, origin = null }: Verdict, at: Seconds = this.#parts.now()): void {
     const decided = { workspace, thread, decision, at, why, clearSince };
     if (run === null) this.#unjoined.set(keyOf(workspace, thread), { ...decided, ...asked, waits, ...(isAutomation ? { isAutomation: true } : {}) });
-    else this.#settle({ ...decided, run: run.id }, run.began, waits, asked.provider, run.message ?? null, isAutomation);
+    else this.#settle({ ...decided, run: run.id }, run.began, waits, asked.provider, run.message ?? null, isAutomation, model, origin);
     if (decision === "admitted" && why !== null) this.#parts.log.bad("Turns", `A turn of the thread ${this.#seen.get(keyOf(workspace, thread))?.title ?? thread} went ahead: ${why}`);
   }
 
   /** Decides about a run. One that is refused, paused or asked makes its thread wait after it, whatever that waited for before. */
-  #settle(decided: Decided, began: Milliseconds, waits: Waits | null, knownProvider?: KnownProvider | null, message: string | null = null, isAutomation = false): void {
+  #settle(decided: Decided, began: Milliseconds, waits: Waits | null, knownProvider?: KnownProvider | null, message: string | null = null, isAutomation = false, knownModel: string | null = null, knownOrigin: RunOrigin | null = null): void {
     const { workspace, thread, run } = decided;
-    this.#parts.store.decide(
-      decided,
-      waits === null
-        ? null
-        : {
-            workspace,
-            thread,
-            run,
-            began,
-            state: "waiting",
-            ...waits,
-            ...(isAutomation ? { isAutomation: true } : {}),
-          },
-    );
-    if (decided.decision === "admitted" || decided.decision === "asked") {
-      const seen = this.#seen.get(keyOf(workspace, thread));
-      const agent = seen === undefined ? null : this.#agentOf(seen);
-      const provider = knownProvider ?? (agent !== null ? providerOf(agent) : (seen === undefined ? null : this.#providerOfInstance(workspace, seen.model.instance)));
-      const needAdmittedAt = decided.decision === "asked" ? decided.at : null;
-      if (message !== null) {
-        const classified = classifyRunSpan({ id: run, message }, this.#spanContext(workspace, thread));
-        this.#parts.store.recordRunBegan(workspace, thread, run, decided.at, { provider, ...classified, needAdmittedAt, beganMs: began });
-      } else {
-        this.#recordShellRunSpan(workspace, thread, { id: run, began }, decided.at, provider, needAdmittedAt);
+    let freedPlace = false;
+    this.#parts.store.transaction(() => {
+      const wasActiveHolder =
+        (decided.decision === "refused" || decided.decision === "paused") &&
+        this.#seen.get(keyOf(workspace, thread))?.active === run &&
+        (this.#parts.store.runSpan(workspace, thread, run)?.origin ?? this.#runOrigin.get(runKeyOf(workspace, thread, run)) ?? null) !== "person";
+      this.#parts.store.decide(
+        decided,
+        waits === null
+          ? null
+          : {
+              workspace,
+              thread,
+              run,
+              began,
+              state: "waiting",
+              ...waits,
+              ...(isAutomation ? { isAutomation: true } : {}),
+            },
+      );
+      const droppedPending = message !== null && this.#parts.store.deletePendingSend(workspace, thread, message);
+      if (decided.decision === "admitted" || decided.decision === "asked") {
+        const seen = this.#seen.get(keyOf(workspace, thread));
+        const agent = seen === undefined ? null : this.#agentOf(seen);
+        const provider = knownProvider ?? (agent !== null ? providerOf(agent) : (seen === undefined ? null : this.#providerOfInstance(workspace, seen.model.instance)));
+        const model = knownModel ?? seen?.model.model ?? null;
+        const needAdmittedAt = decided.decision === "asked" ? decided.at : null;
+        const origin: RunOrigin | null = decided.decision === "asked" ? "person" : (knownOrigin ?? (isAutomation ? "automation" : null));
+        if (message !== null) {
+          const classified = classifyRunSpan({ id: run, message }, this.#spanContext(workspace, thread));
+          this.#parts.store.recordRunBegan(workspace, thread, run, decided.at, { provider, model, origin, ...classified, needAdmittedAt, beganMs: began });
+        } else {
+          this.#recordShellRunSpan(workspace, thread, { id: run, began }, decided.at, provider, needAdmittedAt);
+        }
+      } else if (droppedPending || wasActiveHolder) {
+        freedPlace = true;
       }
+      if (waits !== null && decided.decision !== "asked") this.#retirePendingQuestion(workspace, thread, run);
+    });
+    if (freedPlace) {
+      this.#parts.onRunEnded?.();
+      this.review(true);
     }
-    if (waits !== null && decided.decision !== "asked") this.#retirePendingQuestion(workspace, thread, run);
   }
 
   /** Since when a thread waits that is refused another run now. */
@@ -825,6 +863,65 @@ export class Turns {
     };
   }
 
+  #questionHeldRunOf(workspace: string, thread: string): QuestionHeldRunOf {
+    return (number: number): string | null => {
+      const row = this.#parts.store.question(workspace, thread);
+      if (row !== null && row.number === number) return row.heldRun;
+      const press = this.#parts.known.latestNeed?.(workspace, thread) ?? null;
+      if (press !== null && press.number === number) return press.heldRun;
+      return this.#needPressesOf(workspace, thread).find((one) => one.number === number)?.heldRun ?? null;
+    };
+  }
+
+  /**
+   * Narrowed-gate holder keys currently attributable to `(workspace, thread)` in `Turns` (active non-person run,
+   * unended automated `run_span`, or unexpired `pending_send`). Comparing before/after detects any freed place.
+   */
+  #threadHolderKeys(workspace: string, thread: string): Set<string> {
+    const { store } = this.#parts;
+    const keys = new Set<string>();
+    const seen = this.#seen.get(keyOf(workspace, thread));
+    if (seen !== undefined && !seen.isGone && seen.active !== null) {
+      const decided = store.decided(workspace, seen.active);
+      if (decided?.decision !== "refused" && decided?.decision !== "paused") {
+        const origin = store.runSpan(workspace, thread, seen.active)?.origin ?? this.#runOrigin.get(runKeyOf(workspace, thread, seen.active)) ?? null;
+        if (origin !== "person") keys.add(`run:${seen.active}`);
+      }
+    }
+    for (const run of store.unendedRunSpansOfThread(workspace, thread)) {
+      const span = store.runSpan(workspace, thread, run);
+      if (span === null || span.refusedAt !== null || span.origin !== "automation") continue;
+      const decided = store.decided(workspace, run);
+      if (decided?.decision !== "refused" && decided?.decision !== "paused") keys.add(`run:${run}`);
+    }
+    const cutoff = this.#parts.now() - BEGINS_WITHIN;
+    for (const pending of store.pendingSendsOfThread(workspace, thread)) {
+      if (pending.at > cutoff) keys.add(`pending:${pending.messageId}`);
+    }
+    return keys;
+  }
+
+  /** Updates the in-memory run-origin cache from a fresh T3 Code thread detail read, pruning runs that have ended. */
+  #cacheReadOrigins(workspace: string, found: ThreadRead): void {
+    const thread = found.thread.id;
+    const spanContext = this.#spanContext(workspace, thread);
+    const pendingMessages = new Set(this.#parts.store.pendingSendsOfThread(workspace, thread).map(({ messageId }) => messageId));
+    const questionHeldRun = this.#questionHeldRunOf(workspace, thread);
+    for (const one of found.runs) {
+      const rKey = runKeyOf(workspace, thread, one.id);
+      if (one.isOver) {
+        this.#runOrigin.delete(rKey);
+      } else {
+        const { kind } = classifyRunSpan(one, spanContext);
+        const origin: RunOrigin =
+          pendingMessages.has(one.message)
+            ? "automation"
+            : runOriginOf(found.runs, one.id, spanContext.starts ?? [], questionHeldRun, kind);
+        this.#runOrigin.set(rKey, origin);
+      }
+    }
+  }
+
   /**
    * Records a run span from a shell-only sighting (`ThreadSeen`, which lacks `run.message`) through `classifyRunSpan`
    * only when the message ID cannot change its classification (already linked to `question.run` or a `start.runId`, or
@@ -838,20 +935,22 @@ export class Turns {
     at: Seconds,
     provider: KnownProvider | null,
     needAdmittedAt: Seconds | null,
+    knownModel: string | null = null,
   ): void {
     const ctx = this.#spanContext(workspace, thread);
+    const seen = this.#seen.get(keyOf(workspace, thread));
+    const model = knownModel ?? seen?.model.model ?? null;
     if (ctx.question?.run === run.id) {
       const classified = classifyRunSpan({ id: run.id, message: ctx.question.message }, ctx);
-      this.#parts.store.recordRunBegan(workspace, thread, run.id, at, { provider, ...classified, needAdmittedAt, beganMs: run.began });
+      this.#parts.store.recordRunBegan(workspace, thread, run.id, at, { provider, model, origin: "person", ...classified, needAdmittedAt, beganMs: run.began });
       return;
     }
     const matchedStart = ctx.starts?.find((one) => one.runId === run.id);
     if (matchedStart !== undefined) {
       const classified = classifyRunSpan({ id: run.id, message: matchedStart.messageId ?? "" }, ctx);
-      this.#parts.store.recordRunBegan(workspace, thread, run.id, at, { provider, ...classified, needAdmittedAt, beganMs: run.began });
+      this.#parts.store.recordRunBegan(workspace, thread, run.id, at, { provider, model, origin: "automation", ...classified, needAdmittedAt, beganMs: run.began });
       return;
     }
-    const seen = this.#seen.get(keyOf(workspace, thread));
     const presses = this.#needPressesOf(workspace, thread);
     const latestPress = this.#parts.known.latestNeed?.(workspace, thread) ?? presses.at(-1) ?? null;
     const hasPendingPress = pendingPress(latestPress, this.#parts.store.question(workspace, thread), this.#parts.known.removals?.() ?? []) !== null;
@@ -860,10 +959,62 @@ export class Turns {
       (ctx.starts ?? []).some((one) => one.runId === null && one.messageId !== null && one.messageId !== "");
     if (!hasPendingPress && !hasUnbegunStart) {
       const classified = classifyRunSpan({ id: run.id, message: "" }, ctx);
-      this.#parts.store.recordRunBegan(workspace, thread, run.id, at, { provider, ...classified, needAdmittedAt, beganMs: run.began });
+      const origin = this.#runOrigin.get(runKeyOf(workspace, thread, run.id)) ?? null;
+      this.#parts.store.recordRunBegan(workspace, thread, run.id, at, { provider, model, origin, ...classified, needAdmittedAt, beganMs: run.began });
       return;
     }
     this.#inspectRunSpan(workspace, thread, run.id, needAdmittedAt !== null);
+  }
+
+  #activeStartRuns(cutoff: Seconds, workspace?: string): Set<string> {
+    return new Set(
+      this.#parts.store
+        .activeNarrowedStarts(cutoff)
+        .flatMap((start) =>
+          (workspace === undefined || start.workspace === workspace) && start.threadId !== null && start.runId !== null
+            ? [runKeyOf(start.workspace, start.threadId, start.runId)]
+            : [],
+        ),
+    );
+  }
+
+  /** Reconciles one T3 Code thread detail read (`found` or deleted `null`) into `run_span`, `pending_send`, `#runOrigin`, and optional extra work, firing wakeup callbacks whenever any narrowed place or claim changed. */
+  #applyThreadRead(
+    workspace: string,
+    id: string,
+    found: ThreadRead | null,
+    at: Seconds,
+    options?: {
+      readonly followClaims?: boolean;
+      readonly afterFound?: (found: ThreadRead, questionHeldRun: QuestionHeldRunOf) => void;
+    },
+  ): void {
+    const before = this.#threadHolderKeys(workspace, id);
+    const result = this.#parts.store.transaction(() => {
+      const endedDeleted = found === null ? this.#parts.store.endThreadRuns(workspace, id, at) : false;
+      if (found === null) {
+        this.#parts.store.markDelegatedChildGone(workspace, id);
+        this.#clearThreadOrigins(workspace, id);
+      }
+      const questionHeldRun = this.#questionHeldRunOf(workspace, id);
+      const endedRead = found !== null
+        ? recordRunsFromRead(this.#parts.store, workspace, found, at, null, {
+            providerOf: (instance) => this.#providerOfInstance(workspace, instance),
+            presses: this.#needPressesOf(workspace, id),
+            questionHeldRun,
+          })
+        : false;
+      if (found !== null) {
+        this.#cacheReadOrigins(workspace, found);
+        options?.afterFound?.(found, questionHeldRun);
+      }
+      const claimChanged = options?.followClaims === true ? this.#claims.followRead(workspace, id, found, at) : false;
+      return { claimChanged, endedAny: endedDeleted || endedRead };
+    });
+    const freed = result.endedAny || hasFreedHolder(before, this.#threadHolderKeys(workspace, id));
+    if (freed) this.#parts.onRunEnded?.();
+    if (result.claimChanged) this.#parts.onClaimsChanged?.();
+    if (result.claimChanged || freed) this.review(freed);
   }
 
   #inspectRunSpan(workspace: string, thread: string, runId: string, isNeedAdmitted: boolean): void {
@@ -876,31 +1027,25 @@ export class Turns {
           const observed = await readObserved(() => this.#parts.server(workspace)?.read(thread, this.#patience()) ?? Promise.resolve(undefined), this.#parts.now);
           if (observed === undefined) return;
           const { found, at } = observed;
-          this.#parts.store.transaction(() => {
-            if (found === null) {
-              this.#parts.store.endThreadRuns(workspace, thread, at);
-              this.#parts.store.markDelegatedChildGone(workspace, thread);
-              return;
-            }
-            const own = found.run(runId);
-            const presses = this.#needPressesOf(workspace, thread);
-            recordRunsFromRead(this.#parts.store, workspace, found, at, null, {
-              providerOf: (instance) => this.#providerOfInstance(workspace, instance),
-              presses,
-            });
-            if (own !== null && own.hasBegun && (own.isOver || isNeedAdmitted)) {
+          this.#applyThreadRead(workspace, thread, found, at, {
+            afterFound: (read, questionHeldRun) => {
+              const own = read.run(runId);
+              if (own === null || !own.hasBegun || (!own.isOver && !isNeedAdmitted)) return;
               const decided = this.#parts.store.decided(workspace, own.id);
-              if (decided?.decision !== "refused" && decided?.decision !== "paused" && (decided !== null || own.limit === null)) {
-                const classified = classifyRunSpan(own, this.#spanContext(workspace, thread));
-                this.#parts.store.recordRunBegan(workspace, thread, own.id, at, {
-                  provider: this.#providerOfInstance(workspace, own.instance),
-                  ...classified,
-                  needAdmittedAt: isNeedAdmitted ? at : null,
-                  beganMs: own.began,
-                });
-                if (own.isOver) this.#parts.store.recordRunEnded(workspace, thread, own.id, at, own.endedAt ?? at * 1000);
-              }
-            }
+              if (decided?.decision === "refused" || decided?.decision === "paused" || (decided === null && own.limit !== null)) return;
+              const spanContext = this.#spanContext(workspace, thread);
+              const classified = classifyRunSpan(own, spanContext);
+              const origin = runOriginOf(read.runs, own.id, spanContext.starts ?? [], questionHeldRun, classified.kind);
+              this.#parts.store.recordRunBegan(workspace, thread, own.id, at, {
+                provider: this.#providerOfInstance(workspace, own.instance),
+                model: own.model,
+                origin,
+                ...classified,
+                needAdmittedAt: isNeedAdmitted ? at : null,
+                beganMs: own.began,
+              });
+              if (own.isOver) this.#parts.store.recordRunEnded(workspace, thread, own.id, at, own.endedAt ?? at * 1000);
+            },
           });
         } finally {
           this.#inspectingSpans.delete(key);
@@ -908,6 +1053,11 @@ export class Turns {
       })(),
       "A run span is not classified",
     );
+  }
+
+  #clearThreadOrigins(workspace: string, thread: string): void {
+    const prefix = `${workspace}\n${thread}\n`;
+    for (const rKey of this.#runOrigin.keys()) if (rKey.startsWith(prefix)) this.#runOrigin.delete(rKey);
   }
 
   #providerOfInstance(workspace: string, instance: string): KnownProvider | null {
@@ -1090,29 +1240,25 @@ export class Turns {
           if (observed === undefined) return;
           const { found, at } = observed;
           if (found === null) {
-            this.#parts.store.transaction(() => {
-              this.#parts.store.endThreadRuns(workspace, id, at);
-              this.#parts.store.markDelegatedChildGone(workspace, id);
-            });
+            this.#applyThreadRead(workspace, id, null, at);
             return;
           }
           const own = found.run(runId);
           if (own === null) return;
-          this.#parts.store.transaction(() => {
-            recordRunsFromRead(this.#parts.store, workspace, found, at, null, {
-              providerOf: (instance) => this.#providerOfInstance(workspace, instance),
-              presses: this.#needPressesOf(workspace, id),
-            });
-            const spanContext = this.#spanContext(workspace, id);
-            for (const one of found.runs) {
-              if (!one.hasBegun) continue;
-              const decided = this.#parts.store.decided(workspace, one.id);
-              if (decided?.decision === "refused" || decided?.decision === "paused" || (decided === null && one.limit !== null)) continue;
-              const provider = this.#providerOfInstance(workspace, one.instance);
-              const classified = classifyRunSpan(one, spanContext);
-              this.#parts.store.recordRunBegan(workspace, id, one.id, at, { provider, ...classified, needAdmittedAt: null, beganMs: one.began });
-              if (one.isOver) this.#parts.store.recordRunEnded(workspace, id, one.id, at, one.endedAt ?? at * 1000);
-            }
+          this.#applyThreadRead(workspace, id, found, at, {
+            afterFound: (read, questionHeldRun) => {
+              const spanContext = this.#spanContext(workspace, id);
+              for (const one of read.runs) {
+                if (!one.hasBegun) continue;
+                const decided = this.#parts.store.decided(workspace, one.id);
+                if (decided?.decision === "refused" || decided?.decision === "paused" || (decided === null && one.limit !== null)) continue;
+                const provider = this.#providerOfInstance(workspace, one.instance);
+                const classified = classifyRunSpan(one, spanContext);
+                const origin = runOriginOf(read.runs, one.id, spanContext.starts ?? [], questionHeldRun, classified.kind);
+                this.#parts.store.recordRunBegan(workspace, id, one.id, at, { provider, model: one.model, origin, ...classified, needAdmittedAt: null, beganMs: one.began });
+                if (one.isOver) this.#parts.store.recordRunEnded(workspace, id, one.id, at, one.endedAt ?? at * 1000);
+              }
+            },
           });
           const mode = this.#childCount(workspace, id) > 0 ? "tasks" : "requests";
           // A turn that was still using tools when cut off counts as no estimate.
@@ -1152,21 +1298,30 @@ export class Turns {
   /** Takes what a server says of its threads. `isWhole` is the list of all that are not archived, as it comes when Broam begins to follow the server. */
   heard(workspace: string, seen: readonly ThreadSeen[], isWhole = false, gone: readonly string[] = []): void {
     const at = this.#parts.now();
-    let endedAuto = false;
+    const { store } = this.#parts;
+    let freedPlace = false;
     let claimsChanged = false;
-    const inspectClaims = new Set<string>();
+    const inspectThreads = new Set<string>();
+    const beforeHolders = new Map<string, Set<string>>();
+    const noteBefore = (id: string): void => {
+      if (!beforeHolders.has(id)) beforeHolders.set(id, this.#threadHolderKeys(workspace, id));
+    };
+    const activeStartRuns = this.#activeStartRuns(at - BEGINS_WITHIN, workspace);
     const leave = (id: string): void => {
+      noteBefore(id);
       this.#retireMove(workspace, id);
       this.#endQuestion(workspace, id);
       this.#continued.delete(keyOf(workspace, id));
       this.#checkedOwed.delete(keyOf(workspace, id));
-      if (
-        this.#parts.store.claims().some((c) => c.workspace === workspace && c.thread === id && c.endedAt === null) ||
-        this.#parts.store.autoRuns().some((r) => r.workspace === workspace && r.thread === id && r.endedAt === null)
-      ) {
-        inspectClaims.add(id);
-      }
       const before = this.#seen.get(keyOf(workspace, id));
+      if (
+        before?.active != null ||
+        store.claims().some((c) => c.workspace === workspace && c.thread === id && c.endedAt === null) ||
+        store.pendingSendsOfThread(workspace, id).length > 0 ||
+        store.unendedRunSpansOfThread(workspace, id).length > 0
+      ) {
+        inspectThreads.add(id);
+      }
       if (before === undefined) return;
       const { isDeleted: _, ...rest } = before;
       const goneSeen: ThreadSeen = { ...rest, isGone: true };
@@ -1176,12 +1331,13 @@ export class Turns {
     if (isWhole) {
       const there = new Set(seen.map(({ id }) => id));
       for (const { workspace: of, id } of this.#seen.values()) if (of === workspace && !there.has(id)) leave(id);
-      for (const wait of this.#parts.store.waits()) if (wait.workspace === workspace && !there.has(wait.thread)) leave(wait.thread);
-      for (const q of this.#parts.store.questions()) if (q.workspace === workspace && !there.has(q.thread)) leave(q.thread);
+      for (const wait of store.waits()) if (wait.workspace === workspace && !there.has(wait.thread)) leave(wait.thread);
+      for (const q of store.questions()) if (q.workspace === workspace && !there.has(q.thread)) leave(q.thread);
     }
     gone.forEach(leave);
     const changed = isWhole ? seen : seen.filter((one) => JSON.stringify(this.#seen.get(keyOf(workspace, one.id))) !== JSON.stringify(one));
     for (const one of changed) {
+      noteBefore(one.id);
       const key = keyOf(workspace, one.id);
       if (one.isGone) {
         this.#retireMove(workspace, one.id);
@@ -1190,49 +1346,77 @@ export class Turns {
         this.#checkedOwed.delete(keyOf(workspace, one.id));
       }
       if (one.isDeleted === true) {
-        if (this.#parts.store.endThreadRuns(workspace, one.id, at)) endedAuto = true;
+        if (store.endThreadRuns(workspace, one.id, at)) freedPlace = true;
+        this.#clearThreadOrigins(workspace, one.id);
       } else if (one.latest !== null && one.latest.isOver) {
-        this.#parts.store.recordRunEnded(workspace, one.id, one.latest.id, at, one.latest.endedAt);
+        store.recordRunEnded(workspace, one.id, one.latest.id, at, one.latest.endedAt);
+        this.#runOrigin.delete(runKeyOf(workspace, one.id, one.latest.id));
       }
       const run = one.active ?? one.latest?.id;
       if (run !== undefined && this.#saw.get(key)?.run !== run) this.#saw.set(key, { run, at: Date.now(), mono: this.#mono() });
       this.#seen.set(key, one);
       this.#met.delete(key);
-      const claimsBefore = this.#parts.store.claims().length;
-      const openBefore = this.#parts.store.claims().filter((c) => c.endedAt === null).length;
-      if (this.#claims.follow(one)) inspectClaims.add(one.id);
-      const openAfter = this.#parts.store.claims().filter((c) => c.endedAt === null).length;
-      if (openAfter !== openBefore || this.#parts.store.claims().length !== claimsBefore) claimsChanged = true;
-      const autoFollowed = this.#autoRuns.follow(one);
-      if (autoFollowed.needsInspect) inspectClaims.add(one.id);
-      if (autoFollowed.ended) endedAuto = true;
+      const claimsBefore = store.claims().length;
+      const openBefore = store.claims().filter((c) => c.endedAt === null).length;
+      if (this.#claims.follow(one)) inspectThreads.add(one.id);
+      const openAfter = store.claims().filter((c) => c.endedAt === null).length;
+      if (openAfter !== openBefore || store.claims().length !== claimsBefore) claimsChanged = true;
+
+      const hasPending = store.pendingSendsOfThread(workspace, one.id).length > 0;
+      const unendedSpans = store.unendedRunSpansOfThread(workspace, one.id);
+      if (one.isGone && one.isDeleted !== true) {
+        if (hasPending || unendedSpans.length > 0) inspectThreads.add(one.id);
+      } else if (!one.isGone) {
+        if (one.active !== null) {
+          const decided = store.decided(workspace, one.active);
+          if (decided?.decision !== "refused" && decided?.decision !== "paused") {
+            const rKey = runKeyOf(workspace, one.id, one.active);
+            const hasKnownOrigin =
+              activeStartRuns.has(rKey) ||
+              store.runSpan(workspace, one.id, one.active)?.origin != null ||
+              this.#runOrigin.has(rKey);
+            if (!hasKnownOrigin) inspectThreads.add(one.id);
+          }
+        }
+        if (hasPending && (one.active !== null || one.latest !== null)) inspectThreads.add(one.id);
+        if (unendedSpans.some((spanRun) => spanRun !== one.active)) inspectThreads.add(one.id);
+      }
     }
     if (isWhole) {
       this.#listed.add(workspace);
       const ids = new Set(seen.map(({ id }) => id));
-      for (const claim of this.#parts.store.claims()) {
-        if (claim.workspace === workspace && claim.endedAt === null && !ids.has(claim.thread)) inspectClaims.add(claim.thread);
+      for (const claim of store.claims()) {
+        if (claim.workspace === workspace && claim.endedAt === null && !ids.has(claim.thread)) inspectThreads.add(claim.thread);
       }
-      for (const auto of this.#parts.store.autoRuns()) {
-        if (auto.workspace === workspace && auto.endedAt === null && !ids.has(auto.thread)) inspectClaims.add(auto.thread);
+      for (const pending of store.pendingSendsOfWorkspace(workspace)) {
+        if (!ids.has(pending.thread)) inspectThreads.add(pending.thread);
+      }
+      for (const span of store.unendedRunSpansOfWorkspace(workspace)) {
+        if (!ids.has(span.thread)) inspectThreads.add(span.thread);
       }
     }
-    for (const id of inspectClaims) this.#inspectClaims(workspace, id);
+    for (const [id, before] of beforeHolders) {
+      if (hasFreedHolder(before, this.#threadHolderKeys(workspace, id))) {
+        freedPlace = true;
+        break;
+      }
+    }
+    for (const id of inspectThreads) this.#inspectThread(workspace, id);
     this.#parts.startsHeard?.(workspace, seen, isWhole, gone);
     if (changed.length > 0) this.#take(changed, isWhole);
     this.#findAsking(changed, isWhole);
-    if (endedAuto) this.#parts.onRunEnded?.();
+    if (freedPlace) this.#parts.onRunEnded?.();
     if (claimsChanged) this.#parts.onClaimsChanged?.();
-    if (endedAuto || isWhole || gone.length > 0 || changed.some(({ isGone }) => isGone)) this.review(endedAuto);
+    if (freedPlace || isWhole || gone.length > 0 || changed.some(({ isGone }) => isGone)) this.review(freedPlace);
   }
 
-  #inspectClaims(workspace: string, id: string): void {
+  #inspectThread(workspace: string, id: string): void {
     const key = keyOf(workspace, id);
-    if (this.#inspectingClaims.has(key)) {
-      this.#inspectClaimsAgain.add(key);
+    if (this.#inspectingThreads.has(key)) {
+      this.#inspectThreadsAgain.add(key);
       return;
     }
-    this.#inspectingClaims.add(key);
+    this.#inspectingThreads.add(key);
     this.#run(
       (async () => {
         try {
@@ -1240,28 +1424,13 @@ export class Turns {
           if (server === undefined) return;
           const observed = await readObserved(() => server.read(id, this.#patience()), this.#parts.now);
           if (observed === undefined) return;
-          const { found, at: now } = observed;
-          const result = this.#parts.store.transaction(() => {
-            const endedDeleted = found === null ? this.#parts.store.endThreadRuns(workspace, id, now) : false;
-            const endedStart = found !== null
-              ? recordRunsFromRead(this.#parts.store, workspace, found, now, null, {
-                  providerOf: (instance) => this.#providerOfInstance(workspace, instance),
-                  presses: this.#needPressesOf(workspace, id),
-                })
-              : false;
-            const claimChanged = this.#claims.followRead(workspace, id, found, now);
-            const autoChanged = this.#autoRuns.followRead(workspace, id, found);
-            return { claimChanged, endedAny: endedDeleted || endedStart || autoChanged.ended };
-          });
-          if (result.endedAny) this.#parts.onRunEnded?.();
-          if (result.claimChanged) this.#parts.onClaimsChanged?.();
-          if (result.claimChanged || result.endedAny) this.review(result.endedAny);
+          this.#applyThreadRead(workspace, id, observed.found, observed.at, { followClaims: true });
         } finally {
-          this.#inspectingClaims.delete(key);
-          if (this.#inspectClaimsAgain.delete(key) && !this.#stop.signal.aborted) this.#inspectClaims(workspace, id);
+          this.#inspectingThreads.delete(key);
+          if (this.#inspectThreadsAgain.delete(key) && !this.#stop.signal.aborted) this.#inspectThread(workspace, id);
         }
       })(),
-      `A loan claim's thread ${id} is not inspected`,
+      `A thread ${id} is not inspected`,
     );
   }
 
@@ -1296,18 +1465,19 @@ export class Turns {
   /** Ends everything in memory for a workspace that was removed: its runs in progress, claims, held threads in view and holds in the gateway. */
   remove(workspace: string): void {
     this.#claims.remove(workspace);
-    const endedAuto = this.#autoRuns.remove(workspace);
+    const hadPending = this.#parts.store.removePendingSends(workspace);
+    const hadSpans = this.#parts.store.unendedRunSpansOfWorkspace(workspace).length > 0;
     this.heard(workspace, [], true);
     for (const need of this.#parts.known.needs?.() ?? []) {
       if (need.workspace === workspace) this.#endQuestion(workspace, need.thread);
     }
     this.#listed.delete(workspace);
-    for (const map of [this.#seen, this.#met, this.#saw, this.#sent, this.#lookedBack, this.#unjoined, this.#toPlace, this.#left, this.#continued, this.#checkedOwed, this.#boundMono]) {
+    for (const map of [this.#seen, this.#runOrigin, this.#met, this.#saw, this.#sent, this.#lookedBack, this.#unjoined, this.#toPlace, this.#left, this.#continued, this.#checkedOwed, this.#boundMono]) {
       for (const key of map.keys()) if (key.startsWith(`${workspace}\n`)) map.delete(key);
     }
     this.#goingOn.remove(workspace);
     this.#run(this.#holds.endWorkspace(workspace), "A hold does not end");
-    if (endedAuto) this.#parts.onRunEnded?.();
+    if (hadPending || hadSpans) this.#parts.onRunEnded?.();
     this.#parts.onClaimsChanged?.();
   }
 
@@ -1431,18 +1601,8 @@ export class Turns {
       const observed = await readObserved(() => server?.read(id, this.#patience()) ?? Promise.resolve(undefined), this.#parts.now);
       if (observed === undefined) return;
       const { found, at } = observed;
-      if (found === null) {
-        this.#parts.store.transaction(() => {
-          this.#parts.store.endThreadRuns(workspace, id, at);
-          this.#parts.store.markDelegatedChildGone(workspace, id);
-        });
-      } else {
-        this.#parts.store.transaction(() => {
-          recordRunsFromRead(this.#parts.store, workspace, found, at, null, {
-            providerOf: (instance) => this.#providerOfInstance(workspace, instance),
-            presses: this.#needPressesOf(workspace, id),
-          });
-        });
+      this.#applyThreadRead(workspace, id, found, at);
+      if (found !== null) {
         for (const run of found.limited) {
           const { instance, model } = run;
           const agent = server!.agentOf(instance);
@@ -1563,6 +1723,34 @@ export class Turns {
   async renew(): Promise<void> {
     // T3 Code says nothing when a run has been going for a minute.
     this.#run(this.#instances.tick(), "Broam does not know whether a turn asked");
+    const cutoff = this.#parts.now() - BEGINS_WITHIN;
+    const staleToInspect = new Set<string>();
+    for (const span of this.#parts.store.unendedRunSpans()) {
+      if (span.origin !== "automation") continue;
+      if (!this.#listed.has(span.workspace) || this.#parts.server(span.workspace)?.isConnected !== true) continue;
+      const seen = this.#seen.get(keyOf(span.workspace, span.thread));
+      if (seen === undefined || seen.isGone || seen.active !== span.run) staleToInspect.add(keyOf(span.workspace, span.thread));
+    }
+    for (const pending of this.#parts.store.pendingSends()) {
+      if (pending.at <= cutoff) continue;
+      if (!this.#listed.has(pending.workspace) || this.#parts.server(pending.workspace)?.isConnected !== true) continue;
+      const seen = this.#seen.get(keyOf(pending.workspace, pending.thread));
+      if (seen === undefined || seen.isGone) staleToInspect.add(keyOf(pending.workspace, pending.thread));
+    }
+    const activeStartRuns = this.#activeStartRuns(cutoff);
+    for (const seen of this.#seen.values()) {
+      if (seen.isGone || seen.active === null) continue;
+      if (!this.#listed.has(seen.workspace) || this.#parts.server(seen.workspace)?.isConnected !== true) continue;
+      const decided = this.#parts.store.decided(seen.workspace, seen.active);
+      if (decided?.decision === "refused" || decided?.decision === "paused") continue;
+      const rKey = runKeyOf(seen.workspace, seen.id, seen.active);
+      if (activeStartRuns.has(rKey) || this.#parts.store.runSpan(seen.workspace, seen.id, seen.active)?.origin != null || this.#runOrigin.has(rKey)) continue;
+      staleToInspect.add(keyOf(seen.workspace, seen.id));
+    }
+    for (const key of staleToInspect) {
+      const [workspace, thread] = key.split("\n") as [string, string];
+      this.#inspectThread(workspace, thread);
+    }
     const isCurrent = this.#parts.isCurrent();
     this.#behind(isCurrent ? "" : "What Broam knows is too old to decide by. Until it has caught up, every turn goes ahead and no held thread goes on.");
     if (!isCurrent) return;
@@ -1590,18 +1778,70 @@ export class Turns {
     return this.#claims.live().map((claim) => ({ ...claim, isRunning: claim.run !== null && this.#parts.server(claim.workspace)?.isConnected === true && this.#seen.get(keyOf(claim.workspace, claim.thread))?.active === claim.run }));
   }
 
-  /** Live unstarted automation runs holding narrowed places on joined, held workspaces. */
+  /**
+   * Automated runs and pending Broam sends currently holding a narrowed budget's one place on joined, held workspaces.
+   * Derived directly from T3 Code's active runs (unknown origin counts as taken until read), persisted unended
+   * automated `run_span`s (surviving restarts and archiving), and unexpired `pending_send`s (keyed by message ID).
+   */
   narrowedHolders(): NarrowedHolder[] {
+    const { store } = this.#parts;
+    const now = this.#parts.now();
     const joined = new Set(this.#parts.known.workspaces().map(({ id }) => id));
-    return this.#autoRuns
-      .live()
-      .filter(({ workspace }) => joined.has(workspace) && this.#parts.isLimited(workspace))
-      .map(({ workspace, thread, run, at, budget, pools }) => ({ startId: null, workspace, thread, run, at, budget, pools }));
+    const activeStartRuns = this.#activeStartRuns(now - BEGINS_WITHIN);
+    const holders: NarrowedHolder[] = [];
+    const emittedRuns = new Set<string>();
+    const addRun = (workspace: string, thread: string, run: string, provider: KnownProvider | null, model: string | null, at: Seconds): void => {
+      if (!joined.has(workspace) || !this.#parts.isLimited(workspace) || provider === null) return;
+      const rKey = runKeyOf(workspace, thread, run);
+      if (activeStartRuns.has(rKey) || emittedRuns.has(rKey)) return;
+      const decided = store.decided(workspace, run);
+      if (decided?.decision === "refused" || decided?.decision === "paused") return;
+      const pools = this.#parts.drawnPools?.(provider, model) ?? [];
+      if (pools.length === 0) return;
+      const budget = this.#parts.budgetOf?.(workspace, thread) ?? UNASSIGNED;
+      emittedRuns.add(rKey);
+      holders.push({ startId: null, workspace, thread, run, messageId: null, at, budget, pools });
+    };
+
+    for (const seen of this.#seen.values()) {
+      if (seen.isGone || seen.active === null) continue;
+      const rKey = runKeyOf(seen.workspace, seen.id, seen.active);
+      const span = store.runSpan(seen.workspace, seen.id, seen.active);
+      const origin = span?.origin ?? this.#runOrigin.get(rKey) ?? null;
+      if (origin === "person") continue;
+      const agent = this.#agentOf(seen);
+      const provider = span?.provider ?? (agent !== null ? providerOf(agent) : this.#providerOfInstance(seen.workspace, seen.model.instance));
+      const model = span?.model ?? seen.model.model;
+      const saw = this.#saw.get(keyOf(seen.workspace, seen.id));
+      const at = span?.beganAt ?? (saw?.run === seen.active ? Math.floor(saw.at / 1000) : now);
+      addRun(seen.workspace, seen.id, seen.active, provider, model, at);
+    }
+
+    for (const span of store.unendedRunSpans()) {
+      if (span.origin !== "automation") continue;
+      addRun(span.workspace, span.thread, span.run, span.provider, span.model ?? null, span.beganAt);
+    }
+
+    const cutoff = now - BEGINS_WITHIN;
+    for (const pending of store.pendingSends()) {
+      if (pending.at <= cutoff || !joined.has(pending.workspace) || !this.#parts.isLimited(pending.workspace) || pending.pools.length === 0) continue;
+      holders.push({
+        startId: null,
+        workspace: pending.workspace,
+        thread: pending.thread,
+        run: null,
+        messageId: pending.messageId,
+        at: pending.at,
+        budget: pending.budget,
+        pools: pending.pools,
+      });
+    }
+    return holders;
   }
 
   forget(kept?: ReadonlySet<string>): void {
     this.#claims.forget();
-    this.#autoRuns.forget();
+    this.#parts.store.forgetPendingSends(this.#parts.now() - BEGINS_WITHIN);
     this.#parts.store.forget(this.#parts.now() - KEPT, kept);
   }
 

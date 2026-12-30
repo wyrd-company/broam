@@ -5,8 +5,8 @@ import { join } from "node:path";
 import type { BudgetId, Gate, GateState, KnownProvider, PoolId, StartId } from "../interface/http-api.generated.ts";
 import { intervalAt, type Seconds } from "../pools/types.ts";
 import type { StartStatus, StoredStart } from "../starts/types.ts";
-import { classifyRunSpan } from "../turns/origin.ts";
-import type { AutoRun, Claim, Decided, Hold, Milliseconds, Model, Question, RunSpan, RunSpanKind, StoredRunSpan, ThreadRead, Wait } from "../turns/types.ts";
+import { classifyRunSpan, runOriginOf, type QuestionHeldRunOf } from "../turns/origin.ts";
+import type { Claim, Decided, Hold, Milliseconds, Model, PendingSend, Question, RunOrigin, RunSpan, RunSpanKind, StoredRunSpan, ThreadRead, Wait } from "../turns/types.ts";
 import { Database, type Row } from "./database.ts";
 import type { StoredNeed } from "./store.ts";
 
@@ -37,7 +37,7 @@ export async function readObserved(
  * Queued runs, unknown states, and final runs that never began never create a span or touch another run.
  */
 export function recordRunsFromRead(
-  store: Pick<TurnStore, "recordRunBegan" | "recordRunEnded" | "endThreadRuns" | "unendedStartsForThread" | "markStartRunEnded" | "markDelegatedChildGone"> & Partial<Pick<TurnStore, "decided" | "question" | "startsOfThread">>,
+  store: Pick<TurnStore, "recordRunBegan" | "recordRunEnded" | "endThreadRuns" | "unendedStartsForThread" | "markStartRunEnded" | "markDelegatedChildGone"> & Partial<Pick<TurnStore, "decided" | "question" | "startsOfThread" | "pendingSendsOfThread" | "deletePendingSend">>,
   workspace: string,
   found: ThreadRead,
   at: Seconds,
@@ -46,14 +46,14 @@ export function recordRunsFromRead(
     readonly skipBeginRunId?: string | null;
     readonly providerOf?: (instance: string) => KnownProvider | null;
     readonly presses?: readonly Pick<StoredNeed, "number" | "heldRun" | "messageId">[];
+    readonly questionHeldRun?: QuestionHeldRunOf;
   },
 ): boolean {
   const threadId = found.thread.id;
   if (found.isDeleted === true) {
-    const hadUnended = store.unendedStartsForThread(workspace, threadId).length > 0;
-    store.endThreadRuns(workspace, threadId, at);
+    const ended = store.endThreadRuns(workspace, threadId, at);
     store.markDelegatedChildGone(workspace, threadId);
-    return hadUnended;
+    return ended;
   }
   const endedIds = new Set<string>();
   const spanContext = {
@@ -61,16 +61,25 @@ export function recordRunsFromRead(
     presses: options?.presses ?? [],
     starts: store.startsOfThread?.(workspace, threadId) ?? [],
   };
+  const pendingSends = store.pendingSendsOfThread?.(workspace, threadId) ?? [];
+  const pendingMessages = new Set(pendingSends.map(({ messageId }) => messageId));
+  let endedAny = false;
   for (const r of found.runs) {
     if (r.isOver) {
-      store.recordRunEnded(workspace, threadId, r.id, at, r.endedAt);
+      if (store.recordRunEnded(workspace, threadId, r.id, at, r.endedAt)) endedAny = true;
       endedIds.add(r.id);
     } else if (r.id !== options?.skipBeginRunId && (r.hasBegun || (hookPresentRunId !== null && r.id === hookPresentRunId))) {
       const decided = store.decided?.(workspace, r.id) ?? null;
       if (decided?.decision === "refused" || decided?.decision === "paused" || (decided === null && r.limit !== null)) continue;
       const { kind, needNumber } = classifyRunSpan(r, spanContext);
+      const origin: RunOrigin =
+        pendingMessages.has(r.message)
+          ? "automation"
+          : runOriginOf(found.runs, r.id, spanContext.starts, options?.questionHeldRun, kind);
       store.recordRunBegan(workspace, threadId, r.id, at, {
         provider: options?.providerOf?.(r.instance) ?? null,
+        model: r.model,
+        origin,
         kind,
         needNumber,
         needAdmittedAt: null,
@@ -78,16 +87,26 @@ export function recordRunsFromRead(
       });
     }
   }
-  let endedStart = false;
+  for (const pending of pendingSends) {
+    const own = found.runs.find((r) => r.message === pending.messageId);
+    if (own === undefined) continue;
+    if (own.isOver) {
+      if (store.deletePendingSend?.(workspace, threadId, pending.messageId)) endedAny = true;
+    } else if (own.id !== options?.skipBeginRunId && (own.hasBegun || (hookPresentRunId !== null && own.id === hookPresentRunId))) {
+      const decided = store.decided?.(workspace, own.id) ?? null;
+      const dropped = store.deletePendingSend?.(workspace, threadId, pending.messageId) === true;
+      if (dropped && (decided?.decision === "refused" || decided?.decision === "paused" || (decided === null && own.limit !== null))) endedAny = true;
+    }
+  }
   for (const start of store.unendedStartsForThread(workspace, threadId)) {
     if (start.runId !== null && endedIds.has(start.runId)) {
       store.markStartRunEnded(start.id, at);
       const run = found.run(start.runId);
       store.recordRunEnded(workspace, threadId, start.runId, at, run?.endedAt ?? at * 1000);
-      endedStart = true;
+      endedAny = true;
     }
   }
-  return endedStart;
+  return endedAny;
 }
 
 /** What an admitted start handed over for a thread: the models it allowed, and the message IDs that start it. */
@@ -140,11 +159,11 @@ CREATE TABLE IF NOT EXISTS claim (
   workspace TEXT NOT NULL, thread TEXT NOT NULL, run TEXT, after TEXT, at INTEGER NOT NULL, ended_at INTEGER, budget TEXT NOT NULL, parts TEXT NOT NULL
 ) STRICT;
 CREATE UNIQUE INDEX IF NOT EXISTS claim_of_run ON claim (workspace, thread, coalesce(run, ''));
--- Automated runs begun without a start (scheduled tasks, agent-authored runs, or continued held automated threads) that hold a narrowed budget's one place while running.
-CREATE TABLE IF NOT EXISTS auto_run (
-  workspace TEXT NOT NULL, thread TEXT NOT NULL, run TEXT, after TEXT, at INTEGER NOT NULL, ended_at INTEGER, budget TEXT NOT NULL, pools TEXT NOT NULL
-) STRICT;
-CREATE UNIQUE INDEX IF NOT EXISTS auto_run_of_run ON auto_run (workspace, thread, coalesce(run, ''));
+-- Automated continuations, moves, and queue resumes that Broam dispatched and has not yet seen begin, keyed strictly by message ID.
+CREATE TABLE IF NOT EXISTS pending_send (
+  workspace TEXT NOT NULL, thread TEXT NOT NULL, message_id TEXT NOT NULL, at INTEGER NOT NULL, budget TEXT NOT NULL, pools TEXT NOT NULL,
+  PRIMARY KEY (workspace, thread, message_id)
+) STRICT, WITHOUT ROWID;
 -- When a hook of a provider instance asked last, in milliseconds, how many turns went ahead without asking since, and when the first of them began. The row without an instance has when the setup command ran.
 CREATE TABLE IF NOT EXISTS asking (
   workspace TEXT NOT NULL, instance TEXT NOT NULL, at INTEGER NOT NULL, unasked INTEGER NOT NULL, since INTEGER,
@@ -192,7 +211,7 @@ CREATE INDEX IF NOT EXISTS start_delegated_seen ON start (workspace, thread_id) 
 -- Observed spans of runs per thread, shared by start reservations (by Broam clock seconds) and interval reserve accounting (by write-once ms timestamps gated by when Broam recorded them). kind ("ordinary", "start", "asked") and need_number follow strictly from the run's message ID; need_admitted_at is written once only when the begin hook admits a question run.
 CREATE TABLE IF NOT EXISTS run_span (
   workspace TEXT NOT NULL, thread TEXT NOT NULL, run TEXT NOT NULL,
-  provider TEXT, kind TEXT NOT NULL DEFAULT 'ordinary',
+  provider TEXT, model TEXT, origin TEXT, kind TEXT NOT NULL DEFAULT 'ordinary',
   need_number INTEGER, need_admitted_at INTEGER, refused_at INTEGER,
   began_at INTEGER NOT NULL, ended_at INTEGER,
   began_ms INTEGER NOT NULL, ended_ms INTEGER,
@@ -344,25 +363,46 @@ export class TurnStore {
     this.#db.run("DELETE FROM claim WHERE workspace = ?", workspace);
   }
 
-  // Live unstarted automation runs holding narrowed places.
+  // Automated continuations, moves, and queue resumes dispatched by Broam and not yet seen to begin, keyed by message ID.
 
-  autoRuns(): AutoRun[] {
+  pendingSends(): PendingSend[] {
     return this.#db
-      .all("SELECT workspace, thread, run, after, at, ended_at AS endedAt, budget, pools FROM auto_run WHERE ended_at IS NULL ORDER BY at, rowid")
-      .map((row) => ({ ...(row as unknown as AutoRun), pools: JSON.parse(row["pools"] as string) as readonly PoolId[] }));
+      .all("SELECT workspace, thread, message_id AS messageId, at, budget, pools FROM pending_send ORDER BY at, message_id")
+      .map((row) => ({ ...(row as unknown as PendingSend), pools: JSON.parse(row["pools"] as string) as readonly PoolId[] }));
   }
 
-  moveAutoRun(from: Pick<AutoRun, "workspace" | "thread" | "run">, to?: AutoRun): void {
-    this.#db.transaction(() => {
-      this.#db.run("DELETE FROM auto_run WHERE workspace = ? AND thread = ? AND run IS ?", from.workspace, from.thread, from.run);
-      if (to !== undefined && to.endedAt === null) {
-        this.#db.run("INSERT OR REPLACE INTO auto_run VALUES (?, ?, ?, ?, ?, NULL, ?, ?)", to.workspace, to.thread, to.run, to.after, to.at, to.budget, JSON.stringify(to.pools));
-      }
-    });
+  pendingSendsOfThread(workspace: string, thread: string): PendingSend[] {
+    return this.#db
+      .all("SELECT workspace, thread, message_id AS messageId, at, budget, pools FROM pending_send WHERE workspace = ? AND thread = ? ORDER BY at, message_id", workspace, thread)
+      .map((row) => ({ ...(row as unknown as PendingSend), pools: JSON.parse(row["pools"] as string) as readonly PoolId[] }));
   }
 
-  removeAutoRuns(workspace: string): void {
-    this.#db.run("DELETE FROM auto_run WHERE workspace = ?", workspace);
+  pendingSendsOfWorkspace(workspace: string): PendingSend[] {
+    return this.#db
+      .all("SELECT workspace, thread, message_id AS messageId, at, budget, pools FROM pending_send WHERE workspace = ? ORDER BY at, message_id", workspace)
+      .map((row) => ({ ...(row as unknown as PendingSend), pools: JSON.parse(row["pools"] as string) as readonly PoolId[] }));
+  }
+
+  putPendingSend({ workspace, thread, messageId, at, budget, pools }: PendingSend): void {
+    if (pools.length === 0) return;
+    this.#db.run(
+      `INSERT INTO pending_send (workspace, thread, message_id, at, budget, pools)
+       VALUES (?, ?, ?, ?, ?, ?)
+       ON CONFLICT (workspace, thread, message_id) DO UPDATE SET budget = excluded.budget, pools = excluded.pools`,
+      workspace, thread, messageId, at, budget, JSON.stringify(pools),
+    );
+  }
+
+  deletePendingSend(workspace: string, thread: string, messageId: string): boolean {
+    return this.#db.run("DELETE FROM pending_send WHERE workspace = ? AND thread = ? AND message_id = ?", workspace, thread, messageId) > 0;
+  }
+
+  removePendingSends(workspace: string): boolean {
+    return this.#db.run("DELETE FROM pending_send WHERE workspace = ?", workspace) > 0;
+  }
+
+  forgetPendingSends(before: Seconds): void {
+    this.#db.run("DELETE FROM pending_send WHERE at <= ?", before);
   }
 
   // Whether the hooks of each provider instance ask.
@@ -635,6 +675,8 @@ export class TurnStore {
     at: Seconds,
     details?: {
       readonly provider?: KnownProvider | null;
+      readonly model?: string | null;
+      readonly origin?: RunOrigin | null;
       readonly kind?: RunSpanKind;
       readonly needNumber?: number | null;
       readonly needAdmittedAt?: Seconds | null;
@@ -642,25 +684,42 @@ export class TurnStore {
     },
   ): void {
     const provider = details?.provider ?? null;
+    const model = details?.model ?? null;
+    const origin = details?.origin ?? null;
     const kind = details?.kind ?? "ordinary";
     const needNumber = details?.needNumber ?? null;
     const needAdmittedAt = kind === "asked" ? (details?.needAdmittedAt ?? null) : null;
     const beganMs = details?.beganMs ?? at * 1000;
     this.#db.run(
-      `INSERT INTO run_span (workspace, thread, run, provider, kind, need_number, need_admitted_at, refused_at, began_at, ended_at, began_ms, ended_ms)
-       VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?, NULL, ?, NULL)
+      `INSERT INTO run_span (workspace, thread, run, provider, model, origin, kind, need_number, need_admitted_at, refused_at, began_at, ended_at, began_ms, ended_ms)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, NULL, ?, NULL)
        ON CONFLICT (workspace, thread, run) DO UPDATE SET
-         need_admitted_at = coalesce(run_span.need_admitted_at, excluded.need_admitted_at)
-       WHERE run_span.kind = 'asked' AND run_span.need_admitted_at IS NULL AND excluded.need_admitted_at IS NOT NULL`,
-      workspace, thread, run, provider, kind, needNumber, needAdmittedAt, at, beganMs,
+         provider = coalesce(run_span.provider, excluded.provider),
+         model = coalesce(run_span.model, excluded.model),
+         origin = coalesce(run_span.origin, excluded.origin),
+         need_admitted_at = CASE WHEN run_span.kind = 'asked' AND run_span.need_admitted_at IS NULL THEN excluded.need_admitted_at ELSE run_span.need_admitted_at END`,
+      workspace, thread, run, provider, model, origin, kind, needNumber, needAdmittedAt, at, beganMs,
     );
   }
 
-  recordRunEnded(workspace: string, thread: string, run: string, at: Seconds, endedMs?: Milliseconds | null): void {
-    this.#db.run(
+  recordRunEnded(workspace: string, thread: string, run: string, at: Seconds, endedMs?: Milliseconds | null): boolean {
+    return this.#db.run(
       "UPDATE run_span SET ended_at = ?, ended_ms = ? WHERE workspace = ? AND thread = ? AND run = ? AND ended_at IS NULL",
       at, endedMs ?? at * 1000, workspace, thread, run,
+    ) > 0;
+  }
+
+  runSpan(workspace: string, thread: string, run: string): StoredRunSpan | null {
+    const row = this.#db.get(
+      "SELECT workspace, thread, run, provider, model, origin, kind, need_number AS needNumber, need_admitted_at AS needAdmittedAt, refused_at AS refusedAt, began_at AS beganAt, ended_at AS endedAt, began_ms AS beganMs, ended_ms AS endedMs FROM run_span WHERE workspace = ? AND thread = ? AND run = ?",
+      workspace, thread, run,
     );
+    return row === undefined ? null : (row as unknown as StoredRunSpan);
+  }
+
+  unendedRunSpans(): StoredRunSpan[] {
+    return this.#db
+      .all("SELECT workspace, thread, run, provider, model, origin, kind, need_number AS needNumber, need_admitted_at AS needAdmittedAt, refused_at AS refusedAt, began_at AS beganAt, ended_at AS endedAt, began_ms AS beganMs, ended_ms AS endedMs FROM run_span WHERE ended_at IS NULL AND refused_at IS NULL ORDER BY began_at ASC, run ASC") as unknown as StoredRunSpan[];
   }
 
   unendedRunSpansOfThread(workspace: string, thread: string): string[] {
@@ -673,12 +732,12 @@ export class TurnStore {
     return this.#db.all("SELECT thread, run FROM run_span WHERE workspace = ? AND ended_at IS NULL", workspace) as unknown as { thread: string; run: string }[];
   }
 
-  /** Ends every unended run, start, and unstarted automation holder of a thread once T3 Code has confirmed that thread was deleted. Returns `true` when any start or unstarted automation holder ended. */
+  /** Ends every unended run, start, and pending Broam send of a thread once T3 Code has confirmed that thread was deleted. Returns `true` when any start, run span, or pending send ended. */
   endThreadRuns(workspace: string, thread: string, at: Seconds): boolean {
     const starts = this.#db.run("UPDATE start SET run_ended_at = coalesce(run_ended_at, ?) WHERE workspace = ? AND thread_id = ? AND run_id IS NOT NULL AND run_ended_at IS NULL", at, workspace, thread);
-    this.#db.run("UPDATE run_span SET ended_at = ?, ended_ms = max(began_ms, ? * 1000) WHERE workspace = ? AND thread = ? AND ended_at IS NULL", at, at, workspace, thread);
-    const autos = this.#db.run("DELETE FROM auto_run WHERE workspace = ? AND thread = ?", workspace, thread);
-    return starts > 0 || autos > 0;
+    const spans = this.#db.run("UPDATE run_span SET ended_at = ?, ended_ms = max(began_ms, ? * 1000) WHERE workspace = ? AND thread = ? AND ended_at IS NULL", at, at, workspace, thread);
+    const pending = this.#db.run("DELETE FROM pending_send WHERE workspace = ? AND thread = ?", workspace, thread);
+    return starts > 0 || spans > 0 || pending > 0;
   }
 
   runSpansOfThread(workspace: string, thread: string, from?: Seconds): RunSpan[] {
@@ -693,7 +752,7 @@ export class TurnStore {
   /** Every recorded run span, handed into counting on each pass for interval reserve accounting. */
   runSpans(): StoredRunSpan[] {
     return this.#db
-      .all("SELECT workspace, thread, run, provider, kind, need_number AS needNumber, need_admitted_at AS needAdmittedAt, refused_at AS refusedAt, began_at AS beganAt, ended_at AS endedAt, began_ms AS beganMs, ended_ms AS endedMs FROM run_span ORDER BY began_ms ASC, run ASC") as unknown as StoredRunSpan[];
+      .all("SELECT workspace, thread, run, provider, model, origin, kind, need_number AS needNumber, need_admitted_at AS needAdmittedAt, refused_at AS refusedAt, began_at AS beganAt, ended_at AS endedAt, began_ms AS beganMs, ended_ms AS endedMs FROM run_span ORDER BY began_ms ASC, run ASC") as unknown as StoredRunSpan[];
   }
 
   touchStartAsked(id: StartId, at: Seconds): void {
@@ -971,7 +1030,7 @@ export class TurnStore {
       );
       if (kept !== undefined) {
         const list = JSON.stringify([...kept]);
-        for (const table of ["turn", "wait", "asking", "start", "run_span", "workspace_driver", "question", "auto_run"]) this.#db.run(`DELETE FROM ${table} WHERE workspace NOT IN (SELECT value FROM json_each(?))`, list);
+        for (const table of ["turn", "wait", "asking", "start", "run_span", "workspace_driver", "question", "pending_send"]) this.#db.run(`DELETE FROM ${table} WHERE workspace NOT IN (SELECT value FROM json_each(?))`, list);
         this.#db.run("DELETE FROM hold WHERE state = 'gone' AND workspace NOT IN (SELECT value FROM json_each(?))", list);
       }
     });
@@ -980,7 +1039,7 @@ export class TurnStore {
   /** Forgets everything remembered of a workspace that joined again after it had been removed. */
   forgetWorkspace(workspace: string): void {
     this.#db.transaction(() => {
-      for (const table of ["turn", "wait", "asking", "start", "run_span", "workspace_driver", "question", "auto_run"]) this.#db.run(`DELETE FROM ${table} WHERE workspace = ?`, workspace);
+      for (const table of ["turn", "wait", "asking", "start", "run_span", "workspace_driver", "question", "pending_send"]) this.#db.run(`DELETE FROM ${table} WHERE workspace = ?`, workspace);
       this.#db.run("DELETE FROM hold WHERE state = 'gone' AND workspace = ?", workspace);
     });
   }

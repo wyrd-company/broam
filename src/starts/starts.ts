@@ -282,7 +282,7 @@ export class Starts {
         thread: start.threadId ?? "",
         run: start.runId,
         at: start.admittedAt,
-        budget: start.owner,
+        budget: budgetFor(standing.division, start.owner),
         pools,
       });
     }
@@ -758,7 +758,14 @@ export class Starts {
         starts: store.startsOfThread(start.workspace, threadId),
       },
     );
-    store.recordRunBegan(start.workspace, threadId, run.id, now, { provider, ...classified, needAdmittedAt: null, beganMs: run.began ?? now * 1000 });
+    store.recordRunBegan(start.workspace, threadId, run.id, now, {
+      provider,
+      model: start.chosen?.model ?? null,
+      origin: classified.kind === "asked" ? "person" : "automation",
+      ...classified,
+      needAdmittedAt: null,
+      beganMs: run.began ?? now * 1000,
+    });
     if (run.isOver) {
       store.markStartRunEnded(start.id, now);
       store.recordRunEnded(start.workspace, threadId, run.id, now, run.endedAt ?? now * 1000);
@@ -898,6 +905,11 @@ export class Starts {
             if (recordRunsFromRead(this.#parts.store, workspace, found, now, null, {
               providerOf: (instance) => this.#providerOf(workspace, instance),
               presses: this.#parts.known.needsOf?.(workspace, threadId) ?? [],
+              questionHeldRun: (number) => {
+                const row = this.#parts.store.question(workspace, threadId);
+                if (row !== null && row.number === number) return row.heldRun;
+                return this.#parts.known.needsOf?.(workspace, threadId).find((one) => one.number === number)?.heldRun ?? null;
+              },
             })) endedAny = true;
           });
           for (const item of toLabel) this.#label(item.start, item.threadId);

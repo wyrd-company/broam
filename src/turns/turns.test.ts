@@ -849,7 +849,8 @@ suite("a turn", () => {
     await until(() => turns.held().length === 3);
     assert.deepEqual(["over-1", "shown-1", "queue-1", "queue-2", "done-1"].map(decision), ["refused", "refused", "refused", undefined, undefined]);
     assert.deepEqual(["over", "shown", "queue", "done"].map((id) => store.wait("box", id)?.state), ["waiting", "waiting", "passed", undefined]);
-    assert.deepEqual([reads, released], [["queue", "queue"], []], "nobody asks where nothing waits");
+    // "shown" is read once on reconnect because its run is still in progress; "over" and "done" are never read.
+    assert.deepEqual([reads, released], [["shown", "queue", "queue"], []], "nobody asks where nothing waits");
     isBlocked = false;
     await turns.renew();
     await until(() => released.length === 1 && store.wait("box", "queue") === null);

@@ -24,10 +24,11 @@ export interface BlockersFacts {
   readonly corrections: Corrections;
 }
 
-/** Optional start and automation context for a turn: matched start ID, run ID, automation flag, live reserved pools, and pending start label. */
+/** Optional start and automation context for a turn: matched start ID, run ID, message ID, automation flag, live reserved pools, and pending start label. */
 export interface TurnStartContext {
   readonly startId?: StartId | null;
   readonly run?: string | null;
+  readonly messageId?: string | null;
   readonly isAutomation?: boolean;
   readonly reservedPools?: ReadonlySet<PoolId>;
   readonly label?: { readonly owner: string | null; readonly workType: WorkType | null };
@@ -57,6 +58,7 @@ export function blockersOf(
       ...(start?.startId === undefined ? {} : { startId: start.startId }),
       ...(start?.reservedPools === undefined || start.reservedPools.size === 0 ? {} : { reservedPools: start.reservedPools }),
       ...(start?.run === undefined ? {} : { run: start.run }),
+      ...(start?.messageId === undefined ? {} : { messageId: start.messageId }),
       thread: { workspace, thread },
       ancestors,
     },
@@ -67,13 +69,13 @@ export function blockersOf(
 /** Whether a thread has room on a target provider/model without taking from the reserve, by the same freshness and label rules as `blockersOf`. */
 export function roomOnOf(
   { standing, covers, now, held, place, said, corrections }: BlockersFacts,
-  { workspace, thread, provider, model, isAutomation = false }: { readonly workspace: string; readonly thread: string; readonly provider: KnownProvider | null; readonly model: string | null; readonly isAutomation?: boolean },
+  { workspace, thread, provider, model, isAutomation = false, messageId = null }: { readonly workspace: string; readonly thread: string; readonly provider: KnownProvider | null; readonly model: string | null; readonly isAutomation?: boolean; readonly messageId?: string | null },
   minLeft: number = NEARLY,
 ): { readonly pool: PoolNow; readonly left: number; readonly decision: Decision } | null {
   if (provider === null || !standing.isLimited || !held.has(workspace) || !isCurrentStanding(standing, now)) return null;
   const { owner, "work-type": type } = labelNow(workspace, thread, { covers, place, said });
   const ancestors = ancestorsFrom(workspace, thread, place);
-  return roomOn(standing, { owner: owner.value, "work-type": type.value, provider, model, ...(isAutomation ? { isAutomation: true } : {}), thread: { workspace, thread }, ancestors }, corrections, minLeft);
+  return roomOn(standing, { owner: owner.value, "work-type": type.value, provider, model, ...(isAutomation ? { isAutomation: true } : {}), ...(messageId === null ? {} : { messageId }), thread: { workspace, thread }, ancestors }, corrections, minLeft);
 }
 
 /** Picks the best candidate on another provider where a thread has room without taking from the reserve, shared by `thread`, `turn.check` and automatic moves. */

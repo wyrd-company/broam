@@ -10,7 +10,7 @@ import { api } from "./api/server.ts";
 import { time } from "./api/words.ts";
 import { Background, type Answer } from "./background/background.ts";
 import type { Stands } from "./background/tasks.ts";
-import { inOrder } from "./budgets/division.ts";
+import { budgetFor, inOrder } from "./budgets/division.ts";
 import type { Loaded } from "./configuration/configuration.ts";
 import { trust } from "./configuration/authorities.ts";
 import { ConfigurationError } from "./configuration/configuration.ts";
@@ -23,6 +23,7 @@ import { GateEvents } from "./events/gates.ts";
 import type { Secret } from "./interface/configuration.generated.ts";
 import type { PeopleAnswer } from "./interface/http-api.generated.ts";
 import { consoleLog, onChange, type Log } from "./log.ts";
+import { labelNow } from "./labels/labels.ts";
 import { kindOf, nameOf, providerName, windowNameOf } from "./pools/limits.ts";
 import { poolId, type Seconds } from "./pools/types.ts";
 import { NEARLY } from "./budgets/payments.ts";
@@ -132,8 +133,8 @@ export class Service {
     };
     const room = () => {
       const current = facts();
-      return (workspace: string, thread: string, provider: "claude" | "codex" | "antigravity", model: string, isAutomation = false) =>
-        roomOnOf(current, { workspace, thread, provider, model, isAutomation }, NEARLY);
+      return (workspace: string, thread: string, provider: "claude" | "codex" | "antigravity", model: string, isAutomation = false, messageId: string | null = null) =>
+        roomOnOf(current, { workspace, thread, provider, model, isAutomation, messageId }, NEARLY);
     };
     const autoTarget = () => {
       const current = facts();
@@ -194,7 +195,16 @@ export class Service {
       startContext: (workspace, thread, run) => this.#starts.startContext(workspace, thread, run),
       hasUnbegunStart: (workspace, thread, parent) => this.#starts.hasUnbegunStart(workspace, thread, parent),
       startsHeard: (workspace, seen, isWhole, gone) => this.#starts.heard(workspace, seen, isWhole, gone),
-      drawnPools: (provider, model) => drawnOn(standing(), provider, model, configuration.pools).filter(({ kind, resetsAt }) => kind === "weekly" && resetsAt !== null).map(({ id }) => id),
+      drawnPools: (provider, model) => drawnOn(asTimePasses(background.stands, now()), provider, model, configuration.pools).filter(({ kind, resetsAt }) => kind === "weekly" && resetsAt !== null).map(({ id }) => id),
+      budgetOf: (workspace, id) => {
+        const stands = background.stands;
+        const { owner } = labelNow(workspace, id, {
+          covers: stands.covers,
+          place: (ws, tid) => this.#turns.thread(ws, tid),
+          said: (ws, tid, part) => store.saidOf(ws, tid, part),
+        });
+        return budgetFor(stands.division, owner.value);
+      },
       onRunEnded: () => this.#starts.review(),
       onClaimsChanged: () => this.#events?.sync(),
       log,
@@ -338,7 +348,7 @@ export class Service {
     const gone = new Set([
       ...this.#turnStore.holds().map(({ hold }) => hold.workspace),
       ...this.#turnStore.claims().map(({ workspace }) => workspace),
-      ...this.#turnStore.autoRuns().map(({ workspace }) => workspace),
+      ...this.#turnStore.pendingSends().map(({ workspace }) => workspace),
       ...this.#turnStore.waits().map(({ workspace }) => workspace),
       ...this.#turnStore.questions().map(({ workspace }) => workspace),
       ...this.#turnStore.waitingStarts().map(({ workspace }) => workspace),

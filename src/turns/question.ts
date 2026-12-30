@@ -8,7 +8,8 @@ import { providerOf } from "../sources/sessions.ts";
 import type { StoredNeed, WorkspaceRemoval } from "../store/store.ts";
 import type { ThreadStartRecord } from "../store/turn-store.ts";
 import { medianPercentPerRequest, taskQuartilesOn, type RequestSample } from "./need.ts";
-import { isPersonMessage } from "./origin.ts";
+import { askedNumberOf, isPersonMessage } from "./origin.ts";
+export { askedNumberOf };
 import type { Milliseconds, Question, Run, RunRead, ThreadRead, ThreadSeen, Wait } from "./types.ts";
 import { tenth } from "../budgets/tenths.ts";
 
@@ -20,12 +21,6 @@ export const idsOfAsked = (number: number): { readonly command: string; readonly
   command: `broam:asked:${number}`,
   message: `broam:asked:${number}:message`,
 });
-
-/** Parses a post-question carry-on message ID back into its question order number, or `null` for any other message. */
-export function askedNumberOf(message: string): number | null {
-  const match = /^broam:asked:(\d+):message$/u.exec(message);
-  return match === null ? null : Number.parseInt(match[1]!, 10);
-}
 
 /** Whether a press was invalidated by a subsequent removal of its workspace (even if later undone). */
 export function isRemovedPress(press: Pick<StoredNeed, "workspace" | "number">, removals: readonly WorkspaceRemoval[]): boolean {

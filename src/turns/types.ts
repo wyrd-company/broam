@@ -139,31 +139,33 @@ export interface RunSpan {
 /** Classification of a run in `run_span`, derived strictly from its message ID via `classifyRunSpan`. */
 export type RunSpanKind = "ordinary" | "start" | "asked";
 
-/** An automated run begun without a start (scheduled task, agent-authored run, or continued held automated thread) that holds a narrowed budget's one place while running. */
-export interface AutoRun {
+/** Who began a run, once classified from T3 Code thread detail or a begin hook (`null` while only shell-sighted). */
+export type RunOrigin = "automation" | "person";
+
+/** One automated continuation, move, or queue resume that Broam dispatched and has not yet seen begin, keyed strictly by its message ID. */
+export interface PendingSend {
   readonly workspace: string;
   readonly thread: string;
-  /** `null` while dispatched by Broam and not yet shown by T3 Code. */
-  readonly run: string | null;
-  /** The thread's latest run before this one, used to attach an unbegun entry. */
-  readonly after: string | null;
+  readonly messageId: string;
   readonly at: Seconds;
-  readonly endedAt: Seconds | null;
   /** Budget or owner, resolved against the current division. */
   readonly budget: BudgetId;
-  /** Weekly pools this run draws on. */
+  /** Weekly pools this dispatched turn draws on. */
   readonly pools: readonly PoolId[];
 }
 
 /**
  * One persisted run span in `TurnStore.run_span`, shared by start reservations (by `beganAt`/`endedAt` on Broam's own
- * clock) and interval reserve accounting for estimate questions (by `beganMs`/`endedMs`, gated strictly by `beganAt < to`,
- * `endedAt < to`, and `needAdmittedAt < to` so an interval's result never changes when counted later).
+ * clock), narrowed-gate holder derivation (by `origin`/`model`/`endedAt`), and interval reserve accounting for estimate
+ * questions (by `beganMs`/`endedMs`, gated strictly by `beganAt < to`, `endedAt < to`, and `needAdmittedAt < to` so an
+ * interval's result never changes when counted later).
  */
 export interface StoredRunSpan extends RunSpan {
   readonly workspace: string;
   readonly thread: string;
   readonly provider: KnownProvider | null;
+  readonly model?: string | null;
+  readonly origin?: RunOrigin | null;
   readonly kind: RunSpanKind;
   /** Question order number for `kind === "asked"`, derived from the run's message ID. */
   readonly needNumber?: number | null;

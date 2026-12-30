@@ -7,15 +7,16 @@ import { providerOf, sessionDigest } from "../sources/sessions.ts";
 import type { T3Code } from "../sources/t3code.ts";
 import type { Store, StoredMove, StoredNeed } from "../store/store.ts";
 import { readObserved, type ThreadStartRecord, type TurnStore } from "../store/turn-store.ts";
-import type { AutoRuns } from "./auto-runs.ts";
 import type { Claims } from "./claims.ts";
 import type { Holds } from "./holds.ts";
 import { AFTER_ASK_CARRY_ON, ASK_MESSAGE, idsOfNeed, OVERRIDE_AFTER_ASK_CARRY_ON } from "./need.ts";
-import { broamHeldRunOf, isAutomationMessage } from "./origin.ts";
-import { askedNumberOf, dueQuestionOf, gonePendingQuestion, goneQuestion, holdOf, idsOfAsked, isCarryOnHeldBack, isQuestionOwed, isQuestionSatisfied, type ActiveHold, type ThreadHold } from "./question.ts";
+import { isAutomationRun, previousRunOf, type QuestionHeldRunOf } from "./origin.ts";
+import { dueQuestionOf, gonePendingQuestion, goneQuestion, holdOf, idsOfAsked, isCarryOnHeldBack, isQuestionOwed, isQuestionSatisfied, type ActiveHold, type ThreadHold } from "./question.ts";
 import type { Blockers } from "./turns.ts";
 import type { Milliseconds, Model, RunRead, ThreadRead, ThreadSeen, Wait } from "./types.ts";
 import { CARRY_ON, OVERRIDE_CARRY_ON, RESUME } from "./words.ts";
+
+export { isAutomationRun, type QuestionHeldRunOf };
 
 /** How long T3 Code can take to say how a thread stands, and to take a command. A person can go on with the thread meanwhile, and a slow T3 Code still has to get its threads continued. */
 const AT_ONCE = 2000;
@@ -41,65 +42,6 @@ export const idsOfAutoMove = (run: string, kind: "resume" | "message"): { readon
   const base = kind === "resume" ? `broam:auto-move:${run}` : `broam:auto-move:${run}:msg`;
   return { command: base, message: `${base}:message` };
 };
-
-/** Resolves a question order number to the held run it was asked about (`null` for a draft press or unknown question). */
-export type QuestionHeldRunOf = (number: number) => string | null;
-
-/**
- * Finds the preceding run that `current` continues or answers:
- * - native continuation (`continues`) -> that run by ID;
- * - post-question carry-on (`broam:asked:<n>`) -> the run named by question `n`'s `heldRun` (never an adjacent run);
- * - Broam dispatch (`broam:need:`, `resume`, `message`, `override`, `move`, `auto-move`) -> its named held run (never an adjacent run);
- * - background wake (`isWake`) -> the preceding executed or refused run, skipping queued/cancelled-before-start runs.
- */
-function previousRunOf(
-  runs: readonly RunRead[],
-  byId: ReadonlyMap<string, RunRead>,
-  current: RunRead,
-  questionHeldRun?: QuestionHeldRunOf,
-): RunRead | undefined {
-  if (current.continues !== null) return byId.get(current.continues);
-  const askedNum = askedNumberOf(current.message);
-  if (askedNum !== null) {
-    const heldRun = questionHeldRun?.(askedNum) ?? null;
-    return heldRun === null ? undefined : byId.get(heldRun);
-  }
-  const heldRun = broamHeldRunOf(current.message);
-  if (heldRun !== null) return byId.get(heldRun);
-  if (!current.isWake) return undefined;
-  const index = runs.findIndex(({ id }) => id === current.id);
-  for (let prev = index - 1; prev >= 0; prev--) {
-    const candidate = runs[prev]!;
-    if (candidate.hasBegun || candidate.limit !== null) return candidate;
-  }
-  return undefined;
-}
-
-const normalizeStarts = (starts: readonly (string | Pick<ThreadStartRecord, "messageId" | "runId">)[]): readonly Pick<ThreadStartRecord, "messageId" | "runId">[] =>
-  starts.map((one) => (typeof one === "string" ? { messageId: one, runId: null } : one));
-
-/**
- * Whether automation began a run: its message carries a start's ID or a T3 Code scheduled task's, or T3 Code recorded an
- * agent as its author. A wake, continuation, or Broam-sent message follows its exact target run (never an adjacent run
- * when a message ID or question number names the held run).
- */
-export function isAutomationRun(
-  runs: readonly RunRead[],
-  runId: string,
-  starts: readonly (string | Pick<ThreadStartRecord, "messageId" | "runId">)[],
-  questionHeldRun?: QuestionHeldRunOf,
-): boolean {
-  const byId = new Map(runs.map((one) => [one.id, one]));
-  const records = normalizeStarts(starts);
-  const visited = new Set<string>();
-  let current = byId.get(runId);
-  while (current !== undefined && !visited.has(current.id)) {
-    visited.add(current.id);
-    if (isAutomationMessage(current, records)) return true;
-    current = previousRunOf(runs, byId, current, questionHeldRun);
-  }
-  return false;
-}
 
 /**
  * Resolves the models allowed for a held run from its own originating start — matched by the start's message ID or run
@@ -239,7 +181,7 @@ export interface AutoMovePlan {
   readonly endedMove?: number;
 }
 
-export type RoomCheck = (workspace: string, thread: string, provider: KnownProvider, model: string, isAutomation?: boolean) => { readonly pool: PoolNow; readonly left: number; readonly decision: Decision } | null;
+export type RoomCheck = (workspace: string, thread: string, provider: KnownProvider, model: string, isAutomation?: boolean, messageId?: string | null) => { readonly pool: PoolNow; readonly left: number; readonly decision: Decision } | null;
 export type AutoTargetPick = (
   workspace: string,
   thread: string,
@@ -251,13 +193,12 @@ export type AutoTargetPick = (
 type Server = Pick<T3Code, "isConnected" | "read" | "goOn" | "resumeQueue" | "agentOf" | "instances"> & Partial<Pick<T3Code, "hasCatalog">>;
 
 export interface Parts {
-  readonly store: Pick<TurnStore, "wait" | "waits" | "moveWait" | "startsOfThread"> & Partial<Pick<TurnStore, "keepWait" | "question" | "questions" | "saveQuestion" | "startOf">>;
+  readonly store: Pick<TurnStore, "wait" | "waits" | "moveWait" | "startsOfThread"> & Partial<Pick<TurnStore, "keepWait" | "question" | "questions" | "saveQuestion" | "startOf" | "pendingSendsOfThread" | "putPendingSend" | "deletePendingSend">>;
   readonly known?: Partial<Pick<Store, "activeMove" | "latestNeed" | "needs" | "removals">>;
   readonly holds: Pick<Holds, "end" | "endFor">;
   readonly claims: Pick<Claims, "make" | "drop">;
-  readonly autoRuns?: Pick<AutoRuns, "make" | "drop">;
   readonly drawnPools?: (provider: KnownProvider, model: string | null) => readonly PoolId[];
-  readonly onAutoRunDropped?: () => void;
+  readonly onPendingSendDropped?: () => void;
   readonly onClaimsChanged?: () => void;
   readonly server: (workspace: string) => Server | undefined;
   readonly shown: (workspace: string, thread: string) => ThreadSeen | undefined;
@@ -432,7 +373,8 @@ export class GoingOn {
       }
 
       const currentAgent = server.agentOf(model.instance);
-      const decisionNow = (): Decision => known(workspace, id, currentAgent, model.model, wait?.isAutomation ? { isAutomation: true } : undefined);
+      const pendingMessage = store.pendingSendsOfThread?.(workspace, id).at(-1)?.messageId ?? null;
+      const decisionNow = (): Decision => known(workspace, id, currentAgent, model.model, wait?.isAutomation ? { isAutomation: true, ...(pendingMessage === null ? {} : { messageId: pendingMessage }) } : undefined);
       const isOpen = (): boolean => decisionNow().reasons.length === 0;
 
       // 2. Whether a pending need question is due is decided by `dueQuestionOf(..., hold, ...)`, shared with `#lookForNeed`.
@@ -493,18 +435,19 @@ export class GoingOn {
    * aside at once, before anything else is decided.
    */
   #isAuto(workspace: string, thread: string, runs: readonly RunRead[], runId: string): boolean {
-    const startMessageIds = this.#parts.store.startsOfThread(workspace, thread).flatMap(({ messageId }) => (messageId !== null && messageId !== "" ? [messageId] : []));
-    return isAutomationRun(runs, runId, startMessageIds);
+    return isAutomationRun(runs, runId, this.#parts.store.startsOfThread(workspace, thread), this.#questionHeldRunOf(workspace, thread));
   }
 
-  #dropPending(ref: Pick<Wait, "workspace" | "thread">): void {
+  #dropPending(ref: Pick<Wait, "workspace" | "thread">, messageId?: string): void {
     this.#parts.claims.drop(ref);
     this.#parts.onClaimsChanged?.();
-    if (this.#parts.autoRuns?.drop(ref)) this.#parts.onAutoRunDropped?.();
+    if (messageId !== undefined && this.#parts.store.deletePendingSend?.(ref.workspace, ref.thread, messageId)) {
+      this.#parts.onPendingSendDropped?.();
+    }
   }
 
-  async #look(workspace: string, thread: string, run: string, server: Server, isLast = false): Promise<{ readonly found: ThreadRead; readonly last: RunRead; readonly isBlocked: boolean; readonly isAutomation: boolean; readonly decision: Decision; readonly readAt: Seconds } | null> {
-    const { blockers, isCurrent, shown, claims, autoRuns, drawnPools } = this.#parts;
+  async #look(workspace: string, thread: string, run: string, server: Server, isLast = false, ownMessageId?: string | null): Promise<{ readonly found: ThreadRead; readonly last: RunRead; readonly isBlocked: boolean; readonly isAutomation: boolean; readonly decision: Decision; readonly readAt: Seconds } | null> {
+    const { blockers, isCurrent, shown, claims } = this.#parts;
     const readNow = (): Seconds => this.#parts.now?.() ?? Math.floor(Date.now() / 1000);
     for (let left = LOOKS; left > 0 && server.isConnected; left--) {
       const isYoung = this.#atOnce();
@@ -523,14 +466,17 @@ export class GoingOn {
       if (!server.isConnected || seen === undefined || seen.active !== null || seen.latest?.id !== run) return null;
       const isAutomation = this.#isAuto(workspace, thread, found.runs, run);
       const agent = server.agentOf(found.model.instance);
-      const decision = blockers()(workspace, thread, agent, found.model.model, isAutomation ? { isAutomation: true } : undefined);
+      const decision = blockers()(
+        workspace,
+        thread,
+        agent,
+        found.model.model,
+        isAutomation ? { isAutomation: true, ...(ownMessageId == null ? {} : { messageId: ownMessageId }) } : undefined,
+      );
       const isBlocked = !isCurrent() || decision.reasons.length > 0;
       if (isLast && !isBlocked) {
         claims.make({ workspace, thread, run: null, after: run }, decision, readAt);
         if (Object.keys(decision.loans).length > 0) this.#parts.onClaimsChanged?.();
-        if (isAutomation && decision.budget !== null && agent !== null) {
-          autoRuns?.make({ workspace, thread, run: null, after: run }, decision.budget, drawnPools?.(providerOf(agent), found.model.model) ?? []);
-        }
       }
       return { found, last: found.last, isBlocked, isAutomation, decision, readAt };
     }
@@ -547,8 +493,9 @@ export class GoingOn {
     server: Server,
     target: Model,
     isLast = false,
+    ownMessageId?: string | null,
   ): Promise<{ readonly found: ThreadRead; readonly last: RunRead; readonly targetAgent: CodingAgent | null; readonly room: ReturnType<RoomCheck>; readonly isDue: boolean; readonly isAutomation: boolean; readonly readAt: Seconds } | null> {
-    const { known, isCurrent, claims, autoRuns, drawnPools, room } = this.#parts;
+    const { known, isCurrent, claims, room } = this.#parts;
     const readNow = (): Seconds => this.#parts.now?.() ?? Math.floor(Date.now() / 1000);
     for (let left = LOOKS; left > 0 && server.isConnected; left--) {
       const isYoung = this.#atOnce();
@@ -572,13 +519,10 @@ export class GoingOn {
       const info = server.instances.find((one) => one.instance === target.instance && one.isAvailable);
       const targetAgent = info === undefined ? null : server.agentOf(target.instance);
       const isAutomation = move.kind === "auto" || this.#isAuto(workspace, thread, found!.runs, targetRun);
-      const available = info === undefined || targetAgent === null || room === undefined ? null : room()(workspace, thread, info.provider, target.model, isAutomation);
+      const available = info === undefined || targetAgent === null || room === undefined ? null : room()(workspace, thread, info.provider, target.model, isAutomation, ownMessageId ?? null);
       if (isLast && available !== null) {
         claims.make({ workspace, thread, run: null, after: targetRun }, available.decision, readAt);
         if (Object.keys(available.decision.loans).length > 0) this.#parts.onClaimsChanged?.();
-        if (isAutomation && available.decision.budget !== null) {
-          autoRuns?.make({ workspace, thread, run: null, after: targetRun }, available.decision.budget, drawnPools?.(info!.provider, target.model) ?? []);
-        }
       }
       return { found: found!, last: found!.last!, targetAgent, room: available, isDue: true, isAutomation, readAt };
     }
@@ -625,7 +569,7 @@ export class GoingOn {
     const ref = { workspace, thread, run: targetRun };
     const server = this.#parts.server(workspace);
     if (server === undefined) return false;
-    const first = await this.#look(workspace, thread, targetRun, server);
+    const first = await this.#look(workspace, thread, targetRun, server, false, store.pendingSendsOfThread?.(workspace, thread).at(-1)?.messageId ?? null);
     if (first === null) return false;
     if (first.isBlocked) {
       if (first.isAutomation && hold.canAuto && this.#parts.autoTarget !== undefined && this.#multiProviderStarts(workspace, thread, server).length > 0) {
@@ -664,7 +608,7 @@ export class GoingOn {
     for (const step of initialPlan) {
       // T3 Code refuses a continuation when somebody has gone on with the thread, and a message comes after that run as well. So it looks again before each.
       const clearSince = Date.now();
-      const look = await this.#look(workspace, thread, targetRun, server, true);
+      const look = await this.#look(workspace, thread, targetRun, server, true, step.ids.message);
       if (look === null || look.isBlocked) return look !== null;
       const latest = look.decision.overrides.length === 0 ? null : look.decision.overrides.reduce((best, one) => (one.number > best.number ? one : best));
       const owed = this.#owedIn(workspace, thread, look.found);
@@ -687,6 +631,10 @@ export class GoingOn {
         askedNumber: owed.number,
         overridePressId: latest?.changeId ?? null,
       })[0]!;
+      const pools = look.isAutomation && look.decision.budget !== null && agent !== null ? (this.#parts.drawnPools?.(providerOf(agent), look.found.model.model) ?? []) : [];
+      if (pools.length > 0 && look.decision.budget !== null) {
+        store.putPendingSend?.({ workspace, thread, messageId: chosen.ids.message, at: look.readAt, budget: look.decision.budget, pools });
+      }
       if (isSame || latest !== null || owed.number !== null || agent !== null) this.#parts.sends(ref, clearSince, chosen.ids.message, agent);
       const { refused } = await server.goOn({ thread, ...chosen.ids, text: chosen.text, continues: chosen.continues }, this.#atOnce());
       if (refused === null) {
@@ -694,7 +642,7 @@ export class GoingOn {
         this.#markSent(workspace, thread, hold, look.last.began);
         return true;
       }
-      this.#dropPending(ref);
+      this.#dropPending(ref, chosen.ids.message);
       if (chosen.kind === "message") this.#parts.log.bad("Turns", `T3 Code does not go on with the thread ${thread}: ${refused}`);
     }
     if (hold.wait !== null && !hold.owed) store.moveWait(hold.wait, { ...hold.wait, state: "left" });
@@ -812,7 +760,7 @@ export class GoingOn {
     const server = this.#parts.server(workspace);
     if (server === undefined) return false;
     const target: Model = { instance: move.to.instance, model: move.to.model };
-    const first = await this.#lookForMove(workspace, thread, targetRun, move, server, target);
+    const first = await this.#lookForMove(workspace, thread, targetRun, move, server, target, false, store.pendingSendsOfThread?.(workspace, thread).at(-1)?.messageId ?? null);
     if (first === null || !first.isDue) return false;
     if (first.room === null || first.targetAgent === null) {
       this.#endMove(workspace, thread, move.number);
@@ -831,7 +779,7 @@ export class GoingOn {
     });
     for (const step of plan) {
       const clearSince = Date.now();
-      const look = await this.#lookForMove(workspace, thread, targetRun, move, server, target, true);
+      const look = await this.#lookForMove(workspace, thread, targetRun, move, server, target, true, step.ids.message);
       if (look === null || !look.isDue) return false;
       if (look.room === null || look.targetAgent === null) {
         this.#endMove(workspace, thread, move.number);
@@ -849,6 +797,10 @@ export class GoingOn {
         overridePressId: null,
         move: moveKind,
       })[0]!;
+      const pools = look.isAutomation && look.room.decision.budget !== null ? (this.#parts.drawnPools?.(providerOf(look.targetAgent), target.model) ?? []) : [];
+      if (pools.length > 0 && look.room.decision.budget !== null) {
+        store.putPendingSend?.({ workspace, thread, messageId: chosen.ids.message, at: look.readAt, budget: look.room.decision.budget, pools });
+      }
       this.#parts.sends(ref, clearSince, chosen.ids.message, look.targetAgent);
       const { refused } = await server.goOn({ thread, ...chosen.ids, text: chosen.text, continues: chosen.continues, model: target }, this.#atOnce());
       if (refused === null) {
@@ -856,7 +808,7 @@ export class GoingOn {
         this.#markSent(workspace, thread, hold, look.last.began);
         return true;
       }
-      this.#dropPending(ref);
+      this.#dropPending(ref, chosen.ids.message);
       if (chosen.kind === "message") {
         this.#endMove(workspace, thread, move.number);
         this.#parts.log.bad("Turns", `T3 Code does not move the thread ${thread}: ${refused}`);
@@ -935,17 +887,28 @@ export class GoingOn {
       return true;
     }
     if (!passed.isFailed) {
-      if (!found.isQueueHeld || isBlocked) return true;
+      if (!found.isQueueHeld) return true;
       const agent = server!.agentOf(found.model.instance);
-      if (look.isAutomation && look.decision.budget !== null && agent !== null) {
-        this.#parts.autoRuns?.make({ workspace, thread, run: null, after: passed.id }, look.decision.budget, this.#parts.drawnPools?.(providerOf(agent), found.model.model) ?? []);
+      const queued = found.runs.find((r) => r.isQueued);
+      const queuedAuto = queued !== undefined && queued.message !== "" && this.#isAuto(workspace, thread, found.runs, queued.id);
+      if (queuedAuto && agent !== null) {
+        const queuedDecision = this.#parts.blockers()(workspace, thread, agent, found.model.model, { isAutomation: true, messageId: queued.message });
+        if (queuedDecision.reasons.length > 0) return true;
+        const pools = queuedDecision.budget !== null ? (this.#parts.drawnPools?.(providerOf(agent), found.model.model) ?? []) : [];
+        if (pools.length > 0 && queuedDecision.budget !== null) {
+          store.putPendingSend?.({ workspace, thread, messageId: queued.message, at: look.readAt, budget: queuedDecision.budget, pools });
+        }
+      } else if (queued === undefined ? isBlocked : this.#parts.blockers()(workspace, thread, agent, found.model.model).reasons.length > 0) {
+        return true;
       }
       const { refused } = await server!.resumeQueue(thread, `broam:queue:${passed.id}`, this.#atOnce());
       if (refused === null) {
         store.moveWait(after, null);
         return true;
       }
-      if (this.#parts.autoRuns?.drop(after)) this.#parts.onAutoRunDropped?.();
+      if (queuedAuto && queued !== undefined && store.deletePendingSend?.(workspace, thread, queued.message)) {
+        this.#parts.onPendingSendDropped?.();
+      }
       this.#parts.wrong(`T3 Code does not let the queue of the thread ${thread} go on: ${refused}`);
     }
     // A person has to see to the queue, until something else runs.

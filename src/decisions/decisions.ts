@@ -11,15 +11,17 @@ import type { Claim } from "../turns/types.ts";
 import { isOfPeriod, remainsOf } from "./claims.ts";
 import type { PoolNow, Standing } from "./standing.ts";
 
-/** An admitted start or running automated turn that currently holds a narrowed budget's one place on its weekly pools. */
+/** An admitted start, running automated/uninspected turn, or pending sent continuation holding a narrowed budget's one place on its weekly pools. */
 export interface NarrowedHolder {
-  /** Start ID when held by an admitted start, or `null` for an unstarted automation run or continued held automated thread. */
+  /** Start ID when held by an admitted start, or `null` for an active run or pending Broam send. */
   readonly startId: StartId | null;
   readonly workspace: string;
   /** Empty string for a delegated start whose child thread has not been seen yet. */
   readonly thread: string;
-  /** `null` while unbegun. */
+  /** `null` while unbegun (unbegun start or pending Broam send). */
   readonly run: string | null;
+  /** Dispatched message ID for a pending Broam send that has not yet begun; its place hands over only to the run carrying this message. */
+  readonly messageId?: string | null;
   readonly at: Seconds;
   /** Budget or owner, resolved against `standing.division`. */
   readonly budget: BudgetId;
@@ -52,6 +54,8 @@ export interface Asked {
   readonly thread?: Pick<Claim, "workspace" | "thread">;
   /** The specific run being decided, if known. A start reservation is excluded from `openNow` only for its own run, never the whole thread. */
   readonly run?: string | null;
+  /** The message ID of the turn or continuation being decided, so a pending send matches only its own message. */
+  readonly messageId?: string | null;
   /** The thread and those T3 Code recorded as having started it, the thread itself first. */
   readonly ancestors?: readonly string[];
 }
@@ -139,8 +143,9 @@ function blockersOn(
     readyPools,
     thread,
     run,
+    messageId = null,
     isOverridden = false,
-  }: Pick<Asked, "isStart" | "isAutomation" | "startId" | "isReserved" | "reservedPools" | "readyPools" | "thread" | "run"> & { readonly isOverridden?: boolean } = {},
+  }: Pick<Asked, "isStart" | "isAutomation" | "startId" | "isReserved" | "reservedPools" | "readyPools" | "thread" | "run" | "messageId"> & { readonly isOverridden?: boolean } = {},
 ): Blocker[] {
   const { division } = standing;
   const { id, limit, kind, used, reserve, reserveLeft: left } = pool;
@@ -173,8 +178,8 @@ function blockersOn(
       if (isStart) return false;
       if (startId !== null && holder.startId === startId) return true;
       if (thread !== undefined && holder.workspace === thread.workspace && holder.thread === thread.thread) {
-        if (holder.startId !== null) return run != null && holder.run === run;
-        return holder.run === null || (run != null && holder.run === run);
+        if (holder.messageId != null) return messageId !== null && holder.messageId === messageId;
+        return run != null && holder.run === run;
       }
       return false;
     };

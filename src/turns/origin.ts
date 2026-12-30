@@ -1,7 +1,16 @@
 import type { StoredNeed } from "../store/store.ts";
 import type { ThreadStartRecord } from "../store/turn-store.ts";
 import { needIdsFromMessage } from "./need.ts";
-import type { Question, RunRead, RunSpanKind } from "./types.ts";
+import type { Question, RunOrigin, RunRead, RunSpanKind } from "./types.ts";
+
+/** Parses a post-question carry-on message ID back into its question order number, or `null` for any other message. */
+export function askedNumberOf(message: string): number | null {
+  const match = /^broam:asked:(\d+):message$/u.exec(message);
+  return match === null ? null : Number.parseInt(match[1]!, 10);
+}
+
+/** Resolves a question order number to the held run it was asked about (`null` for a draft press or unknown question). */
+export type QuestionHeldRunOf = (number: number) => string | null;
 
 /** Result of classifying a run for `run_span` from its message ID. */
 export interface RunSpanClassification {
@@ -116,4 +125,78 @@ export function isPersonMessage(
   isMatchedStart = false,
 ): boolean {
   return run.createdBy === "user" && !run.message.startsWith("broam:") && run.isWake !== true && !isAutomationMessage(run, starts, isMatchedStart);
+}
+
+/**
+ * Finds the preceding run that `current` continues or answers:
+ * - native continuation (`continues`) -> that run by ID;
+ * - post-question carry-on (`broam:asked:<n>`) -> the run named by question `n`'s `heldRun` (never an adjacent run);
+ * - Broam dispatch (`broam:need:`, `resume`, `message`, `override`, `move`, `auto-move`) -> its named held run (never an adjacent run);
+ * - background wake (`isWake`) -> the preceding executed or refused run, skipping queued/cancelled-before-start runs.
+ */
+export function previousRunOf(
+  runs: readonly RunRead[],
+  byId: ReadonlyMap<string, RunRead>,
+  current: RunRead,
+  questionHeldRun?: QuestionHeldRunOf,
+): RunRead | undefined {
+  if (current.continues !== null) return byId.get(current.continues);
+  const askedNum = askedNumberOf(current.message);
+  if (askedNum !== null) {
+    const heldRun = questionHeldRun?.(askedNum) ?? null;
+    return heldRun === null ? undefined : byId.get(heldRun);
+  }
+  const heldRun = broamHeldRunOf(current.message);
+  if (heldRun !== null) return byId.get(heldRun);
+  if (!current.isWake) return undefined;
+  const index = runs.findIndex(({ id }) => id === current.id);
+  for (let prev = index - 1; prev >= 0; prev--) {
+    const candidate = runs[prev]!;
+    if (candidate.hasBegun || candidate.limit !== null) return candidate;
+  }
+  return undefined;
+}
+
+const normalizeStarts = (starts: readonly (string | Pick<ThreadStartRecord, "messageId" | "runId">)[]): readonly Pick<ThreadStartRecord, "messageId" | "runId">[] =>
+  starts.map((one) => (typeof one === "string" ? { messageId: one, runId: null } : one));
+
+/**
+ * Whether automation began a run: its message carries a start's ID or a T3 Code scheduled task's, or T3 Code recorded an
+ * agent as its author. A wake, continuation, or Broam-sent message follows its exact target run (never an adjacent run
+ * when a message ID or question number names the held run).
+ */
+export function isAutomationRun(
+  runs: readonly RunRead[],
+  runId: string,
+  starts: readonly (string | Pick<ThreadStartRecord, "messageId" | "runId">)[],
+  questionHeldRun?: QuestionHeldRunOf,
+): boolean {
+  const byId = new Map(runs.map((one) => [one.id, one]));
+  const records = normalizeStarts(starts);
+  const visited = new Set<string>();
+  let current = byId.get(runId);
+  while (current !== undefined && !visited.has(current.id)) {
+    visited.add(current.id);
+    if (isAutomationMessage(current, records)) return true;
+    current = previousRunOf(runs, byId, current, questionHeldRun);
+  }
+  return false;
+}
+
+/**
+ * Single rule classifying a run's origin (`"automation"` or `"person"`) from its thread detail:
+ * - estimate questions (`kind === "asked"`) are person-requested (`"person"`);
+ * - recorded starts (`kind === "start"`) are `"automation"`;
+ * - everything else follows `isAutomationRun` (which traces continuations, Broam dispatches, and wakes to their origin).
+ */
+export function runOriginOf(
+  runs: readonly RunRead[],
+  runId: string,
+  starts: readonly (string | Pick<ThreadStartRecord, "messageId" | "runId">)[],
+  questionHeldRun?: QuestionHeldRunOf,
+  kind?: RunSpanKind,
+): RunOrigin {
+  if (kind === "asked") return "person";
+  if (kind === "start") return "automation";
+  return isAutomationRun(runs, runId, starts, questionHeldRun) ? "automation" : "person";
 }
