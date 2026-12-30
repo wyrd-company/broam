@@ -148,4 +148,11 @@ suite("what a run on a loan sets aside", () => {
     claims.follow(seen({ id: "queued", active: null, latest: run("1", now), isGone: false }));
     assert.deepEqual(live(), [["queued", "1", now]], "final state for the claim's run ends it");
   });
+
+  test("followRead dates claim endings strictly at Broam's post-answer time, ignoring behind or ahead server clocks", () => {
+    claims.make({ workspace: "box", thread: "skew", run: "1", after: null }, LOAN, now);
+    const arrivalAt = now + 300;
+    assert.equal(claims.followRead("box", "skew", detail("skew", [runRead("1", now - 120)]), arrivalAt), true);
+    assert.deepEqual(live(), [["skew", "1", arrivalAt]], "behind server clock never backdates claim end");
+  });
 });

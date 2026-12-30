@@ -73,16 +73,16 @@ export class Claims {
   /**
    * Follows a direct T3 Code thread detail read (`ThreadRead`, or `null` when deleted): attaches unbegun claims to a
    * run that began after `claim.after` and ends a claim only when T3 Code gives that exact run ID a final state or
-   * confirms the thread was deleted. Returns `true` when any claim changed.
+   * confirms the thread was deleted, dated at Broam's post-answer observation time `at`. Returns `true` when any claim changed.
    */
-  followRead(workspace: string, id: string, found: ThreadRead | null): boolean {
-    const { store, now } = this.#parts;
+  followRead(workspace: string, id: string, found: ThreadRead | null, at: Seconds = this.#parts.now()): boolean {
+    const { store } = this.#parts;
     const deleted = found === null || found.isDeleted === true;
     let changed = false;
     for (const claim of store.claims()) {
       if (claim.workspace !== workspace || claim.thread !== id || claim.endedAt !== null) continue;
       if (deleted) {
-        store.moveClaim(claim, claim.run === null ? undefined : { ...claim, endedAt: now() });
+        store.moveClaim(claim, claim.run === null ? undefined : { ...claim, endedAt: at });
         changed = true;
         continue;
       }
@@ -99,8 +99,7 @@ export class Claims {
       }
       const own = found.run(run);
       if (own !== null && own.isOver) {
-        const endedAt = Math.min(now(), own.endedAt !== null ? Math.ceil(own.endedAt / 1000) : Infinity);
-        store.moveClaim(claim, { ...claim, run, endedAt });
+        store.moveClaim(claim, { ...claim, run, endedAt: at });
         changed = true;
       } else if (run !== claim.run) {
         store.moveClaim(claim, { ...claim, run });

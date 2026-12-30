@@ -377,7 +377,7 @@ export class Turns {
         providerOf: (instance) => this.#providerOfInstance(workspace, instance),
         presses: this.#needPressesOf(workspace, thread.id),
       });
-      const claimChanged = this.#claims.followRead(workspace, thread.id, found);
+      const claimChanged = this.#claims.followRead(workspace, thread.id, found, observedAt);
       const autoChanged = this.#autoRuns.followRead(workspace, thread.id, found);
       return { endedAny: endedStart || autoChanged.ended, claimChanged };
     });
@@ -1238,16 +1238,18 @@ export class Turns {
         try {
           const server = this.#parts.server(workspace);
           if (server === undefined) return;
-          const found = await server.read(id, this.#patience());
+          const observed = await readObserved(() => server.read(id, this.#patience()), this.#parts.now);
+          if (observed === undefined) return;
+          const { found, at: now } = observed;
           const result = this.#parts.store.transaction(() => {
-            const now = this.#parts.now();
             const endedDeleted = found === null ? this.#parts.store.endThreadRuns(workspace, id, now) : false;
             const endedStart = found !== null
               ? recordRunsFromRead(this.#parts.store, workspace, found, now, null, {
                   providerOf: (instance) => this.#providerOfInstance(workspace, instance),
+                  presses: this.#needPressesOf(workspace, id),
                 })
               : false;
-            const claimChanged = this.#claims.followRead(workspace, id, found);
+            const claimChanged = this.#claims.followRead(workspace, id, found, now);
             const autoChanged = this.#autoRuns.followRead(workspace, id, found);
             return { claimChanged, endedAny: endedDeleted || endedStart || autoChanged.ended };
           });

@@ -6,7 +6,7 @@ import type { Seconds } from "../pools/types.ts";
 import { providerOf, sessionDigest } from "../sources/sessions.ts";
 import type { T3Code } from "../sources/t3code.ts";
 import type { Store, StoredMove, StoredNeed } from "../store/store.ts";
-import type { ThreadStartRecord, TurnStore } from "../store/turn-store.ts";
+import { readObserved, type ThreadStartRecord, type TurnStore } from "../store/turn-store.ts";
 import type { AutoRuns } from "./auto-runs.ts";
 import type { Claims } from "./claims.ts";
 import type { Holds } from "./holds.ts";
@@ -503,14 +503,20 @@ export class GoingOn {
     if (this.#parts.autoRuns?.drop(ref)) this.#parts.onAutoRunDropped?.();
   }
 
-  async #look(workspace: string, thread: string, run: string, server: Server, isLast = false): Promise<{ readonly found: ThreadRead; readonly last: RunRead; readonly isBlocked: boolean; readonly isAutomation: boolean; readonly decision: Decision } | null> {
+  async #look(workspace: string, thread: string, run: string, server: Server, isLast = false): Promise<{ readonly found: ThreadRead; readonly last: RunRead; readonly isBlocked: boolean; readonly isAutomation: boolean; readonly decision: Decision; readonly readAt: Seconds } | null> {
     const { blockers, isCurrent, shown, claims, autoRuns, drawnPools } = this.#parts;
+    const readNow = (): Seconds => this.#parts.now?.() ?? Math.floor(Date.now() / 1000);
     for (let left = LOOKS; left > 0 && server.isConnected; left--) {
       const isYoung = this.#atOnce();
-      const found = await server.read(thread, isYoung).catch((error: unknown) => {
-        if (!isYoung.aborted) throw error;
-      });
-      if (found === undefined) continue;
+      const observed = await readObserved(
+        () => server.read(thread, isYoung).catch((error: unknown) => {
+          if (!isYoung.aborted) throw error;
+          return undefined;
+        }),
+        readNow,
+      );
+      if (observed === undefined) continue;
+      const { found, at: readAt } = observed;
       if (found === null || found.isGone || found.present !== null || found.last?.id !== run) return null;
       const seen = shown(workspace, thread);
       // A connection that went meanwhile takes longer to come back than this, so one that is there was there all the time.
@@ -520,13 +526,13 @@ export class GoingOn {
       const decision = blockers()(workspace, thread, agent, found.model.model, isAutomation ? { isAutomation: true } : undefined);
       const isBlocked = !isCurrent() || decision.reasons.length > 0;
       if (isLast && !isBlocked) {
-        claims.make({ workspace, thread, run: null, after: run }, decision);
+        claims.make({ workspace, thread, run: null, after: run }, decision, readAt);
         if (Object.keys(decision.loans).length > 0) this.#parts.onClaimsChanged?.();
         if (isAutomation && decision.budget !== null && agent !== null) {
           autoRuns?.make({ workspace, thread, run: null, after: run }, decision.budget, drawnPools?.(providerOf(agent), found.model.model) ?? []);
         }
       }
-      return { found, last: found.last, isBlocked, isAutomation, decision };
+      return { found, last: found.last, isBlocked, isAutomation, decision, readAt };
     }
     if (server.isConnected) this.#parts.wrong(`T3 Code takes too long to say how the thread ${thread} stands. Broam tries again.`);
     return null;
@@ -541,19 +547,25 @@ export class GoingOn {
     server: Server,
     target: Model,
     isLast = false,
-  ): Promise<{ readonly found: ThreadRead; readonly last: RunRead; readonly targetAgent: CodingAgent | null; readonly room: ReturnType<RoomCheck>; readonly isDue: boolean } | null> {
+  ): Promise<{ readonly found: ThreadRead; readonly last: RunRead; readonly targetAgent: CodingAgent | null; readonly room: ReturnType<RoomCheck>; readonly isDue: boolean; readonly isAutomation: boolean; readonly readAt: Seconds } | null> {
     const { known, isCurrent, claims, autoRuns, drawnPools, room } = this.#parts;
+    const readNow = (): Seconds => this.#parts.now?.() ?? Math.floor(Date.now() / 1000);
     for (let left = LOOKS; left > 0 && server.isConnected; left--) {
       const isYoung = this.#atOnce();
-      const found = await server.read(thread, isYoung).catch((error: unknown) => {
-        if (!isYoung.aborted) throw error;
-      });
-      if (found === undefined) continue;
+      const observed = await readObserved(
+        () => server.read(thread, isYoung).catch((error: unknown) => {
+          if (!isYoung.aborted) throw error;
+          return undefined;
+        }),
+        readNow,
+      );
+      if (observed === undefined) continue;
+      const { found, at: readAt } = observed;
       const currentHold = this.#holdOf(workspace, thread);
       const currentMove = known?.activeMove?.(workspace, thread, targetRun) ?? null;
       const due = currentMove?.number === move.number ? dueMoveOf(currentHold, currentMove, found) : null;
       if (!server.isConnected || due === null || due.targetRun !== targetRun) {
-        return { found: found!, last: found?.last!, targetAgent: null, room: null, isDue: false };
+        return { found: found!, last: found?.last!, targetAgent: null, room: null, isDue: false, isAutomation: false, readAt };
       }
       // Do not end the move while the provider catalog has not arrived since connecting or standing is behind.
       if (server.hasCatalog === false || !isCurrent()) return null;
@@ -562,13 +574,13 @@ export class GoingOn {
       const isAutomation = move.kind === "auto" || this.#isAuto(workspace, thread, found!.runs, targetRun);
       const available = info === undefined || targetAgent === null || room === undefined ? null : room()(workspace, thread, info.provider, target.model, isAutomation);
       if (isLast && available !== null) {
-        claims.make({ workspace, thread, run: null, after: targetRun }, available.decision);
+        claims.make({ workspace, thread, run: null, after: targetRun }, available.decision, readAt);
         if (Object.keys(available.decision.loans).length > 0) this.#parts.onClaimsChanged?.();
         if (isAutomation && available.decision.budget !== null) {
           autoRuns?.make({ workspace, thread, run: null, after: targetRun }, available.decision.budget, drawnPools?.(info!.provider, target.model) ?? []);
         }
       }
-      return { found: found!, last: found!.last!, targetAgent, room: available, isDue: true };
+      return { found: found!, last: found!.last!, targetAgent, room: available, isDue: true, isAutomation, readAt };
     }
     if (server.isConnected) this.#parts.wrong(`T3 Code takes too long to say how the thread ${thread} stands. Broam tries again.`);
     return null;
