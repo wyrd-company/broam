@@ -160,8 +160,11 @@ Broam's **Budget** page runs inside **T3 Code Desktop** through your Kiroshi Con
 
 ![Kiroshi Controller showing the Broam plugin Settings tab with Broam's address saved under Connections](assets/plugin-connection.png)
 
-4. Open **T3 Code Desktop** and connect it to your Kiroshi Controller if it is not already using Kiroshi: choose **View → Use Custom Frontend…** (tap **Alt** on Linux or Windows to show the menu), enter your Kiroshi Controller's root URL (`https://kiroshi.example.com`), compare the signing fingerprint, and choose **Trust and Use** (see [Start Kiroshi and open it in T3 Code Desktop](https://wyrd.foo/docs/kiroshi/getting-started)).
-5. Sign in to Kiroshi in T3 Code Desktop (**Sign in** at the bottom of the sidebar or in **Settings → Plugins**; see [Use and configure plugins](https://wyrd.foo/docs/kiroshi/use-plugins)). Connect your workspace's T3 Code server in Desktop (**Settings → Environments → Add environment**) if it is not already connected. If someone else added the plugin in Kiroshi, open **Settings → Plugins** and press **Allow** beside **Broam** (if you added the plugin yourself, its permission is already approved).
+4. Open **T3 Code Desktop**. On the welcome screen, choose **Skip for now** to continue without a T3 Code account. On the agent setup page, choose **Start** if a local agent is ready or **Start without an agent** if none is ready.
+5. If you still need to connect Desktop to Kiroshi, choose **View → Use Custom Frontend…** (tap **Alt** on Linux or Windows to show the menu). Enter your Kiroshi Controller's root URL (`https://kiroshi.example.com`) and choose **Trust and Use**. On the first connection to an address outside loopback, or if a saved Controller's signing key changed, Desktop opens a second dialog. Compare its fingerprint with the Controller's fingerprint and choose **Trust and Use** again if they match. See [Start Kiroshi and open it in T3 Code Desktop](https://wyrd.foo/docs/kiroshi/getting-started).
+6. Choose **Sign in** at the bottom of the sidebar or in **Settings → Plugins**. If Desktop stays on **Finish signing in in your browser**, choose **Show options**, then **Enter a code** in **Settings → Plugins**. Enter the code shown on the browser's **Go back to T3 Code** page and confirm the account when Desktop asks. See [Use and configure plugins](https://wyrd.foo/docs/kiroshi/use-plugins).
+7. Connect your workspace's T3 Code server in **Settings → Environments → Add environment** if it is not already connected.
+8. Open **Settings → Plugins** and press **Allow** beside **Broam** if it asks for permission.
 
 When it works, a **Budget** icon appears at the bottom of T3 Code Desktop's sidebar. Open **Budget**: you should see your provider limits from Xolotl and an **Environments** section with the setup command to run in each workspace.
 
@@ -205,15 +208,11 @@ my-workspace has joined. The budget page shows each agent as "holds threads" onc
 There are no budgets yet, so nothing waits now.
 ```
 
-### One-time Codex approval when not installed machine-wide
+### Approve the Broam hooks in Codex
 
-If Codex's hook was written into your home folder (because you passed `--user`, had no administrator rights, or `/etc/codex/hooks.json` belonged to someone else), `setup` warns you that Codex skips user-home hooks until you approve them once:
+Codex asks you to review new or changed hooks that need approval. Hooks Codex recognizes as system-managed can run without this approval.
 
-```text
-! Codex              its hook is in ~/.codex/hooks.json, and Codex skips it until you approve it: start codex, type /hooks, and trust "broam-hook".
-```
-
-Start `codex`, type `/hooks`, and choose to trust `broam-hook`. Once approved, Codex calls the hook on every turn.
+Start `codex` in the workspace. If it opens **Hooks need review**, choose **Review hooks** and approve the Broam entries. Use **Trust all and continue** only if you trust every hook listed. You can also type `/hooks` to check that the Broam hooks are active and approve any that still need review.
 
 Open the **Budget** page in T3 Code Desktop and check **Environments**: your workspace is listed with each coding agent showing **No message yet**. Send one short message in a thread of that workspace; the agent's status changes to **Asks before each turn** (or **Held to budgets** once you have a budget).
 
@@ -267,7 +266,7 @@ Look up the message printed by Broam, `broam-hook`, or the Budget page below:
 | `<agent>: found no gateway in ...` | `setup` found no Xolotl gateway configuration in the instance's environment or global config files (project-level settings are not read). Supply the key with `--key-file <instance>=<path>` (or at the hidden prompt), or configure the agent for Xolotl first and re-run `setup`. |
 | `Cannot install machine-wide: ... Run again with --user to install in each provider's home folder instead.` | A system destination such as `/usr/local` or `/etc` is not owned by the administrator (`uid 0`) or is writable by other users, so `broam-hook setup` refuses to write machine-wide hooks there. Re-run with `--user` (and approve `broam-hook` in Codex via `/hooks` if you use Codex). |
 | `The Xolotl key <client-id> already belongs to the server "<name>". If that one is gone, remove it on the budget page and run this again.` | Another joined workspace already owns that Xolotl client key. Either issue a separate Xolotl key for this workspace, or press **Remove** beside the old workspace on the **Budget** page and re-run `setup`. |
-| `<N> turns since <time> without asking` (on the Budget page under **Environments**) | A coding agent ran turns without calling `broam-hook`. Re-run `npx @wyrd-company/broam-hook setup <Broam's address>` in that workspace. For Codex with a user-home hook, start `codex`, run `/hooks`, and approve `broam-hook`. For Antigravity, make sure the `Broam` hook group is enabled in its `config/hooks.json`. |
+| `<N> turns since <time> without asking` (on the Budget page under **Environments**) | A coding agent ran turns without calling `broam-hook`. Re-run `npx @wyrd-company/broam-hook setup <Broam's address>` in that workspace. For Codex, run `/hooks` and approve any Broam hooks that still need review. For Antigravity, make sure the `Broam` hook group is enabled in its `config/hooks.json`. |
 | `state-dir: another Broam uses /data.` | Two Broam processes tried to open the same SQLite database in `state-dir`. Stop the existing container before starting a new one. |
 | A model appears under the wrong limit or no limit | Broam discovers models from Xolotl automatically, but you can override a limit's model glob list with `pools` in `config.yml` and restart Broam. See [Service settings](configuration.md#service-settings). |
 
