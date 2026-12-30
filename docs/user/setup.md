@@ -277,6 +277,7 @@ Look up the message printed by Broam, `broam-hook`, or the Budget page below:
 | `state-dir: another Broam uses /data.` | Two Broam processes tried to open the same SQLite database in `state-dir`. Stop the existing container before starting a new one. |
 | A message that has to wait is sent, and is not kept in the message box with the reasons | You have not allowed Broam to check messages. Open **Settings → Plugins → Broam** in T3 Code and press **Allow** beside **See when you send a message, and hold it back**. |
 | `<provider instance> has no model "<model>". It has ...` for a new Gemini model | T3 Code gives its old list of Antigravity's models until an Antigravity thread has begun on that server. Begin one there, and ask for the start again. |
+| **Not read yet** beside a provider on the Budget page | Broam has had no reading of this provider's limits, so it does not know how much of the week is used. Budgets do not hold its work until the first reading, and its coding agents show **Not applied** under **Environments**. For Claude and Codex, check in Xolotl that the account is signed in and its usage can be read. For Antigravity, begin a thread with it in a workspace that has joined. |
 | A model appears under the wrong limit or no limit | Broam discovers models from Xolotl automatically, but you can override a limit's model glob list with `pools` in `config.yml` and restart Broam. See [Service settings](configuration.md#service-settings). |
 
 ### Replacing `xolotl-key`
