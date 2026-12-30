@@ -279,5 +279,6 @@ INSERT INTO state VALUES ('intervals-from', 1803891600);
 INSERT INTO state VALUES ('intervals-to', 1803898800);
 INSERT INTO state VALUES ('xolotl-silent-since', NULL);
 INSERT INTO secret VALUES ('caller', X'a3d68e9cb549ffb80a0aa3e41ff053555cdadba6b02c5ea9ccbe50a4daa729cb');
+PRAGMA application_id = 1114795347;
 PRAGMA user_version = 1;
 COMMIT;

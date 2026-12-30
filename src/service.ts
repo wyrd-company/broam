@@ -36,9 +36,9 @@ import { providerOf } from "./sources/sessions.ts";
 import { Xolotl, XolotlError, type AccountNow } from "./sources/xolotl.ts";
 import { BEGINS_WITHIN, savedProviderOf, startClaimsOf, Starts, WAITING_FOR, waitingStartsOf } from "./starts/starts.ts";
 import type { LaunchLookup } from "./starts/types.ts";
-import { OtherVersionError } from "./store/database.ts";
-import { Store, type LabelPart, type StoredMove } from "./store/store.ts";
-import { TurnStore } from "./store/turn-store.ts";
+import { check, OtherVersionError } from "./store/database.ts";
+import { Store, TABLES, type LabelPart, type StoredMove } from "./store/store.ts";
+import { TABLES as TURN_TABLES, TurnStore } from "./store/turn-store.ts";
 import type { AutoMovePlan } from "./turns/going-on.ts";
 import { Turns, unseen, type Blockers } from "./turns/turns.ts";
 import type { Model } from "./turns/types.ts";
@@ -364,7 +364,11 @@ export class Service {
     if (value["ca-file"] !== undefined) trust(value["ca-file"], originOf(["ca-file"]).name);
     for (const path of [["xolotl", "key"], ["nats", "credentials"]]) await tryPart(loaded, path, options.log ?? consoleLog);
     // Whoever has this file has the folder.
-    const turnStore = opened(value["state-dir"], () => new TurnStore(value["state-dir"]));
+    const turnStore = opened(value["state-dir"], () => {
+      // Both, before either is made or converted, so that nothing is done to one when the other is refused.
+      for (const tables of [TURN_TABLES, TABLES]) check(value["state-dir"], tables);
+      return new TurnStore(value["state-dir"]);
+    });
     const { now = clock, isApart = true } = options;
     // What waited and ran before a stop counts from the first pass on, which also takes up the time of the stop.
     const at = now();

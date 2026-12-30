@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -12,6 +12,8 @@ import type { JoinAnswer, Overview, PeopleAnswer } from "../src/interface/http-a
 import type { Log } from "../src/log.ts";
 import { DAY, HOUR, INTERVAL, MINUTE, WEEK } from "../src/pools/types.ts";
 import { Service } from "../src/service.ts";
+import { Store } from "../src/store/store.ts";
+import { TurnStore } from "../src/store/turn-store.ts";
 import { VERSION } from "../src/version.ts";
 import { sessionDigest } from "../src/sources/sessions.ts";
 import { assertDefined, assertResult } from "./definition.ts";
@@ -375,25 +377,29 @@ suite("Broam with stand-ins for Xolotl, Kiroshi and T3 Code", () => {
 
   test("a store of a preview, of a newer version or of something else stops it, and says what to do", async () => {
     const data = join(folder, "data-of-another");
-    mkdirSync(data);
     writeFileSync(join(folder, "config.yml"), readFileSync(join(folder, "config.yml"), "utf8").replace("state-dir: data", "state-dir: data-of-another"));
-    const refusal = async (version: number): Promise<string> => {
-      for (const name of ["broam.db", "turns.db"]) {
-        const other = new DatabaseSync(join(data, name));
-        other.exec(`CREATE TABLE IF NOT EXISTS usage (start INTEGER); PRAGMA user_version = ${version}`);
-        other.close();
-      }
+    /** Starts Broam on a folder in which one file of its own was changed, and the other is not there. */
+    const refusal = async (name: "broam.db" | "turns.db", sql: string): Promise<string> => {
+      rmSync(data, { recursive: true, force: true });
+      (name === "broam.db" ? new Store(data) : new TurnStore(data)).close();
+      const other = new DatabaseSync(join(data, name));
+      other.exec(sql);
+      other.close();
+      const before = readFileSync(join(data, name));
       const error: unknown = await start().then(() => null, (failed: unknown) => failed);
       assert.ok(error instanceof ConfigurationError);
+      assert.deepEqual([readdirSync(data), readFileSync(join(data, name))], [[name], before], "the other file is not made beside one that is refused");
       return error.message;
     };
-    // Whoever moves one file away and not the other is refused again, so it names both.
-    const preview = await refusal(813_616_196);
-    assert.ok(preview.startsWith(`state-dir: ${data} is from a preview of Broam, and no released version takes it over.`), preview);
-    assert.match(preview, /^Move both of them away, broam\.db and turns\.db, .*or name another folder\.$/mu);
-    assert.match(preview, /stay behind.*budgets.*every workspace has to run the setup command once more/u);
-    assert.match(await refusal(2), /^state-dir: .*turns\.db was made by a newer version of Broam\. .*\nStart that version again, or a later one\./u);
-    assert.match(await refusal(0), /^state-dir: .*turns\.db was not made by Broam\. .*\nMove that file away, or name another folder\./u);
+    for (const name of ["broam.db", "turns.db"] as const) {
+      // Whoever moves one file away and not the other is refused again, so it names both.
+      const preview = await refusal(name, "PRAGMA application_id = 0; PRAGMA user_version = 813616196");
+      assert.ok(preview.startsWith(`state-dir: ${data} is from a preview of Broam, and no released version takes it over.`), preview);
+      assert.match(preview, /^Move both of them away, broam\.db and turns\.db, .*or name another folder\.$/mu);
+      assert.match(preview, /stay behind.*budgets.*every workspace has to run the setup command once more/u);
+      assert.ok((await refusal(name, "PRAGMA user_version = 1000")).startsWith(`state-dir: ${join(data, name)} was made by a newer version of Broam. Broam left it as it is.\nStart that version again, or a later one.`));
+      assert.ok((await refusal(name, "PRAGMA application_id = 0")).startsWith(`state-dir: ${join(data, name)} is no file of Broam, or it is damaged. Broam left it as it is.\nMove that file away, or name another folder.`));
+    }
   });
 
   test("an empty secret stops it, and says which and where", async () => {

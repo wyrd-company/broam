@@ -1,6 +1,5 @@
 import { createHmac, randomBytes } from "node:crypto";
 import { mkdirSync } from "node:fs";
-import { join } from "node:path";
 import type { SQLInputValue, SQLOutputValue } from "node:sqlite";
 
 import type { Borrower } from "../decisions/borrowers.ts";
@@ -218,7 +217,7 @@ CREATE TABLE IF NOT EXISTS state (name TEXT PRIMARY KEY, value INTEGER) STRICT;
 CREATE TABLE IF NOT EXISTS secret (name TEXT PRIMARY KEY, value BLOB NOT NULL) STRICT;
 `;
 /** A change of a table above also needs a migration here, as `Tables` says. */
-const TABLES: Tables = { schema: SCHEMA, migrations: [] };
+export const TABLES: Tables = { name: "broam.db", mark: 0x42726d53, schema: SCHEMA, migrations: [] };
 
 export interface HeldReset {
   readonly provider: Limit["provider"];
@@ -557,7 +556,7 @@ export class Store {
 
   constructor(folder: string | null, access: Exclude<Access, "alone"> = "write") {
     if (folder !== null) mkdirSync(folder, { recursive: true, mode: 0o700 });
-    this.#db = new Database(folder === null ? null : join(folder, "broam.db"), TABLES, access);
+    this.#db = new Database(folder, TABLES, access);
     if (access === "write") this.#run("INSERT INTO secret VALUES ('caller', ?) ON CONFLICT DO NOTHING", randomBytes(32));
   }
 

@@ -111,5 +111,6 @@ INSERT INTO workspace_driver VALUES ('bffd244a-f513-4595-9b0f-cb7c7143498c', 'an
 INSERT INTO workspace_driver VALUES ('bffd244a-f513-4595-9b0f-cb7c7143498c', 'claudeAgent', 'claude');
 INSERT INTO workspace_driver VALUES ('bffd244a-f513-4595-9b0f-cb7c7143498c', 'claudeAgent_off', 'claude');
 INSERT INTO workspace_driver VALUES ('bffd244a-f513-4595-9b0f-cb7c7143498c', 'codex', 'codex');
+PRAGMA application_id = 1114795348;
 PRAGMA user_version = 1;
 COMMIT;

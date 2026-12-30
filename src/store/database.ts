@@ -1,7 +1,9 @@
-import { chmodSync } from "node:fs";
+import { chmodSync, closeSync, existsSync, openSync, readSync } from "node:fs";
+import { join } from "node:path";
 import { DatabaseSync, type SQLInputValue, type SQLOutputValue, type StatementSync } from "node:sqlite";
+import { pathToFileURL } from "node:url";
 
-/** A file that this version cannot use: one of a preview, one of a newer version, or one that no Broam made. */
+/** A file that this version cannot use: one of a preview, one of a newer version, or one that is no file of Broam or is damaged. */
 export class OtherVersionError extends Error {
   readonly kind: "preview" | "newer" | "unknown";
 
@@ -11,8 +13,11 @@ export class OtherVersionError extends Error {
   }
 }
 
-/** The tables of one of Broam's files. */
+/** One of Broam's files, and its tables. */
 export interface Tables {
+  readonly name: string;
+  /** SQLite's `application_id` of the file, which no other file has. It never changes. */
+  readonly mark: number;
   /** What a new file gets: always the tables of the present version. */
   readonly schema: string;
   /**
@@ -22,8 +27,58 @@ export interface Tables {
   readonly migrations: readonly string[];
 }
 
-/** The previews before 0.1.0 took their version from a hash of the tables. Every one that was published is far above this, and no count comes near it. */
+/** The previews before 0.1.0 took their version from a hash of the tables, and had no mark. Every one that was published is far above this, and no count comes near it. */
 const HIGHEST_COUNT = 1_000_000;
+/** Where the header of an SQLite file has its version and its mark. */
+const HEADER = { length: 100, begins: "SQLite format 3\0", version: 60, mark: 68 } as const;
+
+/**
+ * Refuses a file that this version cannot use, and changes nothing. One that is not there, or is empty, is made later.
+ * It reads the header by itself, because SQLite can write when it opens a file with a `-wal` beside it. The header
+ * tells the truth also after a crash, because `Database` never leaves a new version or mark to the `-wal`.
+ */
+export function check(folder: string, { name, mark, migrations }: Tables): void {
+  const file = join(folder, name);
+  const header = headerOf(file);
+  if (header === null) return;
+  const unknown = (): OtherVersionError => new OtherVersionError("unknown", `${file} is no file of Broam, or it is damaged.`);
+  if (header.length < HEADER.length || header.toString("latin1", 0, HEADER.begins.length) !== HEADER.begins) throw unknown();
+  const [version, found] = [header.readInt32BE(HEADER.version), header.readInt32BE(HEADER.mark)];
+  if (found === 0 && version > HIGHEST_COUNT) throw new OtherVersionError("preview", `${file} was made by a preview of Broam.`);
+  if (found !== mark || version < 1) throw unknown();
+  if (version > 1 + migrations.length) throw new OtherVersionError("newer", `${file} was made by a newer version of Broam.`);
+  // With one of these beside it, the file can be in the middle of a change, which SQLite completes or takes back when it opens it.
+  if (["-wal", "-journal"].some((end) => existsSync(file + end))) return;
+  const address = pathToFileURL(file);
+  address.searchParams.set("immutable", "1");
+  let db: DatabaseSync | undefined;
+  try {
+    db = new DatabaseSync(address, { readOnly: true });
+    db.prepare("SELECT count(*) FROM sqlite_schema").get();
+  } catch {
+    throw unknown();
+  } finally {
+    db?.close();
+  }
+}
+
+/** The first bytes of a file, or `null` when it is empty or not there. */
+function headerOf(file: string): Buffer | null {
+  let opened: number;
+  try {
+    opened = openSync(file, "r");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
+    throw error;
+  }
+  try {
+    const header = Buffer.alloc(HEADER.length);
+    const length = readSync(opened, header, 0, HEADER.length, 0);
+    return length === 0 ? null : header.subarray(0, length);
+  } finally {
+    closeSync(opened);
+  }
+}
 
 export type Row = Record<string, SQLOutputValue>;
 
@@ -33,35 +88,39 @@ export type Row = Record<string, SQLOutputValue>;
  */
 export type Access = "alone" | "write" | "read";
 
-/** One SQLite file, which carries the version of its tables. */
+/** One SQLite file, which carries its mark and the version of its tables. This alone makes, converts and opens one. */
 export class Database {
   readonly #db: DatabaseSync;
   readonly #statements = new Map<string, StatementSync>();
 
-  /** `file` is `null` for one that is kept in memory. */
-  constructor(file: string | null, { schema, migrations }: Tables, access: Access) {
-    const version = 1 + migrations.length;
-    this.#db = new DatabaseSync(file ?? ":memory:", { readOnly: access === "read" });
-    // It holds the sessions of T3 Code servers, or says who works on what.
-    if (file !== null && access !== "read") chmodSync(file, 0o600);
-    // Another connection can be writing. Without a wait, the second one to come would fail.
-    this.exec(`PRAGMA busy_timeout = ${access === "alone" ? 0 : 10_000}; PRAGMA locking_mode = ${access === "alone" ? "EXCLUSIVE" : "NORMAL"}; PRAGMA foreign_keys = ON;`);
-    const isNew = this.get("SELECT count(*) AS tables FROM sqlite_schema")!["tables"] === 0;
-    const found = this.get("PRAGMA user_version")!["user_version"] as number;
-    if (!isNew && (found < 1 || found > version)) {
+  /** `folder` is `null` for one that is kept in memory. */
+  constructor(folder: string | null, tables: Tables, access: Access) {
+    const { name, mark, schema, migrations } = tables;
+    if (folder !== null) check(folder, tables);
+    const file = folder === null ? ":memory:" : join(folder, name);
+    this.#db = new DatabaseSync(file, { readOnly: access === "read" });
+    try {
+      // Another connection can be writing. Without a wait, the second one to come would fail.
+      this.exec(`PRAGMA busy_timeout = ${access === "alone" ? 0 : 10_000}; PRAGMA locking_mode = ${access === "alone" ? "EXCLUSIVE" : "NORMAL"}; PRAGMA foreign_keys = ON;`);
+      // Whoever writes a file opens it first, so one that is only read has the present tables.
+      if (access === "read") return;
+      // It holds the sessions of T3 Code servers, or says who works on what.
+      if (folder !== null) chmodSync(file, 0o600);
+      const version = 1 + migrations.length;
+      const found = this.get("PRAGMA user_version")!["user_version"] as number;
+      if (found !== version) {
+        // Not in a "-wal", so that the file itself has the new version as soon as it holds, for `check` to read.
+        this.exec("PRAGMA journal_mode = DELETE");
+        this.transaction(() => {
+          for (const sql of found === 0 ? [schema] : migrations.slice(found - 1)) this.exec(sql);
+          this.exec(`PRAGMA application_id = ${mark}; PRAGMA user_version = ${version}`);
+        });
+      }
+      this.exec("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;");
+    } catch (error) {
       this.#db.close();
-      if (found > HIGHEST_COUNT) throw new OtherVersionError("preview", `${file} was made by a preview of Broam.`);
-      if (found > version) throw new OtherVersionError("newer", `${file} was made by a newer version of Broam.`);
-      throw new OtherVersionError("unknown", `${file} was not made by Broam.`);
+      throw error;
     }
-    // Whoever writes a file opens it first, so one that is only read has the present tables.
-    if (access === "read") return;
-    this.exec("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;");
-    if (!isNew && found === version) return;
-    this.transaction(() => {
-      for (const sql of isNew ? [schema] : migrations.slice(found - 1)) this.exec(sql);
-      this.exec(`PRAGMA user_version = ${version}`);
-    });
   }
 
   close(): void {

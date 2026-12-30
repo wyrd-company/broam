@@ -1,6 +1,5 @@
 import { randomBytes } from "node:crypto";
 import { mkdirSync } from "node:fs";
-import { join } from "node:path";
 
 import type { Release, Root } from "../allowances/releases.ts";
 import type { BudgetId, Gate, GateState, KnownProvider, PoolId, ReadyWork, StartId } from "../interface/http-api.generated.ts";
@@ -283,7 +282,7 @@ CREATE INDEX IF NOT EXISTS release_of_item ON release (item, number);
 CREATE TABLE IF NOT EXISTS notice (id TEXT PRIMARY KEY, at INTEGER NOT NULL, event TEXT NOT NULL, published INTEGER NOT NULL DEFAULT 0) STRICT, WITHOUT ROWID;
 `;
 /** A change of a table above also needs a migration here, as `Tables` says. */
-const TABLES: Tables = { schema: SCHEMA, migrations: [] };
+export const TABLES: Tables = { name: "turns.db", mark: 0x42726d54, schema: SCHEMA, migrations: [] };
 
 /**
  * What was decided about turns, and what is on hold because of it. It is in a file of its own, so that a hook waits for
@@ -294,7 +293,7 @@ export class TurnStore {
 
   constructor(folder: string | null) {
     if (folder !== null) mkdirSync(folder, { recursive: true, mode: 0o700 });
-    this.#db = new Database(folder === null ? null : join(folder, "turns.db"), TABLES, "alone");
+    this.#db = new Database(folder, TABLES, "alone");
   }
 
   close(): void {
