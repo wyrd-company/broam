@@ -1,0 +1,79 @@
+$schema: https://refinery.systems/ontology/spike
+objective: >-
+  Find how the coding agents of a workspace can get tools for Broam with one setup command, so that a tool knows its thread and no agent is shown the workspace's token.
+background:
+  current-design: >-
+    `broam-hook setup` installs a hook for Claude Code, Codex and Antigravity and stores the workspace's token in a file that only the user can read. An agent that wants something of Broam calls its HTTP interface with that token by hand.
+  problems:
+    - >-
+        One Codex process serves every thread, and its hook does not get the thread's ID.
+    - >-
+        Each coding agent ends a tool call after a time of its own, and a start can wait for hours.
+ideas:
+  - Tools that Broam serves over HTTP
+  - A command that the hook's package brings, which speaks the Model Context Protocol over standard input
+  - Tools of the Kiroshi plugin, through Kiroshi's own endpoint for agents
+  - For the first two, an entry in the settings of each coding agent, or one in T3 Code's own list of servers
+environment:
+  location: >-
+    A T3 Code server with an empty home, in containers with no network. A stand-in for the models called the tools that a message named, in the form in which each coding agent offers them, and a stand-in for Broam was well, silent or stopped. The token was a word that could be searched for.
+  tools:
+    - T3 Code 0.1.18
+    - Claude Code 2.1.358
+    - Codex 0.180.0
+    - Antigravity command line 1.6.6
+findings:
+  one-entry-serves-all-three:
+    verdict: Confirmed
+    notes: >-
+      A server in T3 Code's own list, `mcpServers` of its settings, reached all three. T3 Code started the command itself for each thread. Each agent was told the names of the tools and what the server says of itself, and looked up the rest when it called one.
+  the-command-knows-its-thread:
+    verdict: Confirmed for all three
+    measurements:
+      calls-with-the-right-thread: 24 of 24
+      with-the-command-in-the-agents-own-settings: 3 of 3
+    notes: >-
+      `T3CODE_THREAD_ID` was in the command's environment and was the thread that called, in two threads of each agent and for Codex too. It was also there when the command stood in the agent's own settings file, but that is one file for each provider instance, and Claude Code keeps rewriting its own.
+  http-does-not-say-who-calls:
+    verdict: Unsuitable
+    notes: >-
+      Over HTTP, Claude Code's call named neither the thread nor the conversation. Codex and Antigravity named the conversation. The token had to be in T3 Code's environment, and so was in the environment of all three agents, and each sent it itself.
+  the-token-stays-in-its-file:
+    verdict: Confirmed for the command
+    notes: >-
+      The token was in no request to a model, no other file, no command line and no environment of any process.
+  kiroshi-needs-a-person-for-each-thread:
+    verdict: Unsuitable, read and not tried
+    notes: >-
+      Kiroshi's [guide](https://github.com/wyrd-company/kiroshi/blob/dd23118/docs/user/mcp-and-codex.md) has each T3 Code server registered by hand, and a person approve each thread for at most 12 hours. Broam's connection there refuses every call that an agent began.
+  tool-calls-end-after-minutes:
+    verdict: Two minutes fit all three
+    measurements:
+      antigravity-seconds-until-the-call-was-ended: 180, 180
+      codex-seconds-until-the-call-was-ended: 300, 300
+      claude-code-seconds-waited-without-an-end: 330, 331
+      two-minute-waits-that-ended-with-an-answer: 3 of 3
+    notes: >-
+      Messages about progress did not extend the time in Antigravity or Codex. Codex runs a tool from a script and gives its model the word after 30 seconds, while the call goes on.
+  a-silent-broam-costs-ten-seconds:
+    verdict: Confirmed
+    measurements:
+      seconds-until-an-answer-from-a-silent-broam: 10.5
+      seconds-until-an-answer-from-a-stopped-broam: 0.5
+    notes: >-
+      The command asked twice, for five seconds each. All three agents got its words.
+  t3-code-changes-its-own-list:
+    verdict: Confirmed
+    notes: >-
+      `server.updateSettings` added, replaced and removed the one server by its name and left everything else. It needs the scope `providers:manage`. A session of five minutes, issued with `t3 auth session issue`, did it and was revoked in under three seconds. An entry that was switched off was still there, marked as such. An open thread of Claude Code and of Codex had the tools at its next turn, and one of Antigravity did not. T3 Code took an entry that was written into its settings file as well, and rewrote it in its own form. It has the list since 0.1.14.
+  supervised-threads-ask:
+    verdict: Different for each
+    notes: >-
+      In a thread that asks for approval, Claude Code and Antigravity asked the person before every call. Codex asked only before a tool whose hints call it destructive. In a thread with full access nothing asked.
+conclusion: >-
+  The hook's package brings the command, and `setup` has T3 Code put it into its own list. That is one entry for every coding agent, the thread is known without the agent's word, and the token stays where the hook has it. A tool waits for two minutes at most.
+next-steps:
+  - >-
+      See how the page Settings → Tools shows the entry, and the switch for one project and one thread.
+  - >-
+      Find when an open Antigravity thread gets the tools without being started again.
