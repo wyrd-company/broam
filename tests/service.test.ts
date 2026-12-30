@@ -12,6 +12,7 @@ import type { JoinAnswer, Overview, PeopleAnswer } from "../src/interface/http-a
 import type { Log } from "../src/log.ts";
 import { DAY, HOUR, INTERVAL, MINUTE, WEEK } from "../src/pools/types.ts";
 import { Service } from "../src/service.ts";
+import { VERSION } from "../src/version.ts";
 import { sessionDigest } from "../src/sources/sessions.ts";
 import { assertDefined, assertResult } from "./definition.ts";
 import { KiroshiStandIn } from "./stand-ins/kiroshi.ts";
@@ -193,7 +194,7 @@ suite("Broam with stand-ins for Xolotl, Kiroshi and T3 Code", () => {
 
   test("the same server joins again, and its hook goes on working when the answer is lost", async () => {
     const first = await join_(box);
-    assert.deepEqual({ ...first, token: "" }, { "broam-version": "0.0.0", workspace: { id: box.id, name: "build-box" }, address: box.url, "client-keys": [{ sha256: sha256("xol_box"), "client-id": "agents/build-box" }], held: true, "limits-set": false, token: "" });
+    assert.deepEqual({ ...first, token: "" }, { "broam-version": VERSION, workspace: { id: box.id, name: "build-box" }, address: box.url, "client-keys": [{ sha256: sha256("xol_box"), "client-id": "agents/build-box" }], held: true, "limits-set": false, token: "" });
 
     const lost = await join_(box);
     assert.equal((await trial(first.token)).status, 200, "nobody has used the second token");
