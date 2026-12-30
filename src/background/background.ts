@@ -39,7 +39,7 @@ export function failedBy(error: unknown): Failed {
 export function errorOf({ of, kind, message, code, stack }: Failed): Error {
   if (of === "xolotl") return new XolotlError(kind as XolotlError["kind"], message);
   if (of === "secret") return new SecretError(kind as SecretError["kind"], message);
-  if (of === "version") return new OtherVersionError(message);
+  if (of === "version") return new OtherVersionError(kind as OtherVersionError["kind"], message);
   return Object.assign(new Error(message), { code, stack });
 }
 

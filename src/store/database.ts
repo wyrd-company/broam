@@ -1,9 +1,29 @@
-import { createHash } from "node:crypto";
 import { chmodSync } from "node:fs";
 import { DatabaseSync, type SQLInputValue, type SQLOutputValue, type StatementSync } from "node:sqlite";
 
-/** A store that another version of Broam made. */
-export class OtherVersionError extends Error {}
+/** A file that this version cannot use: one of a preview, one of a newer version, or one that no Broam made. */
+export class OtherVersionError extends Error {
+  readonly kind: "preview" | "newer" | "unknown";
+
+  constructor(kind: OtherVersionError["kind"], message: string) {
+    super(message);
+    this.kind = kind;
+  }
+}
+
+/** The tables of one of Broam's files. */
+export interface Tables {
+  /** What a new file gets: always the tables of the present version. */
+  readonly schema: string;
+  /**
+   * SQL that turns a file of one version into one of the next, the oldest first. The tables of Broam 0.1.0 are version 1,
+   * and each entry adds one. So a change of `schema` needs an entry here, and an entry that was released never changes.
+   */
+  readonly migrations: readonly string[];
+}
+
+/** The previews before 0.1.0 took their version from a hash of the tables. Every one that was published is far above this, and no count comes near it. */
+const HIGHEST_COUNT = 1_000_000;
 
 export type Row = Record<string, SQLOutputValue>;
 
@@ -13,28 +33,33 @@ export type Row = Record<string, SQLOutputValue>;
  */
 export type Access = "alone" | "write" | "read";
 
-/** One SQLite file. The version of its tables follows from their definition, so that no change of them can be forgotten. */
+/** One SQLite file, which carries the version of its tables. */
 export class Database {
   readonly #db: DatabaseSync;
   readonly #statements = new Map<string, StatementSync>();
 
   /** `file` is `null` for one that is kept in memory. */
-  constructor(file: string | null, schema: string, access: Access) {
-    const version = createHash("sha256").update(schema).digest().readUInt32BE() >>> 1;
+  constructor(file: string | null, { schema, migrations }: Tables, access: Access) {
+    const version = 1 + migrations.length;
     this.#db = new DatabaseSync(file ?? ":memory:", { readOnly: access === "read" });
     // It holds the sessions of T3 Code servers, or says who works on what.
     if (file !== null && access !== "read") chmodSync(file, 0o600);
     // Another connection can be writing. Without a wait, the second one to come would fail.
     this.exec(`PRAGMA busy_timeout = ${access === "alone" ? 0 : 10_000}; PRAGMA locking_mode = ${access === "alone" ? "EXCLUSIVE" : "NORMAL"}; PRAGMA foreign_keys = ON;`);
     const isNew = this.get("SELECT count(*) AS tables FROM sqlite_schema")!["tables"] === 0;
-    if (!isNew && this.get("PRAGMA user_version")!["user_version"] !== version) {
+    const found = this.get("PRAGMA user_version")!["user_version"] as number;
+    if (!isNew && (found < 1 || found > version)) {
       this.#db.close();
-      throw new OtherVersionError(`${file} was made by another version of Broam.`);
+      if (found > HIGHEST_COUNT) throw new OtherVersionError("preview", `${file} was made by a preview of Broam.`);
+      if (found > version) throw new OtherVersionError("newer", `${file} was made by a newer version of Broam.`);
+      throw new OtherVersionError("unknown", `${file} was not made by Broam.`);
     }
+    // Whoever writes a file opens it first, so one that is only read has the present tables.
     if (access === "read") return;
     this.exec("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;");
+    if (!isNew && found === version) return;
     this.transaction(() => {
-      this.exec(schema);
+      for (const sql of isNew ? [schema] : migrations.slice(found - 1)) this.exec(sql);
       this.exec(`PRAGMA user_version = ${version}`);
     });
   }

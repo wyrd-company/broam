@@ -8,7 +8,7 @@ import { intervalAt, WEEK, type Seconds } from "../pools/types.ts";
 import type { StartStatus, StoredStart } from "../starts/types.ts";
 import { classifyRunSpan, runOriginOf, type QuestionHeldRunOf } from "../turns/origin.ts";
 import type { Claim, Decided, Hold, Milliseconds, Model, PendingSend, Question, RunOrigin, RunSpan, RunSpanKind, StoredRunSpan, ThreadRead, Wait } from "../turns/types.ts";
-import { Database, type Row } from "./database.ts";
+import { Database, type Row, type Tables } from "./database.ts";
 import type { Notice } from "../sources/nats.ts";
 import type { StoredNeed } from "./store.ts";
 
@@ -282,6 +282,8 @@ CREATE INDEX IF NOT EXISTS release_of_item ON release (item, number);
 -- Other events, each said once: when Broam first had it to say, the event as JSON, and whether NATS has acknowledged it.
 CREATE TABLE IF NOT EXISTS notice (id TEXT PRIMARY KEY, at INTEGER NOT NULL, event TEXT NOT NULL, published INTEGER NOT NULL DEFAULT 0) STRICT, WITHOUT ROWID;
 `;
+/** A change of a table above also needs a migration here, as `Tables` says. */
+const TABLES: Tables = { schema: SCHEMA, migrations: [] };
 
 /**
  * What was decided about turns, and what is on hold because of it. It is in a file of its own, so that a hook waits for
@@ -292,7 +294,7 @@ export class TurnStore {
 
   constructor(folder: string | null) {
     if (folder !== null) mkdirSync(folder, { recursive: true, mode: 0o700 });
-    this.#db = new Database(folder === null ? null : join(folder, "turns.db"), SCHEMA, "alone");
+    this.#db = new Database(folder === null ? null : join(folder, "turns.db"), TABLES, "alone");
   }
 
   close(): void {

@@ -677,12 +677,23 @@ function limitsOf(accounts: readonly AccountNow[]): string {
   return lines.length === 0 ? "Xolotl has no Claude or Codex account" : lines.join("\n");
 }
 
+/** What to do about a state folder that this version cannot use. For one of a preview it names both files at once, because each is refused by itself. */
+const OF_ANOTHER: Record<OtherVersionError["kind"], (folder: string, message: string) => string> = {
+  preview: (folder) => `${folder} is from a preview of Broam, and no released version takes it over. Broam left its files as they are.
+Move both of them away, broam.db and turns.db, with any file beside them that begins with the same name, or name another folder.
+What the preview measured and what people set stay behind in them, such as budgets, shares, limits and labels. So people have to set those again, and every workspace has to run the setup command once more. Broam measures the present week again by itself, as far back as Xolotl has it.`,
+  newer: (_, message) => `${message} Broam left it as it is.
+Start that version again, or a later one. Broam cannot turn a file back into one of an earlier version.`,
+  unknown: (_, message) => `${message} Broam left it as it is.
+Move that file away, or name another folder.`,
+};
+
 /** Opens something in the state folder, and says what a person has to do when that is not possible. */
 function opened<Opened>(folder: string, open: () => Opened): Opened {
   try {
     return open();
   } catch (error) {
-    if (error instanceof OtherVersionError) throw new ConfigurationError([`state-dir: ${error.message}\nBroam has no release yet, and does not convert a store. Move that file away, or name another folder. Broam then measures the present week again, and every workspace has to run the setup command once more.`]);
+    if (error instanceof OtherVersionError) throw new ConfigurationError([`state-dir: ${OF_ANOTHER[error.kind](folder, error.message)}`]);
     const { message, code } = error as NodeJS.ErrnoException;
     throw new ConfigurationError([/locked/u.test(message) ? `state-dir: another Broam uses ${folder}.` : `state-dir: Broam cannot use ${folder} (${code}: ${message}).`]);
   }

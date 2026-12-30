@@ -372,19 +372,27 @@ suite("Broam with stand-ins for Xolotl, Kiroshi and T3 Code", () => {
     xolotl.holds.legacy = false;
   });
 
-  test("a store of another version stops it, and says what to do", async () => {
-    mkdirSync(join(folder, "data-of-another"));
-    const file = join(folder, "data-of-another", "broam.db");
-    const other = new DatabaseSync(file);
-    other.exec("CREATE TABLE usage (start INTEGER)");
-    other.close();
+  test("a store of a preview, of a newer version or of something else stops it, and says what to do", async () => {
+    const data = join(folder, "data-of-another");
+    mkdirSync(data);
     writeFileSync(join(folder, "config.yml"), readFileSync(join(folder, "config.yml"), "utf8").replace("state-dir: data", "state-dir: data-of-another"));
-    await assert.rejects(start(), (error: unknown) => {
+    const refusal = async (version: number): Promise<string> => {
+      for (const name of ["broam.db", "turns.db"]) {
+        const other = new DatabaseSync(join(data, name));
+        other.exec(`CREATE TABLE IF NOT EXISTS usage (start INTEGER); PRAGMA user_version = ${version}`);
+        other.close();
+      }
+      const error: unknown = await start().then(() => null, (failed: unknown) => failed);
       assert.ok(error instanceof ConfigurationError);
-      assert.match(error.message, /^state-dir: .*broam\.db was made by another version of Broam\.\n.*does not convert a store\. Move that file away, or name another folder\./mu);
-      assert.ok(error.message.includes(file));
-      return true;
-    });
+      return error.message;
+    };
+    // Whoever moves one file away and not the other is refused again, so it names both.
+    const preview = await refusal(813_616_196);
+    assert.ok(preview.startsWith(`state-dir: ${data} is from a preview of Broam, and no released version takes it over.`), preview);
+    assert.match(preview, /^Move both of them away, broam\.db and turns\.db, .*or name another folder\.$/mu);
+    assert.match(preview, /stay behind.*budgets.*every workspace has to run the setup command once more/u);
+    assert.match(await refusal(2), /^state-dir: .*turns\.db was made by a newer version of Broam\. .*\nStart that version again, or a later one\./u);
+    assert.match(await refusal(0), /^state-dir: .*turns\.db was not made by Broam\. .*\nMove that file away, or name another folder\./u);
   });
 
   test("an empty secret stops it, and says which and where", async () => {

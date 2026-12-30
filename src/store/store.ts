@@ -11,7 +11,7 @@ import type { Beginning } from "../pools/periods.ts";
 import { DAY, endOf, HOUR, INTERVAL, MINUTE, type Interval, type Limit, type Reading, type Seconds, type Usage, type UsageIn } from "../pools/types.ts";
 import { DRIVERS } from "../sources/sessions.ts";
 import { parseStoredNeedAnswer, type ParsedNeed, type RequestSample } from "../turns/need.ts";
-import { Database, type Access, type Row } from "./database.ts";
+import { Database, type Access, type Row, type Tables } from "./database.ts";
 import type { Estimate } from "../budgets/estimates.ts";
 import type { RecordedPromotion } from "../pools/promotions.ts";
 
@@ -217,6 +217,8 @@ CREATE TABLE IF NOT EXISTS state (name TEXT PRIMARY KEY, value INTEGER) STRICT;
 -- Secrets generated once for this store, such as the HMAC key that derives opaque caller keys.
 CREATE TABLE IF NOT EXISTS secret (name TEXT PRIMARY KEY, value BLOB NOT NULL) STRICT;
 `;
+/** A change of a table above also needs a migration here, as `Tables` says. */
+const TABLES: Tables = { schema: SCHEMA, migrations: [] };
 
 export interface HeldReset {
   readonly provider: Limit["provider"];
@@ -555,7 +557,7 @@ export class Store {
 
   constructor(folder: string | null, access: Exclude<Access, "alone"> = "write") {
     if (folder !== null) mkdirSync(folder, { recursive: true, mode: 0o700 });
-    this.#db = new Database(folder === null ? null : join(folder, "broam.db"), SCHEMA, access);
+    this.#db = new Database(folder === null ? null : join(folder, "broam.db"), TABLES, access);
     if (access === "write") this.#run("INSERT INTO secret VALUES ('caller', ?) ON CONFLICT DO NOTHING", randomBytes(32));
   }
 
