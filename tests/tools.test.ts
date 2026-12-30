@@ -33,6 +33,7 @@ interface Said { readonly text: string; readonly isError: boolean }
 const OPERATIONS: readonly [method: string, path: string, pattern: RegExp][] = [
   ["GET", "/v1/budgets", /^\/v1\/budgets$/u],
   ["GET", "/v1/owners/{product}/{epic}", /^\/v1\/owners\/[^/]+\/[^/]+$/u],
+  ["POST", "/v1/owners/{product}/{epic}/finish", /^\/v1\/owners\/[^/]+\/[^/]+\/finish$/u],
   ["PUT", "/v1/owners/{product}/{epic}/estimate", /^\/v1\/owners\/[^/]+\/[^/]+\/estimate$/u],
   ["PUT", "/v1/threads/{thread}/label", /^\/v1\/threads\/[^/]+\/label$/u],
   ["POST", "/v1/starts", /^\/v1\/starts$/u],
@@ -157,6 +158,7 @@ suite("the tools of a coding agent", { concurrency: false }, () => {
   const admitted = (more: object = {}): Answer => ({ status: 200, body: { start: "start-5c1f", "request-id": "checkout-epic-task-12-attempt-1", status: "admitted", dispatch: "delegation", model: { "provider-instance": "claudeAgent", model: "claude-opus-5-6" }, ...more } });
   const forEpic = { label: label("storefront/checkout-epic", "orchestration"), in: "storefront/checkout-epic" };
 
+  const ended = (more: object): Answer => ({ status: 200, body: { epic: "storefront/checkout-epic", name: "Checkout", finished: { at: "2027-03-07T02:10:00Z", by: "agent" }, already: false, "put-back-at": null, returned: null, "counts-in": ref("storefront"), running: 0, waiting: 0, ...more } });
   /** Lets a poll take its time, and has the start wait on. */
   const waits = ({ query }: Asked): Answer => {
     clock += Number(query.replace("?wait=", "")) * 1000;
@@ -214,12 +216,23 @@ suite("the tools of a coding agent", { concurrency: false }, () => {
       "The epic is finished": () => refusal(409, "epic-finished", "Checkout is finished, so it takes no estimate. A person can open it again on the Budget page."),
       "Broam does not answer": () => null,
     },
+    finish_epic: {
+      "It is finished now": () => ended({ returned: { share: 40, exceptions: [{ pool: CODEX, share: 20 }] }, running: 2, waiting: 1 }),
+      "It had no budget": () => ended({}),
+      "It was finished before": () => ended({ already: true, finished: { at: "2027-03-06T18:30:00Z", by: "person" } }),
+      "A person has put it back": () => refusal(409, "epic-kept-open", "A person put Checkout back after an agent had finished it. It stays open until a person finishes it. Do not report it again."),
+      "The thread works for a project": () => refusal(422, "epic-not-this-thread", "This thread works for storefront, and not for storefront/checkout-epic. If it runs that epic, label it with the epic first."),
+      "Another thread of the epic started this one": () => refusal(422, "epic-run-by-another", "Another thread of Checkout started this one, and that thread reports the end of the epic. Tell it that your part is done."),
+      "Its use is not counted yet": () => refusal(409, "epic-not-counted", "Broam has not counted yet what this thread used for Checkout. Report it again in ten minutes."),
+      "The session is no thread": () => null,
+      "Broam does not answer": () => null,
+    },
   };
 
   test("lists the tools of the definition as they are there, and says what Broam is", async () => {
     const { send } = start();
     const { result: hello } = await send("initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "test", version: "1" } });
-    assert.deepEqual([hello.protocolVersion, hello.capabilities, hello.serverInfo.name, hello.instructions], ["2025-06-18", { tools: {} }, "broam", description.replace(/^- When you run an epic and all of it is done.*\n/mu, "")]);
+    assert.deepEqual([hello.protocolVersion, hello.capabilities, hello.serverInfo.name, hello.instructions], ["2025-06-18", { tools: {} }, "broam", description]);
     assert.equal((await send("initialize", { protocolVersion: "2099-01-01" })).result.protocolVersion, "2025-11-25", "a version that it does not know gets the newest that it does");
     const { result: { tools: listed } } = await send("tools/list");
     assert.deepEqual(listed.map(({ name }: { readonly name: string }) => name), Object.keys(CASES));
@@ -331,6 +344,26 @@ suite("the tools of a coding agent", { concurrency: false }, () => {
     answer = () => (asked.length === 1 ? null : refusal(404, "unknown-start", "This workspace has no such start. Ask for it again."));
     assert.deepEqual(await use("withdraw_start", { start: "start-5c1f" }), { text: "No place is held for it.", isError: false });
     assert.equal(asked.length, 2);
+    await end();
+  });
+
+  test("says who else of an epic goes on, and sends the end of one again as the same report", async () => {
+    const { use, end } = startHere();
+    const finish = async (more: object): Promise<string> => {
+      answer = () => ended({ returned: { share: 40, exceptions: [] }, ...more });
+      return (await use("finish_epic", { epic: "storefront/checkout-epic" })).text;
+    };
+    assert.equal(await finish({}), "Checkout is finished. Its share of 40% is back in Storefront, and people see that on the Budget page. This thread goes on, and counts for Storefront.");
+    assert.match(await finish({ running: 1 }), / 1 other thread of Checkout is still running\. They and this thread go on, and count for Storefront now\.$/u);
+    assert.match(await finish({ waiting: 2 }), / 2 other threads of Checkout wait\. They/u);
+
+    asked = [];
+    answer = () => (asked.length === 1 ? null : ended({}));
+    await use("finish_epic", { epic: "storefront/checkout-epic" });
+    await use("finish_epic", { epic: "storefront/checkout-epic" });
+    const [first, again, other] = asked.map(({ body }) => body);
+    assert.deepEqual([again, first.thread], [first, "thread-3f2a"]);
+    assert.notEqual(other["report-id"], first["report-id"]);
     await end();
   });
 

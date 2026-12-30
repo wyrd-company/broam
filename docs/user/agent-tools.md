@@ -8,15 +8,15 @@ product: broam
 
 # Tools for coding agents
 
-In a workspace that has joined, Claude Code, Codex and Antigravity can ask Broam themselves: what their budget has left, and whether work that they want to hand to another thread may begin. `broam-hook setup` adds the tools to T3 Code, and T3 Code gives them to every thread. An agent finds out what they do by itself, so you do not have to tell it.
+In a workspace that has joined, Claude Code, Codex and Antigravity can ask Broam themselves: what their budget has left, and whether work that they want to hand to another thread may begin. The agent that runs an epic can say what it needs, and that it is finished. `broam-hook setup` adds the tools to T3 Code, and T3 Code gives them to every thread. An agent finds out what they do by itself, so you do not have to tell it.
 
 **See them or take them away.** In T3 Code, open **Settings → Tools**. The server is called `broam`. **Remove** takes it away until `setup` runs again. To keep the tools away, ask an agent to switch that server off in T3 Code. It stays off, also when `setup` runs again, until you press **Turn on** beside it. Budgets hold threads with or without the tools.
 
 **When a thread gets them.** A new thread has them from its first turn. An open thread of Claude Code or Codex gets them at its next turn, and an open thread of Antigravity does not.
 
-**What you are asked.** A thread with full access uses them without asking. In a supervised thread, Claude Code and Antigravity ask you before each call, as for any tool.
+**What you are asked.** A thread with full access uses them without asking. In a supervised thread, Claude Code and Antigravity ask you before each call, as for any tool, and Codex before `finish_epic`.
 
-No tool changes a share or a limit, and none shows the workspace's token. When Broam does not answer, each tool says so and tells the agent to go on.
+No tool changes a share or a limit, but the end of an epic gives its share back to its project, and you can [undo that](projects-and-epics.md). None shows the workspace's token. When Broam does not answer, each tool says so and tells the agent to go on.
 
 Each description below is what an agent reads, so "you" is the agent there.
 
@@ -122,4 +122,18 @@ With `{"epic":"storefront/checkout-epic","name":"Checkout","tasks":24,"finished_
 
 ```text
 Kept. The Budget page compares it with the epic's budget. Send all of it again as tasks finish.
+```
+
+## finish_epic
+
+Says that the epic this thread runs is finished. Say it once, when all of the epic's work is done and nothing is left to start. A thread that another one of the epic started does not say it, and a finished task is not a finished epic. The epic's share goes back to its project at once, and a person can put it back. Nothing is stopped, and this thread goes on.
+
+| Input | Type | Default | Required | Description |
+| --- | --- | --- | --- | --- |
+| `epic` | string | — | Yes | The epic that this thread runs, with its project, such as `storefront/checkout-epic`. |
+
+With `{"epic":"storefront/checkout-epic"}` it can answer:
+
+```text
+Checkout is finished. Its share of 40%, and 20% on Codex, is back in Storefront, and people see that on the Budget page. 2 other threads of Checkout are still running and 1 waits. They and this thread go on, and count for Storefront now.
 ```

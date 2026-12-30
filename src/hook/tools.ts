@@ -1,6 +1,8 @@
+import { randomUUID } from "node:crypto";
+
 import definition from "../../docs/specifications/agent-tools.schema.v1.json" with { type: "json" };
 import type { ToolInputs } from "../interface/agent-tools.generated.ts";
-import type { BudgetList, BudgetRoom, Epic, ErrorAnswer, EstimateRequest, Label, ModelChoice, StartAnswer, StartRequest, Time } from "../interface/http-api.generated.ts";
+import type { BudgetList, BudgetRoom, Epic, EpicFinished, ErrorAnswer, EstimateRequest, FinishRequest, Label, ModelChoice, StartAnswer, StartRequest, Time } from "../interface/http-api.generated.ts";
 import { validator, type JsonSchema } from "../interface/definitions.ts";
 
 /** What Broam said to a question. */
@@ -38,7 +40,7 @@ const say = (text: string): Said => ({ text, isError: false });
 const fail = (text: string): Said => ({ text, isError: true });
 
 type Name = keyof ToolInputs;
-type Tools = { readonly [Tool in Name]?: (input: ToolInputs[Tool], caller: Caller) => Promise<Said> };
+type Tools = { readonly [Tool in Name]: (input: ToolInputs[Tool], caller: Caller) => Promise<Said> };
 
 /** How long `wait_for_start` waits, for how long one question of it does, and how long after a failure it asks again, in seconds. */
 const WAIT = 120;
@@ -91,6 +93,14 @@ function started(body: StartAnswer, waits: string, again: string, at: number): S
     return say(`Begin now: ${begin(body["request-id"], body.model)}. Room is kept for it for ten minutes. If you do not begin it, call withdraw_start with ${start}.`);
   }
   return say(`${waits}. ${sentences(body.reasons)} ${opens(body.reopens)}\nTo go on waiting, call wait_for_start${again} with start ${start} and last_answer ${stamp(at)} within ten minutes. To give up, or to name other models, call withdraw_start with ${start}. Other models need a new request_id.`);
+}
+
+const listed = (names: readonly string[]): string => new Intl.ListFormat("en-GB", { type: "conjunction" }).format(names);
+/** Who else of an epic works or waits. */
+function others(epic: string, running: number, waiting: number): string {
+  const [run, wait] = [running === 1 ? "is still running" : "are still running", waiting === 1 ? "waits" : "wait"];
+  const threads = (count: number): string => `${count} other ${count === 1 ? "thread" : "threads"} of ${epic}`;
+  return running === 0 ? `${threads(waiting)} ${wait}.` : `${threads(running)} ${run}${waiting === 0 ? "" : ` and ${waiting} ${wait}`}.`;
 }
 
 const isPath = (epic: string): boolean => epic.split("/").length === 2;
@@ -219,6 +229,26 @@ const TOOLS: Tools = {
     if (answer === null) return UNCONFIRMED;
     return answer.status === 0 ? refused(answer) : say("Kept. The Budget page compares it with the epic's budget. Send all of it again as tasks finish.");
   },
+
+  async finish_epic({ epic }, { thread, ask }) {
+    if (!isPath(epic)) return fail(NO_PATH);
+    if (thread === null) return fail("This session is not a thread of T3 Code, so Broam cannot tell who reports this.");
+    let answer: Answered<EpicFinished>;
+    try {
+      // Each call is a report of its own, and one whose answer is lost is sent again as the same.
+      answer = await ask<EpicFinished>("POST", `${ownerPath(epic)}/finish`, { "report-id": `tool-${randomUUID()}`, thread } satisfies FinishRequest);
+    } catch (error) {
+      if (!(error instanceof NoAnswer)) throw error;
+      return say(`${error.message}, so the epic may not be finished there yet. Nothing waits for it: try again before you end your work.`);
+    }
+    if (answer.status !== 200) return answer.status === 0 ? refused(answer) : fail("Broam finished nothing.");
+    const { name, finished, already, returned, "counts-in": { name: into }, running, waiting } = answer.body;
+    if (already) return say(`${name} was finished already, by ${finished.by === "agent" ? "an agent" : "a person"} on ${when(finished.at)}. Nothing has changed.`);
+    const seen = "and people see that on the Budget page.";
+    const share = returned === null ? null : [`${returned.share}%`, ...(returned.exceptions.length === 0 ? [] : [`and ${listed(returned.exceptions.map(({ pool, share: there }) => `${there}% on ${pool.name}`))},`])].join(", ");
+    const goOn = running + waiting === 0 ? `This thread goes on, and counts for ${into}.` : `${others(name, running, waiting)} They and this thread go on, and count for ${into} now.`;
+    return say(`${share === null ? `${name} is finished, ${seen}` : `${name} is finished. Its share of ${share} is back in ${into}, ${seen}`} ${goOn}`);
+  },
 };
 
 interface Defined extends JsonSchema {
@@ -229,10 +259,10 @@ const defined = Object.entries(definition.$defs as unknown as Readonly<Record<Na
 /** The part of a tool's definition that says what it takes. */
 const inputOf = ({ title: _title, description: _description, ...rest }: Defined): JsonSchema => Object.fromEntries(Object.entries(rest).filter(([key]) => !key.startsWith("x-"))) as JsonSchema;
 
-/** What the command says of itself, for an agent, without the lines about tools that this version does not have. */
-export const INSTRUCTIONS = definition.description.split("\n").filter((line) => defined.every(([name]) => Object.hasOwn(TOOLS, name) || !line.includes(`\`${name}\``))).join("\n");
-/** The tools that this version has, as an agent's program lists them. */
-export const LIST = defined.filter(([name]) => Object.hasOwn(TOOLS, name)).map(([name, tool]) => ({ name, title: tool.title, description: tool.description!, inputSchema: inputOf(tool), annotations: tool["x-annotations"] }));
+/** What the command says of itself, for an agent. */
+export const INSTRUCTIONS = definition.description;
+/** The tools as an agent's program lists them. */
+export const LIST = defined.map(([name, tool]) => ({ name, title: tool.title, description: tool.description!, inputSchema: inputOf(tool), annotations: tool["x-annotations"] }));
 
 const inputs = new Map(defined.map(([name, tool]) => [name as string, validator<ToolInputs[Name]>({ $schema: "https://json-schema.org/draft/2020-12/schema", ...inputOf(tool) })]));
 
