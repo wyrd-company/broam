@@ -136,18 +136,25 @@ export interface RunSpan {
   readonly endedAt: Seconds | null;
 }
 
+/** Classification of a run in `run_span`, derived strictly from its message ID via `classifyRunSpan`. */
+export type RunSpanKind = "ordinary" | "start" | "asked";
+
 /**
  * One persisted run span in `TurnStore.run_span`, shared by start reservations (by `beganAt`/`endedAt` on Broam's own
- * clock) and interval reserve accounting for estimate questions (by `beganMs`/`endedMs`, gated strictly by `beganAt < to`
- * and `endedAt < to` so an interval's result never changes when counted later).
+ * clock) and interval reserve accounting for estimate questions (by `beganMs`/`endedMs`, gated strictly by `beganAt < to`,
+ * `endedAt < to`, and `needAdmittedAt < to` so an interval's result never changes when counted later).
  */
 export interface StoredRunSpan extends RunSpan {
   readonly workspace: string;
   readonly thread: string;
   readonly provider: KnownProvider | null;
-  readonly kind: "admitted" | "asked";
-  /** Question order number for `kind === "asked"`, written once at admission so interval counting reads no worker history. */
+  readonly kind: RunSpanKind;
+  /** Question order number for `kind === "asked"`, derived from the run's message ID. */
   readonly needNumber?: number | null;
+  /** When Broam's begin hook admitted a question run (`kind === "asked"`), or `null` if refused or never asked (pays zero reserve). */
+  readonly needAdmittedAt?: Seconds | null;
+  /** When Broam decided a run was refused or paused after an earlier look created its span, or `null`. */
+  readonly refusedAt?: Seconds | null;
   readonly beganMs: Milliseconds;
   readonly endedMs: Milliseconds | null;
 }

@@ -498,8 +498,10 @@ suite("each interval of a week is counted once", () => {
       changeId: "ask-1", workspace: "box", thread: "a", heldRun: "r1", messageId: "m1",
       provider: "claude", instance: "claudeAgent", model: "claude-opus-5-6", at: now, by: { issuer: "https://id.example.com", subject: "1", name: "Ana Lee" },
     })!;
-    // Only the run_span recorded at admission (carrying needNumber) is present — markNeedRun/recordNeedAnswer have NOT run yet.
-    runSpans.push({ workspace: "box", thread: "a", run: "ask-run-1", provider: "claude", kind: "asked", needNumber: need.number, beganAt: now + 5, endedAt: now + 15, beganMs: (now + 5) * 1000, endedMs: (now + 15) * 1000 });
+    // Only the hook-admitted run_span (carrying needNumber and needAdmittedAt) is present — markNeedRun/recordNeedAnswer have NOT run yet.
+    runSpans.push({ workspace: "box", thread: "a", run: "ask-run-1", provider: "claude", kind: "asked", needNumber: need.number, needAdmittedAt: now + 5, beganAt: now + 5, endedAt: now + 15, beganMs: (now + 5) * 1000, endedMs: (now + 15) * 1000 });
+    // An un-admitted question span on another thread (needAdmittedAt: null) must pay 0 from the reserve.
+    runSpans.push({ workspace: "box", thread: "b", run: "ask-unadmitted", provider: "claude", kind: "asked", needNumber: need.number, needAdmittedAt: null, beganAt: now + 5, endedAt: now + 15, beganMs: (now + 5) * 1000, endedMs: (now + 15) * 1000 });
     // In this interval thread "a" uses 0.5% to answer the question (1 request).
     used.push({ interval: now, owner: "a", percent: 0.5 });
     now += INTERVAL;

@@ -1310,6 +1310,11 @@ export class Store {
     return row === undefined ? null : needOf(row);
   }
 
+  /** Every `need.ask` press recorded for a thread, ordered by number ascending. */
+  needsOf(workspace: string, thread: string): StoredNeed[] {
+    return this.#all("SELECT * FROM thread_need WHERE workspace = ? AND thread = ? ORDER BY number ASC", workspace, thread).map(needOf);
+  }
+
   /** Every recorded need question, ordered by number (for interval reserve accounting and workspace retirement). */
   needs(): StoredNeed[] {
     return this.#all("SELECT * FROM thread_need ORDER BY number").map(needOf);

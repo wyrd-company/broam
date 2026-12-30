@@ -5,23 +5,29 @@ import { join } from "node:path";
 import type { KnownProvider, PoolId, StartId } from "../interface/http-api.generated.ts";
 import { intervalAt, type Seconds } from "../pools/types.ts";
 import type { StartStatus, StoredStart } from "../starts/types.ts";
-import type { Claim, Decided, Hold, Milliseconds, Model, Question, RunSpan, StoredRunSpan, ThreadRead, Wait } from "../turns/types.ts";
+import { classifyRunSpan } from "../turns/origin.ts";
+import type { Claim, Decided, Hold, Milliseconds, Model, Question, RunSpan, RunSpanKind, StoredRunSpan, ThreadRead, Wait } from "../turns/types.ts";
 import { Database, type Row } from "./database.ts";
+import type { StoredNeed } from "./store.ts";
 
 /**
  * Updates `run_span` and any unended starts from a direct T3 Code thread detail read (`ThreadRead`).
  * Every run is judged solely by its own ID and state: a run begins only when T3 Code reports it has begun (or its hook
- * asked for it), and ends only when T3 Code gives that run a final state or deletes the thread. Archived threads are
- * read like any other. Queued runs, unknown states, and final runs that never began never create a span or touch
- * another run.
+ * asked for it), is classified strictly from its message ID via `classifyRunSpan` (without marking hook admission), and
+ * ends only when T3 Code gives that run a final state or deletes the thread. Archived threads are read like any other.
+ * Queued runs, unknown states, and final runs that never began never create a span or touch another run.
  */
 export function recordRunsFromRead(
-  store: Pick<TurnStore, "recordRunBegan" | "recordRunEnded" | "endThreadRuns" | "unendedStartsForThread" | "markStartRunEnded" | "markDelegatedChildGone"> & Partial<Pick<TurnStore, "decided" | "question">>,
+  store: Pick<TurnStore, "recordRunBegan" | "recordRunEnded" | "endThreadRuns" | "unendedStartsForThread" | "markStartRunEnded" | "markDelegatedChildGone"> & Partial<Pick<TurnStore, "decided" | "question" | "startsOfThread">>,
   workspace: string,
   found: ThreadRead,
   at: Seconds,
   hookPresentRunId: string | null = null,
-  options?: { readonly skipBeginRunId?: string | null; readonly providerOf?: (instance: string) => KnownProvider | null },
+  options?: {
+    readonly skipBeginRunId?: string | null;
+    readonly providerOf?: (instance: string) => KnownProvider | null;
+    readonly presses?: readonly Pick<StoredNeed, "number" | "heldRun" | "messageId">[];
+  },
 ): void {
   const threadId = found.thread.id;
   if (found.isDeleted === true) {
@@ -30,7 +36,11 @@ export function recordRunsFromRead(
     return;
   }
   const endedIds = new Set<string>();
-  const question = store.question?.(workspace, threadId) ?? null;
+  const spanContext = {
+    question: store.question?.(workspace, threadId) ?? null,
+    presses: options?.presses ?? [],
+    starts: store.startsOfThread?.(workspace, threadId) ?? [],
+  };
   for (const r of found.runs) {
     if (r.isOver) {
       store.recordRunEnded(workspace, threadId, r.id, at, r.endedAt);
@@ -38,11 +48,12 @@ export function recordRunsFromRead(
     } else if (r.id !== options?.skipBeginRunId && (r.hasBegun || (hookPresentRunId !== null && r.id === hookPresentRunId))) {
       const decided = store.decided?.(workspace, r.id) ?? null;
       if (decided?.decision === "refused" || decided?.decision === "paused" || (decided === null && r.limit !== null)) continue;
-      const isAsked = decided?.decision === "asked" || question?.run === r.id;
+      const { kind, needNumber } = classifyRunSpan(r, spanContext);
       store.recordRunBegan(workspace, threadId, r.id, at, {
         provider: options?.providerOf?.(r.instance) ?? null,
-        kind: isAsked ? "asked" : "admitted",
-        needNumber: isAsked && question?.run === r.id ? question.number : null,
+        kind,
+        needNumber,
+        needAdmittedAt: null,
         beganMs: r.began,
       });
     }
@@ -139,11 +150,11 @@ CREATE INDEX IF NOT EXISTS start_waiting_active ON start (last_asked_at, created
 CREATE INDEX IF NOT EXISTS start_reserved ON start (admitted_at) WHERE status = 'admitted' AND reserved <> '{}';
 CREATE INDEX IF NOT EXISTS start_delegated_unmatched ON start (workspace, for_thread, request_id) WHERE delegated = 1 AND status = 'admitted' AND thread_id IS NULL;
 CREATE INDEX IF NOT EXISTS start_delegated_seen ON start (workspace, thread_id) WHERE delegated = 1 AND thread_id IS NOT NULL;
--- Observed spans of admitted and estimate runs per thread, shared by start reservations (by Broam clock seconds) and interval reserve accounting (by write-once ms timestamps gated by when Broam recorded them).
+-- Observed spans of runs per thread, shared by start reservations (by Broam clock seconds) and interval reserve accounting (by write-once ms timestamps gated by when Broam recorded them). kind ("ordinary", "start", "asked") and need_number follow strictly from the run's message ID; need_admitted_at is written once only when the begin hook admits a question run.
 CREATE TABLE IF NOT EXISTS run_span (
   workspace TEXT NOT NULL, thread TEXT NOT NULL, run TEXT NOT NULL,
-  provider TEXT, kind TEXT NOT NULL DEFAULT 'admitted',
-  need_number INTEGER,
+  provider TEXT, kind TEXT NOT NULL DEFAULT 'ordinary',
+  need_number INTEGER, need_admitted_at INTEGER, refused_at INTEGER,
   began_at INTEGER NOT NULL, ended_at INTEGER,
   began_ms INTEGER NOT NULL, ended_ms INTEGER,
   PRIMARY KEY (workspace, thread, run)
@@ -200,6 +211,12 @@ export class TurnStore {
         "INSERT INTO turn VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO UPDATE SET decision = excluded.decision, at = excluded.at, why = excluded.why, clearSince = excluded.clearSince, end_acted = max(turn.end_acted, excluded.end_acted)",
         workspace, run, thread, decision, at, why, clearSince, endActed ? 1 : 0,
       );
+      if (decision === "refused" || decision === "paused") {
+        this.#db.run(
+          "UPDATE run_span SET refused_at = ? WHERE workspace = ? AND thread = ? AND run = ? AND refused_at IS NULL",
+          at, workspace, thread, run,
+        );
+      }
       if (wait !== null) {
         const before = this.wait(workspace, thread);
         if ((before?.began ?? 0) <= wait.began) this.keepWait(preserveWait(before, wait));
@@ -521,22 +538,33 @@ export class TurnStore {
     return this.#db.all("SELECT * FROM start WHERE workflow IS NOT NULL AND status <> 'superseded' ORDER BY created_at ASC, rowid ASC").map(startRowOf);
   }
 
-  // Observed run spans per thread (write-once begin and write-once end), shared by start reservations and interval reserve accounting.
+  // Observed run spans per thread (write-once begin, write-once hook admission for `asked`, and write-once end), shared by start reservations and interval reserve accounting.
 
   recordRunBegan(
     workspace: string,
     thread: string,
     run: string,
     at: Seconds,
-    details?: { readonly provider?: KnownProvider | null; readonly kind?: "admitted" | "asked"; readonly needNumber?: number | null; readonly beganMs?: Milliseconds },
+    details?: {
+      readonly provider?: KnownProvider | null;
+      readonly kind?: RunSpanKind;
+      readonly needNumber?: number | null;
+      readonly needAdmittedAt?: Seconds | null;
+      readonly beganMs?: Milliseconds;
+    },
   ): void {
     const provider = details?.provider ?? null;
-    const kind = details?.kind ?? "admitted";
+    const kind = details?.kind ?? "ordinary";
     const needNumber = details?.needNumber ?? null;
+    const needAdmittedAt = kind === "asked" ? (details?.needAdmittedAt ?? null) : null;
     const beganMs = details?.beganMs ?? at * 1000;
     this.#db.run(
-      "INSERT INTO run_span (workspace, thread, run, provider, kind, need_number, began_at, ended_at, began_ms, ended_ms) VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?, NULL) ON CONFLICT (workspace, thread, run) DO NOTHING",
-      workspace, thread, run, provider, kind, needNumber, at, beganMs,
+      `INSERT INTO run_span (workspace, thread, run, provider, kind, need_number, need_admitted_at, refused_at, began_at, ended_at, began_ms, ended_ms)
+       VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?, NULL, ?, NULL)
+       ON CONFLICT (workspace, thread, run) DO UPDATE SET
+         need_admitted_at = coalesce(run_span.need_admitted_at, excluded.need_admitted_at)
+       WHERE run_span.kind = 'asked' AND run_span.need_admitted_at IS NULL AND excluded.need_admitted_at IS NOT NULL`,
+      workspace, thread, run, provider, kind, needNumber, needAdmittedAt, at, beganMs,
     );
   }
 
@@ -566,16 +594,16 @@ export class TurnStore {
   runSpansOfThread(workspace: string, thread: string, from?: Seconds): RunSpan[] {
     if (from !== undefined) {
       return this.#db
-        .all("SELECT run, began_at AS beganAt, ended_at AS endedAt FROM run_span WHERE workspace = ? AND thread = ? AND (ended_at IS NULL OR ended_at >= ?) ORDER BY began_at ASC", workspace, thread, from) as unknown as RunSpan[];
+        .all("SELECT run, began_at AS beganAt, ended_at AS endedAt FROM run_span WHERE workspace = ? AND thread = ? AND refused_at IS NULL AND (ended_at IS NULL OR ended_at >= ?) ORDER BY began_at ASC", workspace, thread, from) as unknown as RunSpan[];
     }
     return this.#db
-      .all("SELECT run, began_at AS beganAt, ended_at AS endedAt FROM run_span WHERE workspace = ? AND thread = ? ORDER BY began_at ASC", workspace, thread) as unknown as RunSpan[];
+      .all("SELECT run, began_at AS beganAt, ended_at AS endedAt FROM run_span WHERE workspace = ? AND thread = ? AND refused_at IS NULL ORDER BY began_at ASC", workspace, thread) as unknown as RunSpan[];
   }
 
-  /** Every recorded admitted or estimate run span, handed into counting on each pass for interval reserve accounting. */
+  /** Every recorded run span, handed into counting on each pass for interval reserve accounting. */
   runSpans(): StoredRunSpan[] {
     return this.#db
-      .all("SELECT workspace, thread, run, provider, kind, need_number AS needNumber, began_at AS beganAt, ended_at AS endedAt, began_ms AS beganMs, ended_ms AS endedMs FROM run_span ORDER BY began_ms ASC, run ASC") as unknown as StoredRunSpan[];
+      .all("SELECT workspace, thread, run, provider, kind, need_number AS needNumber, need_admitted_at AS needAdmittedAt, refused_at AS refusedAt, began_at AS beganAt, ended_at AS endedAt, began_ms AS beganMs, ended_ms AS endedMs FROM run_span ORDER BY began_ms ASC, run ASC") as unknown as StoredRunSpan[];
   }
 
   touchStartAsked(id: StartId, at: Seconds): void {

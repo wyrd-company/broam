@@ -190,12 +190,12 @@ suite("need question parsing, pricing, offers, and reserve accounting", () => {
     }).need, null);
   });
 
-  test("needsIn pays solo interval in full (also with multiple requests) and splits mixed interval by run time from run_span alone", () => {
+  test("needsIn pays solo interval in full (also with multiple requests), splits mixed interval by run time, and ignores un-admitted question spans", () => {
     const whoseOf = ({ session }: Pick<Charge, "session">) => ({ workspace: "env-1", thread: session });
     const budgetOf = () => "shop";
 
-    // Solo interval: question run was the thread's only admitted run, even with 4 model requests -> reserve pays all 2.0%.
-    const askRun: StoredRunSpan = { workspace: "env-1", thread: "t1", run: "ask-1", provider: "claude", kind: "asked", needNumber: 7, beganAt: MONDAY + 10, endedAt: MONDAY + 30, beganMs: (MONDAY + 10) * 1000, endedMs: (MONDAY + 30) * 1000 };
+    // Solo interval: hook-admitted question run was the thread's only run, even with 4 model requests -> reserve pays all 2.0%.
+    const askRun: StoredRunSpan = { workspace: "env-1", thread: "t1", run: "ask-1", provider: "claude", kind: "asked", needNumber: 7, needAdmittedAt: MONDAY + 10, beganAt: MONDAY + 10, endedAt: MONDAY + 30, beganMs: (MONDAY + 10) * 1000, endedMs: (MONDAY + 30) * 1000 };
     const solo: Charge = { interval: MONDAY, workspace: "env-1", client: "c", session: "t1", model: "m", work: 20, percent: 2.0, requests: 4 };
     const paidSolo = needsIn([solo], "claude", MONDAY, whoseOf, budgetOf, [], [askRun]);
     assert.equal(paidSolo.length, 1);
@@ -203,26 +203,34 @@ suite("need question parsing, pricing, offers, and reserve accounting", () => {
     assert.equal(paidSolo[0]!.kind, "need");
     assert.equal(paidSolo[0]!.allowance, "need-7");
 
-    // Mixed interval: another admitted run ran 60s in the same interval while ask ran 20s -> reserve pays 20 / (20 + 60) = 25% of 2.0% = 0.5%.
-    const otherRun: StoredRunSpan = { workspace: "env-1", thread: "t1", run: "ord-1", provider: "claude", kind: "admitted", needNumber: null, beganAt: MONDAY + 40, endedAt: MONDAY + 100, beganMs: (MONDAY + 40) * 1000, endedMs: (MONDAY + 100) * 1000 };
+    // Un-admitted question span (refused or never asked hook -> needAdmittedAt: null) receives zero reserve payment!
+    const unAdmittedAsk: StoredRunSpan = { ...askRun, needAdmittedAt: null };
+    assert.deepEqual(needsIn([solo], "claude", MONDAY, whoseOf, budgetOf, [], [unAdmittedAsk]), [], "refused or unasked question span must pay 0 from reserve");
+
+    // Mixed interval: another ordinary run (or un-admitted question run!) ran 60s while admitted ask ran 20s -> reserve pays 20 / (20 + 60) = 25% of 2.0% = 0.5%.
+    const otherRun: StoredRunSpan = { workspace: "env-1", thread: "t1", run: "ord-1", provider: "claude", kind: "ordinary", needNumber: null, needAdmittedAt: null, beganAt: MONDAY + 40, endedAt: MONDAY + 100, beganMs: (MONDAY + 40) * 1000, endedMs: (MONDAY + 100) * 1000 };
     const paidMixed = needsIn([solo], "claude", MONDAY, whoseOf, budgetOf, [], [askRun, otherRun]);
     assert.equal(paidMixed.length, 1);
     close(paidMixed[0]!.percent, 0.5);
+    const unAdmittedDraftOther: StoredRunSpan = { ...otherRun, kind: "asked", needNumber: 9, needAdmittedAt: null };
+    const paidMixedWithOpenDraft = needsIn([solo], "claude", MONDAY, whoseOf, budgetOf, [], [askRun, unAdmittedDraftOther]);
+    assert.equal(paidMixedWithOpenDraft.length, 1);
+    close(paidMixedWithOpenDraft[0]!.percent, 0.5);
 
     // Round 3 r5092040667: when the real span ended 1 ms before the next interval boundary, reserve pays 0 in the new interval even if endedAt was recorded 2 s after the boundary.
     const nextInterval = MONDAY + INTERVAL;
-    const boundaryAskRun: StoredRunSpan = { workspace: "env-1", thread: "t1", run: "ask-boundary", provider: "claude", kind: "asked", needNumber: 8, beganAt: nextInterval - 10, endedAt: nextInterval + 2, beganMs: (nextInterval - 10) * 1000, endedMs: nextInterval * 1000 - 1 };
-    const nextOrdinaryRun: StoredRunSpan = { workspace: "env-1", thread: "t1", run: "ord-next", provider: "claude", kind: "admitted", needNumber: null, beganAt: nextInterval, endedAt: nextInterval + 5, beganMs: nextInterval * 1000 + 500, endedMs: nextInterval * 1000 + 4500 };
+    const boundaryAskRun: StoredRunSpan = { workspace: "env-1", thread: "t1", run: "ask-boundary", provider: "claude", kind: "asked", needNumber: 8, needAdmittedAt: nextInterval - 10, beganAt: nextInterval - 10, endedAt: nextInterval + 2, beganMs: (nextInterval - 10) * 1000, endedMs: nextInterval * 1000 - 1 };
+    const nextOrdinaryRun: StoredRunSpan = { workspace: "env-1", thread: "t1", run: "ord-next", provider: "claude", kind: "ordinary", needNumber: null, needAdmittedAt: null, beganAt: nextInterval, endedAt: nextInterval + 5, beganMs: nextInterval * 1000 + 500, endedMs: nextInterval * 1000 + 4500 };
     const nextCharge: Charge = { interval: nextInterval, workspace: "env-1", client: "c", session: "t1", model: "m", work: 20, percent: 2.0, requests: 2 };
     assert.deepEqual(needsIn([nextCharge], "claude", nextInterval, whoseOf, budgetOf, [], [boundaryAskRun, nextOrdinaryRun]), []);
 
     // Interval invariance: what is written for [MONDAY, nextInterval) depends ONLY on what was recorded before nextInterval,
-    // even when an end (or another run's begin) becomes known later.
+    // even when an end, another run's begin, or hook admission (`needAdmittedAt`) becomes known later.
     const openAsk: StoredRunSpan = { ...askRun, endedAt: null, endedMs: null };
     const openOrd: StoredRunSpan = { ...otherRun, endedAt: null, endedMs: null };
     const lateEndedAsk: StoredRunSpan = { ...askRun, endedAt: nextInterval + 15, endedMs: (MONDAY + 30) * 1000 };
     const lateEndedOrd: StoredRunSpan = { ...otherRun, endedAt: nextInterval + 20, endedMs: (MONDAY + 100) * 1000 };
-    const lateDiscoveredOrd: StoredRunSpan = { workspace: "env-1", thread: "t1", run: "ord-late", provider: "claude", kind: "admitted", needNumber: null, beganAt: nextInterval + 5, endedAt: nextInterval + 6, beganMs: (MONDAY + 50) * 1000, endedMs: (MONDAY + 90) * 1000 };
+    const lateDiscoveredOrd: StoredRunSpan = { workspace: "env-1", thread: "t1", run: "ord-late", provider: "claude", kind: "ordinary", needNumber: null, needAdmittedAt: null, beganAt: nextInterval + 5, endedAt: nextInterval + 6, beganMs: (MONDAY + 50) * 1000, endedMs: (MONDAY + 90) * 1000 };
     assert.deepEqual(
       runSpansAsOf([lateEndedAsk, lateEndedOrd, lateDiscoveredOrd], nextInterval),
       runSpansAsOf([openAsk, openOrd], nextInterval),
@@ -233,5 +241,21 @@ suite("need question parsing, pricing, offers, and reserve accounting", () => {
       needsIn([solo], "claude", MONDAY, whoseOf, budgetOf, [], [openAsk, openOrd]),
       "needsIn produces identical reserve payments before and after late end/begin writes",
     );
+    // Late hook admission recorded at or after nextInterval must not retroactively pay [MONDAY, nextInterval).
+    const lateAdmittedAsk: StoredRunSpan = { ...askRun, needAdmittedAt: nextInterval + 1 };
+    assert.deepEqual(
+      needsIn([solo], "claude", MONDAY, whoseOf, budgetOf, [], [lateAdmittedAsk]),
+      [],
+      "needAdmittedAt >= to must not back-pay the earlier interval",
+    );
+    // Refused span recorded inside [MONDAY, nextInterval) does not dilute otherMs; one refused after nextInterval keeps interval invariance.
+    const refusedInInterval: StoredRunSpan = { ...otherRun, refusedAt: MONDAY + 41 };
+    const paidWithRefused = needsIn([solo], "claude", MONDAY, whoseOf, budgetOf, [], [askRun, refusedInInterval]);
+    assert.equal(paidWithRefused.length, 1);
+    close(paidWithRefused[0]!.percent, 2.0);
+    const refusedAfterInterval: StoredRunSpan = { ...otherRun, refusedAt: nextInterval + 5 };
+    const paidWithLateRefused = needsIn([solo], "claude", MONDAY, whoseOf, budgetOf, [], [askRun, refusedAfterInterval]);
+    assert.equal(paidWithLateRefused.length, 1);
+    close(paidWithLateRefused[0]!.percent, 0.5);
   });
 });

@@ -18,6 +18,7 @@ import { Claims } from "./claims.ts";
 import { GoingOn, autoMoveHeldRunOf, continuationOf, idsAfter, idsOfOverride, isMoveMessageOf, type AutoMovePlan, type AutoTargetPick, type RoomCheck, type Waiting } from "./going-on.ts";
 import { Holds } from "./holds.ts";
 import { ASK_END_REASON, askNote, needIdsFromMessage, parseNeedAnswer, type ParsedNeed } from "./need.ts";
+import { classifyRunSpan, type RunSpanContext } from "./origin.ts";
 import { askedNumberOf, askedQuestion, displayWaitOf, gonePendingQuestion, goneQuestion, holdOf, hookEndsOwed, hookQuestionOf, isQuestionOwed, isQuestionSatisfied, owedQuestion, pendingPress, type ActiveHold } from "./question.ts";
 import type { Decided, Hold, Milliseconds, Model, Question, Run, RunRead, ThreadRead, ThreadSeen, Wait, Waits } from "./types.ts";
 import { overrideNote, pauseNote, reasonOf, refusalOf, toldOf } from "./words.ts";
@@ -58,7 +59,7 @@ const WHY: Record<Exclude<HoldStatus, "held">, string> = {
 export interface Parts {
   readonly store: TurnStore;
   /** What was written about threads and workspaces. It can be a little behind what a hook or a server showed. */
-  readonly known: Pick<Store, "thread" | "threadOf" | "workspaces"> & Partial<Pick<Store, "activeMove" | "movesOf" | "latestNeed" | "needs" | "removals" | "childCount" | "workTypes">>;
+  readonly known: Pick<Store, "thread" | "threadOf" | "workspaces"> & Partial<Pick<Store, "activeMove" | "movesOf" | "latestNeed" | "needsOf" | "needs" | "removals" | "childCount" | "workTypes">>;
   /** Keeps whose a conversation is, and the thread itself when only its hook has shown it. */
   readonly meet: (workspace: string, id: string, session: string, thread: Thread | null) => void;
   readonly xolotl: Pick<Xolotl, "hold">;
@@ -134,7 +135,7 @@ export function unseen(waits: readonly Wait[], questions: readonly Question[] = 
 }
 
 /** A decision about a turn whose run T3 Code has not shown yet. */
-type Unjoined = Omit<Decided, "run"> & { readonly waits: Waits | null; readonly session: string; readonly askedAt: Milliseconds; readonly provider: KnownProvider | null; readonly needNumber?: number | null };
+type Unjoined = Omit<Decided, "run"> & { readonly waits: Waits | null; readonly session: string; readonly askedAt: Milliseconds; readonly provider: KnownProvider | null };
 
 /** Works something out when it is first needed, and only once. */
 function once<Value>(work: () => Value): () => Value {
@@ -144,7 +145,7 @@ function once<Value>(work: () => Value): () => Value {
 
 const keyOf = (workspace: string, thread: string): string => `${workspace}\n${thread}`;
 /** What is decided of a run. */
-type Verdict = Pick<Decided, "decision"> & { readonly why?: string | null; readonly clearSince?: Milliseconds | null; readonly waits?: Waits | null; readonly needNumber?: number | null };
+type Verdict = Pick<Decided, "decision"> & { readonly why?: string | null; readonly clearSince?: Milliseconds | null; readonly waits?: Waits | null };
 
 /** Decides about each run once, keeps the conversations of blocked threads on hold, and goes on with held threads when nothing blocks them. */
 export class Turns {
@@ -187,6 +188,8 @@ export class Turns {
   readonly #continued = new Map<string, { readonly run: string; readonly kind: "open" | "override" | null; readonly at: Seconds }>();
   /** Threads whose active run is currently being checked against T3 Code for `continued`. */
   readonly #checkingContinued = new Set<string>();
+  /** Shell-sighted runs currently being read from T3 Code so `classifyRunSpan` can see their message ID. */
+  readonly #inspectingSpans = new Set<string>();
   /** What was said to be wrong, so that it is said once. */
   readonly #said = new Set<string>();
   readonly #behind: (text: string) => void;
@@ -312,6 +315,7 @@ export class Turns {
     store.transaction(() => recordRunsFromRead(store, workspace, found, now(), null, {
       skipBeginRunId: run?.id ?? null,
       providerOf: (instance) => this.#providerOfInstance(workspace, instance),
+      presses: this.#needPressesOf(workspace, thread.id),
     }));
     // Record that an automatic move's run was seen off the hook's path so a slow or failed write never delays admission.
     const movedFrom = run === null ? null : autoMoveHeldRunOf(run.message);
@@ -391,12 +395,14 @@ export class Turns {
       };
       const askText = noteOfAsk();
       if (run !== null) {
+        const at = now();
         store.transaction(() => {
           store.saveQuestion(askedQuestion(press, run, { agent, session, model, boundFrom: Date.now() }));
-          store.recordRunBegan(workspace, thread.id, run.id, now(), {
+          const classified = classifyRunSpan(run, this.#spanContext(workspace, thread.id));
+          store.recordRunBegan(workspace, thread.id, run.id, at, {
             provider: providerOf(agent),
-            kind: "asked",
-            needNumber: press.number,
+            ...classified,
+            needAdmittedAt: at,
             beganMs: run.began,
           });
         });
@@ -406,14 +412,14 @@ export class Turns {
       }
       if (this.#holds.hasSession(session)) {
         const isClear = (await this.#holds.end(session)) && Date.now() < until;
-        const out = settle({ decision: "asked", clearSince: isClear ? Date.now() : null, waits, needNumber: press.number }, askText);
+        const out = settle({ decision: "asked", clearSince: isClear ? Date.now() : null, waits }, askText);
         if (run !== null && store.question(workspace, thread.id)?.state === "asked" && store.question(workspace, thread.id)?.run === run.id) {
           store.saveQuestion(askedQuestion(press, run, { agent, session, model, boundFrom: Date.now() }));
         }
         this.#syncAskBound();
         return out;
       }
-      keep({ decision: "asked", clearSince: Date.now(), waits, needNumber: press.number });
+      keep({ decision: "asked", clearSince: Date.now(), waits });
       this.#syncAskBound();
       return answer("asked", decision, askText);
     };
@@ -565,15 +571,15 @@ export class Turns {
   }
 
   /** Keeps what was decided. `asked` says whose question it was and when, for one whose run is not there yet. */
-  #keep(workspace: string, thread: string, run: Pick<Run, "id" | "began"> | null, asked: Pick<Unjoined, "session" | "askedAt" | "provider">, { decision, why = null, clearSince = null, waits = null, needNumber = null }: Verdict): void {
+  #keep(workspace: string, thread: string, run: (Pick<Run, "id" | "began"> & Partial<Pick<RunRead, "message">>) | null, asked: Pick<Unjoined, "session" | "askedAt" | "provider">, { decision, why = null, clearSince = null, waits = null }: Verdict): void {
     const decided = { workspace, thread, decision, at: this.#parts.now(), why, clearSince };
-    if (run === null) this.#unjoined.set(keyOf(workspace, thread), { ...decided, ...asked, waits, needNumber });
-    else this.#settle({ ...decided, run: run.id }, run.began, waits, asked.provider, needNumber);
+    if (run === null) this.#unjoined.set(keyOf(workspace, thread), { ...decided, ...asked, waits });
+    else this.#settle({ ...decided, run: run.id }, run.began, waits, asked.provider, run.message ?? null);
     if (decision === "admitted" && why !== null) this.#parts.log.bad("Turns", `A turn of the thread ${this.#seen.get(keyOf(workspace, thread))?.title ?? thread} went ahead: ${why}`);
   }
 
   /** Decides about a run. One that is refused, paused or asked makes its thread wait after it, whatever that waited for before. */
-  #settle(decided: Decided, began: Milliseconds, waits: Waits | null, knownProvider?: KnownProvider | null, needNumber?: number | null): void {
+  #settle(decided: Decided, began: Milliseconds, waits: Waits | null, knownProvider?: KnownProvider | null, message: string | null = null): void {
     const { workspace, thread, run } = decided;
     this.#parts.store.decide(
       decided,
@@ -583,8 +589,13 @@ export class Turns {
       const seen = this.#seen.get(keyOf(workspace, thread));
       const agent = seen === undefined ? null : this.#agentOf(seen);
       const provider = knownProvider ?? (agent !== null ? providerOf(agent) : (seen === undefined ? null : this.#providerOfInstance(workspace, seen.model.instance)));
-      const askNumber = decided.decision === "asked" ? (needNumber ?? (this.#parts.store.question(workspace, thread)?.run === run ? this.#parts.store.question(workspace, thread)!.number : null)) : null;
-      this.#parts.store.recordRunBegan(workspace, thread, run, decided.at, { provider, kind: decided.decision, needNumber: askNumber, beganMs: began });
+      const needAdmittedAt = decided.decision === "asked" ? decided.at : null;
+      if (message !== null) {
+        const classified = classifyRunSpan({ id: run, message }, this.#spanContext(workspace, thread));
+        this.#parts.store.recordRunBegan(workspace, thread, run, decided.at, { provider, ...classified, needAdmittedAt, beganMs: began });
+      } else {
+        this.#recordShellRunSpan(workspace, thread, { id: run, began }, decided.at, provider, needAdmittedAt);
+      }
     }
     if (waits !== null && decided.decision !== "asked") this.#retirePendingQuestion(workspace, thread, run);
   }
@@ -601,13 +612,13 @@ export class Turns {
   }
 
   /** Gives such a decision to its run: the one that was in progress when the hook asked, or that began soon after. */
-  #join(workspace: string, thread: string, run: Pick<Run, "id" | "began" | "endedAt">, session: string | null = null): Decided | null {
+  #join(workspace: string, thread: string, run: Pick<Run, "id" | "began" | "endedAt"> & Partial<Pick<RunRead, "message">>, session: string | null = null): Decided | null {
     const found = this.#joining(workspace, thread, session);
     if (found === null || (run.endedAt ?? Infinity) < found.askedAt || this.#beganOf(workspace, thread, run) > found.askedAt + JOINS_WITHIN) return null;
     this.#unjoined.delete(keyOf(workspace, thread));
-    const { session: _, askedAt: __, provider, waits, needNumber = null, ...rest } = found;
+    const { session: _, askedAt: __, provider, waits, ...rest } = found;
     const decided = { ...rest, run: run.id };
-    this.#settle(decided, run.began, waits, provider, needNumber);
+    this.#settle(decided, run.began, waits, provider, run.message ?? null);
     return decided;
   }
 
@@ -659,6 +670,100 @@ export class Turns {
     const seenIds = new Set<string>();
     for (const one of this.#seen.values()) if (one.workspace === workspace && one.parent === thread) seenIds.add(one.id);
     return Math.max(knownCount, seenIds.size);
+  }
+
+  #needPressesOf(workspace: string, thread: string): readonly StoredNeed[] {
+    if (this.#parts.known.needsOf !== undefined) return this.#parts.known.needsOf(workspace, thread);
+    if (this.#parts.known.needs !== undefined) return this.#parts.known.needs().filter((one) => one.workspace === workspace && one.thread === thread);
+    const latest = this.#parts.known.latestNeed?.(workspace, thread) ?? null;
+    return latest === null ? [] : [latest];
+  }
+
+  #spanContext(workspace: string, thread: string): RunSpanContext {
+    return {
+      question: this.#parts.store.question(workspace, thread),
+      presses: this.#needPressesOf(workspace, thread),
+      starts: this.#parts.store.startsOfThread(workspace, thread),
+    };
+  }
+
+  /**
+   * Records a run span from a shell-only sighting (`ThreadSeen`, which lacks `run.message`) through `classifyRunSpan`
+   * only when the message ID cannot change its classification (already linked to `question.run` or a `start.runId`, or
+   * no pending press and no unbegun start exist on the thread). Otherwise reads the thread from T3 Code so
+   * `classifyRunSpan` classifies the run directly from its message ID.
+   */
+  #recordShellRunSpan(
+    workspace: string,
+    thread: string,
+    run: Pick<Run, "id" | "began">,
+    at: Seconds,
+    provider: KnownProvider | null,
+    needAdmittedAt: Seconds | null,
+  ): void {
+    const ctx = this.#spanContext(workspace, thread);
+    if (ctx.question?.run === run.id) {
+      const classified = classifyRunSpan({ id: run.id, message: ctx.question.message }, ctx);
+      this.#parts.store.recordRunBegan(workspace, thread, run.id, at, { provider, ...classified, needAdmittedAt, beganMs: run.began });
+      return;
+    }
+    const matchedStart = ctx.starts?.find((one) => one.runId === run.id);
+    if (matchedStart !== undefined) {
+      const classified = classifyRunSpan({ id: run.id, message: matchedStart.messageId ?? "" }, ctx);
+      this.#parts.store.recordRunBegan(workspace, thread, run.id, at, { provider, ...classified, needAdmittedAt, beganMs: run.began });
+      return;
+    }
+    const seen = this.#seen.get(keyOf(workspace, thread));
+    const presses = this.#needPressesOf(workspace, thread);
+    const latestPress = this.#parts.known.latestNeed?.(workspace, thread) ?? presses.at(-1) ?? null;
+    const hasPendingPress = pendingPress(latestPress, this.#parts.store.question(workspace, thread), this.#parts.known.removals?.() ?? []) !== null;
+    const hasUnbegunStart =
+      this.#parts.hasUnbegunStart?.(workspace, thread, seen?.parent ?? null) === true ||
+      (ctx.starts ?? []).some((one) => one.runId === null && one.messageId !== null && one.messageId !== "");
+    if (!hasPendingPress && !hasUnbegunStart) {
+      const classified = classifyRunSpan({ id: run.id, message: "" }, ctx);
+      this.#parts.store.recordRunBegan(workspace, thread, run.id, at, { provider, ...classified, needAdmittedAt, beganMs: run.began });
+      return;
+    }
+    this.#inspectRunSpan(workspace, thread, run.id, at, needAdmittedAt);
+  }
+
+  #inspectRunSpan(workspace: string, thread: string, runId: string, at: Seconds, needAdmittedAt: Seconds | null): void {
+    const key = `${workspace}\n${thread}\n${runId}`;
+    if (this.#inspectingSpans.has(key)) return;
+    this.#inspectingSpans.add(key);
+    this.#run(
+      (async () => {
+        try {
+          const found = await this.#parts.server(workspace)?.read(thread, this.#patience());
+          if (found == null) return;
+          const own = found.run(runId);
+          this.#parts.store.transaction(() => {
+            const presses = this.#needPressesOf(workspace, thread);
+            recordRunsFromRead(this.#parts.store, workspace, found, at, null, {
+              providerOf: (instance) => this.#providerOfInstance(workspace, instance),
+              presses,
+            });
+            if (own !== null && own.hasBegun && own.isOver) {
+              const decided = this.#parts.store.decided(workspace, own.id);
+              if (decided?.decision !== "refused" && decided?.decision !== "paused" && (decided !== null || own.limit === null)) {
+                const classified = classifyRunSpan(own, this.#spanContext(workspace, thread));
+                this.#parts.store.recordRunBegan(workspace, thread, own.id, at, {
+                  provider: this.#providerOfInstance(workspace, own.instance),
+                  ...classified,
+                  needAdmittedAt,
+                  beganMs: own.began,
+                });
+                this.#parts.store.recordRunEnded(workspace, thread, own.id, at, own.endedAt ?? at * 1000);
+              }
+            }
+          });
+        } finally {
+          this.#inspectingSpans.delete(key);
+        }
+      })(),
+      "A run span is not classified",
+    );
   }
 
   #providerOfInstance(workspace: string, instance: string): KnownProvider | null {
@@ -823,16 +928,15 @@ export class Turns {
           const own = found?.run(runId) ?? null;
           if (own === null) return;
           const at = this.#parts.now();
-          const currentQuestion = this.#parts.store.question(workspace, id);
           this.#parts.store.transaction(() => {
+            const spanContext = this.#spanContext(workspace, id);
             for (const one of found!.runs) {
               if (!one.hasBegun) continue;
               const decided = this.#parts.store.decided(workspace, one.id);
               if (decided?.decision === "refused" || decided?.decision === "paused" || (decided === null && one.limit !== null)) continue;
               const provider = this.#providerOfInstance(workspace, one.instance);
-              const kind = one.id === runId || decided?.decision === "asked" ? "asked" : "admitted";
-              const askNumber = one.id === runId ? number : (kind === "asked" && currentQuestion?.run === one.id ? currentQuestion.number : null);
-              this.#parts.store.recordRunBegan(workspace, id, one.id, at, { provider, kind, needNumber: askNumber, beganMs: one.began });
+              const classified = classifyRunSpan(one, spanContext);
+              this.#parts.store.recordRunBegan(workspace, id, one.id, at, { provider, ...classified, needAdmittedAt: null, beganMs: one.began });
               if (one.isOver) this.#parts.store.recordRunEnded(workspace, id, one.id, at, one.endedAt ?? at * 1000);
             }
           });
@@ -1001,7 +1105,7 @@ export class Turns {
     this.#claims.make({ workspace, thread: id, run: active, after: null }, decision);
     this.#parts.store.decide({ workspace, thread: id, run: active, decision: "admitted", at, why: isWhole ? BEGAN_UNSEEN : null, clearSince: isWhole ? null : Date.now() });
     if (run !== null && run.hasBegun) {
-      this.#parts.store.recordRunBegan(workspace, id, active, at, { provider: providerOf(agent), kind: "admitted", beganMs: run.began });
+      this.#recordShellRunSpan(workspace, id, run, at, providerOf(agent), null);
     }
     this.#retirePendingQuestion(workspace, id);
   }
@@ -1022,12 +1126,7 @@ export class Turns {
     const isAsked = decided?.decision === "asked" || question?.run === run.id;
     if (run.hasBegun && (isAsked || decided?.decision === "admitted" || (decided === null && run.limit === null))) {
       const provider = agent !== null ? providerOf(agent) : this.#providerOfInstance(workspace, model.instance);
-      this.#parts.store.recordRunBegan(workspace, id, run.id, at, {
-        provider,
-        kind: isAsked ? "asked" : "admitted",
-        needNumber: isAsked && question?.run === run.id ? question.number : null,
-        beganMs: run.began,
-      });
+      this.#recordShellRunSpan(workspace, id, run, at, provider, null);
     }
     this.#parts.store.recordRunEnded(workspace, id, run.id, at, run.endedAt ?? at * 1000);
   }
@@ -1037,14 +1136,14 @@ export class Turns {
    * it counts as refused. To go on after a limit of the provider's own costs one request, which that refuses again. Not to
    * go on after a refusal of Broam's leaves the thread standing.
    */
-  #judge(workspace: string, thread: string, agent: CodingAgent | null, run: Run, blockers: () => Decision): void {
+  #judge(workspace: string, thread: string, agent: CodingAgent | null, run: Run & Partial<Pick<RunRead, "message">>, blockers: () => Decision): void {
     const decided = this.#parts.store.decided(workspace, run.id);
     // An estimate turn keeps `decision: "asked"` whether it ended in a refusal or plainly.
     if (decided?.decision === "asked") return;
     if (decided?.decision === "refused") {
       // Antigravity says what it was told, and any other limit is its provider's.
       if ((run.hasBegun || !run.isStopped) && (run.limit === null || (decided.why !== null && !run.limit.message.includes(decided.why)))) {
-        this.#settle({ ...decided, decision: "admitted", why: "it went on although it was refused" }, run.began, null, agent === null ? null : providerOf(agent));
+        this.#settle({ ...decided, decision: "admitted", why: "it went on although it was refused" }, run.began, null, agent === null ? null : providerOf(agent), run.message ?? null);
       }
     } else if (run.limit !== null) {
       const hold = this.#refusingHold(workspace, thread, agent, run);
@@ -1054,6 +1153,8 @@ export class Turns {
         { workspace, thread, run: run.id, decision: "refused", at: this.#parts.now(), why: null, clearSince: null },
         run.began,
         { pool: reasons[0]?.pool ?? hold.pool, reasons, reopens, model: this.#seen.get(keyOf(workspace, thread))?.model.model ?? null, since: this.#waitsSince(workspace, thread) },
+        undefined,
+        run.message ?? null,
       );
     }
   }

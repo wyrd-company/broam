@@ -1359,7 +1359,7 @@ suite("asking a held thread what it needs (need.ask)", () => {
     const soloPress = store.addNeed({ changeId: "p-solo", workspace: "env-1", thread: "t-solo", heldRun: "h1", messageId: "m-solo", provider: "claude", instance: "claudeAgent", model: "claude-opus-5-6", at: MONDAY + 10, by })!;
     store.markNeedRun(soloPress.number, "ask-solo", MONDAY + 10);
     store.recordNeedAnswer(soloPress.number, "ask-solo", MONDAY + 10, MONDAY + 30, { kind: "none" });
-    turnStore.recordRunBegan("env-1", "t-solo", "ask-solo", MONDAY + 10, { provider: "claude", kind: "asked", needNumber: soloPress.number, beganMs: (MONDAY + 10) * 1000 });
+    turnStore.recordRunBegan("env-1", "t-solo", "ask-solo", MONDAY + 10, { provider: "claude", kind: "asked", needNumber: soloPress.number, needAdmittedAt: MONDAY + 10, beganMs: (MONDAY + 10) * 1000 });
     turnStore.recordRunEnded("env-1", "t-solo", "ask-solo", MONDAY + 30, (MONDAY + 30) * 1000);
     store.recordInterval({
       start: MONDAY,
@@ -1371,9 +1371,9 @@ suite("asking a held thread what it needs (need.ask)", () => {
     const mixedPress = store.addNeed({ changeId: "p-mixed", workspace: "env-1", thread: "t-mixed", heldRun: "h2", messageId: "m-mixed", provider: "claude", instance: "claudeAgent", model: "claude-opus-5-6", at: t2 + 10, by })!;
     store.markNeedRun(mixedPress.number, "ask-mixed", t2 + 10);
     store.recordNeedAnswer(mixedPress.number, "ask-mixed", t2 + 10, t2 + 30, { kind: "none" });
-    turnStore.recordRunBegan("env-1", "t-mixed", "ask-mixed", t2 + 10, { provider: "claude", kind: "asked", needNumber: mixedPress.number, beganMs: (t2 + 10) * 1000 });
+    turnStore.recordRunBegan("env-1", "t-mixed", "ask-mixed", t2 + 10, { provider: "claude", kind: "asked", needNumber: mixedPress.number, needAdmittedAt: t2 + 10, beganMs: (t2 + 10) * 1000 });
     turnStore.recordRunEnded("env-1", "t-mixed", "ask-mixed", t2 + 30, (t2 + 30) * 1000);
-    turnStore.recordRunBegan("env-1", "t-mixed", "ord-mixed", t2 + 40, { provider: "claude", kind: "admitted", beganMs: (t2 + 40) * 1000 });
+    turnStore.recordRunBegan("env-1", "t-mixed", "ord-mixed", t2 + 40, { provider: "claude", kind: "ordinary", beganMs: (t2 + 40) * 1000 });
     turnStore.recordRunEnded("env-1", "t-mixed", "ord-mixed", t2 + 100, (t2 + 100) * 1000);
     store.recordInterval({
       start: t2,
@@ -1388,9 +1388,9 @@ suite("asking a held thread what it needs (need.ask)", () => {
     const bPress = store.addNeed({ changeId: "p-boundary", workspace: "env-1", thread: "t-boundary", heldRun: "h3", messageId: "m-boundary", provider: "claude", instance: "claudeAgent", model: "claude-opus-5-6", at: t3 - 10, by })!;
     store.markNeedRun(bPress.number, "ask-boundary", t3 - 10);
     store.recordNeedAnswer(bPress.number, "ask-boundary", t3 - 10, t3 + 2, { kind: "none" });
-    turnStore.recordRunBegan("env-1", "t-boundary", "ask-boundary", t3 - 10, { provider: "claude", kind: "asked", needNumber: bPress.number, beganMs: (t3 - 10) * 1000 });
+    turnStore.recordRunBegan("env-1", "t-boundary", "ask-boundary", t3 - 10, { provider: "claude", kind: "asked", needNumber: bPress.number, needAdmittedAt: t3 - 10, beganMs: (t3 - 10) * 1000 });
     turnStore.recordRunEnded("env-1", "t-boundary", "ask-boundary", t3 + 2, t3 * 1000 - 1);
-    turnStore.recordRunBegan("env-1", "t-boundary", "ord-t3", t3, { provider: "claude", kind: "admitted", beganMs: t3 * 1000 + 100 });
+    turnStore.recordRunBegan("env-1", "t-boundary", "ord-t3", t3, { provider: "claude", kind: "ordinary", beganMs: t3 * 1000 + 100 });
     turnStore.recordRunEnded("env-1", "t-boundary", "ord-t3", t3 + 5, t3 * 1000 + 4100);
     store.recordInterval({
       start: t3,
@@ -1421,8 +1421,8 @@ suite("asking a held thread what it needs (need.ask)", () => {
     now = t4 + INTERVAL;
     const invPress = store.addNeed({ changeId: "p-inv", workspace: "env-1", thread: "t-inv", heldRun: "h4", messageId: "m-inv", provider: "claude", instance: "claudeAgent", model: "claude-opus-5-6", at: t4 + 10, by })!;
     // Intentionally hold store.markNeedRun and store.recordNeedAnswer until AFTER the first count!
-    turnStore.recordRunBegan("env-1", "t-inv", "ask-inv", t4 + 10, { provider: "claude", kind: "asked", needNumber: invPress.number, beganMs: (t4 + 10) * 1000 });
-    turnStore.recordRunBegan("env-1", "t-inv", "ord-inv", t4 + 60, { provider: "claude", kind: "admitted", beganMs: (t4 + 60) * 1000 });
+    turnStore.recordRunBegan("env-1", "t-inv", "ask-inv", t4 + 10, { provider: "claude", kind: "asked", needNumber: invPress.number, needAdmittedAt: t4 + 10, beganMs: (t4 + 10) * 1000 });
+    turnStore.recordRunBegan("env-1", "t-inv", "ord-inv", t4 + 60, { provider: "claude", kind: "ordinary", beganMs: (t4 + 60) * 1000 });
     store.recordInterval({
       start: t4,
       usage: [{ account: "acc-1", client: "c1", session: "s-inv", provider: "claude", model: "claude-opus-5-6", requests: 4, tokens: 4000, price: 200, unpricedTokens: 0 }],
@@ -1441,7 +1441,7 @@ suite("asking a held thread what it needs (need.ask)", () => {
     store.recordNeedAnswer(invPress.number, "ask-inv", t4 + 10, t4 + INTERVAL + 12, { kind: "none" });
     turnStore.recordRunEnded("env-1", "t-inv", "ask-inv", t4 + INTERVAL + 12, (t4 + 30) * 1000);
     turnStore.recordRunEnded("env-1", "t-inv", "ord-inv", t4 + INTERVAL + 15, (t4 + 120) * 1000);
-    turnStore.recordRunBegan("env-1", "t-inv", "ord-inv-late", t4 + INTERVAL + 20, { provider: "claude", kind: "admitted", beganMs: (t4 + 150) * 1000 });
+    turnStore.recordRunBegan("env-1", "t-inv", "ord-inv-late", t4 + INTERVAL + 20, { provider: "claude", kind: "ordinary", beganMs: (t4 + 150) * 1000 });
     store.uncountFrom(limit, t4);
     store.setReached(limit, t4);
     pools.pass();

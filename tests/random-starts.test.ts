@@ -74,7 +74,7 @@ suite("random live play of starts with people's turns, held threads, overrides, 
 });
 
 suite("combined random live play of starts, questions, moves, grants, queues, restarts, and lost answers", { concurrency: 4 }, () => {
-  const hit = { starts: 0, delegated: 0, questions: 0, carriedOn: 0, moves: 0, grants: 0, t3cStartOnOwed: 0, secondStartBeforeCarryOn: 0, cancelledPrepRestart: 0, lateHistoryRecount: 0 };
+  const hit = { starts: 0, delegated: 0, questions: 0, carriedOn: 0, moves: 0, grants: 0, t3cStartOnOwed: 0, secondStartBeforeCarryOn: 0, cancelledPrepRestart: 0, lateHistoryRecount: 0, looksBeforeHook: 0, looksAfterHook: 0 };
   for (let seed = FIRST; seed < FIRST + SEQUENCES; seed++) {
     test(`combined starts + need.ask + moves + grants + queues oracle (sequence ${seed})`, Holding.with((broam, desk) => playCombined(seed, randomOf(seed * 131 + 19), broam, desk, hit), prepareCombined));
   }
@@ -90,6 +90,8 @@ suite("combined random live play of starts, questions, moves, grants, queues, re
       assert.ok(hit.secondStartBeforeCarryOn > 0, `expected second start between question and carry-on in combined play (got ${JSON.stringify(hit)})`);
       assert.ok(hit.cancelledPrepRestart > 0, `expected cancelled preparation across restart in combined play (got ${JSON.stringify(hit)})`);
       assert.ok(hit.lateHistoryRecount > 0, `expected late-history interval recount check in combined play (got ${JSON.stringify(hit)})`);
+      assert.ok(hit.looksBeforeHook > 0, `expected thread inspections before hooks in combined play (got ${JSON.stringify(hit)})`);
+      assert.ok(hit.looksAfterHook > 0, `expected thread inspections after hooks in combined play (got ${JSON.stringify(hit)})`);
     }
   });
 });
@@ -1218,7 +1220,7 @@ async function playCombined(
   random: Random,
   broam: Holding,
   desk: Desk,
-  hit: { starts: number; delegated: number; questions: number; carriedOn: number; moves: number; grants: number; t3cStartOnOwed: number; secondStartBeforeCarryOn: number; cancelledPrepRestart: number; lateHistoryRecount: number },
+  hit: { starts: number; delegated: number; questions: number; carriedOn: number; moves: number; grants: number; t3cStartOnOwed: number; secondStartBeforeCarryOn: number; cancelledPrepRestart: number; lateHistoryRecount: number; looksBeforeHook: number; looksAfterHook: number },
 ): Promise<void> {
   const { serving } = broam;
   const { box } = serving;
@@ -1352,6 +1354,45 @@ async function playCombined(
     invalidatePresses();
     removedChangeId = null;
     await until(() => box.isFollowed);
+  };
+
+  // Park undispatched starts on p-claude (open Codex) and p-codex (open Antigravity) so shell updates trigger Starts.#inspectThread,
+  // and randomly race each begin hook so a look runs either BEFORE or AFTER the hook (PR #52 Round 7 r5093613330).
+  const parkedLookThreads = new Set<string>();
+  for (const [tid, model] of [["p-claude", MODEL_OF.codex], ["p-codex", MODEL_OF.antigravity]] as const) {
+    const parkReq = `comb-park-look-${tid}-${++seq}`;
+    const parkAns = await askStart(serving, { "request-id": parkReq, owner: "storefront", "work-type": "building", thread: tid, models: [model] });
+    if (parkAns.status === "admitted" && parkAns.dispatch === "caller") {
+      parkedLookThreads.add(tid);
+      starts.set(parkReq, { requestId: parkReq, id: parkAns.start, owner: "storefront", delegated: false, reusedThread: tid, models: [model], admitted: parkAns, withdrawn: false, launched: false, threadId: tid });
+    }
+  }
+  const readSeen = new Map<string, number>();
+  const origOnRead = box.onRead;
+  box.onRead = (tid) => {
+    readSeen.set(tid, (readSeen.get(tid) ?? 0) + 1);
+    return origOnRead(tid);
+  };
+  const lookOrderByRun = new Map<string, "before" | "after">();
+  desk.onBeforeHook = async (moment, threadId, runId) => {
+    if (moment !== "begin" || !parkedLookThreads.has(threadId)) return;
+    const lookFirst = random() < 0.5;
+    lookOrderByRun.set(runId, lookFirst ? "before" : "after");
+    if (lookFirst) {
+      // Wait for Starts.#inspectThread's read (triggered by Desk.#start's thread.updated) to complete and commit before the hook asks.
+      const target = (readSeen.get(threadId) ?? 0) + 1;
+      const cur = box.threads.get(threadId);
+      if (cur !== undefined) box.setThread(cur);
+      await until(() => (readSeen.get(threadId) ?? 0) >= target, 120).catch(() => undefined);
+      await sleep(15);
+      hit.looksBeforeHook++;
+    }
+  };
+  desk.onAfterHook = async (moment, threadId, runId) => {
+    if (moment !== "begin" || lookOrderByRun.get(runId) !== "after") return;
+    const cur = box.threads.get(threadId);
+    if (cur !== undefined) box.setThread(cur);
+    hit.looksAfterHook++;
   };
 
   // Start with Claude closed on Storefront and hold p-claude immediately so questions, moves, grants, and starts meet right away.
@@ -1830,6 +1871,9 @@ async function playCombined(
   }
 
   // Calm everything, flush delayed shell updates, restore workspace, open every provider on both budgets, and verify every PR #51 and PR #52 invariant!
+  desk.onBeforeHook = undefined;
+  desk.onAfterHook = undefined;
+  box.onRead = origOnRead;
   calm();
   await sleep(400);
   await restoreWorkspace();
@@ -1990,11 +2034,25 @@ async function playCombined(
         wrong.push(`cancelled prep run ${prep.runId} across restart created a run_span`);
       }
     }
+    const spanByRun = new Map(ts.runSpans().map((one) => [one.run, one]));
     for (const id of openedThreads) {
       const spans = new Set(ts.runSpansOfThread(box.id, id).map(({ run }) => run));
       for (const r of desk.runs(id)) {
         if (r.startedAt === null && spans.has(r.id)) {
           wrong.push(`never-begun run ${r.id} (status=${r.status}) on ${id} created a run_span`);
+        }
+        // PR #52 Round 7 r5093613330 invariant: every hook-admitted question run must have kind="asked", non-null needNumber,
+        // and non-null needAdmittedAt regardless of whether a look came before or after its hook; non-admitted ones must have needAdmittedAt=null.
+        if (r.message.startsWith("broam:need:") && r.startedAt !== null && !rejoinedOnce) {
+          const dec = ts.decided(box.id, r.id);
+          const sp = spanByRun.get(r.id);
+          if (dec?.decision === "asked") {
+            if (sp === undefined || sp.kind !== "asked" || sp.needNumber == null || sp.needAdmittedAt == null) {
+              wrong.push(`${id}: hook-admitted question run ${r.id} has wrong run_span ${JSON.stringify(sp)} (order=${lookOrderByRun.get(r.id) ?? "none"})`);
+            }
+          } else if (sp !== undefined && sp.needAdmittedAt != null) {
+            wrong.push(`${id}: non-admitted question run ${r.id} illegally received needAdmittedAt=${sp.needAdmittedAt}`);
+          }
         }
       }
     }
@@ -2025,9 +2083,9 @@ async function playCombined(
       cStore.setState("intervals-to", nowEnd);
       cStore.addChange({ id: "c-lim", action: "shares.save", at: MONDAY, by, setsLimit: true, answer: {}, replaced: null });
       const press = cStore.addNeed({ changeId: `p-${seed}`, workspace: "env-r6", thread: "t1", heldRun: "h0", messageId: "m0", provider: "claude", instance: "claudeAgent", model: "claude-opus-5-6", at: MONDAY + askOffset, by })!;
-      // Record ONLY run_span at admission (with needNumber) before counting; hold markNeedRun & recordNeedAnswer!
-      cTurns.recordRunBegan("env-r6", "t1", "ask-1", MONDAY + askOffset, { provider: "claude", kind: "asked", needNumber: press.number, beganMs: (MONDAY + askOffset) * 1000 });
-      cTurns.recordRunBegan("env-r6", "t1", "ord-1", MONDAY + ordOffset, { provider: "claude", kind: "admitted", beganMs: (MONDAY + ordOffset) * 1000 });
+      // Record ONLY run_span at admission (with needNumber and needAdmittedAt) before counting; hold markNeedRun & recordNeedAnswer!
+      cTurns.recordRunBegan("env-r6", "t1", "ask-1", MONDAY + askOffset, { provider: "claude", kind: "asked", needNumber: press.number, needAdmittedAt: MONDAY + askOffset, beganMs: (MONDAY + askOffset) * 1000 });
+      cTurns.recordRunBegan("env-r6", "t1", "ord-1", MONDAY + ordOffset, { provider: "claude", kind: "ordinary", beganMs: (MONDAY + ordOffset) * 1000 });
       cStore.recordInterval({ start: MONDAY, usage: [{ account: "acc-1", client: "c1", session: "s1", provider: "claude", model: "claude-opus-5-6", requests: 4, tokens: 4000, price: 200, unpricedTokens: 0 }] });
       const cBudgets = new Budgets(cStore);
       const cLabels = new Labels(cStore, () => cBudgets.now().covers, () => nowEnd);

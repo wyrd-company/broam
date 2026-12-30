@@ -294,29 +294,47 @@ function overlapMs(began: number, ended: number, from: number, to: number): numb
   return began === ended && began >= from && began < to ? 1 : 0;
 }
 
+/** Whether a run span is a hook-admitted estimate question eligible for reserve payment. */
+export const isAdmittedAskSpan = (
+  span: Pick<StoredRunSpan, "kind" | "needNumber" | "needAdmittedAt">,
+): span is StoredRunSpan & { readonly kind: "asked"; readonly needNumber: number; readonly needAdmittedAt: Seconds } =>
+  span.kind === "asked" && span.needNumber != null && span.needAdmittedAt != null;
+
 /**
  * Projects `TurnStore.run_span` rows as they stood when interval `[to - INTERVAL, to)` ended:
  * - Spans whose begin was recorded at or after `to` (`beganAt >= to`) were not yet known and are excluded.
  * - Spans whose end was not yet recorded before `to` (`endedAt === null || endedAt >= to`) stay open through `to`.
- * Because begin fields (`beganAt`, `beganMs`, `provider`, `kind`) and end fields (`endedAt`, `endedMs`) are each
- * write-once in `TurnStore`, this projection gives the same spans for an interval whenever it is counted.
+ * - Question hook admission (`needAdmittedAt`) counts only once recorded before `to` (`needAdmittedAt < to`).
+ * Because begin fields (`beganAt`, `beganMs`, `provider`, `kind`, `needNumber`), hook admission (`needAdmittedAt`),
+ * and end fields (`endedAt`, `endedMs`) are each write-once in `TurnStore`, this projection gives the same spans for
+ * an interval whenever it is counted.
  */
 export function runSpansAsOf(runs: readonly StoredRunSpan[], to: Seconds): StoredRunSpan[] {
   const out: StoredRunSpan[] = [];
   for (const one of runs) {
     if (one.beganAt >= to) continue;
-    if (one.endedAt === null || one.endedAt >= to) out.push({ ...one, endedAt: null, endedMs: null });
-    else out.push(one);
+    if (one.refusedAt != null && one.refusedAt < to) continue;
+    const ended = one.endedAt !== null && one.endedAt < to;
+    const needAdmittedAt = one.needAdmittedAt != null && one.needAdmittedAt < to ? one.needAdmittedAt : null;
+    out.push({
+      ...one,
+      needAdmittedAt,
+      refusedAt: null,
+      endedAt: ended ? one.endedAt : null,
+      endedMs: ended ? one.endedMs : null,
+    });
   }
   return out;
 }
 
 /**
- * Pays what a question's run used in one five-minute interval from the reserve: all of the thread's charge when the
- * question's run was its only admitted run in that interval, or the time-proportional share of the interval when other
- * runs of the thread were admitted in the same interval. Driven solely by `TurnStore.run_span` rows recorded before
- * `interval + INTERVAL` (each `asked` span carries its question order number from admission), reading nothing of the
- * worker's later history so identical spans always produce the same payment whenever counted.
+ * Pays what a hook-admitted question's run used in one five-minute interval from the reserve: all of the thread's
+ * charge when the admitted question's run was its only admitted run in that interval, or the time-proportional share
+ * of the interval when other runs of the thread ran in the same interval. Driven solely by `TurnStore.run_span` rows
+ * recorded before `interval + INTERVAL` (each `asked` span carries its question order number from its message ID and
+ * `needAdmittedAt` written once by the begin hook; refused or unasked question runs keep `needAdmittedAt: null` and
+ * draw nothing from the reserve), reading nothing of the worker's later history so identical spans always produce the
+ * same payment whenever counted.
  */
 export function needsIn(
   charges: readonly Charge[],
@@ -333,7 +351,7 @@ export function needsIn(
   const toMs = to * 1000;
   const visible = runSpansAsOf(runs, to);
   const activeAsks = visible.filter((one) => {
-    if (one.kind !== "asked" || one.needNumber == null) return false;
+    if (!isAdmittedAskSpan(one)) return false;
     if (one.provider !== null && one.provider !== provider) return false;
     if (overlapMs(one.beganMs, one.endedMs ?? toMs, fromMs, toMs) <= 0) return false;
     const removed = removalOf({ workspace: one.workspace, number: one.needNumber }, removals, to);
@@ -356,7 +374,7 @@ export function needsIn(
     if (askMs <= 0) continue;
     let otherMs = 0;
     for (const one of runsByThread.get(key) ?? []) {
-      if ((one.provider !== null && one.provider !== provider) || one.kind === "asked") continue;
+      if ((one.provider !== null && one.provider !== provider) || isAdmittedAskSpan(one)) continue;
       otherMs += overlapMs(one.beganMs, one.endedMs ?? toMs, fromMs, toMs);
     }
     const share = otherMs <= 0 ? 1 : askMs / (askMs + otherMs);

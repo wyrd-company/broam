@@ -87,30 +87,57 @@ suite("what is kept of turns", () => {
     assert.equal(store.question("env-1", "draft-t"), null);
   });
 
-  test("run_span records write-once begin and write-once end for both reservations and interval reserve accounting", () => {
+  test("run_span records write-once begin, write-once hook admission, and write-once end for both reservations and interval reserve accounting", () => {
     const store = new TurnStore(null);
-    store.recordRunBegan("env-1", "t1", "ask-1", AT + 12, { provider: "claude", kind: "asked", needNumber: 7, beganMs: (AT + 12) * 1000 + 250 });
-    // Second begin call must never mutate provider, kind, needNumber, beganAt, or beganMs.
-    store.recordRunBegan("env-1", "t1", "ask-1", AT + 99, { provider: "codex", kind: "admitted", needNumber: 99, beganMs: (AT + 5) * 1000 });
+    // Look sees the question run first (classified as asked with needNumber, needAdmittedAt null).
+    store.recordRunBegan("env-1", "t1", "ask-1", AT + 12, { provider: "claude", kind: "asked", needNumber: 7, needAdmittedAt: null, beganMs: (AT + 12) * 1000 + 250 });
+    // Begin hook then admits the question: stamps needAdmittedAt once without mutating provider, kind, needNumber, beganAt, or beganMs.
+    store.recordRunBegan("env-1", "t1", "ask-1", AT + 15, { provider: "codex", kind: "asked", needNumber: 99, needAdmittedAt: AT + 15, beganMs: (AT + 5) * 1000 });
+    // Subsequent call must never overwrite needAdmittedAt or any begin field.
+    store.recordRunBegan("env-1", "t1", "ask-1", AT + 99, { provider: "codex", kind: "ordinary", needNumber: null, needAdmittedAt: AT + 99, beganMs: (AT + 5) * 1000 });
+    // Non-asked span must never receive needAdmittedAt even if passed later.
+    store.recordRunBegan("env-1", "t1", "ord-1", AT + 13, { provider: "claude", kind: "ordinary", needNumber: null, needAdmittedAt: AT + 13, beganMs: (AT + 13) * 1000 });
+    store.recordRunBegan("env-1", "t1", "ord-1", AT + 16, { provider: "claude", kind: "asked", needNumber: 7, needAdmittedAt: AT + 16, beganMs: (AT + 16) * 1000 });
     // First end call records endedAt and endedMs; second end call never mutates them.
     store.recordRunEnded("env-1", "t1", "ask-1", AT + 25, (AT + 24) * 1000 + 999);
     store.recordRunEnded("env-1", "t1", "ask-1", AT + 99, (AT + 99) * 1000);
     // Ending an unknown run creates no span.
     store.recordRunEnded("env-1", "t1", "never-begun", AT + 30, (AT + 30) * 1000);
 
-    assert.deepEqual(store.runSpans(), [{
-      workspace: "env-1",
-      thread: "t1",
-      run: "ask-1",
-      provider: "claude",
-      kind: "asked",
-      needNumber: 7,
-      beganAt: AT + 12,
-      endedAt: AT + 25,
-      beganMs: (AT + 12) * 1000 + 250,
-      endedMs: (AT + 24) * 1000 + 999,
-    }]);
-    assert.deepEqual(store.runSpansOfThread("env-1", "t1"), [{ run: "ask-1", beganAt: AT + 12, endedAt: AT + 25 }]);
+    assert.deepEqual(store.runSpans(), [
+      {
+        workspace: "env-1",
+        thread: "t1",
+        run: "ask-1",
+        provider: "claude",
+        kind: "asked",
+        needNumber: 7,
+        needAdmittedAt: AT + 15,
+        refusedAt: null,
+        beganAt: AT + 12,
+        endedAt: AT + 25,
+        beganMs: (AT + 12) * 1000 + 250,
+        endedMs: (AT + 24) * 1000 + 999,
+      },
+      {
+        workspace: "env-1",
+        thread: "t1",
+        run: "ord-1",
+        provider: "claude",
+        kind: "ordinary",
+        needNumber: null,
+        needAdmittedAt: null,
+        refusedAt: null,
+        beganAt: AT + 13,
+        endedAt: null,
+        beganMs: (AT + 13) * 1000,
+        endedMs: null,
+      },
+    ]);
+    assert.deepEqual(store.runSpansOfThread("env-1", "t1"), [
+      { run: "ask-1", beganAt: AT + 12, endedAt: AT + 25 },
+      { run: "ord-1", beganAt: AT + 13, endedAt: null },
+    ]);
     store.forget(AT + 40);
     assert.deepEqual(store.runSpans(), []);
   });

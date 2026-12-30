@@ -30,6 +30,7 @@ import { intervalAt, MINUTE, WEEK, type Seconds } from "../pools/types.ts";
 import { DRIVERS, providerOf } from "../sources/sessions.ts";
 import type { Place, Store, Thread } from "../store/store.ts";
 import { recordRunsFromRead, type TurnStore } from "../store/turn-store.ts";
+import { classifyRunSpan } from "../turns/origin.ts";
 import type { Milliseconds, Model, RunRead, RunSpan, ThreadRead, ThreadSeen } from "../turns/types.ts";
 import type { Launch, LaunchLookup, StartRefusal, StoredStart } from "./types.ts";
 
@@ -178,7 +179,7 @@ export interface StartServer {
 
 export interface Parts {
   readonly store: TurnStore;
-  readonly known: Pick<Store, "workspaces" | "workflows" | "saidOf" | "latestSaidAt">;
+  readonly known: Pick<Store, "workspaces" | "workflows" | "saidOf" | "latestSaidAt"> & Partial<Pick<Store, "needsOf">>;
   readonly server: (workspace: string) => StartServer | undefined;
   readonly standing: () => Stands;
   readonly through: () => Seconds;
@@ -718,7 +719,15 @@ export class Starts {
     const instance = run.instance ?? start.chosen?.instance;
     const provider = instance === undefined ? null : this.#providerOf(start.workspace, instance);
     store.markStartBegun(start.id, threadId, run.id, now, run.message || null, isExpiredBeforeBegin(start, now));
-    store.recordRunBegan(start.workspace, threadId, run.id, now, { provider, kind: "admitted", beganMs: run.began ?? now * 1000 });
+    const classified = classifyRunSpan(
+      { id: run.id, message: run.message ?? start.messageId ?? "" },
+      {
+        question: store.question(start.workspace, threadId),
+        presses: this.#parts.known.needsOf?.(start.workspace, threadId) ?? [],
+        starts: store.startsOfThread(start.workspace, threadId),
+      },
+    );
+    store.recordRunBegan(start.workspace, threadId, run.id, now, { provider, ...classified, needAdmittedAt: null, beganMs: run.began ?? now * 1000 });
     if (run.isOver) {
       store.markStartRunEnded(start.id, now);
       store.recordRunEnded(start.workspace, threadId, run.id, now, run.endedAt ?? now * 1000);
@@ -764,8 +773,9 @@ export class Starts {
           if (reqId !== null) {
             const start = store.startByRequest(workspace, reqId);
             if (start !== null && start.delegated && start.forThread === one.parent && start.status === "admitted" && start.runId === null) {
-              if (one.latest !== null && one.latest.hasBegun) this.#observeStartRun(start, one.id, { ...one.latest, instance: one.model.instance }, now, toLabel);
-              else if (one.active !== null) toInspect.add(one.id);
+              const hasPresses = (this.#parts.known.needsOf?.(workspace, one.id) ?? []).length > 0;
+              if (!hasPresses && one.latest !== null && one.latest.hasBegun) this.#observeStartRun(start, one.id, { ...one.latest, instance: one.model.instance }, now, toLabel);
+              else if (one.active !== null || one.latest !== null) toInspect.add(one.id);
             }
           }
         }
@@ -840,7 +850,10 @@ export class Starts {
                 if (start !== null && run !== undefined) this.#observeStartRun(start, threadId, run, now, toLabel);
               }
             }
-            recordRunsFromRead(this.#parts.store, workspace, found, now, null, { providerOf: (instance) => this.#providerOf(workspace, instance) });
+            recordRunsFromRead(this.#parts.store, workspace, found, now, null, {
+              providerOf: (instance) => this.#providerOf(workspace, instance),
+              presses: this.#parts.known.needsOf?.(workspace, threadId) ?? [],
+            });
           });
           for (const item of toLabel) this.#label(item.start, item.threadId);
         } finally {

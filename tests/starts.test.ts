@@ -8,6 +8,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import type { AdmittedDelegation, AdmittedStart, ErrorAnswer, StartAnswer, StartRequest, WaitingStart } from "../src/interface/http-api.generated.ts";
 import { DAY, HOUR, INTERVAL, MINUTE, WEEK, type Seconds } from "../src/pools/types.ts";
 import { sessionDigest } from "../src/sources/sessions.ts";
+import { Store } from "../src/store/store.ts";
 import { TurnStore } from "../src/store/turn-store.ts";
 import { Holding } from "./holding.ts";
 import { Serving } from "./serving.ts";
@@ -2549,6 +2550,357 @@ suite("automated work asks before it starts (/v1/starts)", () => {
       await until(() => srv.box.isFollowed);
       await deleteStart(srv, s1.start);
       assert.equal((await readStart(srv, s2.start)).status, "admitted", "withdrawing unbegun S1 after cancelled preparation admits S2");
+    } finally {
+      await srv.stop();
+    }
+  });
+
+  test("PR 52 Round 7 r5093613330: held and draft question spans classify from message ID in both look/hook orders, while refused and unasked questions draw zero reserve", async () => {
+    const startAt = MONDAY + 2 * DAY;
+    const srv = await Serving.start(false, (one) => setupManualPools(one, { at: startAt }));
+    try {
+      await srv.broam.look();
+      await srv.change("budget.add", { budget: { name: "Alpha", product: null, share: 10, covers: [{ kind: "workspace", workspace: srv.box.id }] } });
+      await srv.change("shares.save", {
+        changes: [
+          { target: { kind: "budget", budget: "alpha" }, pool: "claude/7d", share: 10 },
+          { target: { kind: "budget", budget: "alpha" }, pool: "codex/7d", share: 20 },
+        ],
+      });
+
+      // Seed 7 threads on Claude with measured per-request prices so `need.ask` is offered on every one of them, while closing Alpha on Claude (10% used).
+      const threads = ["r7-held-look-first", "r7-held-hook-first", "r7-draft-look-first", "r7-draft-hook-first", "r7-refused-open-draft", "r7-unasked-held", "r7-refused-provider-limit"] as const;
+      const seedStart = startAt;
+      const seedAt = seedStart + 10;
+      for (const tid of threads) {
+        const sess = sessionDigest("claude-code", `conv-${tid}`);
+        for (let i = 0; i < 4; i++) {
+          srv.xolotl.log.push({ at: seedAt + i * 5, client: "agents/build-box", session: sess, provider: "claude", model: "claude-opus-5-6", price: 0.35 });
+        }
+        await srv.thread(tid, {
+          conversations: [{ driver: "claudeAgent", id: `conv-${tid}` }],
+          runs: [{
+            id: `seed-${tid}`,
+            status: "completed",
+            askedAt: seedAt * 1000,
+            startedAt: seedAt * 1000,
+            endedAt: (seedAt + 30) * 1000,
+            model: { instance: "claudeAgent", model: "claude-opus-5-6" },
+            conversation: `conv-${tid}`,
+            message: `msg-seed-${tid}`,
+          }],
+        });
+      }
+      // Push Alpha on Claude to 10.0% (7 * 1.4 = 9.8 + 0.2 = 10.0%) and pool total to 20% over [seedStart, seedStart + INTERVAL).
+      srv.xolotl.log.push({ at: seedAt, client: "agents/build-box", session: sessionDigest("claude-code", "conv-r7-held-look-first"), provider: "claude", model: "claude-opus-5-6", price: 0.2 });
+      srv.xolotl.log.push({ at: seedAt, client: "agents/other", session: "other-claude", provider: "claude", model: "claude-opus-5-6", price: 10 });
+      const intervalStart = seedStart + INTERVAL;
+      srv.clock.now = intervalStart;
+      srv.xolotl.reads.push({ at: intervalStart - 1, provider: "claude", windows: [{ name: "7d", used: 20, resetsAt: startAt + 5 * DAY, length: WEEK }] });
+      await until(async () => {
+        await srv.broam.look();
+        for (const tid of threads) {
+          const v = await srv.asked("thread", { thread: { workspace: srv.box.id, thread: tid } });
+          if (v.result === undefined || !v.result.used.some((u) => u.thread > 0)) return false;
+        }
+        return true;
+      });
+
+      // Park an admitted, undispatched start on open Codex on EVERY one of the 7 threads so every shell update triggers `Starts.#inspectThread`!
+      for (const tid of threads) {
+        const parked = (await askStart(srv, { "request-id": `park-${tid}`, owner: "alpha", "work-type": "building", thread: tid, models: [CODEX_MODEL] })) as AdmittedStart;
+        assert.equal(parked.status, "admitted");
+      }
+
+      // Close Alpha on Claude (share = 0) so held runs and draft questions are blocked on Claude while Codex stays open.
+      await srv.change("shares.save", { changes: [{ target: { kind: "budget", budget: "alpha" }, pool: "claude/7d", share: 0 }] });
+
+      // Helper to put a thread in held state on Claude (hook refuses -> run ends usage_limit).
+      const holdOnClaude = async (tid: string): Promise<string> => {
+        const runId = `held-${tid}`;
+        const tMs = srv.clock.now * 1000;
+        const conv = `conv-${tid}`;
+        srv.box.setThread({
+          id: tid, project: "shop", model: { instance: "claudeAgent", model: "claude-opus-5-6" },
+          conversations: [{ driver: "claudeAgent", id: conv }],
+          runs: [{ id: runId, status: "running", askedAt: tMs, startedAt: tMs, endedAt: null, model: { instance: "claudeAgent", model: "claude-opus-5-6" }, conversation: conv, message: `msg-${runId}` }],
+        });
+        await srv.automation("POST", "/v1/turns", { "coding-agent": "claude-code", conversation: conv, thread: tid, model: "claude-opus-5-6", "waits-for": 2000 });
+        srv.box.setThread({
+          id: tid, project: "shop", model: { instance: "claudeAgent", model: "claude-opus-5-6" },
+          conversations: [{ driver: "claudeAgent", id: conv }],
+          runs: [{ id: runId, status: "failed", askedAt: tMs, startedAt: tMs, endedAt: tMs + 1000, model: { instance: "claudeAgent", model: "claude-opus-5-6" }, conversation: conv, message: `msg-${runId}`, failure: { class: "usage_limit", message: "blocked", resetsAt: null } }],
+        });
+        await until(async () => (await srv.person("thread", { thread: { workspace: srv.box.id, thread: tid } })).state === "held");
+        return runId;
+      };
+
+      const held1 = await holdOnClaude("r7-held-look-first");
+      const held2 = await holdOnClaude("r7-held-hook-first");
+      const heldUnasked = await holdOnClaude("r7-unasked-held");
+      const heldRefused = await holdOnClaude("r7-refused-provider-limit");
+
+      // Prevent GoingOn from auto-dispatching broam:need so the test controls the exact ordering of T3 Code start, Starts.#inspectThread, and begin hook!
+      srv.box.onDispatch = () => null;
+      const readCount = new Map<string, number>();
+      let blockReadFor: string | null = null;
+      let releaseBlockedRead: PromiseWithResolvers<void> | null = null;
+      srv.box.onRead = (tid) => {
+        readCount.set(tid, (readCount.get(tid) ?? 0) + 1);
+        if (tid === blockReadFor && releaseBlockedRead !== null) return releaseBlockedRead.promise;
+        return undefined;
+      };
+
+      srv.clock.now = intervalStart + 10;
+
+      // --- Case 1: Held-thread question — Starts.#inspectThread completes BEFORE begin hook (exact reviewer reproduction!) ---
+      const p1 = randomUUID();
+      await srv.change("need.ask", { thread: { workspace: srv.box.id, thread: "r7-held-look-first" }, "provider-instance": "claudeAgent", model: "claude-opus-5-6", "held-run": held1 }, p1);
+      const msg1 = `broam:need:${p1}:${held1}:message`;
+      const beforeReads1 = readCount.get("r7-held-look-first") ?? 0;
+      const t1Ms = srv.clock.now * 1000;
+      srv.box.setThread({
+        id: "r7-held-look-first", project: "shop", model: { instance: "claudeAgent", model: "claude-opus-5-6" },
+        conversations: [{ driver: "claudeAgent", id: "conv-r7-held-look-first" }],
+        runs: [
+          { id: held1, status: "failed", askedAt: t1Ms - 5000, startedAt: t1Ms - 5000, endedAt: t1Ms - 4000, model: { instance: "claudeAgent", model: "claude-opus-5-6" }, conversation: "conv-r7-held-look-first", message: `msg-${held1}`, failure: { class: "usage_limit", message: "blocked", resetsAt: null } },
+          { id: "ask-held-1", status: "running", askedAt: t1Ms, startedAt: t1Ms, endedAt: null, model: { instance: "claudeAgent", model: "claude-opus-5-6" }, conversation: "conv-r7-held-look-first", message: msg1 },
+        ],
+      });
+      await until(() => (readCount.get("r7-held-look-first") ?? 0) > beforeReads1);
+      await sleep(30); // Let Starts.#inspectThread commit run_span BEFORE the hook arrives!
+      srv.clock.now = intervalStart + 15;
+      const hook1 = await srv.automation<{ readonly action: string; readonly note?: string }>("POST", "/v1/turns", { "coding-agent": "claude-code", conversation: "conv-r7-held-look-first", thread: "r7-held-look-first", model: "claude-opus-5-6", "waits-for": 2000 });
+      assert.equal(hook1.action, "begin");
+      assert.match(hook1.note ?? "", /requests/u, "held look-first question must be admitted by hook");
+      srv.clock.now = intervalStart + 25;
+      srv.box.setThread({
+        id: "r7-held-look-first", project: "shop", model: { instance: "claudeAgent", model: "claude-opus-5-6" },
+        conversations: [{ driver: "claudeAgent", id: "conv-r7-held-look-first" }],
+        runs: [
+          { id: held1, status: "failed", askedAt: t1Ms - 5000, startedAt: t1Ms - 5000, endedAt: t1Ms - 4000, model: { instance: "claudeAgent", model: "claude-opus-5-6" }, conversation: "conv-r7-held-look-first", message: `msg-${held1}`, failure: { class: "usage_limit", message: "blocked", resetsAt: null } },
+          { id: "ask-held-1", status: "completed", askedAt: t1Ms, startedAt: t1Ms, endedAt: srv.clock.now * 1000, model: { instance: "claudeAgent", model: "claude-opus-5-6" }, conversation: "conv-r7-held-look-first", message: msg1, reply: "2-4 requests: work" },
+        ],
+      });
+      srv.xolotl.log.push({ at: intervalStart + 20, client: "agents/build-box", session: sessionDigest("claude-code", "conv-r7-held-look-first"), provider: "claude", model: "claude-opus-5-6", price: 1.0 });
+
+      // --- Case 2: Held-thread question — begin hook arrives BEFORE Starts.#inspectThread ---
+      const p2 = randomUUID();
+      await srv.change("need.ask", { thread: { workspace: srv.box.id, thread: "r7-held-hook-first" }, "provider-instance": "claudeAgent", model: "claude-opus-5-6", "held-run": held2 }, p2);
+      const msg2 = `broam:need:${p2}:${held2}:message`;
+      const t2Ms = srv.clock.now * 1000;
+      // Put run into box.threads without emitting shell update yet so hook runs strictly first, then emit shell update so Starts.#inspectThread runs second!
+      srv.box.threads.set("r7-held-hook-first", {
+        id: "r7-held-hook-first", project: "shop", model: { instance: "claudeAgent", model: "claude-opus-5-6" },
+        conversations: [{ driver: "claudeAgent", id: "conv-r7-held-hook-first" }],
+        runs: [
+          { id: held2, status: "failed", askedAt: t2Ms - 5000, startedAt: t2Ms - 5000, endedAt: t2Ms - 4000, model: { instance: "claudeAgent", model: "claude-opus-5-6" }, conversation: "conv-r7-held-hook-first", message: `msg-${held2}`, failure: { class: "usage_limit", message: "blocked", resetsAt: null } },
+          { id: "ask-held-2", status: "running", askedAt: t2Ms, startedAt: t2Ms, endedAt: null, model: { instance: "claudeAgent", model: "claude-opus-5-6" }, conversation: "conv-r7-held-hook-first", message: msg2 },
+        ],
+      });
+      const hook2 = await srv.automation<{ readonly action: string; readonly note?: string }>("POST", "/v1/turns", { "coding-agent": "claude-code", conversation: "conv-r7-held-hook-first", thread: "r7-held-hook-first", model: "claude-opus-5-6", "waits-for": 2000 });
+      assert.equal(hook2.action, "begin");
+      assert.match(hook2.note ?? "", /requests/u, "held hook-first question must be admitted by hook");
+      const beforeReads2 = readCount.get("r7-held-hook-first") ?? 0;
+      srv.box.setThread(srv.box.threads.get("r7-held-hook-first")!);
+      await until(() => (readCount.get("r7-held-hook-first") ?? 0) > beforeReads2);
+      srv.clock.now = intervalStart + 35;
+      srv.box.setThread({
+        id: "r7-held-hook-first", project: "shop", model: { instance: "claudeAgent", model: "claude-opus-5-6" },
+        conversations: [{ driver: "claudeAgent", id: "conv-r7-held-hook-first" }],
+        runs: [
+          { id: held2, status: "failed", askedAt: t2Ms - 5000, startedAt: t2Ms - 5000, endedAt: t2Ms - 4000, model: { instance: "claudeAgent", model: "claude-opus-5-6" }, conversation: "conv-r7-held-hook-first", message: `msg-${held2}`, failure: { class: "usage_limit", message: "blocked", resetsAt: null } },
+          { id: "ask-held-2", status: "completed", askedAt: t2Ms, startedAt: t2Ms, endedAt: srv.clock.now * 1000, model: { instance: "claudeAgent", model: "claude-opus-5-6" }, conversation: "conv-r7-held-hook-first", message: msg2, reply: "2-4 requests: work" },
+        ],
+      });
+      srv.xolotl.log.push({ at: intervalStart + 30, client: "agents/build-box", session: sessionDigest("claude-code", "conv-r7-held-hook-first"), provider: "claude", model: "claude-opus-5-6", price: 1.0 });
+
+      // --- Case 3: Draft question (message-id) — Starts.#inspectThread BEFORE begin hook ---
+      const draftMsg3 = "draft-r7-look-first";
+      await srv.change("need.ask", { thread: { workspace: srv.box.id, thread: "r7-draft-look-first" }, "provider-instance": "claudeAgent", model: "claude-opus-5-6", "message-id": draftMsg3 });
+      const beforeReads3 = readCount.get("r7-draft-look-first") ?? 0;
+      const t3Ms = srv.clock.now * 1000;
+      srv.box.setThread({
+        id: "r7-draft-look-first", project: "shop", model: { instance: "claudeAgent", model: "claude-opus-5-6" },
+        conversations: [{ driver: "claudeAgent", id: "conv-r7-draft-look-first" }],
+        runs: [{ id: "ask-draft-3", status: "running", askedAt: t3Ms, startedAt: t3Ms, endedAt: null, model: { instance: "claudeAgent", model: "claude-opus-5-6" }, conversation: "conv-r7-draft-look-first", message: draftMsg3 }],
+      });
+      await until(() => (readCount.get("r7-draft-look-first") ?? 0) > beforeReads3);
+      await sleep(30);
+      srv.clock.now = intervalStart + 45;
+      const hook3 = await srv.automation<{ readonly action: string; readonly note?: string }>("POST", "/v1/turns", { "coding-agent": "claude-code", conversation: "conv-r7-draft-look-first", thread: "r7-draft-look-first", model: "claude-opus-5-6", "waits-for": 2000 });
+      assert.equal(hook3.action, "begin");
+      assert.match(hook3.note ?? "", /requests/u, "draft look-first question must be admitted by hook");
+      srv.clock.now = intervalStart + 55;
+      srv.box.setThread({
+        id: "r7-draft-look-first", project: "shop", model: { instance: "claudeAgent", model: "claude-opus-5-6" },
+        conversations: [{ driver: "claudeAgent", id: "conv-r7-draft-look-first" }],
+        runs: [{ id: "ask-draft-3", status: "completed", askedAt: t3Ms, startedAt: t3Ms, endedAt: srv.clock.now * 1000, model: { instance: "claudeAgent", model: "claude-opus-5-6" }, conversation: "conv-r7-draft-look-first", message: draftMsg3, reply: "2-4 requests: work" }],
+      });
+      srv.xolotl.log.push({ at: intervalStart + 50, client: "agents/build-box", session: sessionDigest("claude-code", "conv-r7-draft-look-first"), provider: "claude", model: "claude-opus-5-6", price: 1.0 });
+
+      // --- Case 4: Draft question (message-id) — begin hook BEFORE Starts.#inspectThread ---
+      const draftMsg4 = "draft-r7-hook-first";
+      await srv.change("need.ask", { thread: { workspace: srv.box.id, thread: "r7-draft-hook-first" }, "provider-instance": "claudeAgent", model: "claude-opus-5-6", "message-id": draftMsg4 });
+      const t4Ms = srv.clock.now * 1000;
+      srv.box.threads.set("r7-draft-hook-first", {
+        id: "r7-draft-hook-first", project: "shop", model: { instance: "claudeAgent", model: "claude-opus-5-6" },
+        conversations: [{ driver: "claudeAgent", id: "conv-r7-draft-hook-first" }],
+        runs: [{ id: "ask-draft-4", status: "running", askedAt: t4Ms, startedAt: t4Ms, endedAt: null, model: { instance: "claudeAgent", model: "claude-opus-5-6" }, conversation: "conv-r7-draft-hook-first", message: draftMsg4 }],
+      });
+      const hook4 = await srv.automation<{ readonly action: string; readonly note?: string }>("POST", "/v1/turns", { "coding-agent": "claude-code", conversation: "conv-r7-draft-hook-first", thread: "r7-draft-hook-first", model: "claude-opus-5-6", "waits-for": 2000 });
+      assert.equal(hook4.action, "begin");
+      assert.match(hook4.note ?? "", /requests/u, "draft hook-first question must be admitted by hook");
+      const beforeReads4 = readCount.get("r7-draft-hook-first") ?? 0;
+      srv.box.setThread(srv.box.threads.get("r7-draft-hook-first")!);
+      await until(() => (readCount.get("r7-draft-hook-first") ?? 0) > beforeReads4);
+      srv.clock.now = intervalStart + 65;
+      srv.box.setThread({
+        id: "r7-draft-hook-first", project: "shop", model: { instance: "claudeAgent", model: "claude-opus-5-6" },
+        conversations: [{ driver: "claudeAgent", id: "conv-r7-draft-hook-first" }],
+        runs: [{ id: "ask-draft-4", status: "completed", askedAt: t4Ms, startedAt: t4Ms, endedAt: srv.clock.now * 1000, model: { instance: "claudeAgent", model: "claude-opus-5-6" }, conversation: "conv-r7-draft-hook-first", message: draftMsg4, reply: "2-4 requests: work" }],
+      });
+      srv.xolotl.log.push({ at: intervalStart + 60, client: "agents/build-box", session: sessionDigest("claude-code", "conv-r7-draft-hook-first"), provider: "claude", model: "claude-opus-5-6", price: 1.0 });
+
+      // --- Case 5: Question run whose hook NEVER asked -> Starts.#inspectThread classifies it as "asked" with needAdmittedAt = null -> reserve pays 0! ---
+      const pUnasked = randomUUID();
+      await srv.change("need.ask", { thread: { workspace: srv.box.id, thread: "r7-unasked-held" }, "provider-instance": "claudeAgent", model: "claude-opus-5-6", "held-run": heldUnasked }, pUnasked);
+      const msgUnasked = `broam:need:${pUnasked}:${heldUnasked}:message`;
+      const beforeReadsU = readCount.get("r7-unasked-held") ?? 0;
+      const tUMs = srv.clock.now * 1000;
+      srv.box.setThread({
+        id: "r7-unasked-held", project: "shop", model: { instance: "claudeAgent", model: "claude-opus-5-6" },
+        conversations: [{ driver: "claudeAgent", id: "conv-r7-unasked-held" }],
+        runs: [
+          { id: heldUnasked, status: "failed", askedAt: tUMs - 5000, startedAt: tUMs - 5000, endedAt: tUMs - 4000, model: { instance: "claudeAgent", model: "claude-opus-5-6" }, conversation: "conv-r7-unasked-held", message: `msg-${heldUnasked}`, failure: { class: "usage_limit", message: "blocked", resetsAt: null } },
+          { id: "ask-unasked-5", status: "running", askedAt: tUMs, startedAt: tUMs, endedAt: null, model: { instance: "claudeAgent", model: "claude-opus-5-6" }, conversation: "conv-r7-unasked-held", message: msgUnasked },
+        ],
+      });
+      await until(() => (readCount.get("r7-unasked-held") ?? 0) > beforeReadsU);
+      await sleep(30);
+      // Finish WITHOUT calling POST /v1/turns!
+      srv.clock.now = intervalStart + 75;
+      srv.box.setThread({
+        id: "r7-unasked-held", project: "shop", model: { instance: "claudeAgent", model: "claude-opus-5-6" },
+        conversations: [{ driver: "claudeAgent", id: "conv-r7-unasked-held" }],
+        runs: [
+          { id: heldUnasked, status: "failed", askedAt: tUMs - 5000, startedAt: tUMs - 5000, endedAt: tUMs - 4000, model: { instance: "claudeAgent", model: "claude-opus-5-6" }, conversation: "conv-r7-unasked-held", message: `msg-${heldUnasked}`, failure: { class: "usage_limit", message: "blocked", resetsAt: null } },
+          { id: "ask-unasked-5", status: "completed", askedAt: tUMs, startedAt: tUMs, endedAt: srv.clock.now * 1000, model: { instance: "claudeAgent", model: "claude-opus-5-6" }, conversation: "conv-r7-unasked-held", message: msgUnasked },
+        ],
+      });
+      srv.xolotl.log.push({ at: intervalStart + 70, client: "agents/build-box", session: sessionDigest("claude-code", "conv-r7-unasked-held"), provider: "claude", model: "claude-opus-5-6", price: 1.0 });
+
+      // --- Case 6: Held question REFUSED at the hook (provider-limit arrives before hook!) after Starts.#inspectThread saw it -> needAdmittedAt stays null, reserve pays 0! ---
+      const pRefused = randomUUID();
+      await srv.change("need.ask", { thread: { workspace: srv.box.id, thread: "r7-refused-provider-limit" }, "provider-instance": "claudeAgent", model: "claude-opus-5-6", "held-run": heldRefused }, pRefused);
+      const msgRefused = `broam:need:${pRefused}:${heldRefused}:message`;
+      const beforeReads7 = readCount.get("r7-refused-provider-limit") ?? 0;
+      const t7Ms = srv.clock.now * 1000;
+      srv.box.setThread({
+        id: "r7-refused-provider-limit", project: "shop", model: { instance: "claudeAgent", model: "claude-opus-5-6" },
+        conversations: [{ driver: "claudeAgent", id: "conv-r7-refused-provider-limit" }],
+        runs: [
+          { id: heldRefused, status: "failed", askedAt: t7Ms - 5000, startedAt: t7Ms - 5000, endedAt: t7Ms - 4000, model: { instance: "claudeAgent", model: "claude-opus-5-6" }, conversation: "conv-r7-refused-provider-limit", message: `msg-${heldRefused}`, failure: { class: "usage_limit", message: "blocked", resetsAt: null } },
+          { id: "ask-refused-7", status: "running", askedAt: t7Ms, startedAt: t7Ms, endedAt: null, model: { instance: "claudeAgent", model: "claude-opus-5-6" }, conversation: "conv-r7-refused-provider-limit", message: msgRefused },
+        ],
+      });
+      await until(() => (readCount.get("r7-refused-provider-limit") ?? 0) > beforeReads7);
+      await sleep(30);
+      // Provider short window reaches 100% (provider-limit!) before the hook asks -> hook refuses ask-refused-7 instead of admitting it!
+      srv.clock.now = intervalStart + 80;
+      srv.xolotl.reads.push({ at: srv.clock.now - 1, provider: "claude", windows: [{ name: "7d", used: 20, resetsAt: startAt + 5 * DAY, length: WEEK }, { name: "5h", used: 100, resetsAt: srv.clock.now + 3600, length: 5 * HOUR }] });
+      await srv.broam.look();
+      const hook7 = await srv.automation<{ readonly action: string; readonly note?: string }>("POST", "/v1/turns", { "coding-agent": "claude-code", conversation: "conv-r7-refused-provider-limit", thread: "r7-refused-provider-limit", model: "claude-opus-5-6", "waits-for": 2000 });
+      assert.equal(hook7.note, undefined, "question run hitting provider-limit must not be admitted as asked");
+      assert.ok(srv.xolotl.holds.held.includes(sessionDigest("claude-code", "conv-r7-refused-provider-limit")), "refused question run must be placed on hold");
+      srv.clock.now = intervalStart + 85;
+      srv.box.setThread({
+        id: "r7-refused-provider-limit", project: "shop", model: { instance: "claudeAgent", model: "claude-opus-5-6" },
+        conversations: [{ driver: "claudeAgent", id: "conv-r7-refused-provider-limit" }],
+        runs: [
+          { id: heldRefused, status: "failed", askedAt: t7Ms - 5000, startedAt: t7Ms - 5000, endedAt: t7Ms - 4000, model: { instance: "claudeAgent", model: "claude-opus-5-6" }, conversation: "conv-r7-refused-provider-limit", message: `msg-${heldRefused}`, failure: { class: "usage_limit", message: "blocked", resetsAt: null } },
+          { id: "ask-refused-7", status: "failed", askedAt: t7Ms, startedAt: t7Ms, endedAt: srv.clock.now * 1000, model: { instance: "claudeAgent", model: "claude-opus-5-6" }, conversation: "conv-r7-refused-provider-limit", message: msgRefused, failure: { class: "usage_limit", message: "provider limit", resetsAt: null } },
+        ],
+      });
+      srv.xolotl.log.push({ at: intervalStart + 82, client: "agents/build-box", session: sessionDigest("claude-code", "conv-r7-refused-provider-limit"), provider: "claude", model: "claude-opus-5-6", price: 1.0 });
+
+      // Clear provider-limit back to 20% so draft press on r7-refused-open-draft is accepted cleanly while Claude budget is still closed.
+      srv.clock.now = intervalStart + 90;
+      srv.xolotl.reads.push({ at: srv.clock.now - 1, provider: "claude", windows: [{ name: "7d", used: 20, resetsAt: startAt + 5 * DAY, length: WEEK }, { name: "5h", used: 20, resetsAt: srv.clock.now + 3600, length: 5 * HOUR }] });
+      await srv.broam.look();
+
+      // --- Case 7: Draft question when hook does NOT admit it as a question (budget opened before hook -> ordinary turn, NOT asked) -> reserve pays 0! ---
+      const draftMsg6 = "draft-r7-open-ordinary";
+      await srv.change("need.ask", { thread: { workspace: srv.box.id, thread: "r7-refused-open-draft" }, "provider-instance": "claudeAgent", model: "claude-opus-5-6", "message-id": draftMsg6 });
+      const beforeReads6 = readCount.get("r7-refused-open-draft") ?? 0;
+      const t6Ms = srv.clock.now * 1000;
+      srv.box.setThread({
+        id: "r7-refused-open-draft", project: "shop", model: { instance: "claudeAgent", model: "claude-opus-5-6" },
+        conversations: [{ driver: "claudeAgent", id: "conv-r7-refused-open-draft" }],
+        runs: [{ id: "ask-open-draft-6", status: "running", askedAt: t6Ms, startedAt: t6Ms, endedAt: null, model: { instance: "claudeAgent", model: "claude-opus-5-6" }, conversation: "conv-r7-refused-open-draft", message: draftMsg6 }],
+      });
+      await until(() => (readCount.get("r7-refused-open-draft") ?? 0) > beforeReads6);
+      await sleep(30);
+      // Open Alpha on Claude before the hook arrives so hookQuestionOf returns null (ordinary admission, NOT question admission)!
+      await srv.change("shares.save", { changes: [{ target: { kind: "budget", budget: "alpha" }, pool: "claude/7d", share: 30 }] });
+      srv.clock.now = intervalStart + 95;
+      const hook6 = await srv.automation<{ readonly action: string; readonly note?: string }>("POST", "/v1/turns", { "coding-agent": "claude-code", conversation: "conv-r7-refused-open-draft", thread: "r7-refused-open-draft", model: "claude-opus-5-6", "waits-for": 2000 });
+      assert.equal(hook6.action, "begin");
+      assert.equal(hook6.note, undefined, "draft run on open budget is admitted as ordinary work, not asked");
+      srv.clock.now = intervalStart + 105;
+      srv.box.setThread({
+        id: "r7-refused-open-draft", project: "shop", model: { instance: "claudeAgent", model: "claude-opus-5-6" },
+        conversations: [{ driver: "claudeAgent", id: "conv-r7-refused-open-draft" }],
+        runs: [{ id: "ask-open-draft-6", status: "completed", askedAt: t6Ms, startedAt: t6Ms, endedAt: srv.clock.now * 1000, model: { instance: "claudeAgent", model: "claude-opus-5-6" }, conversation: "conv-r7-refused-open-draft", message: draftMsg6 }],
+      });
+      srv.xolotl.log.push({ at: intervalStart + 100, client: "agents/build-box", session: sessionDigest("claude-code", "conv-r7-refused-open-draft"), provider: "claude", model: "claude-opus-5-6", price: 1.0 });
+
+      srv.box.onRead = () => undefined;
+      blockReadFor = null;
+      releaseBlockedRead = null;
+
+      // Advance past the interval end, record reading (7 * 1.0 = 7.0 added -> 27% used), and run broam.look() so Counting counts the interval!
+      srv.clock.now = intervalStart + INTERVAL;
+      srv.xolotl.reads.push({ at: intervalStart + INTERVAL - 1, provider: "claude", windows: [{ name: "7d", used: 27, resetsAt: startAt + 5 * DAY, length: WEEK }, { name: "5h", used: 20, resetsAt: srv.clock.now + 3600, length: 5 * HOUR }] });
+      await srv.broam.look();
+
+      // Inspect both TurnStore.run_span and Store.paidBack!
+      await srv.halt();
+      const ts = new TurnStore(srv.dataDir());
+      const st = new Store(srv.dataDir(), "read");
+      try {
+        const spanByRun = new Map(ts.runSpans().map((one) => [one.run, one]));
+        for (const runId of ["ask-held-1", "ask-held-2", "ask-draft-3", "ask-draft-4"]) {
+          const sp = spanByRun.get(runId);
+          assert.notEqual(sp, undefined, `${runId} must have a run_span`);
+          assert.equal(sp!.kind, "asked", `${runId} must be classified as asked regardless of inspection/hook order`);
+          assert.notEqual(sp!.needNumber, null, `${runId} must carry its question order number`);
+          assert.notEqual(sp!.needAdmittedAt, null, `${runId} was admitted at hook and must carry needAdmittedAt`);
+        }
+        assert.equal(ts.decided(srv.box.id, "ask-refused-7")?.decision, "refused", "provider-limit question run must be recorded as refused");
+        for (const runId of ["ask-unasked-5", "ask-open-draft-6", "ask-refused-7"]) {
+          const sp = spanByRun.get(runId);
+          assert.notEqual(sp, undefined, `${runId} must have a run_span`);
+          assert.equal(sp!.kind, "asked", `${runId} is classified by message ID as asked`);
+          assert.notEqual(sp!.needNumber, null, `${runId} carries its press number`);
+          assert.equal(sp!.needAdmittedAt, null, `${runId} was never admitted as a question at the hook and must keep needAdmittedAt null`);
+        }
+
+        const claudeLimit = { provider: "claude" as const, account: "claude-1", window: "7d" };
+        const needPaid = st.paidBack(claudeLimit).filter((p) => p.interval === intervalStart && p.kind === "need");
+        const paidSessions = new Map(needPaid.map((p) => [p.session, p.percent]));
+        for (const tid of ["r7-held-look-first", "r7-held-hook-first", "r7-draft-look-first", "r7-draft-hook-first"]) {
+          const pct = paidSessions.get(sessionDigest("claude-code", `conv-${tid}`)) ?? 0;
+          assert.ok(Math.abs(pct - 1.0) < 0.05, `${tid}: reserve must pay full 1.0% question charge (got ${pct})`);
+        }
+        for (const tid of ["r7-unasked-held", "r7-refused-open-draft", "r7-refused-provider-limit"]) {
+          const pct = paidSessions.get(sessionDigest("claude-code", `conv-${tid}`)) ?? 0;
+          assert.equal(pct, 0, `${tid}: non-hook-admitted question must receive 0 from reserve (got ${pct})`);
+        }
+      } finally {
+        ts.close();
+        st.close();
+      }
     } finally {
       await srv.stop();
     }

@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
 import { suite, test } from "node:test";
 
+import { recordRunsFromRead, TurnStore } from "../store/turn-store.ts";
 import { idsAfter, idsOfAutoMove, idsOfMove, idsOfOverride, isAutomationRun, startModelsForRun } from "./going-on.ts";
-import { idsOfNeed } from "./need.ts";
-import { broamHeldRunOf, isAutomationMessage, isPersonMessage } from "./origin.ts";
+import { idsOfNeed, needsIn } from "./need.ts";
+import { broamHeldRunOf, classifyRunSpan, isAutomationMessage, isPersonMessage } from "./origin.ts";
 import { hookEndsOwed, idsOfAsked, isCarryOnHeldBack, isQuestionSatisfied } from "./question.ts";
-import type { Model, Question, RunRead } from "./types.ts";
+import type { Model, Question, RunRead, ThreadRead } from "./types.ts";
 
 const runRead = (id: string, overrides: Partial<RunRead> = {}): RunRead => ({
   id,
@@ -150,5 +151,86 @@ suite("single message origin rule and carry-on model resolution", () => {
     assert.deepEqual(startModelsForRun(runs, "r-cont", starts), modelsA);
     assert.equal(isAutomationRun(runs, "r-cont", starts), true);
     assert.equal(isAutomationRun(runs, "r-carry", starts, (n) => (n === 7 ? "r-a" : null)), true);
+  });
+
+  test("r5093613330: classifyRunSpan derives kind and needNumber strictly from message ID for every span writer regardless of order", () => {
+    const heldNeedMsg = idsOfNeed("p7", "r-held").message;
+    const draftNeedMsg = "draft-msg-9";
+    const startMsg = "broam-a1b2-message";
+    const presses = [
+      { number: 3, heldRun: "r-old", messageId: idsOfNeed("p3", "r-old").message },
+      { number: 7, heldRun: "r-held", messageId: heldNeedMsg },
+      { number: 9, heldRun: null, messageId: draftNeedMsg },
+    ];
+    const starts = [
+      { messageId: startMsg, runId: null },
+      { messageId: null, runId: "r-del-1" },
+    ];
+    const olderQuestion: Question = {
+      workspace: "box", thread: "t1", number: 3, heldRun: "r-old", message: idsOfNeed("p3", "r-old").message,
+      run: "r-ask-old", began: 1000, agent: "claude-code", session: "s1", model: "claude-opus-5-6", boundFrom: 1000, state: "gone",
+    };
+
+    // 1. Broam's own question by its ID (works before hook even when question row still holds an older press, and independent of press order).
+    assert.deepEqual(classifyRunSpan({ id: "r-ask-7", message: heldNeedMsg }, { question: olderQuestion, presses, starts }), { kind: "asked", needNumber: 7 });
+    assert.deepEqual(classifyRunSpan({ id: "r-ask-7", message: heldNeedMsg }, { presses: [...presses].reverse(), starts }), { kind: "asked", needNumber: 7 });
+    assert.deepEqual(classifyRunSpan({ id: "r-ask-unknown", message: idsOfNeed("p99", "r-x").message }, { presses, starts }), { kind: "asked", needNumber: null });
+
+    // 2. Draft's question by the message ID that the press names.
+    assert.deepEqual(classifyRunSpan({ id: "r-draft-9", message: draftNeedMsg }, { question: olderQuestion, presses, starts }), { kind: "asked", needNumber: 9 });
+
+    // 3. Start by its message ID or bound run ID.
+    assert.deepEqual(classifyRunSpan({ id: "r-start-1", message: startMsg }, { presses, starts }), { kind: "start", needNumber: null });
+    assert.deepEqual(classifyRunSpan({ id: "r-del-1", message: "delegated-prompt" }, { presses, starts }), { kind: "start", needNumber: null });
+
+    // 4. Everything else (ordinary person, carry-on broam:asked:<n>, move, override, resume) is ordinary.
+    for (const msg of ["human-msg", idsOfAsked(7).message, idsOfMove("m1", "r-held", "message").message, idsOfOverride("ov1", "r-held").message, idsAfter("r-held", "resume").message]) {
+      assert.deepEqual(classifyRunSpan({ id: "r-other", message: msg }, { presses, starts }), { kind: "ordinary", needNumber: null }, `expected ordinary for ${msg}`);
+    }
+
+    // 5. Look-before-hook via recordRunsFromRead writes kind="asked" + needNumber with needAdmittedAt=null; only the hook stamps needAdmittedAt.
+    const store = new TurnStore(null);
+    const heldRun = runRead("r-ask-7", { message: heldNeedMsg, isOver: false, endedAt: null, began: 1_800_000_010_000 });
+    const draftRun = runRead("r-draft-9", { message: draftNeedMsg, isOver: false, endedAt: null, began: 1_800_000_015_000 });
+    const unaskedRun = runRead("r-ask-unasked", { message: idsOfNeed("p3", "r-old").message, isOver: false, endedAt: null, began: 1_800_000_020_000 });
+    const read: ThreadRead = {
+      thread: { workspace: "box", id: "t1", project: "shop", title: "t1", parent: null, group: null, latestRun: null, latestRunAt: 1_800_000_010, model: { instance: "claudeAgent", model: "claude-opus-5-6" } },
+      model: { instance: "claudeAgent", model: "claude-opus-5-6" },
+      present: heldRun,
+      last: null,
+      run: (id) => [heldRun, draftRun, unaskedRun].find((r) => r.id === id) ?? null,
+      runs: [heldRun, draftRun, unaskedRun],
+      limited: [],
+      isQueueHeld: false,
+      conversations: [{ id: "conv-1", isOwn: true }],
+      isGone: false,
+      isDeleted: false,
+    };
+    const interval = 1_800_000_000;
+    recordRunsFromRead(store, "box", read, interval + 10, null, { providerOf: () => "claude", presses });
+    // Before hook admission: all three spans are classified as "asked" with needAdmittedAt = null -> reserve pays 0!
+    const beforeHook = store.runSpans();
+    assert.deepEqual(
+      beforeHook.map(({ run, kind, needNumber, needAdmittedAt }) => ({ run, kind, needNumber, needAdmittedAt })),
+      [
+        { run: "r-ask-7", kind: "asked", needNumber: 7, needAdmittedAt: null },
+        { run: "r-draft-9", kind: "asked", needNumber: 9, needAdmittedAt: null },
+        { run: "r-ask-unasked", kind: "asked", needNumber: 3, needAdmittedAt: null },
+      ],
+    );
+    const charge = { interval, workspace: "box", client: "c", session: "t1", model: "claude-opus-5-6", work: 20, percent: 2.0, requests: 2 };
+    assert.deepEqual(needsIn([charge], "claude", interval, () => ({ workspace: "box", thread: "t1" }), () => "shop", [], beforeHook), []);
+
+    // Hook admits r-ask-7 and r-draft-9 (but NOT r-ask-unasked): only admitted ones receive needAdmittedAt and reserve share!
+    store.recordRunBegan("box", "t1", "r-ask-7", interval + 12, { provider: "claude", kind: "asked", needNumber: 7, needAdmittedAt: interval + 12, beganMs: heldRun.began });
+    store.recordRunBegan("box", "t1", "r-draft-9", interval + 16, { provider: "claude", kind: "asked", needNumber: 9, needAdmittedAt: interval + 16, beganMs: draftRun.began });
+    const afterHook = store.runSpans();
+    assert.equal(afterHook.find(({ run }) => run === "r-ask-7")?.needAdmittedAt, interval + 12);
+    assert.equal(afterHook.find(({ run }) => run === "r-draft-9")?.needAdmittedAt, interval + 16);
+    assert.equal(afterHook.find(({ run }) => run === "r-ask-unasked")?.needAdmittedAt, null);
+    const paid = needsIn([charge], "claude", interval, () => ({ workspace: "box", thread: "t1" }), () => "shop", [], afterHook);
+    assert.equal(paid.length, 1);
+    assert.ok(paid[0]!.percent > 0 && paid[0]!.percent < 2.0, `admitted asks share interval with un-admitted ordinary ask (got ${paid[0]!.percent})`);
+    store.close();
   });
 });

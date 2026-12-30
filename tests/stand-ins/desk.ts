@@ -92,6 +92,10 @@ export class Desk {
   nextReply: ((threadId: string, run: StandInRun, note: string | undefined) => string | undefined) | undefined;
   /** Optional callback attaching a `Script` to a Broam-dispatched command (e.g. to pause an ask run before `end`). */
   onDispatchedScript: ((sent: Dispatched) => Script) | undefined;
+  /** Optional callback invoked right before a hook call fires, for testing races between thread inspections and hooks. */
+  onBeforeHook: ((moment: Moment, threadId: string, runId: string) => Promise<void> | void) | undefined;
+  /** Optional callback invoked right after a hook call returns. */
+  onAfterHook: ((moment: Moment, threadId: string, runId: string) => Promise<void> | void) | undefined;
   readonly #box: T3CodeStandIn;
   readonly #hookAt: { readonly home: string; readonly broam: string; readonly token: string };
   readonly #gateway: string;
@@ -345,6 +349,7 @@ export class Desk {
   /** Runs the hook as the coding agent does, and gives what it printed. */
   async #hook(moment: Moment, { id }: Thread, agent: Agent, modelName: string, conversation: string, run: string, invocation: number): Promise<any> {
     if (this.asksElsewhere.get(agent) === null) return {};
+    if (this.onBeforeHook !== undefined) await this.onBeforeHook(moment, id, run);
     this.hooks.push(`${moment} ${id}`);
     const input = agent === "antigravity" ? { conversationId: conversation, rootConversationId: conversation, invocationNum: invocation, modelName, lastUserInput: "do it" } : { session_id: conversation, hook_event_name: moment === "begin" ? "UserPromptSubmit" : "Stop", prompt: "do it", ...(agent === "codex" ? { model: modelName } : {}) };
     const environment: Record<string, string> = agent === "codex" ? {} : { T3CODE_THREAD_ID: id };
@@ -352,6 +357,7 @@ export class Desk {
     const answer = output.trim() === "" ? {} : JSON.parse(output);
     const note = answer.hookSpecificOutput?.additionalContext ?? answer.injectSteps?.[0]?.ephemeralMessage;
     if (note !== undefined) this.notes.set(run, note);
+    if (this.onAfterHook !== undefined) await this.onAfterHook(moment, id, run);
     return answer;
   }
 

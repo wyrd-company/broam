@@ -6,7 +6,7 @@ import type { Corrections } from "../pools/limits.ts";
 import type { KnownAt } from "../pools/pools.ts";
 import { DAY, INTERVAL, intervalAt, intervalFrom, poolId, type Limit, type Seconds } from "../pools/types.ts";
 import type { Counted, PaidBack, Store, StoredOverride, WorkspaceRemoval } from "../store/store.ts";
-import { needsIn } from "../turns/need.ts";
+import { isAdmittedAskSpan, needsIn } from "../turns/need.ts";
 import type { StoredRunSpan } from "../turns/types.ts";
 import type { Budgets } from "./budgets.ts";
 import { budgetFor, reserveOn, type Division } from "./division.ts";
@@ -114,12 +114,13 @@ export class Counting {
     const limitedSince = budgets.limitedSince();
     const poolOverrides = this.#store.overrides().filter((one) => one.pools.some((p) => p.provider === limit.provider && p.account === limit.account && p.window === limit.window));
     const runs = this.#known.runSpans?.() ?? [];
-    const poolAskSpans = runs.filter((one) => one.kind === "asked" && one.needNumber != null && (one.provider === null || one.provider === limit.provider));
+    const poolAskSpans = runs.filter(isAdmittedAskSpan).filter((one) => one.provider === null || one.provider === limit.provider);
     if (limitedSince === null && poolOverrides.length === 0 && poolAskSpans.length === 0) {
       this.#store.uncountFrom(limit, 0);
       return null;
     }
-    const first = intervalAt(Math.min(limitedSince ?? Infinity, ...poolOverrides.map(({ at }) => at), ...poolAskSpans.map(({ beganAt }) => beganAt)));
+    const askAt = (one: { readonly beganAt: Seconds; readonly needAdmittedAt: Seconds }): Seconds => Math.max(one.beganAt, one.needAdmittedAt);
+    const first = intervalAt(Math.min(limitedSince ?? Infinity, ...poolOverrides.map(({ at }) => at), ...poolAskSpans.map(askAt)));
     const facts = { corrections, limit, pool: poolId(limit), division: budgets.now().division, held: held(), knownAt, removals: this.#store.removals(), runs };
     let counted = this.#store.counted(limit);
     const isIn = ({ interval, start, from }: Counted, week: OpenWeek): boolean => start === week.start && from === week.from && interval >= week.from && (week.end === null || interval < week.end);
@@ -132,11 +133,14 @@ export class Counting {
       for (const week of weeks) {
         const own = counted.filter((one) => isIn(one, week));
         const weekOverrides = poolOverrides.filter((one) => one.at < through && belongsToPeriod(one, limit, week));
-        const weekAskSpans = poolAskSpans.filter((one) => one.beganAt < through && one.beganAt >= week.prevEnd && one.beganAt < (week.end ?? week.resetsAt));
+        const weekAskSpans = poolAskSpans.filter((one) => {
+          const at = askAt(one);
+          return at < through && at >= week.prevEnd && at < (week.end ?? week.resetsAt);
+        });
         // Nothing is lent before a day was measured, unless an override or need answer ran earlier in the week.
         const earliestReserve = Math.min(
           weekOverrides.length === 0 ? Infinity : Math.min(...weekOverrides.map(({ at }) => intervalAt(at))),
-          weekAskSpans.length === 0 ? Infinity : Math.min(...weekAskSpans.map(({ beganAt }) => intervalAt(beganAt))),
+          weekAskSpans.length === 0 ? Infinity : Math.min(...weekAskSpans.map((one) => intervalAt(askAt(one)))),
         );
         const begins = Math.max(intervalFrom(week.from), Math.min(intervalFrom(week.from + DAY) - 2 * INTERVAL, earliestReserve), first);
         for (let interval = own.length === 0 ? begins : own.at(-1)!.interval + INTERVAL; interval + INTERVAL <= through && (week.end === null || interval < week.end); interval += INTERVAL) {
