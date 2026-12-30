@@ -1,5 +1,6 @@
 // Validates docs/user/ against the user documentation standard and wyrd.foo publishing contract:
-// - docs/user/docs.yml structure, nav pages, and used-assets coverage
+// - docs/user/docs.yml structure, media, nav pages, and used-assets coverage
+// - each page's front matter has only the fields that the contract allows
 // - every relative link and heading fragment in docs/user/*.md resolves cleanly
 // - no published page links into design folders (docs/specifications, docs/technical-designs, etc.)
 // - docs/user/examples/compose.yml is valid YAML matching Broam's container contract
@@ -11,6 +12,8 @@ import { parse } from "yaml";
 import { ROOT } from "./specifications.mjs";
 
 const DOCS_DIR = join(ROOT, "docs", "user");
+/** The front matter that wyrd.foo takes. It refuses a page with any other field. */
+const FRONT_MATTER = new Set(["title", "product", "order", "install", "relationships"]);
 const FORBIDDEN_DESIGN_SEGMENTS = [
   "docs/specifications/",
   "docs/technical-designs/",
@@ -99,7 +102,8 @@ export function checkUserDocs() {
   assert.equal(new Set(navSlugs).size, navSlugs.length, "products.broam.nav contains duplicate page slugs.");
 
   const actualPages = readdirSync(DOCS_DIR)
-    .filter((name) => name.endsWith(".md"))
+    // The changelog of the docs release unit is data and not a page.
+    .filter((name) => name.endsWith(".md") && name !== "CHANGELOG.md")
     .map((name) => name.slice(0, -3))
     .sort();
   assert.deepEqual([...navSlugs].sort(), actualPages, "docs/user/*.md pages must match products.broam.nav slugs.");
@@ -113,6 +117,7 @@ export function checkUserDocs() {
     const { meta, body } = splitFrontMatter(content, `docs/user/${slug}.md`);
     assert.equal(meta.product, "broam", `docs/user/${slug}.md front matter must set product: broam.`);
     assert.ok(typeof meta.title === "string" && meta.title.trim().length > 0, `docs/user/${slug}.md front matter must have a title.`);
+    assert.deepEqual(Object.keys(meta).filter((field) => !FRONT_MATTER.has(field)), [], `docs/user/${slug}.md front matter has a field that wyrd.foo does not allow.`);
     pageHeadings.set(filePath, headingsOf(body, `docs/user/${slug}.md`));
     pageLinks.set(filePath, linksOf(body));
   }
@@ -149,6 +154,13 @@ export function checkUserDocs() {
   // The product's own logo, favicon and social image are used without a page linking them.
   for (const field of ["logo", "logo-dark", "favicon", "social-image"]) {
     if (product[field] !== undefined) linkedAssets.add(product[field]);
+  }
+
+  // The product page needs at least one picture, and each needs a caption.
+  assert.ok(Array.isArray(product.media) && product.media.length > 0, "products.broam.media must have at least one item.");
+  for (const { src, caption } of product.media) {
+    assert.ok(typeof caption === "string" && caption.trim().length > 0, `products.broam.media ${src} must have a caption.`);
+    linkedAssets.add(src);
   }
 
   // Verify every listed asset exists, is not a Markdown page, and is used by a page or the product (wyrd.foo used-assets rule).

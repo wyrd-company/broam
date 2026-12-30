@@ -1,6 +1,5 @@
 ---
 title: How projects and epics share the week
-description: How an epic's budget sits inside its project's, what happens to its share when the epic is finished, and what an agent can and cannot change.
 product: broam
 ---
 

@@ -1,6 +1,5 @@
 ---
 title: Tools for coding agents
-description: The tools that Broam gives Claude Code, Codex and Antigravity in a workspace that has joined, generated from their definition.
 product: broam
 ---
 

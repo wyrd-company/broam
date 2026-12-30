@@ -1,6 +1,5 @@
 ---
 title: Configuration reference
-description: Complete configuration reference for the Broam service and workspace hook, generated from their JSON Schemas.
 product: broam
 ---
 

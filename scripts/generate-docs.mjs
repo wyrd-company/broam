@@ -214,7 +214,6 @@ function buildConfigMarkdown(service, hook) {
   return [
     "---",
     "title: Configuration reference",
-    "description: Complete configuration reference for the Broam service and workspace hook, generated from their JSON Schemas.",
     "product: broam",
     "---",
     "",
@@ -306,7 +305,6 @@ function buildToolsMarkdown({ $defs: tools }) {
   return [
     "---",
     "title: Tools for coding agents",
-    "description: The tools that Broam gives Claude Code, Codex and Antigravity in a workspace that has joined, generated from their definition.",
     "product: broam",
     "---",
     "",
