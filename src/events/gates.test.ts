@@ -5,7 +5,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { UNASSIGNED } from "../budgets/division.ts";
 import type { ResetEvent } from "../interface/gate-events.generated.ts";
 import { isKnownEvent } from "../interface/gate-events.ts";
-import { DAY, WEEK, type Seconds } from "../pools/types.ts";
+import { DAY, MINUTE, WEEK, type Seconds } from "../pools/types.ts";
 import { TurnStore } from "../store/turn-store.ts";
 import { assertGateEvent } from "../../tests/definition.ts";
 import { NatsStandIn } from "../../tests/stand-ins/nats.ts";
@@ -318,6 +318,40 @@ suite("gate events persistence and publisher", () => {
       now += 6 * WEEK;
       events.sync();
       assert.deepEqual([store.pendingNotices(), nats.attempts.length], [[], 2]);
+    } finally {
+      await events.stop();
+      store.close();
+    }
+  });
+
+  test("says since when no event goes out once that has lasted a minute, also when NATS answers and takes none or went away unnoticed", async () => {
+    const store = new TurnStore(null);
+    const nats = new NatsStandIn();
+    const notice = (id: string): ResetEvent => ({ id, type: "broam.reset.due", at: "2027-03-01T09:00:00Z", provider: { id: "claude", name: "Claude" }, because: "expires", "claim-by": "2027-03-02T09:00:00Z", "expires-at": "2027-03-02T09:00:00Z", pool: null });
+    let [now, worked, notices]: [Seconds, number, ResetEvent[]] = [MONDAY, 0, [notice("one")]];
+    const events = new GateEvents({ store, sink: nats, standing: () => standing(keeping({ a: 40 }), []), notices: () => notices, now: () => now, log: SILENT_LOG, url: "nats://test", retryMs: 5, checkMs: 10, onWorks: () => void worked++ });
+    const said = (): unknown[] => [events.works, events.stoppedSince, worked];
+    nats.loseAck = true;
+    try {
+      assert.deepEqual(said(), [false, null, 0], "nobody knows yet");
+      events.start();
+      await until(() => nats.attempts.length > 1);
+      now += MINUTE - 1;
+      assert.deepEqual(said(), [false, null, 0]);
+      now += 1;
+      assert.deepEqual(said(), [false, MONDAY, 0], "it answers, and takes nothing");
+      nats.loseAck = false;
+      await until(() => events.works);
+      assert.deepEqual(said(), [true, null, 1]);
+      // It goes away while there is nothing to say.
+      nats.isSilent = true;
+      await until(() => !events.works);
+      const since = now;
+      now += 2 * MINUTE;
+      assert.deepEqual(said(), [false, since, 1]);
+      nats.isSilent = false;
+      await until(() => events.works);
+      assert.deepEqual(said(), [true, null, 2]);
     } finally {
       await events.stop();
       store.close();

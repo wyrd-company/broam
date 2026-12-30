@@ -14,7 +14,7 @@ export interface ServiceConfiguration {
     /** The address of the Kiroshi Controller, as people open it. It has to be HTTPS, because Broam reads Kiroshi's key from there. HTTP works only for an address on the same machine. */
     readonly url: string;
   };
-  /** Where Broam publishes gate events. Without it, budgets and holds work, and workflows that wait for an event are not woken. */
+  /** Where Broam publishes gate events. Without it, budgets and holds work, workflows that wait for an event are not woken, and ready work is not launched. */
   readonly nats?: {
     /** The NATS server, with JetStream on. Broam creates its stream, `BROAM`. */
     readonly url: string;

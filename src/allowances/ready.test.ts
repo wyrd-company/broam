@@ -10,7 +10,7 @@ import { idsOfStart, startIdOf } from "../starts/starts.ts";
 import type { StoredStart } from "../starts/types.ts";
 import { READY, READY_ORDER, Store } from "../store/store.ts";
 import { TurnStore } from "../store/turn-store.ts";
-import { Ready, readyItems, type ReadyItem, type Working } from "./ready.ts";
+import { Ready, readyItems, type EventsStopped, type ReadyItem, type Working } from "./ready.ts";
 
 const CODEX = limit("codex", "7d");
 const owner = (id: string, rest: Partial<ReadyItem> = {}): ReadyItem => ({ id: `ready-${id}`, work: { kind: "owner", owner: id }, owner: id, providers: null, workspace: null, ...rest });
@@ -25,10 +25,12 @@ suite("ready work", () => {
   let used: { claude: Used; codex: Used };
   let spent: Map<string, number>;
   let canLaunch: boolean;
+  let eventsStopped: EventsStopped | null;
   let isLimited: boolean;
   let isPresent: boolean;
   beforeEach(() => {
     [store, now, items, working, spent, canLaunch, isLimited, isPresent] = [new TurnStore(null), MONDAY, [owner("a"), owner("b"), owner("c")], [], new Map(), true, true, true];
+    eventsStopped = null;
     used = { claude: { by: { a: 40 } }, codex: { by: { a: 45 } } };
   });
   const make = (): Ready & { readonly stands: () => Stands } => {
@@ -36,7 +38,7 @@ suite("ready work", () => {
       const at = standing(divided({ a: 40, b: 5, c: 5 }), [poolOf(CLAUDE, { resetsIn: 3.5 * DAY, ...used.claude }), poolOf(CODEX, { resetsIn: 3.5 * DAY, ...used.codex })], { limitedSince: isLimited ? 0 : null });
       return { ...at, released: spent, get releases() { return ready.open({ pools: at.pools, released: spent }); } };
     };
-    const ready: Ready = new Ready({ store, items: () => items, working: () => working, isCurrent: () => true, isPresent: () => isPresent, canLaunch, now: () => now, standing: stands });
+    const ready: Ready = new Ready({ store, items: () => items, working: () => working, isCurrent: () => true, isPresent: () => isPresent, canLaunch: () => canLaunch, eventsStopped: () => eventsStopped, now: () => now, standing: stands });
     return Object.assign(ready, { stands });
   };
   let ready: ReturnType<typeof make>;
@@ -152,6 +154,30 @@ suite("ready work", () => {
     assert.deepEqual(launches(), []);
   });
 
+  test("says that it waits for events when it would have to be launched and none goes out", () => {
+    [canLaunch, eventsStopped] = [false, { since: null }];
+    used.claude = { by: { none: 30 } };
+    working = [runs("b", false), { ...runs("c"), isSilent: true }];
+    look();
+    const waits = (): unknown[] => [...ready.waitsFor()].map(([id, { kind }]) => [id, kind]);
+    assert.deepEqual(waits(), [["ready-a", "events"], ["ready-c", "workspace"]], "one that is held goes on, and one of a silent workspace is launched nowhere anyway");
+    working = null;
+    assert.deepEqual(waits(), [], "nobody knows yet what runs");
+  });
+
+  test("waits for events with a release that nobody has heard of, and not with one that was announced", () => {
+    items = [owner("a")];
+    used.claude = { by: { none: 30 } };
+    look();
+    store.syncNotices(ready.notices(), now);
+    eventsStopped = { since: now };
+    assert.deepEqual([...ready.waitsFor()], [["ready-a", { kind: "events", since: now }]]);
+    store.markNoticePublished(ready.notices()[0]!.id);
+    assert.deepEqual([...ready.waitsFor()], [], "a workspace can begin it");
+    look(11);
+    assert.deepEqual([...ready.waitsFor()].length, 1, "nobody did, and the next cannot be announced");
+  });
+
   test("ends ten minutes after the last run of its threads, and one that nobody picked up comes again after an hour", () => {
     items = [owner("a")];
     used.claude = { by: { none: 30 } };
@@ -189,10 +215,10 @@ suite("ready work", () => {
     items = [owner("a"), owner("b")];
     used.claude = { by: { none: 30 } };
     working = [{ ...runs("a"), isSilent: true }];
-    assert.deepEqual([look().length, launches(), [...ready.waitsFor()]], [2, ["launch-ready-b-1"], [["ready-a", "box"]]]);
+    assert.deepEqual([look().length, launches(), [...ready.waitsFor()]], [2, ["launch-ready-b-1"], [["ready-a", { kind: "workspace", workspace: "box" }]]]);
     look(9);
     working = [{ ...runs("a", false), isSilent: true }, runs("b")];
-    assert.deepEqual([look(1).length, launches(), [...ready.waitsFor()]], [2, ["launch-ready-b-1"], [["ready-a", "box"]]], "also when it was held there");
+    assert.deepEqual([look(1).length, launches(), [...ready.waitsFor()]], [2, ["launch-ready-b-1"], [["ready-a", { kind: "workspace", workspace: "box" }]]], "also when it was held there");
     working = [runs("b")];
     look(11);
     assert.deepEqual([launches().includes("launch-ready-a-1"), ready.waitsFor().size], [true, 0]);

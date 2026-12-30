@@ -23,6 +23,7 @@ export function makeOverview(overrides = {}) {
     caller: "caller-ana-opaque-key-0001",
     "limits-set": true,
     "xolotl-silent-since": null,
+    "events-stopped": null,
     "join-command": "npx @wyrd-company/broam-hook setup https://broam.example.com",
     division: {
       revision: 4,

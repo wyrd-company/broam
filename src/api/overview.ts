@@ -1,3 +1,4 @@
+import type { EventsStopped } from "../allowances/ready.ts";
 import { budgetFor } from "../budgets/division.ts";
 import { tenth } from "../budgets/tenths.ts";
 import { typeName } from "../decisions/decisions.ts";
@@ -32,6 +33,7 @@ export interface Known extends Drawn {
   /** The ready work in its order. */
   readonly ready?: readonly ReadyItem[];
   readonly xolotlSilentSince: Seconds | null;
+  readonly eventsStopped: EventsStopped | null;
   /** The address that the call came to. */
   readonly address: string;
   /** The opaque key for the signed-in person. */
@@ -85,6 +87,7 @@ export function overview(known: Known): Overview {
     caller: known.caller,
     "limits-set": standing.isLimited,
     "xolotl-silent-since": timeOrNull(known.xolotlSilentSince),
+    "events-stopped": known.eventsStopped === null ? null : { since: timeOrNull(known.eventsStopped.since) },
     "join-command": `npx @wyrd-company/broam-hook setup ${known.address}`,
     division: divisionView(known, estimates),
     planned: plannedEpics(known, estimates),

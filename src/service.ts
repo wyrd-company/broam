@@ -4,7 +4,7 @@ import type { AddressInfo } from "node:net";
 import { setTimeout as sleep } from "node:timers/promises";
 import { createAdaptorServer } from "@hono/node-server";
 
-import { Ready, type Working } from "./allowances/ready.ts";
+import { Ready, type EventsStopped, type Working } from "./allowances/ready.ts";
 import { budgetList, epicView } from "./api/budgets.ts";
 import { Kiroshi } from "./api/kiroshi.ts";
 import type { Front } from "./api/people.ts";
@@ -271,7 +271,7 @@ export class Service {
       url: nats.url,
       ...(nats.credentials === undefined ? {} : { credentials: () => readSecret(nats.credentials!, configuration.vault, originOf(["nats", "credentials"]).folder) }),
     }));
-    this.#ready = new Ready({ store: turnStore, items: () => background.stands.ready, standing, working, isCurrent: () => isCurrentStanding(background.stands, now()), isPresent: () => background.stands.isPresent, canLaunch: sink !== null, now });
+    this.#ready = new Ready({ store: turnStore, items: () => background.stands.ready, standing, working, isCurrent: () => isCurrentStanding(background.stands, now()), isPresent: () => background.stands.isPresent, canLaunch: () => this.#events?.works ?? false, eventsStopped: () => this.#eventsStopped(), now });
     this.#events = sink === null ? null : new GateEvents({
       store: turnStore,
       sink,
@@ -280,6 +280,8 @@ export class Service {
       now,
       log,
       url: nats?.url ?? "nats://stand-in",
+      // What nobody could hear of begins as soon as somebody can.
+      onWorks: () => this.#reviewReady(),
       ...(eventRetryMs === undefined ? {} : { retryMs: eventRetryMs }),
     });
     background.changed = () => {
@@ -515,6 +517,12 @@ export class Service {
     this.#turns.recordStart(workspace, thread, models, messageIds);
   }
 
+  /** That no event goes out: there is nowhere to send one, or none could be sent for a while. */
+  #eventsStopped(): EventsStopped | null {
+    const since = this.#events?.stoppedSince;
+    return this.#events === null ? { since: null } : since == null ? null : { since };
+  }
+
   /** What is known here, for what is worked out in the background. */
   #front(): Front {
     const joined = new Set(this.#store.workspaces().map(({ id }) => id));
@@ -527,6 +535,7 @@ export class Service {
       questions: this.#turns.questions(),
       sentWaits: this.#turns.sentWaits(),
       waitsFor: this.#ready.waitsFor(),
+      eventsStopped: this.#eventsStopped(),
       going: {
         held: [...turnsGoing.held, ...this.#starts.waitingHeld().filter(({ workspace }) => joined.has(workspace))],
         claims: [...turnsGoing.claims, ...this.#starts.claims().filter(({ workspace }) => joined.has(workspace))],

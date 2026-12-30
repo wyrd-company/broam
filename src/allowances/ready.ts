@@ -70,8 +70,16 @@ export interface Working {
   readonly isSilent: boolean;
 }
 
+/** That no event goes out. */
+export interface EventsStopped {
+  /** `null` when no NATS server is set. */
+  readonly since: Seconds | null;
+}
+/** Why an item is not launched, whether or not its turn has come. */
+export type WaitsFor = { readonly kind: "workspace"; readonly workspace: string } | ({ readonly kind: "events" } & EventsStopped);
+
 export interface Parts {
-  readonly store: Pick<TurnStore, "transaction" | "releases" | "addRelease" | "followRelease" | "startsByLaunch">;
+  readonly store: Pick<TurnStore, "transaction" | "releases" | "addRelease" | "followRelease" | "startsByLaunch" | "pendingNotices">;
   readonly items: () => readonly ReadyItem[];
   readonly standing: () => Stands;
   /** The threads that run or are held, or were when their workspace was last seen, or `null` while Broam still has to hear of some. */
@@ -80,10 +88,15 @@ export interface Parts {
   readonly isCurrent: () => boolean;
   /** Whether what the providers said is known as it is now, and not only remembered. */
   readonly isPresent: () => boolean;
-  /** Whether anybody hears of a release that has to begin something. */
-  readonly canLaunch: boolean;
+  /** Whether anybody would hear of a release that has to begin something. */
+  readonly canLaunch: () => boolean;
+  /** That no event can go out, and since when, which is `null` when that is not set up at all. `null` while they do. */
+  readonly eventsStopped: () => EventsStopped | null;
   readonly now: () => Seconds;
 }
+
+/** The ID of the event that has a release begun. */
+const noticeId = ({ id }: Pick<StoredRelease, "id">): string => `ready:${id}`;
 
 /** Gives ready work what a pool would leave over, a part at a time, and has it begin once. */
 export class Ready {
@@ -143,13 +156,27 @@ export class Ready {
     return work.kind === "owner" ? { owner: work.owner } : (releases.findLast(({ item }) => item === id)?.to ?? { roots: [] });
   }
 
-  /** The workspace that does not answer in which each item was last seen to run or to be held. It is launched nowhere else until more is known of it. */
-  waitsFor(): ReadonlyMap<ReadyItemId, string> {
-    const items = this.#parts.items();
-    const silent = items.length === 0 ? [] : (this.#parts.working() ?? []).filter(({ isSilent }) => isSilent);
-    return new Map(silent.length === 0 ? [] : items.flatMap((item) => {
-      const found = silent.find((worker) => isReleasedTo(this.#toOf(item), worker));
-      return found === undefined ? [] : [[item.id, found.workspace] as const];
+  /**
+   * What each item waits for that is not launched: the workspace that does not answer in which it was last seen to run or
+   * to be held, because it is launched nowhere else until more is known of it, or that no event goes out to have it begun.
+   */
+  waitsFor(): ReadonlyMap<ReadyItemId, WaitsFor> {
+    const { items: read, working, eventsStopped, store } = this.#parts;
+    const items = read();
+    const all = items.length === 0 ? null : working();
+    // Until it is known what runs, nobody can say what would have to be launched.
+    if (all === null) return new Map();
+    const stopped = eventsStopped();
+    const releases = this.releases();
+    const unsent = new Set(stopped === null ? [] : store.pendingNotices().map(({ id }) => id));
+    return new Map(items.flatMap((item): [ReadyItemId, WaitsFor][] => {
+      const own = all.filter((worker) => isReleasedTo(this.#toOf(item, releases), worker));
+      const silent = own.find(({ isSilent }) => isSilent);
+      if (silent !== undefined) return [[item.id, { kind: "workspace", workspace: silent.workspace }]];
+      if (stopped === null || own.length > 0) return [];
+      // Somebody can have heard of a release that is open already.
+      const open = releases.findLast((one) => one.item === item.id && one.endedAt === null);
+      return open !== undefined && !unsent.has(noticeId(open)) ? [] : [[item.id, { kind: "events", ...stopped }]];
     }));
   }
 
@@ -176,7 +203,7 @@ export class Ready {
         if (owner === null || isDone(own, item) || retryAt(own, item, now) !== null || !(providers?.includes(limit.provider) ?? true) || own.some((one) => one.endedAt === null && poolId(one.limit) === pool)) continue;
         const last = own.at(-1);
         const isWorking = all.some((worker) => isReleasedTo(this.#toOf({ id: item, work }, own), worker));
-        if (!isWorking && !canLaunch) continue;
+        if (!isWorking && !canLaunch()) continue;
         // A workflow is launched once. An owner's work is launched again once a run of the launch before has begun.
         const number = last === undefined ? 1 : last.launchNumber + (work.kind === "owner" && last.hasBegun ? 1 : 0);
         const amount = Math.min(PART, room);
@@ -208,7 +235,7 @@ export class Ready {
       const found = items.get(item);
       if (!open.has(id) || !launches || hasBegun || found === undefined || found.owner === null) return [];
       const { work, owner, workspace } = found;
-      return [{ id: `ready:${id}`, type: "broam.ready.released", at: new Date(at * 1000).toISOString().replace(".000Z", "Z"), "launch-id": launch, owner, item: work.kind === "owner" ? { kind: "owner" } : { kind: "workflow", workflow: work.workflow, workspace: workspace! } }];
+      return [{ id: noticeId({ id }), type: "broam.ready.released", at: new Date(at * 1000).toISOString().replace(".000Z", "Z"), "launch-id": launch, owner, item: work.kind === "owner" ? { kind: "owner" } : { kind: "workflow", workflow: work.workflow, workspace: workspace! } }];
     });
   }
 }

@@ -1,4 +1,4 @@
-import { jetstream, jetstreamManager, JetStreamApiCodes, JetStreamApiError, type JetStreamClient } from "@nats-io/jetstream";
+import { jetstream, jetstreamManager, JetStreamApiCodes, JetStreamApiError, type JetStreamClient, type JetStreamManager } from "@nats-io/jetstream";
 import { connect, credsAuthenticator, type NatsConnection, type NodeConnectionOptions } from "@nats-io/transport-node";
 
 import type { KnownEvent, ReadyEvent, ResetEvent } from "../interface/gate-events.generated.ts";
@@ -17,7 +17,7 @@ const ENCODER = new TextEncoder();
 
 /** Where Broam delivers persisted events. */
 export interface EventSink {
-  /** Connects and ensures stream `BROAM` exists, returning once ready. */
+  /** Connects and ensures stream `BROAM` exists, returning once the server has answered that now. */
   ready(signal: AbortSignal): Promise<void>;
   /** Publishes one event to subject `event.type` with `Nats-Msg-Id = event.id`. */
   publish(event: StreamEvent, signal: AbortSignal): Promise<void>;
@@ -60,6 +60,7 @@ export class NatsSink implements EventSink {
   readonly #timeoutMs: number;
   #connection: NatsConnection | null = null;
   #js: JetStreamClient | null = null;
+  #manager: JetStreamManager | null = null;
   #streamReady = false;
 
   constructor(options: NatsSinkOptions) {
@@ -68,7 +69,16 @@ export class NatsSink implements EventSink {
   }
 
   async ready(signal: AbortSignal): Promise<void> {
+    const known = this.#manager;
     await this.#ensure(signal);
+    // A connection from before can be open to a server that does not answer any more.
+    if (known === null || known !== this.#manager) return;
+    try {
+      await withAbort(known.streams.info(STREAM), signal);
+    } catch (error) {
+      await this.#drop();
+      throw error;
+    }
   }
 
   async publish(event: StreamEvent, signal: AbortSignal): Promise<void> {
@@ -127,6 +137,7 @@ export class NatsSink implements EventSink {
       }
       this.#connection = nc;
       this.#js = js;
+      this.#manager = jsm;
       this.#streamReady = true;
       return js;
     } catch (error) {
@@ -140,6 +151,7 @@ export class NatsSink implements EventSink {
     const nc = this.#connection;
     this.#connection = null;
     this.#js = null;
+    this.#manager = null;
     this.#streamReady = false;
     if (nc !== null && !nc.isClosed()) await nc.close().catch(() => undefined);
   }

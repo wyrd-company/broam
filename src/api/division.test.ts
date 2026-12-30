@@ -80,7 +80,7 @@ suite("a week of which a part of the reserve is spent", () => {
     const stands = standing(divided({ a: 90 }), pools);
     const [view] = divisionView({ now: MONDAY, corrections: [], standing: stands, covers: new Map(), revision: 0 }).pools;
     const items = ["a", "b", "c", "d", "e", "f", "g", "h"].map((id) => ({ id, work: { kind: "owner", owner: id }, owner: id, providers: null, workspace: null }) as const);
-    const ready = new Ready({ store: new TurnStore(null), items: () => items, working: () => [], isCurrent: () => true, isPresent: () => true, canLaunch: true, now: () => MONDAY, standing: () => stands });
+    const ready = new Ready({ store: new TurnStore(null), items: () => items, working: () => [], isCurrent: () => true, isPresent: () => true, canLaunch: () => true, eventsStopped: () => null, now: () => MONDAY, standing: () => stands });
     ready.review();
     const released = ready.releases().reduce((sum, { amount }) => sum + amount, 0);
     return { unused: view!["above-reserve"]!, reaches: view!["reaches-reserve-at"], narrowed: stands.pools.get("claude/7d")!.narrowed.size, released: Math.round(released * 10) / 10 };

@@ -6,11 +6,15 @@ import { gateOf, type Stands } from "../decisions/decisions.ts";
 import type { GateEvent, GateRemovedEvent } from "../interface/gate-events.generated.ts";
 import type { BudgetId, GateState, PoolId } from "../interface/http-api.generated.ts";
 import { onChange, type Log } from "../log.ts";
-import type { Seconds } from "../pools/types.ts";
+import { MINUTE, type Seconds } from "../pools/types.ts";
 import { STREAM, type EventSink, type Notice, type StreamEvent } from "../sources/nats.ts";
 import type { StoredGateState, TurnStore } from "../store/turn-store.ts";
 
 const DEFAULT_RETRY_MS = 2000;
+/** How often the connection is looked at while there is nothing to say. */
+const CHECK_MS = 60_000;
+/** After how long without an event that could go out it is said that none can. */
+const SAID_AFTER = MINUTE;
 
 const EVENT_TYPE: Readonly<Record<GateState, GateEvent["type"]>> = {
   open: "broam.gate.opened",
@@ -48,6 +52,9 @@ export interface GateEventsParts {
   readonly log: Log;
   readonly url: string;
   readonly retryMs?: number;
+  readonly checkMs?: number;
+  /** Events can go out from now on, for the first time since a start or again. */
+  readonly onWorks?: () => void;
 }
 
 /**
@@ -57,18 +64,37 @@ export interface GateEventsParts {
 export class GateEvents {
   readonly #parts: GateEventsParts;
   readonly #retryMs: number;
+  readonly #checkMs: number;
   readonly #stop = new AbortController();
   readonly #good: (text: string) => void;
   readonly #bad: (text: string) => void;
   #waker: (() => void) | null = null;
   #dirty = false;
   #loop: Promise<void> | null = null;
+  /** Since when no event could go out, or `null` while they can. Nothing is known of that before the first answer. */
+  #downSince: Seconds | null;
 
   constructor(parts: GateEventsParts) {
     this.#parts = parts;
     this.#retryMs = parts.retryMs ?? DEFAULT_RETRY_MS;
+    this.#checkMs = parts.checkMs ?? CHECK_MS;
+    this.#downSince = parts.now();
     this.#good = onChange((text) => parts.log.good("Events", text));
     this.#bad = onChange((text) => parts.log.bad("Events", text));
+  }
+
+  /** Whether an event that comes now can go out, as far as anybody knows. */
+  get works(): boolean {
+    return this.#downSince === null;
+  }
+  /** Since when no event could go out, once that has lasted a while. `null` otherwise. */
+  get stoppedSince(): Seconds | null {
+    return this.#downSince !== null && this.#parts.now() >= this.#downSince + SAID_AFTER ? this.#downSince : null;
+  }
+  #worksNow(): void {
+    if (this.#downSince === null) return;
+    this.#downSince = null;
+    this.#parts.onWorks?.();
   }
 
   /** Starts the background publisher loop and checks current gates immediately. Never blocks on NATS. */
@@ -113,8 +139,13 @@ export class GateEvents {
       return;
     }
     await new Promise<void>((resolve) => {
-      this.#waker = resolve;
+      const check = setTimeout(resolve, this.#checkMs).unref();
+      this.#waker = () => {
+        clearTimeout(check);
+        resolve();
+      };
     });
+    this.#waker = null;
     this.#dirty = false;
   }
 
@@ -130,12 +161,13 @@ export class GateEvents {
   async #run(): Promise<void> {
     const { store, sink, url } = this.#parts;
     const signal = this.#stop.signal;
-    let probed = false;
+    let isGood = false;
     while (!signal.aborted) {
       try {
-        if (!probed) {
-          await sink.ready(signal);
-          probed = true;
+        // A connection that was lost while there was nothing to say is found here.
+        await sink.ready(signal);
+        if (!isGood) {
+          isGood = true;
           this.#bad("");
           this.#good(`${url}, stream ${STREAM}`);
         }
@@ -144,13 +176,17 @@ export class GateEvents {
           await sink.publish(next.event, signal);
           if (signal.aborted) return;
           next.sent();
+          this.#worksNow();
           this.#bad("");
           this.#good(`${url}, stream ${STREAM}`);
         }
+        // An answer alone does not say that an event is taken, so one that waits has to have gone out.
+        this.#worksNow();
         await this.#waitForWake();
       } catch (error) {
         if (signal.aborted) return;
-        probed = false;
+        isGood = false;
+        this.#downSince ??= this.#parts.now();
         const message = error instanceof SecretError ? error.message : error instanceof Error ? error.message : String(error);
         this.#good("");
         this.#bad(`${url}: ${message}\nTrying again every ${this.#retryMs / 1000} seconds.`);

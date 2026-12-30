@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 
 import { removalOf } from "../allowances/overrides.ts";
-import { isDone, isSameWork, readyItems, type ReadyItem, type ReadyMark } from "../allowances/ready.ts";
+import { isDone, isSameWork, readyItems, type EventsStopped, type ReadyItem, type ReadyMark, type WaitsFor } from "../allowances/ready.ts";
 import { withEditedBudget, withLending, withNewBudget, withoutOne, withoutWorkspace, withShares, Refused, type Budgets, type Changed, type There } from "../budgets/budgets.ts";
 import { boundsOf, budgetFor, inOrder, UNASSIGNED } from "../budgets/division.ts";
 import { isUsedUp, NEARLY } from "../budgets/payments.ts";
@@ -52,8 +52,10 @@ export interface Front {
   readonly questions?: readonly Question[];
   /** Waits whose dispatch is currently on its way (`state === "sent"`). */
   readonly sentWaits?: readonly { readonly workspace: string; readonly thread: string; readonly run: string }[];
-  /** The workspace that does not answer in which each item of ready work was last seen to run. */
-  readonly waitsFor?: ReadonlyMap<ReadyItemId, string>;
+  /** What each item of ready work waits for that is not launched. */
+  readonly waitsFor?: ReadonlyMap<ReadyItemId, WaitsFor>;
+  /** That no event goes out. */
+  readonly eventsStopped?: EventsStopped | null;
   /** What loans depend on, and what ready work was given. */
   readonly going: Going;
 }
@@ -159,7 +161,7 @@ export function peopleActions({ store, budgets, labels, changes, standings, draw
     overview: (_payload, call, address) => {
       const state = now();
       const threads = store.threads();
-      return overview({ ...state, caller: store.callerKey(by(call)), workspaces: front().workspaces, projects: store.projects(), threads, threadGroups: store.threadGroups(), heldResets: dueResets(store.heldResets(), state.standing.pools.values(), state.now).map((one) => (isPresent() ? one : { ...one, due: null })), xolotlSilentSince: store.state("xolotl-silent-since"), workTypes: store.workTypes(), held: heldThreads(state), overrides: presentOverrides(store.overrides(), state.standing, labels, threads, (limit) => store.paidBack(limit), store.removals()), workflows: store.workflows(state.now - 5 * WEEK), ready: readyViews(readyItems(store), front().going.releases ?? [], state.standing, state.now, new Map([...(front().waitsFor ?? [])].flatMap(([item, id]) => front().workspaces.filter((one) => one.id === id).map(({ name }) => [item, { id, name }])))), address });
+      return overview({ ...state, caller: store.callerKey(by(call)), workspaces: front().workspaces, projects: store.projects(), threads, threadGroups: store.threadGroups(), heldResets: dueResets(store.heldResets(), state.standing.pools.values(), state.now).map((one) => (isPresent() ? one : { ...one, due: null })), xolotlSilentSince: store.state("xolotl-silent-since"), workTypes: store.workTypes(), held: heldThreads(state), overrides: presentOverrides(store.overrides(), state.standing, labels, threads, (limit) => store.paidBack(limit), store.removals()), workflows: store.workflows(state.now - 5 * WEEK), ready: readyViews(readyItems(store), front().going.releases ?? [], state.standing, state.now, front().waitsFor, front().workspaces), eventsStopped: front().eventsStopped ?? null, address });
     },
     thread: ({ thread }, call) => {
       const found = threadView(checkContext(call), thread);

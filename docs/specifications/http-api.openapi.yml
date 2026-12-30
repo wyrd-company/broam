@@ -2603,6 +2603,7 @@ components:
         - caller
         - limits-set
         - xolotl-silent-since
+        - events-stopped
         - join-command
         - division
         - planned
@@ -2634,6 +2635,11 @@ components:
           description: Since when Xolotl has not answered, or `null`. Until it does, budgets are not applied and no conversation is held.
           anyOf:
             - $ref: '#/components/schemas/Time'
+            - type: 'null'
+        events-stopped:
+          description: That no event goes out, so that nothing that waits for one begins, or `null` while they do. Ready work that has to be launched says so itself in `waits-for`.
+          anyOf:
+            - $ref: '#/components/schemas/EventsStopped'
             - type: 'null'
         join-command:
           type: string
@@ -2793,6 +2799,7 @@ components:
           caller: 4f8k2mQ9xL7pN1vR3sT6uW8yZ0aB2cD4eF6gH8iJ0kL
           limits-set: true
           xolotl-silent-since: null
+          events-stopped: null
           join-command: npx @wyrd-company/broam-hook setup https://broam.example.com
           division:
             revision: 4
@@ -3921,9 +3928,36 @@ components:
             - not-picked-up
           description: '`next`: the next release is its. `waiting`: others come first. `released`: it may begin, and has not yet. `running`: it works on its release. `not-picked-up`: no workspace began it, and Broam tries again at `next-try-at`.'
         waits-for:
-          description: The workspace that does not answer and in which its work was last seen to run or to be held. It is launched nowhere else until that workspace answers, or a person removes the workspace or takes the item out. `null` when there is none.
+          description: |-
+            Why it is not launched, whatever its `state` is. `null` when nothing but its turn, or a remainder, is missing, and while its work runs or is held.
+
+            - `workspace`: the workspace that does not answer and in which its work was last seen to run or to be held. It is launched nowhere else until that workspace answers, or a person removes the workspace or takes the item out.
+            - `events`: no event goes out to have it begun, as `events-stopped` says. It is released once they do, and at `next-try-at` at the earliest when that is said.
           anyOf:
-            - $ref: '#/components/schemas/WorkspaceRef'
+            - type: object
+              required:
+                - kind
+                - id
+                - name
+              properties:
+                kind:
+                  const: workspace
+                id:
+                  $ref: '#/components/schemas/WorkspaceId'
+                name:
+                  type: string
+            - type: object
+              required:
+                - kind
+                - since
+              properties:
+                kind:
+                  const: events
+                since:
+                  description: The same as in `events-stopped`.
+                  anyOf:
+                    - $ref: '#/components/schemas/Time'
+                    - type: 'null'
             - type: 'null'
         release:
           description: Its latest release that has not ended, or that was not picked up. `null` otherwise.
@@ -3932,6 +3966,17 @@ components:
             - type: 'null'
         next-try-at:
           description: With `not-picked-up`, when it is released again at the earliest. `null` otherwise.
+          anyOf:
+            - $ref: '#/components/schemas/Time'
+            - type: 'null'
+    EventsStopped:
+      type: object
+      description: That no event goes out.
+      required:
+        - since
+      properties:
+        since:
+          description: Since when NATS has taken none, once that has lasted a minute. After a start of Broam it counts from that at the earliest. `null` when no NATS server is set in Broam's configuration.
           anyOf:
             - $ref: '#/components/schemas/Time'
             - type: 'null'

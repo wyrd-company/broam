@@ -33,7 +33,7 @@ const fourDays = ({ xolotl: { reads, log }, clock, box }: Serving): void => {
 
 suite("ready work, from a person's mark to the work that a workspace begins", () => {
   let nats: NatsStandIn;
-  const withNats = (work: (broam: Holding, desk: Desk) => Promise<void>): (() => Promise<void>) =>
+  const withNats = (work: (broam: Holding, desk: Desk) => Promise<void>, there: "there" | "away" | "not set" = "there"): (() => Promise<void>) =>
     Holding.with(async (broam, desk) => {
       const { serving } = broam;
       await until(async () => (await serving.broam.look(), (await serving.person("overview", {})).division.pools[0]!.forecast !== null));
@@ -42,7 +42,9 @@ suite("ready work, from a person's mark to the work that a workspace begins", ()
       await work(broam, desk);
     }, (serving) => {
       nats = new NatsStandIn();
-      [serving.events, serving.eventRetryMs, serving.catchUpMs] = [nats, 20, 1500];
+      nats.isSilent = there === "away";
+      [serving.eventRetryMs, serving.catchUpMs] = [20, 1500];
+      if (there !== "not set") serving.events = nats;
       fourDays(serving);
     });
   const events = (): ReadyEvent[] => nats.stream.flatMap(({ event }) => (event.type === "broam.ready.released" ? [event as ReadyEvent] : []));
@@ -199,7 +201,7 @@ suite("ready work, from a person's mark to the work that a workspace begins", ()
     await other.box.stop();
     const waits = async (): Promise<unknown> => (await items(broam))[0]!["waits-for"];
     await until(async () => (await serving.broam.look(), (await waits()) !== null));
-    assert.deepEqual(await waits(), { id: other.box.id, name: "docs-box" });
+    assert.deepEqual(await waits(), { kind: "workspace", id: other.box.id, name: "docs-box" });
     await later(broam, 25 * MINUTE);
     await serving.restart();
     await until(async () => (await serving.broam.look(), (await waits()) !== null));
@@ -215,4 +217,30 @@ suite("ready work, from a person's mark to the work that a workspace begins", ()
     tool.resolve();
     await other.desk.settle();
   }));
+
+  const says = async (broam: Holding): Promise<unknown[]> => [(await broam.serving.person("overview", {}))["events-stopped"], ...(await items(broam)).map((one) => [one.state, one["waits-for"]])];
+  test("without NATS work that is held goes on, and it says that nothing can be launched once none is", withNats(async (broam, desk) => {
+    desk.open("held", "claude-code");
+    assert.equal((await desk.over("held", desk.send("held"))).failure?.class, "usage_limit");
+    await broam.isHeld("held");
+    await broam.serving.change("ready.add", { item: OWNER });
+    await until(() => desk.story("held").at(-1) === "completed");
+    assert.deepEqual(await says(broam), [{ since: null }, ["running", null]]);
+    await later(broam, MINUTE);
+    await later(broam, 10 * MINUTE + 5);
+    assert.deepEqual(await says(broam), [{ since: null }, ["next", { kind: "events", since: null }]]);
+  }, "not set"));
+
+  test("while NATS is away it says since when, and is launched as soon as that is back", withNats(async (broam) => {
+    const { serving } = broam;
+    await serving.change("ready.add", { item: OWNER });
+    await serving.broam.look();
+    await later(broam, 5 * MINUTE);
+    const [stopped, item] = await says(broam) as [{ since: string }, unknown];
+    assert.ok(Date.parse(stopped.since) <= (serving.clock.now - 5 * MINUTE) * 1000, "it counts from the start");
+    assert.deepEqual(item, ["next", { kind: "events", since: stopped.since }]);
+    nats.isSilent = false;
+    await until(() => events().length === 1);
+    assert.deepEqual(await says(broam), [null, ["released", null]]);
+  }, "away"));
 });

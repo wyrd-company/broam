@@ -647,6 +647,8 @@ export interface Overview {
   readonly "limits-set": boolean;
   /** Since when Xolotl has not answered, or `null`. Until it does, budgets are not applied and no conversation is held. */
   readonly "xolotl-silent-since": Time | null;
+  /** That no event goes out, so that nothing that waits for one begins, or `null` while they do. Ready work that has to be launched says so itself in `waits-for`. */
+  readonly "events-stopped": EventsStopped | null;
   /** The command that makes a workspace join or its hook work again, with the address that this call came to. */
   readonly "join-command": string;
   readonly division: Division;
@@ -1071,12 +1073,31 @@ export interface ReadyItem {
   readonly providers: readonly ProviderRef[] | null;
   /** `next`: the next release is its. `waiting`: others come first. `released`: it may begin, and has not yet. `running`: it works on its release. `not-picked-up`: no workspace began it, and Broam tries again at `next-try-at`. */
   readonly state: "waiting" | "next" | "released" | "running" | "not-picked-up";
-  /** The workspace that does not answer and in which its work was last seen to run or to be held. It is launched nowhere else until that workspace answers, or a person removes the workspace or takes the item out. `null` when there is none. */
-  readonly "waits-for": WorkspaceRef | null;
+  /**
+   * Why it is not launched, whatever its `state` is. `null` when nothing but its turn, or a remainder, is missing, and while its work runs or is held.
+   *
+   * - `workspace`: the workspace that does not answer and in which its work was last seen to run or to be held. It is launched nowhere else until that workspace answers, or a person removes the workspace or takes the item out.
+   * - `events`: no event goes out to have it begun, as `events-stopped` says. It is released once they do, and at `next-try-at` at the earliest when that is said.
+   */
+  readonly "waits-for": {
+    readonly kind: "workspace";
+    readonly id: WorkspaceId;
+    readonly name: string;
+  } | {
+    readonly kind: "events";
+    /** The same as in `events-stopped`. */
+    readonly since: Time | null;
+  } | null;
   /** Its latest release that has not ended, or that was not picked up. `null` otherwise. */
   readonly release: Release | null;
   /** With `not-picked-up`, when it is released again at the earliest. `null` otherwise. */
   readonly "next-try-at": Time | null;
+}
+
+/** That no event goes out. */
+export interface EventsStopped {
+  /** Since when NATS has taken none, once that has lasted a minute. After a start of Broam it counts from that at the earliest. `null` when no NATS server is set in Broam's configuration. */
+  readonly since: Time | null;
 }
 
 export type ReadyItemId = string;

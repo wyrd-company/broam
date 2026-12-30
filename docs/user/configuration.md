@@ -48,7 +48,7 @@ The settings of `broam serve`, read from `/etc/broam/config.yml`. Budgets, limit
 
 - `xolotl` (required): The gateway that measures your providers' use and refuses the conversations on hold.
 - `kiroshi` (required): The Kiroshi people sign in to. Broam reads its public key from there and takes changes from no one else.
-- `nats`: Where Broam publishes gate events. Without it, budgets and holds work, and workflows that wait for an event are not woken.
+- `nats`: Where Broam publishes gate events. Without it, budgets and holds work, workflows that wait for an event are not woken, and ready work is not launched.
 - `pools`: Corrections only. Broam finds every limit your providers report, and which models draw on it. Name one here when the budget page shows it matched to the wrong models.
 - `listen-address`: The IP address and port Broam listens on.
 - `state-dir`: The folder that holds Broam's database files.

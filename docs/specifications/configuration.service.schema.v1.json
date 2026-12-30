@@ -51,7 +51,7 @@
       }
     },
     "nats": {
-      "description": "Where Broam publishes gate events. Without it, budgets and holds work, and workflows that wait for an event are not woken.",
+      "description": "Where Broam publishes gate events. Without it, budgets and holds work, workflows that wait for an event are not woken, and ready work is not launched.",
       "type": "object",
       "additionalProperties": false,
       "required": [
