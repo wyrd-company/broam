@@ -240,6 +240,8 @@ Now let us confirm end-to-end that Broam holds a thread when its budget runs out
 ![T3 Code Desktop showing a held storefront thread and its right-hand Budget thread details panel with the hold reason and Override buttons](assets/held-thread.png)
 
 5. In the thread's **Budget** details card, press an **Override** amount (for example `5%`, or choose **Another amount** or **No limit until ...**) to let this thread continue past the closed gate—or raise the project's share back on the **Budget** page and press **Save**.
+
+   If you are unsure how much to grant, press **Ask what it needs** in the thread's **Budget** details card first. Broam lets the agent reply once without starting the work, returning an estimated range of the weekly limit and a one-line note on what it is for (or saying that the agent could not estimate). Asking spends a small turn that the **Reserve** pays for, and the thread stays held afterward until you grant an override, move it to another provider, or its budget reopens.
 6. Watch the thread continue on its own: Broam lifts the hold and dispatches the continuation automatically, so do not send the message again. (Only if a held thread shows **Needs a person**—meaning automatic continuation could not run—send a message yourself to resume it.)
 
 You now have Broam measuring usage, enforcing budgets across your workspace's coding agents, and letting operators override individual threads when needed. For all configuration options, environment variables, OpenBao authentication modes, and CLI flags, see the [Configuration reference](configuration.md).
