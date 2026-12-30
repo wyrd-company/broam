@@ -31,7 +31,7 @@ export class Holding {
   }
 
   /** Has another workspace join, with a server of its own and under the same budget. */
-  async another(name: string): Promise<{ readonly box: T3CodeStandIn; readonly desk: Desk }> {
+  async another(name: string): Promise<{ readonly box: T3CodeStandIn; readonly desk: Desk; readonly token: string }> {
     const { serving } = this;
     const box = await new T3CodeStandIn(name).start();
     this.#others.push(box);
@@ -41,7 +41,7 @@ export class Holding {
     await serving.change("budget.edit", { budget: "storefront", name: "Storefront", covers: [serving.box, ...this.#others].map(({ id }) => ({ kind: "workspace", workspace: id })) });
     // A turn that began before Broam followed it would go ahead.
     await until(() => box.isFollowed);
-    return { box, desk: new Desk(box, { home: this.#home, broam: serving.broam.url, token }, serving.xolotl.url, `xol_${name}`) };
+    return { box, token, desk: new Desk(box, { home: this.#home, broam: serving.broam.url, token }, serving.xolotl.url, `xol_${name}`) };
   }
 
   static async start(prepare?: (serving: Serving) => void): Promise<Holding> {

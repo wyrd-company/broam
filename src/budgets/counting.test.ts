@@ -4,6 +4,7 @@ import { beforeEach, suite, test } from "node:test";
 import { close } from "../../tests/running.ts";
 import { asked, CLAUDE } from "../../tests/standing.ts";
 import { MONDAY } from "../../tests/told.ts";
+import type { Release } from "../allowances/releases.ts";
 import { decide, gateOf } from "../decisions/decisions.ts";
 import { standingOf, type Standing } from "../decisions/standing.ts";
 import type { Amount } from "../interface/http-api.generated.ts";
@@ -30,6 +31,7 @@ suite("each interval of a week is counted once", () => {
   let used: { readonly interval: Seconds; readonly owner: string; readonly percent: number; readonly outside?: number }[];
   let held: readonly HeldFor[];
   let runSpans: StoredRunSpan[];
+  let releases: Release[];
   let now: Seconds;
   let changes: number;
   /** Whom a session's work was for, as far as was known at a time. */
@@ -52,7 +54,8 @@ suite("each interval of a week is counted once", () => {
         return chain;
       },
     });
-    counting = new Counting(store, { budgets, held: () => held, runSpans: () => runSpans });
+    releases = [];
+    counting = new Counting(store, { budgets, held: () => held, runSpans: () => runSpans, releases: () => releases });
   });
   const grant = (thread: string, amount: Amount, at = now, start = MONDAY): string =>
     store.addOverride({
@@ -339,6 +342,51 @@ suite("each interval of a week is counted once", () => {
     close(stand.pools.get(POOL)!.reserveLeft!, 0);
     close(slice(stand, "b").ordinary, 11);
     close(slice(stand, "b").used, 13);
+  });
+
+  const release = (id: string, to: Release["to"], amount: number, at: Seconds, endedAt: Seconds | null = null): Release => ({ id, item: "ready-1", to, limit: CLAUDE, amount, at, endedAt, hasRun: true, launch: "launch-1" });
+  const paidBy = (): [string, string | null, number][] => store.paidBack(CLAUDE).map(({ kind, allowance, percent }) => [kind, allowance, Math.round(percent * 100) / 100]);
+
+  test("a ready release beside an override: the override pays first, then the release, and only then the share, and the reserve is not touched by it", () => {
+    budget("a", 20);
+    const at = MONDAY + 30 * HOUR;
+    use(at, { a: 20 });
+    count(at);
+    now = at;
+    grant("a", 1);
+    releases = [release("release-1", { owner: "a" }, 2, at), release("release-2", { owner: "b" }, 2, at)];
+    use(at + INTERVAL, { a: 22.5 });
+    count(at + INTERVAL);
+    assert.deepEqual(paidBy(), [["override", "override-1", 1], ["release", "release-1", 1.5]]);
+    assert.equal(counting.noted(CLAUDE, period(at + INTERVAL)).drawn, 1);
+    // It has half a point left, and the rest is a loan.
+    use(at + 2 * INTERVAL, { a: 24 });
+    count(at + 2 * INTERVAL);
+    assert.deepEqual(paidBy().at(-1), ["release", "release-1", 0.5]);
+    const { used: all, ordinary } = slice(stands(at + 2 * INTERVAL), "a");
+    close(all, 24);
+    close(ordinary, 21);
+  });
+
+  test("a release pays for its work alone, from the interval in which it was made to the one in which it ended, whenever that is counted", () => {
+    budget("a", 20);
+    const at = MONDAY + 30 * HOUR;
+    parents.set("child", "root");
+    const story = (): void => {
+      releases = [
+        release("one", { owner: "a" }, 9, at + INTERVAL + 60, at + 2 * INTERVAL + 60),
+        release("two", { roots: [{ workspace: "box", thread: "root", since: at + INTERVAL }] }, 9, at),
+      ];
+    };
+    for (let step = 1; step <= 4; step++) use(at + step * INTERVAL, { a: step, child: step });
+    story();
+    for (let step = 0; step <= 4; step++) count(at + step * INTERVAL);
+    // The first is made in the second interval and ends in the third. The second is for the thread that began in the second, and those that it started.
+    assert.deepEqual(paidBy(), [["release", "one", 1], ["release", "two", 1], ["release", "one", 1], ["release", "two", 1], ["release", "two", 1]]);
+    const steady = paidBy();
+    store.uncountFrom(CLAUDE, 0);
+    count(at + 4 * INTERVAL);
+    assert.deepEqual(paidBy(), steady);
   });
 
   test("an override larger than the reserve pays in full and leaves 0 of the reserve", () => {

@@ -1,3 +1,4 @@
+import { isReleasedTo } from "../allowances/releases.ts";
 import { belongsToPeriod, overrideUsedOn, remainingOf, removalOf, type PaidOf } from "../allowances/overrides.ts";
 import { budgetFor } from "../budgets/division.ts";
 import { NEARLY } from "../budgets/payments.ts";
@@ -7,17 +8,19 @@ import { blockersOf, otherProviderOf, type BlockersFacts } from "../decisions/bl
 import { budgetName, drawnOn, typeName, type Decision } from "../decisions/decisions.ts";
 import type { PoolNow, Standing } from "../decisions/standing.ts";
 import type { AnotherProvider, AskOffer, Blocked, KnownProvider, Need, Override, OverrideOffer, PoolRef, ThreadView, TurnCheck } from "../interface/http-api.generated.ts";
-import type { Covers, Labels } from "../labels/labels.ts";
+import { ancestorsFrom, type Covers, type Labels } from "../labels/labels.ts";
 import { kindOf, nameOf, providerName, windowNameOf, type Corrections } from "../pools/limits.ts";
 import type { Pool } from "../pools/pools.ts";
 import { DAY, INTERVAL, poolId, WEEK, type Limit, type Seconds } from "../pools/types.ts";
 import { DRIVERS } from "../sources/sessions.ts";
 import type { KnownThread, Store, StoredMove, StoredOverride, WorkspaceRemoval } from "../store/store.ts";
+import type { StoredRelease } from "../store/turn-store.ts";
 import { amountsWithNeed, askOfferOf } from "../turns/need.ts";
 import { heldRunForView, questionViewOf, type QuestionView } from "../turns/question.ts";
 import type { ContinuedThread, HeldThread } from "../turns/turns.ts";
 import type { Question } from "../turns/types.ts";
 import type { Front } from "./people.ts";
+import { releaseOf } from "./ready.ts";
 import { time, timeOrNull } from "./words.ts";
 
 const ENOUGH_SMALL = 5;
@@ -270,6 +273,7 @@ function continuedView(
   budgetId: string,
   workType: string | null,
   isWorkspaceHeld: boolean,
+  releases: readonly StoredRelease[],
 ): ThreadView["continued"] {
   if (entry === undefined) return null;
   if (entry.kind === "override") return { at: time(entry.at), text: "An override was granted" };
@@ -279,6 +283,8 @@ function continuedView(
   const poolIdOfReason = first?.pool ?? entry.after.pool;
   const pool = standing.pools.get(poolIdOfReason);
   const poolLabel = pool !== undefined ? nameOf(pool.limit) : providerName(poolIdOfReason.split("/")[0] as KnownProvider);
+  // `releases` are those for the thread.
+  if (pool !== undefined && releases.some(({ limit, at, endedAt }) => poolId(limit) === pool.id && at <= entry.at && (endedAt === null || endedAt > entry.at))) return { at: time(entry.at), text: `It is ready work, and some of ${itsPool(pool.limit, "week")} would be left over` };
   const resetAt = entry.after.reopens !== null && !entry.after.reopens.about ? Math.floor(Date.parse(entry.after.reopens.at) / 1000) : null;
   const didReset = (pool?.beganAt != null && entry.after.since < pool.beganAt) || (resetAt !== null && entry.at >= resetAt);
   if (didReset || first?.kind === "provider-limit") {
@@ -429,6 +435,8 @@ export function threadView({ caller, store, labels, standing, covers, correction
       })
     : null;
   const workType = label["work-type"].value;
+  const worker = { owner: label.owner.value, workspace, lineage: ancestorsFrom(workspace, thread, facts.place) };
+  const releases = (front.going.releases ?? []).filter(({ to }) => isReleasedTo(to, worker));
 
   const used = weekly.map((pool) => {
     const measured = measuredByPool.get(pool.id);
@@ -462,7 +470,7 @@ export function threadView({ caller, store, labels, standing, covers, correction
     used,
     overrides: presentOverrides(store.overrides(), standing, labels, store.threads(), (limit) => store.paidBack(limit), store.removals(), { workspace, thread }),
     moved: movedView(store.latestAutoMove(workspace, thread), standing, now, store.removals()),
-    continued: continuedView(continuedEntry, standing, budgetId, workType, workspaceInfo?.held ?? true),
-    release: null,
+    continued: continuedView(continuedEntry, standing, budgetId, workType, workspaceInfo?.held ?? true, releases),
+    release: releaseOf(releases, standing, weekly),
   };
 }

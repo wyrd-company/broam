@@ -47,6 +47,7 @@ function makeStart(over: Partial<StoredStart> = {}): StoredStart {
     commandId: null,
     messageId: null,
     reserved: {},
+    releases: {},
     runId: null,
     runBeganAt: null,
     runEndedAt: null,
@@ -318,7 +319,7 @@ suite("starts pure helpers and store rules", () => {
     // On Codex (1% used vs 10% * 3/7 line), furthestBehind picks Codex even when listed last, and reserveFor sets aside 0.5%.
     const picked = furthestBehind(standing, "storefront", [{ provider: "claude", model: "claude-opus-5-6" }, { provider: "codex", model: "gpt-6.2-sol" }], []);
     assert.equal(picked?.provider, "codex");
-    assert.deepEqual(reserveFor(standing, { owner: "storefront", "work-type": "building", provider: "codex", model: "gpt-6.2-sol", isHeld: true }, []), { [CODEX]: 0.5 });
+    assert.deepEqual(reserveFor(standing, { owner: "storefront", "work-type": "building", provider: "codex", model: "gpt-6.2-sol", isHeld: true }, []), { reserved: { [CODEX]: 0.5 }, releases: {} });
     store.close();
   });
 

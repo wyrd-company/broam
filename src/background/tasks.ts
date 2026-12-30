@@ -1,4 +1,5 @@
 import { peopleActions, type Front } from "../api/people.ts";
+import { readyItems, type ReadyItem } from "../allowances/ready.ts";
 import { Budgets, COVERING, isSound, Refused } from "../budgets/budgets.ts";
 import { Counting } from "../budgets/counting.ts";
 import { estimateFrom, problemWith } from "../budgets/estimates.ts";
@@ -30,6 +31,8 @@ export interface Stands extends Decidable {
   readonly covers: Covers;
   /** Whether what Xolotl says is known as it is now, and not only remembered. */
   readonly isPresent: boolean;
+  /** The ready work in its order. */
+  readonly ready: readonly ReadyItem[];
 }
 
 /**
@@ -57,11 +60,11 @@ export class Tasks {
     const budgets = new Budgets(store);
     const labels = new Labels(store, () => budgets.now().covers, time);
     const purposes = purposesOf(store, labels);
-    const counting = new Counting(store, { budgets, held: () => labels.withLabels(this.#front.going.held), runSpans: () => this.#front.going.runSpans ?? [] });
+    const counting = new Counting(store, { budgets, held: () => labels.withLabels(this.#front.going.held), runSpans: () => this.#front.going.runSpans ?? [], releases: () => this.#front.going.releases ?? [] });
     const pools = new Pools(store, xolotl, configuration.pools, purposes, counting, time, (until, onlyFrom) => settleRemovals(store, labels, until, onlyFrom));
     const standings: Standings = new Standings({ pools, budgets, labels, store, purposes, going: () => this.#front.going, corrections: configuration.pools, clock: time, refreshed: () => {
       const { workOf: _, measured: __, estimates: ___, ...standing } = standings.now;
-      stands({ ...standing, covers: budgets.now().covers, isPresent: pools.isPresent });
+      stands({ ...standing, covers: budgets.now().covers, isPresent: pools.isPresent, ready: readyItems(store) });
     } });
     // A stop can have come between a thread and what it is for.
     labels.follow();

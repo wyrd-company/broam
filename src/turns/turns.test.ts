@@ -1967,7 +1967,7 @@ suite("a turn", () => {
       threadId: null,
       commandId: null,
       messageId: null,
-      reserved: { "claude/7d": 1.0 },
+      reserved: { "claude/7d": 1.0 }, releases: {},
       runId: null,
       runBeganAt: null,
       runEndedAt: null,
@@ -1978,7 +1978,7 @@ suite("a turn", () => {
       store,
       known: { workspaces: () => [{ id: "box", name: "box", address: "", held: true, joinedAt: 0, clients: ["agents/box"] }], workflows: () => [], saidOf: () => undefined, latestSaidAt: () => null },
       server: () => undefined,
-      standing: () => ({ at: 100, through: 100, isLimited: true, division: { budgets: new Map(), caps: new Map(), reserve: { share: 10, only: new Map() }, keeps: new Set() }, pools: new Map(), claims: [], borrowers: new Map(), overrides: [] }),
+      standing: () => ({ at: 100, through: 100, isLimited: true, division: { budgets: new Map(), caps: new Map(), reserve: { share: 10, only: new Map() }, keeps: new Set() }, pools: new Map(), claims: [], borrowers: new Map(), overrides: [], releases: [], released: new Map() }),
       through: () => 100,
       corrections: [],
       place: () => undefined,
@@ -2153,7 +2153,7 @@ suite("a turn", () => {
       models: [{ instance: "claudeAgent", model: "claude-opus-5-6" }], requestedThread: "t-delay", forThread: null,
       delegated: false, launchId: null, workflow: null, status: "admitted", createdAt: 590, lastAskedAt: 590, admittedAt: 590,
       chosen: { instance: "claudeAgent", model: "claude-opus-5-6" }, threadId: "t-delay", commandId: "cmd-r8-1", messageId: "msg-r8-1",
-      reserved: { "claude/7d": 0.5 }, runId: null, runBeganAt: null, runEndedAt: null, labelledAt: null, withdrawnAt: null,
+      reserved: { "claude/7d": 0.5 }, releases: {}, runId: null, runBeganAt: null, runEndedAt: null, labelledAt: null, withdrawnAt: null,
     });
     const rPrev = over("r-prev", { began: 580_000, endedAt: 599_000, message: "msg-prev" });
     has("t-delay", null, rPrev);
@@ -2189,7 +2189,7 @@ suite("a turn", () => {
       models: [{ instance: "claudeAgent", model: "claude-opus-5-6" }], requestedThread: "t-hook", forThread: null,
       delegated: false, launchId: null, workflow: null, status: "admitted", createdAt: 850, lastAskedAt: 850, admittedAt: 850,
       chosen: { instance: "claudeAgent", model: "claude-opus-5-6" }, threadId: "t-hook", commandId: "cmd-r8-2", messageId: "msg-r8-2",
-      reserved: { "claude/7d": 0.5 }, runId: "r-old-s2", runBeganAt: 860, runEndedAt: null, labelledAt: null, withdrawnAt: null,
+      reserved: { "claude/7d": 0.5 }, releases: {}, runId: "r-old-s2", runBeganAt: 860, runEndedAt: null, labelledAt: null, withdrawnAt: null,
     });
     store.recordRunBegan("box", "t-hook", "r-old-s2", 860, { provider: "claude", kind: "start", beganMs: 860_000 });
     const rOldS2Done = over("r-old-s2", { began: 860_000, endedAt: 901_000, message: "msg-r8-2" });
@@ -2226,7 +2226,7 @@ suite("a turn", () => {
       models: [{ instance: "claudeAgent", model: "claude-opus-5-6" }], requestedThread: "t-need", forThread: null,
       delegated: false, launchId: null, workflow: null, status: "admitted", createdAt: 1180, lastAskedAt: 1180, admittedAt: 1180,
       chosen: { instance: "claudeAgent", model: "claude-opus-5-6" }, threadId: "t-need", commandId: "cmd-r8-3", messageId: "msg-r8-3",
-      reserved: { "claude/7d": 0.5 }, runId: null, runBeganAt: null, runEndedAt: null, labelledAt: null, withdrawnAt: null,
+      reserved: { "claude/7d": 0.5 }, releases: {}, runId: null, runBeganAt: null, runEndedAt: null, labelledAt: null, withdrawnAt: null,
     });
     const rAskDone = over("r-ask-7", { began: 1185_000, endedAt: 1199_000, message: "broam:need:p-r8:r-held-n:message", reply: "2-3 requests: finish" });
     has("t-need", null, rAskDone);

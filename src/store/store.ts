@@ -5,7 +5,7 @@ import type { SQLInputValue, SQLOutputValue } from "node:sqlite";
 
 import type { Borrower } from "../decisions/borrowers.ts";
 import type { StoredNarrowed } from "../decisions/standing.ts";
-import type { Amount, BudgetId, KnownProvider, OverrideId, Owner, PoolId } from "../interface/http-api.generated.ts";
+import type { Amount, BudgetId, KnownProvider, OverrideId, Owner, PoolId, ReadyItemId } from "../interface/http-api.generated.ts";
 import { summed, type Charge, type EndedPeriod, type Learned, type MeasuredPeriod } from "../pools/measure.ts";
 import type { Beginning } from "../pools/periods.ts";
 import { DAY, endOf, HOUR, INTERVAL, MINUTE, type Interval, type Limit, type Reading, type Seconds, type Usage, type UsageIn } from "../pools/types.ts";
@@ -252,6 +252,9 @@ export const WORKSPACE_REMOVED = (workspace: string): string => `workspace:${wor
 
 /** The setting that holds a pool's promotion. */
 export const PROMOTION = (pool: PoolId): string => `promotion:${pool}`;
+/** The setting that marks work as ready, and the one that holds the order of all of it. */
+export const READY = (item: ReadyItemId): string => `ready:${item}`;
+export const READY_ORDER = "ready-order";
 /** The setting that holds an epic's estimate. */
 export const ESTIMATE = (owner: Owner): string => `estimate:${owner}`;
 
@@ -1701,9 +1704,9 @@ export class Store {
     ) as unknown as StoredWorkflow[];
   }
 
-  /** Forgets workflows whose last start is older than `before`. */
+  /** Forgets workflows whose last start is older than `before`, but for those that are marked as ready. */
   forgetWorkflows(before: Seconds): void {
-    this.#run("DELETE FROM workflow WHERE at < ?", before);
+    this.#run("DELETE FROM workflow WHERE at < ? AND NOT EXISTS (SELECT 1 FROM setting WHERE substr(name, 1, 6) = 'ready:' AND json_extract(value, '$.work.workspace') = workflow.workspace AND json_extract(value, '$.work.workflow') = workflow.workflow)", before);
   }
 }
 

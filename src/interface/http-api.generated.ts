@@ -579,8 +579,9 @@ export interface Refusal {
    * | `cannot-undo` | The time or a week in which it was made is over, something newer changed the same thing or took what it would need, a thread that it covers was labelled or moved since, or it is a kind of change that cannot be put back |
    * | `division-changed` | Somebody else or another window changed the division of the week since the person saw it |
    * | `label-changed` | Somebody else or another window changed the thread's budget or work type since the person saw it |
+   * | `ready-already` | The work is in the order of ready work already |
    */
-  readonly code: "unknown-kiroshi" | "cannot-check" | "other-caller" | "not-a-person" | "wrong-time" | "invalid-call" | "share-too-large" | "share-too-small" | "budget-exists" | "not-found" | "provider-limit" | "no-weekly-pool" | "not-held" | "no-room" | "no-price" | "cannot-undo" | "division-changed" | "label-changed" | (string & {});
+  readonly code: "unknown-kiroshi" | "cannot-check" | "other-caller" | "not-a-person" | "wrong-time" | "invalid-call" | "share-too-large" | "share-too-small" | "budget-exists" | "not-found" | "provider-limit" | "no-weekly-pool" | "not-held" | "no-room" | "no-price" | "cannot-undo" | "division-changed" | "label-changed" | "ready-already" | (string & {});
   /** The same in words for a person. */
   readonly message: string;
   /** Comes with `share-too-large` and `share-too-small`, and with nothing else. */

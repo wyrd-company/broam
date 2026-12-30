@@ -4,6 +4,7 @@ import type { AddressInfo } from "node:net";
 import { setTimeout as sleep } from "node:timers/promises";
 import { createAdaptorServer } from "@hono/node-server";
 
+import { Ready, type Working } from "./allowances/ready.ts";
 import { Kiroshi } from "./api/kiroshi.ts";
 import type { Front } from "./api/people.ts";
 import { api } from "./api/server.ts";
@@ -24,7 +25,7 @@ import { resetEvents } from "./events/resets.ts";
 import type { Secret } from "./interface/configuration.generated.ts";
 import type { PeopleAnswer } from "./interface/http-api.generated.ts";
 import { consoleLog, onChange, type Log } from "./log.ts";
-import { labelNow } from "./labels/labels.ts";
+import { ancestorsFrom, labelNow } from "./labels/labels.ts";
 import { kindOf, nameOf, providerName, windowNameOf } from "./pools/limits.ts";
 import { poolId, type Seconds } from "./pools/types.ts";
 import { NEARLY } from "./budgets/payments.ts";
@@ -84,6 +85,7 @@ export class Service {
   readonly #turns: Turns;
   readonly #starts: Starts;
   readonly #events: GateEvents | null;
+  readonly #ready: Ready;
   readonly #standing: () => Stands;
   readonly #now: () => Seconds;
   readonly #server: Server;
@@ -108,10 +110,11 @@ export class Service {
 
     /** Where everything stands at this moment, which a reset can have changed since it was worked out, and what has been set aside by now. */
     const standing = (): Stands => {
-      const [stands, turns, starts] = [asTimePasses(background.stands, now()), this.#turns, this.#starts];
+      const [stands, turns, starts, ready] = [asTimePasses(background.stands, now()), this.#turns, this.#starts, this.#ready];
       return {
         ...stands,
         get claims() { return [...turns.claims(), ...starts.claims()]; },
+        get releases() { return ready.open(stands); },
         get narrowedHolders() { return [...turns.narrowedHolders(), ...starts.narrowedHolders()]; },
       };
     };
@@ -234,7 +237,7 @@ export class Service {
       isHeld: (workspace) => heldToBudgets().has(workspace),
       isRunning: (workspace, thread, run) => this.#turns.isRunActive(workspace, thread, run),
       workspacePicture: (workspace) => this.#workspaces.picture(workspace),
-      ...(launch === undefined ? {} : { launch }),
+      launch: (id) => launch?.(id) ?? this.#ready.launch(id),
       labelThread: (workspace, thread, parts) => background.ask("label", workspace, thread, parts),
       recordWorkflow: (workspace, workflow, owner, at) => background.ask("recordWorkflow", workspace, workflow, owner, at),
       onChanged: (change) => {
@@ -245,22 +248,37 @@ export class Service {
       log,
       now,
     });
+    /** The threads that run or are held, each with what it is for. A run of a workspace that is out of reach is not known to go on. */
+    const working = (): Working[] | null => {
+      const pictures = new Map(store.workspaces().map(({ id }) => [id, this.#workspaces.picture(id)]));
+      if ([...pictures.values()].includes("catching-up")) return null;
+      const { covers, place, said } = facts();
+      const of = (workspace: string, thread: string, run: string | null): Working[] =>
+        pictures.get(workspace) !== "current" ? [] : [{ workspace, lineage: ancestorsFrom(workspace, thread, place), isRunning: run !== null, owner: (run === null ? undefined : this.#starts.startContext(workspace, thread, run)?.label?.owner) ?? labelNow(workspace, thread, { covers, place, said }).owner.value }];
+      const isLetThrough = (workspace: string, run: string): boolean => !["refused", "paused"].includes(turnStore.decided(workspace, run)?.decision ?? "");
+      return [
+        ...this.#turns.running().filter(({ workspace, run }) => isLetThrough(workspace, run)).flatMap(({ workspace, thread, run }) => of(workspace, thread, run)),
+        ...this.#turns.held().filter(({ goesOn }) => goesOn).flatMap(({ seen }) => of(seen.workspace, seen.id, null)),
+      ];
+    };
     const nats = configuration.nats;
     const sink = events ?? (nats === undefined ? null : new NatsSink({
       url: nats.url,
       ...(nats.credentials === undefined ? {} : { credentials: () => readSecret(nats.credentials!, configuration.vault, originOf(["nats", "credentials"]).folder) }),
     }));
+    this.#ready = new Ready({ store: turnStore, items: () => background.stands.ready, standing, working, isCurrent: () => isCurrentStanding(background.stands, now()), canLaunch: sink !== null, now });
     this.#events = sink === null ? null : new GateEvents({
       store: turnStore,
       sink,
       standing,
-      notices: () => (background.stands.isPresent ? resetEvents(store.heldResets(), standing().pools.values(), now()) : []),
+      notices: () => [...(background.stands.isPresent ? resetEvents(store.heldResets(), standing().pools.values(), now()) : []), ...this.#ready.notices()],
       now,
       log,
       url: nats?.url ?? "nats://stand-in",
       ...(eventRetryMs === undefined ? {} : { retryMs: eventRetryMs }),
     });
     background.changed = () => {
+      this.#reviewReady();
       this.#starts.review();
       this.#turns.review();
       this.#events?.sync();
@@ -276,7 +294,10 @@ export class Service {
       renewSession: (...given) => background.ask("renewSession", ...given),
     };
     this.#workspaces = new Workspaces(store, writer, this.#xolotl, {
-      heard: (...said) => this.#turns.heard(...said),
+      heard: (...said) => {
+        this.#turns.heard(...said);
+        this.#reviewReady();
+      },
       isLimited: () => background.stands.isLimited,
       rejoined: (id) => this.#turns.forgetWorkspace(id),
       providers: (id) => {
@@ -337,6 +358,7 @@ export class Service {
         ...startClaimsOf(turnStore.reservedStarts(0, at - BEGINS_WITHIN), 0, at, () => false, (workspace, thread, from) => turnStore.runSpansOfThread(workspace, thread, from)),
       ],
       runSpans: turnStore.runSpans(),
+      releases: turnStore.releases(),
     };
     const background = await Background.start({ configuration: value, keyFolder: originOf(["xolotl", "key"]).folder }, now, isApart, going).catch((error: unknown) => {
       turnStore.close();
@@ -411,9 +433,19 @@ export class Service {
 
   /** Re-evaluates starts, held threads, and gate events against the current clock (for example after a week passes its reset without a pass). */
   checkGates(): void {
+    this.#reviewReady();
     this.#starts.review();
     this.#turns.review();
     this.#events?.sync();
+  }
+
+  /** Gives ready work what would be left over, and has what waits for that go on. */
+  #reviewReady(): void {
+    if (!this.#ready.review()) return;
+    this.#starts.review();
+    this.#turns.review(true);
+    this.#events?.sync();
+    this.#scheduleRefresh();
   }
 
   /** Asks every system for what is new and works out where the pools stand, once. */
@@ -487,6 +519,7 @@ export class Service {
         held: [...turnsGoing.held, ...this.#starts.waitingHeld().filter(({ workspace }) => joined.has(workspace))],
         claims: [...turnsGoing.claims, ...this.#starts.claims().filter(({ workspace }) => joined.has(workspace))],
         runSpans: this.#turnStore.runSpans(),
+        releases: this.#ready.releases(),
       },
     };
   }
@@ -495,6 +528,7 @@ export class Service {
   async #renew(): Promise<void> {
     const failed = onChange((text) => this.#log.bad("Holds", text));
     while (!this.#stop.signal.aborted) {
+      this.#reviewReady();
       this.#starts.review();
       this.#events?.sync();
       await this.#turns.renew().then(() => failed(""), (error: unknown) => failed(error instanceof XolotlError || error instanceof SecretError ? `No conversation is on hold. ${error.message}` : String((error as Error).stack ?? error)));

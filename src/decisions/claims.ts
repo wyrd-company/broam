@@ -71,5 +71,7 @@ export function chargeShareOf(claim: Claim, interval: Seconds): number {
   return otherSecs > 0 ? 0 : 1;
 }
 
-/** What a claim still sets aside on a pool: without what its run was charged there. */
-export const remainsOf = (claim: Claim, pool: PoolId, charged: ReadonlyMap<string, number>): number => Math.max(0, (claim.parts[pool] ?? 0) - (charged.get(claimKey(claim)) ?? 0));
+/** What a claim still sets aside of a budget's share or a loan on a pool: without what its run was charged there. */
+export const remainsOf = (claim: Claim, pool: PoolId, charged: ReadonlyMap<string, number>): number => (claim.releases?.[pool] === undefined ? setAsideOf(claim, pool, charged) : 0);
+/** The same of whatever is to pay for it, which can be a ready release. */
+export const setAsideOf = (claim: Claim, pool: PoolId, charged: ReadonlyMap<string, number>): number => Math.max(0, (claim.parts[pool] ?? 0) - (charged.get(claimKey(claim)) ?? 0));

@@ -1,7 +1,7 @@
 import { budgetFor } from "../budgets/division.ts";
 import { tenth } from "../budgets/tenths.ts";
 import { typeName } from "../decisions/decisions.ts";
-import type { HeldThread as HeldView, KnownProvider, Label, Need, Override, Overview, Source, UsedByPool, Workspace as WorkspaceView, WorkType } from "../interface/http-api.generated.ts";
+import type { HeldThread as HeldView, KnownProvider, Label, Need, Override, Overview, ReadyItem, Source, UsedByPool, Workspace as WorkspaceView, WorkType } from "../interface/http-api.generated.ts";
 import { sourceKey } from "../labels/labels.ts";
 import type { dueResets } from "../pools/held-resets.ts";
 import { drawsOn, kindOf, nameOf, providerName } from "../pools/limits.ts";
@@ -29,6 +29,8 @@ export interface Known extends Drawn {
   readonly overrides: readonly Override[];
   /** Workflows that have named themselves in a start, to offer as ready work. */
   readonly workflows?: readonly StoredWorkflow[];
+  /** The ready work in its order. */
+  readonly ready?: readonly ReadyItem[];
   readonly xolotlSilentSince: Seconds | null;
   /** The address that the call came to. */
   readonly address: string;
@@ -103,7 +105,7 @@ export function overview(known: Known): Overview {
     "thread-groups": known.threadGroups.map(({ id, name }) => ({ id, name, "covered-by": coveredBy({ kind: "thread-group", "thread-group": id }) })),
     unjoined: unjoined.names().map((client) => ({ "client-id": client, used: unjoined.of(client) })),
     "held-threads": known.held.flatMap((one) => heldView(known, one)),
-    ready: [],
+    ready: known.ready ?? [],
     workflows: (known.workflows ?? []).flatMap(({ workspace: id, workflow, owner }) => {
       const found = workspaces.find((one) => one.id === id);
       return found === undefined ? [] : [{ workspace: { id: found.id, name: found.name }, workflow, owner }];

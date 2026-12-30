@@ -385,7 +385,7 @@ suite("narrowed gates", () => {
     // Person is NEVER narrowed.
     assert.deepEqual(decide(busy, asked("a", { thread: { workspace: "box", thread: "t2" } }), []).reasons, []);
     // Ready release passes.
-    assert.deepEqual(decide(busy, asked("a", { isStart: true, readyPools: new Set([POOL]) }), []).reasons, []);
+    assert.deepEqual(decide(busy, asked("a", { isStart: true, readyPools: new Map([[POOL, "release-1"]]) }), []).reasons, []);
     // Override passes.
     const override: StoredOverride = {
       number: 1, id: "override-1", changeId: "p1", workspace: "box", thread: "t2", provider: "claude", model: "claude-opus-5-6",

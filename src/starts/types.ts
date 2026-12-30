@@ -31,6 +31,8 @@ export interface StoredStart {
   readonly messageId: string | null;
   /** Weekly pool reservations set aside at admission (`poolId -> expected percent`). */
   readonly reserved: Readonly<Record<PoolId, number>>;
+  /** The ready release that a pool is reserved against, in the place of the budget. */
+  readonly releases: Readonly<Record<PoolId, string>>;
   /** Evidence that the run began and ended. */
   readonly runId: string | null;
   readonly runBeganAt: Seconds | null;
@@ -48,8 +50,8 @@ export interface Launch {
   readonly workflow: { readonly workspace: string; readonly name: string } | null;
   /** Allowed providers, or `null` when any provider may be used. */
   readonly providers: readonly KnownProvider[] | null;
-  /** Weekly pools on which this item currently has an open allowance. */
-  readonly openPools: ReadonlySet<PoolId>;
+  /** The open release of this item on each weekly pool that it has one on. */
+  readonly openPools: ReadonlyMap<PoolId, string>;
 }
 
 export type LaunchLookup = (launchId: string) => Launch | null;

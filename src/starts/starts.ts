@@ -44,6 +44,8 @@ export const WORKFLOW_KEPT = 5 * WEEK;
 /** How long T3 Code can take when inspecting a thread for an unbegun start's run. */
 const PATIENCE = 30_000;
 
+const LAUNCH_OVER: StartRefusal = { status: 409, error: { code: "launch-over", message: "This ready work has begun already, or a person took it out of the order." } };
+const UNKNOWN_START: StartRefusal = { status: 404, error: { code: "unknown-start", message: "This workspace has no such start. Ask for it again with POST /v1/starts." } };
 const DELEGATED_PREFIX = "thread:delegated-task:";
 const listed = (names: readonly string[]): string => new Intl.ListFormat("en-GB", { type: "conjunction" }).format(names);
 
@@ -157,6 +159,7 @@ export function startClaimsOf(
       endedAt: start.runEndedAt,
       budget: start.owner,
       parts: start.reserved,
+      releases: start.releases,
       isReservation: true,
       ...(otherRuns === undefined || otherRuns.length === 0 ? {} : { otherRuns }),
       isRunning: isRunning(start),
@@ -204,7 +207,7 @@ export interface Parts {
 }
 
 type Evaluated =
-  | { readonly admitted: true; readonly chosen: Model; readonly reserved: Readonly<Record<PoolId, number>> }
+  | ({ readonly admitted: true; readonly chosen: Model } & Pick<StoredStart, "reserved" | "releases">)
   | { readonly admitted: false; readonly reasons: readonly Blocker[]; readonly reopens: Reopening };
 
 /** Admits automated work, holds waiting starts and reservations, and hands each start's label and models to its run. */
@@ -346,19 +349,26 @@ export class Starts {
     now: Seconds,
     joined: ReadonlySet<string>,
     knownLaunches?: ReadonlyMap<string, Launch>,
-  ): { readonly admitted: readonly StartId[]; readonly settledAny: boolean } {
+  ): { readonly admitted: readonly StartId[]; readonly withdrawn: readonly StartId[]; readonly settledAny: boolean } {
     const settledAny = this.#settleReservationsInTx(now) > 0;
     const admitted: StartId[] = [];
+    const withdrawn: StartId[] = [];
     for (const start of this.#parts.store.activeWaitingStarts(now - WAITING_FOR)) {
       if (!joined.has(start.workspace)) continue;
-      const launch = start.launchId === null ? null : (knownLaunches?.get(start.launchId) ?? null);
+      const launch = start.launchId === null ? null : (knownLaunches?.get(start.launchId) ?? this.#parts.launch?.(start.launchId) ?? null);
+      if (start.launchId !== null && launch === null) {
+        // Its work was taken out of the order, or has begun in another start. Asked again, it is told so, or waits again once the work is back.
+        this.#parts.store.putStart({ ...start, status: "withdrawn", withdrawnAt: now });
+        withdrawn.push(start.id);
+        continue;
+      }
       const evaluated = this.#evaluate(start, launch, now);
       if (evaluated.admitted) {
         this.#admitInTx(start, evaluated, now);
         admitted.push(start.id);
       }
     }
-    return { admitted, settledAny };
+    return { admitted, withdrawn, settledAny };
   }
 
   /** Handles `POST /v1/starts`: idempotent by `(workspace, request-id)`, atomic FIFO admission and reservation. */
@@ -378,11 +388,12 @@ export class Starts {
       joined.add(workspace);
       const knownLaunches = new Map<string, Launch>();
 
-      const settleAndAnswer = (target: StoredStart, launch: Launch | null, changedWaiting: boolean): StartAnswer => {
+      const settleAndAnswer = (target: StoredStart, launch: Launch | null, changedWaiting: boolean): StartAnswer | StartRefusal => {
         if (launch !== null && target.launchId !== null) knownLaunches.set(target.launchId, launch);
         const queue = this.#admitQueueInTx(now, joined, knownLaunches);
         admittedIds = queue.admitted;
         const current = store.start(target.id)!;
+        if (current.status === "withdrawn") return LAUNCH_OVER;
         if (current.status === "admitted") {
           notify = supersededIds.length > 0 ? "freed" : queue.admitted.length > 0 || queue.settledAny || Object.keys(current.reserved).length > 0 ? "refresh" : null;
           return admittedAnswerOf(current);
@@ -411,7 +422,7 @@ export class Starts {
             if ("status" in checked) return checked;
             launch = checked.launch;
             for (const old of checked.toSupersede) {
-              store.putStart({ ...old, status: "superseded", reserved: {}, withdrawnAt: now });
+              store.putStart({ ...old, status: "superseded", reserved: {}, releases: {}, withdrawnAt: now });
               supersededIds.push(old.id);
             }
           }
@@ -426,6 +437,7 @@ export class Starts {
             commandId: null,
             messageId: null,
             reserved: {},
+            releases: {},
             withdrawnAt: null,
           };
           store.reviveStart(revived);
@@ -455,7 +467,7 @@ export class Starts {
         if ("status" in checked) return checked;
         launch = checked.launch;
         for (const old of checked.toSupersede) {
-          store.putStart({ ...old, status: "superseded", reserved: {}, withdrawnAt: now });
+          store.putStart({ ...old, status: "superseded", reserved: {}, releases: {}, withdrawnAt: now });
           supersededIds.push(old.id);
         }
       }
@@ -482,6 +494,7 @@ export class Starts {
         commandId: null,
         messageId: null,
         reserved: {},
+        releases: {},
         runId: null,
         runBeganAt: null,
         runEndedAt: null,
@@ -520,7 +533,7 @@ export class Starts {
         }
         const current = this.#parts.store.startOfWorkspace(workspace, id);
         if (current === null || current.status === "withdrawn" || current.status === "superseded") {
-          return { status: 404, error: { code: "unknown-start", message: "This workspace has no such start. Ask for it again with POST /v1/starts." } };
+          return UNKNOWN_START;
         }
         if (current.status === "admitted") return admittedAnswerOf(current);
         const wasInactive = now >= current.lastAskedAt + WAITING_FOR;
@@ -534,6 +547,7 @@ export class Starts {
 
         const after = this.#parts.store.startOfWorkspace(workspace, id)!;
         if (after.status === "admitted") return admittedAnswerOf(after);
+        if (after.status === "withdrawn") return UNKNOWN_START;
         const evaluated = this.#evaluate(after, null, now);
         if (evaluated.admitted) {
           const admitted = this.#admitInTx(after, evaluated, now);
@@ -572,7 +586,7 @@ export class Starts {
     const refused = store.transaction((): StartRefusal | null => {
       const current = store.startOfWorkspace(workspace, id);
       if (current === null || current.status === "withdrawn" || current.status === "superseded") {
-        return { status: 404, error: { code: "unknown-start", message: "This workspace has no such start. Ask for it again with POST /v1/starts." } };
+        return UNKNOWN_START;
       }
       if (current.runId !== null) {
         return {
@@ -588,7 +602,7 @@ export class Starts {
       }
       const now = this.#parts.now();
       freed = current.status === "waiting" || current.status === "admitted" || Object.keys(current.reserved).length > 0;
-      store.putStart({ ...current, status: "withdrawn", reserved: {}, withdrawnAt: now });
+      store.putStart({ ...current, status: "withdrawn", reserved: {}, releases: {}, withdrawnAt: now });
       return null;
     });
     if (refused !== null) return refused;
@@ -604,8 +618,8 @@ export class Starts {
   review(): void {
     const now = this.#parts.now();
     const joined = new Set(this.#parts.known.workspaces().map(({ id }) => id));
-    const { admitted, settledAny } = this.#parts.store.transaction(() => this.#admitQueueInTx(now, joined));
-    for (const id of admitted) this.#wake(id);
+    const { admitted, withdrawn, settledAny } = this.#parts.store.transaction(() => this.#admitQueueInTx(now, joined));
+    for (const id of [...admitted, ...withdrawn]) this.#wake(id);
     if (admitted.length > 0) this.#parts.onChanged?.("refresh");
     else if (settledAny) this.#parts.onChanged?.("freed");
   }
@@ -717,12 +731,12 @@ export class Starts {
     return result;
   }
 
-  /** Weekly pools on which an admitted start's reservation still belongs to the present period (never across a reset). */
-  #liveReservedPools(start: Pick<StoredStart, "admittedAt" | "reserved">): ReadonlySet<PoolId> | undefined {
+  /** Weekly pools on which room is set aside for an admitted start in its budget or a loan, for the present period (never across a reset). What a ready release is to pay for depends on that. */
+  #liveReservedPools(start: Pick<StoredStart, "admittedAt" | "reserved" | "releases">): ReadonlySet<PoolId> | undefined {
     const pools = this.#parts.standing().pools;
     const live = Object.keys(start.reserved).filter((poolId) => {
       const beganAt = pools.get(poolId)?.beganAt ?? null;
-      return start.admittedAt !== null && isOfPeriod({ at: start.admittedAt }, beganAt);
+      return start.releases[poolId] === undefined && start.admittedAt !== null && isOfPeriod({ at: start.admittedAt }, beganAt);
     });
     return live.length > 0 ? new Set(live) : undefined;
   }
@@ -958,7 +972,7 @@ export class Starts {
     const launch = this.#parts.launch?.(launchId) ?? null;
     const all = this.#parts.store.startsByLaunch(launchId);
     if (launch === null || all.some((one) => one.runId !== null)) {
-      return { status: 409, error: { code: "launch-over", message: "This ready work has begun already, or a person took it out of the order." } };
+      return LAUNCH_OVER;
     }
     // Check item contract first so a refused workspace takes nothing.
     if (owner !== launch.owner) {
@@ -992,7 +1006,7 @@ export class Starts {
     return { launch, toSupersede: active };
   }
 
-  #admitInTx(start: StoredStart, { chosen, reserved }: Extract<Evaluated, { readonly admitted: true }>, now: Seconds): StoredStart {
+  #admitInTx(start: StoredStart, { chosen, reserved, releases }: Extract<Evaluated, { readonly admitted: true }>, now: Seconds): StoredStart {
     const ids = start.delegated ? { threadId: null, commandId: null, messageId: null } : idsOfStart(start.id, start.requestedThread);
     const admitted: StoredStart = {
       ...start,
@@ -1001,6 +1015,7 @@ export class Starts {
       chosen,
       ...ids,
       reserved,
+      releases,
       withdrawnAt: null,
     };
     this.#parts.store.putStart(admitted);
@@ -1018,7 +1033,7 @@ export class Starts {
       : { thread: { workspace: start.workspace, thread: overrideThread }, ancestors: ancestorsFrom(start.workspace, overrideThread, this.#parts.place) };
     const candidates = start.models.map((choice) => ({ ...choice, provider: this.#providerOf(start.workspace, choice.instance) }));
 
-    const open: { readonly instance: string; readonly model: string; readonly provider: KnownProvider | null; readonly readyPools?: ReadonlySet<PoolId> }[] = [];
+    const open: { readonly instance: string; readonly model: string; readonly provider: KnownProvider | null; readonly readyPools?: ReadonlyMap<PoolId, string> }[] = [];
     const blockedReasons: Blocker[] = [];
     const reopenings: Reopening[] = [];
     const seenReasons = new Set<string>();
@@ -1095,9 +1110,9 @@ export class Starts {
     if (open.length > 0) {
       const budget = budgetFor(standing.division, start.owner);
       const picked = furthestBehind(standing, budget, open, corrections)!;
-      const reserved =
+      const aside =
         picked.provider === null
-          ? {}
+          ? { reserved: {}, releases: {} }
           : reserveFor(
               standing,
               {
@@ -1111,7 +1126,7 @@ export class Starts {
               },
               corrections,
             );
-      return { admitted: true, chosen: { instance: picked.instance, model: picked.model }, reserved };
+      return { admitted: true, chosen: { instance: picked.instance, model: picked.model }, ...aside };
     }
 
     const earliest = reopenings.length === 0

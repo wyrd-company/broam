@@ -198,6 +198,8 @@ export interface Claim {
   readonly budget: BudgetId;
   /** Percent of each pool on which it reserves room or goes on a loan. */
   readonly parts: Readonly<Record<PoolId, number>>;
+  /** The ready release that each of some pools is reserved against, in the place of the budget's share. */
+  readonly releases?: Readonly<Record<PoolId, string>>;
   /** True for a start's reservation, which also counts against other starts on its budget's share. */
   readonly isReservation?: boolean;
   /** Other runs of the same thread recorded in `TurnStore`, used to split interval charges by time for a reservation. */

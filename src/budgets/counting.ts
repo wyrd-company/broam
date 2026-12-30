@@ -1,4 +1,5 @@
 import { belongsToPeriod, isOverrideActiveInInterval, overridesIn } from "../allowances/overrides.ts";
+import { releasesIn, releasesOf, type Release } from "../allowances/releases.ts";
 import type { BudgetId, OverrideId, PoolId } from "../interface/http-api.generated.ts";
 import { ordinaryOf, type BudgetOf } from "../pools/forecast.ts";
 import { summed, type Charge, type MeasuredPeriod } from "../pools/measure.ts";
@@ -52,6 +53,8 @@ interface Known {
   readonly held: () => readonly HeldFor[];
   /** Observed run spans from `TurnStore.run_span`, handed in on each pass. */
   readonly runSpans?: () => readonly StoredRunSpan[];
+  /** What ready work was given, handed in on each pass too. */
+  readonly releases?: () => readonly Release[];
 }
 
 type Kept = Pick<Store, "transaction" | "counted" | "paidBack" | "keepCounted" | "uncountFrom" | "overrides" | "removals" | "promotions" | "estimates">;
@@ -119,6 +122,7 @@ export class Counting {
     const poolOverrides = this.#store.overrides().filter((one) => one.pools.some((p) => p.provider === limit.provider && p.account === limit.account && p.window === limit.window));
     const runs = this.#known.runSpans?.() ?? [];
     const poolAskSpans = runs.filter(isAdmittedAskSpan).filter((one) => one.provider === null || one.provider === limit.provider);
+    const releases = this.#known.releases?.() ?? [];
     if (limitedSince === null && poolOverrides.length === 0 && poolAskSpans.length === 0) {
       this.#store.uncountFrom(limit, 0);
       return null;
@@ -141,14 +145,16 @@ export class Counting {
           const at = askAt(one);
           return at < through && at >= week.prevEnd && at < (week.end ?? week.resetsAt);
         });
-        // Nothing is lent before a day was measured, unless an override or need answer ran earlier in the week.
-        const earliestReserve = Math.min(
+        // Nothing is lent before a day was measured, unless an override, an answer or a release came earlier in the week.
+        const weekReleases = releasesOf(releases, limit, week, through);
+        const earliestPayer = Math.min(
           weekOverrides.length === 0 ? Infinity : Math.min(...weekOverrides.map(({ at }) => intervalAt(at))),
           weekAskSpans.length === 0 ? Infinity : Math.min(...weekAskSpans.map((one) => intervalAt(askAt(one)))),
+          ...weekReleases.map(({ at }) => intervalAt(at)),
         );
-        const begins = Math.max(intervalFrom(week.from), Math.min(intervalFrom(week.from + DAY) - 2 * INTERVAL, earliestReserve), first);
+        const begins = Math.max(intervalFrom(week.from), Math.min(intervalFrom(week.from + DAY) - 2 * INTERVAL, earliestPayer), first);
         for (let interval = own.length === 0 ? begins : own.at(-1)!.interval + INTERVAL; interval + INTERVAL <= through && (week.end === null || interval < week.end); interval += INTERVAL) {
-          const one = this.#countOne(interval, own, week, weekOverrides, facts);
+          const one = this.#countOne(interval, own, week, weekOverrides, weekReleases, facts);
           own.push(one);
           counted.push(one);
         }
@@ -157,7 +163,7 @@ export class Counting {
     return { first, count };
   }
 
-  #countOne(interval: Seconds, before: readonly Counted[], { start, from, asOf, before: weeksBefore }: OpenWeek, weekOverrides: readonly StoredOverride[], { limit, pool, division, held, knownAt, corrections, removals, runs, promotions, estimates }: Facts): Counted {
+  #countOne(interval: Seconds, before: readonly Counted[], { start, from, asOf, before: weeksBefore }: OpenWeek, weekOverrides: readonly StoredOverride[], weekReleases: readonly Release[], { limit, pool, division, held, knownAt, corrections, removals, runs, promotions, estimates }: Facts): Counted {
     const { period, used, limits } = asOf(interval + INTERVAL);
     const { whoseOf, apart, purposeOf, ancestorsOf } = knownAt(interval + INTERVAL);
     const budgetOf: BudgetOf = (charge) => budgetFor(division, purposeOf(charge).owner);
@@ -182,18 +188,23 @@ export class Counting {
     const overridePaid = overridesIn(afterNeeds.filter((charge) => charge.interval === interval), activeOverrides, overrideUsedBefore, whoseOf, ancestorsOf, budgetOf);
     const paidAfterOverrides = overridePaid.length === 0 ? paidAfterNeeds : [...paidAfterNeeds, ...overridePaid];
     const afterOverrides = overridePaid.length === 0 ? afterNeeds : withPaid(raw, paidAfterOverrides);
-    let own = stand(afterOverrides);
+    // 2. A ready release pays for its work next, and takes nothing from the reserve.
+    const releasedBefore = sumsOf(paid.filter(({ kind }) => kind === "release").map(({ allowance, percent }) => [allowance!, percent]));
+    const released = releasesIn(afterOverrides.filter((charge) => charge.interval === interval), interval, weekReleases.filter(({ at }) => at < interval + INTERVAL), releasedBefore, { whoseOf, ancestorsOf, ownerOf: (charge) => purposeOf(charge).owner, budgetOf });
+    const paidAfterReleases = [...paidAfterOverrides, ...released];
+    const afterReleases = released.length === 0 ? afterOverrides : withPaid(raw, paidAfterReleases);
+    let own = stand(afterReleases);
     const last = before.at(-1);
     // 3. Returning lenders pay with whatever of the reserve overrides and need answers left.
     const drawnBefore = paid.filter(({ kind }) => kind === "override" || kind === "need" || kind === "returning").reduce((sum, { percent }) => sum + percent, 0);
     const overrideNow = overridePaid.reduce((sum, { percent }) => sum + percent, 0) + needPaid.reduce((sum, { percent }) => sum + percent, 0);
     const backBefore = sumsOf(paid.filter(({ kind }) => kind === "returning").map((one) => [one.budget, one.percent]));
-    const back = last === undefined ? [] : backIn(afterOverrides.filter((charge) => charge.interval === interval), { own, last, division, pool, budgetOf, parts: sumsOf(before.flatMap(({ lent }) => [...lent])), back: backBefore, drawnBefore, overrideNow });
-    if (back.length > 0) own = stand(withPaid(raw, [...paidAfterOverrides, ...back]));
+    const back = last === undefined ? [] : backIn(afterReleases.filter((charge) => charge.interval === interval), { own, last, division, pool, budgetOf, parts: sumsOf(before.flatMap(({ lent }) => [...lent])), back: backBefore, drawnBefore, overrideNow });
+    if (back.length > 0) own = stand(withPaid(raw, [...paidAfterReleases, ...back]));
     const loans = totalOf(loansOf(own));
     const growth = loans - (last?.loans ?? 0);
     const one: Counted = { interval, start, from, used, loans, lent: growth > NEARLY ? inProportion(growth, new Map([...own].map(([id, { lends }]) => [id, lends]))) : new Map() };
-    this.#store.keepCounted(limit, one, [...needPaid, ...overridePaid, ...back]);
+    this.#store.keepCounted(limit, one, [...needPaid, ...overridePaid, ...released, ...back]);
     return one;
   }
 }

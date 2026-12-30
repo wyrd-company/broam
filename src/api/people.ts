@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 
 import { removalOf } from "../allowances/overrides.ts";
+import { isDone, isSameWork, readyItems, type ReadyItem, type ReadyMark } from "../allowances/ready.ts";
 import { withEditedBudget, withLending, withNewBudget, withoutOne, withoutWorkspace, withShares, Refused, type Budgets, type Changed, type There } from "../budgets/budgets.ts";
 import { boundsOf, budgetFor, inOrder, UNASSIGNED } from "../budgets/division.ts";
 import { isUsedUp, NEARLY } from "../budgets/payments.ts";
@@ -9,13 +10,13 @@ import type { Changes } from "../changes/changes.ts";
 import { blockersOf, roomOnOf } from "../decisions/blockers.ts";
 import { budgetName, capGateOf, drawnOn, gateOf } from "../decisions/decisions.ts";
 import type { Going, PoolNow, Standing, Standings } from "../decisions/standing.ts";
-import type { BudgetAdded, BudgetId, BudgetPreviewPayload, BudgetRef, BudgetRemoved, Changed as Made, CoverChange, Effect, GateChange, Label, NeedAskPayload, PoolId, OverrideGrantPayload, OverrideGranted, OverrideWithdrawPayload, SignedCall, Source, ThreadLabelPayload, ThreadList, ThreadMovePayload } from "../interface/http-api.generated.ts";
+import type { BudgetAdded, BudgetId, BudgetPreviewPayload, BudgetRef, BudgetRemoved, Changed as Made, CoverChange, Effect, GateChange, Label, NeedAskPayload, PoolId, ReadyAdded, OverrideGrantPayload, OverrideGranted, OverrideWithdrawPayload, SignedCall, Source, ThreadLabelPayload, ThreadList, ThreadMovePayload } from "../interface/http-api.generated.ts";
 import { effectiveCover, sourceKey, sourceOf, type Covers, type History, type Labels } from "../labels/labels.ts";
 import { dueResets } from "../pools/held-resets.ts";
 import { kindOf, nameOf } from "../pools/limits.ts";
 import type { PromotionOf } from "../pools/promotions.ts";
 import { WEEK } from "../pools/types.ts";
-import { PROMOTION, WORKSPACE_HELD, WORKSPACE_REMOVED, type Person, type Store } from "../store/store.ts";
+import { PROMOTION, READY, READY_ORDER, WORKSPACE_HELD, WORKSPACE_REMOVED, type Person, type Store } from "../store/store.ts";
 import { idsOfNeed, medianPercentPerRequest } from "../turns/need.ts";
 import { canPressQuestion, heldRunForView, mayGrantHeldRun } from "../turns/question.ts";
 import type { ContinuedThread, HeldThread } from "../turns/turns.ts";
@@ -23,6 +24,7 @@ import type { Question } from "../turns/types.ts";
 import { divisionView, type Drawn } from "./division.ts";
 import { needOfThread, overrideView, presentOverrides, presentWaitRunOf, providerForInstance, questionOf, threadView, turnCheckView, waitRunOf } from "./overrides.ts";
 import { overview, typesOf, type Known } from "./overview.ts";
+import { readyViews } from "./ready.ts";
 import type { Actions } from "./server.ts";
 
 export interface Parts {
@@ -50,7 +52,7 @@ export interface Front {
   readonly questions?: readonly Question[];
   /** Waits whose dispatch is currently on its way (`state === "sent"`). */
   readonly sentWaits?: readonly { readonly workspace: string; readonly thread: string; readonly run: string }[];
-  /** What loans depend on. */
+  /** What loans depend on, and what ready work was given. */
   readonly going: Going;
 }
 
@@ -71,6 +73,8 @@ export function peopleActions({ store, budgets, labels, changes, standings, draw
       ...store.threadGroups().map(({ id }) => sourceKey({ kind: "thread-group", "thread-group": id })),
     ]),
   });
+  /** The ready work in its order, without the workflows that are done. */
+  const ready = (): ReadyItem[] => readyItems(store).filter(({ id }) => !isDone(front().going.releases ?? [], id));
   const weekly = (id: PoolId): PoolNow => {
     const found = standings.now.pools.get(id);
     if (found?.kind !== "weekly") throw new Refused("not-found", `There is no weekly limit ${id}.`);
@@ -150,7 +154,7 @@ export function peopleActions({ store, budgets, labels, changes, standings, draw
     overview: (_payload, call, address) => {
       const state = now();
       const threads = store.threads();
-      return overview({ ...state, caller: store.callerKey(by(call)), workspaces: front().workspaces, projects: store.projects(), threads, threadGroups: store.threadGroups(), heldResets: dueResets(store.heldResets(), state.standing.pools.values(), state.now).map((one) => (isPresent() ? one : { ...one, due: null })), xolotlSilentSince: store.state("xolotl-silent-since"), workTypes: store.workTypes(), held: heldThreads(state), overrides: presentOverrides(store.overrides(), state.standing, labels, threads, (limit) => store.paidBack(limit), store.removals()), workflows: store.workflows(state.now - 5 * WEEK), address });
+      return overview({ ...state, caller: store.callerKey(by(call)), workspaces: front().workspaces, projects: store.projects(), threads, threadGroups: store.threadGroups(), heldResets: dueResets(store.heldResets(), state.standing.pools.values(), state.now).map((one) => (isPresent() ? one : { ...one, due: null })), xolotlSilentSince: store.state("xolotl-silent-since"), workTypes: store.workTypes(), held: heldThreads(state), overrides: presentOverrides(store.overrides(), state.standing, labels, threads, (limit) => store.paidBack(limit), store.removals()), workflows: store.workflows(state.now - 5 * WEEK), ready: readyViews(readyItems(store), front().going.releases ?? [], state.standing, state.now), address });
     },
     thread: ({ thread }, call) => {
       const found = threadView(checkContext(call), thread);
@@ -196,6 +200,24 @@ export function peopleActions({ store, budgets, labels, changes, standings, draw
         return { answer: { "counts-in": { id: changed.into, name: budgetName(changed.division, changed.into) } }, settings: budgets.settingsFor(changed) };
       }, revision),
     "lending.save": ({ "change-id": id, revision, budget, lends }, call) => make<Made>(id, "lending.save", call, () => ({ settings: budgets.settingsFor(withLending(budgets.now(), budget, lends)) }), revision),
+    "ready.add": ({ "change-id": id, item: work, providers }, call) =>
+      make<ReadyAdded>(id, "ready.add", call, () => {
+        if (work.kind === "workflow" && !store.workflows().some((one) => one.workspace === work.workspace && one.workflow === work.workflow)) throw new Refused("not-found", "Broam knows no such workflow. It offers those that have asked for a start.");
+        if (ready().some((one) => isSameWork(one.work, work))) throw new Refused("ready-already", "This is in the order already.");
+        const item = `ready-${id}`;
+        return { answer: { item }, settings: new Map([[READY(item), { work, providers: providers === undefined ? null : [...new Set(providers)] } satisfies ReadyMark]]) };
+      }),
+    "ready.order": ({ "change-id": id, items }, call) =>
+      make<Made>(id, "ready.order", call, () => {
+        const order = ready().map((one) => one.id);
+        if (items.some((one) => !order.includes(one))) throw new Refused("not-found", "Something in this order is not there any more.");
+        return { settings: new Map([[READY_ORDER, [...items, ...order.filter((one) => !items.includes(one))]]]) };
+      }),
+    "ready.remove": ({ "change-id": id, item }, call) =>
+      make<Made>(id, "ready.remove", call, () => {
+        if (!ready().some((one) => one.id === item)) throw new Refused("not-found", "This is not in the order any more.");
+        return { settings: new Map([[READY(item), null]]) };
+      }),
     "promotion.save": ({ "change-id": id, pool, promotion: { factor, until: end } }, call) =>
       make<Made>(id, "promotion.save", call, () => {
         const until = Math.floor(Date.parse(end) / 1000);

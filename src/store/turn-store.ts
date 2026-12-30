@@ -2,7 +2,8 @@ import { randomBytes } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 
-import type { BudgetId, Gate, GateState, KnownProvider, PoolId, StartId } from "../interface/http-api.generated.ts";
+import type { Release, Root } from "../allowances/releases.ts";
+import type { BudgetId, Gate, GateState, KnownProvider, PoolId, ReadyWork, StartId } from "../interface/http-api.generated.ts";
 import { intervalAt, WEEK, type Seconds } from "../pools/types.ts";
 import type { StartStatus, StoredStart } from "../starts/types.ts";
 import { classifyRunSpan, runOriginOf, type QuestionHeldRunOf } from "../turns/origin.ts";
@@ -10,6 +11,19 @@ import type { Claim, Decided, Hold, Milliseconds, Model, PendingSend, Question, 
 import { Database, type Row } from "./database.ts";
 import type { Notice } from "../sources/nats.ts";
 import type { StoredNeed } from "./store.ts";
+
+/** A release with what is known of the work that it was made for. */
+export interface StoredRelease extends Release {
+  readonly work: ReadyWork;
+  /** Since when none of its threads runs, or `null` while one does. */
+  readonly idleSince: Seconds | null;
+  readonly launchNumber: number;
+  /** Whether a workspace is told to begin the work. */
+  readonly launches: boolean;
+  /** Whether a run with its launch ID has begun. */
+  readonly hasBegun: boolean;
+  readonly isDone: boolean;
+}
 
 /** For how long an event that was sent is remembered, so that it is not sent again. Nothing that is said once comes up again after that. */
 const NOTICES_KEPT = 5 * WEEK;
@@ -206,6 +220,7 @@ CREATE TABLE IF NOT EXISTS start (
   command_id TEXT,
   message_id TEXT,
   reserved TEXT NOT NULL,
+  releases TEXT NOT NULL,
   run_id TEXT,
   run_began_at INTEGER,
   run_ended_at INTEGER,
@@ -256,6 +271,14 @@ CREATE TABLE IF NOT EXISTS gate_state (
   published_number INTEGER NOT NULL DEFAULT 0,
   PRIMARY KEY (budget, pool)
 ) STRICT, WITHOUT ROWID;
+-- What ready work was given of what a weekly pool would leave over, in the order in which it was. "work" is what was marked, as JSON. "idle_since" is since when none of its threads runs. "launches" is 1 when a workspace is told to begin the work with the launch ID, and "has_begun" once a run with that ID has begun. "is_done" is 1 on the last one of a workflow that has left the order.
+CREATE TABLE IF NOT EXISTS release (
+  number INTEGER PRIMARY KEY AUTOINCREMENT, item TEXT NOT NULL, work TEXT NOT NULL,
+  provider TEXT NOT NULL, account TEXT NOT NULL, window TEXT NOT NULL, amount REAL NOT NULL, at INTEGER NOT NULL, ended_at INTEGER,
+  has_run INTEGER NOT NULL DEFAULT 0, idle_since INTEGER, launch TEXT NOT NULL, launch_number INTEGER NOT NULL, launches INTEGER NOT NULL,
+  has_begun INTEGER NOT NULL DEFAULT 0, is_done INTEGER NOT NULL DEFAULT 0
+) STRICT;
+CREATE INDEX IF NOT EXISTS release_of_item ON release (item, number);
 -- Other events, each said once: when Broam first had it to say, the event as JSON, and whether NATS has acknowledged it.
 CREATE TABLE IF NOT EXISTS notice (id TEXT PRIMARY KEY, at INTEGER NOT NULL, event TEXT NOT NULL, published INTEGER NOT NULL DEFAULT 0) STRICT, WITHOUT ROWID;
 `;
@@ -456,8 +479,8 @@ export class TurnStore {
       `INSERT INTO start (
         id, workspace, request_id, owner, work_type, models, requested_thread, for_thread, delegated, launch_id, workflow,
         status, created_at, last_asked_at, admitted_at, chosen_instance, chosen_model, thread_id, command_id, message_id,
-        reserved, run_id, run_began_at, run_ended_at, labelled_at, withdrawn_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        reserved, releases, run_id, run_began_at, run_ended_at, labelled_at, withdrawn_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT (id) DO UPDATE SET
         status = excluded.status,
         created_at = excluded.created_at,
@@ -469,6 +492,7 @@ export class TurnStore {
         command_id = excluded.command_id,
         message_id = excluded.message_id,
         reserved = excluded.reserved,
+        releases = excluded.releases,
         run_id = excluded.run_id,
         run_began_at = excluded.run_began_at,
         run_ended_at = excluded.run_ended_at,
@@ -495,6 +519,7 @@ export class TurnStore {
       start.commandId,
       start.messageId,
       JSON.stringify(start.reserved),
+      JSON.stringify(start.releases),
       start.runId,
       start.runBeganAt,
       start.runEndedAt,
@@ -850,6 +875,7 @@ export class TurnStore {
           commandId: null,
           messageId,
           reserved: {},
+          releases: {},
           runId: null,
           runBeganAt: null,
           runEndedAt: null,
@@ -929,6 +955,33 @@ export class TurnStore {
     return this.#db
       .all("SELECT budget, pool, state, number, at, gate, published_number FROM gate_state WHERE published_number < number ORDER BY number ASC, budget ASC, pool ASC")
       .map(gateStateRowOf);
+  }
+
+  // What ready work was given.
+
+  /** Every release that is kept, in the order in which they were made. */
+  releases(): StoredRelease[] {
+    return this.#db.all("SELECT * FROM release ORDER BY number").map((row): StoredRelease => {
+      const [work, item] = [JSON.parse(row["work"] as string) as ReadyWork, row["item"] as string];
+      return {
+        id: `release-${row["number"]}`, item, work, amount: row["amount"] as number, at: row["at"] as Seconds, endedAt: row["ended_at"] as Seconds | null,
+        limit: { provider: row["provider"] as KnownProvider, account: row["account"] as string, window: row["window"] as string },
+        to: work.kind === "owner" ? { owner: work.owner } : { roots: this.#rootsOf(item) },
+        hasRun: row["has_run"] === 1, idleSince: row["idle_since"] as Seconds | null, launch: row["launch"] as string, launchNumber: row["launch_number"] as number, launches: row["launches"] === 1, hasBegun: row["has_begun"] === 1, isDone: row["is_done"] === 1,
+      };
+    });
+  }
+  #rootsOf(item: string): Root[] {
+    return this.#db.all("SELECT workspace, thread_id AS thread, run_began_at AS since FROM start WHERE run_began_at IS NOT NULL AND thread_id IS NOT NULL AND launch_id IN (SELECT launch FROM release WHERE item = ?) ORDER BY since", item) as unknown as Root[];
+  }
+
+  addRelease({ item, work, limit, amount, at, idleSince, launch, launchNumber, launches }: Pick<StoredRelease, "item" | "work" | "limit" | "amount" | "at" | "idleSince" | "launch" | "launchNumber" | "launches">): void {
+    this.#db.run("INSERT INTO release (item, work, provider, account, window, amount, at, idle_since, launch, launch_number, launches) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", item, JSON.stringify(work), limit.provider, limit.account, limit.window, amount, at, idleSince, launch, launchNumber, launches ? 1 : 0);
+  }
+
+  /** Writes down what became of a release. */
+  followRelease({ id, endedAt, hasRun, idleSince, hasBegun, isDone }: StoredRelease): void {
+    this.#db.run("UPDATE release SET ended_at = ?, has_run = ?, idle_since = ?, has_begun = ?, is_done = ? WHERE number = ?", endedAt, hasRun ? 1 : 0, idleSince, hasBegun ? 1 : 0, isDone ? 1 : 0, Number(id.slice("release-".length)));
   }
 
   /** Keeps what there is to say now, each once: as it is now until it is sent, with since when. Forgets what is not so any more before anybody was told. Says whether something waits to be sent. */
@@ -1074,6 +1127,8 @@ export class TurnStore {
            AND NOT EXISTS (SELECT 1 FROM question WHERE question.workspace = start.workspace AND question.thread = start.thread_id AND question.state <> 'gone')`,
         before, before,
       );
+      // The last one of an item says which launch is its next.
+      this.#db.run("DELETE FROM release WHERE at < ? AND ended_at IS NOT NULL AND EXISTS (SELECT 1 FROM release AS next WHERE next.item = release.item AND next.number > release.number)", before);
       if (kept !== undefined) {
         const list = JSON.stringify([...kept]);
         for (const table of ["turn", "wait", "asking", "start", "run_span", "workspace_driver", "question", "pending_send"]) this.#db.run(`DELETE FROM ${table} WHERE workspace NOT IN (SELECT value FROM json_each(?))`, list);
@@ -1138,6 +1193,7 @@ const startRowOf = (row: Row): StoredStart => ({
   commandId: row["command_id"] as string | null,
   messageId: row["message_id"] as string | null,
   reserved: JSON.parse(row["reserved"] as string) as Readonly<Record<PoolId, number>>,
+  releases: JSON.parse(row["releases"] as string) as Readonly<Record<PoolId, string>>,
   runId: row["run_id"] as string | null,
   runBeganAt: row["run_began_at"] as Seconds | null,
   runEndedAt: row["run_ended_at"] as Seconds | null,

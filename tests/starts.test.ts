@@ -936,7 +936,7 @@ suite("automated work asks before it starts (/v1/starts)", () => {
             owner: "storefront",
             workflow: { workspace: box2.id, name: "accessibility-pass" },
             providers: ["claude"],
-            openPools: new Set(["claude/7d"]),
+            openPools: new Map([["claude/7d", "release-1"]]),
           };
         }
         if (id === "launch-owner-1") {
@@ -945,7 +945,7 @@ suite("automated work asks before it starts (/v1/starts)", () => {
             owner: "storefront",
             workflow: null,
             providers: null,
-            openPools: new Set(["claude/7d"]),
+            openPools: new Map([["claude/7d", "release-1"]]),
           };
         }
         return null;

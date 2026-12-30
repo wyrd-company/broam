@@ -1940,8 +1940,8 @@ export class Turns {
   }
 
   /** The threads that have a run in progress now. */
-  running(): { readonly workspace: string; readonly thread: string }[] {
-    return [...this.#seen.values()].filter(({ isGone, active }) => !isGone && active !== null).map(({ workspace, id }) => ({ workspace, thread: id }));
+  running(): { readonly workspace: string; readonly thread: string; readonly run: string }[] {
+    return [...this.#seen.values()].flatMap(({ workspace, id, isGone, active }) => (isGone || active === null ? [] : [{ workspace, thread: id, run: active }]));
   }
 
   /** Threads currently running a turn that Broam's own continuation IDs began after a hold (never moves, need asks, or a person's own Continue/message). */

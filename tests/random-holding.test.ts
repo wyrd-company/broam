@@ -186,7 +186,7 @@ async function play(random: Random, broam: Holding, desk: Desk): Promise<void> {
   const isLimited = (id: string): boolean => isIdle(id) && latestExecuted(desk.runs(id))?.failure?.class === "usage_limit";
   /** Since when the budget is closed, as Broam has said, or `null`. Whatever Broam sends has to have been sent before. */
   let closedAt: number | null = null;
-  const watch = ({ box, desk }: typeof well): void => {
+  const watch = ({ box, desk }: Pick<typeof well, "box" | "desk">): void => {
     const take = box.onDispatch;
     box.onDispatch = (sent) => {
       // One can be on its way while it closes.

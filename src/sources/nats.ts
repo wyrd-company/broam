@@ -1,10 +1,10 @@
 import { jetstream, jetstreamManager, JetStreamApiCodes, JetStreamApiError, type JetStreamClient } from "@nats-io/jetstream";
 import { connect, credsAuthenticator, type NatsConnection, type NodeConnectionOptions } from "@nats-io/transport-node";
 
-import type { KnownEvent, ResetEvent } from "../interface/gate-events.generated.ts";
+import type { KnownEvent, ReadyEvent, ResetEvent } from "../interface/gate-events.generated.ts";
 
 /** An event that is said once, while what it says is so. */
-export type Notice = ResetEvent;
+export type Notice = ReadyEvent | ResetEvent;
 /** An event published on stream `BROAM`. */
 export type StreamEvent = KnownEvent;
 

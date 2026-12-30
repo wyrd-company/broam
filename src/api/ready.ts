@@ -1,0 +1,37 @@
+import { isDone, retryAt, type ReadyItem } from "../allowances/ready.ts";
+import { tenth } from "../budgets/tenths.ts";
+import { budgetName } from "../decisions/decisions.ts";
+import type { PoolNow, Standing } from "../decisions/standing.ts";
+import type { ReadyItem as View, Release as ReleaseView } from "../interface/http-api.generated.ts";
+import { providerName } from "../pools/limits.ts";
+import { poolId, type Seconds } from "../pools/types.ts";
+import type { StoredRelease } from "../store/turn-store.ts";
+import { time, timeOrNull } from "./words.ts";
+
+const releaseView = ({ id, limit, amount, at }: StoredRelease, { released }: Pick<Standing, "released">): ReleaseView => ({ pool: poolId(limit), amount: tenth(amount), used: tenth(Math.min(amount, released.get(id) ?? 0)), at: time(at) });
+
+/** The ready work in its order, with what each does. A workflow that is done, or whose workspace is gone, is left out. */
+export function readyViews(items: readonly ReadyItem[], releases: readonly StoredRelease[], standing: Pick<Standing, "released" | "division" | "estimates">, now: Seconds): View[] {
+  let hasNext = false;
+  return items.filter(({ id, owner }) => owner !== null && !isDone(releases, id)).map(({ id, work, providers }): View => {
+    const own = releases.filter(({ item }) => item === id);
+    const [open, retry] = [own.findLast(({ endedAt }) => endedAt === null), retryAt(own, id, now)];
+    const base = {
+      id,
+      item: work,
+      name: work.kind === "workflow" ? work.workflow : standing.division.budgets.has(work.owner) ? budgetName(standing.division, work.owner) : (standing.estimates.find(({ of }) => of === work.owner)?.name ?? work.owner.split("/").at(-1)!),
+      providers: providers === null ? null : providers.map((provider) => ({ id: provider, name: providerName(provider) })),
+    };
+    if (open !== undefined) return { ...base, state: open.hasRun ? "running" : "released", release: releaseView(open, standing), "next-try-at": null };
+    if (retry !== null) return { ...base, state: "not-picked-up", release: releaseView(own.findLast(({ hasRun }) => !hasRun)!, standing), "next-try-at": timeOrNull(retry)! };
+    const isNext = !hasNext;
+    hasNext = true;
+    return { ...base, state: isNext ? "next" : "waiting", release: null, "next-try-at": null };
+  });
+}
+
+/** What a thread may use as ready work, of the releases that are for it, on the first of the pools that it draws on where one is open. */
+export function releaseOf(releases: readonly StoredRelease[], standing: Pick<Standing, "released" | "releases">, pools: readonly Pick<PoolNow, "id">[]): ReleaseView | null {
+  const found = releases.find(({ id }) => standing.releases.some((open) => open.id === id && pools.some((pool) => pool.id === open.pool)));
+  return found === undefined ? null : releaseView(found, standing);
+}

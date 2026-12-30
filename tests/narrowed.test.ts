@@ -330,7 +330,7 @@ suite("narrowed gates end to end", () => {
       assert.equal(multi.model["provider-instance"], "codex", "routes around occupied narrowed Claude to open Codex");
 
       // 2. Ready release (launch-id) passes the narrowed gate on Claude.
-      srv.launch = (id) => (id === "launch-nar" ? { id, owner: "storefront", workflow: null, providers: ["claude"], openPools: new Set(["claude/7d"]) } : null);
+      srv.launch = (id) => (id === "launch-nar" ? { id, owner: "storefront", workflow: null, providers: ["claude"], openPools: new Map([["claude/7d", "release-1"]]) } : null);
       const ready = (await askStart(srv, { "request-id": "route-ready", owner: "storefront", "work-type": "building", "launch-id": "launch-nar", models: [CLAUDE_MODEL] })) as AdmittedStart;
       assert.equal(ready.status, "admitted");
       assert.equal(ready.model["provider-instance"], "claudeAgent", "ready release passes narrowed gate");

@@ -22,7 +22,7 @@ export function wired(store: Store, source: Pick<Xolotl, "accounts" | "intervals
   const budgets = new Budgets(store);
   const labels = new Labels(store, () => budgets.now().covers, now);
   const purposes = purposesOf(store, labels);
-  const counting = new Counting(store, { budgets, held: () => labels.withLabels(going().held) });
+  const counting = new Counting(store, { budgets, held: () => labels.withLabels(going().held), releases: () => going().releases ?? [] });
   const pools = new Pools(store, source, [], purposes, counting, now, (until, onlyFrom) => settleRemovals(store, labels, until, onlyFrom));
   const standings: Standings = new Standings({ pools, budgets, labels, store, purposes, going, corrections: [], clock: now });
   const changes = new Changes(store, {

@@ -11,6 +11,7 @@ import type { Pool } from "../src/pools/pools.ts";
 import type { AccountReadings } from "../src/sources/xolotl.ts";
 import { DAY, HOUR, INTERVAL, intervalAt, MINUTE, poolId, WEEK, type Interval, type Limit, type Reading, type Seconds, type Usage, type UsageIn } from "../src/pools/types.ts";
 import { PROMOTION, Store, WORKSPACE_HELD, WORKSPACE_REMOVED, type PaidBack, type Person } from "../src/store/store.ts";
+import type { StoredRelease } from "../src/store/turn-store.ts";
 import { workedOut } from "./running.ts";
 import { MONDAY, used } from "./told.ts";
 import { wired, type Wired } from "./wired.ts";
@@ -107,6 +108,9 @@ interface Reached {
   overrideRestoredByUndo: number;
   /** Promotions and estimates that were recorded, replaced or taken back inside a stretch that is counted late. */
   promotionChangedLate: number;
+  /** What ready releases paid, in percent, and those that were made or ended inside a late-counted stretch after paying. */
+  releasePaid: number;
+  releaseChangedLate: number;
   estimateChangedLate: number;
 }
 
@@ -327,7 +331,9 @@ async function play(seed: number): Promise<Reached> {
   };
 
   // The three that hear of it, with the same budgets.
-  const going: Going = { held: WAITS.flatMap(([owner, type, model, count]) => Array.from({ length: count }, (_, index) => ({ workspace: "box", thread: `wait-${owner}-${type}-${index}`, provider: model === GEM ? "antigravity" : "claude", model, goesOn: true }) as const)), claims: [] };
+  // What ready work was given: to an owner's threads, or to one thread and those that it started.
+  const releases: StoredRelease[] = [];
+  const going: Going = { releases, held: WAITS.flatMap(([owner, type, model, count]) => Array.from({ length: count }, (_, index) => ({ workspace: "box", thread: `wait-${owner}-${type}-${index}`, provider: model === GEM ? "antigravity" : "claude", model, goesOn: true }) as const)), claims: [] };
   const newOn = (store: Store): Wired => wired(store, source, () => now, () => going);
   const [often, seldom, restarted] = [new Store(null), new Store(null), new Store(null)];
   const steady = newOn(often);
@@ -489,6 +495,16 @@ async function play(seed: number): Promise<Reached> {
       left *= extraRand();
     }
   }
+  for (let made = 1; made <= 24; made++) {
+    const at = extraTime(MONDAY + 3 * HOUR, END - HOUR);
+    const endedAt = extraRand() < 0.3 ? null : at + extraTime(MINUTE, 9 * HOUR);
+    const own = extraRand() < 0.5 ? null : conversations[Math.floor(extraRand() * conversations.length)]!;
+    const owner = Object.keys(SHARES)[Math.floor(extraRand() * 4)]!;
+    const limit = extraRand() < 0.8 ? CLAUDE : FABLE;
+    const release: StoredRelease = { id: `release-${made}`, item: `ready-${made}`, work: { kind: "owner", owner }, to: own === null ? { owner } : { roots: [{ workspace: "box", thread: own.session, since: at + Math.floor(extraRand() * HOUR) }] }, limit, amount: 0.5 + extraRand() * 2, at, endedAt: null, hasRun: true, idleSince: null, launch: `launch-${made}`, launchNumber: 1, launches: false, hasBegun: true, isDone: false };
+    doings.push({ at, what: ({ store }) => void (store === often && releases.push(release)) });
+    if (endedAt !== null) doings.push({ at: endedAt, what: ({ store }) => void (store === often && releases.splice(releases.findIndex(({ id }) => id === release.id), 1, { ...release, endedAt })) });
+  }
   const promotionsKnown = (by: Seconds): { readonly factor: number; readonly until: Seconds }[] => {
     const known = promotionEvents.filter(({ at }) => at < by).sort((one, other) => one.at - other.at);
     return known.flatMap(({ value }, index) => (value === null || (index < known.length - 1 && known[index + 1]!.at < value.until) ? [] : [value]));
@@ -500,7 +516,7 @@ async function play(seed: number): Promise<Reached> {
   };
   const LIMITS = [CLAUDE, FABLE, SHORT, GEMINI, OTHERS];
   const rows = (store: Store): unknown[] => [...LIMITS.map((limit) => [store.counted(limit).map(({ lent, ...one }) => ({ ...one, lent: [...lent] })), store.paidBack(limit), store.periodsOf(limit), store.settledUntil(limit)]), store.overrides()];
-  const reached: Reached = { overReset: 0, appeared: 0, movedBegin: 0, silentDay: 0, paid: 0, overridePaid: 0, overrideGrantedLate: 0, overridePressRepeatedLate: 0, overrideWithdrawnLate: 0, overrideRanOutLate: 0, overrideStacked: 0, overrideAndReturning: 0, removals, undos, overrideEndedByRemoval: 0, overrideRestoredByUndo: 0, promotionChangedLate: 0, estimateChangedLate: 0 };
+  const reached: Reached = { overReset: 0, appeared: 0, movedBegin: 0, silentDay: 0, paid: 0, overridePaid: 0, overrideGrantedLate: 0, overridePressRepeatedLate: 0, overrideWithdrawnLate: 0, overrideRanOutLate: 0, overrideStacked: 0, overrideAndReturning: 0, removals, undos, overrideEndedByRemoval: 0, overrideRestoredByUndo: 0, promotionChangedLate: 0, estimateChangedLate: 0, releasePaid: 0, releaseChangedLate: 0 };
   const overrideEverPaid = new Set<string>();
   const overrideRanOutAt = new Map<string, Seconds>();
   const amountById = (): Map<string, number> => new Map(scheduledOverrides.filter(({ id, amount }) => id !== "" && amount !== "no-limit").map(({ id, amount }) => [id, amount as number]));
@@ -525,6 +541,7 @@ async function play(seed: number): Promise<Reached> {
     readonly periodKey: string;
     readonly paidByCharge: Map<string, number>;
     readonly overrideUsed: Map<string, number>;
+    readonly releaseUsed: Map<string, number>;
     readonly backByBudget: Map<string, number>;
     drawn: number;
     lastInterval: Seconds | null;
@@ -598,7 +615,7 @@ async function play(seed: number): Promise<Reached> {
     let state = oracleStates.get(limitKey);
     // Reset oracle state if a new period began or a recount rolled back earlier intervals.
     if (state === undefined || state.periodKey !== periodKey || (state.lastInterval !== null && !counted.some(({ interval }) => interval === state!.lastInterval))) {
-      state = { periodKey, paidByCharge: new Map(), overrideUsed: new Map(), backByBudget: new Map(), drawn: 0, lastInterval: null };
+      state = { periodKey, paidByCharge: new Map(), overrideUsed: new Map(), releaseUsed: new Map(), backByBudget: new Map(), drawn: 0, lastInterval: null };
       oracleStates.set(limitKey, state);
     }
     const startIdx = state.lastInterval === null ? 0 : counted.findIndex(({ interval }) => interval === state!.lastInterval) + 1;
@@ -721,6 +738,32 @@ async function play(seed: number): Promise<Reached> {
       }
       for (const ids of ivGrantsByThread.values()) if (ids.size >= 2) reached.overrideStacked++;
 
+      // 2b. What ready releases pay after that: the older first, each for its owner's threads or its thread and what that started, while it is open.
+      const expectedReleases: { readonly client: string | null; readonly session: string | null; readonly model: string | null; readonly allowance: string; readonly percent: number }[] = [];
+      const earlierByCharge = new Map(ovByCharge);
+      const openNow = releases.filter((one) => one.limit === limit && one.at < endOfIv && one.at >= prevEnd && one.at < (periodAtEnd?.end ?? periodAtEnd?.resetsAt ?? present.resetsAt) && (one.endedAt === null || one.endedAt > iv)).sort((a, b) => a.at - b.at);
+      for (const c of ivRawCharges) {
+        const { workspace: ws, thread: th } = whoAt(c);
+        if (ws === null || th === null) continue;
+        const fixed = removedOf(c);
+        const owner = (fixed === null ? historyAtEnd.at(whoAt(c), c.interval) : fixed.purpose).owner;
+        let rem = c.percent - (ovByCharge.get(chargeKey(c)) ?? 0);
+        for (const one of openNow) {
+          const covers = "owner" in one.to ? one.to.owner === owner : one.to.roots.some(({ thread: root, since }) => since < endOfIv && ws === "box" && lineageAt(th).includes(root));
+          const part = Math.min(rem, one.amount - (state.releaseUsed.get(one.id) ?? 0));
+          if (!covers || part <= NEARLY) continue;
+          expectedReleases.push({ client: c.client, session: c.session, model: c.model, allowance: one.id, percent: part });
+          state.releaseUsed.set(one.id, (state.releaseUsed.get(one.id) ?? 0) + part);
+          earlierByCharge.set(chargeKey(c), (earlierByCharge.get(chargeKey(c)) ?? 0) + part);
+          rem -= part;
+          reached.releasePaid += part;
+          if (!passes.has(endOfIv)) reached.releaseChangedLate++;
+        }
+      }
+      const actualReleases = ivPaid.filter((one) => one.kind === "release");
+      assert.deepEqual(actualReleases.map(({ client, session, model, allowance }) => [client, session, model, allowance]), expectedReleases.map(({ client, session, model, allowance }) => [client, session, model, allowance]), `oracle release payments mismatch on ${limitKey} at ${iv} (seed ${seed})`);
+      for (const [i, want] of expectedReleases.entries()) assert.ok(Math.abs(actualReleases[i]!.percent - want.percent) < 1e-6, `oracle release amount mismatch on ${limitKey} at ${iv} (seed ${seed})`);
+
       // 3. Step 3: independent returning-lender payment calculation from the design's reserve and lending rules.
       const expectedBack: { readonly client: string | null; readonly session: string | null; readonly model: string | null; readonly budget: string; readonly percent: number }[] = [];
       const prev = idx > 0 ? counted[idx - 1]! : undefined;
@@ -758,7 +801,7 @@ async function play(seed: number): Promise<Reached> {
           const chargedByBudget = new Map<string, number>();
           const remByCharge = new Map<string, number>();
           for (const c of ivRawCharges) {
-            const rem = Math.max(0, c.percent - Math.min(c.percent, ovByCharge.get(chargeKey(c)) ?? 0));
+            const rem = Math.max(0, c.percent - Math.min(c.percent, earlierByCharge.get(chargeKey(c)) ?? 0));
             remByCharge.set(chargeKey(c), rem);
             const b = budgetOfCharge(c);
             chargedByBudget.set(b, (chargedByBudget.get(b) ?? 0) + rem);
@@ -798,7 +841,7 @@ async function play(seed: number): Promise<Reached> {
       }
 
       // Update oracle's own cumulative payments and reserve draw (never trusting `often.paidBack`).
-      for (const one of expectedOv) {
+      for (const one of [...expectedOv, ...expectedReleases]) {
         const k = chargeKey({ interval: iv, ...one });
         state.paidByCharge.set(k, (state.paidByCharge.get(k) ?? 0) + one.percent);
       }
@@ -924,5 +967,5 @@ for (const seed of (SEEDS ?? "585,587").split(",").map(Number)) {
 }
 
 test("these weeks have everything that can come between two passes", { skip: SEEDS !== undefined }, () => {
-  for (const state of ["overReset", "appeared", "movedBegin", "silentDay", "paid", "overridePaid", "overrideGrantedLate", "overridePressRepeatedLate", "overrideWithdrawnLate", "overrideRanOutLate", "overrideStacked", "overrideAndReturning", "removals", "undos", "overrideEndedByRemoval", "overrideRestoredByUndo", "promotionChangedLate", "estimateChangedLate"] as const) assert.ok(all.reduce((sum, one) => sum + one[state], 0) >= 1, state);
+  for (const state of ["overReset", "appeared", "movedBegin", "silentDay", "paid", "overridePaid", "overrideGrantedLate", "overridePressRepeatedLate", "overrideWithdrawnLate", "overrideRanOutLate", "overrideStacked", "overrideAndReturning", "removals", "undos", "overrideEndedByRemoval", "overrideRestoredByUndo", "promotionChangedLate", "estimateChangedLate", "releasePaid", "releaseChangedLate"] as const) assert.ok(all.reduce((sum, one) => sum + one[state], 0) >= 1, state);
 });

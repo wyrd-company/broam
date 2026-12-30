@@ -1,4 +1,5 @@
 import { activeOverridesAfter, activeOverridesOf, type ActiveOverride, type PaidOf } from "../allowances/overrides.ts";
+import { openReleases, type OpenRelease } from "../allowances/releases.ts";
 import type { Budgets } from "../budgets/budgets.ts";
 import { byBudget, NOTHING_NOTED } from "../budgets/counting.ts";
 import { budgetFor, capOn, inOrder, reserveOn, type Division } from "../budgets/division.ts";
@@ -16,6 +17,7 @@ import type { Measured, Pool, Pools, Purposes, WhoseOf } from "../pools/pools.ts
 import { promotionNow, promotionsOf, type RecordedPromotion } from "../pools/promotions.ts";
 import { endOf, INTERVAL, intervalAt, type Limit, type Promotion, type Seconds } from "../pools/types.ts";
 import type { Purpose, Store, StoredOverride, WorkspaceRemoval } from "../store/store.ts";
+import type { StoredRelease } from "../store/turn-store.ts";
 import type { Claim, StoredRunSpan } from "../turns/types.ts";
 import { borrowersOf, type Borrower, type Work as WaitingWork } from "./borrowers.ts";
 import { chargeShareOf, claimKey, isOfPeriod, liveClaims, remainsOf } from "./claims.ts";
@@ -114,6 +116,10 @@ export interface Standing {
   readonly narrowed?: ReadonlyMap<PoolId, StoredNarrowed>;
   /** The open overrides on the present periods, for decisions and turns. */
   readonly overrides: readonly ActiveOverride[];
+  /** What ready work was given and has not spent, on the present periods. */
+  readonly releases: readonly OpenRelease[];
+  /** What each release of the present periods has paid. */
+  readonly released: ReadonlyMap<string, number>;
   /** What planning said that epics take, those without a budget included. */
   readonly estimates: readonly Estimate[];
   /** Whose a charge is, and what it was for, by what budgets cover now. */
@@ -128,6 +134,8 @@ export interface Going {
   readonly claims: readonly GoingClaim[];
   /** Run spans from `TurnStore.run_span`, handed into counting on each pass. */
   readonly runSpans?: readonly StoredRunSpan[];
+  /** What ready work was given in the weeks that are kept. */
+  readonly releases?: readonly StoredRelease[];
 }
 
 export interface Known {
@@ -188,8 +196,10 @@ export function standingOf({ measured, history, purposeOf, going, borrowers, nar
   const divided = measured.pools.map((pool) => dividedOf(pool, { ...known, at, isLimited, workOf, claims, held, narrowed, promotions, estimates, limits: measured.pools.map(({ limit }) => limit) }));
 
   const paidOf: PaidOf = known.paidOf ?? ((limit) => measured.pools.find((p) => p.limit.provider === limit.provider && p.limit.account === limit.account && p.limit.window === limit.window)?.noted.paid ?? []);
-  const stand = { at, through, measured, isLimited, division, claims, estimates, overrides: activeOverridesOf(known.overrides ?? [], measured.pools, paidOf, known.removals ?? []), workOf };
-  const before: Standing = { ...stand, borrowers, pools: new Map(divided.map(({ pool }) => [pool.id, { ...pool, lending: null }])) };
+  const released = new Map<string, number>();
+  for (const { kind, allowance, percent } of measured.pools.flatMap(({ noted }) => noted.paid)) if (kind === "release") released.set(allowance!, (released.get(allowance!) ?? 0) + percent);
+  const stand = { released, at, through, measured, isLimited, division, claims, estimates, overrides: activeOverridesOf(known.overrides ?? [], measured.pools, paidOf, known.removals ?? []), workOf };
+  const before: Standing = { ...stand, releases: openReleases(going.releases ?? [], new Map(divided.map(({ pool }) => [pool.id, pool])), released), borrowers, pools: new Map(divided.map(({ pool }) => [pool.id, { ...pool, lending: null }])) };
   /** What would go on if its budget could borrow. */
   const works = held.flatMap(({ id, workspace, thread, provider, model, label, goesOn, overrideThread }): WaitingWork[] => {
     const lineageThread = id === undefined ? thread : overrideThread;
@@ -220,7 +230,7 @@ export function standingOf({ measured, history, purposeOf, going, borrowers, nar
     const opens = first === null || isKept ? null : opensAt({ ...rest, forecast: pool.forecast, now: at });
     return [pool.id, { can, borrower: turn?.budget ?? null, next: first === null || opens === null ? null : { budget: first, at: opens } }] as const;
   }));
-  return { ...stand, borrowers: new Map([...next].flatMap(([id, { turn }]) => (turn === null ? [] : [[id, turn]]))), pools: new Map(divided.map(({ pool }) => [pool.id, { ...pool, lending: lending.get(pool.id) ?? null }])) };
+  return { ...before, borrowers: new Map([...next].flatMap(([id, { turn }]) => (turn === null ? [] : [[id, turn]]))), pools: new Map(divided.map(({ pool }) => [pool.id, { ...pool, lending: lending.get(pool.id) ?? null }])) };
 }
 
 /** Divides one pool between the budgets, with what they have lent and where they land. */
@@ -444,7 +454,7 @@ interface Parts {
  * not open at the time that was foreseen, it opens with the next interval at the earliest. Whoever decides from a copy
  * of where everything stands needs this too.
  */
-export function asTimePasses<Stands extends Pick<Standing, "pools" | "overrides"> & Partial<Pick<Standing, "measured">>>(standing: Stands, now: Seconds): Stands {
+export function asTimePasses<Stands extends Pick<Standing, "pools" | "overrides" | "releases"> & Partial<Pick<Standing, "measured">>>(standing: Stands, now: Seconds): Stands {
   const isPast = ({ resetsAt }: PoolNow): boolean => resetsAt !== null && resetsAt <= now;
   const isLate = ({ lending }: PoolNow): boolean => lending !== null && lending.next !== null && lending.next.at <= now;
   const overrides = activeOverridesAfter(standing.overrides, now);
@@ -463,7 +473,7 @@ export function asTimePasses<Stands extends Pick<Standing, "pools" | "overrides"
     const types = new Map([...pool.types].map(([type, { cap }]) => [type, { cap, used: 0 }] as const));
     return [id, { ...pool, used: 0, beganAt: null, resetsAt: null, reserveLeft: pool.reserveLeft === null ? null : reserveLeft({ reserve: pool.reserve, drawn: 0, used: 0 }), slices, types, forecast: null, lending: null, narrowed: new Set(), charged: new Map(), shown: { outside: 0, before: 0, notDivided: 0 } }];
   }));
-  return { ...standing, pools, overrides, ...(measured && { measured }) };
+  return { ...standing, pools, overrides, releases: standing.releases.filter(({ pool }) => pools.get(pool)!.resetsAt !== null), ...(measured && { measured }) };
 }
 
 /** Keeps where everything stands, so that nobody who answers or decides has to work it out. */
