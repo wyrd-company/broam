@@ -1674,6 +1674,17 @@ test("Chromium: Finish epic counts for the division that it was pressed in, and 
     assert.equal(await page.evaluate(`${root}.activeElement.dataset.focus`), "twist-billing");
     assert.equal(await page.evaluate(`${root}.textContent.includes("Checkout goes on.")`), false);
 
+    // What an undo said of another epic is still so.
+    opened.overview.finished = [{ ...finishedBy(null, { id: opened.overview.workspaces[0].id, name: "build-box" }, "finish-8"), epic: "storefront/search-epic", name: "Search" }];
+    await page.evaluate("window.__broamTest.remount()");
+    await has("Search is finished.");
+    await page.evaluate(`${root}.querySelector('[data-action="finished-undo"]').click()`);
+    await has("Search goes on.");
+    await openRow();
+    await page.evaluate(`${root}.querySelector('[data-action="finish-epic"]').click()`);
+    await has("Checkout is finished.");
+    assert.equal(await page.evaluate(`${root}.textContent.includes("Search goes on.")`), true);
+
     // An undo that is refused gives the focus to what takes its place.
     opened.overview.finished = [finishedBy(null, { id: opened.overview.workspaces[0].id, name: "build-box" }, "finish-7")];
     takeShare();

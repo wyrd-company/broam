@@ -183,9 +183,10 @@ export function mountBudgetPage({ element, host, signal }) {
     state.notice = null;
   }
 
-  function showNotice({ text, isError = false, renderNow = true }) {
+  /** `epic` is the one that it says something of, which ends with that epic. */
+  function showNotice({ text, isError = false, renderNow = true, epic = null }) {
     noticeTimer = clearTimer(noticeTimer);
-    state.notice = { text, isError };
+    state.notice = { text, isError, epic };
     if (!isError) {
       noticeTimer = setTimeout(() => {
         state.notice = null;
@@ -655,10 +656,10 @@ export function mountBudgetPage({ element, host, signal }) {
 
       if (press.isUndo) {
         if (getUndos().length <= 1) state.undoExpanded = false;
-        showNotice({ text: answer.summaryText, isError: false, renderNow: false });
+        showNotice({ text: answer.summaryText, isError: false, renderNow: false, epic: press.meta?.epic ?? null });
       } else if (hasOwnLine) {
-        // A notice from before, such as that this epic goes on, may not be so any more.
-        clearNotice();
+        // That this epic goes on, as an undo said before, is not so any more.
+        if (state.notice?.epic === press.payload.epic) clearNotice();
       } else if (!answer.addedUndo) {
         showNotice({ text: answer.summaryText, isError: false, renderNow: false });
       }
@@ -712,7 +713,7 @@ export function mountBudgetPage({ element, host, signal }) {
     return answer;
   }
 
-  async function startPress({ scopeKey, action, payload, label, summary, isUndo = false, undoTargetId = null, onOk, okFocus, staysPut, onRefused, refusedFocus, onLocalError }) {
+  async function startPress({ scopeKey, action, payload, label, summary, isUndo = false, undoTargetId = null, meta = null, onOk, okFocus, staysPut, onRefused, refusedFocus, onLocalError }) {
     if (!canSendChange() || hasOpenPress(scopeKey)) return { ok: false, kind: "blocked" };
     const origin = captureFocus(root);
     activePressFocus.set(scopeKey, origin ? { key: origin.key } : null);
@@ -727,6 +728,7 @@ export function mountBudgetPage({ element, host, signal }) {
       signal,
       isUndo,
       undoTargetId,
+      meta,
       onSettled: (settled) => {
         lastSettledBySelf = settled.press;
         settlePressOutcome(settled, { onOk, okFocus, staysPut, onRefused, refusedFocus, onLocalError });

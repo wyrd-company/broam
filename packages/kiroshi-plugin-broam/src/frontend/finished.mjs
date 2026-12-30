@@ -90,6 +90,7 @@ export function renderFinished(ctx, makeAlert) {
               summary: `${one.name} goes on.`,
               isUndo: true,
               undoTargetId: one.change,
+              meta: { epic: one.epic },
               okFocus: () => [`twist-${one.epic}`],
               onRefused: (refused) => {
                 state.undoRefusals = new Map(state.undoRefusals ?? []).set(one.change, refused.message);
