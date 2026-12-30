@@ -85,6 +85,7 @@ export class Pools {
   readonly #counting: Pick<Counting, "counter" | "noted">;
   readonly #now: () => Seconds;
   readonly #settleRemovals: (until: Seconds, onlyFrom?: Seconds) => void;
+  #isPresent = false;
   #latest: Measured = { at: 0, through: 0, pools: [], models: [], accountsLeftOut: [] };
   /** What was done in the latest settled periods, which nothing changes any more. */
   readonly #settledWork = new Map<string, PastWeek>();
@@ -104,6 +105,11 @@ export class Pools {
   /** Writes down settled charges for any removed workspace up to the last closed interval. */
   settleRemovals(): void {
     this.#settleRemovals(this.#store.state("intervals-to") ?? 0);
+  }
+
+  /** Whether what Xolotl was asked for last was answered since this Broam started. Before that, and while it is silent, everything here is what is remembered. */
+  get isPresent(): boolean {
+    return this.#isPresent;
   }
 
   /** What the last pass worked out. */
@@ -139,8 +145,10 @@ export class Pools {
       // Another account can be measured by now.
       this.#store.transaction(keep);
       this.#store.setState("xolotl-silent-since", null);
+      this.#isPresent = true;
       return measured();
     } catch (error) {
+      this.#isPresent = false;
       if (this.#store.state("xolotl-silent-since") === null) this.#store.setState("xolotl-silent-since", this.#now());
       throw error;
     }

@@ -20,6 +20,7 @@ import { blockersOf, isCurrentStanding, otherProviderOf, roomOnOf, type Blockers
 import { budgetName, drawnOn, gateOf } from "./decisions/decisions.ts";
 import { asTimePasses, nextReset, type Going } from "./decisions/standing.ts";
 import { GateEvents } from "./events/gates.ts";
+import { resetEvents } from "./events/resets.ts";
 import type { Secret } from "./interface/configuration.generated.ts";
 import type { PeopleAnswer } from "./interface/http-api.generated.ts";
 import { consoleLog, onChange, type Log } from "./log.ts";
@@ -253,6 +254,7 @@ export class Service {
       store: turnStore,
       sink,
       standing,
+      notices: () => (background.stands.isPresent ? resetEvents(store.heldResets(), standing().pools.values(), now()) : []),
       now,
       log,
       url: nats?.url ?? "nats://stand-in",

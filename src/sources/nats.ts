@@ -1,10 +1,12 @@
 import { jetstream, jetstreamManager, JetStreamApiCodes, JetStreamApiError, type JetStreamClient } from "@nats-io/jetstream";
 import { connect, credsAuthenticator, type NatsConnection, type NodeConnectionOptions } from "@nats-io/transport-node";
 
-import type { GateEvent, GateRemovedEvent } from "../interface/gate-events.generated.ts";
+import type { KnownEvent, ResetEvent } from "../interface/gate-events.generated.ts";
 
-/** Gate-lifecycle event published on stream `BROAM`. */
-export type GateStreamEvent = GateEvent | GateRemovedEvent;
+/** An event that is said once, while what it says is so. */
+export type Notice = ResetEvent;
+/** An event published on stream `BROAM`. */
+export type StreamEvent = KnownEvent;
 
 /** JetStream stream name and subject wildcard owned by Broam. */
 export const STREAM = "BROAM";
@@ -13,12 +15,12 @@ export const SUBJECTS = ["broam.>"] as const;
 const DEFAULT_TIMEOUT_MS = 5000;
 const ENCODER = new TextEncoder();
 
-/** Where Broam delivers persisted gate events. */
+/** Where Broam delivers persisted events. */
 export interface EventSink {
   /** Connects and ensures stream `BROAM` exists, returning once ready. */
   ready(signal: AbortSignal): Promise<void>;
-  /** Publishes one gate event to subject `event.type` with `Nats-Msg-Id = event.id`. */
-  publish(event: GateStreamEvent, signal: AbortSignal): Promise<void>;
+  /** Publishes one event to subject `event.type` with `Nats-Msg-Id = event.id`. */
+  publish(event: StreamEvent, signal: AbortSignal): Promise<void>;
   /** Closes any open connection cleanly. */
   close(): Promise<void>;
 }
@@ -69,7 +71,7 @@ export class NatsSink implements EventSink {
     await this.#ensure(signal);
   }
 
-  async publish(event: GateStreamEvent, signal: AbortSignal): Promise<void> {
+  async publish(event: StreamEvent, signal: AbortSignal): Promise<void> {
     try {
       const js = await this.#ensure(signal);
       await withAbort(js.publish(event.type, ENCODER.encode(JSON.stringify(event)), { msgID: event.id, timeout: this.#timeoutMs }), signal);

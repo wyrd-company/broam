@@ -30,8 +30,10 @@ export const NEARLY = 1e-9;
 /** Whether a budget's ordinary use has reached its share, or a work type's use its cap. */
 export const isUsedUp = ({ share, ordinary }: Pick<Payers, "share" | "ordinary">): boolean => ordinary >= share - NEARLY;
 
+/** How much of a weekly pool can be used before nothing is left but what there still is of its reserve. Ordinary work stops there. */
+export const usableOf = (reserveLeft: number): number => 100 - reserveLeft;
 /** Whether nothing is left of a weekly pool but its reserve, or what of that is not drawn yet. */
-export const isDownToReserve = ({ used, reserveLeft: left }: { readonly used: number | null; readonly reserveLeft: number | null }): boolean => used !== null && left !== null && used >= 100 - left - NEARLY;
+export const isDownToReserve = ({ used, reserveLeft: left }: { readonly used: number | null; readonly reserveLeft: number | null }): boolean => used !== null && left !== null && used >= usableOf(left) - NEARLY;
 
 /** What is really left of a pool's reserve: what overrides and lenders have not drawn, and never more than the pool itself has left. */
 export const reserveLeft = ({ reserve, drawn, used }: { readonly reserve: number; readonly drawn: number; readonly used: number }): number => Math.max(0, Math.min(reserve - drawn, 100 - used));

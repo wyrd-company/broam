@@ -11,6 +11,7 @@ import { budgetName, capGateOf, drawnOn, gateOf } from "../decisions/decisions.t
 import type { Going, PoolNow, Standing, Standings } from "../decisions/standing.ts";
 import type { BudgetAdded, BudgetId, BudgetPreviewPayload, BudgetRef, BudgetRemoved, Changed as Made, CoverChange, Effect, GateChange, Label, NeedAskPayload, PoolId, OverrideGrantPayload, OverrideGranted, OverrideWithdrawPayload, SignedCall, Source, ThreadLabelPayload, ThreadList, ThreadMovePayload } from "../interface/http-api.generated.ts";
 import { effectiveCover, sourceKey, sourceOf, type Covers, type History, type Labels } from "../labels/labels.ts";
+import { dueResets } from "../pools/held-resets.ts";
 import { kindOf, nameOf } from "../pools/limits.ts";
 import type { PromotionOf } from "../pools/promotions.ts";
 import { WEEK } from "../pools/types.ts";
@@ -32,6 +33,8 @@ export interface Parts {
   readonly standings: Standings;
   readonly drawn: () => Omit<Drawn, "standing" | "covers" | "revision">;
   readonly front: () => Front;
+  /** Whether what Xolotl says is known as it is now. */
+  readonly isPresent: () => boolean;
 }
 
 /** What is known where the servers are followed and turns are decided. */
@@ -55,7 +58,7 @@ export interface Front {
 const WORTH = 2;
 
 /** What a person can read and change, by the action. */
-export function peopleActions({ store, budgets, labels, changes, standings, drawn, front }: Parts): Actions {
+export function peopleActions({ store, budgets, labels, changes, standings, drawn, front, isPresent }: Parts): Actions {
   const by = ({ caller: { user } }: SignedCall): Person => ({ issuer: user.issuer, subject: user.subject, name: user.name });
   /** Where everything stands, with what runs have set aside by now. Those come between two refreshes. */
   const current = (): Standing => ({ ...standings.now, claims: front().going.claims });
@@ -147,7 +150,7 @@ export function peopleActions({ store, budgets, labels, changes, standings, draw
     overview: (_payload, call, address) => {
       const state = now();
       const threads = store.threads();
-      return overview({ ...state, caller: store.callerKey(by(call)), workspaces: front().workspaces, projects: store.projects(), threads, threadGroups: store.threadGroups(), heldResets: store.heldResets(), xolotlSilentSince: store.state("xolotl-silent-since"), workTypes: store.workTypes(), held: heldThreads(state), overrides: presentOverrides(store.overrides(), state.standing, labels, threads, (limit) => store.paidBack(limit), store.removals()), workflows: store.workflows(state.now - 5 * WEEK), address });
+      return overview({ ...state, caller: store.callerKey(by(call)), workspaces: front().workspaces, projects: store.projects(), threads, threadGroups: store.threadGroups(), heldResets: dueResets(store.heldResets(), state.standing.pools.values(), state.now).map((one) => (isPresent() ? one : { ...one, due: null })), xolotlSilentSince: store.state("xolotl-silent-since"), workTypes: store.workTypes(), held: heldThreads(state), overrides: presentOverrides(store.overrides(), state.standing, labels, threads, (limit) => store.paidBack(limit), store.removals()), workflows: store.workflows(state.now - 5 * WEEK), address });
     },
     thread: ({ thread }, call) => {
       const found = threadView(checkContext(call), thread);

@@ -28,6 +28,8 @@ export interface Setup {
 /** What a decision about a turn or a gate reads. It is all that leaves the background of what was worked out there. */
 export interface Stands extends Decidable {
   readonly covers: Covers;
+  /** Whether what Xolotl says is known as it is now, and not only remembered. */
+  readonly isPresent: boolean;
 }
 
 /**
@@ -59,7 +61,7 @@ export class Tasks {
     const pools = new Pools(store, xolotl, configuration.pools, purposes, counting, time, (until, onlyFrom) => settleRemovals(store, labels, until, onlyFrom));
     const standings: Standings = new Standings({ pools, budgets, labels, store, purposes, going: () => this.#front.going, corrections: configuration.pools, clock: time, refreshed: () => {
       const { workOf: _, measured: __, estimates: ___, ...standing } = standings.now;
-      stands({ ...standing, covers: budgets.now().covers });
+      stands({ ...standing, covers: budgets.now().covers, isPresent: pools.isPresent });
     } });
     // A stop can have come between a thread and what it is for.
     labels.follow();
@@ -82,6 +84,7 @@ export class Tasks {
       changes,
       drawn: () => ({ now: this.now, corrections: configuration.pools }),
       front: () => this.#front,
+      isPresent: () => pools.isPresent,
     });
   }
   close(): void {

@@ -72,7 +72,7 @@ function assertConsumerMatchesTruth(
     assert.doesNotMatch(msg.body, /SECRET|Ana Lee|issuer|subject/iu);
     if (msg.event.type === "broam.gate.removed") {
       consumer.delete(`${msg.event.budget}\n${msg.event.pool}`);
-    } else {
+    } else if ("gate" in msg.event) {
       consumer.set(`${msg.event.gate.budget}\n${msg.event.gate.pool}`, msg.event.gate.state);
     }
   }
@@ -152,7 +152,7 @@ async function playCoreSequence(seed: number): Promise<void> {
   });
   let standings = makeStandings();
   const currentStands = () => asTimePasses({ ...standings.now, claims }, now);
-  let events = new GateEvents({ store: turnStore, sink: nats, standing: currentStands, now: () => now, log: SILENT_LOG, url: "nats://rand", retryMs: 5 });
+  let events = new GateEvents({ store: turnStore, sink: nats, standing: currentStands, notices: () => [], now: () => now, log: SILENT_LOG, url: "nats://rand", retryMs: 5 });
 
   const restart = async (): Promise<void> => {
     await events.stop();
@@ -161,7 +161,7 @@ async function playCoreSequence(seed: number): Promise<void> {
     store = new Store(dir);
     turnStore = new TurnStore(dir);
     standings = makeStandings();
-    events = new GateEvents({ store: turnStore, sink: nats, standing: currentStands, now: () => now, log: SILENT_LOG, url: "nats://rand", retryMs: 5 });
+    events = new GateEvents({ store: turnStore, sink: nats, standing: currentStands, notices: () => [], now: () => now, log: SILENT_LOG, url: "nats://rand", retryMs: 5 });
     events.start();
   };
 

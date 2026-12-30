@@ -3,11 +3,11 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { inOrder } from "../budgets/division.ts";
 import { SecretError } from "../configuration/secrets.ts";
 import { gateOf, type Stands } from "../decisions/decisions.ts";
-import type { GateEvent } from "../interface/gate-events.generated.ts";
+import type { GateEvent, GateRemovedEvent } from "../interface/gate-events.generated.ts";
 import type { BudgetId, GateState, PoolId } from "../interface/http-api.generated.ts";
 import { onChange, type Log } from "../log.ts";
 import type { Seconds } from "../pools/types.ts";
-import { STREAM, type EventSink, type GateStreamEvent } from "../sources/nats.ts";
+import { STREAM, type EventSink, type Notice, type StreamEvent } from "../sources/nats.ts";
 import type { StoredGateState, TurnStore } from "../store/turn-store.ts";
 
 const DEFAULT_RETRY_MS = 2000;
@@ -18,15 +18,18 @@ const EVENT_TYPE: Readonly<Record<GateState, GateEvent["type"]>> = {
   closed: "broam.gate.closed",
 };
 
+/** A pool as a part of an event's ID. */
+export const poolKey = (pool: PoolId): string => pool.replaceAll("%", "%25").replaceAll(":", "%3A");
+
 /**
  * Deterministic event ID and `Nats-Msg-Id` derived strictly from the gate (`budget`, `pool`), its `state`, and its
  * monotonic transition `number`. Never depends on randomness or unsettled period boundaries.
  */
 export const gateEventId = (budget: BudgetId, pool: PoolId, state: GateState | "removed", number: number): string =>
-  `gate:${budget}:${pool.replaceAll("%", "%25").replaceAll(":", "%3A")}:${state}:${number}`;
+  `gate:${budget}:${poolKey(pool)}:${state}:${number}`;
 
 /** Turns one stored gate row into its wire `GateEvent` or `GateRemovedEvent` payload. */
-export const gateEventOf = (row: StoredGateState): GateStreamEvent => {
+export const gateEventOf = (row: StoredGateState): GateEvent | GateRemovedEvent => {
   const id = gateEventId(row.budget, row.pool, row.state, row.number);
   const at = new Date(row.at * 1000).toISOString().replace(".000Z", "Z");
   if (row.state === "removed") {
@@ -36,7 +39,9 @@ export const gateEventOf = (row: StoredGateState): GateStreamEvent => {
 };
 
 export interface GateEventsParts {
-  readonly store: Pick<TurnStore, "syncGates" | "pendingGateStates" | "markGatePublished">;
+  readonly store: Pick<TurnStore, "syncGates" | "pendingGateStates" | "markGatePublished" | "syncNotices" | "pendingNotices" | "markNoticePublished">;
+  /** What there is to say once now, beside the gates. */
+  readonly notices: () => readonly Notice[];
   readonly sink: EventSink;
   readonly standing: () => Stands;
   readonly now: () => Seconds;
@@ -46,8 +51,8 @@ export interface GateEventsParts {
 }
 
 /**
- * Persists gate transitions atomically in `TurnStore` (one row per budget × weekly pool) and publishes unacknowledged
- * present states asynchronously to NATS JetStream without ever blocking hooks, starts, or passes.
+ * Persists gate transitions atomically in `TurnStore` (one row per budget × weekly pool), and what else there is to
+ * say, each once. Publishes what is unacknowledged asynchronously to NATS JetStream without ever blocking hooks, starts, or passes.
  */
 export class GateEvents {
   readonly #parts: GateEventsParts;
@@ -82,7 +87,9 @@ export class GateEvents {
     const budgets = inOrder(stands.division);
     const weekly = [...stands.pools.values()].filter(({ kind }) => kind === "weekly");
     const gates = budgets.flatMap((budget) => weekly.map(({ id }) => gateOf(stands, budget, id)));
-    if (this.#parts.store.syncGates(gates, new Set(budgets), this.#parts.now())) this.#wake();
+    const hasGates = this.#parts.store.syncGates(gates, new Set(budgets), this.#parts.now());
+    const hasNotices = this.#parts.store.syncNotices(this.#parts.notices(), this.#parts.now());
+    if (hasGates || hasNotices) this.#wake();
   }
 
   /** Stops the publisher loop cleanly and closes the NATS connection. */
@@ -111,6 +118,15 @@ export class GateEvents {
     this.#dirty = false;
   }
 
+  /** What there is to say next, as it is now. */
+  #next(): { readonly event: StreamEvent; readonly sent: () => void } | null {
+    const { store } = this.#parts;
+    const [gate] = store.pendingGateStates();
+    if (gate !== undefined) return { event: gateEventOf(gate), sent: () => store.markGatePublished(gate.budget, gate.pool, gate.number) };
+    const [notice] = store.pendingNotices();
+    return notice === undefined ? null : { event: notice, sent: () => store.markNoticePublished(notice.id) };
+  }
+
   async #run(): Promise<void> {
     const { store, sink, url } = this.#parts;
     const signal = this.#stop.signal;
@@ -123,18 +139,14 @@ export class GateEvents {
           this.#bad("");
           this.#good(`${url}, stream ${STREAM}`);
         }
-        let sentAny = false;
-        for (const row of store.pendingGateStates()) {
+        // Each is read when it is its turn, because what the one before it waited for can have changed it or taken it away.
+        for (let next = this.#next(); next !== null; next = this.#next()) {
+          await sink.publish(next.event, signal);
           if (signal.aborted) return;
-          const event = gateEventOf(row);
-          await sink.publish(event, signal);
-          if (signal.aborted) return;
-          store.markGatePublished(row.budget, row.pool, row.number);
-          sentAny = true;
+          next.sent();
           this.#bad("");
           this.#good(`${url}, stream ${STREAM}`);
         }
-        if (sentAny && store.pendingGateStates().length > 0) continue;
         await this.#waitForWake();
       } catch (error) {
         if (signal.aborted) return;
