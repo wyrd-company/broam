@@ -431,4 +431,261 @@ suite("narrowed gates end to end", () => {
       await srv.stop();
     }
   });
+
+  test("Round 1 r5093120742: active run begun during Broam outage holds narrowed place before detail read and stays held for automation or wakes for person", async () => {
+    const srv = await Serving.start(false);
+    try {
+      await setupNarrowed(srv, 15);
+      // Cover a project under storefront so even brand-new threads created during an outage belong to storefront immediately on reconnect.
+      await srv.thread("t-outage-seed", { project: "outage-proj", conversations: [] });
+      await srv.change("budget.edit", {
+        budget: "storefront",
+        name: "Storefront",
+        covers: [{ kind: "project", workspace: srv.box.id, project: "outage-proj" }],
+      });
+
+      // 1. Halt Broam, start an unhooked scheduled-task run during the outage, and gate its detail read on reconnect.
+      await srv.halt();
+      const gateAutoRead = Promise.withResolvers<void>();
+      const autoReadStarted = Promise.withResolvers<void>();
+      srv.box.onRead = (thread) => {
+        if (thread === "t-outage-auto") {
+          autoReadStarted.resolve();
+          return gateAutoRead.promise;
+        }
+        return undefined;
+      };
+      srv.box.setThread({
+        id: "t-outage-auto",
+        project: "outage-proj",
+        title: "outage-scheduled",
+        model: { instance: "claudeAgent", model: "claude-opus-5-6" },
+        ranAt: srv.clock.now,
+        conversations: [{ driver: "claudeAgent", id: "conv-outage-auto" }],
+        runs: [{ id: "r-outage-auto", status: "running", askedAt: srv.clock.now, startedAt: srv.clock.now, endedAt: null, model: { instance: "claudeAgent", model: "claude-opus-5-6" }, conversation: "conv-outage-auto", message: "m-outage-auto", scheduledTaskId: "nightly-outage" }],
+      });
+      await srv.restart();
+      await autoReadStarted.promise;
+
+      // Before the detail read arrives, the unknown active run counts as taken on the narrowed gate!
+      const s1 = (await askStart(srv, { "request-id": "outage-wait-1", owner: "storefront", "work-type": "building", models: [CLAUDE_MODEL] })) as WaitingStart;
+      assert.equal(s1.status, "waiting");
+      assert.equal(s1.reasons[0]!.kind, "narrowed", "active unknown run holds narrowed place before detail read completes");
+
+      // Release detail read: Broam confirms scheduledTaskId -> automation -> place stays taken even across a second restart!
+      gateAutoRead.resolve();
+      await sleep(60);
+      assert.equal((await readStart(srv, s1.start, 0)).status, "waiting", "confirmed automation run keeps narrowed place");
+
+      srv.box.onRead = () => undefined;
+      await srv.restart();
+      assert.equal((await readStart(srv, s1.start, 0)).status, "waiting", "persisted automation run_span keeps narrowed place across restart");
+
+      // End r-outage-auto -> s1 admits immediately!
+      const tAuto = srv.box.threads.get("t-outage-auto")!;
+      srv.box.setThread({
+        ...tAuto,
+        runs: [{ ...tAuto.runs![0]!, status: "completed", endedAt: srv.clock.now + 2 }],
+      });
+      await until(async () => (await readStart(srv, s1.start, 0)).status === "admitted");
+      await deleteStart(srv, s1.start);
+
+      // 2. Now start a PERSON's turn during an outage and gate its detail read on reconnect:
+      //    place counts as taken before the read arrives, then immediately frees and wakes waiting start once person origin is confirmed!
+      await srv.halt();
+      const gatePersonRead = Promise.withResolvers<void>();
+      const personReadStarted = Promise.withResolvers<void>();
+      srv.box.onRead = (thread) => {
+        if (thread === "t-outage-person") {
+          personReadStarted.resolve();
+          return gatePersonRead.promise;
+        }
+        return undefined;
+      };
+      srv.box.setThread({
+        id: "t-outage-person",
+        project: "outage-proj",
+        title: "outage-person",
+        model: { instance: "claudeAgent", model: "claude-opus-5-6" },
+        ranAt: srv.clock.now + 5,
+        conversations: [{ driver: "claudeAgent", id: "conv-outage-person" }],
+        runs: [{ id: "r-outage-person", status: "running", askedAt: srv.clock.now + 5, startedAt: srv.clock.now + 5, endedAt: null, model: { instance: "claudeAgent", model: "claude-opus-5-6" }, conversation: "conv-outage-person", message: "m-outage-person", createdBy: "user" }],
+      });
+      await srv.restart();
+      await personReadStarted.promise;
+
+      const s2 = (await askStart(srv, { "request-id": "outage-wait-2", owner: "storefront", "work-type": "building", models: [CLAUDE_MODEL] })) as WaitingStart;
+      assert.equal(s2.status, "waiting");
+      assert.equal(s2.reasons[0]!.kind, "narrowed", "unknown active run holds place until origin read returns");
+
+      const poll2 = readStart(srv, s2.start, 5);
+      await sleep(25);
+      gatePersonRead.resolve();
+      const woke2 = (await poll2) as AdmittedStart;
+      assert.equal(woke2.status, "admitted", "confirming active run is a person's immediately frees narrowed place while person still runs");
+    } finally {
+      await srv.stop();
+    }
+  });
+
+  test("Round 1 r5093127814: pending Broam continuation is keyed strictly by message ID across intervening person runs, hands off to its own run, and expires after 10m if unbegun", async () => {
+    const srv = await Serving.start(false);
+    const dispatches: Dispatched[] = [];
+    srv.box.onDispatch = (sent) => (dispatches.push(sent), null);
+    try {
+      await setupNarrowed(srv, 15);
+      // Take the one narrowed place with s1, then hold a scheduled-task run on t-msgkey.
+      const s1 = (await askStart(srv, { "request-id": "msgkey-s1", owner: "storefront", "work-type": "building", models: [CLAUDE_MODEL] })) as AdmittedStart;
+      assert.equal(s1.status, "admitted");
+      assert.equal((await askTurn(srv, "t-msgkey", "r-held-auto", { owner: "storefront", scheduledTaskId: "sched-msgkey" })).action, "begin");
+      const tInit = srv.box.threads.get("t-msgkey")!;
+      srv.box.setThread({
+        ...tInit,
+        runs: [{ ...tInit.runs![0]!, status: "failed", endedAt: srv.clock.now + 1, failure: { class: "usage_limit", message: "Another automated run holds Storefront's one place on Claude's week", resetsAt: MONDAY + WEEK } }],
+      });
+      await srv.broam.look();
+
+      // Withdraw s1 -> Broam dispatches its continuation (pending_send keyed by dispatched.messageId), but T3 Code has not started it yet.
+      await deleteStart(srv, s1.start);
+      await until(() => dispatches.some((d) => d.threadId === "t-msgkey"));
+      const sent = dispatches.find((d) => d.threadId === "t-msgkey")!;
+      assert.ok(sent.messageId.length > 0);
+
+      // An intervening person run starts AND finishes on t-msgkey before Broam's continuation begins.
+      const heldRun = srv.box.threads.get("t-msgkey")!.runs![0]!;
+      const personRun = {
+        id: "r-person-between",
+        status: "running" as const,
+        askedAt: srv.clock.now + 2,
+        startedAt: srv.clock.now + 2,
+        endedAt: null,
+        model: { instance: "claudeAgent", model: "claude-opus-5-6" },
+        conversation: "conv-t-msgkey",
+        message: "msg-person-between",
+        createdBy: "user" as const,
+      };
+      srv.box.setThread({ ...srv.box.threads.get("t-msgkey")!, runs: [heldRun, personRun] });
+      assert.equal((await srv.automation<TurnAnswer>("POST", "/v1/turns", { "coding-agent": "claude-code", conversation: "conv-t-msgkey", thread: "t-msgkey", model: "claude-opus-5-6", "waits-for": 1500 })).action, "begin");
+      const personDone = { ...personRun, status: "completed" as const, endedAt: srv.clock.now + 3 };
+      srv.box.setThread({ ...srv.box.threads.get("t-msgkey")!, runs: [heldRun, personDone] });
+      await sleep(60);
+
+      // Intervening person run must NOT have stolen or freed pending_send! Second start must still wait.
+      const s2 = (await askStart(srv, { "request-id": "msgkey-s2", owner: "storefront", "work-type": "building", models: [CLAUDE_MODEL] })) as WaitingStart;
+      assert.equal(s2.status, "waiting");
+      assert.equal(s2.reasons[0]!.kind, "narrowed", "unrelated person run must not steal or clear message-keyed pending send");
+
+      // Now Broam's delayed continuation finally begins carrying sent.messageId -> passes hook on its own place and hands off to its run_span!
+      const followRun = {
+        id: "r-broam-follow",
+        status: "running" as const,
+        askedAt: srv.clock.now + 4,
+        startedAt: srv.clock.now + 4,
+        endedAt: null,
+        model: { instance: "claudeAgent", model: "claude-opus-5-6" },
+        conversation: "conv-t-msgkey",
+        message: sent.messageId,
+        ...(sent.manualContinuationOfRunId === undefined ? {} : { continues: sent.manualContinuationOfRunId }),
+      };
+      srv.box.setThread({ ...srv.box.threads.get("t-msgkey")!, runs: [heldRun, personDone, followRun] });
+      const followHook = await srv.automation<TurnAnswer>("POST", "/v1/turns", { "coding-agent": "claude-code", conversation: "conv-t-msgkey", thread: "t-msgkey", model: "claude-opus-5-6", "waits-for": 1500 });
+      assert.equal(followHook.action, "begin");
+      assert.equal(srv.xolotl.holds.held.length, 0, "delayed continuation passes on its own message-keyed place");
+      assert.equal((await readStart(srv, s2.start, 0)).status, "waiting", "handover to r-broam-follow keeps narrowed place held");
+
+      // Only when r-broam-follow reaches its own final state does s2 admit!
+      srv.box.setThread({ ...srv.box.threads.get("t-msgkey")!, runs: [heldRun, personDone, { ...followRun, status: "completed", endedAt: srv.clock.now + 5 }] });
+      await until(async () => (await readStart(srv, s2.start, 0)).status === "admitted");
+
+      // Also verify an unbegun pending_send expires cleanly after 10 minutes without a begin.
+      const s2Admitted = (await readStart(srv, s2.start, 0)) as AdmittedStart;
+      assert.equal((await askTurn(srv, "t-expire-send", "r-exp-auto", { owner: "storefront", scheduledTaskId: "sched-exp" })).action, "begin");
+      const tExp = srv.box.threads.get("t-expire-send")!;
+      srv.box.setThread({
+        ...tExp,
+        runs: [{ ...tExp.runs![0]!, status: "failed", endedAt: srv.clock.now + 6, failure: { class: "usage_limit", message: "Another automated run holds Storefront's one place on Claude's week", resetsAt: MONDAY + WEEK } }],
+      });
+      await srv.broam.look();
+      await deleteStart(srv, s2Admitted.start);
+      await until(() => dispatches.some((d) => d.threadId === "t-expire-send"));
+
+      const s3 = (await askStart(srv, { "request-id": "msgkey-s3", owner: "storefront", "work-type": "building", models: [CLAUDE_MODEL] })) as WaitingStart;
+      assert.equal(s3.status, "waiting");
+      assert.equal(s3.reasons[0]!.kind, "narrowed");
+      srv.clock.now += 10 * MINUTE + 1;
+      assert.equal((await readStart(srv, s3.start, 0)).status, "admitted", "unbegun pending send expires after 10 minutes");
+    } finally {
+      await srv.stop();
+    }
+  });
+
+  test("Round 1 r5093120865: hook arriving before T3 Code shows its run passes narrowed gate like a person's, then counts once shown as automation", async () => {
+    const srv = await Serving.start(false);
+    try {
+      await setupNarrowed(srv, 15);
+      // Take storefront's narrowed place with s1.
+      const s1 = (await askStart(srv, { "request-id": "early-s1", owner: "storefront", "work-type": "building", models: [CLAUDE_MODEL] })) as AdmittedStart;
+      assert.equal(s1.status, "admitted");
+
+      // Thread whose last completed run was agent-authored, with NO present run shown by T3 Code yet (`present === null`).
+      const prevAgentRun = {
+        id: "r-prev-agent",
+        status: "completed" as const,
+        askedAt: srv.clock.now - 60,
+        startedAt: srv.clock.now - 60,
+        endedAt: srv.clock.now - 30,
+        model: { instance: "claudeAgent", model: "claude-opus-5-6" },
+        conversation: "conv-early",
+        message: "m-prev-agent",
+        createdBy: "agent" as const,
+      };
+      srv.box.setThread({
+        id: "t-early",
+        project: "shop",
+        title: "early-hook",
+        model: { instance: "claudeAgent", model: "claude-opus-5-6" },
+        ranAt: srv.clock.now - 30,
+        conversations: [{ driver: "claudeAgent", id: "conv-early" }],
+        runs: [prevAgentRun],
+      });
+      await srv.automation("PUT", "/v1/threads/{thread}/label", { owner: "storefront" }, { thread: "t-early" });
+
+      // 1. Hook asks before T3 Code creates the new run -> origin unknown -> must pass narrowed gate with zero holds!
+      const earlyHook = await srv.automation<TurnAnswer>("POST", "/v1/turns", {
+        "coding-agent": "claude-code",
+        conversation: "conv-early",
+        thread: "t-early",
+        model: "claude-opus-5-6",
+        "waits-for": 1500,
+      });
+      assert.equal(earlyHook.action, "begin");
+      assert.equal(srv.xolotl.holds.held.length, 0, "hook with unknown run must not be narrowed even after an agent-authored run");
+
+      // 2. Now T3 Code shows that run as automation (scheduled task) -> withdraw s1 -> the run now holds storefront's narrowed place!
+      const earlyAutoRun = {
+        id: "r-early-auto",
+        status: "running" as const,
+        askedAt: srv.clock.now,
+        startedAt: srv.clock.now,
+        endedAt: null,
+        model: { instance: "claudeAgent", model: "claude-opus-5-6" },
+        conversation: "conv-early",
+        message: "m-early-auto",
+        scheduledTaskId: "sched-early",
+      };
+      srv.box.setThread({ ...srv.box.threads.get("t-early")!, runs: [prevAgentRun, earlyAutoRun] });
+      await sleep(60);
+      await deleteStart(srv, s1.start);
+
+      const s2 = (await askStart(srv, { "request-id": "early-s2", owner: "storefront", "work-type": "building", models: [CLAUDE_MODEL] })) as WaitingStart;
+      assert.equal(s2.status, "waiting");
+      assert.equal(s2.reasons[0]!.kind, "narrowed", "once T3 Code shows the early-hooked run as automation, it counts for the narrowed place");
+
+      // End r-early-auto -> s2 admits immediately!
+      srv.box.setThread({ ...srv.box.threads.get("t-early")!, runs: [prevAgentRun, { ...earlyAutoRun, status: "completed", endedAt: srv.clock.now + 2 }] });
+      await until(async () => (await readStart(srv, s2.start, 0)).status === "admitted");
+    } finally {
+      await srv.stop();
+    }
+  });
 });

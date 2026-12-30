@@ -278,6 +278,54 @@ suite("gate events end to end", () => {
     }
   });
 
+  test("Round 1 r5093120982: budget.remove emits broam.gate.removed with retry and restart dedup, and change.undo announces the gate anew", async () => {
+    const nats = new NatsStandIn();
+    const srv = await Serving.start(false, (one) => {
+      one.events = nats;
+      one.eventRetryMs = 20;
+    });
+    try {
+      await setupBase(srv, 0);
+      await until(() => nats.readyCount >= 1);
+
+      // Close billing so consumers see billing as closed on claude/7d.
+      await srv.change("shares.save", { changes: [{ target: { kind: "budget", budget: "billing" }, pool: null, share: 18 }] });
+      await until(() => nats.consumerState().get(`billing\n${POOL}`) === "closed");
+
+      // Remove billing while NATS loses acknowledgements, restart Broam, then allow acks -> single deduplicated broam.gate.removed!
+      nats.loseAck = true;
+      const removeId = "remove-billing-event-1";
+      await srv.change("budget.remove", { budget: "billing" }, removeId);
+      await until(() => nats.attempts.filter((a) => a.subject === "broam.gate.removed" && a.event.type === "broam.gate.removed" && a.event.budget === "billing").length >= 2);
+      const beforeRestart = nats.stream.find((m) => m.subject === "broam.gate.removed" && m.event.type === "broam.gate.removed" && m.event.budget === "billing")!;
+      assert.ok(beforeRestart !== undefined);
+
+      await srv.restart();
+      nats.loseAck = false;
+      await until(() => nats.attempts.some((a) => a.msgId === beforeRestart.msgId && a.duplicate));
+      await sleep(50);
+
+      const removedMsgs = nats.stream.filter((m) => m.subject === "broam.gate.removed" && m.event.type === "broam.gate.removed" && m.event.budget === "billing");
+      assert.equal(removedMsgs.length, 1, "broam.gate.removed deduplicates by Nats-Msg-Id across restart");
+      assert.equal(isKnownEvent(removedMsgs[0]!.event), true);
+      assertGateEvent(removedMsgs[0]!.event);
+      assert.doesNotMatch(removedMsgs[0]!.body, /SECRET-THREAD-TITLE|Ana Lee|issuer|subject|prompt/iu);
+      assert.equal(nats.consumerState().has(`billing\n${POOL}`), false, "consumer drops removed budget's gate");
+      assert.equal((await gatesOf(srv)).gates.some((g) => g.budget === "billing"), false);
+
+      // Undo the removal -> announces billing's present gate state anew with a fresh monotonic ID!
+      await srv.change("change.undo", { undo: removeId });
+      await until(() => nats.consumerState().has(`billing\n${POOL}`));
+      const expectedBilling = (await gatesOf(srv)).gates.find((g) => g.budget === "billing" && g.pool === POOL)!;
+      assert.equal(nats.consumerState().get(`billing\n${POOL}`), expectedBilling.state, "change.undo announces restored budget's present gate state");
+      const lastBilling = nats.stream.findLast((m) => m.event.type !== "broam.gate.removed" && m.event.gate.budget === "billing" && m.event.gate.pool === POOL)!;
+      assert.notEqual(lastBilling.msgId, beforeRestart.msgId);
+      assertGateEvent(lastBilling.event);
+    } finally {
+      await srv.stop();
+    }
+  });
+
   test("logs Events off and works cleanly when nats is not configured", async () => {
     const srv = await Serving.start(false);
     try {
