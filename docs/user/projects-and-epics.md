@@ -35,11 +35,13 @@ The agent that runs an epic tells Broam when all of its work is done. You can do
 
 Broam never finishes an epic by itself, not even when all of its tasks are done, because work often follows the last task.
 
-An epic often ends at night. When an agent finished one, the top of the Budget page says so, with the share that the epic had and where it is now. The line stays until you choose **Dismiss** or **Undo**, or until about the end of the following week.
+An epic often ends at night. So the top of the Budget page says which epics were finished, by whom, and where each one's share is now. The line stays until somebody chooses **Dismiss** or **Undo**, or until about the end of the following week. **Dismiss** takes the line away and leaves the epic finished.
 
-**Undo** gives the epic its share, its estimate and its ready mark back. After that, its agent can no longer finish it: it stays open until you finish it, or give it a budget again. If the share has gone to something else in the meantime, Broam says so, and offers to give the epic a new one.
+**Undo** gives the epic its share, its estimate and its ready mark back. When an agent had finished it, no agent can finish it again: it stays open until you finish it, or give it a budget again. If the share has gone to something else in the meantime, Broam says so, and offers to give the epic a new one.
 
-Work that somebody starts later in the name of a finished epic counts where the share went, and the epic stays finished. An agent cannot open it again. You can, with **Undo**, by giving it a budget or by marking it as ready work.
+Work that somebody starts later in the name of a finished epic counts where the share went, and the epic stays finished. An agent cannot open it again. You can, with **Undo** or by giving it a budget. Until then you cannot mark it as ready work.
+
+What a finished epic covers stays with it. In the project's form, **Covers** shows it as the epic's, and it moves to the project only when you tick it there.
 
 ## What an agent can and cannot change
 

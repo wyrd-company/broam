@@ -488,7 +488,6 @@ paths:
                         used: 4
                         left: 6
                         borrows: false
-                        unknown: null
                         state: open
                         reasons: []
                         reopens: null
@@ -502,7 +501,6 @@ paths:
                         used: 42.2
                         left: 0
                         borrows: true
-                        unknown: null
                         state: closed
                         reasons:
                           - {kind: budget, text: Checkout has used its 40% of Claude's week and 2.2% borrowed, pool: claude/7d}
@@ -517,7 +515,6 @@ paths:
                         used: 12
                         left: 28
                         borrows: false
-                        unknown: null
                         state: open
                         reasons: []
                         reopens: null
@@ -794,7 +791,7 @@ paths:
         | The epic is finished | 200 with `already`, and who finished it |
         | A person has put it back after an agent's report | 409 `epic-kept-open`, until a person finishes it or gives it a budget again. Do not send it again |
         | Another thread that works for the epic has started this one | 422 `epic-run-by-another`. Whoever started the thread reports the end |
-        | Broam has counted no use of this thread for the epic | 409 `epic-not-counted`. Send the same report again in ten minutes |
+        | Broam has counted no use of this thread in an interval at whose end it worked for the epic already. Use from before its label or before the epic covered it proves nothing | 409 `epic-not-counted`. Send the same report again in ten minutes |
         | None of these | 200, and the epic is finished |
 
         Only a finish is kept, so a report that was refused can be sent again with the same ID. Other threads of the epic that still run or wait do not stop a report. The answer counts them.
@@ -1049,9 +1046,9 @@ paths:
 
         **Division revision.** `Division.revision` is one number for the whole division, raised by each change of the division (shares, budgets and what they cover, lending, limits, the reserve, removing a workspace that changes what budgets cover, the end of an epic that had a budget, and an undo of any of them). Every save of the division (`shares.save`, `budget.add`, `budget.edit`, `budget.remove`, `epic.finish`, `lending.save`) names the `revision` that the person saw (from the preview when previewed, or from the overview otherwise). When the division has moved on, Broam refuses with `division-changed` and writes nothing, unless the `change-id` is already known, in which case it returns the first answer.
 
-        **Undo.** For ten minutes, `change.undo` puts back what a change replaced. It covers shares, budgets, lending, ready work, promotions, workspaces and the end of an epic, and none of the other changes. The answer to each change says until when, which is never after the end of a week in which it was made. Broam also refuses when it could not put it back exactly.
+        **Undo.** For ten minutes, `change.undo` puts back what a change of shares, budgets, lending, ready work, promotions or workspaces replaced, and for longer the end of an epic. It covers none of the other changes. The answer to each change says until when, which is never after the end of a week in which it was made. Broam also refuses when it could not put it back exactly.
 
-        **The end of an epic** has a rule of its own, whoever finished it. It can be put back until seven days after the last of the weekly resets that are known then, also after a reset and after a thread was labelled or moved. The share, the estimate and the ready mark come back, each when nobody has set that one since, and no label changes. A week that is over by then stays as it is. It is refused when the share does not fit any more.
+        **The end of an epic** has a rule of its own, whoever finished it. It can be put back while the epic is finished, until seven days after the last of the weekly resets that are known then, also after a reset and after a thread was labelled or moved. `finished` in the overview has every such end with its time. The share, the estimate and the ready mark come back, and no label changes. A week that is over by then stays as it is. It is refused when the share does not fit any more.
 
         ## Actions
 
@@ -1089,7 +1086,7 @@ paths:
         | `shares.preview`, `budget.preview` | Say what a change to the division would do. They change nothing |
         | `shares.save` | Sets shares of budgets, of type caps and of the reserve, for every pool or one |
         | `budget.add`, `budget.edit`, `budget.remove` | Give an owner a budget with what it covers, change its name and what it covers, and take it away |
-        | `epic.finish`, `epic.dismiss` | Finish an epic, and take one that an agent finished off the page |
+        | `epic.finish`, `epic.dismiss` | Finish an epic, and take the line about a finished one off the page |
         | `lending.save` | Has a budget lend what it is not on course to use, or keep its share |
         | `thread.label` | Says which budget and work type a thread counts in |
         | `override.grant`, `override.withdraw` | Give a thread more than its limits allow, and end that |
@@ -1992,7 +1989,6 @@ components:
         - used
         - left
         - borrows
-        - unknown
         - state
         - reasons
         - reopens
@@ -2010,18 +2006,13 @@ components:
           description: Everything charged to it, also what an override or a release paid for.
           $ref: '#/components/schemas/Percent'
         left:
-          description: What a new start could set aside now. What the live reservations of other starts leave of its share, or, with `borrows`, what it can borrow after all claims. It is never more than the pool has above its reserve, and once the pool is down to that, it is what the budget may have back from it. 0 when the gate is closed, and `null` when `unknown` says why.
+          description: What a new start could set aside now. What the live reservations of other starts leave of its share, or, with `borrows`, what it can borrow after all claims. It is never more than the pool has above its reserve, and once the pool is down to that, it is what the budget may have back from it. 0 when the gate is closed, and `null` when it is not and the pool's week has not been read yet.
           anyOf:
             - $ref: '#/components/schemas/Percent'
             - type: 'null'
         borrows:
           type: boolean
           description: Whether it has used its share, so that `left` is what it can borrow.
-        unknown:
-          description: Why there is no figure in `left`, in words, such as "Claude's week has not been read yet". `null` when there is one.
-          anyOf:
-            - type: string
-            - type: 'null'
         state:
           $ref: '#/components/schemas/GateState'
         reasons:
@@ -2657,9 +2648,9 @@ components:
             $ref: '#/components/schemas/PlannedEpic'
         finished:
           type: array
-          description: The epics that an agent finished, the newest first, each until a person dismisses it or opens the epic again, or until it can no longer be put back. One that a person finished is not here.
+          description: The epics that were finished, by an agent or a person, the newest first. Each is here until a person dismisses it or opens the epic again, or until its end can no longer be undone.
           items:
-            $ref: '#/components/schemas/ReportedEpic'
+            $ref: '#/components/schemas/FinishedEpic'
         work-types:
           type: array
           description: The usual work types (`building`, `review`, `orchestration`, `dependency-updates`) together with every other work type that Broam has seen or that has a cap, with each type's use in every budget together.
@@ -2940,10 +2931,19 @@ components:
               epic: storefront/search-epic
               name: Search
               at: '2027-03-07T02:10:00Z'
+              by: null
               workspace: {id: 3e1f0a52-7c4b-4d19-8a26-5b9d0c7e4f11, name: build-box}
               returned: {share: 8, exceptions: []}
               counts-in: {id: storefront, name: Storefront}
-              covers: []
+              undo-until: '2027-03-17T09:00:00Z'
+            - change: 9f3a5b72-2d4e-4c6b-8f80-1b2c3d4e5f60
+              epic: storefront/returns-epic
+              name: Returns
+              at: '2027-03-05T16:40:00Z'
+              by: Ana Lee
+              workspace: null
+              returned: null
+              counts-in: {id: storefront, name: Storefront}
               undo-until: '2027-03-17T09:00:00Z'
           work-types:
             - {work-type: building, used: [{pool: claude/7d, used: 36}]}
@@ -3591,18 +3591,18 @@ components:
           type: string
         estimate:
           $ref: '#/components/schemas/Estimate'
-    ReportedEpic:
+    FinishedEpic:
       type: object
-      description: An epic that an agent finished. The page says so, with Undo and Dismiss.
+      description: An epic that is finished. The page says so, with Undo and Dismiss.
       required:
         - change
         - epic
         - name
         - at
+        - by
         - workspace
         - returned
         - counts-in
-        - covers
         - undo-until
       properties:
         change:
@@ -3615,9 +3615,16 @@ components:
           description: What the page called it.
         at:
           $ref: '#/components/schemas/Time'
+        by:
+          description: The person who finished it, or `null` when an agent did.
+          anyOf:
+            - type: string
+            - type: 'null'
         workspace:
-          description: The workspace whose agent finished it.
-          $ref: '#/components/schemas/WorkspaceRef'
+          description: The workspace whose agent finished it, or `null` when a person did.
+          anyOf:
+            - $ref: '#/components/schemas/WorkspaceRef'
+            - type: 'null'
         returned:
           description: The share that it had. `null` when it had none. The form that gives the epic a budget again begins with it.
           anyOf:
@@ -3626,11 +3633,6 @@ components:
         counts-in:
           description: Where the share went, and what the epic's work counts in.
           $ref: '#/components/schemas/BudgetRef'
-        covers:
-          type: array
-          description: What it still covers. The form that gives the epic a budget again begins with it.
-          items:
-            $ref: '#/components/schemas/Source'
         undo-until:
           description: Until when it can be put back.
           $ref: '#/components/schemas/Time'
@@ -3682,7 +3684,7 @@ components:
       minLength: 1
       description: A thread group's ID in T3 Code. It is the same in every workspace.
     CoveredBy:
-      description: The budget that covers exactly this, or `null`. A project without one of its own has its workspace's. What a finished epic still covers names the budget that it counts in.
+      description: The budget that covers exactly this, or `null`. A project without one of its own has its workspace's. An epic that is finished and still covers this is named too, by its path, though it has no budget and is not in `division`. Show it as that epic's, and do not tick it in the form of the budget that it counts in.
       anyOf:
         - $ref: '#/components/schemas/BudgetId'
         - type: 'null'
@@ -5110,7 +5112,7 @@ components:
     Covers:
       type: array
       uniqueItems: true
-      description: Everything that the budget covers. What another budget covers exactly moves from that one. What the threads there used in the present week moves with it, on every pool. It can be empty for an epic, whose threads are labelled with it.
+      description: Everything that the budget covers itself. What another budget or a finished epic covers exactly moves from that one, so name such a thing only when the person has ticked it. What the threads there used in the present week moves with it, on every pool. It can be empty for an epic, whose threads are labelled with it.
       items:
         $ref: '#/components/schemas/Source'
     BudgetPreviewPayload:
@@ -5246,7 +5248,7 @@ components:
         - {undo-until: '2027-03-07T10:10:00Z', counts-in: {id: storefront, name: Storefront}}
     EpicFinishPayload:
       type: object
-      description: The epic's share goes back to where it was taken from, and its estimate, its ready mark and what is left of its releases end. It works for an epic without a share too. One that has none of these, or that is finished already, is refused as `not-found`. `undo-until` of the answer is the deadline of the epic's end, and the page offers Undo for ten minutes like after any other change.
+      description: The epic's share goes back to where it was taken from, and its estimate, its ready mark and what is left of its releases end. It works for an epic without a share too. One that has none of these, or that is finished already, is refused as `not-found`. `undo-until` of the answer is later than after other changes, and until then the epic is in `finished`.
       required:
         - change-id
         - revision
@@ -5297,7 +5299,7 @@ components:
     # ---- People: ready work, promotions, workspaces, undo ----
     ReadyAddPayload:
       type: object
-      description: Puts work at the end of the order.
+      description: Puts work at the end of the order. An epic that is finished is refused as `not-found`, until a person puts it back or gives it a budget.
       required:
         - change-id
         - item

@@ -43,11 +43,11 @@ aggregates:
       - name: Submit Estimate
         description: Planning states the work an epic needs from each provider, by work type, and names a model where a provider has a pool for each family. The epic states it again as tasks finish, with the part of it that they covered. It never finishes the epic, and one for a finished epic is refused.
       - name: Finish Epic
-        description: The agent that runs an epic says that all of its work is done, or a person does. What the epic has ends in one step, namely its share with its exceptions, as when its budget is removed, its estimate, its ready mark and its open allowances. The epic stays the owner of its threads and of what it covers. An agent can say it of the epic that its own thread works for and was charged for, unless another thread of the epic started that one, never of a product, and says nothing about where the share goes. A report has one effect however often it is sent.
+        description: The agent that runs an epic says that all of its work is done, or a person does. What the epic has ends in one step, namely its share with its exceptions, as when its budget is removed, its estimate, its ready mark and its open allowances. The epic stays the owner of its threads and of what it covers. An agent can say it of the epic that its own thread works for and was already working for when it was charged, unless another thread of the epic started that one, never of a product, and says nothing about where the share goes. A report has one effect however often it is sent.
       - name: Put Epic Back
-        description: A person undoes one finish, by whomever it was, until seven days after the last weekly reset that was known then. The share, the estimate and the ready mark come back, each when nobody has set that one since, and labels and settled periods stay as they are. It is refused when the share does not fit any more. An epic that an agent had finished is kept open from then on, so an agent's report is refused until a person finishes it or gives it a budget again.
+        description: A person undoes one finish, by whomever it was, while the epic is finished and until seven days after the last weekly reset that was known then. The share, the estimate and the ready mark come back, and labels and settled periods stay as they are. It is refused when the share does not fit any more. An epic that an agent had finished is kept open from then on, so an agent's report is refused until a person finishes it or gives it a budget again.
       - name: Dismiss Finished Epic
-        description: A person takes one finish by an agent off the page. The epic stays finished.
+        description: A person takes one finish off the page, by whomever it was. The epic stays finished.
     events:
       - name: Budget Changed
         description: A share was set or removed, or lending was turned on or off, by whom and when. The owner's use so far in the period moves with it.
@@ -56,7 +56,7 @@ aggregates:
       - name: Epic Finished
         description: An epic ended, when, and by which person or which thread of which workspace. Its share is back with its product, or with Unassigned, and what it is charged counts there. Nothing is stopped, and a held thread or a waiting start is decided again. Later work in its name leaves it finished.
       - name: Epic Opened Again
-        description: A person put a finished epic back, gave it a budget or marked it as ready.
+        description: A person put a finished epic back or gave it a budget.
   - name: Type Cap
     description: >-
       One work type's share of every weekly pool, across every owner, with another share of one pool where a person set one. It adds up charges that budgets already hold and is never added to them.
@@ -156,7 +156,7 @@ aggregates:
       An owner's work, or one workflow, that a person has marked to use what a pool would leave over. Each release is an allowance of up to 2% of the pool that lets the item's threads past their budget and a narrowed gate. It is charged to its owner's budget and never touches the reserve. An item keeps one launch ID until a run that carries it has begun, so its work is launched once however often it is released. A release while its threads are held or running adds to their allowance and launches nothing.
     commands:
       - name: Mark Ready
-        description: A person names an owner, or a workflow that has asked for a start before, the providers it may use and its place in the order.
+        description: A person names an owner, but no epic that is finished, or a workflow that has asked for a start before, the providers it may use and its place in the order.
       - name: Unmark Ready
         description: A person takes the work out of the order.
       - name: Launch Item
