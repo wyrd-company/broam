@@ -49,7 +49,7 @@ Asks whether work that you want to hand to another thread may begin. Ask before 
 | `models` | array of object | — | Yes | Every model that may do the work, the one you like best first, as T3 Code names them. Name several providers when you can, so that the work can go to one that has room. They are fixed for this `request_id`. Broam may move the thread between them later, so for a review leave out the provider that did the work. |
 | `models[].provider_instance` | string | — | Yes | The provider instance in T3 Code, such as `codex` or `claudeAgent`. |
 | `models[].model` | string | — | Yes | The model, such as `gpt-6.2-sol`. |
-| `owner` | string | — | No | The project or epic that the work is for, such as `storefront` or `storefront/checkout-epic`. Leave it out for what this thread works for. |
+| `owner` | string | — | No | The project or epic that the work is for, such as `storefront` or `storefront/checkout-epic`. Leave it out for what this thread works for, also when that has no name. `unassigned` is for none. |
 
 With `{"request_id":"checkout-epic-task-12-attempt-1","work_type":"building","models":[{"provider_instance":"codex","model":"gpt-6.2-sol"},{"provider_instance":"claudeAgent","model":"claude-opus-5-6"}]}` it can answer:
 

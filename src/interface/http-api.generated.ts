@@ -118,7 +118,7 @@ export type Operator = string;
 export interface ErrorAnswer {
   readonly error: {
     /** What is wrong. More can come. For one that you do not know, go by the status and show the message. */
-    readonly code: "invalid-request" | "unknown-token" | "unknown-start" | "start-begun" | "unknown-thread" | "unknown-epic" | "epic-finished" | "epic-not-this-thread" | "epic-run-by-another" | "epic-not-counted" | "epic-kept-open" | "unknown-provider-instance" | "launch-taken" | "launch-over" | "launch-mismatch" | "model-needed" | "model-without-pool" | "unknown-client-key" | "client-key-taken" | "server-unreachable" | "pairing-refused" | "xolotl-unreachable" | (string & {});
+    readonly code: "invalid-request" | "unknown-token" | "unknown-start" | "start-begun" | "unknown-thread" | "unknown-epic" | "epic-finished" | "epic-not-this-thread" | "epic-run-by-another" | "epic-not-counted" | "epic-kept-open" | "unknown-provider-instance" | "unknown-model" | "launch-taken" | "launch-over" | "launch-mismatch" | "model-needed" | "model-without-pool" | "unknown-client-key" | "client-key-taken" | "server-unreachable" | "pairing-refused" | "xolotl-unreachable" | (string & {});
     /** The same in words for a person, with what to do. */
     readonly message: string;
     /** Comes with `server-unreachable`, and with nothing else. Each address that Broam tried. */
@@ -194,9 +194,12 @@ export interface GoOn {
 export interface StartRequest {
   /** Your ID for this piece of work, the same each time you ask for it. It is your workspace's own, and two workspaces can use the same one. T3 Code takes it as a `clientRequestId`. */
   readonly "request-id": string;
-  readonly owner: Owner;
+  /** Whom the work is for, or `unassigned` for none. The new thread gets it as its own. Leave it out to have the work count where a person said on the budget page, by `thread`, `for-thread` or `project`. */
+  readonly owner?: OwnerLabel;
+  /** The T3 Code project of this workspace in which the new thread will be. It says whom the work is for when nothing before it does. */
+  readonly project?: ProjectId;
   readonly "work-type": WorkType;
-  /** The models that may do the work, in your order of preference. Broam takes one that nothing blocks, on the provider where the budget is furthest behind its line, and of one provider's the first you named. Name models of several providers only when Broam may also move the thread between them later, while it is held. For `thread`, name only models that it can go on with. */
+  /** The models that may do the work, in your order of preference, by the names that T3 Code has for them in this workspace. While Broam has its list, a name that is not on it is refused. Broam takes one that nothing blocks, on the provider where the budget is furthest behind its line, and of one provider's the first you named. Name models of several providers only when Broam may also move the thread between them later, while it is held. For `thread`, name only models that it can go on with. */
   readonly models: readonly ModelChoice[];
   /** The thread that the work goes on in, when it is not a new one. */
   readonly thread?: ThreadId;
@@ -217,6 +220,10 @@ export type StartAnswer = AdmittedStart | AdmittedDelegation | WaitingStart;
 export interface AdmittedStart {
   readonly start: StartId;
   readonly "request-id": string;
+  /** What it was decided for, or `unassigned` for nothing that has a name. */
+  readonly owner: OwnerLabel;
+  /** The budget that this counts in now. */
+  readonly budget: BudgetRef;
   readonly status: "admitted";
   /** You send T3 Code the command. */
   readonly dispatch: "caller";
@@ -226,7 +233,7 @@ export interface AdmittedStart {
   readonly "thread-id": ThreadId;
   /** The ID of the T3 Code command that begins the work, derived from the start ID. */
   readonly "command-id": string;
-  /** The ID of the message that begins the work, derived from the start ID. The thread takes the start's owner and work type when the run with it begins. */
+  /** The ID of the message that begins the work, derived from the start ID. The thread takes the start's work type when the run with it begins, and its owner when the start gives it one. */
   readonly "message-id": string;
 }
 
@@ -235,6 +242,10 @@ export interface AdmittedDelegation {
   readonly start: StartId;
   /** Pass it as the tool's `clientRequestId`. */
   readonly "request-id": string;
+  /** What it was decided for, or `unassigned` for nothing that has a name. */
+  readonly owner: OwnerLabel;
+  /** The budget that this counts in now. */
+  readonly budget: BudgetRef;
   readonly status: "admitted";
   /** T3 Code's own tool sends the command. */
   readonly dispatch: "delegation";
@@ -250,6 +261,10 @@ export interface AdmittedDelegation {
 export interface WaitingStart {
   readonly start: StartId;
   readonly "request-id": string;
+  /** What it was decided for, or `unassigned` for nothing that has a name. */
+  readonly owner: OwnerLabel;
+  /** The budget that this counts in now. */
+  readonly budget: BudgetRef;
   readonly status: "waiting";
   /** Everything that blocks one of the named models, each once. */
   readonly reasons: readonly Blocker[];
@@ -684,8 +699,8 @@ export interface Overview {
   readonly workflows: readonly {
     readonly workspace: WorkspaceRef;
     readonly workflow: string;
-    /** The owner of its last start. */
-    readonly owner: Owner;
+    /** What its last start was for. */
+    readonly owner: OwnerLabel;
   }[];
   /** The resets that a provider holds until someone claims them. */
   readonly resets: readonly HeldReset[];

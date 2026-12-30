@@ -201,6 +201,8 @@ CREATE TABLE IF NOT EXISTS start (
   workspace TEXT NOT NULL,
   request_id TEXT NOT NULL,
   owner TEXT NOT NULL,
+  is_named INTEGER NOT NULL DEFAULT 1,
+  project TEXT,
   work_type TEXT NOT NULL,
   models TEXT NOT NULL,
   requested_thread TEXT,
@@ -477,9 +479,10 @@ export class TurnStore {
       `INSERT INTO start (
         id, workspace, request_id, owner, work_type, models, requested_thread, for_thread, delegated, launch_id, workflow,
         status, created_at, last_asked_at, admitted_at, chosen_instance, chosen_model, thread_id, command_id, message_id,
-        reserved, releases, run_id, run_began_at, run_ended_at, labelled_at, withdrawn_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        reserved, releases, run_id, run_began_at, run_ended_at, labelled_at, withdrawn_at, is_named, project
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT (id) DO UPDATE SET
+        owner = excluded.owner,
         status = excluded.status,
         created_at = excluded.created_at,
         last_asked_at = excluded.last_asked_at,
@@ -523,6 +526,8 @@ export class TurnStore {
       start.runEndedAt,
       start.labelledAt,
       start.withdrawnAt,
+      start.isNamed ? 1 : 0,
+      start.project,
     );
   }
 
@@ -857,6 +862,8 @@ export class TurnStore {
           workspace,
           requestId: `recorded:${thread}:${stem}`,
           owner: "",
+          isNamed: true,
+          project: null,
           workType: "",
           models,
           requestedThread: thread,
@@ -1181,6 +1188,8 @@ const startRowOf = (row: Row): StoredStart => ({
   workspace: row["workspace"] as string,
   requestId: row["request_id"] as string,
   owner: row["owner"] as string,
+  isNamed: row["is_named"] === 1,
+  project: row["project"] as string | null,
   workType: row["work_type"] as string,
   models: JSON.parse(row["models"] as string) as Model[],
   requestedThread: row["requested_thread"] as string | null,

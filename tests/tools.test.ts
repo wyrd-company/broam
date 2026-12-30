@@ -154,8 +154,9 @@ suite("the tools of a coding agent", { concurrency: false }, () => {
   });
   const epic = (more: object): Answer => ({ status: 200, body: { epic: "storefront/checkout-epic", name: "Checkout", finished: null, "kept-open": false, "counts-in": ref("storefront/checkout-epic"), estimate: null, ...more } });
   const refusal = (status: number, code: string, message: string): Answer => ({ status, body: { error: { code, message } } });
-  const waiting = (reopens: object = { at: "2027-03-06T02:00:00Z", about: true }): StartAnswer => ({ start: "start-7ab2", "request-id": "checkout-epic-task-13-attempt-1", status: "waiting", reasons: [USED_UP], reopens }) as unknown as StartAnswer;
-  const admitted = (more: object = {}): Answer => ({ status: 200, body: { start: "start-5c1f", "request-id": "checkout-epic-task-12-attempt-1", status: "admitted", dispatch: "delegation", model: { "provider-instance": "claudeAgent", model: "claude-opus-5-6" }, ...more } });
+  const COUNTED = { owner: "storefront/checkout-epic", budget: ref("storefront/checkout-epic") };
+  const waiting = (reopens: object = { at: "2027-03-06T02:00:00Z", about: true }): StartAnswer => ({ start: "start-7ab2", "request-id": "checkout-epic-task-13-attempt-1", ...COUNTED, status: "waiting", reasons: [USED_UP], reopens }) as unknown as StartAnswer;
+  const admitted = (more: object = {}): Answer => ({ status: 200, body: { start: "start-5c1f", "request-id": "checkout-epic-task-12-attempt-1", ...COUNTED, status: "admitted", dispatch: "delegation", model: { "provider-instance": "claudeAgent", model: "claude-opus-5-6" }, ...more } });
   const forEpic = { label: label("storefront/checkout-epic", "orchestration"), in: "storefront/checkout-epic" };
 
   const ended = (more: object): Answer => ({ status: 200, body: { epic: "storefront/checkout-epic", name: "Checkout", finished: { at: "2027-03-07T02:10:00Z", by: "agent" }, already: false, "put-back-at": null, returned: null, "counts-in": ref("storefront"), running: 0, waiting: 0, ...more } });
@@ -183,11 +184,12 @@ suite("the tools of a coding agent", { concurrency: false }, () => {
       "Broam does not answer": () => null,
     },
     request_start: {
-      "It may begin": ({ path }) => (path === "/v1/budgets" ? budgets({ "storefront/checkout-epic": [closed()] }, forEpic) : admitted()),
-      "It has begun already": ({ path }) => (path === "/v1/budgets" ? budgets({ "storefront/checkout-epic": [closed()] }, forEpic) : admitted({ "thread-id": "thread-9d2e" })),
-      "It has to wait": ({ path }) => (path === "/v1/budgets" ? budgets({ "storefront/checkout-epic": [closed()] }, forEpic) : { status: 200, body: waiting() }),
+      "It may begin": () => admitted(),
+      "It has begun already": () => admitted({ "thread-id": "thread-9d2e" }),
+      "It has to wait": () => ({ status: 200, body: waiting() }),
       "Broam does not answer": () => null,
-      "The thread works for nothing that has a name": () => budgets({ unassigned: [room(CLAUDE, 40, 28)] }, { label: label(null), in: "unassigned" }),
+      "T3 Code has no such model here": () => refusal(422, "unknown-model", 'claudeAgent has no model "opus-5.6". It has claude-opus-5-6 and claude-fable-5-2. Correct it and ask again with the same request ID.'),
+      "The thread works for nothing that has a name, so the work counts in Unassigned": () => admitted({ start: "start-91d4", "request-id": "tidy-up-1", owner: "unassigned", budget: ref("unassigned"), model: { "provider-instance": "codex", model: "gpt-6.2-sol" } }),
       "The session is no thread": () => null,
     },
     wait_for_start: {
@@ -264,16 +266,15 @@ suite("the tools of a coding agent", { concurrency: false }, () => {
     });
   }
 
-  test("asks for the thread that T3 Code started it for, and for the one that no agent named", async () => {
-    answer = ({ path }) => (path === "/v1/budgets" ? budgets({ "storefront/checkout-epic": [closed()] }, forEpic) : path === "/v1/starts" ? admitted() : { status: 200, body: label("docs") });
+  test("asks for the thread that T3 Code started it for, which also says whom the work is for", async () => {
+    answer = ({ path }) => (path === "/v1/starts" ? admitted() : { status: 200, body: label("docs") });
     const { use } = start("mcp:thread/1");
     await use("request_start", { request_id: "one", work_type: "review", models: [{ provider_instance: "codex", model: "gpt-6.2-sol" }], thread: "another", for_thread: "another" });
     assert.deepEqual(asked, [], "a member that the tool does not have is refused, and a thread's ID is one");
     await use("request_start", { request_id: "one", work_type: "review", models: [{ provider_instance: "codex", model: "gpt-6.2-sol" }] });
     await use("label_thread", { owner: "docs" });
     assert.deepEqual(asked.map(({ method, path, query, body }) => [method, path, query, body]), [
-      ["GET", "/v1/budgets", "?thread=mcp%3Athread%2F1", undefined],
-      ["POST", "/v1/starts", "", { "request-id": "one", owner: "storefront/checkout-epic", "work-type": "review", models: [{ "provider-instance": "codex", model: "gpt-6.2-sol" }], "for-thread": "mcp:thread/1", delegated: true }],
+      ["POST", "/v1/starts", "", { "request-id": "one", "work-type": "review", models: [{ "provider-instance": "codex", model: "gpt-6.2-sol" }], "for-thread": "mcp:thread/1", delegated: true }],
       ["PUT", "/v1/threads/mcp%3Athread%2F1/label", "", { owner: "docs" }],
     ]);
   });

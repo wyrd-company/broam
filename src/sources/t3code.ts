@@ -12,6 +12,8 @@ import { DRIVERS, sessionDigest } from "./sessions.ts";
 /** One model that a T3 Code provider instance offers, with the name T3 Code shows for it. */
 export interface ProviderModel {
   readonly slug: string;
+  /** Other names that T3 Code takes for it. */
+  readonly aliases?: readonly string[];
   readonly name: string;
   readonly isDefault: boolean;
   readonly isLegacy: boolean;
@@ -359,7 +361,7 @@ export class T3Code {
         this.enabledInstances = providers.filter(({ enabled, installed }) => enabled && installed).map(({ instanceId }) => instanceId);
         this.instances = providers.flatMap(({ instanceId, driver, displayName, enabled, installed, status, auth, availability, models }) => {
           if (!enabled || !installed || DRIVERS[driver] === undefined) return [];
-          const catalog: ProviderModel[] = models.map((one) => ({ slug: one.slug, name: displayModelName(one), isDefault: one.isDefault === true, isLegacy: one.isLegacy === true }));
+          const catalog: ProviderModel[] = models.map((one) => ({ slug: one.slug, ...(one.aliases === undefined ? {} : { aliases: one.aliases }), name: displayModelName(one), isDefault: one.isDefault === true, isLegacy: one.isLegacy === true }));
           const isAvailable = availability !== "unavailable" && status !== "error" && auth.status !== "unauthenticated";
           return [{ instance: instanceId, name: displayName ?? instanceId, provider: DRIVERS[driver].provider, isAvailable, models: catalog, defaultModel: defaultModelOf(catalog) }];
         });

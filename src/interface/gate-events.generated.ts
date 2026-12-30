@@ -35,7 +35,7 @@ export interface GateRemovedEvent {
   readonly pool: PoolId;
 }
 
-/** Work that a person marked as ready may begin, because a pool would otherwise reset with usage left over. The workspace that has this work asks `POST /v1/starts` with the `launch-id`, the `owner`, the workflow when `item` is one, and every model that the work may use. It begins the work only when that is admitted. When Broam does not answer, or answers that another workspace has the launch, it begins nothing. Broam offers the work again later. Nothing is published when the work already has threads that are held or running, because those go on. */
+/** Work that a person marked as ready may begin, because a pool would otherwise reset with usage left over. The workspace that has this work asks `POST /v1/starts` with the `launch-id`, the workflow when `item` is one, and every model that the work may use. It begins the work only when that is admitted. When Broam does not answer, or answers that another workspace has the launch, it begins nothing. Broam offers the work again later. One launch can be announced more than once within seconds, for each provider with something left over, each with an event ID of its own, and the `launch-id` says that it is the same work. Nothing is published when the work already has threads that are held or running, because those go on. */
 export interface ReadyEvent {
   readonly id: EventId;
   readonly type: "broam.ready.released";
@@ -43,8 +43,8 @@ export interface ReadyEvent {
   readonly at: Time;
   /** What the start names as its `launch-id`, and the first time as its request ID too. It stays the same for every release of the item until a run of it has begun. */
   readonly "launch-id": string;
-  /** The owner whose budget the work is charged to. Name it in the start. */
-  readonly owner: Owner;
+  /** What the work was marked for: the product or epic, or what the last start of the workflow was for, with `unassigned` for none. The start need not name it. */
+  readonly owner: Owner | "unassigned";
   /** What may begin. */
   readonly item: {
     readonly kind: "owner";

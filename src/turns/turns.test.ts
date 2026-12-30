@@ -1952,6 +1952,8 @@ suite("a turn", () => {
       workspace: "box",
       requestId: "del-carry",
       owner: "shop",
+      isNamed: true,
+      project: null,
       workType: "building",
       models: startModels,
       requestedThread: null,
@@ -1982,6 +1984,7 @@ suite("a turn", () => {
       through: () => 100,
       corrections: [],
       place: () => undefined,
+      labelOf: () => ({ owner: { value: null, from: null }, "work-type": { value: null, from: null }, operator: { value: null, from: null } }),
       isHeld: () => true,
       isRunning: () => false,
       labelThread: async () => undefined,
@@ -2149,7 +2152,7 @@ suite("a turn", () => {
 
     // 1. Direct #inspectRunSpan reproduction: read begins at 599 (before interval 600), S1 begins at 601 and completes at 610, read resolves at 610.
     store.putStart({
-      id: "start-r8-1", workspace: "box", requestId: "r8-1", owner: "alpha", workType: "building",
+      id: "start-r8-1", workspace: "box", requestId: "r8-1", owner: "alpha", isNamed: true, project: null, workType: "building",
       models: [{ instance: "claudeAgent", model: "claude-opus-5-6" }], requestedThread: "t-delay", forThread: null,
       delegated: false, launchId: null, workflow: null, status: "admitted", createdAt: 590, lastAskedAt: 590, admittedAt: 590,
       chosen: { instance: "claudeAgent", model: "claude-opus-5-6" }, threadId: "t-delay", commandId: "cmd-r8-1", messageId: "msg-r8-1",
@@ -2185,7 +2188,7 @@ suite("a turn", () => {
     clock = 899;
     isBlocked = false;
     store.putStart({
-      id: "start-r8-2", workspace: "box", requestId: "r8-2", owner: "alpha", workType: "building",
+      id: "start-r8-2", workspace: "box", requestId: "r8-2", owner: "alpha", isNamed: true, project: null, workType: "building",
       models: [{ instance: "claudeAgent", model: "claude-opus-5-6" }], requestedThread: "t-hook", forThread: null,
       delegated: false, launchId: null, workflow: null, status: "admitted", createdAt: 850, lastAskedAt: 850, admittedAt: 850,
       chosen: { instance: "claudeAgent", model: "claude-opus-5-6" }, threadId: "t-hook", commandId: "cmd-r8-2", messageId: "msg-r8-2",
@@ -2222,7 +2225,7 @@ suite("a turn", () => {
       agent: "claude-code", session: "s-need", model: "claude-opus-5-6", boundFrom: 1185_000, state: "asked",
     });
     store.putStart({
-      id: "start-r8-3", workspace: "box", requestId: "r8-3", owner: "alpha", workType: "building",
+      id: "start-r8-3", workspace: "box", requestId: "r8-3", owner: "alpha", isNamed: true, project: null, workType: "building",
       models: [{ instance: "claudeAgent", model: "claude-opus-5-6" }], requestedThread: "t-need", forThread: null,
       delegated: false, launchId: null, workflow: null, status: "admitted", createdAt: 1180, lastAskedAt: 1180, admittedAt: 1180,
       chosen: { instance: "claudeAgent", model: "claude-opus-5-6" }, threadId: "t-need", commandId: "cmd-r8-3", messageId: "msg-r8-3",
@@ -2648,7 +2651,7 @@ suite("a turn", () => {
       turns = make({
         now: () => nowSec,
         blockers: () => (_w, _t, _a, _m, start) => (start !== undefined || !isBlocked ? OPEN : BLOCKED),
-        matchStart: (_w, _t, r, at) => (r.id === "r-start" ? { startId: "s-1", owner: "storefront", workType: "building", reservationPool: "codex/7d", at: at! } as never : null),
+        matchStart: (_w, _t, r, at) => (r.id === "r-start" ? { startId: "s-1", owner: "storefront", isNamed: true, project: null, workType: "building", reservationPool: "codex/7d", at: at! } as never : null),
         known: {
           thread: () => undefined,
           threadOf: (_w, s) => (s === session ? "t-start" : null),

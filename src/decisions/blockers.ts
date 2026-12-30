@@ -31,7 +31,8 @@ export interface TurnStartContext {
   readonly messageId?: string | null;
   readonly isAutomation?: boolean;
   readonly reservedPools?: ReadonlySet<PoolId>;
-  readonly label?: { readonly owner: string | null; readonly workType: WorkType | null };
+  /** Without an owner, that is what holds for the thread. */
+  readonly label?: { readonly owner?: string | null; readonly workType: WorkType | null };
 }
 
 /**
@@ -49,7 +50,7 @@ export function blockersOf(
   return decide(
     standing,
     {
-      owner: start?.label !== undefined ? start.label.owner : owner.value,
+      owner: start?.label?.owner !== undefined ? start.label.owner : owner.value,
       "work-type": start?.label !== undefined ? start.label.workType : type.value,
       provider,
       model,

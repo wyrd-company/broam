@@ -130,7 +130,7 @@
         "owner": {
           "type": "string",
           "maxLength": 201,
-          "description": "The project or epic that the work is for, such as `storefront` or `storefront/checkout-epic`. Leave it out for what this thread works for."
+          "description": "The project or epic that the work is for, such as `storefront` or `storefront/checkout-epic`. Leave it out for what this thread works for, also when that has no name. `unassigned` is for none."
         }
       },
       "x-annotations": {
@@ -201,7 +201,22 @@
           "text": "Broam does not answer. If it told you before that this work has to wait, call wait_for_start with the start and the last_answer from then. If not, begin the work: call delegate_task with clientRequestId checkout-epic-task-13-attempt-1, provider instance claudeAgent and model claude-opus-5-6, the first that you named. The new thread asks Broam itself before its first turn."
         },
         {
-          "when": "The thread works for nothing that has a name",
+          "when": "T3 Code has no such model here",
+          "arguments": {
+            "request_id": "checkout-epic-task-12-attempt-1",
+            "work_type": "building",
+            "models": [
+              {
+                "provider_instance": "claudeAgent",
+                "model": "opus-5.6"
+              }
+            ]
+          },
+          "error": true,
+          "text": "claudeAgent has no model \"opus-5.6\". It has claude-opus-5-6 and claude-fable-5-2. Correct it and ask again with the same request ID."
+        },
+        {
+          "when": "The thread works for nothing that has a name, so the work counts in Unassigned",
           "arguments": {
             "request_id": "tidy-up-1",
             "work_type": "building",
@@ -212,8 +227,7 @@
               }
             ]
           },
-          "error": true,
-          "text": "This thread works for no project or epic. Name the one that the work is for in owner."
+          "text": "Begin now: call delegate_task with clientRequestId tidy-up-1, provider instance codex and model gpt-6.2-sol. Room is kept for it for ten minutes. If you do not begin it, call withdraw_start with start-91d4."
         },
         {
           "when": "The session is no thread",

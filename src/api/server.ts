@@ -164,8 +164,10 @@ export function api({ workspaces, kiroshi, turns, starts, actions, act: perform,
     const body = await bodyOf(context);
     const request = startRequest.safeParse(body);
     if (!request.success) {
-      const isMissingForThread = typeof body === "object" && body !== null && (body as Record<string, unknown>)["delegated"] === true && (body as Record<string, unknown>)["for-thread"] === undefined;
-      return failure(context, 400, "invalid-request", isMissingForThread ? "for-thread: A delegated start must name the thread it is for." : firstProblem(request.error));
+      const given = (typeof body === "object" && body !== null ? body : {}) as Record<string, unknown>;
+      const isMissingForThread = given["delegated"] === true && given["for-thread"] === undefined;
+      const isForNobody = given["delegated"] !== true && ["owner", "launch-id", "thread", "project"].every((name) => given[name] === undefined);
+      return failure(context, 400, "invalid-request", isMissingForThread ? "for-thread: A delegated start must name the thread it is for." : isForNobody ? "owner: Name the owner, or the thread or the project that says it." : firstProblem(request.error));
     }
     const answer = await starts.request(workspace, request.data);
     return "error" in answer ? context.json({ error: answer.error } satisfies ErrorAnswer, answer.status) : context.json(answer);

@@ -163,7 +163,7 @@ export class T3CodeStandIn {
   /** The Google account that its Antigravity is signed in to. */
   email = "Ana@example.com";
   /** Overrides of provider statuses for tests (disabled, unavailable, or custom models). */
-  providerOverrides = new Map<string, { readonly enabled?: boolean; readonly installed?: boolean; readonly status?: string; readonly availability?: string; readonly auth?: { readonly status: string; readonly email?: string }; readonly displayName?: string; readonly models?: readonly { readonly slug: string; readonly name: string; readonly shortName?: string; readonly subProvider?: string; readonly isDefault?: boolean; readonly isLegacy?: boolean }[] }>();
+  providerOverrides = new Map<string, { readonly enabled?: boolean; readonly installed?: boolean; readonly status?: string; readonly availability?: string; readonly auth?: { readonly status: string; readonly email?: string }; readonly displayName?: string; readonly models?: readonly { readonly slug: string; readonly name: string; readonly shortName?: string; readonly subProvider?: string; readonly isDefault?: boolean; readonly isLegacy?: boolean; readonly aliases?: readonly string[] }[] }>();
   /** Optional HTTP request interceptor for tests; returning `true` stops further handling (e.g. after resetting the socket). */
   onHttp: ((request: IncomingMessage) => boolean | void | Promise<boolean | void>) | undefined;
   url = "";

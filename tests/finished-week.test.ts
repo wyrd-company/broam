@@ -96,7 +96,7 @@ suite("a week in which an epic ends", () => {
     assert.deepEqual([(await goesOn).status, (await isOver).error.code], ["admitted", "launch-over"]);
     await until(() => desk.story("review").at(-1) === "completed");
     assert.equal(desk.run("build", run).status, "running");
-    assert.deepEqual(await start("task-23", { models: [CLAUDE] }), admitted);
+    assert.deepEqual(await start("task-23", { models: [CLAUDE] }), { ...admitted, budget: { id: "storefront", name: "Storefront" } }, "the same start, which counts in the product's budget now");
     const [after, own] = [await serving.person("overview", {}), claudeOf(await storefront())];
     assert.deepEqual([after.ready, after.planned, after.finished.length, await checkout()], [[], [], 1, undefined]);
     const [had, epic] = ["storefront", CHECKOUT].map((id) => claudeOf(before.division.budgets.find((one) => one.id === id)).used) as [number, number];

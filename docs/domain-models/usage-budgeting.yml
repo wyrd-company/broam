@@ -122,7 +122,7 @@ aggregates:
       A piece of automated work asking to begin, and the reservation it holds once admitted. The caller's request ID makes it one start however often it is sent. An admitted start names the thread, the command and the message that will carry it, so T3 Code begins its work once and its first turn is known exactly. A reservation counts against other starts, and against every run that would go on a loan, but never against its own run. It shrinks by what the run is charged and ends when the interval in which the run ended has been counted, or after ten minutes when no run has begun.
     commands:
       - name: Request Start
-        description: Automation names the owner, the work type, the models it can use, the thread it reuses if any, the thread it works for when there is one, and the workflow when it is one.
+        description: Automation names the owner or lets the thread, the thread that delegates or the T3 Code project say it, the work type, the models it can use, the thread it reuses if any, the thread it works for when there is one, and the workflow when it is one.
       - name: Withdraw Start
         description: Automation gives up waiting or did not start after all.
     events:
@@ -131,7 +131,7 @@ aggregates:
       - name: Start Waiting
         description: Every named model is blocked. The answer states the reasons and the earliest time one of them is free.
       - name: Start Begun
-        description: The run that carries the start's IDs has begun, and its thread has the start's label.
+        description: The run that carries the start's IDs has begun, and its thread has the start's work type, and its owner when that was named.
       - name: Reservation Ended
         description: What was still reserved is free again.
   - name: Override

@@ -150,19 +150,12 @@ const TOOLS: Tools = {
     return say([head, ...budgets.find(({ id }) => id === budget.id)!.pools.map(room), ...(found?.status === 200 ? [endOf(found.body, found.body.name)] : [])].join("\n"));
   },
 
-  async request_start({ request_id: id, work_type: type, models, owner: named }, caller) {
+  async request_start({ request_id: id, work_type: type, models, owner }, caller) {
     const { thread, ask } = caller;
     if (thread === null) return fail("This session is not a thread of T3 Code, so it cannot hand work to another one.");
     const choices = models.map(({ provider_instance: instance, model }): ModelChoice => ({ "provider-instance": instance, model }));
     try {
-      let owner = named;
-      if (owner === undefined) {
-        const mine = await askBudgets(caller);
-        const value = mine.status === 200 ? mine.body.thread!.label.owner.value : null;
-        if (value === null || value === "unassigned") return mine.status === 0 && mine.body.error.code !== "unknown-thread" ? refused(mine) : fail("This thread works for no project or epic. Name the one that the work is for in owner.");
-        owner = value;
-      }
-      const request: StartRequest = { "request-id": id, owner, "work-type": type, models: choices, "for-thread": thread, delegated: true };
+      const request: StartRequest = { "request-id": id, ...(owner === undefined ? {} : { owner }), "work-type": type, models: choices, "for-thread": thread, delegated: true };
       const answer = await ask<StartAnswer>("POST", "/v1/starts", request);
       return answer.status === 200 ? started(answer.body, `This work has to wait, as ${answer.body.start}`, "", caller.now()) : answer.status === 0 ? refused(answer) : fail("Broam gave no start.");
     } catch (error) {

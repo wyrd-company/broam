@@ -31,6 +31,8 @@ function makeStart(over: Partial<StoredStart> = {}): StoredStart {
     workspace: "ws-1",
     requestId: "req-1",
     owner: "storefront",
+    isNamed: true,
+    project: null,
     workType: "building",
     models: [{ instance: "claudeAgent", model: "claude-opus-5-6" }],
     requestedThread: null,
@@ -499,10 +501,11 @@ suite("starts pure helpers and store rules", () => {
       through: () => clock,
       corrections: [],
       place: () => undefined,
+      labelOf: () => ({ owner: { value: null, from: null }, "work-type": { value: null, from: null }, operator: { value: null, from: null } }),
       isHeld: () => true,
       isRunning: () => false,
       labelThread: async (workspace, thread, parts) => {
-        labelCalls.push({ workspace, thread, owner: parts.owner, workType: parts["work-type"] });
+        labelCalls.push({ workspace, thread, owner: parts.owner!, workType: parts["work-type"] });
       },
       recordWorkflow: async (workspace, workflow, owner) => {
         recordedWorkflows.push({ workspace, workflow, owner });
@@ -1014,6 +1017,7 @@ suite("starts pure helpers and store rules", () => {
         through: () => MONDAY,
         corrections: [],
         place: () => undefined,
+        labelOf: () => ({ owner: { value: null, from: null }, "work-type": { value: null, from: null }, operator: { value: null, from: null } }),
         isHeld: () => true,
         isRunning: () => false,
         labelThread: async () => {

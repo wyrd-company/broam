@@ -54,7 +54,7 @@ suite("ready work", () => {
   const begins = (launch: string): string => {
     const id = startIdOf("box", launch);
     const thread = idsOfStart(id, null).threadId;
-    store.putStart({ id, workspace: "box", requestId: launch, owner: "a", workType: "building", models: [], requestedThread: null, forThread: null, delegated: false, launchId: launch, workflow: null, status: "admitted", createdAt: now, lastAskedAt: now, admittedAt: now, chosen: null, threadId: thread, commandId: null, messageId: null, reserved: {}, releases: {}, runId: `run-${launch}`, runBeganAt: now, runEndedAt: null, labelledAt: null, withdrawnAt: null } satisfies StoredStart);
+    store.putStart({ id, workspace: "box", requestId: launch, owner: "a", isNamed: true, project: null, workType: "building", models: [], requestedThread: null, forThread: null, delegated: false, launchId: launch, workflow: null, status: "admitted", createdAt: now, lastAskedAt: now, admittedAt: now, chosen: null, threadId: thread, commandId: null, messageId: null, reserved: {}, releases: {}, runId: `run-${launch}`, runBeganAt: now, runEndedAt: null, labelledAt: null, withdrawnAt: null } satisfies StoredStart);
     return thread;
   };
 

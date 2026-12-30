@@ -26,13 +26,14 @@ export const hookConfiguration = (): JsonSchema => hook as JsonSchema;
 
 const PRESENT: JsonSchema = { type: ["string", "number", "boolean", "object", "array", "null"] };
 
-/** Removes `if`/`then`/`else` (which Zod's JSON Schema converter rejects) and turns boolean `true` property schemas into `PRESENT`. */
+/** Removes `if`/`then`/`else` (which Zod's JSON Schema converter rejects), turns boolean `true` property schemas into `PRESENT`, and says that a part with `required` is an object, without which the converter takes no notice of it. */
 function stripConditionals(node: unknown, isSchema = true): unknown {
   if (isSchema && node === true) return PRESENT;
   if (Array.isArray(node)) return node.map((item) => stripConditionals(item, isSchema));
   if (node === null || typeof node !== "object") return node;
+  const isObject = isSchema && "required" in node && !("type" in node);
   return Object.fromEntries(
-    Object.entries(node)
+    Object.entries(isObject ? { type: "object", ...node } : node)
       .filter(([key]) => !(isSchema && (key === "if" || key === "then" || key === "else")))
       .map(([key, value]) => {
         if (isSchema && (key === "properties" || key === "$defs") && value !== null && typeof value === "object" && !Array.isArray(value)) {

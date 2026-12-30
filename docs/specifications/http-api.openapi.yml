@@ -210,9 +210,21 @@ paths:
       description: |-
         A workflow, or an agent about to dispatch a task, asks this before it creates a thread or sends the message that begins the work. Broam answers at once.
 
-        1. **Ask,** with a request ID that is the same each time this piece of work is asked for. The same request ID from the same workspace is the same start, whatever else the call says. Broam derives the start ID and its T3 Code IDs deterministically from the workspace ID and the request ID, so a repeat after any time, a cleanup or an empty store yields the exact same command ID and T3 Code runs it once.
+        1. **Ask,** with a request ID that is the same each time this piece of work is asked for. The same request ID from the same workspace is the same start, whatever else the call says. A request that is refused makes none, so correct it and send it again with its ID. Broam derives the start ID and its T3 Code IDs deterministically from the workspace ID and the request ID, so a repeat after any time, a cleanup or an empty store yields the exact same command ID and T3 Code runs it once.
         2. **`admitted`, with `dispatch` `caller`:** start the work with the `model` of the answer and its three IDs. With `t3c` from version 0.3.5 on, that is `t3c thread start --thread-id <thread-id>` for a new thread, or `t3c thread start --thread <thread-id>` for one that the request named, each with `--provider <provider-instance> --model <model> --command-id <command-id> --message-id <message-id>`. T3 Code runs a command ID once, so a repeat after a lost answer joins the same run.
         3. **`waiting`:** ask `GET /v1/starts/{start}?wait=50` again and again until it is admitted. Waiting is a decision and not a failure. A start whose caller has not asked for ten minutes stops waiting. Asking again, by its ID or with the same request, puts it behind those that wait by then, with the same IDs.
+
+        **Who the work is for.** The first of these that the request has says it:
+
+        1. **`owner`,** a product or an epic, or `unassigned` for none.
+        2. **`launch-id`,** when it is of an owner's ready work, or when the request has nothing that comes after this: the owner of the ready work.
+        3. **`thread`:** what that thread is for now.
+        4. **`for-thread`, of a `delegated` start:** what that thread is for now, because T3 Code records it as the one that started the delegate.
+        5. **`project`:** what a person set under **Covers** on the budget page for that T3 Code project of this workspace, or else for the workspace.
+
+        Work that nothing says an owner for counts in Unassigned. A request without any of the five is refused.
+
+        **What the thread gets.** The work type always becomes its own. The owner does only with the first two. With the others the thread has no owner of its own: it goes on following what it follows, such as its project, also when a person changes that later. While such a start waits, and while usage is set aside for it, it counts in the budget that holds at that moment. The answer has the `owner` that it was decided for and the `budget` that this counts in now, which is the product's once an epic is finished.
 
         **When Broam cannot be reached, ordinary work starts anyway:** when this first request has no answer within five seconds, twice, or when no later one has an answer for two minutes. The caller then takes the first model that it listed and IDs of its own. Ready work never does this.
 
@@ -220,10 +232,10 @@ paths:
 
         **For a delegate** that an agent starts with T3 Code's own tool, send `delegated` and `for-thread`, and pass the request ID as the tool's `clientRequestId`. The answer has `dispatch` `delegation` and no `command-id` or `message-id`, because T3 Code makes the delegate's. As soon as Broam has seen the delegate begin, a repeated request includes its `thread-id`; a caller that gets a `thread-id` back does not delegate again. Broam keeps that `thread-id` for as long as T3 Code still has the child thread or until the workspace is removed.
 
-        **For ready work,** which an event `broam.ready.released` announces, send its `launch-id` and `owner`, and its `workflow` when the item is one. **It begins only when it is admitted.** When Broam does not answer, give up, because another workspace may have the same event and nothing else keeps the two from doing the work twice. Broam offers the item again later.
+        **For ready work,** which an event `broam.ready.released` announces, send its `launch-id`, and its `workflow` when the item is one, with `project` or `thread` for a run that is to count where a person said. The `owner` can be left out. **It begins only when it is admitted.** When Broam does not answer, give up, because another workspace may have the same event and nothing else keeps the two from doing the work twice. Broam offers the item again later.
 
         - Only a workspace that has the work asks. For a workflow, that is the one that the event names.
-        - Broam first checks the request against the item: the owner, the workflow and its workspace when the item is a workflow, and that a named model is of a provider that the item may use when a person named those. One that does not pass gets the error `launch-mismatch`. A request that is refused, for this or anything else, takes nothing, so the launch stays free for the workspace that has the work.
+        - Broam first checks the request against the item: the owner when the request names one, the workflow and its workspace when the item is a workflow, and that a named model is of a provider that the item may use when a person named those. One that does not pass gets the error `launch-mismatch`. A request that is refused, for this or anything else, takes nothing, so the launch stays free for the workspace that has the work.
         - The first start that is admitted has the launch until a run of it has begun, its workspace withdraws it or its workspace is removed. After ten minutes only the usage that is set aside for it is free again. As long as it has the launch, another request ID of the same workspace gets the answer of that start, and any other workspace gets the error `launch-taken` and stops. A start that waits has nothing yet.
         - Take the launch ID as the first request ID too, so that an event that comes twice asks for the same start.
         - While it waits, wait like for any other, or stop asking. The next release is announced with the same launch ID.
@@ -252,7 +264,7 @@ paths:
                 summary: A workflow that starts a thread of its own
                 value:
                   request-id: dependency-updates-2027-03-05
-                  owner: storefront
+                  project: project-storefront
                   work-type: dependency-updates
                   workflow: dependency-updates
                   models:
@@ -274,7 +286,7 @@ paths:
                 value:
                   request-id: launch-41b7
                   launch-id: launch-41b7
-                  owner: storefront
+                  project: project-storefront
                   work-type: review
                   workflow: accessibility-pass
                   models:
@@ -286,7 +298,6 @@ paths:
                 summary: More work in a thread that exists
                 value:
                   request-id: checkout-epic-task-12-fixes-1
-                  owner: storefront/checkout-epic
                   work-type: building
                   thread: thread-8b71
                   models:
@@ -313,7 +324,13 @@ paths:
                   value:
                     error:
                       code: unknown-provider-instance
-                      message: This workspace has no provider instance "codex-2". It has claudeAgent, codex and antigravity.
+                      message: This workspace has no provider instance "codex-2". It has claudeAgent, codex and antigravity. Correct it and ask again with the same request ID.
+                unknown-model:
+                  summary: A provider instance has no model of that name in this workspace. One such name is enough, whatever the others are
+                  value:
+                    error:
+                      code: unknown-model
+                      message: claudeAgent has no model "opus-5.6". It has claude-opus-5-6 and claude-fable-5-2. Correct it and ask again with the same request ID.
                 launch-mismatch:
                   summary: The owner, the workflow or the workspace is not the item's, or the item may use none of the named providers. The launch is not taken by this
                   value:
@@ -1223,6 +1240,8 @@ components:
               value:
                 start: start-5c1f
                 request-id: checkout-epic-task-12-attempt-1
+                owner: storefront/checkout-epic
+                budget: {id: storefront/checkout-epic, name: Checkout}
                 status: admitted
                 model:
                   provider-instance: codex
@@ -1236,6 +1255,8 @@ components:
               value:
                 start: start-6e02
                 request-id: checkout-epic-task-12-fixes-1
+                owner: storefront/checkout-epic
+                budget: {id: storefront/checkout-epic, name: Checkout}
                 status: admitted
                 dispatch: caller
                 model:
@@ -1249,6 +1270,8 @@ components:
               value:
                 start: start-77a0
                 request-id: checkout-epic-task-12-review-1
+                owner: storefront/checkout-epic
+                budget: {id: storefront/checkout-epic, name: Checkout}
                 status: admitted
                 dispatch: delegation
                 model:
@@ -1259,6 +1282,8 @@ components:
               value:
                 start: start-77a0
                 request-id: checkout-epic-task-12-review-1
+                owner: storefront/checkout-epic
+                budget: {id: storefront/checkout-epic, name: Checkout}
                 status: admitted
                 dispatch: delegation
                 model:
@@ -1270,6 +1295,8 @@ components:
               value:
                 start: start-5c1f
                 request-id: checkout-epic-task-12-attempt-1
+                owner: storefront/checkout-epic
+                budget: {id: storefront/checkout-epic, name: Checkout}
                 status: waiting
                 reasons:
                   - kind: budget
@@ -1595,6 +1622,7 @@ components:
                     - epic-not-counted
                     - epic-kept-open
                     - unknown-provider-instance
+                    - unknown-model
                     - launch-taken
                     - launch-over
                     - launch-mismatch
@@ -1768,9 +1796,14 @@ components:
           for-thread: true
         required:
           - for-thread
+      anyOf:
+        - {properties: {owner: true}, required: [owner]}
+        - {properties: {launch-id: true}, required: [launch-id]}
+        - {properties: {thread: true}, required: [thread]}
+        - {properties: {delegated: {const: true}, for-thread: true}, required: [delegated, for-thread]}
+        - {properties: {project: true}, required: [project]}
       required:
         - request-id
-        - owner
         - work-type
         - models
       properties:
@@ -1780,13 +1813,17 @@ components:
           maxLength: 256
           description: Your ID for this piece of work, the same each time you ask for it. It is your workspace's own, and two workspaces can use the same one. T3 Code takes it as a `clientRequestId`.
         owner:
-          $ref: '#/components/schemas/Owner'
+          description: Whom the work is for, or `unassigned` for none. The new thread gets it as its own. Leave it out to have the work count where a person said on the budget page, by `thread`, `for-thread` or `project`.
+          $ref: '#/components/schemas/OwnerLabel'
+        project:
+          description: The T3 Code project of this workspace in which the new thread will be. It says whom the work is for when nothing before it does.
+          $ref: '#/components/schemas/ProjectId'
         work-type:
           $ref: '#/components/schemas/WorkType'
         models:
           type: array
           minItems: 1
-          description: The models that may do the work, in your order of preference. Broam takes one that nothing blocks, on the provider where the budget is furthest behind its line, and of one provider's the first you named. Name models of several providers only when Broam may also move the thread between them later, while it is held. For `thread`, name only models that it can go on with.
+          description: The models that may do the work, in your order of preference, by the names that T3 Code has for them in this workspace. While Broam has its list, a name that is not on it is refused. Broam takes one that nothing blocks, on the provider where the budget is furthest behind its line, and of one provider's the first you named. Name models of several providers only when Broam may also move the thread between them later, while it is held. For `thread`, name only models that it can go on with.
           items:
             $ref: '#/components/schemas/ModelChoice'
         thread:
@@ -1821,6 +1858,8 @@ components:
       required:
         - start
         - request-id
+        - owner
+        - budget
         - status
         - dispatch
         - model
@@ -1832,6 +1871,12 @@ components:
           $ref: '#/components/schemas/StartId'
         request-id:
           type: string
+        owner:
+          description: What it was decided for, or `unassigned` for nothing that has a name.
+          $ref: '#/components/schemas/OwnerLabel'
+        budget:
+          description: The budget that this counts in now.
+          $ref: '#/components/schemas/BudgetRef'
         status:
           const: admitted
         dispatch:
@@ -1850,13 +1895,15 @@ components:
         message-id:
           type: string
           minLength: 1
-          description: The ID of the message that begins the work, derived from the start ID. The thread takes the start's owner and work type when the run with it begins.
+          description: The ID of the message that begins the work, derived from the start ID. The thread takes the start's work type when the run with it begins, and its owner when the start gives it one.
     AdmittedDelegation:
       type: object
       description: Begin the work with T3 Code's own tool, which makes the thread's ID. It is the answer to a `delegated` start. Once Broam has seen the delegate begin, a repeated request includes its `thread-id`, and a caller that gets one back does not delegate again.
       required:
         - start
         - request-id
+        - owner
+        - budget
         - status
         - dispatch
         - model
@@ -1866,6 +1913,12 @@ components:
         request-id:
           type: string
           description: Pass it as the tool's `clientRequestId`.
+        owner:
+          description: What it was decided for, or `unassigned` for nothing that has a name.
+          $ref: '#/components/schemas/OwnerLabel'
+        budget:
+          description: The budget that this counts in now.
+          $ref: '#/components/schemas/BudgetRef'
         status:
           const: admitted
         dispatch:
@@ -1885,6 +1938,8 @@ components:
       required:
         - start
         - request-id
+        - owner
+        - budget
         - status
         - reasons
         - reopens
@@ -1893,6 +1948,12 @@ components:
           $ref: '#/components/schemas/StartId'
         request-id:
           type: string
+        owner:
+          description: What it was decided for, or `unassigned` for nothing that has a name.
+          $ref: '#/components/schemas/OwnerLabel'
+        budget:
+          description: The budget that this counts in now.
+          $ref: '#/components/schemas/BudgetRef'
         status:
           const: waiting
         reasons:
@@ -2738,8 +2799,8 @@ components:
               workflow:
                 type: string
               owner:
-                description: The owner of its last start.
-                $ref: '#/components/schemas/Owner'
+                description: What its last start was for.
+                $ref: '#/components/schemas/OwnerLabel'
         resets:
           type: array
           description: The resets that a provider holds until someone claims them.

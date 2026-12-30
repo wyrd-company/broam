@@ -236,6 +236,10 @@ export class Service {
       through: () => background.stands.through,
       corrections: configuration.pools,
       place: (workspace, id) => this.#turns.thread(workspace, id),
+      labelOf: (workspace, id, there) => {
+        const { covers, place, said } = facts();
+        return labelNow(workspace, id, { covers, said, place: (of, thread) => place(of, thread) ?? (of === workspace && thread === id ? there : undefined) });
+      },
       isHeld: (workspace) => heldToBudgets().has(workspace),
       isRunning: (workspace, thread, run) => this.#turns.isRunActive(workspace, thread, run),
       workspacePicture: (workspace) => this.#workspaces.picture(workspace),

@@ -9,7 +9,12 @@ export interface StoredStart {
   readonly id: StartId;
   readonly workspace: string;
   readonly requestId: string;
+  /** What it is for, or `unassigned` for nothing that has a name. When the caller did not name that, it is what held when the start was last decided. */
   readonly owner: Owner;
+  /** Whether the caller named the owner. Its thread gets only a named one as its own. */
+  readonly isNamed: boolean;
+  /** The T3 Code project that a new thread is for, which says the owner when nobody named one. */
+  readonly project: string | null;
   readonly workType: WorkType;
   /** Models listed by the caller, in caller's order of preference. */
   readonly models: readonly Model[];

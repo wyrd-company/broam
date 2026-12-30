@@ -21,7 +21,7 @@ export interface RequestStart {
     /** The model, such as `gpt-6.2-sol`. */
     readonly model: string;
   }[];
-  /** The project or epic that the work is for, such as `storefront` or `storefront/checkout-epic`. Leave it out for what this thread works for. */
+  /** The project or epic that the work is for, such as `storefront` or `storefront/checkout-epic`. Leave it out for what this thread works for, also when that has no name. `unassigned` is for none. */
   readonly owner?: string;
 }
 

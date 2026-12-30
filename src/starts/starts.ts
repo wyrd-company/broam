@@ -1,11 +1,11 @@
 import { createHash } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
 
-import { budgetFor } from "../budgets/division.ts";
+import { budgetFor, UNASSIGNED } from "../budgets/division.ts";
 import type { Held } from "../budgets/waiting.ts";
 import { isCurrentStanding, type TurnStartContext } from "../decisions/blockers.ts";
 import { isOfPeriod, liveClaims } from "../decisions/claims.ts";
-import { decide, drawnOn, furthestBehind, reserveFor, type NarrowedHolder, type Stands } from "../decisions/decisions.ts";
+import { budgetName, decide, drawnOn, furthestBehind, reserveFor, type NarrowedHolder, type Stands } from "../decisions/decisions.ts";
 import type { GoingClaim } from "../decisions/standing.ts";
 import type {
   AdmittedDelegation,
@@ -28,6 +28,7 @@ import type { Log } from "../log.ts";
 import { providerName, type Corrections } from "../pools/limits.ts";
 import { intervalAt, MINUTE, WEEK, type Seconds } from "../pools/types.ts";
 import { DRIVERS, providerOf } from "../sources/sessions.ts";
+import type { ProviderInstanceInfo } from "../sources/t3code.ts";
 import type { Place, Store, Thread } from "../store/store.ts";
 import { readObserved, recordRunsFromRead, type TurnStore } from "../store/turn-store.ts";
 import { classifyRunSpan } from "../turns/origin.ts";
@@ -47,6 +48,15 @@ const PATIENCE = 30_000;
 const LAUNCH_OVER: StartRefusal = { status: 409, error: { code: "launch-over", message: "This ready work has begun already, a person took it out of the order, or its epic is finished." } };
 const UNKNOWN_START: StartRefusal = { status: 404, error: { code: "unknown-start", message: "This workspace has no such start. Ask for it again." } };
 const DELEGATED_PREFIX = "thread:delegated-task:";
+/** A start that was refused keeps nothing, so its request ID is as good as new. */
+const ASK_AGAIN = " Correct it and ask again with the same request ID.";
+/** The model that T3 Code takes a name for, or `null` when an instance has none of that name. While nobody knows what it has, every name is taken as it is. */
+function modelNamed(name: string, offered: Pick<ProviderInstanceInfo, "provider" | "models"> | undefined): string | null {
+  if (offered === undefined || offered.models.length === 0) return name;
+  const named = (wanted: string): string | undefined => offered.models.find(({ slug, aliases = [] }) => [slug, ...aliases].some((one) => one.toLowerCase() === wanted.toLowerCase()))?.slug;
+  // T3 Code takes a name of Antigravity with the thinking level at its end, too.
+  return named(name) ?? (offered.provider === "antigravity" && named(name.slice(0, Math.max(0, name.lastIndexOf("-")))) !== undefined ? name : null);
+}
 const listed = (names: readonly string[]): string => new Intl.ListFormat("en-GB", { type: "conjunction" }).format(names);
 
 /**
@@ -176,6 +186,8 @@ export interface StartServer {
   readonly isConnected: boolean;
   readonly hasCatalog: boolean;
   readonly enabledInstances: readonly string[];
+  /** What each instance offers. One that is not ready yet can have an empty list. */
+  readonly instances?: readonly Pick<ProviderInstanceInfo, "instance" | "provider" | "models">[];
   readonly drivers: Readonly<Record<string, KnownProvider>>;
   readonly agentOf: (instance: string) => CodingAgent | null;
   readonly read: (thread: string, signal: AbortSignal) => Promise<ThreadRead | null>;
@@ -189,6 +201,8 @@ export interface Parts {
   readonly through: () => Seconds;
   readonly corrections: Corrections;
   readonly place: (workspace: string, thread: string) => Place | undefined;
+  /** What a thread is for now. `place` is where it will be, for one that is not there yet. */
+  readonly labelOf: (workspace: string, thread: string, place?: Place) => Label;
   /** Whether budgets hold this workspace right now (limits set and workspace held). */
   readonly isHeld: (workspace: string) => boolean;
   readonly isRunning: (workspace: string, thread: string, run: string) => boolean;
@@ -196,8 +210,8 @@ export interface Parts {
   readonly workspacePicture?: (workspace: string) => WorkspacePicture;
   /** Seam for ready-work launches; returns `null` when no open ready launch has this ID. */
   readonly launch?: LaunchLookup;
-  /** Records a start's owner and work type on its thread in `broam.db` off the hook path. */
-  readonly labelThread: (workspace: string, thread: string, parts: { readonly owner: Owner; readonly "work-type": WorkType }) => Promise<unknown>;
+  /** Records a start's work type, and its owner when that was named, on its thread in `broam.db` off the hook path. */
+  readonly labelThread: (workspace: string, thread: string, parts: { readonly owner?: Owner; readonly "work-type": WorkType }) => Promise<unknown>;
   /** Records a workflow name with the workspace and owner of its last start in `broam.db`. */
   readonly recordWorkflow: (workspace: string, workflow: string, owner: Owner, at?: Seconds) => Promise<unknown>;
   /** Notifies the rest of Broam when waiting starts or reservations change (`"freed"` also wakes held threads). */
@@ -244,11 +258,20 @@ export class Starts {
     return savedProviderOf(this.#parts.store)(workspace, instance);
   }
 
+  /** A start with what it is for now, by the rule for threads when nobody named that. */
+  #asOfNow(start: StoredStart): StoredStart {
+    if (start.isNamed) return start;
+    const { workspace, project, requestedThread, threadId, id } = start;
+    const parent = start.delegated ? start.forThread : null;
+    const place = { project: project ?? (parent === null ? undefined : this.#parts.place(workspace, parent)?.project) ?? "", parent, group: null };
+    return { ...start, owner: this.#parts.labelOf(workspace, threadId ?? requestedThread ?? id, place).owner.value ?? UNASSIGNED };
+  }
+
   /** Active waiting starts for `going.held`. */
   waitingHeld(): Held[] {
     const now = this.#parts.now();
     return waitingStartsOf(
-      this.#parts.store.activeWaitingStarts(now - WAITING_FOR),
+      this.#parts.store.activeWaitingStarts(now - WAITING_FOR).map((start) => this.#asOfNow(start)),
       (workspace, instance) => this.#providerOf(workspace, instance),
       (workspace) => this.#parts.isHeld(workspace),
       now,
@@ -260,7 +283,7 @@ export class Starts {
     const through = this.#parts.through();
     const now = this.#parts.now();
     return startClaimsOf(
-      this.#parts.store.reservedStarts(through, now - BEGINS_WITHIN),
+      this.#parts.store.reservedStarts(through, now - BEGINS_WITHIN).map((start) => this.#asOfNow(start)),
       through,
       now,
       (start) => start.runId !== null && start.threadId !== null && this.#parts.server(start.workspace)?.isConnected === true && this.#parts.isRunning(start.workspace, start.threadId, start.runId),
@@ -290,7 +313,7 @@ export class Starts {
         thread: start.threadId ?? "",
         run: start.runId,
         at: start.admittedAt,
-        budget: budgetFor(standing.division, start.owner),
+        budget: budgetFor(standing.division, this.#asOfNow(start).owner),
         pools,
       });
     }
@@ -352,8 +375,9 @@ export class Starts {
     const settledAny = this.#settleReservationsInTx(now) > 0;
     const admitted: StartId[] = [];
     const withdrawn: StartId[] = [];
-    for (const start of this.#parts.store.activeWaitingStarts(now - WAITING_FOR)) {
-      if (!joined.has(start.workspace)) continue;
+    for (const stored of this.#parts.store.activeWaitingStarts(now - WAITING_FOR)) {
+      if (!joined.has(stored.workspace)) continue;
+      const start = this.#asOfNow(stored);
       if (start.launchId !== null && (this.#parts.launch?.(start.launchId) == null || this.#holderOf(start.launchId) !== null)) {
         // Its work was taken out of the order, or another start was admitted for it. Asked again, it is told so.
         this.#parts.store.putStart({ ...start, status: "withdrawn", withdrawnAt: now });
@@ -364,7 +388,7 @@ export class Starts {
       if (evaluated.admitted) {
         this.#admitInTx(start, evaluated, now);
         admitted.push(start.id);
-      }
+      } else if (start.owner !== stored.owner) this.#parts.store.putStart(start);
     }
     return { admitted, withdrawn, settledAny };
   }
@@ -391,27 +415,27 @@ export class Starts {
         if (current.status === "withdrawn") return this.#afterLaunch(current);
         if (current.status === "admitted") {
           notify = queue.admitted.length > 0 || queue.settledAny || Object.keys(current.reserved).length > 0 ? "refresh" : null;
-          return admittedAnswerOf(current);
+          return this.#admittedAnswer(current);
         }
         const evaluated = this.#evaluate(current, now);
         if (evaluated.admitted) {
           const admitted = this.#admitInTx(current, evaluated, now);
           admittedIds = [...admittedIds, admitted.id];
           notify = "refresh";
-          return admittedAnswerOf(admitted);
+          return this.#admittedAnswer(admitted);
         }
         notify = changedWaiting || queue.admitted.length > 0 || queue.settledAny ? "refresh" : null;
-        return waitingAnswerOf(current, evaluated.reasons, evaluated.reopens);
+        return this.#waitingAnswer(current, evaluated.reasons, evaluated.reopens);
       };
 
       const existing = store.startByRequest(workspace, request["request-id"]);
       if (existing !== null) {
-        if (existing.status === "admitted") return admittedAnswerOf(existing);
+        if (existing.status === "admitted") return this.#admittedAnswer(existing);
         if (existing.status === "withdrawn") {
           if (existing.launchId !== null) {
-            const checked = this.#checkLaunch(workspace, existing.owner, existing.workflow, existing.models, existing.launchId);
+            const checked = this.#checkLaunch(workspace, existing.isNamed ? existing.owner : null, existing.workflow, existing.models, existing.launchId);
             if ("status" in checked) return checked;
-            if (checked.holder !== null) return admittedAnswerOf(checked.holder);
+            if (checked.holder !== null) return this.#admittedAnswer(checked.holder);
           }
           const revived: StoredStart = {
             ...existing,
@@ -435,29 +459,42 @@ export class Starts {
         return settleAndAnswer(store.start(existing.id)!, wasInactive);
       }
 
-      const models: Model[] = request.models.map((one) => ({ instance: one["provider-instance"], model: one.model }));
       const server = this.#parts.server(workspace);
+      const offered = new Map(server?.hasCatalog === true ? (server.instances ?? []).map((one) => [one.instance, one]) : []);
+      const named = request.models.map(({ "provider-instance": instance, model }) => ({ instance, asked: model, model: modelNamed(model, offered.get(instance)) }));
+      const models: Model[] = named.map(({ instance, asked, model }) => ({ instance, model: model ?? asked }));
       if (server?.hasCatalog === true) {
         const enabled = new Set(server.enabledInstances);
         const unknown = models.find(({ instance }) => !enabled.has(instance));
         if (unknown !== undefined) {
           const has = server.enabledInstances.length === 0 ? "" : ` It has ${listed(server.enabledInstances)}.`;
-          return { status: 422, error: { code: "unknown-provider-instance", message: `This workspace has no provider instance "${unknown.instance}".${has}` } };
+          return { status: 422, error: { code: "unknown-provider-instance", message: `This workspace has no provider instance "${unknown.instance}".${has}${ASK_AGAIN}` } };
         }
       }
+      const unknownModels = named.filter(({ model }) => model === null);
+      if (unknownModels.length > 0) {
+        const said = unknownModels.map(({ instance, asked }) => `${instance} has no model "${asked}". It has ${listed(offered.get(instance)!.models.filter(({ isLegacy }) => !isLegacy).map(({ slug }) => slug))}.`);
+        return { status: 422, error: { code: "unknown-model", message: `${said.join(" ")}${ASK_AGAIN}` } };
+      }
 
+      let owner = request.owner;
       if (request["launch-id"] !== undefined) {
-        const checked = this.#checkLaunch(workspace, request.owner, request.workflow ?? null, models, request["launch-id"]);
+        const checked = this.#checkLaunch(workspace, owner ?? null, request.workflow ?? null, models, request["launch-id"]);
         if ("status" in checked) return checked;
-        if (checked.holder !== null) return admittedAnswerOf(checked.holder);
+        if (checked.holder !== null) return this.#admittedAnswer(checked.holder);
+        // What is released for an owner's work belongs to the threads with its label. A workflow's run can go by what covers it.
+        const { launch } = checked;
+        if (launch.workflow === null || (request.thread === undefined && request.project === undefined && request.delegated !== true)) owner ??= launch.owner;
       }
 
       const id = startIdOf(workspace, request["request-id"]);
-      const created: StoredStart = {
+      const created = this.#asOfNow({
         id,
         workspace,
         requestId: request["request-id"],
-        owner: request.owner,
+        owner: owner ?? UNASSIGNED,
+        isNamed: owner !== undefined,
+        project: request.project ?? null,
         workType: request["work-type"],
         models,
         requestedThread: request.thread ?? null,
@@ -480,7 +517,7 @@ export class Starts {
         runEndedAt: null,
         labelledAt: null,
         withdrawnAt: null,
-      };
+      });
       if (created.workflow !== null) workflowRecord = { workflow: created.workflow, owner: created.owner, at: now };
       store.putStart(created);
       return settleAndAnswer(created, true);
@@ -521,7 +558,7 @@ export class Starts {
         const current = this.#parts.store.startOfWorkspace(workspace, id);
         if (current === null) return UNKNOWN_START;
         if (current.status === "withdrawn") return this.#afterLaunch(current);
-        if (current.status === "admitted") return admittedAnswerOf(current);
+        if (current.status === "admitted") return this.#admittedAnswer(current);
         if (this.#askedAgainInTx(current, now)) shouldRevive = true;
 
         const queue = this.#admitQueueInTx(now, joined);
@@ -529,15 +566,15 @@ export class Starts {
         settledAny = queue.settledAny;
 
         const after = this.#parts.store.startOfWorkspace(workspace, id)!;
-        if (after.status === "admitted") return admittedAnswerOf(after);
+        if (after.status === "admitted") return this.#admittedAnswer(after);
         if (after.status === "withdrawn") return this.#afterLaunch(after);
         const evaluated = this.#evaluate(after, now);
         if (evaluated.admitted) {
           const admitted = this.#admitInTx(after, evaluated, now);
           admittedIds = [...admittedIds, admitted.id];
-          return admittedAnswerOf(admitted);
+          return this.#admittedAnswer(admitted);
         }
-        return { waiting: waitingAnswerOf(after, evaluated.reasons, evaluated.reopens) };
+        return { waiting: this.#waitingAnswer(after, evaluated.reasons, evaluated.reopens) };
       });
 
       for (const admittedId of admittedIds) this.#wake(admittedId);
@@ -642,7 +679,7 @@ export class Starts {
       run,
       isAutomation: true,
       ...(reservedPools === undefined ? {} : { reservedPools }),
-      ...(needsLabel ? { label: { owner: matched.owner, workType: matched.workType } } : {}),
+      ...(needsLabel ? { label: labelOf(matched) } : {}),
     };
   }
 
@@ -707,7 +744,7 @@ export class Starts {
         run: run.id,
         isAutomation: true,
         ...(reservedPools === undefined ? {} : { reservedPools }),
-        ...(needsLabel ? { label: { owner: matched.owner, workType: matched.workType } } : {}),
+        ...(needsLabel ? { label: labelOf(matched) } : {}),
       };
     });
     if (labelStart !== null) this.#label(labelStart, thread.id);
@@ -732,7 +769,7 @@ export class Starts {
       saidAt !== null &&
       (saidAt > beganAt ||
         (saidAt === beganAt &&
-          this.#parts.known.saidOf(start.workspace, threadId, "owner") === start.owner &&
+          (!start.isNamed || this.#parts.known.saidOf(start.workspace, threadId, "owner") === start.owner) &&
           this.#parts.known.saidOf(start.workspace, threadId, "work-type") === start.workType))
     ) {
       this.#parts.store.markStartLabelled(start.id, saidAt);
@@ -928,12 +965,12 @@ export class Starts {
     );
   }
 
-  #label(start: Pick<StoredStart, "id" | "workspace" | "owner" | "workType">, threadId: string): void {
+  #label(start: Pick<StoredStart, "id" | "workspace" | "owner" | "isNamed" | "workType">, threadId: string): void {
     if (this.#labelling.has(start.id)) return;
     this.#labelling.add(start.id);
     this.#track(
       this.#parts
-        .labelThread(start.workspace, threadId, { owner: start.owner, "work-type": start.workType })
+        .labelThread(start.workspace, threadId, { ...(start.isNamed ? { owner: start.owner } : {}), "work-type": start.workType })
         .then(() => {
           if (this.#parts.known.workspaces().some(({ id }) => id === start.workspace)) {
             this.#parts.store.markStartLabelled(start.id, this.#parts.now());
@@ -946,18 +983,19 @@ export class Starts {
 
   #checkLaunch(
     workspace: string,
-    owner: Owner,
+    /** `null` when the caller did not name one. */
+    owner: Owner | null,
     workflow: string | null,
     models: readonly Model[],
     launchId: string,
-  ): { readonly holder: StoredStart | null } | StartRefusal {
+  ): { readonly holder: StoredStart | null; readonly launch: Launch } | StartRefusal {
     const launch = this.#parts.launch?.(launchId) ?? null;
     const all = this.#parts.store.startsByLaunch(launchId);
     if (launch === null || all.some((one) => one.runId !== null)) {
       return LAUNCH_OVER;
     }
     // Check item contract first so a refused workspace takes nothing.
-    if (owner !== launch.owner) {
+    if (owner !== null && owner !== launch.owner) {
       return { status: 422, error: { code: "launch-mismatch", message: "This start's owner does not match the ready work." } };
     }
     if (launch.workflow !== null && (workspace !== launch.workflow.workspace || workflow !== launch.workflow.name)) {
@@ -984,7 +1022,7 @@ export class Starts {
       const name = this.#parts.known.workspaces().find(({ id }) => id === holder.workspace)?.name ?? holder.workspace;
       return { status: 409, error: { code: "launch-taken", message: `The workspace ${name} already starts this ready work.` } };
     }
-    return { holder };
+    return { holder, launch };
   }
 
   /** The start that may begin some ready work: the one that was admitted, however long ago, because only its workspace knows what became of its command. One that waits has nothing yet. */
@@ -993,11 +1031,11 @@ export class Starts {
   }
 
   /** What a start that was ended is told: who has its launch, that its work is over, or that it has to be asked for again. */
-  #afterLaunch({ workspace, owner, workflow, models, launchId }: StoredStart): StartAnswer | StartRefusal {
+  #afterLaunch({ workspace, owner, isNamed, workflow, models, launchId }: StoredStart): StartAnswer | StartRefusal {
     if (launchId === null) return UNKNOWN_START;
-    const checked = this.#checkLaunch(workspace, owner, workflow, models, launchId);
+    const checked = this.#checkLaunch(workspace, isNamed ? owner : null, workflow, models, launchId);
     if ("status" in checked) return checked.status === 409 ? checked : UNKNOWN_START;
-    return checked.holder === null ? UNKNOWN_START : admittedAnswerOf(checked.holder);
+    return checked.holder === null ? UNKNOWN_START : this.#admittedAnswer(checked.holder);
   }
 
   #admitInTx(start: StoredStart, { chosen, reserved, releases }: Extract<Evaluated, { readonly admitted: true }>, now: Seconds): StoredStart {
@@ -1157,38 +1195,24 @@ export class Starts {
       if (set.size === 0) this.#waiters.delete(id);
     }
   }
-}
 
-function admittedAnswerOf(start: StoredStart): AdmittedStart | AdmittedDelegation {
-  const model = { "provider-instance": start.chosen!.instance, model: start.chosen!.model };
-  if (start.delegated) {
-    return {
-      start: start.id,
-      "request-id": start.requestId,
-      status: "admitted",
-      dispatch: "delegation",
-      model,
-      ...(start.threadId === null ? {} : { "thread-id": start.threadId }),
-    };
+  /** What an answer says of any start: what it was decided for, and the budget that this counts in. */
+  #answered({ id, requestId, owner }: StoredStart): Pick<WaitingStart, "start" | "request-id" | "owner" | "budget"> {
+    const { division } = this.#parts.standing();
+    const budget = budgetFor(division, owner);
+    return { start: id, "request-id": requestId, owner, budget: { id: budget, name: budgetName(division, budget) } };
   }
-  return {
-    start: start.id,
-    "request-id": start.requestId,
-    status: "admitted",
-    dispatch: "caller",
-    model,
-    "thread-id": start.threadId!,
-    "command-id": start.commandId!,
-    "message-id": start.messageId!,
-  };
+
+  #admittedAnswer(start: StoredStart): AdmittedStart | AdmittedDelegation {
+    const base = { ...this.#answered(start), status: "admitted", model: { "provider-instance": start.chosen!.instance, model: start.chosen!.model } } as const;
+    if (start.delegated) return { ...base, dispatch: "delegation", ...(start.threadId === null ? {} : { "thread-id": start.threadId }) };
+    return { ...base, dispatch: "caller", "thread-id": start.threadId!, "command-id": start.commandId!, "message-id": start.messageId! };
+  }
+
+  #waitingAnswer(start: StoredStart, reasons: readonly Blocker[], reopens: Reopening): WaitingStart {
+    return { ...this.#answered(start), status: "waiting", reasons, reopens };
+  }
 }
 
-function waitingAnswerOf(start: StoredStart, reasons: readonly Blocker[], reopens: Reopening): WaitingStart {
-  return {
-    start: start.id,
-    "request-id": start.requestId,
-    status: "waiting",
-    reasons,
-    reopens,
-  };
-}
+/** What the first turn of a start's thread is decided as before its label is written. An owner that nobody named is what holds for the thread. */
+const labelOf = ({ isNamed, owner, workType }: StoredStart): NonNullable<TurnStartContext["label"]> => ({ ...(isNamed ? { owner } : {}), workType });
