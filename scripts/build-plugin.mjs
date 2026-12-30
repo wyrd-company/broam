@@ -13,11 +13,13 @@ import { buildSource } from "../packages/kiroshi-plugin-broam/scripts/build.mjs"
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const PKG_DIR = join(REPO_ROOT, "packages", "kiroshi-plugin-broam");
 const SEMVER = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/u;
+const GIT_SHA = /^[0-9a-f]{40}$/u;
 
 const rootManifest = JSON.parse(readFileSync(join(REPO_ROOT, "package.json"), "utf8"));
 const { values } = parseArgs({
   options: {
     version: { type: "string" },
+    "git-head": { type: "string" },
     pack: { type: "boolean", default: false },
     verify: { type: "boolean", default: false },
     out: { type: "string", default: join(REPO_ROOT, "dist") },
@@ -28,6 +30,11 @@ const { values } = parseArgs({
 const version = values.version ?? rootManifest.version;
 if (!SEMVER.test(version)) {
   console.error(`Invalid semver version: ${version}`);
+  process.exit(1);
+}
+const gitHead = values["git-head"];
+if (gitHead !== undefined && !GIT_SHA.test(gitHead)) {
+  console.error(`Invalid 40-character hex git head: ${gitHead}`);
   process.exit(1);
 }
 
@@ -45,6 +52,9 @@ function verifyUnpackedPackage(pkgRoot) {
   }
   if (manifest.version !== version) {
     throw new Error(`Expected packed version ${version}, got ${manifest.version}`);
+  }
+  if (gitHead !== undefined && manifest.gitHead !== gitHead) {
+    throw new Error(`Expected packed gitHead ${gitHead}, got ${manifest.gitHead}`);
   }
   if (!Array.isArray(manifest.keywords) || !manifest.keywords.includes("kiroshi-plugin")) {
     throw new Error("Packed package.json must include kiroshi-plugin in keywords.");
@@ -89,6 +99,9 @@ if (values.pack) {
   try {
     const pkgManifest = JSON.parse(readFileSync(join(PKG_DIR, "package.json"), "utf8"));
     pkgManifest.version = version;
+    if (gitHead !== undefined) {
+      pkgManifest.gitHead = gitHead;
+    }
     if (pkgManifest.dependencies && Object.keys(pkgManifest.dependencies).length > 0) {
       throw new Error("@wyrd-company/kiroshi-plugin-broam must have no runtime dependencies.");
     }

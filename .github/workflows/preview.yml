@@ -15,6 +15,10 @@ on:
 
 permissions: {}
 
+concurrency:
+  group: preview-publish
+  cancel-in-progress: false
+
 jobs:
   build:
     name: Build and check preview
@@ -78,7 +82,8 @@ jobs:
       - name: Pack preview @wyrd-company/kiroshi-plugin-broam tarball
         env:
           PREVIEW_VERSION: ${{ steps.version.outputs.preview-version }}
-        run: node scripts/build-plugin.mjs --version "$PREVIEW_VERSION" --pack --verify --out "$RUNNER_TEMP/plugin-preview"
+          BROAM_REVISION: ${{ github.sha }}
+        run: node scripts/build-plugin.mjs --version "$PREVIEW_VERSION" --git-head "$BROAM_REVISION" --pack --verify --out "$RUNNER_TEMP/plugin-preview"
       - name: Keep packed plugin tarball for the publish job
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
@@ -131,15 +136,43 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           persist-credentials: false
-      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1  # v4.4.0
+      - name: Download verified preview plugin tarball
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: kiroshi-plugin-broam-${{ needs.build.outputs.preview-version }}
+          path: ${{ runner.temp }}/plugin-preview
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7.2.0
+        with:
+          node-version: '26.14.0'
+      - id: preflight
+        name: Preflight preview image and plugin registries
+        env:
+          PREVIEW_VERSION: ${{ needs.build.outputs.preview-version }}
+          BROAM_REVISION: ${{ github.sha }}
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_ACTOR: ${{ github.actor }}
+        run: |
+          node scripts/preview-preflight.mjs \
+            --version "$PREVIEW_VERSION" \
+            --revision "$BROAM_REVISION" \
+            --repository "$GITHUB_REPOSITORY" \
+            --image "wyrd-company/broam" \
+            --package "@wyrd-company/kiroshi-plugin-broam" \
+            --tarball "$RUNNER_TEMP/plugin-preview/wyrd-company-kiroshi-plugin-broam-${PREVIEW_VERSION}.tgz" \
+            --github-output "$GITHUB_OUTPUT"
+      - if: steps.preflight.outputs.push-image == 'true'
+        uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1  # v4.4.0
         with:
           platforms: arm64
-      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069  # v4
+      - if: steps.preflight.outputs.push-image == 'true'
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069  # v4
       - name: Log in to ghcr.io
+        if: steps.preflight.outputs.push-image == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: printf '%s\n' "$GH_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
       - name: Push multi-arch preview image (never tagged latest)
+        if: steps.preflight.outputs.push-image == 'true'
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc  # v7
         with:
           context: .
@@ -158,20 +191,24 @@ jobs:
             org.opencontainers.image.version=${{ needs.build.outputs.preview-version }}
             org.opencontainers.image.revision=${{ github.sha }}
             org.opencontainers.image.licenses=Apache-2.0
-      - name: Download verified preview plugin tarball
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
-        with:
-          name: kiroshi-plugin-broam-${{ needs.build.outputs.preview-version }}
-          path: ${{ runner.temp }}/plugin-preview
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7.2.0
-        with:
-          node-version: '26.14.0'
       - name: Publish preview plugin to GitHub Packages
+        if: steps.preflight.outputs.push-plugin == 'true'
         env:
           PREVIEW_VERSION: ${{ needs.build.outputs.preview-version }}
+          SETTINGS_URL: ${{ steps.preflight.outputs.settings-url }}
           NODE_AUTH_TOKEN: ${{ github.token }}
           NPM_CONFIG_USERCONFIG: ${{ runner.temp }}/github-packages.npmrc
         run: |
+          set -euo pipefail
           printf '//npm.pkg.github.com/:_authToken=%s\n' "$NODE_AUTH_TOKEN" > "$NPM_CONFIG_USERCONFIG"
           chmod 600 "$NPM_CONFIG_USERCONFIG"
-          npm publish --ignore-scripts --registry https://npm.pkg.github.com --tag latest "$RUNNER_TEMP/plugin-preview/wyrd-company-kiroshi-plugin-broam-${PREVIEW_VERSION}.tgz"
+          output="$(mktemp)"
+          trap 'rm -f "$output"' EXIT
+          if ! npm publish --ignore-scripts --registry https://npm.pkg.github.com --tag latest "$RUNNER_TEMP/plugin-preview/wyrd-company-kiroshi-plugin-broam-${PREVIEW_VERSION}.tgz" >"$output" 2>&1; then
+            cat "$output"
+            if grep -Eiq 'E403|403 Forbidden|permission_denied|write_package' "$output"; then
+              echo "::error::Repository ${GITHUB_REPOSITORY} cannot write @wyrd-company/kiroshi-plugin-broam on GitHub Packages. Open the package's settings page (${SETTINGS_URL}), go to \"Manage Actions access\", and grant ${GITHUB_REPOSITORY} Write access."
+            fi
+            exit 1
+          fi
+          cat "$output"
