@@ -66,6 +66,10 @@ findings:
     verdict: Confirmed
     notes: >-
       `server.updateSettings` added, replaced and removed the one server by its name and left everything else. It needs the scope `providers:manage`. A session of five minutes, issued with `t3 auth session issue`, did it and was revoked in under three seconds. An entry that was switched off was still there, marked as such. An open thread of Claude Code and of Codex had the tools at its next turn, and one of Antigravity did not. T3 Code took an entry that was written into its settings file as well, and rewrote it in its own form. It has the list since 0.1.14.
+  the-page-shows-the-entry:
+    verdict: It can be removed there, and not switched off
+    notes: >-
+      **Settings → Tools** named the server and its command, with a button to edit it and one to remove it. Its form had an option to start with every session, which T3 Code keeps apart from the entry. Neither had a way to switch the server off. An agent did that with a tool of T3 Code's, and the page then had a button that turned it on again.
   supervised-threads-ask:
     verdict: Different for each
     notes: >-
@@ -74,6 +78,6 @@ conclusion: >-
   The hook's package brings the command, and `setup` has T3 Code put it into its own list. That is one entry for every coding agent, the thread is known without the agent's word, and the token stays where the hook has it. A tool waits for two minutes at most.
 next-steps:
   - >-
-      See how the page Settings → Tools shows the entry, and the switch for one project and one thread.
+      See the switch for one project and one thread.
   - >-
       Find when an open Antigravity thread gets the tools without being started again.
