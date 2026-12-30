@@ -1,12 +1,13 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { suite, test } from "node:test";
+import { after, suite, test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 
 import type { AdmittedDelegation, AdmittedStart, ErrorAnswer, StartAnswer, StartId, StartRequest } from "../src/interface/http-api.generated.ts";
 import { DAY, HOUR, INTERVAL, MINUTE, WEEK, type Seconds } from "../src/pools/types.ts";
 import { sessionDigest } from "../src/sources/sessions.ts";
 import { TurnStore } from "../src/store/turn-store.ts";
+import { AFTER_ASK_CARRY_ON, OVERRIDE_AFTER_ASK_CARRY_ON } from "../src/turns/need.ts";
 import { Holding } from "./holding.ts";
 import { Serving } from "./serving.ts";
 import type { Agent, Desk } from "./stand-ins/desk.ts";
@@ -63,6 +64,23 @@ suite("random live play of starts with people's turns, held threads, overrides, 
   for (let seed = FIRST; seed < FIRST + SEQUENCES; seed++) {
     test(`live holding, delegation, moves, and settlement oracle (sequence ${seed})`, Holding.with((broam, desk) => playLive(randomOf(seed * 97 + 13), broam, desk)));
   }
+});
+
+suite("combined random live play of starts, questions, moves, grants, queues, restarts, and lost answers", { concurrency: 4 }, () => {
+  const hit = { starts: 0, delegated: 0, questions: 0, carriedOn: 0, moves: 0, grants: 0 };
+  for (let seed = FIRST; seed < FIRST + SEQUENCES; seed++) {
+    test(`combined starts + need.ask + moves + grants + queues oracle (sequence ${seed})`, Holding.with((broam, desk) => playCombined(seed, randomOf(seed * 131 + 19), broam, desk, hit), prepareCombined));
+  }
+  after(() => {
+    if (SEQUENCES >= 4) {
+      assert.ok(hit.starts > 0, `expected starts in combined play (got ${JSON.stringify(hit)})`);
+      assert.ok(hit.delegated > 0, `expected delegated starts in combined play (got ${JSON.stringify(hit)})`);
+      assert.ok(hit.questions > 0, `expected accepted need.ask questions in combined play (got ${JSON.stringify(hit)})`);
+      assert.ok(hit.carriedOn > 0, `expected owed carry-ons in combined play (got ${JSON.stringify(hit)})`);
+      assert.ok(hit.moves > 0, `expected accepted moves in combined play (got ${JSON.stringify(hit)})`);
+      assert.ok(hit.grants > 0, `expected accepted grants in combined play (got ${JSON.stringify(hit)})`);
+    }
+  });
 });
 
 interface ManualStart {
@@ -1143,4 +1161,742 @@ async function playLive(random: Random, broam: Holding, desk: Desk): Promise<voi
     ts.close();
   }
   assert.deepEqual(wrong, [], `live oracle violations:\n${wrong.join("\n")}\nStory:\n${story.join("\n")}`);
+}
+
+const COMBINED_CONVS = ["comb-claude", "comb-codex", "comb-orch", "comb-start-0", "comb-start-1", "comb-start-2"] as const;
+const XOLOTL_PROVIDER: Record<Agent, string> = {
+  "claude-code": "claude",
+  codex: "codex",
+  antigravity: "cloudcode-pa.googleapis.com",
+};
+
+function prepareCombined(srv: Serving): void {
+  srv.askHoldAfter = 120;
+  const base = Math.floor(srv.clock.now / INTERVAL) * INTERVAL;
+  const resetsAt = srv.clock.now + 3 * DAY + 17;
+  srv.xolotl.availableFrom = base - 2 * INTERVAL;
+  const at = base - INTERVAL + 10;
+  for (const agent of AGENTS) {
+    const xolotlProvider = XOLOTL_PROVIDER[agent];
+    const { model } = MODEL_OF[agent];
+    for (const conv of COMBINED_CONVS) {
+      const session = sessionDigest(agent, conv);
+      for (let i = 0; i < 4; i++) {
+        srv.xolotl.log.push({ at: at + i * 5, client: "agents/build-box", session, provider: xolotlProvider, model, price: 0.5 });
+      }
+    }
+    srv.xolotl.log.push({ at, client: "agents/other", session: `other-${agent}`, provider: xolotlProvider, model, price: 18 });
+  }
+  srv.xolotl.reads.length = 0;
+  for (const p of ["claude", "codex"]) {
+    srv.xolotl.reads.push({ at: base - 2 * INTERVAL, provider: p, windows: [{ name: "7d", used: 0, resetsAt, length: WEEK }] });
+    srv.xolotl.reads.push({ at: base - 1, provider: p, windows: [{ name: "7d", used: 20, resetsAt, length: WEEK }] });
+  }
+  srv.box.limits = { readAt: base - 2 * INTERVAL, windows: [{ id: "gemini-weekly", minutes: WEEK / MINUTE, used: 0, resetsAt }] };
+}
+
+/**
+ * Combined randomized live oracle play where starts (caller, reused-thread, delegated, concurrent pairs), `need.ask`
+ * questions, `override.grant` presses (including while answering/owed), person & automatic `thread.move`s, queued and
+ * cancelled runs, restarts, and lost answers all meet in one play — enforcing both PR #51's invariants (every owed
+ * question goes on without claiming a start reservation, every accepted press is served) and PR #52's invariants (no
+ * closed budget spent, no room given twice, no run begun twice, nothing stuck).
+ */
+async function playCombined(
+  seed: number,
+  random: Random,
+  broam: Holding,
+  desk: Desk,
+  hit: { starts: number; delegated: number; questions: number; carriedOn: number; moves: number; grants: number },
+): Promise<void> {
+  const { serving } = broam;
+  const { box } = serving;
+  const { holds } = serving.xolotl;
+  const one = <Value>(...items: readonly Value[]): Value => items[Math.floor(random() * items.length)]!;
+
+  // Establish Antigravity rise so all 3 providers have a learned per-request price for need.ask.
+  const base = Math.floor(serving.clock.now / INTERVAL) * INTERVAL;
+  box.setLimits({ readAt: base - 1, windows: [{ id: "gemini-weekly", minutes: WEEK / MINUTE, used: 20, resetsAt: serving.clock.now + 3 * DAY + 17 }] });
+
+  await serving.change("budget.add", { budget: { name: "Checkout", product: "storefront", share: 10, covers: [] } });
+  await serving.change("shares.save", {
+    changes: [
+      { target: { kind: "budget", budget: "storefront" }, pool: null, share: 30 },
+      { target: { kind: "budget", budget: "storefront/checkout" }, pool: null, share: 15 },
+    ],
+  });
+
+  // Seed person + orchestrator threads with one completed run so all 3 have measured request prices.
+  desk.open("p-claude", "claude-code", { conversation: "comb-claude" });
+  desk.open("p-codex", "codex", { conversation: "comb-codex" });
+  desk.open("orch-1", "claude-code", { conversation: "comb-orch" });
+  const personIds = ["p-claude", "p-codex", "orch-1"];
+  for (const id of personIds) {
+    const r = desk.send(id);
+    assert.equal((await desk.over(id, r)).status, "completed");
+  }
+  await until(async () => {
+    await serving.broam.look();
+    for (const id of personIds) {
+      const view = await serving.asked("thread", { thread: { workspace: box.id, thread: id } });
+      if (view.result === undefined || !view.result.used.some((u) => u.thread > 0)) return false;
+    }
+    return true;
+  });
+
+  desk.nextReply = (_t, _r, note) =>
+    note?.includes("model requests") ? one("2-4 requests: finish the patch", "1 request: quick fix", "not sure") : undefined;
+
+  const closedAt: Record<"storefront" | "storefront/checkout", Record<Agent, number | null>> = {
+    storefront: { "claude-code": null, codex: null, antigravity: null },
+    "storefront/checkout": { "claude-code": null, codex: null, antigravity: null },
+  };
+  let isMeasuredOnly = false;
+  let removedChangeId: string | null = null;
+  let rejoinedOnce = false;
+  const activeOverrides = new Set<string>();
+  let overrideClearedAt = 0;
+  let seq = 0;
+  let startConvIdx = 0;
+  const starts = new Map<string, LiveStart>();
+  const openedThreads = new Set<string>(personIds);
+  const acceptedQuestions: { readonly threadId: string; readonly changeId: string; readonly heldRun: string; readonly messageId: string; readonly atDisp: number; readonly atRuns: number; invalidated: boolean }[] = [];
+  const acceptedMoves: { readonly threadId: string; readonly changeId: string; readonly heldRun: string; readonly toInstance: string; readonly toModel: string; readonly atDisp: number; readonly atRuns: number; invalidated: boolean }[] = [];
+  const acceptedGrants: { readonly threadId: string; readonly overrideId: string; readonly forHeld: boolean; readonly atDisp: number; readonly atRuns: number; invalidated: boolean; withdrawn: boolean }[] = [];
+  const wrong: string[] = [];
+
+  const take = box.onDispatch;
+  box.onDispatch = (sent) => {
+    // Question dispatches (`broam:need:`) are specifically allowed on closed budgets; every other `broam:` dispatch must respect open gates or active overrides.
+    if (
+      sent.commandId.startsWith("broam:") &&
+      !sent.commandId.startsWith("broam:need:") &&
+      !isMeasuredOnly &&
+      removedChangeId === null &&
+      activeOverrides.size === 0 &&
+      Date.now() - overrideClearedAt > 250
+    ) {
+      const targetInst = sent.modelSelection?.instanceId ?? desk.model(sent.threadId).instance;
+      const targetAgent = AGENT_BY_INSTANCE[targetInst];
+      if (targetAgent !== undefined) {
+        const bothClosed = closedAt.storefront[targetAgent] !== null && closedAt["storefront/checkout"][targetAgent] !== null;
+        const since = bothClosed ? Math.max(closedAt.storefront[targetAgent]!, closedAt["storefront/checkout"][targetAgent]!) : null;
+        if (since !== null && Date.now() - since > 250) {
+          wrong.push(`Broam dispatched ${sent.commandId} to closed ${targetAgent}`);
+        }
+      }
+    }
+    return take(sent);
+  };
+
+  const syncClosed = async (agent: Agent): Promise<void> => {
+    const ov = await serving.person("overview", {});
+    for (const owner of ["storefront", "storefront/checkout"] as const) {
+      const ownShare = ov.division.budgets.find((b) => b.id === owner)!.pools.find((p) => p.pool === POOL_OF[agent])!.own.share;
+      if (ownShare > 0) closedAt[owner][agent] = null;
+      else closedAt[owner][agent] ??= Date.now();
+    }
+  };
+
+  const setShare = async (owner: "storefront" | "storefront/checkout", agent: Agent, open: boolean): Promise<void> => {
+    if (open) closedAt[owner][agent] = null;
+    const ov = await serving.person("overview", {});
+    if (owner === "storefront") {
+      const ck = ov.division.budgets.find((b) => b.id === "storefront/checkout")!.pools.find((p) => p.pool === POOL_OF[agent])!.share;
+      await serving.change("shares.save", { changes: [{ target: { kind: "budget", budget: "storefront" }, pool: POOL_OF[agent], share: open ? ck + 15 : ck }] });
+    } else {
+      const sfOwn = ov.division.budgets.find((b) => b.id === "storefront")!.pools.find((p) => p.pool === POOL_OF[agent])!.own.share;
+      const desired = open ? 15 : 0;
+      const sfTarget = desired + (sfOwn > 0 ? 15 : 0);
+      const parentChange = { target: { kind: "budget" as const, budget: "storefront" }, pool: POOL_OF[agent], share: sfTarget };
+      const childChange = { target: { kind: "budget" as const, budget: "storefront/checkout" }, pool: POOL_OF[agent], share: desired };
+      await serving.change("shares.save", { changes: open ? [parentChange, childChange] : [childChange, parentChange] });
+    }
+    await syncClosed(agent);
+  };
+
+  const calm = (): void => {
+    [holds.delay, holds.answersAfter, box.loses, serving.xolotl.isSilent] = [0, 0, null, false];
+    box.listTakes = () => 0;
+  };
+
+  const invalidatePresses = (): void => {
+    for (const q of acceptedQuestions) q.invalidated = true;
+    for (const m of acceptedMoves) m.invalidated = true;
+    for (const g of acceptedGrants) g.invalidated = true;
+  };
+
+  const restoreWorkspace = async (): Promise<void> => {
+    if (removedChangeId === null) return;
+    const undone = await serving.asked("change.undo", { "change-id": randomUUID(), undo: removedChangeId });
+    if (undone.result === undefined) {
+      calm();
+      await broam.rejoin();
+      await serving.change("budget.edit", { budget: "storefront", name: "Storefront", covers: [{ kind: "workspace", workspace: box.id }] });
+      for (const s of starts.values()) s.withdrawn = true;
+      isMeasuredOnly = false;
+      rejoinedOnce = true;
+    }
+    invalidatePresses();
+    removedChangeId = null;
+    await until(() => box.isFollowed);
+  };
+
+  // Start with Claude closed on Storefront and hold p-claude immediately so questions, moves, grants, and starts meet right away.
+  await setShare("storefront", "claude-code", false);
+  const initialHeld = desk.send("p-claude");
+  assert.equal((await desk.over("p-claude", initialHeld)).failure?.class, "usage_limit");
+  await broam.isHeld("p-claude");
+
+  // Seed one deterministic cross-feature opening per seed mod 4 so every 4-seed run exercises owed carry-on,
+  // person move, grant-while-answering, and a start-begun thread with need.ask before the 36 random steps.
+  const opening = seed % 4;
+  if (opening === 1) {
+    // Held thread -> need.ask -> owed -> open -> broam:asked:<n> carry-on.
+    const view = await serving.person("thread", { thread: { workspace: box.id, thread: "p-claude" } });
+    const heldRun = view["held-run"]!;
+    const changeId = randomUUID();
+    const expectedMsg = `broam:need:${changeId}:${heldRun}:message`;
+    const atDisp = desk.dispatched.length;
+    const atRuns = desk.runs("p-claude").length;
+    const asked = await serving.asked("need.ask", { "change-id": changeId, thread: { workspace: box.id, thread: "p-claude" }, "provider-instance": "claudeAgent", model: "claude-opus-5-6", "held-run": heldRun });
+    assert.notEqual(asked.result, undefined);
+    hit.questions++;
+    acceptedQuestions.push({ threadId: "p-claude", changeId, heldRun, messageId: expectedMsg, atDisp, atRuns, invalidated: false });
+    await until(() => desk.runs("p-claude").some((r) => r.message === expectedMsg && r.endedAt !== null));
+    await setShare("storefront", "claude-code", true);
+    await until(() => desk.runs("p-claude").some((r) => r.message.startsWith("broam:asked:") && r.endedAt !== null));
+    await setShare("storefront", "claude-code", false);
+  } else if (opening === 2) {
+    // Held thread -> person thread.move to Codex.
+    const view = await serving.person("thread", { thread: { workspace: box.id, thread: "p-claude" } });
+    const heldRun = view["held-run"]!;
+    const offer = view.blocked?.["another-provider"];
+    if (offer !== null && offer !== undefined) {
+      const changeId = randomUUID();
+      const atDisp = desk.dispatched.length;
+      const atRuns = desk.runs("p-claude").length;
+      const moved = await serving.asked("thread.move", { "change-id": changeId, thread: { workspace: box.id, thread: "p-claude" }, "provider-instance": offer["provider-instance"], model: offer.model, "held-run": heldRun });
+      assert.notEqual(moved.result, undefined);
+      hit.moves++;
+      acceptedMoves.push({ threadId: "p-claude", changeId, heldRun, toInstance: offer["provider-instance"], toModel: offer.model, atDisp, atRuns, invalidated: false });
+      await until(() => desk.dispatched.slice(atDisp).some((d) => d.threadId === "p-claude" && d.commandId.startsWith(`broam:move:${changeId}:`)));
+    }
+  } else if (opening === 3) {
+    // Multi-provider start -> run -> hold -> need.ask on the start-begun thread -> owed auto-move/carry-on via broam:asked:<n> with no start reservation!
+    await setShare("storefront", "claude-code", true);
+    await setShare("storefront", "codex", false);
+    const reqId = `comb-open-${++seq}`;
+    const models = [MODEL_OF["claude-code"], MODEL_OF.codex];
+    const ans = await askStart(serving, { "request-id": reqId, owner: "storefront", "work-type": "building", models });
+    assert.equal(ans.status, "admitted");
+    assert.equal(ans.dispatch, "caller");
+    hit.starts++;
+    const tid = ans["thread-id"];
+    desk.open(tid, "claude-code", { conversation: `comb-start-${startConvIdx++}` });
+    openedThreads.add(tid);
+    starts.set(reqId, { requestId: reqId, id: ans.start, owner: "storefront", delegated: false, reusedThread: null, models, admitted: ans, withdrawn: false, launched: true, threadId: tid });
+    const firstRun = desk.send(tid, { messageId: ans["message-id"], model: { instance: ans.model["provider-instance"], model: ans.model.model } });
+    assert.equal((await desk.over(tid, firstRun)).status, "completed");
+    await until(async () => {
+      await serving.broam.look();
+      const v = await serving.asked("thread", { thread: { workspace: box.id, thread: tid } });
+      return v.result !== undefined && v.result.used.some((u) => u.thread > 0);
+    });
+    await setShare("storefront", "claude-code", false);
+    const heldFollow = desk.resume(tid);
+    assert.equal((await desk.over(tid, heldFollow)).failure?.class, "usage_limit");
+    await broam.isHeld(tid);
+    const v = await serving.person("thread", { thread: { workspace: box.id, thread: tid } });
+    const heldRun = v["held-run"]!;
+    const changeId = randomUUID();
+    const expectedMsg = `broam:need:${changeId}:${heldRun}:message`;
+    const atDisp = desk.dispatched.length;
+    const atRuns = desk.runs(tid).length;
+    const asked = await serving.asked("need.ask", { "change-id": changeId, thread: { workspace: box.id, thread: tid }, "provider-instance": "claudeAgent", model: "claude-opus-5-6", "held-run": heldRun });
+    assert.notEqual(asked.result, undefined);
+    hit.questions++;
+    acceptedQuestions.push({ threadId: tid, changeId, heldRun, messageId: expectedMsg, atDisp, atRuns, invalidated: false });
+    await until(() => desk.runs(tid).some((r) => r.message === expectedMsg && r.endedAt !== null));
+    await setShare("storefront", "codex", true);
+    await until(() => desk.runs(tid).some((r) => r.message.startsWith("broam:asked:") && r.endedAt !== null));
+  } else {
+    // Held thread -> need.ask + override.grant while held/answering -> carry-on with OVERRIDE_AFTER_ASK_CARRY_ON.
+    const view = await serving.person("thread", { thread: { workspace: box.id, thread: "p-claude" } });
+    const heldRun = view["held-run"]!;
+    const changeId = randomUUID();
+    const expectedMsg = `broam:need:${changeId}:${heldRun}:message`;
+    const atDisp = desk.dispatched.length;
+    const atRuns = desk.runs("p-claude").length;
+    const asked = await serving.asked("need.ask", { "change-id": changeId, thread: { workspace: box.id, thread: "p-claude" }, "provider-instance": "claudeAgent", model: "claude-opus-5-6", "held-run": heldRun });
+    assert.notEqual(asked.result, undefined);
+    hit.questions++;
+    acceptedQuestions.push({ threadId: "p-claude", changeId, heldRun, messageId: expectedMsg, atDisp, atRuns, invalidated: false });
+    await until(() => desk.runs("p-claude").some((r) => r.message === expectedMsg));
+    const granted = await serving.asked("override.grant", { "change-id": randomUUID(), thread: { workspace: box.id, thread: "p-claude" }, "provider-instance": "claudeAgent", model: "claude-opus-5-6", amount: 5, "held-run": heldRun });
+    assert.notEqual(granted.result, undefined);
+    hit.grants++;
+    activeOverrides.add(granted.result!.override.id);
+    acceptedGrants.push({ threadId: "p-claude", overrideId: granted.result!.override.id, forHeld: true, atDisp, atRuns, invalidated: false, withdrawn: false });
+    await until(() => desk.runs("p-claude").some((r) => r.message.startsWith("broam:asked:") && r.endedAt !== null));
+  }
+
+  const pickHeldOrAny = async (): Promise<string> => {
+    const held = (await broam.heldNames()).filter((id) => openedThreads.has(id));
+    return held.length > 0 && random() < 0.9 ? one(...held) : one(...openedThreads);
+  };
+
+  const story: string[] = [];
+  for (let i = 0; i < 36; i++) {
+    const step = one(
+      "toggle-pool", "toggle-pool", "post-start", "post-delegated", "post-concurrent-pair", "repeat-start",
+      "launch-admitted", "launch-admitted", "delete-start", "delete-running",
+      "need-ask", "need-ask", "need-ask", "person-grant", "person-move", "person-move", "withdraw-override",
+      "person-send", "person-send", "queue-and-cancel", "chaos", "restart", "toggle-hold", "remove-undo",
+    );
+    story.push(`${i}: ${step}`);
+
+    if (removedChangeId !== null && step !== "remove-undo") await restoreWorkspace();
+
+    if (step === "toggle-pool") {
+      const owner = one("storefront", "storefront/checkout") as "storefront" | "storefront/checkout";
+      const agent = one(...AGENTS);
+      await setShare(owner, agent, closedAt[owner][agent] !== null);
+    } else if (step === "post-concurrent-pair") {
+      const owner = one("storefront", "storefront/checkout") as "storefront" | "storefront/checkout";
+      const models = one([MODEL_OF["claude-code"]], [MODEL_OF.codex], [MODEL_OF["claude-code"], MODEL_OF.codex]);
+      const req1: StartRequest = { "request-id": `comb-pair-${++seq}`, owner, "work-type": "building", models };
+      const req2: StartRequest = { "request-id": `comb-pair-${++seq}`, owner, "work-type": "building", models };
+      const [a1, a2] = await Promise.all([askStart(serving, req1), askStart(serving, req2)]);
+      for (const [req, ans] of [[req1, a1], [req2, a2]] as const) {
+        if (ans.status === "admitted" && !isMeasuredOnly && activeOverrides.size === 0 && Date.now() - overrideClearedAt > 250) {
+          const chosenAgent = AGENT_BY_INSTANCE[ans.model["provider-instance"]]!;
+          const closed = closedAt[owner][chosenAgent];
+          if (closed !== null && Date.now() - closed > 250) {
+            wrong.push(`concurrent start ${ans.start} admitted on closed ${owner}/${chosenAgent} without override`);
+          }
+        }
+        starts.set(req["request-id"], {
+          requestId: req["request-id"],
+          id: ans.start,
+          owner,
+          delegated: false,
+          reusedThread: null,
+          models,
+          admitted: ans.status === "admitted" ? (ans as AdmittedStart) : null,
+          withdrawn: false,
+          launched: false,
+          threadId: ans.status === "admitted" && ans.dispatch === "caller" ? ans["thread-id"] : null,
+        });
+      }
+    } else if (step === "post-start" || step === "post-delegated") {
+      const delegated = step === "post-delegated";
+      const owner = delegated ? "storefront" : one("storefront", "storefront/checkout");
+      const models = one([MODEL_OF["claude-code"]], [MODEL_OF.codex], [MODEL_OF["claude-code"], MODEL_OF.codex], [MODEL_OF.codex, MODEL_OF.antigravity]);
+      const reusable = !delegated ? [...starts.values()].filter((s) => !s.delegated && !s.withdrawn && s.launched && s.threadId !== null && s.owner === owner) : [];
+      const reuse = reusable.length > 0 && random() < 0.35 ? one(...reusable).threadId : null;
+      const reqId = `comb-${++seq}`;
+      const body: StartRequest = {
+        "request-id": reqId,
+        owner,
+        "work-type": one("building", "review"),
+        ...(delegated ? { delegated: true, "for-thread": "orch-1" } : {}),
+        ...(reuse !== null ? { thread: reuse } : {}),
+        ...(random() < 0.4 ? { workflow: `wf-${one("a", "b")}` } : {}),
+        models,
+      };
+      const ans = await askStart(serving, body);
+      if (ans.status === "admitted" && !isMeasuredOnly && activeOverrides.size === 0 && Date.now() - overrideClearedAt > 250) {
+        const chosenAgent = AGENT_BY_INSTANCE[ans.model["provider-instance"]]!;
+        const closed = closedAt[owner][chosenAgent];
+        if (closed !== null && Date.now() - closed > 250) {
+          wrong.push(`start ${ans.start} admitted on closed ${owner}/${chosenAgent} without override`);
+        }
+      }
+      if (delegated) hit.delegated++;
+      else hit.starts++;
+      starts.set(reqId, {
+        requestId: reqId,
+        id: ans.start,
+        owner,
+        delegated,
+        reusedThread: reuse,
+        models,
+        admitted: ans.status === "admitted" ? (ans as AdmittedStart | AdmittedDelegation) : null,
+        withdrawn: false,
+        launched: false,
+        threadId: ans.status === "admitted" && ans.dispatch === "caller" ? ans["thread-id"] : null,
+      });
+    } else if (step === "repeat-start") {
+      const list = [...starts.values()].filter((s) => !s.withdrawn);
+      if (list.length === 0) continue;
+      const chosen = one(...list);
+      const ans = await askStart(serving, {
+        "request-id": chosen.requestId,
+        owner: chosen.owner,
+        "work-type": "building",
+        ...(chosen.delegated ? { delegated: true, "for-thread": "orch-1" } : {}),
+        ...(chosen.reusedThread !== null ? { thread: chosen.reusedThread } : {}),
+        models: chosen.models,
+      });
+      assert.equal(ans.start, chosen.id, "repeated start keeps exact start ID");
+      if (chosen.admitted !== null) {
+        if (chosen.admitted.dispatch === "delegation") {
+          assert.equal(ans.status, "admitted");
+          assert.equal(ans.dispatch, "delegation");
+          assert.deepEqual(ans.model, chosen.admitted.model);
+          if (ans["thread-id"] !== undefined) {
+            assert.equal(ans["thread-id"], chosen.threadId);
+            chosen.admitted = ans;
+          }
+        } else {
+          assert.deepEqual(ans, chosen.admitted);
+        }
+      } else if (ans.status === "admitted") {
+        chosen.admitted = ans as AdmittedStart | AdmittedDelegation;
+        if (ans.dispatch === "caller") chosen.threadId = ans["thread-id"];
+      }
+    } else if (step === "launch-admitted") {
+      for (const s of starts.values()) {
+        if (s.withdrawn || s.admitted !== null) continue;
+        const cur = await readStart(serving, s.id);
+        if (cur.status === "admitted") {
+          s.admitted = cur as AdmittedStart | AdmittedDelegation;
+          if (cur.dispatch === "caller") s.threadId = cur["thread-id"];
+        }
+      }
+      const ready = [...starts.values()].filter((s) => !s.withdrawn && s.admitted !== null && !s.launched);
+      if (ready.length === 0) continue;
+      const chosen = one(...ready);
+      const adm = chosen.admitted!;
+      const agent = AGENT_BY_INSTANCE[adm.model["provider-instance"]]!;
+      const convOpt = startConvIdx < 3 ? { conversation: `comb-start-${startConvIdx++}` } : {};
+      if (adm.dispatch === "delegation") {
+        const childId = delegatedThreadId(chosen.requestId);
+        if (!openedThreads.has(childId)) {
+          desk.open(childId, agent, { parent: "orch-1", ...convOpt });
+          openedThreads.add(childId);
+        }
+        chosen.threadId = childId;
+        chosen.launched = true;
+        desk.send(childId, { createdBy: "agent", requests: [one(5, 20)] });
+      } else {
+        const tid = adm["thread-id"];
+        if (!openedThreads.has(tid)) {
+          desk.open(tid, agent, convOpt);
+          openedThreads.add(tid);
+        }
+        chosen.threadId = tid;
+        chosen.launched = true;
+        desk.send(tid, { messageId: adm["message-id"], model: { instance: adm.model["provider-instance"], model: adm.model.model }, requests: [one(5, 20)] });
+      }
+    } else if (step === "delete-start") {
+      const candidates = [...starts.values()].filter((s) => !s.withdrawn && !s.launched);
+      if (candidates.length === 0) continue;
+      const chosen = one(...candidates);
+      await deleteStart(serving, chosen.id);
+      chosen.withdrawn = true;
+    } else if (step === "delete-running") {
+      const candidates = [...starts.values()].filter((s) => !s.withdrawn && s.launched && s.admitted !== null);
+      if (candidates.length === 0) continue;
+      const chosen = one(...candidates);
+      const res = await fetch(`${serving.broam.url}/v1/starts/${encodeURIComponent(chosen.id)}`, {
+        method: "DELETE",
+        headers: { authorization: `Bearer ${serving.token}` },
+      });
+      if (res.status === 409) {
+        const err = (await res.json()) as ErrorAnswer;
+        if (err.error.code !== "start-begun" || (chosen.threadId !== null && !err.error.message.includes(chosen.threadId))) {
+          wrong.push(`combined withdraw of begun start ${chosen.id} returned unexpected 409: ${JSON.stringify(err)}`);
+        }
+      } else if (res.status === 204) {
+        chosen.withdrawn = true;
+      } else {
+        wrong.push(`combined withdraw of start ${chosen.id} returned unexpected status ${res.status}`);
+      }
+    } else if (step === "need-ask") {
+      const id = await pickHeldOrAny();
+      const view = await serving.asked("thread", { thread: { workspace: box.id, thread: id } });
+      const heldRun = view.result?.["held-run"] ?? null;
+      if (heldRun === null) continue;
+      const model = desk.model(id);
+      const changeId = randomUUID();
+      const atDisp = desk.dispatched.length;
+      const atRuns = desk.runs(id).length;
+      const res = await serving.asked("need.ask", {
+        "change-id": changeId,
+        thread: { workspace: box.id, thread: id },
+        "provider-instance": model.instance,
+        model: model.model,
+        "held-run": heldRun,
+      });
+      if (res.result !== undefined) {
+        hit.questions++;
+        acceptedQuestions.push({
+          threadId: id,
+          changeId,
+          heldRun,
+          messageId: `broam:need:${changeId}:${heldRun}:message`,
+          atDisp,
+          atRuns,
+          invalidated: false,
+        });
+      }
+    } else if (step === "person-grant") {
+      const id = random() < 0.25 ? "orch-1" : await pickHeldOrAny();
+      const view = await serving.asked("thread", { thread: { workspace: box.id, thread: id } });
+      const heldRun = view.result?.["held-run"] ?? null;
+      const model = desk.model(id);
+      const atDisp = desk.dispatched.length;
+      const atRuns = desk.runs(id).length;
+      const res = await serving.asked("override.grant", {
+        "change-id": randomUUID(),
+        thread: { workspace: box.id, thread: id },
+        "provider-instance": model.instance,
+        model: model.model,
+        amount: one(3, 5),
+        ...(heldRun === null ? {} : { "held-run": heldRun }),
+      });
+      if (res.result !== undefined) {
+        hit.grants++;
+        activeOverrides.add(res.result.override.id);
+        acceptedGrants.push({ threadId: id, overrideId: res.result.override.id, forHeld: heldRun !== null, atDisp, atRuns, invalidated: false, withdrawn: false });
+      }
+    } else if (step === "withdraw-override") {
+      if (activeOverrides.size === 0) continue;
+      const ovId = one(...activeOverrides);
+      const res = await serving.asked("override.withdraw", { "change-id": randomUUID(), override: ovId });
+      if (res.result !== undefined) {
+        activeOverrides.delete(ovId);
+        overrideClearedAt = Date.now();
+        for (const g of acceptedGrants) if (g.overrideId === ovId) g.withdrawn = true;
+      }
+    } else if (step === "person-move") {
+      const id = await pickHeldOrAny();
+      const view = await serving.asked("thread", { thread: { workspace: box.id, thread: id } });
+      const heldRun = view.result?.["held-run"] ?? null;
+      if (heldRun === null) continue;
+      const offer = view.result?.blocked?.["another-provider"] ?? null;
+      const fallback = MODEL_OF[one(...AGENTS)];
+      const toInstance = offer?.["provider-instance"] ?? fallback["provider-instance"];
+      const toModel = offer?.model ?? fallback.model;
+      const changeId = randomUUID();
+      const atDisp = desk.dispatched.length;
+      const atRuns = desk.runs(id).length;
+      const res = await serving.asked("thread.move", {
+        "change-id": changeId,
+        thread: { workspace: box.id, thread: id },
+        "provider-instance": toInstance,
+        model: toModel,
+        "held-run": heldRun,
+      });
+      if (res.result !== undefined) {
+        hit.moves++;
+        acceptedMoves.push({
+          threadId: id,
+          changeId,
+          heldRun,
+          toInstance,
+          toModel,
+          atDisp,
+          atRuns,
+          invalidated: false,
+        });
+      }
+    } else if (step === "person-send") {
+      const id = one(...openedThreads);
+      desk.send(id, { requests: [one(5, 20)] });
+    } else if (step === "queue-and-cancel") {
+      // Queue a follow-up behind a running or held/owed thread and cancel it before it begins:
+      // must leave active runs untouched, create no run_span, and restore carry-on if it sat behind an owed question!
+      const id = one(...openedThreads);
+      desk.send(id, { requests: [one(5, 20)] });
+      await sleep(15);
+      desk.empty(id);
+    } else if (step === "toggle-hold") {
+      const nextHeld: boolean = isMeasuredOnly;
+      await serving.change("workspace.hold", { workspace: box.id, held: nextHeld });
+      isMeasuredOnly = !nextHeld;
+      if (isMeasuredOnly) invalidatePresses();
+    } else if (step === "remove-undo") {
+      if (removedChangeId === null) {
+        const remId = randomUUID();
+        const ans = await serving.asked("workspace.remove", { "change-id": remId, revision: (await serving.person("overview", {})).division.revision, workspace: box.id });
+        if (ans.result !== undefined) {
+          removedChangeId = remId;
+          for (const s of starts.values()) if (s.admitted === null) s.withdrawn = true;
+          invalidatePresses();
+        }
+      } else {
+        await restoreWorkspace();
+      }
+    } else if (step === "chaos") {
+      box.loses = one(null, "answer", "message");
+      box.listTakes = () => one(0, 80, 220);
+      holds.delay = one(0, 40, 120);
+      if (random() < 0.25) box.disconnect();
+    } else if (step === "restart") {
+      await serving.halt();
+      await serving.restart();
+      await until(() => box.isFollowed);
+    }
+    await sleep(one(0, 15, 40));
+  }
+
+  // Calm everything, flush delayed shell updates, restore workspace, open every provider on both budgets, and verify every PR #51 and PR #52 invariant!
+  calm();
+  await sleep(400);
+  await restoreWorkspace();
+  if (isMeasuredOnly) {
+    await serving.change("workspace.hold", { workspace: box.id, held: true });
+    isMeasuredOnly = false;
+  }
+  for (const agent of AGENTS) {
+    await setShare("storefront/checkout", agent, true);
+    await setShare("storefront", agent, true);
+  }
+  await until(() => box.isFollowed);
+
+  // 1. Every non-withdrawn start must be admitted (nothing stuck waiting).
+  for (const s of starts.values()) {
+    if (s.withdrawn) continue;
+    await until(async () => (await readStart(serving, s.id)).status === "admitted", 10_000).catch((err: unknown) => {
+      wrong.push(`start ${s.id} stuck waiting after opening budgets: ${(err as Error).message}`);
+    });
+  }
+
+  // 2. Every thread (person, orchestrator, started, delegated) must settle idle with zero held threads and zero Xolotl holds.
+  await until(async () => {
+    const allIds = [...openedThreads];
+    const idle = allIds.every((id) => desk.runs(id).every(({ status }) => status !== "running" && status !== "queued"));
+    const clear = allIds.every((id) => latestExecuted(desk.runs(id))?.failure === undefined);
+    const held = (await broam.heldNames()).length === 0;
+    return idle && clear && held && holds.held.length === 0;
+  }, 20_000).catch((err: unknown) => {
+    const summary = [...openedThreads].map((id) => `${id}: ${desk.story(id).join(",")} (${desk.model(id).instance})`).join("\n");
+    assert.fail(`Combined play did not settle: ${(err as Error).message}\n${summary}\nStory:\n${story.join("\n")}`);
+  });
+  await desk.settle();
+  await serving.broam.look();
+
+  // 3. PR #51 Invariant A: every executed `broam:need:` question that was not superseded by a newer user message or workspace removal went on via `broam:asked:<n>` (never resuming the ask run!).
+  if (!rejoinedOnce) {
+    for (const id of openedThreads) {
+      const runs = desk.runs(id);
+      const dispatches = desk.dispatched.filter((d) => d.threadId === id);
+      for (const d of dispatches) {
+        if (d.commandId.startsWith("broam:asked:")) {
+          if (d.manualContinuationOfRunId !== undefined) {
+            wrong.push(`${id}: carry-on ${d.commandId} illegally set manualContinuationOfRunId=${d.manualContinuationOfRunId}`);
+          }
+          if (d.text !== AFTER_ASK_CARRY_ON && d.text !== OVERRIDE_AFTER_ASK_CARRY_ON) {
+            wrong.push(`${id}: carry-on ${d.commandId} used unexpected text "${d.text}"`);
+          }
+        }
+      }
+      for (const askRun of runs) {
+        if (!askRun.message.startsWith("broam:need:") || askRun.startedAt === null) continue;
+        // Skip questions that ran before an invalidating workspace removal/measured-only toggle.
+        const matchingPress = acceptedQuestions.find((q) => q.threadId === id && q.messageId === askRun.message);
+        if (matchingPress?.invalidated) continue;
+        const askIdx = runs.indexOf(askRun);
+        const later = runs.slice(askIdx + 1);
+        const supersededByUser = later.some(
+          (r) => !r.message.startsWith("broam:") && r.createdBy === "user" && r.askedAt > askRun.startedAt! && (r.startedAt !== null || r.failure !== undefined),
+        );
+        const carriedOn = later.some((r) => r.message.startsWith("broam:asked:") && r.startedAt !== null);
+        if (carriedOn) hit.carriedOn++;
+        if (!supersededByUser && !carriedOn) {
+          wrong.push(`${id}: owed question run ${askRun.id} (${askRun.message}) never carried on and was not superseded by a newer user message`);
+        }
+      }
+    }
+  }
+
+  // 4. PR #51 Invariant B: every accepted press (question, move, grant) was served or superseded by a later run/removal/measured-only/freeing.
+  for (const q of acceptedQuestions) {
+    if (q.invalidated) continue;
+    const dispatched = desk.dispatched.slice(q.atDisp).some((d) => d.threadId === q.threadId && d.messageId === q.messageId);
+    const laterRun = desk.runs(q.threadId).slice(q.atRuns).some((r) => r.endedAt !== null && r.status !== "cancelled");
+    if (!dispatched && !laterRun) {
+      wrong.push(`${q.threadId}: accepted need.ask ${q.changeId} neither dispatched nor superseded by a later run`);
+    }
+  }
+  for (const m of acceptedMoves) {
+    if (m.invalidated) continue;
+    const dispatched = desk.dispatched.slice(m.atDisp).some((d) => d.threadId === m.threadId && (d.commandId.startsWith(`broam:move:${m.changeId}:`) || (d.commandId.startsWith("broam:asked:") && d.modelSelection?.instanceId === m.toInstance)));
+    const laterRun = desk.runs(m.threadId).slice(m.atRuns).some((r) => r.endedAt !== null && r.status !== "cancelled");
+    if (!dispatched && !laterRun) {
+      wrong.push(`${m.threadId}: accepted thread.move ${m.changeId} neither dispatched nor superseded by a later run`);
+    }
+  }
+  for (const g of acceptedGrants) {
+    if (!g.forHeld || g.invalidated || g.withdrawn) continue;
+    const dispatched = desk.dispatched.slice(g.atDisp).some((d) => d.threadId === g.threadId);
+    const laterRun = desk.runs(g.threadId).slice(g.atRuns).some((r) => r.status !== "queued");
+    if (!dispatched && !laterRun) {
+      wrong.push(`${g.threadId}: accepted override.grant ${g.overrideId} neither dispatched nor followed by a run`);
+    }
+  }
+
+  // 5. PR #52 Invariant: nothing begun twice (start messages, held-run continuations, or broam:asked:<n> carry-ons).
+  for (const s of starts.values()) {
+    if (s.admitted === null || s.admitted.dispatch !== "caller" || !openedThreads.has(s.admitted["thread-id"])) continue;
+    const matchingRuns = desk.runs(s.admitted["thread-id"]).filter((r) => r.message === s.admitted!["message-id"]);
+    if (matchingRuns.length > 1) wrong.push(`start ${s.id} message ${s.admitted["message-id"]} created ${matchingRuns.length} runs`);
+  }
+  for (const id of openedThreads) {
+    const distinct = [...new Map(desk.dispatched.filter(({ threadId, commandId }) => threadId === id && commandId.startsWith("broam:")).map((d) => [d.commandId, d])).values()];
+    const byTargetRun = new Map<string, string[]>();
+    for (const { commandId } of distinct) {
+      const run = /^broam:(?:resume|message|auto-move|queue):(.+?)(?::msg)?$/u.exec(commandId)?.[1] ?? /^broam:(?:move|override):[^:]+:(.+?)(?::msg)?$/u.exec(commandId)?.[1];
+      if (run === undefined) continue;
+      byTargetRun.getOrInsertComputed(run, () => []).push(commandId);
+    }
+    for (const [run, commands] of byTargetRun) {
+      const accepted = commands.filter((cmd) => desk.commands.get(cmd) === null);
+      if (accepted.length > 1) wrong.push(`${id} went on twice after ${run}: ${accepted.join(", ")}`);
+    }
+    const askedAccepted = new Map<string, number>();
+    for (const { commandId } of distinct) {
+      if (commandId.startsWith("broam:asked:") && desk.commands.get(commandId) === null) {
+        askedAccepted.set(commandId, (askedAccepted.get(commandId) ?? 0) + 1);
+      }
+    }
+    for (const [cmd, count] of askedAccepted) {
+      if (count > 1) wrong.push(`${id}: carry-on ${cmd} accepted ${count} times`);
+    }
+  }
+
+  // 6. Clean TurnStore invariants after halting: no lingering waits, no lingering asked/owed questions, no never-begun run_spans, and no start bound to a broam: need/asked message!
+  await serving.halt();
+  const ts = serving.turns();
+  try {
+    assert.deepEqual(ts.waits(), [], `lingering waits after combined play:\n${story.join("\n")}`);
+    const openQuestions = ts.questions().filter((q) => q.state !== "gone");
+    assert.deepEqual(openQuestions, [], `lingering non-gone questions after combined play:\n${story.join("\n")}`);
+    for (const s of starts.values()) {
+      const row = ts.start(s.id);
+      if (row !== null && row.messageId !== null && row.messageId.startsWith("broam:")) {
+        wrong.push(`start ${s.id} was illegally bound to Broam follow-up message ${row.messageId}`);
+      }
+      if (row !== null && row.runId !== null && row.threadId !== null && openedThreads.has(row.threadId)) {
+        const matchedRun = desk.runs(row.threadId).find((r) => r.id === row.runId);
+        if (matchedRun !== undefined && matchedRun.message.startsWith("broam:")) {
+          wrong.push(`start ${s.id} was illegally bound to Broam follow-up run ${matchedRun.id} (${matchedRun.message})`);
+        }
+      }
+    }
+    for (const id of openedThreads) {
+      const spans = new Set(ts.runSpansOfThread(box.id, id).map(({ run }) => run));
+      for (const r of desk.runs(id)) {
+        if (r.startedAt === null && spans.has(r.id)) {
+          wrong.push(`never-begun run ${r.id} (status=${r.status}) on ${id} created a run_span`);
+        }
+      }
+    }
+  } finally {
+    ts.close();
+  }
+  assert.deepEqual(wrong, [], `combined oracle violations:\n${wrong.join("\n")}\nStory:\n${story.join("\n")}`);
 }
