@@ -34,12 +34,14 @@ tasks:
       - node scripts/generate-docs.mjs --check
       - node scripts/check-docs.mjs
       - pnpm exec tsc
-      - node --test --test-concurrency=2 scripts/ src/ tests/
+      # The limit is for each test, so that one that hangs has a name. No with it: that reports
+      # success for a file that throws after its tests.
+      - node --test --test-timeout=120000 --test-concurrency=2 scripts/ src/ tests/
 
   test:plugin:
     internal: true
     cmds:
-      - node --test --test-concurrency=1 "packages/kiroshi-plugin-broam/test/*.test.mjs"
+      - node --test --test-timeout=60000 --test-concurrency=1 "packages/kiroshi-plugin-broam/test/*.test.mjs"
 
   test:parallel:
     internal: true
@@ -101,6 +103,19 @@ tasks:
     deps:
       - lint
       - build-and-licenses
+
+  check:core:
+    desc: Run everything but the plugin's tests, as one of CI's two jobs
+    cmds:
+      - task: install
+      - task: check:fast
+      - task: test:core
+
+  check:plugin:
+    desc: Run the plugin's tests, as the other one
+    cmds:
+      - task: install
+      - task: test:plugin
 
   check:
     desc: Run everything CI runs, before pushing

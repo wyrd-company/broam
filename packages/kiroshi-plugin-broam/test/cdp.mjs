@@ -44,7 +44,8 @@ export function findChromeBinary() {
   throw new Error("No Chrome/Chromium binary found. Set CHROME_BIN or install Chromium.");
 }
 
-export async function launchBrowser() {
+/** Starts a Chromium of its own, which ends with the test's process at the latest. On a busy machine the first start can take longer than 15 seconds. */
+export async function launchBrowser({ startMs = 45_000 } = {}) {
   const binary = findChromeBinary();
   const isHeadlessShell = binary.includes("headless-shell") || binary.includes("headless_shell");
   const args = [
@@ -62,10 +63,13 @@ export async function launchBrowser() {
   const proc = spawn("nice", ["-n", "10", binary, ...args], {
     stdio: ["ignore", "pipe", "pipe"],
   });
+  const stop = () => proc.kill("SIGKILL");
+  process.once("exit", stop);
+  proc.once("exit", () => process.off("exit", stop));
 
   const wsUrl = await new Promise((resolve, reject) => {
     let stderr = "";
-    const timer = setTimeout(() => reject(new Error(`Timed out waiting for Chrome DevTools URL.\n${stderr}`)), 15_000);
+    const timer = setTimeout(() => reject(new Error(`Chromium did not start within ${startMs / 1000} seconds.\n${stderr}`)), startMs);
     const onData = (chunk) => {
       stderr += chunk.toString();
       const match = /DevTools listening on (ws:\/\/\S+)/u.exec(stderr);
@@ -79,6 +83,13 @@ export async function launchBrowser() {
       clearTimeout(timer);
       reject(new Error(`Chrome exited early (${code}).\n${stderr}`));
     });
+  }).catch((error) => {
+    // A process that nobody ends keeps the test's own process open, and the whole run waits for that. So does one
+    // that it started and that still has its output.
+    stop();
+    proc.stdout.destroy();
+    proc.stderr.destroy();
+    throw error;
   });
 
   const browser = await connectCdp(wsUrl);
@@ -99,8 +110,10 @@ export async function launchBrowser() {
           await send("Emulation.setDeviceMetricsOverride", { width: w, height: h, deviceScaleFactor: 1, mobile: w <= 480 });
         },
         async goto(url) {
-          const loaded = new Promise((resolve) => {
+          const loaded = new Promise((resolve, reject) => {
+            const timer = setTimeout(() => reject(new Error(`${url} did not load within 30 seconds.`)), 30_000);
             const off = browser.onEvent(sessionId, "Page.loadEventFired", () => {
+              clearTimeout(timer);
               off();
               resolve();
             });

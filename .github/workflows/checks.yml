@@ -11,7 +11,16 @@ permissions:
 
 jobs:
   check:
-    name: Repository checks
+    # Two jobs, so that each has room in its time.
+    name: ${{ matrix.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Repository checks
+            task: check:core
+          - name: Plugin tests
+            task: check:plugin
     runs-on: ubuntu-26.04
     timeout-minutes: 10
     steps:
@@ -31,7 +40,7 @@ jobs:
           enable-cache: false
       - name: Install pinned pnpm
         run: npm install --global --allow-scripts=pnpm "$(node -p 'require("./package.json").packageManager')"
-      - run: task check
+      - run: task ${{ matrix.task }}
 
   image:
     name: Container image build and smoke test
