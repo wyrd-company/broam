@@ -766,7 +766,7 @@ paths:
         | The epic is finished | 200 with `already`, and who finished it |
         | A person has put it back after an agent's report | 409 `epic-kept-open`, until a person finishes it or gives it a budget again. Do not send it again |
         | Another thread that works for the epic has started this one | 422 `epic-run-by-another`. Whoever started the thread reports the end |
-        | Broam has counted no use of this thread in an interval at whose end it worked for the epic already. Use from before its label or before the epic covered it proves nothing | 409 `epic-not-counted`. Send the same report again in ten minutes |
+        | Broam has counted no use of this thread in an interval at whose end it worked for the epic already. Use from before its label or before the epic covered it proves nothing | 409 `epic-not-counted`. Send the same report again in ten minutes. When Broam has counted nothing of the thread at all by then, a person can finish the epic on the budget page |
         | None of these | 200, and the epic is finished |
 
         Only a finish is kept, so a report that was refused can be sent again with the same ID. Other threads of the epic that still run or wait do not stop a report. The answer counts them.
@@ -853,6 +853,12 @@ paths:
                     error:
                       code: epic-kept-open
                       message: A person put Checkout back after an agent had finished it. It stays open until a person finishes it. Do not report it again.
+                nothing-counted:
+                  summary: Broam has counted nothing of this thread
+                  value:
+                    error:
+                      code: epic-not-counted
+                      message: Broam has counted nothing that this thread used yet. Report it once more in ten minutes. If this is the answer again, tell the person that they can finish Checkout on the Budget page.
                 epic-not-counted:
                   summary: The thread's use is not counted yet, or it has used nothing for the epic
                   value:

@@ -242,7 +242,9 @@ const TOOLS: Tools = {
       return say(`${error.message}, so the epic may not be finished there yet. Nothing waits for it: try again before you end your work.`);
     }
     if (answer.status !== 200) return answer.status === 0 ? refused(answer) : fail("Broam finished nothing.");
-    const { name, finished, already, returned, "counts-in": { name: into }, running, waiting } = answer.body;
+    const { name, finished, already, "put-back-at": putBack, returned, "counts-in": { name: into }, running, waiting } = answer.body;
+    // The answer was lost, and a person was quicker than the same report sent again.
+    if (putBack !== null) return say(`${name} was finished, and a person has put it back on ${when(putBack)}. It is open again until a person finishes it. Do not report it again.`);
     if (already) return say(`${name} was finished already, by ${finished.by === "agent" ? "an agent" : "a person"} on ${when(finished.at)}. Nothing has changed.`);
     const seen = "and people see that on the Budget page.";
     const share = returned === null ? null : [`${returned.share}%`, ...(returned.exceptions.length === 0 ? [] : [`and ${listed(returned.exceptions.map(({ pool, share: there }) => `${there}% on ${pool.name}`))},`])].join(", ");

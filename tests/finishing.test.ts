@@ -118,7 +118,8 @@ suite("the end of an epic", () => {
     // It is not counted yet, and the same report is good later.
     await broam.thread("late");
     await label("late", CHECKOUT);
-    assert.equal(await code("late", "b", CHECKOUT, 409), "epic-not-counted");
+    const { error } = await report("late", "b", CHECKOUT, 409);
+    assert.deepEqual([error.code, error.message], ["epic-not-counted", "Broam has counted nothing that this thread used yet. Report it once more in ten minutes. If this is the answer again, tell the person that they can finish Checkout on the Budget page."]);
     await broam.work(MONDAY + DAY + 2 * HOUR, { late: 0.5 });
     assert.equal((await report("late", "b")).already, false);
 
@@ -136,7 +137,7 @@ suite("the end of an epic", () => {
     await label("steer", CHECKOUT);
     await broam.change("budget.edit", { budget: CHECKOUT, name: "Checkout", covers: [project("docs")] });
     assert.ok((await usedOf(CHECKOUT)) > 8, "both count for all of the week");
-    for (const thread of ["steer", "covered"]) assert.equal((await report(thread, thread, CHECKOUT, 409)).error.code, "epic-not-counted", thread);
+    for (const thread of ["steer", "covered"]) assert.equal((await report(thread, thread, CHECKOUT, 409)).error.message, "Broam has not counted yet what this thread used for Checkout. Report it again in ten minutes.");
     await broam.work(MONDAY + DAY + INTERVAL, { covered: 1 });
     assert.equal((await report("covered", "covered")).already, false);
   });

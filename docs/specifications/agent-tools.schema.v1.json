@@ -635,6 +635,13 @@
           "text": "A person put Checkout back after an agent had finished it. It stays open until a person finishes it. Do not report it again."
         },
         {
+          "when": "A person has put it back while the answer was on its way",
+          "arguments": {
+            "epic": "storefront/checkout-epic"
+          },
+          "text": "Checkout was finished, and a person has put it back on Sun 7 Mar 08:05 UTC. It is open again until a person finishes it. Do not report it again."
+        },
+        {
           "when": "The thread works for a project",
           "arguments": {
             "epic": "storefront/checkout-epic"
@@ -651,7 +658,15 @@
           "text": "Another thread of Checkout started this one, and that thread reports the end of the epic. Tell it that your part is done."
         },
         {
-          "when": "Its use is not counted yet",
+          "when": "Broam has counted nothing of the thread",
+          "arguments": {
+            "epic": "storefront/checkout-epic"
+          },
+          "error": true,
+          "text": "Broam has counted nothing that this thread used yet. Report it once more in ten minutes. If this is the answer again, tell the person that they can finish Checkout on the Budget page."
+        },
+        {
+          "when": "Its use for the epic is not counted yet",
           "arguments": {
             "epic": "storefront/checkout-epic"
           },
