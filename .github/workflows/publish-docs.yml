@@ -1,6 +1,6 @@
 name: Publish docs to wyrd.foo
 
-# release.yml calls this as a release hook, once for each release unit that a release carries: for broam, whose version and release notes the product's page shows, and for broam-docs, so that the documentation can be released by itself. Either publishes everything. It can also be run by hand.
+# A release hook: release.yml calls it for each release of broam-docs, and github-release.yml calls it once the GitHub Release of a version of Broam is public. Either publishes everything. It can also be run by hand.
 on:
   workflow_call:
     inputs:
@@ -39,35 +39,13 @@ on:
 permissions: {}
 
 jobs:
-  github-release:
-    name: Publish the GitHub Release
-    # wyrd.foo takes a version only once its GitHub Release is public. Broam attaches no files to it, so release.yml makes the draft public last, after its hooks. It is made public here instead, once the packages and the image are out. Only release.yml has an input named release, so a run by hand never publishes a draft.
-    if: github.event.inputs.release != '' && inputs.ref == github.event.inputs.release && !startsWith(inputs.ref, 'broam-docs@')
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
-        with:
-          persist-credentials: false
-          sparse-checkout: .github/actions/intentional-release
-      # The template's own script, told of no staged files. The job publish-notes removes those afterwards.
-      - env:
-          GH_TOKEN: ${{ github.token }}
-          RELEASE: ${{ inputs.ref }}
-          PLAN: ${{ github.event.inputs.plan }}
-          STAGED: '{"targets":{}}'
-        run: bash .github/actions/intentional-release/staged/publish-notes.sh "$RELEASE"
-
   publish:
     name: Publish to wyrd.foo
-    needs: github-release
-    # In a release of both units, the call for broam publishes the documentation too, from the same commit.
-    if: >-
-      !failure() && !cancelled() && !(startsWith(inputs.ref, 'broam-docs@') && github.event.inputs.release != '' && inputs.ref != github.event.inputs.release)
+    # In a release of both units, github-release.yml publishes the documentation, from the same commit. Only release.yml has an input named release.
+    if: ${{ !(startsWith(inputs.ref, 'broam-docs@') && github.event.inputs.release != '' && inputs.ref != github.event.inputs.release) }}
     permissions:
       contents: read
-    uses: wyrd-company/wyrd.foo/.github/workflows/publish-docs.yml@v2
+    uses: wyrd-company/wyrd.foo/.github/workflows/publish-docs.yml@5b0c4d53299c778e83426e0946274ba715447f92  # v2
     with:
       ref: ${{ inputs.ref || github.ref_name }}
       feature: ${{ inputs.feature || false }}

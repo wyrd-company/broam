@@ -225,9 +225,9 @@ jobs:
       fromJSON(inputs.plan).hooks['product-page'].release_unit == 'broam'
     permissions:
       contents: write
-    uses: ./.github/workflows/publish-docs.yml
+    uses: ./.github/workflows/github-release.yml
     with:
-      "ref": ${{ fromJSON(needs.claim.outputs.tags)['broam'] }}
+      "tag": ${{ fromJSON(needs.claim.outputs.tags)['broam'] }}
     secrets:
       WYRD_TOOLS_DOCS_PUBLISHER_APP_ID: ${{ secrets.WYRD_TOOLS_DOCS_PUBLISHER_APP_ID }}
       WYRD_TOOLS_DOCS_PUBLISHER_PRIVATE_KEY: ${{ secrets.WYRD_TOOLS_DOCS_PUBLISHER_PRIVATE_KEY }}
@@ -238,7 +238,7 @@ jobs:
       !failure() && !cancelled() && needs.claim.outputs.claimed == 'true' && needs.build.result == 'success' &&
       fromJSON(inputs.plan).hooks['docs'].release_unit == 'broam-docs'
     permissions:
-      contents: write
+      contents: read
     uses: ./.github/workflows/publish-docs.yml
     with:
       "ref": ${{ fromJSON(needs.claim.outputs.tags)['broam-docs'] }}

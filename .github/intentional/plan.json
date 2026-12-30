@@ -29,7 +29,7 @@
         "npm",
         "ghcr"
       ],
-      "tag_input": "ref"
+      "tag_input": "tag"
     },
     "docs": {
       "release_unit": "broam-docs",
@@ -47,7 +47,7 @@
     "smoked:ghcr": "smoke.yml",
     "published:npm": "publish-npm.yml",
     "published:ghcr": "publish-ghcr.yml",
-    "ran:product-page": "publish-docs.yml",
+    "ran:product-page": "github-release.yml",
     "ran:docs": "publish-docs.yml"
   }
 }

@@ -17,8 +17,8 @@
         "ghcr_smoke_recipe": "./.github/actions/smoke-image",
         "ghcr_unit": "broam",
         "hooks": [
-          "product-page publish-docs.yml broam follows=npm,ghcr tag-input=ref permissions=contents:write secrets=WYRD_TOOLS_DOCS_PUBLISHER_APP_ID,WYRD_TOOLS_DOCS_PUBLISHER_PRIVATE_KEY",
-          "docs publish-docs.yml broam-docs follows=npm,ghcr tag-input=ref permissions=contents:write secrets=WYRD_TOOLS_DOCS_PUBLISHER_APP_ID,WYRD_TOOLS_DOCS_PUBLISHER_PRIVATE_KEY"
+          "product-page github-release.yml broam follows=npm,ghcr tag-input=tag permissions=contents:write secrets=WYRD_TOOLS_DOCS_PUBLISHER_APP_ID,WYRD_TOOLS_DOCS_PUBLISHER_PRIVATE_KEY",
+          "docs publish-docs.yml broam-docs follows=npm,ghcr tag-input=ref permissions=contents:read secrets=WYRD_TOOLS_DOCS_PUBLISHER_APP_ID,WYRD_TOOLS_DOCS_PUBLISHER_PRIVATE_KEY"
         ],
         "keep_staged_files": false,
         "npm_build_recipe": "./.github/actions/build-npm",
@@ -333,7 +333,7 @@
           "origin": "toha"
         },
         ".github/intentional/plan.json": {
-          "blob": "17c001fa227910749dfc61cb430d1686a0b3e481",
+          "blob": "83edafa14eb86e7d129ed28ec87c28954fa249a5",
           "mode": "100644",
           "origin": "toha"
         },
@@ -363,7 +363,7 @@
           "origin": "toha"
         },
         ".github/workflows/release.yml": {
-          "blob": "e3b65a190a1be42941e587f13f4bb750d0c2220a",
+          "blob": "e3a34bfdc0e110eee61a6d9516a76859bc65feef",
           "mode": "100644",
           "origin": "toha"
         },
@@ -393,7 +393,11 @@
             "ghcr_from_npm": false,
             "ghcr_image": "wyrd-company/broam",
             "ghcr_smoke_recipe": "./.github/actions/smoke-image",
-            "hooks": [],
+            "ghcr_unit": "broam",
+            "hooks": [
+              "product-page publish-docs.yml broam follows=npm,ghcr tag-input=ref permissions=contents:write secrets=WYRD_TOOLS_DOCS_PUBLISHER_APP_ID,WYRD_TOOLS_DOCS_PUBLISHER_PRIVATE_KEY",
+              "docs publish-docs.yml broam-docs follows=npm,ghcr tag-input=ref permissions=contents:write secrets=WYRD_TOOLS_DOCS_PUBLISHER_APP_ID,WYRD_TOOLS_DOCS_PUBLISHER_PRIVATE_KEY"
+            ],
             "keep_staged_files": false,
             "npm_build_recipe": "./.github/actions/build-npm",
             "npm_node_version": "26.15.1",
@@ -401,6 +405,7 @@
               "@wyrd-company/broam-hook",
               "@wyrd-company/kiroshi-plugin-broam"
             ],
+            "npm_unit": "broam",
             "release_model": {
               "$schema": "https://intentional.foo/schemas/release-model/1",
               "paths": {
@@ -445,6 +450,14 @@
                       "mode": "committed",
                       "native_identity": "@wyrd-company/kiroshi-plugin-broam",
                       "workspace_file": "packages/kiroshi-plugin-broam/package.json"
+                    },
+                    {
+                      "adapter": "yaml",
+                      "file": "docs/user/docs.yml",
+                      "generic": true,
+                      "mode": "committed",
+                      "pointer": "/products/broam/version",
+                      "workspace_file": "docs/user/docs.yml"
                     }
                   ],
                   "release_record": "required",
@@ -467,6 +480,34 @@
                       "role": "primary",
                       "tag_after": [],
                       "template": "{version}"
+                    }
+                  }
+                },
+                "broam-docs": {
+                  "changelog": "docs/user/CHANGELOG.md",
+                  "depends_on": [
+                    "broam"
+                  ],
+                  "disposition": "managed",
+                  "ecosystems": [],
+                  "path": "docs/user",
+                  "projections": [
+                    {
+                      "adapter": "yaml",
+                      "file": "docs.yml",
+                      "generic": true,
+                      "mode": "committed",
+                      "pointer": "/products/broam/docs-version",
+                      "workspace_file": "docs/user/docs.yml"
+                    }
+                  ],
+                  "release_record": "none",
+                  "sources": [],
+                  "tags": {
+                    "primary": {
+                      "role": "primary",
+                      "tag_after": [],
+                      "template": "{id}@{version}"
                     }
                   }
                 }
