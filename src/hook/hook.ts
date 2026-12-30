@@ -38,6 +38,19 @@ export function questionOf(moment: Moment, agent: CodingAgent, input: Input, env
 /** What the coding agent does when its hook has no answer that it can use. */
 export const goesOn = (agent: CodingAgent): string => (agent === "antigravity" ? "{}" : "");
 
+/** Whether `given` is a usable answer from Broam for `moment`. */
+export function isAnswer(moment: Moment, given: unknown): boolean {
+  if (typeof given !== "object" || given === null || Array.isArray(given)) return false;
+  const answer = given as Record<string, unknown>;
+  if (moment === "begin") {
+    if (answer["action"] === "begin") return answer["note"] === undefined || typeof answer["note"] === "string";
+    return answer["action"] === "refuse" && typeof answer["refusal"] === "string";
+  }
+  if (answer["action"] === "end") return true;
+  if (answer["action"] === "go-on") return typeof answer["reason"] === "string";
+  return answer["action"] === "refuse" && typeof answer["refusal"] === "string";
+}
+
 /** What the hook prints for Broam's answer, as the coding agent wants it. An answer that is not as it has to be counts as none. */
 export function printed(moment: Moment, agent: CodingAgent, given: unknown): string {
   const answer = given as TurnAnswer | TurnEndAnswer | null;

@@ -7,7 +7,7 @@ import { loadHook } from "../configuration/hook.ts";
 import { readSecret } from "../configuration/secrets.ts";
 import type { CodingAgent } from "../interface/http-api.generated.ts";
 import { VERSION } from "../version.ts";
-import { AGENTS, goesOn, printed, questionOf, WAITS, type Moment } from "./hook.ts";
+import { AGENTS, goesOn, isAnswer, printed, questionOf, WAITS, type Moment } from "./hook.ts";
 
 const HELP = `Usage: broam-hook begin|end ${AGENTS.join("|")} [options]
 
@@ -32,7 +32,7 @@ const redactAddress = (raw: string): string => {
   }
 };
 
-async function ask(moment: Moment, agent: CodingAgent, given: readonly string[]): Promise<string> {
+async function ask(moment: Moment, agent: CodingAgent, given: readonly string[], onSend: () => void): Promise<string> {
   let input: Record<string, unknown>;
   try {
     input = JSON.parse(await text(process.stdin)) as Record<string, unknown>;
@@ -48,11 +48,14 @@ async function ask(moment: Moment, agent: CodingAgent, given: readonly string[])
   const address = `${settings["broam-url"].replace(/\/+$/u, "")}/${PATHS[moment]}`;
   // It is made once the connection is there, so that what is left of the wait is counted at the moment it is sent.
   const body = (async function* () {
+    onSend();
     yield Buffer.from(JSON.stringify({ ...question, "waits-for": Math.floor(left()) }));
   })();
   const answer = await fetch(address, { method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${token}` }, body, duplex: "half", redirect: "error" });
   if (answer.status !== 200) throw new Error(`${redactAddress(address)} answered with status ${answer.status}.`);
-  return printed(moment, agent, await answer.json());
+  const parsed: unknown = await answer.json();
+  if (!isAnswer(moment, parsed)) throw new Error(`${redactAddress(address)} returned an unusable answer.`);
+  return printed(moment, agent, parsed);
 }
 
 function main([moment, agent, ...given]: readonly string[]): void {
@@ -68,11 +71,30 @@ function main([moment, agent, ...given]: readonly string[]): void {
 
 /** Prints what the coding agent has to do, in time, and ends, also when something that was asked still goes on. */
 async function run(moment: Moment, agent: CodingAgent, given: readonly string[]): Promise<void> {
-  const late = new Promise<never>((_, reject) => setTimeout(() => reject(new Error("Broam did not answer in time.")), left()));
-  const output = await Promise.race([ask(moment, agent, given), late]).catch((error: unknown) => {
-    console.error(`broam-hook: the turn goes ahead without Broam. ${whyOf(error)}`);
-    return goesOn(agent);
+  let sent = false;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error("Broam did not answer in time.")), left());
   });
+  const pending = ask(moment, agent, given, () => {
+    sent = true;
+  });
+  pending.catch(() => undefined);
+  let output: string;
+  try {
+    output = await Promise.race([pending, late]);
+    clearTimeout(timer);
+  } catch (error: unknown) {
+    clearTimeout(timer);
+    // Once the request went out on a connection, Broam may have taken a hold up even if a proxy or broken link spoiled the reply.
+    // Wait out the rest of the two seconds before letting the turn go so Xolotl's asked_at_ms guard still holds.
+    if (sent) {
+      const remaining = left();
+      if (remaining > 0) await new Promise<void>((resolve) => setTimeout(resolve, remaining));
+    }
+    console.error(`broam-hook: the turn goes ahead without Broam. ${whyOf(error)}`);
+    output = goesOn(agent);
+  }
   process.stdout.write(output === "" ? "" : `${output}\n`, () => process.exit(0));
 }
 

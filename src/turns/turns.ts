@@ -59,6 +59,15 @@ const ASK_HOLD_POLL = 200;
 /** How long what was decided is kept. */
 const KEPT = 5 * WEEK;
 
+/** A matched pair of Broam's monotonic and wall clocks read together before waiting. */
+export interface ClockSample {
+  readonly mono: Milliseconds;
+  readonly wall: Milliseconds;
+}
+
+/** Brings an external wall-clock date onto Broam's monotonic clock using a `(wall, mono)` pair taken before waiting. */
+const toMonoAt = (externalWall: Milliseconds, pair: ClockSample): Milliseconds => pair.mono - Math.max(0, pair.wall - externalWall);
+
 const BEGIN: TurnAnswer = { action: "begin" };
 const END: TurnEndAnswer = { action: "end" };
 const BEGAN_UNSEEN = "it had begun before Broam saw it";
@@ -259,30 +268,35 @@ export class Turns {
     return this.#mono();
   }
 
+  /** Matched monotonic and wall clock pair taken together before any asynchronous wait. */
+  clock(): ClockSample {
+    return { mono: this.#mono(), wall: Date.now() };
+  }
+
   #mono(): Milliseconds {
     return this.#parts.xolotl.nowMonotonic?.() ?? Date.now();
   }
 
   // A hook asks.
 
-  /** Whether a turn may begin. `arrived` is on Broam's monotonic clock (`nowMonotonic()`). It answers before the hook stops waiting, and lets the turn begin when it is not decided by then. */
-  async begin(workspace: string, question: TurnRequest, arrived: Milliseconds = this.#mono()): Promise<TurnAnswer> {
+  /** Whether a turn may begin. `arrived` is a `(mono, wall)` clock pair taken at arrival (or a monotonic ms reading). It answers before the hook stops waiting, and lets the turn begin when it is not decided by then. */
+  async begin(workspace: string, question: TurnRequest, arrived: Milliseconds | ClockSample = this.clock()): Promise<TurnAnswer> {
     if (question.trial === true) {
       this.#instances.setUp(workspace);
       return BEGIN;
     }
-    const wallArrived = Date.now();
+    const arrival: ClockSample = typeof arrived === "number" ? { mono: arrived, wall: Date.now() } : arrived;
     const { "coding-agent": agent, conversation, "root-conversation": root = conversation, thread } = question;
     const session = sessionDigest(agent, conversation);
     const shown = this.#seen.get(keyOf(workspace, thread ?? this.#parts.known.threadOf(workspace, session) ?? ""));
-    this.#instances.asked(workspace, agent, shown !== undefined && this.#agentOf(shown) === agent ? shown.model.instance : null, wallArrived);
+    this.#instances.asked(workspace, agent, shown !== undefined && this.#agentOf(shown) === agent ? shown.model.instance : null, arrival.wall);
     if (root !== conversation) {
       // A subagent's use is its thread's, and it is never refused.
       if (thread !== undefined) this.#parts.meet(workspace, thread, session, null);
       return BEGIN;
     }
     const waits = Math.min(question["waits-for"], HOOK_WAITS);
-    const until = arrived + waits - ON_THE_WAY;
+    const until = arrival.mono + waits - ON_THE_WAY;
     if (!this.#parts.isLimited(workspace) || !this.#parts.isCurrent()) {
       if (this.#holds.hasSession(session)) {
         await Promise.race([this.#holds.end(session), sleep(Math.max(0, Math.ceil(until - this.#mono())), undefined, { ref: false })]);
@@ -292,7 +306,7 @@ export class Turns {
     // The hook says how long it waits and not until when. Its clock could be ahead, and a hold be taken up after it has let its turn go.
     let asked = this.#asking.get(session);
     if (asked === undefined || asked.until < this.#mono()) {
-      asked = { until, answer: this.#decide(workspace, question, session, arrived, until, wallArrived) };
+      asked = { until, answer: this.#decide(workspace, question, session, arrival, until) };
       this.#asking.set(session, asked);
       const own = asked;
       // Broam does not close its store under a question.
@@ -303,7 +317,8 @@ export class Turns {
     return Promise.race([asked.answer, sleep(Math.max(0, Math.ceil(until - this.#mono())), BEGIN, { ref: false })]);
   }
 
-  async #decide(workspace: string, question: TurnRequest, session: string, askedMono: Milliseconds, until: Milliseconds, wallAskedAt: Milliseconds): Promise<TurnAnswer> {
+  async #decide(workspace: string, question: TurnRequest, session: string, arrival: ClockSample, until: Milliseconds): Promise<TurnAnswer> {
+    const { mono: askedMono, wall: wallAskedAt } = arrival;
     const { store, blockers, now } = this.#parts;
     const { "coding-agent": agent } = question;
     /** Turns what became of the turn into the hook's answer. Every admitted turn gets the current override note when an override covers it; only a paused wake keeps its pause note; an estimate turn gets its ask note. */
@@ -420,8 +435,9 @@ export class Turns {
       });
       const askText = noteOfAsk();
       if (run !== null) {
+        const started = this.clock();
         store.transaction(() => {
-          store.saveQuestion(askedQuestion(press, run, { agent, session, model, boundFrom: Date.now() }));
+          store.saveQuestion(askedQuestion(press, run, { agent, session, model, boundFrom: started.wall }));
           const classified = classifyRunSpan(run, this.#spanContext(workspace, thread.id));
           store.recordRunBegan(workspace, thread.id, run.id, readAt, {
             provider: providerOf(agent),
@@ -430,7 +446,7 @@ export class Turns {
             beganMs: run.began,
           });
         });
-        this.#boundMono.set(keyOf(workspace, thread.id), { run: run.id, from: this.#mono() });
+        this.#boundMono.set(keyOf(workspace, thread.id), { run: run.id, from: started.mono });
         if (this.#parts.markNeedRun !== undefined) {
           this.#run(this.#parts.markNeedRun(press.number, run.id, Math.floor(run.began / 1000)), "A question run is not recorded");
         }
@@ -440,8 +456,9 @@ export class Turns {
         const settledAt = now();
         const out = settle({ decision: "asked", clearSince: isClear ? Date.now() : null, waits: makeWaits(settledAt) }, askText, settledAt);
         if (run !== null && store.question(workspace, thread.id)?.state === "asked" && store.question(workspace, thread.id)?.run === run.id) {
-          store.saveQuestion(askedQuestion(press, run, { agent, session, model, boundFrom: Date.now() }));
-          this.#boundMono.set(keyOf(workspace, thread.id), { run: run.id, from: this.#mono() });
+          const started = this.clock();
+          store.saveQuestion(askedQuestion(press, run, { agent, session, model, boundFrom: started.wall }));
+          this.#boundMono.set(keyOf(workspace, thread.id), { run: run.id, from: started.mono });
         }
         this.#syncAskBound();
         return out;
@@ -487,7 +504,7 @@ export class Turns {
     const became = await this.#holds.ask({
       workspace, thread: thread.id, agent, session, clients: this.#clientsOf(workspace), model, pool, ...told,
       // Codex can compact its conversation before its hook asks. Claude Code sends requests between two turns, so nothing says since when it is quiet.
-      quietSince: agent === "codex" ? this.#beganMonoOf(workspace, thread.id, run, askedMono, wallAskedAt) : null,
+      quietSince: agent === "codex" ? this.#beganMonoOf(workspace, thread.id, run, arrival) : null,
       waitsUntil: until,
       hookAskedAt,
     });
@@ -502,11 +519,12 @@ export class Turns {
    * Decides how an estimate (`asked`) turn ends, so the thread is held behind its answer unless an override or reset
    * opened it meanwhile. Ordinary turns always get `{ action: "end" }`. `arrived` is on Broam's monotonic clock.
    */
-  async end(workspace: string, request: TurnEndRequest, arrived: Milliseconds = this.#mono()): Promise<TurnEndAnswer> {
+  async end(workspace: string, request: TurnEndRequest, arrived: Milliseconds | ClockSample = this.clock()): Promise<TurnEndAnswer> {
     const { "coding-agent": agent, conversation, "root-conversation": root = conversation, thread } = request;
     if (root !== conversation || !this.#parts.isLimited(workspace) || !this.#parts.isCurrent()) return END;
+    const arrivedMono = typeof arrived === "number" ? arrived : arrived.mono;
     const waits = Math.min(request["waits-for"], HOOK_WAITS);
-    const until = arrived + waits - ON_THE_WAY;
+    const until = arrivedMono + waits - ON_THE_WAY;
     if (this.#mono() >= until) return END;
 
     const { store, blockers, now } = this.#parts;
@@ -566,7 +584,7 @@ export class Turns {
       store.markEndActed(workspace, runId);
       return { action: "go-on", reason: ASK_END_REASON };
     }
-    const hookAskedAt = arrived + waits - ASKED_AT_TRANSIT_MARGIN;
+    const hookAskedAt = arrivedMono + waits - ASKED_AT_TRANSIT_MARGIN;
     const became = await this.#holds.ask({
       workspace, thread: threadId, agent, session, clients: this.#clientsOf(workspace), model, pool: decision.reasons[0]!.pool, ...told,
       quietSince: null,
@@ -669,12 +687,12 @@ export class Turns {
     return Math.min(began, saw?.run === id ? saw.at : Date.now());
   }
 
-  /** When a Codex run began on Broam's monotonic clock, never later than `askedMono` or Broam's sighting of the run. */
-  #beganMonoOf(workspace: string, thread: string, run: Pick<Run, "id" | "began"> | null, askedMono: Milliseconds, wallAskedAt: Milliseconds): Milliseconds {
-    if (run === null) return askedMono;
+  /** When a Codex run began on Broam's monotonic clock, converted via the arrival clock pair and never later than Broam's monotonic sighting. */
+  #beganMonoOf(workspace: string, thread: string, run: Pick<Run, "id" | "began"> | null, arrival: ClockSample): Milliseconds {
+    if (run === null) return arrival.mono;
+    const fromArrival = toMonoAt(run.began, arrival);
     const saw = this.#saw.get(keyOf(workspace, thread));
-    if (saw?.run === run.id) return Math.min(askedMono, saw.mono - Math.max(0, saw.at - run.began));
-    return askedMono - Math.max(0, wallAskedAt - run.began);
+    return saw?.run === run.id ? Math.min(fromArrival, saw.mono) : fromArrival;
   }
 
   #isOverrideMessage(workspace: string, thread: string, message: string, after: string, overrides: readonly ActiveOverride[]): boolean {
@@ -833,11 +851,11 @@ export class Turns {
     this.#boundAt = Infinity;
   }
 
-  #boundFromMono(row: Question & { readonly run: string; readonly boundFrom: Milliseconds }): Milliseconds {
+  #boundFromMono(row: Question & { readonly run: string; readonly boundFrom: Milliseconds }, pair: ClockSample = this.clock()): Milliseconds {
     const key = keyOf(row.workspace, row.thread);
     const kept = this.#boundMono.get(key);
     if (kept?.run === row.run) return kept.from;
-    const from = this.#mono() - Math.max(0, Date.now() - row.boundFrom);
+    const from = toMonoAt(row.boundFrom, pair);
     this.#boundMono.set(key, { run: row.run, from });
     return from;
   }
@@ -863,23 +881,25 @@ export class Turns {
   /** Arms or stops the single shared bound timer from `TurnStore.question` rows, ticking every 200 ms only while a row is older than 15 seconds. */
   #syncAskBound(): void {
     if (this.#stop.signal.aborted) return;
+    const pair = this.clock();
     const after = this.#parts.askHoldAfter ?? ASK_HOLD_AFTER;
     let earliest = Infinity;
     const active = new Set<string>();
     for (const row of this.#parts.store.questions()) {
       if (!this.#isAskBoundRow(row)) continue;
       active.add(keyOf(row.workspace, row.thread));
-      earliest = Math.min(earliest, this.#boundFromMono(row) + after);
+      earliest = Math.min(earliest, this.#boundFromMono(row, pair) + after);
     }
     for (const key of this.#boundMono.keys()) if (!active.has(key)) this.#boundMono.delete(key);
     if (!Number.isFinite(earliest)) return this.#clearBoundTimer();
-    this.#armBoundTimer(Math.max(this.#mono(), earliest));
+    this.#armBoundTimer(Math.max(pair.mono, earliest));
   }
 
   /** One 200 ms round over all `asked` rows older than 15 seconds, issuing at most one hold request per conversation. */
   #pollAskBounds(): void {
     if (this.#stop.signal.aborted) return;
-    const nowMono = this.#mono();
+    const pair = this.clock();
+    const nowMono = pair.mono;
     const after = this.#parts.askHoldAfter ?? ASK_HOLD_AFTER;
     const eligible = this.#parts.store.questions().filter((row) => this.#isAskBoundRow(row));
     const active = new Set(eligible.map((row) => keyOf(row.workspace, row.thread)));
@@ -888,7 +908,7 @@ export class Turns {
     if (this.#parts.isCurrent()) {
       const known = this.#parts.blockers();
       for (const row of eligible) {
-        if (nowMono < this.#boundFromMono(row) + after || !this.#parts.isLimited(row.workspace) || this.#bounding.has(row.session)) continue;
+        if (nowMono < this.#boundFromMono(row, pair) + after || !this.#parts.isLimited(row.workspace) || this.#bounding.has(row.session)) continue;
         if (this.#holds.all().some((hold) => hold.session === row.session && hold.isUp)) continue;
         const decision = known(row.workspace, row.thread, row.agent, row.model);
         if (decision.reasons.length === 0) continue;
@@ -905,7 +925,7 @@ export class Turns {
         );
       }
     }
-    const nextDue = Math.min(...eligible.map((row) => this.#boundFromMono(row) + after));
+    const nextDue = Math.min(...eligible.map((row) => this.#boundFromMono(row, pair) + after));
     this.#armBoundTimer(nextDue > nowMono ? nextDue : nowMono + ASK_HOLD_POLL);
   }
 
