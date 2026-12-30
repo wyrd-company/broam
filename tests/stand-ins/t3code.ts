@@ -186,6 +186,8 @@ export class T3CodeStandIn {
         });
       });
     });
+    // In-process stand-in shares an event loop with synchronous test passes; `stop()` closes all connections.
+    this.#server.keepAliveTimeout = 0;
   }
 
   async start(): Promise<this> {

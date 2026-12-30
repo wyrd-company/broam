@@ -64,6 +64,9 @@ export class XolotlStandIn {
       if (del !== undefined && request.headers.authorization === `Bearer ${this.key}`) return void this.holds.remove(decodeURIComponent(del), response);
       this.#answer(url, request.headers.authorization, response);
     });
+    // In-process tests share one event loop with synchronous `isApart: false` passes; disable the default 5 s idle timeout
+    // so a long pass never lets Node's server timeout reset a pooled keep-alive socket out from under a client fetch. `stop()` closes all connections.
+    this.#server.keepAliveTimeout = 0;
   }
 
   static async start(now: () => number): Promise<XolotlStandIn> {

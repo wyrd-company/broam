@@ -17,6 +17,8 @@ export class KiroshiStandIn {
       this.keysAsked++;
       response.setHeader("content-type", "application/json").end(JSON.stringify({ algorithm: "ML-DSA-44", fingerprint: this.fingerprint, publicKey: this.#publicKey.toString("base64url") }));
     });
+    // In-process stand-in shares an event loop with synchronous test passes; `stop()` closes all connections.
+    this.#server.keepAliveTimeout = 0;
   }
 
   async start(): Promise<this> {
