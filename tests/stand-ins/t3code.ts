@@ -129,6 +129,10 @@ export class T3CodeStandIn {
   onBeforeDispatch: (sent: Dispatched) => Promise<void> | undefined = () => undefined;
   /** Optional pause before the initial `subscribeServerConfig` catalog snapshot is delivered. */
   onSubscribeConfig: () => Promise<void> | undefined = () => undefined;
+  /** Optional hook before `orchestration.subscribeShell` delivers its initial snapshot or replay (`"silent"` suppresses delivery so the socket stays open and silent). */
+  onSubscribeShell: (payload: { readonly afterSequence?: number }) => Promise<void> | "silent" | undefined = () => undefined;
+  /** When true, a resumed `orchestration.subscribeShell` carrying `afterSequence` replays missed shell events and ends with `synchronized` instead of sending a full `snapshot`. */
+  replayOnResume = false;
   /** What is lost on the way when a client sends something: that itself, or the answer to it. */
   loses: "message" | "answer" | null = null;
   /** How far its clock is ahead, in milliseconds. */
@@ -161,6 +165,8 @@ export class T3CodeStandIn {
   readonly #tickets = new Set<string>();
   #port = 0;
   #sequence = 1;
+  /** Sequenced shell updates recorded for `replayOnResume`. */
+  readonly #shellLog: { readonly sequence: number; readonly event: unknown }[] = [];
   /** Where to send the changes of what a client follows. */
   readonly #following: { readonly client: WebSocket; readonly tag: string; readonly send: (value: unknown) => void }[] = [];
 
@@ -219,14 +225,20 @@ export class T3CodeStandIn {
     this.threads.set(thread.id, thread);
     const project = thread.project ?? "project-1";
     if (!this.projects.has(project)) this.projects.set(project, project);
-    this.#tell("orchestration.subscribeShell", { kind: "project.updated", sequence: ++this.#sequence, project: this.#project(project) });
-    this.#tell("orchestration.subscribeShell", { kind: "thread.updated", sequence: ++this.#sequence, location: "active", thread: this.#shell(thread) });
+    const projEvent = { kind: "project.updated", sequence: ++this.#sequence, project: this.#project(project) };
+    this.#shellLog.push({ sequence: projEvent.sequence, event: projEvent });
+    this.#tell("orchestration.subscribeShell", projEvent);
+    const threadEvent = { kind: "thread.updated", sequence: ++this.#sequence, location: "active", thread: this.#shell(thread) };
+    this.#shellLog.push({ sequence: threadEvent.sequence, event: threadEvent });
+    this.#tell("orchestration.subscribeShell", threadEvent);
   }
 
   /** Removes a thread from the server completely and tells who follows. */
   deleteThread(id: string): void {
     this.threads.delete(id);
-    this.#tell("orchestration.subscribeShell", { kind: "thread.removed", sequence: ++this.#sequence, location: "active", threadId: id });
+    const removedEvent = { kind: "thread.removed", sequence: ++this.#sequence, location: "active", threadId: id };
+    this.#shellLog.push({ sequence: removedEvent.sequence, event: removedEvent });
+    this.#tell("orchestration.subscribeShell", removedEvent);
   }
 
   setLimits(limits: StandInLimits): void {
@@ -319,9 +331,27 @@ export class T3CodeStandIn {
         send({ _tag: "Chunk", requestId: id, values: [value] });
       };
       if (tag === "orchestration.subscribeShell") {
-        // Whoever begins to follow gets the list first, and then what changes.
-        const snapshot = this.#snapshot();
-        this.#arrive(() => chunk({ kind: "snapshot", snapshot }));
+        const subPayload = envelope.payload as { readonly afterSequence?: number } | undefined;
+        const deliver = (): void => {
+          if (client.readyState !== client.OPEN) return;
+          if (this.replayOnResume && subPayload?.afterSequence !== undefined) {
+            const after = subPayload.afterSequence;
+            const missed = this.#shellLog.filter(({ sequence }) => sequence > after);
+            const through = this.#sequence;
+            this.#arrive(() => {
+              for (const { event } of missed) chunk(event);
+              chunk({ kind: "synchronized", throughSequence: through });
+            });
+          } else {
+            // Whoever begins to follow gets the list first, and then what changes.
+            const snapshot = this.#snapshot();
+            this.#arrive(() => chunk({ kind: "snapshot", snapshot }));
+          }
+        };
+        const hook = this.onSubscribeShell(subPayload ?? {});
+        if (hook === "silent") continue;
+        if (hook !== undefined) void hook.then(deliver);
+        else deliver();
       } else if (tag === "subscribeServerConfig") {
         const pause = this.onSubscribeConfig();
         if (pause === undefined) chunk(this.#providerStatuses());

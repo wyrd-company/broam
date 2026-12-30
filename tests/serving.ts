@@ -33,6 +33,8 @@ export class Serving {
   readonly said: string[] = [];
   /** Optional override of the 15-second ask-turn waiting hold delay (in ms) for fast deterministic tests. */
   askHoldAfter: number | undefined;
+  /** Optional override of the 60-second workspace catch-up window (in ms) for fast deterministic tests. */
+  catchUpMs: number | undefined;
   readonly kiroshi = new KiroshiStandIn();
   readonly box = new T3CodeStandIn("build-box");
   xolotl!: XolotlStandIn;
@@ -106,6 +108,7 @@ export class Serving {
       runs: this.#isLive,
       isApart: this.#isLive,
       ...(this.askHoldAfter === undefined ? {} : { askHoldAfter: this.askHoldAfter }),
+      ...(this.catchUpMs === undefined ? {} : { catchUpMs: this.catchUpMs }),
       launch: (id) => this.launch(id),
       ...(this.events === undefined ? {} : { events: this.events }),
       ...(this.eventRetryMs === undefined ? {} : { eventRetryMs: this.eventRetryMs }),

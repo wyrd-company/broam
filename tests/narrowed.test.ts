@@ -6,7 +6,7 @@ import type { AdmittedStart, GateList, StartAnswer, StartRequest, TurnAnswer, Wa
 import { DAY, HOUR, INTERVAL, MINUTE, WEEK } from "../src/pools/types.ts";
 import { sessionDigest } from "../src/sources/sessions.ts";
 import { Serving } from "./serving.ts";
-import type { Dispatched } from "./stand-ins/t3code.ts";
+import { T3CodeStandIn, type Dispatched } from "./stand-ins/t3code.ts";
 import { MONDAY } from "./told.ts";
 import { until } from "./until.ts";
 
@@ -684,6 +684,431 @@ suite("narrowed gates end to end", () => {
       // End r-early-auto -> s2 admits immediately!
       srv.box.setThread({ ...srv.box.threads.get("t-early")!, runs: [prevAgentRun, { ...earlyAutoRun, status: "completed", endedAt: srv.clock.now + 2 }] });
       await until(async () => (await readStart(srv, s2.start, 0)).status === "admitted");
+    } finally {
+      await srv.stop();
+    }
+  });
+
+  test("Round 2 r5094504688: T3 Code reconnect holds narrowed place until the new snapshot arrives, preventing a second start", async () => {
+    const srv = await Serving.start(false);
+    const box2 = await new T3CodeStandIn("build-box-2").start();
+    try {
+      srv.xolotl.keys.set("xol_box2", "agents/build-box-2");
+      const joined2 = await srv.join(box2, "xol_box2");
+      await until(() => box2.isFollowed);
+      await setupNarrowed(srv, 15);
+      await srv.change("workspace.hold", { workspace: box2.id, held: true });
+
+      box2.setThread({
+        id: "t-sched-b2",
+        project: "shop",
+        title: "sched-on-box2",
+        model: { instance: "claudeAgent", model: "claude-opus-5-6" },
+        ranAt: srv.clock.now - 30,
+        conversations: [{ driver: "claudeAgent", id: "conv-sched-b2" }],
+        runs: [],
+      });
+      await srv.automation("PUT", "/v1/threads/{thread}/label", { owner: "storefront" }, { thread: "t-sched-b2" }, 200, joined2.token);
+      await sleep(30);
+
+      let releaseSnapshot!: () => void;
+      const snapshotGate = new Promise<void>((resolve) => {
+        releaseSnapshot = resolve;
+      });
+      box2.onSubscribeShell = () => snapshotGate;
+      box2.disconnect();
+      await sleep(40);
+
+      const schedRun = {
+        id: "r-sched-b2",
+        status: "running" as const,
+        askedAt: srv.clock.now,
+        startedAt: srv.clock.now,
+        endedAt: null,
+        model: { instance: "claudeAgent", model: "claude-opus-5-6" },
+        conversation: "conv-sched-b2",
+        message: "m-sched-b2",
+        scheduledTaskId: "sched-b2",
+      };
+      box2.setThread({ ...box2.threads.get("t-sched-b2")!, runs: [schedRun] });
+
+      const s1 = await askStart(srv, { "request-id": "r2-reconn-1", owner: "storefront", "work-type": "building", models: [CLAUDE_MODEL] });
+      assert.equal(s1.status, "waiting", "start on box1 must wait while reconnecting box2 has not delivered its new snapshot");
+      assert.equal((s1 as WaitingStart).reasons[0]!.kind, "narrowed");
+
+      releaseSnapshot();
+      await until(() => box2.isFollowed);
+      await sleep(80);
+      assert.equal((await readStart(srv, (s1 as WaitingStart).start, 0)).status, "waiting", "once snapshot arrives with active scheduled run, s1 stays waiting");
+
+      box2.setThread({ ...box2.threads.get("t-sched-b2")!, runs: [{ ...schedRun, status: "completed", endedAt: srv.clock.now + 5 }] });
+      await until(async () => (await readStart(srv, (s1 as WaitingStart).start, 0)).status === "admitted");
+    } finally {
+      await box2.stop().catch(() => undefined);
+      await srv.stop();
+    }
+  });
+
+  test("Round 2 r5094504779: offline workspace after restart becomes out-of-reach after catch-up timeout and wakes waiting start by timer", async () => {
+    const srv = await Serving.start(false, (one) => {
+      one.catchUpMs = 250;
+    });
+    const box2 = await new T3CodeStandIn("build-box-2").start();
+    try {
+      srv.xolotl.keys.set("xol_box2", "agents/build-box-2");
+      await srv.join(box2, "xol_box2");
+      await until(() => box2.isFollowed);
+      await setupNarrowed(srv, 15);
+      await srv.change("workspace.hold", { workspace: box2.id, held: true });
+
+      await srv.halt();
+      await box2.stop();
+      await srv.restart();
+      await until(() => srv.box.isFollowed);
+
+      // Healthy box1 asks for a start -> waits while offline box2 is catching up, then wakes purely by the catch-up timer with NO other event!
+      const s1 = await askStart(srv, { "request-id": "r2-offline-1", owner: "storefront", "work-type": "building", models: [CLAUDE_MODEL] });
+      assert.equal(s1.status, "waiting", "during initial catch-up window, offline box2 holds narrowed place");
+      assert.equal((s1 as WaitingStart).reasons[0]!.kind, "narrowed");
+
+      // Long-poll GET /v1/starts/{start}?wait=3 with NO broam.look(), NO refresh, and NO socket event: woken solely by the catch-up timer!
+      const woken = await readStart(srv, (s1 as WaitingStart).start, 3);
+      assert.equal(woken.status, "admitted", "waiting start is woken solely by the catch-up timer without any other event");
+    } finally {
+      await box2.stop().catch(() => undefined);
+      await srv.stop();
+    }
+  });
+
+  test("Round 2 ruling 1: replay-to-synchronized reconnect (without a whole snapshot) holds narrowed place until synchronized", async () => {
+    const srv = await Serving.start(false);
+    const box2 = await new T3CodeStandIn("build-box-2").start();
+    try {
+      box2.replayOnResume = true;
+      srv.xolotl.keys.set("xol_box2", "agents/build-box-2");
+      const joined2 = await srv.join(box2, "xol_box2");
+      await until(() => box2.isFollowed);
+      await setupNarrowed(srv, 15);
+      await srv.change("workspace.hold", { workspace: box2.id, held: true });
+
+      box2.setThread({
+        id: "t-replay-b2",
+        project: "shop",
+        title: "replay-on-box2",
+        model: { instance: "claudeAgent", model: "claude-opus-5-6" },
+        ranAt: srv.clock.now - 30,
+        conversations: [{ driver: "claudeAgent", id: "conv-replay-b2" }],
+        runs: [],
+      });
+      await srv.automation("PUT", "/v1/threads/{thread}/label", { owner: "storefront" }, { thread: "t-replay-b2" }, 200, joined2.token);
+      await sleep(30);
+
+      // Disconnect box2 with replay delayed; start scheduled run during outage; box1 MUST wait before synchronized!
+      let releaseReplay!: () => void;
+      const replayGate = new Promise<void>((resolve) => {
+        releaseReplay = resolve;
+      });
+      let sawAfterSequence: number | undefined;
+      box2.onSubscribeShell = (payload) => {
+        sawAfterSequence = payload.afterSequence;
+        return replayGate;
+      };
+      box2.disconnect();
+      await sleep(40);
+
+      const schedRun = {
+        id: "r-replay-sched",
+        status: "running" as const,
+        askedAt: srv.clock.now,
+        startedAt: srv.clock.now,
+        endedAt: null,
+        model: { instance: "claudeAgent", model: "claude-opus-5-6" },
+        conversation: "conv-replay-b2",
+        message: "m-replay-sched",
+        scheduledTaskId: "sched-replay",
+      };
+      box2.setThread({ ...box2.threads.get("t-replay-b2")!, runs: [schedRun] });
+
+      const s1 = await askStart(srv, { "request-id": "r2-replay-1", owner: "storefront", "work-type": "building", models: [CLAUDE_MODEL] });
+      assert.equal(s1.status, "waiting", "start waits while replaying workspace is catching up");
+
+      // Release delta replay ending in `synchronized` (no full snapshot!): active scheduled run keeps s1 waiting.
+      releaseReplay();
+      await until(() => sawAfterSequence !== undefined);
+      await sleep(80);
+      assert.equal((await readStart(srv, (s1 as WaitingStart).start, 0)).status, "waiting", "replayed active run holds narrowed place after synchronized");
+
+      // End scheduled run -> s1 admits!
+      box2.setThread({ ...box2.threads.get("t-replay-b2")!, runs: [{ ...schedRun, status: "completed", endedAt: srv.clock.now + 5 }] });
+      await until(async () => (await readStart(srv, (s1 as WaitingStart).start, 0)).status === "admitted");
+      await deleteStart(srv, (s1 as WaitingStart).start);
+
+      // Now reconnect again with NO new run via empty replay + synchronized -> box1 start admits once synchronized arrives!
+      let releaseEmpty!: () => void;
+      const emptyGate = new Promise<void>((resolve) => {
+        releaseEmpty = resolve;
+      });
+      box2.onSubscribeShell = () => emptyGate;
+      box2.disconnect();
+      await sleep(40);
+      const s2 = await askStart(srv, { "request-id": "r2-replay-2", owner: "storefront", "work-type": "building", models: [CLAUDE_MODEL] });
+      assert.equal(s2.status, "waiting");
+      releaseEmpty();
+      const s2Admitted = await readStart(srv, (s2 as WaitingStart).start, 5);
+      assert.equal(s2Admitted.status, "admitted", "empty replay ending in synchronized marks workspace current and admits waiting start");
+    } finally {
+      await box2.stop().catch(() => undefined);
+      await srv.stop();
+    }
+  });
+
+  test("Round 2 ruling 1: silent open socket, repeated failed reconnects, exclusion of prior runs when out-of-reach, return with active run, and 10m unbegun start limit", async () => {
+    const srv = await Serving.start(false, (one) => {
+      one.catchUpMs = 350;
+    });
+    const box2 = await new T3CodeStandIn("build-box-2").start();
+    try {
+      srv.xolotl.keys.set("xol_box2", "agents/build-box-2");
+      const joined2 = await srv.join(box2, "xol_box2");
+      await until(() => box2.isFollowed);
+      await setupNarrowed(srv, 15);
+      await srv.change("workspace.hold", { workspace: box2.id, held: true });
+
+      // 1. Silent socket after open: box2 accepts WS & subscribeShell but sends nothing -> timer admits waiting start without any other event.
+      box2.onSubscribeShell = () => "silent";
+      box2.disconnect();
+      await sleep(40);
+      const sSilent = await askStart(srv, { "request-id": "r2-silent-1", owner: "storefront", "work-type": "building", models: [CLAUDE_MODEL] });
+      assert.equal(sSilent.status, "waiting", "silent socket holds narrowed place while catching up");
+      const tSilentStart = performance.now();
+      // Disconnect again mid-window to verify repeated failed reconnects NEVER restart the catch-up window!
+      await sleep(150);
+      box2.disconnect();
+      const silentAdmitted = await readStart(srv, (sSilent as WaitingStart).start, 2);
+      assert.equal(silentAdmitted.status, "admitted", "silent socket / repeated reconnects become out-of-reach at original deadline and wake waiting start");
+      assert.ok(performance.now() - tSilentStart < 900, "repeated disconnect did not restart the catch-up window");
+      await deleteStart(srv, silentAdmitted.start);
+
+      // Bring box2 back to current.
+      box2.onSubscribeShell = () => undefined;
+      box2.disconnect();
+      await until(() => box2.isFollowed);
+      await sleep(60);
+
+      // 2. Start a confirmed active automated run on box2, then take box2 offline:
+      // during catch-up it blocks; at catchUpMs (out-of-reach), NEITHER placeholder NOR prior run counts!
+      const b2Run = {
+        id: "r-b2-active",
+        status: "running" as const,
+        askedAt: srv.clock.now,
+        startedAt: srv.clock.now,
+        endedAt: null,
+        model: { instance: "claudeAgent", model: "claude-opus-5-6" },
+        conversation: "conv-b2-active",
+        message: "m-b2-active",
+        scheduledTaskId: "sched-b2-active",
+      };
+      box2.setThread({
+        id: "t-b2-active",
+        project: "shop",
+        title: "b2-active",
+        model: { instance: "claudeAgent", model: "claude-opus-5-6" },
+        ranAt: srv.clock.now,
+        conversations: [{ driver: "claudeAgent", id: "conv-b2-active" }],
+        runs: [b2Run],
+      });
+      await srv.automation("PUT", "/v1/threads/{thread}/label", { owner: "storefront" }, { thread: "t-b2-active" }, 200, joined2.token);
+      await sleep(60);
+
+      // Confirm b2Run blocks box1 while box2 is current.
+      const sBlocked = await askStart(srv, { "request-id": "r2-prior-run", owner: "storefront", "work-type": "building", models: [CLAUDE_MODEL] });
+      assert.equal(sBlocked.status, "waiting");
+
+      // Shut down box2 -> catch-up expires -> prior active run r-b2-active stops counting -> sBlocked admits on timer!
+      await box2.stop();
+      const sBox1Admitted = (await readStart(srv, (sBlocked as WaitingStart).start, 2)) as AdmittedStart;
+      assert.equal(sBox1Admitted.status, "admitted", "prior active run in out-of-reach workspace stops holding narrowed place");
+
+      // Begin sBox1Admitted's run on box1.
+      const b1Run = {
+        id: "r-b1-side",
+        status: "running" as const,
+        askedAt: srv.clock.now + 2,
+        startedAt: srv.clock.now + 2,
+        endedAt: null,
+        model: { instance: "claudeAgent", model: "claude-opus-5-6" },
+        conversation: "conv-b1-side",
+        message: sBox1Admitted["message-id"],
+      };
+      srv.box.setThread({
+        id: sBox1Admitted["thread-id"],
+        project: "shop",
+        title: "b1-side",
+        model: { instance: "claudeAgent", model: "claude-opus-5-6" },
+        ranAt: srv.clock.now + 2,
+        conversations: [{ driver: "claudeAgent", id: "conv-b1-side" }],
+        runs: [b1Run],
+      });
+      const b1Hook = await srv.automation<TurnAnswer>("POST", "/v1/turns", {
+        "coding-agent": "claude-code",
+        conversation: "conv-b1-side",
+        thread: sBox1Admitted["thread-id"],
+        model: "claude-opus-5-6",
+        "waits-for": 1500,
+      });
+      assert.equal(b1Hook.action, "begin");
+
+      // 3. Return of box2 with r-b2-active STILL in progress: BOTH runs continue side by side, neither is stopped, and a THIRD start waits!
+      await box2.start();
+      await until(() => box2.isFollowed, 8000);
+      await sleep(80);
+      // Repeated hook on box1's already-admitted run still passes (neither run is stopped).
+      const b1Repeat = await srv.automation<TurnAnswer>("POST", "/v1/turns", {
+        "coding-agent": "claude-code",
+        conversation: "conv-b1-side",
+        thread: sBox1Admitted["thread-id"],
+        model: "claude-opus-5-6",
+        "waits-for": 1500,
+      });
+      assert.equal(b1Repeat.action, "begin", "already-admitted run on box1 is not stopped when box2 returns with a run in progress");
+      assert.equal(srv.xolotl.holds.held.length, 0);
+
+      const sThird = await askStart(srv, { "request-id": "r2-third", owner: "storefront", "work-type": "building", models: [CLAUDE_MODEL] });
+      assert.equal(sThird.status, "waiting", "third start waits while both runs are in progress");
+
+      // End box1's run ONLY -> box2's returned run STILL holds the place!
+      srv.box.setThread({ ...srv.box.threads.get(sBox1Admitted["thread-id"])!, runs: [{ ...b1Run, status: "completed", endedAt: srv.clock.now + 10 }] });
+      await sleep(80);
+      assert.equal((await readStart(srv, (sThird as WaitingStart).start, 0)).status, "waiting", "returned box2 run counts again immediately and holds narrowed place after box1 finishes");
+
+      // End box2's run -> third start admits!
+      box2.setThread({ ...box2.threads.get("t-b2-active")!, runs: [{ ...b2Run, status: "completed", endedAt: srv.clock.now + 12 }] });
+      const sThirdAdmitted = (await readStart(srv, (sThird as WaitingStart).start, 3)) as AdmittedStart;
+      assert.equal(sThirdAdmitted.status, "admitted");
+      await deleteStart(srv, sThirdAdmitted.start);
+
+      // 4. A begun START run on box2 also stops holding narrowed place once box2 is out-of-reach!
+      const sB2Begun = (await srv.automation<StartAnswer>("POST", "/v1/starts", { "request-id": "r2-b2-begun", owner: "storefront", "work-type": "building", models: [CLAUDE_MODEL] }, {}, 200, joined2.token)) as AdmittedStart;
+      assert.equal(sB2Begun.status, "admitted");
+      const b2StartRun = {
+        id: "r-b2-start-run",
+        status: "running" as const,
+        askedAt: srv.clock.now + 15,
+        startedAt: srv.clock.now + 15,
+        endedAt: null,
+        model: { instance: "claudeAgent", model: "claude-opus-5-6" },
+        conversation: "conv-b2-start",
+        message: sB2Begun["message-id"],
+      };
+      box2.setThread({
+        id: sB2Begun["thread-id"],
+        project: "shop",
+        title: "b2-start",
+        model: { instance: "claudeAgent", model: "claude-opus-5-6" },
+        ranAt: srv.clock.now + 15,
+        conversations: [{ driver: "claudeAgent", id: "conv-b2-start" }],
+        runs: [b2StartRun],
+      });
+      await srv.automation<TurnAnswer>("POST", "/v1/turns", { "coding-agent": "claude-code", conversation: "conv-b2-start", thread: sB2Begun["thread-id"], model: "claude-opus-5-6", "waits-for": 1500 }, {}, 200, joined2.token);
+      await box2.stop();
+      const sAfterBegunOut = await askStart(srv, { "request-id": "r2-after-begun-out", owner: "storefront", "work-type": "building", models: [CLAUDE_MODEL] });
+      assert.equal(sAfterBegunOut.status, "waiting");
+      const sAfterBegunAdmitted = (await readStart(srv, (sAfterBegunOut as WaitingStart).start, 2)) as AdmittedStart;
+      assert.equal(sAfterBegunAdmitted.status, "admitted", "begun start run on out-of-reach workspace stops counting for narrowed place");
+      await deleteStart(srv, sAfterBegunAdmitted.start);
+      await box2.start();
+      await until(() => box2.isFollowed, 8000);
+      box2.setThread({ ...box2.threads.get(sB2Begun["thread-id"])!, runs: [{ ...b2StartRun, status: "completed", endedAt: srv.clock.now + 18 }] });
+      await sleep(80);
+
+      // 5. Unbegun admitted start on an out-of-reach workspace keeps its 10-minute limit unchanged!
+      const sB2Unbegun = (await srv.automation<StartAnswer>("POST", "/v1/starts", { "request-id": "r2-b2-unbegun", owner: "storefront", "work-type": "building", models: [CLAUDE_MODEL] }, {}, 200, joined2.token)) as AdmittedStart;
+      assert.equal(sB2Unbegun.status, "admitted");
+      await box2.stop();
+      await sleep(450); // past catchUpMs -> box2 is out-of-reach
+      const sBehindUnbegun = await askStart(srv, { "request-id": "r2-behind-unbegun", owner: "storefront", "work-type": "building", models: [CLAUDE_MODEL] });
+      assert.equal(sBehindUnbegun.status, "waiting", "unbegun admitted start on out-of-reach workspace keeps its 10-minute limit");
+      srv.clock.now += 10 * MINUTE + 1;
+      assert.equal((await readStart(srv, (sBehindUnbegun as WaitingStart).start, 0)).status, "admitted", "unbegun start expires at 10 minutes");
+    } finally {
+      await box2.stop().catch(() => undefined);
+      await srv.stop();
+    }
+  });
+
+  test("Round 2 r5094504858: active automated run that spans a weekly reset keeps holding the narrowed place when the new week narrows", async () => {
+    const srv = await Serving.start(false);
+    try {
+      // Week 1: start a begun start run on storefront before the weekly reset.
+      const week1Reset = MONDAY + WEEK;
+      srv.xolotl.availableFrom = MONDAY;
+      srv.xolotl.reads.push({ at: MONDAY, provider: "claude", windows: [{ name: "7d", used: 10, resetsAt: week1Reset, length: WEEK }] });
+      srv.clock.now = week1Reset - 120;
+      await srv.broam.look();
+      await srv.change("budget.add", { budget: { name: "Storefront", product: null, share: 40, covers: [] } });
+      await srv.change("budget.add", { budget: { name: "Billing", product: null, share: 30, covers: [] } });
+      await srv.change("lending.save", { budget: "storefront", lends: false });
+      await srv.change("lending.save", { budget: "billing", lends: false });
+      await srv.change("lending.save", { budget: "unassigned", lends: false });
+
+      const s1 = (await askStart(srv, { "request-id": "cross-reset-1", owner: "storefront", "work-type": "building", models: [CLAUDE_MODEL] })) as AdmittedStart;
+      assert.equal(s1.status, "admitted");
+      const crossRun = {
+        id: "r-cross-reset",
+        status: "running" as const,
+        askedAt: srv.clock.now,
+        startedAt: srv.clock.now,
+        endedAt: null,
+        model: { instance: "claudeAgent", model: "claude-opus-5-6" },
+        conversation: "conv-cross",
+        message: s1["message-id"],
+      };
+      srv.box.setThread({
+        id: s1["thread-id"],
+        project: "shop",
+        title: "cross-reset",
+        model: { instance: "claudeAgent", model: "claude-opus-5-6" },
+        ranAt: srv.clock.now,
+        conversations: [{ driver: "claudeAgent", id: "conv-cross" }],
+        runs: [crossRun],
+      });
+      assert.equal(
+        (await srv.automation<TurnAnswer>("POST", "/v1/turns", { "coding-agent": "claude-code", conversation: "conv-cross", thread: s1["thread-id"], model: "claude-opus-5-6", "waits-for": 1500 })).action,
+        "begin",
+      );
+
+      // Cross into Week 2 while r-cross-reset is STILL running, and push Week 2's forecast into narrowed state for storefront!
+      const week2Start = week1Reset;
+      const week2Reset = week2Start + WEEK;
+      const week2Half = week2Start + 3.5 * DAY;
+      await srv.thread("t-sf-w2", { conversations: [{ driver: "claudeAgent", id: "t-sf-w2" }] });
+      await srv.automation("PUT", "/v1/threads/{thread}/label", { owner: "storefront" }, { thread: "t-sf-w2" });
+      await srv.thread("t-bill-w2", { conversations: [{ driver: "claudeAgent", id: "t-bill-w2" }] });
+      await srv.automation("PUT", "/v1/threads/{thread}/label", { owner: "billing" }, { thread: "t-bill-w2" });
+      await srv.thread("t-none-w2", { conversations: [{ driver: "claudeAgent", id: "t-none-w2" }] });
+      srv.xolotl.reads.push({ at: week2Start + DAY - MINUTE, provider: "claude", windows: [{ name: "7d", used: 15, resetsAt: week2Reset, length: WEEK }] });
+      const from = week2Half - 4 * INTERVAL;
+      for (let i = 0; i < 4; i++) {
+        const start = from + i * INTERVAL;
+        for (const [thread, pct] of [["t-sf-w2", 30], ["t-bill-w2", 18], ["t-none-w2", 5]] as const) {
+          srv.xolotl.log.push({ at: start + 10, client: "agents/build-box", provider: "claude", session: sessionDigest("claude-code", thread), model: "claude-opus-5-6", price: (pct / 4) * 10 });
+        }
+        const stepUsed = Math.round((15 + (53 * (i + 1)) / 4) * 10) / 10;
+        srv.xolotl.reads.push({ at: start + INTERVAL - MINUTE, provider: "claude", windows: [{ name: "7d", used: stepUsed, resetsAt: week2Reset, length: WEEK }] });
+      }
+      srv.clock.now = week2Half;
+      await srv.broam.look();
+      await until(async () => (await srv.broam.look(), (await srv.person("overview", {})).workspaces[0]!["without-thread"].length === 0));
+      assert.equal((await gatesOf(srv)).gates.find((g) => g.budget === "storefront" && g.pool === "claude/7d")!.state, "narrowed");
+
+      // Second start in Week 2 MUST wait while r-cross-reset (begun in Week 1) is still running!
+      const s2 = await askStart(srv, { "request-id": "cross-reset-2", owner: "storefront", "work-type": "building", models: [CLAUDE_MODEL] });
+      assert.equal(s2.status, "waiting", "active run spanning weekly reset still holds narrowed place in new week");
+      assert.equal((s2 as WaitingStart).reasons[0]!.kind, "narrowed");
+
+      // Once r-cross-reset ends, s2 admits immediately!
+      srv.box.setThread({ ...srv.box.threads.get(s1["thread-id"])!, runs: [{ ...crossRun, status: "completed", endedAt: srv.clock.now + 5 }] });
+      await until(async () => (await readStart(srv, (s2 as WaitingStart).start, 0)).status === "admitted");
     } finally {
       await srv.stop();
     }

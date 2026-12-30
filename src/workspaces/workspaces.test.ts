@@ -6,7 +6,7 @@ import { MONDAY } from "../../tests/told.ts";
 import type { T3Code } from "../sources/t3code.ts";
 import type { Xolotl } from "../sources/xolotl.ts";
 import { Store } from "../store/store.ts";
-import { Workspaces, type Writer } from "./workspaces.ts";
+import { CATCH_UP_MS, WorkspacePictures, Workspaces, type WorkspacePicture, type Writer } from "./workspaces.ts";
 
 test("a session that takes long to end does not put an older address in the place of a newer one", async () => {
   const store = new Store(null);
@@ -72,4 +72,75 @@ test("a server that takes long to answer does not keep Broam from looking at the
   await workspaces.look();
   assert.deepEqual(looked, ["slow", "well", "well", "slow", "well"]);
   await workspaces.stop();
+});
+
+test("WorkspacePictures enforces a 60 s monotonic catch-up window immune to wall steps and repeated reconnects, waking on timer", async () => {
+  assert.equal(CATCH_UP_MS, 60_000);
+  let mono = 100_000;
+  const events: [string, WorkspacePicture][] = [];
+  const pictures = new WorkspacePictures({
+    nowMonotonic: () => mono,
+    onChange: (workspace, state) => events.push([workspace, state]),
+  });
+
+  // Start / join begins catching up for 60 s on the monotonic clock.
+  pictures.beginCatchUp("ws-1");
+  assert.equal(pictures.stateOf("ws-1"), "catching-up");
+  assert.deepEqual(events, [], "initial catch-up does not emit a change from current");
+
+  // Backward and forward wall-clock jumps do not affect monotonic catch-up.
+  const realDateNow = Date.now;
+  try {
+    Date.now = () => realDateNow() - 120_000;
+    mono += 20_000;
+    // Repeated failed reconnect attempts never start the 60 s clock anew.
+    pictures.beginCatchUp("ws-1");
+    assert.equal(pictures.stateOf("ws-1"), "catching-up");
+
+    Date.now = () => realDateNow() + 300_000;
+    mono += 39_999;
+    pictures.beginCatchUp("ws-1");
+    assert.equal(pictures.stateOf("ws-1"), "catching-up", "still catching up 1 ms before 60 s monotonic");
+
+    mono += 1;
+    assert.equal(pictures.stateOf("ws-1"), "out-of-reach", "pure read reflects out-of-reach at exact 60 s monotonic");
+    pictures.tick();
+    assert.deepEqual(events, [["ws-1", "out-of-reach"]]);
+
+    // Further failed reconnects while out-of-reach never re-enter catching-up or restart the timer.
+    mono += 10_000;
+    pictures.beginCatchUp("ws-1");
+    assert.equal(pictures.stateOf("ws-1"), "out-of-reach");
+    assert.deepEqual(events, [["ws-1", "out-of-reach"]]);
+
+    // Returning to current counts again immediately; losing connection later starts a fresh 60 s catch-up.
+    pictures.markCurrent("ws-1");
+    assert.equal(pictures.stateOf("ws-1"), "current");
+    assert.deepEqual(events, [["ws-1", "out-of-reach"], ["ws-1", "current"]]);
+
+    pictures.beginCatchUp("ws-1");
+    assert.equal(pictures.stateOf("ws-1"), "catching-up");
+    assert.deepEqual(events, [["ws-1", "out-of-reach"], ["ws-1", "current"], ["ws-1", "catching-up"]]);
+
+    pictures.remove("ws-1");
+    assert.equal(pictures.stateOf("ws-1"), undefined);
+  } finally {
+    Date.now = realDateNow;
+    pictures.stop();
+  }
+
+  // Real timer fires onChange without any external tick or event.
+  const timedEvents: [string, WorkspacePicture][] = [];
+  const timed = new WorkspacePictures({
+    catchUpMs: 60,
+    onChange: (workspace, state) => timedEvents.push([workspace, state]),
+  });
+  try {
+    timed.beginCatchUp("ws-timer");
+    await new Promise((resolve) => setTimeout(resolve, 120));
+    assert.equal(timed.stateOf("ws-timer"), "out-of-reach");
+    assert.deepEqual(timedEvents, [["ws-timer", "out-of-reach"]]);
+  } finally {
+    timed.stop();
+  }
 });

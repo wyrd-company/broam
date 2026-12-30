@@ -96,6 +96,7 @@ async function playCoreSequence(seed: number): Promise<void> {
   let codexReset: Seconds = MONDAY + WEEK;
   let shares: Record<string, number> = { a: 40, b: 30 };
   let hasB = true;
+  let hasCodex = true;
   let reserve = 10;
   let claudeBy = { a: 15, b: 10, none: 5 };
   let claudeOutside = 0;
@@ -133,7 +134,7 @@ async function playCoreSequence(seed: number): Promise<void> {
     };
     return [
       mk(CLAUDE, claudeBy, claudeOutside, claudeReset),
-      mk(CODEX, codexBy, codexOutside, codexReset),
+      ...(hasCodex ? [mk(CODEX, codexBy, codexOutside, codexReset)] : []),
     ];
   };
 
@@ -164,15 +165,20 @@ async function playCoreSequence(seed: number): Promise<void> {
     events.start();
   };
 
-  const truthNow = (): Map<string, GateState> => {
+  const expectedGates = new Map<string, GateState>();
+  const syncTruth = (): Map<string, GateState> => {
     const stands = currentStands();
-    const map = new Map<string, GateState>();
-    for (const pool of [CLAUDE_POOL, CODEX_POOL]) {
-      for (const budget of inOrder(stands.division)) {
-        map.set(`${budget}\n${pool}`, gateOf(stands, budget, pool).state);
+    const budgets = new Set(inOrder(stands.division));
+    for (const key of [...expectedGates.keys()]) {
+      const [budget] = key.split("\n") as [BudgetId, PoolId];
+      if (!budgets.has(budget)) expectedGates.delete(key);
+    }
+    for (const pool of [...stands.pools.values()].filter(({ kind }) => kind === "weekly").map(({ id }) => id)) {
+      for (const budget of budgets) {
+        expectedGates.set(`${budget}\n${pool}`, gateOf(stands, budget, pool).state);
       }
     }
-    return map;
+    return expectedGates;
   };
 
   try {
@@ -209,10 +215,13 @@ async function playCoreSequence(seed: number): Promise<void> {
         standings.refresh();
         events.sync();
       } else if (roll < 0.34) {
-        // Remove budget b or undo its removal (testing broam.gate.removed and re-announcement across silence/restarts).
-        hasB = !hasB;
-        if (!hasB) seenStates.add("removed");
-        division = makeDivision(division.keeps);
+        // Remove budget b or undo its removal (including while Codex pool is absent!).
+        if (rand() < 0.35) hasCodex = !hasCodex;
+        else {
+          hasB = !hasB;
+          if (!hasB) seenStates.add("removed");
+          division = makeDivision(division.keeps);
+        }
         standings.refresh();
         events.sync();
       } else if (roll < 0.46) {
@@ -271,7 +280,7 @@ async function playCoreSequence(seed: number): Promise<void> {
 
       // Bounded storage invariant: at most 1 row per (budget × pool), NEVER piles up!
       assert.ok(turnStore.gateStates().length <= 6, `gate_state rows must stay bounded (got ${turnStore.gateStates().length})`);
-      for (const state of truthNow().values()) seenStates.add(state);
+      for (const state of syncTruth().values()) seenStates.add(state);
 
       // Periodically verify convergence when NATS is healthy.
       if (step % 15 === 14) {
@@ -279,7 +288,7 @@ async function playCoreSequence(seed: number): Promise<void> {
         nats.loseAck = false;
         nats.onPublish = null;
         await until(() => turnStore.pendingGateStates().length === 0, 5000);
-        assertConsumerMatchesTruth(nats, truthNow(), `seed ${seed} step ${step}`);
+        assertConsumerMatchesTruth(nats, syncTruth(), `seed ${seed} step ${step}`);
       }
     }
 
@@ -289,7 +298,7 @@ async function playCoreSequence(seed: number): Promise<void> {
     nats.onPublish = null;
     await restart();
     await until(() => turnStore.pendingGateStates().length === 0, 5000);
-    assertConsumerMatchesTruth(nats, truthNow(), `seed ${seed} final`);
+    assertConsumerMatchesTruth(nats, syncTruth(), `seed ${seed} final`);
     assert.ok(seenStates.has("open") && seenStates.has("closed") && seenStates.has("narrowed") && seenStates.has("removed"), `seed ${seed} exercised open/narrowed/closed/removed: ${[...seenStates].join(", ")}`);
   } finally {
     await events.stop();
