@@ -5484,8 +5484,11 @@ function renderAddBudget(ctx) {
   const shareInvalid = Boolean((form.tried && form.shareText.trim() === "") || (shareParsed && !shareParsed.ok) || form.refusal);
   const coversWrong = form.tried && !isEpic && form.covers.length === 0;
 
-  const roomBudget = form.product ? baseDivision.budgets.find((b) => b.id === form.product) : baseDivision.budgets.find((b) => b.id === "unassigned");
-  const roomValue = form.product ? roomBudget?.["share-beside-epics"] ?? 0 : roomBudget?.share ?? 0;
+  // A planned epic has only its owner, which begins with its project. Without a budget there, its share comes from Unassigned.
+  const productId = form.product || (form.owner?.includes("/") ? form.owner.split("/")[0] : null);
+  const product = baseDivision.budgets.find((b) => b.id === productId);
+  const roomBudget = product ?? baseDivision.budgets.find((b) => b.id === "unassigned");
+  const roomValue = product ? product["share-beside-epics"] : roomBudget?.share ?? 0;
 
   const fk = form.key;
   const saysNodes = [];

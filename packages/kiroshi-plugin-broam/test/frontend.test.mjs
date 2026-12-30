@@ -624,3 +624,14 @@ test("page words avoid internal window IDs, raw thread IDs, and raw pool IDs", a
   assert.doesNotMatch(heldBtn.getAttribute("aria-label") ?? "", /thread-uuid-internal-999/u);
   assert.equal(poolNameById(overview.division, "unknown/7d"), "provider");
 });
+
+test("a planned epic's form says what is free in its project, and in Unassigned when that has no budget", async (t) => {
+  for (const [owner, isFree] of [["storefront/search-epic", ({ budgets }) => budgets.find(({ id }) => id === "storefront")["share-beside-epics"]], ["archive/import-epic", ({ budgets }) => budgets.find(({ id }) => id === "unassigned").share]]) {
+    const overview = makeOverview({ planned: [{ owner, name: "Search", estimate: { tasks: 12, "finished-tasks": 0, "offers-share": null, pools: [] } }] });
+    const { root } = await mountPage(t, async () => ({ result: { result: overview } }));
+    await settle();
+    [...root.querySelectorAll(".b-alert")].find((one) => one.textContent.includes("Search: planned")).querySelector("button").click();
+    await settle();
+    assert.equal(root.querySelector("#af-says").textContent.trim(), `${isFree(overview.division)}% free`);
+  }
+});
