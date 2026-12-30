@@ -4,6 +4,8 @@ FROM --platform=$BUILDPLATFORM node:26.15.1-bookworm-slim@sha256:91800df00693b32
 ARG BROAM_VERSION=""
 WORKDIR /app
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
+COPY packages/broam-hook/package.json packages/broam-hook/package.json
+COPY packages/kiroshi-plugin-broam/package.json packages/kiroshi-plugin-broam/package.json
 RUN npm install --global --allow-scripts=pnpm "$(node -p 'require("./package.json").packageManager')" \
     && pnpm install --prod --frozen-lockfile \
     && if [ -n "${BROAM_VERSION}" ]; then \

@@ -34,6 +34,14 @@
           "mode": "committed",
           "native_identity": "@wyrd-company/broam-hook",
           "workspace_file": "packages/broam-hook/package.json"
+        },
+        {
+          "adapter": "npm",
+          "file": "packages/kiroshi-plugin-broam/package.json",
+          "generic": false,
+          "mode": "committed",
+          "native_identity": "@wyrd-company/kiroshi-plugin-broam",
+          "workspace_file": "packages/kiroshi-plugin-broam/package.json"
         }
       ],
       "release_record": "required",
@@ -45,6 +53,10 @@
         {
           "detector": "npm-package",
           "path": "packages/broam-hook/package.json"
+        },
+        {
+          "detector": "npm-package",
+          "path": "packages/kiroshi-plugin-broam/package.json"
         }
       ],
       "tags": {

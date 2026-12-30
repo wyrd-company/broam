@@ -5,7 +5,13 @@
 .intentional
 node_modules
 dist
-packages
+packages/*
+!packages/broam-hook
+packages/broam-hook/*
+!packages/broam-hook/package.json
+!packages/kiroshi-plugin-broam
+packages/kiroshi-plugin-broam/*
+!packages/kiroshi-plugin-broam/package.json
 tests
 *.tgz
 *.log

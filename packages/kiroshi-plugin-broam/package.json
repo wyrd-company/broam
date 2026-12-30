@@ -1,15 +1,15 @@
 {
   "name": "@wyrd-company/kiroshi-plugin-broam",
-  "version": "0.1.0",
+  "version": "0.0.0",
   "description": "Kiroshi plugin for Broam: view and divide AI provider weekly budgets in T3 Code",
   "license": "Apache-2.0",
   "type": "module",
-  "homepage": "https://github.com/wyrd-company/kiroshi-plugins/tree/main/packages/broam#readme",
-  "bugs": "https://github.com/wyrd-company/kiroshi-plugins/issues",
+  "homepage": "https://github.com/wyrd-company/broam/tree/main/packages/kiroshi-plugin-broam#readme",
+  "bugs": "https://github.com/wyrd-company/broam/issues",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/wyrd-company/kiroshi-plugins.git",
-    "directory": "packages/broam"
+    "url": "git+https://github.com/wyrd-company/broam.git",
+    "directory": "packages/kiroshi-plugin-broam"
   },
   "publishConfig": {
     "access": "public"

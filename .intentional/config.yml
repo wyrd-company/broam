@@ -10,6 +10,9 @@ discovery:
     - detector: npm-package
       path: packages/broam-hook/package.json
       release-unit: broam
+    - detector: npm-package
+      path: packages/kiroshi-plugin-broam/package.json
+      release-unit: broam
 release-units:
   broam:
     path: .
@@ -19,6 +22,9 @@ release-units:
         mode: committed
       - adapter: npm
         file: packages/broam-hook/package.json
+        mode: committed
+      - adapter: npm
+        file: packages/kiroshi-plugin-broam/package.json
         mode: committed
     tags:
       primary:
