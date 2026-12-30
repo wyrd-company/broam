@@ -201,7 +201,7 @@ export function renderBanners(ctx) {
       makeAlert(`banner-claim:${reset.provider.id}:${reset["expires-at"]}`, {
         iconName: "ticket",
         lead: `Claim a ${reset.provider.name} reset ${claim.when}. `,
-        body: `${claim.why}. Broam does not claim it.`,
+        body: `${claim.why}.`,
       }),
     );
   }

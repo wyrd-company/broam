@@ -287,13 +287,13 @@ describe("the time to come, on the budget page", () => {
       ],
     });
     const s = await open(t, overview);
-    assert.match(await s.text(".b-alert"), /Claim a Claude reset by Tue \d\d:00\. Claude is down to its reserve then\. Broam does not claim it\./u);
+    assert.match(await s.text(".b-alert"), /Claim a Claude reset by Tue \d\d:00\. Claude is down to its reserve then\.\s*$/u);
     assert.ok(!(await s.text(".b-alert")).includes("Codex"), "one that is not due stands in its list alone");
     assert.match(await s.text("#resets li:nth-child(2)"), /^2 Codex resetsExpires 19 March$/u);
     overview.resets[0]["claim-by"] = overview.at;
     Object.assign(overview.resets[1], { "claim-by": "2027-03-08T12:00:00Z", because: "expires", "expires-at": "2027-03-08T12:00:00Z" });
     await s.renew();
-    assert.match(await s.text(".b-alert"), /Claim a Claude reset now\. Claude is down to its reserve\. Broam/u);
+    assert.match(await s.text(".b-alert"), /Claim a Claude reset now\. Claude is down to its reserve\. \|/u);
     assert.match(await s.text(".b-alert"), /Claim a Codex reset by Mon \d\d:00\. It expires then\./u);
     overview.resets = [];
     await s.renew();
