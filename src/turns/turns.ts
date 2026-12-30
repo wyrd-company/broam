@@ -12,7 +12,7 @@ import { providerOf, sessionDigest } from "../sources/sessions.ts";
 import type { T3Code } from "../sources/t3code.ts";
 import type { HoldStatus, Xolotl } from "../sources/xolotl.ts";
 import type { KnownThread, Store, StoredMove, StoredNeed, Thread } from "../store/store.ts";
-import { recordRunsFromRead, type TurnStore } from "../store/turn-store.ts";
+import { readObserved, recordRunsFromRead, type ObservedRead, type TurnStore } from "../store/turn-store.ts";
 import { Asking, type InstanceSeen } from "./asking.ts";
 import { Claims } from "./claims.ts";
 import { GoingOn, autoMoveHeldRunOf, continuationOf, idsAfter, idsOfOverride, isMoveMessageOf, type AutoMovePlan, type AutoTargetPick, type RoomCheck, type Waiting } from "./going-on.ts";
@@ -92,7 +92,7 @@ export interface Parts {
   /** Override of the 15-second delay before polling Xolotl for a Claude Code / Codex question turn's hold (for tests). */
   readonly askHoldAfter?: Milliseconds;
   /** Matches a run synchronously against an admitted start on the hook path. */
-  readonly matchStart?: (workspace: string, thread: Pick<Thread, "id" | "parent">, run: Pick<RunRead, "id" | "began" | "message">) => TurnStartContext | null;
+  readonly matchStart?: (workspace: string, thread: Pick<Thread, "id" | "parent">, run: Pick<RunRead, "id" | "began" | "message">, at?: Seconds) => TurnStartContext | null;
   /** Returns live reservation and pending label context for a run already matched to a start. */
   readonly startContext?: (workspace: string, thread: string, run: string) => TurnStartContext | null;
   /** Whether an unbegun admitted caller or delegated start expects its first run on this thread (so `#takeRunning` lets the hook decide it). */
@@ -283,16 +283,16 @@ export class Turns {
     const { store, blockers, now } = this.#parts;
     const { "coding-agent": agent } = question;
     /** Turns what became of the turn into the hook's answer. Every admitted turn gets the current override note when an override covers it; only a paused wake keeps its pause note; an estimate turn gets its ask note. */
-    const answer = (outcome: Decided["decision"], decision: Decision, noteForAsk?: string): TurnAnswer => {
+    const answer = (outcome: Decided["decision"], decision: Decision, noteForAsk?: string, at: Seconds = now()): TurnAnswer => {
       if (outcome === "asked") return { action: "begin", note: noteForAsk ?? askNote(0) };
       if (outcome === "paused") return { action: "begin", note: pauseNote(decision) };
-      if (outcome === "refused") return agent === "antigravity" ? { action: "refuse", refusal: refusalOf(toldOf(decision, now()), now()) } : BEGIN;
+      if (outcome === "refused") return agent === "antigravity" ? { action: "refuse", refusal: refusalOf(toldOf(decision, at), at) } : BEGIN;
       return decision.overrides.length === 0 ? BEGIN : { action: "begin", note: overrideNote(decision.overrides) };
     };
     const alreadyLate = Date.now() >= until;
-    let found: ThreadRead | null;
+    let observed: ObservedRead | undefined;
     try {
-      found = await this.#find(workspace, question, session, AbortSignal.timeout(Math.max(1, until - Date.now())));
+      observed = await readObserved(() => this.#find(workspace, question, session, AbortSignal.timeout(Math.max(1, until - Date.now()))), now);
     } catch (error) {
       const thread = question.thread ?? this.#parts.known.threadOf(workspace, session);
       if (thread === null) {
@@ -309,10 +309,11 @@ export class Turns {
       this.#retirePendingQuestion(workspace, thread);
       return answer("admitted", decision);
     }
-    if (found === null) return BEGIN;
+    if (observed === undefined || observed.found === null) return BEGIN;
+    const { found, at: readAt } = observed;
     const { thread, present: run, last } = found;
     this.#meet(found, session);
-    store.transaction(() => recordRunsFromRead(store, workspace, found, now(), null, {
+    store.transaction(() => recordRunsFromRead(store, workspace, found, readAt, null, {
       skipBeginRunId: run?.id ?? null,
       providerOf: (instance) => this.#providerOfInstance(workspace, instance),
       presses: this.#needPressesOf(workspace, thread.id),
@@ -333,14 +334,14 @@ export class Turns {
       }
     }
     // A hook that asked before its run was there can have been for one that has ended since.
-    if (last !== null && store.decided(workspace, last.id) === null) this.#join(workspace, thread.id, last, session);
-    const keep = (verdict: Verdict): void => this.#keep(workspace, thread.id, run, { session, askedAt, provider: providerOf(agent) }, verdict);
-    const before = run === null ? this.#joining(workspace, thread.id, session) : (store.decided(workspace, run.id) ?? this.#join(workspace, thread.id, run, session));
+    if (last !== null && store.decided(workspace, last.id) === null) this.#join(workspace, thread.id, last, session, readAt);
+    const keep = (verdict: Verdict, at?: Seconds): void => this.#keep(workspace, thread.id, run, { session, askedAt, provider: providerOf(agent) }, verdict, at);
+    const before = run === null ? this.#joining(workspace, thread.id, session) : (store.decided(workspace, run.id) ?? this.#join(workspace, thread.id, run, session, readAt));
     const model = question.model ?? (run ?? found.model).model;
-    const startContext = run === null ? null : (this.#parts.matchStart?.(workspace, thread, run) ?? null);
+    const startContext = run === null ? null : (this.#parts.matchStart?.(workspace, thread, run, readAt) ?? null);
     const decision = blockers()(workspace, thread.id, agent, model, startContext ?? undefined);
     const { reasons, reopens } = decision;
-    const told = toldOf(decision, now());
+    const told = toldOf(decision, readAt);
     if (run !== null) {
       const sentWait = store.wait(workspace, thread.id);
       if (sentWait !== null && sentWait.state === "sent" && run.id !== sentWait.run && run.began > sentWait.began) {
@@ -365,12 +366,12 @@ export class Turns {
 
     const noteOfAsk = (): string => askNote(this.#childCount(workspace, thread.id), this.#parts.known.workTypes?.() ?? []);
     /** Keeps what became of the run once the gateway has answered. T3 Code can have said meanwhile how it ended. */
-    const settle = (verdict: Verdict, askText?: string): TurnAnswer => {
-      if (run === null || before?.decision === "refused" || store.decided(workspace, run.id)?.decision !== "refused") keep(verdict);
+    const settle = (verdict: Verdict, askText?: string, at?: Seconds): TurnAnswer => {
+      if (run === null || before?.decision === "refused" || store.decided(workspace, run.id)?.decision !== "refused") keep(verdict, at);
       if (verdict.decision === "admitted") this.#retirePendingQuestion(workspace, thread.id);
       const seen = this.#seen.get(keyOf(workspace, thread.id));
       if (seen !== undefined) this.#take([seen]);
-      return answer(verdict.decision, decision, askText);
+      return answer(verdict.decision, decision, askText, at);
     };
     /** Lets the run begin, also in the gateway. That can refuse it until it says that its conversation is off hold, and the hook does not wait for that for ever. */
     const admit = async (why: string | null): Promise<TurnAnswer> => {
@@ -378,31 +379,30 @@ export class Turns {
         const isClear = (await this.#holds.end(session)) && Date.now() < until;
         return settle({ decision: "admitted", why: why ?? (isClear ? null : STILL_ON_HOLD), clearSince: isClear ? Date.now() : null });
       }
-      if (before?.decision !== "admitted" || before.clearSince === null) keep({ decision: "admitted", why, clearSince: Date.now() });
+      if (before?.decision !== "admitted" || before.clearSince === null) keep({ decision: "admitted", why, clearSince: Date.now() }, readAt);
       this.#retirePendingQuestion(workspace, thread.id);
-      return answer("admitted", decision);
+      return answer("admitted", decision, undefined, readAt);
     };
     /** Admits one turn solely to answer what the thread needs, writing its `asked` row synchronously in `TurnStore`. */
     const admitAsk = async (press: StoredNeed): Promise<TurnAnswer> => {
       const priorWait = store.wait(workspace, thread.id);
       const pool = reasons[0]?.pool ?? priorWait?.pool ?? `${providerOf(agent)}/7d`;
-      const waits: Waits = {
+      const makeWaits = (at: Seconds): Waits => ({
         pool,
         reasons: reasons.length > 0 ? reasons : (priorWait?.reasons ?? []),
         reopens: reopens ?? priorWait?.reopens ?? null,
         model,
-        since: priorWait?.since ?? now(),
-      };
+        since: priorWait?.since ?? at,
+      });
       const askText = noteOfAsk();
       if (run !== null) {
-        const at = now();
         store.transaction(() => {
           store.saveQuestion(askedQuestion(press, run, { agent, session, model, boundFrom: Date.now() }));
           const classified = classifyRunSpan(run, this.#spanContext(workspace, thread.id));
-          store.recordRunBegan(workspace, thread.id, run.id, at, {
+          store.recordRunBegan(workspace, thread.id, run.id, readAt, {
             provider: providerOf(agent),
             ...classified,
-            needAdmittedAt: at,
+            needAdmittedAt: readAt,
             beganMs: run.began,
           });
         });
@@ -412,16 +412,17 @@ export class Turns {
       }
       if (this.#holds.hasSession(session)) {
         const isClear = (await this.#holds.end(session)) && Date.now() < until;
-        const out = settle({ decision: "asked", clearSince: isClear ? Date.now() : null, waits }, askText);
+        const settledAt = now();
+        const out = settle({ decision: "asked", clearSince: isClear ? Date.now() : null, waits: makeWaits(settledAt) }, askText, settledAt);
         if (run !== null && store.question(workspace, thread.id)?.state === "asked" && store.question(workspace, thread.id)?.run === run.id) {
           store.saveQuestion(askedQuestion(press, run, { agent, session, model, boundFrom: Date.now() }));
         }
         this.#syncAskBound();
         return out;
       }
-      keep({ decision: "asked", clearSince: Date.now(), waits });
+      keep({ decision: "asked", clearSince: Date.now(), waits: makeWaits(readAt) }, readAt);
       this.#syncAskBound();
-      return answer("asked", decision, askText);
+      return answer("asked", decision, askText, readAt);
     };
 
     if (before?.decision === "admitted") return admit(before.why);
@@ -429,15 +430,15 @@ export class Turns {
     const latestPress = this.#parts.known.latestNeed?.(workspace, thread.id) ?? null;
     const removals = this.#parts.known.removals?.() ?? [];
     const hookQ = hookQuestionOf(latestPress, qRow, run, reasons, found.isGone, removals);
-    if (hookQ?.kind === "repeat" || before?.decision === "asked") return answer("asked", decision, noteOfAsk());
-    if (before?.decision === "paused" && reasons.length > 0) return answer("paused", decision);
+    if (hookQ?.kind === "repeat" || before?.decision === "asked") return answer("asked", decision, noteOfAsk(), readAt);
+    if (before?.decision === "paused" && reasons.length > 0) return answer("paused", decision, undefined, readAt);
     // A refusal that arrives ends its run, so the first one was lost or came too late. A hold stands, and needs no second one.
-    if (before?.decision === "refused") return agent === "antigravity" ? admit("its refusal did not arrive") : answer("refused", decision);
+    if (before?.decision === "refused") return agent === "antigravity" ? admit("its refusal did not arrive") : answer("refused", decision, undefined, readAt);
 
     if (hookQ?.kind === "admit") return admitAsk(hookQ.press);
 
     if (reasons.length === 0) {
-      this.#claims.make({ workspace, thread: thread.id, run: run?.id ?? null, after: last?.id ?? null }, decision);
+      this.#claims.make({ workspace, thread: thread.id, run: run?.id ?? null, after: last?.id ?? null }, decision, readAt);
       return admit(null);
     }
     // It began before Broam was asked, or it is what Broam itself sent to go on with the thread.
@@ -446,15 +447,15 @@ export class Turns {
 
     if (Date.now() >= until) return admit("the decision came too late");
     const pool = reasons[0]!.pool;
-    const waits: Waits = { pool, reasons, reopens, model, since: this.#waitsSince(workspace, thread.id) };
     if (agent === "antigravity") {
+      const waits: Waits = { pool, reasons, reopens, model, since: this.#waitsSince(workspace, thread.id, readAt) };
       if (run === null || run.isWake) {
         // Antigravity begins a turn that its own background work began again when a hook ends it.
-        keep({ decision: "paused", waits });
-        return answer("paused", decision);
+        keep({ decision: "paused", waits }, readAt);
+        return answer("paused", decision, undefined, readAt);
       }
-      keep({ decision: "refused", why: told.reason, waits });
-      return answer("refused", decision);
+      keep({ decision: "refused", why: told.reason, waits }, readAt);
+      return answer("refused", decision, undefined, readAt);
     }
     const became = await this.#holds.ask({
       workspace, thread: thread.id, agent, session, clients: this.#clientsOf(workspace), model, pool, ...told,
@@ -464,7 +465,9 @@ export class Turns {
     });
     // Whether it came in time is not known when Broam stops here. It is found out after the restart, as after a crash.
     if (this.#stop.signal.aborted) return answer("admitted", decision);
-    return settle(became === "held" ? { decision: "refused", waits } : { decision: "admitted", why: WHY[became] });
+    const heldAt = now();
+    const waits: Waits = { pool, reasons, reopens, model, since: this.#waitsSince(workspace, thread.id, heldAt) };
+    return settle(became === "held" ? { decision: "refused", waits } : { decision: "admitted", why: WHY[became] }, undefined, heldAt);
   }
 
   /**
@@ -496,30 +499,37 @@ export class Turns {
         model = seen.model.model;
       }
     }
+    let readAt: Seconds | null = null;
     if (decided === null) {
-      const found = await this.#find(
-        workspace,
-        { "coding-agent": agent, conversation, ...(thread === undefined ? {} : { thread }), "waits-for": request["waits-for"] },
-        session,
-        AbortSignal.timeout(Math.max(1, until - Date.now())),
-      ).catch(() => null);
-      if (found === null) return END;
+      const observed = await readObserved(
+        () => this.#find(
+          workspace,
+          { "coding-agent": agent, conversation, ...(thread === undefined ? {} : { thread }), "waits-for": request["waits-for"] },
+          session,
+          AbortSignal.timeout(Math.max(1, until - Date.now())),
+        ).catch(() => null),
+        now,
+      );
+      if (observed === undefined || observed.found === null) return END;
+      const { found, at } = observed;
+      readAt = at;
       const run = found.present ?? found.last;
       if (run === null) return END;
       threadId = found.thread.id;
       runId = run.id;
       model = run.model;
-      decided = store.decided(workspace, run.id) ?? this.#join(workspace, threadId, run, session);
+      decided = store.decided(workspace, run.id) ?? this.#join(workspace, threadId, run, session, at);
     }
 
     if (decided === null || decided.decision !== "asked" || decided.endActed === true || threadId === null || runId === null) return END;
     const decision = blockers()(workspace, threadId, agent, model);
     if (decision.reasons.length === 0 || Date.now() >= until) return END;
 
-    const told = toldOf(decision, now());
+    const at = readAt ?? now();
+    const told = toldOf(decision, at);
     if (agent === "antigravity") {
       store.markEndActed(workspace, runId);
-      return { action: "refuse", refusal: refusalOf(told, now()) };
+      return { action: "refuse", refusal: refusalOf(told, at) };
     }
     // If the 15-second bounded waiting hold already stands for this conversation, keep it current and ask the agent to go on into it.
     if (this.#holds.all().some((hold) => hold.session === session && hold.isUp)) {
@@ -571,8 +581,8 @@ export class Turns {
   }
 
   /** Keeps what was decided. `asked` says whose question it was and when, for one whose run is not there yet. */
-  #keep(workspace: string, thread: string, run: (Pick<Run, "id" | "began"> & Partial<Pick<RunRead, "message">>) | null, asked: Pick<Unjoined, "session" | "askedAt" | "provider">, { decision, why = null, clearSince = null, waits = null }: Verdict): void {
-    const decided = { workspace, thread, decision, at: this.#parts.now(), why, clearSince };
+  #keep(workspace: string, thread: string, run: (Pick<Run, "id" | "began"> & Partial<Pick<RunRead, "message">>) | null, asked: Pick<Unjoined, "session" | "askedAt" | "provider">, { decision, why = null, clearSince = null, waits = null }: Verdict, at: Seconds = this.#parts.now()): void {
+    const decided = { workspace, thread, decision, at, why, clearSince };
     if (run === null) this.#unjoined.set(keyOf(workspace, thread), { ...decided, ...asked, waits });
     else this.#settle({ ...decided, run: run.id }, run.began, waits, asked.provider, run.message ?? null);
     if (decision === "admitted" && why !== null) this.#parts.log.bad("Turns", `A turn of the thread ${this.#seen.get(keyOf(workspace, thread))?.title ?? thread} went ahead: ${why}`);
@@ -601,8 +611,8 @@ export class Turns {
   }
 
   /** Since when a thread waits that is refused another run now. */
-  #waitsSince(workspace: string, thread: string): Seconds {
-    return this.#parts.store.wait(workspace, thread)?.since ?? this.#parts.now();
+  #waitsSince(workspace: string, thread: string, at: Seconds = this.#parts.now()): Seconds {
+    return this.#parts.store.wait(workspace, thread)?.since ?? at;
   }
 
   /** What was decided for a turn of this conversation whose run is not there yet. */
@@ -612,12 +622,12 @@ export class Turns {
   }
 
   /** Gives such a decision to its run: the one that was in progress when the hook asked, or that began soon after. */
-  #join(workspace: string, thread: string, run: Pick<Run, "id" | "began" | "endedAt"> & Partial<Pick<RunRead, "message">>, session: string | null = null): Decided | null {
+  #join(workspace: string, thread: string, run: Pick<Run, "id" | "began" | "endedAt"> & Partial<Pick<RunRead, "message">>, session: string | null = null, at: Seconds = this.#parts.now()): Decided | null {
     const found = this.#joining(workspace, thread, session);
     if (found === null || (run.endedAt ?? Infinity) < found.askedAt || this.#beganOf(workspace, thread, run) > found.askedAt + JOINS_WITHIN) return null;
     this.#unjoined.delete(keyOf(workspace, thread));
     const { session: _, askedAt: __, provider, waits, ...rest } = found;
-    const decided = { ...rest, run: run.id };
+    const decided = { ...rest, at, run: run.id };
     this.#settle(decided, run.began, waits, provider, run.message ?? null);
     return decided;
   }
@@ -725,36 +735,42 @@ export class Turns {
       this.#parts.store.recordRunBegan(workspace, thread, run.id, at, { provider, ...classified, needAdmittedAt, beganMs: run.began });
       return;
     }
-    this.#inspectRunSpan(workspace, thread, run.id, at, needAdmittedAt);
+    this.#inspectRunSpan(workspace, thread, run.id, needAdmittedAt !== null);
   }
 
-  #inspectRunSpan(workspace: string, thread: string, runId: string, at: Seconds, needAdmittedAt: Seconds | null): void {
+  #inspectRunSpan(workspace: string, thread: string, runId: string, isNeedAdmitted: boolean): void {
     const key = `${workspace}\n${thread}\n${runId}`;
     if (this.#inspectingSpans.has(key)) return;
     this.#inspectingSpans.add(key);
     this.#run(
       (async () => {
         try {
-          const found = await this.#parts.server(workspace)?.read(thread, this.#patience());
-          if (found == null) return;
-          const own = found.run(runId);
+          const observed = await readObserved(() => this.#parts.server(workspace)?.read(thread, this.#patience()) ?? Promise.resolve(undefined), this.#parts.now);
+          if (observed === undefined) return;
+          const { found, at } = observed;
           this.#parts.store.transaction(() => {
+            if (found === null) {
+              this.#parts.store.endThreadRuns(workspace, thread, at);
+              this.#parts.store.markDelegatedChildGone(workspace, thread);
+              return;
+            }
+            const own = found.run(runId);
             const presses = this.#needPressesOf(workspace, thread);
             recordRunsFromRead(this.#parts.store, workspace, found, at, null, {
               providerOf: (instance) => this.#providerOfInstance(workspace, instance),
               presses,
             });
-            if (own !== null && own.hasBegun && own.isOver) {
+            if (own !== null && own.hasBegun && (own.isOver || isNeedAdmitted)) {
               const decided = this.#parts.store.decided(workspace, own.id);
               if (decided?.decision !== "refused" && decided?.decision !== "paused" && (decided !== null || own.limit === null)) {
                 const classified = classifyRunSpan(own, this.#spanContext(workspace, thread));
                 this.#parts.store.recordRunBegan(workspace, thread, own.id, at, {
                   provider: this.#providerOfInstance(workspace, own.instance),
                   ...classified,
-                  needAdmittedAt,
+                  needAdmittedAt: isNeedAdmitted ? at : null,
                   beganMs: own.began,
                 });
-                this.#parts.store.recordRunEnded(workspace, thread, own.id, at, own.endedAt ?? at * 1000);
+                if (own.isOver) this.#parts.store.recordRunEnded(workspace, thread, own.id, at, own.endedAt ?? at * 1000);
               }
             }
           });
@@ -923,14 +939,25 @@ export class Turns {
     this.#run(
       (async () => {
         try {
-          const server = this.#parts.server(workspace);
-          const found = await server?.read(id, this.#patience());
-          const own = found?.run(runId) ?? null;
+          const observed = await readObserved(() => this.#parts.server(workspace)?.read(id, this.#patience()) ?? Promise.resolve(undefined), this.#parts.now);
+          if (observed === undefined) return;
+          const { found, at } = observed;
+          if (found === null) {
+            this.#parts.store.transaction(() => {
+              this.#parts.store.endThreadRuns(workspace, id, at);
+              this.#parts.store.markDelegatedChildGone(workspace, id);
+            });
+            return;
+          }
+          const own = found.run(runId);
           if (own === null) return;
-          const at = this.#parts.now();
           this.#parts.store.transaction(() => {
+            recordRunsFromRead(this.#parts.store, workspace, found, at, null, {
+              providerOf: (instance) => this.#providerOfInstance(workspace, instance),
+              presses: this.#needPressesOf(workspace, id),
+            });
             const spanContext = this.#spanContext(workspace, id);
-            for (const one of found!.runs) {
+            for (const one of found.runs) {
               if (!one.hasBegun) continue;
               const decided = this.#parts.store.decided(workspace, one.id);
               if (decided?.decision === "refused" || decided?.decision === "paused" || (decided === null && one.limit !== null)) continue;
@@ -943,7 +970,7 @@ export class Turns {
           const mode = this.#childCount(workspace, id) > 0 ? "tasks" : "requests";
           // A turn that was still using tools when cut off counts as no estimate.
           const parsed = own.usedTools === true ? ({ kind: "none" } as const) : parseNeedAnswer(own.reply, mode);
-          await record(number, runId, Math.floor(own.began / 1000), this.#parts.now(), parsed);
+          await record(number, runId, Math.floor(own.began / 1000), at, parsed);
         } finally {
           this.#readingNeed.delete(number);
         }
@@ -1113,16 +1140,16 @@ export class Turns {
   #takeOver(seen: ThreadSeen, run: Run, known: () => Blockers): void {
     const { workspace, id, model } = seen;
     const agent = this.#agentOf(seen);
+    const at = this.#parts.now();
     // The run that a hook asked for before it was there can have come and gone.
-    if (this.#parts.store.decided(workspace, run.id) === null) this.#join(workspace, id, run);
+    if (this.#parts.store.decided(workspace, run.id) === null) this.#join(workspace, id, run, null, at);
     const question = this.#parts.store.question(workspace, id);
     if (question?.state === "asked" && question.run === run.id) {
       this.#parts.store.saveQuestion(owedQuestion(question));
       this.#readNeedAnswer(workspace, id, run.id, question.number);
     }
-    this.#judge(workspace, id, agent, run, () => known()(workspace, id, agent, model.model));
+    this.#judge(workspace, id, agent, run, () => known()(workspace, id, agent, model.model), at);
     const decided = this.#parts.store.decided(workspace, run.id);
-    const at = this.#parts.now();
     const isAsked = decided?.decision === "asked" || question?.run === run.id;
     if (run.hasBegun && (isAsked || decided?.decision === "admitted" || (decided === null && run.limit === null))) {
       const provider = agent !== null ? providerOf(agent) : this.#providerOfInstance(workspace, model.instance);
@@ -1136,23 +1163,23 @@ export class Turns {
    * it counts as refused. To go on after a limit of the provider's own costs one request, which that refuses again. Not to
    * go on after a refusal of Broam's leaves the thread standing.
    */
-  #judge(workspace: string, thread: string, agent: CodingAgent | null, run: Run & Partial<Pick<RunRead, "message">>, blockers: () => Decision): void {
+  #judge(workspace: string, thread: string, agent: CodingAgent | null, run: Run & Partial<Pick<RunRead, "message">>, blockers: () => Decision, at: Seconds = this.#parts.now()): void {
     const decided = this.#parts.store.decided(workspace, run.id);
     // An estimate turn keeps `decision: "asked"` whether it ended in a refusal or plainly.
     if (decided?.decision === "asked") return;
     if (decided?.decision === "refused") {
       // Antigravity says what it was told, and any other limit is its provider's.
       if ((run.hasBegun || !run.isStopped) && (run.limit === null || (decided.why !== null && !run.limit.message.includes(decided.why)))) {
-        this.#settle({ ...decided, decision: "admitted", why: "it went on although it was refused" }, run.began, null, agent === null ? null : providerOf(agent), run.message ?? null);
+        this.#settle({ ...decided, decision: "admitted", at, why: "it went on although it was refused" }, run.began, null, agent === null ? null : providerOf(agent), run.message ?? null);
       }
     } else if (run.limit !== null) {
       const hold = this.#refusingHold(workspace, thread, agent, run);
       if (hold === undefined) return;
       const { reasons, reopens } = blockers();
       this.#settle(
-        { workspace, thread, run: run.id, decision: "refused", at: this.#parts.now(), why: null, clearSince: null },
+        { workspace, thread, run: run.id, decision: "refused", at, why: null, clearSince: null },
         run.began,
-        { pool: reasons[0]?.pool ?? hold.pool, reasons, reopens, model: this.#seen.get(keyOf(workspace, thread))?.model.model ?? null, since: this.#waitsSince(workspace, thread) },
+        { pool: reasons[0]?.pool ?? hold.pool, reasons, reopens, model: this.#seen.get(keyOf(workspace, thread))?.model.model ?? null, since: this.#waitsSince(workspace, thread, at) },
         undefined,
         run.message ?? null,
       );
@@ -1184,11 +1211,26 @@ export class Turns {
     this.#lookedBack.set(key, latest.id);
     const look = async (): Promise<void> => {
       const server = this.#parts.server(workspace);
-      const found = await server?.read(id, this.#patience());
-      for (const run of found?.limited ?? []) {
-        const { instance, model } = run;
-        const agent = server!.agentOf(instance);
-        this.#judge(workspace, id, agent, run, () => this.#parts.blockers()(workspace, id, agent, model));
+      const observed = await readObserved(() => server?.read(id, this.#patience()) ?? Promise.resolve(undefined), this.#parts.now);
+      if (observed === undefined) return;
+      const { found, at } = observed;
+      if (found === null) {
+        this.#parts.store.transaction(() => {
+          this.#parts.store.endThreadRuns(workspace, id, at);
+          this.#parts.store.markDelegatedChildGone(workspace, id);
+        });
+      } else {
+        this.#parts.store.transaction(() => {
+          recordRunsFromRead(this.#parts.store, workspace, found, at, null, {
+            providerOf: (instance) => this.#providerOfInstance(workspace, instance),
+            presses: this.#needPressesOf(workspace, id),
+          });
+        });
+        for (const run of found.limited) {
+          const { instance, model } = run;
+          const agent = server!.agentOf(instance);
+          this.#judge(workspace, id, agent, run, () => this.#parts.blockers()(workspace, id, agent, model), at);
+        }
       }
       const now = this.#seen.get(key);
       if (now !== undefined) this.#take([now]);

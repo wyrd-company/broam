@@ -10,6 +10,24 @@ import type { Claim, Decided, Hold, Milliseconds, Model, Question, RunSpan, RunS
 import { Database, type Row } from "./database.ts";
 import type { StoredNeed } from "./store.ts";
 
+/** A T3 Code thread detail read paired with the single Broam timestamp taken right after the answer arrived. */
+export interface ObservedRead {
+  readonly found: ThreadRead | null;
+  readonly at: Seconds;
+}
+
+/**
+ * Awaits a T3 Code thread read and dates what Broam sees at the single moment the answer has arrived, never when the
+ * read was sent. Every begin, end, admission, and span written from the look uses the returned `at`.
+ */
+export async function readObserved(
+  read: () => Promise<ThreadRead | null | undefined>,
+  now: () => Seconds,
+): Promise<ObservedRead | undefined> {
+  const found = await read();
+  return found === undefined ? undefined : { found, at: now() };
+}
+
 /**
  * Updates `run_span` and any unended starts from a direct T3 Code thread detail read (`ThreadRead`).
  * Every run is judged solely by its own ID and state: a run begins only when T3 Code reports it has begun (or its hook

@@ -173,7 +173,7 @@ export class Service {
       markNeedRun: (number, askRun, askBeganAt) => background.ask("markNeedRun", number, askRun, askBeganAt),
       recordNeedAnswer: (number, askRun, askBeganAt, answeredAt, answer) => background.ask("recordNeedAnswer", number, askRun, askBeganAt, answeredAt, answer),
       ...(askHoldAfter === undefined ? {} : { askHoldAfter }),
-      matchStart: (workspace, thread, run) => this.#starts.matchRun(workspace, thread, run),
+      matchStart: (workspace, thread, run, at) => this.#starts.matchRun(workspace, thread, run, at),
       startContext: (workspace, thread, run) => this.#starts.startContext(workspace, thread, run),
       hasUnbegunStart: (workspace, thread, parent) => this.#starts.hasUnbegunStart(workspace, thread, parent),
       startsHeard: (workspace, seen, isWhole, gone) => this.#starts.heard(workspace, seen, isWhole, gone),

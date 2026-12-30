@@ -29,7 +29,7 @@ import { providerName, type Corrections } from "../pools/limits.ts";
 import { intervalAt, MINUTE, WEEK, type Seconds } from "../pools/types.ts";
 import { DRIVERS, providerOf } from "../sources/sessions.ts";
 import type { Place, Store, Thread } from "../store/store.ts";
-import { recordRunsFromRead, type TurnStore } from "../store/turn-store.ts";
+import { readObserved, recordRunsFromRead, type TurnStore } from "../store/turn-store.ts";
 import { classifyRunSpan } from "../turns/origin.ts";
 import type { Milliseconds, Model, RunRead, RunSpan, ThreadRead, ThreadSeen } from "../turns/types.ts";
 import type { Launch, LaunchLookup, StartRefusal, StoredStart } from "./types.ts";
@@ -620,7 +620,7 @@ export class Starts {
    * Broam's own clock, starts background thread labeling if needed, and returns live reserved pools plus any pending
    * start label.
    */
-  matchRun(workspace: string, thread: Pick<Thread, "id" | "parent">, run: Pick<RunRead, "id" | "message">): TurnStartContext | null {
+  matchRun(workspace: string, thread: Pick<Thread, "id" | "parent">, run: Pick<RunRead, "id" | "message">, at?: Seconds): TurnStartContext | null {
     // Broam's own follow-up messages (questions, post-question carry-ons, continuations, overrides, and moves) are
     // decided at the hook like any other run and never claim or inherit a start's reservation.
     if (run.message.startsWith("broam:")) return null;
@@ -628,7 +628,7 @@ export class Starts {
     let labelStart: StoredStart | null = null;
     let result: TurnStartContext | null = null;
     store.transaction(() => {
-      const now = this.#parts.now();
+      const now = at ?? this.#parts.now();
       let matched: StoredStart | null = null;
       const byMsg = store.startByMessage(workspace, run.message);
       if (
@@ -825,10 +825,11 @@ export class Starts {
         try {
           const server = this.#parts.server(workspace);
           if (server === undefined) return;
-          const found = await server.read(threadId, AbortSignal.any([this.#stop.signal, AbortSignal.timeout(PATIENCE)]));
+          const observed = await readObserved(() => server.read(threadId, AbortSignal.any([this.#stop.signal, AbortSignal.timeout(PATIENCE)])), this.#parts.now);
+          if (observed === undefined) return;
+          const { found, at: now } = observed;
           const toLabel: { readonly start: StoredStart; readonly threadId: string }[] = [];
           this.#parts.store.transaction(() => {
-            const now = this.#parts.now();
             if (found === null) {
               this.#parts.store.endThreadRuns(workspace, threadId, now);
               this.#parts.store.markDelegatedChildGone(workspace, threadId);

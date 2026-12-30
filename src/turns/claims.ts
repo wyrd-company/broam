@@ -27,10 +27,10 @@ export class Claims {
   }
 
   /** Sets aside what a run is expected to use, when it goes on a loan. `run` is `null` for one that T3 Code has not shown yet, which comes after the thread's latest one. */
-  make({ workspace, thread, run, after }: Pick<Claim, "workspace" | "thread" | "run" | "after">, { budget, loans }: Pick<Decision, "budget" | "loans">): void {
+  make({ workspace, thread, run, after }: Pick<Claim, "workspace" | "thread" | "run" | "after">, { budget, loans }: Pick<Decision, "budget" | "loans">, at: Seconds = this.#parts.now()): void {
     // It takes the place of one that was made for the same turn before T3 Code showed it.
     this.drop({ workspace, thread });
-    if (budget !== null && Object.keys(loans).length > 0) this.#parts.store.moveClaim({ workspace, thread, run }, { workspace, thread, run, after, at: this.#parts.now(), endedAt: null, budget, parts: loans });
+    if (budget !== null && Object.keys(loans).length > 0) this.#parts.store.moveClaim({ workspace, thread, run }, { workspace, thread, run, after, at, endedAt: null, budget, parts: loans });
   }
 
   /** Gives back what was set aside for a run that does not begin after all. */
