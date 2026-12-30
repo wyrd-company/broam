@@ -1077,7 +1077,7 @@ export interface ReadyItem {
    * Why it is not launched, whatever its `state` is. `null` when nothing but its turn, or a remainder, is missing, and while its work runs or is held.
    *
    * - `workspace`: the workspace that does not answer and in which its work was last seen to run or to be held. It is launched nowhere else until that workspace answers, or a person removes the workspace or takes the item out.
-   * - `events`: no event goes out to have it begun, as `events-stopped` says. It is released once they do, and at `next-try-at` at the earliest when that is said.
+   * - `events`: it would have to be launched, no event goes out, as `events-stopped` says, and none has gone out for its present launch. It is released once they do, and at `next-try-at` at the earliest when that is said.
    */
   readonly "waits-for": {
     readonly kind: "workspace";

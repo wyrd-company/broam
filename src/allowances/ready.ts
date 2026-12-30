@@ -79,7 +79,7 @@ export interface EventsStopped {
 export type WaitsFor = { readonly kind: "workspace"; readonly workspace: string } | ({ readonly kind: "events" } & EventsStopped);
 
 export interface Parts {
-  readonly store: Pick<TurnStore, "transaction" | "releases" | "addRelease" | "followRelease" | "startsByLaunch" | "pendingNotices">;
+  readonly store: Pick<TurnStore, "transaction" | "releases" | "addRelease" | "followRelease" | "startsByLaunch" | "announcedLaunches">;
   readonly items: () => readonly ReadyItem[];
   readonly standing: () => Stands;
   /** The threads that run or are held, or were when their workspace was last seen, or `null` while Broam still has to hear of some. */
@@ -95,8 +95,12 @@ export interface Parts {
   readonly now: () => Seconds;
 }
 
-/** The ID of the event that has a release begun. */
-const noticeId = ({ id }: Pick<StoredRelease, "id">): string => `ready:${id}`;
+/** The launch with which an item would be begun now, by its releases. A workflow is launched once. An owner's work is launched again once a run of the launch before has begun. */
+function launchOf({ id, work }: Pick<ReadyItem, "id" | "work">, releases: readonly StoredRelease[]): Pick<StoredRelease, "launch" | "launchNumber"> {
+  const last = releases.findLast(({ item }) => item === id);
+  const launchNumber = last === undefined ? 1 : last.launchNumber + (work.kind === "owner" && last.hasBegun ? 1 : 0);
+  return { launch: `launch-${id}-${launchNumber}`, launchNumber };
+}
 
 /** Gives ready work what a pool would leave over, a part at a time, and has it begin once. */
 export class Ready {
@@ -168,15 +172,12 @@ export class Ready {
     if (all === null) return new Map();
     const stopped = eventsStopped();
     const releases = this.releases();
-    const unsent = new Set(stopped === null ? [] : store.pendingNotices().map(({ id }) => id));
+    const announced = stopped === null ? new Set() : store.announcedLaunches();
     return new Map(items.flatMap((item): [ReadyItemId, WaitsFor][] => {
       const own = all.filter((worker) => isReleasedTo(this.#toOf(item, releases), worker));
       const silent = own.find(({ isSilent }) => isSilent);
       if (silent !== undefined) return [[item.id, { kind: "workspace", workspace: silent.workspace }]];
-      if (stopped === null || own.length > 0) return [];
-      // Somebody can have heard of its launch by any release that is open already.
-      const isAnnounced = releases.some((one) => one.item === item.id && one.endedAt === null && !unsent.has(noticeId(one)));
-      return isAnnounced ? [] : [[item.id, { kind: "events", ...stopped }]];
+      return stopped === null || own.length > 0 || announced.has(launchOf(item, releases).launch) ? [] : [[item.id, { kind: "events", ...stopped }]];
     }));
   }
 
@@ -201,13 +202,10 @@ export class Ready {
         const releases = store.releases();
         const own = releases.filter((one) => one.item === item);
         if (owner === null || isDone(own, item) || retryAt(own, item, now) !== null || !(providers?.includes(limit.provider) ?? true) || own.some((one) => one.endedAt === null && poolId(one.limit) === pool)) continue;
-        const last = own.at(-1);
         const isWorking = all.some((worker) => isReleasedTo(this.#toOf({ id: item, work }, own), worker));
         if (!isWorking && !canLaunch()) continue;
-        // A workflow is launched once. An owner's work is launched again once a run of the launch before has begun.
-        const number = last === undefined ? 1 : last.launchNumber + (work.kind === "owner" && last.hasBegun ? 1 : 0);
         const amount = Math.min(PART, room);
-        store.addRelease({ item, work, limit, amount, at: now, idleSince: now, launch: `launch-${item}-${number}`, launchNumber: number, launches: !isWorking });
+        store.addRelease({ item, work, limit, amount, at: now, idleSince: now, ...launchOf({ id: item, work }, own), launches: !isWorking });
         room -= amount;
         hasReleased = true;
       }
@@ -235,7 +233,7 @@ export class Ready {
       const found = items.get(item);
       if (!open.has(id) || !launches || hasBegun || found === undefined || found.owner === null) return [];
       const { work, owner, workspace } = found;
-      return [{ id: noticeId({ id }), type: "broam.ready.released", at: new Date(at * 1000).toISOString().replace(".000Z", "Z"), "launch-id": launch, owner, item: work.kind === "owner" ? { kind: "owner" } : { kind: "workflow", workflow: work.workflow, workspace: workspace! } }];
+      return [{ id: `ready:${id}`, type: "broam.ready.released", at: new Date(at * 1000).toISOString().replace(".000Z", "Z"), "launch-id": launch, owner, item: work.kind === "owner" ? { kind: "owner" } : { kind: "workflow", workflow: work.workflow, workspace: workspace! } }];
     });
   }
 }

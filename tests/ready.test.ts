@@ -223,9 +223,14 @@ suite("ready work, from a person's mark to the work that a workspace begins", ()
     desk.open("held", "claude-code");
     assert.equal((await desk.over("held", desk.send("held"))).failure?.class, "usage_limit");
     await broam.isHeld("held");
+    const tool = Promise.withResolvers<void>();
+    desk.onDispatchedScript = () => ({ requests: [20, 20], tool: tool.promise });
     await broam.serving.change("ready.add", { item: OWNER });
-    await until(() => desk.story("held").at(-1) === "completed");
+    await until(async () => (await items(broam))[0]!.state === "running");
     assert.deepEqual(await says(broam), [{ since: null }, ["running", null]]);
+    tool.resolve();
+    await until(() => desk.story("held").at(-1) === "completed");
+    await until(async () => (await items(broam))[0]!["waits-for"] !== null);
     await later(broam, MINUTE);
     await later(broam, 10 * MINUTE + 5);
     assert.deepEqual(await says(broam), [{ since: null }, ["next", { kind: "events", since: null }]]);

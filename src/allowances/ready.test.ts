@@ -175,7 +175,39 @@ suite("ready work", () => {
     store.markNoticePublished(ready.notices()[0]!.id);
     assert.deepEqual([...ready.waitsFor()], [], "a workspace can begin it");
     look(11);
-    assert.deepEqual([...ready.waitsFor()].length, 1, "nobody did, and the next cannot be announced");
+    assert.deepEqual([...ready.waitsFor()], [], "its next release has the same launch");
+  });
+
+  test("waits for events when only work that ran already was given something, and that has ended", () => {
+    items = [owner("a")];
+    used.claude = { by: { none: 30 } };
+    working = [runs("a")];
+    assert.equal(look().length, 1);
+    eventsStopped = { since: now };
+    assert.equal(ready.waitsFor().size, 0, "it runs");
+    working = [];
+    assert.deepEqual([look(1).length, ready.waitsFor().size], [1, 1], "nothing was ever announced for it");
+  });
+
+  test("waits for events with a new launch while the release of the one before is still open", () => {
+    items = [owner("a")];
+    used.claude = { by: { none: 30 } };
+    look();
+    const [first] = ready.notices();
+    store.syncNotices(ready.notices(), now);
+    store.markNoticePublished(first!.id);
+    begins(first!["launch-id"]);
+    working = [runs("a")];
+    look(1);
+    working = [];
+    used.codex = { by: { none: 30 } };
+    assert.deepEqual(look(1), [["a", "claude", 2], ["a", "codex", 2]]);
+    assert.deepEqual(launches(), ["launch-ready-a-2"]);
+    store.syncNotices(ready.notices(), now);
+    eventsStopped = { since: now };
+    assert.equal(ready.waitsFor().size, 1, "only the first was announced");
+    store.markNoticePublished(ready.notices()[0]!.id);
+    assert.equal(ready.waitsFor().size, 0);
   });
 
   test("does not wait for events once one of its releases on several providers was announced, whichever that is", () => {
