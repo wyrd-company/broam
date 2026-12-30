@@ -174,10 +174,12 @@ function blockersOn(
     add("budget", usedAll(budgetName(division, budget), slice.share, limit, `${epicsOf(division, budget).length === 0 ? "" : " beside its epics"}${slice.share > 0 && borrowed > 0 && from.length > 0 ? ` and ${tenth(borrowed)} borrowed` : ""}`));
   }
   if (!isOverridden && !isReady && (isAutomation || isStart) && pool.narrowed.has(budget)) {
+    const isPlaceholder = (holder: NarrowedHolder): boolean =>
+      holder.startId === null && holder.thread === "" && holder.run === null && holder.messageId == null;
     const isOwnHolder = (holder: NarrowedHolder): boolean => {
       if (isStart) return false;
       if (startId !== null && holder.startId === startId) return true;
-      if (startId !== null && holder.startId === null && holder.thread === "" && holder.run === null && holder.messageId === null) return true;
+      if (startId !== null && isPlaceholder(holder)) return true;
       if (thread !== undefined && holder.workspace === thread.workspace && holder.thread === thread.thread) {
         if (holder.messageId != null) return messageId !== null && holder.messageId === messageId;
         return run != null && holder.run === run;
@@ -185,7 +187,11 @@ function blockersOn(
       return false;
     };
     const heldByOther = (standing.narrowedHolders ?? []).some(
-      (holder) => holder.pools.includes(id) && isOfPeriod(holder, pool.beganAt) && budgetFor(division, holder.budget) === budget && !isOwnHolder(holder),
+      (holder) =>
+        holder.pools.includes(id) &&
+        (holder.run !== null || isPlaceholder(holder) || isOfPeriod(holder, pool.beganAt)) &&
+        budgetFor(division, holder.budget) === budget &&
+        !isOwnHolder(holder),
     );
     if (heldByOther) add("narrowed", `Another automated run holds ${budgetName(division, budget)}'s one place on ${its(limit, "week")}`);
   }

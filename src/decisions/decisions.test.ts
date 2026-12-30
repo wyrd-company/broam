@@ -395,9 +395,18 @@ suite("narrowed gates", () => {
     const withOverride = halfWeek({ a: 30, b: 18, none: 5 }, 7.5, { narrowedHolders: [holder], overrides: [override] });
     assert.deepEqual(decide(withOverride, asked("a", { isStart: true, thread: { workspace: "box", thread: "t2" } }), []).reasons, []);
 
-    // Holder from a previous week or on another budget does not block.
-    const oldHolder = { ...base, narrowedHolders: [{ ...holder, at: beganAt - 10 }] };
-    assert.deepEqual(decide(oldHolder, asked("a", { isStart: true }), []).reasons, []);
+    // Round 2 r5094504858: an in-progress run from before the weekly reset STILL holds the narrowed place once the new week narrows,
+    // while unbegun starts and unbegun pending sends from the previous week expire at the reset.
+    const crossResetRun = { ...base, narrowedHolders: [{ ...holder, run: "r1", at: beganAt - 10 }] };
+    assert.deepEqual(
+      decide(crossResetRun, asked("a", { isStart: true }), []).reasons.map(({ kind, pool }) => [kind, pool]),
+      [["narrowed", POOL]],
+      "in-progress run begun before weekly reset still holds narrowed place when new week narrows",
+    );
+    const oldUnbegunStart = { ...base, narrowedHolders: [{ ...holder, run: null, at: beganAt - 10 }] };
+    assert.deepEqual(decide(oldUnbegunStart, asked("a", { isStart: true }), []).reasons, [], "unbegun start from previous week does not hold new week's narrowed place");
+    const oldPendingSend = { ...base, narrowedHolders: [{ startId: null, workspace: "box", thread: "t1", run: null, messageId: "m-old", at: beganAt - 10, budget: "a", pools: [POOL] }] };
+    assert.deepEqual(decide(oldPendingSend, asked("a", { isStart: true }), []).reasons, [], "unbegun pending send from previous week does not hold new week's narrowed place");
     assert.deepEqual(decide(busy, asked("b", { isStart: true }), []).reasons, []);
 
     // roomOn blocks automated moves to an occupied narrowed pool, while allowing person moves.
