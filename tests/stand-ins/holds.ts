@@ -52,6 +52,9 @@ export class HoldsStandIn {
   behind = 0;
   /** When this stand-in process's holds started, on its own clock (updated by `restart()`). */
   #startedAt: number;
+  /** Wall-clock anchor captured at start/restart, advanced by `performance.now()` so Broam wall-clock steps do not move Xolotl's clock. */
+  #anchorWall: number;
+  #anchorMono: number;
   /** When `true`, behaves like Xolotl older than 0.9.5: omits `now_ms` and rejects `asked_at_ms` with 422. */
   legacy = false;
   /** What each set held, by the session. */
@@ -62,18 +65,22 @@ export class HoldsStandIn {
 
   constructor(clientOf: (key: string) => string | undefined) {
     this.#clientOf = clientOf;
+    this.#anchorWall = Date.now();
+    this.#anchorMono = performance.now();
     // Start well in the past by default so tests that set `behind` after construction don't accidentally fail startup checks unless `restart()` is called.
-    this.#startedAt = Date.now() - 86_400_000;
+    this.#startedAt = this.nowMs() - 86_400_000;
   }
 
-  /** Xolotl's current holds clock in Unix milliseconds. */
+  /** Xolotl's current holds clock in Unix milliseconds, anchored monotonically like real Xolotl 0.9.5. */
   nowMs(): number {
-    return Date.now() - this.behind;
+    return Math.floor(this.#anchorWall + (performance.now() - this.#anchorMono)) - this.behind;
   }
 
   /** Simulates a Xolotl process restart (optionally with a new clock offset): drops in-memory holds and advances startup time while keeping seeded `endedAt`. */
   restart(newBehind = this.behind): void {
     this.behind = newBehind;
+    this.#anchorWall = Date.now();
+    this.#anchorMono = performance.now();
     this.#holds.clear();
     this.#waiting.clear();
     this.#startedAt = this.nowMs();
@@ -96,7 +103,7 @@ export class HoldsStandIn {
   /** The hold that a conversation is under, unless nobody renewed it. */
   #standing(conversation: string): Hold | undefined {
     const hold = this.#holds.get(conversation);
-    return hold !== undefined && Date.now() - hold.receivedAt < LEASE ? hold : undefined;
+    return hold !== undefined && performance.now() - hold.receivedAt < LEASE ? hold : undefined;
   }
 
   /** The sessions whose requests are refused now. */
@@ -145,12 +152,12 @@ export class HoldsStandIn {
   }
 
   async #take(conversation: string, hold: Hold): Promise<"held" | "busy" | "late"> {
-    const receivedAt = Date.now();
+    const receivedAt = performance.now();
     const up = (): "held" => (this.#holds.set(conversation, { ...hold, receivedAt }), "held");
     if (this.#standing(conversation)?.id === hold.id) return up();
     const { quiet_since_ms: quiet, wait_until_ms: until } = hold;
     const asked = hold.asked_at_ms ?? null;
-    const isLate = (): boolean => (until !== null && this.nowMs() >= until) || Date.now() - receivedAt >= LEASE;
+    const isLate = (): boolean => (until !== null && this.nowMs() >= until) || performance.now() - receivedAt >= LEASE;
     const now = (): Conversation => this.#conversations.get(conversation) ?? { inFlight: 0, startedAt: 0, endedAt: 0 };
     if (isLate()) return "late";
     if (asked !== null && (asked <= this.#startedAt || now().startedAt >= asked)) return "busy";

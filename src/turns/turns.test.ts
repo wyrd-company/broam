@@ -2238,7 +2238,9 @@ suite("a turn", () => {
     const skew = 25_000;
     const captured: Hold[] = [];
     const mono = (): number => performance.now();
-    const offset = (): number => Date.now() + skew - mono();
+    const anchorWall = Date.now();
+    const anchorMono = mono();
+    const offset = (): number => anchorWall + skew - anchorMono;
     const press: StoredNeed = {
       number: 41, changeId: "p-clk", workspace: "box", thread: "ask-clock", heldRun: "h0", messageId: "broam:need:p-clk:h0:message",
       provider: "claude", instance: "claudeAgent", model: "claude-opus-5-6", at: Math.floor(Date.now() / 1000),
@@ -2264,27 +2266,224 @@ suite("a turn", () => {
       askHoldAfter: 15,
     });
 
-    // 1. Begin hook with waits-for = 1700 (300 ms spent starting) sends hookAskedAt ≈ arrived - 300 + skew.
-    const arrived = Date.now();
+    // 1. Begin hook with waits-for = 1700 sends asked_at_ms = arrival + 1700 - 1500 = arrival + 200 on Xolotl's clock.
+    const arrived = mono();
     has("hook-t", run("r-hook", { message: "hi" }));
     turns.heard("box", [seen("hook-t")]);
     await turns.begin("box", { "coding-agent": "claude-code", conversation: "c-hook", thread: "hook-t", "waits-for": 1700 }, arrived);
     const beginHold = captured.find((h) => h.thread === "hook-t")!;
     assert.ok(beginHold.hookAskedAt != null, "hook hold carries hookAskedAt");
-    const expectedAsked = arrived - 300 + skew;
-    assert.ok(Math.abs(beginHold.hookAskedAt - expectedAsked) < 100, `expected ~${expectedAsked}, got ${beginHold.hookAskedAt}`);
-    assert.ok(Math.abs(beginHold.waitsUntil! - (arrived + 1200 + skew)) < 100);
+    const expectedAsked = Math.floor(arrived + 200 + offset());
+    assert.equal(beginHold.hookAskedAt, expectedAsked);
+    assert.equal(beginHold.waitsUntil, Math.floor(arrived + 1200 + offset()));
 
     // 2. need.ask 200 ms poll translates quietSince onto Xolotl's clock (+25 s skew) with waitsUntil = null and hookAskedAt = null.
     has("ask-clock", run("r-ask", { message: press.messageId }), over("h0", { limit: LIMIT }));
     turns.heard("box", [seen("ask-clock")]);
-    const beforePoll = Date.now();
+    const beforePollMono = mono();
     await turns.begin("box", { "coding-agent": "claude-code", conversation: "c-ask", thread: "ask-clock", "waits-for": 1800 });
     await until(() => captured.some((h) => h.thread === "ask-clock" && h.quietSince !== null), 2000);
     const pollHold = captured.find((h) => h.thread === "ask-clock" && h.quietSince !== null)!;
     assert.equal(pollHold.waitsUntil, null);
     assert.equal(pollHold.hookAskedAt, null);
-    assert.ok(pollHold.quietSince! >= beforePoll + skew - 100 && pollHold.quietSince! <= Date.now() + skew + 100, `quietSince ${pollHold.quietSince} not on Xolotl clock`);
+    assert.ok(pollHold.quietSince! >= Math.floor(beforePollMono + offset()) && pollHold.quietSince! <= Math.floor(mono() + offset()) + 5, `quietSince ${pollHold.quietSince} not on Xolotl clock`);
+  });
+
+  test("keeps hook arrival, deadline, idle quiet point and question bound on the monotonic clock across a 10 s backward wall-clock step", async () => {
+    const baseWall = Date.now();
+    const xolotlBase = baseWall + 25_000;
+    const monoBase = performance.now();
+    let wallShift = 0;
+    const realDateNow = Date.now;
+    const mono = (): number => performance.now() - monoBase + 10_000;
+    const offset = (): number => xolotlBase - 10_000;
+    const captured: Hold[] = [];
+    let onReadHook: ((id: string) => void) | undefined;
+    const press: StoredNeed = {
+      number: 42, changeId: "p-step", workspace: "box", thread: "bound-step", heldRun: "h0", messageId: "broam:need:p-step:h0:message",
+      provider: "claude", instance: "claudeAgent", model: "claude-opus-5-6", at: Math.floor(baseWall / 1000),
+      by: { issuer: "i", subject: "s", name: "Ana" }, askRun: null, askBeganAt: null, answeredAt: null, answer: null,
+    };
+    Date.now = () => realDateNow() + wallShift;
+    try {
+      await turns.stop();
+      turns = make({
+        known: {
+          thread: () => undefined,
+          threadOf: () => null,
+          workspaces: () => [{ id: "box", name: "box", address: "", held: true, joinedAt: 0, clients: ["agents/box"] }],
+          latestNeed: (_ws, id) => (id === "bound-step" ? press : null),
+        },
+        server: (workspace) =>
+          workspace !== "box"
+            ? undefined
+            : {
+                isConnected: true,
+                agentOf: (instance) => (instance === "claudeAgent" ? "claude-code" : instance === "codex" ? "codex" : null),
+                instances: [
+                  { instance: "claudeAgent", name: "Claude", provider: "claude", isAvailable: true, models: [], defaultModel: null },
+                  { instance: "codex", name: "Codex", provider: "codex", isAvailable: true, models: [], defaultModel: null },
+                ],
+                read: async (id) => {
+                  onReadHook?.(id);
+                  await sleep(10);
+                  return threads.get(id) ?? null;
+                },
+                goOn: async () => ({ refused: null }),
+                resumeQueue: async () => ({ refused: null }),
+              },
+        xolotl: {
+          nowMonotonic: mono,
+          clock: async () => offset(),
+          offset: async () => offset(),
+          hold: async (list) => {
+            captured.push(...list.map((one) => ({ ...one })));
+            return new Map(list.map(({ id }) => [id, "held" as HoldStatus]));
+          },
+        },
+        askHoldAfter: 25,
+      });
+
+      // 1. Step Broam's wall clock -10 s during T3 Code's read for a Claude Code begin hook.
+      has("step-hook", run("r-step-1", { message: "hi" }));
+      turns.heard("box", [seen("step-hook")]);
+      const arrived = turns.nowMonotonic();
+      onReadHook = (id) => {
+        if (id === "step-hook") wallShift = -10_000;
+      };
+      await turns.begin("box", { "coding-agent": "claude-code", conversation: "c-step-1", thread: "step-hook", "waits-for": 2000 }, arrived);
+      const hookHold = captured.find((h) => h.thread === "step-hook")!;
+      assert.equal(hookHold.hookAskedAt, Math.floor(arrived + 500 + offset()));
+      assert.equal(hookHold.waitsUntil, Math.floor(arrived + 1500 + offset()));
+
+      // 2. Step Broam's wall clock another -10 s during T3 Code's read for an idle Codex hold.
+      wallShift = 0;
+      has("step-codex", null, over("r-cx-0", { instance: "codex", conversation: "c-step-cx" }));
+      const beforeIdleMono = mono();
+      onReadHook = (id) => {
+        if (id === "step-codex") wallShift = -10_000;
+      };
+      turns.heard("box", [seen("step-codex")]);
+      await until(() => captured.some((h) => h.thread === "step-codex"), 1000);
+      const idleHold = captured.find((h) => h.thread === "step-codex")!;
+      assert.ok(idleHold.quietSince! >= Math.floor(beforeIdleMono + offset()) && idleHold.quietSince! <= Math.floor(beforeIdleMono + offset()) + 50, `quietSince shifted by wall step: ${idleHold.quietSince}`);
+
+      // 3. Step Broam's wall clock -10 s right after admitting a need.ask turn: the 25 ms bound timer still fires promptly on the monotonic clock, and #pollAskBounds checks the monotonic clock (not Date.now()).
+      wallShift = 0;
+      onReadHook = undefined;
+      has("bound-step", run("r-ask-step", { message: press.messageId }), over("h0", { limit: LIMIT }));
+      turns.heard("box", [seen("bound-step")]);
+      const beforeBoundMono = mono();
+      await turns.begin("box", { "coding-agent": "claude-code", conversation: "c-bound-step", thread: "bound-step", "waits-for": 1800 });
+      wallShift = -10_000;
+      await until(() => captured.some((h) => h.thread === "bound-step" && h.quietSince !== null), 500);
+      const boundHold = captured.find((h) => h.thread === "bound-step" && h.quietSince !== null)!;
+      assert.ok(boundHold.quietSince! >= Math.floor(beforeBoundMono + offset()) && boundHold.quietSince! <= Math.floor(mono() + offset()) + 5, `bound quietSince shifted by wall step: ${boundHold.quietSince}`);
+
+      // 4. A +10 s forward wall-clock step does not trigger a future bound hold prematurely in #pollAskBounds.
+      wallShift = 0;
+      const press2: StoredNeed = { ...press, number: 43, changeId: "p-step-2", thread: "bound-fwd", messageId: "broam:need:p-step-2:h0:message" };
+      await turns.stop();
+      captured.length = 0;
+      turns = make({
+        known: {
+          thread: () => undefined,
+          threadOf: () => null,
+          workspaces: () => [{ id: "box", name: "box", address: "", held: true, joinedAt: 0, clients: ["agents/box"] }],
+          latestNeed: (_ws, id) => (id === "bound-fwd" ? press2 : null),
+        },
+        xolotl: {
+          nowMonotonic: mono,
+          clock: async () => offset(),
+          offset: async () => offset(),
+          hold: async (list) => {
+            captured.push(...list.map((one) => ({ ...one })));
+            return new Map(list.map(({ id }) => [id, "held" as HoldStatus]));
+          },
+        },
+        askHoldAfter: 250,
+      });
+      has("bound-fwd", run("r-ask-fwd", { message: press2.messageId }), over("h0", { limit: LIMIT }));
+      turns.heard("box", [seen("bound-fwd")]);
+      await turns.begin("box", { "coding-agent": "claude-code", conversation: "c-bound-fwd", thread: "bound-fwd", "waits-for": 1800 });
+      // Also enroll a second already-due row so #pollAskBounds runs at t = 5 ms while bound-fwd still has ~245 ms left.
+      store.saveQuestion({ workspace: "box", thread: "bound-early", number: 44, heldRun: "h0", message: "m", run: "r-early", began: baseWall - 1000, agent: "claude-code", session: "s-early", model: "claude-opus-5-6", boundFrom: baseWall - 1000, state: "asked" });
+      wallShift = 10_000;
+      turns.review();
+      await sleep(60);
+      assert.equal(captured.some((h) => h.thread === "bound-fwd"), false, "forward wall-clock step must not trigger bound hold early");
+      await until(() => captured.some((h) => h.thread === "bound-fwd" && h.quietSince !== null), 600);
+    } finally {
+      Date.now = realDateNow;
+    }
+  });
+
+  test("asked_at_ms margins cover 200 ms reply transit with pre-hook suggestion, edge of both margins, and all three orderings", async () => {
+    // Evaluate asked_at_ms against a simulated Xolotl conversation using exact (s, d, r) timings relative to hook start = 0.
+    let monoNow = 50_000;
+    let xolotlNow = 1_800_000_000_000;
+    let replyTransit = 0;
+    let lastReqStart = -Infinity;
+    const captured: Hold[] = [];
+    await turns.stop();
+    turns = make({
+      xolotl: {
+        nowMonotonic: () => monoNow,
+        clock: async () => xolotlNow - monoNow - replyTransit,
+        offset: async () => xolotlNow - monoNow - replyTransit,
+        hold: async (list) => {
+          const out = new Map<string, HoldStatus>();
+          for (const hold of list) {
+            captured.push({ ...hold });
+            const status: HoldStatus = hold.hookAskedAt != null && lastReqStart >= hold.hookAskedAt ? "busy" : "held";
+            out.set(hold.id, status);
+          }
+          return out;
+        },
+      },
+    });
+
+    const probe = async (id: string, { s = 0, d = 0, r = 0, prevReqAtHookOffset }: { readonly s?: number; readonly d?: number; readonly r?: number; readonly prevReqAtHookOffset: number }): Promise<{ readonly decision: string; readonly askedAtMs: number; readonly hookStartOnXolotl: number }> => {
+      monoNow += 10_000;
+      xolotlNow += 10_000;
+      const hookStartXolotl = xolotlNow;
+      replyTransit = r;
+      lastReqStart = hookStartXolotl + prevReqAtHookOffset;
+      const arrivalMono = monoNow + s + d;
+      monoNow = arrivalMono;
+      xolotlNow = hookStartXolotl + s + d;
+      has(id, run(`r-${id}`, { message: "hi" }));
+      turns.heard("box", [seen(id)]);
+      await turns.begin("box", { "coding-agent": "claude-code", conversation: `c-${id}`, thread: id, "waits-for": 2000 - s }, arrivalMono);
+      const hold = captured.findLast((h) => h.thread === id)!;
+      return { decision: decision(`r-${id}`)!, askedAtMs: hold.hookAskedAt!, hookStartOnXolotl: hookStartXolotl };
+    };
+
+    // 1. Reviewer's case: r = 200 ms, dropped suggestion 40 ms before each hook, 3 turns in a row -> all 3 held (refused).
+    for (let i = 1; i <= 3; i++) {
+      const res = await probe(`rev-${i}`, { r: 200, prevReqAtHookOffset: -40 });
+      assert.equal(res.askedAtMs - res.hookStartOnXolotl, 300);
+      assert.equal(res.decision, "refused", `turn ${i} must be held despite 200 ms reply transit and -40 ms suggestion`);
+    }
+
+    // 2. Reply margin edges: r = 500 with suggestion at -40 -> held; r = 499 with request at 0 -> held; r = 600 with suggestion at -40 -> busy (safe fail-open beyond 500 ms limit).
+    assert.equal((await probe("reply-edge-500", { r: 500, prevReqAtHookOffset: -40 })).decision, "refused");
+    assert.equal((await probe("reply-edge-499", { r: 499, prevReqAtHookOffset: 0 })).decision, "refused");
+    assert.equal((await probe("reply-beyond-600", { r: 600, prevReqAtHookOffset: -40 })).decision, "admitted");
+
+    // 3. Question transit margin edges (hook timed out at 2000 ms, turn's first request began at 2000 ms, r = 0):
+    //    d = 1500 -> asked_at_ms = 2000 <= 2000 -> busy (never stopped mid-turn); d = 1499 -> busy; d = 1600 -> beyond 1500 ms limit.
+    const t1500 = await probe("transit-1500", { d: 1500, r: 0, prevReqAtHookOffset: 2000 });
+    assert.equal(t1500.askedAtMs - t1500.hookStartOnXolotl, 2000);
+    assert.equal(t1500.decision, "admitted");
+    assert.equal((await probe("transit-1499", { d: 1499, r: 0, prevReqAtHookOffset: 2000 })).decision, "admitted");
+    const t1600 = await probe("transit-1600", { d: 1600, r: 0, prevReqAtHookOffset: 2000 });
+    assert.equal(t1600.askedAtMs - t1600.hookStartOnXolotl, 2100);
+
+    // 4. Previous three orderings: Turn 1 ended before hook, dropped suggestion before hook, timed-out hook whose turn began at 2000 with d = 100, r = 50.
+    assert.equal((await probe("ord-turn1", { s: 100, d: 20, r: 100, prevReqAtHookOffset: -50 })).decision, "refused");
+    assert.equal((await probe("ord-suggest", { s: 50, d: 10, r: 200, prevReqAtHookOffset: -40 })).decision, "refused");
+    assert.equal((await probe("ord-timeout", { s: 0, d: 100, r: 50, prevReqAtHookOffset: 2000 })).decision, "admitted");
   });
 
   test("retries an idle Codex hold once after a short pause on busy, then leaves it alone if still busy", async () => {

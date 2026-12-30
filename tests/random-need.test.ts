@@ -63,10 +63,13 @@ function prepareAllAgents(convByAgent: Readonly<Record<Agent, string>>, xolotlSk
 suite("random sequences of need.ask against an independent oracle", () => {
   test(`across ${SEEDS} seeds: bounded asks, owed carry-ons, concurrent grants, moves after answers, closed-on-hook refusal, failed worker writes, and never sticking`, async () => {
     const convs: Record<Agent, string> = { "claude-code": "rnd-claude", codex: "rnd-codex", antigravity: "rnd-agy" };
-    // Run the entire random play with Xolotl's clock skewed by a deterministic random amount up to ±30 seconds.
-    const xolotlSkewMs = Math.round((mulberry32(99173)() * 2 - 1) * 30_000);
+    // Run the entire random play with Xolotl's clock skewed by a deterministic random amount up to ±30 seconds and in-margin network transit both ways.
+    const netRng = mulberry32(99173);
+    const xolotlSkewMs = Math.round((netRng() * 2 - 1) * 30_000);
     const broam = await Holding.start(prepareAllAgents(convs, xolotlSkewMs));
     const { serving: srv, desk } = broam;
+    srv.xolotl.holds.takes = () => [Math.floor(netRng() * 60), Math.floor(netRng() * 150)];
+    desk.hookTransit = () => Math.floor(netRng() * 120);
     const hit = {
       ignoredNote: 0,
       queuedDuringAsk: 0,

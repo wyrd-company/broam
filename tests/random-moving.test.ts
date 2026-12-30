@@ -104,11 +104,17 @@ async function play(random: Random, broam: Holding, desk: Desk): Promise<void> {
   const slow = { list: 0, question: 0, answer: 0 };
   const chance = randomOf(random() * 1e9);
   const takes = (most: number): number => Math.floor(chance() * most);
+  const baseDelay = takes(100);
+  const baseReply = takes(250);
+  const baseHook = takes(250);
+  let settledMode = false;
   box.listTakes = () => takes(slow.list);
   box.readTakes = () => [takes(slow.question), takes(slow.answer)];
-  holds.takes = () => [takes(holds.delay), takes(holds.answersAfter)];
+  holds.takes = () => (settledMode ? [0, 0] : [takes(holds.delay || baseDelay), takes(holds.answersAfter || baseReply)]);
+  desk.hookTransit = () => (settledMode ? 0 : takes(baseHook));
 
   const calm = (): void => {
+    settledMode = true;
     [holds.delay, holds.answersAfter, box.loses, serving.xolotl.isSilent] = [0, 0, null, false];
     [slow.list, slow.question, slow.answer] = [0, 0, 0];
     box.onBeforeDispatch = () => undefined;

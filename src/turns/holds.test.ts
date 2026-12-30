@@ -286,6 +286,9 @@ suite("holds translated onto Xolotl's clock", () => {
       setStatus: (fn: (hold: Hold) => HoldStatus) => {
         statusFor = fn;
       },
+      get monoNow() {
+        return mono;
+      },
       get xolotlNow() {
         return xolotlClock;
       },
@@ -316,8 +319,8 @@ suite("holds translated onto Xolotl's clock", () => {
 
       // Step Broam's wall clock wildly backward by 40 s while monotonic clock stays steady: translation must ignore wall steps.
       mock.timers.setTime(NOW - 40_000);
-      const wallNow = Date.now();
-      const became = await holds.ask(asking("conv", { agent: "codex", quietSince: wallNow - 300, waitsUntil: wallNow + 1500, hookAskedAt: wallNow - 120 }));
+      const monoNow = env.monoNow;
+      const became = await holds.ask(asking("conv", { agent: "codex", quietSince: monoNow - 300, waitsUntil: monoNow + 1500, hookAskedAt: monoNow - 120 }));
       assert.equal(became, "held");
       assert.deepEqual(env.calls, ["DELETE", "PUT:1"]);
       const sentHold = env.puts[0]![0]!;
@@ -334,12 +337,29 @@ suite("holds translated onto Xolotl's clock", () => {
     });
   }
 
+  test("backward wall-clock step between capturing monotonic times and placement moves neither translated times nor local expiry", async () => {
+    const env = harness(25_000);
+    const holds = new Holds(store, env.gateway);
+    await holds.send();
+    const capturedMono = env.monoNow;
+    const expectedXolotl = env.xolotlNow;
+    // Simulate a 10 s backward wall-clock step during an async T3 Code read before Holds.ask runs.
+    mock.timers.setTime(NOW - 10_000);
+    env.advance(100);
+    const became = await holds.ask(asking("step-read", { agent: "codex", quietSince: capturedMono, waitsUntil: capturedMono + 1500, hookAskedAt: capturedMono + 500 }));
+    assert.equal(became, "held");
+    const sentHold = env.puts[0]![0]!;
+    assert.equal(sentHold.quietSince, expectedXolotl);
+    assert.equal(sentHold.waitsUntil, expectedXolotl + 1500);
+    assert.equal(sentHold.hookAskedAt, expectedXolotl + 500);
+  });
+
   test("never sends a timed hold without a clock reading, and re-probes with DELETE after a failed call", async () => {
     const env = harness(15_000);
     const holds = new Holds(store, env.gateway);
     env.failProbes(20);
-    const wallNow = Date.now();
-    const ask = holds.ask(asking("down", { waitsUntil: wallNow + 500, hookAskedAt: wallNow }));
+    const monoNow = env.monoNow;
+    const ask = holds.ask(asking("down", { waitsUntil: monoNow + 500, hookAskedAt: monoNow }));
     for (let i = 0; i < 6; i++) {
       env.advance(100);
       await new Promise((resolve) => setImmediate(resolve));
@@ -350,7 +370,7 @@ suite("holds translated onto Xolotl's clock", () => {
 
     // Once Xolotl answers, probe succeeds, hold stands; then a failed PUT clears the offset and the next send probes DELETE first.
     env.failProbes(0);
-    const ok = await holds.ask(asking("up", { agent: "codex", quietSince: Date.now(), waitsUntil: Date.now() + 1500, hookAskedAt: Date.now() }));
+    const ok = await holds.ask(asking("up", { agent: "codex", quietSince: env.monoNow, waitsUntil: env.monoNow + 1500, hookAskedAt: env.monoNow }));
     assert.equal(ok, "held");
     const callsBeforeFail = env.calls.length;
     env.failHolds(1);
@@ -365,8 +385,8 @@ suite("holds translated onto Xolotl's clock", () => {
     // 250 ms request transit, 300 ms response transit: offset must err 300 ms early.
     env.setProbeDelay(250, 300);
     await holds.send();
-    const wallNow = Date.now();
-    await holds.ask(asking("slow", { agent: "codex", quietSince: wallNow, waitsUntil: wallNow + 1500, hookAskedAt: wallNow - 50 }));
+    const monoNow = env.monoNow;
+    await holds.ask(asking("slow", { agent: "codex", quietSince: monoNow, waitsUntil: monoNow + 1500, hookAskedAt: monoNow - 50 }));
     const sentHold = env.puts[0]![0]!;
     assert.equal(sentHold.quietSince, env.xolotlNow - 300);
     assert.equal(sentHold.waitsUntil, env.xolotlNow + 1500 - 300);
@@ -376,8 +396,8 @@ suite("holds translated onto Xolotl's clock", () => {
   test("translates each time once, stores it in turns.db, and resends it unchanged after restart even when Xolotl jumps 10 s ahead", async () => {
     const env = harness(-5_000);
     const holds = new Holds(store, env.gateway);
-    const wallNow = Date.now();
-    assert.equal(await holds.ask(asking("codex-saved", { agent: "codex", quietSince: wallNow, waitsUntil: null })), "held");
+    const monoNow = env.monoNow;
+    assert.equal(await holds.ask(asking("codex-saved", { agent: "codex", quietSince: monoNow, waitsUntil: null })), "held");
     const savedQuiet = env.puts[0]![0]!.quietSince!;
     assert.equal(savedQuiet, env.xolotlNow);
     // Persisted in turns.db on Xolotl's clock.
@@ -396,8 +416,7 @@ suite("holds translated onto Xolotl's clock", () => {
     assert.equal(resent.hookAskedAt, null);
 
     // A new hold established after the restart uses the new offset.
-    const freshWall = Date.now();
-    assert.equal(await afterRestart.ask(asking("fresh-after", { agent: "codex", quietSince: freshWall, waitsUntil: null })), "held");
+    assert.equal(await afterRestart.ask(asking("fresh-after", { agent: "codex", quietSince: env.monoNow, waitsUntil: null })), "held");
     const freshSent = env.puts.at(-1)!.find(({ session }) => session === "fresh-after")!;
     assert.equal(freshSent.quietSince, env.xolotlNow);
     assert.equal(freshSent.quietSince! - savedQuiet, 10_000);
@@ -407,8 +426,9 @@ suite("holds translated onto Xolotl's clock", () => {
     const env = harness(0);
     env.setLegacy(true);
     const holds = new Holds(store, env.gateway);
+    const monoNow = env.monoNow;
     const wallNow = Date.now();
-    assert.equal(await holds.ask(asking("old-gw", { agent: "codex", quietSince: wallNow - 200, waitsUntil: wallNow + 1500, hookAskedAt: wallNow - 50 })), "held");
+    assert.equal(await holds.ask(asking("old-gw", { agent: "codex", quietSince: monoNow - 200, waitsUntil: monoNow + 1500, hookAskedAt: monoNow - 50 })), "held");
     const sentHold = env.puts[0]![0]!;
     assert.equal(sentHold.quietSince, wallNow - 200);
     assert.equal(sentHold.waitsUntil, wallNow + 1500);

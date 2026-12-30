@@ -80,6 +80,8 @@ export class Desk {
   learnsLate = 0;
   /** How much of its two seconds a hook needs before it can ask. */
   startsFor = 0;
+  /** How long a hook's HTTP question takes on its way to Broam (or a function returning ms per call). */
+  hookTransit: number | (() => number) = 0;
   /** Whether the coding agents start the real hook command. It takes long to start, so most tests call what is in it. */
   startsCommand = false;
   /** The coding agents whose providers refuse everything, by their own limits. */
@@ -374,8 +376,13 @@ export class Desk {
     await sleep(this.startsFor);
     const question = questionOf(moment, agent, input as Record<string, unknown>, environment);
     if (question === null) return goesOn(agent);
-    const asked = fetch(`${this.asksElsewhere.get(agent) ?? this.#hookAt.broam}/v1/${moment === "begin" ? "turns" : "turn-ends"}`, { method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${this.#hookAt.token}` }, body: JSON.stringify({ ...question, "waits-for": waits }), signal: AbortSignal.timeout(waits) });
-    return asked.then(async (answer) => printed(moment, agent, answer.status === 200 ? await answer.json() : null)).catch(() => goesOn(agent));
+    const transit = typeof this.hookTransit === "function" ? this.hookTransit() : this.hookTransit;
+    const send = async (): Promise<string> => {
+      if (transit > 0) await sleep(transit);
+      const answer = await fetch(`${this.asksElsewhere.get(agent) ?? this.#hookAt.broam}/v1/${moment === "begin" ? "turns" : "turn-ends"}`, { method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${this.#hookAt.token}` }, body: JSON.stringify({ ...question, "waits-for": waits }), signal: AbortSignal.timeout(Math.max(waits, transit + 500)) });
+      return printed(moment, agent, answer.status === 200 ? await answer.json() : null);
+    };
+    return Promise.race([send().catch(() => goesOn(agent)), sleep(waits, goesOn(agent), { ref: false })]);
   }
 
   /** Sends one request in the conversation, for a run or for none. */

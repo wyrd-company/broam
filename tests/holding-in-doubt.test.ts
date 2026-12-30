@@ -76,6 +76,38 @@ suite("when Broam cannot tell, a turn goes ahead", { concurrency: 6 }, () => {
     serving.xolotl.holds.behind = 60_000;
   }));
 
+  test("with 200 ms Xolotl reply transit, a dropped suggestion 40 ms before each hook still holds all three Claude Code turns while a timed-out hook's turn completes", Holding.with(async (broam, desk) => {
+    const { holds } = broam.serving.xolotl;
+    await broam.close();
+    const dropSuggestionBeforeHook = async (conv: string): Promise<void> => {
+      const ac = new AbortController();
+      void fetch(`${broam.serving.xolotl.url}/claude/v1/messages`, {
+        method: "POST",
+        headers: { authorization: "Bearer xol_box", "x-claude-code-session-id": conv, "x-takes": "2000" },
+        signal: ac.signal,
+      }).catch(() => undefined);
+      await sleep(40);
+      ac.abort();
+    };
+    // Three fresh Claude Code conversations, each with a dropped suggestion ~40 ms before its hook under 200 ms Xolotl reply transit (from startup): all three must be refused (429).
+    for (let i = 1; i <= 3; i++) {
+      const id = `suggest-slow-${i}`;
+      desk.open(id, "claude-code");
+      await dropSuggestionBeforeHook(desk.conversation(id, "claude-code"));
+      const run = desk.send(id);
+      assert.equal((await desk.over(id, run)).failure?.class, "usage_limit", `turn ${i} must be refused`);
+    }
+    // Now delay the hold past the hook's 2 s wait so the turn begins: Xolotl must not stop the turn in its middle.
+    desk.open("timed-out-slow", "claude-code");
+    holds.after = () => until(() => desk.run("timed-out-slow", timedOut).hasWorked === true, 12_000);
+    const timedOut = desk.send("timed-out-slow", { requests: [20, 20], tool: 400 });
+    assert.equal((await desk.over("timed-out-slow", timedOut)).status, "completed");
+    assert.deepEqual(broam.asked("timed-out-slow", "claude-code"), ["answered", "answered"]);
+  }, (serving) => {
+    serving.xolotl.holds.restart(-25_000);
+    serving.xolotl.holds.answersAfter = 200;
+  }));
+
   test("Xolotl 0.9.5 whose clock is 60 seconds behind rejects a late hold of Claude Code itself", Holding.with(async (broam, desk) => {
     const { holds } = broam.serving.xolotl;
     await broam.close();
@@ -535,4 +567,37 @@ suite("when Broam cannot tell, a turn goes ahead", { concurrency: 6 }, () => {
     await sleep(5500);
     assert.deepEqual(sent, ["resume", "message", "resume", "message"]);
   }));
+});
+
+suite("when Broam's wall clock steps during a hook read", () => {
+  test("a 10-second backward wall-clock step during T3 Code's read does not move asked_at_ms or wait_until_ms into Xolotl's future", Holding.with(async (broam, desk) => {
+    const { box, xolotl: { holds } } = broam.serving;
+    const realDateNow = Date.now;
+    let wallShift = 0;
+    Date.now = () => realDateNow() + wallShift;
+    try {
+      await broam.close();
+      // 1. A timely hook still holds cleanly even when Broam's wall clock steps 10 s back during T3 Code's read (proving HTTP arrival is monotonic).
+      desk.open("wall-step-held", "claude-code");
+      box.onRead = async (thread) => {
+        if (thread === "wall-step-held") wallShift = -10_000;
+      };
+      const heldRun = desk.send("wall-step-held");
+      assert.equal((await desk.over("wall-step-held", heldRun)).failure?.class, "usage_limit");
+
+      // 2. Reviewer's exact probe: step Broam 10 s back during T3 Code's read and deliver the hold after the hook's 2 s and first request -> both requests get 200.
+      wallShift = 0;
+      desk.open("wall-step", "claude-code");
+      box.onRead = async (thread) => {
+        if (thread === "wall-step") wallShift = -10_000;
+      };
+      holds.after = () => until(() => desk.run("wall-step", run).hasWorked === true, 12_000);
+      const run = desk.send("wall-step", { requests: [20, 20], tool: 400 });
+      assert.equal((await desk.over("wall-step", run)).status, "completed");
+      assert.deepEqual(broam.asked("wall-step", "claude-code"), ["answered", "answered"]);
+      assert.equal(broam.isOnHold("wall-step", "claude-code"), false);
+    } finally {
+      Date.now = realDateNow;
+    }
+  }, (serving) => serving.xolotl.holds.restart(-25_000)));
 });

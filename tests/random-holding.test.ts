@@ -39,6 +39,63 @@ suite("whatever happens to held threads", { concurrency: 8 }, () => {
       Holding.with((broam, desk) => play(randomOf(seed), broam, desk), (serving) => serving.xolotl.holds.restart(skew)),
     );
   }
+
+  test("with random Xolotl and hook transit inside the margins, closed-budget turns are held and none is stopped in its middle", Holding.with(async (broam, desk) => {
+    const random = randomOf(42_421);
+    const { holds } = broam.serving.xolotl;
+    holds.takes = () => [Math.floor(random() * 120), Math.floor(random() * 300)];
+    desk.hookTransit = () => Math.floor(random() * 300);
+    desk.open("cc", "claude-code");
+    desk.open("cx", "codex");
+    const convCc = desk.conversation("cc", "claude-code");
+    await broam.close();
+    for (let round = 0; round < 6; round++) {
+      // Dropped suggestion ~40 ms before each Claude Code hook under random 0..300 ms Xolotl reply transit and 0..300 ms hook transit.
+      const ac = new AbortController();
+      void fetch(`${broam.serving.xolotl.url}/claude/v1/messages`, {
+        method: "POST",
+        headers: { authorization: "Bearer xol_box", "x-claude-code-session-id": convCc, "x-takes": "1500" },
+        signal: ac.signal,
+      }).catch(() => undefined);
+      await sleep(40);
+      ac.abort();
+      const ccRun = desk.send("cc", { requests: [20, 20], tool: 150 });
+      assert.equal((await desk.over("cc", ccRun)).failure?.class, "usage_limit", `closed-budget Claude Code round ${round + 1} was let through`);
+      const cxRun = desk.send("cx", { requests: [20, 20], tool: 150 });
+      assert.equal((await desk.over("cx", cxRun)).failure?.class, "usage_limit", `closed-budget Codex round ${round + 1} was let through`);
+    }
+    for (const id of ["cc", "cx"]) {
+      assert.deepEqual(desk.runs(id).filter(({ hasWorked, status }) => hasWorked && status !== "completed"), [], `${id}: a turn was stopped in its middle`);
+    }
+  }, (serving) => serving.xolotl.holds.restart(Math.round((randomOf(42_422)() * 2 - 1) * 30_000))));
+
+  test("with Xolotl reply transit outside 500 ms and hook transit up to 1500 ms, no turn is stopped in its middle", Holding.with(async (broam, desk) => {
+    const random = randomOf(42_423);
+    const { holds } = broam.serving.xolotl;
+    holds.takes = () => [Math.floor(random() * 200), 550 + Math.floor(random() * 650)];
+    desk.hookTransit = () => Math.floor(random() * 1400);
+    desk.open("outer-cc", "claude-code");
+    desk.open("outer-cx", "codex");
+    const convCc = desk.conversation("outer-cc", "claude-code");
+    await broam.close();
+    for (let round = 0; round < 4; round++) {
+      const ac = new AbortController();
+      void fetch(`${broam.serving.xolotl.url}/claude/v1/messages`, {
+        method: "POST",
+        headers: { authorization: "Bearer xol_box", "x-claude-code-session-id": convCc, "x-takes": "1500" },
+        signal: ac.signal,
+      }).catch(() => undefined);
+      await sleep(40);
+      ac.abort();
+      const ccRun = desk.send("outer-cc", { requests: [20, 20], tool: 200 });
+      await desk.over("outer-cc", ccRun);
+      const cxRun = desk.send("outer-cx", { requests: [20, 20], tool: 200 });
+      await desk.over("outer-cx", cxRun);
+    }
+    for (const id of ["outer-cc", "outer-cx"]) {
+      assert.deepEqual(desk.runs(id).filter(({ hasWorked, status }) => hasWorked && status !== "completed"), [], `${id}: a turn was stopped in its middle outside reply margin`);
+    }
+  }, (serving) => serving.xolotl.holds.restart(Math.round((randomOf(42_424)() * 2 - 1) * 30_000))));
 });
 
 async function play(random: Random, broam: Holding, desk: Desk): Promise<void> {
@@ -75,8 +132,13 @@ async function play(random: Random, broam: Holding, desk: Desk): Promise<void> {
   watch({ box, desk });
   watch(well);
   const wrong: string[] = [];
+  let hookSlow = 0;
+  const baseDelay = Math.floor(random() * 100);
+  const baseReply = Math.floor(random() * 250);
+  const baseHook = Math.floor(random() * 250);
+  let settledMode = false;
   const calm = (): void => {
-    [holds.delay, holds.answersAfter, box.loses, serving.xolotl.isSilent] = [0, 0, null, false];
+    [holds.delay, holds.answersAfter, hookSlow, box.loses, serving.xolotl.isSilent] = [0, 0, 0, null, false];
     [slow.list, slow.question, slow.answer] = [0, 0, 0];
     desk.limited.clear();
   };
@@ -88,13 +150,14 @@ async function play(random: Random, broam: Holding, desk: Desk): Promise<void> {
     await work();
     await serving.restart();
   };
-  // Each message on its way takes a time of its own, up to what its channel takes at most now.
+  // Each message on its way takes a time of its own, up to what its channel takes at most now (with random in-margin transit on Xolotl and hooks even when calm).
   const slow = { list: 0, question: 0, answer: 0 };
   const chance = randomOf(random() * 1e9);
   const takes = (most: number): number => Math.floor(chance() * most);
   box.listTakes = () => takes(slow.list);
   box.readTakes = () => [takes(slow.question), takes(slow.answer)];
-  holds.takes = () => [takes(holds.delay), takes(holds.answersAfter)];
+  holds.takes = () => (settledMode ? [0, 0] : [takes(holds.delay || baseDelay), takes(holds.answersAfter || baseReply)]);
+  desk.hookTransit = () => (settledMode ? 0 : takes(hookSlow || baseHook));
 
   const events: Record<string, (id: string, agent: Agent) => unknown> = {
     "the budget closes": async () => {
@@ -165,6 +228,7 @@ async function play(random: Random, broam: Holding, desk: Desk): Promise<void> {
     "background work wakes it": (id, agent) => agent !== "codex" && desk.runs(id).length > 0 && isIdle(id) && desk.wake(id),
     "Xolotl is slow": () => (holds.delay = one(100, 400, 900, 2200)),
     "Xolotl answers late": () => (holds.answersAfter = one(100, 400, 900, 2200)),
+    "a hook's question is slow": () => (hookSlow = one(100, 400, 900, 1400)),
     "Xolotl restarts with another clock": () => {
       // Forward clock jump or steady clock on restart (backward wall-clock step across restart within the renewal window is an accepted limit).
       const nextSkew = Math.max(-30_000, holds.behind - one(0, 5_000, 15_000, 30_000));
@@ -225,6 +289,7 @@ async function play(random: Random, broam: Holding, desk: Desk): Promise<void> {
     // Then nothing is wrong any more. What the provider itself refused, and what waits behind that, a person goes on with.
     if (isGone === "gone") await box.start();
     box.readTakes = () => [0, 0];
+    settledMode = true;
     calm();
     await until(settled, 30_000);
     // What was slow before can still arrive.
