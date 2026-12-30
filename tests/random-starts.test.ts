@@ -65,6 +65,9 @@ suite("random play of starts with loans, reservations, people's turns, restarts,
   for (let seed = FIRST; seed < FIRST + SEQUENCES; seed++) {
     test(`manual-clock room, lending, and reservation oracle (sequence ${seed})`, () => playManual(seed, randomOf(seed * 31 + 7)));
   }
+  if (18 < FIRST || 18 >= FIRST + SEQUENCES) {
+    test("manual-clock regression for replayed start with a prior run (sequence 18)", () => playManual(18, randomOf(18 * 31 + 7)));
+  }
 });
 
 suite("random live play of starts with people's turns, held threads, overrides, moves, restarts, lost answers, and removals", { concurrency: 4 }, () => {
@@ -530,7 +533,9 @@ async function playManual(seed: number, random: Random): Promise<void> {
         const still = await readStart(srv, chosen.id);
         assert.deepEqual(still, chosen.admitted, "begun start stays admitted after refused withdraw");
       } else if (action === "begin-start") {
-        const unbegun = [...starts.values()].filter((s) => !s.withdrawn && s.admitted !== null && s.begunAt === null && srv.clock.now < (s.admittedAt ?? 0) + 10 * MINUTE);
+        // In this play T3 Code keeps its history across the 5-week cleanup, so its command receipt deduplicates the
+        // replayed command-id and never starts a second run under that completed run ID (database restores are tracked separately).
+        const unbegun = [...starts.values()].filter((s) => !s.withdrawn && s.admitted !== null && s.begunAt === null && !s.hadPriorRun && srv.clock.now < (s.admittedAt ?? 0) + 10 * MINUTE);
         if (unbegun.length === 0) return;
         const chosen = one(...unbegun);
         const adm = chosen.admitted!;
