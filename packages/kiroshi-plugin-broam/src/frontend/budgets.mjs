@@ -7,6 +7,9 @@ import { renderAddBudget, renderEditBudget, renderSays } from "./forms.mjs";
 import { renderHeldList } from "./lists.mjs";
 import { describeState } from "./status.mjs";
 
+/** What a part of an epic's use is called: its type of work, or "None" as in the thread's details. */
+const partLabel = ({ "work-type": type }) => workTypeLabel(type) || "None";
+
 export function renderMini(h, { used, share, forecast, line, borrowed }) {
   const widthPct = (value) => (share > 0 ? Math.min(100, (100 * value) / share) : value > 0 ? 100 : 0);
   return h(
@@ -142,7 +145,7 @@ function renderCourse(ctx, budget, division) {
           h("i", { class: "b-est-track", style: `inline-size:${widthOf(slice.share)}` }),
           workParts
             ? workParts.map((part, idx) =>
-                h("i", { class: `b-p${Math.min(idx + 1, 3)}`, style: `inline-size:${widthOf(part.used)}`, title: `${workTypeLabel(part["work-type"])} ${pct(part.used)}` }),
+                h("i", { class: `b-p${Math.min(idx + 1, 3)}`, style: `inline-size:${widthOf(part.used)}`, title: `${partLabel(part)} ${pct(part.used)}` }),
               )
             : h("i", { class: "b-p1", style: `inline-size:${widthOf(slice.used)}` }),
           forecastExtra > 0 ? h("i", { class: "b-p4", style: `inline-size:${widthOf(forecastExtra)}` }) : null,
@@ -153,7 +156,7 @@ function renderCourse(ctx, budget, division) {
           ? h(
               "ul",
               { class: "b-key" },
-              workParts.map((part, idx) => h("li", null, h("i", { class: `b-p${Math.min(idx + 1, 3)}` }), `${workTypeLabel(part["work-type"])} `, h("b", null, pct(part.used)))),
+              workParts.map((part, idx) => h("li", null, h("i", { class: `b-p${Math.min(idx + 1, 3)}` }), `${partLabel(part)} `, h("b", null, pct(part.used)))),
               estPool["still-needs"] > 0 ? h("li", null, h("i", { class: "b-p4" }), "Still needed ", h("b", null, pct(estPool["still-needs"]))) : null,
             )
           : null,

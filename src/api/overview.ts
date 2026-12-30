@@ -10,6 +10,7 @@ import type { HeldReset, Project, StoredWorkflow, Thread, Workspace } from "../s
 import type { InstanceSeen } from "../turns/asking.ts";
 import type { HeldThread } from "../turns/turns.ts";
 import { divisionView, type Drawn } from "./division.ts";
+import { estimateViews, plannedEpics } from "./estimates.ts";
 import { time, timeOrNull } from "./words.ts";
 
 export interface Known extends Drawn {
@@ -54,6 +55,7 @@ export function overview(known: Known): Overview {
   const { now, standing, covers, workspaces, projects, threads } = known;
   const { measured } = standing;
   const models = modelsInUse(known);
+  const estimates = estimateViews(known);
 
   const projectOf = new Map(threads.map(({ workspace, id, project }) => [key(workspace, id), project]));
   const byProject = new Uses();
@@ -80,8 +82,8 @@ export function overview(known: Known): Overview {
     "limits-set": standing.isLimited,
     "xolotl-silent-since": timeOrNull(known.xolotlSilentSince),
     "join-command": `npx @wyrd-company/broam-hook setup ${known.address}`,
-    division: divisionView(known),
-    planned: [],
+    division: divisionView(known, estimates),
+    planned: plannedEpics(known, estimates),
     finished: [],
     "work-types": typesOf(known).map((type) => ({ "work-type": type, used: usedAs(type) })),
     workspaces: workspaces.map((workspace): WorkspaceView => ({

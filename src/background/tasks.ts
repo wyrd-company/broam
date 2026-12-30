@@ -1,13 +1,15 @@
 import { peopleActions, type Front } from "../api/people.ts";
 import { Budgets, COVERING, isSound, Refused } from "../budgets/budgets.ts";
 import { Counting } from "../budgets/counting.ts";
+import { estimateFrom, problemWith } from "../budgets/estimates.ts";
 import { Changes } from "../changes/changes.ts";
 import { readSecret } from "../configuration/secrets.ts";
 import type { Configuration } from "../configuration/service.ts";
 import type { Stands as Decidable } from "../decisions/decisions.ts";
 import { nextReset, Standings } from "../decisions/standing.ts";
-import type { Label, LabelRequest, Owner, PeopleActions, Refusal, SignedCall } from "../interface/http-api.generated.ts";
+import type { EstimateRequest, Label, LabelRequest, Owner, PeopleActions, Refusal, SignedCall } from "../interface/http-api.generated.ts";
 import { Labels, type Covers } from "../labels/labels.ts";
+import type { Corrections } from "../pools/limits.ts";
 import { Pools, type Measured } from "../pools/pools.ts";
 import { WEEK, type Seconds } from "../pools/types.ts";
 import type { AccountsThere } from "../sources/t3code.ts";
@@ -36,6 +38,7 @@ export class Tasks {
   /** The time by which a task goes, which comes with it. */
   now: Seconds;
   readonly #store: Store;
+  readonly #corrections: Corrections;
   readonly #pools: Pools;
   readonly #labels: Labels;
   readonly #changes: Changes;
@@ -45,6 +48,7 @@ export class Tasks {
 
   constructor({ configuration, keyFolder }: Setup, now: Seconds, stands: (stands: Stands) => void) {
     this.now = now;
+    this.#corrections = configuration.pools;
     const time = (): Seconds => this.now;
     const store = new Store(configuration["state-dir"]);
     const xolotl = new Xolotl(configuration.xolotl.url, () => readSecret(configuration.xolotl.key, configuration.vault, keyFolder));
@@ -54,7 +58,7 @@ export class Tasks {
     const counting = new Counting(store, { budgets, held: () => labels.withLabels(this.#front.going.held), runSpans: () => this.#front.going.runSpans ?? [] });
     const pools = new Pools(store, xolotl, configuration.pools, purposes, counting, time, (until, onlyFrom) => settleRemovals(store, labels, until, onlyFrom));
     const standings: Standings = new Standings({ pools, budgets, labels, store, purposes, going: () => this.#front.going, corrections: configuration.pools, clock: time, refreshed: () => {
-      const { workOf: _, measured: __, ...standing } = standings.now;
+      const { workOf: _, measured: __, estimates: ___, ...standing } = standings.now;
       stands({ ...standing, covers: budgets.now().covers });
     } });
     // A stop can have come between a thread and what it is for.
@@ -193,6 +197,16 @@ export class Tasks {
       this.#standings.refresh();
     }
     return this.#labels.labelOf(workspace, thread);
+  }
+
+  /** Keeps what an epic takes, or says what is wrong with it and keeps nothing. */
+  estimate(workspace: string, owner: Owner, request: EstimateRequest): ReturnType<typeof problemWith> {
+    const estimate = estimateFrom(request);
+    const problem = problemWith(estimate, this.#store.limits(), this.#corrections);
+    if (problem !== null) return problem;
+    this.#store.setEstimate(owner, estimate, workspace, this.now);
+    this.#standings.refresh();
+    return null;
   }
 
   /** Records a workflow that named itself in a start, updating its owner to the latest start's. */

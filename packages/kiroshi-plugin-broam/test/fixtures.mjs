@@ -213,7 +213,8 @@ export function makeOverview(overrides = {}) {
                 used: [
                   { "work-type": "building", used: 23 },
                   { "work-type": "review", used: 11.4 },
-                  { "work-type": "orchestration", used: 7.8 },
+                  { "work-type": "orchestration", used: 6.8 },
+                  { "work-type": null, used: 1 },
                 ],
               },
               {

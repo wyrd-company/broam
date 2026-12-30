@@ -8,12 +8,13 @@ import { tenth } from "../budgets/tenths.ts";
 import type { Changes } from "../changes/changes.ts";
 import { blockersOf, roomOnOf } from "../decisions/blockers.ts";
 import { budgetName, capGateOf, drawnOn, gateOf } from "../decisions/decisions.ts";
-import type { Going, Standing, Standings } from "../decisions/standing.ts";
-import type { BudgetAdded, BudgetId, BudgetPreviewPayload, BudgetRef, BudgetRemoved, Changed as Made, CoverChange, Effect, GateChange, Label, NeedAskPayload, OverrideGrantPayload, OverrideGranted, OverrideWithdrawPayload, SignedCall, Source, ThreadLabelPayload, ThreadList, ThreadMovePayload } from "../interface/http-api.generated.ts";
+import type { Going, PoolNow, Standing, Standings } from "../decisions/standing.ts";
+import type { BudgetAdded, BudgetId, BudgetPreviewPayload, BudgetRef, BudgetRemoved, Changed as Made, CoverChange, Effect, GateChange, Label, NeedAskPayload, PoolId, OverrideGrantPayload, OverrideGranted, OverrideWithdrawPayload, SignedCall, Source, ThreadLabelPayload, ThreadList, ThreadMovePayload } from "../interface/http-api.generated.ts";
 import { effectiveCover, sourceKey, sourceOf, type Covers, type History, type Labels } from "../labels/labels.ts";
 import { kindOf, nameOf } from "../pools/limits.ts";
+import type { PromotionOf } from "../pools/promotions.ts";
 import { WEEK } from "../pools/types.ts";
-import { WORKSPACE_HELD, WORKSPACE_REMOVED, type Person, type Store } from "../store/store.ts";
+import { PROMOTION, WORKSPACE_HELD, WORKSPACE_REMOVED, type Person, type Store } from "../store/store.ts";
 import { idsOfNeed, medianPercentPerRequest } from "../turns/need.ts";
 import { canPressQuestion, heldRunForView, mayGrantHeldRun } from "../turns/question.ts";
 import type { ContinuedThread, HeldThread } from "../turns/turns.ts";
@@ -67,6 +68,11 @@ export function peopleActions({ store, budgets, labels, changes, standings, draw
       ...store.threadGroups().map(({ id }) => sourceKey({ kind: "thread-group", "thread-group": id })),
     ]),
   });
+  const weekly = (id: PoolId): PoolNow => {
+    const found = standings.now.pools.get(id);
+    if (found?.kind !== "weekly") throw new Refused("not-found", `There is no weekly limit ${id}.`);
+    return found;
+  };
   /** Makes a change with what follows from it, and has everything decided by it at once. */
   const make = <Answer extends Made>(id: string, action: string, call: SignedCall, work: Parameters<Changes["make"]>[3], expectedRevision?: number): Answer => {
     const answer = changes.make(id, action, by(call), work, expectedRevision);
@@ -187,6 +193,17 @@ export function peopleActions({ store, budgets, labels, changes, standings, draw
         return { answer: { "counts-in": { id: changed.into, name: budgetName(changed.division, changed.into) } }, settings: budgets.settingsFor(changed) };
       }, revision),
     "lending.save": ({ "change-id": id, revision, budget, lends }, call) => make<Made>(id, "lending.save", call, () => ({ settings: budgets.settingsFor(withLending(budgets.now(), budget, lends)) }), revision),
+    "promotion.save": ({ "change-id": id, pool, promotion: { factor, until: end } }, call) =>
+      make<Made>(id, "promotion.save", call, () => {
+        const until = Math.floor(Date.parse(end) / 1000);
+        if (until <= drawn().now) throw new Refused("invalid-call", "The promotion has to end later than now.");
+        return { settings: new Map([[PROMOTION(pool), { factor, until, account: weekly(pool).limit.account } satisfies PromotionOf]]) };
+      }),
+    "promotion.remove": ({ "change-id": id, pool }, call) =>
+      make<Made>(id, "promotion.remove", call, () => {
+        if (weekly(pool).promotion === null) throw new Refused("not-found", "This limit has no promotion any more.");
+        return { settings: new Map([[PROMOTION(pool), null]]) };
+      }),
     "thread.label": (payload, call) => make<Made>(payload["change-id"], "thread.label", call, () => label(payload, by(call))),
     "override.grant": (payload, call) => make<OverrideGranted>(payload["change-id"], "override.grant", call, () => grantOverride(payload, by(call))),
     "override.withdraw": (payload, call) => make<Made>(payload["change-id"], "override.withdraw", call, () => withdrawOverride(payload)),

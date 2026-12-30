@@ -4,12 +4,14 @@ import { ordinaryOf, type BudgetOf } from "../pools/forecast.ts";
 import { summed, type Charge, type MeasuredPeriod } from "../pools/measure.ts";
 import type { Corrections } from "../pools/limits.ts";
 import type { KnownAt } from "../pools/pools.ts";
+import { promotionsOf } from "../pools/promotions.ts";
 import { DAY, INTERVAL, intervalAt, intervalFrom, poolId, type Limit, type Seconds } from "../pools/types.ts";
 import type { Counted, PaidBack, Store, StoredOverride, WorkspaceRemoval } from "../store/store.ts";
 import { isAdmittedAskSpan, needsIn } from "../turns/need.ts";
 import type { StoredRunSpan } from "../turns/types.ts";
 import type { Budgets } from "./budgets.ts";
 import { budgetFor, reserveOn, type Division } from "./division.ts";
+import { estimatesBy, leftOn } from "./estimates.ts";
 import { borrowedOf, comesBack, inProportion, lendersOf, lentOf, loansOf, totalOf, weigh, type Percents, type Weighed } from "./lending.ts";
 import { isDownToReserve, NEARLY, pay, reserveLeft } from "./payments.ts";
 import { expectedIn, waitingOn, type HeldFor, type PastWeek } from "./waiting.ts";
@@ -52,6 +54,8 @@ interface Known {
   readonly runSpans?: () => readonly StoredRunSpan[];
 }
 
+type Kept = Pick<Store, "transaction" | "counted" | "paidBack" | "keepCounted" | "uncountFrom" | "overrides" | "removals" | "promotions" | "estimates">;
+
 /** Counts the intervals of one pool. */
 export interface Counter {
   /** The interval that it begins with. */
@@ -86,10 +90,10 @@ export function withPaid<One extends Charge>(charges: readonly One[], paid: read
  * it is counted, together with what, or on what is settled by then. So everything else is handed to it, as it was then.
  */
 export class Counting {
-  readonly #store: Pick<Store, "transaction" | "counted" | "paidBack" | "keepCounted" | "uncountFrom" | "overrides" | "removals">;
+  readonly #store: Kept;
   readonly #known: Known;
 
-  constructor(store: Pick<Store, "transaction" | "counted" | "paidBack" | "keepCounted" | "uncountFrom" | "overrides" | "removals">, known: Known) {
+  constructor(store: Kept, known: Known) {
     this.#store = store;
     this.#known = known;
   }
@@ -121,7 +125,7 @@ export class Counting {
     }
     const askAt = (one: { readonly beganAt: Seconds; readonly needAdmittedAt: Seconds }): Seconds => Math.max(one.beganAt, one.needAdmittedAt);
     const first = intervalAt(Math.min(limitedSince ?? Infinity, ...poolOverrides.map(({ at }) => at), ...poolAskSpans.map(askAt)));
-    const facts = { corrections, limit, pool: poolId(limit), division: budgets.now().division, held: held(), knownAt, removals: this.#store.removals(), runs };
+    const facts = { corrections, limit, pool: poolId(limit), division: budgets.now().division, held: held(), knownAt, removals: this.#store.removals(), runs, promotions: this.#store.promotions(), estimates: this.#store.estimates() };
     let counted = this.#store.counted(limit);
     const isIn = ({ interval, start, from }: Counted, week: OpenWeek): boolean => start === week.start && from === week.from && interval >= week.from && (week.end === null || interval < week.end);
     const count: Counter["count"] = (weeks, through) => this.#store.transaction(() => {
@@ -153,15 +157,16 @@ export class Counting {
     return { first, count };
   }
 
-  #countOne(interval: Seconds, before: readonly Counted[], { start, from, asOf, before: weeksBefore }: OpenWeek, weekOverrides: readonly StoredOverride[], { limit, pool, division, held, knownAt, corrections, removals, runs }: Facts): Counted {
+  #countOne(interval: Seconds, before: readonly Counted[], { start, from, asOf, before: weeksBefore }: OpenWeek, weekOverrides: readonly StoredOverride[], { limit, pool, division, held, knownAt, corrections, removals, runs, promotions, estimates }: Facts): Counted {
     const { period, used, limits } = asOf(interval + INTERVAL);
     const { whoseOf, apart, purposeOf, ancestorsOf } = knownAt(interval + INTERVAL);
     const budgetOf: BudgetOf = (charge) => budgetFor(division, purposeOf(charge).owner);
+    const ahead = { promotions: promotionsOf(promotions, limit, interval + INTERVAL), left: leftOn(estimatesBy(estimates, interval + INTERVAL), limit, limits, corrections, division) };
     const stand = (all: readonly Charge[]): Weighed["own"] => {
       const present = period && { ...period, charges: summed(all, apart) };
       // What waits is expected to use what threads had used by then.
       const waiting = held.length === 0 ? new Map() : waitingOn(limit, expectedIn(present, weeksBefore(), whoseOf, (charge) => purposeOf(charge)["work-type"]), held, division, limits, corrections);
-      return weigh({ present, used }, null, budgetOf, division, pool, waiting).own;
+      return weigh({ present, used }, null, budgetOf, division, pool, waiting, ahead).own;
     };
 
     const earlierIntervals = new Set(before.map((one) => one.interval));
@@ -203,6 +208,8 @@ interface Facts {
   readonly corrections: Corrections;
   readonly removals: readonly WorkspaceRemoval[];
   readonly runs: readonly StoredRunSpan[];
+  readonly promotions: ReturnType<Store["promotions"]>;
+  readonly estimates: ReturnType<Store["estimates"]>;
 }
 
 const sumsOf = (parts: Iterable<readonly [BudgetId, number]>): Percents => {

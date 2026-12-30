@@ -1,0 +1,50 @@
+import { workOn, type Estimate } from "../budgets/estimates.ts";
+import { boundsOf, shareOn } from "../budgets/division.ts";
+import { roundedParts, tenth } from "../budgets/tenths.ts";
+import type { PlannedEpic, PoolId, WorkType, Estimate as View } from "../interface/http-api.generated.ts";
+import { stillTakes } from "../pools/forecast.ts";
+import type { Drawn } from "./division.ts";
+
+type ByType = ReadonlyMap<WorkType | null, number>;
+
+/** What each owner used of each weekly pool in its present week, by the type of the work. */
+function usedOn({ measured, workOf }: Drawn["standing"], pool: PoolId): ReadonlyMap<string | null, ByType> {
+  const owners = new Map<string | null, Map<WorkType | null, number>>();
+  for (const charge of measured.pools.find(({ id }) => id === pool)?.state?.present?.charges ?? []) {
+    const { owner, "work-type": type } = workOf(charge).purpose;
+    const own = owners.getOrInsertComputed(owner, () => new Map<WorkType | null, number>());
+    own.set(type, (own.get(type) ?? 0) + charge.percent);
+  }
+  return owners;
+}
+
+/** The estimates of epics beside what they used this week and the share that they have of it. */
+export function estimateViews({ standing, corrections }: Drawn): ReadonlyMap<string, View> {
+  const { division, estimates, measured, pools } = standing;
+  if (estimates.length === 0) return new Map();
+  const limits = measured.pools.map(({ limit }) => limit);
+  const known = measured.pools.flatMap(({ id, limit, state }) => {
+    const [forecast, workPerPercent] = [pools.get(id)!.forecast, state?.present?.workPerPercent ?? null];
+    return forecast === null || workPerPercent === null ? [] : [{ id, limit, forecast, workPerPercent, owners: usedOn(standing, id) }];
+  });
+  return new Map(estimates.map((estimate) => {
+    const { of: epic, tasks, finishedTasks } = estimate;
+    const hasBudget = division.budgets.has(epic);
+    const on = known.flatMap(({ id: pool, limit, forecast, workPerPercent, owners }) => {
+      const work = workOn(estimate, limit, limits, corrections);
+      if (work === null) return [];
+      const types = [...(owners.get(epic) ?? new Map<WorkType | null, number>())].sort(([one], [other]) => (one === null ? 1 : other === null ? -1 : one < other ? -1 : 1));
+      const used = tenth(types.reduce((sum, [, percent]) => sum + percent, 0));
+      const parts = roundedParts(used, types.map(([, percent]) => percent));
+      const left = stillTakes(work.left, workPerPercent, forecast);
+      const needs = tenth(used + tenth(left));
+      return [{ pool, estimated: tenth((work.all - work.left) / workPerPercent + left), needs, "still-needs": tenth(left), short: tenth(Math.max(0, needs - (hasBudget ? shareOn(division, epic, pool) : 0))), used: types.map(([type], index) => ({ "work-type": type, used: parts[index]! })) }];
+    });
+    const offer = Math.min(Math.max(0, ...on.map(({ needs }) => needs)), boundsOf(division, { kind: "budget", budget: epic }, null).most);
+    return [epic, { tasks, "finished-tasks": finishedTasks, "offers-share": offer > (hasBudget ? shareOn(division, epic, null) : 0) && on.some(({ short }) => short > 0) ? offer : null, pools: on }] as const;
+  }));
+}
+
+/** The epics that have an estimate and no budget. */
+export const plannedEpics = ({ standing: { division, estimates } }: Drawn, views: ReturnType<typeof estimateViews>): PlannedEpic[] =>
+  estimates.filter(({ of }) => !division.budgets.has(of)).map(({ of, name }: Estimate) => ({ owner: of, name: name ?? of.split("/").at(-1)!, estimate: views.get(of)! })).sort((one, other) => one.name.localeCompare(other.name, "en"));

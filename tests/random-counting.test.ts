@@ -10,7 +10,7 @@ import { measure } from "../src/pools/measure.ts";
 import type { Pool } from "../src/pools/pools.ts";
 import type { AccountReadings } from "../src/sources/xolotl.ts";
 import { DAY, HOUR, INTERVAL, intervalAt, MINUTE, poolId, WEEK, type Interval, type Limit, type Reading, type Seconds, type Usage, type UsageIn } from "../src/pools/types.ts";
-import { Store, WORKSPACE_HELD, WORKSPACE_REMOVED, type PaidBack, type Person } from "../src/store/store.ts";
+import { PROMOTION, Store, WORKSPACE_HELD, WORKSPACE_REMOVED, type PaidBack, type Person } from "../src/store/store.ts";
 import { workedOut } from "./running.ts";
 import { MONDAY, used } from "./told.ts";
 import { wired, type Wired } from "./wired.ts";
@@ -57,12 +57,14 @@ class Provider {
   /** When each of its weeks began, from when on it was used, and the reset that it names. */
   readonly #weeks: readonly { readonly start: Seconds; readonly first: Seconds; readonly resetsAt: Seconds }[];
   level: number;
+  /** US dollars that one percent takes in an interval. */
+  takes: (start: Seconds) => number = () => TAKES;
   constructor(limit: Limit, draws: (model: string) => boolean, level: number, weeks: readonly { readonly start: Seconds; readonly first: Seconds; readonly resetsAt: Seconds }[]) {
     [this.limit, this.#draws, this.level, this.#weeks] = [limit, draws, level, weeks];
   }
   add(start: Seconds, usage: readonly Usage[]): void {
     if (this.#weeks.some((week) => week.start > start - INTERVAL && week.start <= start)) this.level = 0;
-    for (const { model, price } of usage) if (this.#draws(model!)) this.level += price / TAKES;
+    for (const { model, price } of usage) if (this.#draws(model!)) this.level += price / this.takes(start);
   }
   read(at: Seconds): Reading {
     const week = this.#weeks.findLast(({ start }) => start <= at)!;
@@ -103,6 +105,9 @@ interface Reached {
   /** Overrides ended by a workspace removal and restored by undoing a removal. */
   overrideEndedByRemoval: number;
   overrideRestoredByUndo: number;
+  /** Promotions and estimates that were recorded, replaced or taken back inside a stretch that is counted late. */
+  promotionChangedLate: number;
+  estimateChangedLate: number;
 }
 
 async function play(seed: number): Promise<Reached> {
@@ -282,11 +287,14 @@ async function play(seed: number): Promise<Reached> {
   }
   const isGoogle = ({ session }: Conversation): boolean => session.startsWith("google");
 
-  // What the providers say of it.
+  // What the providers say of it. In some weeks Claude's limit is smaller from a time on, and work takes as much more of it.
+  const drop = Math.floor(MONDAY + 2.5 * DAY + (((seed * 7919) % 97) / 97) * 3 * DAY);
+  const takes = (start: Seconds): number => (start < drop || seed % 4 !== 1 ? TAKES : TAKES / 1.6);
+  claude[0]!.takes = takes;
   const intervals: Interval[] = [];
   const [read, between] = [new Map<Limit, Reading[]>(), new Map<Limit, Reading[]>()];
   for (let start = MONDAY; start < END; start += INTERVAL) {
-    const usage = conversations.filter(({ from, to }) => from < start + INTERVAL && to > start && !idle.some((gap) => start + INTERVAL > gap.from && start < gap.to) && oneIn(3)).map((one) => used(one.session, 3 * one.pace * TAKES * within(0.5, 1.5), { model: one.model, client: one.client, ...(isGoogle(one) ? { provider: "antigravity", account: "" } : {}) }));
+    const usage = conversations.filter(({ from, to }) => from < start + INTERVAL && to > start && !idle.some((gap) => start + INTERVAL > gap.from && start < gap.to) && oneIn(3)).map((one) => used(one.session, 3 * one.pace * (isGoogle(one) ? TAKES : takes(start)) * within(0.5, 1.5), { model: one.model, client: one.client, ...(isGoogle(one) ? { provider: "antigravity", account: "" } : {}) }));
     intervals.push({ start, usage });
     // What was read between two intervals gives way to what the next one brings, so that it leaves nothing behind.
     const isReadNow = isRead(start);
@@ -446,13 +454,53 @@ async function play(seed: number): Promise<Reached> {
     removals++;
   }
 
+  // A person says that Claude's limit is raised until `drop`, whether it falls then or not. They correct that, take it
+  // back and say it again. Two epics say again and again what is left of them.
+  const promotionTimes = [extraTime(MONDAY, MONDAY + DAY), extraTime(MONDAY + DAY, MONDAY + 2 * DAY), extraTime(MONDAY + 2 * DAY, drop), extraTime(drop, END), extraTime(drop, END)].sort((one, other) => one - other);
+  /** What a person says of the promotion at each of these times, as the oracle knows it. */
+  const promotionEvents: { readonly at: Seconds; readonly value: { readonly factor: number; readonly until: Seconds } | null }[] = [];
+  const promotion = (id: string, at: Seconds, value: { readonly factor: number; readonly until: Seconds } | null): void => {
+    promotionEvents.push({ at, value });
+    doings.push({ at, what: ({ changes }) => changes.make(id, "promotion.save", PERSON, () => ({ settings: new Map([[PROMOTION("claude/7d"), value === null ? null : { ...value, account: "claude-1" }]]) })) });
+  };
+  promotion("promotion-1", promotionTimes[0]!, { factor: 1.6, until: drop + 7 * HOUR });
+  promotion("promotion-2", promotionTimes[1]!, { factor: 1.6, until: drop });
+  if (!nearReset(promotionTimes[2]!) && promotionTimes[2]! + 2 * INTERVAL < drop) {
+    promotion("promotion-3", promotionTimes[2]!, null);
+    const undoAt = promotionTimes[2]! + extraTime(INTERVAL, 9 * MINUTE);
+    doings.push({ at: undoAt, what: ({ changes }) => {
+      try {
+        changes.undo("undo-promotion-3", "promotion-3", PERSON);
+        if (promotionEvents.every(({ at }) => at !== undoAt)) promotionEvents.push({ at: undoAt, value: { factor: 1.6, until: drop } });
+      } catch {
+        // A week can have ended early.
+      }
+    } });
+  }
+  promotion("promotion-4", promotionTimes[3]!, { factor: 1.3, until: END + DAY });
+  promotion("promotion-5", promotionTimes[4]!, null);
+  const estimateTimes: Seconds[] = [];
+  for (const owner of ["shop/one", "tools"]) {
+    let left = 10 + extraRand() * 60;
+    for (let at = extraTime(MONDAY, MONDAY + 1.5 * DAY); at < END; at += extraTime(HOUR, 1.5 * DAY)) {
+      const [usd, when] = [left * TAKES, at];
+      estimateTimes.push(when);
+      doings.push({ at: when, what: ({ store }) => store.setEstimate(owner, { name: null, tasks: null, finishedTasks: 0, work: [{ provider: "claude", model: null, type: "building", usd, finished: 0 }, { provider: "claude", model: NEW, type: "review", usd: usd / 5, finished: 0 }] }, "box", when) });
+      left *= extraRand();
+    }
+  }
+  const promotionsKnown = (by: Seconds): { readonly factor: number; readonly until: Seconds }[] => {
+    const known = promotionEvents.filter(({ at }) => at < by).sort((one, other) => one.at - other.at);
+    return known.flatMap(({ value }, index) => (value === null || (index < known.length - 1 && known[index + 1]!.at < value.until) ? [] : [value]));
+  };
+
   const pass = async ({ pools }: Wired): Promise<void> => {
     await pools.read();
     pools.pass();
   };
   const LIMITS = [CLAUDE, FABLE, SHORT, GEMINI, OTHERS];
   const rows = (store: Store): unknown[] => [...LIMITS.map((limit) => [store.counted(limit).map(({ lent, ...one }) => ({ ...one, lent: [...lent] })), store.paidBack(limit), store.periodsOf(limit), store.settledUntil(limit)]), store.overrides()];
-  const reached: Reached = { overReset: 0, appeared: 0, movedBegin: 0, silentDay: 0, paid: 0, overridePaid: 0, overrideGrantedLate: 0, overridePressRepeatedLate: 0, overrideWithdrawnLate: 0, overrideRanOutLate: 0, overrideStacked: 0, overrideAndReturning: 0, removals, undos, overrideEndedByRemoval: 0, overrideRestoredByUndo: 0 };
+  const reached: Reached = { overReset: 0, appeared: 0, movedBegin: 0, silentDay: 0, paid: 0, overridePaid: 0, overrideGrantedLate: 0, overridePressRepeatedLate: 0, overrideWithdrawnLate: 0, overrideRanOutLate: 0, overrideStacked: 0, overrideAndReturning: 0, removals, undos, overrideEndedByRemoval: 0, overrideRestoredByUndo: 0, promotionChangedLate: 0, estimateChangedLate: 0 };
   const overrideEverPaid = new Set<string>();
   const overrideRanOutAt = new Map<string, Seconds>();
   const amountById = (): Map<string, number> => new Map(scheduledOverrides.filter(({ id, amount }) => id !== "" && amount !== "no-limit").map(({ id, amount }) => [id, amount as number]));
@@ -534,6 +582,7 @@ async function play(seed: number): Promise<Reached> {
         readings: cache.readings.filter(({ known }) => known < endOfIv),
         usage: workspaceOf === null ? rawUsage : rawUsage.map((one) => ({ ...one, workspace: workspaceOf(one) })),
         through: endOfIv,
+        promotions: limit === CLAUDE ? promotionsKnown(endOfIv) : [],
       },
       endOfIv,
     );
@@ -847,6 +896,8 @@ async function play(seed: number): Promise<Reached> {
   }
   reached.overridePaid += often.overrides().flatMap(({ pools }) => pools.map(({ settledUsed }) => settledUsed ?? 0)).reduce((sum, one) => sum + one, 0);
   const isCountedLate = (at: Seconds): boolean => !passes.has(intervalAt(at) + INTERVAL);
+  reached.promotionChangedLate = promotionEvents.filter(({ at }) => isCountedLate(at)).length;
+  reached.estimateChangedLate = estimateTimes.filter(isCountedLate).length;
   const finalRemovals = often.removals();
   for (const one of scheduledOverrides) {
     if (one.id === "") continue;
@@ -873,5 +924,5 @@ for (const seed of (SEEDS ?? "585,587").split(",").map(Number)) {
 }
 
 test("these weeks have everything that can come between two passes", { skip: SEEDS !== undefined }, () => {
-  for (const state of ["overReset", "appeared", "movedBegin", "silentDay", "paid", "overridePaid", "overrideGrantedLate", "overridePressRepeatedLate", "overrideWithdrawnLate", "overrideRanOutLate", "overrideStacked", "overrideAndReturning", "removals", "undos", "overrideEndedByRemoval", "overrideRestoredByUndo"] as const) assert.ok(all.reduce((sum, one) => sum + one[state], 0) >= 1, state);
+  for (const state of ["overReset", "appeared", "movedBegin", "silentDay", "paid", "overridePaid", "overrideGrantedLate", "overridePressRepeatedLate", "overrideWithdrawnLate", "overrideRanOutLate", "overrideStacked", "overrideAndReturning", "removals", "undos", "overrideEndedByRemoval", "overrideRestoredByUndo", "promotionChangedLate", "estimateChangedLate"] as const) assert.ok(all.reduce((sum, one) => sum + one[state], 0) >= 1, state);
 });

@@ -88,6 +88,10 @@ export function coursesOf(state: Pick<PoolState, "present" | "used">, sums: Read
   return { from: period.to, resetsAt: period.resetsAt, promotion, budgets, outside: { ...outside, forecast: outside.heading }, before: period.before, used: state.used ?? 0 };
 }
 
+/** What some work takes of a pool when it is spread evenly until the reset, in percent. What is done after the end of a promotion takes more. */
+export const stillTakes = (work: number, workPerPercent: number, { from, resetsAt, promotion }: Pick<Forecast, "from" | "resetsAt" | "promotion">): number =>
+  (work / workPerPercent) * (resetsAt > from ? lasting({ promotion }, from, resetsAt) / (resetsAt - from) : 1);
+
 /** Where a pool lands at its reset. `closesAt` gives how far a budget's ordinary use can grow before the budget is closed until the reset, and it grows no further then. */
 export function forecastOf({ budgets: courses, before, used, ...rest }: Courses, closesAt: (budget: string) => number = () => Infinity): Forecast {
   const { outside } = rest;
