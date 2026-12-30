@@ -8,7 +8,7 @@ import { sessionDigest } from "../src/sources/sessions.ts";
 import { AFTER_ASK_CARRY_ON, OVERRIDE_AFTER_ASK_CARRY_ON } from "../src/turns/need.ts";
 import { Holding } from "./holding.ts";
 import type { Serving } from "./serving.ts";
-import type { Agent } from "./stand-ins/desk.ts";
+import { PROVIDER_FAILED, type Agent } from "./stand-ins/desk.ts";
 import { until } from "./until.ts";
 
 const SEEDS = 24;
@@ -119,6 +119,9 @@ suite("random sequences of need.ask against an independent oracle", () => {
         let removedUndoId: string | null = null;
         let hasOverride = false;
         const acceptedAskPresses = new Set<string>();
+        const acceptedQuestions: { readonly changeId: string; readonly heldRun: string; readonly messageId: string; readonly atDisp: number; readonly atRuns: number }[] = [];
+        const acceptedMoves: { readonly changeId: string; readonly heldRun: string; readonly toInstance: string; readonly toModel: string; readonly atDisp: number; readonly atRuns: number }[] = [];
+        const acceptedGrants: { readonly overrideId: string; readonly atDisp: number; readonly atRuns: number }[] = [];
         const ignoredAskMsgs = new Set<string>();
         const unblockedDuringAsk = new Set<string>();
         const markUnblocked = (): void => {
@@ -129,6 +132,54 @@ suite("random sequences of need.ask against an independent oracle", () => {
         const xolotlBeforeSeed = srv.xolotl.holds.asked.length;
         const agyBeforeSeed = desk.antigravity.length;
         const lastPress: { id: string | null } = { id: null };
+        const openedAltPools = new Set<string>();
+
+        /** Round 6 invariant checked after every step and every restart: every accepted press (move, question, grant) has gone out, ended for a reason the view shows, or waits for a named cause. */
+        const assertAcceptedPressInvariant = async (label: string): Promise<void> => {
+          if (srv.box.loses !== null) return;
+          for (const m of acceptedMoves) {
+            await until(async () => {
+              if (desk.dispatched.slice(m.atDisp).some((d) => d.threadId === threadId && (d.commandId.startsWith(`broam:move:${m.changeId}:`) || (d.commandId.startsWith("broam:asked:") && d.modelSelection?.instanceId === m.toInstance)))) return true;
+              if (archived || removedUndoId !== null || !wsHeld || !srv.box.isFollowed) return true;
+              const runsNow = desk.runs(threadId);
+              if (runsNow.some((r) => r.endedAt === null && r.status !== "queued")) return true;
+              if (runsNow.slice(m.atRuns).some((r) => r.endedAt !== null && r.status !== "cancelled")) return true;
+              const v = await srv.person("thread", { thread: { workspace: srv.box.id, thread: threadId } });
+              if (v.state === "free") return true;
+              const chkTarget = await srv.person("turn.check", { thread: { workspace: srv.box.id, thread: threadId }, project: "shop", "provider-instance": m.toInstance, model: m.toModel });
+              if (chkTarget.blocked !== null) return true;
+              return false;
+            }, 6000);
+          }
+          for (const q of acceptedQuestions) {
+            await until(async () => {
+              if (desk.dispatched.slice(q.atDisp).some((d) => d.threadId === threadId && d.messageId === q.messageId)) return true;
+              if (archived || removedUndoId !== null || !wsHeld || !srv.box.isFollowed) return true;
+              const runsNow = desk.runs(threadId);
+              if (runsNow.some((r) => r.endedAt === null && r.status !== "queued")) return true;
+              if (runsNow.slice(q.atRuns).some((r) => r.endedAt !== null && r.status !== "cancelled")) return true;
+              const v = await srv.person("thread", { thread: { workspace: srv.box.id, thread: threadId } });
+              if (v.state === "free" || v.blocked?.reasons.some((r) => r.kind === "provider-limit")) return true;
+              return false;
+            }, 6000);
+          }
+          for (const g of acceptedGrants) {
+            await until(async () => {
+              if (desk.dispatched.slice(g.atDisp).some((d) => d.threadId === threadId)) return true;
+              if (desk.runs(threadId).slice(g.atRuns).some((r) => r.status !== "queued")) return true;
+              if (archived || removedUndoId !== null || !srv.box.isFollowed) return true;
+              const ovs = (await srv.person("overview", {})).overrides;
+              if (!ovs.some((o) => o.id === g.overrideId && o.state === "open")) return true;
+              const v = await srv.person("thread", { thread: { workspace: srv.box.id, thread: threadId } });
+              if (v.state === "answering" || v.running || v.state !== "held") return true;
+              const cur = currentOf();
+              const chk = await srv.person("turn.check", { thread: { workspace: srv.box.id, thread: threadId }, project: "shop", "provider-instance": cur.instance, model: cur.model });
+              if (chk.blocked !== null) return true;
+              return false;
+            }, 6000);
+          }
+          void label;
+        };
 
         desk.onDispatchedScript = undefined;
         srv.box.onBeforeDispatch = () => undefined;
@@ -363,6 +414,7 @@ suite("random sequences of need.ask against an independent oracle", () => {
             ]);
             if (res1.result !== undefined) {
               acceptedAskPresses.add(pressId);
+              if (!isRetry && heldRun !== "none") acceptedQuestions.push({ changeId: pressId, heldRun, messageId: `broam:need:${pressId}:${heldRun}:message`, atDisp: desk.dispatched.length, atRuns: desk.runs(threadId).length });
               lastPress.id = pressId;
             }
             if (res2?.result !== undefined) {
@@ -373,24 +425,55 @@ suite("random sequences of need.ask against an independent oracle", () => {
               srv.box.loses = null;
             }
             await sleep(40);
-          } else if (roll < 0.42) {
+          } else if (roll < 0.36) {
+            // Queue several messages including a failing turn (at provider startup or mid-turn) in the middle of the queue!
             const allowedNow = budgetOpen || hasOverride || !wsHeld;
-            const runId = desk.send(threadId);
-            if (desk.run(threadId, runId).status !== "queued") {
-              const done = await desk.over(threadId, runId);
-              if (!allowedNow) {
+            const failsOnStart = rand() < 0.5;
+            const r1 = desk.send(threadId, failsOnStart ? { failsOnStart: true } : { fails: true });
+            const r2 = desk.send(threadId, {}, `behind-fail-a-${step}`);
+            const r3 = desk.send(threadId, {}, `behind-fail-b-${step}`);
+            if (desk.run(threadId, r1).status !== "queued") {
+              const done = await desk.over(threadId, r1);
+              if (!allowedNow && !failsOnStart) {
                 assert.equal(done.failure?.class, "usage_limit", `seed ${seed}: non-ask turn ran while budget closed (step ${step})`);
               }
-            } else if (rand() < 0.5) {
-              // Take a queued message out right away or leave it for a later step.
-              desk.cancelQueued(threadId, runId);
-              await sleep(20);
+            } else {
+              // Start the queued failing turn directly if idle, leaving messages behind it held in the queue.
+              const started = desk.startQueued(threadId);
+              if (started !== null) await desk.over(threadId, started);
+              if (rand() < 0.3) desk.cancelQueued(threadId, r2);
+              void r3;
             }
-          } else if (roll < 0.48) {
+            await sleep(30);
+          } else if (roll < 0.45) {
+            // Press thread.move when held (opening an alternate provider if needed), exercising move acceptance + owed-after-failed-queue!
+            const viewNow = await srv.person("thread", { thread: { workspace: srv.box.id, thread: threadId } });
+            if (viewNow.state === "held" && viewNow["held-run"] !== null) {
+              const targetAgent: Agent = current.provider === "claude" ? "codex" : "claude-code";
+              const target = INSTANCE[targetAgent];
+              const targetPool = poolByProvider.get(target.provider)!;
+              if (!budgetOpen) {
+                await srv.change("shares.save", { changes: [{ target: { kind: "budget", budget: "storefront" }, pool: targetPool, share: 10 }] });
+                openedAltPools.add(targetPool);
+                await srv.broam.look();
+              }
+              const freshView = await srv.person("thread", { thread: { workspace: srv.box.id, thread: threadId } });
+              if (freshView.state === "held" && freshView["held-run"] !== null) {
+                const moveId = randomUUID();
+                const atDisp = desk.dispatched.length;
+                const atRuns = desk.runs(threadId).length;
+                const moveRes = await srv.asked("thread.move", { "change-id": moveId, thread: { workspace: srv.box.id, thread: threadId }, "provider-instance": target.instance, model: target.model, "held-run": freshView["held-run"] });
+                if (moveRes.result !== undefined) {
+                  acceptedMoves.push({ changeId: moveId, heldRun: freshView["held-run"], toInstance: target.instance, toModel: target.model, atDisp, atRuns });
+                }
+              }
+            }
+            await sleep(30);
+          } else if (roll < 0.50) {
             const queued = desk.runs(threadId).filter((r) => r.status === "queued");
             if (queued.length > 0) desk.cancelQueued(threadId, queued[Math.floor(rand() * queued.length)]!.id);
             await sleep(25);
-          } else if (roll < 0.54) {
+          } else if (roll < 0.55) {
             desk.archive(threadId);
             archived = true;
             await sleep(30);
@@ -404,7 +487,10 @@ suite("random sequences of need.ask against an independent oracle", () => {
           } else if (roll < 0.76) {
             if (!hasOverride) {
               markUnblocked();
-              await srv.change("override.grant", { thread: { workspace: srv.box.id, thread: threadId }, "provider-instance": current.instance, model: current.model, amount: 2 });
+              const atDisp = desk.dispatched.length;
+              const atRuns = desk.runs(threadId).length;
+              const granted = await srv.change("override.grant", { thread: { workspace: srv.box.id, thread: threadId }, "provider-instance": current.instance, model: current.model, amount: 2 });
+              acceptedGrants.push({ overrideId: granted.override.id, atDisp, atRuns });
               hasOverride = true;
             } else {
               const openOvs = (await srv.person("overview", {})).overrides.filter((o) => o.thread.thread === threadId && o.state === "open");
@@ -464,7 +550,8 @@ suite("random sequences of need.ask against an independent oracle", () => {
             }
           }
 
-          // Live step-by-step invariant after every step (when thread is active and followed).
+          // Live step-by-step invariant after every step and every restart (when thread is active and followed).
+          await assertAcceptedPressInvariant(`seed ${seed} step ${step}`);
           if (!archived && removedUndoId === null && srv.box.loses === null) {
             await until(async () => {
               const v = await srv.person("thread", { thread: { workspace: srv.box.id, thread: threadId } });
@@ -484,7 +571,7 @@ suite("random sequences of need.ask against an independent oracle", () => {
           }
         }
 
-        // Cleanup seed state: restore workspace, unarchive, open budget, and verify thread is NEVER stuck.
+        // Cleanup seed state: restore workspace, clear temporary alt-pool shares, unarchive, open budget, and verify thread is NEVER stuck.
         markUnblocked();
         desk.onDispatchedScript = undefined;
         srv.box.onBeforeDispatch = () => undefined;
@@ -493,14 +580,23 @@ suite("random sequences of need.ask against an independent oracle", () => {
           await srv.change("change.undo", { undo: removedUndoId });
           await until(() => srv.box.isFollowed);
         }
+        if (openedAltPools.size > 0) {
+          await srv.change("shares.save", { changes: [...openedAltPools].map((pool) => ({ target: { kind: "budget" as const, budget: "storefront" }, pool, share: null })) });
+          openedAltPools.clear();
+        }
         if (archived) desk.unarchive(threadId);
         if (!wsHeld) await srv.change("workspace.hold", { workspace: srv.box.id, held: true });
         await broam.open();
         await until(async () => {
           const runs = desk.runs(threadId);
-          const allOver = runs.every((r) => r.endedAt !== null);
           const held = await broam.heldNames();
-          return allOver && !held.includes(threadId);
+          const isIdle = runs.every((r) => r.status !== "running" && r.status !== "preparing");
+          // A scripted provider error (`PROVIDER_FAILED`) rightly leaves the remaining queue to a person; resume it only once Broam itself no longer holds the thread.
+          if (isIdle && !held.includes(threadId) && runs.some((r) => r.status === "queued" && r.isHeld && r.heldBy === PROVIDER_FAILED)) {
+            desk.resumeQueue(threadId);
+            return false;
+          }
+          return runs.every((r) => r.endedAt !== null) && !held.includes(threadId);
         }, 12_000);
 
         for (const ov of (await srv.person("overview", {})).overrides.filter((o) => o.thread.thread === threadId && o.state === "open")) {
@@ -666,8 +762,11 @@ suite("random sequences of need.ask against an independent oracle", () => {
             server: () => ({
               isConnected: true,
               hasCatalog: true,
-              instances: [{ instance: "claudeAgent", name: "Claude", provider: "claude", isAvailable: true, models: [{ slug: "claude-opus-5-6", name: "Opus", isDefault: true, isLegacy: false }], defaultModel: { slug: "claude-opus-5-6", name: "Opus", isDefault: true, isLegacy: false } }],
-              agentOf: () => "claude-code" as const,
+              instances: [
+                { instance: "claudeAgent", name: "Claude", provider: "claude", isAvailable: true, models: [{ slug: "claude-opus-5-6", name: "Opus", isDefault: true, isLegacy: false }], defaultModel: { slug: "claude-opus-5-6", name: "Opus", isDefault: true, isLegacy: false } },
+                { instance: "codex", name: "Codex", provider: "codex", isAvailable: true, models: [{ slug: "gpt-6.2-sol", name: "Sol", isDefault: true, isLegacy: false }], defaultModel: { slug: "gpt-6.2-sol", name: "Sol", isDefault: true, isLegacy: false } },
+              ],
+              agentOf: (inst: string) => (inst === "codex" ? ("codex" as const) : ("claude-code" as const)),
               read: async () => readNow(),
               goOn: async (cmd) => {
                 dispatched.push({ command: cmd.command, message: cmd.message, text: cmd.text, continues: cmd.continues });
@@ -679,6 +778,7 @@ suite("random sequences of need.ask against an independent oracle", () => {
             isCurrent: () => true,
             through: () => Math.floor(clockMs / 1000),
             blockers: () => () => (isBlocked ? BLOCKED : OPEN),
+            room: () => (_ws, _th, provider) => (provider === "codex" ? { pool: { id: "codex/7d", limit: { provider: "codex", account: "codex-1", window: "7d", length: WEEK }, kind: "weekly", slices: new Map(), types: new Map(), reserve: 5, reserveLeft: 5, forecast: null, beganAt: null, resetsAt: null } as never, left: 10, decision: OPEN } : null),
             markNeedRun: (num, runId, beganAt) => faultWrite(() => store.markNeedRun(num, runId, beganAt)),
             recordNeedAnswer: (num, runId, beganAt, ansAt, ans) => faultWrite(() => store.recordNeedAnswer(num, runId, beganAt, ansAt, ans)),
             recordRun: async (r) => { await faultWrite(() => store.recordRun(r)).catch(() => undefined); },
@@ -834,7 +934,45 @@ suite("random sequences of need.ask against an independent oracle", () => {
           } else if (cur.phase === "pending" && !archived && roll < 0.7) {
             // Execute the pending ask turn.
             await addRefusedRun(cur.message, "user", clockMs);
-          } else if (cur.phase === "owed" && !archived && roll < 0.3) {
+          } else if (cur.phase === "owed" && !archived && roll < 0.25) {
+            // Round 6 scenario in random fault-injecting play: a queued turn fails on provider startup behind a passed wait while messages remain queued, then a move is accepted using `held.hold.run` and MUST dispatch within one round (also across restart)!
+            clockMs += 100;
+            const failedId = `fail-start-${++runSeq}`;
+            runs.push({
+              id: failedId, message: `q-fail-${step}`, createdBy: "user", askedAt: cur.began - 200, began: clockMs, endedAt: clockMs + 10,
+              hasBegun: true, isOver: true, limit: null, reply: null, instance: "claudeAgent", model: "claude-opus-5-6",
+              conversation: "conv-1", scheduledTaskId: null, isWake: false, isPrompt: true, continues: null, hasWorked: false, canResume: false, isFailed: true, isStopped: false,
+            });
+            const behindId = `q-behind-${++runSeq}`;
+            runs.push({
+              id: behindId, message: `q-behind-${step}`, createdBy: "user", askedAt: cur.began - 100, began: clockMs, endedAt: null,
+              hasBegun: false, isOver: false, limit: null, reply: null, instance: "claudeAgent", model: "claude-opus-5-6",
+              conversation: "conv-1", scheduledTaskId: null, isWake: false, isPrompt: true, continues: null, hasWorked: false, canResume: true, isFailed: false, isStopped: false,
+            });
+            const existingWait = turnStore.wait("box", "t1");
+            if (existingWait !== null) turnStore.moveWait(existingWait, { ...existingWait, run: failedId, state: "passed" });
+            turns.heard("box", [seenNow()]);
+            const heldNow = turns.held().find(({ seen: s }) => s.id === "t1");
+            assert.ok(heldNow !== undefined, `seed ${seed} step ${step}: owed thread after failed queued turn must be held`);
+            assert.equal(heldNow.hold.run, failedId);
+            const moveCid = randomUUID();
+            const addedMove = store.addMove({
+              workspace: "box", thread: "t1", kind: "person", changeId: moveCid, heldRun: heldNow.hold.run,
+              from: { provider: "claude", account: "claude-1", window: "7d", periodStart: null, until: null },
+              to: { provider: "codex", account: "codex-1", window: "7d", instance: "codex", model: "gpt-6.2-sol" },
+              at: Math.floor(clockMs / 1000), text: "Moved to Codex", by,
+            });
+            assert.ok(addedMove !== null, `seed ${seed} step ${step}: move press for held.hold.run must succeed`);
+            if (rand() < 0.5) await crashAndRestart();
+            const beforeMoveDisp = dispatched.length;
+            await turns.renew();
+            await until(() => dispatched.slice(beforeMoveDisp).some((d) => d.command === `broam:asked:${cur.number}`), 1000);
+            const carryMsg = `broam:asked:${cur.number}:message`;
+            await addRefusedRun(carryMsg, "system", clockMs + 20);
+            // Clear remaining queued dummy so later steps stay clean.
+            runs.find((r) => r.id === behindId)!.isStopped = true;
+            runs.find((r) => r.id === behindId)!.isOver = true;
+          } else if (cur.phase === "owed" && !archived && roll < 0.4) {
             // Simulate sent wait dropped while owed remains (Round 5 scenario): drop stored wait and test both blocked (held/loans) and unblocked (sent within one round)!
             const existingWait = turnStore.wait("box", "t1");
             if (existingWait !== null) turnStore.moveWait(existingWait, null);

@@ -29,6 +29,8 @@ export interface Script {
   readonly isLimited?: boolean;
   /** Whether the provider fails after its first request. */
   readonly fails?: boolean;
+  /** Whether the turn fails on provider startup before its hook or any request, holding any remaining queue. */
+  readonly failsOnStart?: boolean;
   /** What T3 Code waits for before it hands the run to the coding agent, as it does for a script that prepares the thread's folder. */
   readonly prepares?: Promise<void>;
   /** Custom message ID (e.g. a start's message ID). */
@@ -178,6 +180,16 @@ export class Desk {
   /** A person lets the queue go on. */
   resumeQueue(id: string): void {
     this.#take({ type: "queue.resume", commandId: randomUUID(), threadId: id, messageId: "", text: "", creationSource: "web" });
+  }
+  /** Starts the next queued message directly (as when T3 Code releases a queued turn), returning its run ID or `null`. */
+  startQueued(id: string): string | null {
+    const thread = this.#threads.get(id)!;
+    if (thread.runs.some(({ status }) => status === "running" || status === "preparing")) return null;
+    for (const one of thread.runs) if (one.isHeld) one.isHeld = false;
+    const next = thread.runs.find(({ status }) => status === "queued");
+    if (next === undefined) return null;
+    this.#start(thread, next);
+    return next.id;
   }
   /** T3 Code resumes a thread by itself once its limit is said to be over. It lets nothing follow that waits in the queue. */
   resumeItself(id: string): string {
@@ -360,7 +372,8 @@ export class Desk {
   }
 
   async #turn(thread: Thread, run: Mutable<StandInRun>): Promise<void> {
-    const { requests = [20], tool = 0, suggests = 0, compacts = false, fails = false, ...script } = this.#scripts.get(run.id) ?? {};
+    const { requests = [20], tool = 0, suggests = 0, compacts = false, fails = false, failsOnStart = false, ...script } = this.#scripts.get(run.id) ?? {};
+    if (failsOnStart) return this.#end(thread, run, { class: "provider_error", message: PROVIDER_FAILED, resetsAt: null });
     const agent = AGENT_BY_INSTANCE[run.model.instance] ?? thread.agent;
     const conv = this.conversation(thread.id, agent);
     const isLimited = (): boolean => script.isLimited === true || this.limited.has(agent);

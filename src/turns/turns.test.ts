@@ -13,7 +13,7 @@ import type { StoredMove, StoredNeed } from "../store/store.ts";
 import { TurnStore } from "../store/turn-store.ts";
 import { continuationOf, idsAfter, idsOfAutoMove, idsOfMove, idsOfOverride, isAutomationRun, planGoOn } from "./going-on.ts";
 import { AFTER_ASK_CARRY_ON, ASK_END_REASON, idsOfNeed, OVERRIDE_AFTER_ASK_CARRY_ON } from "./need.ts";
-import { dueQuestionOf, idsOfAsked, isCarryOnHeldBack, isQuestionSatisfied } from "./question.ts";
+import { dueQuestionOf, holdOf, idsOfAsked, isCarryOnHeldBack, isQuestionSatisfied } from "./question.ts";
 import { Turns, unseen, type Parts } from "./turns.ts";
 import type { GoOn, Hold, RunRead, ThreadRead, ThreadSeen } from "./types.ts";
 import { CARRY_ON, OVERRIDE_CARRY_ON, RESUME } from "./words.ts";
@@ -1567,8 +1567,9 @@ suite("a turn", () => {
     await until(() => said.some((text) => text.includes("A question run is not recorded")));
   });
 
-  test("dueQuestionOf shares exact gating rules between chooser and last look", () => {
+  test("holdOf, dueMoveOf, and dueQuestionOf share one hold decision across views, API, chooser, and last look", () => {
     const r1 = over("r1", { limit: LIMIT });
+    const r2Failed = over("r2", { isFailed: true });
     const wait = { workspace: "box", thread: "one", run: "r1", began: r1.began, state: "waiting" as const, since: 0, pool: "claude/7d", reasons: BLOCKED.reasons, reopens: BLOCKED.reopens, model: "claude-opus-5-6" };
     const need: StoredNeed = {
       number: 5, changeId: "p1", workspace: "box", thread: "one", heldRun: "r1", messageId: idsOfNeed("p1", "r1").message,
@@ -1578,15 +1579,28 @@ suite("a turn", () => {
     has("one", null, r1);
     const s = seen("one");
     const found = threads.get("one")!;
-    assert.equal(dueQuestionOf(need, null, wait, s, [], found)?.press.number, 5);
+    const hold = holdOf(wait, null, s);
+    assert.equal(hold.kind, "after-run");
+    assert.equal(dueQuestionOf(need, null, hold, [], found)?.press.number, 5);
     assert.equal(
-      dueQuestionOf(need, { workspace: "box", thread: "one", number: 5, heldRun: "r1", message: need.messageId, run: null, began: null, agent: null, session: null, model: null, boundFrom: null, state: "gone" }, wait, s, [], found),
+      dueQuestionOf(need, { workspace: "box", thread: "one", number: 5, heldRun: "r1", message: need.messageId, run: null, began: null, agent: null, session: null, model: null, boundFrom: null, state: "gone" }, hold, [], found),
       null,
       "TurnStore question row >= press.number suppresses stale press locally",
     );
     // Later worker history fields (answeredAt) never decide whether a press is due.
-    assert.equal(dueQuestionOf({ ...need, answeredAt: 105 }, null, wait, s, [], found)?.press.number, 5);
-    assert.equal(dueQuestionOf(need, null, wait, s, [], { ...found, runs: [r1, over("r2", { message: need.messageId })] }), null, "already-dispatched messageId in T3 Code suppresses duplicate dispatch");
+    assert.equal(dueQuestionOf({ ...need, answeredAt: 105 }, null, hold, [], found)?.press.number, 5);
+    assert.equal(dueQuestionOf(need, null, hold, [], { ...found, runs: [r1, over("r2", { message: need.messageId })] }), null, "already-dispatched messageId in T3 Code suppresses duplicate dispatch");
+
+    // Round 6: an owed question comes first even when a stored passed wait names a failed queued run.
+    const owed = { workspace: "box", thread: "one", number: 6, heldRun: "r1", message: "m", run: "ask1", began: 1000, agent: "claude-code" as const, session: "s", model: "claude-opus-5-6", boundFrom: null, state: "owed" as const };
+    const passedWait = { ...wait, run: "r2", state: "passed" as const };
+    has("one", null, r2Failed);
+    const sFailed = { ...seen("one"), isQueueWaiting: true };
+    const holdOwed = holdOf(passedWait, owed, sFailed);
+    assert.equal(holdOwed.kind, "after-run");
+    assert.equal(holdOwed.run, "r2");
+    assert.equal(holdOwed.owed, true);
+    assert.equal(holdOf(passedWait, null, sFailed).kind, "none", "without owed, a passed wait on a failed run is not held");
   });
 
   test("planGoOn, continuationOf, and isQuestionSatisfied enforce unified dispatch and broam:asked IDs", () => {

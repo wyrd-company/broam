@@ -1882,4 +1882,123 @@ suite("asking a held thread what it needs (need.ask)", () => {
     }
     srv.box.limits = { readAt: base - 2 * INTERVAL, windows: [{ id: "gemini-weekly", minutes: WEEK / MINUTE, used: 0, resetsAt }] };
   }));
+
+  test("round 6 r5092822830: move accepted for an owed continuation after a queued turn fails on provider startup runs both live and across restart", Holding.with(async (broam, desk) => {
+    const srv = broam.serving;
+    await linkThread(srv, desk, "r6-live", "claude-code", "conv-r6-live");
+    await linkThread(srv, desk, "r6-restart", "claude-code", "conv-r6-restart");
+    // Keep Claude closed and Codex open throughout.
+    await srv.change("shares.save", { changes: [{ target: { kind: "budget", budget: "storefront" }, pool: "claude/7d", share: 0 }, { target: { kind: "budget", budget: "storefront" }, pool: "codex/7d", share: 10 }] });
+    desk.nextReply = (_t, _r, note) => (note?.includes("model requests") ? "2-4 requests: finish original work" : undefined);
+
+    const runSetup = async (tid: string): Promise<{ readonly h0: string; readonly q2: string; readonly q3: string }> => {
+      // Queue 3 messages behind the original held run BEFORE asking for an estimate, with q2 failing on provider startup.
+      const h0 = desk.send(tid);
+      const q1 = desk.send(tid, {}, "queued-1");
+      const q2 = desk.send(tid, { failsOnStart: true }, "queued-2-fails-on-start");
+      const q3 = desk.send(tid, {}, "queued-3-behind");
+      assert.equal((await desk.over(tid, h0)).failure?.class, "usage_limit");
+      assert.equal(desk.run(tid, q1).status, "queued");
+      assert.equal(desk.run(tid, q2).status, "queued");
+      assert.equal(desk.run(tid, q3).status, "queued");
+      await broam.isHeld(tid);
+
+      // Let the estimate end plainly so q1 runs next and is refused.
+      const p = randomUUID();
+      srv.xolotl.holds.delay = 2500;
+      await srv.change("need.ask", { thread: { workspace: srv.box.id, thread: tid }, "provider-instance": "claudeAgent", model: "claude-opus-5-6", "held-run": h0 }, p);
+      await until(() => desk.runs(tid).some((r) => r.message === `broam:need:${p}:${h0}:message`));
+      const askRun = desk.runs(tid).find((r) => r.message === `broam:need:${p}:${h0}:message`)!;
+      assert.equal((await desk.over(tid, askRun.id)).status, "completed");
+      srv.xolotl.holds.delay = 0;
+      assert.equal((await desk.over(tid, q1)).failure?.class, "usage_limit");
+      await broam.isHeld(tid);
+
+      // Release the next queued turn (q2) so it fails on provider startup and leaves q3 held in the queue.
+      assert.equal(desk.startQueued(tid), q2);
+      const q2Done = await desk.over(tid, q2);
+      assert.equal(q2Done.status, "failed");
+      assert.equal(q2Done.failure?.class, "provider_error");
+      assert.equal(desk.run(tid, q3).status, "queued");
+      assert.equal(desk.run(tid, q3).isHeld, true);
+      await broam.isHeld(tid);
+      return { h0, q2, q3 };
+    };
+
+    try {
+      // --- Case A (live): move the held thread to open Codex using the held-run Broam shows -> Broam sends broam:asked to Codex and q3 follows ---
+      const { h0: hA, q3: q3A } = await runSetup("r6-live");
+      const viewA = await srv.person("thread", { thread: { workspace: srv.box.id, thread: "r6-live" } });
+      assert.equal(viewA.state, "held");
+      assert.equal(viewA["held-run"], hA);
+      assert.equal(viewA.blocked?.["another-provider"]?.["provider-instance"], "codex");
+
+      const dispBeforeA = desk.dispatched.length;
+      await srv.change("thread.move", { thread: { workspace: srv.box.id, thread: "r6-live" }, "provider-instance": "codex", model: "gpt-6.2-sol", "held-run": hA });
+      await until(() => desk.dispatched.slice(dispBeforeA).some((d) => d.threadId === "r6-live" && d.commandId.startsWith("broam:asked:")), 6000);
+      const sentA = desk.dispatched.slice(dispBeforeA).find((d) => d.threadId === "r6-live" && d.commandId.startsWith("broam:asked:"))!;
+      assert.equal(sentA.text, AFTER_ASK_CARRY_ON);
+      assert.equal(sentA.manualContinuationOfRunId, undefined);
+      assert.deepEqual(sentA.modelSelection, { instanceId: "codex", model: "gpt-6.2-sol" });
+      assert.equal((await desk.over("r6-live", q3A)).status, "completed");
+      await until(() => desk.runs("r6-live").every((r) => r.endedAt !== null));
+      desk.archive("r6-live");
+
+      // --- Case B (with restart + explicit passed wait naming the failed run q2): accepted move still dispatches after restart ---
+      const { h0: hB, q2: q2B, q3: q3B } = await runSetup("r6-restart");
+      // Pause GoingOn's read while accepting the move, halt, pin stored wait to `{ run: q2B, state: "passed" }` (exact reviewer store state), then restart!
+      const pauseRead = Promise.withResolvers<void>();
+      srv.box.onRead = (tid) => (tid === "r6-restart" ? pauseRead.promise : undefined);
+      const viewB = await srv.person("thread", { thread: { workspace: srv.box.id, thread: "r6-restart" } });
+      assert.equal(viewB.state, "held");
+      assert.equal(viewB["held-run"], hB);
+      await srv.change("thread.move", { thread: { workspace: srv.box.id, thread: "r6-restart" }, "provider-instance": "codex", model: "gpt-6.2-sol", "held-run": hB });
+      await srv.halt();
+      srv.box.onRead = () => undefined;
+      pauseRead.resolve();
+
+      const ts = srv.turns();
+      try {
+        const storedWait = ts.wait(srv.box.id, "r6-restart");
+        assert.notEqual(storedWait, null);
+        assert.equal(storedWait!.state, "passed");
+        assert.equal(ts.question(srv.box.id, "r6-restart")?.state, "owed");
+        // Explicitly set stored wait's run to q2B (`passed` naming the failed run, as left by #letFollow) to prove holdOf handles both forms across restart.
+        ts.moveWait(storedWait!, { ...storedWait!, run: q2B, state: "passed" });
+      } finally {
+        ts.close();
+      }
+
+      const dispBeforeB = desk.dispatched.length;
+      await srv.restart();
+      await until(() => srv.box.isFollowed);
+      await until(() => desk.dispatched.slice(dispBeforeB).some((d) => d.threadId === "r6-restart" && d.commandId.startsWith("broam:asked:")), 6000);
+      const sentB = desk.dispatched.slice(dispBeforeB).find((d) => d.threadId === "r6-restart" && d.commandId.startsWith("broam:asked:"))!;
+      assert.equal(sentB.text, AFTER_ASK_CARRY_ON);
+      assert.deepEqual(sentB.modelSelection, { instanceId: "codex", model: "gpt-6.2-sol" });
+      assert.equal((await desk.over("r6-restart", q3B)).status, "completed");
+      await until(() => desk.runs("r6-restart").every((r) => r.endedAt !== null));
+      assert.deepEqual(srv.said, []);
+    } finally {
+      srv.box.onRead = () => undefined;
+      srv.xolotl.holds.delay = 0;
+    }
+  }, (srv) => {
+    const base = Math.floor(srv.clock.now / INTERVAL) * INTERVAL;
+    const resetsAt = srv.clock.now + 3 * DAY + 17;
+    srv.xolotl.availableFrom = base - 2 * INTERVAL;
+    const at = base - INTERVAL + 10;
+    for (const conv of ["conv-r6-live", "conv-r6-restart"]) {
+      const session = sessionDigest("claude-code", conv);
+      for (let i = 0; i < 4; i++) srv.xolotl.log.push({ at: at + i * 5, client: "agents/build-box", session, provider: "claude", model: "claude-opus-5-6", price: 0.5 });
+    }
+    srv.xolotl.log.push({ at, client: "agents/other", session: "other-claude", provider: "claude", model: "claude-opus-5-6", price: 14 });
+    srv.xolotl.log.push({ at, client: "agents/other", session: "other-codex", provider: "codex", model: "gpt-6.2-sol", price: 14 });
+    srv.xolotl.reads.length = 0;
+    for (const p of ["claude", "codex"]) {
+      srv.xolotl.reads.push({ at: base - 2 * INTERVAL, provider: p, windows: [{ name: "7d", used: 0, resetsAt, length: WEEK }] });
+      srv.xolotl.reads.push({ at: base - 1, provider: p, windows: [{ name: "7d", used: 20, resetsAt, length: WEEK }] });
+    }
+    srv.box.limits = { readAt: base - 2 * INTERVAL, windows: [{ id: "gemini-weekly", minutes: WEEK / MINUTE, used: 0, resetsAt }] };
+  }));
 });
