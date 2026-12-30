@@ -142,6 +142,7 @@ suite("the tools of a coding agent", { concurrency: false }, () => {
   const CLAUDE = { id: "claude/7d", provider: "claude", name: "Claude" };
   const CODEX = { id: "codex/7d", provider: "codex", name: "Codex" };
   const ONE_PLACE = { kind: "narrowed", text: "Another automated run holds Checkout's one place on Claude's week", pool: "claude/7d" };
+  const NEARLY_FULL = { kind: "short-pool", text: "Claude's 5-hour limit is nearly full, at 97%", pool: "claude/5h" };
   const USED_UP = { kind: "budget", text: "Checkout has used its 40% of Claude's week and 2.2% borrowed", pool: "claude/7d" };
   const room = (pool: typeof CLAUDE, share: number, used: number, left: number | null = share - used, more: object = {}) => ({ pool, "resets-at": pool === CLAUDE ? "2027-03-10T09:00:00Z" : "2027-03-11T07:00:00Z", share, used, left, borrows: false, state: "open", reasons: [], reopens: null, ...more });
   const closed = (reopens: object = { at: "2027-03-10T09:00:00Z", about: false }) => room(CLAUDE, 40, 42.2, 0, { state: "closed", reasons: [USED_UP], reopens });
@@ -189,6 +190,7 @@ suite("the tools of a coding agent", { concurrency: false }, () => {
       "It has begun already": () => admitted({ "thread-id": "thread-9d2e" }),
       "It has to wait": () => ({ status: 200, body: waiting() }),
       "It waits for the run that has the budget's one place": () => ({ status: 200, body: waiting(null) }),
+      "It waits for that and for a second reason": () => ({ status: 200, body: { ...waiting(null), reasons: [ONE_PLACE, NEARLY_FULL] } as unknown as StartAnswer }),
       "Broam does not answer": () => null,
       "T3 Code has no such model here": () => refusal(422, "unknown-model", 'claudeAgent has no model "opus-5.6". It has claude-opus-5-6 and claude-fable-5-2. Correct it and ask again with the same request ID.'),
       "The thread works for nothing that has a name, so the work counts in Unassigned": () => admitted({ start: "start-91d4", "request-id": "tidy-up-1", owner: "unassigned", budget: ref("unassigned"), model: { "provider-instance": "codex", model: "gpt-6.2-sol" } }),

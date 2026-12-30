@@ -1116,16 +1116,12 @@ export class Starts {
               { owner: start.owner, "work-type": start.workType, provider: candidate.provider, model: candidate.model, isHeld: true, isStart: true, ...overrideScope },
               corrections,
             );
-            if (ordinary.reasons.length > 0) {
-              ordinary.reasons.forEach(addReason);
-              reopenings.push(ordinary.reopens);
-              continue;
-            }
+            ordinary.reasons.forEach(addReason);
           }
           const pool = weekly[0];
-          const at = pool?.resetsAt ?? now + 60;
           addReason({ kind: "budget", text: "No ready release is open on this provider right now", pool: pool?.id ?? `${candidate.provider ?? "unknown"}/7d` });
-          reopenings.push({ at: new Date(at * 1000).toISOString().replace(".000Z", "Z"), about: true });
+          // It waits for one whatever else is over, and nobody knows whether and when one opens.
+          reopenings.push(null);
           continue;
         }
         const decision = decide(
@@ -1147,7 +1143,7 @@ export class Starts {
             open.push(candidate);
           } else {
             addReason({ kind: "budget", text: "Waiting for this workspace's provider list", pool: "unknown/7d" });
-            reopenings.push({ at: new Date((now + 60) * 1000).toISOString().replace(".000Z", "Z"), about: true });
+            reopenings.push(null);
           }
           continue;
         }
@@ -1186,8 +1182,9 @@ export class Starts {
       return { admitted: true, chosen: { instance: picked.instance, model: picked.model }, ...aside };
     }
 
+    // One of the models is enough, so it is the earliest, and no known one when a model has none.
     const earliest = reopenings.length === 0
-      ? { at: new Date((now + 60) * 1000).toISOString().replace(".000Z", "Z"), about: true }
+      ? null
       : reopenings.reduce((best, one) => {
           if (one === null || best === null) return null;
           const [a, b] = [Date.parse(one.at), Date.parse(best.at)];

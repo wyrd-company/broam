@@ -414,6 +414,18 @@ suite("narrowed gates", () => {
     assert.notEqual(roomOn(busy, { owner: "a", "work-type": null, provider: "claude", model: "claude-opus-5-6" }, []), null);
   });
 
+  test("says a time for several reasons only when all of them are over by then", () => {
+    const base = halfWeek({ a: 30, b: 18, none: 5 }, 7.5);
+    const holder: NarrowedHolder = { startId: "start-1", workspace: "box", thread: "t1", run: "r1", at: MONDAY, budget: "a", pools: [POOL] };
+    // The short window resets in two hours, and the run can hold the place for longer.
+    const busy = { ...base, narrowedHolders: [holder], pools: new Map([...base.pools, ...standing(week, [poolOf(HOURS, { used: 97, resetsIn: 2 * HOUR })]).pools]) };
+    const both = decide(busy, asked("a", { isStart: true }), []);
+    assert.deepEqual(both.reasons.map(({ kind }) => kind).toSorted(), ["narrowed", "short-pool"]);
+    assert.deepEqual([both.reopens, both.atLatest], [null, at(3.5 * DAY)]);
+    // Without that run, the window's reset is the time.
+    assert.deepEqual(decide({ ...busy, narrowedHolders: [] }, asked("a", { isStart: true }), []).reopens, { at: at(2 * HOUR), about: false });
+  });
+
   test("persists narrowed state in Store across Standings restarts without previewing mutating it", () => {
     const store = new Store(null);
     let outside = 7.5;

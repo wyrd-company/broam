@@ -19,7 +19,7 @@ export interface Told {
 export const toldOf = ({ reasons, reopens, atLatest }: Pick<Decision, "reasons" | "reopens" | "atLatest">, now: Seconds): Told => {
   const at = reopens?.at ?? atLatest;
   return {
-    reason: `${reasonOf(reasons)}${reopens?.about ? `. Opens ${timeOf(reopens)}` : atLatest === undefined ? "" : ". Opens as soon as that run has ended, and at the latest at the reset"}`,
+    reason: `${reasonOf(reasons)}${reopens?.about ? `. Opens ${timeOf(reopens)}` : atLatest === undefined ? "" : reasons.every(({ kind }) => kind === "narrowed") ? ". Opens as soon as that run has ended, and at the latest at the reset" : ". It has no known time, and opens at the latest at the reset"}`,
     reopensAt: at === undefined ? now : Math.ceil(Date.parse(at) / 1000),
   };
 };

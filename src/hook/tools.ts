@@ -92,7 +92,7 @@ function started(body: StartAnswer, waits: string, again: string, at: number): S
     if (thread !== undefined) return say(`This work has begun already, in thread ${thread}. Do not delegate it again.`);
     return say(`Begin now: ${begin(body["request-id"], body.model)}. Room is kept for it for ten minutes. If you do not begin it, call withdraw_start with ${start}.`);
   }
-  return say(`${waits}. ${sentences(body.reasons)} ${body.reopens === null ? "It has no known time: the place is free as soon as the run that holds it has ended." : opens(body.reopens)}\nTo go on waiting, call wait_for_start${again} with start ${start} and last_answer ${stamp(at)} within ten minutes. To give up, or to name other models, call withdraw_start with ${start}. Other models need a new request_id.`);
+  return say(`${waits}. ${sentences(body.reasons)} ${body.reopens !== null ? opens(body.reopens) : body.reasons.every(({ kind }) => kind === "narrowed") ? "It has no known time: the place is free as soon as the run that holds it has ended." : "It has no known time."}\nTo go on waiting, call wait_for_start${again} with start ${start} and last_answer ${stamp(at)} within ten minutes. To give up, or to name other models, call withdraw_start with ${start}. Other models need a new request_id.`);
 }
 
 const listed = (names: readonly string[]): string => new Intl.ListFormat("en-GB", { type: "conjunction" }).format(names);

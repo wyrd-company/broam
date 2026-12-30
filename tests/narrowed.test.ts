@@ -345,6 +345,17 @@ suite("narrowed gates end to end", () => {
       assert.equal(ready.status, "admitted");
       assert.equal(ready.model["provider-instance"], "claudeAgent", "ready release passes narrowed gate");
 
+      // A launch without a release there waits for one, whatever becomes of the place.
+      srv.launch = (id) => (id === "launch-none" ? { id, owner: "storefront", workflow: null, providers: null, openPools: new Map([["codex/7d", "release-2"]]) } : null);
+      const without = (await askStart(srv, { "request-id": "route-none", owner: "storefront", "work-type": "building", "launch-id": "launch-none", models: [CLAUDE_MODEL] })) as WaitingStart;
+      assert.deepEqual([without.status, without.reopens, without.reasons.map(({ text }) => text)], ["waiting", null, ["Another automated run holds Storefront's one place on Claude's week", "No ready release is open on this provider right now"]]);
+      await deleteStart(srv, s1.start);
+      await deleteStart(srv, ready.start);
+      const still = (await readStart(srv, without.start)) as WaitingStart;
+      assert.deepEqual([still.status, still.reopens, still.reasons.map(({ text }) => text)], ["waiting", null, ["No ready release is open on this provider right now"]]);
+      await deleteStart(srv, without.start);
+      assert.equal((await askStart(srv, { "request-id": "route-again", owner: "storefront", "work-type": "building", models: [CLAUDE_MODEL] })).status, "admitted");
+
       // 3. Delegated start under an overridden parent thread passes the narrowed gate on Claude.
       await srv.thread("orch", { conversations: [{ driver: "claudeAgent", id: "conv-orch" }] });
       await srv.automation("PUT", "/v1/threads/{thread}/label", { owner: "storefront" }, { thread: "orch" });

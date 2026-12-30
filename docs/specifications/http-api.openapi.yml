@@ -1935,6 +1935,8 @@ components:
     WaitingStart:
       type: object
       description: Every named model is blocked. Ask again.
+      if: {properties: {reasons: {contains: {properties: {kind: {const: narrowed}}}}}}
+      then: {properties: {reopens: {type: 'null'}}}
       required:
         - start
         - request-id
@@ -1962,7 +1964,7 @@ components:
             $ref: '#/components/schemas/Blocker'
           description: Everything that blocks one of the named models, each once.
         reopens:
-          description: When the first of them is free. `null` when that has no known time, because one waits only for the run that holds a narrowed budget's one place, and its place is free as soon as that run ends.
+          description: When the first of them is free. `null` when that has no known time, because one of them waits for something that has none, such as the end of the run that holds a narrowed budget's one place, or a ready release.
           anyOf:
             - $ref: '#/components/schemas/Reopening'
             - type: 'null'
@@ -3872,7 +3874,11 @@ components:
       type: object
       if: {properties: {state: {const: needs-person}}}
       then: {properties: {reasons: {maxItems: 0}, reopens: {type: 'null'}}}
-      else: {properties: {reasons: {minItems: 1}}}
+      else:
+        properties: {reasons: {minItems: 1}}
+        if: {properties: {reasons: {contains: {properties: {kind: {const: narrowed}}}}}}
+        then: {properties: {reopens: {type: 'null'}}}
+        else: {properties: {reopens: {type: object}}}
       required:
         - thread
         - title
@@ -3911,7 +3917,7 @@ components:
           items:
             $ref: '#/components/schemas/Blocker'
         reopens:
-          description: When nothing blocks it any more. `null` with `needs-person`, and when that has no known time, because it waits only for the run that holds a narrowed budget's one place.
+          description: When nothing blocks it any more. `null` with `needs-person`, and when that has no known time, because it waits, whatever else blocks it, for the run that holds a narrowed budget's one place.
           anyOf:
             - $ref: '#/components/schemas/Reopening'
             - type: 'null'

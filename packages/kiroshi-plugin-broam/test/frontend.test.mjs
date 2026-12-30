@@ -578,6 +578,8 @@ test("a thread that waits for another run to end has no time", async () => {
   const { describeState } = await import("../src/frontend/status.mjs");
   const held = { state: "waiting", title: "Nightly", reasons: [{ kind: "narrowed", text: "Another automated run holds Docs's one place on Codex's week", pool: "codex/7d" }], reopens: null, need: null };
   assert.equal(describeState("held", held, "enforced").badge.text, "Until that run ends");
+  const both = { ...held, reasons: [...held.reasons, { kind: "short-pool", text: "Codex's 5-hour limit is nearly full, at 97%", pool: "codex/5h" }] };
+  assert.equal(describeState("held", both, "enforced").badge.text, "No known time", "the end of that run alone promises nothing");
 });
 
 test("page words avoid internal window IDs, raw thread IDs, and raw pool IDs", async (t) => {

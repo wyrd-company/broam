@@ -291,6 +291,7 @@ test("an answer has what its state needs, and nothing that contradicts it", () =
   const gate = { budget: "storefront", pool: "claude/7d", state: "closed", reasons: slice.reasons, reopens: slice.reopens };
   const error = { code: "server-unreachable", message: "No", tried: [{ address: "http://a:3773", result: "No answer" }] };
   const without = (value, ...names) => Object.fromEntries(Object.entries(value).filter(([name]) => !names.includes(name)));
+  const narrowed = { kind: "narrowed", text: "Another automated run holds Storefront's one place on Claude's week", pool: "claude/7d" };
   const cases = [
     ["StartAnswer", answer("Start", "admitted"), (it) => [without(it, "thread-id", "command-id", "message-id"), without(it, "thread-id", "message-id"), without(it, "message-id"), without(it, "dispatch")]],
     ["StartAnswer", answer("Start", "admitted-delegation"), (it) => [{ ...it, "command-id": "broam-1" }, { ...it, dispatch: "caller" }]],
@@ -303,6 +304,8 @@ test("an answer has what its state needs, and nothing that contradicts it", () =
     ["CodingAgentState", silent, (it) => [{ ...it, since: null }, { ...it, state: "holding" }]],
     ["CodingAgentState", holding, (it) => [{ ...it, state: "not-asking" }]],
     ["HeldThread", waitingThread, (it) => [{ ...it, reopens: null }, { ...it, reasons: [] }, { ...it, state: "needs-person" }]],
+    ["HeldThread", { ...waitingThread, reasons: [...waitingThread.reasons, narrowed], reopens: null }, (it) => [{ ...it, reopens: waitingThread.reopens }, { ...it, reasons: waitingThread.reasons }, { ...it, reasons: [] }]],
+    ["StartAnswer", { ...answer("Start", "waiting"), reasons: [narrowed], reopens: null }, (it) => [{ ...it, reopens: waitingThread.reopens }]],
     ["HeldThread", leftThread, (it) => [{ ...it, reopens: waitingThread.reopens }, { ...it, reasons: waitingThread.reasons }, { ...it, state: "waiting" }]],
     ["ReadyItem", running, (it) => [{ ...it, release: null }, { ...it, state: "not-picked-up" }]],
     ["ReadyItem", next, (it) => [{ ...it, state: "released" }]],

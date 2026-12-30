@@ -633,7 +633,7 @@ function describeState(kind, item, mode, opts = {}) {
       ? { text: "Needs a person", tone: mode === "unknown" ? "muted" : "warning", icon: "hand" }
       : held.reopens
         ? { text: `Until ${formatReopens(held.reopens)}`, tone: mode === "unknown" ? "muted" : "warning", icon: "lock" }
-        : { text: "Until that run ends", tone: mode === "unknown" ? "muted" : "warning", icon: "lock" };
+        : { text: (held.reasons ?? []).every(({ kind }) => kind === "narrowed") ? "Until that run ends" : "No known time", tone: mode === "unknown" ? "muted" : "warning", icon: "lock" };
     const title = held.title || "Thread";
     const needSpoken = held.need ? `needs ${round1(held.need.low)} to ${pct(held.need.high)}` : null;
     const detail = [why, needSpoken, badge?.text].filter(Boolean).join(", ");

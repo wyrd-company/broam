@@ -13,5 +13,11 @@ suite("what a coding agent is told", () => {
       reopensAt: MONDAY + WEEK,
     });
     assert.doesNotMatch(pauseNote(decision), /until/u);
+    // With another reason beside it, the end of that run alone promises nothing.
+    const both = { ...decision, reasons: [...decision.reasons, { kind: "short-pool", text: "Claude's 5-hour limit is nearly full, at 97%", pool: "claude/5h" }] } as const;
+    assert.deepEqual(toldOf(both, MONDAY), {
+      reason: "Another automated run holds Storefront's one place on Claude's week. Claude's 5-hour limit is nearly full, at 97%. It has no known time, and opens at the latest at the reset",
+      reopensAt: MONDAY + WEEK,
+    });
   });
 });
