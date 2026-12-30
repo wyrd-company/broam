@@ -212,16 +212,21 @@ suite("gate events end to end", () => {
       one.events = nats;
       one.eventRetryMs = 20;
       const now = Math.floor(Date.now() / 1000);
-      // Replace live week with one that resets in 2 seconds and is already at 100% (closed)!
+      // Start with claude measured (before the week began) without resetsAt yet, so #watchResets parks until #wakeResetWatch wakes it.
       one.xolotl.reads.length = 0;
-      one.xolotl.reads.push({ at: now - 30, provider: "claude", windows: [{ name: "7d", used: 100, resetsAt: now + 2, length: WEEK }] });
+      one.xolotl.reads.push({ at: now - 2 * INTERVAL, provider: "claude", windows: [{ name: "7d", used: 0, resetsAt: null, length: WEEK }] });
       one.box.limits = undefined;
     });
     try {
+      const now = Math.floor(Date.now() / 1000);
+      const resetAt = now + 2;
+      srv.xolotl.reads.push({ at: now, provider: "claude", windows: [{ name: "7d", used: 100, resetsAt: resetAt, length: WEEK }] });
+      await srv.broam.look();
       await srv.change("budget.add", { budget: { name: "Storefront", product: null, share: 40, covers: [] } });
       await until(() => nats.consumerState().get(`storefront\n${POOL}`) === "closed");
-      // Do NOT call broam.look() or any endpoint — #watchResets wakes automatically at resetsAt!
-      await until(() => nats.consumerState().get(`storefront\n${POOL}`) === "open", 6000);
+      // Do NOT call broam.look() or any endpoint — #watchResets wakes promptly at resetAt (well before #renew's 5 s tick).
+      await until(() => nats.consumerState().get(`storefront\n${POOL}`) === "open", 3500);
+      assert.ok(Date.now() < resetAt * 1000 + 1500, "#watchResets published opened event promptly at resetAt without waiting for #renew");
       assert.equal(nats.consumerState().get(`storefront\n${POOL}`), "open", "#watchResets published opened event at weekly reset with nobody acting");
       const opened = nats.stream.findLast((m) => m.event.gate.budget === "storefront" && m.event.gate.pool === POOL)!;
       assert.equal(opened.subject, "broam.gate.opened");

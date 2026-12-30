@@ -356,8 +356,10 @@ suite("narrowed gates", () => {
     // After advertised reset, asTimePasses clears narrowed gates immediately.
     const narrowed = halfWeek({ a: 30, b: 18, none: 5 }, 7.5);
     assert.equal(gateOf(narrowed, "a", POOL).state, "narrowed");
+    assert.equal(narrowed.pools.get(POOL)!.narrowed.has("a"), true);
     const { measured: _, workOf: __, ...copy } = narrowed;
     const afterReset = asTimePasses(copy, MONDAY + 3.5 * DAY);
+    assert.equal(afterReset.pools.get(POOL)!.narrowed.size, 0, "asTimePasses clears narrowed set on reset");
     assert.equal(gateOf(afterReset, "a", POOL).state, "open");
   });
 
