@@ -1,7 +1,10 @@
 import { time } from "../api/words.ts";
+import type { Decision } from "../decisions/decisions.ts";
 import type { Blocker, CodingAgent, Need, NeedStated, WorkType } from "../interface/http-api.generated.ts";
 import type { Charge } from "../pools/measure.ts";
 import type { Pool } from "../pools/pools.ts";
+import type { Seconds } from "../pools/types.ts";
+import { providerOf } from "../sources/sessions.ts";
 import type { StoredNeed, WorkspaceRemoval } from "../store/store.ts";
 import { medianPercentPerRequest, taskQuartilesOn, type RequestSample } from "./need.ts";
 import type { Milliseconds, Question, Run, RunRead, ThreadRead, ThreadSeen, Wait } from "./types.ts";
@@ -196,6 +199,28 @@ export function owedQuestionOf(row: Question | null, found?: ThreadRead | null):
   if (row === null || row.state !== "owed") return null;
   if (found !== undefined && found !== null && (isQuestionSatisfied(row, found.runs) || isCarryOnHeldBack(row, found.runs))) return null;
   return row;
+}
+
+/** Synthesizes the waiting record for an `owed` question row that has no stored `Wait`, waiting after its latest finished run. */
+export function owedWaitOf(
+  row: Question,
+  seen: Pick<ThreadSeen, "latest" | "model">,
+  decision?: Pick<Decision, "reasons" | "reopens">,
+  now?: Seconds,
+): Wait | null {
+  if (row.state !== "owed" || seen.latest === null || !seen.latest.isOver) return null;
+  return {
+    workspace: row.workspace,
+    thread: row.thread,
+    run: seen.latest.id,
+    began: seen.latest.began,
+    since: Math.floor((row.began ?? seen.latest.began) / 1000) || (now ?? 0),
+    pool: decision?.reasons[0]?.pool ?? (row.agent === null ? "" : `${providerOf(row.agent)}/7d`),
+    reasons: decision?.reasons ?? [],
+    reopens: decision?.reopens ?? null,
+    model: seen.model.model,
+    state: "waiting",
+  };
 }
 
 /** Which held run a thread currently waits after (`ThreadView["held-run"]`), also used to guard `thread.move` and `need.ask`. */

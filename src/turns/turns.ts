@@ -17,7 +17,7 @@ import { Claims } from "./claims.ts";
 import { GoingOn, autoMoveHeldRunOf, continuationOf, idsAfter, idsOfOverride, isMoveMessageOf, type AutoMovePlan, type AutoTargetPick, type RoomCheck, type Waiting } from "./going-on.ts";
 import { Holds } from "./holds.ts";
 import { ASK_END_REASON, askNote, needIdsFromMessage, parseNeedAnswer, type ParsedNeed } from "./need.ts";
-import { askedNumberOf, askedQuestion, gonePendingQuestion, goneQuestion, hookEndsOwed, hookQuestionOf, isQuestionOwed, isQuestionSatisfied, owedQuestion, pendingPress } from "./question.ts";
+import { askedNumberOf, askedQuestion, gonePendingQuestion, goneQuestion, hookEndsOwed, hookQuestionOf, isQuestionOwed, isQuestionSatisfied, owedQuestion, owedWaitOf, pendingPress } from "./question.ts";
 import type { Decided, Hold, Milliseconds, Model, Question, Run, RunRead, ThreadRead, ThreadSeen, Wait, Waits } from "./types.ts";
 import { overrideNote, pauseNote, reasonOf, refusalOf, toldOf } from "./words.ts";
 
@@ -1074,9 +1074,8 @@ export class Turns {
       this.#retirePendingQuestion(workspace, id, latest.id);
     }
     const now: Wait = isLater ? { ...wait, state: "passed" } : wait;
-    const isOwed = isQuestionOwed(question);
-    // Behind a run that got through nothing is left to do once the queue is empty (unless carry-on work is still owed), and whoever stopped a run decides about the queue.
-    const isDone = now.state === "passed" && latest.isOver && !isOwed && (latest.isStopped || (!isQueueWaiting && (!latest.isFailed || latest.id === now.run)));
+    // Behind a run that got through nothing is left to do once the queue is empty, and whoever stopped a run decides about the queue; an `owed` question row wakes on its own without keeping a wait alive.
+    const isDone = now.state === "passed" && latest.isOver && (latest.isStopped || (!isQueueWaiting && (!latest.isFailed || latest.id === now.run)));
     if (isDone || now.state !== wait.state) store.moveWait(wait, isDone ? null : now);
   }
 
@@ -1143,8 +1142,16 @@ export class Turns {
   going(): Going {
     const joined = new Set(this.#parts.known.workspaces().map(({ id }) => id));
     const held = this.held().flatMap(({ seen, agent, goesOn }): Held[] => (agent === null ? [] : [{ workspace: seen.workspace, thread: seen.id, provider: providerOf(agent), model: seen.model.model, goesOn: goesOn && this.#parts.isLimited(seen.workspace) }]));
+    const isUnseen = (workspace: string, thread: string): boolean => joined.has(workspace) && !this.#listed.has(workspace) && !this.#seen.has(keyOf(workspace, thread));
+    const storedWaits = this.#parts.store.waits();
+    const waitKeys = new Set(storedWaits.map(({ workspace, thread }) => keyOf(workspace, thread)));
+    const unseenOwed: Held[] = this.#parts.store.questions().flatMap((q) =>
+      isQuestionOwed(q) && q.agent !== null && isUnseen(q.workspace, q.thread) && !waitKeys.has(keyOf(q.workspace, q.thread))
+        ? [{ workspace: q.workspace, thread: q.thread, provider: providerOf(q.agent), model: q.model, goesOn: false }]
+        : [],
+    );
     return {
-      held: [...held, ...unseen(this.#parts.store.waits().filter(({ workspace, thread }) => joined.has(workspace) && !this.#listed.has(workspace) && !this.#seen.has(keyOf(workspace, thread))))],
+      held: [...held, ...unseen(storedWaits.filter(({ workspace, thread }) => isUnseen(workspace, thread))), ...unseenOwed],
       claims: this.claims().filter(({ workspace }) => joined.has(workspace)),
     };
   }
@@ -1244,17 +1251,32 @@ export class Turns {
     });
   }
 
-  /** The threads that are held, in the order in which that began: what they stopped at waits for the budget, or only their queue does. */
+  /** The threads that are held, in the order in which that began: what they stopped at waits for the budget, only their queue does, or an `owed` question waits while blocked. */
   held(): HeldThread[] {
-    return this.#parts.store.waits().flatMap((after) => {
+    const storedWaits = this.#parts.store.waits();
+    const sentKeys = new Set(storedWaits.filter(({ state }) => state === "sent").map(({ workspace, thread }) => keyOf(workspace, thread)));
+    const list: HeldThread[] = storedWaits.flatMap((after) => {
       const seen = this.#seen.get(keyOf(after.workspace, after.thread));
       if (seen === undefined || seen.isGone || seen.active !== null || !seen.latest?.isOver) return [];
       const { latest, isQueueWaiting } = seen;
-      const isOwed = isQuestionOwed(this.#parts.store.question(after.workspace, after.thread));
       const isHeld = after.state === "passed"
-        ? latest.id !== after.run && (isOwed || (!latest.isStopped && isQueueWaiting && !latest.isFailed))
+        ? latest.id !== after.run && !latest.isStopped && isQueueWaiting && !latest.isFailed
         : after.state !== "sent" && latest.id === after.run;
       return isHeld ? [{ seen, after, agent: this.#agentOf(seen), goesOn: this.#goingOn.goesOn(after) }] : [];
     });
+    const included = new Set(list.map(({ after }) => keyOf(after.workspace, after.thread)));
+    const known = once(this.#parts.blockers);
+    for (const q of this.#parts.store.questions()) {
+      const key = keyOf(q.workspace, q.thread);
+      if (!isQuestionOwed(q) || included.has(key) || sentKeys.has(key)) continue;
+      const seen = this.#seen.get(key);
+      if (seen === undefined || seen.isGone || seen.active !== null || !seen.latest?.isOver) continue;
+      const agent = this.#agentOf(seen);
+      const decision = known()(q.workspace, q.thread, agent, seen.model.model);
+      if (decision.reasons.length === 0) continue;
+      const after = owedWaitOf(q, seen, decision, this.#parts.now());
+      if (after !== null) list.push({ seen, after, agent, goesOn: this.#goingOn.goesOn(after) });
+    }
+    return list.toSorted((a, b) => a.after.since - b.after.since);
   }
 }

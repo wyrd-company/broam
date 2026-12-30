@@ -10,7 +10,7 @@ import type { TurnStore } from "../store/turn-store.ts";
 import type { Claims } from "./claims.ts";
 import type { Holds } from "./holds.ts";
 import { AFTER_ASK_CARRY_ON, ASK_MESSAGE, idsOfNeed, OVERRIDE_AFTER_ASK_CARRY_ON } from "./need.ts";
-import { dueQuestionOf, gonePendingQuestion, goneQuestion, idsOfAsked, isCarryOnHeldBack, isQuestionOwed, isQuestionSatisfied } from "./question.ts";
+import { dueQuestionOf, gonePendingQuestion, goneQuestion, idsOfAsked, isCarryOnHeldBack, isQuestionOwed, isQuestionSatisfied, owedWaitOf } from "./question.ts";
 import type { Blockers } from "./turns.ts";
 import type { Milliseconds, Model, RunRead, ThreadRead, ThreadSeen, Wait } from "./types.ts";
 import { CARRY_ON, OVERRIDE_CARRY_ON, RESUME } from "./words.ts";
@@ -132,25 +132,24 @@ export const isMoveMessageOf = (message: string, move: Pick<StoredMove, "kind" |
 /**
  * Whether a recorded move is due for a waiting thread, shared by `#next` and `#lookForMove` so their conditions cannot
  * part. When `found` is given, the fresh thread read must also agree: not archived/deleted, no run in progress, the
- * same latest executed run, and (when only the held queue waits without an owed question) a held queue still present.
+ * same latest executed run, and (when only the held queue waits) a held queue still present.
  */
 export function dueMoveOf(
   after: Wait | null,
   seen: ThreadSeen | undefined,
   move: StoredMove | null,
   found?: ThreadRead | null,
-  isOwed = false,
 ): { readonly targetRun: string; readonly move: StoredMove } | null {
   if (after === null || after.state === "sent" || seen === undefined || seen.isGone || seen.active !== null || seen.latest === null || !seen.latest.isOver) return null;
   const isWaitingRun = (after.state === "waiting" || after.state === "left") && seen.latest.id === after.run;
-  const isPassedQueue = after.state === "passed" && seen.latest.id !== after.run && !seen.latest.isFailed && (isOwed || seen.isQueueWaiting);
+  const isPassedQueue = after.state === "passed" && seen.latest.id !== after.run && !seen.latest.isFailed && seen.isQueueWaiting;
   if (!isWaitingRun && !isPassedQueue) return null;
   const targetRun = seen.latest.id;
   if (move === null || move.ranAt !== null || move.heldRun !== targetRun || move.number <= (after.endedMove ?? 0)) return null;
   if (move.kind === "auto" && after.state !== "waiting") return null;
   if (found !== undefined) {
     if (found === null || found.isGone || found.present !== null || found.last?.id !== targetRun) return null;
-    if (isPassedQueue && !isOwed && !found.isQueueHeld) return null;
+    if (isPassedQueue && !found.isQueueHeld) return null;
   }
   return { targetRun, move };
 }
@@ -187,7 +186,7 @@ export type AutoTargetPick = (
 type Server = Pick<T3Code, "isConnected" | "read" | "goOn" | "resumeQueue" | "agentOf" | "instances"> & Partial<Pick<T3Code, "hasCatalog">>;
 
 export interface Parts {
-  readonly store: Pick<TurnStore, "wait" | "waits" | "moveWait" | "startOf"> & Partial<Pick<TurnStore, "question" | "saveQuestion">>;
+  readonly store: Pick<TurnStore, "wait" | "waits" | "moveWait" | "startOf"> & Partial<Pick<TurnStore, "keepWait" | "question" | "questions" | "saveQuestion">>;
   readonly known?: Partial<Pick<Store, "activeMove" | "latestNeed" | "removals">>;
   readonly holds: Pick<Holds, "end" | "endFor">;
   readonly claims: Pick<Claims, "make" | "drop">;
@@ -242,7 +241,10 @@ export class GoingOn {
   /** Goes on with what can, in every workspace at once, so that none waits for another. */
   async work(): Promise<void> {
     if (!this.#parts.isCurrent()) return;
-    const waiting = new Set(this.#parts.store.waits().map(({ workspace }) => workspace));
+    const waiting = new Set([
+      ...this.#parts.store.waits().map(({ workspace }) => workspace),
+      ...(this.#parts.store.questions?.().filter(isQuestionOwed).map(({ workspace }) => workspace) ?? []),
+    ]);
     await Promise.all([...waiting].filter((workspace) => !this.#atWork.has(workspace)).map((workspace) => this.#workIn(workspace)));
   }
 
@@ -296,6 +298,29 @@ export class GoingOn {
     return available.length === 0 ? null : available;
   }
 
+  /** Stored waits in `workspace` plus synthetic waits for any `owed` question row with no stored wait, ordered by `since`. */
+  #waitingIn(workspace: string): Wait[] {
+    const { store, shown } = this.#parts;
+    const waits = store.waits().filter((one) => one.workspace === workspace);
+    const have = new Set(waits.map(({ thread }) => thread));
+    for (const q of store.questions?.() ?? []) {
+      if (q.workspace !== workspace || !isQuestionOwed(q) || have.has(q.thread)) continue;
+      const seen = shown(workspace, q.thread);
+      const synthetic = seen === undefined || seen.isGone || seen.active !== null ? null : owedWaitOf(q, seen, undefined, this.#parts.now?.());
+      if (synthetic !== null) waits.push(synthetic);
+    }
+    return waits.toSorted((a, b) => a.since - b.since);
+  }
+
+  /** Effective wait for `(workspace, thread)`: its stored wait, or a synthetic wait when it has an `owed` question row and no stored wait. */
+  #waitOf(workspace: string, thread: string): Wait | null {
+    const stored = this.#parts.store.wait(workspace, thread);
+    if (stored !== null) return stored;
+    const q = this.#parts.store.question?.(workspace, thread) ?? null;
+    const seen = this.#parts.shown(workspace, thread);
+    return q === null || seen === undefined ? null : owedWaitOf(q, seen, undefined, this.#parts.now?.());
+  }
+
   #next(workspace: string, tried: ReadonlySet<string>): (Waiting & { readonly workKey: string; readonly action: "release" | "follow" | "move" | "need" | "auto-plan"; readonly move?: StoredMove; readonly need?: StoredNeed }) | undefined {
     const { store, shown } = this.#parts;
     const server = this.#parts.server(workspace);
@@ -304,8 +329,7 @@ export class GoingOn {
     const known = this.#parts.blockers();
     const autoPick = this.#parts.autoTarget?.();
     const removals = this.#parts.known?.removals?.() ?? [];
-    for (const after of store.waits()) {
-      if (after.workspace !== workspace) continue;
+    for (const after of this.#waitingIn(workspace)) {
       const seen = shown(workspace, after.thread);
       if (seen === undefined || seen.isGone || seen.latest === null) continue;
       const { id, latest, active, isQueueWaiting, model } = seen;
@@ -315,7 +339,7 @@ export class GoingOn {
       const isOwed = isQuestionOwed(question);
 
       // 1. Whether a recorded move is due is decided by `dueMoveOf`, shared with `#lookForMove`.
-      const due = dueMoveOf(after, seen, this.#parts.known?.activeMove?.(workspace, id, latest.id) ?? null, undefined, isOwed);
+      const due = dueMoveOf(after, seen, this.#parts.known?.activeMove?.(workspace, id, latest.id) ?? null);
       if (due !== null) {
         // Wait with nothing written while the server's provider catalog has not arrived since connecting.
         if (server.hasCatalog === false) continue;
@@ -347,7 +371,7 @@ export class GoingOn {
 
       // 3. Passed wait: post-ask message when a queued run ran ahead of the carry-on, or resume held queue / recover failed auto-resume.
       if (after.state === "passed") {
-        if (isOwed && latest.id !== after.run && isOpen()) {
+        if (isOwed && isOpen()) {
           const workKey = `after-ask ${question.number} ${latest.id} ${isQueueWaiting ? "q" : ""}`;
           if (!tried.has(workKey)) return { seen, after, workKey, action: "release" };
         }
@@ -360,9 +384,9 @@ export class GoingOn {
 
       if (after.state !== "waiting" || latest.id !== after.run) continue;
 
-      // 4. Original provider is open: release normally without moving.
+      // 4. Original provider is open: release normally without moving (for owed carry-on, include queue flag so cancellation retries at once).
       if (isOpen()) {
-        const workKey = `waiting ${latest.id}`;
+        const workKey = isOwed ? `after-ask ${question.number} ${latest.id} ${isQueueWaiting ? "q" : ""}` : `waiting ${latest.id}`;
         if (!tried.has(workKey)) return { seen, after, workKey, action: "release" };
         continue;
       }
@@ -426,11 +450,10 @@ export class GoingOn {
         if (!isYoung.aborted) throw error;
       });
       if (found === undefined) continue;
-      const currentWait = store.wait(workspace, thread);
+      const currentWait = this.#waitOf(workspace, thread);
       const currentMove = known?.activeMove?.(workspace, thread, targetRun) ?? null;
       const isSameWait = currentWait !== null && currentWait.run === after.run && currentWait.state === after.state;
-      const isOwed = isQuestionOwed(store.question?.(workspace, thread) ?? null);
-      const due = isSameWait && currentMove?.number === move.number ? dueMoveOf(currentWait, shown(workspace, thread), currentMove, found, isOwed) : null;
+      const due = isSameWait && currentMove?.number === move.number ? dueMoveOf(currentWait, shown(workspace, thread), currentMove, found) : null;
       if (!server.isConnected || due === null || due.targetRun !== targetRun) {
         return { found: found!, last: found?.last!, targetAgent: null, room: null, isDue: false };
       }
@@ -483,13 +506,14 @@ export class GoingOn {
 
     const isAskedRun = store.question?.(workspace, thread)?.run === targetRun;
     const isPassed = after.state === "passed";
+    const isOwedOnly = store.wait(workspace, thread) === null;
     const initialOwed = this.#owedIn(workspace, thread, found);
-    // On a `passed` wait (only kept for owed post-ask work), send nothing when the debt is over or held back by a queued newer person message.
-    // Write `gone` and drop the wait only when the debt is truly over, never while merely held back by a cancellable queued message.
-    if (isPassed && initialOwed.number === null) {
+    // On a `passed` wait or an `owed`-only thread (no stored wait), send nothing when the debt is over or held back by a queued newer person message.
+    // Write `gone` and drop a `passed` wait only when the debt is truly over, never while merely held back by a cancellable queued message.
+    if ((isPassed || isOwedOnly) && initialOwed.number === null) {
       if (initialOwed.ended) {
         this.#owedIn(workspace, thread, found, true);
-        if (!found.isQueueHeld) store.moveWait(after, null);
+        if (isPassed && !found.isQueueHeld) store.moveWait(after, null);
       }
       return true;
     }
@@ -498,7 +522,7 @@ export class GoingOn {
     const initialOverride = first.decision.overrides.length === 0 ? null : first.decision.overrides.reduce((best, one) => (one.number > best.number ? one : best));
     const initialPlan = planGoOn({
       targetRun,
-      canResume: !isAskedRun && !isPassed && last.limit !== null && (last.canResume || !isSame),
+      canResume: !isAskedRun && !isPassed && !isOwedOnly && last.limit !== null && (last.canResume || !isSame),
       askedNumber: initialOwed.number,
       overridePressId: initialOverride?.changeId ?? null,
     });
@@ -509,11 +533,11 @@ export class GoingOn {
       if (look === null || look.isBlocked) return look !== null;
       const latest = look.decision.overrides.length === 0 ? null : look.decision.overrides.reduce((best, one) => (one.number > best.number ? one : best));
       const owed = this.#owedIn(workspace, thread, look.found);
-      if (isPassed && owed.number === null) {
+      if ((isPassed || isOwedOnly) && owed.number === null) {
         claims.drop(after);
         if (owed.ended) {
           this.#owedIn(workspace, thread, look.found, true);
-          if (!look.found.isQueueHeld) store.moveWait(after, null);
+          if (isPassed && !look.found.isQueueHeld) store.moveWait(after, null);
         }
         return true;
       }
@@ -532,7 +556,7 @@ export class GoingOn {
       const { refused } = await server.goOn({ thread, ...chosen.ids, text: chosen.text, continues: chosen.continues }, this.#atOnce());
       if (refused === null) {
         if (owed.number === null && owed.ended) this.#owedIn(workspace, thread, look.found, true);
-        store.moveWait(after, { ...after, began: look.last.began, state: "sent" });
+        this.#markSent(after, after.run, look.last.began);
         return true;
       }
       claims.drop(after);
@@ -613,6 +637,13 @@ export class GoingOn {
     return false;
   }
 
+  /** Records that Broam dispatched a follow-up for `after`, updating the stored wait or saving a `sent` wait for an `owed`-only thread. */
+  #markSent(after: Wait, targetRun: string, began: Milliseconds): void {
+    const { store } = this.#parts;
+    if (store.wait(after.workspace, after.thread) !== null) store.moveWait(after, { ...after, run: targetRun, began, state: "sent" });
+    else store.keepWait?.({ ...after, run: targetRun, began, state: "sent" });
+  }
+
   /** Marks a move ended synchronously on the thread's wait in TurnStore, then asks the worker to write `ended_at`. */
   #endMove(after: Wait, number: number): void {
     const current = this.#parts.store.wait(after.workspace, after.thread);
@@ -670,7 +701,7 @@ export class GoingOn {
       const { refused } = await server.goOn({ thread, ...chosen.ids, text: chosen.text, continues: chosen.continues, model: target }, this.#atOnce());
       if (refused === null) {
         if (owed.number === null && owed.ended) this.#owedIn(workspace, thread, look.found, true);
-        store.moveWait(after, { ...after, run: targetRun, began: look.last.began, state: "sent" });
+        this.#markSent(after, targetRun, look.last.began);
         return true;
       }
       claims.drop(after);
