@@ -931,12 +931,12 @@ export class TurnStore {
       .map(gateStateRowOf);
   }
 
-  /** Keeps what there is to say now, each once, and forgets what is not so any more before anybody was told. Says whether something waits to be sent. */
+  /** Keeps what there is to say now, each once: as it is now until it is sent, with since when. Forgets what is not so any more before anybody was told. Says whether something waits to be sent. */
   syncNotices(notices: readonly Notice[], at: Seconds): boolean {
     return this.#db.transaction(() => {
       const ids = JSON.stringify(notices.map(({ id }) => id));
       this.#db.run("DELETE FROM notice WHERE (published = 0 OR at < ?) AND id NOT IN (SELECT value FROM json_each(?))", at - NOTICES_KEPT, ids);
-      for (const notice of notices) this.#db.run("INSERT OR IGNORE INTO notice (id, at, event) VALUES (?, ?, ?)", notice.id, at, JSON.stringify(notice));
+      for (const notice of notices) this.#db.run("INSERT INTO notice (id, at, event) VALUES (?, ?, ?) ON CONFLICT DO UPDATE SET event = json_set(excluded.event, '$.at', json_extract(event, '$.at')) WHERE published = 0", notice.id, at, JSON.stringify(notice));
       return this.pendingNotices().length > 0;
     });
   }

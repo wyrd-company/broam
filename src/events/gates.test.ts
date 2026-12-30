@@ -323,4 +323,33 @@ suite("gate events persistence and publisher", () => {
       store.close();
     }
   });
+
+  test("reads what there is to say when it says it: a notice that went meanwhile is not sent, and one that waits has its latest text", async () => {
+    const store = new TurnStore(null);
+    const nats = new NatsStandIn();
+    const notice = (id: string, claimBy: string, at = "2027-03-01T09:00:00Z"): ResetEvent => ({ id, type: "broam.reset.due", at, provider: { id: "claude", name: "Claude" }, because: "expires", "claim-by": claimBy, "expires-at": claimBy, pool: null });
+    let notices = [notice("one", "2027-03-02T09:00:00Z"), notice("two", "2027-03-02T09:00:00Z")];
+    // A gate is closed, and is said first. While NATS takes its time with that, the first reset is claimed.
+    const events = new GateEvents({ store, sink: nats, standing: () => standing(keeping({ a: 40 }), [poolOf(CLAUDE, { by: { a: 40 }, resetsIn: 3.5 * DAY })]), notices: () => notices, now: () => MONDAY, log: SILENT_LOG, url: "nats://test", retryMs: 20 });
+    nats.isSilent = true;
+    nats.onPublish = (event) => {
+      if (event.type !== "broam.gate.closed") return;
+      notices = [notice("two", "2027-03-02T07:00:00Z", "2027-03-01T10:00:00Z")];
+      events.sync();
+    };
+    try {
+      events.start();
+      notices = [notice("one", "2027-03-02T09:00:00Z"), notice("two", "2027-03-02T08:00:00Z")];
+      events.sync();
+      nats.isSilent = false;
+      await until(() => nats.stream.length === 2 && store.pendingNotices().length === 0);
+      await sleep(50);
+      assert.deepEqual(nats.attempts.map(({ msgId }) => msgId).slice(1), ["two"]);
+      const said = nats.stream[1]!.event as ResetEvent;
+      assert.deepEqual([said["claim-by"], said.at], ["2027-03-02T07:00:00Z", "2027-03-01T09:00:00Z"], "since when it was so stays");
+    } finally {
+      await events.stop();
+      store.close();
+    }
+  });
 });

@@ -118,6 +118,15 @@ export class GateEvents {
     this.#dirty = false;
   }
 
+  /** What there is to say next, as it is now. */
+  #next(): { readonly event: StreamEvent; readonly sent: () => void } | null {
+    const { store } = this.#parts;
+    const [gate] = store.pendingGateStates();
+    if (gate !== undefined) return { event: gateEventOf(gate), sent: () => store.markGatePublished(gate.budget, gate.pool, gate.number) };
+    const [notice] = store.pendingNotices();
+    return notice === undefined ? null : { event: notice, sent: () => store.markNoticePublished(notice.id) };
+  }
+
   async #run(): Promise<void> {
     const { store, sink, url } = this.#parts;
     const signal = this.#stop.signal;
@@ -130,21 +139,14 @@ export class GateEvents {
           this.#bad("");
           this.#good(`${url}, stream ${STREAM}`);
         }
-        let sentAny = false;
-        const pending = [
-          ...store.pendingGateStates().map((row) => ({ event: gateEventOf(row) as StreamEvent, sent: () => store.markGatePublished(row.budget, row.pool, row.number) })),
-          ...store.pendingNotices().map((event) => ({ event: event as StreamEvent, sent: () => store.markNoticePublished(event.id) })),
-        ];
-        for (const { event, sent } of pending) {
+        // Each is read when it is its turn, because what the one before it waited for can have changed it or taken it away.
+        for (let next = this.#next(); next !== null; next = this.#next()) {
+          await sink.publish(next.event, signal);
           if (signal.aborted) return;
-          await sink.publish(event, signal);
-          if (signal.aborted) return;
-          sent();
-          sentAny = true;
+          next.sent();
           this.#bad("");
           this.#good(`${url}, stream ${STREAM}`);
         }
-        if (sentAny && (store.pendingGateStates().length > 0 || store.pendingNotices().length > 0)) continue;
         await this.#waitForWake();
       } catch (error) {
         if (signal.aborted) return;
