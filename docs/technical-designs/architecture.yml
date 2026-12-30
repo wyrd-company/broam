@@ -470,6 +470,7 @@ proposed-design:
     | An estimate over the epic's share | What the epic needs this week, used and still needed, how much more than its share that is, and where it is on course to be by the reset, so that it does not contradict a week that leaves something over. The whole estimate apart from that, when it is another figure | | |
     | Ready work that no environment began | On its line, when it was offered and after when it is offered again, and under the provider whose week would go unused that ready work was not begun | | |
     | Ready work last seen where nobody answers | On its line, that environment, that it starts nowhere else, and the way to it, where it can be removed | | |
+    | Ready work while no event goes out | On its line, that it waits for NATS and since when, or that none is set up | | |
     | Ready work that was given a release | What it was given of which provider and when, and once it runs what it used of that. Never since when it runs, which nobody told Broam | | |
     | A held reset that is due | At the top and on its line, by when a person has to claim it and why. While the page shows only what was last seen, the reset alone, because a claim cannot be taken back | | |
     | Override sent | | The pressed button is busy and the others are off | The same, and then the message goes |

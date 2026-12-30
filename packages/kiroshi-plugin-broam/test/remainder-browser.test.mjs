@@ -207,7 +207,7 @@ describe("the time to come, on the budget page", () => {
 
   test("work that last ran where nobody answers says so, and shows that environment", async (t) => {
     const overview = makeOverview();
-    overview.ready = [owner("a", "First", { state: "next", "waits-for": { id: WS_DOCS, name: "docs-box" } }), owner("b", "Second", { state: "waiting" })];
+    overview.ready = [owner("a", "First", { state: "next", "waits-for": { kind: "workspace", id: WS_DOCS, name: "docs-box" } }), owner("b", "Second", { state: "waiting" })];
     overview.workspaces[1]["unreachable-since"] = "2027-03-07T09:00:00Z";
     const s = await open(t, overview);
     assert.equal(await s.text(".b-ready > li:nth-child(1) .b-grow"), "FirstLast seen on docs-box, which can’t be reached, so it starts nowhere else");
@@ -219,6 +219,19 @@ describe("the time to come, on the budget page", () => {
     assert.equal(await s.text(".b-ready > li:nth-child(1) .b-grow"), "FirstNext");
     assert.equal(await s.page.evaluate("page.control('Show docs-box')"), null);
     assert.deepEqual(s.calls, []);
+  });
+
+  test("work that no event can begin says so, and since when", async (t) => {
+    const since = "2027-03-07T09:05:00Z";
+    const overview = makeOverview({ "events-stopped": { since }, ready: [owner("a", "First", { state: "next", "waits-for": { kind: "events", since } }), owner("b", "Second", { state: "not-picked-up", release: { pool: GEMINI, amount: 2, used: 0, at: since }, "next-try-at": "2027-03-07T10:05:00Z", "waits-for": { kind: "events", since: null } })] });
+    const s = await open(t, overview);
+    assert.match(await s.text(".b-ready > li:nth-child(1) .b-grow"), /^FirstWaits for NATS since Sun \d\d:05$/u);
+    assert.equal(await s.text(".b-ready > li:nth-child(2) .b-grow"), "SecondWaits for NATS, which is not set up");
+    assert.equal(await s.page.evaluate("[...page.root.querySelectorAll('.b-ready button')].some((el) => el.textContent === 'Show')"), false);
+    // Broam can still call it running for a while after its work ended.
+    overview.ready[1] = owner("b", "Second", { state: "running", release: { pool: GEMINI, amount: 2, used: 0.8, at: since }, "waits-for": { kind: "events", since } });
+    await s.renew();
+    assert.match(await s.text(".b-ready > li:nth-child(2) .b-grow"), /^SecondWaits for NATS since Sun \d\d:05$/u);
   });
 
   test("a press on ready work counts only for what was under it", async (t) => {

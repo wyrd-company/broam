@@ -3766,9 +3766,13 @@ function renderReady(ctx) {
   };
 
   const describeReadyState = (entry) => {
-    const { release, "waits-for": lastPlace } = entry;
-    if (lastPlace !== null) {
-      return h("span", { class: "b-state b-warning" }, createIcon(doc, "wifi-off"), `Last seen on ${lastPlace.name}, which can’t be reached, so it starts nowhere else`);
+    const { release, "waits-for": missing } = entry;
+    if (missing !== null) {
+      const text =
+        missing.kind === "workspace"
+          ? `Last seen on ${missing.name}, which can’t be reached, so it starts nowhere else`
+          : `Waits for NATS${missing.since === null ? ", which is not set up" : ` since ${formatShortTime(missing.since)}`}`;
+      return h("span", { class: "b-state b-warning" }, createIcon(doc, "wifi-off"), text);
     }
     // Broam does not say when the work began, and it can have run before it was given anything.
     const given = release ? `Given ${pct(release.amount)} of ${poolNameById(division, release.pool)} at ${formatClockTime(release.at)}` : "";
@@ -3914,7 +3918,7 @@ function renderReady(ctx) {
       });
 
       // The person can take the item out here, or remove the environment there.
-      const lastPlace = entry["waits-for"];
+      const lastPlace = entry["waits-for"]?.kind === "workspace" ? entry["waits-for"] : null;
       const showBtn = lastPlace
         ? reuseButton(doc, h, reuseNode, `ready-place:${entry.id}:${lastPlace.id}`, {
             text: "Show",
