@@ -189,6 +189,7 @@ What `setup` does:
    - Any other hooks already in your user files are preserved byte for byte.
 4. Writes `broam-url` and `token` into `~/.config/broam/hook.yml` with mode `0600` (readable only by you), keeping any other settings and comments you already have there (see [hook.yml](examples/hook.yml)).
 5. Runs a live trial question through the exact hook command it wrote and prints the round-trip time.
+6. Adds [Broam's tools for coding agents](agent-tools.md) to T3 Code, where you find them as `broam` under **Settings → Tools**. If they are switched off there, `setup` leaves them off. The workspace joins and its budgets hold with or without them.
 
 Running `setup` a second time is safe and keeps all of the workspace's budget settings and existing hook entries intact. Each rejoin issues a fresh workspace token in `~/.config/broam/hook.yml` and a new T3 Code session (active as soon as the trial question uses the new token); if you do not want to wait for the older `client: Broam` session in `t3 auth session list` to expire, you can revoke the older one with `t3 auth session revoke <session-id>`.
 
@@ -202,6 +203,7 @@ Expected output:
 ✓ Claude Code        hook installed for the whole machine
 ✓ Codex              hook installed for the whole machine
 ✓ Antigravity        hook installed in T3 Code's profile for it
+✓ Tools              in T3 Code's list, for every coding agent
 ✓ Trial question answered by Broam in 42 ms
 
 my-workspace has joined. The budget page shows each agent as "holds threads" once its hook has asked, at its next turn.
@@ -337,7 +339,7 @@ Broam keeps an exclusive lock on its SQLite database in `/data` and refuses to s
 
 ### Remove one workspace
 
-1. Inside the workspace, remove Broam's hook entries, installed hook file, and `hook.yml` settings:
+1. Inside the workspace, remove Broam's hook entries, its tools in T3 Code, the installed hook file, and the `hook.yml` settings:
 
    ```sh
    npx @wyrd-company/broam-hook remove

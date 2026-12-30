@@ -49,3 +49,4 @@ products:
           - group: Reference
             pages:
               - configuration
+              - agent-tools

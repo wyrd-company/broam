@@ -9,16 +9,18 @@ Coding-agent hook and workspace setup command for [Broam](https://github.com/wyr
 
 ## Usage
 
-Join a workspace to Broam and install the hook for Claude Code, Codex and Antigravity:
+Join a workspace to Broam, install the hook for Claude Code, Codex and Antigravity, and give them Broam's tools through T3 Code:
 
 ```sh
 npx @wyrd-company/broam-hook setup https://broam.example.com
 ```
 
-Remove the installed hooks, settings and workspace token:
+Remove the installed hooks, tools, settings and workspace token:
 
 ```sh
 npx @wyrd-company/broam-hook remove
 ```
+
+`broam-hook mcp` serves the tools over the Model Context Protocol. T3 Code starts it for each thread, so you do not run it yourself.
 
 `setup` copies the bundled single-file hook into your local data directory so coding-agent turns never wait on npm.
