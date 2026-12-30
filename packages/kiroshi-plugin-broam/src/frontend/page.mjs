@@ -631,6 +631,8 @@ export function mountBudgetPage({ element, host, signal }) {
   }
 
   let lastSettledBySelf = null;
+  /** A control that the page has only once it has read the overview again, and where the focus rests until then. */
+  let awaitedFocus = null;
 
   /**
    * Synchronously settles a press outcome on the mounted page the instant `broamStore` finishes it,
@@ -645,6 +647,8 @@ export function mountBudgetPage({ element, host, signal }) {
 
     if (answer.ok) {
       const focusStillHere = isFocusStillAtPress(press.scopeKey);
+      // The end of an epic has a line at the top that says it, and that line has its Undo.
+      const hasOwnLine = press.action === "epic.finish";
       if (broamStore.overview) state.overview = broamStore.overview;
       applyPressCleanup(press);
       onOk?.(answer.result, press);
@@ -652,11 +656,11 @@ export function mountBudgetPage({ element, host, signal }) {
       if (press.isUndo) {
         if (getUndos().length <= 1) state.undoExpanded = false;
         showNotice({ text: answer.summaryText, isError: false, renderNow: false });
-      } else if (!answer.addedUndo) {
+      } else if (!answer.addedUndo && !hasOwnLine) {
         showNotice({ text: answer.summaryText, isError: false, renderNow: false });
       }
 
-      if (focusStillHere) {
+      if (focusStillHere && !hasOwnLine) {
         const extraTargets = okFocus ? okFocus(answer.result, press) : [];
         if (answer.addedUndo) {
           const undoKey = controlIdentityKey("toast-undo", { undo: answer.changeId });
@@ -666,6 +670,7 @@ export function mountBudgetPage({ element, host, signal }) {
         }
       }
       render();
+      if (focusStillHere && hasOwnLine) awaitedFocus = { key: controlIdentityKey("finished-undo", { undo: press.id }), from: captureFocus(root)?.key ?? null };
       void loadOverview({ silent: true });
       return answer;
     }
@@ -1125,6 +1130,8 @@ export function mountBudgetPage({ element, host, signal }) {
     syncToastClearance();
     nodeCache.prune();
     const focusedKey = restoreFocus(root, savedFocus, explicitFocus, { allowFocusEntry });
+    // Whoever has gone elsewhere since stays there.
+    if (awaitedFocus && (!savedFocus?.key || savedFocus.key !== awaitedFocus.from || focusByKey(root, awaitedFocus.key))) awaitedFocus = null;
     if (savedFocus?.key && focusedKey && focusedKey !== savedFocus.key) {
       // If an in-flight press's originating control disabled/vanished during the saving render,
       // track the resting control so completion knows whether the user stayed put or moved away.

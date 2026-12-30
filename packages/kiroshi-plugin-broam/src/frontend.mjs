@@ -1597,7 +1597,7 @@ function replacementFocusKeys(key) {
   if (key === "retry-add-preview-btn") return ["af-share", "add-budget-btn"];
   if (key === "retry-cap-preview-btn") return ["add-limit-btn"];
   if (key.startsWith("add-budget-submit:")) return ["section-shares-head", "af-name", "add-budget-btn"];
-  if (key.startsWith("edit-budget-submit:") || key.startsWith("edit-budget-remove:")) return ["section-budgets-head", "section-shares-head"];
+  if (key.startsWith("edit-budget-submit:") || key.startsWith("edit-budget-remove:") || key.startsWith("finish-epic:")) return ["section-budgets-head", "section-shares-head"];
   if (key.startsWith("cap-save:")) return ["section-limits-head", "add-limit-btn"];
   if (key.startsWith("lends:")) return ["section-budgets-head", "section-shares-head"];
   if (key.startsWith("ws-hold:") || key.startsWith("ws-rm:")) return ["section-environments-head", "section-shares-head"];
@@ -3298,9 +3298,11 @@ function renderProviderTabs({ doc, h, reuseNode, division, selectedPoolId, onSel
 // The end of an epic: the button that finishes one, and the line at the top of the page for each that is finished,
 // by an agent or a person, with Undo and Dismiss.
 function renderFinishButton(ctx, { epic, name, onRefused = null }) {
-  const { doc, h, reuseNode, state, hasOpenPress, mutationsDisabled, startPress, revisionForPress } = ctx;
+  const { doc, h, reuseNode, state, hasOpenPress, mutationsDisabled, startPress } = ctx;
   const scopeKey = `finish:${epic}`;
-  return reuseButton(doc, h, reuseNode, `finish-epic-${epic}`, {
+  // It ends the epic in the division that this draws. Another one makes another button, so a press that began before counts for nothing.
+  const payload = { revision: state.overview.division.revision, epic };
+  return reuseButton(doc, h, reuseNode, controlIdentityKey("finish-epic", payload), {
     attrs: { "data-action": "finish-epic", "data-epic": epic },
     ariaLabel: `Finish epic ${name}`,
     iconName: "circle-check",
@@ -3311,7 +3313,7 @@ function renderFinishButton(ctx, { epic, name, onRefused = null }) {
       void startPress({
         scopeKey,
         action: "epic.finish",
-        payload: { revision: revisionForPress({ scope: "division" }), epic },
+        payload,
         label: `Finish ${name}`,
         summary: `${name} is finished.`,
         ...(onRefused ? { onRefused: (refused) => onRefused(refused.message), onLocalError: onRefused } : {}),
@@ -3326,10 +3328,22 @@ function returnedWords({ share, exceptions }) {
   return others.length > 0 ? `${pct(share)}, and ${andList(others)}` : pct(share);
 }
 
-function describe({ by, workspace, at, returned, "counts-in": into }) {
-  const who = by ?? `An agent on ${workspace?.name ?? "an environment"}`;
-  const where = returned ? `${returnedWords(returned)}, back in ${into.name}.` : `Its work counts in ${into.name}.`;
-  return `${who}, ${formatDate(at)} ${formatClockTime(at)}. ${where}`;
+/** When an epic was finished, such as "Sat 00:10", or "7 March 00:10" once the day of the week no longer says it. */
+function finishedAt(at, now) {
+  return Date.parse(now) - Date.parse(at) < 6 * 86_400_000 ? formatShortTime(at) : `${formatDate(at)} ${formatClockTime(at)}`;
+}
+
+/** What became of the share that a finished epic had. `refusal` says why its end cannot be undone, which is so because its share is gone. */
+function becameOf({ returned, "counts-in": into }, refusal) {
+  if (!returned) return refusal ? `${refusal} ` : "";
+  const share = returnedWords(returned);
+  if (refusal) return `It had ${share}. Something newer has taken that. `;
+  return `Its ${share}${returned.exceptions.length > 0 ? ", are" : " is"} back in ${into.name}. `;
+}
+
+function describe(one, now, refusal) {
+  const who = one.by ? `Finished by ${one.by}` : `Reported by an agent on ${one.workspace?.name ?? "an environment"}`;
+  return `${becameOf(one, refusal)}${who}, ${finishedAt(one.at, now)}.`;
 }
 
 function renderFinished(ctx, makeAlert) {
@@ -3342,8 +3356,7 @@ function renderFinished(ctx, makeAlert) {
     const [undoKey, dismissKey] = [`undo:${one.change}`, `dismiss:${one.change}`];
     const busy = mutationsDisabled() || hasOpenPress(undoKey) || hasOpenPress(dismissKey);
     const undoBtn = refusal
-      ? reuseButton(doc, h, reuseNode, `finished-add:${one.change}`, {
-          focusId: null,
+      ? reuseButton(doc, h, reuseNode, controlIdentityKey("finished-add", { finish: one.change }), {
           text: "Add budget",
           disabled: busy,
           onclick: () =>
@@ -3371,9 +3384,11 @@ function renderFinished(ctx, makeAlert) {
               summary: `${one.name} goes on.`,
               isUndo: true,
               undoTargetId: one.change,
+              okFocus: () => [`twist-${one.epic}`],
               onRefused: (refused) => {
                 state.undoRefusals = new Map(state.undoRefusals ?? []).set(one.change, refused.message);
               },
+              refusedFocus: () => [controlIdentityKey("finished-add", { finish: one.change })],
             }),
         });
     const dismissBtn = reuseButton(doc, h, reuseNode, controlIdentityKey("finished-dismiss", { finish: one.change }), {
@@ -3389,6 +3404,7 @@ function renderFinished(ctx, makeAlert) {
           payload: { finish: one.change },
           label: `Dismiss ${one.name}`,
           summary: `${one.name} stays finished.`,
+          okFocus: () => ["section-shares-head"],
         }),
     });
     const acts = reuseNode(`finished-acts:${one.change}`, () => h("span", { class: "b-acts" }));
@@ -3399,7 +3415,7 @@ function renderFinished(ctx, makeAlert) {
         role: null,
         iconName: "circle-check",
         lead: `${one.name} is finished. `,
-        body: `${describe(one)}${refusal ? ` ${refusal}` : ""}`,
+        body: describe(one, state.overview.at, refusal),
         actions: [acts],
       }),
     );
@@ -3408,7 +3424,7 @@ function renderFinished(ctx, makeAlert) {
 }
 
 // === banners.mjs ===
-// Top status banners (connectivity, Xolotl, unmeasured accounts, coding agents not asking, planned epics),
+// Top status banners (connectivity, Xolotl, unmeasured accounts, coding agents not asking, resets to claim, finished and planned epics),
 // loading skeleton, and Undo toast for the Broam budget page.
 function formatAccountsLeftOut(entries) {
   const parts = entries.map((entry) => `${entry.accounts} more ${entry.provider.name} ${entry.accounts === 1 ? "account" : "accounts"}`);
@@ -3618,6 +3634,24 @@ function renderBanners(ctx) {
 
   for (const plan of overview.planned ?? []) {
     if (state.addForm?.key === `plan:${plan.owner}`) continue;
+    const acts = reuseNode(`plan-acts:${plan.owner}`, () => h("span", { class: "b-acts" }));
+    patchChildren(acts, [
+      reuseButton(doc, h, reuseNode, `plan-add:${plan.owner}`, {
+        focusId: null,
+        text: "Add budget",
+        disabled: mutationsDisabled(),
+        onclick: () =>
+          openAddForm({
+            key: `plan:${plan.owner}`,
+            name: plan.name,
+            owner: plan.owner,
+            shareText: plan.estimate?.["offers-share"] ?? "",
+            plan,
+            first: !overview["limits-set"] && overview.division.budgets.every((b) => b.id === "unassigned"),
+          }),
+      }),
+      renderFinishButton(ctx, { epic: plan.owner, name: plan.name }),
+    ]);
     const estList = andList((plan.estimate?.pools ?? []).map((ep) => `${pct(ep.estimated)} of ${poolNameById(overview.division, ep.pool)}`));
     out.push(
       makeAlert(`banner-plan:${plan.owner}`, {
@@ -3626,23 +3660,7 @@ function renderBanners(ctx) {
         iconName: "target",
         lead: `${plan.name}: planned, no budget. `,
         body: estList ? `Estimate ${estList}.` : "Not enough data for its estimate.",
-        actions: [
-          reuseButton(doc, h, reuseNode, `plan-add:${plan.owner}`, {
-            focusId: null,
-            text: "Add budget",
-            disabled: mutationsDisabled(),
-            onclick: () =>
-              openAddForm({
-                key: `plan:${plan.owner}`,
-                name: plan.name,
-                owner: plan.owner,
-                shareText: plan.estimate?.["offers-share"] ?? "",
-                plan,
-                first: !overview["limits-set"] && overview.division.budgets.every((b) => b.id === "unassigned"),
-              }),
-          }),
-          renderFinishButton(ctx, { epic: plan.owner, name: plan.name }),
-        ],
+        actions: [acts],
       }),
     );
   }
@@ -8638,6 +8656,8 @@ function mountBudgetPage({ element, host, signal }) {
   }
 
   let lastSettledBySelf = null;
+  /** A control that the page has only once it has read the overview again, and where the focus rests until then. */
+  let awaitedFocus = null;
 
   /**
    * Synchronously settles a press outcome on the mounted page the instant `broamStore` finishes it,
@@ -8652,6 +8672,8 @@ function mountBudgetPage({ element, host, signal }) {
 
     if (answer.ok) {
       const focusStillHere = isFocusStillAtPress(press.scopeKey);
+      // The end of an epic has a line at the top that says it, and that line has its Undo.
+      const hasOwnLine = press.action === "epic.finish";
       if (broamStore.overview) state.overview = broamStore.overview;
       applyPressCleanup(press);
       onOk?.(answer.result, press);
@@ -8659,11 +8681,11 @@ function mountBudgetPage({ element, host, signal }) {
       if (press.isUndo) {
         if (getUndos().length <= 1) state.undoExpanded = false;
         showNotice({ text: answer.summaryText, isError: false, renderNow: false });
-      } else if (!answer.addedUndo) {
+      } else if (!answer.addedUndo && !hasOwnLine) {
         showNotice({ text: answer.summaryText, isError: false, renderNow: false });
       }
 
-      if (focusStillHere) {
+      if (focusStillHere && !hasOwnLine) {
         const extraTargets = okFocus ? okFocus(answer.result, press) : [];
         if (answer.addedUndo) {
           const undoKey = controlIdentityKey("toast-undo", { undo: answer.changeId });
@@ -8673,6 +8695,7 @@ function mountBudgetPage({ element, host, signal }) {
         }
       }
       render();
+      if (focusStillHere && hasOwnLine) awaitedFocus = { key: controlIdentityKey("finished-undo", { undo: press.id }), from: captureFocus(root)?.key ?? null };
       void loadOverview({ silent: true });
       return answer;
     }
@@ -9132,6 +9155,8 @@ function mountBudgetPage({ element, host, signal }) {
     syncToastClearance();
     nodeCache.prune();
     const focusedKey = restoreFocus(root, savedFocus, explicitFocus, { allowFocusEntry });
+    // Whoever has gone elsewhere since stays there.
+    if (awaitedFocus && (!savedFocus?.key || savedFocus.key !== awaitedFocus.from || focusByKey(root, awaitedFocus.key))) awaitedFocus = null;
     if (savedFocus?.key && focusedKey && focusedKey !== savedFocus.key) {
       // If an in-flight press's originating control disabled/vanished during the saving render,
       // track the resting control so completion knows whether the user stayed put or moved away.

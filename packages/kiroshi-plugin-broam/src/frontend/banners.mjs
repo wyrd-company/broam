@@ -1,4 +1,4 @@
-// Top status banners (connectivity, Xolotl, unmeasured accounts, coding agents not asking, planned epics),
+// Top status banners (connectivity, Xolotl, unmeasured accounts, coding agents not asking, resets to claim, finished and planned epics),
 // loading skeleton, and Undo toast for the Broam budget page.
 import { controlIdentityKey, createIcon, dismissPressIdentityKey, focusByKey, patchChildren, retryPressIdentityKey, reuseButton, showEnvironment } from "./dom.mjs";
 import { andList, describeClaim, formatAge, formatClockTime, formatShortTime, pct, poolNameById } from "./format.mjs";
@@ -212,6 +212,24 @@ export function renderBanners(ctx) {
 
   for (const plan of overview.planned ?? []) {
     if (state.addForm?.key === `plan:${plan.owner}`) continue;
+    const acts = reuseNode(`plan-acts:${plan.owner}`, () => h("span", { class: "b-acts" }));
+    patchChildren(acts, [
+      reuseButton(doc, h, reuseNode, `plan-add:${plan.owner}`, {
+        focusId: null,
+        text: "Add budget",
+        disabled: mutationsDisabled(),
+        onclick: () =>
+          openAddForm({
+            key: `plan:${plan.owner}`,
+            name: plan.name,
+            owner: plan.owner,
+            shareText: plan.estimate?.["offers-share"] ?? "",
+            plan,
+            first: !overview["limits-set"] && overview.division.budgets.every((b) => b.id === "unassigned"),
+          }),
+      }),
+      renderFinishButton(ctx, { epic: plan.owner, name: plan.name }),
+    ]);
     const estList = andList((plan.estimate?.pools ?? []).map((ep) => `${pct(ep.estimated)} of ${poolNameById(overview.division, ep.pool)}`));
     out.push(
       makeAlert(`banner-plan:${plan.owner}`, {
@@ -220,23 +238,7 @@ export function renderBanners(ctx) {
         iconName: "target",
         lead: `${plan.name}: planned, no budget. `,
         body: estList ? `Estimate ${estList}.` : "Not enough data for its estimate.",
-        actions: [
-          reuseButton(doc, h, reuseNode, `plan-add:${plan.owner}`, {
-            focusId: null,
-            text: "Add budget",
-            disabled: mutationsDisabled(),
-            onclick: () =>
-              openAddForm({
-                key: `plan:${plan.owner}`,
-                name: plan.name,
-                owner: plan.owner,
-                shareText: plan.estimate?.["offers-share"] ?? "",
-                plan,
-                first: !overview["limits-set"] && overview.division.budgets.every((b) => b.id === "unassigned"),
-              }),
-          }),
-          renderFinishButton(ctx, { epic: plan.owner, name: plan.name }),
-        ],
+        actions: [acts],
       }),
     );
   }

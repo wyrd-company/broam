@@ -1457,12 +1457,15 @@ test("Chromium browser test: server-returned committed division powers back-to-b
   releaseNextOverview = null;
 });
 
-test("Chromium: an epic is finished from its row and has one line for it, whoever finished it, with Undo, Dismiss and a budget when its share is gone", async (t) => {
-  const CHECKOUT = "storefront/checkout-epic";
+const CHECKOUT = "storefront/checkout-epic";
+
+/** The page with a stand-in for Broam that finishes Checkout and puts it back. */
+async function openFinishing(t, width = 1280) {
   let overview = makeOverview();
   overview.workspaces[0].projects.find(({ id }) => id === "project-store")["covered-by"] = "storefront";
   const recorded = [];
   let isGone = false;
+  let answers = null;
   const answered = (result) => ({ result: { result } });
   const finishedBy = (by, workspace, change) => ({
     change,
@@ -1484,6 +1487,7 @@ test("Chromium: an epic is finished from its row and has one line for it, whoeve
     recorded.push({ action, payload: structuredClone(payload) });
     if (action === "overview") return answered(overview);
     if (action === "epic.finish") {
+      await answers;
       const division = revised(() => {
         overview.division.budgets = overview.division.budgets.filter(({ id }) => id !== payload.epic);
         const storefront = overview.division.budgets.find(({ id }) => id === "storefront");
@@ -1514,7 +1518,7 @@ test("Chromium: an epic is finished from its row and has one line for it, whoeve
     await harness.close();
   });
   browser = await launchBrowser();
-  page = await browser.newPage({ width: 1280, height: 900 });
+  page = await browser.newPage({ width, height: 900 });
   await page.goto(harness.url);
   const root = "window.__broamTest.getRoot()";
   const has = (text) => waitFor(page, `${root}.textContent.includes(${JSON.stringify(text)})`);
@@ -1524,6 +1528,36 @@ test("Chromium: an epic is finished from its row and has one line for it, whoeve
   const count = (selector) => page.evaluate(`${root}.querySelectorAll(${JSON.stringify(selector)}).length`);
   const last = (action) => recorded.findLast((one) => one.action === action)?.payload;
   await has("Storefront");
+  return {
+    page,
+    root,
+    recorded,
+    has,
+    lacks,
+    click,
+    button,
+    count,
+    last,
+    finishedBy,
+    get overview() {
+      return overview;
+    },
+    /** Has what the epic had be gone, so that no undo fits. */
+    takeShare: () => {
+      isGone = true;
+    },
+    /** Holds back the answers to a finish until the function that it gives is called. */
+    holdAnswers: () => {
+      let release;
+      answers = new Promise((resolve) => (release = resolve));
+      return release;
+    },
+  };
+}
+
+test("Chromium: an epic is finished from its row and has one line for it, whoever finished it, with Undo, Dismiss and a budget when its share is gone", async (t) => {
+  const opened = await openFinishing(t);
+  const { page, root, recorded, has, lacks, click, button, count, last, finishedBy, takeShare } = opened;
 
   // A product does not end.
   await click('[data-focus="twist-storefront"]');
@@ -1531,13 +1565,13 @@ test("Chromium: an epic is finished from its row and has one line for it, whoeve
   assert.equal(await count('[data-action="finish-epic"]'), 0);
   await click(`[data-focus="twist-${CHECKOUT}"]`);
   await waitFor(page, `${root}.querySelector('[data-action="finish-epic"]') !== null`);
-  const { revision } = overview.division;
+  const { revision } = opened.overview.division;
   await click('[data-action="finish-epic"]');
-  await has("40%, and 20% on Codex, back in Storefront.");
+  await has("Its 40%, and 20% on Codex, are back in Storefront.");
   assert.deepEqual([last("epic.finish").epic, last("epic.finish").revision], [CHECKOUT, revision]);
   const words = await page.evaluate(`[...${root}.querySelectorAll(".b-alert p")].map((one) => one.textContent).find((text) => text.startsWith("Checkout is finished."))`);
-  assert.match(words, /^Checkout is finished\. Ana Lee, [67] March \d\d:\d\d\. 40%, and 20% on Codex, back in Storefront\.$/u);
-  assert.equal(await count('[data-action="toast-undo"]'), 0, "its line has the only Undo");
+  assert.match(words, /^Checkout is finished\. Its 40%, and 20% on Codex, are back in Storefront\. Finished by Ana Lee, (Sat|Sun) \d\d:\d\d\.$/u);
+  assert.equal(await count(".b-toasts > *"), 0, "its line says it, and has the only Undo");
   assert.equal(await count(`[data-focus="twist-${CHECKOUT}"]`), 0);
 
   await click('[data-action="finished-undo"]');
@@ -1546,14 +1580,14 @@ test("Chromium: an epic is finished from its row and has one line for it, whoeve
   await waitFor(page, `${root}.querySelector('[data-focus="twist-${CHECKOUT}"]') !== null`);
 
   // An agent has finished it, and its share is gone.
-  overview.division.budgets = overview.division.budgets.filter(({ id }) => id !== CHECKOUT);
-  overview.division.revision += 1;
-  overview.finished = [finishedBy(null, { id: overview.workspaces[0].id, name: "build-box" }, "finish-7")];
-  isGone = true;
+  opened.overview.division.budgets = opened.overview.division.budgets.filter(({ id }) => id !== CHECKOUT);
+  opened.overview.division.revision += 1;
+  opened.overview.finished = [finishedBy(null, { id: opened.overview.workspaces[0].id, name: "build-box" }, "finish-7")];
+  takeShare();
   await page.evaluate("window.__broamTest.remount()");
-  await has("An agent on build-box, ");
+  await has("Reported by an agent on build-box, ");
   await click('[data-action="finished-undo"]');
-  await has("It does not fit any more. Something newer took what it would need.");
+  await has("Checkout is finished. It had 40%, and 20% on Codex. Something newer has taken that. Reported by an agent on build-box, ");
   assert.equal(await count('[data-action="finished-undo"]'), 0, "Add budget takes its place");
   await page.evaluate(`[...${root}.querySelectorAll(".b-alert")].find((one) => one.textContent.includes("Checkout is finished.")).querySelector("button").click()`);
   await waitFor(page, `${root}.querySelector("#af-share")?.value === "40"`);
@@ -1564,11 +1598,18 @@ test("Chromium: an epic is finished from its row and has one line for it, whoeve
   await button("Cancel");
   await has("Checkout is finished.");
 
+  // What has a deadline stands first, and what can wait comes last.
+  opened.overview.resets = [{ provider: { id: "claude", name: "Claude" }, count: 1, "expires-at": "2027-03-14T00:00:00Z", "claim-by": "2027-03-09T20:00:00Z", because: "expires", pool: null }];
+  opened.overview.planned = [{ owner: "storefront/search-epic", name: "Search", estimate: { tasks: null, "finished-tasks": 0, "offers-share": null, pools: [] } }];
+  await page.evaluate('document.dispatchEvent(new Event("visibilitychange"))');
+  await has("Search: planned, no budget.");
+  assert.deepEqual(await page.evaluate(`[...${root}.querySelectorAll(".b-alert b, .b-alert strong")].map((one) => one.textContent.trim().split(" ").slice(0, 3).join(" "))`), ["Claim a Claude", "Checkout is finished.", "Search: planned, no"]);
+
   // In its product's form, what it covers is its own, also under a workspace that the product covers.
-  overview.workspaces[0]["covered-by"] = "storefront";
-  overview.workspaces[0].projects.find(({ id }) => id === "project-billing")["covered-by"] = CHECKOUT;
-  overview.division.budgets.find(({ id }) => id === "billing").covers = [];
-  overview.division.budgets.find(({ id }) => id === "storefront").covers = [{ kind: "workspace", workspace: overview.workspaces[0].id }];
+  opened.overview.workspaces[0]["covered-by"] = "storefront";
+  opened.overview.workspaces[0].projects.find(({ id }) => id === "project-billing")["covered-by"] = CHECKOUT;
+  opened.overview.division.budgets.find(({ id }) => id === "billing").covers = [];
+  opened.overview.division.budgets.find(({ id }) => id === "storefront").covers = [{ kind: "workspace", workspace: opened.overview.workspaces[0].id }];
   await page.evaluate("window.__broamTest.remount()");
   await has("Checkout is finished.");
   await click('[data-focus="twist-storefront"]');
@@ -1583,4 +1624,60 @@ test("Chromium: an epic is finished from its row and has one line for it, whoeve
   await click('[data-action="finished-dismiss"]');
   await lacks("Checkout is finished.");
   assert.equal(last("epic.dismiss").finish, "finish-7");
+});
+
+test("Chromium: Finish epic counts for the division that it was pressed in, and the focus stays with that finish", async (t) => {
+  for (const width of [1280, 390]) {
+    const opened = await openFinishing(t, width);
+    const { page, root, recorded, has, count, finishedBy, takeShare, holdAnswers } = opened;
+    const focused = (action) => waitFor(page, `${root}.activeElement?.dataset.action === ${JSON.stringify(action)}`);
+    const enter = async (selector) => {
+      await page.evaluate(`${root}.querySelector(${JSON.stringify(selector)}).focus()`);
+      await page.send("Input.dispatchKeyEvent", { type: "keyDown", key: "Enter", code: "Enter", text: "\r", windowsVirtualKeyCode: 13, nativeVirtualKeyCode: 13 });
+      await page.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13, nativeVirtualKeyCode: 13 });
+    };
+    const openRow = async () => {
+      await waitFor(page, `${root}.querySelector('[data-focus="twist-${CHECKOUT}"]') !== null`);
+      if ((await count('[data-action="finish-epic"]')) === 0) await page.evaluate(`${root}.querySelector('[data-focus="twist-${CHECKOUT}"]').click()`);
+      await waitFor(page, `${root}.querySelector('[data-action="finish-epic"]')?.disabled === false`);
+    };
+    await openRow();
+
+    // The division changes between the press and the release.
+    const { x, y } = await page.evaluate(`(() => { const one = ${root}.querySelector('[data-action="finish-epic"]'); one.scrollIntoView({ block: "center" }); const { left, top, width, height } = one.getBoundingClientRect(); return { x: left + width / 2, y: top + height / 2 }; })()`);
+    await page.mouse("mouseMoved", x, y, { buttons: 0 });
+    await page.mouse("mousePressed", x, y, { buttons: 1 });
+    await page.evaluate(`window.__pressed = ${root}.querySelector('[data-action="finish-epic"]')`);
+    opened.overview.division.revision += 1;
+    await page.evaluate('document.dispatchEvent(new Event("visibilitychange"))');
+    await waitFor(page, `${root}.querySelector('[data-action="finish-epic"]') !== window.__pressed`);
+    await page.mouse("mouseReleased", x, y, { buttons: 0 });
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    assert.equal(recorded.filter(({ action }) => action === "epic.finish").length, 0);
+
+    // The focus goes from the button to the Undo of what it did, and back to the epic.
+    await enter('[data-action="finish-epic"]');
+    await focused("finished-undo");
+    await enter('[data-action="finished-undo"]');
+    await waitFor(page, `${root}.activeElement?.dataset.focus === "twist-${CHECKOUT}"`);
+
+    // Whoever goes elsewhere while the answer is on its way stays there.
+    await openRow();
+    const release = holdAnswers();
+    await enter('[data-action="finish-epic"]');
+    await waitFor(page, `${root}.querySelector('[data-action="finish-epic"]').disabled`);
+    await page.evaluate(`${root}.querySelector('[data-focus="twist-billing"]').focus()`);
+    release();
+    await has("Checkout is finished.");
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    assert.equal(await page.evaluate(`${root}.activeElement.dataset.focus`), "twist-billing");
+
+    // An undo that is refused gives the focus to what takes its place.
+    opened.overview.finished = [finishedBy(null, { id: opened.overview.workspaces[0].id, name: "build-box" }, "finish-7")];
+    takeShare();
+    await page.evaluate("window.__broamTest.remount()");
+    await has("Reported by an agent on build-box, ");
+    await enter('[data-action="finished-undo"]');
+    await waitFor(page, `${root}.activeElement?.textContent === "Add budget" && ${root}.activeElement.closest(".b-alert") !== null`);
+  }
 });

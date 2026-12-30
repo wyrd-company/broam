@@ -426,7 +426,7 @@ function replacementFocusKeys(key) {
   if (key === "retry-add-preview-btn") return ["af-share", "add-budget-btn"];
   if (key === "retry-cap-preview-btn") return ["add-limit-btn"];
   if (key.startsWith("add-budget-submit:")) return ["section-shares-head", "af-name", "add-budget-btn"];
-  if (key.startsWith("edit-budget-submit:") || key.startsWith("edit-budget-remove:")) return ["section-budgets-head", "section-shares-head"];
+  if (key.startsWith("edit-budget-submit:") || key.startsWith("edit-budget-remove:") || key.startsWith("finish-epic:")) return ["section-budgets-head", "section-shares-head"];
   if (key.startsWith("cap-save:")) return ["section-limits-head", "add-limit-btn"];
   if (key.startsWith("lends:")) return ["section-budgets-head", "section-shares-head"];
   if (key.startsWith("ws-hold:") || key.startsWith("ws-rm:")) return ["section-environments-head", "section-shares-head"];
