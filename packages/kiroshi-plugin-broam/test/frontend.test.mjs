@@ -556,6 +556,30 @@ test("resets and overrides hide when empty, and ready work and promotions can al
   assert.doesNotMatch(text, /Overrides this week/u, "overrides section hides when empty");
 });
 
+test("a time a week or more away has its date beside the weekday", async () => {
+  const { describeClaim, formatLongTime, formatReopens, formatShortDay, formatShortTime } = await import("../src/frontend/format.mjs");
+  const tuesday = (iso) => ({ timeZone: "UTC", nowMs: Date.parse(iso) });
+  const reset = "2027-01-19T06:43:00Z";
+  assert.equal(formatShortTime(reset, tuesday("2027-01-12T15:00:00Z")), "Tue 19 January 06:43");
+  assert.equal(formatLongTime(reset, tuesday("2027-01-12T15:00:00Z")), "Tuesday 19 January 06:43");
+  assert.equal(formatShortDay(reset, tuesday("2027-01-12T15:00:00Z")), "Tue 19 January");
+  assert.equal(formatReopens({ at: reset, about: true }, tuesday("2027-01-12T15:00:00Z")), "about Tue 19 January 06:43");
+  // From the next day on the weekday says it, and on the day itself.
+  assert.equal(formatShortTime(reset, tuesday("2027-01-13T00:00:00Z")), "Tue 06:43");
+  assert.equal(formatShortTime(reset, tuesday("2027-01-19T06:00:00Z")), "Tue 06:43");
+  // The day is the viewer's: in Auckland it is Wednesday already.
+  assert.equal(formatShortTime(reset, { timeZone: "Pacific/Auckland", nowMs: Date.parse("2027-01-12T15:00:00Z") }), "Tue 19:43");
+  // What was a week ago or more is as unclear.
+  assert.equal(formatShortTime("2027-01-05T09:00:00Z", tuesday("2027-01-12T15:00:00Z")), "Tue 5 January 09:00");
+  assert.match(describeClaim({ pool: "claude/7d", "claim-by": "2027-02-16T12:00:00Z", because: "expires" }, { pools: [] }, "2027-01-12T15:00:00Z").when, /^by \w{3} 1[67] February \d\d:00$/u);
+});
+
+test("a thread that waits for another run to end has no time", async () => {
+  const { describeState } = await import("../src/frontend/status.mjs");
+  const held = { state: "waiting", title: "Nightly", reasons: [{ kind: "narrowed", text: "Another automated run holds Docs's one place on Codex's week", pool: "codex/7d" }], reopens: null, need: null };
+  assert.equal(describeState("held", held, "enforced").badge.text, "Until that run ends");
+});
+
 test("page words avoid internal window IDs, raw thread IDs, and raw pool IDs", async (t) => {
   const { mountBudgetPage } = await import("../src/frontend/page.mjs");
   const { poolNameById } = await import("../src/frontend/format.mjs");

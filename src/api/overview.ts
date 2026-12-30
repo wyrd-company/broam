@@ -140,7 +140,7 @@ function heldView({ standing }: Pick<Known, "standing">, { seen, hold, after: { 
   const range = need?.state === "given" ? { low: need.low, high: need.high } : null;
   const base = { thread: { workspace: seen.workspace, thread: seen.id }, title: seen.title, budget: budgetFor(standing.division, label.owner.value), "work-type": label["work-type"].value, pool, since: time(since), need: range };
   if (hold.kind === "after-run" && hold.isLeft) return [{ ...base, state: "needs-person", reasons: [], reopens: null }];
-  if (reopens === null || reasons.length === 0) return [];
+  if (reasons.length === 0) return [];
   return [{ ...base, state: "waiting", reasons, reopens }];
 }
 

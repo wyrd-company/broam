@@ -262,7 +262,8 @@ function divide(period: Period, work: readonly Work[], rates: readonly Rate[], l
   let divided = period.end === null ? Math.min(readingBy(period.readings, to)?.used ?? period.from.used, used ?? Infinity) : (used ?? 0);
   if (estimated && figures.length > 0) {
     let carried = since.used;
-    for (const one of work) if (one.usage.interval >= since.at) carried += explained(one);
+    // Of the interval that the last reading fell into, the part after it counts, as if the work were spread evenly.
+    for (const one of work) carried += explained(one) * Math.min(1, Math.max(0, (one.usage.interval + INTERVAL - since.at) / INTERVAL));
     used = divided = Math.min(100, carried);
   }
 

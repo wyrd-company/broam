@@ -303,7 +303,7 @@ suite("automated work asks before it starts (/v1/starts)", () => {
     assert.equal(w1.reasons.length, 2);
     assert.ok(w1.reasons.some(({ pool }) => pool === "claude/7d"));
     assert.ok(w1.reasons.some(({ pool }) => pool === "codex/7d"));
-    assert.equal(w1.reopens.about, false);
+    assert.equal(w1.reopens!.about, false);
 
     // Second start waits behind the first.
     const w2 = (await askStart(srv, {
@@ -2158,6 +2158,7 @@ suite("automated work asks before it starts (/v1/starts)", () => {
         assert.equal(b.status, "waiting");
         // Keep standing current and A & B active at +5m, then advance to +10m+5s so holder expires WITHOUT calling review()!
         srv.clock.now += 5 * MINUTE;
+        srv.xolotl.reads.push({ at: srv.clock.now - 1, provider: "claude", windows: [{ name: "7d", used: 20, resetsAt: MONDAY + WEEK, length: WEEK }] });
         await srv.broam.look();
         assert.equal((await readStart(srv, a.start)).status, "waiting");
         assert.equal((await readStart(srv, b.start)).status, "waiting");

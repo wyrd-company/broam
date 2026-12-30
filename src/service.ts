@@ -401,6 +401,11 @@ export class Service {
     return `http://${address.includes(":") ? `[${address}]` : address}:${port}`;
   }
 
+  /** What whoever starts Broam reads once it listens. */
+  get readyLine(): string {
+    return `Ready on ${this.url.replace("http://", "")}. ${this.#background.stands.isLimited ? "Shares and limits are set, so work can have to wait." : "Nothing waits until someone sets a share or a limit."}`;
+  }
+
   async #start(): Promise<void> {
     const listen = this.#configuration["listen-address"];
     const [, host, port] = /^(.*):(\d+)$/u.exec(listen)!;

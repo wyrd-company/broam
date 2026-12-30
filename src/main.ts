@@ -37,7 +37,7 @@ async function main([command, ...given]: readonly string[]): Promise<number> {
   console.log(`broam ${VERSION}`);
   try {
     const service = await Service.start(loadService({ arguments: given, environment: process.env, folder: process.cwd(), home: homedir() }));
-    console.log(`Ready on ${service.url.replace("http://", "")}. Nothing waits until someone sets a share or a limit.`);
+    console.log(service.readyLine);
     const { promise: stopped, resolve } = Promise.withResolvers<void>();
     for (const signal of ["SIGINT", "SIGTERM"] as const) process.once(signal, () => resolve());
     await stopped;

@@ -513,7 +513,7 @@ export class Turns {
       const makeWaits = (at: Seconds): Waits => ({
         pool,
         reasons: reasons.length > 0 ? reasons : (priorWait?.reasons ?? []),
-        reopens: reopens ?? priorWait?.reopens ?? null,
+        reopens: reasons.length > 0 ? reopens : (priorWait?.reopens ?? null),
         model,
         since: priorWait?.since ?? at,
       });

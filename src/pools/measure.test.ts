@@ -370,6 +370,16 @@ suite("readings that fail", () => {
     assert.equal(after.used, 40);
   });
 
+  test("count work that came after the last reading in its interval", () => {
+    const lost = MONDAY + 30 * HOUR;
+    // All of this comes in the five minutes of the last reading, which is taken twelve seconds after they begin.
+    const recorded = told({ from: MONDAY, to: lost + 30 * MINUTE, weeks: [{ start: MONDAY }], work: (start) => (start < lost ? steady("a")() : start === lost ? [used("a", 40)] : []), isRead: (time) => time < lost });
+    const readings = [...recorded.readings, { ...recorded.readings.at(-1)!, at: lost + 12 }];
+    const state = at({ ...recorded, readings }, lost + 30 * MINUTE);
+    assert.equal(state.estimated, true);
+    close(state.used!, 34, 1);
+  });
+
   test("leave the use after a reset to measured work, from zero", () => {
     const reset = MONDAY + 2 * DAY;
     const recorded = told({ from: MONDAY, to: reset + 5 * HOUR, weeks: [{ start: reset - WEEK, used: 20 }, { start: reset }], work: steady("a"), isRead: (time) => time < reset });

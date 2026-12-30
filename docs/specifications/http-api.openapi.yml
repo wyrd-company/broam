@@ -1962,8 +1962,10 @@ components:
             $ref: '#/components/schemas/Blocker'
           description: Everything that blocks one of the named models, each once.
         reopens:
-          description: When the first of them is free.
-          $ref: '#/components/schemas/Reopening'
+          description: When the first of them is free. `null` when that has no known time, because one waits only for the run that holds a narrowed budget's one place, and its place is free as soon as that run ends.
+          anyOf:
+            - $ref: '#/components/schemas/Reopening'
+            - type: 'null'
     StartId:
       type: string
       minLength: 1
@@ -3870,7 +3872,7 @@ components:
       type: object
       if: {properties: {state: {const: needs-person}}}
       then: {properties: {reasons: {maxItems: 0}, reopens: {type: 'null'}}}
-      else: {properties: {reasons: {minItems: 1}, reopens: {type: object}}}
+      else: {properties: {reasons: {minItems: 1}}}
       required:
         - thread
         - title
@@ -3909,7 +3911,7 @@ components:
           items:
             $ref: '#/components/schemas/Blocker'
         reopens:
-          description: When nothing blocks it any more. `null` with `needs-person`.
+          description: When nothing blocks it any more. `null` with `needs-person`, and when that has no known time, because it waits only for the run that holds a narrowed budget's one place.
           anyOf:
             - $ref: '#/components/schemas/Reopening'
             - type: 'null'

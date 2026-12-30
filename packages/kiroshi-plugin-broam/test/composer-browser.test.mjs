@@ -182,7 +182,7 @@ describe("the check before a message is sent", () => {
     await s.write("Now fix the settings page");
     await s.sees("Checkout has used its 40% of Claude's week and 2.2% borrowed");
     const text = await s.text();
-    assert.match(text, /Not sent\. Reopens Wed \d\d:00/u);
+    assert.match(text, /Not sent\. Reopens Wed (?:\d+ \w+ )?\d\d:00/u);
     assert.match(text, /Continue with AntigravityGemini 3\.8 Flash · 25% left/u);
     for (const part of ["1%~1 h", "3%~3½ h", "5%~6 h", "Other", "No limituntil Wed", "Send and wait", "This thread 1.3%", "Ask what it needs", "~0.2%", "From the reserve, 10% left"]) assert.ok(text.includes(part), part);
     assert.equal(await s.draft(), "Now fix the settings page");
@@ -317,7 +317,7 @@ describe("the check before a message is sent", () => {
     assert.ok(!(await s.text()).includes("Not sent"));
     await s.press("Wait");
     await s.until("shell.focused()?.textContent === 'Options'");
-    assert.match(await s.text(), /^Waits until Wed \d\d:00Options$/u);
+    assert.match(await s.text(), /^Waits until Wed (?:\d+ \w+ )?\d\d:00Options$/u);
     assert.equal(await s.page.evaluate("shell.stockNoticeShown()"), false);
     view = makeThreadView({ blocked: blockedBy({ ask: null, need: { state: "given", low: 1, high: 2, what: "one fix", how: "6–9 requests at 0.2%" } }) });
     await s.renew();
@@ -403,7 +403,7 @@ describe("the check before a message is sent", () => {
     const own = await open(t, async ({ action }) => (action === "turn.check" ? checked(blockedBy({ reasons: [{ kind: "provider-limit", text: "Claude's own limit is reached", pool: "claude/7d" }], override: null, ask: null }), { estimated: true, "read-at": "2027-03-07T08:55:00Z" }) : { result: free }));
     await own.write("Go on");
     await own.sees("Claude's own limit is reached");
-    assert.match(await own.text(), /Not sent\. Resets Wed \d\d:00\. No override\. Estimated, last read \d\d:55/u);
+    assert.match(await own.text(), /Not sent\. Resets Wed (?:\d+ \w+ )?\d\d:00\. No override\. Estimated, last read \d\d:55/u);
     assert.deepEqual(await own.page.evaluate("[...shell.root().querySelectorAll('.p-buttons button')].map((b) => b.querySelector('b').textContent)"), ["Continue with Antigravity", "Send and wait"]);
   });
 

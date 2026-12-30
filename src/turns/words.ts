@@ -16,10 +16,13 @@ export interface Told {
   readonly reason: string;
   readonly reopensAt: Seconds;
 }
-export const toldOf = ({ reasons, reopens }: Pick<Decision, "reasons" | "reopens">, now: Seconds): Told => ({
-  reason: `${reasonOf(reasons)}${reopens?.about ? `. Opens ${timeOf(reopens)}` : ""}`,
-  reopensAt: reopens === null ? now : Math.ceil(Date.parse(reopens.at) / 1000),
-});
+export const toldOf = ({ reasons, reopens, atLatest }: Pick<Decision, "reasons" | "reopens" | "atLatest">, now: Seconds): Told => {
+  const at = reopens?.at ?? atLatest;
+  return {
+    reason: `${reasonOf(reasons)}${reopens?.about ? `. Opens ${timeOf(reopens)}` : atLatest === undefined ? "" : ". Opens as soon as that run has ended, and at the latest at the reset"}`,
+    reopensAt: at === undefined ? now : Math.ceil(Date.parse(at) / 1000),
+  };
+};
 
 /** What ends an Antigravity turn. T3 Code reads a provider's limit, its reasons and its reset time in this form alone. */
 export function refusalOf({ reason, reopensAt }: Told, now: Seconds): string {

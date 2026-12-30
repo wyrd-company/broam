@@ -268,8 +268,8 @@ export interface WaitingStart {
   readonly status: "waiting";
   /** Everything that blocks one of the named models, each once. */
   readonly reasons: readonly Blocker[];
-  /** When the first of them is free. */
-  readonly reopens: Reopening;
+  /** When the first of them is free. `null` when that has no known time, because one waits only for the run that holds a narrowed budget's one place, and its place is free as soon as that run ends. */
+  readonly reopens: Reopening | null;
 }
 
 /** Broam's deterministic ID for the start, derived as a digest of the workspace ID and the request ID, for `/v1/starts/{start}`. */
@@ -1054,7 +1054,7 @@ export interface HeldThread {
   readonly state: "waiting" | "needs-person";
   /** What blocks it now. Empty with `needs-person`. */
   readonly reasons: readonly Blocker[];
-  /** When nothing blocks it any more. `null` with `needs-person`. */
+  /** When nothing blocks it any more. `null` with `needs-person`, and when that has no known time, because it waits only for the run that holds a narrowed budget's one place. */
   readonly reopens: Reopening | null;
   /** What its agent said that it needs. `null` when it was not asked, or gave no estimate. */
   readonly need: {

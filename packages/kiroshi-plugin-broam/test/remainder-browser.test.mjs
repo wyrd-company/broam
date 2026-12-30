@@ -226,13 +226,13 @@ describe("the time to come, on the budget page", () => {
     const since = "2027-03-07T09:05:00Z";
     const overview = makeOverview({ "events-stopped": { since }, ready: [owner("a", "First", { state: "next", "waits-for": { kind: "events", since } }), owner("b", "Second", { state: "not-picked-up", release: { pool: GEMINI, amount: 2, used: 0, at: since }, "next-try-at": "2027-03-07T10:05:00Z", "waits-for": { kind: "events", since: null } })] });
     const s = await open(t, overview);
-    assert.match(await s.text(".b-ready > li:nth-child(1) .b-grow"), /^FirstWaits for NATS since Sun \d\d:05$/u);
+    assert.match(await s.text(".b-ready > li:nth-child(1) .b-grow"), /^FirstWaits for NATS since Sun (?:\d+ \w+ )?\d\d:05$/u);
     assert.equal(await s.text(".b-ready > li:nth-child(2) .b-grow"), "SecondWaits for NATS, which is not set up");
     assert.equal(await s.page.evaluate("[...page.root.querySelectorAll('.b-ready button')].some((el) => el.textContent === 'Show')"), false);
     // Broam can still call it running for a while after its work ended.
     overview.ready[1] = owner("b", "Second", { state: "running", release: { pool: GEMINI, amount: 2, used: 0.8, at: since }, "waits-for": { kind: "events", since } });
     await s.renew();
-    assert.match(await s.text(".b-ready > li:nth-child(2) .b-grow"), /^SecondWaits for NATS since Sun \d\d:05$/u);
+    assert.match(await s.text(".b-ready > li:nth-child(2) .b-grow"), /^SecondWaits for NATS since Sun (?:\d+ \w+ )?\d\d:05$/u);
   });
 
   test("the bar holds back what is left of the reserve, and less than half a percent is nothing that would go unused", async (t) => {
@@ -467,7 +467,8 @@ describe("the time to come, on the budget page", () => {
     epic.estimate.pools.push({ pool: GEMINI, estimated: 30, needs: 30, "still-needs": 27, short: 12, used: [{ "work-type": "building", used: 3 }] });
     const s = await open(t, overview);
     await s.press("Checkout");
-    const est = (n) => s.text(`.b-est:nth-of-type(${n}) .b-est-top`);
+    // The day has its date beside it as long as it is a week or more away from when this runs.
+    const est = async (n) => (await s.text(`.b-est:nth-of-type(${n}) .b-est-top`)).replaceAll("Mon 8 March", "Mon");
     assert.match(await est(3), /^Gemini3 of 18%Needs 30% this week, 12% more than its share\. On course for 12% by Mon$/u);
     assert.ok((await s.text(".b-pool")).includes("33% would go unused"));
     assert.match(await est(2), /Needs 46% this week, 6% more than its share\. On course for 41% by Mon\. Estimate 34%/u);

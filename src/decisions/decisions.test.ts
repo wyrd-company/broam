@@ -376,7 +376,7 @@ suite("narrowed gates", () => {
     // Second start and unrelated automated turn are blocked with kind "narrowed".
     const blockedStart = decide(busy, asked("a", { isStart: true }), []);
     assert.deepEqual(blockedStart.reasons.map(({ kind, pool }) => [kind, pool]), [["narrowed", POOL]]);
-    assert.deepEqual(blockedStart.reopens, { at: at(3.5 * DAY), about: false });
+    assert.deepEqual([blockedStart.reopens, blockedStart.atLatest], [null, at(3.5 * DAY)], "the place is free as soon as the run that holds it ends, and nobody knows when");
     const blockedAuto = decide(busy, asked("a", { isAutomation: true, thread: { workspace: "box", thread: "t2" }, run: "r2" }), []);
     assert.deepEqual(blockedAuto.reasons.map(({ kind }) => kind), ["narrowed"]);
 

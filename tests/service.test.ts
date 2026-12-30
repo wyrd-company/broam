@@ -179,6 +179,18 @@ suite("Broam with stand-ins for Xolotl, Kiroshi and T3 Code", () => {
     assert.equal(Math.round(((pool.outside ?? 0) + pool["before-measuring"] + pool["not-divided"] + after_.division.budgets[0]!.pools.find((one) => one.pool === pool.id)!.used) * 10) / 10, pool.used);
   });
 
+  test("it says when it starts whether shares or limits are set", async () => {
+    await join_(box);
+    work(MONDAY + HOUR);
+    await broam.look();
+    assert.match(broam.readyLine, /^Ready on \S+:\d+\. Nothing waits until someone sets a share or a limit\.$/u);
+    const saved = await people(kiroshi.signed("shares.save", { "change-id": "ready-line", changes: [{ target: { kind: "reserve" }, pool: null, share: 10 }], revision: (await read()).division.revision }));
+    assert.ok("result" in saved, JSON.stringify(saved));
+    await broam.stop();
+    broam = await start();
+    assert.match(broam.readyLine, /^Ready on \S+:\d+\. Shares and limits are set, so work can have to wait\.$/u);
+  });
+
   test("the same server joins again, and its hook goes on working when the answer is lost", async () => {
     const first = await join_(box);
     assert.deepEqual({ ...first, token: "" }, { "broam-version": "0.0.0", workspace: { id: box.id, name: "build-box" }, address: box.url, "client-keys": [{ sha256: sha256("xol_box"), "client-id": "agents/build-box" }], held: true, "limits-set": false, token: "" });

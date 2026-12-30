@@ -130,20 +130,28 @@ function safeDate(iso) {
   return Number.isNaN(date.getTime()) ? null : date;
 }
 
-/** Formats a UTC timestamp as "Thu 14:00" (or "Wed 09:00") in the viewer's local time. */
-function formatShortTime(iso, { timeZone } = {}) {
+/** The weekday of a time, with its date when it is a week or more away, because the weekday alone would name a nearer day. */
+function formatDay(date, weekday, { timeZone, nowMs = Date.now() }) {
+  const zone = timeZone ? { timeZone } : {};
+  const dayOf = (at) => Date.parse(new Intl.DateTimeFormat("en-CA", { year: "numeric", month: "2-digit", day: "2-digit", ...zone }).format(at));
+  const day = new Intl.DateTimeFormat("en-GB", { weekday, ...zone }).format(date);
+  return Math.abs(dayOf(date) - dayOf(new Date(nowMs))) < 7 * 86_400_000 ? day : `${day} ${formatDate(date, { timeZone })}`;
+}
+
+/** Formats a UTC timestamp as "Thu 14:00" in the viewer's local time, or as "Thu 14 January 14:00" from a week away on. */
+function formatShortTime(iso, { timeZone, nowMs } = {}) {
   const date = safeDate(iso);
   if (!date) return "";
-  const weekday = new Intl.DateTimeFormat("en-GB", { weekday: "short", ...(timeZone ? { timeZone } : {}) }).format(date);
+  const weekday = formatDay(date, "short", { timeZone, nowMs });
   const time = new Intl.DateTimeFormat("en-GB", { hour: "2-digit", minute: "2-digit", hour12: false, ...(timeZone ? { timeZone } : {}) }).format(date);
   return `${weekday} ${time}`;
 }
 
-/** Formats a UTC timestamp as "Wednesday 09:00" in the viewer's local time. */
-function formatLongTime(iso, { timeZone } = {}) {
+/** Formats a UTC timestamp as "Wednesday 09:00" in the viewer's local time, or as "Wednesday 13 January 09:00" from a week away on. */
+function formatLongTime(iso, { timeZone, nowMs } = {}) {
   const date = safeDate(iso);
   if (!date) return "";
-  const weekday = new Intl.DateTimeFormat("en-GB", { weekday: "long", ...(timeZone ? { timeZone } : {}) }).format(date);
+  const weekday = formatDay(date, "long", { timeZone, nowMs });
   const time = new Intl.DateTimeFormat("en-GB", { hour: "2-digit", minute: "2-digit", hour12: false, ...(timeZone ? { timeZone } : {}) }).format(date);
   return `${weekday} ${time}`;
 }
@@ -173,10 +181,10 @@ function endOfDateValue(value) {
   return Number.isNaN(date.getTime()) ? null : date.toISOString().replace(".000Z", "Z");
 }
 
-function formatShortDay(iso, { timeZone } = {}) {
+/** Formats a UTC timestamp's day as "Thu", or as "Thu 14 January" from a week away on. */
+function formatShortDay(iso, { timeZone, nowMs } = {}) {
   const date = safeDate(iso);
-  if (!date) return "";
-  return new Intl.DateTimeFormat("en-GB", { weekday: "short", ...(timeZone ? { timeZone } : {}) }).format(date);
+  return date ? formatDay(date, "short", { timeZone, nowMs }) : "";
 }
 
 /** Formats a future duration from `nowMs` to `iso`, such as "2d 23h" or "4h 10m". */
@@ -207,9 +215,9 @@ function formatAge(iso, nowMs = Date.now()) {
 }
 
 /** Formats a Broam `Reopening` object, always adding "about" when `reopening.about` is true. */
-function formatReopens(reopening, { short = true, timeZone } = {}) {
+function formatReopens(reopening, { short = true, timeZone, nowMs } = {}) {
   if (!reopening?.at) return "";
-  const formatted = short ? formatShortTime(reopening.at, { timeZone }) : formatLongTime(reopening.at, { timeZone });
+  const formatted = short ? formatShortTime(reopening.at, { timeZone, nowMs }) : formatLongTime(reopening.at, { timeZone, nowMs });
   return reopening.about ? `about ${formatted}` : formatted;
 }
 
@@ -369,7 +377,7 @@ function poolNameById(division, poolId) {
 function describeClaim(reset, division, nowIso) {
   if (!reset["claim-by"]) return null;
   const isNow = Date.parse(reset["claim-by"]) <= Date.parse(nowIso);
-  const when = isNow ? "now" : `by ${formatShortTime(reset["claim-by"])}`;
+  const when = isNow ? "now" : `by ${formatShortTime(reset["claim-by"], { nowMs: Date.parse(nowIso) })}`;
   if (reset.because === "expires") return { when, why: "It expires then" };
   return { when, why: `${poolNameById(division, reset.pool)} is down to its reserve${isNow ? "" : " then"}` };
 }
@@ -625,7 +633,7 @@ function describeState(kind, item, mode, opts = {}) {
       ? { text: "Needs a person", tone: mode === "unknown" ? "muted" : "warning", icon: "hand" }
       : held.reopens
         ? { text: `Until ${formatReopens(held.reopens)}`, tone: mode === "unknown" ? "muted" : "warning", icon: "lock" }
-        : null;
+        : { text: "Until that run ends", tone: mode === "unknown" ? "muted" : "warning", icon: "lock" };
     const title = held.title || "Thread";
     const needSpoken = held.need ? `needs ${round1(held.need.low)} to ${pct(held.need.high)}` : null;
     const detail = [why, needSpoken, badge?.text].filter(Boolean).join(", ");
@@ -3330,7 +3338,7 @@ function returnedWords({ share, exceptions }) {
 
 /** When an epic was finished, such as "Sat 00:10", or "7 March 00:10" once the day of the week no longer says it. */
 function finishedAt(at, now) {
-  return Date.parse(now) - Date.parse(at) < 6 * 86_400_000 ? formatShortTime(at) : `${formatDate(at)} ${formatClockTime(at)}`;
+  return Date.parse(now) - Date.parse(at) < 6 * 86_400_000 ? formatShortTime(at, { nowMs: Date.parse(now) }) : `${formatDate(at)} ${formatClockTime(at)}`;
 }
 
 /** What became of the share that a finished epic had. `refusal` says why its end cannot be undone, which is so because its share is gone. */

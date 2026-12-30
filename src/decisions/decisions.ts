@@ -4,7 +4,7 @@ import { budgetFor, epicsOf, UNASSIGNED } from "../budgets/division.ts";
 import { mayBorrow } from "../budgets/lending.ts";
 import { isDownToReserve, isUsedUp, NEARLY } from "../budgets/payments.ts";
 import { expectedOf } from "../budgets/waiting.ts";
-import type { Blocker, BudgetId, Gate, KnownProvider, PoolId, Reopening, StartId, WorkType } from "../interface/http-api.generated.ts";
+import type { Blocker, BudgetId, Gate, KnownProvider, PoolId, Reopening, StartId, Time, WorkType } from "../interface/http-api.generated.ts";
 import { elapsed } from "../pools/forecast.ts";
 import { drawsOn, isShortOf, nameOf, windowNameOf, type Corrections } from "../pools/limits.ts";
 import type { Limit, Seconds } from "../pools/types.ts";
@@ -64,8 +64,10 @@ export interface Asked {
 export interface Decision {
   /** Everything that blocks it. Nothing does when it is empty. */
   readonly reasons: readonly Blocker[];
-  /** When nothing will, or `null` when nothing does. */
+  /** When nothing will. `null` when nothing does, and when nobody can say it, because the run that holds a narrowed budget's one place can end at any moment. */
   readonly reopens: Reopening | null;
+  /** By when nothing will at the latest, where nobody can say when. The gateway and T3 Code take no wait without a time. */
+  readonly atLatest?: Time;
   /** The budget that it falls in. `null` where nothing is decided. */
   readonly budget: BudgetId | null;
   /** What it is expected to use of each pool on which it goes on a loan, or on a ready release. Whoever lets it begin sets that aside in the same step. */
@@ -252,15 +254,18 @@ function typeBlocker({ id, limit, types }: PoolNow, type: WorkType, isOverridden
 /** A pool can block when its period has begun, and when it is a week or a short one. */
 const canBlock = (pool: PoolNow): pool is On => pool.kind !== "other" && pool.resetsAt !== null;
 
-/** Each blocker clears when its pool resets, and that of the budget that borrows next by when enough is lent. The last of them says when nothing blocks any more. */
-function decided(reasons: readonly Blocker[], { pools }: Stands, budget: BudgetId | null): Pick<Decision, "reasons" | "reopens"> {
+/** Each blocker clears when its pool resets, and that of the budget that borrows next by when enough is lent. The last of them says when nothing blocks any more. A narrowed gate's place is free as soon as a run ends, so it says nothing of the time. */
+function decided(reasons: readonly Blocker[], { pools }: Stands, budget: BudgetId | null): Pick<Decision, "reasons" | "reopens" | "atLatest"> {
   if (reasons.length === 0) return { reasons, reopens: null };
-  const clears = reasons.map(({ kind, pool: id }) => {
+  const written = (at: Seconds): Time => new Date(at * 1000).toISOString().replace(".000Z", "Z");
+  const timed = reasons.filter(({ kind }) => kind !== "narrowed");
+  if (timed.length === 0) return { reasons, reopens: null, atLatest: written(Math.max(...reasons.map(({ pool: id }) => pools.get(id)!.resetsAt!))) };
+  const clears = timed.map(({ kind, pool: id }) => {
     const { lending, resetsAt } = pools.get(id)!;
     return kind === "budget" && lending !== null && lending.next !== null && lending.next.budget === budget ? { at: lending.next.at, about: true } : { at: resetsAt!, about: false };
   });
   const { at, about } = clears.reduce((last, one) => (one.at > last.at ? one : last));
-  return { reasons, reopens: { at: new Date(at * 1000).toISOString().replace(".000Z", "Z"), about } };
+  return { reasons, reopens: { at: written(at), about } };
 }
 
 /** The pools that a model draws on. */

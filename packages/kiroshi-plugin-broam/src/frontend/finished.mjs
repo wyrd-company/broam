@@ -36,7 +36,7 @@ export function returnedWords({ share, exceptions }) {
 
 /** When an epic was finished, such as "Sat 00:10", or "7 March 00:10" once the day of the week no longer says it. */
 function finishedAt(at, now) {
-  return Date.parse(now) - Date.parse(at) < 6 * 86_400_000 ? formatShortTime(at) : `${formatDate(at)} ${formatClockTime(at)}`;
+  return Date.parse(now) - Date.parse(at) < 6 * 86_400_000 ? formatShortTime(at, { nowMs: Date.parse(now) }) : `${formatDate(at)} ${formatClockTime(at)}`;
 }
 
 /** What became of the share that a finished epic had. `refusal` says why its end cannot be undone, which is so because its share is gone. */

@@ -230,7 +230,7 @@ export interface Parts {
 
 type Evaluated =
   | ({ readonly admitted: true; readonly chosen: Model } & Pick<StoredStart, "reserved" | "releases">)
-  | { readonly admitted: false; readonly reasons: readonly Blocker[]; readonly reopens: Reopening };
+  | { readonly admitted: false; readonly reasons: readonly Blocker[]; readonly reopens: Reopening | null };
 
 /** Admits automated work, holds waiting starts and reservations, and hands each start's label and models to its run. */
 export class Starts {
@@ -612,7 +612,8 @@ export class Starts {
       const left = deadline - Date.now();
       if (left <= 0 || signal?.aborted || this.#stop.signal.aborted) return snapshot.waiting;
 
-      const reopensMs = Date.parse(snapshot.waiting.reopens.at) - this.#parts.now() * 1000;
+      const { reopens } = snapshot.waiting;
+      const reopensMs = reopens === null ? 0 : Date.parse(reopens.at) - this.#parts.now() * 1000;
       const waitMs = Math.max(1, Math.min(left, reopensMs > 0 ? reopensMs + 50 : left));
       await this.#waitForWake(id, waitMs, signal);
     }
@@ -1089,7 +1090,8 @@ export class Starts {
 
     const open: { readonly instance: string; readonly model: string; readonly provider: KnownProvider | null; readonly readyPools?: ReadonlyMap<PoolId, string> }[] = [];
     const blockedReasons: Blocker[] = [];
-    const reopenings: Reopening[] = [];
+    /** When each model is free, or `null` for one that can be at any moment. */
+    const reopenings: (Reopening | null)[] = [];
     const seenReasons = new Set<string>();
     const addReason = (reason: Blocker): void => {
       const key = `${reason.kind}\n${reason.pool}\n${reason.text}`;
@@ -1114,7 +1116,7 @@ export class Starts {
               { owner: start.owner, "work-type": start.workType, provider: candidate.provider, model: candidate.model, isHeld: true, isStart: true, ...overrideScope },
               corrections,
             );
-            if (ordinary.reasons.length > 0 && ordinary.reopens !== null) {
+            if (ordinary.reasons.length > 0) {
               ordinary.reasons.forEach(addReason);
               reopenings.push(ordinary.reopens);
               continue;
@@ -1134,7 +1136,7 @@ export class Starts {
         if (decision.reasons.length === 0) open.push({ ...candidate, readyPools: launch.openPools });
         else {
           decision.reasons.forEach(addReason);
-          if (decision.reopens !== null) reopenings.push(decision.reopens);
+          reopenings.push(decision.reopens);
         }
       }
     } else {
@@ -1157,7 +1159,7 @@ export class Starts {
         if (decision.reasons.length === 0) open.push(candidate);
         else {
           decision.reasons.forEach(addReason);
-          if (decision.reopens !== null) reopenings.push(decision.reopens);
+          reopenings.push(decision.reopens);
         }
       }
     }
@@ -1187,6 +1189,7 @@ export class Starts {
     const earliest = reopenings.length === 0
       ? { at: new Date((now + 60) * 1000).toISOString().replace(".000Z", "Z"), about: true }
       : reopenings.reduce((best, one) => {
+          if (one === null || best === null) return null;
           const [a, b] = [Date.parse(one.at), Date.parse(best.at)];
           if (a < b) return one;
           if (a === b && !one.about && best.about) return one;
@@ -1231,7 +1234,7 @@ export class Starts {
     return { ...base, dispatch: "caller", "thread-id": start.threadId!, "command-id": start.commandId!, "message-id": start.messageId! };
   }
 
-  #waitingAnswer(start: StoredStart, reasons: readonly Blocker[], reopens: Reopening): WaitingStart {
+  #waitingAnswer(start: StoredStart, reasons: readonly Blocker[], reopens: Reopening | null): WaitingStart {
     return { ...this.#answered(start), status: "waiting", reasons, reopens };
   }
 }

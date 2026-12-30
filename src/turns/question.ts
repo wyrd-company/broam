@@ -306,7 +306,7 @@ export function displayWaitOf(
     since: hold.since,
     pool,
     reasons: decision?.reasons ?? hold.wait?.reasons ?? [],
-    reopens: decision?.reopens ?? hold.wait?.reopens ?? null,
+    reopens: decision !== undefined && decision.reasons.length > 0 ? decision.reopens : (hold.wait?.reopens ?? null),
     model: seen.model.model,
     state: "waiting",
     ...(hold.endedMove > 0 ? { endedMove: hold.endedMove } : {}),

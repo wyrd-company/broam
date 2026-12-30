@@ -175,6 +175,14 @@ suite("narrowed gates end to end", () => {
       assert.equal(admitted.length, 1);
       assert.equal(waiting.length, 1);
       assert.equal(waiting[0]!.reasons[0]!.kind, "narrowed");
+      assert.equal(waiting[0]!.reopens, null, "nobody knows when the run that holds the place ends");
+
+      // So does a start that also names a model on a provider whose limit is reached, because the place can be free long before that resets.
+      srv.xolotl.reads.push({ at: srv.clock.now, provider: "codex", windows: [{ name: "7d", used: 100, resetsAt: MONDAY + WEEK, length: WEEK }] });
+      await srv.broam.look();
+      const either = (await askStart(srv, { "request-id": "nar-either", owner: "storefront", "work-type": "building", models: [CLAUDE_MODEL, CODEX_MODEL] })) as WaitingStart;
+      assert.deepEqual([either.status, either.reopens, either.reasons.map(({ kind }) => kind).includes("provider-limit")], ["waiting", null, true]);
+      await deleteStart(srv, either.start);
 
       // A person's turn in storefront passes freely while the narrowed place is held by admitted[0].
       const personTurn = await askTurn(srv, "person-1", "r-person", { owner: "storefront", createdBy: "user" });
@@ -281,6 +289,8 @@ suite("narrowed gates end to end", () => {
       });
       await srv.broam.look();
       assert.equal(srv.xolotl.holds.held.length, 1, "review must keep narrowed automation hold up while sched-1 runs");
+      const [listed] = (await srv.person("overview", {}))["held-threads"];
+      assert.deepEqual([listed?.thread.thread, listed?.state, listed?.reasons[0]?.kind, listed?.reopens], ["sched-2", "waiting", "narrowed", null], "the page lists it, with no time");
 
       // 4. A person's turn passes freely without taking or being blocked by a narrowed place!
       const personTurn = await askTurn(srv, "person-2", "r-p2", { owner: "storefront", createdBy: "user" });
