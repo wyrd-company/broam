@@ -1,9 +1,10 @@
 #!/usr/bin/env node
 // Preflight checks for .github/workflows/preview.yml before pushing either the
-// container image to GHCR or @wyrd-company/kiroshi-plugin-broam to GitHub Packages.
-// Writes nothing to either registry: checks existing versions against the target
-// commit/tarball, refuses to overwrite versions from another commit (suggesting
-// the next free preview number), and verifies plugin write access before any push.
+// plugin to GitHub Packages or the container image to GHCR.
+// Strictly read-only (GET requests only): checks existing versions against the
+// target commit/tarball, refuses to overwrite versions from another commit
+// (suggesting the next free preview number), and checks GitHub Packages metadata
+// ownership and readability before any push.
 import { createHash } from "node:crypto";
 import { appendFileSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
@@ -354,8 +355,7 @@ async function inspectPluginPackage({ npmUrl, pkg, version, revision, integrity,
   };
 }
 
-async function verifyPluginWriteAccess({
-  npmUrl,
+async function verifyPluginPackageAccess({
   githubApiUrl,
   pkg,
   packageExists,
@@ -364,107 +364,73 @@ async function verifyPluginWriteAccess({
   timeoutMs,
 }) {
   let settingsUrl = `https://github.com/orgs/${pkg.owner}/packages/npm/package/${pkg.name}/settings`;
-
-  if (githubApiUrl) {
-    const apiBase = githubApiUrl.replace(/\/+$/u, "");
-    const metaUrl = `${apiBase}/orgs/${encodeURIComponent(pkg.owner)}/packages/npm/${encodeURIComponent(pkg.name)}`;
-    const metaRes = await fetchWithTimeout(
-      metaUrl,
-      {
-        method: "GET",
-        headers: {
-          Accept: "application/vnd.github+json",
-          Authorization: `Bearer ${token}`,
-          "X-GitHub-Api-Version": "2022-11-28",
-        },
-      },
-      timeoutMs,
-      "GitHub Packages API",
-    );
-
-    if (metaRes.status === 401 || metaRes.status === 403) {
-      throw new Error(
-        formatPackagePermissionMessage({
-          repository,
-          packageName: pkg.fullName,
-          settingsUrl,
-          detail: `GitHub Packages API returned HTTP ${metaRes.status}`,
-        }),
-      );
-    }
-    if (metaRes.status === 404) {
-      if (packageExists) {
-        throw new Error(
-          formatPackagePermissionMessage({
-            repository,
-            packageName: pkg.fullName,
-            settingsUrl,
-            detail: "GitHub Packages API returned HTTP 404 for an existing package",
-          }),
-        );
-      }
-    } else if (metaRes.ok) {
-      const meta = await readJsonResponse(metaRes, "GitHub Packages API", metaUrl);
-      if (typeof meta?.html_url === "string" && meta.html_url.length > 0) {
-        settingsUrl = `${meta.html_url.replace(/\/+$/u, "")}/settings`;
-      }
-    } else {
-      const body = (await metaRes.text()).trim();
-      throw new Error(
-        `GitHub Packages API answered HTTP ${metaRes.status} for ${metaUrl}${body ? `: ${body.slice(0, 200)}` : ""}.`,
-      );
-    }
-  }
-
-  // Non-writing write-authorization probe: sends an empty versions/attachments
-  // document so the registry cannot create a package or publish a version, while
-  // still enforcing write_package authorization (401/403 when denied vs 400/422
-  // payload rejection when write access is granted).
-  const npmBase = npmUrl.replace(/\/+$/u, "");
-  const probeUrl = `${npmBase}/${encodeScopedPackagePath(pkg)}`;
-  const probeBody = JSON.stringify({
-    _id: pkg.fullName,
-    name: pkg.fullName,
-    repository: {
-      type: "git",
-      url: `https://github.com/${repository}.git`,
-    },
-    versions: {},
-    _attachments: {},
-  });
-  const probeRes = await fetchWithTimeout(
-    probeUrl,
+  const apiBase = githubApiUrl.replace(/\/+$/u, "");
+  const metaUrl = `${apiBase}/orgs/${encodeURIComponent(pkg.owner)}/packages/npm/${encodeURIComponent(pkg.name)}`;
+  const metaRes = await fetchWithTimeout(
+    metaUrl,
     {
-      method: "PUT",
+      method: "GET",
       headers: {
-        Accept: "application/json",
-        "Content-Type": "application/json",
+        Accept: "application/vnd.github+json",
         Authorization: `Bearer ${token}`,
+        "X-GitHub-Api-Version": "2022-11-28",
       },
-      body: probeBody,
     },
     timeoutMs,
-    "GitHub Packages npm write-access check",
+    "GitHub Packages API",
   );
 
-  if (probeRes.status === 401 || probeRes.status === 403) {
-    const body = (await probeRes.text()).trim();
+  if (metaRes.status === 401 || metaRes.status === 403) {
     throw new Error(
       formatPackagePermissionMessage({
         repository,
         packageName: pkg.fullName,
         settingsUrl,
-        detail: `HTTP ${probeRes.status}${body ? `: ${body.slice(0, 200)}` : ""}`,
+        detail: `GitHub Packages API returned HTTP ${metaRes.status}`,
       }),
     );
   }
-  if (probeRes.status === 400 || probeRes.status === 422) {
+  if (metaRes.status === 404) {
+    if (packageExists) {
+      throw new Error(
+        formatPackagePermissionMessage({
+          repository,
+          packageName: pkg.fullName,
+          settingsUrl,
+          detail: "GitHub Packages API returned HTTP 404 for an existing package",
+        }),
+      );
+    }
     return { settingsUrl };
   }
-  const body = (await probeRes.text()).trim();
-  throw new Error(
-    `GitHub Packages npm write-access check answered unexpected HTTP ${probeRes.status} for ${probeUrl}${body ? `: ${body.slice(0, 200)}` : ""}.`,
-  );
+  if (!metaRes.ok) {
+    const body = (await metaRes.text()).trim();
+    throw new Error(
+      `GitHub Packages API answered HTTP ${metaRes.status} for ${metaUrl}${body ? `: ${body.slice(0, 200)}` : ""}.`,
+    );
+  }
+
+  const meta = await readJsonResponse(metaRes, "GitHub Packages API", metaUrl);
+  if (typeof meta?.html_url === "string" && meta.html_url.length > 0) {
+    settingsUrl = `${meta.html_url.replace(/\/+$/u, "")}/settings`;
+  }
+  const linkedRepo = typeof meta?.repository?.full_name === "string" && meta.repository.full_name.length > 0
+    ? meta.repository.full_name
+    : null;
+  if (linkedRepo === null || linkedRepo.toLowerCase() !== repository.toLowerCase()) {
+    const ownerDetail = linkedRepo
+      ? `package is linked to ${linkedRepo}, not ${repository}`
+      : `package is not linked to ${repository}`;
+    throw new Error(
+      formatPackagePermissionMessage({
+        repository,
+        packageName: pkg.fullName,
+        settingsUrl,
+        detail: ownerDetail,
+      }),
+    );
+  }
+  return { settingsUrl };
 }
 
 export async function runPreflight({
@@ -560,8 +526,7 @@ export async function runPreflight({
 
   let settingsUrl = defaultSettingsUrl;
   if (pushPlugin) {
-    const verified = await verifyPluginWriteAccess({
-      npmUrl,
+    const verified = await verifyPluginPackageAccess({
       githubApiUrl,
       pkg,
       packageExists: pluginCheck.packageExists,

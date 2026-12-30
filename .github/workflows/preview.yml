@@ -160,6 +160,27 @@ jobs:
             --package "@wyrd-company/kiroshi-plugin-broam" \
             --tarball "$RUNNER_TEMP/plugin-preview/wyrd-company-kiroshi-plugin-broam-${PREVIEW_VERSION}.tgz" \
             --github-output "$GITHUB_OUTPUT"
+      - name: Publish preview plugin to GitHub Packages
+        if: steps.preflight.outputs.push-plugin == 'true'
+        env:
+          PREVIEW_VERSION: ${{ needs.build.outputs.preview-version }}
+          SETTINGS_URL: ${{ steps.preflight.outputs.settings-url }}
+          NODE_AUTH_TOKEN: ${{ github.token }}
+          NPM_CONFIG_USERCONFIG: ${{ runner.temp }}/github-packages.npmrc
+        run: |
+          set -euo pipefail
+          printf '//npm.pkg.github.com/:_authToken=%s\n' "$NODE_AUTH_TOKEN" > "$NPM_CONFIG_USERCONFIG"
+          chmod 600 "$NPM_CONFIG_USERCONFIG"
+          output="$(mktemp)"
+          trap 'rm -f "$output"' EXIT
+          if ! npm publish --ignore-scripts --registry https://npm.pkg.github.com --tag latest "$RUNNER_TEMP/plugin-preview/wyrd-company-kiroshi-plugin-broam-${PREVIEW_VERSION}.tgz" >"$output" 2>&1; then
+            cat "$output"
+            if grep -Eiq 'E401|401 Unauthorized|E403|403 Forbidden|permission_denied|write_package|cannot be published|not permitted' "$output"; then
+              echo "::error::Repository ${GITHUB_REPOSITORY} cannot write @wyrd-company/kiroshi-plugin-broam on GitHub Packages. Open the package's settings page (${SETTINGS_URL}), go to \"Manage Actions access\", and grant ${GITHUB_REPOSITORY} Write access."
+            fi
+            exit 1
+          fi
+          cat "$output"
       - if: steps.preflight.outputs.push-image == 'true'
         uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1  # v4.4.0
         with:
@@ -191,24 +212,3 @@ jobs:
             org.opencontainers.image.version=${{ needs.build.outputs.preview-version }}
             org.opencontainers.image.revision=${{ github.sha }}
             org.opencontainers.image.licenses=Apache-2.0
-      - name: Publish preview plugin to GitHub Packages
-        if: steps.preflight.outputs.push-plugin == 'true'
-        env:
-          PREVIEW_VERSION: ${{ needs.build.outputs.preview-version }}
-          SETTINGS_URL: ${{ steps.preflight.outputs.settings-url }}
-          NODE_AUTH_TOKEN: ${{ github.token }}
-          NPM_CONFIG_USERCONFIG: ${{ runner.temp }}/github-packages.npmrc
-        run: |
-          set -euo pipefail
-          printf '//npm.pkg.github.com/:_authToken=%s\n' "$NODE_AUTH_TOKEN" > "$NPM_CONFIG_USERCONFIG"
-          chmod 600 "$NPM_CONFIG_USERCONFIG"
-          output="$(mktemp)"
-          trap 'rm -f "$output"' EXIT
-          if ! npm publish --ignore-scripts --registry https://npm.pkg.github.com --tag latest "$RUNNER_TEMP/plugin-preview/wyrd-company-kiroshi-plugin-broam-${PREVIEW_VERSION}.tgz" >"$output" 2>&1; then
-            cat "$output"
-            if grep -Eiq 'E403|403 Forbidden|permission_denied|write_package' "$output"; then
-              echo "::error::Repository ${GITHUB_REPOSITORY} cannot write @wyrd-company/kiroshi-plugin-broam on GitHub Packages. Open the package's settings page (${SETTINGS_URL}), go to \"Manage Actions access\", and grant ${GITHUB_REPOSITORY} Write access."
-            fi
-            exit 1
-          fi
-          cat "$output"

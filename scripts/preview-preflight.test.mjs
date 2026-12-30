@@ -15,6 +15,7 @@ const execFileAsync = promisify(execFile);
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const PREFLIGHT_SCRIPT = join(REPO_ROOT, "scripts", "preview-preflight.mjs");
 const BUILD_PLUGIN_SCRIPT = join(REPO_ROOT, "scripts", "build-plugin.mjs");
+const PREVIEW_WORKFLOW = join(REPO_ROOT, ".github", "workflows", "preview.yml");
 
 const THIS_SHA = "1111111111111111111111111111111111111111";
 const OTHER_SHA = "2222222222222222222222222222222222222222";
@@ -40,6 +41,13 @@ function makeTarballFixture(dir, name = "wyrd-company-kiroshi-plugin-broam-0.1.0
     integrity: `sha512-${createHash("sha512").update(bytes).digest("base64")}`,
     shasum: createHash("sha1").update(bytes).digest("hex"),
   };
+}
+
+function assertOnlyGetRequests(...standIns) {
+  for (const srv of standIns) {
+    const nonGet = srv.requests.filter((r) => r.method !== "GET");
+    assert.deepEqual(nonGet, [], `preflight must only send GET requests, saw ${JSON.stringify(nonGet)}`);
+  }
 }
 
 function createGhcrStandIn(state) {
@@ -196,30 +204,8 @@ function createNpmStandIn(state) {
         return;
       }
 
-      if (req.method === "PUT") {
-        if (state.denyWrite) {
-          res.writeHead(403, { "Content-Type": "application/json" });
-          res.end(JSON.stringify({ error: "Permission permission_denied: write_package" }));
-          return;
-        }
-        if (state.putStatusOverride) {
-          res.writeHead(state.putStatusOverride, { "Content-Type": "application/json" });
-          res.end(JSON.stringify({ ok: true }));
-          return;
-        }
-        const parsed = JSON.parse(bodyText);
-        if (Object.keys(parsed.versions ?? {}).length === 0 && Object.keys(parsed._attachments ?? {}).length === 0) {
-          res.writeHead(400, { "Content-Type": "application/json" });
-          res.end(JSON.stringify({ error: "No versions in publish payload" }));
-          return;
-        }
-        res.writeHead(201, { "Content-Type": "application/json" });
-        res.end(JSON.stringify({ ok: true }));
-        return;
-      }
-
-      res.writeHead(405);
-      res.end();
+      res.writeHead(405, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ error: "Write methods are forbidden in preflight" }));
     });
   });
   return server.then((srv) => ({ ...srv, requests }));
@@ -240,13 +226,16 @@ function createGithubApiStandIn(state) {
       res.end(JSON.stringify({ message: "Not Found" }));
       return;
     }
+    const repository = state.linkedRepository === null
+      ? null
+      : { full_name: state.linkedRepository ?? "wyrd-company/broam" };
     res.writeHead(200, { "Content-Type": "application/json" });
     res.end(
       JSON.stringify({
         name: "kiroshi-plugin-broam",
         package_type: "npm",
         html_url: "https://github.com/orgs/wyrd-company/packages/npm/package/kiroshi-plugin-broam",
-        repository: { full_name: state.linkedRepository ?? "wyrd-company/kiroshi-plugins" },
+        repository,
       }),
     );
   });
@@ -303,13 +292,13 @@ async function runCli({
   }
 }
 
-test("nothing there in either registry allows both pushes without writing anything", async () => {
+test("nothing there in either registry allows both pushes using strictly read-only GET requests", async () => {
   const dir = mkdtempSync(join(tmpdir(), "broam-preflight-"));
   const tarball = makeTarballFixture(dir);
   const outputPath = join(dir, "github-output");
   const ghcr = await createGhcrStandIn({ images: {} });
   const npm = await createNpmStandIn({ packageExists: true, versions: {} });
-  const api = await createGithubApiStandIn({ packageExists: true });
+  const api = await createGithubApiStandIn({ packageExists: true, linkedRepository: "wyrd-company/broam" });
 
   try {
     const res = await runCli({
@@ -326,13 +315,7 @@ test("nothing there in either registry allows both pushes without writing anythi
     const ghOutput = readFileSync(outputPath, "utf8");
     assert.match(ghOutput, /^push-image=true$/mu);
     assert.match(ghOutput, /^push-plugin=true$/mu);
-
-    // Probe PUT must carry no versions or attachments (writes nothing).
-    const putReqs = npm.requests.filter((r) => r.method === "PUT");
-    assert.equal(putReqs.length, 1);
-    const payload = JSON.parse(putReqs[0].body);
-    assert.deepEqual(payload.versions, {});
-    assert.deepEqual(payload._attachments, {});
+    assertOnlyGetRequests(ghcr, npm, api);
   } finally {
     await Promise.all([ghcr.close(), npm.close(), api.close()]);
     rmSync(dir, { recursive: true, force: true });
@@ -354,7 +337,7 @@ test("image already there from this commit skips image push and allows plugin pu
     },
   });
   const npm = await createNpmStandIn({ packageExists: true, versions: {} });
-  const api = await createGithubApiStandIn({ packageExists: true });
+  const api = await createGithubApiStandIn({ packageExists: true, linkedRepository: "wyrd-company/broam" });
 
   try {
     const res = await runCli({
@@ -373,6 +356,7 @@ test("image already there from this commit skips image push and allows plugin pu
     const ghOutput = readFileSync(outputPath, "utf8");
     assert.match(ghOutput, /^push-image=false$/mu);
     assert.match(ghOutput, /^push-plugin=true$/mu);
+    assertOnlyGetRequests(ghcr, npm, api);
   } finally {
     await Promise.all([ghcr.close(), npm.close(), api.close()]);
     rmSync(dir, { recursive: true, force: true });
@@ -383,7 +367,7 @@ test("plugin already there from this commit (via gitHead or tarball digest) skip
   const dir = mkdtempSync(join(tmpdir(), "broam-preflight-"));
   const tarball = makeTarballFixture(dir);
   const ghcr = await createGhcrStandIn({ images: {} });
-  const api = await createGithubApiStandIn({ packageExists: true });
+  const api = await createGithubApiStandIn({ packageExists: true, linkedRepository: "wyrd-company/broam" });
 
   // Case 1: matches via gitHead
   const npmGitHead = await createNpmStandIn({
@@ -419,7 +403,7 @@ test("plugin already there from this commit (via gitHead or tarball digest) skip
       assert.equal(summary.plugin, "same-commit");
       assert.equal(summary.pushImage, true);
       assert.equal(summary.pushPlugin, false);
-      assert.equal(npm.requests.filter((r) => r.method === "PUT").length, 0);
+      assertOnlyGetRequests(ghcr, npm, api);
     }
   } finally {
     await Promise.all([ghcr.close(), npmGitHead.close(), npmDigest.close(), api.close()]);
@@ -452,7 +436,7 @@ test("image from another commit refuses before any push and reports next free pr
     },
   });
   const npmEmpty = await createNpmStandIn({ packageExists: true, versions: {} });
-  const api = await createGithubApiStandIn({ packageExists: true });
+  const api = await createGithubApiStandIn({ packageExists: true, linkedRepository: "wyrd-company/broam" });
 
   try {
     const resBoth = await runCli({
@@ -467,7 +451,6 @@ test("image from another commit refuses before any push and reports next free pr
     assert.match(resBoth.stderr, /another build/u);
     assert.match(resBoth.stderr, /never overwritten/u);
     assert.match(resBoth.stderr, /Next free preview number: 4 \(0\.1\.0-preview\.4\)/u);
-    assert.equal(npm.requests.filter((r) => r.method === "PUT").length, 0);
 
     const resImageOnly = await runCli({
       version: "0.1.0-preview.1",
@@ -479,7 +462,7 @@ test("image from another commit refuses before any push and reports next free pr
     assert.notEqual(resImageOnly.code, 0);
     assert.match(resImageOnly.stderr, /GHCR image .* already exists from another build/u);
     assert.match(resImageOnly.stderr, /Next free preview number: 4 \(0\.1\.0-preview\.4\)/u);
-    assert.equal(npmEmpty.requests.filter((r) => r.method === "PUT").length, 0);
+    assertOnlyGetRequests(ghcr, npm, npmEmpty, api);
   } finally {
     await Promise.all([ghcr.close(), npm.close(), npmEmpty.close(), api.close()]);
     rmSync(dir, { recursive: true, force: true });
@@ -502,7 +485,7 @@ test("plugin from another commit refuses before any push even when image is abse
       "0.1.0-preview.2": { dist: { integrity: "sha512-someone-else" } },
     },
   });
-  const api = await createGithubApiStandIn({ packageExists: true });
+  const api = await createGithubApiStandIn({ packageExists: true, linkedRepository: "wyrd-company/broam" });
 
   try {
     for (const npm of [npmDiffGitHead, npmDiffDigest]) {
@@ -516,7 +499,7 @@ test("plugin from another commit refuses before any push even when image is abse
       assert.notEqual(res.code, 0);
       assert.match(res.stderr, /already exists from another build/u);
       assert.match(res.stderr, /Next free preview number: 3 \(0\.1\.0-preview\.3\)/u);
-      assert.equal(npm.requests.filter((r) => r.method === "PUT").length, 0);
+      assertOnlyGetRequests(ghcr, npm, api);
     }
   } finally {
     await Promise.all([ghcr.close(), npmDiffGitHead.close(), npmDiffDigest.close(), api.close()]);
@@ -538,7 +521,7 @@ test("mixed or missing image revision label refuses overwrite", async () => {
     },
   });
   const npm = await createNpmStandIn({ packageExists: true, versions: {} });
-  const api = await createGithubApiStandIn({ packageExists: true });
+  const api = await createGithubApiStandIn({ packageExists: true, linkedRepository: "wyrd-company/broam" });
 
   try {
     const res = await runCli({
@@ -551,61 +534,77 @@ test("mixed or missing image revision label refuses overwrite", async () => {
     assert.notEqual(res.code, 0);
     assert.match(res.stderr, /another build/u);
     assert.match(res.stderr, /0\.1\.0-preview\.3/u);
+    assertOnlyGetRequests(ghcr, npm, api);
   } finally {
     await Promise.all([ghcr.close(), npm.close(), api.close()]);
     rmSync(dir, { recursive: true, force: true });
   }
 });
 
-test("no right to write plugin package refuses before any push with Manage Actions access instructions", async () => {
-  const dir = mkdtempSync(join(tmpdir(), "broam-preflight-"));
-  const tarball = makeTarballFixture(dir);
-  const ghcr = await createGhcrStandIn({ images: {} });
-  const npm = await createNpmStandIn({ packageExists: true, versions: {}, denyWrite: true });
-  const api = await createGithubApiStandIn({ packageExists: true, linkedRepository: "wyrd-company/kiroshi-plugins" });
-
-  try {
-    const res = await runCli({
-      tarballPath: tarball.filePath,
-      ghcrUrl: ghcr.url,
-      npmUrl: npm.url,
-      githubApiUrl: api.url,
-    });
-    assert.notEqual(res.code, 0);
-    assert.match(res.stderr, /https:\/\/github\.com\/orgs\/wyrd-company\/packages\/npm\/package\/kiroshi-plugin-broam\/settings/u);
-    assert.match(res.stderr, /Manage Actions access/u);
-    assert.match(res.stderr, /wyrd-company\/broam/u);
-    assert.match(res.stderr, /Write/u);
-  } finally {
-    await Promise.all([ghcr.close(), npm.close(), api.close()]);
-    rmSync(dir, { recursive: true, force: true });
-  }
-});
-
-test("GitHub Packages API 403 or hidden-package 404 refuses with Manage Actions access instructions", async () => {
+test("plugin package owned by another repository or unlinked refuses before any push with Manage Actions access instructions", async () => {
   const dir = mkdtempSync(join(tmpdir(), "broam-preflight-"));
   const tarball = makeTarballFixture(dir);
   const ghcr = await createGhcrStandIn({ images: {} });
   const npm = await createNpmStandIn({ packageExists: true, versions: {} });
-  const api403 = await createGithubApiStandIn({ statusOverride: 403 });
-  const api404 = await createGithubApiStandIn({ packageExists: false });
+  const apiOtherRepo = await createGithubApiStandIn({ packageExists: true, linkedRepository: "wyrd-company/kiroshi-plugins" });
+  const apiUnlinked = await createGithubApiStandIn({ packageExists: true, linkedRepository: null });
 
   try {
-    for (const api of [api403, api404]) {
+    for (const [label, api, detailPattern] of [
+      ["other repo", apiOtherRepo, /linked to wyrd-company\/kiroshi-plugins, not wyrd-company\/broam/u],
+      ["unlinked", apiUnlinked, /not linked to wyrd-company\/broam/u],
+    ]) {
       const res = await runCli({
         tarballPath: tarball.filePath,
         ghcrUrl: ghcr.url,
         npmUrl: npm.url,
         githubApiUrl: api.url,
       });
-      assert.notEqual(res.code, 0);
+      assert.notEqual(res.code, 0, `expected refusal for ${label}`);
+      assert.match(res.stderr, detailPattern);
+      assert.match(res.stderr, /https:\/\/github\.com\/orgs\/wyrd-company\/packages\/npm\/package\/kiroshi-plugin-broam\/settings/u);
+      assert.match(res.stderr, /Manage Actions access/u);
+      assert.match(res.stderr, /wyrd-company\/broam/u);
+      assert.match(res.stderr, /Write/u);
+      assertOnlyGetRequests(ghcr, npm, api);
+    }
+  } finally {
+    await Promise.all([ghcr.close(), npm.close(), apiOtherRepo.close(), apiUnlinked.close()]);
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("unreadable plugin package (API 403, API 404 for existing package, or npm GET 403) refuses with Manage Actions access instructions", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "broam-preflight-"));
+  const tarball = makeTarballFixture(dir);
+  const ghcr = await createGhcrStandIn({ images: {} });
+  const npmOk = await createNpmStandIn({ packageExists: true, versions: {} });
+  const npm403 = await createNpmStandIn({ denyRead: true });
+  const apiOk = await createGithubApiStandIn({ packageExists: true, linkedRepository: "wyrd-company/broam" });
+  const api403 = await createGithubApiStandIn({ statusOverride: 403 });
+  const api404 = await createGithubApiStandIn({ packageExists: false });
+
+  try {
+    for (const [label, npm, api] of [
+      ["API 403", npmOk, api403],
+      ["API 404 for existing package", npmOk, api404],
+      ["npm GET 403", npm403, apiOk],
+    ]) {
+      const res = await runCli({
+        tarballPath: tarball.filePath,
+        ghcrUrl: ghcr.url,
+        npmUrl: npm.url,
+        githubApiUrl: api.url,
+      });
+      assert.notEqual(res.code, 0, `expected refusal for ${label}`);
       assert.match(res.stderr, /packages\/npm\/package\/kiroshi-plugin-broam\/settings/u);
       assert.match(res.stderr, /Manage Actions access/u);
       assert.match(res.stderr, /wyrd-company\/broam/u);
       assert.match(res.stderr, /Write/u);
+      assertOnlyGetRequests(ghcr, npm, api);
     }
   } finally {
-    await Promise.all([ghcr.close(), npm.close(), api403.close(), api404.close()]);
+    await Promise.all([ghcr.close(), npmOk.close(), npm403.close(), apiOk.close(), api403.close(), api404.close()]);
     rmSync(dir, { recursive: true, force: true });
   }
 });
@@ -615,7 +614,7 @@ test("GHCR push denial refuses before any push", async () => {
   const tarball = makeTarballFixture(dir);
   const ghcr = await createGhcrStandIn({ images: {}, denyPush: true });
   const npm = await createNpmStandIn({ packageExists: true, versions: {} });
-  const api = await createGithubApiStandIn({ packageExists: true });
+  const api = await createGithubApiStandIn({ packageExists: true, linkedRepository: "wyrd-company/broam" });
 
   try {
     const res = await runCli({
@@ -626,13 +625,14 @@ test("GHCR push denial refuses before any push", async () => {
     });
     assert.notEqual(res.code, 0);
     assert.match(res.stderr, /GHCR denied/u);
+    assertOnlyGetRequests(ghcr, npm, api);
   } finally {
     await Promise.all([ghcr.close(), npm.close(), api.close()]);
     rmSync(dir, { recursive: true, force: true });
   }
 });
 
-test("registry that does not answer (timeout, 5xx, or unexpected 2xx on empty probe) fails closed", async () => {
+test("registry or API that does not answer (timeout or 5xx) fails closed", async () => {
   const dir = mkdtempSync(join(tmpdir(), "broam-preflight-"));
   const tarball = makeTarballFixture(dir);
   const ghcrOk = await createGhcrStandIn({ images: {} });
@@ -641,28 +641,31 @@ test("registry that does not answer (timeout, 5xx, or unexpected 2xx on empty pr
   const npmOk = await createNpmStandIn({ packageExists: true, versions: {} });
   const npmHang = await createNpmStandIn({ hang: true });
   const npm502 = await createNpmStandIn({ statusOverride: 502 });
-  const npmBad200 = await createNpmStandIn({ packageExists: true, versions: {}, putStatusOverride: 200 });
-  const apiOk = await createGithubApiStandIn({ packageExists: true });
+  const apiOk = await createGithubApiStandIn({ packageExists: true, linkedRepository: "wyrd-company/broam" });
+  const apiHang = await createGithubApiStandIn({ hang: true });
+  const api503 = await createGithubApiStandIn({ statusOverride: 503 });
 
   try {
     const cases = [
-      { label: "GHCR timeout", ghcrUrl: ghcrHang.url, npmUrl: npmOk.url, pattern: /GHCR did not answer/u },
-      { label: "GHCR 503", ghcrUrl: ghcr503.url, npmUrl: npmOk.url, pattern: /GHCR manifest lookup failed.*HTTP 503/u },
-      { label: "npm timeout", ghcrUrl: ghcrOk.url, npmUrl: npmHang.url, pattern: /GitHub Packages npm registry did not answer/u },
-      { label: "npm 502", ghcrUrl: ghcrOk.url, npmUrl: npm502.url, pattern: /GitHub Packages npm registry answered HTTP 502/u },
-      { label: "npm unexpected 200 on empty PUT", ghcrUrl: ghcrOk.url, npmUrl: npmBad200.url, pattern: /unexpected HTTP 200/u },
+      { label: "GHCR timeout", ghcrUrl: ghcrHang.url, npmUrl: npmOk.url, apiUrl: apiOk.url, pattern: /GHCR did not answer/u },
+      { label: "GHCR 503", ghcrUrl: ghcr503.url, npmUrl: npmOk.url, apiUrl: apiOk.url, pattern: /GHCR manifest lookup failed.*HTTP 503/u },
+      { label: "npm timeout", ghcrUrl: ghcrOk.url, npmUrl: npmHang.url, apiUrl: apiOk.url, pattern: /GitHub Packages npm registry did not answer/u },
+      { label: "npm 502", ghcrUrl: ghcrOk.url, npmUrl: npm502.url, apiUrl: apiOk.url, pattern: /GitHub Packages npm registry answered HTTP 502/u },
+      { label: "API timeout", ghcrUrl: ghcrOk.url, npmUrl: npmOk.url, apiUrl: apiHang.url, pattern: /GitHub Packages API did not answer/u },
+      { label: "API 503", ghcrUrl: ghcrOk.url, npmUrl: npmOk.url, apiUrl: api503.url, pattern: /GitHub Packages API answered HTTP 503/u },
     ];
     for (const c of cases) {
       const res = await runCli({
         tarballPath: tarball.filePath,
         ghcrUrl: c.ghcrUrl,
         npmUrl: c.npmUrl,
-        githubApiUrl: apiOk.url,
+        githubApiUrl: c.apiUrl,
         timeoutMs: 200,
       });
       assert.notEqual(res.code, 0, `expected failure for ${c.label}`);
       assert.match(res.stderr, c.pattern, `unexpected stderr for ${c.label}: ${res.stderr}`);
     }
+    assertOnlyGetRequests(ghcrOk, ghcrHang, ghcr503, npmOk, npmHang, npm502, apiOk, apiHang, api503);
   } finally {
     await Promise.all([
       ghcrOk.close(),
@@ -671,14 +674,15 @@ test("registry that does not answer (timeout, 5xx, or unexpected 2xx on empty pr
       npmOk.close(),
       npmHang.close(),
       npm502.close(),
-      npmBad200.close(),
       apiOk.close(),
+      apiHang.close(),
+      api503.close(),
     ]);
     rmSync(dir, { recursive: true, force: true });
   }
 });
 
-test("both already there from this commit skips both pushes without write probes", async () => {
+test("both already there from this commit skips both pushes without reading GitHub Packages API", async () => {
   const dir = mkdtempSync(join(tmpdir(), "broam-preflight-"));
   const tarball = makeTarballFixture(dir);
   const outputPath = join(dir, "github-output");
@@ -698,7 +702,7 @@ test("both already there from this commit skips both pushes without write probes
       "0.1.0-preview.2": { gitHead: THIS_SHA },
     },
   });
-  const api = await createGithubApiStandIn({ packageExists: true });
+  const api = await createGithubApiStandIn({ packageExists: true, linkedRepository: "wyrd-company/broam" });
 
   try {
     const res = await runCli({
@@ -712,47 +716,48 @@ test("both already there from this commit skips both pushes without write probes
     const summary = JSON.parse(res.stdout.trim());
     assert.equal(summary.pushImage, false);
     assert.equal(summary.pushPlugin, false);
-    assert.equal(npm.requests.filter((r) => r.method === "PUT").length, 0);
     assert.equal(api.requests.length, 0);
+    assertOnlyGetRequests(ghcr, npm, api);
   } finally {
     await Promise.all([ghcr.close(), npm.close(), api.close()]);
     rmSync(dir, { recursive: true, force: true });
   }
 });
 
-test("brand-new plugin package (404 on npm and API) still verifies write permission", async () => {
+test("brand-new plugin package (404 on both npm and GitHub Packages API) allows both pushes read-only", async () => {
   const dir = mkdtempSync(join(tmpdir(), "broam-preflight-"));
   const tarball = makeTarballFixture(dir);
   const ghcr = await createGhcrStandIn({ images: {} });
-  const npmAllowed = await createNpmStandIn({ packageExists: false });
-  const npmDenied = await createNpmStandIn({ packageExists: false, denyWrite: true });
+  const npm = await createNpmStandIn({ packageExists: false });
   const api = await createGithubApiStandIn({ packageExists: false });
 
   try {
     const ok = await runCli({
       tarballPath: tarball.filePath,
       ghcrUrl: ghcr.url,
-      npmUrl: npmAllowed.url,
+      npmUrl: npm.url,
       githubApiUrl: api.url,
     });
     assert.equal(ok.code, 0, ok.stderr);
     const summary = JSON.parse(ok.stdout.trim());
     assert.equal(summary.pushImage, true);
     assert.equal(summary.pushPlugin, true);
-
-    const denied = await runCli({
-      tarballPath: tarball.filePath,
-      ghcrUrl: ghcr.url,
-      npmUrl: npmDenied.url,
-      githubApiUrl: api.url,
-    });
-    assert.notEqual(denied.code, 0);
-    assert.match(denied.stderr, /Manage Actions access/u);
-    assert.match(denied.stderr, /Write/u);
+    assertOnlyGetRequests(ghcr, npm, api);
   } finally {
-    await Promise.all([ghcr.close(), npmAllowed.close(), npmDenied.close(), api.close()]);
+    await Promise.all([ghcr.close(), npm.close(), api.close()]);
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("preview.yml runs preflight first, publishes plugin before pushing image, and keeps Manage Actions access guidance", () => {
+  const yml = readFileSync(PREVIEW_WORKFLOW, "utf8");
+  const preflightIdx = yml.indexOf("name: Preflight preview image and plugin registries");
+  const publishPluginIdx = yml.indexOf("name: Publish preview plugin to GitHub Packages");
+  const pushImageIdx = yml.indexOf("name: Push multi-arch preview image (never tagged latest)");
+  assert.ok(preflightIdx > 0, "preview.yml must define the preflight step");
+  assert.ok(publishPluginIdx > preflightIdx, "preview.yml must publish the plugin after preflight");
+  assert.ok(pushImageIdx > publishPluginIdx, "preview.yml must push the container image after publishing the plugin");
+  assert.match(yml, /Manage Actions access/u);
 });
 
 test("build-plugin.mjs records gitHead only when --git-head is passed", async () => {
