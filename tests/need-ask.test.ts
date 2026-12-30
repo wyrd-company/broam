@@ -200,6 +200,54 @@ suite("asking a held thread what it needs (need.ask)", () => {
     assert.deepEqual(srv.said, []);
   }, preparePrice("claude-code", "conv-draft")));
 
+  test("a question for a draft that was never sent does not count for its thread, and the next one takes its place", Holding.with(async (broam, desk) => {
+    const { serving: srv } = broam;
+    await linkThread(srv, desk, "left-draft", "claude-code", "conv-left");
+    await broam.close();
+    const thread = { workspace: srv.box.id, thread: "left-draft" };
+    const ask = (id: string) => srv.asked("need.ask", { "change-id": randomUUID(), thread, "provider-instance": "claudeAgent", model: "claude-opus-5-6", "message-id": id });
+    const check = async () => (await srv.person("turn.check", { thread, project: "shop", "provider-instance": "claudeAgent", model: "claude-opus-5-6" })).blocked!;
+
+    // The person edits the draft before its question is known, so its message never comes.
+    assert.ok((await ask("draft-before")).result);
+    const view = await srv.person("thread", { thread });
+    assert.equal(view.state, "blocked", "nothing answers while no message was sent");
+    assert.equal(view.blocked!.need, null);
+    const offered = await check();
+    assert.equal(offered.need, null);
+    assert.notEqual(offered.ask, null, "the edited draft can be asked about");
+
+    assert.ok((await ask("draft-after")).result, "the next question takes the place of the one before");
+    desk.nextReply = (_thread, _run, note) => (note?.includes("model requests") ? "2-4 requests: add the route" : undefined);
+    const late = desk.send("left-draft", { messageId: "draft-before" }, "the first words");
+    assert.equal((await desk.over("left-draft", late)).failure?.class, "usage_limit");
+    assert.equal(desk.notes.get(late), undefined, "a message whose question was replaced is decided like any other");
+    const sent = desk.send("left-draft", { messageId: "draft-after" }, "the last words");
+    assert.equal((await desk.over("left-draft", sent)).failure?.class, "usage_limit");
+    assert.match(desk.notes.get(sent) ?? "", /model requests/u);
+    await until(async () => (await srv.person("thread", { thread })).blocked?.need?.state === "given");
+    assert.ok((await ask("draft-again")).refused, "while the work is owed, there is no other question");
+    assert.deepEqual(srv.said, []);
+  }, preparePrice("claude-code", "conv-left")));
+
+  test("a held thread can be asked although a draft's question was left behind", Holding.with(async (broam, desk) => {
+    const { serving: srv } = broam;
+    await linkThread(srv, desk, "left-held", "claude-code", "conv-left-held");
+    await broam.close();
+    const thread = { workspace: srv.box.id, thread: "left-held" };
+    const model = { "provider-instance": "claudeAgent", model: "claude-opus-5-6" };
+    await desk.over("left-held", desk.send("left-held", {}, "do the work"));
+    await until(async () => (await srv.person("thread", { thread })).state === "held");
+    await srv.change("need.ask", { thread, ...model, "message-id": "draft-left" });
+    const held = await srv.person("thread", { thread });
+    assert.equal(held.state, "held");
+    assert.notEqual(held.blocked!.ask, null);
+    desk.nextReply = (_thread, _run, note) => (note?.includes("model requests") ? "1-2 requests: do the work" : undefined);
+    await srv.change("need.ask", { thread, ...model, "held-run": held["held-run"]! });
+    await until(async () => (await srv.person("thread", { thread })).blocked?.need?.state === "given");
+    assert.deepEqual(srv.said, []);
+  }, preparePrice("claude-code", "conv-left-held")));
+
   test("grant while answering: ask ends plainly without refusal, queued message runs under override, and Broam still sends OVERRIDE_AFTER_ASK_CARRY_ON", Holding.with(async (broam, desk) => {
     const { serving: srv } = broam;
     await linkThread(srv, desk, "grant-mid", "claude-code", "conv-grant-mid");

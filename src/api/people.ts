@@ -393,7 +393,8 @@ export function peopleActions({ store, budgets, labels, changes, standings, draw
     if (!canPressQuestion(latestPress, qRow, removals)) {
       throw new Refused("not-held", "Broam is already asking or has an answer for this thread.");
     }
-    const goneUpTo = qRow?.state === "gone" ? qRow.number : 0;
+    // What stands no longer: a question that is over, and one for a draft whose message has not come.
+    const goneUpTo = Math.max(qRow?.state === "gone" ? qRow.number : 0, latestPress?.heldRun === null ? latestPress.number : 0);
     if (draftMessageId === undefined) {
       if (store.thread(workspace, thread) === undefined) throw new Refused("not-found", "Broam does not know this thread yet.");
       if (held === undefined) throw new Refused("not-held", "The thread is not held.");

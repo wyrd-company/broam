@@ -4298,7 +4298,7 @@ components:
             - $ref: '#/components/schemas/OverrideOffer'
             - type: 'null'
         ask:
-          description: What `need.ask` would cost. `null` when it cannot be asked, because the thread is new or no percentage is known yet, when an override cannot help, and once it was asked.
+          description: What `need.ask` would cost. `null` when it cannot be asked, because the thread is new or no percentage is known yet, when an override cannot help, and once it was asked. A question for a draft counts once the turn of its message begins.
           anyOf:
             - $ref: '#/components/schemas/AskOffer'
             - type: 'null'
@@ -4746,7 +4746,7 @@ components:
             message-id:
               type: string
               minLength: 1
-              description: For a draft, the ID that Kiroshi says its message will have. Send the message with that ID once this has its result. Only the turn that this message begins is asked.
+              description: For a draft, the ID that Kiroshi says its message will have. Send the message with that ID once this has its result. Only the turn that this message begins is asked. Until then, the next question for the thread takes the place of this one.
             held-run:
               type: 'null'
       examples:

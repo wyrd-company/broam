@@ -1199,7 +1199,7 @@ export interface Blocked {
   readonly "another-provider": AnotherProvider | null;
   /** What `override.grant` can give. `null` when the provider's own limit blocks the thread. */
   readonly override: OverrideOffer | null;
-  /** What `need.ask` would cost. `null` when it cannot be asked, because the thread is new or no percentage is known yet, when an override cannot help, and once it was asked. */
+  /** What `need.ask` would cost. `null` when it cannot be asked, because the thread is new or no percentage is known yet, when an override cannot help, and once it was asked. A question for a draft counts once the turn of its message begins. */
   readonly ask: AskOffer | null;
   /** What the agent was asked and said. `null` when it was not asked since the thread's last admitted run. */
   readonly need: Need | null;
@@ -1363,7 +1363,7 @@ export type NeedAskPayload = {
   readonly thread: ThreadRef;
   readonly "provider-instance": ProviderInstance;
   readonly model: ModelName;
-  /** For a draft, the ID that Kiroshi says its message will have. Send the message with that ID once this has its result. Only the turn that this message begins is asked. */
+  /** For a draft, the ID that Kiroshi says its message will have. Send the message with that ID once this has its result. Only the turn that this message begins is asked. Until then, the next question for the thread takes the place of this one. */
   readonly "message-id": string;
   readonly "held-run"?: null;
 };

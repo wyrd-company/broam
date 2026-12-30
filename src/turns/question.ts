@@ -41,13 +41,22 @@ export function pendingPress(
   return press.number > (row?.number ?? 0) ? press : null;
 }
 
-/** Whether a person may press `need.ask` now for a thread (no pending press and no `asked` or `owed` question). */
+/**
+ * The pending press that counts for its thread. A draft's counts only once its turn has begun, because its message may
+ * never come: until then nothing is asked, and the next press takes its place.
+ */
+const countingPress = (press: StoredNeed | null, row: Question | null, removals: readonly WorkspaceRemoval[]): StoredNeed | null => {
+  const pending = pendingPress(press, row, removals);
+  return pending?.heldRun == null ? null : pending;
+};
+
+/** Whether a person may press `need.ask` now for a thread (no counting press and no `asked` or `owed` question). */
 export function canPressQuestion(
   press: StoredNeed | null,
   row: Question | null,
   removals: readonly WorkspaceRemoval[] = [],
 ): boolean {
-  if (pendingPress(press, row, removals) !== null) return false;
+  if (countingPress(press, row, removals) !== null) return false;
   return row === null || row.state === "gone";
 }
 
@@ -343,7 +352,7 @@ export function mayGrantHeldRun(
 }
 
 export interface QuestionView {
-  /** `asking`: press pending or ask run in progress; `owed`: ask run over and carry-on owed; `none`: no active question. */
+  /** `asking`: a held thread's press pending or ask run in progress; `owed`: ask run over and carry-on owed; `none`: no active question. */
   readonly phase: "none" | "asking" | "owed";
   readonly need: Need | null;
 }
@@ -361,7 +370,7 @@ export function questionViewOf(params: {
   readonly extraSamples?: (pool: Pool) => readonly RequestSample[];
 }): QuestionView {
   const { press, row, removals, weekly, workOf, extraSamples } = params;
-  const pending = pendingPress(press, row, removals);
+  const pending = countingPress(press, row, removals);
   if (pending !== null) {
     return { phase: "asking", need: { state: "asking", since: time(pending.at) } };
   }
