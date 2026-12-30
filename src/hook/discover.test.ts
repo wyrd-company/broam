@@ -523,6 +523,12 @@ describe("client key discovery, --key-file, and secret-safe helper execution", (
       assert.equal(await runSetup(["https://broam.example.com", "--user", "--no-color", `--key-file=codex=${looseKey}`], { ...baseDeps(), stderr: (l) => errLoose.push(l) }), 1);
       assert.ok(errLoose.some((l) => l.includes("readable only by you")));
 
+      // 2b. Installers call setup with a made-up name and read from this answer which instances Broam counts, because nothing else says so
+      // (https://github.com/wyrd-company/broam/issues/118). So its words, the order and the exit code stay until there is another way.
+      const errUnknown: string[] = [];
+      assert.equal(await runSetup(["https://broam.example.com", "--no-color", "--key-file=which=/dev/null"], { ...baseDeps(), stderr: (l) => errUnknown.push(l) }), 2);
+      assert.deepEqual(errUnknown, ['✗ Unknown provider instance "which" for --key-file. Installed: claudeAgent, codex. Nothing was changed.']);
+
       // 3. --key-file with mode 0600 succeeds and prints BOTH per-instance Xolotl client names!
       const privateKey = join(root, "private.key");
       writeFileSync(privateKey, "xol_codex_key\n", { mode: 0o600 });
