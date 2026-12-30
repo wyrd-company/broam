@@ -586,6 +586,7 @@ export function makeOverview(overrides = {}) {
         need: null,
       },
     ],
+    "ready-revision": 2,
     ready: [
       {
         id: "ready-1",

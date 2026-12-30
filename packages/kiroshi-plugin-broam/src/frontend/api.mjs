@@ -217,10 +217,10 @@ export async function fetchThreads(host, threads, { signal, viewSignal } = {}) {
   return combined ?? { ok: true, sessionId: broamStore.sessionId, result: { caller: null, threads: [], budgets: [], "work-types": [] } };
 }
 
-/** An overview with its ready work in the order of `ids`. What is not in them comes last. */
-function inReadyOrder(overview, ids) {
-  const placeOf = ({ id }) => (ids.includes(id) ? ids.indexOf(id) : ids.length);
-  return { ...overview, ready: overview.ready.toSorted((one, other) => placeOf(one) - placeOf(other)) };
+/** An overview with its ready work in the order that an answer has. What is not in that comes last. */
+function inReadyOrder(overview, { items, "ready-revision": revision }) {
+  const placeOf = ({ id }) => (items.includes(id) ? items.indexOf(id) : items.length);
+  return { ...overview, ready: overview.ready.toSorted((one, other) => placeOf(one) - placeOf(other)), "ready-revision": revision };
 }
 
 /**
@@ -234,7 +234,7 @@ function inReadyOrder(overview, ids) {
  */
 export const broamStore = {
   sessionId: 0,
-  divisionGeneration: 0,
+  answerGeneration: 0,
   hasSeenSettings: false,
   callerKey: null, // Reserved for an opaque caller key when Broam's overview carries one.
   overview: null,
@@ -306,12 +306,11 @@ export const broamStore = {
     return cleanup;
   },
 
-  setOverview(overview, sessionId = this.sessionId, { divisionGeneration = this.divisionGeneration } = {}) {
+  setOverview(overview, sessionId = this.sessionId, { answerGeneration = this.answerGeneration } = {}) {
     if (sessionId !== this.sessionId) return false;
-    if (divisionGeneration !== this.divisionGeneration) {
-      const currentRev = this.overview?.division?.revision;
-      const nextRev = overview?.division?.revision;
-      if (typeof currentRev === "number" && typeof nextRev === "number" && nextRev < currentRev) return false;
+    if (answerGeneration !== this.answerGeneration) {
+      // It was asked for before the page took something over from an answer, so it can be older than that.
+      if (overview?.division?.revision < this.overview?.division?.revision || overview?.["ready-revision"] < this.overview?.["ready-revision"]) return false;
     }
     this.overview = overview;
     this.notify("overview");
@@ -424,7 +423,6 @@ export const broamStore = {
     this.syncSession(host, signal);
     const press = this.getPress(scopeKey, host, signal);
     if (!press || press.stage !== "open") return { ok: false, kind: "missing" };
-    press.isTriedAgain = true;
     return this._runPress(press, host, signal, onSettled);
   },
 
@@ -479,11 +477,13 @@ export const broamStore = {
         const nextRev = nextDivision.revision;
         if (typeof currentRev !== "number" || (typeof nextRev === "number" && nextRev > currentRev)) {
           this.overview = { ...this.overview, division: nextDivision };
-          this.divisionGeneration += 1;
+          this.answerGeneration += 1;
         }
       }
-      // The first answer comes again to a press that is tried again, and others can have moved items since.
-      if (press.action === "ready.order" && this.overview && !press.isTriedAgain) this.overview = inReadyOrder(this.overview, answer.result.items);
+      if (answer.result?.["ready-revision"] > this.overview?.["ready-revision"]) {
+        this.overview = inReadyOrder(this.overview, answer.result);
+        this.answerGeneration += 1;
+      }
       const summaryText = typeof press.summary === "function" ? press.summary(answer.result) : press.summary;
       let addedUndo = false;
       if (press.isUndo && press.undoTargetId) {

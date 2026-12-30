@@ -32,6 +32,7 @@ export interface Known extends Drawn {
   readonly workflows?: readonly StoredWorkflow[];
   /** The ready work in its order. */
   readonly ready?: readonly ReadyItem[];
+  readonly readyRevision: number;
   /** The ends of epics that a person can still undo. */
   readonly finished?: readonly FinishedEpic[];
   readonly xolotlSilentSince: Seconds | null;
@@ -111,6 +112,7 @@ export function overview(known: Known): Overview {
     unjoined: unjoined.names().map((client) => ({ "client-id": client, used: unjoined.of(client) })),
     "held-threads": known.held.flatMap((one) => heldView(known, one)),
     ready: known.ready ?? [],
+    "ready-revision": known.readyRevision,
     workflows: (known.workflows ?? []).flatMap(({ workspace: id, workflow, owner }) => {
       const found = workspaces.find((one) => one.id === id);
       return found === undefined ? [] : [{ workspace: { id: found.id, name: found.name }, workflow, owner }];

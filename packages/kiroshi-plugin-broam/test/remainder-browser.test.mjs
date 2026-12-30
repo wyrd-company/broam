@@ -41,7 +41,8 @@ const reorder = (overview, { item, side, other }) => {
   const moved = overview.ready.find(({ id }) => id === item);
   overview.ready = overview.ready.filter((one) => one !== moved);
   overview.ready.splice(overview.ready.findIndex(({ id }) => id === other) + (side === "after" ? 1 : 0), 0, moved);
-  return { result: { "undo-until": UNDO(), items: overview.ready.map(({ id }) => id) } };
+  overview["ready-revision"] += 1;
+  return { result: { "undo-until": UNDO(), items: overview.ready.map(({ id }) => id), "ready-revision": overview["ready-revision"] } };
 };
 
 describe("the time to come, on the budget page", () => {
@@ -329,6 +330,30 @@ describe("the time to come, on the budget page", () => {
     assert.equal(await s.text(".b-ready b"), "C | B | A");
     answer.resolve();
     assert.equal(new Set(s.calls.map(({ payload }) => payload["change-id"])).size, 1);
+  });
+
+  test("an answer that comes again by itself takes back nothing that others moved since, and the press after it counts", async (t) => {
+    const overview = makeOverview({ ready: ["a", "b", "c", "d"].map((id) => owner(id, id.toUpperCase())) });
+    let first = null;
+    const again = Promise.withResolvers();
+    const s = await open(t, overview, {
+      apply: async (_action, payload) => {
+        if (first !== null) return payload.item === "c" ? (await again.promise, first) : reorder(overview, payload);
+        first = reorder(overview, payload);
+        throw Object.assign(new Error("gone"), { code: "backend_failed" });
+      },
+    });
+    await s.press("Move C up");
+    await s.sees("Checking whether C: moved up was saved");
+    reorder(overview, { item: "a", side: "after", other: "d" });
+    await s.renew();
+    assert.equal(await s.text(".b-ready b"), "C | B | D | A");
+    // In the order of the first answer, this item is the first and could not move up.
+    await s.press("Move A up");
+    again.resolve();
+    await s.until("page.text('.b-ready b') === 'C | B | A | D'");
+    assert.deepEqual(s.of("ready.order").at(-1), { item: "a", side: "before", other: "d" });
+    assert.equal(s.calls.length, 3);
   });
 
   test("a promotion is recorded until the end of a day, changed and removed", async (t) => {

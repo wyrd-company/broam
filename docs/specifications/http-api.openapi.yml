@@ -2615,6 +2615,7 @@ components:
         - accounts-left-out
         - held-threads
         - ready
+        - ready-revision
         - workflows
         - resets
         - overrides
@@ -2714,6 +2715,8 @@ components:
           description: The ready work, in the order in which it is released.
           items:
             $ref: '#/components/schemas/ReadyItem'
+        ready-revision:
+          $ref: '#/components/schemas/ReadyRevision'
         workflows:
           type: array
           description: The workflows that have named themselves in a start, to offer as ready work.
@@ -3015,6 +3018,7 @@ components:
               waits-for: null
               release: null
               next-try-at: null
+          ready-revision: 2
           workflows:
             - {workspace: {id: 3e1f0a52-7c4b-4d19-8a26-5b9d0c7e4f11, name: build-box}, workflow: accessibility-pass, owner: storefront}
           resets:
@@ -5414,6 +5418,7 @@ components:
       required:
         - undo-until
         - items
+        - ready-revision
       properties:
         undo-until:
           $ref: '#/components/schemas/UndoUntil'
@@ -5422,8 +5427,14 @@ components:
           description: Every item, in the order as it is after the change.
           items:
             $ref: '#/components/schemas/ReadyItemId'
+        ready-revision:
+          $ref: '#/components/schemas/ReadyRevision'
       examples:
-        - {undo-until: '2027-03-07T10:10:00Z', items: [ready-2, ready-1]}
+        - {undo-until: '2027-03-07T10:10:00Z', items: [ready-2, ready-1], ready-revision: 3}
+    ReadyRevision:
+      type: integer
+      minimum: 0
+      description: Grows with each change of what is marked as ready and of its order, an undo included. The first answer to a change comes again with the number that it had, so take over an order only when its number is higher than the one you show.
     ReadyRemovePayload:
       type: object
       description: Takes work out of the order. What it is doing goes on.

@@ -239,3 +239,21 @@ test("thread-field observer subscribes to onSettingsChange and clears session st
   assert.notEqual(broamStore.sessionId, idBefore);
   ac.abort();
 });
+
+test("an overview that was asked for before an answer was taken over is not shown when its division or its ready work is older than that", async () => {
+  const { broamStore } = await import("../src/frontend/api.mjs");
+  const { makeOverview } = await import("./fixtures.mjs");
+  const shown = makeOverview();
+  const asked = broamStore.answerGeneration;
+  const older = { ...shown, "ready-revision": shown["ready-revision"] - 1 };
+  try {
+    broamStore.setOverview(shown);
+    assert.equal(broamStore.setOverview(older, undefined, { answerGeneration: asked - 1 }), false);
+    assert.equal(broamStore.setOverview({ ...shown, division: { ...shown.division, revision: shown.division.revision - 1 } }, undefined, { answerGeneration: asked - 1 }), false);
+    assert.equal(broamStore.overview, shown);
+    assert.equal(broamStore.setOverview({ ...shown }, undefined, { answerGeneration: asked - 1 }), true);
+    assert.equal(broamStore.setOverview(older), true, "a Broam that began anew counts from the start");
+  } finally {
+    broamStore.overview = null;
+  }
+});

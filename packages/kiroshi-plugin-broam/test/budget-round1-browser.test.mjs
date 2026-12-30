@@ -1433,7 +1433,7 @@ test("Chromium Rule 5 (r5091614047): adjacent Ready work arrows get distinct ele
         const moved = serverOverview.ready.find((r) => r.id === payload.item);
         serverOverview.ready = serverOverview.ready.filter((r) => r !== moved);
         serverOverview.ready.splice(serverOverview.ready.findIndex((r) => r.id === payload.other) + (payload.side === "after" ? 1 : 0), 0, moved);
-        return { result: { result: { "undo-until": new Date(Date.now() + 60_000).toISOString(), items: serverOverview.ready.map((r) => r.id) } } };
+        return { result: { result: { "undo-until": new Date(Date.now() + 60_000).toISOString(), items: serverOverview.ready.map((r) => r.id), "ready-revision": (serverOverview["ready-revision"] += 1) } } };
       }
       return { result: { refused: { code: "invalid-call", message: action } } };
     },

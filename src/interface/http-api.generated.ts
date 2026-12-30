@@ -679,6 +679,7 @@ export interface Overview {
   readonly "held-threads": readonly HeldThread[];
   /** The ready work, in the order in which it is released. */
   readonly ready: readonly ReadyItem[];
+  readonly "ready-revision": ReadyRevision;
   /** The workflows that have named themselves in a start, to offer as ready work. */
   readonly workflows: readonly {
     readonly workspace: WorkspaceRef;
@@ -1619,7 +1620,11 @@ export interface ReadyOrdered {
   readonly "undo-until": UndoUntil;
   /** Every item, in the order as it is after the change. */
   readonly items: readonly ReadyItemId[];
+  readonly "ready-revision": ReadyRevision;
 }
+
+/** Grows with each change of what is marked as ready and of its order, an undo included. The first answer to a change comes again with the number that it had, so take over an order only when its number is higher than the one you show. */
+export type ReadyRevision = number;
 
 /** Takes work out of the order. What it is doing goes on. */
 export interface ReadyRemovePayload {

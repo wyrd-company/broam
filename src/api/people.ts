@@ -90,8 +90,8 @@ export function peopleActions({ store, budgets, labels, changes, standings, fini
   const afterDivision = (revises: boolean): { readonly division: ReturnType<typeof divisionView> } | undefined =>
     revises ? { division: divisionView({ ...drawn(), standing: { ...standings.work(), claims: front().going.claims }, covers: budgets.now().covers, revision: store.divisionRevision() }) } : undefined;
   /** Makes a change with what follows from it, and has everything decided by it at once. */
-  const make = <Answer extends Made>(id: string, action: string, call: SignedCall, work: Parameters<Changes["make"]>[3], expectedRevision?: number): Answer => {
-    const answer = changes.make(id, action, by(call), work, expectedRevision, afterDivision);
+  const make = <Answer extends Made>(id: string, action: string, call: SignedCall, work: Parameters<Changes["make"]>[3], expectedRevision?: number, after: Parameters<Changes["make"]>[5] = afterDivision): Answer => {
+    const answer = changes.make(id, action, by(call), work, expectedRevision, after);
     standings.refresh();
     return answer as unknown as Answer;
   };
@@ -163,7 +163,7 @@ export function peopleActions({ store, budgets, labels, changes, standings, fini
     overview: (_payload, call, address) => {
       const state = now();
       const threads = store.threads();
-      return overview({ ...state, caller: store.callerKey(by(call)), workspaces: front().workspaces, projects: store.projects(), threads, threadGroups: store.threadGroups(), heldResets: dueResets(store.heldResets(), state.standing.pools.values(), state.now).map((one) => (isPresent() ? one : { ...one, due: null })), xolotlSilentSince: store.state("xolotl-silent-since"), workTypes: store.workTypes(), held: heldThreads(state), overrides: presentOverrides(store.overrides(), state.standing, labels, threads, (limit) => store.paidBack(limit), store.removals()), workflows: store.workflows(state.now - 5 * WEEK), finished: finishing.views(), ready: readyViews(readyItems(store), front().going.releases ?? [], state.standing, state.now, front().waitsFor, front().workspaces), eventsStopped: front().eventsStopped ?? null, address });
+      return overview({ ...state, caller: store.callerKey(by(call)), workspaces: front().workspaces, projects: store.projects(), threads, threadGroups: store.threadGroups(), heldResets: dueResets(store.heldResets(), state.standing.pools.values(), state.now).map((one) => (isPresent() ? one : { ...one, due: null })), xolotlSilentSince: store.state("xolotl-silent-since"), workTypes: store.workTypes(), held: heldThreads(state), overrides: presentOverrides(store.overrides(), state.standing, labels, threads, (limit) => store.paidBack(limit), store.removals()), workflows: store.workflows(state.now - 5 * WEEK), finished: finishing.views(), readyRevision: store.readyRevision(), ready: readyViews(readyItems(store), front().going.releases ?? [], state.standing, state.now, front().waitsFor, front().workspaces), eventsStopped: front().eventsStopped ?? null, address });
     },
     thread: ({ thread }, call) => {
       const found = threadView(checkContext(call), thread);
@@ -225,10 +225,10 @@ export function peopleActions({ store, budgets, labels, changes, standings, fini
         const rest = order.filter((one) => one !== item);
         if (rest.length === order.length || !rest.includes(other)) throw new Refused("not-found", "One of these is not in the order any more.");
         // Somebody else can have put it there already, and further than this would.
-        if (order.indexOf(item) < order.indexOf(other) === (side === "before")) return { answer: { items: order } };
+        if (order.indexOf(item) < order.indexOf(other) === (side === "before")) return {};
         rest.splice(rest.indexOf(other) + (side === "before" ? 0 : 1), 0, item);
-        return { answer: { items: rest }, settings: new Map([[READY_ORDER, rest]]) };
-      }),
+        return { settings: new Map([[READY_ORDER, rest]]) };
+      }, undefined, () => ({ items: ready().map((one) => one.id), "ready-revision": store.readyRevision() })),
     "ready.remove": ({ "change-id": id, item }, call) =>
       make<Made>(id, "ready.remove", call, () => {
         if (!ready().some((one) => one.id === item)) throw new Refused("not-found", "This is not in the order any more.");

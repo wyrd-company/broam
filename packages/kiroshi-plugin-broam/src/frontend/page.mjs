@@ -217,7 +217,7 @@ export function mountBudgetPage({ element, host, signal }) {
       state.loading = true;
       render();
     }
-    const divisionGeneration = broamStore.divisionGeneration;
+    const answerGeneration = broamStore.answerGeneration;
     const answer = await callBroam(host, "overview", {}, { signal: combined, viewSignal: signal });
     if (signal?.aborted || answer.kind === "session_changed" || (controller.signal.aborted && answer.kind !== "unauthenticated")) return;
 
@@ -225,7 +225,7 @@ export function mountBudgetPage({ element, host, signal }) {
     if (answer.ok) {
       const callerSync = broamStore.syncCaller(answer.result.caller, answer.sessionId);
       if (callerSync.changed) return;
-      if (!broamStore.setOverview(answer.result, callerSync.sessionId, { divisionGeneration })) return;
+      if (!broamStore.setOverview(answer.result, callerSync.sessionId, { answerGeneration })) return;
       state.callerVerified = true;
       state.overview = answer.result;
       overviewReadAt = Date.now();

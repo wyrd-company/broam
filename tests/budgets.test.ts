@@ -450,22 +450,25 @@ suite("dividing the week, as a person and an agent do it", () => {
     for (const owner of ["a", "b", "c", "d"]) ids.push((await broam.change("ready.add", { item: { kind: "owner", owner } })).item);
     const [a, b, c, d] = ids as [string, string, string, string];
     const names = async (): Promise<string[]> => (await broam.person("overview", {})).ready.map(({ id }) => id);
+    const revision = async (): Promise<number> => (await broam.person("overview", {}))["ready-revision"];
+    const before = await revision();
     // Both saw a, b, c, d.
     const press = randomUUID();
     const first = await broam.change("ready.order", { item: b, side: "before", other: a }, press);
-    assert.deepEqual(first.items, [b, a, c, d]);
+    assert.deepEqual([first.items, first["ready-revision"], await revision()], [[b, a, c, d], before + 1, before + 1]);
     assert.deepEqual((await broam.change("ready.order", { item: d, side: "before", other: c })).items, [b, a, d, c]);
     assert.deepEqual(await names(), [b, a, d, c]);
     assert.deepEqual(await broam.change("ready.order", { item: b, side: "before", other: a }, press), first, "the same press gives the same");
     assert.deepEqual(await names(), [b, a, d, c]);
     // The same move by somebody else, who did not see it: it is there already, further than this would put it.
     const again = await broam.change("ready.order", { item: b, side: "before", other: d });
-    assert.deepEqual([again.items, again["undo-until"]], [[b, a, d, c], null]);
+    assert.deepEqual([again.items, again["undo-until"], again["ready-revision"]], [[b, a, d, c], null, before + 2]);
     const last = randomUUID();
     assert.deepEqual((await broam.change("ready.order", { item: b, side: "after", other: d }, last)).items, [a, d, b, c]);
     await broam.change("change.undo", { undo: last });
-    assert.deepEqual(await names(), [b, a, d, c]);
+    assert.deepEqual([await names(), await revision()], [[b, a, d, c], before + 4]);
     await broam.change("ready.remove", { item: d });
+    assert.equal(await revision(), before + 5);
     for (const move of [{ item: c, side: "before", other: d }, { item: d, side: "before", other: c }, { item: c, side: "after", other: c }] as const) assert.equal((await broam.asked("ready.order", { "change-id": randomUUID(), ...move })).refused!.code, "not-found");
     assert.deepEqual(await names(), [b, a, c]);
   });
