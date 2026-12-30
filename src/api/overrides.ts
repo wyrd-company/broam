@@ -229,7 +229,7 @@ function movedView(stored: StoredMove | null, standing: Standing, now: Seconds, 
   return { from: poolRefOf(fromLimit), to: poolRefOf(toLimit), at: time(stored.ranAt ?? stored.at), text: stored.text };
 }
 
-export const waitRunOf = (held: HeldThread | undefined): string | null => (held === undefined ? null : held.after.state === "passed" ? (held.seen.latest?.id ?? held.after.run) : held.after.run);
+export const waitRunOf = (held: HeldThread | undefined): string | null => (held === undefined ? null : held.hold.run);
 
 /** The run named by a thread's present wait, including a dispatched `sent` wait whose question is on its way. */
 export const presentWaitRunOf = (front: Front, workspace: string, thread: string, held: HeldThread | undefined): string | null =>

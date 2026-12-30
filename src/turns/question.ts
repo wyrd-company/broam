@@ -100,29 +100,103 @@ export function gonePendingQuestion(press: Pick<StoredNeed, "workspace" | "threa
   };
 }
 
+/** How a thread is held right now, worked out in one place from its stored wait, question row, and what T3 Code shows. */
+export type ThreadHold =
+  | { readonly kind: "none" }
+  | { readonly kind: "on-its-way"; readonly run: string; readonly wait: Wait }
+  | {
+      readonly kind: "after-run";
+      readonly run: string;
+      readonly owed: boolean;
+      readonly canAuto: boolean;
+      readonly isLeft: boolean;
+      readonly since: Seconds;
+      readonly endedMove: number;
+      readonly wait: Wait | null;
+    }
+  | {
+      readonly kind: "queue-only";
+      readonly run: string;
+      readonly since: Seconds;
+      readonly endedMove: number;
+      readonly wait: Wait;
+    };
+
+/** A held state eligible for views, API actions, moves, and questions (`after-run` or `queue-only`). */
+export type ActiveHold = Extract<ThreadHold, { readonly kind: "after-run" | "queue-only" }>;
+
+/**
+ * The single place that decides how a thread is held now, from its stored wait, its authoritative question row, and
+ * what T3 Code shows: not at all (`none`), on its way (`on-its-way`), waiting after a finished run (`after-run`), or
+ * with only its queue waiting (`queue-only`). An `owed` question comes first: whatever the stored wait says (including
+ * `passed` or `left`), such a thread waits after its latest finished run.
+ */
+export function holdOf(wait: Wait | null, question: Question | null, seen: ThreadSeen | undefined, now: Seconds = 0): ThreadHold {
+  if (seen === undefined || seen.isGone) return { kind: "none" };
+  if (wait !== null && wait.state === "sent" && (seen.active !== null || seen.latest?.id === wait.run)) {
+    return { kind: "on-its-way", run: wait.run, wait };
+  }
+  if (seen.active !== null || seen.latest === null || !seen.latest.isOver) return { kind: "none" };
+  const { latest, isQueueWaiting } = seen;
+  if (isQuestionOwed(question)) {
+    const since = wait?.since ?? (Math.floor((question.began ?? latest.began) / 1000) || now);
+    const isMatchingWaiting = wait !== null && wait.state === "waiting" && wait.run === latest.id;
+    return {
+      kind: "after-run",
+      run: latest.id,
+      owed: true,
+      canAuto: isMatchingWaiting && !wait.isPersonRun,
+      isLeft: false,
+      since,
+      endedMove: wait?.endedMove ?? 0,
+      wait,
+    };
+  }
+  if (wait === null) return { kind: "none" };
+  if ((wait.state === "waiting" || wait.state === "left") && latest.id === wait.run) {
+    return {
+      kind: "after-run",
+      run: wait.run,
+      owed: false,
+      canAuto: wait.state === "waiting" && !wait.isPersonRun,
+      isLeft: wait.state === "left",
+      since: wait.since,
+      endedMove: wait.endedMove ?? 0,
+      wait,
+    };
+  }
+  if (wait.state === "passed" && latest.id !== wait.run && !latest.isStopped && !latest.isFailed && isQueueWaiting) {
+    return {
+      kind: "queue-only",
+      run: latest.id,
+      since: wait.since,
+      endedMove: wait.endedMove ?? 0,
+      wait,
+    };
+  }
+  return { kind: "none" };
+}
+
 /**
  * Whether a pending held-thread question is due to be dispatched by Broam, shared by `#next` and `#lookForNeed` so
- * their conditions cannot part. Draft presses (`heldRun === null`) are sent by Kiroshi and are never due here.
+ * their conditions cannot part. Takes `holdOf`'s answer and no stored wait. Draft presses (`heldRun === null`) are
+ * sent by Kiroshi and are never due here.
  */
 export function dueQuestionOf(
   press: StoredNeed | null,
   row: Question | null,
-  after: Wait | null,
-  seen: ThreadSeen | undefined,
+  hold: ThreadHold,
   removals: readonly WorkspaceRemoval[] = [],
   found?: ThreadRead | null,
 ): { readonly targetRun: string; readonly press: StoredNeed } | null {
   const pending = pendingPress(press, row, removals);
   if (pending === null || pending.heldRun === null) return null;
-  if (after === null || after.state === "sent" || seen === undefined || seen.isGone || seen.active !== null || seen.latest === null || !seen.latest.isOver) return null;
-  const isWaitingRun = (after.state === "waiting" || after.state === "left") && seen.latest.id === after.run;
-  const isPassedQueue = after.state === "passed" && seen.latest.id !== after.run && !seen.latest.isFailed && seen.isQueueWaiting;
-  if (!isWaitingRun && !isPassedQueue) return null;
-  const targetRun = seen.latest.id;
+  if (hold.kind !== "after-run" && hold.kind !== "queue-only") return null;
+  const targetRun = hold.run;
   if (pending.heldRun !== targetRun) return null;
   if (found !== undefined) {
     if (found === null || found.isGone || found.present !== null || found.last?.id !== targetRun) return null;
-    if (isPassedQueue && !found.isQueueHeld) return null;
+    if (hold.kind === "queue-only" && !found.isQueueHeld) return null;
     if (found.runs.some((one) => one.message === pending.messageId)) return null;
   }
   return { targetRun, press: pending };
@@ -194,32 +268,27 @@ export function isCarryOnHeldBack(row: Question, runs: readonly RunRead[]): bool
   );
 }
 
-/** Returns the thread's `owed` question if its carry-on should be sent now (debt not over and not held back by a newer person message), else `null`. */
-export function owedQuestionOf(row: Question | null, found?: ThreadRead | null): Question | null {
-  if (row === null || row.state !== "owed") return null;
-  if (found !== undefined && found !== null && (isQuestionSatisfied(row, found.runs) || isCarryOnHeldBack(row, found.runs))) return null;
-  return row;
-}
-
-/** Synthesizes the waiting record for an `owed` question row that has no stored `Wait`, waiting after its latest finished run. */
-export function owedWaitOf(
-  row: Question,
-  seen: Pick<ThreadSeen, "latest" | "model">,
+/** Builds the display `Wait` record for an `ActiveHold` when no stored wait exists or an `owed` row supersedes it. */
+export function displayWaitOf(
+  hold: ActiveHold,
+  row: Question | null,
+  seen: Pick<ThreadSeen, "workspace" | "id" | "latest" | "model">,
   decision?: Pick<Decision, "reasons" | "reopens">,
-  now?: Seconds,
-): Wait | null {
-  if (row.state !== "owed" || seen.latest === null || !seen.latest.isOver) return null;
+): Wait {
+  if (hold.wait !== null && !(hold.kind === "after-run" && hold.owed)) return hold.wait;
+  const pool = decision?.reasons[0]?.pool ?? hold.wait?.pool ?? (row?.agent == null ? "" : `${providerOf(row.agent)}/7d`);
   return {
-    workspace: row.workspace,
-    thread: row.thread,
-    run: seen.latest.id,
-    began: seen.latest.began,
-    since: Math.floor((row.began ?? seen.latest.began) / 1000) || (now ?? 0),
-    pool: decision?.reasons[0]?.pool ?? (row.agent === null ? "" : `${providerOf(row.agent)}/7d`),
-    reasons: decision?.reasons ?? [],
-    reopens: decision?.reopens ?? null,
+    workspace: seen.workspace,
+    thread: seen.id,
+    run: hold.run,
+    began: seen.latest?.began ?? hold.wait?.began ?? 0,
+    since: hold.since,
+    pool,
+    reasons: decision?.reasons ?? hold.wait?.reasons ?? [],
+    reopens: decision?.reopens ?? hold.wait?.reopens ?? null,
     model: seen.model.model,
     state: "waiting",
+    ...(hold.endedMove > 0 ? { endedMove: hold.endedMove } : {}),
   };
 }
 

@@ -114,13 +114,13 @@ export const typesOf = ({ workTypes, standing }: Pick<Known, "workTypes" | "stan
   [...new Set([...USUAL_WORK_TYPES, ...workTypes, ...standing.division.caps.keys()])].sort((one, other) => typeName(one).localeCompare(typeName(other), "en"));
 
 /** A held thread as the page lists it. Its pool, provider and state come from the record of its hold; one that nothing blocks is about to go on unless Broam left it to a person. */
-function heldView({ standing }: Pick<Known, "standing">, { seen, after: { state, pool: poolId, reasons, reopens, since }, label, need = null }: Known["held"][number]): HeldView[] {
+function heldView({ standing }: Pick<Known, "standing">, { seen, hold, after: { pool: poolId, reasons, reopens, since }, label, need = null }: Known["held"][number]): HeldView[] {
   const found = standing.pools.get(poolId);
   const provider = (found?.limit.provider ?? poolId.slice(0, poolId.indexOf("/"))) as KnownProvider;
   const pool = { id: poolId, provider, name: found === undefined ? providerName(provider) : nameOf(found.limit) };
   const range = need?.state === "given" ? { low: need.low, high: need.high } : null;
   const base = { thread: { workspace: seen.workspace, thread: seen.id }, title: seen.title, budget: budgetFor(standing.division, label.owner.value), "work-type": label["work-type"].value, pool, since: time(since), need: range };
-  if (state === "left") return [{ ...base, state: "needs-person", reasons: [], reopens: null }];
+  if (hold.kind === "after-run" && hold.isLeft) return [{ ...base, state: "needs-person", reasons: [], reopens: null }];
   if (reopens === null || reasons.length === 0) return [];
   return [{ ...base, state: "waiting", reasons, reopens }];
 }

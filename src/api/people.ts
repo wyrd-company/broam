@@ -271,10 +271,10 @@ export function peopleActions({ store, budgets, labels, changes, standings, draw
     if (known === undefined) throw new Refused("not-found", "Broam does not know this thread yet.");
     const f = front();
     const held = f.held.find(({ after }) => after.workspace === workspace && after.thread === thread);
-    if (held === undefined || held.after.state === "sent") throw new Refused("not-held", "The thread is not held.");
+    if (held === undefined) throw new Refused("not-held", "The thread is not held.");
     const currentHeldRun = heldRunForView(store.latestNeed(workspace, thread), questionOf(f, workspace, thread), waitRunOf(held), true, store.removals());
     if (currentHeldRun !== expectedHeldRun) throw new Refused("not-held", "The thread changed since you saw it.");
-    const targetRun = waitRunOf(held)!;
+    const targetRun = held.hold.run;
 
     const workspaceInfo = front().workspaces.find(({ id }) => id === workspace);
     const info = (workspaceInfo?.catalog ?? []).find((one) => one.instance === instance && one.isAvailable);
@@ -302,7 +302,7 @@ export function peopleActions({ store, budgets, labels, changes, standings, draw
         text: `Moved to ${nameOf(room.pool.limit)}`,
         by: person,
       },
-      held.after.endedMove,
+      held.hold.endedMove > 0 ? held.hold.endedMove : undefined,
     );
     if (added === null) throw new Refused("not-held", "This thread is already moving to another provider.");
     return {};
@@ -351,11 +351,11 @@ export function peopleActions({ store, budgets, labels, changes, standings, draw
     const goneUpTo = qRow?.state === "gone" ? qRow.number : 0;
     if (draftMessageId === undefined) {
       if (store.thread(workspace, thread) === undefined) throw new Refused("not-found", "Broam does not know this thread yet.");
-      if (held === undefined || held.after.state === "sent") throw new Refused("not-held", "The thread is not held.");
+      if (held === undefined) throw new Refused("not-held", "The thread is not held.");
       if (heldRunForView(latestPress, qRow, waitRunOf(held), true, removals) !== expectedHeldRun) {
         throw new Refused("not-held", "The thread changed since you saw it.");
       }
-      const targetRun = waitRunOf(held)!;
+      const targetRun = held.hold.run;
       const messageId = idsOfNeed(changeId, targetRun).message;
       const added = store.addNeed({ changeId, workspace, thread, heldRun: targetRun, messageId, provider, instance, model, at, by: person }, goneUpTo);
       if (added === null) throw new Refused("not-held", "Broam is already asking or has an answer for this thread.");

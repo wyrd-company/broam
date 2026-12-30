@@ -10,7 +10,7 @@ import type { TurnStore } from "../store/turn-store.ts";
 import type { Claims } from "./claims.ts";
 import type { Holds } from "./holds.ts";
 import { AFTER_ASK_CARRY_ON, ASK_MESSAGE, idsOfNeed, OVERRIDE_AFTER_ASK_CARRY_ON } from "./need.ts";
-import { dueQuestionOf, gonePendingQuestion, goneQuestion, idsOfAsked, isCarryOnHeldBack, isQuestionOwed, isQuestionSatisfied, owedWaitOf } from "./question.ts";
+import { dueQuestionOf, gonePendingQuestion, goneQuestion, holdOf, idsOfAsked, isCarryOnHeldBack, isQuestionOwed, isQuestionSatisfied, type ActiveHold, type ThreadHold } from "./question.ts";
 import type { Blockers } from "./turns.ts";
 import type { Milliseconds, Model, RunRead, ThreadRead, ThreadSeen, Wait } from "./types.ts";
 import { CARRY_ON, OVERRIDE_CARRY_ON, RESUME } from "./words.ts";
@@ -131,25 +131,21 @@ export const isMoveMessageOf = (message: string, move: Pick<StoredMove, "kind" |
 
 /**
  * Whether a recorded move is due for a waiting thread, shared by `#next` and `#lookForMove` so their conditions cannot
- * part. When `found` is given, the fresh thread read must also agree: not archived/deleted, no run in progress, the
- * same latest executed run, and (when only the held queue waits) a held queue still present.
+ * part. Takes `holdOf`'s answer and no stored wait. When `found` is given, the fresh thread read must also agree: not
+ * archived/deleted, no run in progress, the same latest executed run, and (for `queue-only`) a held queue still present.
  */
 export function dueMoveOf(
-  after: Wait | null,
-  seen: ThreadSeen | undefined,
+  hold: ThreadHold,
   move: StoredMove | null,
   found?: ThreadRead | null,
 ): { readonly targetRun: string; readonly move: StoredMove } | null {
-  if (after === null || after.state === "sent" || seen === undefined || seen.isGone || seen.active !== null || seen.latest === null || !seen.latest.isOver) return null;
-  const isWaitingRun = (after.state === "waiting" || after.state === "left") && seen.latest.id === after.run;
-  const isPassedQueue = after.state === "passed" && seen.latest.id !== after.run && !seen.latest.isFailed && seen.isQueueWaiting;
-  if (!isWaitingRun && !isPassedQueue) return null;
-  const targetRun = seen.latest.id;
-  if (move === null || move.ranAt !== null || move.heldRun !== targetRun || move.number <= (after.endedMove ?? 0)) return null;
-  if (move.kind === "auto" && after.state !== "waiting") return null;
+  if (hold.kind !== "after-run" && hold.kind !== "queue-only") return null;
+  const targetRun = hold.run;
+  if (move === null || move.ranAt !== null || move.heldRun !== targetRun || move.number <= hold.endedMove) return null;
+  if (move.kind === "auto" && (hold.kind !== "after-run" || !hold.canAuto)) return null;
   if (found !== undefined) {
     if (found === null || found.isGone || found.present !== null || found.last?.id !== targetRun) return null;
-    if (isPassedQueue && !found.isQueueHeld) return null;
+    if (hold.kind === "queue-only" && !found.isQueueHeld) return null;
   }
   return { targetRun, move };
 }
@@ -193,7 +189,7 @@ export interface Parts {
   readonly server: (workspace: string) => Server | undefined;
   readonly shown: (workspace: string, thread: string) => ThreadSeen | undefined;
   /** Is told before Broam sends something to go on after a run: whatever comes after that on `agent` began while its conversation was off hold, which it is since then. */
-  readonly sends: (after: Wait, clearSince: Milliseconds, message: string, agent: CodingAgent | null) => void;
+  readonly sends: (after: Pick<Wait, "workspace" | "thread" | "run">, clearSince: Milliseconds, message: string, agent: CodingAgent | null) => void;
   readonly isCurrent: () => boolean;
   readonly blockers: () => Blockers;
   readonly room?: () => RoomCheck;
@@ -234,8 +230,8 @@ export class GoingOn {
   }
 
   /** Whether Broam goes on with a thread by itself once its budget is open, as far as the last look at it showed. */
-  goesOn({ workspace, run, state }: Pick<Wait, "workspace" | "run" | "state">): boolean {
-    return (state === "waiting" || state === "passed") && this.#parts.server(workspace)?.isConnected === true && (this.#stuck.get(`${workspace}\n${run}`) ?? 0) <= Date.now();
+  goesOn(workspace: string, hold: ActiveHold): boolean {
+    return (hold.kind === "queue-only" || !hold.isLeft) && this.#parts.server(workspace)?.isConnected === true && (this.#stuck.get(`${workspace}\n${hold.run}`) ?? 0) <= Date.now();
   }
 
   /** Goes on with what can, in every workspace at once, so that none waits for another. */
@@ -254,21 +250,22 @@ export class GoingOn {
     this.#atWork.add(workspace);
     try {
       for (let next = this.#next(workspace, tried); next !== undefined && !this.#parts.stop.aborted; next = this.#next(workspace, tried)) {
-        const { seen, after, workKey, action } = next;
+        const { seen, workKey } = next;
         // Whatever comes of it, it has another turn only in the next round.
         tried.add(workKey);
+        const stuckRun = next.action === "follow" ? next.after.run : next.hold.run;
         const isDone = await (
-          action === "follow"
-            ? this.#letFollow(after, seen.latest!.id)
-            : action === "move"
-              ? this.#dispatchMove(after, seen.latest!.id, next.move!)
-              : action === "need"
-                ? this.#dispatchNeed(after, seen.latest!.id, next.need!)
-                : action === "auto-plan"
-                  ? this.#autoPlan(after)
-                  : this.#goOn(after, seen.latest!.id)
+          next.action === "follow"
+            ? this.#letFollow(next.after, seen.latest!.id)
+            : next.action === "move"
+              ? this.#dispatchMove(workspace, seen.id, next.hold, next.move)
+              : next.action === "need"
+                ? this.#dispatchNeed(workspace, seen.id, next.hold, next.need)
+                : next.action === "auto-plan"
+                  ? this.#autoPlan(workspace, seen.id, next.hold)
+                  : this.#goOn(workspace, seen.id, next.hold)
         ).catch((error: unknown) => (this.#parts.wrong(`The thread ${seen.title} does not go on yet: ${(error as Error).message}`), false));
-        const key = `${workspace}\n${after.run}`;
+        const key = `${workspace}\n${stuckRun}`;
         if (isDone) this.#stuck.delete(key);
         else this.#stuck.set(key, Date.now() + STUCK_FOR);
       }
@@ -298,53 +295,64 @@ export class GoingOn {
     return available.length === 0 ? null : available;
   }
 
-  /** Stored waits in `workspace` plus synthetic waits for any `owed` question row with no stored wait, ordered by `since`. */
-  #waitingIn(workspace: string): Wait[] {
+  /** How `(workspace, thread)` is held right now, through the single `holdOf` function. */
+  #holdOf(workspace: string, thread: string): ThreadHold {
     const { store, shown } = this.#parts;
-    const waits = store.waits().filter((one) => one.workspace === workspace);
-    const have = new Set(waits.map(({ thread }) => thread));
-    for (const q of store.questions?.() ?? []) {
-      if (q.workspace !== workspace || !isQuestionOwed(q) || have.has(q.thread)) continue;
-      const seen = shown(workspace, q.thread);
-      const synthetic = seen === undefined || seen.isGone || seen.active !== null ? null : owedWaitOf(q, seen, undefined, this.#parts.now?.());
-      if (synthetic !== null) waits.push(synthetic);
+    return holdOf(store.wait(workspace, thread), store.question?.(workspace, thread) ?? null, shown(workspace, thread), this.#parts.now?.());
+  }
+
+  /** Candidate threads in `workspace` (stored waits and `owed` question rows), ordered by when waiting began. */
+  #candidatesIn(workspace: string): { readonly id: string; readonly seen: ThreadSeen; readonly wait: Wait | null; readonly question: ReturnType<NonNullable<Parts["store"]["question"]>>; readonly hold: ThreadHold; readonly since: Seconds }[] {
+    const { store, shown } = this.#parts;
+    const now = this.#parts.now?.() ?? 0;
+    const ids = new Set<string>();
+    for (const one of store.waits()) if (one.workspace === workspace) ids.add(one.thread);
+    for (const q of store.questions?.() ?? []) if (q.workspace === workspace && isQuestionOwed(q)) ids.add(q.thread);
+    const list: { readonly id: string; readonly seen: ThreadSeen; readonly wait: Wait | null; readonly question: ReturnType<NonNullable<Parts["store"]["question"]>>; readonly hold: ThreadHold; readonly since: Seconds }[] = [];
+    for (const id of ids) {
+      const seen = shown(workspace, id);
+      if (seen === undefined || seen.isGone || seen.latest === null) continue;
+      const wait = store.wait(workspace, id);
+      const question = store.question?.(workspace, id) ?? null;
+      const hold = holdOf(wait, question, seen, now);
+      const since = hold.kind === "after-run" || hold.kind === "queue-only" ? hold.since : (wait?.since ?? now);
+      list.push({ id, seen, wait, question, hold, since });
     }
-    return waits.toSorted((a, b) => a.since - b.since);
+    return list.toSorted((a, b) => a.since - b.since);
   }
 
-  /** Effective wait for `(workspace, thread)`: its stored wait, or a synthetic wait when it has an `owed` question row and no stored wait. */
-  #waitOf(workspace: string, thread: string): Wait | null {
-    const stored = this.#parts.store.wait(workspace, thread);
-    if (stored !== null) return stored;
-    const q = this.#parts.store.question?.(workspace, thread) ?? null;
-    const seen = this.#parts.shown(workspace, thread);
-    return q === null || seen === undefined ? null : owedWaitOf(q, seen, undefined, this.#parts.now?.());
-  }
-
-  #next(workspace: string, tried: ReadonlySet<string>): (Waiting & { readonly workKey: string; readonly action: "release" | "follow" | "move" | "need" | "auto-plan"; readonly move?: StoredMove; readonly need?: StoredNeed }) | undefined {
-    const { store, shown } = this.#parts;
+  #next(workspace: string, tried: ReadonlySet<string>):
+    | { readonly seen: ThreadSeen; readonly workKey: string; readonly action: "follow"; readonly after: Wait }
+    | { readonly seen: ThreadSeen; readonly workKey: string; readonly action: "move"; readonly hold: ActiveHold; readonly move: StoredMove }
+    | { readonly seen: ThreadSeen; readonly workKey: string; readonly action: "need"; readonly hold: ActiveHold; readonly need: StoredNeed }
+    | { readonly seen: ThreadSeen; readonly workKey: string; readonly action: "release" | "auto-plan"; readonly hold: Extract<ThreadHold, { readonly kind: "after-run" }> }
+    | undefined {
+    const { store } = this.#parts;
     const server = this.#parts.server(workspace);
     // A server that is gone costs its round nothing. Its threads have their turn once it is back.
     if (!server?.isConnected) return undefined;
     const known = this.#parts.blockers();
     const autoPick = this.#parts.autoTarget?.();
     const removals = this.#parts.known?.removals?.() ?? [];
-    for (const after of this.#waitingIn(workspace)) {
-      const seen = shown(workspace, after.thread);
-      if (seen === undefined || seen.isGone || seen.latest === null) continue;
-      const { id, latest, active, isQueueWaiting, model } = seen;
-      if (active !== null || !latest.isOver) continue;
+    for (const { id, seen, wait, question, hold } of this.#candidatesIn(workspace)) {
+      const { latest, active, isQueueWaiting, model } = seen;
+      if (hold.kind === "on-its-way") continue;
+      if (hold.kind === "none") {
+        // Recover a failed T3 Code auto-resume behind a passed wait (not a held state, purely queue/resume reconciliation).
+        if (active === null && latest!.isOver && wait !== null && wait.state === "passed" && latest!.id !== wait.run && latest!.isFailed) {
+          const workKey = `passed ${latest!.id}`;
+          if (!tried.has(workKey)) return { seen, workKey, action: "follow", after: wait };
+        }
+        continue;
+      }
 
-      const question = store.question?.(workspace, id) ?? null;
-      const isOwed = isQuestionOwed(question);
-
-      // 1. Whether a recorded move is due is decided by `dueMoveOf`, shared with `#lookForMove`.
-      const due = dueMoveOf(after, seen, this.#parts.known?.activeMove?.(workspace, id, latest.id) ?? null);
+      // 1. Whether a recorded move is due is decided by `dueMoveOf(hold, ...)`, shared with `#lookForMove`.
+      const due = dueMoveOf(hold, this.#parts.known?.activeMove?.(workspace, id, hold.run) ?? null);
       if (due !== null) {
         // Wait with nothing written while the server's provider catalog has not arrived since connecting.
         if (server.hasCatalog === false) continue;
         const workKey = `move ${due.move.number} ${due.targetRun}`;
-        if (!tried.has(workKey)) return { seen, after, workKey, action: "move", move: due.move };
+        if (!tried.has(workKey)) return { seen, workKey, action: "move", hold, move: due.move };
         continue;
       }
 
@@ -352,8 +360,8 @@ export class GoingOn {
       const decisionNow = (): Decision => known(workspace, id, currentAgent, model.model);
       const isOpen = (): boolean => decisionNow().reasons.length === 0;
 
-      // 2. Whether a pending need question is due is decided by `dueQuestionOf`, shared with `#lookForNeed`.
-      const dueNeed = dueQuestionOf(this.#parts.known?.latestNeed?.(workspace, id) ?? null, question, after, seen, removals);
+      // 2. Whether a pending need question is due is decided by `dueQuestionOf(..., hold, ...)`, shared with `#lookForNeed`.
+      const dueNeed = dueQuestionOf(this.#parts.known?.latestNeed?.(workspace, id) ?? null, question, hold, removals);
       if (dueNeed !== null) {
         if (server.hasCatalog === false) continue;
         const decision = decisionNow();
@@ -364,41 +372,38 @@ export class GoingOn {
           continue;
         } else {
           const workKey = `need ${dueNeed.press.number} ${dueNeed.targetRun}`;
-          if (!tried.has(workKey)) return { seen, after, workKey, action: "need", need: dueNeed.press };
+          if (!tried.has(workKey)) return { seen, workKey, action: "need", hold, need: dueNeed.press };
           continue;
         }
       }
 
-      // 3. Passed wait: post-ask message when a queued run ran ahead of the carry-on, or resume held queue / recover failed auto-resume.
-      if (after.state === "passed") {
-        if (isOwed && isOpen()) {
-          const workKey = `after-ask ${question.number} ${latest.id} ${isQueueWaiting ? "q" : ""}`;
-          if (!tried.has(workKey)) return { seen, after, workKey, action: "release" };
-        }
-        const workKey = `passed ${latest.id}`;
-        if (!tried.has(workKey) && latest.id !== after.run && (latest.isFailed || (isQueueWaiting && isOpen()))) {
-          return { seen, after, workKey, action: "follow" };
-        }
+      // 3. Only the queue waits: resume it once nothing blocks the thread.
+      if (hold.kind === "queue-only") {
+        const workKey = `passed ${hold.run}`;
+        if (!tried.has(workKey) && isOpen()) return { seen, workKey, action: "follow", after: hold.wait };
         continue;
       }
 
-      if (after.state !== "waiting" || latest.id !== after.run) continue;
-
-      // 4. Original provider is open: release normally without moving (for owed carry-on, include queue flag so cancellation retries at once).
+      // 4. Waiting after a run: release once open (unless left to a person), or let a held queue follow when an owed carry-on is held back.
+      if (hold.isLeft) continue;
       if (isOpen()) {
-        const workKey = isOwed ? `after-ask ${question.number} ${latest.id} ${isQueueWaiting ? "q" : ""}` : `waiting ${latest.id}`;
-        if (!tried.has(workKey)) return { seen, after, workKey, action: "release" };
+        const workKey = hold.owed ? `after-ask ${question!.number} ${hold.run} ${isQueueWaiting ? "q" : ""}` : `waiting ${hold.run}`;
+        if (!tried.has(workKey)) return { seen, workKey, action: "release", hold };
+        if (hold.owed && hold.wait !== null && hold.wait.state === "passed" && hold.wait.run !== hold.run && isQueueWaiting) {
+          const followKey = `passed ${hold.run}`;
+          if (!tried.has(followKey)) return { seen, workKey: followKey, action: "follow", after: hold.wait };
+        }
         continue;
       }
 
       // 5. Original provider is still blocked: check whether an automated start listed another open provider.
-      if (!after.isPersonRun && autoPick !== undefined) {
-        const workKey = `auto-plan ${after.run}`;
+      if (hold.canAuto && autoPick !== undefined) {
+        const workKey = `auto-plan ${hold.run}`;
         if (!tried.has(workKey)) {
           const candidates = this.#hasMultiProviderStart(workspace, id, server);
           const currentProvider = currentAgent === null ? null : providerOf(currentAgent);
           if (candidates !== null && autoPick(workspace, id, currentProvider, candidates) !== null) {
-            return { seen, after, workKey, action: "auto-plan" };
+            return { seen, workKey, action: "auto-plan", hold };
           }
         }
       }
@@ -412,7 +417,7 @@ export class GoingOn {
    * thread by now, or when Broam has fallen behind and cannot tell. With `isLast`, what the run needs of a loan is set
    * aside at once, before anything else is decided.
    */
-  async #look({ workspace, thread }: Wait, run: string, server: Server, isLast = false): Promise<{ readonly found: ThreadRead; readonly last: RunRead; readonly isBlocked: boolean; readonly decision: Decision } | null> {
+  async #look(workspace: string, thread: string, run: string, server: Server, isLast = false): Promise<{ readonly found: ThreadRead; readonly last: RunRead; readonly isBlocked: boolean; readonly decision: Decision } | null> {
     const { blockers, isCurrent, shown, claims } = this.#parts;
     for (let left = LOOKS; left > 0 && server.isConnected; left--) {
       const isYoung = this.#atOnce();
@@ -433,27 +438,26 @@ export class GoingOn {
     return null;
   }
 
-  /** Fresh look right before dispatching a move, re-checking the exact `dueMoveOf` condition and provider catalog. */
+  /** Fresh look right before dispatching a move, re-checking the exact `dueMoveOf(hold, ...)` condition and provider catalog. */
   async #lookForMove(
-    after: Wait,
+    workspace: string,
+    thread: string,
     targetRun: string,
     move: StoredMove,
     server: Server,
     target: Model,
     isLast = false,
   ): Promise<{ readonly found: ThreadRead; readonly last: RunRead; readonly targetAgent: CodingAgent | null; readonly room: ReturnType<RoomCheck>; readonly isDue: boolean } | null> {
-    const { store, known, isCurrent, shown, claims, room } = this.#parts;
-    const { workspace, thread } = after;
+    const { known, isCurrent, claims, room } = this.#parts;
     for (let left = LOOKS; left > 0 && server.isConnected; left--) {
       const isYoung = this.#atOnce();
       const found = await server.read(thread, isYoung).catch((error: unknown) => {
         if (!isYoung.aborted) throw error;
       });
       if (found === undefined) continue;
-      const currentWait = this.#waitOf(workspace, thread);
+      const currentHold = this.#holdOf(workspace, thread);
       const currentMove = known?.activeMove?.(workspace, thread, targetRun) ?? null;
-      const isSameWait = currentWait !== null && currentWait.run === after.run && currentWait.state === after.state;
-      const due = isSameWait && currentMove?.number === move.number ? dueMoveOf(currentWait, shown(workspace, thread), currentMove, found) : null;
+      const due = currentMove?.number === move.number ? dueMoveOf(currentHold, currentMove, found) : null;
       if (!server.isConnected || due === null || due.targetRun !== targetRun) {
         return { found: found!, last: found?.last!, targetAgent: null, room: null, isDue: false };
       }
@@ -489,13 +493,14 @@ export class GoingOn {
     return { number: row.number, ended: false };
   }
 
-  /** Goes on with a thread (for a waiting run or a passed wait with owed post-ask work), and says whether that worked or its budget is what stops it. */
-  async #goOn(after: Wait, targetRun = after.run): Promise<boolean> {
+  /** Goes on with a thread waiting after a run, and says whether that worked or its budget is what stops it. */
+  async #goOn(workspace: string, thread: string, hold: Extract<ThreadHold, { readonly kind: "after-run" }>): Promise<boolean> {
     const { store, holds, claims } = this.#parts;
-    const { workspace, thread } = after;
+    const targetRun = hold.run;
+    const ref = { workspace, thread, run: targetRun };
     const server = this.#parts.server(workspace);
     if (server === undefined) return false;
-    const first = await this.#look(after, targetRun, server);
+    const first = await this.#look(workspace, thread, targetRun, server);
     if (first === null || first.isBlocked) return first !== null;
     const { found, last } = first;
     const agent = server.agentOf(found.model.instance);
@@ -505,15 +510,14 @@ export class GoingOn {
     if (!isSame && agent !== null && !(await holds.endFor(workspace, thread, agent))) return false;
 
     const isAskedRun = store.question?.(workspace, thread)?.run === targetRun;
-    const isPassed = after.state === "passed";
-    const isOwedOnly = store.wait(workspace, thread) === null;
+    const isCarryOnOnly = hold.owed && !(hold.wait !== null && hold.wait.state === "waiting" && hold.wait.run === targetRun);
     const initialOwed = this.#owedIn(workspace, thread, found);
-    // On a `passed` wait or an `owed`-only thread (no stored wait), send nothing when the debt is over or held back by a queued newer person message.
+    // When here solely for an `owed` carry-on (no matching `waiting` wait for `targetRun`), send nothing if the debt is over or held back.
     // Write `gone` and drop a `passed` wait only when the debt is truly over, never while merely held back by a cancellable queued message.
-    if ((isPassed || isOwedOnly) && initialOwed.number === null) {
+    if (isCarryOnOnly && initialOwed.number === null) {
       if (initialOwed.ended) {
         this.#owedIn(workspace, thread, found, true);
-        if (isPassed && !found.isQueueHeld) store.moveWait(after, null);
+        if (hold.wait !== null && hold.wait.state === "passed" && !found.isQueueHeld) store.moveWait(hold.wait, null);
       }
       return true;
     }
@@ -522,28 +526,28 @@ export class GoingOn {
     const initialOverride = first.decision.overrides.length === 0 ? null : first.decision.overrides.reduce((best, one) => (one.number > best.number ? one : best));
     const initialPlan = planGoOn({
       targetRun,
-      canResume: !isAskedRun && !isPassed && !isOwedOnly && last.limit !== null && (last.canResume || !isSame),
+      canResume: !isAskedRun && !isCarryOnOnly && last.limit !== null && (last.canResume || !isSame),
       askedNumber: initialOwed.number,
       overridePressId: initialOverride?.changeId ?? null,
     });
     for (const step of initialPlan) {
       // T3 Code refuses a continuation when somebody has gone on with the thread, and a message comes after that run as well. So it looks again before each.
       const clearSince = Date.now();
-      const look = await this.#look(after, targetRun, server, true);
+      const look = await this.#look(workspace, thread, targetRun, server, true);
       if (look === null || look.isBlocked) return look !== null;
       const latest = look.decision.overrides.length === 0 ? null : look.decision.overrides.reduce((best, one) => (one.number > best.number ? one : best));
       const owed = this.#owedIn(workspace, thread, look.found);
-      if ((isPassed || isOwedOnly) && owed.number === null) {
-        claims.drop(after);
+      if (isCarryOnOnly && owed.number === null) {
+        claims.drop(ref);
         if (owed.ended) {
           this.#owedIn(workspace, thread, look.found, true);
-          if (isPassed && !look.found.isQueueHeld) store.moveWait(after, null);
+          if (hold.wait !== null && hold.wait.state === "passed" && !look.found.isQueueHeld) store.moveWait(hold.wait, null);
         }
         return true;
       }
       // An override or owed carry-on can have arrived between the first look and this one: switch to a message so its hook brings the amount.
       if (step.kind === "resume" && (latest !== null || owed.number !== null)) {
-        claims.drop(after);
+        claims.drop(ref);
         continue;
       }
       const chosen = planGoOn({
@@ -552,29 +556,29 @@ export class GoingOn {
         askedNumber: owed.number,
         overridePressId: latest?.changeId ?? null,
       })[0]!;
-      if (isSame || latest !== null || owed.number !== null || agent !== null) this.#parts.sends(after, clearSince, chosen.ids.message, agent);
+      if (isSame || latest !== null || owed.number !== null || agent !== null) this.#parts.sends(ref, clearSince, chosen.ids.message, agent);
       const { refused } = await server.goOn({ thread, ...chosen.ids, text: chosen.text, continues: chosen.continues }, this.#atOnce());
       if (refused === null) {
         if (owed.number === null && owed.ended) this.#owedIn(workspace, thread, look.found, true);
-        this.#markSent(after, after.run, look.last.began);
+        this.#markSent(workspace, thread, hold, look.last.began);
         return true;
       }
-      claims.drop(after);
+      claims.drop(ref);
       if (chosen.kind === "message") this.#parts.log.bad("Turns", `T3 Code does not go on with the thread ${thread}: ${refused}`);
     }
-    store.moveWait(after, { ...after, state: "left" });
+    if (hold.wait !== null && !hold.owed) store.moveWait(hold.wait, { ...hold.wait, state: "left" });
     return false;
   }
 
-  /** Fresh look right before dispatching a need question, re-checking the exact `dueQuestionOf` condition and provider catalog. */
+  /** Fresh look right before dispatching a need question, re-checking the exact `dueQuestionOf(..., hold, ...)` condition and provider catalog. */
   async #lookForNeed(
-    after: Wait,
+    workspace: string,
+    thread: string,
     targetRun: string,
     need: StoredNeed,
     server: Server,
   ): Promise<{ readonly found: ThreadRead; readonly last: RunRead; readonly agent: CodingAgent | null; readonly canAsk: boolean; readonly isDue: boolean } | null> {
-    const { store, known, isCurrent, shown, blockers } = this.#parts;
-    const { workspace, thread } = after;
+    const { store, known, isCurrent, blockers } = this.#parts;
     const removals = known?.removals?.() ?? [];
     for (let left = LOOKS; left > 0 && server.isConnected; left--) {
       const isYoung = this.#atOnce();
@@ -582,11 +586,10 @@ export class GoingOn {
         if (!isYoung.aborted) throw error;
       });
       if (found === undefined) continue;
-      const currentWait = store.wait(workspace, thread);
+      const currentHold = this.#holdOf(workspace, thread);
       const currentPress = known?.latestNeed?.(workspace, thread) ?? null;
       const currentQuestion = store.question?.(workspace, thread) ?? null;
-      const isSameWait = currentWait !== null && currentWait.run === after.run && currentWait.state === after.state;
-      const due = isSameWait && currentPress?.number === need.number ? dueQuestionOf(currentPress, currentQuestion, currentWait, shown(workspace, thread), removals, found) : null;
+      const due = currentPress?.number === need.number ? dueQuestionOf(currentPress, currentQuestion, currentHold, removals, found) : null;
       if (!server.isConnected || due === null || due.targetRun !== targetRun) {
         return { found: found!, last: found?.last!, agent: null, canAsk: false, isDue: false };
       }
@@ -602,12 +605,12 @@ export class GoingOn {
   }
 
   /** Dispatches one pending need question (`ASK_MESSAGE`) for a held thread. */
-  async #dispatchNeed(after: Wait, targetRun: string, need: StoredNeed): Promise<boolean> {
+  async #dispatchNeed(workspace: string, thread: string, hold: ActiveHold, need: StoredNeed): Promise<boolean> {
     const { store, holds } = this.#parts;
-    const { workspace, thread } = after;
+    const targetRun = hold.run;
     const server = this.#parts.server(workspace);
     if (server === undefined) return false;
-    const first = await this.#lookForNeed(after, targetRun, need, server);
+    const first = await this.#lookForNeed(workspace, thread, targetRun, need, server);
     if (first === null || !first.isDue) return false;
     if (!first.canAsk || first.agent === null) {
       store.saveQuestion?.(gonePendingQuestion(need));
@@ -619,17 +622,17 @@ export class GoingOn {
     if (!isSame && !(await holds.endFor(workspace, thread, agent))) return false;
 
     const clearSince = Date.now();
-    const look = await this.#lookForNeed(after, targetRun, need, server);
+    const look = await this.#lookForNeed(workspace, thread, targetRun, need, server);
     if (look === null || !look.isDue) return false;
     if (!look.canAsk || look.agent === null) {
       store.saveQuestion?.(gonePendingQuestion(need));
       return true;
     }
     const ids = idsOfNeed(need.changeId, targetRun);
-    this.#parts.sends(after, clearSince, ids.message, look.agent);
+    this.#parts.sends({ workspace, thread, run: targetRun }, clearSince, ids.message, look.agent);
     const { refused } = await server.goOn({ thread, ...ids, text: ASK_MESSAGE, continues: null }, this.#atOnce());
     if (refused === null) {
-      store.moveWait(after, { ...after, run: targetRun, began: look.last.began, state: "sent" });
+      this.#markSent(workspace, thread, hold, look.last.began);
       return true;
     }
     store.saveQuestion?.(gonePendingQuestion(need));
@@ -637,33 +640,51 @@ export class GoingOn {
     return false;
   }
 
-  /** Records that Broam dispatched a follow-up for `after`, updating the stored wait or saving a `sent` wait for an `owed`-only thread. */
-  #markSent(after: Wait, targetRun: string, began: Milliseconds): void {
+  /** Records that Broam dispatched a follow-up for `hold`, CAS-updating `hold.wait` or saving a `sent` wait only if no newer wait arrived. */
+  #markSent(workspace: string, thread: string, hold: ActiveHold, began: Milliseconds): void {
     const { store } = this.#parts;
-    if (store.wait(after.workspace, after.thread) !== null) store.moveWait(after, { ...after, run: targetRun, began, state: "sent" });
-    else store.keepWait?.({ ...after, run: targetRun, began, state: "sent" });
+    if (hold.wait !== null) {
+      store.moveWait(hold.wait, { ...hold.wait, run: hold.run, began, state: "sent" });
+      return;
+    }
+    if (store.wait(workspace, thread) !== null) return;
+    const seen = this.#parts.shown(workspace, thread);
+    const q = store.question?.(workspace, thread) ?? null;
+    store.keepWait?.({
+      workspace,
+      thread,
+      run: hold.run,
+      began,
+      since: hold.since,
+      pool: q?.agent == null ? "" : `${providerOf(q.agent)}/7d`,
+      reasons: [],
+      reopens: null,
+      model: seen?.model.model ?? q?.model ?? "",
+      state: "sent",
+    });
   }
 
   /** Marks a move ended synchronously on the thread's wait in TurnStore, then asks the worker to write `ended_at`. */
-  #endMove(after: Wait, number: number): void {
-    const current = this.#parts.store.wait(after.workspace, after.thread);
-    if (current !== null && current.run === after.run && (current.endedMove ?? 0) < number) {
+  #endMove(workspace: string, thread: string, number: number): void {
+    const current = this.#parts.store.wait(workspace, thread);
+    if (current !== null && (current.endedMove ?? 0) < number) {
       this.#parts.store.moveWait(current, { ...current, endedMove: number });
     }
     this.#parts.endMove?.(number, this.#parts.now?.() ?? Math.floor(Date.now() / 1000));
   }
 
-  /** Dispatches one recorded move (person or automatic) for `targetRun` through the single unified move path. */
-  async #dispatchMove(after: Wait, targetRun: string, move: StoredMove): Promise<boolean> {
+  /** Dispatches one recorded move (person or automatic) for `hold` through the single unified move path. */
+  async #dispatchMove(workspace: string, thread: string, hold: ActiveHold, move: StoredMove): Promise<boolean> {
     const { store, holds, claims } = this.#parts;
-    const { workspace, thread } = after;
+    const targetRun = hold.run;
+    const ref = { workspace, thread, run: targetRun };
     const server = this.#parts.server(workspace);
     if (server === undefined) return false;
     const target: Model = { instance: move.to.instance, model: move.to.model };
-    const first = await this.#lookForMove(after, targetRun, move, server, target);
+    const first = await this.#lookForMove(workspace, thread, targetRun, move, server, target);
     if (first === null || !first.isDue) return false;
     if (first.room === null || first.targetAgent === null) {
-      this.#endMove(after, move.number);
+      this.#endMove(workspace, thread, move.number);
       return true;
     }
     // End only any stale hold on the target coding agent; the old provider's conversation stays on hold.
@@ -672,22 +693,22 @@ export class GoingOn {
     const moveKind = move.kind === "person" ? ({ kind: "person", changeId: move.changeId! } as const) : ({ kind: "auto" } as const);
     const plan = planGoOn({
       targetRun,
-      canResume: !isAskedRun && after.state !== "passed" && first.last.limit !== null,
+      canResume: !isAskedRun && hold.kind === "after-run" && !hold.owed && first.last.limit !== null,
       askedNumber: this.#owedIn(workspace, thread, first.found).number,
       overridePressId: null,
       move: moveKind,
     });
     for (const step of plan) {
       const clearSince = Date.now();
-      const look = await this.#lookForMove(after, targetRun, move, server, target, true);
+      const look = await this.#lookForMove(workspace, thread, targetRun, move, server, target, true);
       if (look === null || !look.isDue) return false;
       if (look.room === null || look.targetAgent === null) {
-        this.#endMove(after, move.number);
+        this.#endMove(workspace, thread, move.number);
         return true;
       }
       const owed = this.#owedIn(workspace, thread, look.found);
       if (step.kind === "resume" && owed.number !== null) {
-        claims.drop(after);
+        claims.drop(ref);
         continue;
       }
       const chosen = planGoOn({
@@ -697,16 +718,16 @@ export class GoingOn {
         overridePressId: null,
         move: moveKind,
       })[0]!;
-      this.#parts.sends(after, clearSince, chosen.ids.message, look.targetAgent);
+      this.#parts.sends(ref, clearSince, chosen.ids.message, look.targetAgent);
       const { refused } = await server.goOn({ thread, ...chosen.ids, text: chosen.text, continues: chosen.continues, model: target }, this.#atOnce());
       if (refused === null) {
         if (owed.number === null && owed.ended) this.#owedIn(workspace, thread, look.found, true);
-        this.#markSent(after, targetRun, look.last.began);
+        this.#markSent(workspace, thread, hold, look.last.began);
         return true;
       }
-      claims.drop(after);
+      claims.drop(ref);
       if (chosen.kind === "message") {
-        this.#endMove(after, move.number);
+        this.#endMove(workspace, thread, move.number);
         this.#parts.log.bad("Turns", `T3 Code does not move the thread ${thread}: ${refused}`);
       }
     }
@@ -714,19 +735,19 @@ export class GoingOn {
   }
 
   /** Records an automatic move row before dispatching, then takes the same `#dispatchMove` path as a person's move. */
-  async #autoPlan(after: Wait): Promise<boolean> {
+  async #autoPlan(workspace: string, thread: string, hold: Extract<ThreadHold, { readonly kind: "after-run" }>): Promise<boolean> {
     const { store, autoTarget, blockers, recordAutoMove, now } = this.#parts;
-    const { workspace, thread, run } = after;
+    const run = hold.run;
     if (autoTarget === undefined || recordAutoMove === undefined) return true;
     const server = this.#parts.server(workspace);
     if (server === undefined) return false;
     const start = store.startOf(workspace, thread);
-    const check = await this.#look(after, run, server);
+    const check = await this.#look(workspace, thread, run, server);
     if (check === null) return false;
-    if (!check.isBlocked) return this.#goOn(after);
+    if (!check.isBlocked) return this.#goOn(workspace, thread, hold);
     if (start === null || !isAutomationRun(check.found.runs, run, start.messageIds)) {
       // Keep the negative check with the wait so it ends automatically when the wait ends.
-      store.moveWait(after, { ...after, isPersonRun: true });
+      if (hold.wait !== null) store.moveWait(hold.wait, { ...hold.wait, isPersonRun: true });
       return true;
     }
 
@@ -737,7 +758,7 @@ export class GoingOn {
     if (picked === null) return true;
 
     const fromDecision = blockers()(workspace, thread, currentAgent, check.found.model.model);
-    const reasons = fromDecision.reasons.length > 0 ? fromDecision.reasons : after.reasons;
+    const reasons = fromDecision.reasons.length > 0 ? fromDecision.reasons : (hold.wait?.reasons ?? []);
     const move = await recordAutoMove({
       workspace,
       thread,
@@ -749,10 +770,10 @@ export class GoingOn {
       reasons,
       budget: fromDecision.budget ?? picked.decision.budget,
       at: now?.() ?? Math.floor(Date.now() / 1000),
-      ...(after.endedMove === undefined ? {} : { endedMove: after.endedMove }),
+      ...(hold.endedMove > 0 ? { endedMove: hold.endedMove } : {}),
     });
     if (move === null) return true;
-    return this.#dispatchMove(after, run, move);
+    return this.#dispatchMove(workspace, thread, hold, move);
   }
 
   /** Looks at the run that followed a held one without Broam, and has the queue follow it. T3 Code holds one that waited while it started again, and lets it follow only what a person sends. */
@@ -760,7 +781,7 @@ export class GoingOn {
     const { workspace, thread, run } = after;
     const { store } = this.#parts;
     const server = this.#parts.server(workspace);
-    const look = server === undefined ? null : await this.#look(after, next, server);
+    const look = server === undefined ? null : await this.#look(workspace, thread, next, server);
     if (look === null) return false;
     const { found, last: passed, isBlocked } = look;
     // T3 Code tries to resume every coding agent. Where that needs a message it fails at once, and the thread waits as before.
