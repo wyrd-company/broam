@@ -878,6 +878,8 @@ async function playLive(random: Random, broam: Holding, desk: Desk): Promise<voi
     box.listTakes = () => 0;
   };
 
+  const forgottenRefused = new Map<string, string>();
+  let rejoinedOnce = false;
   const restoreWorkspace = async (): Promise<void> => {
     if (removedChangeId === null) return;
     const undone = await serving.asked("change.undo", { "change-id": randomUUID(), undo: removedChangeId });
@@ -885,9 +887,14 @@ async function playLive(random: Random, broam: Holding, desk: Desk): Promise<voi
       calm();
       await broam.rejoin();
       await serving.change("budget.edit", { budget: "storefront", name: "Storefront", covers: [{ kind: "workspace", workspace: box.id }] });
-      // Rejoin forgets prior starts of the workspace and resets held to true.
+      // Rejoin forgets prior starts and waits of the workspace and resets held to true.
       for (const s of starts.values()) s.withdrawn = true;
+      for (const id of openedThreads) {
+        const last = latestExecuted(desk.runs(id));
+        if (last?.failure !== undefined) forgottenRefused.set(id, last.id);
+      }
       isMeasuredOnly = false;
+      rejoinedOnce = true;
     }
     removedChangeId = null;
     await until(() => box.isFollowed);
@@ -1122,16 +1129,20 @@ async function playLive(random: Random, broam: Holding, desk: Desk): Promise<voi
     });
   }
 
-  // Every thread (person + orchestrator + started + delegated) must finish idle with no lingering usage_limit failure or held state!
+  // Every thread (person + orchestrator + started + delegated) must finish idle with no lingering post-rejoin usage_limit failure or held state!
   await until(async () => {
     const allIds = [...openedThreads];
     const idle = allIds.every((id) => desk.runs(id).every(({ status }) => status !== "running" && status !== "queued"));
-    const clear = allIds.every((id) => latestExecuted(desk.runs(id))?.failure === undefined);
+    const clear = allIds.every((id) => {
+      const last = latestExecuted(desk.runs(id));
+      return last?.failure === undefined || forgottenRefused.get(id) === last.id;
+    });
     const held = (await broam.heldNames()).length === 0;
     return idle && clear && held && holds.held.length === 0;
-  }, 20_000).catch((err: unknown) => {
+  }, 20_000).catch(async (err: unknown) => {
     const summary = [...openedThreads].map((id) => `${id}: ${desk.story(id).join(",")} (${desk.model(id).instance})`).join("\n");
-    assert.fail(`Did not settle: ${(err as Error).message}\n${summary}\nStory:\n${story.join("\n")}`);
+    const heldNow = await broam.heldNames().catch(() => []);
+    assert.fail(`Did not settle: ${(err as Error).message}\nrejoinedOnce=${rejoinedOnce} held=${JSON.stringify(heldNow)} xolotlHolds=${holds.held.length}\n${summary}\nStory:\n${story.join("\n")}`);
   });
   await desk.settle();
   // Round-trip over the followed WebSocket so Broam has processed every final thread.updated frame before halting.
@@ -1340,6 +1351,7 @@ async function playCombined(
     for (const g of acceptedGrants) g.invalidated = true;
   };
 
+  const forgottenRefused = new Map<string, string>();
   const restoreWorkspace = async (): Promise<void> => {
     if (removedChangeId === null) return;
     const undone = await serving.asked("change.undo", { "change-id": randomUUID(), undo: removedChangeId });
@@ -1348,6 +1360,10 @@ async function playCombined(
       await broam.rejoin();
       await serving.change("budget.edit", { budget: "storefront", name: "Storefront", covers: [{ kind: "workspace", workspace: box.id }] });
       for (const s of starts.values()) s.withdrawn = true;
+      for (const id of openedThreads) {
+        const last = latestExecuted(desk.runs(id));
+        if (last?.failure !== undefined) forgottenRefused.set(id, last.id);
+      }
       isMeasuredOnly = false;
       rejoinedOnce = true;
     }
@@ -1374,9 +1390,10 @@ async function playCombined(
     return origOnRead(tid);
   };
   const lookOrderByRun = new Map<string, "before" | "after">();
+  const lookRandom = randomOf(seed * 257 + 31);
   desk.onBeforeHook = async (moment, threadId, runId) => {
     if (moment !== "begin" || !parkedLookThreads.has(threadId)) return;
-    const lookFirst = random() < 0.5;
+    const lookFirst = lookRandom() < 0.5;
     lookOrderByRun.set(runId, lookFirst ? "before" : "after");
     if (lookFirst) {
       // Wait for Starts.#inspectThread's read (triggered by Desk.#start's thread.updated) to complete and commit before the hook asks.
@@ -1895,16 +1912,20 @@ async function playCombined(
     });
   }
 
-  // 2. Every thread (person, orchestrator, started, delegated) must settle idle with zero held threads and zero Xolotl holds.
+  // 2. Every thread (person, orchestrator, started, delegated) must settle idle with zero held threads, zero Xolotl holds, and no lingering post-rejoin refusal.
   await until(async () => {
     const allIds = [...openedThreads];
     const idle = allIds.every((id) => desk.runs(id).every(({ status }) => status !== "running" && status !== "queued"));
-    const clear = allIds.every((id) => latestExecuted(desk.runs(id))?.failure === undefined);
+    const clear = allIds.every((id) => {
+      const last = latestExecuted(desk.runs(id));
+      return last?.failure === undefined || forgottenRefused.get(id) === last.id;
+    });
     const held = (await broam.heldNames()).length === 0;
     return idle && clear && held && holds.held.length === 0;
-  }, 20_000).catch((err: unknown) => {
+  }, 20_000).catch(async (err: unknown) => {
     const summary = [...openedThreads].map((id) => `${id}: ${desk.story(id).join(",")} (${desk.model(id).instance})`).join("\n");
-    assert.fail(`Combined play did not settle: ${(err as Error).message}\n${summary}\nStory:\n${story.join("\n")}`);
+    const heldNow = await broam.heldNames().catch(() => []);
+    assert.fail(`Combined play did not settle: ${(err as Error).message}\nrejoinedOnce=${rejoinedOnce} held=${JSON.stringify(heldNow)} xolotlHolds=${holds.held.length}\n${summary}\nStory:\n${story.join("\n")}`);
   });
   await desk.settle();
   await serving.broam.look();

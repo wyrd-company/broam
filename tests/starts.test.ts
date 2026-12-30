@@ -2905,4 +2905,48 @@ suite("automated work asks before it starts (/v1/starts)", () => {
       await srv.stop();
     }
   });
+
+  test("a start label on a removed workspace does not block change.undo and is applied after undo", async () => {
+    const srv = await Serving.start(false, (one) => setupManualPools(one, { at: MONDAY + 2 * DAY }));
+    try {
+      await srv.broam.look();
+      await srv.change("budget.add", { budget: { name: "Alpha", product: null, share: 15, covers: [{ kind: "workspace", workspace: srv.box.id }] } });
+      await srv.change("budget.add", { budget: { name: "Beta", product: null, share: 15, covers: [] } });
+      const adm = (await askStart(srv, {
+        "request-id": "req-label-remove-undo",
+        owner: "beta",
+        "work-type": "review",
+        models: [CLAUDE_MODEL],
+      })) as AdmittedStart;
+      assert.equal(adm.status, "admitted");
+      const tid = adm["thread-id"];
+      const conv = "conv-label-remove-undo";
+      const nowMs = srv.clock.now * 1000;
+      srv.box.setThread({
+        id: tid,
+        project: "shop",
+        model: { instance: "claudeAgent", model: "claude-opus-5-6" },
+        runs: [{ id: "run-lru-1", status: "running", askedAt: nowMs, startedAt: nowMs, endedAt: null, model: { instance: "claudeAgent", model: "claude-opus-5-6" }, conversation: conv, message: adm["message-id"] }],
+        conversations: [{ driver: "claudeAgent", id: conv }],
+      });
+
+      // Remove workspace right as the start begins, then undo the removal: undo must succeed cleanly.
+      const remId = randomUUID();
+      await srv.change("workspace.remove", { workspace: srv.box.id }, remId);
+      await srv.broam.look();
+
+      const undone = await srv.asked("change.undo", { "change-id": randomUUID(), undo: remId });
+      assert.notEqual(undone.result, undefined, "undoing workspace.remove succeeds without being poisoned by a start label");
+
+      // After undo, syncPending/hook labels the start's thread cleanly to Beta / review.
+      await until(() => srv.box.isFollowed);
+      await srv.automation("POST", "/v1/turns", { "coding-agent": "claude-code", conversation: conv, thread: tid, model: "claude-opus-5-6", "waits-for": 2000 });
+      await until(async () => {
+        const view = await srv.asked("thread", { thread: { workspace: srv.box.id, thread: tid } });
+        return view.result?.label.owner.value === "beta" && view.result?.label["work-type"].value === "review";
+      });
+    } finally {
+      await srv.stop();
+    }
+  });
 });

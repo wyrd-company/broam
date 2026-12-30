@@ -988,4 +988,59 @@ suite("starts pure helpers and store rules", () => {
       tStore.close();
     }
   });
+
+  test("an in-flight start label finishing after workspace removal does not mark labelledAt, and syncPending labels it once rejoined", async () => {
+    const store = new Store(null);
+    const turnStore = new TurnStore(null);
+    try {
+      let joined = true;
+      const gate = Promise.withResolvers<void>();
+      let labelCalls = 0;
+      const s = makeStart({ id: "start-rem-label", requestId: "req-rem-label", status: "admitted", owner: "storefront", workType: "review", threadId: "t-rem", messageId: "msg-rem", admittedAt: MONDAY, runId: null });
+      turnStore.putStart(s);
+      const starts = new Starts({
+        store: turnStore,
+        known: {
+          ...store,
+          workspaces: () => (joined ? [{ id: "ws-1", name: "ws-1", address: "http://ws-1", clients: ["c1"], held: true, session: "{}", joinedAt: MONDAY }] : []),
+          latestSaidAt: () => null,
+          saidOf: () => undefined,
+          workflows: () => [],
+          needsOf: () => [],
+        },
+        server: () => ({ isConnected: true, hasCatalog: true, enabledInstances: ["claudeAgent"], drivers: { claudeAgent: "claude" }, agentOf: () => "claude-code", read: async () => null }),
+        standing: () => ({ through: MONDAY, isLimited: true, division: { budgets: [], revision: 0 }, pools: new Map(), budgets: new Map(), covers: [], accounts: [], claims: [], borrowers: new Map(), workTypes: [] } as unknown as ReturnType<ConstructorParameters<typeof Starts>[0]["standing"]>),
+        through: () => MONDAY,
+        corrections: [],
+        place: () => undefined,
+        isHeld: () => true,
+        isRunning: () => false,
+        labelThread: async () => {
+          labelCalls++;
+          if (labelCalls === 1) await gate.promise;
+        },
+        recordWorkflow: async () => undefined,
+        log: { good: () => undefined, plain: () => undefined, bad: () => undefined },
+        now: () => MONDAY + 10,
+      });
+      starts.matchRun("ws-1", { id: "t-rem", parent: null }, { id: "run-rem-1", message: "msg-rem" });
+      assert.equal(labelCalls, 1);
+      // Workspace is removed while labelThread is in flight: resolving labelThread must NOT mark labelledAt!
+      joined = false;
+      gate.resolve();
+      await new Promise((r) => setImmediate(r));
+      assert.equal(turnStore.start("start-rem-label")?.labelledAt, null, "in-flight label finishing for a removed workspace leaves labelledAt unset");
+
+      // Once workspace is back (e.g. after undo), syncPending retries labeling and marks labelledAt!
+      joined = true;
+      starts.syncPending();
+      await new Promise((r) => setImmediate(r));
+      assert.equal(labelCalls, 2);
+      assert.equal(turnStore.start("start-rem-label")?.labelledAt, MONDAY + 10);
+      await starts.stop();
+    } finally {
+      turnStore.close();
+      store.close();
+    }
+  });
 });

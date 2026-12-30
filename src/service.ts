@@ -356,6 +356,7 @@ export class Service {
       this.#turns.remove(id);
     }
     for (const { id, held } of this.#store.workspaces()) if (!held) this.#turns.unhold(id);
+    this.#starts.syncPending();
     await this.#background.ask("refresh", this.#front());
   }
 

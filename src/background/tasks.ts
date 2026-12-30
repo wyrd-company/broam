@@ -186,10 +186,12 @@ export class Tasks {
 
   // What agents and people ask.
 
-  /** Changes what a thread of a workspace says it is for, and gives what it is for then. */
+  /** Changes what a thread of a joined workspace says it is for, and gives what it is for then. */
   label(workspace: string, thread: string, parts: LabelRequest): Label {
-    this.#labels.say(workspace, thread, parts, { workspace });
-    this.#standings.refresh();
+    if (this.#store.isJoined(workspace)) {
+      this.#labels.say(workspace, thread, parts, { workspace });
+      this.#standings.refresh();
+    }
     return this.#labels.labelOf(workspace, thread);
   }
 

@@ -871,7 +871,11 @@ export class Starts {
     this.#track(
       this.#parts
         .labelThread(start.workspace, threadId, { owner: start.owner, "work-type": start.workType })
-        .then(() => this.#parts.store.markStartLabelled(start.id, this.#parts.now()))
+        .then(() => {
+          if (this.#parts.known.workspaces().some(({ id }) => id === start.workspace)) {
+            this.#parts.store.markStartLabelled(start.id, this.#parts.now());
+          }
+        })
         .finally(() => this.#labelling.delete(start.id)),
       `A start's thread ${threadId} is not labelled`,
     );
