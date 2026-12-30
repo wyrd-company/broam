@@ -14,6 +14,7 @@ import type { T3Code } from "../sources/t3code.ts";
 import type { HoldStatus, Xolotl } from "../sources/xolotl.ts";
 import type { KnownThread, Store, StoredMove, StoredNeed, Thread } from "../store/store.ts";
 import { readObserved, recordRunsFromRead, type ObservedRead, type TurnStore } from "../store/turn-store.ts";
+import type { WorkspacePicture } from "../workspaces/workspaces.ts";
 import { Asking, type InstanceSeen } from "./asking.ts";
 import { Claims } from "./claims.ts";
 import { GoingOn, autoMoveHeldRunOf, continuationOf, idsAfter, idsOfOverride, isMoveMessageOf, type AutoMovePlan, type AutoTargetPick, type QuestionHeldRunOf, type RoomCheck, type Waiting } from "./going-on.ts";
@@ -127,10 +128,10 @@ export interface Parts {
   readonly drawnPools?: (provider: KnownProvider, model: string | null) => readonly PoolId[];
   /** Present budget covering `(workspace, thread)` against the current division (for narrowed-gate holder derivation). */
   readonly budgetOf?: (workspace: string, thread: string) => BudgetId;
-  /** Currently narrowed `(budget, pool)` pairs (used to hold narrowed gates until reconnecting workspaces deliver their initial snapshot). */
+  /** Currently narrowed `(budget, pool)` pairs (used to hold narrowed gates while a joined, held workspace is catching up). */
   readonly narrowedGates?: () => readonly { readonly budget: BudgetId; readonly pool: PoolId }[];
-  /** Whether a workspace's T3 Code stream has failed its connect attempt (so narrowed gates do not wait indefinitely on an offline server). */
-  readonly hasConnectFailed?: (workspace: string) => boolean;
+  /** Whether a workspace's shell picture is `current`, `catching-up`, or `out-of-reach`. */
+  readonly workspacePicture?: (workspace: string) => WorkspacePicture;
   /** Notifies `Starts` whenever a run ends or a narrowed place frees so waiting starts can be admitted at once. */
   readonly onRunEnded?: () => void;
   /** Notifies gate events whenever live loan claims change. */
@@ -1410,9 +1411,9 @@ export class Turns {
     this.#parts.startsHeard?.(workspace, seen, isWhole, gone);
     if (changed.length > 0) this.#take(changed, isWhole);
     this.#findAsking(changed, isWhole);
-    if (freedPlace || (isWhole && wasUnlisted)) this.#parts.onRunEnded?.();
+    if (freedPlace || (isWhole && wasUnlisted && this.#parts.workspacePicture === undefined)) this.#parts.onRunEnded?.();
     if (claimsChanged) this.#parts.onClaimsChanged?.();
-    if (freedPlace || isWhole || gone.length > 0 || changed.some(({ isGone }) => isGone)) this.review(freedPlace || (isWhole && wasUnlisted));
+    if (freedPlace || isWhole || gone.length > 0 || changed.some(({ isGone }) => isGone)) this.review(freedPlace || (isWhole && wasUnlisted && this.#parts.workspacePicture === undefined));
   }
 
   #inspectThread(workspace: string, id: string): void {
@@ -1732,20 +1733,20 @@ export class Turns {
     const staleToInspect = new Set<string>();
     for (const span of this.#parts.store.unendedRunSpans()) {
       if (span.origin !== "automation") continue;
-      if (!this.#listed.has(span.workspace) || this.#parts.server(span.workspace)?.isConnected !== true) continue;
+      if (this.#workspacePicture(span.workspace) !== "current" || this.#parts.server(span.workspace)?.isConnected !== true) continue;
       const seen = this.#seen.get(keyOf(span.workspace, span.thread));
       if (seen === undefined || seen.isGone || seen.active !== span.run) staleToInspect.add(keyOf(span.workspace, span.thread));
     }
     for (const pending of this.#parts.store.pendingSends()) {
       if (pending.at <= cutoff) continue;
-      if (!this.#listed.has(pending.workspace) || this.#parts.server(pending.workspace)?.isConnected !== true) continue;
+      if (this.#workspacePicture(pending.workspace) !== "current" || this.#parts.server(pending.workspace)?.isConnected !== true) continue;
       const seen = this.#seen.get(keyOf(pending.workspace, pending.thread));
       if (seen === undefined || seen.isGone) staleToInspect.add(keyOf(pending.workspace, pending.thread));
     }
     const activeStartRuns = this.#activeStartRuns(cutoff);
     for (const seen of this.#seen.values()) {
       if (seen.isGone || seen.active === null) continue;
-      if (!this.#listed.has(seen.workspace) || this.#parts.server(seen.workspace)?.isConnected !== true) continue;
+      if (this.#workspacePicture(seen.workspace) !== "current" || this.#parts.server(seen.workspace)?.isConnected !== true) continue;
       const decided = this.#parts.store.decided(seen.workspace, seen.active);
       if (decided?.decision === "refused" || decided?.decision === "paused") continue;
       const rKey = runKeyOf(seen.workspace, seen.id, seen.active);
@@ -1783,10 +1784,16 @@ export class Turns {
     return this.#claims.live().map((claim) => ({ ...claim, isRunning: claim.run !== null && this.#parts.server(claim.workspace)?.isConnected === true && this.#seen.get(keyOf(claim.workspace, claim.thread))?.active === claim.run }));
   }
 
+  #workspacePicture(workspace: string): WorkspacePicture {
+    return this.#parts.workspacePicture?.(workspace) ?? (this.#listed.has(workspace) ? "current" : "catching-up");
+  }
+
   /**
    * Automated runs and pending Broam sends currently holding a narrowed budget's one place on joined, held workspaces.
    * Derived directly from T3 Code's active runs (unknown origin counts as taken until read), persisted unended
    * automated `run_span`s (surviving restarts and archiving), and unexpired `pending_send`s (keyed by message ID).
+   * In-progress runs of an `out-of-reach` workspace do not count until that workspace becomes `current` again; while
+   * any joined, held workspace is `catching-up`, narrowed gates count as taken.
    */
   narrowedHolders(): NarrowedHolder[] {
     const { store } = this.#parts;
@@ -1797,6 +1804,7 @@ export class Turns {
     const emittedRuns = new Set<string>();
     const addRun = (workspace: string, thread: string, run: string, provider: KnownProvider | null, model: string | null, at: Seconds): void => {
       if (!joined.has(workspace) || !this.#parts.isLimited(workspace) || provider === null) return;
+      if (this.#workspacePicture(workspace) === "out-of-reach") return;
       const rKey = runKeyOf(workspace, thread, run);
       if (activeStartRuns.has(rKey) || emittedRuns.has(rKey)) return;
       const decided = store.decided(workspace, run);
@@ -1842,13 +1850,12 @@ export class Turns {
       });
     }
 
-    // While any joined, held workspace is still awaiting its initial reconnect snapshot from T3 Code (and has not
-    // failed to connect), narrowed gates count as taken until that snapshot arrives and active runs are inspected.
+    // While any joined, held workspace is catching up on its current connection's shell state, narrowed gates count as taken.
     if (this.#parts.narrowedGates !== undefined) {
-      const awaiting = [...joined].find((id) => this.#parts.isLimited(id) && !this.#listed.has(id) && this.#parts.hasConnectFailed?.(id) !== true);
-      if (awaiting !== undefined) {
+      const catchingUp = [...joined].find((id) => this.#parts.isLimited(id) && this.#workspacePicture(id) === "catching-up");
+      if (catchingUp !== undefined) {
         for (const { budget, pool } of this.#parts.narrowedGates()) {
-          holders.push({ startId: null, workspace: awaiting, thread: "", run: null, messageId: null, at: now, budget, pools: [pool] });
+          holders.push({ startId: null, workspace: catchingUp, thread: "", run: null, messageId: null, at: now, budget, pools: [pool] });
         }
       }
     }

@@ -63,6 +63,8 @@ export interface Options {
   readonly events?: EventSink;
   /** Retry interval in milliseconds when NATS is unreachable. */
   readonly eventRetryMs?: number;
+  /** Override of the 60-second monotonic catch-up window before a workspace becomes out of reach (for tests). */
+  readonly catchUpMs?: number;
 }
 
 const clock = (): Seconds => Math.floor(Date.now() / 1000);
@@ -90,7 +92,7 @@ export class Service {
   #refreshAgain = false;
   #resetWake: (() => void) | null = null;
 
-  private constructor({ value: configuration, originOf }: Loaded<Configuration>, turnStore: TurnStore, background: Background, actions: readonly string[], { log = consoleLog, now = clock, runs = true, askHoldAfter, launch, events, eventRetryMs }: Options) {
+  private constructor({ value: configuration, originOf }: Loaded<Configuration>, turnStore: TurnStore, background: Background, actions: readonly string[], { log = consoleLog, now = clock, runs = true, askHoldAfter, launch, events, eventRetryMs, catchUpMs }: Options) {
     this.#configuration = configuration;
     this.#log = log;
     this.#runs = runs;
@@ -214,7 +216,7 @@ export class Service {
         }
         return out;
       },
-      hasConnectFailed: (workspace) => this.#workspaces.hasConnectFailed(workspace),
+      workspacePicture: (workspace) => this.#workspaces.picture(workspace),
       onRunEnded: () => this.#starts.review(),
       onClaimsChanged: () => this.#events?.sync(),
       log,
@@ -230,6 +232,7 @@ export class Service {
       place: (workspace, id) => this.#turns.thread(workspace, id),
       isHeld: (workspace) => heldToBudgets().has(workspace),
       isRunning: (workspace, thread, run) => this.#turns.isRunActive(workspace, thread, run),
+      workspacePicture: (workspace) => this.#workspaces.picture(workspace),
       ...(launch === undefined ? {} : { launch }),
       labelThread: (workspace, thread, parts) => background.ask("label", workspace, thread, parts),
       recordWorkflow: (workspace, workflow, owner, at) => background.ask("recordWorkflow", workspace, workflow, owner, at),
@@ -278,11 +281,16 @@ export class Service {
         this.#starts.providersChanged(id);
         this.#turns.review();
       },
-      connectFailed: () => {
-        this.#starts.review();
-        this.#turns.review(true);
+      pictureChanged: (_id, state) => {
+        if (state === "current" || state === "out-of-reach") {
+          this.#starts.review();
+          this.#turns.review(true);
+        }
       },
-    }, log, now);
+    }, log, now, undefined, {
+      nowMonotonic: () => this.#xolotl.nowMonotonic(),
+      ...(catchUpMs === undefined ? {} : { catchUpMs }),
+    });
     const app = api({
       workspaces: this.#workspaces,
       kiroshi: this.#kiroshi,

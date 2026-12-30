@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
-import { generateDpopKey, memoryCredentialStore, T3AuthError, T3Client, T3DecodeError, T3HttpError, T3NotFoundError, T3RpcError, type CredentialStore, type StoredCredentials } from "@wyrd-company/t3code-lib";
+import { generateDpopKey, memoryCredentialStore, T3AuthError, T3Client, T3ConnectionError, T3DecodeError, T3HttpError, T3InterruptedError, T3NotFoundError, T3RpcError, type CredentialStore, type StoredCredentials } from "@wyrd-company/t3code-lib";
 
 import type { CodingAgent, KnownProvider } from "../interface/http-api.generated.ts";
 import type { Seconds } from "../pools/types.ts";
@@ -230,6 +230,8 @@ export interface Followed {
   readonly antigravity?: AccountsThere;
   /** Whether the server's list of provider instances arrived or changed. */
   readonly providers?: boolean;
+  /** Whether this connection's shell state has been taken in completely (`true` on an authoritative snapshot or `synchronized` replay marker, `false` when the connection drops). */
+  readonly synced?: boolean;
 }
 
 /** One T3 Code server that Broam follows. */
@@ -276,13 +278,63 @@ export class T3Code {
     // The stream leaves out what was archived before it began, and that can have been used this week.
     const archived = await this.#client.shell.archivedSnapshot(stop);
     report({ projects: archived.projects.map(project), ...both(archived.threads) });
-    for await (const item of this.#client.shell.watch({ signal: stop })) {
-      // A snapshot of project identities alone holds no threads that are new.
-      if (item.kind === "snapshot" && item.resolvedRepositoryIdentityRoots === undefined) {
-        report({ projects: item.snapshot.projects.map(project), ...both(item.snapshot.threads), isWhole: true });
-      } else if (item.kind === "thread.updated") report(both([item.thread]));
-      else if (item.kind === "thread.removed") report({ gone: [item.threadId] });
-      else if (item.kind === "project.updated") report({ projects: [project(item.project)] });
+
+    let afterSequence: number | undefined;
+    let eventLogId: string | undefined;
+    for (;;) {
+      if (stop.aborted) return;
+      let received = false;
+      try {
+        const payload = {
+          requestCompletionMarker: true,
+          ...(afterSequence === undefined ? {} : { afterSequence, ...(eventLogId === undefined ? {} : { eventLogId }) }),
+        };
+        const stream = this.#client.rpc.stream("orchestration.subscribeShell", payload, { signal: stop });
+        let needFresh = false;
+        for await (const item of stream) {
+          received = true;
+          if (item.kind === "decode-error") continue;
+          const value = item.value;
+          if (!("kind" in value)) continue;
+          if (value.kind === "snapshot") {
+            // A snapshot of project identities alone holds no threads that are new.
+            if (value.resolvedRepositoryIdentityRoots === undefined) {
+              afterSequence = value.snapshot.snapshotSequence;
+              eventLogId = value.snapshot.eventLogId;
+              report({ projects: value.snapshot.projects.map(project), ...both(value.snapshot.threads), isWhole: true, synced: true });
+            }
+          } else if (value.kind === "synchronized") {
+            eventLogId = value.eventLogId ?? eventLogId;
+            if (value.throughSequence !== undefined) afterSequence = Math.max(afterSequence ?? 0, value.throughSequence);
+            report({ synced: true });
+          } else if (value.kind === "snapshot-required") {
+            afterSequence = undefined;
+            eventLogId = undefined;
+            needFresh = true;
+            report({ synced: false });
+            break;
+          } else if (value.kind === "thread.updated" || value.kind === "thread.removed" || value.kind === "project.updated" || value.kind === "project.removed" || value.kind === "cursor" || value.kind === "thread.patched") {
+            if (afterSequence !== undefined && value.sequence <= afterSequence) continue;
+            afterSequence = value.sequence;
+            if (value.kind === "thread.updated") report(both([value.thread]));
+            else if (value.kind === "thread.removed") report({ gone: [value.threadId] });
+            else if (value.kind === "project.updated") report({ projects: [project(value.project)] });
+          }
+        }
+        if (stop.aborted) return;
+        if (needFresh) continue;
+        report({ synced: false });
+        return;
+      } catch (error) {
+        if (stop.aborted || error instanceof T3InterruptedError) return;
+        report({ synced: false });
+        const canResubscribe =
+          error instanceof T3ConnectionError &&
+          this.#client.rpc.connection.state === "connecting" &&
+          (received || error.reason !== "message_too_large");
+        if (canResubscribe) continue;
+        throw error;
+      }
     }
   }
 

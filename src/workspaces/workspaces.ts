@@ -8,12 +8,132 @@ import { describe, pair, T3Code, type Followed } from "../sources/t3code.ts";
 import type { Xolotl } from "../sources/xolotl.ts";
 import type { Store, Workspace } from "../store/store.ts";
 import type { Turns } from "../turns/turns.ts";
+import type { Milliseconds } from "../turns/types.ts";
 import { VERSION } from "../version.ts";
 
 /** How far back a thread can have run whose conversations are still of use. */
 const LOOK_BACK = 5 * WEEK;
 /** How many threads of one server are read at once. */
 const READERS = 3;
+/** How long a workspace may stay catching up on the monotonic clock before it is out of reach. */
+export const CATCH_UP_MS = 60_000;
+
+/**
+ * Whether Broam's picture of a workspace's shell state is current on its live connection, catching up (for at most
+ * 60 seconds on the monotonic clock after start, join, or disconnect), or out of reach (60 seconds elapsed without
+ * becoming current).
+ */
+export type WorkspacePicture = "current" | "catching-up" | "out-of-reach";
+
+type PictureEntry =
+  | { readonly state: "current" }
+  | { readonly state: "catching-up"; readonly since: Milliseconds }
+  | { readonly state: "out-of-reach" };
+
+/** Tracks each joined workspace's shell synchronization picture on Broam's monotonic clock with one shared timer. */
+export class WorkspacePictures {
+  readonly #nowMono: () => Milliseconds;
+  readonly #catchUpMs: Milliseconds;
+  readonly #onChange: ((workspace: string, state: WorkspacePicture) => void) | undefined;
+  readonly #entries = new Map<string, PictureEntry>();
+  #timer: ReturnType<typeof setTimeout> | null = null;
+  #timerAt: Milliseconds = Infinity;
+  #stopped = false;
+
+  constructor(options: {
+    readonly nowMonotonic?: () => Milliseconds;
+    readonly catchUpMs?: Milliseconds;
+    readonly onChange?: (workspace: string, state: WorkspacePicture) => void;
+  } = {}) {
+    this.#nowMono = options.nowMonotonic ?? (() => performance.now());
+    this.#catchUpMs = options.catchUpMs ?? CATCH_UP_MS;
+    this.#onChange = options.onChange;
+  }
+
+  /** Present state of a tracked workspace, or `undefined` when not tracked. Pure read; never resets timers. */
+  stateOf(workspace: string): WorkspacePicture | undefined {
+    const entry = this.#entries.get(workspace);
+    if (entry === undefined) return undefined;
+    if (entry.state === "catching-up" && this.#nowMono() >= entry.since + this.#catchUpMs) return "out-of-reach";
+    return entry.state;
+  }
+
+  /**
+   * Starts catching up from start, join, or a lost connection. Repeated calls while already catching up or out of
+   * reach never start the 60-second monotonic clock anew.
+   */
+  beginCatchUp(workspace: string): void {
+    if (this.#stopped) return;
+    const prev = this.stateOf(workspace);
+    if (prev === "catching-up") return;
+    if (prev === "out-of-reach") {
+      this.#entries.set(workspace, { state: "out-of-reach" });
+      this.#arm();
+      return;
+    }
+    this.#entries.set(workspace, { state: "catching-up", since: this.#nowMono() });
+    this.#arm();
+    if (prev === "current") this.#onChange?.(workspace, "catching-up");
+  }
+
+  /** Marks this connection's shell picture complete (whole snapshot or end of replay). */
+  markCurrent(workspace: string): void {
+    if (this.#stopped) return;
+    const prev = this.stateOf(workspace);
+    this.#entries.set(workspace, { state: "current" });
+    this.#arm();
+    if (prev !== "current") this.#onChange?.(workspace, "current");
+  }
+
+  /** Removes a workspace that is no longer joined. */
+  remove(workspace: string): void {
+    this.#entries.delete(workspace);
+    this.#arm();
+  }
+
+  /** Advances expired catching-up workspaces to `out-of-reach` and fires their wake callbacks. */
+  tick(): void {
+    if (this.#stopped) return;
+    const now = this.#nowMono();
+    const expired: string[] = [];
+    for (const [id, entry] of this.#entries) {
+      if (entry.state === "catching-up" && now >= entry.since + this.#catchUpMs) {
+        this.#entries.set(id, { state: "out-of-reach" });
+        expired.push(id);
+      }
+    }
+    this.#arm();
+    for (const id of expired) this.#onChange?.(id, "out-of-reach");
+  }
+
+  stop(): void {
+    this.#stopped = true;
+    this.#clearTimer();
+  }
+
+  #clearTimer(): void {
+    if (this.#timer !== null) clearTimeout(this.#timer);
+    this.#timer = null;
+    this.#timerAt = Infinity;
+  }
+
+  #arm(): void {
+    if (this.#stopped) return this.#clearTimer();
+    let earliest = Infinity;
+    for (const entry of this.#entries.values()) {
+      if (entry.state === "catching-up") earliest = Math.min(earliest, entry.since + this.#catchUpMs);
+    }
+    if (!Number.isFinite(earliest)) return this.#clearTimer();
+    if (this.#timer !== null && this.#timerAt <= earliest) return;
+    this.#clearTimer();
+    this.#timerAt = earliest;
+    this.#timer = setTimeout(() => {
+      this.#clearTimer();
+      this.tick();
+    }, Math.max(0, Math.ceil(earliest - this.#nowMono())));
+    this.#timer.unref();
+  }
+}
 
 export interface JoinRefusal {
   readonly status: 403 | 409 | 422;
@@ -36,8 +156,8 @@ export interface Others {
   readonly rejoined?: (workspace: string) => void;
   /** A server's list of provider instances arrived or changed. */
   readonly providers?: (workspace: string) => void;
-  /** Called once when a workspace's T3 Code stream fails to connect, so narrowed gates do not wait on an offline server. */
-  readonly connectFailed?: (workspace: string) => void;
+  /** Called whenever a workspace's shell picture changes between `catching-up`, `current`, and `out-of-reach`. */
+  readonly pictureChanged?: (workspace: string, state: WorkspacePicture) => void;
 }
 
 /** The workspaces that have joined: whose they are, and what their T3 Code servers have. */
@@ -51,7 +171,7 @@ export class Workspaces {
   readonly #connect: (workspace: Workspace) => T3Code;
   readonly #followed = new Map<string, { readonly server: T3Code; readonly stop: AbortController }>();
   readonly #unreachableSince = new Map<string, Seconds>();
-  readonly #connectFailed = new Set<string>();
+  readonly #pictures: WorkspacePictures;
   /** The look at each workspace that is under way. */
   readonly #looking = new Map<string, Promise<void>>();
   /** What was last wrong with each server, so that it is said once. */
@@ -61,7 +181,16 @@ export class Workspaces {
   #isStopped = false;
 
   /** `store` is only read. */
-  constructor(store: Store, writer: Writer, xolotl: Xolotl, others: Others, log: Log, now: () => Seconds, connect = ({ id, address }: Workspace): T3Code => new T3Code({ session: (number) => store.session(number), sessionOf: (workspace) => store.sessionOf(workspace), renewSession: (...given) => writer.renewSession(...given) }, id, address)) {
+  constructor(
+    store: Store,
+    writer: Writer,
+    xolotl: Xolotl,
+    others: Others,
+    log: Log,
+    now: () => Seconds,
+    connect = ({ id, address }: Workspace): T3Code => new T3Code({ session: (number) => store.session(number), sessionOf: (workspace) => store.sessionOf(workspace), renewSession: (...given) => writer.renewSession(...given) }, id, address),
+    timing?: { readonly nowMonotonic?: () => Milliseconds; readonly catchUpMs?: Milliseconds },
+  ) {
     this.#store = store;
     this.#writer = writer;
     this.#xolotl = xolotl;
@@ -69,6 +198,11 @@ export class Workspaces {
     this.#log = log;
     this.#now = now;
     this.#connect = connect;
+    this.#pictures = new WorkspacePictures({
+      ...(timing?.nowMonotonic === undefined ? {} : { nowMonotonic: timing.nowMonotonic }),
+      ...(timing?.catchUpMs === undefined ? {} : { catchUpMs: timing.catchUpMs }),
+      onChange: (workspace, state) => this.#others.pictureChanged?.(workspace, state),
+    });
   }
 
   /** Follows the servers of the workspaces that have joined before. */
@@ -78,6 +212,7 @@ export class Workspaces {
 
   async stop(): Promise<void> {
     this.#isStopped = true;
+    this.#pictures.stop();
     await Promise.all(this.#changes.values());
     await Promise.all([...this.#followed.keys()].map((id) => this.#unfollow(id)));
     await Promise.all(this.#looking.values());
@@ -92,9 +227,9 @@ export class Workspaces {
     return this.#followed.get(id)?.server;
   }
 
-  /** Whether following this workspace's T3 Code server has failed since the last whole snapshot. */
-  hasConnectFailed(id: string): boolean {
-    return this.#connectFailed.has(id);
+  /** Whether Broam's picture of this workspace's shell state is `current`, `catching-up`, or `out-of-reach`. */
+  picture(id: string): WorkspacePicture {
+    return this.#pictures.stateOf(id) ?? (this.#store.workspaces().some((workspace) => workspace.id === id) ? "catching-up" : "current");
   }
 
   /** The workspace that a token belongs to, or `null`. The first use of a new token puts what came with it into effect. */
@@ -117,7 +252,7 @@ export class Workspaces {
       const followed = this.#followed.get(id)!;
       this.#followed.delete(id);
       this.#unreachableSince.delete(id);
-      this.#connectFailed.delete(id);
+      this.#pictures.remove(id);
       this.#failures.delete(id);
       followed.stop.abort();
       const closing = this.#close(id, followed.server, this.#changes.get(id));
@@ -129,6 +264,7 @@ export class Workspaces {
       const pending = this.#changes.get(id);
       if (pending === undefined) this.#follow(workspace);
       else {
+        this.#pictures.beginCatchUp(id);
         const following = this.#change(id, pending);
         this.#changes.set(id, following);
         void following.finally(() => this.#changes.get(id) === following && this.#changes.delete(id));
@@ -186,6 +322,7 @@ export class Workspaces {
     const workspace = this.#store.workspaces().find(({ id }) => id === server.id)!;
     if (isFirst) {
       this.#others.rejoined?.(server.id);
+      this.#pictures.beginCatchUp(server.id);
       const pending = this.#changes.get(server.id);
       if (pending === undefined) this.#follow(workspace);
       else {
@@ -208,21 +345,21 @@ export class Workspaces {
     const server = this.#connect(workspace);
     const stop = new AbortController();
     this.#followed.set(id, { server, stop });
-    const report = ({ projects = [], threads = [], seen = [], isWhole, gone, antigravity, providers }: Followed): void => {
+    this.#pictures.beginCatchUp(id);
+    const report = ({ projects = [], threads = [], seen = [], isWhole, gone, antigravity, providers, synced }: Followed): void => {
       if (stop.signal.aborted) return;
-      if (isWhole) this.#connectFailed.delete(id);
       // Nobody waits for what is written, and what threads do is taken at once.
       const writes = [projects.length > 0 && this.#writer.saveProjects(projects), threads.length > 0 && this.#writer.saveThreads(threads, server.drivers), antigravity !== undefined && this.#writer.takeLimits(id, antigravity)];
       void Promise.all(writes).catch((error: unknown) => this.#failed(id, error));
       if (seen.length > 0 || isWhole || (gone?.length ?? 0) > 0) this.#others.heard(id, seen, isWhole, gone);
+      if (synced === true || isWhole === true) this.#pictures.markCurrent(id);
+      else if (synced === false) this.#pictures.beginCatchUp(id);
       if (providers) this.#others.providers?.(id);
     };
     this.#failures.set(id, onChange((text) => this.#log.bad("Workspaces", `${name} at ${address}: ${text}`)));
     void server.follow(report, (error) => {
-      const wasFailed = this.#connectFailed.has(id);
-      this.#connectFailed.add(id);
+      this.#pictures.beginCatchUp(id);
       this.#failed(id, error);
-      if (!wasFailed) this.#others.connectFailed?.(id);
     }, stop.signal);
   }
 

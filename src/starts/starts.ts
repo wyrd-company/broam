@@ -32,6 +32,7 @@ import type { Place, Store, Thread } from "../store/store.ts";
 import { readObserved, recordRunsFromRead, type TurnStore } from "../store/turn-store.ts";
 import { classifyRunSpan } from "../turns/origin.ts";
 import type { Milliseconds, Model, RunRead, RunSpan, ThreadRead, ThreadSeen } from "../turns/types.ts";
+import type { WorkspacePicture } from "../workspaces/workspaces.ts";
 import type { Launch, LaunchLookup, StartRefusal, StoredStart } from "./types.ts";
 
 /** How long a waiting start stays active after its caller last asked. Asking again puts it back. */
@@ -188,6 +189,8 @@ export interface Parts {
   /** Whether budgets hold this workspace right now (limits set and workspace held). */
   readonly isHeld: (workspace: string) => boolean;
   readonly isRunning: (workspace: string, thread: string, run: string) => boolean;
+  /** Whether a workspace's shell picture is `current`, `catching-up`, or `out-of-reach`. */
+  readonly workspacePicture?: (workspace: string) => WorkspacePicture;
   /** Seam for ready-work launches; returns `null` when no open ready launch has this ID. */
   readonly launch?: LaunchLookup;
   /** Records a start's owner and work type on its thread in `broam.db` off the hook path. */
@@ -270,6 +273,8 @@ export class Starts {
     const out: NarrowedHolder[] = [];
     for (const start of this.#parts.store.activeNarrowedStarts(now - BEGINS_WITHIN)) {
       if (!joined.has(start.workspace) || !this.#parts.isHeld(start.workspace) || start.chosen === null || start.admittedAt === null) continue;
+      // In-progress runs in an out-of-reach workspace do not hold narrowed places; unbegun starts keep their 10-minute limit.
+      if (start.runId !== null && this.#parts.workspacePicture?.(start.workspace) === "out-of-reach") continue;
       const provider = this.#providerOf(start.workspace, start.chosen.instance);
       if (provider === null) continue;
       const pools = drawnOn(standing, provider, start.chosen.model, this.#parts.corrections)
