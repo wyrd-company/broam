@@ -143,8 +143,8 @@ if (!existsSync(bundledFile)) {
   const normalize = (text) => text.replace(/\r\n/gu, "\n").trim();
   const notices = normalize(readFileSync(noticesFile, "utf8"));
   const bundled = JSON.parse(readFileSync(bundledFile, "utf8"));
-  for (const name of bundled) {
-    const dir = join(ROOT, "node_modules", name);
+  for (const [name, folder] of Object.entries(bundled)) {
+    const dir = join(ROOT, folder);
     const pkgMeta = JSON.parse(readFileSync(join(dir, "package.json"), "utf8"));
     const licenseId = pkgMeta.license;
     const licenseName = existsSync(dir) ? readdirSync(dir).find((entry) => /^license(?:\..+)?$/iu.test(entry)) : undefined;

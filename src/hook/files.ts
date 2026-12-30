@@ -685,6 +685,11 @@ export function removeAntigravityHooks(existingText: string, ownedHookDirs: Read
 
 // --- Secret-safe YAML edits and multi-digest ownership for `hook.yml` ---
 
+/** Takes one server out of the list of servers in T3 Code's settings file, and changes nothing else in it. */
+export function withoutServer(existingText: string, name: string): FileChange {
+  return { changed: true, content: applyJsoncModify(existingText, ["mcpServers", name], undefined, detectFormatting(existingText)) };
+}
+
 function parseHookYamlDoc(existingText: string, fileLabel: string): ReturnType<typeof parseDocument> {
   const doc = parseDocument(existingText, { keepSourceTokens: true });
   if (doc.errors.length > 0) throw new Error(formatYamlParseError(fileLabel, doc.errors[0]));

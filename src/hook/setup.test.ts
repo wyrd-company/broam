@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, test } from "node:test";
 
+import { ToolListStandIn } from "../../tests/stand-ins/tool-list.ts";
 import { antigravityProfileDir, discoverClientKeys, discoverInstances, parseCodexToml, type DiscoveredInstance } from "./discover.ts";
 import { ANTIGRAVITY_GROUP, formatSystemHookJson, hasBroamAntigravityHook, hasBroamPromptAndStopHooks, hookDigestForBytes, hookFilenameForBytes } from "./files.ts";
 import {
@@ -200,6 +201,7 @@ describe("broam-hook setup and remove", () => {
       }),
       discoverInstancesFn: (opts) => discoverInstances({ ...opts, hasCommand: () => true }),
       createPairingCode: () => "pair-code-once",
+      openToolList: ({ stateDir: there }) => new ToolListStandIn(there).open(),
       ...(options.realTrial ? {} : { runTrialCommand: () => ({ ok: true, elapsedMs: 12 }) }),
       ...overrides,
     };
@@ -887,6 +889,141 @@ describe("broam-hook setup and remove", () => {
     writeFileSync(claudeSettingsFile, `${JSON.stringify({ env: { ANTHROPIC_BASE_URL: "https://xolotl.example.com/anthropic", ANTHROPIC_AUTH_TOKEN: "xol_secret_claude_key" } }, null, 2)}\n`);
     assert.equal(await runRemove(["--no-color"], specialDeps()), 0);
     assert.equal(existsSync(installedHook), false);
+  });
+
+  describe("the tools in T3 Code's list", () => {
+    const servers = { linear: { enabled: true, transport: { type: "http", url: "https://mcp.example.com", headers: [] } } };
+    const entry = (hookFile: string, enabled = true) => ({ enabled, transport: { type: "stdio", command: process.execPath, args: [hookFile, "mcp"], env: [] } });
+    const toolsLine = (lines: readonly string[]): string => lines.find((line) => / Tools /u.test(line))!;
+    /** Runs a command beside a T3 Code that runs, or that does not, and gives what it said. */
+    const run = async (command: typeof runSetup | typeof runRemove, args: readonly string[], list: ToolListStandIn, more: Partial<Parameters<typeof runSetup>[1]> = {}) => {
+      const said: string[] = [];
+      const code = await command([...args, "--no-color"], makeDeps({ openToolList: list.open, stdout: (line) => said.push(line), stderr: (line) => said.push(line), ...more }));
+      return { code, said, line: toolsLine(said) };
+    };
+    const upgraded = (): { readonly file: string; readonly name: string } => {
+      const file = join(root, "hook-v2.mjs");
+      const bytes = Buffer.from("#!/usr/bin/env node\n// fake bundled hook v2\n", "utf8");
+      writeFileSync(file, bytes, { mode: 0o755 });
+      return { file, name: hookFilenameForBytes(bytes) };
+    };
+    const inHome = (name: string): string => join(home, ".local/share/broam", name);
+
+    test("one entry is added beside the others, brought up to date with the hook, and taken out again", async () => {
+      setupWorkspaceFixtures();
+      const list = new ToolListStandIn(stateDir);
+      list.set(servers);
+      const first = await run(runSetup, [broam.url, "--user"], list);
+      assert.deepEqual([first.code, first.line], [0, "✓ Tools              in T3 Code's list, for every coding agent"]);
+      assert.deepEqual(list.servers, { ...servers, broam: entry(inHome(fakeHookName)) });
+      assert.deepEqual(list.done.splice(0), ["opened", "read", "written", "read", "closed"]);
+
+      assert.equal((await run(runSetup, [broam.url, "--user"], list)).line, first.line);
+      assert.deepEqual(list.done.splice(0), ["opened", "read", "closed"], "again, nothing is changed");
+
+      const { file, name } = upgraded();
+      await run(runSetup, [broam.url, "--user"], list, { hookSourceFile: file });
+      assert.deepEqual(list.servers, { ...servers, broam: entry(inHome(name)) });
+      list.done.splice(0);
+
+      const { code, said } = await run(runRemove, [], list);
+      assert.equal(code, 0);
+      assert.ok(said.includes("✓ Removed Broam's tools from T3 Code's list"), said.join("\n"));
+      assert.deepEqual([list.servers, list.done], [servers, ["opened", "read", "removed", "read", "closed"]]);
+      assert.deepEqual([existsSync(inHome(name)), existsSync(inHome(fakeHookName))], [false, false], "nothing mentions a hook file any more");
+    });
+
+    test("the entry runs the hook file of the machine when there is one, and one in the user's folder when others manage every hook", async () => {
+      setupWorkspaceFixtures();
+      const list = new ToolListStandIn(stateDir);
+      await run(runSetup, [broam.url], list);
+      assert.deepEqual(list.servers["broam"], entry(join(systemRoot, "usr/local/lib/broam", fakeHookName)));
+
+      rmSync(join(systemRoot, "usr/local/lib/broam"), { recursive: true });
+      rmSync(join(etcDir, "claude-code"), { recursive: true });
+      rmSync(join(etcDir, "codex"), { recursive: true });
+      mkdirSync(join(etcDir, "claude-code"), { recursive: true });
+      writeFileSync(join(etcDir, "claude-code", "managed-settings.json"), formatSystemHookJson("broam-hook begin claude-code", "broam-hook end claude-code"));
+      const claudeAlone = { discoverInstancesFn: (opts: Parameters<typeof discoverInstances>[0]) => discoverInstances({ ...opts, hasCommand: () => true }).filter(({ agent }) => agent === "claude-code") };
+      const { code, said } = await run(runSetup, [broam.url], list, claudeAlone);
+      assert.equal(code, 0, said.join("\n"));
+      assert.ok(said.some((line) => line.includes("hook already managed for the whole machine")));
+      assert.deepEqual(list.servers["broam"], entry(inHome(fakeHookName)));
+      assert.ok(readFileSync(inHome(fakeHookName)).equals(fakeHookBytes));
+    });
+
+    test("what a person switched off stays off, also when the hook is brought up to date", async () => {
+      setupWorkspaceFixtures();
+      const list = new ToolListStandIn(stateDir);
+      await run(runSetup, [broam.url, "--user"], list);
+      list.set({ broam: entry(inHome(fakeHookName), false) });
+      const { file, name } = upgraded();
+      for (const [source, hook] of [[fakeHookSrc, fakeHookName], [file, name]] as const) {
+        const { code, line } = await run(runSetup, [broam.url, "--user"], list, { hookSourceFile: source });
+        assert.deepEqual([code, line], [0, "- Tools              switched off in T3 Code, and left off. Turn on puts them back, under Settings → Tools."]);
+        assert.deepEqual(list.servers["broam"], entry(inHome(hook), false));
+      }
+      await run(runRemove, [], list);
+      assert.deepEqual(list.servers, {});
+    });
+
+    test("a server of that name that this command did not write is left alone by both commands", async () => {
+      setupWorkspaceFixtures();
+      const list = new ToolListStandIn(stateDir);
+      const others = [
+        { enabled: true, transport: { type: "http", url: "https://broam.example.com/mcp", headers: [] } },
+        { command: "npx", args: ["some-broam"] },
+        { ...entry(inHome(fakeHookName)), transport: { ...entry(inHome(fakeHookName)).transport, env: [{ name: "BROAM_HOOK_CONFIG", value: "/x", sensitive: false }] } },
+        entry("/opt/other/broam-hook-0123456789abcdef.mjs"),
+      ];
+      for (const other of others) {
+        list.set({ broam: other });
+        const { code, line } = await run(runSetup, [broam.url, "--user"], list);
+        assert.equal(code, 0);
+        assert.match(line, /^! Tools              not added: T3 Code has another server called "broam"\./u);
+        await run(runRemove, [], list);
+        assert.deepEqual(list.servers, { broam: other });
+      }
+    });
+
+    test("a workspace joins also when T3 Code has no list, or does not take the entry", async () => {
+      setupWorkspaceFixtures();
+      const list = new ToolListStandIn(stateDir);
+      list.hasList = false;
+      const without = await run(runSetup, [broam.url, "--user"], list);
+      assert.deepEqual([without.code, without.line], [0, "! Tools              not added: this T3 Code has no list of servers for agents. Update it to 0.1.14 or later, and run this again."]);
+      list.hasList = true;
+      list.refuses = "Your administrator manages this setting.";
+      const refused = await run(runSetup, [broam.url, "--user"], list);
+      assert.deepEqual([refused.code, refused.line], [0, "! Tools              not added: Your administrator manages this setting. Run this again to add them."]);
+      const failed = await run(runSetup, [broam.url, "--user"], list, { openToolList: async () => Promise.reject(new Error("`t3 auth session issue` failed.")) });
+      assert.deepEqual([failed.code, failed.line], [0, "! Tools              not added: `t3 auth session issue` failed. Run this again to add them."]);
+      assert.equal(list.done.filter((what) => what === "opened").length, list.done.filter((what) => what === "closed").length, "each session is ended");
+      assert.ok(existsSync(join(home, ".config/broam/hook.yml")));
+    });
+
+    test("remove takes the entry out of the settings file of a T3 Code that does not run, and keeps the hook file that a list still names", async () => {
+      setupWorkspaceFixtures();
+      const list = new ToolListStandIn(stateDir);
+      await run(runSetup, [broam.url, "--user"], list);
+      // T3 Code does not take it away, so the file that it starts stays.
+      list.refuses = "T3 Code is busy.";
+      const kept = await run(runRemove, [], list);
+      assert.equal(kept.code, 0);
+      assert.ok(kept.said.includes("! Kept Broam's tools in T3 Code: T3 Code is busy. Take \"broam\" out under Settings → Tools"), kept.said.join("\n"));
+      assert.ok(existsSync(inHome(fakeHookName)));
+
+      const file = join(stateDir, "settings.json");
+      const before = readFileSync(file, "utf8").replace("{\n", "{\n  // mine\n");
+      writeFileSync(file, before);
+      list.done.splice(0);
+      const { code, said } = await run(runRemove, [], list, { discoverServer: async () => null });
+      assert.equal(code, 0);
+      assert.ok(said.includes("✓ Removed Broam's tools from ~/.t3/userdata/settings.json"), said.join("\n"));
+      const after = readFileSync(file, "utf8");
+      assert.ok(after.startsWith("{\n  // mine\n") && after.includes("providerInstances") && !after.includes("broam"), after);
+      assert.deepEqual([list.done, existsSync(inHome(fakeHookName))], [[], false]);
+    });
   });
 
   test("hookDigestForBytes matches sha256 prefix", () => {

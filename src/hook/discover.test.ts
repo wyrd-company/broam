@@ -406,6 +406,7 @@ describe("client key discovery, --key-file, and secret-safe helper execution", (
         discoverServer: async () => ({ baseDir: join(home, ".t3"), stateDir, origin: "http://127.0.0.1:3773", host: "127.0.0.1", port: 3773, id: "env-1", name: "build-box", serverVersion: "0.1.18" }),
         discoverInstancesFn: () => [makeClaude()],
         createPairingCode: () => "pair-code",
+        openToolList: async () => ({ read: async () => ({ hasList: false, entry: undefined }), write: async () => undefined, close: async () => undefined }),
         runTrialCommand: async () => ({ ok: true, elapsedMs: 5 }),
       };
       assert.equal(await runSetup(["https://broam.example.com", "--user", "--no-color"], { ...base, stderr: (l) => errNoKey.push(l) }), 1);
@@ -502,6 +503,7 @@ describe("client key discovery, --key-file, and secret-safe helper execution", (
         discoverServer: async () => ({ baseDir: join(home, ".t3"), stateDir, origin: "http://127.0.0.1:3773", host: "127.0.0.1", port: 3773, id: "env-1", name: "build-box", serverVersion: "0.1.18" }),
         discoverInstancesFn: () => [makeClaude(), makeCodex()],
         createPairingCode: () => "pair-code",
+        openToolList: async () => ({ read: async () => ({ hasList: false, entry: undefined }), write: async () => undefined, close: async () => undefined }),
         runTrialCommand: async () => ({ ok: true, elapsedMs: 5 }),
       });
 

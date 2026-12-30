@@ -14,12 +14,13 @@ const PKG_DIR = join(REPO_ROOT, "packages", "broam-hook");
 const LICENSES_DIR = join(REPO_ROOT, "LICENSES");
 const SEMVER = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/u;
 
-export function renderThirdPartyNotices(bundledPackages) {
+/** `bundledPackages` has each package's folder by its name, because pnpm puts what a dependency needs beside that dependency alone. */
+function renderThirdPartyNotices(bundledPackages) {
   const sections = [
     "Third-party software bundled in @wyrd-company/broam-hook\n\nEach license text below is copied from LICENSES/ in the Broam repository.",
   ];
-  for (const name of [...bundledPackages].sort()) {
-    const manifestPath = join(REPO_ROOT, "node_modules", name, "package.json");
+  for (const [name, folder] of Object.entries(bundledPackages)) {
+    const manifestPath = join(REPO_ROOT, folder, "package.json");
     const licenseId = JSON.parse(readFileSync(manifestPath, "utf8")).license;
     const licenseFile = join(LICENSES_DIR, `${name}-${licenseId}.txt`);
     if (!existsSync(licenseFile)) {
@@ -87,17 +88,17 @@ async function bundleInto(outDir) {
   if (forbiddenInHook.length > 0) {
     throw new Error(`dist/hook.mjs must not bundle CLI-only parsers: ${forbiddenInHook.join(", ")}`);
   }
-  const bundledPackages = new Set();
+  const found = new Map();
   for (const input of [...hookInputs, ...Object.keys(cliResult.metafile?.inputs ?? {})]) {
-    const match = /node_modules\/(?:\.pnpm\/[^/]+\/node_modules\/)?((?:@[^/]+\/)?[^/]+)/u.exec(input);
-    if (match) bundledPackages.add(match[1]);
+    const match = /^.*node_modules\/(?:\.pnpm\/[^/]+\/node_modules\/)?((?:@[^/]+\/)?[^/]+)/u.exec(input);
+    if (match) found.set(match[1], match[0]);
   }
-  const sortedBundled = [...bundledPackages].sort();
-  writeFileSync(join(outDir, "bundled-packages.json"), `${JSON.stringify(sortedBundled, null, 2)}\n`);
-  writeFileSync(join(outDir, "THIRD_PARTY_NOTICES.txt"), renderThirdPartyNotices(sortedBundled));
+  const bundledPackages = Object.fromEntries([...found].sort(([one], [other]) => (one < other ? -1 : 1)));
+  writeFileSync(join(outDir, "bundled-packages.json"), `${JSON.stringify(bundledPackages, null, 2)}\n`);
+  writeFileSync(join(outDir, "THIRD_PARTY_NOTICES.txt"), renderThirdPartyNotices(bundledPackages));
   chmodSync(join(outDir, "hook.mjs"), 0o755);
   chmodSync(join(outDir, "cli.mjs"), 0o755);
-  return { hookResult, cliResult, bundledPackages: sortedBundled };
+  return { hookResult, cliResult, bundledPackages };
 }
 
 function assertOnlyNodeBuiltins(filePath) {
@@ -175,7 +176,7 @@ if (values.pack) {
         execFileSync("tar", ["-xzf", tarball, "-C", checkDir]);
         verifyBundle(join(checkDir, "package", "dist"));
         const notices = readFileSync(join(checkDir, "package", "THIRD_PARTY_NOTICES.txt"), "utf8");
-        for (const pkg of bundledPackages) {
+        for (const pkg of Object.keys(bundledPackages)) {
           if (!notices.includes(`${pkg} (`)) {
             throw new Error(`Packed THIRD_PARTY_NOTICES.txt is missing notice section for bundled package "${pkg}".`);
           }

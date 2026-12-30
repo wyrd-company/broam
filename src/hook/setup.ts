@@ -29,6 +29,7 @@ import { parse as parseYaml } from "yaml";
 
 import { trust } from "../configuration/authorities.ts";
 import type { CodingAgent, ErrorAnswer, JoinAnswer, JoinRequest } from "../interface/http-api.generated.ts";
+import { addTools, foundIn, openToolList, removeTools, TOOLS_ENTRY, type ToolList } from "./tool-list.ts";
 import { antigravityProfileDir, broamUserPaths, candidateAddresses, discoverClientKeys, discoverInstances, discoverT3Server, expandHome, type ClientKeyGroup, type DiscoveredInstance, type KeyDiscoveryIssue, type RunningT3Server } from "./discover.ts";
 import {
   ANTIGRAVITY_GROUP,
@@ -46,12 +47,14 @@ import {
   mergeHookYaml,
   mergePromptAndStopHooks,
   parseContentAddressedHookName,
+  parseJsoncObject,
   redactUrl,
   removeAntigravityHooks,
   removeHookYaml,
   removePromptAndStopHooks,
   sha256Hex,
   shellCommand,
+  withoutServer,
 } from "./files.ts";
 
 const AGENT_NAMES: Record<CodingAgent, string> = { "claude-code": "Claude Code", codex: "Codex", antigravity: "Antigravity" };
@@ -68,7 +71,7 @@ const UNSAFE_PATH_EXIT_CODE = 76;
 
 export const SETUP_HELP = `Usage: broam-hook setup [<Broam's address>] [options]
 
-Joins this workspace to Broam and installs Broam's hook for Claude Code, Codex and Antigravity.
+Joins this workspace to Broam, installs Broam's hook for Claude Code, Codex and Antigravity, and gives them Broam's tools through T3 Code.
 
 Example: npx @wyrd-company/broam-hook setup https://broam.example.com
 
@@ -84,7 +87,7 @@ Exit codes: 0 when the workspace joined, 1 when it could not, 2 for a command th
 
 export const REMOVE_HELP = `Usage: broam-hook remove [options]
 
-Takes out Broam's hooks and settings from this workspace.
+Takes out Broam's hooks, tools and settings from this workspace.
 
 Example: npx @wyrd-company/broam-hook remove
 
@@ -258,6 +261,7 @@ export interface SetupDeps {
   readonly applySystemRemove?: (payload: SystemRemovePayload) => PrivilegedResult;
   readonly confirmUserFallback?: (reason: string) => Promise<boolean>;
   readonly promptForKey?: (instance: DiscoveredInstance) => Promise<string | null>;
+  readonly openToolList?: (server: RunningT3Server, env: Readonly<Record<string, string | undefined>>) => Promise<ToolList>;
   readonly runTrialCommand?: (command: string, agent: CodingAgent, env: Readonly<Record<string, string | undefined>>) => Promise<TrialRunResult> | TrialRunResult;
   readonly beforeWrite?: (filePath: string) => void;
   readonly onStep?: (stepName: string) => void;
@@ -684,6 +688,15 @@ function tryReadFile(filePath: string): Buffer | null {
   }
 }
 
+/** The servers for agents in a settings file of T3 Code, or `undefined` when there are none that can be read. */
+function serversIn(file: string): Readonly<Record<string, unknown>> | undefined {
+  try {
+    return parseJsoncObject(tryReadFile(file)?.toString("utf8") ?? null, file).value["mcpServers"] as Readonly<Record<string, unknown>> | undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 function readTokenDigests(file: string): Set<string> {
   const digests = new Set<string>();
   const bytes = tryReadFile(file);
@@ -1071,6 +1084,9 @@ export async function runSetup(args: readonly string[], deps: SetupDeps = {}): P
     }
   }
 
+  /** Whether there is a hook file of this version for the whole machine. Without one the tools run from the one in the user's folder. */
+  const hasMachineHook = (): boolean => tryReadFile(sysHookFile)?.equals(hookBytes) ?? false;
+
   // 4. Preflight ALL user files (hook.yml ownership, JSON/YAML syntax, create-only user hook, atomic replaceability, disk space).
   const preflightUserFiles = (claudeInHomes: boolean, codexInHomes: boolean): void => {
     const spaceChecks: { readonly existingDir: string; readonly bytesNeeded: number; readonly label: string }[] = [];
@@ -1088,7 +1104,7 @@ export async function runSetup(args: readonly string[], deps: SetupDeps = {}): P
     assertAtomicReplaceable(digestInfo);
     spaceChecks.push({ existingDir: digestInfo.existingDir, bytesNeeded: 130, label: paths.tokenDigestFile });
 
-    if (claudeInHomes || codexInHomes || antigravityInstances.length > 0) {
+    if (claudeInHomes || codexInHomes || antigravityInstances.length > 0 || !(hasMachineHook() || (wantSystemAdmin && needSysHookCreate))) {
       const scriptInfo = inspectUserTarget(userHookFile);
       if (scriptInfo.exists && !scriptInfo.bytes!.equals(hookBytes)) {
         throw new Error(`${userHookFile} already exists with different contents and will not be overwritten.`);
@@ -1222,7 +1238,7 @@ export async function runSetup(args: readonly string[], deps: SetupDeps = {}): P
   const editOpts = { ...(deps.beforeWrite ? { beforeWrite: deps.beforeWrite } : {}), ...(deps.writeSyncImpl ? { writeSyncImpl: deps.writeSyncImpl } : {}) };
 
   try {
-    if (claudeInHomes || codexInHomes || antigravityInstances.length > 0) {
+    if (claudeInHomes || codexInHomes || antigravityInstances.length > 0 || !hasMachineHook()) {
       if (!existsSync(userHookFile)) {
         mkdirSync(dirname(userHookFile), { recursive: true, mode: 0o755 });
         const created = writeCreateOnly(userHookFile, hookBytes, 0o755, deps.writeSyncImpl ?? writeSync);
@@ -1362,7 +1378,33 @@ export async function runSetup(args: readonly string[], deps: SetupDeps = {}): P
     if (!res.ok) { err(formatErrorLine(icons.bad, `Trial question for ${AGENT_NAMES[entry.agent]} failed: ${res.error ?? "unknown error"}`)); return 1; }
   }
 
-  // 10. Report every provider instance and status (including which Xolotl client each instance uses).
+  // 10. Give the coding agents Broam's tools, through T3 Code's own list. The workspace has joined whatever comes of it.
+  const toolsLine = async (): Promise<string> => {
+    const line = (icon: string, text: string): string => `${icon} ${"Tools".padEnd(18)} ${text}`;
+    let list: ToolList | undefined;
+    try {
+      list = await (deps.openToolList ?? openToolList)(server, env);
+      const outcome = await addTools(list, nodePath, hasMachineHook() ? sysHookFile : userHookFile, ownedHookDirs);
+      switch (outcome) {
+        case "added":
+        case "there":
+          return line(icons.ok, "in T3 Code's list, for every coding agent");
+        case "off":
+          return line(icons.dim, "switched off in T3 Code, and left off. Turn on puts them back, under Settings → Tools.");
+        case "other":
+          return line(icons.warn, `not added: T3 Code has another server called "${TOOLS_ENTRY}". Give that one another name under Settings → Tools, and run this again.`);
+        case "no-list":
+          return line(icons.warn, "not added: this T3 Code has no list of servers for agents. Update it to 0.1.14 or later, and run this again.");
+      }
+    } catch (error) {
+      return line(icons.warn, `not added: ${(error as Error).message} Run this again to add them.`);
+    } finally {
+      await list?.close();
+    }
+  };
+  const tools = await toolsLine();
+
+  // 11. Report every provider instance and status (including which Xolotl client each instance uses).
   out(`${icons.ok} Broam ${joined["broam-version"]} at ${redactUrl(broamUrl)}`);
   out(`${icons.ok} T3 Code${server.serverVersion ? ` ${server.serverVersion}` : ""}, server "${joined.workspace.name}"`);
   const clientByDigest = new Map(joined["client-keys"].map((k) => [k.sha256, k["client-id"]]));
@@ -1384,6 +1426,7 @@ export async function runSetup(args: readonly string[], deps: SetupDeps = {}): P
   }
   out(`${icons.ok} Broam reaches this server at ${redactUrl(joined.address)}`);
   for (const line of hookLines) out(line);
+  out(tools);
   for (const issue of skippedIssues) {
     const inst = installed.find((i) => i.id === issue.instanceId);
     const label = inst ? instanceLabel(installed.filter((x) => x.agent === inst.agent), inst) : issue.instanceName;
@@ -1456,7 +1499,29 @@ export async function runRemove(args: readonly string[], deps: SetupDeps = {}): 
       if (existsSync(agyRoot)) for (const child of readdirSync(agyRoot)) antigravityFiles.add(join(agyRoot, child, "config", "hooks.json"));
     }
 
-    // 2. Remove exact owned entries from user-home config files first so we see what stays.
+    // 2. Take the tools out of T3 Code's list. T3 Code does it while it runs. Otherwise nobody else changes its settings file.
+    const settingsFiles = (["userdata", "dev"] as const).map((variant) => join(baseDir, variant, "settings.json")).filter((file) => existsSync(file));
+    const withTools = settingsFiles.filter((file) => foundIn(serversIn(file)?.[TOOLS_ENTRY], ownedHookDirs).kind === "ours");
+    const running = withTools.length === 0 ? null : await (deps.discoverServer ?? discoverT3Server)({ home, env, baseDir, ...(deps.fetchImpl ? { fetchImpl: deps.fetchImpl } : {}) });
+    for (const file of withTools) {
+      if (running === null || dirname(file) !== running.stateDir) {
+        commitUserEdit(file, (text) => withoutServer(text!, TOOLS_ENTRY), editOpts);
+        removed.push(`Broam's tools from ${shortPath(file, home)}`);
+      } else {
+        let list: ToolList | undefined;
+        try {
+          list = await (deps.openToolList ?? openToolList)(running, env);
+          if (await removeTools(list, ownedHookDirs)) removed.push("Broam's tools from T3 Code's list");
+        } catch (error) {
+          kept.push(`Broam's tools in T3 Code: ${(error as Error).message} Take "${TOOLS_ENTRY}" out under Settings → Tools`);
+        } finally {
+          await list?.close();
+        }
+      }
+      deps.onStep?.(`t3-code:tools-remove:${file}`);
+    }
+
+    // 3. Remove exact owned entries from user-home config files first so we see what stays.
     for (const file of [...claudeFiles, ...codexFiles]) {
       if (!existsSync(file)) continue;
       if (commitUserEdit(file, (text) => removePromptAndStopHooks(text!, ownedHookDirs, file), editOpts).changed) {
@@ -1472,7 +1537,7 @@ export async function runRemove(args: readonly string[], deps: SetupDeps = {}): 
       }
     }
 
-    // 3. Remove broam-url and token from hook.yml FIRST (while setup-token.sha256 still exists for crash recovery).
+    // 4. Remove broam-url and token from hook.yml FIRST (while setup-token.sha256 still exists for crash recovery).
     let hookYmlStillOurs = false;
     if (existsSync(paths.configFile)) {
       const res = commitUserEdit(paths.configFile, (text) => removeHookYaml(text!, recordedDigests, paths.configFile), { emptyLinkFallback: Buffer.from("", "utf8"), ...editOpts });
@@ -1486,14 +1551,14 @@ export async function runRemove(args: readonly string[], deps: SetupDeps = {}): 
       }
     }
 
-    // 4. Delete setup-token.sha256 AFTER hook.yml no longer holds our token.
+    // 5. Delete setup-token.sha256 AFTER hook.yml no longer holds our token.
     if (!hookYmlStillOurs && existsSync(paths.tokenDigestFile)) {
       rmSync(paths.tokenDigestFile, { force: true });
       removeEmptyDir(paths.dataDir);
       deps.onStep?.("user:token-digest-remove");
     }
 
-    // 5. Decide which machine-wide config files are exact setup-written files vs kept.
+    // 6. Decide which machine-wide config files are exact setup-written files vs kept.
     let claudeExpected: Buffer | undefined;
     let codexExpected: Buffer | undefined;
     if (existsSync(sysPaths.claudeFile)) {
@@ -1507,7 +1572,7 @@ export async function runRemove(args: readonly string[], deps: SetupDeps = {}): 
       else kept.push(`${sysPaths.codexFile} (contains changes not written by broam-hook setup)`);
     }
 
-    // 6. Inspect EVERY configuration file that stays (user homes + /etc/ files) to see which hook paths are still referenced.
+    // 7. Inspect EVERY configuration file that stays (user homes + /etc/ files) to see which hook paths are still referenced.
     const remainingConfigs: { readonly file: string; readonly display: string; readonly agent: CodingAgent; readonly kind: "prompt-stop" | "antigravity" | "raw"; readonly text: string | null }[] = [];
     const addConfig = (file: string, display: string, agent: CodingAgent, kind: "prompt-stop" | "antigravity" | "raw"): void => {
       if (!existsSync(file)) return;
@@ -1533,8 +1598,9 @@ export async function runRemove(args: readonly string[], deps: SetupDeps = {}): 
     if (codexExpected === undefined) addConfig(sysPaths.codexFile, sysPaths.codexFile, "codex", "prompt-stop");
 
     const hasUnreadableRemaining = remainingConfigs.some((c) => c.text === null);
+    const settingsTexts = settingsFiles.map((file) => tryReadFile(file)?.toString("utf8") ?? null);
     const isStillReferenced = (hookName: string): boolean => {
-      if (hasUnreadableRemaining) return true;
+      if (hasUnreadableRemaining || settingsTexts.some((text) => text === null || text.includes(hookName))) return true;
       return remainingConfigs.some((c) => c.text !== null && c.text.includes(hookName));
     };
 
@@ -1560,7 +1626,7 @@ export async function runRemove(args: readonly string[], deps: SetupDeps = {}): 
       }
     };
 
-    // 7. Partition system and user hook files: delete ONLY when content matches name AND nothing remaining mentions its name.
+    // 8. Partition system and user hook files: delete ONLY when content matches name AND nothing remaining mentions its name.
     const sysHookScan = scanHookDir(sysPaths.hookDir);
     for (const other of sysHookScan.other) kept.push(`${other} (contains changes not written by broam-hook setup)`);
     const sysHooksToRemove: typeof sysHookScan.matched[number][] = [];

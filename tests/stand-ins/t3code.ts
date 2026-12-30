@@ -121,6 +121,11 @@ export class T3CodeStandIn {
   /** Runs after a renewal rotates its token on the server and before the response goes out. */
   onRenew: () => Promise<void> | void = () => undefined;
   readonly detailsRead: string[] = [];
+  /** Its settings, as `server.getSettings` gives them. */
+  settings: { readonly mcpServers?: Readonly<Record<string, unknown>> } & Readonly<Record<string, unknown>> = { mcpServers: {} };
+  /** Every change of its settings, and why it refuses one, or `null`. */
+  readonly patches: unknown[] = [];
+  refusesPatch: string | null = null;
   /** Command IDs dropped when `loses === "message"`. */
   readonly droppedCommands: string[] = [];
   /** Takes what a client sends to a thread, and gives why T3 Code refuses it, or `null`. */
@@ -306,7 +311,7 @@ export class T3CodeStandIn {
     const send = (status: number, body: unknown): void => void response.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(body));
     const { pathname } = new URL(request.url ?? "/", "http://t3");
     const refuse = (): void => send(401, { _tag: "EnvironmentAuthInvalidError", code: "auth_invalid", reason: "invalid_credential" });
-    const isKnown = this.sessions.has(request.headers.authorization?.replace("DPoP ", "") ?? "");
+    const isKnown = this.sessions.has(request.headers.authorization?.replace(/^(?:DPoP|Bearer) /u, "") ?? "");
     if (pathname === "/.well-known/t3/environment") return send(200, { environmentId: this.id, label: this.name, platform: { os: "linux", arch: "x64" }, serverVersion: "0.1.18", orchestrationProtocolVersion: 2, capabilities: { repositoryIdentity: true } });
     if (pathname === "/oauth/token") {
       const form = new URLSearchParams(await text(request));
@@ -400,6 +405,19 @@ export class T3CodeStandIn {
         else finish();
         continue;
       } else {
+        if (tag === "server.updateSettings") {
+          const { patch } = envelope.payload as unknown as { readonly patch: { readonly mcpServers: Readonly<Record<string, unknown>> } };
+          this.patches.push(patch);
+          if (this.refusesPatch !== null) {
+            send({ _tag: "Exit", requestId: id, exit: { _tag: "Failure", cause: [{ _tag: "Fail", error: { _tag: "EnvironmentAuthorizationError", message: this.refusesPatch } }] } });
+            continue;
+          }
+          this.settings = { ...this.settings, mcpServers: Object.fromEntries(Object.entries({ ...this.settings.mcpServers, ...patch.mcpServers }).filter(([, server]) => server !== null)) };
+        }
+        if (tag === "server.getSettings" || tag === "server.updateSettings") {
+          send({ _tag: "Exit", requestId: id, exit: { _tag: "Success", value: this.settings } });
+          continue;
+        }
         if (tag === "server.refreshProviders") this.limitsAsked++;
         const value = tag === "orchestration.getArchivedShellSnapshot" ? { schemaVersion: 2, snapshotSequence: this.#sequence, projects: [], threads: [] } : { providers: [] };
         send({ _tag: "Exit", requestId: id, exit: { _tag: "Success", value } });
