@@ -41,6 +41,9 @@ products:
           - group: Tutorials
             pages:
               - setup
+          - group: Explanation
+            pages:
+              - projects-and-epics
       - section: References
         groups:
           - group: Reference
