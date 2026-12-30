@@ -14,7 +14,7 @@ import { kindOf, type Corrections, type LimitKind } from "../pools/limits.ts";
 import type { Charge, MeasuredPeriod } from "../pools/measure.ts";
 import type { Measured, Pool, Pools, Purposes, WhoseOf } from "../pools/pools.ts";
 import { promotionNow, promotionsOf, type RecordedPromotion } from "../pools/promotions.ts";
-import { endOf, intervalAt, intervalFrom, type Limit, type Promotion, type Seconds } from "../pools/types.ts";
+import { endOf, INTERVAL, intervalAt, type Limit, type Promotion, type Seconds } from "../pools/types.ts";
 import type { Purpose, Store, StoredOverride, WorkspaceRemoval } from "../store/store.ts";
 import type { Claim, StoredRunSpan } from "../turns/types.ts";
 import { borrowersOf, type Borrower, type Work as WaitingWork } from "./borrowers.ts";
@@ -169,7 +169,7 @@ interface Around extends Pick<Known, "division" | "expected" | "corrections" | "
 /** A pool before it is settled whose turn it is to borrow there. `toLend` is what that depends on, where something can be lent at all. */
 interface Divided {
   readonly pool: Omit<PoolNow, "lending">;
-  readonly toLend: { readonly own: Weighed["own"]; readonly present: MeasuredPeriod; readonly above: number } | null;
+  readonly toLend: { readonly own: Weighed["own"]; readonly spareAt: Weighed["spareAt"]; readonly present: MeasuredPeriod; readonly above: number } | null;
 }
 
 /** Divides what every pool measured between the budgets, by what the work was for, and works out what they lend each other. */
@@ -242,7 +242,7 @@ function dividedOf(pool: Pool, { at, division, expected, corrections, limitedSin
   }
 
   const expects = expected(pool);
-  const { own, courses } = weigh(state, previous, budgetOf, division, id, waitingOn(limit, expects, held, division, limits, corrections), { promotions: promotionsOf(promotions, limit), left: leftOn(estimates, limit, limits, corrections, division) });
+  const { own, courses, spareAt } = weigh(state, previous, budgetOf, division, id, waitingOn(limit, expects, held, division, limits, corrections), { promotions: promotionsOf(promotions, limit), left: leftOn(estimates, limit, limits, corrections, division) });
 
   // Until somebody has set a limit, nothing stops at a share, and so nothing is borrowed.
   const lenders = isLimited ? lendersOf(loansOf(own), byBudget(division, noted.parts)) : new Map<BudgetId, Percents>();
@@ -273,7 +273,7 @@ function dividedOf(pool: Pool, { at, division, expected, corrections, limitedSin
   const narrowed = narrowedOf({ isLimited, present, forecast, alone, left, own, division, poolId: id, claims, charged, at, previous: previousNarrowed.get(id) });
   return {
     pool: { ...plain, reserve, reserveLeft: left, slices, types: new Map([...types].map(([type, sum]) => [type, { cap: capOn(division, type, id), used: sum }])), forecast, narrowed, expected: expects, charged, shown: rest },
-    toLend: present === null || !isLimited ? null : { own, present, above: used === null || left === null ? 0 : Math.max(0, 100 - left - used) },
+    toLend: present === null || !isLimited ? null : { own, spareAt, present, above: used === null || left === null ? 0 : Math.max(0, 100 - left - used) },
   };
 }
 
@@ -353,18 +353,26 @@ function narrowedOf({
 
 /**
  * About when enough can be borrowed for a budget to open, if every budget goes on at its pace. What each leaves unused
- * then stays the same, and only the part of it that is lent grows. `null` when that is not before the reset, or when
- * the pool is down to its reserve by then.
+ * then stays the same, or grows where less of an estimate counts, and more of it is lent the more of the week has
+ * passed. `null` when that is not before the reset, or when the pool is down to its reserve by then.
  */
-function opensAt({ own, present, above, forecast, claimed, now }: NonNullable<Divided["toLend"]> & { readonly forecast: Forecast | null; readonly claimed: number; readonly now: Seconds }): Seconds | null {
-  const spare = totalOf([...own.values()].map((one) => one.spare));
-  if (forecast === null || spare <= 0) return null;
-  const { start, resetsAt } = present;
-  const at = start + Math.sqrt((totalOf(loansOf(own)) + claimed + STEP) / spare) * (resetsAt - start);
-  const more = [...forecast.budgets.values(), forecast.outside].reduce((sum, { used, pace, forecast: lands }) => sum + Math.min(pace * Math.max(0, lasting(forecast, forecast.from, at)), lands - used), 0);
+function opensAt({ own, spareAt, present, above, forecast, claimed, now }: NonNullable<Divided["toLend"]> & { readonly forecast: Forecast | null; readonly claimed: number; readonly now: Seconds }): Seconds | null {
+  if (forecast === null) return null;
+  const needed = totalOf(loansOf(own)) + claimed + STEP;
+  const isEnough = (at: Seconds): boolean => spareAt(elapsed(present, at)) * elapsed(present, at) ** 2 >= needed - NEARLY;
   // What is lent changes only with an interval, so nothing opens before the one in progress is counted.
-  const opens = Math.max(intervalFrom(at), endOf({ start: intervalAt(now) }));
-  return at < resetsAt && opens < resetsAt && above - more - claimed >= STEP ? opens : null;
+  const first = endOf({ start: intervalAt(now) });
+  let [from, to] = [0, Math.ceil((present.resetsAt - first) / INTERVAL) - 1];
+  if (to < 0 || !isEnough(first + to * INTERVAL)) return null;
+  // It never gets less, so half of what is left can be passed over each time.
+  while (from < to) {
+    const middle = (from + to) >>> 1;
+    if (isEnough(first + middle * INTERVAL)) to = middle;
+    else from = middle + 1;
+  }
+  const opens = first + to * INTERVAL;
+  const more = [...forecast.budgets.values(), forecast.outside].reduce((sum, { used, pace, forecast: lands }) => sum + Math.min(pace * Math.max(0, lasting(forecast, forecast.from, opens)), lands - used), 0);
+  return above - more - claimed >= STEP ? opens : null;
 }
 
 /** What the runs that claimed something were charged since, as far as nobody else can have used it. */

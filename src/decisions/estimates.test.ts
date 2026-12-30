@@ -4,16 +4,17 @@ import { suite, test } from "node:test";
 import { close } from "../../tests/running.ts";
 import { CLAUDE, divided, poolOf, standing, type Around } from "../../tests/standing.ts";
 import { MONDAY } from "../../tests/told.ts";
+import { UNASSIGNED } from "../budgets/division.ts";
 import type { Estimate } from "../budgets/estimates.ts";
 import { DAY, HOUR, WEEK } from "../pools/types.ts";
-import { openNow } from "./decisions.ts";
+import { gateOf, openNow } from "./decisions.ts";
 import type { Standing } from "./standing.ts";
 
 const POOL = "claude/7d";
 const SHARES = { shop: 30, "shop/one": 30, docs: 40 };
 /** An epic that takes so much of the week in all. One percent takes one US dollar here. */
 const takes = (percent: number, finished = 0): Estimate => ({ of: "shop/one", name: null, tasks: null, finishedTasks: 0, work: [{ provider: "claude", model: null, type: "building", usd: percent, finished }] });
-const at = (hour: number, by: Record<string, number>, around: Around = {}): Standing => standing(divided(SHARES), [poolOf(CLAUDE, { by, resetsIn: WEEK - hour * HOUR })], { borrowers: { [POOL]: { budget: "docs", since: 0, usedAt: null, passed: [] } }, ...around });
+const at = (hour: number, by: Record<string, number>, { keeps = [], ...around }: Around & { readonly keeps?: readonly string[] } = {}): Standing => standing(divided(SHARES, {}, keeps), [poolOf(CLAUDE, { by, resetsIn: WEEK - hour * HOUR })], { borrowers: { [POOL]: { budget: "docs", since: 0, usedAt: null, passed: [] } }, ...around });
 const forecast = (stand: Standing) => stand.pools.get(POOL)!.forecast!;
 const lends = (stand: Standing): number => stand.pools.get(POOL)!.lending!.can;
 
@@ -42,6 +43,18 @@ suite("an epic with an estimate", () => {
     const promotions = [{ of: POOL, account: "claude-1", at: MONDAY - DAY, goneAt: null, factor: 2, until: MONDAY + 42 * HOUR }];
     // For half of the time that is left, a percent takes half the work.
     close(forecast(at(84, { "shop/one": 10 }, { estimates: [takes(30, 24)], promotions })).budgets.get("shop/one")!.forecast, 10 + 3 + 6);
+  });
+
+  test("gives more of its share free the later it is, and a budget that waits for that is told when it opens", () => {
+    // Shop's epic works a little and asks for far more than its share. Docs has used all of its own at the end of the first day.
+    const paces = { "shop/one": 1 / 24 };
+    const stand = (hour: number): Standing => at(hour, { "shop/one": hour * paces["shop/one"], docs: 40 }, { estimates: [takes(100)], keeps: [UNASSIGNED], borrowers: {}, held: [{ workspace: "box", thread: "docs#waits", provider: "claude", model: null, goesOn: true }] });
+    const gate = (hour: number) => gateOf(stand(hour), "docs", POOL);
+    const told = [26, 36, 48].map((hour) => (Date.parse(gate(hour).reopens!.at) / 1000 - stand(hour).pools.get(POOL)!.beganAt!) / HOUR);
+    let opens = 26;
+    while (gate(opens).state === "closed") opens++;
+    assert.ok(opens > 48 && opens < 100, `it opens after ${opens} hours`);
+    for (const time of told) assert.ok(Math.abs(time - opens) <= 1.1, `told ${told}, and it opened after ${opens}`);
   });
 
   test("that will never get there leaves nothing worth naming to expire while another budget has work", () => {
