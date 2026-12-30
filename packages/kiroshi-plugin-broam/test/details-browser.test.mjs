@@ -2262,3 +2262,20 @@ test("Chromium fuzz: renewing details (including provider/model and held-run cha
     }
   }
 });
+
+test("Chromium details: a long word in what the agent or Broam says stays inside the card", async (t) => {
+  const word = "PaymentReconciliationWithExternalStatementValidationIntegrationTest";
+  const { blocked } = makeThreadView();
+  const view = makeThreadView({ blocked: { ...blocked, ask: null, need: { state: "given", low: 1, high: 2, what: `Add ${word} and run it`, how: "6–9 requests at 0.2%" }, reasons: [{ kind: "budget", text: `${word} has used its 40% of Claude's week`, pool: "claude/7d" }] } });
+  const harness = await startDetailsHarness(async () => ({ result: { result: view } }));
+  const browser = await launchBrowser();
+  const page = await browser.newPage({ width: 320, height: 900 });
+  t.after(async () => {
+    await page.close();
+    await browser.close();
+    await harness.close();
+  });
+  await page.goto(harness.url);
+  await waitFor(page, `window.__detailsTest.getRoot().textContent.includes("Needs 1–2%")`);
+  assert.equal(await page.evaluate("document.documentElement.scrollWidth"), 320);
+});

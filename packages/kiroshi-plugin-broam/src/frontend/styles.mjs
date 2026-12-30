@@ -574,6 +574,8 @@ input, select, textarea { font: inherit; color: inherit; }
 .p-head > div:focus-visible { outline: 2px solid var(--ring, #2563eb); outline-offset: 2px; }
 .p-head > div:focus:not(:focus-visible) { outline: none; }
 .p b { font-weight: 600; }
+/* An agent's line or a name can hold a word that is longer than a narrow message box or card. */
+.p-head p, .p-ask > span, .p-line span, .b-line span, .w-head span, .w-why li, .w-need p { min-inline-size: 0; overflow-wrap: anywhere; }
 .p-x { align-self: flex-start; margin-block: -4px; }
 .p-line { display: flex; gap: 7px; align-items: flex-start; }
 .p-line .i { inline-size: 14px; block-size: 14px; margin-block-start: 2px; color: var(--warning-foreground, #b45309); }

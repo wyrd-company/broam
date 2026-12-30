@@ -191,7 +191,7 @@ export function createElapsedTicker(shell, signal) {
   };
 }
 
-/** A press that Broam has not answered, with the same press again as the way on. */
+/** A press that Broam has not answered, with the same press again as the way on. Without `onDismiss` it is the only one. */
 export function renderOpenPress({ doc, h, reuseNode, prefix, disabled, onRetry, onDismiss }, press) {
   const retryBtn = reuseButton(doc, h, reuseNode, retryPressIdentityKey(`${prefix}-retry-press`, press), {
     className: "b-btn b-primary",
@@ -199,12 +199,14 @@ export function renderOpenPress({ doc, h, reuseNode, prefix, disabled, onRetry, 
     text: "Try again",
     onclick: () => onRetry(press),
   });
-  const dismissBtn = reuseButton(doc, h, reuseNode, dismissPressIdentityKey(`${prefix}-dismiss-press`, press), {
-    className: "b-btn b-ghost",
-    disabled,
-    text: "Dismiss",
-    onclick: () => onDismiss(press),
-  });
+  const dismissBtn = onDismiss
+    ? reuseButton(doc, h, reuseNode, dismissPressIdentityKey(`${prefix}-dismiss-press`, press), {
+        className: "b-btn b-ghost",
+        disabled,
+        text: "Dismiss",
+        onclick: () => onDismiss(press),
+      })
+    : null;
   const boxKey = `w-press-box:${press.scopeKey}:${press.id}`;
   return reuseNode(
     boxKey,

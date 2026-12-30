@@ -423,7 +423,7 @@ describe("the check before a message is sent", () => {
     await out.press("3%");
     await out.sees("Sign-in ended");
     assert.equal(await out.draft(), "Go on");
-    assert.ok((await out.text()).includes("Open settings"), "where a person signs in");
+    await out.sees("Open settings");
     await out.press("Send");
     await out.until("shell.sent.length === 1");
   });
@@ -452,6 +452,88 @@ describe("the check before a message is sent", () => {
     await s.until("shell.sent.length === 1");
     assert.equal(applied.size, 1);
     isUp = false;
+  });
+
+  test("a grant without an answer that was made for another draft is only settled, and sends nothing", async (t) => {
+    let isUp = false;
+    const applied = new Map();
+    const s = await open(t, async ({ action, payload }) => {
+      if (action === "turn.check") return checked(applied.size > 0 && isUp ? null : blockedBy());
+      if (action === "thread") return { result: held };
+      if (!isUp) return lost;
+      applied.set(payload["change-id"], payload);
+      return granted(payload);
+    });
+    await s.write("The first words");
+    await s.press("3%");
+    await s.sees("Outcome unknown: 3% override.");
+    await s.page.evaluate("document.querySelector('#message').focus()");
+    await s.type(" and others");
+    await s.until("!shell.text().includes('Not sent')");
+    await s.key("Enter", "Enter", "\r");
+    await s.sees("Not sent");
+    await s.sees("Outcome unknown: 3% override.");
+    isUp = true;
+    await s.press("Try again");
+    await s.sees("Nothing blocks it now");
+    assert.equal(applied.size, 1);
+    assert.equal((await s.sent()).length, 0, "the press was for the words before");
+    assert.equal(await s.draft(), "The first words and others");
+    await s.press("Send");
+    await s.until("shell.sent.length === 1");
+  });
+
+  test("while it is not known whether Broam took a question, its message goes in no other way, and another one does", async (t) => {
+    let isUp = true;
+    let answerSecond;
+    const s = await open(t, async ({ action, calls }) => {
+      if (action === "need.ask") return calls.filter((c) => c.action === action).length === 2 ? new Promise((resolve) => (answerSecond = resolve)) : lost;
+      if (!isUp) return lost;
+      return action === "turn.check" ? checked(blockedBy()) : { result: free };
+    });
+    await s.write("Go on");
+    await s.press("Ask what it needs");
+    await s.sees("No answer. Checking…");
+    assert.equal(await s.page.evaluate("shell.control('Send and wait').getAttribute('aria-disabled')"), "true");
+    await s.press("Send and wait");
+    answerSecond(lost);
+    await s.sees("Outcome unknown: Ask what it needs.");
+    const buttons = () => s.page.evaluate("[...shell.root().querySelectorAll('button')].map((b) => b.getAttribute('aria-label') ?? b.textContent)");
+    assert.deepEqual(await buttons(), ["Back to the message", "Try again"]);
+    isUp = false;
+    await s.renew();
+    await s.sees("Broam can’t be reached");
+    assert.deepEqual(await buttons(), ["Back to the message", "Try again"], "also without Broam");
+    assert.equal((await s.sent()).length, 0);
+    isUp = true;
+    await s.press("Back to the message");
+    await s.gone();
+    assert.equal(await s.draft(), "Go on");
+    await s.write("");
+    await s.press("Send and wait");
+    await s.until("shell.sent.length === 1");
+    assert.deepEqual((await s.sent()).map(({ messageId }) => messageId), ["message-2"], "the next message carries no question");
+  });
+
+  test("an unanswered question is asked again under the same ID, and then its message goes", async (t) => {
+    let isUp = false;
+    const s = await open(t, async ({ action }) => (action === "turn.check" ? checked(blockedBy()) : action === "thread" ? { result: free } : isUp ? { result: { "undo-until": null } } : lost));
+    await s.write("Go on");
+    await s.press("Ask what it needs");
+    await s.sees("Outcome unknown: Ask what it needs.");
+    isUp = true;
+    await s.press("Try again");
+    await s.until("shell.sent.length === 1");
+    assert.equal(new Set(s.of("need.ask").map((payload) => payload["change-id"])).size, 1);
+    assert.equal((await s.sent())[0].messageId, s.of("need.ask")[0]["message-id"]);
+  });
+
+  test("a long word in what the agent or Broam says stays inside a narrow message box", async (t) => {
+    const word = "PaymentReconciliationWithExternalStatementValidationIntegrationTest";
+    const blocked = blockedBy({ ask: null, need: { state: "given", low: 1, high: 2, what: `Add ${word} and run it`, how: "6–9 requests at 0.2%" }, reasons: [{ kind: "budget", text: `${word} has used its 40% of Claude's week`, pool: "claude/7d" }] });
+    const s = await open(t, async () => ({ result: makeThreadView({ blocked }) }), { width: 320, query: "limited" });
+    await s.sees(word);
+    assert.equal(await s.page.evaluate("document.documentElement.scrollWidth"), 320);
   });
 
   test("Broam stops while the person chooses, and starts again", async (t) => {
@@ -575,7 +657,7 @@ describe("the check before a message is sent", () => {
       await s.sees("From the reserve");
       const over = await s.page.evaluate(`[...shell.root().querySelectorAll("*")].filter((el) => { const r = el.getBoundingClientRect(); const box = shell.root().host.getBoundingClientRect(); return r.width > 1 && (r.right > box.right + 1 || r.left < box.left - 1); }).map((el) => el.className || el.tagName)`);
       assert.deepEqual(over, [], `${width}px`);
-      assert.ok(await s.page.evaluate("document.documentElement.scrollWidth <= innerWidth"), `${width}px`);
+      assert.equal(await s.page.evaluate("document.documentElement.scrollWidth"), width);
       const small = await s.page.evaluate(`[...shell.root().querySelectorAll("button")].filter((el) => { const r = el.getBoundingClientRect(); return r.width < 24 || r.height < 24; }).map((el) => el.textContent)`);
       assert.deepEqual(small, [], `${width}px`);
     }

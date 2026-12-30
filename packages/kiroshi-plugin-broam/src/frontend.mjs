@@ -2299,6 +2299,8 @@ input, select, textarea { font: inherit; color: inherit; }
 .p-head > div:focus-visible { outline: 2px solid var(--ring, #2563eb); outline-offset: 2px; }
 .p-head > div:focus:not(:focus-visible) { outline: none; }
 .p b { font-weight: 600; }
+/* An agent's line or a name can hold a word that is longer than a narrow message box or card. */
+.p-head p, .p-ask > span, .p-line span, .b-line span, .w-head span, .w-why li, .w-need p { min-inline-size: 0; overflow-wrap: anywhere; }
 .p-x { align-self: flex-start; margin-block: -4px; }
 .p-line { display: flex; gap: 7px; align-items: flex-start; }
 .p-line .i { inline-size: 14px; block-size: 14px; margin-block-start: 2px; color: var(--warning-foreground, #b45309); }
@@ -9173,7 +9175,7 @@ function createElapsedTicker(shell, signal) {
   };
 }
 
-/** A press that Broam has not answered, with the same press again as the way on. */
+/** A press that Broam has not answered, with the same press again as the way on. Without `onDismiss` it is the only one. */
 function renderOpenPress({ doc, h, reuseNode, prefix, disabled, onRetry, onDismiss }, press) {
   const retryBtn = reuseButton(doc, h, reuseNode, retryPressIdentityKey(`${prefix}-retry-press`, press), {
     className: "b-btn b-primary",
@@ -9181,12 +9183,14 @@ function renderOpenPress({ doc, h, reuseNode, prefix, disabled, onRetry, onDismi
     text: "Try again",
     onclick: () => onRetry(press),
   });
-  const dismissBtn = reuseButton(doc, h, reuseNode, dismissPressIdentityKey(`${prefix}-dismiss-press`, press), {
-    className: "b-btn b-ghost",
-    disabled,
-    text: "Dismiss",
-    onclick: () => onDismiss(press),
-  });
+  const dismissBtn = onDismiss
+    ? reuseButton(doc, h, reuseNode, dismissPressIdentityKey(`${prefix}-dismiss-press`, press), {
+        className: "b-btn b-ghost",
+        disabled,
+        text: "Dismiss",
+        onclick: () => onDismiss(press),
+      })
+    : null;
   const boxKey = `w-press-box:${press.scopeKey}:${press.id}`;
   return reuseNode(
     boxKey,
@@ -10863,6 +10867,8 @@ const WATCH_AFTER_SEND_MS = 60_000;
 
 /** What Broam said about the last message of each thread that the person was asked about. */
 const askedAnswers = new Map();
+/** The messages that Broam may let the agent be asked about, so that none of them goes in another way. */
+const questionedMessages = new Set();
 /** Threads whose choices the person has folded away, with the run each of them waits after. */
 const foldedRuns = new Map();
 
@@ -10902,7 +10908,6 @@ function mountMessageChoices({ element, scope, host, signal, pollMs = WATCH_MS, 
     busy: null, // { control }: the press that is under way, until its message has gone
     error: null,
     otherForm: null, // { contextKey, text, tried }
-    estimateAskedFor: null, // the message that Broam already lets the agent be asked about
     watchUntil: 0,
     isShown: false,
   };
@@ -10948,8 +10953,10 @@ function mountMessageChoices({ element, scope, host, signal, pollMs = WATCH_MS, 
   const presses = () => broamStore.getPresses(host, signal).filter((p) => p.scopeKey.startsWith(pressPrefix()));
   const openPress = () => presses().find((p) => p.stage === "open") ?? null;
   const canChoose = () => state.busy === null && !state.transport && presses().length === 0;
+  /** Whether the turn of the kept message could be the agent's answer, because Broam took its question or may have. */
+  const hasQuestion = () => questionedMessages.has(keptMessage()?.messageId);
   /** Sending the message as it is stays possible while Broam is asked again about a press without an answer. */
-  const canSendAsItIs = () => state.busy === null || presses().some((p) => p.stage === "checking");
+  const canSendAsItIs = () => !hasQuestion() && (state.busy === null || presses().some((p) => p.stage === "checking"));
 
   // ---- Reading from Broam ----
 
@@ -10996,7 +11003,7 @@ function mountMessageChoices({ element, scope, host, signal, pollMs = WATCH_MS, 
       if (message) keep(message, answer.result);
       else state.threadView = answer.result;
       // Whatever became of a press without an answer, nothing blocks the thread any more.
-      if (!drawnThread()?.blocked) dismissPresses(() => true);
+      if (!drawnThread()?.blocked) dismissPresses((press) => press.action !== "need.ask");
     } else {
       state.transport = { kind: answer.kind, message: answer.kind === "refused" ? answer.refused.message : answer.message };
       if (!message) state.threadView = null;
@@ -11036,9 +11043,8 @@ function mountMessageChoices({ element, scope, host, signal, pollMs = WATCH_MS, 
     }
   }
 
-  /** Runs one choice: what Broam has to do first, if anything, and then the message. */
-  async function choose(control, askBroam, model) {
-    const message = keptMessage();
+  /** Runs one choice: what Broam has to do first, if anything, and then the message, unless it is `null`. */
+  async function choose(control, { askBroam = null, model = null, message = keptMessage() } = {}) {
     const wasRunning = isRunning();
     const press = { control };
     /** Another message, thread, person or press has taken its place. */
@@ -11050,12 +11056,12 @@ function mountMessageChoices({ element, scope, host, signal, pollMs = WATCH_MS, 
     const answer = askBroam ? await askBroam() : { ok: true };
     if (isOver()) return;
     if (answer.ok) {
-      state.estimateAskedFor = answer.press?.payload["message-id"] ?? state.estimateAskedFor;
       state.otherForm = null;
       if (message) await sendKept(message, model);
       // The turn in progress has the message already, so there is nothing left to choose.
       else if (wasRunning) return host.close();
     } else if (answer.kind === "refused") {
+      questionedMessages.delete(answer.press.payload["message-id"]);
       state.error = answer.refused.message;
     }
     if (isOver()) return;
@@ -11064,23 +11070,26 @@ function mountMessageChoices({ element, scope, host, signal, pollMs = WATCH_MS, 
     void load();
   }
 
+  /** A press belongs to the message that it was made for, if any. */
   const pressBroam = (control, name, action, payload, label) =>
-    choose(control, () => broamStore.startPress({ host, scopeKey: `${pressPrefix()}${name}`, action, payload, label, win: doc.defaultView, signal }));
+    choose(control, {
+      askBroam: () => broamStore.startPress({ host, scopeKey: `${pressPrefix()}${name}`, action, payload, label, win: doc.defaultView, signal, meta: { messageId: keptMessage()?.messageId ?? null } }),
+    });
 
   function pressOverride(payload, control) {
     void pressBroam(control, "override", "override.grant", payload, payload.amount === "no-limit" ? "No limit override" : `${pct(payload.amount)} override`);
   }
 
   function pressAsk(payload) {
-    const messageId = payload["message-id"];
-    // Broam lets the agent be asked about this message already, so only the message is left to go.
-    if (messageId && state.estimateAskedFor === messageId) return void choose("ask");
+    if (payload["message-id"]) questionedMessages.add(payload["message-id"]);
     void pressBroam("ask", "ask", "need.ask", payload, "Ask what it needs");
   }
 
+  /** Settles a press, and sends the message that it was made for when that is still here as it was. */
   function retry(press) {
     if (state.busy !== null) return;
-    void choose("retry", () => broamStore.retryPress(press.scopeKey, host, { signal }));
+    const kept = keptMessage();
+    void choose("retry", { askBroam: () => broamStore.retryPress(press.scopeKey, host, { signal }), message: kept !== null && kept.messageId === press.meta.messageId ? kept : null });
   }
 
   function dismiss(press) {
@@ -11152,17 +11161,19 @@ function mountMessageChoices({ element, scope, host, signal, pollMs = WATCH_MS, 
   /** A kept message for which Broam has no choices to give goes as it is, or stays. */
   function renderWithoutChoices(message) {
     const kind = state.transport?.kind ?? null;
-    if (kind === "unauthenticated") return [head("circle-alert", ["Sign-in ended"], "Not sent."), buttonsRow(sendTile(message, "Send"), tile("composer-settings", { className: " p-wait", top: "Open settings", onclick: () => host.openSettings() }))];
-    if (kind === "refused") return [head("circle-alert", [state.transport.message], "Not sent."), buttonsRow(sendTile(message, "Send"))];
-    if (kind) return [head("wifi-off", ["Broam can’t be reached"], "Not sent. Budgets may not be applied."), renderPresses(), buttonsRow(sendTile(message, "Send"))];
-    if (!state.check) return [head("gauge", ["Checking the budget"], "Not sent."), buttonsRow(sendTile(message, "Send"))];
-    return [head("circle-check", ["Nothing blocks it now"], "Not sent."), renderPresses(), buttonsRow(sendTile(message, "Send"))];
+    const send = hasQuestion() ? null : sendTile(message, "Send");
+    const row = () => (send ? buttonsRow(send) : null);
+    if (kind === "unauthenticated") return [head("circle-alert", ["Sign-in ended"], "Not sent."), buttonsRow(send, tile("composer-settings", { className: " p-wait", top: "Open settings", onclick: () => host.openSettings() }))];
+    if (kind === "refused") return [head("circle-alert", [state.transport.message], "Not sent."), row()];
+    if (kind) return [head("wifi-off", ["Broam can’t be reached"], "Not sent. Budgets may not be applied."), renderPresses(), row()];
+    if (!state.check) return [head("gauge", ["Checking the budget"], "Not sent."), row()];
+    return [head("circle-check", ["Nothing blocks it now"], "Not sent."), renderPresses(), row()];
   }
 
   function renderPresses() {
     const open = openPress();
-    if (presses().some((p) => p.stage === "checking")) return renderCheckingPress({ doc, h });
-    if (open) return renderOpenPress({ doc, h, reuseNode, prefix: "composer", disabled: state.busy !== null, onRetry: retry, onDismiss: dismiss }, open);
+    if (state.busy?.control === "retry" || presses().some((p) => p.stage === "checking")) return renderCheckingPress({ doc, h });
+    if (open) return renderOpenPress({ doc, h, reuseNode, prefix: "composer", disabled: state.busy !== null, onRetry: retry, onDismiss: open.payload["message-id"] ? null : dismiss }, open);
     return state.error ? renderRefusal({ doc, h }, state.error) : null;
   }
 
@@ -11220,7 +11231,7 @@ function mountMessageChoices({ element, scope, host, signal, pollMs = WATCH_MS, 
       mark: () => createProviderMark(doc, ap.pool.provider, 14),
       top: `Continue with ${ap["provider-name"]}`,
       bottom: `${ap["model-name"]} · ${pct(ap.left)} left`,
-      onclick: () => (message ? void choose("move", null, model) : void pressBroam("move", "move", "thread.move", payload, `Continue with ${ap["provider-name"]}`)),
+      onclick: () => (message ? void choose("move", { model }) : void pressBroam("move", "move", "thread.move", payload, `Continue with ${ap["provider-name"]}`)),
     });
   }
 
@@ -11337,6 +11348,10 @@ function mountMessageChoices({ element, scope, host, signal, pollMs = WATCH_MS, 
       : message || drawn.state === "answering"
         ? null
         : tile(controlIdentityKey("composer-wait", { run: drawn["held-run"] }), { className: " p-wait", isOff: state.busy !== null, top: "Wait", onclick: () => setFolded(drawn, true) });
+    // Until it is known what Broam took, the message can only be asked about again. The cross takes it back.
+    if (kept && hasQuestion() && state.busy?.control !== "ask") {
+      return [head("lock", blocked.reasons.map((r) => r.text), whenLine(drawn, message, isOwnLimit)), renderPresses(), canChoose() ? renderEstimate(drawn, kept) : null];
+    }
     const buttons = [renderAnotherProvider(drawn, message), blocked.override ? renderAmounts(drawn, ctx) : null, last].filter(Boolean);
     const reserveLeft = blocked.override?.["reserve-left"];
     const takesAll = blocked.need?.state === "given" && blocked.need.high > reserveLeft ? `. ${pct(blocked.need.high)} takes all of it` : "";
