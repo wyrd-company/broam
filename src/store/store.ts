@@ -5,7 +5,7 @@ import type { SQLInputValue, SQLOutputValue } from "node:sqlite";
 
 import type { Borrower } from "../decisions/borrowers.ts";
 import type { StoredNarrowed } from "../decisions/standing.ts";
-import type { Amount, BudgetId, KnownProvider, OverrideId, Owner, PoolId, ReadyItemId } from "../interface/http-api.generated.ts";
+import type { Amount, BudgetId, KnownProvider, OverrideId, Owner, PoolId, ReadyItemId, Share } from "../interface/http-api.generated.ts";
 import { summed, type Charge, type EndedPeriod, type Learned, type MeasuredPeriod } from "../pools/measure.ts";
 import type { Beginning } from "../pools/periods.ts";
 import { DAY, endOf, HOUR, INTERVAL, MINUTE, type Interval, type Limit, type Reading, type Seconds, type Usage, type UsageIn } from "../pools/types.ts";
@@ -178,9 +178,12 @@ CREATE TABLE IF NOT EXISTS thread_need (
 CREATE INDEX IF NOT EXISTS thread_need_of_thread ON thread_need (workspace, thread, number);
 -- Whose each conversation is, and since when that is known. The last that is known of one counts.
 CREATE TABLE IF NOT EXISTS thread_session (workspace TEXT NOT NULL, session TEXT NOT NULL, thread TEXT NOT NULL, since INTEGER NOT NULL, since_number INTEGER NOT NULL, PRIMARY KEY (workspace, session, thread), FOREIGN KEY (workspace, thread) REFERENCES thread ON DELETE CASCADE) STRICT;
--- Each change that a person made, once: who made it and when, whether it set a limit or revised the division, what it was answered, and what it replaced for as long as it can be undone.
-CREATE TABLE IF NOT EXISTS change (id TEXT PRIMARY KEY, action TEXT NOT NULL, at INTEGER NOT NULL, issuer TEXT NOT NULL, subject TEXT NOT NULL, name TEXT, sets_limit INTEGER NOT NULL, revises INTEGER NOT NULL, answer TEXT NOT NULL, replaced TEXT, undone_by TEXT) STRICT;
-CREATE INDEX IF NOT EXISTS change_undoable ON change (at) WHERE replaced IS NOT NULL;
+-- Each change, once: the person who made it, or nobody for the end of an epic that a workspace reported, when, whether it set a limit or revised the division, what it was answered, and what it replaced, which is kept until "kept_until".
+CREATE TABLE IF NOT EXISTS change (id TEXT PRIMARY KEY, action TEXT NOT NULL, at INTEGER NOT NULL, issuer TEXT, subject TEXT, name TEXT, sets_limit INTEGER NOT NULL, revises INTEGER NOT NULL, answer TEXT NOT NULL, replaced TEXT, kept_until INTEGER NOT NULL, undone_by TEXT) STRICT;
+CREATE INDEX IF NOT EXISTS change_undoable ON change (kept_until) WHERE replaced IS NOT NULL;
+-- Each time that an epic was finished, for good, because a report can be sent again at any time. "name" is what it was called then, and "returned" the share that it had, as JSON. The last three are those of the report, or NULL for a person's change.
+CREATE TABLE IF NOT EXISTS finish (change TEXT PRIMARY KEY REFERENCES change DEFERRABLE INITIALLY DEFERRED, epic TEXT NOT NULL, name TEXT NOT NULL, returned TEXT, is_dismissed INTEGER NOT NULL, workspace TEXT, thread TEXT, report TEXT) STRICT;
+CREATE UNIQUE INDEX IF NOT EXISTS finish_of_report ON finish (workspace, report) WHERE report IS NOT NULL;
 -- What people set, as JSON: one row for each thing that is changed and undone by itself, with the change that it comes from. What was taken away is NULL.
 CREATE TABLE IF NOT EXISTS setting (name TEXT PRIMARY KEY, value TEXT, change TEXT NOT NULL) STRICT;
 -- Everything that says what threads are for, in the order in which it happened. What each was for in an interval follows from it, and is worked out when it is asked for.
@@ -257,6 +260,11 @@ export const READY = (item: ReadyItemId): string => `ready:${item}`;
 export const READY_ORDER = "ready-order";
 /** The setting that holds an epic's estimate. */
 export const ESTIMATE = (owner: Owner): string => `estimate:${owner}`;
+/** The setting that says how an epic ended: "finished", by the change that set it, or "kept-open" once a person has put it back after an agent had finished it. */
+export const END = (epic: Owner): string => `end:${epic}`;
+
+/** For how long most changes can be undone. */
+export const UNDOABLE = 10 * MINUTE;
 
 /** Something that counts from when it was recorded until something took its place. */
 export interface Since {
@@ -324,12 +332,13 @@ export interface Person {
   readonly name: string | null;
 }
 
-/** A change that a person made. */
+/** A change that a person made, or a workspace with the report that an epic is finished. */
 export interface Change {
   readonly id: string;
   readonly action: string;
   readonly at: Seconds;
-  readonly by: Person;
+  /** `null` for a workspace's. */
+  readonly by: Person | null;
   /** Whether it set a share, a type cap or the reserve. */
   readonly setsLimit: boolean;
   /** Whether it revised the division of the week. */
@@ -337,7 +346,36 @@ export interface Change {
   readonly answer: Readonly<Record<string, unknown>>;
   /** What it replaced, or `null` for one that cannot be undone, or no longer. */
   readonly replaced: readonly Replaced[] | null;
+  /** Until when what it replaced is kept. */
+  readonly keptUntil: Seconds;
   readonly undoneBy: string | null;
+}
+
+/** An epic's end, for as long as Broam has its store. */
+export interface Finish {
+  /** The change that it is. */
+  readonly change: string;
+  readonly epic: Owner;
+  /** What it was called then. */
+  readonly name: string;
+  /** The share that it had, or `null` when it had none. */
+  readonly returned: Shared | null;
+  /** The report that finished it, or `null` for a person's change. */
+  readonly report: { readonly workspace: string; readonly thread: string; readonly id: string } | null;
+}
+/** A share with those of single pools. */
+export interface Shared {
+  readonly share: Share;
+  readonly only: readonly (readonly [PoolId, Share])[];
+}
+/** The same with what became of it. */
+export interface StoredFinish extends Finish {
+  readonly at: Seconds;
+  /** The person whose change it was. */
+  readonly by: Person | null;
+  readonly undoUntil: Seconds;
+  readonly isDismissed: boolean;
+  readonly undoneAt: Seconds | null;
 }
 
 /** A setting as it was before a change, with the change that it came from. `null` for one that was not there. */
@@ -1453,12 +1491,49 @@ export class Store {
   change(id: string): Change | null {
     const row = this.#get("SELECT * FROM change WHERE id = ?", id);
     if (row === undefined) return null;
-    const { action, at, issuer, subject, name, sets_limit: setsLimit, revises, answer, replaced, undone_by: undoneBy } = row;
-    return { id, action, at, by: { issuer, subject, name }, setsLimit: setsLimit === 1, revises: revises === 1, answer: JSON.parse(answer as string), replaced: replaced === null ? null : JSON.parse(replaced as string), undoneBy } as Change;
+    const { action, at, issuer, subject, name, sets_limit: setsLimit, revises, answer, replaced, kept_until: keptUntil, undone_by: undoneBy } = row;
+    return { id, action, at, by: issuer === null ? null : { issuer, subject, name }, keptUntil, setsLimit: setsLimit === 1, revises: revises === 1, answer: JSON.parse(answer as string), replaced: replaced === null ? null : JSON.parse(replaced as string), undoneBy } as Change;
   }
 
-  addChange({ id, action, at, by, setsLimit, revises = false, answer, replaced }: Omit<Change, "undoneBy" | "revises"> & { readonly revises?: boolean }): void {
-    this.#run("INSERT INTO change VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)", id, action, at, by.issuer, by.subject, by.name, setsLimit ? 1 : 0, revises ? 1 : 0, JSON.stringify(answer), replaced === null ? null : JSON.stringify(replaced));
+  addChange({ id, action, at, by, setsLimit, revises = false, answer, replaced, keptUntil = at + UNDOABLE }: Omit<Change, "undoneBy" | "revises" | "keptUntil"> & Partial<Pick<Change, "revises" | "keptUntil">>): void {
+    this.#run("INSERT INTO change VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)", id, action, at, by?.issuer ?? null, by?.subject ?? null, by?.name ?? null, setsLimit ? 1 : 0, revises ? 1 : 0, JSON.stringify(answer), replaced === null ? null : JSON.stringify(replaced), keptUntil);
+  }
+
+  // The ends of epics.
+
+  addFinish({ change, epic, name, returned, report }: Finish): void {
+    this.#run("INSERT INTO finish VALUES (?, ?, ?, ?, 0, ?, ?, ?)", change, epic, name, returned === null ? null : JSON.stringify(returned), report?.workspace ?? null, report?.thread ?? null, report?.id ?? null);
+  }
+
+  #finishes(where: string, ...values: SQLInputValue[]): StoredFinish[] {
+    return this.#all(`SELECT finish.*, own.at, own.issuer, own.subject, own.name AS person, own.kept_until, undone.at AS undone_at FROM finish JOIN change AS own ON own.id = finish.change LEFT JOIN change AS undone ON undone.id = own.undone_by ${where}`, ...values).map(finishOf);
+  }
+  /** The end of an epic that a change was, or `null` for one that was none. */
+  finish(change: string): StoredFinish | null {
+    return this.#finishes("WHERE finish.change = ?", change)[0] ?? null;
+  }
+  /** The end of an epic that a workspace reported with an ID, or `null`. */
+  finishBy(workspace: string, report: string): StoredFinish | null {
+    return this.#finishes("WHERE finish.workspace = ? AND finish.report = ?", workspace, report)[0] ?? null;
+  }
+  /** The ends of the epics that are finished now, the newest first. */
+  finished(): StoredFinish[] {
+    return this.#finishes("JOIN setting ON setting.name = ? || finish.epic AND setting.value = '\"finished\"' AND setting.change = finish.change ORDER BY finish.rowid DESC", END(""));
+  }
+
+  /** What stands under an epic's end now, or `null` for one that goes on as if it had never ended. */
+  endOf(epic: Owner): "finished" | "kept-open" | null {
+    return (this.#setting(END(epic))?.value as "finished" | "kept-open" | null | undefined) ?? null;
+  }
+
+  /** The intervals until which a thread used something in weeks that are over, as far as that was for an owner. */
+  settledUseOf(workspace: string, thread: string, owner: Owner): Seconds[] {
+    return this.#all("SELECT DISTINCT period_charge.latest FROM period_charge JOIN thread_session USING (workspace, session) WHERE workspace = ? AND thread = ? AND owner = ? ORDER BY latest DESC", workspace, thread, owner).map(({ latest }) => latest as Seconds);
+  }
+
+  /** Takes an epic's end off the page. */
+  dismissFinish(change: string): void {
+    this.#run("UPDATE finish SET is_dismissed = 1 WHERE change = ?", change);
   }
 
   /** Replaces the stored answer of a change just committed in the same transaction, once post-change views have been built. */
@@ -1592,10 +1667,10 @@ export class Store {
     });
   }
 
-  /** Forgets what the changes from before a time replaced, and deletes the T3 Code sessions of removed workspaces whose undo time is over. */
-  forgetReplaced(before: Seconds): void {
+  /** Forgets what changes replaced that cannot be undone any more, and deletes the T3 Code sessions of removed workspaces whose undo time is over. */
+  forgetReplaced(now: Seconds): void {
     this.transaction(() => {
-      this.#run("UPDATE change SET replaced = NULL WHERE replaced IS NOT NULL AND at < ?", before);
+      this.#run("UPDATE change SET replaced = NULL WHERE replaced IS NOT NULL AND kept_until < ?", now);
       this.#run(
         `DELETE FROM joining WHERE workspace IN (
            SELECT id FROM workspace WHERE removed_at IS NOT NULL
@@ -1654,9 +1729,9 @@ export class Store {
     return (this.#get("SELECT value FROM label_event WHERE workspace = ? AND thread = ? AND part = ? AND kind = 'said' ORDER BY number DESC LIMIT 1", workspace, thread, part)?.["value"] as string | null | undefined) ?? undefined;
   }
 
-  /** Whether a thread was ever said to be for an owner, or was charged for it in a settled period. */
+  /** Whether a thread was ever said to be for an owner or was charged for it in a settled period, or the owner is an epic that was ever finished. */
   isKnownOwner(owner: string): boolean {
-    return this.#get("SELECT 1 AS known FROM label_event WHERE value = ?1 AND ((kind = 'said' AND part = 'owner') OR kind = 'covered') UNION ALL SELECT 1 FROM period_charge WHERE owner = ?1 LIMIT 1", owner) !== undefined;
+    return this.#get("SELECT 1 AS known FROM label_event WHERE value = ?1 AND ((kind = 'said' AND part = 'owner') OR kind = 'covered') UNION ALL SELECT 1 FROM period_charge WHERE owner = ?1 UNION ALL SELECT 1 FROM finish WHERE epic = ?1 LIMIT 1", owner) !== undefined;
   }
 
   /** Timestamp of the newest `said` label event recorded for a thread, or `null` when none was ever written. */
@@ -1726,6 +1801,9 @@ const knownThreadOf = ({ provider_instance: instance, model, ...row }: Row): Kno
   ...(row as unknown as Omit<KnownThread, "model">),
   ...(typeof instance === "string" && typeof model === "string" ? { model: { instance, model } } : {}),
 });
+
+const finishOf = ({ change, epic, name, returned, is_dismissed: isDismissed, workspace, thread, report, at, issuer, subject, person, kept_until: undoUntil, undone_at: undoneAt }: Row): StoredFinish =>
+  ({ change, epic, name, returned: returned === null ? null : JSON.parse(returned as string), report: report === null ? null : { workspace, thread, id: report }, at, by: issuer === null ? null : { issuer, subject, name: person }, undoUntil, isDismissed: isDismissed === 1, undoneAt }) as unknown as StoredFinish;
 
 const needOf = (row: Row): StoredNeed => ({
   number: row["number"] as number,

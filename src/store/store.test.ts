@@ -13,7 +13,7 @@ import type { EndedPeriod } from "../pools/measure.ts";
 import { DAY, INTERVAL, WEEK, type Interval, type Seconds } from "../pools/types.ts";
 import { OtherVersionError } from "./database.ts";
 import { TurnStore } from "./turn-store.ts";
-import { Store, WORKSPACE_HELD, WORKSPACE_REMOVED, type Joining, type LimitReading, type Thread } from "./store.ts";
+import { Store, UNDOABLE, WORKSPACE_HELD, WORKSPACE_REMOVED, type Joining, type LimitReading, type Thread } from "./store.ts";
 
 const START = MONDAY;
 const CLAUDE = { provider: "claude", account: "claude-1", window: "7d" } as const;
@@ -420,7 +420,7 @@ suite("workspaces", () => {
       assert.equal(store.putBack(store.change("r2")!, "u-r2"), "taken");
 
       // Once the undo window expires, the removed workspace's T3 Code session is deleted from the store.
-      store.forgetReplaced(remove2At + 1);
+      store.forgetReplaced(remove2At + UNDOABLE + 1);
       assert.equal(rows(), 0, "the T3 Code session is deleted once undo has expired");
 
       // Re-joining after removal starts fresh as held=true and replaces the old state.

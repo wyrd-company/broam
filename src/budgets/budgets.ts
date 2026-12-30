@@ -1,7 +1,7 @@
-import type { BudgetId, Effect, NewBudget, PoolId, Refusal, Share, ShareChange, ShareTarget, Source } from "../interface/http-api.generated.ts";
+import type { BudgetId, Effect, NewBudget, Owner, PoolId, Refusal, Share, ShareChange, ShareTarget, Source } from "../interface/http-api.generated.ts";
 import { sourceKey, sourceOf, type Covers } from "../labels/labels.ts";
 import type { Seconds } from "../pools/types.ts";
-import type { Store } from "../store/store.ts";
+import { END, type Store } from "../store/store.ts";
 import { budgetFor, isWhole, RESERVE, shareOf, sharesOf, sliceOn, takenFrom, UNASSIGNED, UNDIVIDED, withBudget, withoutBudget, withShare, type Division, type Note, type OutOfBounds, type Shares } from "./division.ts";
 
 /** Everything that people set about budgets: how the week is divided, and what each budget covers. */
@@ -99,7 +99,7 @@ export function withNewBudget(before: Budgeting, wanted: NewBudget, there: There
   if (budget === UNASSIGNED || before.division.budgets.has(budget)) throw new Refused("budget-exists", `There is a budget ${nameIn(before.division, budget)} already.`);
   const target = { kind: "budget", budget } as const;
   const reserve = wanted.reserve === undefined ? null : withShares(before, [{ target: RESERVE, pool: null, share: wanted.reserve }], there);
-  const outcome = withBudget((reserve ?? before).division, budget, named(wanted.name), wanted.share);
+  const outcome = withBudget(goingOn((reserve ?? before).division, budget), budget, named(wanted.name), wanted.share);
   if ("code" in outcome) throw outOfBounds((reserve ?? before).division, there, outcome);
   const own = withShares({ ...before, division: outcome.division }, (wanted.exceptions ?? []).map(({ pool, share }) => ({ target, pool, share })), there);
   const notes = new Map([...(reserve?.notes ?? []), ...outcome.notes].map((note) => [noteKey(note.target, note.pool), note]));
@@ -110,7 +110,7 @@ export function withNewBudget(before: Budgeting, wanted: NewBudget, there: There
     division: own.division,
     covers: covering(before.covers, budget, wanted.covers, there),
     // What was set of a budget with this ID that is gone is not this one's.
-    named: [...(reserve?.named ?? []), shareName(target, null), `${KEEPS}${budget}`, `${COVERS}${budget}`, ...own.named, ...wanted.covers.map((source) => `${COVER}${sourceKey(source)}`)],
+    named: [...(reserve?.named ?? []), shareName(target, null), `${KEEPS}${budget}`, `${COVERS}${budget}`, ...(budget.includes("/") ? [END(budget)] : []), ...own.named, ...wanted.covers.map((source) => `${COVER}${sourceKey(source)}`)],
     changes: set.map((change) => ({ ...change, left: leftFor(own.division, change) })),
     notes: [...toldOf(own.division, notes, there), ...own.notes],
   };
@@ -149,6 +149,19 @@ export function withoutOne({ division, covers }: Budgeting, budget: BudgetId): B
   return { division: next, covers: new Map([...covers].filter(([, by]) => by !== budget)), into: budgetFor(next, budget) };
 }
 
+/** A budget has an epic go on that was finished. */
+function goingOn(division: Division, epic: BudgetId): Division {
+  const finished = new Set(division.finished);
+  finished.delete(epic);
+  return { ...division, finished };
+}
+
+/** Finishes an epic. Its share goes back to where it was taken from, and it stays the owner of what it covers. */
+export function withFinished({ division, covers }: Budgeting, epic: Owner): Pick<Changed, "division" | "covers" | "named"> & { readonly into: BudgetId } {
+  const next = division.budgets.has(epic) ? withoutBudget(division, epic) : division;
+  return { division: { ...next, finished: new Set(next.finished).add(epic) }, covers, named: [END(epic)], into: budgetFor(next, epic) };
+}
+
 /** Takes a workspace and its projects out of what every budget covers. */
 export function withoutWorkspace({ division, covers }: Budgeting, workspace: string): Budgeting {
   return {
@@ -160,10 +173,10 @@ export function withoutWorkspace({ division, covers }: Budgeting, workspace: str
   };
 }
 
-/** Whether everything fits, every source is covered by a budget that is there, and every workspace or project source belongs to a joined workspace when checked. */
+/** Whether everything fits, every source is covered by a budget that is there or by an epic that is finished, and every workspace or project source belongs to a joined workspace when checked. */
 export function isSound({ division, covers }: Budgeting, isJoined?: (workspace: string) => boolean): boolean {
   return isWhole(division) && [...covers.entries()].every(([key, budget]) => {
-    if (!division.budgets.has(budget)) return false;
+    if (!division.budgets.has(budget) && !division.finished.has(budget)) return false;
     if (isJoined === undefined) return true;
     const source = sourceOf(key);
     return source.kind === "thread-group" || isJoined(source.workspace);
@@ -196,6 +209,7 @@ function settingsOf({ division, covers }: Budgeting): Map<string, unknown> {
   for (const [type, cap] of division.caps) share(`${CAP}${type}`, cap);
   for (const [key, budget] of covers) settings.set(`${COVER}${key}`, budget);
   for (const budget of division.keeps) settings.set(`${KEEPS}${budget}`, true);
+  for (const epic of division.finished) settings.set(END(epic), "finished");
   return settings;
 }
 
@@ -214,6 +228,7 @@ function budgetingFrom(settings: ReadonlyMap<string, unknown>): Budgeting {
       budgets: new Map(ids.map((id) => [id, { name: settings.get(`${BUDGET}${id}`) as string, ...sharesFor(`${BUDGET}${id}`) }])),
       caps: new Map(under(`${SHARE}${CAP}`).map((type) => [type, sharesFor(`${CAP}${type}`)])),
       keeps: new Set(under(KEEPS).filter((budget) => budget === UNASSIGNED || ids.includes(budget))),
+      finished: new Set(under(END("")).filter((epic) => settings.get(END(epic)) === "finished")),
     },
     covers: new Map([...settings].filter(([name]) => name.startsWith(COVER)).map(([name, budget]) => [name.slice(COVER.length), budget as BudgetId])),
   };

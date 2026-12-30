@@ -132,6 +132,19 @@ suite("what a budget has left, as a workspace asks it", () => {
     assert.equal((await broam.automation<ErrorAnswer>("GET", "/v1/budgets", undefined, {}, 401, "brm_unknown")).error.code, "unknown-token");
   });
 
+  test("an epic says when it was finished and by whom, that a person keeps it open, and what it had", async () => {
+    await broam.thread("one");
+    await add("Storefront", 50, { covers: [project("shop")] });
+    await add("Checkout", 30, { owner: "storefront/checkout-epic" });
+    await broam.automation("PUT", "/v1/threads/{thread}/label", { owner: "storefront/checkout-epic" }, { thread: "one" });
+    await broam.work(MONDAY + DAY, { one: 0.2 });
+    await broam.automation("POST", "/v1/owners/{product}/{epic}/finish", { "report-id": "done", thread: "one" }, { product: "storefront", epic: "checkout-epic" });
+    const ended = { epic: "storefront/checkout-epic", name: "Checkout", finished: { at: "2027-03-02T09:00:00Z", by: "agent" }, "kept-open": false, "counts-in": { id: "storefront", name: "Storefront" }, estimate: null };
+    assert.deepEqual([await epic("storefront/checkout-epic"), (await list("one")).thread!.budget.id], [ended, "storefront"]);
+    await broam.change("change.undo", { undo: (await broam.person("overview", {})).finished[0]!.change });
+    assert.deepEqual(await epic("storefront/checkout-epic"), { ...ended, finished: null, "kept-open": true, "counts-in": { id: "storefront/checkout-epic", name: "Checkout" } });
+  });
+
   test("an epic is known by its budget or by the threads that were for it", async () => {
     await broam.thread("one");
     await add("Storefront", 50, { covers: [project("shop")] });

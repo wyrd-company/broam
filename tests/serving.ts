@@ -194,7 +194,7 @@ export class Serving {
     id: string = randomUUID(),
     changed?: Record<string, unknown>,
   ): Promise<PeopleActions[Action]["result"]> {
-    const needsRevision = action === "shares.save" || action === "budget.add" || action === "budget.edit" || action === "budget.remove" || action === "lending.save" || action === "workspace.hold" || action === "workspace.remove";
+    const needsRevision = action === "shares.save" || action === "budget.add" || action === "budget.edit" || action === "budget.remove" || action === "epic.finish" || action === "lending.save" || action === "workspace.hold" || action === "workspace.remove";
     const revision = needsRevision && !("revision" in payload) ? { revision: (await this.person("overview", {})).division.revision } : {};
     let extra: Record<string, unknown> = {};
     if (action === "thread.label" && !("saw" in payload)) {

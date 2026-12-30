@@ -337,9 +337,15 @@ export class Service {
         if (thread === null) return budgetList(stands, now(), null);
         return place(workspace, thread) === undefined ? null : budgetList(stands, now(), { thread, label: labelNow(workspace, thread, { covers, place, said }) });
       },
-      epic: (epic) => epicView(standing(), epic, estimatesBy(store.estimates()).find(({ of }) => of === epic) ?? null, () => store.isKnownOwner(epic)),
+      epic: (epic) => epicView(standing(), epic, {
+        estimate: estimatesBy(store.estimates()).find(({ of }) => of === epic) ?? null,
+        finish: store.finished().find((one) => one.epic === epic) ?? null,
+        isKeptOpen: store.endOf(epic) === "kept-open",
+        isKnown: () => store.isKnownOwner(epic),
+      }),
       label: (...given) => background.ask("label", ...given),
       estimate: (...given) => background.ask("estimate", ...given),
+      finish: (...given) => background.ask("finish", ...given, this.#front()),
       actions: new Set(actions),
       act: async (action, payload, call, address) => {
         const answer = (await background.ask("act", action, payload, call, address, this.#front())) as PeopleAnswer;

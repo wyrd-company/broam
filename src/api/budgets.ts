@@ -5,6 +5,8 @@ import { budgetName, gateOf, leftForStart, type Stands } from "../decisions/deci
 import type { BudgetId, BudgetList, BudgetRef, BudgetRoom, Epic, Label, ThreadId } from "../interface/http-api.generated.ts";
 import { nameOf } from "../pools/limits.ts";
 import type { Seconds } from "../pools/types.ts";
+import type { StoredFinish } from "../store/store.ts";
+import { endView } from "./finishing.ts";
 import { time, timeOrNull } from "./words.ts";
 
 /** What every budget has left of every weekly pool now, and with a thread what that is for. */
@@ -38,15 +40,25 @@ export function budgetList(standing: Stands, now: Seconds, thread: { readonly th
   };
 }
 
-/** An epic as it is now, or `null` for one that Broam knows nothing of: it has no budget and no estimate. `isKnown` says whether a thread was ever for it. */
-export function epicView(standing: Stands, epic: string, estimate: Estimate | null, isKnown: () => boolean): Epic | null {
+/** What is known of an epic beside its budget. */
+export interface OfEpic {
+  readonly estimate: Estimate | null;
+  /** Its end, or `null` while it goes on. */
+  readonly finish: Pick<StoredFinish, "name" | "at" | "report"> | null;
+  readonly isKeptOpen: boolean;
+  /** Whether a thread was ever for it, or it was finished before. */
+  readonly isKnown: () => boolean;
+}
+
+/** An epic as it is now, or `null` for one that Broam knows nothing of. */
+export function epicView(standing: Stands, epic: string, { estimate, finish, isKeptOpen, isKnown }: OfEpic): Epic | null {
   const hasBudget = standing.division.budgets.has(epic);
-  if (!hasBudget && estimate === null && !isKnown()) return null;
+  if (!hasBudget && estimate === null && finish === null && !isKeptOpen && !isKnown()) return null;
   return {
     epic,
-    name: hasBudget ? budgetName(standing.division, epic) : (estimate?.name ?? epic.slice(epic.indexOf("/") + 1)),
-    finished: null,
-    "kept-open": false,
+    name: hasBudget ? budgetName(standing.division, epic) : (finish?.name ?? estimate?.name ?? epic.slice(epic.indexOf("/") + 1)),
+    finished: finish === null ? null : endView(finish),
+    "kept-open": isKeptOpen,
     "counts-in": refOf(standing, budgetFor(standing.division, epic)),
     estimate: estimate === null ? null : { tasks: estimate.tasks, "finished-tasks": estimate.finishedTasks },
   };

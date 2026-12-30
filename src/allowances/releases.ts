@@ -77,12 +77,12 @@ export function releasesIn(charges: readonly Charge[], interval: Seconds, releas
 /** After how long without a run of its work a release ends. */
 export const IDLE = 10 * MINUTE;
 
-/** The releases that are open at a time, on the present periods of some pools. One can be over before anybody has written that down, as after a stop. */
-export function openReleases(all: readonly Release[], pools: ReadonlyMap<PoolId, { readonly limit: Release["limit"]; readonly beganAt: Seconds | null; readonly resetsAt: Seconds | null }>, used: ReadonlyMap<string, number>, now: Seconds): OpenRelease[] {
+/** The releases that are open at a time, on the present periods of some pools, and not for an epic that is finished. One can be over before anybody has written that down, as after a stop. */
+export function openReleases(all: readonly Release[], pools: ReadonlyMap<PoolId, { readonly limit: Release["limit"]; readonly beganAt: Seconds | null; readonly resetsAt: Seconds | null }>, used: ReadonlyMap<string, number>, now: Seconds, finished: ReadonlySet<Owner>): OpenRelease[] {
   return all.flatMap(({ id, item, to, limit, amount, at, endedAt, idleSince }) => {
     const pool = pools.get(poolId(limit));
     const left = amount - (used.get(id) ?? 0);
-    if (endedAt !== null || (idleSince !== null && now >= idleSince + IDLE) || left <= NEARLY || pool === undefined || !isOn({ limit }, pool.limit) || pool.resetsAt === null || at < (pool.beganAt ?? Infinity)) return [];
+    if (endedAt !== null || ("owner" in to && finished.has(to.owner)) || (idleSince !== null && now >= idleSince + IDLE) || left <= NEARLY || pool === undefined || !isOn({ limit }, pool.limit) || pool.resetsAt === null || at < (pool.beganAt ?? Infinity)) return [];
     return [{ id, item, to, at, pool: poolId(limit), left }];
   });
 }

@@ -1,3 +1,4 @@
+import { Finishing, type ReportRefused } from "../api/finishing.ts";
 import { peopleActions, type Front } from "../api/people.ts";
 import { readyItems, type ReadyItem } from "../allowances/ready.ts";
 import { Budgets, COVERING, isSound, Refused } from "../budgets/budgets.ts";
@@ -8,7 +9,7 @@ import { readSecret } from "../configuration/secrets.ts";
 import type { Configuration } from "../configuration/service.ts";
 import type { Stands as Decidable } from "../decisions/decisions.ts";
 import { nextReset, Standings } from "../decisions/standing.ts";
-import type { EstimateRequest, Label, LabelRequest, Owner, PeopleActions, Refusal, SignedCall } from "../interface/http-api.generated.ts";
+import type { EpicFinished, EstimateRequest, FinishRequest, Label, LabelRequest, Owner, PeopleActions, Refusal, SignedCall } from "../interface/http-api.generated.ts";
 import { Labels, type Covers } from "../labels/labels.ts";
 import type { Corrections } from "../pools/limits.ts";
 import { Pools, type Measured } from "../pools/pools.ts";
@@ -48,6 +49,7 @@ export class Tasks {
   readonly #labels: Labels;
   readonly #changes: Changes;
   readonly #standings: Standings;
+  readonly #finishing: Finishing;
   readonly #actions: ReturnType<typeof peopleActions>;
   #front: Front = { workspaces: [], held: [], running: [], going: { held: [], claims: [] } };
 
@@ -78,13 +80,15 @@ export class Tasks {
       lastWeekEnd: () => pools.lastWeekEnd(),
       isChangedSince: (change) => labels.history().isChangedSince(change),
     }, time);
-    [this.#store, this.#pools, this.#labels, this.#changes, this.#standings] = [store, pools, labels, changes, standings];
+    const finishing = new Finishing({ store, budgets, labels, changes, standings, front: () => this.#front, now: time });
+    [this.#store, this.#pools, this.#labels, this.#changes, this.#standings, this.#finishing] = [store, pools, labels, changes, standings, finishing];
     this.#actions = peopleActions({
       store,
       budgets,
       labels,
       standings,
       changes,
+      finishing,
       drawn: () => ({ now: this.now, corrections: configuration.pools }),
       front: () => this.#front,
       isPresent: () => pools.isPresent,
@@ -205,8 +209,18 @@ export class Tasks {
     return this.#labels.labelOf(workspace, thread);
   }
 
+  /** Finishes an epic for the agent that runs it, or says why not. */
+  finish(workspace: string, epic: Owner, request: FinishRequest, front: Front): EpicFinished | ReportRefused {
+    this.#front = front;
+    const answer = this.#finishing.report(workspace, epic, request);
+    if (!("status" in answer)) this.#standings.refresh();
+    return answer;
+  }
+
   /** Keeps what an epic takes, or says what is wrong with it and keeps nothing. */
   estimate(workspace: string, owner: Owner, request: EstimateRequest): ReturnType<typeof problemWith> {
+    const end = this.#store.finished().find(({ epic }) => epic === owner);
+    if (end !== undefined) return { code: "epic-finished", message: `${end.name} is finished, so it takes no estimate. A person can open it again on the Budget page.` };
     const estimate = estimateFrom(request);
     const problem = problemWith(estimate, this.#store.limits(), this.#corrections);
     if (problem !== null) return problem;

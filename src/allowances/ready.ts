@@ -118,8 +118,8 @@ export class Ready {
   }
 
   /** The releases that are open on the present periods. */
-  open({ pools, released }: Pick<Stands, "pools" | "released">): OpenRelease[] {
-    return openReleases(this.releases(), pools, released, this.#parts.now());
+  open({ pools, released, division }: Pick<Stands, "pools" | "released" | "division">): OpenRelease[] {
+    return openReleases(this.releases(), pools, released, this.#parts.now(), division.finished);
   }
 
   /** Ends releases and makes others, as what is known now says. Gives whether it did. It is called whenever that can have changed. */
@@ -139,7 +139,7 @@ export class Ready {
   /** Writes down what became of each open release and of each workflow that was launched. */
   #follow(all: readonly Working[]): boolean {
     const { store, standing, now: clock } = this.#parts;
-    const [now, { pools, released }, releases] = [clock(), standing(), store.releases()];
+    const [now, { pools, released, division }, releases] = [clock(), standing(), store.releases()];
     let hasEnded = false;
     for (const one of releases) {
       const isLast = releases.findLast(({ item }) => item === one.item) === one;
@@ -149,8 +149,8 @@ export class Ready {
       const hasBegun = one.hasBegun || store.startsByLaunch(one.launch).some(({ runId }) => runId !== null);
       const idleSince = isRunning ? null : (one.idleSince ?? now);
       const isIdle = idleSince !== null && now >= idleSince + IDLE;
-      // Without a run for too long, spent, or its week is over.
-      const isOver = openReleases([{ ...one, idleSince }], pools, released, now).length === 0;
+      // Without a run for too long, spent, or its week or its epic is over.
+      const isOver = openReleases([{ ...one, idleSince }], pools, released, now, division.finished).length === 0;
       const next: StoredRelease = { ...one, hasRun: one.hasRun || (isRunning && one.endedAt === null), idleSince, hasBegun, endedAt: one.endedAt ?? (isOver ? now : null), isDone: one.work.kind === "workflow" && hasBegun && isIdle && own.length === 0 };
       if (JSON.stringify(next) !== JSON.stringify(one)) store.followRelease(next);
       hasEnded ||= next.endedAt !== one.endedAt || next.isDone !== one.isDone;

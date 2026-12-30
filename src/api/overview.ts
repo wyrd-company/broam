@@ -2,7 +2,7 @@ import type { EventsStopped } from "../allowances/ready.ts";
 import { budgetFor } from "../budgets/division.ts";
 import { tenth } from "../budgets/tenths.ts";
 import { typeName } from "../decisions/decisions.ts";
-import type { HeldThread as HeldView, KnownProvider, Label, Need, Override, Overview, ReadyItem, Source, UsedByPool, Workspace as WorkspaceView, WorkType } from "../interface/http-api.generated.ts";
+import type { FinishedEpic, HeldThread as HeldView, KnownProvider, Label, Need, Override, Overview, ReadyItem, Source, UsedByPool, Workspace as WorkspaceView, WorkType } from "../interface/http-api.generated.ts";
 import { sourceKey } from "../labels/labels.ts";
 import type { dueResets } from "../pools/held-resets.ts";
 import { drawsOn, kindOf, nameOf, providerName } from "../pools/limits.ts";
@@ -32,6 +32,8 @@ export interface Known extends Drawn {
   readonly workflows?: readonly StoredWorkflow[];
   /** The ready work in its order. */
   readonly ready?: readonly ReadyItem[];
+  /** The ends of epics that a person can still undo. */
+  readonly finished?: readonly FinishedEpic[];
   readonly xolotlSilentSince: Seconds | null;
   readonly eventsStopped: EventsStopped | null;
   /** The address that the call came to. */
@@ -91,7 +93,7 @@ export function overview(known: Known): Overview {
     "join-command": `npx @wyrd-company/broam-hook setup ${known.address}`,
     division: divisionView(known, estimates),
     planned: plannedEpics(known, estimates),
-    finished: [],
+    finished: known.finished ?? [],
     "work-types": typesOf(known).map((type) => ({ "work-type": type, used: usedAs(type) })),
     workspaces: workspaces.map((workspace): WorkspaceView => ({
       id: workspace.id,

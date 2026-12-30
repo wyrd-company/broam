@@ -1,4 +1,4 @@
-import type { BudgetId, Effect, PoolId, Share, ShareLimit, ShareTarget, WorkType } from "../interface/http-api.generated.ts";
+import type { BudgetId, Effect, Owner, PoolId, Share, ShareLimit, ShareTarget, WorkType } from "../interface/http-api.generated.ts";
 
 /** One share of every weekly pool, and another on some of them. */
 export interface Shares {
@@ -14,6 +14,8 @@ export interface Division {
   readonly caps: ReadonlyMap<WorkType, Shares>;
   /** The budgets that a person set to keep their share. Every other lends what it is not on course to use. */
   readonly keeps: ReadonlySet<BudgetId>;
+  /** The epics that are finished. None has a budget. */
+  readonly finished: ReadonlySet<Owner>;
 }
 
 export type Note = Effect["notes"][number];
@@ -31,7 +33,7 @@ export interface OutOfBounds {
 export const UNASSIGNED = "unassigned";
 export const RESERVE = { kind: "reserve" } as const;
 /** Before a person has set anything, only the reserve is kept back. */
-export const UNDIVIDED: Division = { reserve: { share: 10, only: new Map() }, budgets: new Map(), caps: new Map(), keeps: new Set() };
+export const UNDIVIDED: Division = { reserve: { share: 10, only: new Map() }, budgets: new Map(), caps: new Map(), keeps: new Set(), finished: new Set() };
 
 // Shares are tenths of a percent. They are added up as whole tenths, so that nothing is lost and equal shares are equal.
 const tenths = (share: Share): number => Math.round(share * 10);

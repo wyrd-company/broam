@@ -199,7 +199,7 @@ export function standingOf({ measured, history, purposeOf, going, borrowers, nar
   const released = new Map<string, number>();
   for (const { kind, allowance, percent } of measured.pools.flatMap(({ noted }) => noted.paid)) if (kind === "release") released.set(allowance!, (released.get(allowance!) ?? 0) + percent);
   const stand = { released, at, through, measured, isLimited, division, claims, estimates, overrides: activeOverridesOf(known.overrides ?? [], measured.pools, paidOf, known.removals ?? []), workOf };
-  const before: Standing = { ...stand, releases: openReleases(going.releases ?? [], new Map(divided.map(({ pool }) => [pool.id, pool])), released, at), borrowers, pools: new Map(divided.map(({ pool }) => [pool.id, { ...pool, lending: null }])) };
+  const before: Standing = { ...stand, releases: openReleases(going.releases ?? [], new Map(divided.map(({ pool }) => [pool.id, pool])), released, at, division.finished), borrowers, pools: new Map(divided.map(({ pool }) => [pool.id, { ...pool, lending: null }])) };
   /** What would go on if its budget could borrow. */
   const works = held.flatMap(({ id, workspace, thread, provider, model, label, goesOn, overrideThread }): WaitingWork[] => {
     const lineageThread = id === undefined ? thread : overrideThread;

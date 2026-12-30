@@ -64,7 +64,7 @@ suite("the changes that people make", () => {
     assert.deepEqual(settings(), { b: 2, c: 3 });
     assert.deepEqual(changes.undo("back", "two", BEN), { "undo-until": null });
     assert.deepEqual(settings(), { a: 1, b: 1 });
-    assert.equal(store.change("back")!.by.subject, "2");
+    assert.equal(store.change("back")!.by!.subject, "2");
     assert.deepEqual(refusal("two"), ["cannot-undo", "This is put back already."]);
     // What came before is the newest again, so it can be put back as well.
     changes.undo("further", "one", ANA);

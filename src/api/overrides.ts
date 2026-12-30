@@ -26,7 +26,7 @@ import { time, timeOrNull } from "./words.ts";
 const ENOUGH_SMALL = 5;
 const DEFAULT_AMOUNTS = [1, 3, 5] as const;
 
-const poolRefOf = (limit: Pick<Limit, "provider" | "account" | "window" | "length">): PoolRef => ({
+export const poolRefOf = (limit: Pick<Limit, "provider" | "account" | "window" | "length">): PoolRef => ({
   id: poolId(limit),
   provider: limit.provider,
   name: nameOf(limit),

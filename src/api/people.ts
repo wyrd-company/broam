@@ -20,6 +20,7 @@ import { PROMOTION, READY, READY_ORDER, WORKSPACE_HELD, WORKSPACE_REMOVED, type 
 import { idsOfNeed, medianPercentPerRequest } from "../turns/need.ts";
 import { canPressQuestion, heldRunForView, mayGrantHeldRun } from "../turns/question.ts";
 import type { ContinuedThread, HeldThread } from "../turns/turns.ts";
+import type { Finishing } from "./finishing.ts";
 import type { Question } from "../turns/types.ts";
 import { divisionView, type Drawn } from "./division.ts";
 import { needOfThread, overrideView, presentOverrides, presentWaitRunOf, providerForInstance, questionOf, threadView, turnCheckView, waitRunOf } from "./overrides.ts";
@@ -33,6 +34,7 @@ export interface Parts {
   readonly labels: Labels;
   readonly changes: Changes;
   readonly standings: Standings;
+  readonly finishing: Finishing;
   readonly drawn: () => Omit<Drawn, "standing" | "covers" | "revision">;
   readonly front: () => Front;
   /** Whether what Xolotl says is known as it is now. */
@@ -64,7 +66,7 @@ export interface Front {
 const WORTH = 2;
 
 /** What a person can read and change, by the action. */
-export function peopleActions({ store, budgets, labels, changes, standings, drawn, front, isPresent }: Parts): Actions {
+export function peopleActions({ store, budgets, labels, changes, standings, finishing, drawn, front, isPresent }: Parts): Actions {
   const by = ({ caller: { user } }: SignedCall): Person => ({ issuer: user.issuer, subject: user.subject, name: user.name });
   /** Where everything stands, with what runs have set aside by now. Those come between two refreshes. */
   const current = (): Standing => ({ ...standings.now, claims: front().going.claims });
@@ -161,7 +163,7 @@ export function peopleActions({ store, budgets, labels, changes, standings, draw
     overview: (_payload, call, address) => {
       const state = now();
       const threads = store.threads();
-      return overview({ ...state, caller: store.callerKey(by(call)), workspaces: front().workspaces, projects: store.projects(), threads, threadGroups: store.threadGroups(), heldResets: dueResets(store.heldResets(), state.standing.pools.values(), state.now).map((one) => (isPresent() ? one : { ...one, due: null })), xolotlSilentSince: store.state("xolotl-silent-since"), workTypes: store.workTypes(), held: heldThreads(state), overrides: presentOverrides(store.overrides(), state.standing, labels, threads, (limit) => store.paidBack(limit), store.removals()), workflows: store.workflows(state.now - 5 * WEEK), ready: readyViews(readyItems(store), front().going.releases ?? [], state.standing, state.now, front().waitsFor, front().workspaces), eventsStopped: front().eventsStopped ?? null, address });
+      return overview({ ...state, caller: store.callerKey(by(call)), workspaces: front().workspaces, projects: store.projects(), threads, threadGroups: store.threadGroups(), heldResets: dueResets(store.heldResets(), state.standing.pools.values(), state.now).map((one) => (isPresent() ? one : { ...one, due: null })), xolotlSilentSince: store.state("xolotl-silent-since"), workTypes: store.workTypes(), held: heldThreads(state), overrides: presentOverrides(store.overrides(), state.standing, labels, threads, (limit) => store.paidBack(limit), store.removals()), workflows: store.workflows(state.now - 5 * WEEK), finished: finishing.views(), ready: readyViews(readyItems(store), front().going.releases ?? [], state.standing, state.now, front().waitsFor, front().workspaces), eventsStopped: front().eventsStopped ?? null, address });
     },
     thread: ({ thread }, call) => {
       const found = threadView(checkContext(call), thread);
@@ -206,10 +208,13 @@ export function peopleActions({ store, budgets, labels, changes, standings, draw
         const changed = withoutOne(budgets.now(), budget);
         return { answer: { "counts-in": { id: changed.into, name: budgetName(changed.division, changed.into) } }, settings: budgets.settingsFor(changed) };
       }, revision),
+    "epic.finish": ({ "change-id": id, revision, epic }, call) => make<BudgetRemoved>(id, "epic.finish", call, () => finishing.byPerson(epic, id), revision),
+    "epic.dismiss": ({ "change-id": id, finish }, call) => make<Made>(id, "epic.dismiss", call, () => finishing.dismiss(finish)),
     "lending.save": ({ "change-id": id, revision, budget, lends }, call) => make<Made>(id, "lending.save", call, () => ({ settings: budgets.settingsFor(withLending(budgets.now(), budget, lends)) }), revision),
     "ready.add": ({ "change-id": id, item: work, providers }, call) =>
       make<ReadyAdded>(id, "ready.add", call, () => {
         if (work.kind === "workflow" && !store.workflows().some((one) => one.workspace === work.workspace && one.workflow === work.workflow)) throw new Refused("not-found", "Broam knows no such workflow. It offers those that have asked for a start.");
+        if (work.kind === "owner" && budgets.now().division.finished.has(work.owner)) throw new Refused("not-found", "This epic is finished. Undo that or give it a budget first.");
         if (ready().some((one) => isSameWork(one.work, work))) throw new Refused("ready-already", "This is in the order already.");
         const item = `ready-${id}`;
         return { answer: { item }, settings: new Map([[READY(item), { work, providers: providers === undefined ? null : [...new Set(providers)] } satisfies ReadyMark]]) };

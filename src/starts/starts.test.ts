@@ -110,7 +110,7 @@ suite("starts pure helpers and store rules", () => {
     assert.equal(held.length, 3);
     assert.ok(held.every((one) => one.id === "start-multi" && one.goesOn === true && one.label?.owner.value === "storefront" && one.label["work-type"].value === "building"));
 
-    const division = withNewBudget({ division: { reserve: { share: 10, only: new Map() }, budgets: new Map(), caps: new Map(), keeps: new Set() }, covers: new Map() }, { name: "Storefront", owner: "storefront", product: null, share: 30, covers: [] }, { pools: new Map([[CLAUDE, "Claude"], [FABLE, "Claude Fable"], [CODEX, "Codex"]]), sources: new Set() }).division;
+    const division = withNewBudget({ division: { reserve: { share: 10, only: new Map() }, budgets: new Map(), caps: new Map(), keeps: new Set(), finished: new Set() }, covers: new Map() }, { name: "Storefront", owner: "storefront", product: null, share: 30, covers: [] }, { pools: new Map([[CLAUDE, "Claude"], [FABLE, "Claude Fable"], [CODEX, "Codex"]]), sources: new Set() }).division;
     const heldFor = held.map((one) => ({ ...one, label: one.label! }));
     const claudeWaiting = waitingOn(CLAUDE_LIMIT, new Map(), heldFor, division, [CLAUDE_LIMIT, FABLE_LIMIT, CODEX_LIMIT], []);
     assert.equal(claudeWaiting.get("storefront"), 0.5, "two Claude models on one waiting start count once on claude/7d");
@@ -137,7 +137,7 @@ suite("starts pure helpers and store rules", () => {
     store.join({ workspace: "ws-1", name: "box", address: "http://box", clients: ["agents/box"], token: "t", session: "{}" }, MONDAY);
     const there: There = { pools: new Map([[CLAUDE, "Claude"], [CODEX, "Codex"]]), sources: new Set() };
     const division = withNewBudget(
-      { division: { reserve: { share: 10, only: new Map() }, budgets: new Map(), caps: new Map(), keeps: new Set() }, covers: new Map() },
+      { division: { reserve: { share: 10, only: new Map() }, budgets: new Map(), caps: new Map(), keeps: new Set(), finished: new Set() }, covers: new Map() },
       { name: "Storefront", owner: "storefront", product: null, share: 10, covers: [] },
       there,
     ).division;
@@ -407,7 +407,7 @@ suite("starts pure helpers and store rules", () => {
     const there: There = { pools: new Map([[CLAUDE, "Claude"], [CODEX, "Codex"]]), sources: new Set() };
     const makeStanding = () => {
       const base = withNewBudget(
-        { division: { reserve: { share: 10, only: new Map() }, budgets: new Map(), caps: new Map(), keeps: new Set(["unassigned", "storefront"]) }, covers: new Map() },
+        { division: { reserve: { share: 10, only: new Map() }, budgets: new Map(), caps: new Map(), keeps: new Set(["unassigned", "storefront"]), finished: new Set() }, covers: new Map() },
         { name: "Storefront", owner: "storefront", product: null, share: claudeShare, covers: [] },
         there,
       ).division;

@@ -36,7 +36,7 @@ suite("ready work", () => {
   const make = (): Ready & { readonly stands: () => Stands } => {
     const stands = (): Stands => {
       const at = standing(divided({ a: 40, b: 5, c: 5 }), [poolOf(CLAUDE, { resetsIn: 3.5 * DAY, ...used.claude }), poolOf(CODEX, { resetsIn: 3.5 * DAY, ...used.codex })], { limitedSince: isLimited ? 0 : null });
-      return { ...at, released: spent, get releases() { return ready.open({ pools: at.pools, released: spent }); } };
+      return { ...at, released: spent, get releases() { return ready.open({ ...at, released: spent }); } };
     };
     const ready: Ready = new Ready({ store, items: () => items, working: () => working, isCurrent: () => true, isPresent: () => isPresent, canLaunch: () => canLaunch, eventsStopped: () => eventsStopped, now: () => now, standing: stands });
     return Object.assign(ready, { stands });

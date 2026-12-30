@@ -1978,7 +1978,7 @@ suite("a turn", () => {
       store,
       known: { workspaces: () => [{ id: "box", name: "box", address: "", held: true, joinedAt: 0, clients: ["agents/box"] }], workflows: () => [], saidOf: () => undefined, latestSaidAt: () => null },
       server: () => undefined,
-      standing: () => ({ at: 100, through: 100, isLimited: true, division: { budgets: new Map(), caps: new Map(), reserve: { share: 10, only: new Map() }, keeps: new Set() }, pools: new Map(), claims: [], borrowers: new Map(), overrides: [], releases: [], released: new Map() }),
+      standing: () => ({ at: 100, through: 100, isLimited: true, division: { budgets: new Map(), caps: new Map(), reserve: { share: 10, only: new Map() }, keeps: new Set(), finished: new Set() }, pools: new Map(), claims: [], borrowers: new Map(), overrides: [], releases: [], released: new Map() }),
       through: () => 100,
       corrections: [],
       place: () => undefined,

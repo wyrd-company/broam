@@ -44,7 +44,7 @@ export const WORKFLOW_KEPT = 5 * WEEK;
 /** How long T3 Code can take when inspecting a thread for an unbegun start's run. */
 const PATIENCE = 30_000;
 
-const LAUNCH_OVER: StartRefusal = { status: 409, error: { code: "launch-over", message: "This ready work has begun already, or a person took it out of the order." } };
+const LAUNCH_OVER: StartRefusal = { status: 409, error: { code: "launch-over", message: "This ready work has begun already, a person took it out of the order, or its epic is finished." } };
 const UNKNOWN_START: StartRefusal = { status: 404, error: { code: "unknown-start", message: "This workspace has no such start. Ask for it again." } };
 const DELEGATED_PREFIX = "thread:delegated-task:";
 const listed = (names: readonly string[]): string => new Intl.ListFormat("en-GB", { type: "conjunction" }).format(names);

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import { divisionView } from "../src/api/division.ts";
-import { isSound, Refused, withEditedBudget, withNewBudget, withoutOne, withShares, type Budgeting, type There } from "../src/budgets/budgets.ts";
+import { isSound, Refused, withEditedBudget, withFinished, withNewBudget, withoutOne, withShares, type Budgeting, type There } from "../src/budgets/budgets.ts";
 import { boundsOf, budgetFor, shareOf, UNASSIGNED } from "../src/budgets/division.ts";
 import { gateOf } from "../src/decisions/decisions.ts";
 import type { ShareTarget, Source } from "../src/interface/http-api.generated.ts";
@@ -143,8 +143,8 @@ class Count {
 }
 
 // In both of these every kind of change and both of the rarer refusals happen.
-for (const seed of [8, 13]) {
-  test(`whatever people change in random weeks, the budgets add up to the provider's figure and each has what was for it ${seed}`, async () => {
+for (const [seed, isFinishing] of [[8, false], [13, false], [2, true]] as const) {
+  test(`whatever people change in random weeks, the budgets add up to the provider's figure and each has what was for it${isFinishing ? ", also when epics end" : ""} ${seed}`, async () => {
     let state = seed * 7919;
     const random: Random = () => (state = (state * 48271) % 2147483647) / 2147483647;
     const oneOf = <Item>(items: readonly Item[]): Item => items[Math.floor(random() * items.length)]!;
@@ -158,12 +158,13 @@ for (const seed of [8, 13]) {
 
     const count = new Count();
     const there: There = { pools: new Map(LIMITS.map((limit) => [poolId(limit), limit.window])), sources: new Set(SOURCES.map(sourceKey)) };
-    const undoable: { readonly id: string; readonly at: Seconds }[] = [];
+    const undoable: { readonly id: string; readonly at: Seconds; readonly finish?: { readonly revises: boolean } }[] = [];
     const saved: { readonly id: string; readonly action: string; readonly revision: number; readonly answer: unknown }[] = [];
     let expectedRevision = 1;
     let raws: ReturnType<typeof measured> = [];
     /** Why an undo has to be refused, by the test's own count, or `null` when only something newer or its shares can stand in its way. */
-    const refusalOf = ({ id, at }: (typeof undoable)[number]): string | null => {
+    const refusalOf = ({ id, at, finish }: (typeof undoable)[number]): string | null => {
+      if (finish !== undefined) return null;
       if (at < now - 10 * MINUTE) return "The ten minutes in which this can be put back are over.";
       const ends = raws.flatMap(({ ended, state }) => [...ended.map(({ period }) => period.end!), ...(state.present === null ? [] : [state.present.resetsAt])]);
       if (ends.some((end) => at < end && end <= now)) return "A week in which this was changed is over.";
@@ -179,7 +180,7 @@ for (const seed of [8, 13]) {
       const before = budgets.now();
       const id = `change-${step}`;
       const has = [...before.division.budgets.keys()];
-      const kind = oneOf(["share", "share", "add", "add", "edit", "remove", "label", "label", "move", "project", "undo", "undo"]);
+      const kind = oneOf(["share", "share", "add", "add", "edit", "remove", "label", "label", "move", "project", "undo", "undo", ...(isFinishing ? ["finish", "finish", "undo"] : [])]);
       const make = (action: string, changed: () => Budgeting): void => {
         const usedRevision = expectedRevision;
         const answer = changes.make(id, action, PERSON, () => ({ settings: budgets.settingsFor(changed()), setsLimit: action !== "budget.edit" }), usedRevision);
@@ -219,7 +220,17 @@ for (const seed of [8, 13]) {
           make("budget.add", () => withNewBudget(before, { name: owner, owner, product: null, share: least + random() * 0.6 * (most - least), covers: someCovers() }, there));
         } else if (kind === "edit") make("budget.edit", () => withEditedBudget(before, oneOf([...has, "none"]), `Name ${step}`, someCovers(), there));
         else if (kind === "remove" && random() < 0.4) make("budget.remove", () => withoutOne(before, oneOf([...has, "none"])));
-        else if (kind === "undo" && undoable.length > 0) {
+        else if (kind === "finish") {
+          const epic = oneOf(OWNERS.filter((owner) => owner.includes("/")));
+          if (before.division.finished.has(epic)) return;
+          const revises = before.division.budgets.has(epic);
+          changes.make(id, "epic.finish", null, () => {
+            store.addFinish({ change: id, epic, name: epic, returned: null, report: null });
+            return { settings: budgets.settingsFor(withFinished(before, epic)), revises, undoUntil: now + 14 * DAY };
+          });
+          if (revises) expectedRevision += 1;
+          undoable.push({ id, at: now, finish: { revises } });
+        } else if (kind === "undo" && undoable.length > 0) {
           // Mostly one that can still be undone.
           if (undoable.at(-1)!.at < now - 10 * MINUTE && random() < 0.8) return;
           const [undone] = undoable.splice(random() < 0.7 ? -1 : -2, 1) as [(typeof undoable)[number]];
@@ -228,14 +239,15 @@ for (const seed of [8, 13]) {
             changes.undo(id, undone.id, PERSON);
           } catch (error) {
             const { message } = error as Error;
-            const others = ["Something newer changed the same.", "It does not fit any more. Something newer took what it would need."];
+            const others = [undone.finish === undefined ? "Something newer changed the same." : "This epic was opened again since.", "It does not fit any more. Something newer took what it would need."];
             assert.ok(error instanceof Refused && (why === null ? others.includes(message) : message === why), `${message}, and not ${why}`);
             assert.equal(store.divisionRevision(), expectedRevision, "refused undo must not raise revision");
             happened.set(message, (happened.get(message) ?? 0) + 1);
             throw error;
           }
           assert.equal(why, null, "it had to be refused");
-          expectedRevision += 1;
+          if (undone.finish?.revises !== false) expectedRevision += 1;
+          if (undone.finish !== undefined) happened.set("put back", (happened.get("put back") ?? 0) + 1);
           count.forget(undone.id);
         } else if (kind === "project") {
           const [thread, project] = [oneOf(THREADS), oneOf(["shop", "docs"])];
@@ -338,7 +350,7 @@ for (const seed of [8, 13]) {
         now += Math.floor(random() * MINUTE);
       }
     }
-    for (const kind of ["share", "add", "edit", "remove", "label", "move", "project", "undo", "stale", "repeat", "A week in which this was changed is over.", "A thread that this covers was labelled or moved since."]) assert.ok(happened.has(kind), `${kind} never happened`);
+    for (const kind of ["share", "add", "edit", "remove", "label", "move", "project", "undo", "stale", "repeat", "A week in which this was changed is over.", "A thread that this covers was labelled or moved since.", ...(isFinishing ? ["finish", "put back", "This epic was opened again since."] : [])]) assert.ok(happened.has(kind), `${kind} never happened`);
     assert.ok(LIMITS.every((limit) => store.periodsOf(limit).length > 0), "a week was settled");
   });
 }

@@ -270,6 +270,13 @@ export class History {
     return (purposes[stretch] ??= this.#purposeAt(this.#worker(worker), from[stretch]!));
   }
 
+  /** Who a worker was for when an interval ended, by what was known then. `at` lets a first label and what a budget covers count for what was before them. */
+  ownerThen(worker: Worker, interval: Seconds): string | null {
+    const [thread, count] = [this.#worker(worker), countBy(this.#times, (time) => intervalAt(time) <= interval)];
+    const then = { known: count, all: count };
+    return (saidBy(thread, "owner", then, this.#isFirst) ?? coverOf(thread, then))?.value ?? null;
+  }
+
   /** When a worker can have begun to be for something else. What is added up between two of these stays as true as its parts, also when a change of a person is undone. */
   changes(worker: Worker): Seconds[] {
     // What a person has a budget cover counts for a whole period. A thread was always where it was first seen.

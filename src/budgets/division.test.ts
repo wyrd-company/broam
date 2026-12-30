@@ -20,6 +20,7 @@ const divided = (shares: Record<string, readonly [number, Record<string, number>
   budgets: new Map(Object.entries(shares).map(([id, [share, only = {}]]) => [id, { name: id, share, only: new Map(Object.entries(only)) }])),
   caps: new Map(),
   keeps: new Set(),
+  finished: new Set(),
 });
 const week = divided({ storefront: [55, { [GEMINI]: 25 }], "storefront/checkout": [40], billing: [15] });
 /** What everybody has of a pool, each beside its epics. */
