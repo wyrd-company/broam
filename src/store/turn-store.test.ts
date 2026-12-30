@@ -89,9 +89,9 @@ suite("what is kept of turns", () => {
 
   test("run_span records write-once begin and write-once end for both reservations and interval reserve accounting", () => {
     const store = new TurnStore(null);
-    store.recordRunBegan("env-1", "t1", "ask-1", AT + 12, { provider: "claude", kind: "asked", beganMs: (AT + 12) * 1000 + 250 });
-    // Second begin call must never mutate provider, kind, beganAt, or beganMs.
-    store.recordRunBegan("env-1", "t1", "ask-1", AT + 99, { provider: "codex", kind: "admitted", beganMs: (AT + 5) * 1000 });
+    store.recordRunBegan("env-1", "t1", "ask-1", AT + 12, { provider: "claude", kind: "asked", needNumber: 7, beganMs: (AT + 12) * 1000 + 250 });
+    // Second begin call must never mutate provider, kind, needNumber, beganAt, or beganMs.
+    store.recordRunBegan("env-1", "t1", "ask-1", AT + 99, { provider: "codex", kind: "admitted", needNumber: 99, beganMs: (AT + 5) * 1000 });
     // First end call records endedAt and endedMs; second end call never mutates them.
     store.recordRunEnded("env-1", "t1", "ask-1", AT + 25, (AT + 24) * 1000 + 999);
     store.recordRunEnded("env-1", "t1", "ask-1", AT + 99, (AT + 99) * 1000);
@@ -104,6 +104,7 @@ suite("what is kept of turns", () => {
       run: "ask-1",
       provider: "claude",
       kind: "asked",
+      needNumber: 7,
       beganAt: AT + 12,
       endedAt: AT + 25,
       beganMs: (AT + 12) * 1000 + 250,

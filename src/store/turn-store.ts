@@ -16,7 +16,7 @@ import { Database, type Row } from "./database.ts";
  * another run.
  */
 export function recordRunsFromRead(
-  store: Pick<TurnStore, "recordRunBegan" | "recordRunEnded" | "endThreadRuns" | "unendedStartsForThread" | "markStartRunEnded" | "markDelegatedChildGone"> & Partial<Pick<TurnStore, "decided">>,
+  store: Pick<TurnStore, "recordRunBegan" | "recordRunEnded" | "endThreadRuns" | "unendedStartsForThread" | "markStartRunEnded" | "markDelegatedChildGone"> & Partial<Pick<TurnStore, "decided" | "question">>,
   workspace: string,
   found: ThreadRead,
   at: Seconds,
@@ -30,6 +30,7 @@ export function recordRunsFromRead(
     return;
   }
   const endedIds = new Set<string>();
+  const question = store.question?.(workspace, threadId) ?? null;
   for (const r of found.runs) {
     if (r.isOver) {
       store.recordRunEnded(workspace, threadId, r.id, at, r.endedAt);
@@ -37,9 +38,11 @@ export function recordRunsFromRead(
     } else if (r.id !== options?.skipBeginRunId && (r.hasBegun || (hookPresentRunId !== null && r.id === hookPresentRunId))) {
       const decided = store.decided?.(workspace, r.id) ?? null;
       if (decided?.decision === "refused" || decided?.decision === "paused" || (decided === null && r.limit !== null)) continue;
+      const isAsked = decided?.decision === "asked" || question?.run === r.id;
       store.recordRunBegan(workspace, threadId, r.id, at, {
         provider: options?.providerOf?.(r.instance) ?? null,
-        kind: decided?.decision === "asked" ? "asked" : "admitted",
+        kind: isAsked ? "asked" : "admitted",
+        needNumber: isAsked && question?.run === r.id ? question.number : null,
         beganMs: r.began,
       });
     }
@@ -140,6 +143,7 @@ CREATE INDEX IF NOT EXISTS start_delegated_seen ON start (workspace, thread_id) 
 CREATE TABLE IF NOT EXISTS run_span (
   workspace TEXT NOT NULL, thread TEXT NOT NULL, run TEXT NOT NULL,
   provider TEXT, kind TEXT NOT NULL DEFAULT 'admitted',
+  need_number INTEGER,
   began_at INTEGER NOT NULL, ended_at INTEGER,
   began_ms INTEGER NOT NULL, ended_ms INTEGER,
   PRIMARY KEY (workspace, thread, run)
@@ -524,14 +528,15 @@ export class TurnStore {
     thread: string,
     run: string,
     at: Seconds,
-    details?: { readonly provider?: KnownProvider | null; readonly kind?: "admitted" | "asked"; readonly beganMs?: Milliseconds },
+    details?: { readonly provider?: KnownProvider | null; readonly kind?: "admitted" | "asked"; readonly needNumber?: number | null; readonly beganMs?: Milliseconds },
   ): void {
     const provider = details?.provider ?? null;
     const kind = details?.kind ?? "admitted";
+    const needNumber = details?.needNumber ?? null;
     const beganMs = details?.beganMs ?? at * 1000;
     this.#db.run(
-      "INSERT INTO run_span (workspace, thread, run, provider, kind, began_at, ended_at, began_ms, ended_ms) VALUES (?, ?, ?, ?, ?, ?, NULL, ?, NULL) ON CONFLICT (workspace, thread, run) DO NOTHING",
-      workspace, thread, run, provider, kind, at, beganMs,
+      "INSERT INTO run_span (workspace, thread, run, provider, kind, need_number, began_at, ended_at, began_ms, ended_ms) VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?, NULL) ON CONFLICT (workspace, thread, run) DO NOTHING",
+      workspace, thread, run, provider, kind, needNumber, at, beganMs,
     );
   }
 
@@ -570,7 +575,7 @@ export class TurnStore {
   /** Every recorded admitted or estimate run span, handed into counting on each pass for interval reserve accounting. */
   runSpans(): StoredRunSpan[] {
     return this.#db
-      .all("SELECT workspace, thread, run, provider, kind, began_at AS beganAt, ended_at AS endedAt, began_ms AS beganMs, ended_ms AS endedMs FROM run_span ORDER BY began_ms ASC, run ASC") as unknown as StoredRunSpan[];
+      .all("SELECT workspace, thread, run, provider, kind, need_number AS needNumber, began_at AS beganAt, ended_at AS endedAt, began_ms AS beganMs, ended_ms AS endedMs FROM run_span ORDER BY began_ms ASC, run ASC") as unknown as StoredRunSpan[];
   }
 
   touchStartAsked(id: StartId, at: Seconds): void {

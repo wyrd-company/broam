@@ -1207,13 +1207,12 @@ suite("random sequences of need.ask against an independent oracle", () => {
         const answeredSec = boundarySec + 1 + Math.floor(rand() * 5);
         const ordStartMs = boundarySec * 1000 + Math.floor(rand() * 2000);
         const ordEndMs = ordStartMs + 2000 + Math.floor(rand() * 10_000);
-        const bNeed = { ...press, askRun: askRunId, askBeganAt: Math.floor(askStartMs / 1000), answeredAt: answeredSec };
         const spanRuns = [
-          { workspace: "box", thread: "t1", run: askRunId, provider: "claude" as const, kind: "asked" as const, beganAt: Math.floor(askStartMs / 1000), endedAt: answeredSec, beganMs: askStartMs, endedMs: askEndMs },
-          { workspace: "box", thread: "t1", run: `ord-${seed}`, provider: "claude" as const, kind: "admitted" as const, beganAt: Math.floor(ordStartMs / 1000), endedAt: Math.floor(ordEndMs / 1000), beganMs: ordStartMs, endedMs: ordEndMs },
+          { workspace: "box", thread: "t1", run: askRunId, provider: "claude" as const, kind: "asked" as const, needNumber: press.number, beganAt: Math.floor(askStartMs / 1000), endedAt: answeredSec, beganMs: askStartMs, endedMs: askEndMs },
+          { workspace: "box", thread: "t1", run: `ord-${seed}`, provider: "claude" as const, kind: "admitted" as const, needNumber: null, beganAt: Math.floor(ordStartMs / 1000), endedAt: Math.floor(ordEndMs / 1000), beganMs: ordStartMs, endedMs: ordEndMs },
         ];
         const nextCharge = { interval: boundarySec, workspace: "box", client: "c", session: "t1", model: "claude-opus-5-6", work: 20, percent: 2.0, requests: 3 };
-        const paidNext = needsIn([nextCharge], [bNeed], boundarySec, () => ({ workspace: "box", thread: "t1" }), () => "shop", [], spanRuns);
+        const paidNext = needsIn([nextCharge], "claude", boundarySec, () => ({ workspace: "box", thread: "t1" }), () => "shop", [], spanRuns);
         const fromMs = boundarySec * 1000;
         const toMs = (boundarySec + INTERVAL) * 1000;
         const expectedAskMs = Math.max(0, Math.min(askEndMs, toMs) - Math.max(askStartMs, fromMs));

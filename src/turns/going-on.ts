@@ -9,8 +9,9 @@ import type { Store, StoredMove, StoredNeed } from "../store/store.ts";
 import type { ThreadStartRecord, TurnStore } from "../store/turn-store.ts";
 import type { Claims } from "./claims.ts";
 import type { Holds } from "./holds.ts";
-import { AFTER_ASK_CARRY_ON, ASK_MESSAGE, idsOfNeed, needIdsFromMessage, OVERRIDE_AFTER_ASK_CARRY_ON } from "./need.ts";
-import { dueQuestionOf, gonePendingQuestion, goneQuestion, holdOf, idsOfAsked, isCarryOnHeldBack, isQuestionOwed, isQuestionSatisfied, type ActiveHold, type ThreadHold } from "./question.ts";
+import { AFTER_ASK_CARRY_ON, ASK_MESSAGE, idsOfNeed, OVERRIDE_AFTER_ASK_CARRY_ON } from "./need.ts";
+import { broamHeldRunOf, isAutomationMessage } from "./origin.ts";
+import { askedNumberOf, dueQuestionOf, gonePendingQuestion, goneQuestion, holdOf, idsOfAsked, isCarryOnHeldBack, isQuestionOwed, isQuestionSatisfied, type ActiveHold, type ThreadHold } from "./question.ts";
 import type { Blockers } from "./turns.ts";
 import type { Milliseconds, Model, RunRead, ThreadRead, ThreadSeen, Wait } from "./types.ts";
 import { CARRY_ON, OVERRIDE_CARRY_ON, RESUME } from "./words.ts";
@@ -40,13 +41,31 @@ export const idsOfAutoMove = (run: string, kind: "resume" | "message"): { readon
   return { command: base, message: `${base}:message` };
 };
 
-/** Walks back from a wake or Broam-sent message to the preceding executed/refused run (or the held run named by a need question), skipping queued or cancelled-before-start runs. */
-function previousActiveRun(runs: readonly RunRead[], current: RunRead): RunRead | undefined {
-  const need = needIdsFromMessage(current.message);
-  if (need !== null) {
-    const held = runs.find(({ id }) => id === need.heldRun);
-    if (held !== undefined) return held;
+/** Resolves a question order number to the held run it was asked about (`null` for a draft press or unknown question). */
+export type QuestionHeldRunOf = (number: number) => string | null;
+
+/**
+ * Finds the preceding run that `current` continues or answers:
+ * - native continuation (`continues`) -> that run by ID;
+ * - post-question carry-on (`broam:asked:<n>`) -> the run named by question `n`'s `heldRun` (never an adjacent run);
+ * - Broam dispatch (`broam:need:`, `resume`, `message`, `override`, `move`, `auto-move`) -> its named held run (never an adjacent run);
+ * - background wake (`isWake`) -> the preceding executed or refused run, skipping queued/cancelled-before-start runs.
+ */
+function previousRunOf(
+  runs: readonly RunRead[],
+  byId: ReadonlyMap<string, RunRead>,
+  current: RunRead,
+  questionHeldRun?: QuestionHeldRunOf,
+): RunRead | undefined {
+  if (current.continues !== null) return byId.get(current.continues);
+  const askedNum = askedNumberOf(current.message);
+  if (askedNum !== null) {
+    const heldRun = questionHeldRun?.(askedNum) ?? null;
+    return heldRun === null ? undefined : byId.get(heldRun);
   }
+  const heldRun = broamHeldRunOf(current.message);
+  if (heldRun !== null) return byId.get(heldRun);
+  if (!current.isWake) return undefined;
   const index = runs.findIndex(({ id }) => id === current.id);
   for (let prev = index - 1; prev >= 0; prev--) {
     const candidate = runs[prev]!;
@@ -55,40 +74,43 @@ function previousActiveRun(runs: readonly RunRead[], current: RunRead): RunRead 
   return undefined;
 }
 
+const normalizeStarts = (starts: readonly (string | Pick<ThreadStartRecord, "messageId" | "runId">)[]): readonly Pick<ThreadStartRecord, "messageId" | "runId">[] =>
+  starts.map((one) => (typeof one === "string" ? { messageId: one, runId: null } : one));
+
 /**
  * Whether automation began a run: its message carries a start's ID or a T3 Code scheduled task's, or T3 Code recorded an
- * agent as its author. A wake, continuation, or Broam-sent message inherits whoever began the run before it.
+ * agent as its author. A wake, continuation, or Broam-sent message follows its exact target run (never an adjacent run
+ * when a message ID or question number names the held run).
  */
-export function isAutomationRun(runs: readonly RunRead[], runId: string, startMessageIds: readonly string[]): boolean {
+export function isAutomationRun(
+  runs: readonly RunRead[],
+  runId: string,
+  starts: readonly (string | Pick<ThreadStartRecord, "messageId" | "runId">)[],
+  questionHeldRun?: QuestionHeldRunOf,
+): boolean {
   const byId = new Map(runs.map((one) => [one.id, one]));
-  const startIds = new Set(startMessageIds);
+  const records = normalizeStarts(starts);
   const visited = new Set<string>();
   let current = byId.get(runId);
   while (current !== undefined && !visited.has(current.id)) {
     visited.add(current.id);
-    if (startIds.has(current.message) || current.scheduledTaskId !== null || current.createdBy === "agent") return true;
-    if (current.continues !== null) {
-      current = byId.get(current.continues);
-      continue;
-    }
-    if (current.isWake || current.message.startsWith("broam:")) {
-      current = previousActiveRun(runs, current);
-      continue;
-    }
-    return false;
+    if (isAutomationMessage(current, records)) return true;
+    current = previousRunOf(runs, byId, current, questionHeldRun);
   }
   return false;
 }
 
 /**
  * Resolves the models allowed for a held run from its own originating start — matched by the start's message ID or run
- * ID along the run's continuation/wake/Broam-message chain, never by a newer unrelated start on the same thread.
- * Returns `null` when the run was not begun by any recorded start (e.g. a person's turn or an unstarted scheduled task).
+ * ID along the run's continuation/wake/Broam-message/question chain, never by a newer unrelated start on the same thread.
+ * A `broam:asked:<n>` carry-on resolves strictly by question `n`'s `heldRun` (never by what ran next to it).
+ * Returns `null` when the run was not begun by any recorded start (e.g. a person's turn, draft question, or unstarted scheduled task).
  */
 export function startModelsForRun(
   runs: readonly RunRead[],
   runId: string,
   starts: readonly ThreadStartRecord[],
+  questionHeldRun?: QuestionHeldRunOf,
 ): readonly Model[] | null {
   if (starts.length === 0) return null;
   const byId = new Map(runs.map((one) => [one.id, one]));
@@ -106,15 +128,7 @@ export function startModelsForRun(
     if (byMsg !== undefined) return byMsg.models;
     const byOwnRun = byRun.get(current.id);
     if (byOwnRun !== undefined) return byOwnRun.models;
-    if (current.continues !== null) {
-      current = byId.get(current.continues);
-      continue;
-    }
-    if (current.isWake || current.message.startsWith("broam:")) {
-      current = previousActiveRun(runs, current);
-      continue;
-    }
-    return null;
+    current = previousRunOf(runs, byId, current, questionHeldRun);
   }
   return null;
 }
@@ -236,7 +250,7 @@ type Server = Pick<T3Code, "isConnected" | "read" | "goOn" | "resumeQueue" | "ag
 
 export interface Parts {
   readonly store: Pick<TurnStore, "wait" | "waits" | "moveWait" | "startsOfThread"> & Partial<Pick<TurnStore, "keepWait" | "question" | "questions" | "saveQuestion">>;
-  readonly known?: Partial<Pick<Store, "activeMove" | "latestNeed" | "removals">>;
+  readonly known?: Partial<Pick<Store, "activeMove" | "latestNeed" | "needs" | "removals">>;
   readonly holds: Pick<Holds, "end" | "endFor">;
   readonly claims: Pick<Claims, "make" | "drop">;
   readonly server: (workspace: string) => Server | undefined;
@@ -532,6 +546,17 @@ export class GoingOn {
     return AbortSignal.any([this.#parts.stop, AbortSignal.timeout(AT_ONCE)]);
   }
 
+  /** Resolves a question order number for `(workspace, thread)` to the held run it was about (reading TurnStore first, then immutable press rows). */
+  #questionHeldRunOf(workspace: string, thread: string): QuestionHeldRunOf {
+    return (number: number): string | null => {
+      const row = this.#parts.store.question?.(workspace, thread) ?? null;
+      if (row !== null && row.number === number) return row.heldRun;
+      const press = this.#parts.known?.latestNeed?.(workspace, thread) ?? null;
+      if (press !== null && press.number === number) return press.heldRun;
+      return this.#parts.known?.needs?.().find((one) => one.workspace === workspace && one.thread === thread && one.number === number)?.heldRun ?? null;
+    };
+  }
+
   /**
    * Checks the thread's `owed` question against `found`: returns `{ number, ended }` where `number` is the carry-on
    * question number to send now (`null` when the debt is over or held back by a queued newer person message) and
@@ -540,11 +565,12 @@ export class GoingOn {
   #owedIn(workspace: string, thread: string, found: ThreadRead, retire = false): { readonly number: number | null; readonly ended: boolean } {
     const row = this.#parts.store.question?.(workspace, thread) ?? null;
     if (row?.state !== "owed") return { number: null, ended: true };
-    if (isQuestionSatisfied(row, found.runs)) {
+    const starts = this.#parts.store.startsOfThread(workspace, thread);
+    if (isQuestionSatisfied(row, found.runs, starts)) {
       if (retire) this.#parts.store.saveQuestion?.(goneQuestion(row));
       return { number: null, ended: true };
     }
-    if (isCarryOnHeldBack(row, found.runs)) return { number: null, ended: false };
+    if (isCarryOnHeldBack(row, found.runs, starts)) return { number: null, ended: false };
     return { number: row.number, ended: false };
   }
 
@@ -800,7 +826,11 @@ export class GoingOn {
     const check = await this.#look(workspace, thread, run, server);
     if (check === null) return false;
     if (!check.isBlocked) return this.#goOn(workspace, thread, hold);
-    const ownModels = startModelsForRun(check.found.runs, run, starts);
+    const questionHeldRun = this.#questionHeldRunOf(workspace, thread);
+    const owed = hold.owed ? this.#owedIn(workspace, thread, check.found) : { number: null, ended: false };
+    if (hold.owed && owed.number === null && !owed.ended) return true;
+    const targetForModels = owed.number !== null ? questionHeldRun(owed.number) : run;
+    const ownModels = targetForModels === null ? null : startModelsForRun(check.found.runs, targetForModels, starts, questionHeldRun);
     if (ownModels === null) {
       // Keep the negative check with the wait so it ends automatically when the wait ends.
       if (hold.wait !== null) store.moveWait(hold.wait, { ...hold.wait, isPersonRun: true });

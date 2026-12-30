@@ -146,6 +146,8 @@ export interface StoredRunSpan extends RunSpan {
   readonly thread: string;
   readonly provider: KnownProvider | null;
   readonly kind: "admitted" | "asked";
+  /** Question order number for `kind === "asked"`, written once at admission so interval counting reads no worker history. */
+  readonly needNumber?: number | null;
   readonly beganMs: Milliseconds;
   readonly endedMs: Milliseconds | null;
 }

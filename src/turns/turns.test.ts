@@ -1919,7 +1919,8 @@ suite("a turn", () => {
     const carryRun = over("r-carry", { message: "broam:asked:1:message", began: 4000, limit: LIMIT });
     const starts = [{ models, messageId: "broam-abc-message", runId: "r-start", at: 1 }];
     assert.deepEqual(startModelsForRun([startRun, cancelledQueued, askRun], "r-ask", starts), models);
-    assert.deepEqual(startModelsForRun([startRun, cancelledQueued, askRun, carryRun], "r-carry", starts), models);
+    assert.deepEqual(startModelsForRun([startRun, cancelledQueued, askRun, carryRun], "r-carry", starts, (n) => (n === 1 ? "r-start" : null)), models);
+    assert.equal(startModelsForRun([startRun, cancelledQueued, askRun, carryRun], "r-carry", starts), null, "carry-on without matching question heldRun never falls back to adjacent run");
 
     // 3. An owed question on a multi-provider start-begun thread auto-moves through holdOf + planGoOn using broam:asked:<n>, and its carry-on gets no start reservation.
     const { AFTER_ASK_CARRY_ON } = await import("./need.ts");

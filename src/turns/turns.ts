@@ -134,7 +134,7 @@ export function unseen(waits: readonly Wait[], questions: readonly Question[] = 
 }
 
 /** A decision about a turn whose run T3 Code has not shown yet. */
-type Unjoined = Omit<Decided, "run"> & { readonly waits: Waits | null; readonly session: string; readonly askedAt: Milliseconds; readonly provider: KnownProvider | null };
+type Unjoined = Omit<Decided, "run"> & { readonly waits: Waits | null; readonly session: string; readonly askedAt: Milliseconds; readonly provider: KnownProvider | null; readonly needNumber?: number | null };
 
 /** Works something out when it is first needed, and only once. */
 function once<Value>(work: () => Value): () => Value {
@@ -144,7 +144,7 @@ function once<Value>(work: () => Value): () => Value {
 
 const keyOf = (workspace: string, thread: string): string => `${workspace}\n${thread}`;
 /** What is decided of a run. */
-type Verdict = Pick<Decided, "decision"> & { readonly why?: string | null; readonly clearSince?: Milliseconds | null; readonly waits?: Waits | null };
+type Verdict = Pick<Decided, "decision"> & { readonly why?: string | null; readonly clearSince?: Milliseconds | null; readonly waits?: Waits | null; readonly needNumber?: number | null };
 
 /** Decides about each run once, keeps the conversations of blocked threads on hold, and goes on with held threads when nothing blocks them. */
 export class Turns {
@@ -351,9 +351,12 @@ export class Turns {
       store.saveQuestion(qRow);
       if (qRow.run !== null) this.#readNeedAnswer(workspace, thread.id, qRow.run, qRow.number);
     }
-    if (qRow?.state === "owed" && (isQuestionSatisfied(qRow, found.runs) || hookEndsOwed(qRow, run))) {
-      qRow = goneQuestion(qRow);
-      store.saveQuestion(qRow);
+    if (qRow?.state === "owed") {
+      const starts = store.startsOfThread(workspace, thread.id);
+      if (isQuestionSatisfied(qRow, found.runs, starts) || hookEndsOwed(qRow, run, starts, startContext !== null)) {
+        qRow = goneQuestion(qRow);
+        store.saveQuestion(qRow);
+      }
     }
 
     const noteOfAsk = (): string => askNote(this.#childCount(workspace, thread.id), this.#parts.known.workTypes?.() ?? []);
@@ -388,21 +391,29 @@ export class Turns {
       };
       const askText = noteOfAsk();
       if (run !== null) {
-        store.saveQuestion(askedQuestion(press, run, { agent, session, model, boundFrom: Date.now() }));
+        store.transaction(() => {
+          store.saveQuestion(askedQuestion(press, run, { agent, session, model, boundFrom: Date.now() }));
+          store.recordRunBegan(workspace, thread.id, run.id, now(), {
+            provider: providerOf(agent),
+            kind: "asked",
+            needNumber: press.number,
+            beganMs: run.began,
+          });
+        });
         if (this.#parts.markNeedRun !== undefined) {
           this.#run(this.#parts.markNeedRun(press.number, run.id, Math.floor(run.began / 1000)), "A question run is not recorded");
         }
       }
       if (this.#holds.hasSession(session)) {
         const isClear = (await this.#holds.end(session)) && Date.now() < until;
-        const out = settle({ decision: "asked", clearSince: isClear ? Date.now() : null, waits }, askText);
+        const out = settle({ decision: "asked", clearSince: isClear ? Date.now() : null, waits, needNumber: press.number }, askText);
         if (run !== null && store.question(workspace, thread.id)?.state === "asked" && store.question(workspace, thread.id)?.run === run.id) {
           store.saveQuestion(askedQuestion(press, run, { agent, session, model, boundFrom: Date.now() }));
         }
         this.#syncAskBound();
         return out;
       }
-      keep({ decision: "asked", clearSince: Date.now(), waits });
+      keep({ decision: "asked", clearSince: Date.now(), waits, needNumber: press.number });
       this.#syncAskBound();
       return answer("asked", decision, askText);
     };
@@ -554,15 +565,15 @@ export class Turns {
   }
 
   /** Keeps what was decided. `asked` says whose question it was and when, for one whose run is not there yet. */
-  #keep(workspace: string, thread: string, run: Pick<Run, "id" | "began"> | null, asked: Pick<Unjoined, "session" | "askedAt" | "provider">, { decision, why = null, clearSince = null, waits = null }: Verdict): void {
+  #keep(workspace: string, thread: string, run: Pick<Run, "id" | "began"> | null, asked: Pick<Unjoined, "session" | "askedAt" | "provider">, { decision, why = null, clearSince = null, waits = null, needNumber = null }: Verdict): void {
     const decided = { workspace, thread, decision, at: this.#parts.now(), why, clearSince };
-    if (run === null) this.#unjoined.set(keyOf(workspace, thread), { ...decided, ...asked, waits });
-    else this.#settle({ ...decided, run: run.id }, run.began, waits, asked.provider);
+    if (run === null) this.#unjoined.set(keyOf(workspace, thread), { ...decided, ...asked, waits, needNumber });
+    else this.#settle({ ...decided, run: run.id }, run.began, waits, asked.provider, needNumber);
     if (decision === "admitted" && why !== null) this.#parts.log.bad("Turns", `A turn of the thread ${this.#seen.get(keyOf(workspace, thread))?.title ?? thread} went ahead: ${why}`);
   }
 
   /** Decides about a run. One that is refused, paused or asked makes its thread wait after it, whatever that waited for before. */
-  #settle(decided: Decided, began: Milliseconds, waits: Waits | null, knownProvider?: KnownProvider | null): void {
+  #settle(decided: Decided, began: Milliseconds, waits: Waits | null, knownProvider?: KnownProvider | null, needNumber?: number | null): void {
     const { workspace, thread, run } = decided;
     this.#parts.store.decide(
       decided,
@@ -572,7 +583,8 @@ export class Turns {
       const seen = this.#seen.get(keyOf(workspace, thread));
       const agent = seen === undefined ? null : this.#agentOf(seen);
       const provider = knownProvider ?? (agent !== null ? providerOf(agent) : (seen === undefined ? null : this.#providerOfInstance(workspace, seen.model.instance)));
-      this.#parts.store.recordRunBegan(workspace, thread, run, decided.at, { provider, kind: decided.decision, beganMs: began });
+      const askNumber = decided.decision === "asked" ? (needNumber ?? (this.#parts.store.question(workspace, thread)?.run === run ? this.#parts.store.question(workspace, thread)!.number : null)) : null;
+      this.#parts.store.recordRunBegan(workspace, thread, run, decided.at, { provider, kind: decided.decision, needNumber: askNumber, beganMs: began });
     }
     if (waits !== null && decided.decision !== "asked") this.#retirePendingQuestion(workspace, thread, run);
   }
@@ -593,9 +605,9 @@ export class Turns {
     const found = this.#joining(workspace, thread, session);
     if (found === null || (run.endedAt ?? Infinity) < found.askedAt || this.#beganOf(workspace, thread, run) > found.askedAt + JOINS_WITHIN) return null;
     this.#unjoined.delete(keyOf(workspace, thread));
-    const { session: _, askedAt: __, provider, waits, ...rest } = found;
+    const { session: _, askedAt: __, provider, waits, needNumber = null, ...rest } = found;
     const decided = { ...rest, run: run.id };
-    this.#settle(decided, run.began, waits, provider);
+    this.#settle(decided, run.began, waits, provider, needNumber);
     return decided;
   }
 
@@ -765,7 +777,7 @@ export class Turns {
           return;
         }
         const current = this.#parts.store.question(workspace, id);
-        if (current !== null && current.number === row.number && current.state === "owed" && isQuestionSatisfied(current, found.runs)) {
+        if (current !== null && current.number === row.number && current.state === "owed" && isQuestionSatisfied(current, found.runs, this.#parts.store.startsOfThread(workspace, id))) {
           this.#parts.store.saveQuestion(goneQuestion(current));
           const seen = this.#seen.get(key);
           if (seen !== undefined) this.#follow(seen);
@@ -811,6 +823,7 @@ export class Turns {
           const own = found?.run(runId) ?? null;
           if (own === null) return;
           const at = this.#parts.now();
+          const currentQuestion = this.#parts.store.question(workspace, id);
           this.#parts.store.transaction(() => {
             for (const one of found!.runs) {
               if (!one.hasBegun) continue;
@@ -818,7 +831,8 @@ export class Turns {
               if (decided?.decision === "refused" || decided?.decision === "paused" || (decided === null && one.limit !== null)) continue;
               const provider = this.#providerOfInstance(workspace, one.instance);
               const kind = one.id === runId || decided?.decision === "asked" ? "asked" : "admitted";
-              this.#parts.store.recordRunBegan(workspace, id, one.id, at, { provider, kind, beganMs: one.began });
+              const askNumber = one.id === runId ? number : (kind === "asked" && currentQuestion?.run === one.id ? currentQuestion.number : null);
+              this.#parts.store.recordRunBegan(workspace, id, one.id, at, { provider, kind, needNumber: askNumber, beganMs: one.began });
               if (one.isOver) this.#parts.store.recordRunEnded(workspace, id, one.id, at, one.endedAt ?? at * 1000);
             }
           });
@@ -975,6 +989,8 @@ export class Turns {
     // The list does not say when a run began behind which a message waits.
     const run = latest?.id === active ? latest : null;
     if (agent === null || this.#parts.store.decided(workspace, active) !== null || (run !== null && this.#join(workspace, id, run) !== null)) return;
+    // A run still preparing (no T3 Code start yet) has not begun; wait for its hook or start evidence.
+    if (run !== null && !run.hasBegun) return;
     // It began while nothing blocked it or while Broam was away. Otherwise its hook is about to ask, or the gateway can have refused it.
     if (!isWhole && this.#parts.hasUnbegunStart?.(workspace, id, seen.parent) === true) return;
     if (!isWhole && (run === null || this.#refusingHold(workspace, id, agent, run) !== undefined)) return;
@@ -984,7 +1000,9 @@ export class Turns {
     const at = this.#parts.now();
     this.#claims.make({ workspace, thread: id, run: active, after: null }, decision);
     this.#parts.store.decide({ workspace, thread: id, run: active, decision: "admitted", at, why: isWhole ? BEGAN_UNSEEN : null, clearSince: isWhole ? null : Date.now() });
-    this.#parts.store.recordRunBegan(workspace, id, active, at, { provider: providerOf(agent), kind: "admitted", beganMs: run?.began ?? at * 1000 });
+    if (run !== null && run.hasBegun) {
+      this.#parts.store.recordRunBegan(workspace, id, active, at, { provider: providerOf(agent), kind: "admitted", beganMs: run.began });
+    }
     this.#retirePendingQuestion(workspace, id);
   }
 
@@ -1001,11 +1019,17 @@ export class Turns {
     this.#judge(workspace, id, agent, run, () => known()(workspace, id, agent, model.model));
     const decided = this.#parts.store.decided(workspace, run.id);
     const at = this.#parts.now();
-    if (decided?.decision === "asked" || decided?.decision === "admitted" || (decided === null && run.limit === null && run.hasBegun)) {
+    const isAsked = decided?.decision === "asked" || question?.run === run.id;
+    if (run.hasBegun && (isAsked || decided?.decision === "admitted" || (decided === null && run.limit === null))) {
       const provider = agent !== null ? providerOf(agent) : this.#providerOfInstance(workspace, model.instance);
-      this.#parts.store.recordRunBegan(workspace, id, run.id, at, { provider, kind: decided?.decision === "asked" ? "asked" : "admitted", beganMs: run.began });
-      this.#parts.store.recordRunEnded(workspace, id, run.id, at, run.endedAt ?? at * 1000);
+      this.#parts.store.recordRunBegan(workspace, id, run.id, at, {
+        provider,
+        kind: isAsked ? "asked" : "admitted",
+        needNumber: isAsked && question?.run === run.id ? question.number : null,
+        beganMs: run.began,
+      });
     }
+    this.#parts.store.recordRunEnded(workspace, id, run.id, at, run.endedAt ?? at * 1000);
   }
 
   /**
@@ -1019,7 +1043,9 @@ export class Turns {
     if (decided?.decision === "asked") return;
     if (decided?.decision === "refused") {
       // Antigravity says what it was told, and any other limit is its provider's.
-      if (run.limit === null || (decided.why !== null && !run.limit.message.includes(decided.why))) this.#settle({ ...decided, decision: "admitted", why: "it went on although it was refused" }, run.began, null, agent === null ? null : providerOf(agent));
+      if ((run.hasBegun || !run.isStopped) && (run.limit === null || (decided.why !== null && !run.limit.message.includes(decided.why)))) {
+        this.#settle({ ...decided, decision: "admitted", why: "it went on although it was refused" }, run.began, null, agent === null ? null : providerOf(agent));
+      }
     } else if (run.limit !== null) {
       const hold = this.#refusingHold(workspace, thread, agent, run);
       if (hold === undefined) return;

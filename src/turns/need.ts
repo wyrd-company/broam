@@ -1,12 +1,12 @@
 import { NEARLY } from "../budgets/payments.ts";
 import { tenth } from "../budgets/tenths.ts";
 import { WEEKS_BEFORE } from "../budgets/waiting.ts";
-import type { AskOffer, Need, OverrideOffer, WorkType } from "../interface/http-api.generated.ts";
+import type { AskOffer, KnownProvider, Need, OverrideOffer, WorkType } from "../interface/http-api.generated.ts";
 import { ordinaryOf, type BudgetOf } from "../pools/forecast.ts";
 import type { Charge } from "../pools/measure.ts";
 import type { Pool, WhoseOf } from "../pools/pools.ts";
 import { DAY, INTERVAL, WEEK, type Seconds } from "../pools/types.ts";
-import type { PaidBack, StoredNeed, WorkspaceRemoval } from "../store/store.ts";
+import type { PaidBack, WorkspaceRemoval } from "../store/store.ts";
 import type { StoredRunSpan } from "./types.ts";
 import { removalOf } from "../allowances/overrides.ts";
 
@@ -314,60 +314,49 @@ export function runSpansAsOf(runs: readonly StoredRunSpan[], to: Seconds): Store
 /**
  * Pays what a question's run used in one five-minute interval from the reserve: all of the thread's charge when the
  * question's run was its only admitted run in that interval, or the time-proportional share of the interval when other
- * runs of the thread were admitted in the same interval. Depends only on spans recorded before `interval + INTERVAL`.
+ * runs of the thread were admitted in the same interval. Driven solely by `TurnStore.run_span` rows recorded before
+ * `interval + INTERVAL` (each `asked` span carries its question order number from admission), reading nothing of the
+ * worker's later history so identical spans always produce the same payment whenever counted.
  */
 export function needsIn(
   charges: readonly Charge[],
-  needs: readonly StoredNeed[],
+  provider: KnownProvider,
   interval: Seconds,
   whoseOf: WhoseOf,
   budgetOf: BudgetOf,
   removals: readonly WorkspaceRemoval[] = [],
   runs: readonly StoredRunSpan[] = [],
 ): PaidBack[] {
-  if (charges.length === 0 || needs.length === 0) return [];
+  if (charges.length === 0 || runs.length === 0) return [];
   const to = interval + INTERVAL;
   const fromMs = interval * 1000;
   const toMs = to * 1000;
   const visible = runSpansAsOf(runs, to);
-  const allRunIds = new Set(runs.map((one) => `${one.workspace}\n${one.run}`));
-  const runsById = new Map(visible.map((one) => [`${one.workspace}\n${one.run}`, one]));
-  const askSpanMs = (one: StoredNeed): number => {
-    if (one.askRun !== null) {
-      const key = `${one.workspace}\n${one.askRun}`;
-      const known = runsById.get(key);
-      if (known !== undefined) return overlapMs(known.beganMs, known.endedMs ?? toMs, fromMs, toMs);
-      if (allRunIds.has(key)) return 0;
-    }
-    const began = one.askBeganAt ?? one.answeredAt;
-    if (began === null || began >= to) return 0;
-    const ended = one.answeredAt !== null && one.answeredAt < to ? one.answeredAt : to;
-    return overlapMs(began * 1000, ended * 1000, fromMs, toMs);
-  };
-  const active = needs.filter((one) => {
-    if (askSpanMs(one) <= 0) return false;
-    const removed = removalOf(one, removals, to);
-    return removed === null || (interval < removed.at && removed.at > one.at);
+  const activeAsks = visible.filter((one) => {
+    if (one.kind !== "asked" || one.needNumber == null) return false;
+    if (one.provider !== null && one.provider !== provider) return false;
+    if (overlapMs(one.beganMs, one.endedMs ?? toMs, fromMs, toMs) <= 0) return false;
+    const removed = removalOf({ workspace: one.workspace, number: one.needNumber }, removals, to);
+    return removed === null || (interval < removed.at && removed.at > one.beganAt);
   });
-  if (active.length === 0) return [];
-  const byThread = Map.groupBy(active, ({ workspace, thread }) => `${workspace}\n${thread}`);
+  if (activeAsks.length === 0) return [];
+  const askByThread = Map.groupBy(activeAsks, ({ workspace, thread }) => `${workspace}\n${thread}`);
   const runsByThread = Map.groupBy(visible, ({ workspace, thread }) => `${workspace}\n${thread}`);
   const paid: PaidBack[] = [];
   for (const charge of charges) {
     const { workspace, thread } = whoseOf(charge);
     if (workspace === null || thread === null) continue;
     const key = `${workspace}\n${thread}`;
-    const own = byThread.get(key);
+    const own = askByThread.get(key);
     if (own === undefined || own.length === 0) continue;
     const remaining = ordinaryOf(charge);
     if (remaining <= NEARLY) continue;
 
-    const askRunIds = new Set(own.flatMap(({ askRun }) => (askRun === null ? [] : [askRun])));
-    const askMs = own.reduce((sum, one) => sum + askSpanMs(one), 0);
+    const askMs = own.reduce((sum, one) => sum + overlapMs(one.beganMs, one.endedMs ?? toMs, fromMs, toMs), 0);
     if (askMs <= 0) continue;
     let otherMs = 0;
     for (const one of runsByThread.get(key) ?? []) {
-      if ((one.provider !== null && one.provider !== own[0]!.provider) || one.kind === "asked" || askRunIds.has(one.run)) continue;
+      if ((one.provider !== null && one.provider !== provider) || one.kind === "asked") continue;
       otherMs += overlapMs(one.beganMs, one.endedMs ?? toMs, fromMs, toMs);
     }
     const share = otherMs <= 0 ? 1 : askMs / (askMs + otherMs);
@@ -380,7 +369,7 @@ export function needsIn(
       model: charge.model,
       budget: budgetOf(charge),
       kind: "need",
-      allowance: `need-${own[0]!.number}`,
+      allowance: `need-${own[0]!.needNumber}`,
       percent: askShare,
     });
   }

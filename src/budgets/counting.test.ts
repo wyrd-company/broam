@@ -12,6 +12,7 @@ import type { Charge, MeasuredPeriod } from "../pools/measure.ts";
 import type { KnownAt } from "../pools/pools.ts";
 import { HOUR, INTERVAL, MINUTE, WEEK, type Seconds } from "../pools/types.ts";
 import { Store } from "../store/store.ts";
+import type { StoredRunSpan } from "../turns/types.ts";
 import { Budgets, withLending, withNewBudget, withoutOne, withShares, type Budgeting, type There } from "./budgets.ts";
 import { Counting, withPaid, type OpenWeek } from "./counting.ts";
 import { UNASSIGNED } from "./division.ts";
@@ -28,6 +29,7 @@ suite("each interval of a week is counted once", () => {
   /** What each owner used in each interval, and what was used from outside by then. */
   let used: { readonly interval: Seconds; readonly owner: string; readonly percent: number; readonly outside?: number }[];
   let held: readonly HeldFor[];
+  let runSpans: StoredRunSpan[];
   let now: Seconds;
   let changes: number;
   /** Whom a session's work was for, as far as was known at a time. */
@@ -37,7 +39,7 @@ suite("each interval of a week is counted once", () => {
   let knownAt: KnownAt;
 
   beforeEach(() => {
-    [store, used, held, now, changes, parents] = [new Store(null), [], [], MONDAY, 0, new Map()];
+    [store, used, held, runSpans, now, changes, parents] = [new Store(null), [], [], [], MONDAY, 0, new Map()];
     budgets = new Budgets(store);
     ownerAt = (session) => session;
     knownAt = (time) => ({
@@ -50,7 +52,7 @@ suite("each interval of a week is counted once", () => {
         return chain;
       },
     });
-    counting = new Counting(store, { budgets, held: () => held });
+    counting = new Counting(store, { budgets, held: () => held, runSpans: () => runSpans });
   });
   const grant = (thread: string, amount: Amount, at = now, start = MONDAY): string =>
     store.addOverride({
@@ -486,7 +488,7 @@ suite("each interval of a week is counted once", () => {
     assert.throws(() => withPaid(oncePaid, [{ interval: now, client: "box", session: "b", model: null, budget: "b", kind: "returning", allowance: null, percent: 4 }]));
   });
 
-  test("what a need question used is paid from the reserve, keeping the budget's ordinary use unchanged", () => {
+  test("what a need question used is paid from the reserve by its run_span alone, keeping ordinary use unchanged even without worker history", () => {
     store.join({ workspace: "box", name: "box", address: "http://box", clients: ["box"], token: "tok", session: "sess" }, MONDAY);
     budget("a", 20);
     now = MONDAY + 2 * HOUR;
@@ -496,8 +498,8 @@ suite("each interval of a week is counted once", () => {
       changeId: "ask-1", workspace: "box", thread: "a", heldRun: "r1", messageId: "m1",
       provider: "claude", instance: "claudeAgent", model: "claude-opus-5-6", at: now, by: { issuer: "https://id.example.com", subject: "1", name: "Ana Lee" },
     })!;
-    store.markNeedRun(need.number, "ask-run-1", now + 5);
-    store.recordNeedAnswer(need.number, "ask-run-1", now + 5, now + 15, { kind: "requests", low: 2, high: 4, what: "finish" });
+    // Only the run_span recorded at admission (carrying needNumber) is present — markNeedRun/recordNeedAnswer have NOT run yet.
+    runSpans.push({ workspace: "box", thread: "a", run: "ask-run-1", provider: "claude", kind: "asked", needNumber: need.number, beganAt: now + 5, endedAt: now + 15, beganMs: (now + 5) * 1000, endedMs: (now + 15) * 1000 });
     // In this interval thread "a" uses 0.5% to answer the question (1 request).
     used.push({ interval: now, owner: "a", percent: 0.5 });
     now += INTERVAL;

@@ -6,7 +6,9 @@ import type { Pool } from "../pools/pools.ts";
 import type { Seconds } from "../pools/types.ts";
 import { providerOf } from "../sources/sessions.ts";
 import type { StoredNeed, WorkspaceRemoval } from "../store/store.ts";
+import type { ThreadStartRecord } from "../store/turn-store.ts";
 import { medianPercentPerRequest, taskQuartilesOn, type RequestSample } from "./need.ts";
+import { isPersonMessage } from "./origin.ts";
 import type { Milliseconds, Question, Run, RunRead, ThreadRead, ThreadSeen, Wait } from "./types.ts";
 import { tenth } from "../budgets/tenths.ts";
 
@@ -230,28 +232,39 @@ export const isQuestionOwed = (row: Question | null): row is Question => row !==
 /**
  * Whether a `begin` hook for `run` ends an `owed` question: either its carry-on has begun (its hook asked = evidence),
  * or a person sent a new message since the question began (also when that message is about to be refused). A message
- * already in the queue before the question (`askedAt <= row.began`) does not end it.
+ * already in the queue before the question (`askedAt <= row.began`), or any automated start/scheduled/Broam message,
+ * does not end it.
  */
-export function hookEndsOwed(row: Question | null, run: Pick<RunRead, "id" | "message" | "createdBy" | "askedAt"> | null): boolean {
+export function hookEndsOwed(
+  row: Question | null,
+  run: (Pick<RunRead, "id" | "message" | "createdBy" | "scheduledTaskId" | "askedAt"> & Partial<Pick<RunRead, "isWake">>) | null,
+  starts: readonly Pick<ThreadStartRecord, "messageId" | "runId">[] = [],
+  isMatchedStart = false,
+): boolean {
   if (row === null || row.state !== "owed" || run === null || run.id === row.run) return false;
   if (askedNumberOf(run.message) === row.number) return true;
   const askBegan = row.began ?? 0;
-  return !run.message.startsWith("broam:") && run.createdBy === "user" && run.askedAt > askBegan;
+  return isPersonMessage(run, starts, isMatchedStart) && run.askedAt > askBegan;
 }
 
 /**
  * Whether an `owed` question's debt is over for good (the only condition after which the row becomes `gone`): either
  * its carry-on run has begun with evidence (or ended after running), or a person's newer message sent after the
- * question began has begun or was refused. A newer message still waiting in the queue does not end the debt.
+ * question began has begun or was refused. A newer message still waiting in the queue, or an automated start or
+ * scheduled task, does not end the debt.
  */
-export function isQuestionSatisfied(row: Question, runs: readonly RunRead[]): boolean {
+export function isQuestionSatisfied(
+  row: Question,
+  runs: readonly RunRead[],
+  starts: readonly Pick<ThreadStartRecord, "messageId" | "runId">[] = [],
+): boolean {
   if (row.state === "gone") return true;
   if (row.state !== "owed") return false;
   const askBegan = row.began ?? 0;
   for (const one of runs) {
     if (one.id === row.run) continue;
     if (askedNumberOf(one.message) === row.number && (one.hasBegun || one.isOver)) return true;
-    if (!one.message.startsWith("broam:") && one.createdBy === "user" && one.askedAt > askBegan && (one.hasBegun || one.limit !== null)) return true;
+    if (isPersonMessage(one, starts) && one.askedAt > askBegan && (one.hasBegun || one.limit !== null)) return true;
   }
   return false;
 }
@@ -260,11 +273,15 @@ export function isQuestionSatisfied(row: Question, runs: readonly RunRead[]): bo
  * Whether an `owed` carry-on is held back right now because a person's newer message (sent after the question began)
  * is known to T3 Code and has not been taken out of the queue. Asked each time before sending and never written down.
  */
-export function isCarryOnHeldBack(row: Question, runs: readonly RunRead[]): boolean {
+export function isCarryOnHeldBack(
+  row: Question,
+  runs: readonly RunRead[],
+  starts: readonly Pick<ThreadStartRecord, "messageId" | "runId">[] = [],
+): boolean {
   if (row.state !== "owed") return false;
   const askBegan = row.began ?? 0;
   return runs.some(
-    (one) => one.id !== row.run && !one.message.startsWith("broam:") && one.createdBy === "user" && one.askedAt > askBegan && (one.hasBegun || !one.isStopped),
+    (one) => one.id !== row.run && isPersonMessage(one, starts) && one.askedAt > askBegan && (one.hasBegun || !one.isStopped),
   );
 }
 
