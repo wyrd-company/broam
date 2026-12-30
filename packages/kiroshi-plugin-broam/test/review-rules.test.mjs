@@ -3281,3 +3281,16 @@ test("Concurrent rebuild reproductions: edit name reverted after rebase and work
   assert.equal(seen.filter((c) => c.action === "shares.save").length, savesBefore + 1);
   assert.equal(seen.filter((c) => c.action === "shares.save").at(-1).payload.changes[0].share, 3);
 });
+
+test("an epic's estimate names each type of its work, and work without a type as None, in the key and in the bar", async (t) => {
+  const overview = makeOverview();
+  const env = createPageEnv(async ({ action }) => (action === "overview" ? { result: { result: overview } } : { result: { refused: { code: "invalid-call", message: action } } }));
+  t.after(() => env.cleanup());
+  await waitTick(40);
+  env.root.querySelector('[data-focus="twist-storefront/checkout-epic"]').click();
+  await waitTick(10);
+  const [key] = env.root.querySelectorAll(".b-course .b-key");
+  assert.deepEqual([...key.querySelectorAll("li")].map((one) => one.textContent), ["Building 23%", "Review 11.4%", "Orchestration 6.8%", "None 1%", "Still needed 9.8%"]);
+  const [bar] = env.root.querySelectorAll(".b-course .b-est-bar");
+  assert.deepEqual([...bar.querySelectorAll("i[title]")].map((one) => one.getAttribute("title")), ["Building 23%", "Review 11.4%", "Orchestration 6.8%", "None 1%"]);
+});
