@@ -104,6 +104,14 @@ const STRETCH = 5;
 const LEARNED_FROM = 10;
 /** How many stretches in a row have to say that the provider lowered its allowance. Until then it can be use from outside, which looks the same. */
 const LOWERED_AFTER = 3;
+/** For how long nobody may have worked before a rise can be nobody's work. Providers count within minutes, and requests end within minutes. */
+const REST = 30 * MINUTE;
+/** How far a pool has to rise in such rests. One point more can be rounding, and use from elsewhere reaches two soon. */
+const RISEN_AT_REST = 2;
+/** How many times what it rose in such rests use from elsewhere can explain. Most of it comes while budgets work too, and a smaller allowance is not to pass for it for ever. */
+const EXPLAINS = 6;
+/** What a stretch has to say of the present figure, as a part of it, to be taken for the same while the account is used elsewhere. */
+const SAME_AT_LEAST = 0.95;
 /** The part of a stretch's tokens that can be without a price while its work still says how much one percent takes. */
 const UNPRICED_AT_MOST = 0.1;
 /** After how long without a reading use is carried forward. */
@@ -152,26 +160,59 @@ interface Rate extends Learned {
 }
 const figureOf = ({ stretches }: Pick<Learned, "stretches">): number => median(stretches.slice(-LEARNED_FROM));
 
+/** How many points of a period use from elsewhere can explain yet. */
+interface Elsewhere {
+  left: number;
+}
+
+/**
+ * What a pool rose while nobody worked, which a smaller allowance never makes it do. A rise counts between two readings in
+ * the same rest, so one that was read late counts for nothing, and only above every reading before, because a rounded one
+ * can fall by a point and rise again.
+ */
+function risenAtRest({ from, readings }: Period, usage: readonly UsageIn[], through: Seconds): number {
+  let rests = from.at + REST;
+  let last = -Infinity;
+  let highest = from.used;
+  let risen = 0;
+  let next = 0;
+  for (const { at, used } of readings) {
+    // What was done since the last interval is not known yet.
+    if (at > through) break;
+    for (; next < usage.length && usage[next]!.interval < at; next++) rests = Math.max(rests, usage[next]!.interval + INTERVAL + REST);
+    if (last >= rests) risen += Math.max(0, used - highest);
+    highest = Math.max(highest, used);
+    last = at;
+  }
+  return risen >= RISEN_AT_REST ? risen : 0;
+}
+
 /** Takes one more stretch. It adds to the present figure, or shows that the provider changed the allowance. */
-function take(rates: Rate[], stretch: Stretch, promotions: readonly Promotion[]): void {
+function take(rates: Rate[], stretch: Stretch, promotions: readonly Promotion[], elsewhere: Elsewhere): void {
   const rate = rates.at(-1);
   if (rate === undefined) {
     rates.push({ since: stretch.since, stretches: [stretch.figure], low: [] });
     return;
   }
   const figure = figureOf(rate);
-  if (stretch.figure > figure * 1.25) rates.push({ since: stretch.since, stretches: [stretch.figure], low: [] });
-  else if (stretch.figure >= figure * 0.75) {
+  if (stretch.figure > figure * 1.25) return void rates.push({ since: stretch.since, stretches: [stretch.figure], low: [] });
+  if (stretch.figure >= figure * (elsewhere.left > 0 ? SAME_AT_LEAST : 0.75)) {
     rate.stretches.push(stretch.figure);
     rate.low.length = 0;
-  } else if (promotions.some(({ until }) => rate.since < until && until < stretch.to)) {
-    // The end of a promotion says that the allowance falls, so nothing has to confirm it.
-    rates.push({ since: stretch.since, stretches: [stretch.figure], low: [] });
+    return;
+  }
+  const ended = promotions.find(({ until }) => rate.since < until && until < stretch.to);
+  if (stretch.figure < figure * 0.75 && ended !== undefined) {
+    // The end of a promotion says that the allowance falls, so nothing has to confirm it. While the account is used elsewhere, what the person recorded says better by how much.
+    rates.push({ since: stretch.since, stretches: [elsewhere.left > 0 ? Math.max(stretch.figure, figure / ended.factor) : stretch.figure], low: [] });
+  } else if (elsewhere.left > 0) {
+    rate.low.length = 0;
+    elsewhere.left -= STRETCH * (1 - stretch.figure / figure);
   } else if (rate.low.push(stretch) === LOWERED_AFTER) rates.push({ since: rate.low[0]!.since, stretches: rate.low.map((one) => one.figure), low: [] });
 }
 
 /** Learns from a period what one percent takes, by the priced work behind each five points of rise, and where the provider changed it. */
-function learn(rates: Rate[], { from, end, readings }: Period, through: Seconds, work: readonly Work[], promotions: readonly Promotion[]): void {
+function learn(rates: Rate[], { from, end, readings }: Period, through: Seconds, work: readonly Work[], promotions: readonly Promotion[], elsewhere: Elsewhere): void {
   let before = { at: from.at, used: from.used };
   let done = { price: 0, tokens: 0, unpricedTokens: 0 };
   let used = from.used;
@@ -192,7 +233,7 @@ function learn(rates: Rate[], { from, end, readings }: Period, through: Seconds,
     } else if (done.price > 0 && done.unpricedTokens <= done.tokens * UNPRICED_AT_MOST) {
       // What an average price says of work without one is a guess, so it teaches nothing, and a stretch with much of it is passed over.
       const stretch = { since: before.at, to: interval + INTERVAL, figure: done.price / rise };
-      for (let count = Math.floor(rise / STRETCH); count > 0; count--) take(rates, stretch, promotions);
+      for (let count = Math.floor(rise / STRETCH); count > 0; count--) take(rates, stretch, promotions, elsewhere);
     }
     before = { at: interval + INTERVAL, used };
     done = { price: 0, tokens: 0, unpricedTokens: 0 };
@@ -258,7 +299,7 @@ export function measure(limit: Limit & { readonly length: Seconds }, limits: rea
   let latest: ReturnType<typeof divide> | undefined;
   for (const [index, period] of periods.entries()) {
     const { work, isPriced } = workIn(period, usage, draws);
-    learn(rates, period, through, work, promotions);
+    learn(rates, period, through, work, promotions, { left: EXPLAINS * risenAtRest(period, usage, through) });
     // Work that is counted in tokens is not explained by what is known of work in dollars.
     latest = divide(period, work, isPriced ? rates : [], limit.length, through, now);
     if (period.end === null) continue;

@@ -240,3 +240,53 @@ test("a promotion that is taken back before its end and put back after it counts
   assert.ok(often.store.counted(LIMIT).at(-1)!.loans > 5);
   assert.deepEqual(rows(seldom.store), rows(often.store));
 });
+
+test("once a pool rose while nobody worked, the open week is worked out anew, what was settled and paid stays, and it is the same however it came in", async () => {
+  // Ten hours of work a day. From the second day of the second week on, somebody uses the account elsewhere, at night too.
+  const [second, end] = [MONDAY + 2 * DAY, MONDAY + 6 * DAY];
+  const [begins, resumes] = [second + DAY, second + 2 * DAY];
+  const works = (start: Seconds): boolean => (start - MONDAY) % DAY < 10 * HOUR;
+  const story = told({
+    from: MONDAY, to: end, weeks: [{ start: MONDAY }, { start: second }], takes: () => TAKES,
+    work: (start) => (works(start) ? [used("shop", 0.17 * TAKES), used("docs", 0.03 * TAKES)] : []),
+    outside: (start) => (start < begins ? 0 : works(start) ? 0.09 : 0.02),
+  });
+  let now = MONDAY;
+  const source = asXolotl(new Map([[LIMIT, story]]), () => now);
+  const [often, seldom, restarted] = [new Store(null), new Store(null), new Store(null)];
+  const [steady, rare] = [wired(often, source, () => now), wired(seldom, source, () => now)];
+  for (const broam of [steady, rare, wired(restarted, source, () => now)]) dividedFor(broam, now);
+  now += INTERVAL;
+  for (const broam of [steady, rare, wired(restarted, source, () => now)]) await pass(broam);
+  /** What the page says of the open week, and what is written down. */
+  const look = async (at: Seconds) => {
+    for (; now < at; now += INTERVAL) {
+      await pass(steady);
+      if ((now - MONDAY) % (7 * HOUR) === 0) await pass(wired(restarted, source, () => now));
+    }
+    await pass(steady);
+    await pass(rare);
+    await pass(wired(restarted, source, () => now));
+    assert.deepEqual(rows(seldom), rows(often), `with passes left out, at ${(now - MONDAY) / DAY}`);
+    assert.deepEqual(rows(restarted), rows(often), `with restarts, at ${(now - MONDAY) / DAY}`);
+    const { start, outside, charges, divided } = steady.pools.latest.pools[0]!.state!.present!;
+    assert.equal(start, second);
+    const of = (name: string): number => charges.reduce((sum, { session, percent }) => (session === name ? sum + percent : sum), 0);
+    return { outside: outside!, shop: of("shop"), docs: of("docs"), divided, settled: often.periodsOf(LIMIT), paid: often.paidBack(LIMIT), counted: often.counted(LIMIT) };
+  };
+  await look(begins + HOUR);
+  for (const { changes, store } of [steady, rare, wired(restarted, source, () => now)]) {
+    changes.make("grant", "override.grant", PERSON, () => ({ answer: { id: store.addOverride({ changeId: "grant", workspace: "box", thread: "shop", provider: "claude", model: "claude-opus-5-6", amount: 3, at: now, by: PERSON, pools: [{ provider: "claude", account: "claude-1", window: "7d", periodStart: second, until: second + WEEK }] }).id } }));
+  }
+  const evening = await look(begins + 10 * HOUR);
+  const morning = await look(resumes);
+  // The day's work took less for each percent, and only the night shows that this was no smaller allowance.
+  assert.ok(evening.outside < 9 && morning.outside > 11, `${evening.outside} and ${morning.outside}`);
+  assert.ok(morning.shop < evening.shop - 1 && morning.docs < evening.docs, "what every budget is charged in the open week goes down, by nobody's change");
+  close(morning.shop + morning.docs + morning.outside, morning.divided, 1);
+  assert.deepEqual(morning.settled, evening.settled, "the week before stays");
+  assert.ok(evening.counted.length > 0 && evening.counted.every((one) => morning.counted.some((other) => other.interval === one.interval && other.loans === one.loans)), "and so does what was written down for each interval");
+  close(evening.paid.reduce((sum, { percent }) => sum + percent, 0), 3, 0.01);
+  assert.deepEqual(morning.paid.filter(({ interval }) => interval < begins + 10 * HOUR), evening.paid);
+  await look(end);
+});

@@ -56,7 +56,7 @@ interface Run {
   readonly until: Seconds;
 }
 
-for (const seed of (process.env["SEEDS"] ?? "3,4").split(",").map(Number)) {
+for (const seed of (process.env["SEEDS"] ?? "3,6").split(",").map(Number)) {
   test(`in random weeks what is lent is what is borrowed, once, and never what its lender needs ${seed}`, async () => {
     let state = seed * 7919;
     const random = (): number => (state = (state * 48271) % 2147483647) / 2147483647;
@@ -207,7 +207,7 @@ for (const seed of (process.env["SEEDS"] ?? "3,4").split(",").map(Number)) {
       for (const { budget, state: gate, reopens } of gates) {
         const slice: SliceNow = pool.slices.get(budget)!;
         const isOpen: boolean = (slice.ordinary < slice.share - 1e-9 || openNow(pool, stand, budget) > 1e-9) && (!isDown || slice.back > 1e-9);
-        assert.equal(gate, isOpen ? "open" : "closed", `${what}: ${budget}`);
+        assert.equal(gate, !isOpen ? "closed" : pool.narrowed.has(budget) ? "narrowed" : "open", `${what}: ${budget}`);
         if (reopens === null) continue;
         const at = Date.parse(reopens.at) / 1000;
         assert.ok(at > now && at <= resetsAt && reopens.about === at < resetsAt, `${what}: ${budget} opens at ${reopens.at}`);

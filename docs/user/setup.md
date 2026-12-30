@@ -229,6 +229,8 @@ Open the **Budget** page in T3 Code Desktop and check **Environments**: your wor
 
 Broam divides the weekly limit across your budgets, **Unassigned**, and **Reserve**. Existing usage from this week counts immediately against the matching project's budget.
 
+**Used elsewhere** in the list of budgets is what somebody used of the same account outside your workspaces, for example in ChatGPT. It can show late: Broam only recognizes it once the limit rises while no agent works, often overnight, and then lowers what it charged your budgets for this week.
+
 ## 6. See a thread wait and override it
 
 Now let us confirm end-to-end that Broam holds a thread when its budget runs out and continues it automatically when you grant an override:

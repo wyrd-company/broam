@@ -112,6 +112,8 @@ interface Reached {
   releasePaid: number;
   releaseChangedLate: number;
   estimateChangedLate: number;
+  /** Looks that found the open week charged less than the look before, for work that was there already, because the account turned out to be used elsewhere. */
+  foundElsewhere: number;
 }
 
 async function play(seed: number): Promise<Reached> {
@@ -295,16 +297,20 @@ async function play(seed: number): Promise<Reached> {
   const drop = Math.floor(MONDAY + 2.5 * DAY + (((seed * 7919) % 97) / 97) * 3 * DAY);
   const takes = (start: Seconds): number => (start < drop || seed % 4 !== 1 ? TAKES : TAKES / 1.6);
   claude[0]!.takes = takes;
+  // Nobody works with Claude at night, and somebody uses the account elsewhere, by night and more by day.
+  const isNight = (start: Seconds): boolean => (start - MONDAY) % DAY >= 18 * HOUR;
+  const elsewhere = (start: Seconds): number => (isNight(start) ? 0.05 : 0.02);
   const intervals: Interval[] = [];
   const [read, between] = [new Map<Limit, Reading[]>(), new Map<Limit, Reading[]>()];
   for (let start = MONDAY; start < END; start += INTERVAL) {
-    const usage = conversations.filter(({ from, to }) => from < start + INTERVAL && to > start && !idle.some((gap) => start + INTERVAL > gap.from && start < gap.to) && oneIn(3)).map((one) => used(one.session, 3 * one.pace * (isGoogle(one) ? TAKES : takes(start)) * within(0.5, 1.5), { model: one.model, client: one.client, ...(isGoogle(one) ? { provider: "antigravity", account: "" } : {}) }));
+    const usage = conversations.filter(({ from, to }) => from < start + INTERVAL && to > start && !idle.some((gap) => start + INTERVAL > gap.from && start < gap.to) && oneIn(3)).filter((one) => isGoogle(one) || !isNight(start)).map((one) => used(one.session, 3 * one.pace * (isGoogle(one) ? TAKES : takes(start)) * within(0.5, 1.5), { model: one.model, client: one.client, ...(isGoogle(one) ? { provider: "antigravity", account: "" } : {}) }));
     intervals.push({ start, usage });
     // What was read between two intervals gives way to what the next one brings, so that it leaves nothing behind.
     const isReadNow = isRead(start);
     for (const one of claude) {
       if (isThere(one.limit, start) && isReadNow) between.getOrInsertComputed(one.limit, () => []).push(one.read(start + 2 * MINUTE));
       one.add(start, usage.filter(({ provider }) => provider === "claude"));
+      if (one === claude[0] && !idle.some((gap) => start + INTERVAL > gap.from && start < gap.to)) one.level += elsewhere(start);
       if (isThere(one.limit, start) && isReadNow) read.getOrInsertComputed(one.limit, () => []).push(one.read(start + 4 * MINUTE));
     }
     for (const one of google) {
@@ -516,7 +522,8 @@ async function play(seed: number): Promise<Reached> {
   };
   const LIMITS = [CLAUDE, FABLE, SHORT, GEMINI, OTHERS];
   const rows = (store: Store): unknown[] => [...LIMITS.map((limit) => [store.counted(limit).map(({ lent, ...one }) => ({ ...one, lent: [...lent] })), store.paidBack(limit), store.periodsOf(limit), store.settledUntil(limit)]), store.overrides()];
-  const reached: Reached = { overReset: 0, appeared: 0, movedBegin: 0, silentDay: 0, paid: 0, overridePaid: 0, overrideGrantedLate: 0, overridePressRepeatedLate: 0, overrideWithdrawnLate: 0, overrideRanOutLate: 0, overrideStacked: 0, overrideAndReturning: 0, removals, undos, overrideEndedByRemoval: 0, overrideRestoredByUndo: 0, promotionChangedLate: 0, estimateChangedLate: 0, releasePaid: 0, releaseChangedLate: 0 };
+  const reached: Reached = { overReset: 0, appeared: 0, movedBegin: 0, silentDay: 0, paid: 0, overridePaid: 0, overrideGrantedLate: 0, overridePressRepeatedLate: 0, overrideWithdrawnLate: 0, overrideRanOutLate: 0, overrideStacked: 0, overrideAndReturning: 0, removals, undos, overrideEndedByRemoval: 0, overrideRestoredByUndo: 0, promotionChangedLate: 0, estimateChangedLate: 0, releasePaid: 0, releaseChangedLate: 0, foundElsewhere: 0 };
+  let [openSince, chargedThen]: [Seconds, number] = [0, 0];
   const overrideEverPaid = new Set<string>();
   const overrideRanOutAt = new Map<string, Seconds>();
   const amountById = (): Map<string, number> => new Map(scheduledOverrides.filter(({ id, amount }) => id !== "" && amount !== "no-limit").map(({ id, amount }) => [id, amount as number]));
@@ -896,6 +903,10 @@ async function play(seed: number): Promise<Reached> {
     // Run the independent oracle on every newly counted interval and track override coverage before settlement clears open-week rows.
     const poolsById = new Map(steady.pools.latest.pools.map((p) => [p.id, p]));
     const finite = amountById();
+    const present = poolsById.get("claude/7d")!.state?.present;
+    const chargedNow = present?.charges.reduce((sum, { percent }) => sum + percent, 0) ?? 0;
+    if (present?.start === openSince && chargedNow < chargedThen - 0.5 && present.outside! > 1) reached.foundElsewhere++;
+    [openSince, chargedThen] = [present?.start ?? 0, chargedNow];
     for (const limit of LIMITS) {
       oracleCheck(limit, poolsById.get(poolId(limit)), to);
       const sums = new Map<string, number>();
@@ -958,7 +969,7 @@ async function play(seed: number): Promise<Reached> {
 
 const SEEDS = process.env["SEEDS"];
 const all: Reached[] = [];
-for (const seed of (SEEDS ?? "585,587").split(",").map(Number)) {
+for (const seed of (SEEDS ?? "585,594").split(",").map(Number)) {
   test(`random weeks are written down the same with every pass and with some left out ${seed}`, async () => {
     const reached = await play(seed);
     all.push(reached);
@@ -967,5 +978,5 @@ for (const seed of (SEEDS ?? "585,587").split(",").map(Number)) {
 }
 
 test("these weeks have everything that can come between two passes", { skip: SEEDS !== undefined }, () => {
-  for (const state of ["overReset", "appeared", "movedBegin", "silentDay", "paid", "overridePaid", "overrideGrantedLate", "overridePressRepeatedLate", "overrideWithdrawnLate", "overrideRanOutLate", "overrideStacked", "overrideAndReturning", "removals", "undos", "overrideEndedByRemoval", "overrideRestoredByUndo", "promotionChangedLate", "estimateChangedLate", "releasePaid", "releaseChangedLate"] as const) assert.ok(all.reduce((sum, one) => sum + one[state], 0) >= 1, state);
+  for (const state of ["overReset", "appeared", "movedBegin", "silentDay", "paid", "overridePaid", "overrideGrantedLate", "overridePressRepeatedLate", "overrideWithdrawnLate", "overrideRanOutLate", "overrideStacked", "overrideAndReturning", "removals", "undos", "overrideEndedByRemoval", "overrideRestoredByUndo", "promotionChangedLate", "estimateChangedLate", "releasePaid", "releaseChangedLate", "foundElsewhere"] as const) assert.ok(all.reduce((sum, one) => sum + one[state], 0) >= 1, state);
 });
