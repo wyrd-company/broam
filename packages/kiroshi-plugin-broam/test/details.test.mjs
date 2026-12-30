@@ -942,12 +942,13 @@ test("details words avoid interface jargon ('label', 'Type limit') and Save stay
   broamStore.endSession();
   let labelFails = false;
   const view = makeThreadView({
-    state: "open",
+    state: "free",
     blocked: null,
     "held-run": null,
     label: {
       owner: { value: "storefront", from: "thread" },
       "work-type": { value: null, from: null },
+      operator: { value: "ana", from: "thread" },
     },
     used: [
       {

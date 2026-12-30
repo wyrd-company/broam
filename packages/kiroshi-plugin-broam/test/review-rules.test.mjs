@@ -108,14 +108,14 @@ test("Rule A: open press survives leaving page, changed draft never reuses old I
       }
       const b = overview.division.budgets.find((x) => x.id === payload.budget);
       if (b) b.name = payload.name;
-      return { result: { result: { budget: payload.budget, "undo-until": new Date(Date.now() + 600_000).toISOString() } } };
+      return { result: { result: { "undo-until": new Date(Date.now() + 600_000).toISOString() } } };
     }
     if (action === "change.undo") {
       if (undoFailCount > 0) {
         undoFailCount -= 1;
         return { error: { code: "timeout", message: "Undo timed out." } };
       }
-      return { result: { result: { undone: payload.undo } } };
+      return { result: { result: { "undo-until": null } } };
     }
     return { result: { refused: { code: "invalid-call", message: action } } };
   };
@@ -211,6 +211,7 @@ test("Rule B: Add budget and shares cannot save when preview failed or is stale,
             notes: [],
             opens: [],
             closes: [],
+            covers: [],
             offers: [],
           },
         },
@@ -222,7 +223,7 @@ test("Rule B: Add budget and shares cannot save when preview failed or is stale,
     }
     if (action === "shares.preview") {
       if (failPreview) return { error: { code: "backend_failed", message: "Preview failed." } };
-      return { result: { result: { division: overview.division, budget: null, changes: [], notes: [], opens: [], closes: [], offers: [] } } };
+      return { result: { result: { division: overview.division, budget: null, changes: [], notes: [], opens: [], closes: [], covers: [], offers: [] } } };
     }
     if (action === "shares.save") {
       shareSaveCalled += 1;
@@ -387,6 +388,7 @@ test("Rule D: oversized payload is refused before calling host; threads splits i
       return {
         result: {
           result: {
+            caller: "caller-ana-opaque-key-0001",
             threads: list.map((t) => ({ thread: t, budget: "billing", "work-type": "building", held: false })),
             budgets: [{ id: "billing", name: "Billing" }, { id: "unassigned", name: "Unassigned" }],
             "work-types": ["building"],
@@ -438,7 +440,7 @@ test("Rule E: pointercancel, blur, Escape cancel drag without preview; fractiona
     if (action === "overview") return { result: { result: overview } };
     if (action === "shares.preview") {
       previewCalls.push(payload.changes);
-      return { result: { result: { division: overview.division, budget: null, changes: [], notes: [], opens: [], closes: [], offers: [] } } };
+      return { result: { result: { division: overview.division, budget: null, changes: [], notes: [], opens: [], closes: [], covers: [], offers: [] } } };
     }
     return { result: { refused: { code: "invalid-call", message: action } } };
   });
@@ -474,7 +476,7 @@ test("Rule F: focus returns to usable control on Escape cancel and Enter save (t
   const env = createPageEnv(async ({ action }) => {
     if (action === "overview") return { result: { result: overview } };
     if (action === "shares.preview") {
-      return { result: { result: { division: overview.division, budget: null, changes: [], notes: [], opens: [], closes: [], offers: [] } } };
+      return { result: { result: { division: overview.division, budget: null, changes: [], notes: [], opens: [], closes: [], covers: [], offers: [] } } };
     }
     if (action === "shares.save") {
       return { result: { result: { "undo-until": new Date(Date.now() + 60_000).toISOString() } } };
@@ -685,10 +687,10 @@ test("Round 2 Rule 2: single mutation guard blocks open editors when unreachable
     }
     if (action === "shares.preview") {
       if (previewDown) return { error: { code: "unavailable", message: "Preview timed out." } };
-      return { result: { result: { division: overview.division, budget: null, changes: [], notes: [], opens: [], closes: [], offers: [] } } };
+      return { result: { result: { division: overview.division, budget: null, changes: [], notes: [], opens: [], closes: [], covers: [], offers: [] } } };
     }
     if (action === "budget.preview") {
-      return { result: { result: { division: overview.division, budget: "docs", changes: [], notes: [], opens: [], closes: [], offers: [] } } };
+      return { result: { result: { division: overview.division, budget: "docs", changes: [], notes: [], opens: [], closes: [], covers: [], offers: [] } } };
     }
     if (action === "shares.save") {
       if (payload.changes?.[0]?.target?.kind === "type-cap") capSaves += 1;
@@ -701,7 +703,7 @@ test("Round 2 Rule 2: single mutation guard blocks open editors when unreachable
     }
     if (action === "budget.edit") {
       editSaves += 1;
-      return { result: { result: { budget: payload.budget, "undo-until": new Date(Date.now() + 60_000).toISOString() } } };
+      return { result: { result: { "undo-until": new Date(Date.now() + 60_000).toISOString() } } };
     }
     return { result: { refused: { code: "invalid-call", message: action } } };
   });
@@ -822,7 +824,7 @@ test("Round 2 Rule 3: delayed async reply never steals focus moved outside the p
   const env = createPageEnv(async ({ action }) => {
     if (action === "overview") return { result: { result: overview } };
     if (action === "shares.preview") {
-      return { result: { result: { division: overview.division, budget: null, changes: [], notes: [], opens: [], closes: [], offers: [] } } };
+      return { result: { result: { division: overview.division, budget: null, changes: [], notes: [], opens: [], closes: [], covers: [], offers: [] } } };
     }
     if (action === "shares.save") {
       await new Promise((resolve) => {
@@ -900,13 +902,13 @@ test("Round 2 Rule 4: each Undo lives independently until its own undo-until acr
       return { result: { result: { "undo-until": new Date(Date.now() + 600_000).toISOString() } } };
     }
     if (action === "workspace.remove") {
-      return { result: { refused: { code: "still-running", message: "Workspace has active threads." } } };
+      return { result: { refused: { code: "not-found", message: "Workspace has active threads." } } };
     }
     if (action === "lending.save") {
       return { result: { result: { "undo-until": new Date(Date.now() + 180).toISOString() } } };
     }
     if (action === "change.undo") {
-      return { result: { result: { undone: payload.undo } } };
+      return { result: { result: { "undo-until": null } } };
     }
     return { result: { refused: { code: "invalid-call", message: action } } };
   });
@@ -978,7 +980,7 @@ test("Round 3: confirmed save settles draft, Undo, and focus immediately before 
       return { result: { result: overview1 } };
     }
     if (action === "shares.preview") {
-      return { result: { result: { division: overview2.division, budget: null, changes: [], notes: [], opens: [], closes: [], offers: [] } } };
+      return { result: { result: { division: overview2.division, budget: null, changes: [], notes: [], opens: [], closes: [], covers: [], offers: [] } } };
     }
     if (action === "shares.save") {
       return { result: { result: { "undo-until": new Date(Date.now() + 600_000).toISOString() } } };
@@ -1373,7 +1375,7 @@ test("Round 4/5 (Kiroshi 0.6.0 guarded lifecycle): nothing auto-sends on mount f
       return { result: { result: { "undo-until": new Date(Date.now() + 600_000).toISOString() } } };
     }
     if (action === "threads") {
-      return { result: { result: { threads: [], budgets: [{ id: "unassigned", name: "Unassigned" }], "work-types": ["building"] } } };
+      return { result: { result: { caller: "caller-ana-opaque-key-0001", threads: [], budgets: [{ id: "unassigned", name: "Unassigned" }], "work-types": ["building"] } } };
     }
     return { result: { refused: { code: "invalid-call", message: action } } };
   });
@@ -2606,7 +2608,10 @@ test("Every revision-sending press names the revision drawn at that place when a
         return { result: { refused: { code: "division-changed", message: "The division of the week changed since you saw it." } } };
       }
       serverOverview.division.revision += 1;
-      return { result: { result: { "undo-until": new Date(Date.now() + 600_000).toISOString() } } };
+      const undoUntil = new Date(Date.now() + 600_000).toISOString();
+      if (action === "budget.add") return { result: { result: { budget: "docs", "undo-until": undoUntil } } };
+      if (action === "budget.remove") return { result: { result: { "counts-in": { id: "unassigned", name: "Unassigned" }, "undo-until": undoUntil } } };
+      return { result: { result: { "undo-until": undoUntil } } };
     }
     return { result: { refused: { code: "invalid-call", message: action } } };
   });

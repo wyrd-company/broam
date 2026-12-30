@@ -232,6 +232,7 @@ test("Chromium browser test: drag share, refused share with limit recovery, lost
             notes: [],
             opens: [{ target: ch.target, pool: "claude/7d", until: null }],
             closes: [],
+            covers: [],
             offers: [],
           },
         },
@@ -383,6 +384,7 @@ test("Chromium browser test: rules A (remount retry), C (status + unreachable), 
             notes: [],
             opens: [],
             closes: [],
+            covers: [],
             offers: [],
           },
         },
@@ -396,7 +398,7 @@ test("Chromium browser test: rules A (remount retry), C (status + unreachable), 
       return { result: { result: { "undo-until": "2099-03-07T10:10:00Z" } } };
     }
     if (action === "change.undo") {
-      return { result: { result: { undone: payload.undo } } };
+      return { result: { result: { "undo-until": null } } };
     }
     return { result: { refused: { code: "invalid-call", message: action } } };
   });
@@ -531,6 +533,7 @@ test("Chromium browser test: round 2 rules (settings refresh, unreachable guard 
             notes: [],
             opens: [],
             closes: [],
+            covers: [],
             offers: [],
           },
         },
@@ -553,13 +556,13 @@ test("Chromium browser test: round 2 rules (settings refresh, unreachable guard 
       return { result: { result: { "undo-until": "2099-03-07T10:10:00Z" } } };
     }
     if (action === "workspace.remove") {
-      return { result: { refused: { code: "still-running", message: "Workspace has active threads." } } };
+      return { result: { refused: { code: "not-found", message: "Workspace has active threads." } } };
     }
     if (action === "lending.save") {
       return { result: { result: { "undo-until": "2099-03-07T10:10:00Z" } } };
     }
     if (action === "change.undo") {
-      return { result: { result: { undone: payload.undo } } };
+      return { result: { result: { "undo-until": null } } };
     }
     return { result: { refused: { code: "invalid-call", message: action } } };
   });
@@ -702,6 +705,7 @@ test("Chromium browser test: round 3 (confirmed save settles immediately before 
             notes: [],
             opens: [],
             closes: [],
+            covers: [],
             offers: [],
           },
         },

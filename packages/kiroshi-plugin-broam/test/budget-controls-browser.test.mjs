@@ -171,23 +171,25 @@ function makeRichOverview() {
   ov.overrides = [
     {
       id: "ov-alpha",
+      thread: { workspace: WS_BUILD, thread: "thread-alpha" },
       by: "Alex",
       amount: 3,
       state: "open",
       title: "Alpha override thread",
       budget: { id: "billing", name: "Billing" },
       at: "2027-03-07T09:10:00Z",
-      pools: [{ pool: { id: "claude/7d", name: "Claude" }, used: 0.4 }],
+      pools: [{ pool: { id: "claude/7d", provider: "claude", name: "Claude" }, used: 0.4, until: "2027-03-10T09:00:00Z" }],
     },
     {
       id: "ov-beta",
+      thread: { workspace: WS_BUILD, thread: "thread-beta" },
       by: "Sam",
       amount: 5,
       state: "open",
       title: "Beta override thread",
       budget: { id: "storefront", name: "Storefront" },
       at: "2027-03-07T09:20:00Z",
-      pools: [{ pool: { id: "claude/7d", name: "Claude" }, used: 0 }],
+      pools: [{ pool: { id: "claude/7d", provider: "claude", name: "Claude" }, used: 0, until: "2027-03-10T09:00:00Z" }],
     },
   ];
   return ov;
@@ -242,7 +244,7 @@ test("Chromium Rule 2 & 3: split press (same meaning sends, changed meaning send
         failUndoCount -= 1;
         return { error: { code: "timeout", message: "Timed out." } };
       }
-      return { result: { result: { undone: payload.undo } } };
+      return { result: { result: { "undo-until": null } } };
     }
     return { result: { refused: { code: "invalid-call", message: action } } };
   });
@@ -518,7 +520,24 @@ test("Chromium Issue #33: thread details Try again control key includes press.id
         overrideFails -= 1;
         return { error: { code: "timeout", message: "Timed out." } };
       }
-      return { result: { result: { override: { id: "ov-33", by: "Alex", amount: 3, state: "open", at: "2027-03-07T09:56:00Z", pools: [] } } } };
+      return {
+        result: {
+          result: {
+            "undo-until": null,
+            override: {
+              id: "ov-33",
+              thread: payload.thread,
+              title: "Address form validation",
+              budget: threadView.budget,
+              by: "Alex",
+              amount: 3,
+              state: "open",
+              at: "2027-03-07T09:56:00Z",
+              pools: [{ pool: { id: "claude/7d", provider: "claude", name: "Claude" }, used: 0, until: "2027-03-10T09:00:00Z" }],
+            },
+          },
+        },
+      };
     }
     return { result: { refused: { code: "invalid-call", message: action } } };
   });

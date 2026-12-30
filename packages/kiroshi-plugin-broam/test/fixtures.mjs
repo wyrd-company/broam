@@ -1,6 +1,18 @@
 // Product-general made-up fixtures matching Broam's OpenAPI schemas, plus a test host
-// that exercises the real `src/backend.mjs` invoke/resume contract.
+// that exercises the real `src/backend.mjs` invoke/resume contract and validates stand-in
+// payloads and answers against `docs/specifications/http-api.openapi.yml`.
+import { after } from "node:test";
 import { invoke, resume } from "../src/backend.mjs";
+import { OpenApiContractError, validatePeopleAnswer, validatePeoplePayload } from "./openapi.mjs";
+
+const recordedContractErrors = [];
+
+after(() => {
+  if (recordedContractErrors.length > 0) {
+    const messages = recordedContractErrors.splice(0).map((err) => err.message);
+    throw new OpenApiContractError(`OpenAPI contract validation failed during test run (${messages.length} error(s)):\n- ${messages.join("\n- ")}`);
+  }
+});
 
 export const WS_BUILD = "3e1f0a52-7c4b-4d19-8a26-5b9d0c7e4f11";
 export const WS_DOCS = "2f9d1c52-0b1f-4a37-9f1d-8b7a6c5d4e3f";
@@ -683,8 +695,10 @@ export function makeThreadView(overrides = {}) {
 /**
  * Runs a frontend `callOperation` through the real `src/backend.mjs` `invoke` and `resume`
  * functions, handing each `connection.call` to `onConnectionCall({ connection, action, payload })`.
+ * By default validates outgoing payloads and stand-in Broam answers against
+ * `docs/specifications/http-api.openapi.yml`.
  */
-export function createBackendCallOperation(onConnectionCall) {
+export function createBackendCallOperation(onConnectionCall, { validateSpec = true, allowOpenRefusalCode = false } = {}) {
   return async function callOperation(operation, { target, input, signal }) {
     if (signal?.aborted) {
       throw Object.assign(new Error("Cancelled."), { code: "cancelled" });
@@ -698,11 +712,27 @@ export function createBackendCallOperation(onConnectionCall) {
     }
     if (step1[0] === 0) return { callId: "call-direct", result: structuredClone(step1[1]) };
     const hostReq = step1[1];
+    if (validateSpec) {
+      try {
+        validatePeoplePayload(hostReq.input.action, hostReq.input.payload);
+      } catch (error) {
+        if (error instanceof OpenApiContractError) recordedContractErrors.push(error);
+        throw error;
+      }
+    }
     let outcome;
     try {
       outcome = await onConnectionCall(hostReq.input, { signal });
     } catch (error) {
       outcome = { error: { code: error.code ?? "backend_failed", message: error.message } };
+    }
+    if (validateSpec && outcome && !outcome.error && Object.hasOwn(outcome, "result")) {
+      try {
+        validatePeopleAnswer(hostReq.input.action, outcome.result, { allowOpenRefusalCode });
+      } catch (error) {
+        if (error instanceof OpenApiContractError) recordedContractErrors.push(error);
+        throw error;
+      }
     }
     const step2 = resume(outcome);
     if (step2[0] === 2) {

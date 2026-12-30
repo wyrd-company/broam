@@ -259,12 +259,13 @@ test("Chromium Rule 1 (r5091613234): focused <select> aligns value after option 
     { "work-type": "orchestration", used: [] },
   ];
   const serverThread = makeThreadView({
-    state: "open",
+    state: "free",
     blocked: null,
     "held-run": null,
     label: {
       owner: { value: "storefront", from: "thread" },
       "work-type": { value: "building", from: "thread" },
+      operator: { value: "ana", from: "thread" },
     },
   });
   let overviewCount = 0;
@@ -287,14 +288,14 @@ test("Chromium Rule 1 (r5091613234): focused <select> aligns value after option 
           result: {
             caller: serverOverview.caller,
             threads: [],
-            budgets: serverOverview.division.budgets.filter((b) => b.id !== "unassigned").map((b) => ({ id: b.id, name: b.name, product: b.product })),
+            budgets: serverOverview.division.budgets.filter((b) => b.id !== "unassigned").map((b) => ({ id: b.id, name: b.name })),
             "work-types": (serverOverview["work-types"] ?? []).map((w) => w["work-type"]),
           },
         },
       };
     }
     if (action === "thread.label") {
-      return { result: { result: structuredClone(serverThread) } };
+      return { result: { result: { "undo-until": null } } };
     }
     if (action === "shares.preview") {
       return {
@@ -314,7 +315,7 @@ test("Chromium Rule 1 (r5091613234): focused <select> aligns value after option 
     }
     if (action === "shares.save") {
       serverOverview.division.revision += 1;
-      return { result: { result: { division: structuredClone(serverOverview.division), change: "ch-cap-1", "undo-until": new Date(Date.now() + 60_000).toISOString() } } };
+      return { result: { result: { "undo-until": new Date(Date.now() + 60_000).toISOString() } } };
     }
     if (action === "budget.preview") {
       return {
@@ -411,7 +412,7 @@ test("Chromium Rule 1 (r5091613234): focused <select> aligns value after option 
     share: 15,
     least: 0,
     most: 100,
-    pools: serverOverview.division.pools.map((p) => ({ pool: p.id, share: 15, used: 0, differs: false, state: "open", "reopens-at": null })),
+    pools: serverOverview.division.pools.map((p) => ({ pool: p.id, share: 15, used: 0, differs: false, least: 0, most: 100, state: "open", reopens: null })),
   });
   await renewAndWait('![...window.__broamTest.getRoot().querySelector(\'[data-focus="cap-type-select"]\').options].some((o) => o.value === "review")');
   const afterGoneCap = await page.evaluate(`(() => {
@@ -691,7 +692,7 @@ test("Chromium Rule 2 (r5091613391, r5091613534): pointer drag & keyboard move v
     }
     if (action === "shares.save") {
       serverOverview.division.revision += 1;
-      return { result: { result: { division: structuredClone(serverOverview.division), change: "ch-share-save", "undo-until": new Date(Date.now() + 60_000).toISOString() } } };
+      return { result: { result: { "undo-until": new Date(Date.now() + 60_000).toISOString() } } };
     }
     return { result: { refused: { code: "invalid-call", message: action } } };
   });
@@ -1002,32 +1003,38 @@ test("Chromium Rule 3 (r5091613717): renderFirstRun repro + full state-walk DOM-
       {
         owner: "storefront/mobile-epic",
         name: "Mobile epic",
-        estimate: { "offers-share": 12, pools: [{ pool: "claude/7d", estimated: 12, needs: 14 }] },
+        estimate: {
+          tasks: 10,
+          "finished-tasks": 0,
+          "offers-share": 12,
+          pools: [{ pool: "claude/7d", estimated: 12, needs: 14, "still-needs": 14, short: 14, used: [] }],
+        },
       },
     ];
     ov.workspaces[0]["coding-agents"] = [
       { "provider-instance": "claude-1", provider: "claude", name: "Claude", state: "not-asking", "turns-without-asking": 3, since: "2027-03-07T09:10:00Z" },
     ];
     ov.unjoined = [{ "client-id": "cli-unjoined-1", used: [{ pool: "claude/7d", used: 1.4 }] }];
-    ov.division["other-windows"] = [{ name: "Monthly token window", used: 12, "resets-at": "2027-04-01T00:00:00Z" }];
+    ov.division["other-windows"] = [{ id: "claude/30d", name: "Monthly token window", used: 12, "resets-at": "2027-04-01T00:00:00Z" }];
     ov.resets = [{ count: 1, provider: { id: "codex", name: "Codex" }, "expires-at": "2027-03-14T00:00:00Z", "claim-by": "2027-03-08T14:00:00Z", because: "runs-out", pool: "codex/7d" }];
     ov.overrides = [
       {
         id: "ov-1",
+        thread: { workspace: WS_BUILD, thread: "thread-retry" },
         by: "Ada",
         title: "Investigate retry loop",
         budget: { id: "billing", name: "Billing" },
         amount: 5,
         state: "open",
         at: "2027-03-07T09:00:00Z",
-        pools: [{ pool: { id: "claude/7d", name: "Claude" }, used: 1.2 }],
+        pools: [{ pool: { id: "claude/7d", provider: "claude", name: "Claude" }, used: 1.2, until: "2027-03-10T09:00:00Z" }],
       },
     ];
     ov.ready = [
-      { id: "r-billing", name: "Billing", item: { kind: "owner", owner: "billing" }, providers: [{ id: "claude", name: "Claude" }], state: "next" },
-      { id: "r-storefront", name: "Storefront", item: { kind: "owner", owner: "storefront" }, providers: [{ id: "codex", name: "Codex" }], state: "released", release: { pool: "codex/7d", at: "2027-03-07T09:00:00Z", used: 1, amount: 5 } },
+      { id: "r-billing", name: "Billing", item: { kind: "owner", owner: "billing" }, providers: [{ id: "claude", name: "Claude" }], state: "next", release: null, "next-try-at": null },
+      { id: "r-storefront", name: "Storefront", item: { kind: "owner", owner: "storefront" }, providers: [{ id: "codex", name: "Codex" }], state: "released", release: { pool: "codex/7d", at: "2027-03-07T09:00:00Z", used: 1, amount: 5 }, "next-try-at": null },
     ];
-    ov.workflows = [{ workspace: { id: WS_BUILD, name: "Build" }, workflow: "nightly-sync" }];
+    ov.workflows = [{ workspace: { id: WS_BUILD, name: "Build" }, workflow: "nightly-sync", owner: "storefront" }];
     return ov;
   };
 
@@ -1040,10 +1047,10 @@ test("Chromium Rule 3 (r5091613717): renderFirstRun repro + full state-walk DOM-
       recorded.push({ action, payload: structuredClone(payload) });
       if (action === "overview") {
         overviewCount += 1;
-        if (mode === "denied") throw Object.assign(new Error("Broam is not connected."), { code: "not_configured" });
-        if (mode === "unauthenticated") return { result: { refused: { code: "unauthenticated", message: "Sign in again." } } };
-        if (mode === "refused") return { result: { refused: { code: "forbidden", message: "Access denied." } } };
-        if (mode === "unreachable") throw Object.assign(new Error("ECONNREFUSED"), { code: "connection_failed" });
+        if (mode === "denied") throw Object.assign(new Error("Broam is not connected."), { code: "denied" });
+        if (mode === "unauthenticated") return { result: { refused: { code: "not-a-person", message: "Sign in again." } } };
+        if (mode === "refused") return { result: { refused: { code: "other-caller", message: "Access denied." } } };
+        if (mode === "unreachable") throw Object.assign(new Error("ECONNREFUSED"), { code: "unavailable" });
         if (mode === "first-unjoined") return { result: { result: structuredClone(firstRunUnjoined) } };
         if (mode === "first-joined") return { result: { result: structuredClone(firstRunJoined) } };
         return { result: { result: structuredClone(activeOverview) } };
@@ -1051,16 +1058,16 @@ test("Chromium Rule 3 (r5091613717): renderFirstRun repro + full state-walk DOM-
       if (action === "workspace.hold") {
         const ws = firstRunJoined.workspaces.find((w) => w.id === payload.workspace);
         if (ws) ws.held = payload.held;
-        return { result: { result: { workspace: ws ?? { id: payload.workspace, held: payload.held }, change: "ch-hold-1", "undo-until": new Date(Date.now() + 60_000).toISOString() } } };
+        return { result: { result: { "undo-until": new Date(Date.now() + 60_000).toISOString() } } };
       }
       if (action === "lending.save") {
-        if (mode === "open-press-drop") throw Object.assign(new Error("network drop"), { code: "connection_failed" });
-        return { result: { result: { division: structuredClone(activeOverview.division), change: `ch-lends-${recorded.length}`, "undo-until": new Date(Date.now() + 60_000).toISOString() } } };
+        if (mode === "open-press-drop") throw Object.assign(new Error("network drop"), { code: "unavailable" });
+        return { result: { result: { "undo-until": new Date(Date.now() + 60_000).toISOString() } } };
       }
       if (action === "budget.preview") {
-        if (previewMode === "error") throw Object.assign(new Error("Broam can't be reached."), { code: "connection_failed" });
+        if (previewMode === "error") throw Object.assign(new Error("Broam can't be reached."), { code: "unavailable" });
         if (previewMode === "refusal") {
-          return { result: { refused: { code: "over-limit", message: "Share exceeds available room.", limit: { target: { kind: "budget", budget: "new" }, pool: null, share: 10 } } } };
+          return { result: { refused: { code: "share-too-large", message: "Share exceeds available room.", limit: { target: { kind: "budget", budget: "new" }, pool: null, share: 10 } } } };
         }
         return {
           result: {
@@ -1318,8 +1325,8 @@ test("Chromium Rule 3 (r5091613717): renderFirstRun repro + full state-walk DOM-
 test("Chromium Rule 4 (r5091613882): moveBefore keeps focus and a held Space press across row reorder", async (t) => {
   const serverOverview = makeOverview();
   serverOverview.workspaces = [
-    { id: WS_BUILD, name: "Build", address: "https://build.example", held: false, "client-ids": ["k1"], "unreachable-since": null, "coding-agents": [], projects: [] },
-    { id: WS_DOCS, name: "Docs", address: "https://docs.example", held: false, "client-ids": ["k2"], "unreachable-since": null, "coding-agents": [], projects: [] },
+    { id: WS_BUILD, name: "Build", address: "https://build.example", held: false, "client-ids": ["k1"], "unreachable-since": null, "covered-by": null, "coding-agents": [], projects: [], "without-thread": [] },
+    { id: WS_DOCS, name: "Docs", address: "https://docs.example", held: false, "client-ids": ["k2"], "unreachable-since": null, "covered-by": null, "coding-agents": [], projects: [], "without-thread": [] },
   ];
   let overviewCount = 0;
   const recorded = [];
@@ -1333,7 +1340,7 @@ test("Chromium Rule 4 (r5091613882): moveBefore keeps focus and a held Space pre
     if (action === "workspace.hold") {
       const ws = serverOverview.workspaces.find((w) => w.id === payload.workspace);
       if (ws) ws.held = payload.held;
-      return { result: { result: { workspace: ws, change: "ch-movebefore", "undo-until": new Date(Date.now() + 60_000).toISOString() } } };
+      return { result: { result: { "undo-until": new Date(Date.now() + 60_000).toISOString() } } };
     }
     return { result: { refused: { code: "invalid-call", message: action } } };
   });
@@ -1399,8 +1406,8 @@ test("Chromium Rule 4 (r5091613882): moveBefore keeps focus and a held Space pre
 test("Chromium Rule 5 (r5091614047): adjacent Ready work arrows get distinct elements and honor row + direction identity", async (t) => {
   const serverOverview = makeOverview();
   serverOverview.ready = [
-    { id: "r-billing", name: "Billing", item: { kind: "owner", owner: "billing" }, providers: [{ id: "claude", name: "Claude" }], state: "next" },
-    { id: "r-storefront", name: "Storefront", item: { kind: "owner", owner: "storefront" }, providers: [{ id: "codex", name: "Codex" }], state: "next" },
+    { id: "r-billing", name: "Billing", item: { kind: "owner", owner: "billing" }, providers: [{ id: "claude", name: "Claude" }], state: "next", release: null, "next-try-at": null },
+    { id: "r-storefront", name: "Storefront", item: { kind: "owner", owner: "storefront" }, providers: [{ id: "codex", name: "Codex" }], state: "next", release: null, "next-try-at": null },
   ];
   let overviewCount = 0;
   const recorded = [];
@@ -1415,7 +1422,7 @@ test("Chromium Rule 5 (r5091614047): adjacent Ready work arrows get distinct ele
       if (action === "ready.order") {
         const byId = new Map(serverOverview.ready.map((r) => [r.id, r]));
         serverOverview.ready = payload.items.map((id) => byId.get(id)).filter(Boolean);
-        return { result: { result: { ready: structuredClone(serverOverview.ready) } } };
+        return { result: { result: { "undo-until": new Date(Date.now() + 60_000).toISOString() } } };
       }
       return { result: { refused: { code: "invalid-call", message: action } } };
     },
@@ -1463,7 +1470,7 @@ test("Chromium Rule 5 (r5091614047): adjacent Ready work arrows get distinct ele
   await page.evaluate(`window.__savedDown = window.__broamTest.getRoot().querySelector(${JSON.stringify(downSel)})`);
   await page.mouse("mouseMoved", pos.x, pos.y, { buttons: 0 });
   await page.mouse("mousePressed", pos.x, pos.y, { buttons: 1 });
-  serverOverview.ready.push({ id: "r-third", name: "Checkout", item: { kind: "owner", owner: "storefront/checkout-epic" }, providers: [], state: "next" });
+  serverOverview.ready.push({ id: "r-third", name: "Checkout", item: { kind: "owner", owner: "storefront/checkout-epic" }, providers: [], state: "next", release: null, "next-try-at": null });
   await renewAndWait();
   assert.equal(await page.evaluate(`window.__savedDown !== window.__broamTest.getRoot().querySelector(${JSON.stringify(downSel)})`), true);
   await page.mouse("mouseReleased", pos.x, pos.y, { buttons: 0 });
@@ -1486,7 +1493,7 @@ test("Chromium Rule 5 (r5091614047): adjacent Ready work arrows get distinct ele
   await waitFor(page, 'window.__broamTest.getRoot().querySelector(\'[data-focus="ready-select"]\') !== null');
   assert.equal(await page.evaluate('window.__broamTest.getRoot().querySelector(\'[data-action="ready-add"]\').disabled'), false);
   // Peer adds the last remaining candidate ("storefront/checkout-epic") -> candidates becomes [].
-  serverOverview.ready.push({ id: "r-third", name: "Checkout", item: { kind: "owner", owner: "storefront/checkout-epic" }, providers: [], state: "next" });
+  serverOverview.ready.push({ id: "r-third", name: "Checkout", item: { kind: "owner", owner: "storefront/checkout-epic" }, providers: [], state: "next", release: null, "next-try-at": null });
   await renewAndWait();
   const readyEmptyState = await page.evaluate(`(() => {
     const root = window.__broamTest.getRoot();

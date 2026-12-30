@@ -136,6 +136,7 @@ test("typing a share previews via Broam, recovers from refusal with limit, and r
             notes: [],
             opens: [{ target: ch.target, pool: "claude/7d", until: null }],
             closes: [],
+            covers: [],
             offers: [],
           },
         },
@@ -464,7 +465,7 @@ test("slow budget.preview keeps bar and table on base division until preview arr
           most: 20,
           used: idx === 0 ? 4.2 : 0,
           forecast: null,
-          own: { used: idx === 0 ? 4.2 : 0, share, line: 0, forecast: null, "runs-out-at": null, "reaches-share-at": null, state: "open", loan: null, lent: 0, "back-from-reserve": 0, reasons: [], reopens: null, leaves: null },
+          own: { used: idx === 0 ? 4.2 : 0, share, line: 0, forecast: null, "runs-out-at": null, state: "open", loan: null, lent: 0, "back-from-reserve": 0, reasons: [], reopens: null, leaves: null },
         })),
       });
       return {

@@ -93,6 +93,7 @@ test("budget and work-type fields share one chunked fetch and call setChoices on
     return {
       result: {
         result: {
+          caller: "caller-ana-opaque-key-0001",
           threads: payload.threads.slice(0, 1).map((t) => ({
             thread: t,
             budget: "storefront",
@@ -208,7 +209,7 @@ test("thread-field observer subscribes to onSettingsChange and clears session st
   const ac = new AbortController();
   const budgetField = createThreadFieldContributions().find((c) => c.id === "thread-budget");
   const callOperation = createBackendCallOperation(async () => ({
-    result: { result: { threads: [], budgets: [{ id: "unassigned", name: "Unassigned" }], "work-types": [] } },
+    result: { result: { caller: "caller-ana-opaque-key-0001", threads: [], budgets: [{ id: "unassigned", name: "Unassigned" }], "work-types": [] } },
   }));
 
   budgetField.observe({

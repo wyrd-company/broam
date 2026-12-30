@@ -214,6 +214,20 @@ const DETAILS_HOST_HTML = `<!doctype html>
 </body>
 </html>`;
 
+function makeGrantedOverride(payload, budget) {
+  return {
+    id: `ov-${payload["change-id"]}`,
+    thread: payload.thread,
+    title: "Address form validation",
+    budget,
+    by: "Ana Lee",
+    at: "2027-03-07T10:00:00Z",
+    amount: payload.amount ?? null,
+    state: "open",
+    pools: [{ pool: { id: "claude/7d", provider: "claude", name: "Claude" }, used: 0, until: "2027-03-10T09:00:00Z" }],
+  };
+}
+
 async function startDetailsHarness(onAction) {
   const callOperation = createBackendCallOperation(onAction);
   const server = createServer(async (req, res) => {
@@ -756,7 +770,10 @@ test("Chromium review repro 1 (r5090317430): control identity by action, stable 
   const harness = await startDetailsHarness(async ({ action, payload }) => {
     recorded.push({ action, payload: structuredClone(payload) });
     if (action === "thread") return { result: { result: currentView } };
-    if (action === "override.grant" || action === "thread.move") {
+    if (action === "override.grant") {
+      return { result: { result: { "undo-until": null, override: makeGrantedOverride(payload, currentView.budget) } } };
+    }
+    if (action === "thread.move") {
       return { result: { result: { "undo-until": null } } };
     }
     return { result: { refused: { code: "invalid-call", message: action } } };
@@ -1307,8 +1324,11 @@ test("Chromium review round 3 repros (r5090880791, r5090880933, issue #30): no d
     model: { "provider-instance": "claudeAgent", model: "claude-opus-5-6" },
     used: [{ pool: { id: "claude/7d", provider: "claude", name: "Claude" }, thread: 1.4, budget: { used: 42.2, share: 40 }, cap: null, estimated: false, "read-at": "2027-03-07T09:58:00Z" }],
   });
-  const harness = await startDetailsHarness(async ({ action }) => {
+  const harness = await startDetailsHarness(async ({ action, payload }) => {
     if (action === "thread") return { result: { result: currentView } };
+    if (action === "override.grant") {
+      return { result: { result: { "undo-until": null, override: makeGrantedOverride(payload, currentView.budget) } } };
+    }
     return { result: { result: { "undo-until": null } } };
   });
 
@@ -1437,6 +1457,9 @@ test("Chromium split-press contract: every control kind with renewal between dow
           },
         },
       };
+    }
+    if (action === "override.grant") {
+      return { result: { result: { "undo-until": null, override: makeGrantedOverride(payload, currentView.budget) } } };
     }
     return { result: { result: { "undo-until": null } } };
   });
@@ -2030,6 +2053,9 @@ test("Chromium fuzz: renewing details (including provider/model and held-run cha
           },
         },
       };
+    }
+    if (action === "override.grant") {
+      return { result: { result: { "undo-until": null, override: makeGrantedOverride(payload, currentView.budget) } } };
     }
     return { result: { result: { "undo-until": null } } };
   });
