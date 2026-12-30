@@ -4,8 +4,8 @@ import { NOTHING_NOTED, type Noted } from "../src/budgets/counting.ts";
 import { UNDIVIDED, withBudget, withShare, type Divided, type Division, type OutOfBounds } from "../src/budgets/division.ts";
 import { totalOf } from "../src/budgets/lending.ts";
 import type { Borrower } from "../src/decisions/borrowers.ts";
-import type { Asked } from "../src/decisions/decisions.ts";
-import { standingOf, type Going, type Standing } from "../src/decisions/standing.ts";
+import type { Asked, NarrowedHolder, Stands } from "../src/decisions/decisions.ts";
+import { standingOf, type Going, type Standing, type StoredNarrowed } from "../src/decisions/standing.ts";
 import { History } from "../src/labels/labels.ts";
 import type { Charge, MeasuredPeriod } from "../src/pools/measure.ts";
 import type { Pool } from "../src/pools/pools.ts";
@@ -49,13 +49,16 @@ export interface Around extends Partial<Going> {
   readonly limitedSince?: Seconds | null;
   /** Whose turn it is to borrow. */
   readonly borrowers?: Readonly<Record<string, Borrower>>;
+  /** Previously narrowed gates by pool, for testing hysteresis. */
+  readonly narrowed?: Readonly<Record<string, StoredNarrowed>>;
+  readonly narrowedHolders?: readonly NarrowedHolder[];
   readonly expected?: ReadonlyMap<string, number>;
   readonly overrides?: readonly StoredOverride[];
 }
 /** Where everything stands when each session is a thread that says what it is for. */
-export const standing = (division: Division, pools: readonly Pool[], { limitedSince = 0, held = [], claims = [], borrowers = {}, expected = new Map(), overrides = [] }: Around = {}): Standing => {
+export const standing = (division: Division, pools: readonly Pool[], { limitedSince = 0, held = [], claims = [], borrowers = {}, narrowed = {}, narrowedHolders, expected = new Map(), overrides = [] }: Around = {}): Standing & Pick<Stands, "narrowedHolders"> => {
   const threads = [...new Set([...pools.flatMap(({ state }) => state?.present?.charges ?? []).map(({ session }) => session!), ...held.map(({ thread }) => thread)])];
-  return standingOf({
+  const built = standingOf({
     measured: { at: MONDAY, through: MONDAY, pools, models: [], accountsLeftOut: [] },
     limitedSince,
     division,
@@ -68,9 +71,11 @@ export const standing = (division: Division, pools: readonly Pool[], { limitedSi
     going: { held, claims },
     expected: () => expected,
     borrowers: new Map(Object.entries(borrowers)),
+    narrowed: new Map(Object.entries(narrowed)),
     overrides,
     corrections: [],
   });
+  return narrowedHolders === undefined ? built : { ...built, narrowedHolders };
 };
 export const asked = (owner: string | null, rest: Partial<Asked> = {}): Asked => ({ owner, "work-type": null, provider: "claude", model: "claude-opus-5-6", isHeld: true, ...rest });
 /** A time so many seconds after the moment that everything here is about. */

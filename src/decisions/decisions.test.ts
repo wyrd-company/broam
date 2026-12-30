@@ -4,11 +4,13 @@ import { suite, test } from "node:test";
 import { asked, at, CLAUDE, divided, done, limit, poolOf, standing } from "../../tests/standing.ts";
 import { MONDAY } from "../../tests/told.ts";
 import { UNASSIGNED, withShare } from "../budgets/division.ts";
+import type { Budgets } from "../budgets/budgets.ts";
 import type { ShareTarget } from "../interface/http-api.generated.ts";
+import { History, type Labels } from "../labels/labels.ts";
 import { DAY, HOUR, type Seconds } from "../pools/types.ts";
-import type { StoredOverride } from "../store/store.ts";
-import { decide, gateOf, otherProvider, roomOn, type Asked } from "./decisions.ts";
-import { asTimePasses, type Standing } from "./standing.ts";
+import { Store, type StoredOverride } from "../store/store.ts";
+import { decide, gateOf, otherProvider, roomOn, type Asked, type NarrowedHolder } from "./decisions.ts";
+import { asTimePasses, Standings, type Standing, type StoredNarrowed } from "./standing.ts";
 
 const FABLE = limit("claude", "7d-fable");
 const HOURS = limit("claude", "5h", 5 * HOUR);
@@ -269,5 +271,166 @@ suite("another provider with room", () => {
     ], [], 1);
     assert.equal(picked?.model, "claude-opus-5-6");
     assert.equal(picked?.pool.id, "claude/7d");
+  });
+});
+
+suite("narrowed gates", () => {
+  const POOL = "claude/7d";
+  const week = keeping({ a: 40, b: 30 }); // unassigned = 20, reserve = 10 -> ceiling = 90
+  const halfWeek = (by: Record<string, number>, outside: number, extra: { readonly narrowed?: Readonly<Record<string, StoredNarrowed>>; readonly limitedSince?: Seconds | null; readonly narrowedHolders?: readonly NarrowedHolder[]; readonly overrides?: readonly StoredOverride[]; readonly workPerPercent?: number | null } = {}) => {
+    const sum = Object.values(by).reduce((total, value) => total + value, 0);
+    const pool = poolOf(CLAUDE, { by, used: sum + outside, resetsIn: 3.5 * DAY });
+    const adjusted = extra.workPerPercent === undefined ? pool : { ...pool, state: { ...pool.state!, present: { ...pool.state!.present!, workPerPercent: extra.workPerPercent } } };
+    return standing(week, [adjusted], {
+      ...(extra.narrowed === undefined ? {} : { narrowed: extra.narrowed }),
+      ...(extra.limitedSince === undefined ? {} : { limitedSince: extra.limitedSince }),
+      ...(extra.narrowedHolders === undefined ? {} : { narrowedHolders: extra.narrowedHolders }),
+      ...(extra.overrides === undefined ? {} : { overrides: extra.overrides }),
+    });
+  };
+
+  test("narrows budget by budget from furthest ahead of its line when forecast without loans passes reserve by more than 2 points, and lands at reserve", () => {
+    // Halfway through week (passed = 0.5):
+    // a: share 40, line 20, ordinary 30 (+10 ahead), heading 60 -> alone forecast 40, growth 10
+    // b: share 30, line 15, ordinary 18 (+3 ahead), heading 36 -> alone forecast 30, growth 12
+    // unassigned: share 20, line 10, ordinary 5 (-5 behind), heading 10 -> alone forecast 10, growth 5
+    const by = { a: 30, b: 18, none: 5 };
+    // outside = 5.5 -> heading 11 -> alone = 40 + 30 + 10 + 11 = 91 (<= 92): stays open
+    const inBand = halfWeek(by, 5.5);
+    assert.deepEqual([gateOf(inBand, "a", POOL).state, gateOf(inBand, "b", POOL).state, gateOf(inBand, UNASSIGNED, POOL).state], ["open", "open", "open"]);
+
+    // outside = 7.5 -> heading 15 -> alone = 95 (> 92): narrows a (95 - 10 = 85 <= 90), leaving b and unassigned open
+    const one = halfWeek(by, 7.5);
+    const gateA = gateOf(one, "a", POOL);
+    assert.equal(gateA.state, "narrowed");
+    assert.equal(gateA.reopens, null);
+    assert.equal(gateA.reasons.length, 1);
+    assert.equal(gateA.reasons[0]!.kind, "narrowed");
+    assert.equal(gateA.reasons[0]!.text.endsWith("."), false);
+    assert.deepEqual([gateOf(one, "b", POOL).state, gateOf(one, UNASSIGNED, POOL).state], ["open", "open"]);
+
+    // outside = 12.5 -> heading 25 -> alone = 105 (> 92): narrows a (95 > 90) and b (83 <= 90), leaving unassigned open
+    const two = halfWeek(by, 12.5);
+    assert.deepEqual([gateOf(two, "a", POOL).state, gateOf(two, "b", POOL).state, gateOf(two, UNASSIGNED, POOL).state], ["narrowed", "narrowed", "open"]);
+  });
+
+  test("keeps narrowed state across the two-point hysteresis band and widens once forecast is back at or below reserve", () => {
+    const by = { a: 30, b: 18, none: 5 };
+    const first = halfWeek(by, 7.5);
+    const periodStart = first.pools.get(POOL)!.beganAt!;
+    assert.equal(gateOf(first, "a", POOL).state, "narrowed");
+
+    // Forecast drops to 91 (between 90 and 92): stays narrowed because it was already narrowed in this period.
+    const band = halfWeek(by, 5.5, { narrowed: { [POOL]: { periodStart, budgets: ["a"] } } });
+    assert.deepEqual([gateOf(band, "a", POOL).state, gateOf(band, "b", POOL).state], ["narrowed", "open"]);
+
+    // Still above 92 while a slowed down slightly (b now further ahead), a's growth still covers the excess -> no ping-pong to b.
+    const steady = halfWeek({ a: 21, b: 25, none: 5 }, 6.5, { narrowed: { [POOL]: { periodStart, budgets: ["a"] } } });
+    assert.deepEqual([gateOf(steady, "a", POOL).state, gateOf(steady, "b", POOL).state], ["narrowed", "open"]);
+
+    // Forecast drops to 90 (<= reserve): widens back to open.
+    const atReserve = halfWeek(by, 5, { narrowed: { [POOL]: { periodStart, budgets: ["a"] } } });
+    assert.deepEqual([gateOf(atReserve, "a", POOL).state, gateOf(atReserve, "b", POOL).state], ["open", "open"]);
+
+    // A different periodStart does not carry narrowed state into a new week.
+    const newPeriod = halfWeek(by, 5.5, { narrowed: { [POOL]: { periodStart: periodStart - 7 * DAY, budgets: ["a"] } } });
+    assert.equal(gateOf(newPeriod, "a", POOL).state, "open");
+  });
+
+  test("excludes past and future loans from the narrowing forecast, and never narrows without a learned figure, limits, or after reset", () => {
+    const lending = divided({ a: 40, b: 30 });
+    // a borrowed 5% already (45 ordinary), b heads to 30, unassigned heads to 20, outside 0 -> alone=95, withoutLoans=95-5=90 <= 90.
+    const borrowed = standing(lending, [poolOf(CLAUDE, { by: { a: 45, b: 18, none: 12 }, resetsIn: 3.5 * DAY })]);
+    assert.deepEqual([gateOf(borrowed, "a", POOL).state, gateOf(borrowed, "b", POOL).state, gateOf(borrowed, UNASSIGNED, POOL).state], ["closed", "open", "open"]);
+
+    // Future borrowing pushes pool forecast toward 90, never past reserve; withoutLoans stays well below reserve.
+    const futureLoan = standing(lending, [poolOf(CLAUDE, { by: { a: 38, b: 5, none: 5 }, resetsIn: 3.5 * DAY })]);
+    assert.equal(gateOf(futureLoan, "a", POOL).state, "open");
+
+    // No learned figure (workPerPercent = null) or no limits set -> never narrows.
+    const unlearned = halfWeek({ a: 30, b: 18, none: 5 }, 15, { workPerPercent: null });
+    assert.equal(gateOf(unlearned, "a", POOL).state, "open");
+    const unlimited = halfWeek({ a: 30, b: 18, none: 5 }, 15, { limitedSince: null });
+    assert.equal(gateOf(unlimited, "a", POOL).state, "open");
+
+    // After advertised reset, asTimePasses clears narrowed gates immediately.
+    const narrowed = halfWeek({ a: 30, b: 18, none: 5 }, 7.5);
+    assert.equal(gateOf(narrowed, "a", POOL).state, "narrowed");
+    const { measured: _, workOf: __, ...copy } = narrowed;
+    const afterReset = asTimePasses(copy, MONDAY + 3.5 * DAY);
+    assert.equal(gateOf(afterReset, "a", POOL).state, "open");
+  });
+
+  test("enforces one automated place at a time on a narrowed budget while admitting persons, own start/run, overrides, and ready releases", () => {
+    const base = halfWeek({ a: 30, b: 18, none: 5 }, 7.5);
+    const beganAt = base.pools.get(POOL)!.beganAt!;
+    // Free place: both start and automated turn are admitted.
+    assert.deepEqual(decide(base, asked("a", { isStart: true }), []).reasons, []);
+    assert.deepEqual(decide(base, asked("a", { isAutomation: true }), []).reasons, []);
+
+    const holder: NarrowedHolder = { startId: "start-1", workspace: "box", thread: "t1", run: "r1", at: MONDAY, budget: "a", pools: [POOL] };
+    const busy = { ...base, narrowedHolders: [holder] };
+
+    // Second start and unrelated automated turn are blocked with kind "narrowed".
+    const blockedStart = decide(busy, asked("a", { isStart: true }), []);
+    assert.deepEqual(blockedStart.reasons.map(({ kind, pool }) => [kind, pool]), [["narrowed", POOL]]);
+    assert.deepEqual(blockedStart.reopens, { at: at(3.5 * DAY), about: false });
+    const blockedAuto = decide(busy, asked("a", { isAutomation: true, thread: { workspace: "box", thread: "t2" }, run: "r2" }), []);
+    assert.deepEqual(blockedAuto.reasons.map(({ kind }) => kind), ["narrowed"]);
+
+    // Own start/run passes.
+    assert.deepEqual(decide(busy, asked("a", { isAutomation: true, startId: "start-1", thread: { workspace: "box", thread: "t1" }, run: "r1" }), []).reasons, []);
+    // Person is NEVER narrowed.
+    assert.deepEqual(decide(busy, asked("a", { thread: { workspace: "box", thread: "t2" } }), []).reasons, []);
+    // Ready release passes.
+    assert.deepEqual(decide(busy, asked("a", { isStart: true, readyPools: new Set([POOL]) }), []).reasons, []);
+    // Override passes.
+    const override: StoredOverride = {
+      number: 1, id: "override-1", changeId: "p1", workspace: "box", thread: "t2", provider: "claude", model: "claude-opus-5-6",
+      amount: 3, at: MONDAY - HOUR, by: { issuer: "i", subject: "s", name: "Ana" }, withdrawnAt: null, withdrawnNumber: null,
+      pools: [{ provider: "claude", account: "claude-1", window: "7d", periodStart: beganAt, until: MONDAY + 3.5 * DAY, settledUsed: null }],
+    };
+    const withOverride = halfWeek({ a: 30, b: 18, none: 5 }, 7.5, { narrowedHolders: [holder], overrides: [override] });
+    assert.deepEqual(decide(withOverride, asked("a", { isStart: true, thread: { workspace: "box", thread: "t2" } }), []).reasons, []);
+
+    // Holder from a previous week or on another budget does not block.
+    const oldHolder = { ...base, narrowedHolders: [{ ...holder, at: beganAt - 10 }] };
+    assert.deepEqual(decide(oldHolder, asked("a", { isStart: true }), []).reasons, []);
+    assert.deepEqual(decide(busy, asked("b", { isStart: true }), []).reasons, []);
+
+    // roomOn blocks automated moves to an occupied narrowed pool, while allowing person moves.
+    assert.equal(roomOn(busy, { owner: "a", "work-type": null, provider: "claude", model: "claude-opus-5-6", isAutomation: true }, []), null);
+    assert.notEqual(roomOn(busy, { owner: "a", "work-type": null, provider: "claude", model: "claude-opus-5-6" }, []), null);
+  });
+
+  test("persists narrowed state in Store across Standings restarts without previewing mutating it", () => {
+    const store = new Store(null);
+    let outside = 7.5;
+    const make = (): Standings => new Standings({
+      pools: { get latest() { return { at: MONDAY, through: MONDAY, pools: [poolOf(CLAUDE, { resetsIn: 3.5 * DAY, by: { a: 30, b: 18, none: 5 }, used: 53 + outside })], models: [], accountsLeftOut: [] }; } },
+      budgets: { now: () => ({ division: week, covers: new Map() }), limitedSince: () => 0 } as unknown as Budgets,
+      labels: { history: () => new History(["a", "b"].map((owner) => ({ kind: "said", workspace: "box", thread: owner, part: "owner", value: owner, at: 0 }))) } as unknown as Labels,
+      store,
+      whoseOf: () => ({ session }) => ({ workspace: "box", thread: session }),
+      going: () => ({ held: [], claims: [] }),
+      corrections: [],
+      clock: () => MONDAY,
+    });
+    const first = make();
+    first.work();
+    assert.equal(store.narrowed().size, 0, "work() preview does not mutate stored narrowed state");
+    first.refresh();
+    assert.deepEqual(store.narrowed().get(POOL)?.budgets, ["a"]);
+    // Drop into hysteresis band (withoutLoans = 91) and reload Standings: a remains narrowed.
+    outside = 5.5;
+    const restarted = make();
+    assert.equal(gateOf(restarted.now, "a", POOL).state, "narrowed");
+    restarted.refresh();
+    assert.deepEqual(store.narrowed().get(POOL)?.budgets, ["a"]);
+    // Drop back to reserve (withoutLoans = 90): widens and removes stored row.
+    outside = 5;
+    restarted.refresh();
+    assert.equal(gateOf(restarted.now, "a", POOL).state, "open");
+    assert.equal(store.narrowed().size, 0);
   });
 });

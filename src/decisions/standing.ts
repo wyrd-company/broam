@@ -3,12 +3,12 @@ import type { Budgets } from "../budgets/budgets.ts";
 import { byBudget, NOTHING_NOTED } from "../budgets/counting.ts";
 import { budgetFor, capOn, inOrder, reserveOn, type Division } from "../budgets/division.ts";
 import { borrowedOf, canBorrow, comesBack, inProportion, lendersOf, lentOf, loansOf, mayBorrow, shareOut, STEP, totalOf, weigh, type Percents, type Weighed } from "../budgets/lending.ts";
-import { isDownToReserve, reserveLeft } from "../budgets/payments.ts";
+import { isDownToReserve, NEARLY, reserveLeft } from "../budgets/payments.ts";
 import { roundedParts, tenth } from "../budgets/tenths.ts";
 import { expectedIn, waitingOn, type Expected, type Held, type HeldFor } from "../budgets/waiting.ts";
 import type { BudgetId, Percent, PoolId, Share, WorkType } from "../interface/http-api.generated.ts";
 import type { History, Labels } from "../labels/labels.ts";
-import { forecastOf, lasting, type Forecast } from "../pools/forecast.ts";
+import { elapsed, forecastOf, lasting, type Forecast } from "../pools/forecast.ts";
 import { kindOf, type Corrections, type LimitKind } from "../pools/limits.ts";
 import type { Charge, MeasuredPeriod } from "../pools/measure.ts";
 import type { Measured, Pool, Pools, Purposes, WhoseOf } from "../pools/pools.ts";
@@ -51,6 +51,12 @@ export interface Lending {
   readonly next: { readonly budget: BudgetId; readonly at: Seconds } | null;
 }
 
+/** Budgets whose gate is currently narrowed on one weekly pool, kept across refreshes for hysteresis. */
+export interface StoredNarrowed {
+  readonly periodStart: Seconds;
+  readonly budgets: readonly BudgetId[];
+}
+
 export interface PoolNow {
   readonly id: PoolId;
   readonly limit: Limit;
@@ -71,6 +77,8 @@ export interface PoolNow {
   readonly forecast: (Forecast & { readonly borrowing: number }) | null;
   /** `null` for a pool that is not weekly, or whose period has not begun. */
   readonly lending: Lending | null;
+  /** Budgets whose gate on this weekly pool is narrowed to one automated run at a time. */
+  readonly narrowed: ReadonlySet<BudgetId>;
   /** What a run is expected to use, by its work type and model, where that is known. */
   readonly expected: Expected;
   /** What each run that claimed something was charged since. */
@@ -99,6 +107,7 @@ export interface Standing {
   readonly claims: readonly Claim[];
   /** Whose turn it is to borrow on each weekly pool, with what the next answer to that depends on. */
   readonly borrowers: ReadonlyMap<PoolId, Borrower>;
+  readonly narrowed?: ReadonlyMap<PoolId, StoredNarrowed>;
   /** The open overrides on the present periods, for decisions and turns. */
   readonly overrides: readonly ActiveOverride[];
   /** Whose a charge is, and what it was for, by what budgets cover now. */
@@ -127,6 +136,7 @@ export interface Known {
   /** What a run is expected to use of a pool. */
   readonly expected: (pool: Pool) => Expected;
   readonly borrowers: ReadonlyMap<PoolId, Borrower>;
+  readonly narrowed?: ReadonlyMap<PoolId, StoredNarrowed>;
   readonly overrides?: readonly StoredOverride[];
   readonly paidOf?: PaidOf;
   readonly removals?: readonly WorkspaceRemoval[];
@@ -137,12 +147,14 @@ export interface Known {
 
 /** What is the same for every pool while one standing is worked out. */
 interface Around extends Pick<Known, "division" | "expected" | "corrections" | "limitedSince" | "whoseOf"> {
+  readonly at: Seconds;
   readonly isLimited: boolean;
   readonly workOf: Standing["workOf"];
   readonly claims: readonly GoingClaim[];
   readonly limits: readonly Limit[];
   /** The held threads, each with what it is for. */
   readonly held: readonly HeldFor[];
+  readonly narrowed: ReadonlyMap<PoolId, StoredNarrowed>;
 }
 /** A pool before it is settled whose turn it is to borrow there. `toLend` is what that depends on, where something can be lent at all. */
 interface Divided {
@@ -151,7 +163,7 @@ interface Divided {
 }
 
 /** Divides what every pool measured between the budgets, by what the work was for, and works out what they lend each other. */
-export function standingOf({ measured, history, purposeOf, going, borrowers, joined, ...known }: Known): Standing {
+export function standingOf({ measured, history, purposeOf, going, borrowers, narrowed = new Map(), joined, ...known }: Known): Standing {
   const { at, through } = measured;
   const { division, limitedSince, whoseOf, corrections } = known;
   const isLimited = limitedSince !== null;
@@ -163,7 +175,7 @@ export function standingOf({ measured, history, purposeOf, going, borrowers, joi
   const goingHeld = joined === undefined ? going.held : going.held.filter(({ workspace }) => joined.has(workspace));
   const claims = liveClaims(goingClaims, through, at);
   const held = goingHeld.map((one) => ({ ...one, label: one.label ?? history.present(one) }));
-  const divided = measured.pools.map((pool) => dividedOf(pool, { ...known, isLimited, workOf, claims, held, limits: measured.pools.map(({ limit }) => limit) }));
+  const divided = measured.pools.map((pool) => dividedOf(pool, { ...known, at, isLimited, workOf, claims, held, narrowed, limits: measured.pools.map(({ limit }) => limit) }));
 
   const paidOf: PaidOf = known.paidOf ?? ((limit) => measured.pools.find((p) => p.limit.provider === limit.provider && p.limit.account === limit.account && p.limit.window === limit.window)?.noted.paid ?? []);
   const stand = { at, through, measured, isLimited, division, claims, overrides: activeOverridesOf(known.overrides ?? [], measured.pools, paidOf, known.removals ?? []), workOf };
@@ -202,13 +214,13 @@ export function standingOf({ measured, history, purposeOf, going, borrowers, joi
 }
 
 /** Divides one pool between the budgets, with what they have lent and where they land. */
-function dividedOf(pool: Pool, { division, expected, corrections, limitedSince, whoseOf, isLimited, workOf, claims, limits, held }: Around): Divided {
+function dividedOf(pool: Pool, { at, division, expected, corrections, limitedSince, whoseOf, isLimited, workOf, claims, limits, held, narrowed: previousNarrowed }: Around): Divided {
   const { id, limit, state, latest, previous, firstReadAt, charges, noted } = pool;
   const kind = kindOf(limit);
   const present = state?.present ?? null;
   const used = state === null ? (latest?.used ?? null) : state.used;
   const plain = { id, limit, kind, used, beganAt: present?.start ?? null, resetsAt: present?.resetsAt ?? null, isNew: limitedSince !== null && firstReadAt !== null && firstReadAt > limitedSince };
-  if (kind !== "weekly") return { pool: { ...plain, reserve: 0, reserveLeft: null, slices: new Map(), types: new Map(), forecast: null, expected: new Map(), charged: new Map(), shown: { outside: 0, before: 0, notDivided: 0 } }, toLend: null };
+  if (kind !== "weekly") return { pool: { ...plain, reserve: 0, reserveLeft: null, slices: new Map(), types: new Map(), forecast: null, narrowed: new Set(), expected: new Map(), charged: new Map(), shown: { outside: 0, before: 0, notDivided: 0 } }, toLend: null };
 
   const purposes = new Map<Work, Purpose>();
   const purposeOf = (charge: Work): Purpose => purposes.getOrInsertComputed(charge, () => workOf(charge).purpose);
@@ -247,10 +259,86 @@ function dividedOf(pool: Pool, { division, expected, corrections, limitedSince, 
 
   const { slices: shown, ...rest } = shownOf(pool, own, lenders, used);
   const slices = new Map([...own].map(([budget, { share, used: all, ordinary }]): [BudgetId, SliceNow] => [budget, { share, used: all, ordinary, back: back.get(budget)!, byReset: share > 0 ? onCourse - totalOf(more) + (more.get(budget) ?? 0) : 0, shown: shown.get(budget)! }]));
+  const charged = chargedTo(claims, charges, whoseOf);
+  const narrowed = narrowedOf({ isLimited, present, forecast, alone, left, own, division, poolId: id, claims, charged, at, previous: previousNarrowed.get(id) });
   return {
-    pool: { ...plain, reserve, reserveLeft: left, slices, types: new Map([...types].map(([type, sum]) => [type, { cap: capOn(division, type, id), used: sum }])), forecast, expected: expects, charged: chargedTo(claims, charges, whoseOf), shown: rest },
+    pool: { ...plain, reserve, reserveLeft: left, slices, types: new Map([...types].map(([type, sum]) => [type, { cap: capOn(division, type, id), used: sum }])), forecast, narrowed, expected: expects, charged, shown: rest },
     toLend: present === null || !isLimited ? null : { own, present, above: used === null || left === null ? 0 : Math.max(0, 100 - left - used) },
   };
+}
+
+/**
+ * Works out which budgets have a narrowed gate on one weekly pool, with hysteresis so a rounded reading does not
+ * oscillate a gate open and closed.
+ */
+function narrowedOf({
+  isLimited,
+  present,
+  forecast,
+  alone,
+  left,
+  own,
+  division,
+  poolId,
+  claims,
+  charged,
+  at,
+  previous,
+}: {
+  readonly isLimited: boolean;
+  readonly present: MeasuredPeriod | null;
+  readonly forecast: (Forecast & { readonly borrowing: number }) | null;
+  readonly alone: Forecast | null;
+  readonly left: number | null;
+  readonly own: Weighed["own"];
+  readonly division: Division;
+  readonly poolId: PoolId;
+  readonly claims: readonly Claim[];
+  readonly charged: ReadonlyMap<string, number>;
+  readonly at: Seconds;
+  readonly previous: StoredNarrowed | undefined;
+}): ReadonlySet<BudgetId> {
+  if (!isLimited || present === null || forecast === null || alone === null || left === null) return new Set();
+  const ceiling = 100 - left;
+  const withoutLoans = Math.max(0, forecast.pool.forecast - forecast.borrowing - totalOf(loansOf(own)));
+  if (withoutLoans <= ceiling + NEARLY) return new Set();
+
+  const kept = new Set<BudgetId>(
+    previous !== undefined && previous.periodStart === present.start
+      ? previous.budgets.filter((budget) => own.has(budget))
+      : [],
+  );
+  const growthOf = (budget: BudgetId): number => {
+    const course = alone.budgets.get(budget);
+    return course === undefined ? 0 : Math.max(0, course.forecast - course.used);
+  };
+  let remaining = withoutLoans;
+  for (const budget of kept) remaining -= growthOf(budget);
+
+  if (withoutLoans > ceiling + 2 + NEARLY && remaining > ceiling + NEARLY) {
+    const passed = elapsed(present, at);
+    const claimedFor = (budget: BudgetId): number =>
+      claims
+        .filter((claim) => isOfPeriod(claim, present.start) && budgetFor(division, claim.budget) === budget)
+        .reduce((sum, claim) => sum + remainsOf(claim, poolId, charged), 0);
+    const order = inOrder(division);
+    const orderIndex = new Map(order.map((budget, index) => [budget, index]));
+    const candidates = [...own.entries()]
+      .filter(([budget]) => !kept.has(budget) && growthOf(budget) > NEARLY)
+      .map(([budget, slice]) => ({
+        budget,
+        growth: growthOf(budget),
+        ahead: slice.ordinary + claimedFor(budget) - slice.share * passed,
+        rank: orderIndex.get(budget) ?? order.length,
+      }))
+      .sort((a, b) => (Math.abs(b.ahead - a.ahead) > NEARLY ? b.ahead - a.ahead : a.rank - b.rank));
+    for (const candidate of candidates) {
+      if (remaining <= ceiling + NEARLY) break;
+      kept.add(candidate.budget);
+      remaining -= candidate.growth;
+    }
+  }
+  return kept;
 }
 
 /**
@@ -321,7 +409,7 @@ interface Parts {
   readonly pools: Pick<Pools, "latest">;
   readonly budgets: Budgets;
   readonly labels: Labels;
-  readonly store: Pick<Store, "borrowers" | "keepBorrower" | "overrides" | "paidBack" | "removals" | "workspaces">;
+  readonly store: Pick<Store, "borrowers" | "keepBorrower" | "narrowed" | "keepNarrowed" | "overrides" | "paidBack" | "removals" | "workspaces">;
   readonly purposes?: Purposes;
   readonly whoseOf?: () => WhoseOf;
   /** What is known now where turns are decided. */
@@ -355,7 +443,7 @@ export function asTimePasses<Stands extends Pick<Standing, "pools" | "overrides"
     }
     const slices = new Map([...pool.slices].map(([budget, { share }]) => [budget, { share, used: 0, ordinary: 0, back: 0, byReset: 0, shown: { used: 0, borrowed: 0, from: [], lent: 0 } }] as const));
     const types = new Map([...pool.types].map(([type, { cap }]) => [type, { cap, used: 0 }] as const));
-    return [id, { ...pool, used: 0, beganAt: null, resetsAt: null, reserveLeft: pool.reserveLeft === null ? null : reserveLeft({ reserve: pool.reserve, drawn: 0, used: 0 }), slices, types, forecast: null, lending: null, charged: new Map(), shown: { outside: 0, before: 0, notDivided: 0 } }];
+    return [id, { ...pool, used: 0, beganAt: null, resetsAt: null, reserveLeft: pool.reserveLeft === null ? null : reserveLeft({ reserve: pool.reserve, drawn: 0, used: 0 }), slices, types, forecast: null, lending: null, narrowed: new Set(), charged: new Map(), shown: { outside: 0, before: 0, notDivided: 0 } }];
   }));
   return { ...standing, pools, overrides, ...(measured && { measured }) };
 }
@@ -366,10 +454,12 @@ export class Standings {
   #now: Standing;
   #expected: { readonly of: Measured; readonly byPool: Map<PoolId, Expected> } | undefined;
   #borrowers: ReadonlyMap<PoolId, Borrower>;
+  #narrowed: ReadonlyMap<PoolId, StoredNarrowed>;
 
   constructor(parts: Parts) {
     this.#parts = parts;
     this.#borrowers = parts.store.borrowers();
+    this.#narrowed = parts.store.narrowed();
     this.#now = this.work();
   }
 
@@ -378,15 +468,26 @@ export class Standings {
     return (this.#now = asTimePasses(this.#now, this.#parts.clock()));
   }
 
-  /** Works it out again, after a pass or a change, and keeps whose turn it is to borrow. */
+  /** Works it out again, after a pass or a change, and keeps whose turn it is to borrow and which gates are narrowed. */
   refresh(): void {
     this.#now = this.work();
-    const { borrowers } = this.#now;
+    const { borrowers, pools } = this.#now;
     for (const pool of new Set([...this.#borrowers.keys(), ...borrowers.keys()])) {
       const turn = borrowers.get(pool) ?? null;
       if (JSON.stringify(turn) !== JSON.stringify(this.#borrowers.get(pool) ?? null)) this.#parts.store.keepBorrower(pool, turn);
     }
     this.#borrowers = borrowers;
+    const narrowed = new Map<PoolId, StoredNarrowed>();
+    for (const pool of pools.values()) {
+      if (pool.kind === "weekly" && pool.beganAt !== null && pool.narrowed.size > 0) {
+        narrowed.set(pool.id, { periodStart: pool.beganAt, budgets: [...pool.narrowed].sort() });
+      }
+    }
+    for (const pool of new Set([...this.#narrowed.keys(), ...narrowed.keys()])) {
+      const next = narrowed.get(pool) ?? null;
+      if (JSON.stringify(next) !== JSON.stringify(this.#narrowed.get(pool) ?? null)) this.#parts.store.keepNarrowed(pool, next);
+    }
+    this.#narrowed = narrowed;
     this.#parts.refreshed?.();
   }
 
@@ -395,7 +496,7 @@ export class Standings {
     const { pools, budgets, labels, store, purposes, whoseOf, going, corrections, clock } = this.#parts;
     const joined = new Set(store.workspaces().map(({ id }) => id));
     const current = purposes?.()(Infinity);
-    const known = { measured: pools.latest, limitedSince: budgets.limitedSince(), division: budgets.now().division, history: labels.history(), whoseOf: current?.whoseOf ?? whoseOf!(), ...(current === undefined ? {} : { purposeOf: current.purposeOf }), going: going(), borrowers: this.#borrowers, overrides: store.overrides(), paidOf: (limit: Pick<Limit, "provider" | "account" | "window">) => store.paidBack(limit), removals: store.removals(), corrections, joined };
+    const known = { measured: pools.latest, limitedSince: budgets.limitedSince(), division: budgets.now().division, history: labels.history(), whoseOf: current?.whoseOf ?? whoseOf!(), ...(current === undefined ? {} : { purposeOf: current.purposeOf }), going: going(), borrowers: this.#borrowers, narrowed: this.#narrowed, overrides: store.overrides(), paidOf: (limit: Pick<Limit, "provider" | "account" | "window">) => store.paidBack(limit), removals: store.removals(), corrections, joined };
     return asTimePasses(standingOf({ ...known, expected: (pool) => this.#expectedOf(pool, known) }), clock());
   }
 

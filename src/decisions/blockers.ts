@@ -1,5 +1,5 @@
 import { NEARLY } from "../budgets/payments.ts";
-import type { KnownProvider, PoolId, WorkType } from "../interface/http-api.generated.ts";
+import type { KnownProvider, PoolId, StartId, WorkType } from "../interface/http-api.generated.ts";
 import { ancestorsFrom, labelNow, type Covers } from "../labels/labels.ts";
 import type { Corrections } from "../pools/limits.ts";
 import { MINUTE, type Seconds } from "../pools/types.ts";
@@ -24,9 +24,11 @@ export interface BlockersFacts {
   readonly corrections: Corrections;
 }
 
-/** Optional start context for a turn that carries an admitted start's run: its run ID, live reserved pools, and pending start label. */
+/** Optional start and automation context for a turn: matched start ID, run ID, automation flag, live reserved pools, and pending start label. */
 export interface TurnStartContext {
+  readonly startId?: StartId | null;
   readonly run?: string | null;
+  readonly isAutomation?: boolean;
   readonly reservedPools?: ReadonlySet<PoolId>;
   readonly label?: { readonly owner: string | null; readonly workType: WorkType | null };
 }
@@ -51,6 +53,8 @@ export function blockersOf(
       provider,
       model,
       isHeld: true,
+      ...(start?.isAutomation === true ? { isAutomation: true } : {}),
+      ...(start?.startId === undefined ? {} : { startId: start.startId }),
       ...(start?.reservedPools === undefined || start.reservedPools.size === 0 ? {} : { reservedPools: start.reservedPools }),
       ...(start?.run === undefined ? {} : { run: start.run }),
       thread: { workspace, thread },
@@ -63,24 +67,24 @@ export function blockersOf(
 /** Whether a thread has room on a target provider/model without taking from the reserve, by the same freshness and label rules as `blockersOf`. */
 export function roomOnOf(
   { standing, covers, now, held, place, said, corrections }: BlockersFacts,
-  { workspace, thread, provider, model }: { readonly workspace: string; readonly thread: string; readonly provider: KnownProvider | null; readonly model: string | null },
+  { workspace, thread, provider, model, isAutomation = false }: { readonly workspace: string; readonly thread: string; readonly provider: KnownProvider | null; readonly model: string | null; readonly isAutomation?: boolean },
   minLeft: number = NEARLY,
 ): { readonly pool: PoolNow; readonly left: number; readonly decision: Decision } | null {
   if (provider === null || !standing.isLimited || !held.has(workspace) || !isCurrentStanding(standing, now)) return null;
   const { owner, "work-type": type } = labelNow(workspace, thread, { covers, place, said });
   const ancestors = ancestorsFrom(workspace, thread, place);
-  return roomOn(standing, { owner: owner.value, "work-type": type.value, provider, model, thread: { workspace, thread }, ancestors }, corrections, minLeft);
+  return roomOn(standing, { owner: owner.value, "work-type": type.value, provider, model, ...(isAutomation ? { isAutomation: true } : {}), thread: { workspace, thread }, ancestors }, corrections, minLeft);
 }
 
 /** Picks the best candidate on another provider where a thread has room without taking from the reserve, shared by `thread`, `turn.check` and automatic moves. */
 export function otherProviderOf<One extends { readonly provider: KnownProvider; readonly model: string | null }>(
   { standing, covers, now, held, place, said, corrections }: BlockersFacts,
-  { workspace, thread, provider }: { readonly workspace: string; readonly thread: string; readonly provider: KnownProvider | null },
+  { workspace, thread, provider, isAutomation = false }: { readonly workspace: string; readonly thread: string; readonly provider: KnownProvider | null; readonly isAutomation?: boolean },
   candidates: readonly One[],
   minLeft: number = 1,
 ): (One & { readonly pool: PoolNow; readonly left: number; readonly decision: Decision }) | null {
   if (!standing.isLimited || !held.has(workspace) || !isCurrentStanding(standing, now)) return null;
   const { owner, "work-type": type } = labelNow(workspace, thread, { covers, place, said });
   const ancestors = ancestorsFrom(workspace, thread, place);
-  return otherProvider(standing, { owner: owner.value, "work-type": type.value, thread: { workspace, thread }, ancestors }, provider, candidates, corrections, minLeft);
+  return otherProvider(standing, { owner: owner.value, "work-type": type.value, ...(isAutomation ? { isAutomation: true } : {}), thread: { workspace, thread }, ancestors }, provider, candidates, corrections, minLeft);
 }

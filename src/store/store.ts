@@ -4,6 +4,7 @@ import { join } from "node:path";
 import type { SQLInputValue, SQLOutputValue } from "node:sqlite";
 
 import type { Borrower } from "../decisions/borrowers.ts";
+import type { StoredNarrowed } from "../decisions/standing.ts";
 import type { Amount, BudgetId, KnownProvider, OverrideId, Owner, PoolId } from "../interface/http-api.generated.ts";
 import { summed, type Charge, type EndedPeriod, type Learned, type MeasuredPeriod } from "../pools/measure.ts";
 import type { Beginning } from "../pools/periods.ts";
@@ -102,6 +103,8 @@ CREATE TABLE IF NOT EXISTS override_pool (
 CREATE INDEX IF NOT EXISTS override_of_pool ON override_pool (provider, account, window);
 -- The budget that may borrow on each weekly pool, as JSON: {budget, since, usedAt, passed: [budget]}.
 CREATE TABLE IF NOT EXISTS borrower (pool TEXT PRIMARY KEY, borrower TEXT NOT NULL) STRICT;
+-- Budgets whose gate is currently narrowed on each weekly pool, as JSON: {periodStart, budgets: [budget]}.
+CREATE TABLE IF NOT EXISTS narrowed (pool TEXT PRIMARY KEY, narrowed TEXT NOT NULL) STRICT;
 CREATE TABLE IF NOT EXISTS workspace (id TEXT PRIMARY KEY, joined_at INTEGER NOT NULL, removed_at INTEGER) STRICT;
 -- Each time that a workspace joined, with the digest of its token and everything that came with it. The first that is left is in effect. The first use of a token deletes those before it, and puts what came with it into effect.
 CREATE TABLE IF NOT EXISTS joining (
@@ -908,6 +911,15 @@ export class Store {
   keepBorrower(pool: PoolId, borrower: Borrower | null): void {
     if (borrower === null) this.#run("DELETE FROM borrower WHERE pool = ?", pool);
     else this.#run("INSERT INTO borrower VALUES (?, ?) ON CONFLICT DO UPDATE SET borrower = excluded.borrower", pool, JSON.stringify(borrower));
+  }
+
+  /** Budgets whose gate is currently narrowed on each weekly pool. */
+  narrowed(): Map<PoolId, StoredNarrowed> {
+    return new Map(this.#all("SELECT pool, narrowed FROM narrowed").map(({ pool, narrowed }) => [pool as PoolId, JSON.parse(narrowed as string) as StoredNarrowed]));
+  }
+  keepNarrowed(pool: PoolId, narrowed: StoredNarrowed | null): void {
+    if (narrowed === null) this.#run("DELETE FROM narrowed WHERE pool = ?", pool);
+    else this.#run("INSERT INTO narrowed VALUES (?, ?) ON CONFLICT DO UPDATE SET narrowed = excluded.narrowed", pool, JSON.stringify(narrowed));
   }
 
   /** The settled periods of a pool that ended after a time, whichever account that was, and whose work says what one percent takes. */

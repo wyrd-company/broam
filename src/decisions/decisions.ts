@@ -3,13 +3,29 @@ import { budgetFor, epicsOf, UNASSIGNED } from "../budgets/division.ts";
 import { mayBorrow } from "../budgets/lending.ts";
 import { isDownToReserve, isUsedUp, NEARLY } from "../budgets/payments.ts";
 import { expectedOf } from "../budgets/waiting.ts";
-import type { Blocker, BudgetId, Gate, KnownProvider, PoolId, Reopening, WorkType } from "../interface/http-api.generated.ts";
+import type { Blocker, BudgetId, Gate, KnownProvider, PoolId, Reopening, StartId, WorkType } from "../interface/http-api.generated.ts";
 import { elapsed } from "../pools/forecast.ts";
 import { drawsOn, isShortOf, nameOf, windowNameOf, type Corrections } from "../pools/limits.ts";
 import type { Limit, Seconds } from "../pools/types.ts";
 import type { Claim } from "../turns/types.ts";
 import { isOfPeriod, remainsOf } from "./claims.ts";
 import type { PoolNow, Standing } from "./standing.ts";
+
+/** An admitted start or running automated turn that currently holds a narrowed budget's one place on its weekly pools. */
+export interface NarrowedHolder {
+  /** Start ID when held by an admitted start, or `null` for an unstarted automation run or continued held automated thread. */
+  readonly startId: StartId | null;
+  readonly workspace: string;
+  /** Empty string for a delegated start whose child thread has not been seen yet. */
+  readonly thread: string;
+  /** `null` while unbegun. */
+  readonly run: string | null;
+  readonly at: Seconds;
+  /** Budget or owner, resolved against `standing.division`. */
+  readonly budget: BudgetId;
+  /** Weekly pools this holder draws on. */
+  readonly pools: readonly PoolId[];
+}
 
 /** A start or a turn, by what decides whether it may go on. */
 export interface Asked {
@@ -22,6 +38,10 @@ export interface Asked {
   readonly isHeld: boolean;
   /** Whether it asks to admit a new start. Live reservations of others then count against the budget's slice, and no existing claim is excluded as its own. */
   readonly isStart?: boolean;
+  /** Whether automation began this work (a start, a scheduled task, an agent-authored run, or a held automated thread continued by Broam). Persons are never blocked by a narrowed gate. */
+  readonly isAutomation?: boolean;
+  /** Matched admitted start ID for a run begun by a start, so its own start's narrowed place does not block it. */
+  readonly startId?: StartId | null;
   /** Whether it is the run of an admitted start whose reservation lives. The room for it is set aside, so its budget does not block it. */
   readonly isReserved?: boolean;
   /** Weekly pools on which this run holds a live start reservation. Only those pools bypass the budget blocker and skip duplicate loan claims. */
@@ -50,7 +70,10 @@ export interface Decision {
 }
 
 /** What a decision reads of where everything stands. */
-export type Stands = Omit<Standing, "workOf" | "measured">;
+export type Stands = Omit<Standing, "workOf" | "measured"> & {
+  /** Live holders of narrowed budgets' single places, read synchronously from `TurnStore`. */
+  readonly narrowedHolders?: readonly NarrowedHolder[];
+};
 
 /** How full a short pool is before no more turns begin, so that those in progress can end. */
 const NEARLY_FULL = 95;
@@ -105,7 +128,17 @@ function blockersOn(
   pool: On,
   standing: Stands,
   budget: BudgetId,
-  { isStart = false, isReserved = false, reservedPools, readyPools, thread, run, isOverridden = false }: Pick<Asked, "isStart" | "isReserved" | "reservedPools" | "readyPools" | "thread" | "run"> & { readonly isOverridden?: boolean } = {},
+  {
+    isStart = false,
+    isAutomation = false,
+    startId = null,
+    isReserved = false,
+    reservedPools,
+    readyPools,
+    thread,
+    run,
+    isOverridden = false,
+  }: Pick<Asked, "isStart" | "isAutomation" | "startId" | "isReserved" | "reservedPools" | "readyPools" | "thread" | "run"> & { readonly isOverridden?: boolean } = {},
 ): Blocker[] {
   const { division } = standing;
   const { id, limit, kind, used, reserve, reserveLeft: left } = pool;
@@ -132,6 +165,21 @@ function blockersOn(
   if (!isOverridden && !isReady && !poolReserved && usedUp && openNow(pool, standing, budget, isStart ? undefined : thread, isStart ? undefined : run) <= NEARLY) {
     const { borrowed, from } = slice.shown;
     add("budget", usedAll(budgetName(division, budget), slice.share, limit, `${epicsOf(division, budget).length === 0 ? "" : " beside its epics"}${slice.share > 0 && borrowed > 0 && from.length > 0 ? ` and ${tenth(borrowed)} borrowed` : ""}`));
+  }
+  if (!isOverridden && !isReady && (isAutomation || isStart) && pool.narrowed.has(budget)) {
+    const isOwnHolder = (holder: NarrowedHolder): boolean => {
+      if (isStart) return false;
+      if (startId !== null && holder.startId === startId) return true;
+      if (thread !== undefined && holder.workspace === thread.workspace && holder.thread === thread.thread) {
+        if (holder.startId !== null) return run != null && holder.run === run;
+        return holder.run === null || (run != null && holder.run === run);
+      }
+      return false;
+    };
+    const heldByOther = (standing.narrowedHolders ?? []).some(
+      (holder) => holder.pools.includes(id) && isOfPeriod(holder, pool.beganAt) && budgetFor(division, holder.budget) === budget && !isOwnHolder(holder),
+    );
+    if (heldByOther) add("narrowed", `Another automated run holds ${budgetName(division, budget)}'s one place on ${its(limit, "week")}`);
   }
   return found;
 }
@@ -289,11 +337,21 @@ export function otherProvider<One extends { readonly provider: KnownProvider; re
   return furthestBehind(standing, budget, open, corrections);
 }
 
-/** The gate of a budget on a weekly pool: closed while the pool or the budget blocks the budget's work. */
+/** The gate of a budget on a weekly pool: closed while the pool or the budget blocks the budget's work, or narrowed when its forecast pushes the pool past its reserve. */
 export function gateOf(standing: Stands, budget: BudgetId, id: PoolId): Gate {
   const pool = standing.pools.get(id)!;
   const { reasons, reopens } = decided(standing.isLimited && canBlock(pool) ? blockersOn(pool, standing, budget) : [], standing, budget);
-  return { budget, pool: id, state: reasons.length === 0 ? "open" : "closed", reasons, reopens };
+  if (reasons.length > 0) return { budget, pool: id, state: "closed", reasons, reopens };
+  if (standing.isLimited && canBlock(pool) && pool.narrowed.has(budget)) {
+    return {
+      budget,
+      pool: id,
+      state: "narrowed",
+      reasons: [{ kind: "narrowed", text: `${budgetName(standing.division, budget)} is narrowed to one automated run at a time on ${its(pool.limit, "week")}`, pool: id }],
+      reopens: null,
+    };
+  }
+  return { budget, pool: id, state: "open", reasons: [], reopens: null };
 }
 
 /** Whether a type cap blocks its work on a weekly pool, and until when. */

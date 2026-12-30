@@ -337,7 +337,10 @@ suite("a lender that comes back", () => {
 
   test("raises the point at which others stop by what it took, so that nobody's share is used up for it", () => {
     const stand = down({ used: 91.9, by: { a: 34, b: 12, c: 15 }, paid: { b: 2 }, lent: { parts: new Map([["b", 4]]), back: new Map([["b", 2]]) } });
-    assert.deepEqual([stand.pools.get(POOL)!.reserveLeft, state(stand, "c")], [8, "open"]);
+    assert.deepEqual([stand.pools.get(POOL)!.reserveLeft, gateOf(stand, "c", POOL).reasons.some(({ kind }) => kind === "reserve"), decide(stand, asked("c"), []).reasons], [8, false, []]);
+    assert.equal(state(stand, "c"), "narrowed", "outside use pushes forecast without loans past the remaining reserve by more than 2 points, narrowing rather than closing c");
+    const closed = down({ used: 92, by: { a: 34, b: 12, c: 15 }, paid: { b: 2 }, lent: { parts: new Map([["b", 4]]), back: new Map([["b", 2]]) } });
+    assert.equal(state(closed, "c"), "closed");
   });
 
   test("is forecast to use that and no more, and everybody else nothing", () => {
