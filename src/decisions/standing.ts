@@ -109,6 +109,8 @@ export interface Standing {
   readonly isLimited: boolean;
   readonly division: Division;
   readonly pools: ReadonlyMap<PoolId, PoolNow>;
+  /** The providers of whose limits nothing was read yet. They have no pool, so nothing blocks their work. */
+  readonly unread: Measured["unread"];
   /** What runs that go on a loan have set aside. */
   readonly claims: readonly Claim[];
   /** Whose turn it is to borrow on each weekly pool, with what the next answer to that depends on. */
@@ -202,7 +204,7 @@ export function standingOf({ measured, history, purposeOf, going, borrowers, nar
   const paidOf: PaidOf = known.paidOf ?? ((limit) => measured.pools.find((p) => p.limit.provider === limit.provider && p.limit.account === limit.account && p.limit.window === limit.window)?.noted.paid ?? []);
   const released = new Map<string, number>();
   for (const { kind, allowance, percent } of measured.pools.flatMap(({ noted }) => noted.paid)) if (kind === "release") released.set(allowance!, (released.get(allowance!) ?? 0) + percent);
-  const stand = { released, at, through, measured, isLimited, division, claims, estimates, overrides: activeOverridesOf(known.overrides ?? [], measured.pools, paidOf, known.removals ?? []), workOf };
+  const stand = { released, at, through, measured, unread: measured.unread, isLimited, division, claims, estimates, overrides: activeOverridesOf(known.overrides ?? [], measured.pools, paidOf, known.removals ?? []), workOf };
   const before: Standing = { ...stand, releases: openReleases(going.releases ?? [], new Map(divided.map(({ pool }) => [pool.id, pool])), released, at, division.finished), borrowers, pools: new Map(divided.map(({ pool }) => [pool.id, { ...pool, lending: null }])) };
   /** What would go on if its budget could borrow. */
   const works = held.flatMap(({ id, workspace, thread, provider, model, label, goesOn, overrideThread }): WaitingWork[] => {

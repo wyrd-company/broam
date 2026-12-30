@@ -3,7 +3,7 @@ import { test } from "node:test";
 
 import { Window } from "happy-dom";
 
-import { createBackendCallOperation, makeOverview, WS_BUILD, WS_DOCS } from "./fixtures.mjs";
+import { createBackendCallOperation, makeOverview, neverRead, WS_BUILD, WS_DOCS } from "./fixtures.mjs";
 
 const settle = async (ms = 20) => {
   for (let i = 0; i < 40; i += 1) await Promise.resolve();
@@ -623,6 +623,33 @@ test("page words avoid internal window IDs, raw thread IDs, and raw pool IDs", a
   assert.match(heldBtn.textContent, /Thread/u);
   assert.doesNotMatch(heldBtn.getAttribute("aria-label") ?? "", /thread-uuid-internal-999/u);
   assert.equal(poolNameById(overview.division, "unknown/7d"), "provider");
+});
+
+test("a provider that was never read stands in its place without a figure, and nothing says that budgets hold it", async (t) => {
+  const overview = neverRead(makeOverview(), "claude", "Claude", "2027-03-07T09:12:00Z");
+  overview.workspaces[0].held = true;
+  const { root, text } = await mountPage(t, async () => ({ result: { result: overview } }), { width: 1200 });
+  await settle();
+  const heads = [...root.querySelectorAll("thead .b-pool")];
+  assert.deepEqual(heads.map((head) => head.querySelector("b").textContent), ["Claude", "Codex", "Gemini"]);
+  assert.match(heads[0].textContent, /^ClaudeNot read yetBudgets not appliedSince .*\d\d:\d\d$/u);
+  assert.equal(heads[0].querySelector(".b-week"), null, "an empty bar would say that nothing is used");
+  for (const row of root.querySelectorAll(".b-table > tbody > tr:not(.b-under, .b-divider)")) {
+    assert.equal(row.children.length, 5);
+    assert.equal(row.children[2].textContent, "");
+  }
+  assert.match(text(), /claude-opus-5-6Not read yet41 requests.*glm-5\.2-airNo weekly limit212 requests/u);
+  const agents = [...root.querySelectorAll(".b-agents")][0];
+  assert.deepEqual([...agents.children].map((li) => li.textContent.trim()), ["Claude CodeNot applied", "CodexHeld to budgets", "AntigravityHeld to budgets"]);
+});
+
+test("before anyone has set a budget, a provider that was never read says only that", async (t) => {
+  const overview = neverRead(makeOverview({ "limits-set": false }), "claude", "Claude", "2027-03-07T09:12:00Z");
+  overview.division.budgets = overview.division.budgets.filter(({ id }) => id === "unassigned");
+  const { root, text } = await mountPage(t, async () => ({ result: { result: overview } }));
+  await settle();
+  assert.match(root.querySelector(".b-pools .b-pool").textContent, /^ClaudeNot read yetSince /u);
+  assert.doesNotMatch(text(), /not applied/iu, "there is nothing to apply");
 });
 
 test("a planned epic's form says what is free in its project, and in Unassigned when that has no budget", async (t) => {

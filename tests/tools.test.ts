@@ -152,7 +152,7 @@ suite("the tools of a coding agent", { concurrency: false }, () => {
   /** Every budget with what it has, and what the thread is for that asks. */
   const budgets = (rooms: Record<string, readonly object[]>, about: { readonly label: Label; readonly in: string } | null = null): Answer => ({
     status: 200,
-    body: { at: "2027-03-07T10:00:00Z", "limits-set": true, thread: about === null ? null : { thread: "thread-3f2a", label: about.label, budget: ref(about.in) }, budgets: Object.entries(rooms).map(([id, pools]) => ({ ...ref(id), product: id.includes("/") ? "storefront" : null, pools })) } as unknown as BudgetList,
+    body: { at: "2027-03-07T10:00:00Z", "limits-set": true, thread: about === null ? null : { thread: "thread-3f2a", label: about.label, budget: ref(about.in) }, budgets: Object.entries(rooms).map(([id, pools]) => ({ ...ref(id), product: id.includes("/") ? "storefront" : null, pools })), "unread-providers": [] } as unknown as BudgetList,
   });
   const epic = (more: object): Answer => ({ status: 200, body: { epic: "storefront/checkout-epic", name: "Checkout", finished: null, "kept-open": false, "counts-in": ref("storefront/checkout-epic"), estimate: null, ...more } });
   const refusal = (status: number, code: string, message: string): Answer => ({ status, body: { error: { code, message } } });
@@ -178,6 +178,10 @@ suite("the tools of a coding agent", { concurrency: false }, () => {
           : epic({ name: "checkout-epic", "counts-in": ref("storefront") }),
       "The budget borrows, and one provider was not read": () =>
         budgets({ storefront: [room(CLAUDE, 20, 22.1, 3.4, { borrows: true }), room(CODEX, 20, 0, null, { "resets-at": null })] }, { label: label("storefront"), in: "storefront" }),
+      "A provider was never read": () => {
+        const known = budgets({ storefront: [room(CLAUDE, 50, 4)] }, { label: label("storefront"), in: "storefront" });
+        return { ...known, body: { ...(known.body as object), "unread-providers": [{ provider: { id: "codex", name: "Codex" }, since: "2027-03-06T18:00:00Z" }] } };
+      },
       "The thread works for nothing that has a name": () => budgets({ unassigned: [room(CLAUDE, 40, 12)] }, { label: label(null), in: "unassigned" }),
       "A finished epic": ({ path }) => (path === "/v1/budgets" ? budgets({ storefront: [room(CLAUDE, 50, 4)] }) : epic({ finished: { at: "2027-03-07T02:10:00Z", by: "agent" }, "counts-in": ref("storefront") })),
       "Every budget": () => budgets({ storefront: [room(CLAUDE, 10, 4)], "storefront/checkout-epic": [closed({ at: "2027-03-08T11:20:00Z", about: true })], unassigned: [room(CLAUDE, 40, 12)] }),
@@ -187,6 +191,7 @@ suite("the tools of a coding agent", { concurrency: false }, () => {
     },
     request_start: {
       "It may begin": () => admitted(),
+      "It may begin on a provider that was never read": () => admitted({ "is-unread": true }),
       "It has begun already": () => admitted({ "thread-id": "thread-9d2e" }),
       "It has to wait": () => ({ status: 200, body: waiting() }),
       "It waits for the run that has the budget's one place": () => ({ status: 200, body: waiting(null) }),

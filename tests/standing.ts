@@ -59,7 +59,7 @@ export interface Around extends Partial<Going>, Partial<Pick<Known, "promotions"
 export const standing = (division: Division, pools: readonly Pool[], { limitedSince = 0, held = [], claims = [], releases = [], borrowers = {}, narrowed = {}, narrowedHolders, expected = new Map(), overrides = [], promotions = [], estimates = [] }: Around = {}): Standing & Pick<Stands, "narrowedHolders"> => {
   const threads = [...new Set([...pools.flatMap(({ state }) => state?.present?.charges ?? []).map(({ session }) => session!), ...held.map(({ thread }) => thread)])];
   const built = standingOf({
-    measured: { at: MONDAY, through: MONDAY, pools, models: [], accountsLeftOut: [] },
+    measured: { at: MONDAY, through: MONDAY, pools, models: [], accountsLeftOut: [], unread: [] },
     limitedSince,
     division,
     history: new History(threads.flatMap((thread) => {

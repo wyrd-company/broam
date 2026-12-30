@@ -14,7 +14,7 @@ import { DAY, endOf, INTERVAL, intervalAt, intervalFrom, poolId, WEEK, type Limi
 /** How long intervals and readings are kept. An open period keeps those that it needs for longer. */
 const KEPT = 5 * WEEK;
 /** The order in which a page shows the providers. */
-const ORDER = ["claude", "codex", "antigravity"];
+const ORDER: readonly KnownProvider[] = ["claude", "codex", "antigravity"];
 /** The providers whose accounts Xolotl holds. */
 const PROVIDERS = ["claude", "codex"] as const satisfies readonly KnownProvider[];
 const namesOf = (accounts: readonly AccountReadings[], provider: KnownProvider): string[] => accounts.filter((one) => one.provider === provider).map(({ account }) => account);
@@ -41,6 +41,12 @@ export interface Pool {
   readonly before: () => readonly PastWeek[];
 }
 
+/** A provider that is measured and of whose limits nothing was read yet, and since when it is measured. So nobody knows which limits it has. */
+export interface UnreadProvider {
+  readonly provider: KnownProvider;
+  readonly since: Seconds;
+}
+
 /** Everything that the last pass worked out. Whoever has to answer or decide reads this, and works nothing out. */
 export interface Measured {
   readonly at: Seconds;
@@ -51,6 +57,8 @@ export interface Measured {
   readonly models: ReturnType<Store["modelsSince"]>;
   /** The providers with accounts whose use counts in no figure, and how many of those worked in the present period. */
   readonly accountsLeftOut: readonly { readonly provider: KnownProvider; readonly accounts: number }[];
+  /** In the order in which a page shows the providers. */
+  readonly unread: readonly UnreadProvider[];
 }
 
 /** Whose a charge is: a thread's, or a workspace's or client key's outside any thread. */
@@ -86,7 +94,7 @@ export class Pools {
   readonly #now: () => Seconds;
   readonly #settleRemovals: (until: Seconds, onlyFrom?: Seconds) => void;
   #isPresent = false;
-  #latest: Measured = { at: 0, through: 0, pools: [], models: [], accountsLeftOut: [] };
+  #latest: Measured = { at: 0, through: 0, pools: [], models: [], accountsLeftOut: [], unread: [] };
   /** What was done in the latest settled periods, which nothing changes any more. */
   readonly #settledWork = new Map<string, PastWeek>();
   /** What the last pass read of each provider's open periods, from what was committed, so that the next one reads only what came since. */
@@ -338,7 +346,13 @@ export class Pools {
       const accounts = this.#store.accountsBeside(own[0]!.limit, Math.min(...own.map(({ state }) => state!.present!.start)));
       return accounts === 0 ? [] : [{ provider, accounts }];
     });
-    this.#latest = { at: now, through, pools, models, accountsLeftOut };
+    // A T3 Code server names Antigravity's account only with a reading, so before the first one its use is all that is known.
+    const isAntigravityUsed = this.#store.state("antigravity-started") === null && models.some(({ provider }) => provider === "antigravity");
+    const unread = ORDER.flatMap((provider): UnreadProvider[] => {
+      const since = this.#store.accountOf(provider)?.since ?? (provider === "antigravity" && isAntigravityUsed ? this.#store.state("started-at") : null);
+      return since === null || limits.some((limit) => limit.provider === provider) ? [] : [{ provider, since }];
+    });
+    this.#latest = { at: now, through, pools, models, accountsLeftOut, unread };
     // A day's worth at a time, because a deletion has to look through everything.
     if ((this.#store.oldestInterval() ?? now) < now - KEPT - DAY) this.#store.deleteBefore(now - KEPT);
   }

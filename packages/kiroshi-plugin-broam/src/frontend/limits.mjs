@@ -3,7 +3,7 @@ import { callBroam } from "./api.mjs";
 import { renderMini } from "./budgets.mjs";
 import { controlIdentityKey, createIcon, createProviderMark, patchChildren, patchWhenChanged, reuseButton, syncInputValue, syncSelectOptions } from "./dom.mjs";
 import { MAX_REVISION_SYNC } from "./forms.mjs";
-import { andList, DIVISION_CHANGED_MESSAGE, isUnchangedShare, parsePercentInput, payloadSignature, pct, poolNameById, rebaseField, reconcileChoiceField, renderEffectLines, sameShareState, shareFieldState, startingShareOf, workTypeLabel } from "./format.mjs";
+import { andList, DIVISION_CHANGED_MESSAGE, isUnchangedShare, parsePercentInput, payloadSignature, pct, poolNameById, rebaseField, reconcileChoiceField, renderEffectLines, sameShareState, shareFieldState, startingShareOf, weekColumns, workTypeLabel } from "./format.mjs";
 import { describeState } from "./status.mjs";
 
 export function createLimitsController({ host, signal, state, canSendChange, hasOpenPress, startPress, revisionForPress, setPendingFocus, loadOverview, render }) {
@@ -317,7 +317,8 @@ export function renderLimits(ctx, division) {
   const overview = state.overview;
   const pools = division.pools ?? [];
   const caps = division.caps ?? [];
-  const cols = pools.length + 2;
+  const columns = weekColumns(division, overview);
+  const cols = columns.length + 2;
   const capEdit = state.capEdit;
   const mode = getEnforcementMode();
   const countCls = mode === "unknown" ? "b-count b-muted" : "b-count";
@@ -721,9 +722,9 @@ export function renderLimits(ctx, division) {
     patchChildren(rowTh, makeCapHeadingNodes(wt, count));
     const shareTd = reuseNode(`cap-share-td:${wt}`, () => h("td", { class: "b-share-cell" }));
     patchChildren(shareTd, [capShareControl(cap)]);
-    const poolTds = pools.map((pool) => {
+    const poolTds = columns.map((pool) => {
       const td = reuseNode(`cap-pool-td:${wt}:${pool.id}`, () => h("td"));
-      patchChildren(td, [capCell(cap, pool)]);
+      if (!pool.isUnread) patchChildren(td, [capCell(cap, pool)]);
       return td;
     });
     const tr = reuseNode(`cap-row:${wt}`, () => h("tr"));

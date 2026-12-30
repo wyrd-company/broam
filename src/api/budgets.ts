@@ -7,7 +7,7 @@ import { nameOf } from "../pools/limits.ts";
 import type { Seconds } from "../pools/types.ts";
 import type { StoredFinish } from "../store/store.ts";
 import { endView } from "./finishing.ts";
-import { time, timeOrNull } from "./words.ts";
+import { time, timeOrNull, unreadView } from "./words.ts";
 
 /** What every budget has left of every weekly pool now, and with a thread what that is for. */
 export function budgetList(standing: Stands, now: Seconds, thread: { readonly thread: ThreadId; readonly label: Label } | null): BudgetList {
@@ -17,6 +17,7 @@ export function budgetList(standing: Stands, now: Seconds, thread: { readonly th
     at: time(now),
     "limits-set": standing.isLimited,
     thread: thread === null ? null : { ...thread, budget: refOf(standing, budgetFor(division, thread.label.owner.value)) },
+    "unread-providers": unreadView(standing.unread),
     budgets: inOrder(division).map((id) => ({
       ...refOf(standing, id),
       product: productOf(division, id),

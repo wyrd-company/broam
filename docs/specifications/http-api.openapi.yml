@@ -510,6 +510,8 @@ paths:
                         state: open
                         reasons: []
                         reopens: null
+                unread-providers:
+                  - {provider: {id: codex, name: Codex}, since: '2027-03-06T18:00:00Z'}
         '400':
           $ref: '#/components/responses/InvalidRequest'
         '401':
@@ -1885,6 +1887,9 @@ components:
         model:
           description: The model to use, one of those named.
           $ref: '#/components/schemas/ModelChoice'
+        is-unread:
+          const: true
+          description: Present while Broam has read nothing of the limits of the model's provider. Then it does not know whether there is room, and has set none aside.
         thread-id:
           description: The ID to give the new thread, derived from the start ID. When the request named a `thread`, it is that one.
           $ref: '#/components/schemas/ThreadId'
@@ -1927,6 +1932,9 @@ components:
         model:
           description: The model to use, one of those named.
           $ref: '#/components/schemas/ModelChoice'
+        is-unread:
+          const: true
+          description: Present while Broam has read nothing of the limits of the model's provider. Then it does not know whether there is room, and has set none aside.
         thread-id:
           description: The delegate's thread ID in T3 Code, present once Broam has seen the delegate begin. When present, the delegate already exists and the caller does not delegate again.
           $ref: '#/components/schemas/ThreadId'
@@ -1991,6 +1999,7 @@ components:
         - limits-set
         - thread
         - budgets
+        - unread-providers
       properties:
         at:
           $ref: '#/components/schemas/Time'
@@ -2013,6 +2022,8 @@ components:
                 budget:
                   $ref: '#/components/schemas/BudgetRef'
             - type: 'null'
+        unread-providers:
+          $ref: '#/components/schemas/UnreadProviders'
         budgets:
           type: array
           description: In the order of the budget page, each product with its epics after it and Unassigned last.
@@ -2038,6 +2049,20 @@ components:
                 description: One entry for each weekly pool, in the order of the budget page.
                 items:
                   $ref: '#/components/schemas/BudgetRoom'
+    UnreadProviders:
+      type: array
+      description: The providers that Broam measures and of whose limits it has read nothing yet, so that it knows no weekly pool of them. Antigravity is one once it was used. What they use is not known, and budgets do not hold their work until it is. Empty when there are none.
+      items:
+        type: object
+        required:
+          - provider
+          - since
+        properties:
+          provider:
+            $ref: '#/components/schemas/ProviderRef'
+          since:
+            description: Since when Broam has measured the provider without a reading.
+            $ref: '#/components/schemas/Time'
     BudgetRoom:
       type: object
       description: What a budget has of one weekly pool beside its epics.
@@ -2683,6 +2708,7 @@ components:
         - workspaces
         - thread-groups
         - unjoined
+        - unread-providers
         - accounts-left-out
         - held-threads
         - ready
@@ -2815,6 +2841,8 @@ components:
           description: The overrides of the present periods, the newest first.
           items:
             $ref: '#/components/schemas/Override'
+        unread-providers:
+          $ref: '#/components/schemas/UnreadProviders'
         accounts-left-out:
           type: array
           description: The providers with more accounts than the one that Broam measures, with how many of the others were used in the present week. What went through those counts in no figure here. Empty when there are none.
@@ -2863,8 +2891,10 @@ components:
                 minimum: 0
                 description: Its requests in the last seven days.
               draws-on-a-pool:
-                type: boolean
-                description: '`false` when no limit covers it. It is measured and never blocked.'
+                type:
+                  - boolean
+                  - 'null'
+                description: '`false` when no limit covers it, and `null` while nobody knows, because its provider is one of `unread-providers`. In both cases it is measured and not blocked.'
               has-a-price:
                 type: boolean
                 description: '`false` when Xolotl has no price for it. It counts at the average price of its provider''s other requests.'
@@ -3106,6 +3136,7 @@ components:
               state: used
               pools:
                 - {pool: {id: claude/7d, provider: claude, name: Claude}, used: 1, until: '2027-03-10T09:00:00Z'}
+          unread-providers: []
           accounts-left-out:
             - {provider: {id: codex, name: Codex}, accounts: 1}
           operators:

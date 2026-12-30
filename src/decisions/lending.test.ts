@@ -280,7 +280,7 @@ suite("who gets the turn to borrow", () => {
     // B lends 2.5, and A has borrowed some of it already.
     let loan = 1.5;
     const make = (): Standings => new Standings({
-      pools: { get latest() { return { at: MONDAY, through: MONDAY, pools: [poolOf(CLAUDE, { resetsIn: left(0.5), by: { a: 30 + loan, b: 5 } })], models: [], accountsLeftOut: [] }; } },
+      pools: { get latest() { return { at: MONDAY, through: MONDAY, pools: [poolOf(CLAUDE, { resetsIn: left(0.5), by: { a: 30 + loan, b: 5 } })], models: [], accountsLeftOut: [], unread: [] }; } },
       budgets: { now: () => ({ division: divided({ a: 30, b: 20 }, {}, [UNASSIGNED]), covers: new Map() }), limitedSince: () => 0 } as unknown as Budgets,
       labels: { history: () => new History(["a", "b"].map((owner) => ({ kind: "said", workspace: "box", thread: owner, part: "owner", value: owner, at: 0 }))) } as unknown as Labels,
       store, whoseOf: () => ({ session }) => ({ workspace: "box", thread: session }), going: () => ({ held: [], claims: [] }), corrections: [], clock: () => MONDAY,

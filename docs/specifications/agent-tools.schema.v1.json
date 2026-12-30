@@ -43,6 +43,11 @@
           "text": "This thread counts for Storefront (storefront).\nClaude: open, 3.4% of the week left to borrow for a new start. It has used 22.1% and its share is 20%. Resets Wed 10 Mar 09:00 UTC.\nCodex: open. What is left is not known, because its week has not been read yet."
         },
         {
+          "when": "A provider was never read",
+          "arguments": {},
+          "text": "This thread counts for Storefront (storefront).\nClaude: open, 46% of the week left for a new start. It has used 4% of its 50%. Resets Wed 10 Mar 09:00 UTC.\nCodex: open. What is left is not known, because its week has not been read yet."
+        },
+        {
           "when": "The thread works for nothing that has a name",
           "arguments": {},
           "text": "This thread works for no project or epic, so it counts for Unassigned.\nClaude: open, 28% of the week left for a new start. It has used 12% of its 40%. Resets Wed 10 Mar 09:00 UTC."
@@ -157,6 +162,24 @@
             ]
           },
           "text": "Begin now: call delegate_task with clientRequestId checkout-epic-task-12-attempt-1, provider instance claudeAgent and model claude-opus-5-6. Room is kept for it for ten minutes. If you do not begin it, call withdraw_start with start-5c1f."
+        },
+        {
+          "when": "It may begin on a provider that was never read",
+          "arguments": {
+            "request_id": "checkout-epic-task-12-attempt-1",
+            "work_type": "building",
+            "models": [
+              {
+                "provider_instance": "codex",
+                "model": "gpt-6.2-sol"
+              },
+              {
+                "provider_instance": "claudeAgent",
+                "model": "claude-opus-5-6"
+              }
+            ]
+          },
+          "text": "Begin now: call delegate_task with clientRequestId checkout-epic-task-12-attempt-1, provider instance claudeAgent and model claude-opus-5-6. Whether there is room is not known, because the week of this provider has not been read yet. Begin within ten minutes. If you do not begin it, call withdraw_start with start-5c1f."
         },
         {
           "when": "It has begun already",

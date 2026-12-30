@@ -141,7 +141,7 @@ async function playCoreSequence(seed: number): Promise<void> {
   let store = new Store(dir);
   let turnStore = new TurnStore(dir);
   const makeStandings = (): Standings => new Standings({
-    pools: { get latest() { return { at: now, through: now, pools: buildPools(), models: [], accountsLeftOut: [] }; } },
+    pools: { get latest() { return { at: now, through: now, pools: buildPools(), models: [], accountsLeftOut: [], unread: [] }; } },
     budgets: { now: () => ({ division, covers: new Map() }), limitedSince: () => 0 } as unknown as Budgets,
     labels: { history: () => new History(["a", "b"].map((owner) => ({ kind: "said", workspace: "box", thread: owner, part: "owner", value: owner, at: 0 }))) } as unknown as Labels,
     store,

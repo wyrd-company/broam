@@ -547,6 +547,7 @@ export function makeOverview(overrides = {}) {
       { id: "g-search", name: "Search relevance", "covered-by": null },
     ],
     unjoined: [],
+    "unread-providers": [],
     "accounts-left-out": [],
     "held-threads": [
       {
@@ -746,4 +747,20 @@ export function createBackendCallOperation(onConnectionCall, { validateSpec = tr
     }
     return { callId: "call-1", result: structuredClone(step2[1]) };
   };
+}
+
+/** Makes a provider of an overview one that was never read: nothing of it has a pool, and nobody knows what its models draw on. */
+export function neverRead(overview, id, name, since) {
+  const isOther = (pool) => !pool.startsWith(`${id}/`);
+  const { division } = overview;
+  division.pools = division.pools.filter((pool) => pool.provider !== id);
+  division["other-windows"] = division["other-windows"].filter((window) => isOther(window.id));
+  for (const one of [...division.budgets, division.reserve, ...division.caps]) one.pools = one.pools.filter(({ pool }) => isOther(pool));
+  for (const one of [...overview["work-types"], ...overview.operators, ...overview.workspaces.flatMap(({ projects }) => projects)]) one.used = one.used.filter(({ pool }) => isOther(pool));
+  overview["held-threads"] = overview["held-threads"].filter(({ pool }) => pool.provider !== id);
+  overview.overrides = [];
+  overview.ready = [];
+  overview["unread-providers"] = [{ provider: { id, name }, since }];
+  overview.models = [{ model: "claude-opus-5-6", requests: 41, "draws-on-a-pool": null, "has-a-price": true }, { model: "glm-5.2-air", requests: 212, "draws-on-a-pool": false, "has-a-price": true }];
+  return overview;
 }

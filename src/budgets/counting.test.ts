@@ -93,7 +93,7 @@ suite("each interval of a week is counted once", () => {
     const noted = counting.noted(CLAUDE, present);
     const charges = withPaid(present.charges, noted.paid);
     const pool = { id: POOL, limit: CLAUDE, latest: null, previous: null, endedAt: null, prevEnd: 0, firstReadAt: null, charges, noted, before: () => [], state: { status: "begun", used: present.divided, estimated: false, readAt: to, notDivided: 0, present: { ...present, charges } } } as const;
-    return standingOf({ measured: { at: to, through: to, pools: [pool], models: [], accountsLeftOut: [] }, limitedSince: budgets.limitedSince(), division: budgets.now().division, history: new History([...new Set(used.map(({ owner }) => owner))].map((owner) => ({ kind: "said", workspace: "box", thread: owner, part: "owner", value: owner, at: 0 }))), whoseOf: ({ session }) => ({ workspace: "box", thread: session }), going: { held: [], claims: [] }, expected: () => new Map(), borrowers: new Map(), overrides: store.overrides(), corrections: [] });
+    return standingOf({ measured: { at: to, through: to, pools: [pool], models: [], accountsLeftOut: [], unread: [] }, limitedSince: budgets.limitedSince(), division: budgets.now().division, history: new History([...new Set(used.map(({ owner }) => owner))].map((owner) => ({ kind: "said", workspace: "box", thread: owner, part: "owner", value: owner, at: 0 }))), whoseOf: ({ session }) => ({ workspace: "box", thread: session }), going: { held: [], claims: [] }, expected: () => new Map(), borrowers: new Map(), overrides: store.overrides(), corrections: [] });
   };
   const lends = (stand: Standing): number => stand.pools.get(POOL)!.lending!.can;
   const slice = (stand: Standing, id: string) => stand.pools.get(POOL)!.slices.get(id)!;

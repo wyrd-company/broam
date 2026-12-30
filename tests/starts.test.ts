@@ -573,6 +573,25 @@ suite("automated work asks before it starts (/v1/starts)", () => {
     }
   });
 
+  test("a start on a provider that was never read begins, and says that nobody knows whether there is room", async () => {
+    const srv = await Serving.start(false, (one) => {
+      setupManualPools(one);
+      one.xolotl.reads.splice(0, Infinity, ...one.xolotl.reads.filter(({ provider }) => provider !== "codex"), { at: one.clock.now - 1, provider: "codex", windows: [] });
+    });
+    try {
+      await srv.broam.look();
+      await srv.change("budget.add", { budget: { name: "Alpha", product: null, share: 0, covers: [] } });
+      const list = await srv.automation<{ readonly "unread-providers": readonly { readonly provider: { readonly id: string } }[] }>("GET", "/v1/budgets");
+      assert.deepEqual(list["unread-providers"].map(({ provider }) => provider.id), ["codex"]);
+      const ask = (id: string, model: typeof CODEX_MODEL | typeof CLAUDE_MODEL): Promise<StartAnswer> => askStart(srv, { "request-id": id, owner: "alpha", "work-type": "building", models: [model] });
+      assert.equal((await ask("on-claude", CLAUDE_MODEL)).status, "waiting", "its budget has no share");
+      const admitted = (await ask("on-codex", CODEX_MODEL)) as AdmittedStart;
+      assert.deepEqual([admitted.status, admitted["is-unread"]], ["admitted", true]);
+    } finally {
+      await srv.stop();
+    }
+  });
+
   test("two starts that share the last of one loan both run through their hooks while a third waits, and waiting starts count for borrowing turns", async () => {
     const srv = await Serving.start(false, (one) => setupManualPools(one, { at: MONDAY }));
     try {

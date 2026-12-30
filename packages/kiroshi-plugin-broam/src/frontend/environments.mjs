@@ -6,7 +6,7 @@ import { describeState } from "./status.mjs";
 
 function renderAgentState(ctx, agent, ws, firstRun) {
   const { doc, h, reuseNode, state, getEnforcementMode, copyCommand } = ctx;
-  const info = describeState("agent", agent, getEnforcementMode(), { firstRun });
+  const info = describeState("agent", agent, getEnforcementMode(), { firstRun, isUnread: !(state.overview.division.pools ?? []).some(({ provider }) => provider === agent.provider) });
   const key = `${ws.id}:${agent["provider-instance"]}`;
   const copyId = `agent-${ws.id}-${agent["provider-instance"]}`;
   const li = reuseNode(

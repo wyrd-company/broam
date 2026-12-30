@@ -117,7 +117,8 @@ export class XolotlStandIn {
         return window === undefined ? [] : [{ name, used_percent: window.used, resets_at: window.resetsAt, window_secs: window.length, fetched_at: read!.at }];
       });
       const heldResets = last.heldResets?.map(({ expiresAt, count }) => ({ expires_at: expiresAt, count })) ?? null;
-      return [{ account_id: account, provider: last.provider, windows, ...(isLatest ? { held_resets: heldResets } : {}) }];
+      // An account that was never read has `null`.
+      return [{ account_id: account, provider: last.provider, windows: windows.length === 0 ? null : windows, ...(isLatest ? { held_resets: heldResets } : {}) }];
     });
   }
 

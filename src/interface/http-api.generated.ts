@@ -229,6 +229,8 @@ export interface AdmittedStart {
   readonly dispatch: "caller";
   /** The model to use, one of those named. */
   readonly model: ModelChoice;
+  /** Present while Broam has read nothing of the limits of the model's provider. Then it does not know whether there is room, and has set none aside. */
+  readonly "is-unread"?: true;
   /** The ID to give the new thread, derived from the start ID. When the request named a `thread`, it is that one. */
   readonly "thread-id": ThreadId;
   /** The ID of the T3 Code command that begins the work, derived from the start ID. */
@@ -251,6 +253,8 @@ export interface AdmittedDelegation {
   readonly dispatch: "delegation";
   /** The model to use, one of those named. */
   readonly model: ModelChoice;
+  /** Present while Broam has read nothing of the limits of the model's provider. Then it does not know whether there is room, and has set none aside. */
+  readonly "is-unread"?: true;
   /** The delegate's thread ID in T3 Code, present once Broam has seen the delegate begin. When present, the delegate already exists and the caller does not delegate again. */
   readonly "thread-id"?: ThreadId;
   readonly "command-id"?: never;
@@ -290,6 +294,7 @@ export interface BudgetList {
     readonly label: Label;
     readonly budget: BudgetRef;
   } | null;
+  readonly "unread-providers": UnreadProviders;
   /** In the order of the budget page, each product with its epics after it and Unassigned last. */
   readonly budgets: readonly ({
     readonly id: BudgetId;
@@ -300,6 +305,13 @@ export interface BudgetList {
     readonly pools: readonly BudgetRoom[];
   })[];
 }
+
+/** The providers that Broam measures and of whose limits it has read nothing yet, so that it knows no weekly pool of them. Antigravity is one once it was used. What they use is not known, and budgets do not hold their work until it is. Empty when there are none. */
+export type UnreadProviders = readonly {
+  readonly provider: ProviderRef;
+  /** Since when Broam has measured the provider without a reading. */
+  readonly since: Time;
+}[];
 
 /** What a budget has of one weekly pool beside its epics. */
 export interface BudgetRoom {
@@ -706,6 +718,7 @@ export interface Overview {
   readonly resets: readonly HeldReset[];
   /** The overrides of the present periods, the newest first. */
   readonly overrides: readonly Override[];
+  readonly "unread-providers": UnreadProviders;
   /** The providers with more accounts than the one that Broam measures, with how many of the others were used in the present week. What went through those counts in no figure here. Empty when there are none. */
   readonly "accounts-left-out": readonly {
     readonly provider: ProviderRef;
@@ -718,15 +731,15 @@ export interface Overview {
     readonly used: UsedByPool;
   })[];
   /** The models in use that need a word of their own. The others are left out. */
-  readonly models: readonly {
+  readonly models: readonly ({
     readonly model: string;
     /** Its requests in the last seven days. */
     readonly requests: number;
-    /** `false` when no limit covers it. It is measured and never blocked. */
-    readonly "draws-on-a-pool": boolean;
+    /** `false` when no limit covers it, and `null` while nobody knows, because its provider is one of `unread-providers`. In both cases it is measured and not blocked. */
+    readonly "draws-on-a-pool": boolean | null;
     /** `false` when Xolotl has no price for it. It counts at the average price of its provider's other requests. */
     readonly "has-a-price": boolean;
-  }[];
+  })[];
 }
 
 /** The use of each weekly pool in its present period. A pool that is left out was not used. */

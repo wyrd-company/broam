@@ -460,7 +460,8 @@ export function renderModels(ctx) {
     () =>
       models.map((m) => {
         const notes = [];
-        if (!m["draws-on-a-pool"]) notes.push("No weekly limit");
+        if (m["draws-on-a-pool"] === null) notes.push("Not read yet");
+        else if (!m["draws-on-a-pool"]) notes.push("No weekly limit");
         if (!m["has-a-price"]) notes.push("Unpriced");
         return h(
           "li",

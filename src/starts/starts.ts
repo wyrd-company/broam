@@ -1226,7 +1226,8 @@ export class Starts {
   }
 
   #admittedAnswer(start: StoredStart): AdmittedStart | AdmittedDelegation {
-    const base = { ...this.#answered(start), status: "admitted", model: { "provider-instance": start.chosen!.instance, model: start.chosen!.model } } as const;
+    const provider = this.#providerOf(start.workspace, start.chosen!.instance);
+    const base = { ...this.#answered(start), status: "admitted", model: { "provider-instance": start.chosen!.instance, model: start.chosen!.model }, ...(this.#parts.standing().unread.some(({ provider: unread }) => unread === provider) ? { "is-unread": true as const } : {}) } as const;
     if (start.delegated) return { ...base, dispatch: "delegation", ...(start.threadId === null ? {} : { "thread-id": start.threadId }) };
     return { ...base, dispatch: "caller", "thread-id": start.threadId!, "command-id": start.commandId!, "message-id": start.messageId! };
   }

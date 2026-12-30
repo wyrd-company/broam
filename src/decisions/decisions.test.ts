@@ -430,7 +430,7 @@ suite("narrowed gates", () => {
     const store = new Store(null);
     let outside = 7.5;
     const make = (): Standings => new Standings({
-      pools: { get latest() { return { at: MONDAY, through: MONDAY, pools: [poolOf(CLAUDE, { resetsIn: 3.5 * DAY, by: { a: 30, b: 18, none: 5 }, used: 53 + outside })], models: [], accountsLeftOut: [] }; } },
+      pools: { get latest() { return { at: MONDAY, through: MONDAY, pools: [poolOf(CLAUDE, { resetsIn: 3.5 * DAY, by: { a: 30, b: 18, none: 5 }, used: 53 + outside })], models: [], accountsLeftOut: [], unread: [] }; } },
       budgets: { now: () => ({ division: week, covers: new Map() }), limitedSince: () => 0 } as unknown as Budgets,
       labels: { history: () => new History(["a", "b"].map((owner) => ({ kind: "said", workspace: "box", thread: owner, part: "owner", value: owner, at: 0 }))) } as unknown as Labels,
       store,

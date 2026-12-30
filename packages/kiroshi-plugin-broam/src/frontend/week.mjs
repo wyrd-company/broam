@@ -1,6 +1,6 @@
 // Providers' week headers (progress, forecast, reserve, short windows, promotions) and first-run view.
 import { controlIdentityKey, createIcon, createProviderMark, focusByKey, patchChildren, patchWhenChanged, renderCopyCommand, renderSection, reuseButton, syncInputValue, syncSelectOptions } from "./dom.mjs";
-import { dateValueOf, endOfDateValue, formatClockTime, formatDate, formatDurationUntil, formatLongTime, formatShortTime, pct, round1 } from "./format.mjs";
+import { dateValueOf, endOfDateValue, formatClockTime, formatDate, formatDurationUntil, formatLongTime, formatShortTime, pct, round1, weekColumns } from "./format.mjs";
 
 /** What the promotion's form starts from, and follows while the person has not changed it. */
 const promotionFields = (promotion) => ({
@@ -278,7 +278,17 @@ function renderNotBegun(ctx, pool) {
   });
 }
 
+/** The head of a provider that was never read. It has no bar, because an empty one would say that nothing is used. */
+function renderUnreadHead({ doc, h, reuseNode }, { id, provider, name, since }, firstRun) {
+  return patchWhenChanged(reuseNode(`pool-head:${id}`, () => h("div", { class: "b-pool" })), `${name}\0${since}\0${firstRun}`, () => [
+    h("div", { class: "b-pool-top" }, createProviderMark(doc, provider, 16), h("b", null, name), h("span", { class: "b-num b-dim" }, "Not read yet")),
+    firstRun ? null : h("span", { class: "b-note b-muted" }, createIcon(doc, "lock-open"), "Budgets not applied"),
+    h("span", { class: "b-sub" }, `Since ${formatShortTime(since)}`),
+  ]);
+}
+
 export function renderPoolHead(ctx, pool, division, firstRun) {
+  if (pool.isUnread) return renderUnreadHead(ctx, pool, firstRun);
   const { doc, h, reuseNode } = ctx;
   const topRightText = pool.used === null ? "No reading" : `${pool.estimated ? "about " : ""}${pct(pool.used)} used`;
   const outlook = poolOutlook(pool);
@@ -417,14 +427,15 @@ export function renderFirstRun(ctx, { renderDivided, renderAddBudget, renderProj
     });
 
   const lead = reuseNode("first-run-lead", () => h("p", { class: "b-lead" }, "No budgets"));
+  const columns = weekColumns(division, overview);
   const poolsWrap =
-    pools.length > 0
+    columns.length > 0
       ? reuseNode(
           "first-run-pools",
           () => h("div", { class: "b-pools" }),
           (el) => {
-            el.setAttribute("style", `--cols:${Math.max(1, pools.length)}`);
-            patchChildren(el, pools.map((p) => renderPoolHead(ctx, p, division, true)));
+            el.setAttribute("style", `--cols:${columns.length}`);
+            patchChildren(el, columns.map((p) => renderPoolHead(ctx, p, division, true)));
           },
         )
       : null;

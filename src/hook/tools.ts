@@ -65,16 +65,20 @@ const stamp = (seconds: number): Time => new Date(Math.floor(seconds) * 1000).to
 const opens = ({ at, about }: { readonly at: Time; readonly about: boolean }): string => `Opens ${about ? "about " : ""}${when(at)}.`;
 const sentences = (reasons: readonly { readonly text: string }[]): string => reasons.map(({ text }) => `${text}.`).join(" ");
 
+const NOT_READ = "What is left is not known, because its week has not been read yet.";
 /** How a budget stands with one provider. */
 function room({ pool, state, reasons, reopens, left, borrows, used, share, "resets-at": resetsAt }: BudgetRoom): string {
   if (state === "closed") return `${pool.name}: closed. ${sentences(reasons)}${reopens === null ? "" : ` ${opens(reopens)}`}`;
   const open = state === "narrowed" ? "open for one piece of automated work at a time" : "open";
   const what =
-    left === null ? ". What is left is not known, because its week has not been read yet."
+    left === null ? `. ${NOT_READ}`
     : borrows ? `, ${left}% of the week left to borrow for a new start. It has used ${used}% and its share is ${share}%.`
     : `, ${left}% of the week left for a new start. It has used ${used}% of its ${share}%.`;
   return `${pool.name}: ${open}${what}${resetsAt === null ? "" : ` Resets ${when(resetsAt)}.`}`;
 }
+
+/** How a budget stands with every provider. */
+const roomsOf = (rooms: readonly BudgetRoom[], { "unread-providers": unread }: BudgetList): string[] => [...rooms.map(room), ...unread.map(({ provider }) => `${provider.name}: open. ${NOT_READ}`)];
 
 /** Whether an epic is finished, in a sentence that begins with what it is called. */
 function endOf({ finished, estimate }: Epic, called: string): string {
@@ -90,7 +94,8 @@ function started(body: StartAnswer, waits: string, again: string, at: number): S
   if (body.status === "admitted") {
     const thread = body["thread-id"];
     if (thread !== undefined) return say(`This work has begun already, in thread ${thread}. Do not delegate it again.`);
-    return say(`Begin now: ${begin(body["request-id"], body.model)}. Room is kept for it for ten minutes. If you do not begin it, call withdraw_start with ${start}.`);
+    const room = body["is-unread"] === true ? "Whether there is room is not known, because the week of this provider has not been read yet. Begin within ten minutes." : "Room is kept for it for ten minutes.";
+    return say(`Begin now: ${begin(body["request-id"], body.model)}. ${room} If you do not begin it, call withdraw_start with ${start}.`);
   }
   return say(`${waits}. ${sentences(body.reasons)} ${body.reopens !== null ? opens(body.reopens) : body.reasons.every(({ kind }) => kind === "narrowed") ? "It has no known time: the place is free as soon as the run that holds it has ended." : "It has no known time."}\nTo go on waiting, call wait_for_start${again} with start ${start} and last_answer ${stamp(at)} within ten minutes. To give up, or to name other models, call withdraw_start with ${start}. Other models need a new request_id.`);
 }
@@ -118,7 +123,7 @@ async function showEpic(epic: string, caller: Caller): Promise<Said> {
   const { name, finished, "counts-in": countsIn } = found.body;
   const where = finished !== null ? ` Its work counts for ${countsIn.name} now.` : countsIn.id === epic ? "" : ` It has no budget of its own, so its work counts for ${countsIn.name}.`;
   const rooms = budgets.body.budgets.find(({ id }) => id === countsIn.id)?.pools ?? [];
-  return say([`${endOf(found.body, `${name} (${epic})`)}${where}`, ...(budgets.body["limits-set"] ? rooms.map(room) : [NO_BUDGETS])].join("\n"));
+  return say([`${endOf(found.body, `${name} (${epic})`)}${where}`, ...(budgets.body["limits-set"] ? roomsOf(rooms, budgets.body) : [NO_BUDGETS])].join("\n"));
 }
 
 /** What Broam said, or `null` when nobody knows whether it did what it was told. */
@@ -137,7 +142,7 @@ const TOOLS: Tools = {
     if (answer.status !== 200) return answer.status === 0 ? refused(answer) : fail(NO_BUDGETS);
     const { "limits-set": areLimitsSet, budgets, thread } = answer.body;
     if (!areLimitsSet) return say(NO_BUDGETS);
-    if (all) return say(budgets.map(({ id, name, pools }) => [id === "unassigned" ? name : `${name} (${id})`, ...pools.map(room)].join("\n")).join("\n\n"));
+    if (all) return say(budgets.map(({ id, name, pools }) => [id === "unassigned" ? name : `${name} (${id})`, ...roomsOf(pools, answer.body)].join("\n")).join("\n\n"));
 
     const { budget, label } = thread!;
     const owner = label.owner.value === "unassigned" ? null : label.owner.value;
@@ -147,7 +152,7 @@ const TOOLS: Tools = {
       : owner === budget.id ? `This thread counts for ${budget.name} (${owner})${type}.`
       : `This thread works for ${owner}, which has no budget of its own and counts for ${budget.name}${type}.`;
     const found = isEpic(owner) ? await askEpic(owner, caller) : null;
-    return say([head, ...budgets.find(({ id }) => id === budget.id)!.pools.map(room), ...(found?.status === 200 ? [endOf(found.body, found.body.name)] : [])].join("\n"));
+    return say([head, ...roomsOf(budgets.find(({ id }) => id === budget.id)!.pools, answer.body), ...(found?.status === 200 ? [endOf(found.body, found.body.name)] : [])].join("\n"));
   },
 
   async request_start({ request_id: id, work_type: type, models, owner }, caller) {

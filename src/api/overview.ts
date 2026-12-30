@@ -13,7 +13,7 @@ import type { InstanceSeen } from "../turns/asking.ts";
 import type { HeldThread } from "../turns/turns.ts";
 import { divisionView, type Drawn } from "./division.ts";
 import { estimateViews, plannedEpics } from "./estimates.ts";
-import { time, timeOrNull } from "./words.ts";
+import { time, timeOrNull, unreadView } from "./words.ts";
 
 export interface Known extends Drawn {
   readonly workspaces: readonly (Workspace & { readonly unreachableSince: Seconds | null; readonly instances: readonly InstanceSeen[]; readonly drivers: Readonly<Record<string, KnownProvider>>; readonly catalog?: readonly ProviderInstanceInfo[] })[];
@@ -119,6 +119,7 @@ export function overview(known: Known): Overview {
     }),
     resets: known.heldResets.map(({ provider, expiresAt, count, due }) => ({ provider: { id: provider, name: providerName(provider) }, count, "expires-at": timeOrNull(expiresAt), "claim-by": timeOrNull(due?.claimBy ?? null), because: due?.because ?? null, pool: due?.because === "runs-out" ? due.pool : null })),
     overrides: known.overrides,
+    "unread-providers": unreadView(measured.unread),
     "accounts-left-out": measured.accountsLeftOut.map(({ provider, accounts }) => ({ provider: { id: provider, name: providerName(provider) }, accounts })),
     operators: operators.names().map((operator) => ({ operator, used: operators.of(operator) })),
     models: models.filter((one) => !one["draws-on-a-pool"] || !one["has-a-price"]).map(({ provider: _, ...one }) => one),
@@ -146,8 +147,8 @@ function heldView({ standing }: Pick<Known, "standing">, { seen, hold, after: { 
 
 const key = (workspace: string, part: string): string => `${workspace}/${part}`;
 
-/** The models of the last seven days, each with whether a limit covers it and whether it has a price. */
-function modelsInUse({ standing: { measured: { models, pools } }, corrections }: Known): { readonly provider: string; readonly model: string; readonly requests: number; readonly "draws-on-a-pool": boolean; readonly "has-a-price": boolean }[] {
+/** The models of the last seven days, each with whether a limit covers it, or `null` while nobody knows, and whether it has a price. */
+function modelsInUse({ standing: { measured: { models, pools, unread } }, corrections }: Known): { readonly provider: string; readonly model: string; readonly requests: number; readonly "draws-on-a-pool": boolean | null; readonly "has-a-price": boolean }[] {
   const limits = pools.map(({ limit }) => limit);
-  return models.map(({ provider, model, requests, hasPrice }) => ({ provider, model, requests, "draws-on-a-pool": limits.some((limit) => limit.provider === provider && drawsOn(limit, model, limits, corrections)), "has-a-price": hasPrice }));
+  return models.map(({ provider, model, requests, hasPrice }) => ({ provider, model, requests, "draws-on-a-pool": unread.some((one) => one.provider === provider) ? null : limits.some((limit) => limit.provider === provider && drawsOn(limit, model, limits, corrections)), "has-a-price": hasPrice }));
 }

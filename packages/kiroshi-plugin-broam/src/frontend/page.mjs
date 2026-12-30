@@ -7,7 +7,7 @@ import { checkActiveDrag } from "./bar.mjs";
 import { renderProjectRow, renderRows } from "./budgets.mjs";
 import { captureFocus, controlIdentityKey, createElements, createNodeCache, createRoot, focusByKey, patchChildren, renderSection, restoreFocus, reuseButton } from "./dom.mjs";
 import { renderEnvironments } from "./environments.mjs";
-import { andList, DIVISION_CHANGED_MESSAGE, formatLongTime, isUnchangedShare, parsePercentInput, payloadSignature, pct, poolNameById, rebaseField, sameShareState, shareFieldState, startingShareOf, targetKey, targetName } from "./format.mjs";
+import { andList, DIVISION_CHANGED_MESSAGE, formatLongTime, isUnchangedShare, parsePercentInput, payloadSignature, pct, poolNameById, rebaseField, sameShareState, shareFieldState, startingShareOf, targetKey, targetName, weekColumns } from "./format.mjs";
 import { createFormsController, MAX_REVISION_SYNC, renderAddBudget, renderDivided } from "./forms.mjs";
 import { createLimitsController, renderLimits } from "./limits.mjs";
 import { renderHeldNow, renderModels, renderOverrides, renderPeople, renderReady, renderResets } from "./lists.mjs";
@@ -1018,7 +1018,7 @@ export function mountBudgetPage({ element, host, signal }) {
       const displayDivision = state.addForm?.effect?.division ?? state.editForm?.effect?.division ?? state.draft?.effect?.division ?? baseDivision;
       state.drawnOverviewRevision = baseDivision.revision;
       state.drawnDivisionRevision = displayDivision.revision;
-      const pools = displayDivision.pools ?? [];
+      const columns = weekColumns(displayDivision, overview);
       const firstRun = !overview["limits-set"] && baseDivision.budgets.every((b) => b.id === "unassigned");
 
       if (firstRun) {
@@ -1050,13 +1050,13 @@ export function mountBudgetPage({ element, host, signal }) {
           const narrowRows = nodeCache.reuseNode("page-narrow-rows", () => h("ul", { class: "c-rows" }));
           patchChildren(narrowRows, renderRows(ctx, { baseDivision, displayDivision }));
           const narrowPools =
-            pools.length > 0
+            columns.length > 0
               ? nodeCache.reuseNode(
                   "page-narrow-pools",
                   () => h("div", { class: "b-pools" }),
                   (el) => {
-                    el.setAttribute("style", `--cols:${Math.max(1, pools.length)}`);
-                    patchChildren(el, pools.map((p) => renderPoolHead(ctx, p, displayDivision, false)));
+                    el.setAttribute("style", `--cols:${columns.length}`);
+                    patchChildren(el, columns.map((p) => renderPoolHead(ctx, p, displayDivision, false)));
                   },
                 )
               : null;
@@ -1075,10 +1075,10 @@ export function mountBudgetPage({ element, host, signal }) {
           );
         } else {
           const colgroup = nodeCache.reuseNode("page-colgroup", () => h("colgroup"));
-          const colSig = String(pools.length);
+          const colSig = String(columns.length);
           if (colgroup._sig !== colSig) {
             colgroup._sig = colSig;
-            patchChildren(colgroup, [h("col", { style: "inline-size:21%" }), h("col", { style: "inline-size:88px" }), ...pools.map(() => h("col"))]);
+            patchChildren(colgroup, [h("col", { style: "inline-size:21%" }), h("col", { style: "inline-size:88px" }), ...columns.map(() => h("col"))]);
           }
           const cornerSpan = nodeCache.reuseNode(
             "section-head:budgets-desktop",
@@ -1090,7 +1090,7 @@ export function mountBudgetPage({ element, host, signal }) {
           const cornerTd = nodeCache.reuseNode("page-corner-td", () => h("td", { class: "b-corner" }));
           patchChildren(cornerTd, [cornerSpan]);
           const shareHeadTh = nodeCache.reuseNode("page-share-head", () => h("th", { scope: "col", class: "b-share-head" }, "Share"));
-          const poolHeadThs = pools.map((p) => {
+          const poolHeadThs = columns.map((p) => {
             const th = nodeCache.reuseNode(`page-pool-head:${p.id}`, () => h("th", { scope: "col" }));
             patchChildren(th, [renderPoolHead(ctx, p, displayDivision, false)]);
             return th;

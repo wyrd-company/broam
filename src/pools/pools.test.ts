@@ -210,6 +210,27 @@ suite("two accounts of one provider", () => {
     assert.ok(stateOf(broam).present!.charges.every(({ session }) => session === "second"));
   });
 
+  test("a provider whose account was never read is named, with since when, until its first reading", async () => {
+    const clock = { now: MONDAY + 60 };
+    const xolotl = await XolotlStandIn.start(() => clock.now);
+    stops.push(() => xolotl.stop());
+    xolotl.reads.push({ at: MONDAY, provider: "claude", windows: [] });
+    const broam = running(xolotl, () => clock.now);
+    await broam.look();
+    assert.deepEqual([broam.pools.latest.pools, broam.pools.latest.unread], [[], [{ provider: "claude", since: MONDAY + 60 }]]);
+    clock.now += INTERVAL;
+    await broam.look();
+    assert.deepEqual(broam.pools.latest.unread, [{ provider: "claude", since: MONDAY + 60 }], "Codex has no account, so nothing is said of it");
+    xolotl.reads.push({ at: clock.now - 1, provider: "claude", windows: [{ name: "7d", used: 12, resetsAt: MONDAY + WEEK, length: WEEK }] });
+    await broam.look();
+    assert.deepEqual([broam.pools.latest.unread, stateOf(broam).used], [[], 12]);
+
+    xolotl.log.push({ at: clock.now, provider: "antigravity", model: "gemini-3.8-flash", price: 1 });
+    clock.now += INTERVAL;
+    await broam.look();
+    assert.deepEqual(broam.pools.latest.unread, [{ provider: "antigravity", since: MONDAY + 60 }], "its account comes only with its first reading");
+  });
+
   test("an account that nobody uses says nothing", async () => {
     const { xolotl, clock } = await twoAccounts();
     xolotl.log.splice(0, xolotl.log.length, ...xolotl.log.filter(({ account }) => account === "claude-a"));

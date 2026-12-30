@@ -284,6 +284,13 @@ export function reconcileChoiceField({ current, saved, validValues, allowEmpty =
   return { value: fallback, conflict: true };
 }
 
+const PROVIDER_ORDER = ["claude", "codex", "antigravity"];
+/** What stands beside each other as a week: every weekly pool, and in its provider's place each provider that was never read, which has no figure and no share to show. */
+export function weekColumns(division, overview) {
+  const unread = (overview?.["unread-providers"] ?? []).map(({ provider, since }) => ({ isUnread: true, id: `${provider.id}/unread`, provider: provider.id, name: provider.name, since }));
+  return [...(division.pools ?? []), ...unread].sort((one, other) => PROVIDER_ORDER.indexOf(one.provider) - PROVIDER_ORDER.indexOf(other.provider));
+}
+
 export function poolNameById(division, poolId) {
   return division?.pools?.find((p) => p.id === poolId)?.name ?? "provider";
 }

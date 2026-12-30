@@ -369,6 +369,13 @@ function reconcileChoiceField({ current, saved, validValues, allowEmpty = false,
   return { value: fallback, conflict: true };
 }
 
+const PROVIDER_ORDER = ["claude", "codex", "antigravity"];
+/** What stands beside each other as a week: every weekly pool, and in its provider's place each provider that was never read, which has no figure and no share to show. */
+function weekColumns(division, overview) {
+  const unread = (overview?.["unread-providers"] ?? []).map(({ provider, since }) => ({ isUnread: true, id: `${provider.id}/unread`, provider: provider.id, name: provider.name, since }));
+  return [...(division.pools ?? []), ...unread].sort((one, other) => PROVIDER_ORDER.indexOf(one.provider) - PROVIDER_ORDER.indexOf(other.provider));
+}
+
 function poolNameById(division, poolId) {
   return division?.pools?.find((p) => p.id === poolId)?.name ?? "provider";
 }
@@ -612,6 +619,8 @@ function describeState(kind, item, mode, opts = {}) {
         showRepair: false,
       };
     }
+    // Broam knows no week of its provider, so there is nothing to hold it to.
+    if (opts.isUnread && !firstRun) return { text: "Not applied", spoken: `${agent.name}: not applied`, tone: "muted", icon: "lock-open", showRepair: false };
     const text = firstRun ? "Asks before each turn" : "Held to budgets";
     return {
       text,
@@ -4276,7 +4285,8 @@ function renderModels(ctx) {
     () =>
       models.map((m) => {
         const notes = [];
-        if (!m["draws-on-a-pool"]) notes.push("No weekly limit");
+        if (m["draws-on-a-pool"] === null) notes.push("Not read yet");
+        else if (!m["draws-on-a-pool"]) notes.push("No weekly limit");
         if (!m["has-a-price"]) notes.push("Unpriced");
         return h(
           "li",
@@ -4299,7 +4309,7 @@ function renderModels(ctx) {
 // hold/measure toggle (`workspace.hold`), removal (`workspace.remove`), and unjoined keys.
 function renderAgentState(ctx, agent, ws, firstRun) {
   const { doc, h, reuseNode, state, getEnforcementMode, copyCommand } = ctx;
-  const info = describeState("agent", agent, getEnforcementMode(), { firstRun });
+  const info = describeState("agent", agent, getEnforcementMode(), { firstRun, isUnread: !(state.overview.division.pools ?? []).some(({ provider }) => provider === agent.provider) });
   const key = `${ws.id}:${agent["provider-instance"]}`;
   const copyId = `agent-${ws.id}-${agent["provider-instance"]}`;
   const li = reuseNode(
@@ -6468,7 +6478,8 @@ function renderBudgetCell(ctx, { budget, pool, bp, slice, editable, wholeRow = f
 function renderRows(ctx, { baseDivision, displayDivision }) {
   const { doc, h, root, reuseNode, state, getEnforcementMode, mutationsDisabled, startTypingShare, setDraftEntry, saveDraft, clearDraft, closeEditForm, render } = ctx;
   const pools = displayDivision.pools ?? [];
-  const cols = pools.length + 2;
+  const columns = weekColumns(displayDivision, state.overview);
+  const cols = columns.length + 2;
   const mode = getEnforcementMode();
   const countCls = mode === "unknown" ? "b-count b-muted" : "b-count";
   const heldCount = (id) => (state.loading || mode === "not-applied" ? 0 : (state.overview["held-threads"] ?? []).filter((t) => t.budget === id).length);
@@ -6594,9 +6605,9 @@ function renderRows(ctx, { baseDivision, displayDivision }) {
       const shareTd = reuseNode(`row-share-td:${id}`, () => h("td", { class: "b-share-cell" }));
       patchChildren(shareTd, [shareNode]);
 
-      const poolTds = pools.map((pool) => {
+      const poolTds = columns.map((pool) => {
         const td = reuseNode(`row-pool-td:${id}:${pool.id}`, () => h("td"));
-        patchChildren(td, [renderCell(pool)]);
+        if (!pool.isUnread) patchChildren(td, [renderCell(pool)]);
         return td;
       });
 
@@ -7104,7 +7115,8 @@ function renderLimits(ctx, division) {
   const overview = state.overview;
   const pools = division.pools ?? [];
   const caps = division.caps ?? [];
-  const cols = pools.length + 2;
+  const columns = weekColumns(division, overview);
+  const cols = columns.length + 2;
   const capEdit = state.capEdit;
   const mode = getEnforcementMode();
   const countCls = mode === "unknown" ? "b-count b-muted" : "b-count";
@@ -7508,9 +7520,9 @@ function renderLimits(ctx, division) {
     patchChildren(rowTh, makeCapHeadingNodes(wt, count));
     const shareTd = reuseNode(`cap-share-td:${wt}`, () => h("td", { class: "b-share-cell" }));
     patchChildren(shareTd, [capShareControl(cap)]);
-    const poolTds = pools.map((pool) => {
+    const poolTds = columns.map((pool) => {
       const td = reuseNode(`cap-pool-td:${wt}:${pool.id}`, () => h("td"));
-      patchChildren(td, [capCell(cap, pool)]);
+      if (!pool.isUnread) patchChildren(td, [capCell(cap, pool)]);
       return td;
     });
     const tr = reuseNode(`cap-row:${wt}`, () => h("tr"));
@@ -7824,7 +7836,17 @@ function renderNotBegun(ctx, pool) {
   });
 }
 
+/** The head of a provider that was never read. It has no bar, because an empty one would say that nothing is used. */
+function renderUnreadHead({ doc, h, reuseNode }, { id, provider, name, since }, firstRun) {
+  return patchWhenChanged(reuseNode(`pool-head:${id}`, () => h("div", { class: "b-pool" })), `${name}\0${since}\0${firstRun}`, () => [
+    h("div", { class: "b-pool-top" }, createProviderMark(doc, provider, 16), h("b", null, name), h("span", { class: "b-num b-dim" }, "Not read yet")),
+    firstRun ? null : h("span", { class: "b-note b-muted" }, createIcon(doc, "lock-open"), "Budgets not applied"),
+    h("span", { class: "b-sub" }, `Since ${formatShortTime(since)}`),
+  ]);
+}
+
 function renderPoolHead(ctx, pool, division, firstRun) {
+  if (pool.isUnread) return renderUnreadHead(ctx, pool, firstRun);
   const { doc, h, reuseNode } = ctx;
   const topRightText = pool.used === null ? "No reading" : `${pool.estimated ? "about " : ""}${pct(pool.used)} used`;
   const outlook = poolOutlook(pool);
@@ -7963,14 +7985,15 @@ function renderFirstRun(ctx, { renderDivided, renderAddBudget, renderProjectRow,
     });
 
   const lead = reuseNode("first-run-lead", () => h("p", { class: "b-lead" }, "No budgets"));
+  const columns = weekColumns(division, overview);
   const poolsWrap =
-    pools.length > 0
+    columns.length > 0
       ? reuseNode(
           "first-run-pools",
           () => h("div", { class: "b-pools" }),
           (el) => {
-            el.setAttribute("style", `--cols:${Math.max(1, pools.length)}`);
-            patchChildren(el, pools.map((p) => renderPoolHead(ctx, p, division, true)));
+            el.setAttribute("style", `--cols:${columns.length}`);
+            patchChildren(el, columns.map((p) => renderPoolHead(ctx, p, division, true)));
           },
         )
       : null;
@@ -9055,7 +9078,7 @@ function mountBudgetPage({ element, host, signal }) {
       const displayDivision = state.addForm?.effect?.division ?? state.editForm?.effect?.division ?? state.draft?.effect?.division ?? baseDivision;
       state.drawnOverviewRevision = baseDivision.revision;
       state.drawnDivisionRevision = displayDivision.revision;
-      const pools = displayDivision.pools ?? [];
+      const columns = weekColumns(displayDivision, overview);
       const firstRun = !overview["limits-set"] && baseDivision.budgets.every((b) => b.id === "unassigned");
 
       if (firstRun) {
@@ -9087,13 +9110,13 @@ function mountBudgetPage({ element, host, signal }) {
           const narrowRows = nodeCache.reuseNode("page-narrow-rows", () => h("ul", { class: "c-rows" }));
           patchChildren(narrowRows, renderRows(ctx, { baseDivision, displayDivision }));
           const narrowPools =
-            pools.length > 0
+            columns.length > 0
               ? nodeCache.reuseNode(
                   "page-narrow-pools",
                   () => h("div", { class: "b-pools" }),
                   (el) => {
-                    el.setAttribute("style", `--cols:${Math.max(1, pools.length)}`);
-                    patchChildren(el, pools.map((p) => renderPoolHead(ctx, p, displayDivision, false)));
+                    el.setAttribute("style", `--cols:${columns.length}`);
+                    patchChildren(el, columns.map((p) => renderPoolHead(ctx, p, displayDivision, false)));
                   },
                 )
               : null;
@@ -9112,10 +9135,10 @@ function mountBudgetPage({ element, host, signal }) {
           );
         } else {
           const colgroup = nodeCache.reuseNode("page-colgroup", () => h("colgroup"));
-          const colSig = String(pools.length);
+          const colSig = String(columns.length);
           if (colgroup._sig !== colSig) {
             colgroup._sig = colSig;
-            patchChildren(colgroup, [h("col", { style: "inline-size:21%" }), h("col", { style: "inline-size:88px" }), ...pools.map(() => h("col"))]);
+            patchChildren(colgroup, [h("col", { style: "inline-size:21%" }), h("col", { style: "inline-size:88px" }), ...columns.map(() => h("col"))]);
           }
           const cornerSpan = nodeCache.reuseNode(
             "section-head:budgets-desktop",
@@ -9127,7 +9150,7 @@ function mountBudgetPage({ element, host, signal }) {
           const cornerTd = nodeCache.reuseNode("page-corner-td", () => h("td", { class: "b-corner" }));
           patchChildren(cornerTd, [cornerSpan]);
           const shareHeadTh = nodeCache.reuseNode("page-share-head", () => h("th", { scope: "col", class: "b-share-head" }, "Share"));
-          const poolHeadThs = pools.map((p) => {
+          const poolHeadThs = columns.map((p) => {
             const th = nodeCache.reuseNode(`page-pool-head:${p.id}`, () => h("th", { scope: "col" }));
             patchChildren(th, [renderPoolHead(ctx, p, displayDivision, false)]);
             return th;

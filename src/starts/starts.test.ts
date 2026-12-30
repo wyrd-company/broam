@@ -148,6 +148,7 @@ suite("starts pure helpers and store rules", () => {
       at: now,
       through: now,
       accountsLeftOut: [],
+      unread: [],
       models: [],
       pools: [
         {
@@ -424,6 +425,7 @@ suite("starts pure helpers and store rules", () => {
         at: clock,
         through: clock,
         accountsLeftOut: [],
+        unread: [],
         models: [],
         pools: [
           {

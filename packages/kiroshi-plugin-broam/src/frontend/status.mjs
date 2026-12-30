@@ -108,6 +108,8 @@ export function describeState(kind, item, mode, opts = {}) {
         showRepair: false,
       };
     }
+    // Broam knows no week of its provider, so there is nothing to hold it to.
+    if (opts.isUnread && !firstRun) return { text: "Not applied", spoken: `${agent.name}: not applied`, tone: "muted", icon: "lock-open", showRepair: false };
     const text = firstRun ? "Asks before each turn" : "Held to budgets";
     return {
       text,

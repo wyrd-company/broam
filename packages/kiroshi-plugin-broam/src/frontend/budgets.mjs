@@ -2,7 +2,7 @@
 // (epic course, lending switch, loan breakdown, held list for budget), reserve, and used elsewhere.
 import { renderShareControl } from "./bar.mjs";
 import { controlIdentityKey, createIcon, createProviderMark, patchChildren, patchWhenChanged, reuseButton } from "./dom.mjs";
-import { andList, describeCovers, formatReopens, formatShortDay, formatShortTime, pct, poolNameById, round1, targetKey, workTypeLabel } from "./format.mjs";
+import { andList, describeCovers, formatReopens, formatShortDay, formatShortTime, pct, poolNameById, round1, targetKey, weekColumns, workTypeLabel } from "./format.mjs";
 import { renderFinishButton } from "./finished.mjs";
 import { renderAddBudget, renderEditBudget, renderSays } from "./forms.mjs";
 import { renderHeldList } from "./lists.mjs";
@@ -423,7 +423,8 @@ function renderBudgetCell(ctx, { budget, pool, bp, slice, editable, wholeRow = f
 export function renderRows(ctx, { baseDivision, displayDivision }) {
   const { doc, h, root, reuseNode, state, getEnforcementMode, mutationsDisabled, startTypingShare, setDraftEntry, saveDraft, clearDraft, closeEditForm, render } = ctx;
   const pools = displayDivision.pools ?? [];
-  const cols = pools.length + 2;
+  const columns = weekColumns(displayDivision, state.overview);
+  const cols = columns.length + 2;
   const mode = getEnforcementMode();
   const countCls = mode === "unknown" ? "b-count b-muted" : "b-count";
   const heldCount = (id) => (state.loading || mode === "not-applied" ? 0 : (state.overview["held-threads"] ?? []).filter((t) => t.budget === id).length);
@@ -549,9 +550,9 @@ export function renderRows(ctx, { baseDivision, displayDivision }) {
       const shareTd = reuseNode(`row-share-td:${id}`, () => h("td", { class: "b-share-cell" }));
       patchChildren(shareTd, [shareNode]);
 
-      const poolTds = pools.map((pool) => {
+      const poolTds = columns.map((pool) => {
         const td = reuseNode(`row-pool-td:${id}:${pool.id}`, () => h("td"));
-        patchChildren(td, [renderCell(pool)]);
+        if (!pool.isUnread) patchChildren(td, [renderCell(pool)]);
         return td;
       });
 

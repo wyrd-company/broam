@@ -156,6 +156,23 @@ suite("Broam with stand-ins for Xolotl, Kiroshi and T3 Code", () => {
     assert.deepEqual([codex!.name, codex!.used, codex!.estimated, codex!.forecast, codex!.outside], ["Codex", null, true, null, null], "its week ended, and nothing tells what was used since");
   });
 
+  test("a provider whose account was never read is said to be unread, with its models, and has no pool", async () => {
+    await join_(box);
+    xolotl.reads.push({ at: clock.now - 1, provider: "claude", windows: [] });
+    xolotl.log.push({ at: MONDAY, session: "z", price: 5, model: "claude-opus-5-6" }, { at: MONDAY, provider: "zai", session: "z", price: 5, model: "glm-5.2-air" });
+    await broam.look();
+    clock.now += INTERVAL + 1;
+    await broam.look();
+    const page = await read();
+    assert.deepEqual([page.division.pools, page["unread-providers"]], [[], [{ provider: { id: "claude", name: "Claude" }, since: "2027-03-01T09:00:00Z" }]]);
+    assert.deepEqual(page.models.map(({ model, "draws-on-a-pool": draws }) => [model, draws]).sort(), [["claude-opus-5-6", null], ["glm-5.2-air", false]]);
+
+    xolotl.reads.push({ at: clock.now - 1, provider: "claude", windows: [{ name: "7d", used: 12, resetsAt: MONDAY + WEEK, length: WEEK }] });
+    await broam.look();
+    const then = await read();
+    assert.deepEqual([then["unread-providers"], then.division.pools.map(({ name, used }) => [name, used]), then.models.map(({ model }) => model)], [[], [["Claude", 12]], ["glm-5.2-air"]]);
+  });
+
   test("a stop of an hour changes nothing that a person sees once Broam is back", async () => {
     await join_(box);
     work(MONDAY + 7 * HOUR);
