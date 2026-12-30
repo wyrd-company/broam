@@ -789,6 +789,7 @@ paths:
                 finished:
                   value:
                     epic: storefront/checkout-epic
+                    name: Checkout
                     finished: {at: '2027-03-07T02:10:00Z', by: agent}
                     already: false
                     returned: 40
@@ -797,6 +798,7 @@ paths:
                   summary: A person had finished it before
                   value:
                     epic: storefront/checkout-epic
+                    name: Checkout
                     finished: {at: '2027-03-06T18:30:00Z', by: person}
                     already: true
                     returned: null
@@ -2018,6 +2020,7 @@ components:
       type: object
       required:
         - epic
+        - name
         - finished
         - already
         - returned
@@ -2025,6 +2028,9 @@ components:
       properties:
         epic:
           $ref: '#/components/schemas/EpicPath'
+        name:
+          type: string
+          description: What the budget page called it, or the last part of its path.
         finished:
           $ref: '#/components/schemas/EpicEnd'
         already:

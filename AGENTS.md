@@ -19,6 +19,7 @@ Broam budgets AI provider subscription usage for agent work in T3 Code. It is on
 ## Glossary
 
 - [Budget](docs/terms/budget.yml): what an owner may use of every weekly pool.
+- [Finished epic](docs/terms/finished-epic.yml): an epic that somebody said is done, whose share is back with its product.
 - [Gate](docs/terms/gate.yml): the decision whether a budget's work may start or continue on a pool.
 - [Held reset](docs/terms/held-reset.yml): a granted reset that starts only when someone claims it.
 - [Hold](docs/terms/hold.yml): a mark in the gateway that refuses a blocked conversation's requests.

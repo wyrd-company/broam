@@ -339,6 +339,8 @@ export interface FinishRequest {
 
 export interface EpicFinished {
   readonly epic: EpicPath;
+  /** What the budget page called it, or the last part of its path. */
+  readonly name: string;
   readonly finished: EpicEnd;
   /** Whether it was finished before this report, which then changed nothing. */
   readonly already: boolean;

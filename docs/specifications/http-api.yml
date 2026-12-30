@@ -10,7 +10,7 @@ description: |-
 
   | Part | Who calls it | Where |
   |---|---|---|
-  | Automation | The hook in each coding agent, workflows and orchestrating agents, with the token of their workspace | Every path under `/v1` but `/v1/people` |
+  | Automation | The hook in each coding agent, the [tools](agent-tools.yml) that coding agents have, and workflows, with the token of their workspace | Every path under `/v1` but `/v1/people` |
   | People | The Kiroshi Controller, for a signed-in person, with a call that it signs | `POST /v1/people`, and the same at `POST /` |
 
   The [technical design](../technical-designs/architecture.yml) says how Broam decides what it answers. What the signature covers is defined by Kiroshi, in its [guide to signed calls](https://github.com/wyrd-company/kiroshi/blob/dd23118/docs/user/signed-calls.md). [Gate events](gate-events.yml) announce what changes here.

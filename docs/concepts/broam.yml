@@ -47,6 +47,10 @@ features:
     Starts ready work when a pool is on course to leave more than its reserve unused.
   estimate-an-epic: >-
     Compares an epic's estimate with its budget before it starts, and shows its building, review and orchestration apart while it runs.
+  finish-an-epic: >-
+    Gives an epic's share back to its product by itself when the agent that runs the epic says that it is done, or when a person does, and lets a person put it back.
+  tell-the-agents: >-
+    Gives coding agents tools with which they ask before they hand work on, see what their budget has left, say what they work for, and report an epic's estimate and its end.
 exclusions:
   - >-
       Approval requests. People set budgets, and gates act on them.
