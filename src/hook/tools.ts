@@ -5,9 +5,10 @@ import { validator, type JsonSchema } from "../interface/definitions.ts";
 
 /** What Broam said to a question. */
 export type Answered<Body> = { readonly status: 200; readonly body: Body } | { readonly status: 204 } | { readonly status: 0; readonly body: ErrorAnswer };
+const SILENCE = "Broam does not answer";
 /** There is no answer of Broam's. Its message says why, for an agent. */
 export class NoAnswer extends Error {
-  constructor(why = "Broam does not answer") {
+  constructor(why = SILENCE) {
     super(why);
   }
 }
@@ -17,7 +18,9 @@ export interface Caller {
   /** The thread that T3 Code started the command for, or `null` outside of one. */
   readonly thread: string | null;
   /** Asks Broam, and once more when it does not answer. It throws `NoAnswer` when there is none then. */
-  readonly ask: <Body>(method: "GET" | "POST" | "PUT" | "DELETE", path: string, body?: unknown) => Promise<Answered<Body>>;
+  readonly ask: <Body>(method: "GET" | "POST" | "DELETE", path: string, body?: unknown) => Promise<Answered<Body>>;
+  /** Has Broam put something in the place of what was there, once. A repeat could come after something newer. */
+  readonly tell: <Body>(path: string, body: unknown) => Promise<Answered<Body>>;
   /** Asks Broam once for something that it may take up to `seconds` over. */
   readonly poll: <Body>(path: string, seconds: number) => Promise<Answered<Body>>;
   /** The time in seconds. */
@@ -108,6 +111,14 @@ async function showEpic(epic: string, caller: Caller): Promise<Said> {
   return say([`${endOf(found.body, `${name} (${epic})`)}${where}`, ...(budgets.body["limits-set"] ? rooms.map(room) : [NO_BUDGETS])].join("\n"));
 }
 
+/** What Broam said, or `null` when nobody knows whether it did what it was told. */
+const confirmed = <Body>(telling: Promise<Answered<Body>>): Promise<Answered<Body> | null> =>
+  telling.catch((error: unknown) => {
+    if (!(error instanceof NoAnswer) || error.message !== SILENCE) throw error;
+    return null;
+  });
+const UNCONFIRMED = say("Broam did not confirm this, so it may be kept or not. Nothing waits for it. Send it again in a minute, with what is true then.");
+
 const TOOLS: Tools = {
   async show_budget({ epic, all = false }, caller) {
     if (epic !== undefined) return showEpic(epic, caller);
@@ -150,7 +161,8 @@ const TOOLS: Tools = {
     }
   },
 
-  async wait_for_start({ start, last_answer: given }, { poll, now, pause }) {
+  async wait_for_start({ start, last_answer: given }, { thread, poll, now, pause }) {
+    if (thread === null) return fail("This session is not a thread of T3 Code, so no start of its waits.");
     const until = now() + WAIT;
     for (let last = Date.parse(given) / 1000; ; ) {
       try {
@@ -172,9 +184,12 @@ const TOOLS: Tools = {
     }
   },
 
-  async withdraw_start({ start }, { ask }) {
+  async withdraw_start({ start }, { thread, ask }) {
+    if (thread === null) return fail("This session is not a thread of T3 Code, so it has no start to give up.");
     try {
       const answer = await ask("DELETE", `/v1/starts/${encodeURIComponent(start)}`);
+      // That is also what a withdrawal finds whose first answer was lost.
+      if (answer.status === 0 && answer.body.error.code === "unknown-start") return say("No place is held for it.");
       return answer.status === 0 ? refused(answer) : say("Withdrawn. Nothing is kept for it any more.");
     } catch (error) {
       if (!(error instanceof NoAnswer)) throw error;
@@ -182,16 +197,17 @@ const TOOLS: Tools = {
     }
   },
 
-  async label_thread({ owner, work_type: type }, { thread, ask }) {
+  async label_thread({ owner, work_type: type }, { thread, tell }) {
     if (thread === null) return fail("This session is not a thread of T3 Code, so there is nothing to label.");
     if (owner === undefined && type === undefined) return fail("Give owner, work_type or both.");
-    const answer = await ask<Label>("PUT", `/v1/threads/${pathOf(thread)}/label`, { ...(owner === undefined ? {} : { owner }), ...(type === undefined ? {} : { "work-type": type }) });
+    const answer = await confirmed(tell<Label>(`/v1/threads/${pathOf(thread)}/label`, { ...(owner === undefined ? {} : { owner }), ...(type === undefined ? {} : { "work-type": type }) }));
+    if (answer === null) return UNCONFIRMED;
     if (answer.status !== 200) return answer.status === 0 ? refused(answer) : fail("Broam kept no label.");
     const { owner: { value: of }, "work-type": { value: as } } = answer.body;
     return say(`This thread counts for ${of === null || of === "unassigned" ? "no project or epic" : of}${as === null ? "" : `, as ${as}`}, from now on.`);
   },
 
-  async send_estimate({ epic, name, tasks, finished_tasks: finished, work }, { ask }) {
+  async send_estimate({ epic, name, tasks, finished_tasks: finished, work }, { tell }) {
     if (!isPath(epic)) return fail(NO_PATH);
     const request: EstimateRequest = {
       ...(name === undefined ? {} : { name }),
@@ -199,7 +215,8 @@ const TOOLS: Tools = {
       ...(finished === undefined ? {} : { "finished-tasks": finished }),
       work: work.map(({ provider, model, work_type: type, usd, finished_usd: done }) => ({ provider, ...(model === undefined ? {} : { model }), "work-type": type, usd, ...(done === undefined ? {} : { "finished-usd": done }) })),
     };
-    const answer = await ask("PUT", `${ownerPath(epic)}/estimate`, request);
+    const answer = await confirmed(tell(`${ownerPath(epic)}/estimate`, request));
+    if (answer === null) return UNCONFIRMED;
     return answer.status === 0 ? refused(answer) : say("Kept. The Budget page compares it with the epic's budget. Send all of it again as tasks finish.");
   },
 };

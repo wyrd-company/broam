@@ -107,11 +107,11 @@ suite("the hook command", () => {
       goesOn(/status 502/u, { ...CLAUDE, hook_event_name: "Stop" }, ["end", "claude-code"], true),
     ]);
     answer = (response) => void response.writeHead(200).end("not JSON");
-    await goesOn(/JSON/u, CLAUDE, ["begin", "claude-code"], true);
+    await goesOn(/The answer is not JSON/u, CLAUDE, ["begin", "claude-code"], true);
     answer = saying({});
     await goesOn(/unusable answer/u, CLAUDE, ["begin", "claude-code"], true);
     answer = (response) => void response.destroy();
-    await goesOn(/fetch failed/u, CLAUDE, ["begin", "claude-code"], true);
+    await goesOn(/\/v1\/turns does not answer \(UND_ERR_SOCKET\)\./u, CLAUDE, ["begin", "claude-code"], true);
 
     // Failures before any connection is established release immediately without waiting.
     const closed = createServer();
@@ -121,7 +121,7 @@ suite("the hook command", () => {
     closed.close();
     await once(closed, "close");
     configure(`broam-url: http://127.0.0.1:${closedPort}\ntoken: {file: token}\n`);
-    await goesOn(/fetch failed/u, CLAUDE, ["begin", "claude-code"], false);
+    await goesOn(/\/v1\/turns does not answer \(ECONNREFUSED\)\./u, CLAUDE, ["begin", "claude-code"], false);
     configure(`broam-url: ${url}\ntoken: {file: token}\n`);
 
     await goesOn(/JSON/u, "no input", ["begin", "claude-code"], false);
@@ -135,6 +135,15 @@ suite("the hook command", () => {
     assert.deepEqual([leaked.code, leaked.output], [0, ""]);
     assert.ok(!leaked.said.includes(SECRET) && !leaked.output.includes(SECRET), `secret leaked in hook output: ${leaked.said}`);
     assert.match(leaked.said, /hook\.yml.*line \d+/u);
+
+    // A header with such a value fails with a text that has all of it.
+    for (const token of [`${SECRET}\nsecond`, `${SECRET} b`, `${SECRET}\u00e9`]) {
+      configure(`broam-url: ${url}\ntoken: {value: ${JSON.stringify(token)}}\n`);
+      const told = await run(["begin", "claude-code"], CLAUDE);
+      assert.deepEqual([told.code, told.output], [0, ""]);
+      assert.ok(!told.said.includes(SECRET), `token leaked in hook output: ${told.said}`);
+      assert.match(told.said, /hook\.yml, token: this is not a token of Broam's/u);
+    }
 
     const PROMPT_SECRET = "USER_PROMPT_SECRET_9921";
     const badStdin = await run(["begin", "claude-code"], `{"prompt": "${PROMPT_SECRET}`);

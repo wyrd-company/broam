@@ -300,6 +300,15 @@
           },
           "error": true,
           "text": "This workspace has no such start. Ask for it again."
+        },
+        {
+          "when": "The session is no thread",
+          "arguments": {
+            "start": "start-7ab2",
+            "last_answer": "2027-03-05T21:10:00Z"
+          },
+          "error": true,
+          "text": "This session is not a thread of T3 Code, so no start of its waits."
         }
       ]
     },
@@ -341,11 +350,26 @@
           "text": "This start's run has already begun in thread thread-9d2e, so withdrawing it frees nothing."
         },
         {
+          "when": "It was given up before, or Broam does not know it",
+          "arguments": {
+            "start": "start-5c1f"
+          },
+          "text": "No place is held for it."
+        },
+        {
           "when": "Broam does not answer",
           "arguments": {
             "start": "start-5c1f"
           },
           "text": "Broam does not answer. What it kept for this start is free again after ten minutes by itself."
+        },
+        {
+          "when": "The session is no thread",
+          "arguments": {
+            "start": "start-5c1f"
+          },
+          "error": true,
+          "text": "This session is not a thread of T3 Code, so it has no start to give up."
         }
       ]
     },
@@ -397,7 +421,7 @@
           "arguments": {
             "owner": "storefront"
           },
-          "text": "Broam does not answer. Nothing waits for this: go on with your work, and try again later."
+          "text": "Broam did not confirm this, so it may be kept or not. Nothing waits for it. Send it again in a minute, with what is true then."
         }
       ]
     },
@@ -554,7 +578,7 @@
               }
             ]
           },
-          "text": "Broam does not answer. Nothing waits for this: go on with your work, and try again later."
+          "text": "Broam did not confirm this, so it may be kept or not. Nothing waits for it. Send it again in a minute, with what is true then."
         }
       ]
     },

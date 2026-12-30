@@ -46,6 +46,7 @@ suite("the tools of a coding agent", { concurrency: false }, () => {
   let asked: Asked[];
   /** What Broam says to each question. With `null` the connection breaks, and with `"silent"` nothing ever comes. */
   let answer: (asked: Asked) => Answer | null | "silent";
+  const here: (() => Promise<void>)[] = [];
   const running: { readonly child: ChildProcessWithoutNullStreams; readonly said: Promise<string> }[] = [];
   const spoken: string[] = [];
   /** The time in milliseconds where the command runs in this process. */
@@ -76,6 +77,7 @@ suite("the tools of a coding agent", { concurrency: false }, () => {
     settings(TOKEN);
   });
   afterEach(async () => {
+    for (const end of here.splice(0)) await end();
     for (const { child, said } of running.splice(0)) {
       child.stdin.end();
       const [code] = child.exitCode === null ? await once(child, "exit") : [child.exitCode];
@@ -131,7 +133,9 @@ suite("the tools of a coding agent", { concurrency: false }, () => {
       const { result } = JSON.parse(line);
       return { text: result.content[0].text, isError: result.isError };
     };
-    return { use, end: () => (input.end(), ended) };
+    const end = (): Promise<void> => (input.end(), ended);
+    here.push(end);
+    return { use, end };
   };
 
   const CLAUDE = { id: "claude/7d", provider: "claude", name: "Claude" };
@@ -173,7 +177,7 @@ suite("the tools of a coding agent", { concurrency: false }, () => {
       "A finished epic": ({ path }) => (path === "/v1/budgets" ? budgets({ storefront: [room(CLAUDE, 50, 4)] }) : epic({ finished: { at: "2027-03-07T02:10:00Z", by: "agent" }, "counts-in": ref("storefront") })),
       "Every budget": () => budgets({ storefront: [room(CLAUDE, 10, 4)], "storefront/checkout-epic": [closed({ at: "2027-03-08T11:20:00Z", about: true })], unassigned: [room(CLAUDE, 40, 12)] }),
       "Nobody has set a budget yet": () => ({ status: 200, body: { ...(budgets({ unassigned: [room(CLAUDE, 90, 60)] }, { label: label(null), in: "unassigned" }).body as object), "limits-set": false } }),
-      "The session is no thread": () => assert.fail("Broam is not asked"),
+      "The session is no thread": () => null,
       "Broam does not answer": () => null,
     },
     request_start: {
@@ -182,7 +186,7 @@ suite("the tools of a coding agent", { concurrency: false }, () => {
       "It has to wait": ({ path }) => (path === "/v1/budgets" ? budgets({ "storefront/checkout-epic": [closed()] }, forEpic) : { status: 200, body: waiting() }),
       "Broam does not answer": () => null,
       "The thread works for nothing that has a name": () => budgets({ unassigned: [room(CLAUDE, 40, 28)] }, { label: label(null), in: "unassigned" }),
-      "The session is no thread": () => assert.fail("Broam is not asked"),
+      "The session is no thread": () => null,
     },
     wait_for_start: {
       "It may begin": () => admitted({ start: "start-7ab2", "request-id": "checkout-epic-task-13-attempt-1" }),
@@ -190,15 +194,18 @@ suite("the tools of a coding agent", { concurrency: false }, () => {
       "Broam does not answer": () => null,
       "Broam does not answer, and its last answer is more than ten minutes old": () => (clock += 700_000, null),
       "Broam does not know the start": () => refusal(404, "unknown-start", "This workspace has no such start. Ask for it again."),
+      "The session is no thread": () => null,
     },
     withdraw_start: {
       "It had not begun": () => ({ status: 204 }),
       "It has begun": () => refusal(409, "start-begun", "This start's run has already begun in thread thread-9d2e, so withdrawing it frees nothing."),
+      "It was given up before, or Broam does not know it": () => refusal(404, "unknown-start", "This workspace has no such start. Ask for it again."),
       "Broam does not answer": () => null,
+      "The session is no thread": () => null,
     },
     label_thread: {
       "It is kept": () => ({ status: 200, body: label("storefront/checkout-epic", "orchestration") }),
-      "The session is no thread": () => assert.fail("Broam is not asked"),
+      "The session is no thread": () => null,
       "Broam does not answer": () => null,
     },
     send_estimate: {
@@ -237,6 +244,7 @@ suite("the tools of a coding agent", { concurrency: false }, () => {
         assert.deepEqual(await use(tool, given), { text: expected, isError: error }, when);
         await end();
         assert.ok(asked.every(({ authorization }) => authorization === `Bearer ${TOKEN}`));
+        if (when === "The session is no thread") assert.deepEqual(asked, [], `${tool} asks Broam nothing then`);
       }
     });
   }
@@ -297,8 +305,8 @@ suite("the tools of a coding agent", { concurrency: false }, () => {
     assert.equal(asked.length, 2, "it is asked once more");
     // It fails once, and is there again.
     let calls = 0;
-    answer = () => (++calls === 1 ? { status: 503, body: "no" } : { status: 200, body: label("docs") });
-    assert.equal((await use("label_thread", { owner: "docs" })).text, "This thread counts for docs, from now on.");
+    answer = () => (++calls === 1 ? { status: 503, body: "no" } : budgets({ storefront: [room(CLAUDE, 50, 4)] }, { label: label("storefront"), in: "storefront" }));
+    assert.match((await use("show_budget", {})).text, /^This thread counts for Storefront/u);
 
     broam.closeAllConnections();
     await new Promise((done) => broam.close(done));
@@ -316,6 +324,35 @@ suite("the tools of a coding agent", { concurrency: false }, () => {
     const took = Date.now() - began;
     assert.ok(took >= 10_000 && took < 14_000, `it took ${took} ms`);
     assert.equal(asked.length, 2);
+  });
+
+  test("says that nothing is held for a start whose withdrawal was made though its answer was lost", async () => {
+    const { use, end } = startHere();
+    answer = () => (asked.length === 1 ? null : refusal(404, "unknown-start", "This workspace has no such start. Ask for it again."));
+    assert.deepEqual(await use("withdraw_start", { start: "start-5c1f" }), { text: "No place is held for it.", isError: false });
+    assert.equal(asked.length, 2);
+    await end();
+  });
+
+  test("sends a label and an estimate once, so that a late repeat never takes the place of something newer", async () => {
+    const { use, end } = startHere();
+    answer = () => null;
+    for (const [tool, given] of [["label_thread", { owner: "docs" }], ["send_estimate", { epic: "storefront/checkout-epic", work: [{ provider: "codex", work_type: "building", usd: 260 }] }]] as const) {
+      asked = [];
+      assert.match((await use(tool, given)).text, /^Broam did not confirm this/u);
+      assert.equal(asked.length, 1, tool);
+    }
+    await end();
+  });
+
+  test("tells nobody a token that cannot be one, nor anything else that a connection says of it", async () => {
+    const { use } = start();
+    for (const token of [`${TOKEN}\nsecond-line`, `${TOKEN} with-a-space`, `${TOKEN}\u00e9`]) {
+      writeFileSync(join(home, ".config/broam/hook.yml"), `broam-url: http://127.0.0.1:${(broam.address() as AddressInfo).port}\ntoken: {value: ${JSON.stringify(token)}}\n`);
+      const { text: said } = await use("show_budget", {});
+      assert.match(said, /^Broam cannot be asked, because this workspace's settings for it cannot be read/u);
+    }
+    assert.deepEqual(asked, []);
   });
 
   test("uses the token that is there when it asks, and says who has to repair settings that it cannot read", async () => {

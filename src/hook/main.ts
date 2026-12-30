@@ -4,9 +4,9 @@ import { text } from "node:stream/consumers";
 
 import { trust } from "../configuration/authorities.ts";
 import { loadHook } from "../configuration/hook.ts";
-import { readSecret } from "../configuration/secrets.ts";
 import type { CodingAgent } from "../interface/http-api.generated.ts";
 import { VERSION } from "../version.ts";
+import { read, redactAddress, RequestError, send, tokenOf, whyOf } from "./request.ts";
 import { AGENTS, goesOn, isAnswer, printed, questionOf, WAITS, type Moment } from "./hook.ts";
 
 const HELP = `Usage: broam-hook begin|end ${AGENTS.join("|")} [options]
@@ -26,38 +26,30 @@ Example: broam-hook begin claude-code
 const left = (): number => Math.max(0, WAITS - performance.now());
 const PATHS: Record<Moment, string> = { begin: "v1/turns", end: "v1/turn-ends" };
 
-const redactAddress = (raw: string): string => {
-  try {
-    const u = new URL(raw);
-    return `${u.origin}${u.pathname}`;
-  } catch {
-    return "[invalid address]";
-  }
-};
-
 async function ask(moment: Moment, agent: CodingAgent, given: readonly string[], onSend: () => void): Promise<string> {
   let input: Record<string, unknown>;
   try {
     input = JSON.parse(await text(process.stdin)) as Record<string, unknown>;
   } catch {
-    throw new Error("stdin is not valid JSON.");
+    throw new RequestError("stdin is not valid JSON.");
   }
   const environment = process.env;
   const question = questionOf(moment, agent, input, environment);
   if (question === null) return goesOn(agent);
-  const { value: settings, originOf } = loadHook({ arguments: given, environment, folder: process.cwd(), home: homedir() });
+  const loaded = loadHook({ arguments: given, environment, folder: process.cwd(), home: homedir() });
+  const { value: settings, originOf } = loaded;
   if (settings["ca-file"] !== undefined) trust(settings["ca-file"], originOf(["ca-file"]).name);
-  const token = await readSecret(settings.token, settings.vault, originOf(["token"]).folder);
+  const token = await tokenOf(loaded);
   const address = `${settings["broam-url"].replace(/\/+$/u, "")}/${PATHS[moment]}`;
   // It is made once the connection is there, so that what is left of the wait is counted at the moment it is sent.
   const body = (async function* () {
     onSend();
     yield Buffer.from(JSON.stringify({ ...question, "waits-for": Math.floor(left()) }));
   })();
-  const answer = await fetch(address, { method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${token}` }, body, duplex: "half", redirect: "error" });
-  if (answer.status !== 200) throw new Error(`${redactAddress(address)} answered with status ${answer.status}.`);
-  const parsed: unknown = await answer.json();
-  if (!isAnswer(moment, parsed)) throw new Error(`${redactAddress(address)} returned an unusable answer.`);
+  const answer = await send(address, token, { method: "POST", headers: { "content-type": "application/json" }, body, duplex: "half" });
+  if (answer.status !== 200) throw new RequestError(`${redactAddress(address)} answered with status ${answer.status}.`);
+  const parsed = await read(answer);
+  if (!isAnswer(moment, parsed)) throw new RequestError(`${redactAddress(address)} returned an unusable answer.`);
   return printed(moment, agent, parsed);
 }
 
@@ -85,7 +77,7 @@ async function run(moment: Moment, agent: CodingAgent, given: readonly string[])
   let sent = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
   const late = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => reject(new Error("Broam did not answer in time.")), left());
+    timer = setTimeout(() => reject(new RequestError("Broam did not answer in time.")), left());
   });
   const pending = ask(moment, agent, given, () => {
     sent = true;
@@ -108,7 +100,5 @@ async function run(moment: Moment, agent: CodingAgent, given: readonly string[])
   }
   process.stdout.write(output === "" ? "" : `${output}\n`, () => process.exit(0));
 }
-
-const whyOf = (error: unknown): string => (error instanceof Error ? (error.cause === undefined ? error.message : `${error.message}: ${whyOf(error.cause)}`) : String(error));
 
 main(process.argv.slice(2));
