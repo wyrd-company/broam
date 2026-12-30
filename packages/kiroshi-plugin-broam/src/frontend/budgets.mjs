@@ -3,6 +3,7 @@
 import { renderShareControl } from "./bar.mjs";
 import { controlIdentityKey, createIcon, createProviderMark, patchChildren, patchWhenChanged, reuseButton } from "./dom.mjs";
 import { andList, describeCovers, formatReopens, formatShortDay, formatShortTime, pct, poolNameById, round1, targetKey, workTypeLabel } from "./format.mjs";
+import { renderFinishButton } from "./finished.mjs";
 import { renderAddBudget, renderEditBudget, renderSays } from "./forms.mjs";
 import { renderHeldList } from "./lists.mjs";
 import { describeState } from "./status.mjs";
@@ -231,8 +232,18 @@ function renderDetail(ctx, budget, division) {
     onclick: () => openEditForm(budget),
   });
 
+  const finishBtn = budget.id.includes("/")
+    ? renderFinishButton(ctx, {
+        epic: budget.id,
+        name: budget.name,
+        onRefused: (message) => {
+          state.detailError = { budgetId: budget.id, message };
+        },
+      })
+    : null;
+
   const acts = reuseNode(`detail-acts:${budget.id}`, () => h("div", { class: "b-acts" }));
-  patchChildren(acts, [renderLendsSwitch(ctx, budget), editBtn]);
+  patchChildren(acts, [renderLendsSwitch(ctx, budget), finishBtn, editBtn]);
 
   const top = reuseNode(`detail-top:${budget.id}`, () => h("div", { class: "b-detail-top" }, h("p", { class: "b-dim" })));
   const dimP = top.firstChild;

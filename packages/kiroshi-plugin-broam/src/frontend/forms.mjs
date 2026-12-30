@@ -41,7 +41,7 @@ export function createFormsController({ host, signal, state, clearDraft, canSend
     editPreviewTimer = null;
   };
 
-  function openAddForm({ key, name = "", product = null, owner = null, shareText = "", covers = [], first = false, plan = null }) {
+  function openAddForm({ key, name = "", product = null, owner = null, shareText = "", covers = [], exceptions = [], first = false, plan = null }) {
     addPreviewController?.abort();
     clearAddTimer();
     editPreviewController?.abort();
@@ -58,7 +58,7 @@ export function createFormsController({ host, signal, state, clearDraft, canSend
       owner,
       shareText: String(shareText ?? ""),
       reserveText: String(state.overview?.division?.reserve?.share ?? 10),
-      exceptions: [],
+      exceptions: [...exceptions],
       covers: [...covers],
       query: "",
       first,
@@ -76,7 +76,7 @@ export function createFormsController({ host, signal, state, clearDraft, canSend
       rebasePending: false,
       error: null,
     };
-    setPendingFocus(plan || key.startsWith("project:") ? "af-share" : "af-name");
+    setPendingFocus(owner || key.startsWith("project:") ? "af-share" : "af-name");
     scheduleAddPreview(true);
     render();
   }
@@ -1255,7 +1255,7 @@ export function renderAddBudget(ctx) {
     value: form.covers,
     effectCovers: form.effect?.covers ?? null,
     effectDivision: form.effect?.division ?? null,
-    selfId: form.effect?.budget ?? null,
+    selfId: form.effect?.budget ?? form.owner ?? null,
     onChange: (next) => {
       form.covers = next;
       scheduleAddPreview(true);

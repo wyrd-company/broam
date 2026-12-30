@@ -2,6 +2,7 @@
 // loading skeleton, and Undo toast for the Broam budget page.
 import { controlIdentityKey, createIcon, dismissPressIdentityKey, focusByKey, patchChildren, retryPressIdentityKey, reuseButton, showEnvironment } from "./dom.mjs";
 import { andList, describeClaim, formatAge, formatClockTime, formatShortTime, pct, poolNameById } from "./format.mjs";
+import { renderFinishButton, renderFinished } from "./finished.mjs";
 
 export function formatAccountsLeftOut(entries) {
   const parts = entries.map((entry) => `${entry.accounts} more ${entry.provider.name} ${entry.accounts === 1 ? "account" : "accounts"}`);
@@ -194,6 +195,7 @@ export function renderBanners(ctx) {
     }
   }
 
+  // A reset has to be claimed by a time, so it stands before what can wait.
   for (const reset of overview.resets) {
     const claim = isCurrent() ? describeClaim(reset, overview.division, overview.at) : null;
     if (claim === null) continue;
@@ -205,6 +207,8 @@ export function renderBanners(ctx) {
       }),
     );
   }
+
+  out.push(...renderFinished(ctx, makeAlert));
 
   for (const plan of overview.planned ?? []) {
     if (state.addForm?.key === `plan:${plan.owner}`) continue;
@@ -231,6 +235,7 @@ export function renderBanners(ctx) {
                 first: !overview["limits-set"] && overview.division.budgets.every((b) => b.id === "unassigned"),
               }),
           }),
+          renderFinishButton(ctx, { epic: plan.owner, name: plan.name }),
         ],
       }),
     );

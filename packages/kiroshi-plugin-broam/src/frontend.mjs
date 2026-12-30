@@ -272,6 +272,22 @@ const DIVISION_CHANGED_MESSAGE = "The division of the week changed since you saw
 const sameTrimmed = (a, b) => String(a ?? "").trim() === String(b ?? "").trim();
 
 /** Returns the budget id that directly lists `key` in its covers in `division`, or `null`. */
+/** What a page calls an epic that is finished and has no budget. */
+function epicName(overview, epic) {
+  return (overview?.finished ?? []).find((one) => one.epic === epic)?.name ?? epic.split("/").at(-1);
+}
+
+/** What a finished epic still covers. */
+function coveredByEpic(overview, epic) {
+  const covers = [];
+  for (const ws of overview?.workspaces ?? []) {
+    if (ws["covered-by"] === epic) covers.push({ kind: "workspace", workspace: ws.id });
+    for (const proj of ws.projects ?? []) if (proj["covered-by"] === epic) covers.push({ kind: "project", workspace: ws.id, project: proj.id });
+  }
+  for (const tg of overview?.["thread-groups"] ?? []) if (tg["covered-by"] === epic) covers.push({ kind: "thread-group", "thread-group": tg.id });
+  return covers;
+}
+
 function directCoverOwner(division, key) {
   for (const b of division?.budgets ?? []) {
     if ((b.covers ?? []).some((s) => sourceKey(s) === key)) return b.id;
@@ -1108,7 +1124,8 @@ const broamStore = {
       let addedUndo = false;
       if (press.isUndo && press.undoTargetId) {
         this.removeUndo(press.undoTargetId, { silent: true });
-      } else {
+      } else if (press.action !== "epic.finish") {
+        // The end of an epic has a line of its own on the page, with an Undo that stays there for longer.
         addedUndo = this.addUndo({
           changeId: press.id,
           text: summaryText,
@@ -2466,7 +2483,7 @@ function renderCovers({
 }) {
   const division = effectDivision ?? overview?.division;
   const budgets = division?.budgets ?? [];
-  const budgetName = (id) => budgets.find((b) => b.id === id)?.name ?? id;
+  const budgetName = (id) => budgets.find((b) => b.id === id)?.name ?? `${epicName(overview, id)}, finished`;
   const previewDirectOwner = effectDivision
     ? new Map(
         (effectDivision.budgets ?? []).flatMap((b) =>
@@ -2474,8 +2491,10 @@ function renderCovers({
         ),
       )
     : null;
+  // A finished epic has no budget, so no division names it. It keeps what it covers until a person ticks that.
+  const finishedOwner = (id) => (id && !(overview?.division?.budgets ?? []).some((b) => b.id === id) ? id : null);
   const otherOwner = (source, fallbackId) => {
-    const ownerId = previewDirectOwner ? (previewDirectOwner.get(sourceKey(source)) ?? null) : (fallbackId ?? null);
+    const ownerId = previewDirectOwner ? (previewDirectOwner.get(sourceKey(source)) ?? finishedOwner(fallbackId)) : (fallbackId ?? null);
     return ownerId && ownerId !== selfId ? budgetName(ownerId) : null;
   };
 
@@ -3275,6 +3294,119 @@ function renderProviderTabs({ doc, h, reuseNode, division, selectedPoolId, onSel
   return wrap;
 }
 
+// === finished.mjs ===
+// The end of an epic: the button that finishes one, and the line at the top of the page for each that is finished,
+// by an agent or a person, with Undo and Dismiss.
+function renderFinishButton(ctx, { epic, name, onRefused = null }) {
+  const { doc, h, reuseNode, state, hasOpenPress, mutationsDisabled, startPress, revisionForPress } = ctx;
+  const scopeKey = `finish:${epic}`;
+  return reuseButton(doc, h, reuseNode, `finish-epic-${epic}`, {
+    attrs: { "data-action": "finish-epic", "data-epic": epic },
+    ariaLabel: `Finish epic ${name}`,
+    iconName: "circle-check",
+    text: "Finish epic",
+    disabled: mutationsDisabled() || hasOpenPress(scopeKey),
+    onclick: () => {
+      state.detailError = null;
+      void startPress({
+        scopeKey,
+        action: "epic.finish",
+        payload: { revision: revisionForPress({ scope: "division" }), epic },
+        label: `Finish ${name}`,
+        summary: `${name} is finished.`,
+        ...(onRefused ? { onRefused: (refused) => onRefused(refused.message), onLocalError: onRefused } : {}),
+      });
+    },
+  });
+}
+
+/** The share that an epic had, such as "40%, and 20% on Codex". */
+function returnedWords({ share, exceptions }) {
+  const others = exceptions.map((one) => `${pct(one.share)} on ${one.pool.name}`);
+  return others.length > 0 ? `${pct(share)}, and ${andList(others)}` : pct(share);
+}
+
+function describe({ by, workspace, at, returned, "counts-in": into }) {
+  const who = by ?? `An agent on ${workspace?.name ?? "an environment"}`;
+  const where = returned ? `${returnedWords(returned)}, back in ${into.name}.` : `Its work counts in ${into.name}.`;
+  return `${who}, ${formatDate(at)} ${formatClockTime(at)}. ${where}`;
+}
+
+function renderFinished(ctx, makeAlert) {
+  const { doc, h, reuseNode, state, hasOpenPress, mutationsDisabled, startPress, openAddForm } = ctx;
+  const out = [];
+  for (const one of state.overview?.finished ?? []) {
+    const formKey = `finished:${one.epic}`;
+    if (state.addForm?.key === formKey) continue;
+    const refusal = state.undoRefusals?.get(one.change) ?? null;
+    const [undoKey, dismissKey] = [`undo:${one.change}`, `dismiss:${one.change}`];
+    const busy = mutationsDisabled() || hasOpenPress(undoKey) || hasOpenPress(dismissKey);
+    const undoBtn = refusal
+      ? reuseButton(doc, h, reuseNode, `finished-add:${one.change}`, {
+          focusId: null,
+          text: "Add budget",
+          disabled: busy,
+          onclick: () =>
+            openAddForm({
+              key: formKey,
+              name: one.name,
+              owner: one.epic,
+              shareText: one.returned?.share ?? "",
+              exceptions: (one.returned?.exceptions ?? []).map(({ pool, share }) => ({ pool: pool.id, share })),
+              covers: coveredByEpic(state.overview, one.epic),
+            }),
+        })
+      : reuseButton(doc, h, reuseNode, controlIdentityKey("finished-undo", { undo: one.change }), {
+          attrs: { "data-action": "finished-undo", "data-change-id": one.change },
+          ariaLabel: `Undo the end of ${one.name}`,
+          iconName: "undo-2",
+          text: "Undo",
+          disabled: busy,
+          onclick: () =>
+            void startPress({
+              scopeKey: undoKey,
+              action: "change.undo",
+              payload: { undo: one.change },
+              label: `Undo ${one.name} is finished`,
+              summary: `${one.name} goes on.`,
+              isUndo: true,
+              undoTargetId: one.change,
+              onRefused: (refused) => {
+                state.undoRefusals = new Map(state.undoRefusals ?? []).set(one.change, refused.message);
+              },
+            }),
+        });
+    const dismissBtn = reuseButton(doc, h, reuseNode, controlIdentityKey("finished-dismiss", { finish: one.change }), {
+      className: "b-btn b-ghost",
+      attrs: { "data-action": "finished-dismiss", "data-change-id": one.change },
+      ariaLabel: `Dismiss ${one.name}`,
+      text: "Dismiss",
+      disabled: busy,
+      onclick: () =>
+        void startPress({
+          scopeKey: dismissKey,
+          action: "epic.dismiss",
+          payload: { finish: one.change },
+          label: `Dismiss ${one.name}`,
+          summary: `${one.name} stays finished.`,
+        }),
+    });
+    const acts = reuseNode(`finished-acts:${one.change}`, () => h("span", { class: "b-acts" }));
+    patchChildren(acts, [undoBtn, dismissBtn]);
+    out.push(
+      makeAlert(`banner-finished:${one.change}`, {
+        cls: "b-alert b-plan",
+        role: null,
+        iconName: "circle-check",
+        lead: `${one.name} is finished. `,
+        body: `${describe(one)}${refusal ? ` ${refusal}` : ""}`,
+        actions: [acts],
+      }),
+    );
+  }
+  return out;
+}
+
 // === banners.mjs ===
 // Top status banners (connectivity, Xolotl, unmeasured accounts, coding agents not asking, planned epics),
 // loading skeleton, and Undo toast for the Broam budget page.
@@ -3469,6 +3601,7 @@ function renderBanners(ctx) {
     }
   }
 
+  // A reset has to be claimed by a time, so it stands before what can wait.
   for (const reset of overview.resets) {
     const claim = isCurrent() ? describeClaim(reset, overview.division, overview.at) : null;
     if (claim === null) continue;
@@ -3480,6 +3613,8 @@ function renderBanners(ctx) {
       }),
     );
   }
+
+  out.push(...renderFinished(ctx, makeAlert));
 
   for (const plan of overview.planned ?? []) {
     if (state.addForm?.key === `plan:${plan.owner}`) continue;
@@ -3506,6 +3641,7 @@ function renderBanners(ctx) {
                 first: !overview["limits-set"] && overview.division.budgets.every((b) => b.id === "unassigned"),
               }),
           }),
+          renderFinishButton(ctx, { epic: plan.owner, name: plan.name }),
         ],
       }),
     );
@@ -4368,7 +4504,7 @@ function createFormsController({ host, signal, state, clearDraft, canSendChange,
     editPreviewTimer = null;
   };
 
-  function openAddForm({ key, name = "", product = null, owner = null, shareText = "", covers = [], first = false, plan = null }) {
+  function openAddForm({ key, name = "", product = null, owner = null, shareText = "", covers = [], exceptions = [], first = false, plan = null }) {
     addPreviewController?.abort();
     clearAddTimer();
     editPreviewController?.abort();
@@ -4385,7 +4521,7 @@ function createFormsController({ host, signal, state, clearDraft, canSendChange,
       owner,
       shareText: String(shareText ?? ""),
       reserveText: String(state.overview?.division?.reserve?.share ?? 10),
-      exceptions: [],
+      exceptions: [...exceptions],
       covers: [...covers],
       query: "",
       first,
@@ -4403,7 +4539,7 @@ function createFormsController({ host, signal, state, clearDraft, canSendChange,
       rebasePending: false,
       error: null,
     };
-    setPendingFocus(plan || key.startsWith("project:") ? "af-share" : "af-name");
+    setPendingFocus(owner || key.startsWith("project:") ? "af-share" : "af-name");
     scheduleAddPreview(true);
     render();
   }
@@ -5582,7 +5718,7 @@ function renderAddBudget(ctx) {
     value: form.covers,
     effectCovers: form.effect?.covers ?? null,
     effectDivision: form.effect?.division ?? null,
-    selfId: form.effect?.budget ?? null,
+    selfId: form.effect?.budget ?? form.owner ?? null,
     onChange: (next) => {
       form.covers = next;
       scheduleAddPreview(true);
@@ -6111,8 +6247,18 @@ function renderDetail(ctx, budget, division) {
     onclick: () => openEditForm(budget),
   });
 
+  const finishBtn = budget.id.includes("/")
+    ? renderFinishButton(ctx, {
+        epic: budget.id,
+        name: budget.name,
+        onRefused: (message) => {
+          state.detailError = { budgetId: budget.id, message };
+        },
+      })
+    : null;
+
   const acts = reuseNode(`detail-acts:${budget.id}`, () => h("div", { class: "b-acts" }));
-  patchChildren(acts, [renderLendsSwitch(ctx, budget), editBtn]);
+  patchChildren(acts, [renderLendsSwitch(ctx, budget), finishBtn, editBtn]);
 
   const top = reuseNode(`detail-top:${budget.id}`, () => h("div", { class: "b-detail-top" }, h("p", { class: "b-dim" })));
   const dimP = top.firstChild;

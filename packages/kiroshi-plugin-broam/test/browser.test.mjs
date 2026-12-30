@@ -1456,3 +1456,131 @@ test("Chromium browser test: server-returned committed division powers back-to-b
   releaseNextOverview?.();
   releaseNextOverview = null;
 });
+
+test("Chromium: an epic is finished from its row and has one line for it, whoever finished it, with Undo, Dismiss and a budget when its share is gone", async (t) => {
+  const CHECKOUT = "storefront/checkout-epic";
+  let overview = makeOverview();
+  overview.workspaces[0].projects.find(({ id }) => id === "project-store")["covered-by"] = "storefront";
+  const recorded = [];
+  let isGone = false;
+  const answered = (result) => ({ result: { result } });
+  const finishedBy = (by, workspace, change) => ({
+    change,
+    epic: CHECKOUT,
+    name: "Checkout",
+    at: "2027-03-07T02:10:00Z",
+    by,
+    workspace,
+    returned: { share: 40, exceptions: [{ pool: { id: "codex/7d", provider: "codex", name: "Codex" }, share: 20 }] },
+    "counts-in": { id: "storefront", name: "Storefront" },
+    "undo-until": "2099-03-17T09:00:00Z",
+  });
+  const revised = (change) => {
+    overview.division.revision += 1;
+    change();
+    return structuredClone(overview.division);
+  };
+  const harness = await startHarness(async ({ action, payload }) => {
+    recorded.push({ action, payload: structuredClone(payload) });
+    if (action === "overview") return answered(overview);
+    if (action === "epic.finish") {
+      const division = revised(() => {
+        overview.division.budgets = overview.division.budgets.filter(({ id }) => id !== payload.epic);
+        const storefront = overview.division.budgets.find(({ id }) => id === "storefront");
+        storefront["share-beside-epics"] = storefront.share;
+        overview.finished = [finishedBy("Ana Lee", null, payload["change-id"])];
+      });
+      return answered({ "undo-until": "2099-03-17T09:00:00Z", "counts-in": { id: "storefront", name: "Storefront" }, division });
+    }
+    if (action === "change.undo") {
+      if (isGone) return { result: { refused: { code: "cannot-undo", message: "It does not fit any more. Something newer took what it would need." } } };
+      const revision = overview.division.revision + 1;
+      overview = makeOverview();
+      overview.division.revision = revision;
+      return answered({ "undo-until": null, division: structuredClone(overview.division) });
+    }
+    if (action === "epic.dismiss") {
+      overview.finished = [];
+      return answered({ "undo-until": null });
+    }
+    if (action === "budget.preview") return answered({ division: structuredClone(overview.division), budget: "name" in payload ? payload.budget : payload.budget.owner, changes: [], notes: [], opens: [], closes: [], covers: [], offers: [] });
+    return { result: { refused: { code: "invalid-call", message: `Unsupported ${action}` } } };
+  });
+  let browser = null;
+  let page = null;
+  t.after(async () => {
+    await page?.close();
+    await browser?.close();
+    await harness.close();
+  });
+  browser = await launchBrowser();
+  page = await browser.newPage({ width: 1280, height: 900 });
+  await page.goto(harness.url);
+  const root = "window.__broamTest.getRoot()";
+  const has = (text) => waitFor(page, `${root}.textContent.includes(${JSON.stringify(text)})`);
+  const lacks = (text) => waitFor(page, `!${root}.textContent.includes(${JSON.stringify(text)})`);
+  const click = (selector) => page.evaluate(`${root}.querySelector(${JSON.stringify(selector)}).click()`);
+  const button = (label) => page.evaluate(`[...${root}.querySelectorAll("button")].find((one) => one.textContent.trim() === ${JSON.stringify(label)}).click()`);
+  const count = (selector) => page.evaluate(`${root}.querySelectorAll(${JSON.stringify(selector)}).length`);
+  const last = (action) => recorded.findLast((one) => one.action === action)?.payload;
+  await has("Storefront");
+
+  // A product does not end.
+  await click('[data-focus="twist-storefront"]');
+  await waitFor(page, `${root}.querySelector('[data-focus="edit-btn-storefront"]') !== null`);
+  assert.equal(await count('[data-action="finish-epic"]'), 0);
+  await click(`[data-focus="twist-${CHECKOUT}"]`);
+  await waitFor(page, `${root}.querySelector('[data-action="finish-epic"]') !== null`);
+  const { revision } = overview.division;
+  await click('[data-action="finish-epic"]');
+  await has("40%, and 20% on Codex, back in Storefront.");
+  assert.deepEqual([last("epic.finish").epic, last("epic.finish").revision], [CHECKOUT, revision]);
+  const words = await page.evaluate(`[...${root}.querySelectorAll(".b-alert p")].map((one) => one.textContent).find((text) => text.startsWith("Checkout is finished."))`);
+  assert.match(words, /^Checkout is finished\. Ana Lee, [67] March \d\d:\d\d\. 40%, and 20% on Codex, back in Storefront\.$/u);
+  assert.equal(await count('[data-action="toast-undo"]'), 0, "its line has the only Undo");
+  assert.equal(await count(`[data-focus="twist-${CHECKOUT}"]`), 0);
+
+  await click('[data-action="finished-undo"]');
+  await lacks("Checkout is finished.");
+  assert.equal(last("change.undo").undo, last("epic.finish")["change-id"]);
+  await waitFor(page, `${root}.querySelector('[data-focus="twist-${CHECKOUT}"]') !== null`);
+
+  // An agent has finished it, and its share is gone.
+  overview.division.budgets = overview.division.budgets.filter(({ id }) => id !== CHECKOUT);
+  overview.division.revision += 1;
+  overview.finished = [finishedBy(null, { id: overview.workspaces[0].id, name: "build-box" }, "finish-7")];
+  isGone = true;
+  await page.evaluate("window.__broamTest.remount()");
+  await has("An agent on build-box, ");
+  await click('[data-action="finished-undo"]');
+  await has("It does not fit any more. Something newer took what it would need.");
+  assert.equal(await count('[data-action="finished-undo"]'), 0, "Add budget takes its place");
+  await page.evaluate(`[...${root}.querySelectorAll(".b-alert")].find((one) => one.textContent.includes("Checkout is finished.")).querySelector("button").click()`);
+  await waitFor(page, `${root}.querySelector("#af-share")?.value === "40"`);
+  const wanted = () => recorded.findLast((one) => one.action === "budget.preview")?.payload.budget;
+  for (let left = 50; wanted()?.owner !== CHECKOUT && left > 0; left--) await new Promise((resolve) => setTimeout(resolve, 40));
+  assert.deepEqual([wanted().owner, wanted().name, wanted().share, wanted().exceptions, wanted().covers], [CHECKOUT, "Checkout", 40, [{ pool: "codex/7d", share: 20 }], [{ kind: "thread-group", "thread-group": "g-checkout" }]]);
+  assert.equal(await page.evaluate(`${root}.textContent.includes("In Checkout, finished")`), false, "in its own form it is no other's");
+  await button("Cancel");
+  await has("Checkout is finished.");
+
+  // In its product's form, what it covers is its own, also under a workspace that the product covers.
+  overview.workspaces[0]["covered-by"] = "storefront";
+  overview.workspaces[0].projects.find(({ id }) => id === "project-billing")["covered-by"] = CHECKOUT;
+  overview.division.budgets.find(({ id }) => id === "billing").covers = [];
+  overview.division.budgets.find(({ id }) => id === "storefront").covers = [{ kind: "workspace", workspace: overview.workspaces[0].id }];
+  await page.evaluate("window.__broamTest.remount()");
+  await has("Checkout is finished.");
+  await click('[data-focus="twist-storefront"]');
+  await waitFor(page, `${root}.querySelector('[data-focus="edit-btn-storefront"]') !== null`);
+  await click('[data-focus="edit-btn-storefront"]');
+  await has("Stays in Checkout, finished");
+  await has("In Checkout, finished");
+  const ticked = await page.evaluate(`[...${root}.querySelectorAll("li label")].filter((one) => one.textContent.includes("Checkout, finished")).map((one) => one.querySelector("input").checked)`);
+  assert.deepEqual(ticked, [false, false]);
+  await button("Cancel");
+
+  await click('[data-action="finished-dismiss"]');
+  await lacks("Checkout is finished.");
+  assert.equal(last("epic.dismiss").finish, "finish-7");
+});

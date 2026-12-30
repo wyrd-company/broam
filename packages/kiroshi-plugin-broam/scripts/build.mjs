@@ -20,6 +20,7 @@ const MODULES = [
   "styles.mjs",
   "covers.mjs",
   "bar.mjs",
+  "finished.mjs",
   "banners.mjs",
   "lists.mjs",
   "environments.mjs",

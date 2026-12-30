@@ -488,7 +488,8 @@ export const broamStore = {
       let addedUndo = false;
       if (press.isUndo && press.undoTargetId) {
         this.removeUndo(press.undoTargetId, { silent: true });
-      } else {
+      } else if (press.action !== "epic.finish") {
+        // The end of an epic has a line of its own on the page, with an Undo that stays there for longer.
         addedUndo = this.addUndo({
           changeId: press.id,
           text: summaryText,

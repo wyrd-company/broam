@@ -187,6 +187,22 @@ export const DIVISION_CHANGED_MESSAGE = "The division of the week changed since 
 export const sameTrimmed = (a, b) => String(a ?? "").trim() === String(b ?? "").trim();
 
 /** Returns the budget id that directly lists `key` in its covers in `division`, or `null`. */
+/** What a page calls an epic that is finished and has no budget. */
+export function epicName(overview, epic) {
+  return (overview?.finished ?? []).find((one) => one.epic === epic)?.name ?? epic.split("/").at(-1);
+}
+
+/** What a finished epic still covers. */
+export function coveredByEpic(overview, epic) {
+  const covers = [];
+  for (const ws of overview?.workspaces ?? []) {
+    if (ws["covered-by"] === epic) covers.push({ kind: "workspace", workspace: ws.id });
+    for (const proj of ws.projects ?? []) if (proj["covered-by"] === epic) covers.push({ kind: "project", workspace: ws.id, project: proj.id });
+  }
+  for (const tg of overview?.["thread-groups"] ?? []) if (tg["covered-by"] === epic) covers.push({ kind: "thread-group", "thread-group": tg.id });
+  return covers;
+}
+
 export function directCoverOwner(division, key) {
   for (const b of division?.budgets ?? []) {
     if ((b.covers ?? []).some((s) => sourceKey(s) === key)) return b.id;
