@@ -177,6 +177,12 @@ export class Desk {
     if (run !== undefined) Object.assign(run, { status: "cancelled", endedAt: Date.now(), isHeld: false });
     this.#show(id);
   }
+  /** Cancels a preparing run before it starts (no hook, `startedAt` stays `null`). */
+  cancelPreparing(id: string, runId: string): void {
+    const run = this.#threads.get(id)!.runs.find((one) => one.id === runId && one.status === "preparing");
+    if (run !== undefined) Object.assign(run, { status: "cancelled", endedAt: Date.now(), isHeld: false });
+    this.#show(id);
+  }
   /** A person lets the queue go on. */
   resumeQueue(id: string): void {
     this.#take({ type: "queue.resume", commandId: randomUUID(), threadId: id, messageId: "", text: "", creationSource: "web" });
@@ -247,7 +253,9 @@ export class Desk {
     thread.runs.push(run);
     if (!isBusy && script.prepares !== undefined) {
       run.status = "preparing";
-      this.#track(script.prepares.then(() => this.#start(thread, run)));
+      this.#track(script.prepares.then(() => {
+        if (run.status === "preparing") this.#start(thread, run);
+      }));
     }
     if (isBusy || script.prepares !== undefined) this.#show(thread.id);
     else this.#start(thread, run);

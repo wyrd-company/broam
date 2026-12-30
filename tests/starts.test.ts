@@ -2287,4 +2287,270 @@ suite("automated work asks before it starts (/v1/starts)", () => {
       await srv.stop();
     }
   });
+
+  test("PR 52 Round 6 r5093404954: a t3c start (default createdBy=user) on a reused thread with an owed question preserves owed and dispatches broam:asked:<n>", Holding.with(async (broam, desk) => {
+    const srv = broam.serving;
+    const { box } = srv;
+    await srv.change("shares.save", {
+      changes: [
+        { target: { kind: "budget", budget: "storefront" }, pool: "claude/7d", share: 20 },
+        { target: { kind: "budget", budget: "storefront" }, pool: "codex/7d", share: 20 },
+      ],
+    });
+    const tid = "reused-owed-t3c";
+    desk.open(tid, "claude-code", { conversation: "conv-reused-owed" });
+    const first = desk.send(tid);
+    assert.equal((await desk.over(tid, first)).status, "completed");
+    await until(async () => (await srv.broam.look(), (await srv.person("thread", { thread: { workspace: box.id, thread: tid } })).used.some((u) => u.thread > 0)));
+
+    // Close Claude (keeping Codex open), hold the thread on Claude, and finish a need.ask question -> state is `owed`.
+    await broam.shareOn("claude/7d", 0);
+    const heldRun = desk.send(tid);
+    assert.equal((await desk.over(tid, heldRun)).failure?.class, "usage_limit");
+    await broam.isHeld(tid);
+    const viewBefore = await srv.person("thread", { thread: { workspace: box.id, thread: tid } });
+    const askChangeId = randomUUID();
+    const askMsg = `broam:need:${askChangeId}:${viewBefore["held-run"]!}:message`;
+    await srv.change("need.ask", { thread: { workspace: box.id, thread: tid }, "provider-instance": "claudeAgent", model: "claude-opus-5-6", "held-run": viewBefore["held-run"]! }, askChangeId);
+    await until(() => desk.runs(tid).some((r) => r.message === askMsg && r.endedAt !== null));
+
+    // Admit a separate start on the SAME reused thread on open Codex and dispatch with t3c's default createdBy = "user"!
+    const sCodex = (await askStart(srv, {
+      "request-id": "r6-t3c-on-owed",
+      owner: "storefront",
+      "work-type": "building",
+      thread: tid,
+      models: [CODEX_MODEL],
+    })) as AdmittedStart;
+    assert.equal(sCodex.status, "admitted");
+    // Omit createdBy so it uses T3 Code's / t3c's default "user", matching `t3c thread start`!
+    const startRun = desk.send(tid, { messageId: sCodex["message-id"], model: { instance: "codex", model: "gpt-6.2-sol" } });
+    assert.equal((await desk.over(tid, startRun)).status, "completed");
+    await sleep(60);
+
+    // Wait for Broam to dispatch `broam:asked:<n>` on open Codex (or once Claude opens): the owed question MUST NOT have been erased!
+    await broam.shareOn("claude/7d", 20);
+    await until(() => desk.runs(tid).some((r) => r.message.startsWith("broam:asked:") && r.endedAt !== null), 10_000);
+    const carryRun = desk.runs(tid).find((r) => r.message.startsWith("broam:asked:"))!;
+    assert.equal(carryRun.status, "completed", "owed question survived t3c start with createdBy=user and dispatched broam:asked:<n>");
+  }, (srv) => {
+    srv.askHoldAfter = 120;
+    const base = Math.floor(srv.clock.now / INTERVAL) * INTERVAL;
+    const resetsAt = srv.clock.now + 3 * DAY + 17;
+    srv.xolotl.availableFrom = base - 2 * INTERVAL;
+    for (const i of [0, 1, 2, 3]) {
+      srv.xolotl.log.push({ at: base - INTERVAL + 10 + i * 5, client: "agents/build-box", session: sessionDigest("claude-code", "conv-reused-owed"), provider: "claude", model: "claude-opus-5-6", price: 0.5 });
+    }
+    srv.xolotl.log.push({ at: base - INTERVAL + 10, client: "agents/other", session: "other-c", provider: "claude", model: "claude-opus-5-6", price: 18 });
+    srv.xolotl.reads.length = 0;
+    for (const p of ["claude", "codex"]) {
+      srv.xolotl.reads.push({ at: base - 2 * INTERVAL, provider: p, windows: [{ name: "7d", used: 0, resetsAt, length: WEEK }] });
+      srv.xolotl.reads.push({ at: base - 1, provider: p, windows: [{ name: "7d", used: 20, resetsAt, length: WEEK }] });
+    }
+  }));
+
+  test("PR 52 Round 6 r5093405074: a held broam:asked:<n> carry-on keeps Start A's allowed models even after Start B ran between question and carry-on", Holding.with(async (broam, desk) => {
+    const srv = broam.serving;
+    const { box } = srv;
+    const base = Math.floor(srv.clock.now / INTERVAL) * INTERVAL;
+    box.setLimits({ readAt: base - 1, windows: [{ id: "gemini-weekly", minutes: WEEK / MINUTE, used: 20, resetsAt: srv.clock.now + 3 * DAY + 17 }] });
+    await srv.change("shares.save", {
+      changes: [
+        { target: { kind: "budget", budget: "storefront" }, pool: "claude/7d", share: 20 },
+        { target: { kind: "budget", budget: "storefront" }, pool: "codex/7d", share: 0 },
+        { target: { kind: "budget", budget: "storefront" }, pool: "antigravity/gemini-weekly", share: 0 },
+      ],
+    });
+
+    // 1. Start A lists [Claude, Codex]; runs on Claude, completes first turn, gets held on Claude on its follow-up run.
+    const startA = (await askStart(srv, {
+      "request-id": "r6-start-a",
+      owner: "storefront",
+      "work-type": "building",
+      models: [CLAUDE_MODEL, CODEX_MODEL],
+    })) as AdmittedStart;
+    assert.equal(startA.status, "admitted");
+    const tid = startA["thread-id"];
+    desk.open(tid, "claude-code", { conversation: "conv-carry-models" });
+    const rA1 = desk.send(tid, { messageId: startA["message-id"], model: { instance: "claudeAgent", model: "claude-opus-5-6" } });
+    assert.equal((await desk.over(tid, rA1)).status, "completed");
+    await until(async () => (await srv.broam.look(), (await srv.person("thread", { thread: { workspace: box.id, thread: tid } })).used.some((u) => u.thread > 0)));
+
+    await broam.shareOn("claude/7d", 0);
+    const rA2 = desk.resume(tid);
+    assert.equal((await desk.over(tid, rA2)).failure?.class, "usage_limit");
+    await broam.isHeld(tid);
+    const vHeld = await srv.person("thread", { thread: { workspace: box.id, thread: tid } });
+    const heldRun = vHeld["held-run"]!;
+
+    // 2. Ask a question about Start A's held run -> question finishes and becomes `owed`.
+    const askChangeId = randomUUID();
+    const askMsg = `broam:need:${askChangeId}:${heldRun}:message`;
+    await srv.change("need.ask", { thread: { workspace: box.id, thread: tid }, "provider-instance": "claudeAgent", model: "claude-opus-5-6", "held-run": heldRun }, askChangeId);
+    await until(() => desk.runs(tid).some((r) => r.message === askMsg && r.endedAt !== null));
+
+    // 3. Admit Start B on the SAME thread listing [Claude, Antigravity] (agent-authored) and run it on open Antigravity between the question and its carry-on!
+    await broam.shareOn("antigravity/gemini-weekly", 20);
+    const startB = (await askStart(srv, {
+      "request-id": "r6-start-b",
+      owner: "storefront",
+      "work-type": "building",
+      thread: tid,
+      models: [CLAUDE_MODEL, ANTI_MODEL],
+    })) as AdmittedStart;
+    assert.equal(startB.status, "admitted");
+    assert.equal(startB.model["provider-instance"], "antigravity");
+    // Pause any `broam:asked:` dispatch right before its hook runs so we can close Claude and hold the carry-on cleanly on Claude!
+    await broam.shareOn("antigravity/gemini-weekly", 0);
+    // Run Start B's already-admitted message on Antigravity (wait: reopen Antigravity for Start B's run, then close it after Start B finishes, with a tiny hold on asked dispatch).
+    const holdCarryDispatch = Promise.withResolvers<void>();
+    let sawCarryDispatch = false;
+    desk.onDispatchedScript = (sent) => {
+      if (sent.messageId.startsWith("broam:asked:")) {
+        sawCarryDispatch = true;
+        return { prepares: holdCarryDispatch.promise };
+      }
+      return {};
+    };
+    await broam.shareOn("antigravity/gemini-weekly", 20);
+    const rB = desk.send(tid, { messageId: startB["message-id"], createdBy: "agent", model: { instance: "antigravity", model: "gemini-3.8-flash" } });
+    assert.equal((await desk.over(tid, rB)).status, "completed");
+
+    // Switch back to Claude via a person-free route? Even cleaner: wait for broam:asked: to dispatch (on open Antigravity or Claude),
+    // actually since rB ran on Antigravity and Antigravity is open, broam:asked: dispatches on Antigravity unless Antigravity closes first!
+    // Close Antigravity, open Claude so broam:asked: dispatches on Claude, then close Claude before carry-on's hook runs!
+    await broam.shareOn("antigravity/gemini-weekly", 0);
+    // Wait: if broam:asked: already dispatched while Antigravity was open, close Antigravity so it gets held on Antigravity, OR verify it never auto-moves to Antigravity!
+    if (!sawCarryDispatch) {
+      await broam.shareOn("claude/7d", 20);
+      await until(() => sawCarryDispatch, 10_000);
+      await broam.shareOn("claude/7d", 0);
+    }
+    // Release the preparing carry-on now that BOTH Claude and Antigravity (and Codex) are closed -> carry-on is held!
+    holdCarryDispatch.resolve();
+    await until(() => desk.runs(tid).some((r) => r.message.startsWith("broam:asked:") && r.endedAt !== null), 10_000);
+    const carryRun = desk.runs(tid).find((r) => r.message.startsWith("broam:asked:") && r.endedAt !== null)!;
+    assert.equal(carryRun.failure?.class, "usage_limit", "carry-on run is held on closed provider");
+    await broam.isHeld(tid);
+
+    // If carry-on was held on Antigravity (because Antigravity was still open right as rB finished), note that BOTH Start A and Start B allow Claude,
+    // while ONLY Start B allows Antigravity and ONLY Start A allows Codex!
+    // Test 1: Open ONLY Antigravity (Start B's provider) while keeping Claude and Codex closed -> carry-on MUST NOT auto-move to Antigravity!
+    if (desk.model(tid).instance !== "antigravity") {
+      await broam.shareOn("antigravity/gemini-weekly", 20);
+      await sleep(300);
+      await srv.broam.look();
+      assert.equal(
+        desk.dispatched.some((d) => d.threadId === tid && d.commandId.startsWith("broam:auto-move:") && d.modelSelection?.instanceId === "antigravity"),
+        false,
+        "held broam:asked:<n> carry-on must NEVER auto-move to Start B's Antigravity model",
+      );
+    }
+
+    // Test 2: Open Codex (Start A's provider) -> carry-on MUST auto-move to Codex!
+    await broam.shareOn("codex/7d", 20);
+    await until(() => desk.dispatched.some((d) => d.threadId === tid && d.commandId.startsWith("broam:auto-move:") && d.modelSelection?.instanceId === "codex"), 10_000);
+    assert.equal(
+      desk.dispatched.some((d) => d.threadId === tid && d.commandId.startsWith("broam:auto-move:") && d.modelSelection?.instanceId === "antigravity"),
+      false,
+      "carry-on never picked Start B's Antigravity model",
+    );
+  }, (srv) => {
+    srv.askHoldAfter = 120;
+    const base = Math.floor(srv.clock.now / INTERVAL) * INTERVAL;
+    const resetsAt = srv.clock.now + 3 * DAY + 17;
+    srv.xolotl.availableFrom = base - 2 * INTERVAL;
+    for (const [agent, prov, model] of [["claude-code", "claude", "claude-opus-5-6"], ["codex", "codex", "gpt-6.2-sol"], ["antigravity", "cloudcode-pa.googleapis.com", "gemini-3.8-flash"]] as const) {
+      for (const i of [0, 1, 2, 3]) {
+        srv.xolotl.log.push({ at: base - INTERVAL + 10 + i * 5, client: "agents/build-box", session: sessionDigest(agent, "conv-carry-models"), provider: prov, model, price: 0.5 });
+      }
+      srv.xolotl.log.push({ at: base - INTERVAL + 10, client: "agents/other", session: `other-${agent}`, provider: prov, model, price: 18 });
+    }
+    srv.xolotl.reads.length = 0;
+    for (const p of ["claude", "codex"]) {
+      srv.xolotl.reads.push({ at: base - 2 * INTERVAL, provider: p, windows: [{ name: "7d", used: 0, resetsAt, length: WEEK }] });
+      srv.xolotl.reads.push({ at: base - 1, provider: p, windows: [{ name: "7d", used: 20, resetsAt, length: WEEK }] });
+    }
+    srv.box.limits = { readAt: base - 2 * INTERVAL, windows: [{ id: "gemini-weekly", minutes: WEEK / MINUTE, used: 0, resetsAt }] };
+  }));
+
+  test("PR 52 Round 6 r5093405197: preparing start run across restart cancelled before starting creates no run_span and keeps runId null", async () => {
+    const srv = await Serving.start(false, (one) => setupManualPools(one, { at: MONDAY + 2 * DAY }));
+    try {
+      await srv.broam.look();
+      await srv.change("budget.add", { budget: { name: "Alpha", product: null, share: 10, covers: [] } });
+      await srv.thread("alpha-seed", { conversations: [{ driver: "claudeAgent", id: "alpha-seed" }] });
+      await srv.thread("other-seed", { conversations: [{ driver: "claudeAgent", id: "other-seed" }] });
+      await srv.automation("PUT", "/v1/threads/{thread}/label", { owner: "alpha", "work-type": "building" }, { thread: "alpha-seed" });
+      await workOn(srv, "claude", MONDAY + 2 * DAY, MONDAY + 2 * DAY + 4 * INTERVAL, [{ thread: "alpha-seed", percent: 9.6 }, { thread: "other-seed", percent: 10.4 }], 20);
+
+      // 1. Admit S1 taking Alpha's last 0.4% room; S2 waits.
+      const s1 = (await askStart(srv, { "request-id": "r6-prep-1", owner: "alpha", "work-type": "building", models: [CLAUDE_MODEL] })) as AdmittedStart;
+      assert.equal(s1.status, "admitted");
+      const s2 = (await askStart(srv, { "request-id": "r6-prep-2", owner: "alpha", "work-type": "building", models: [CLAUDE_MODEL] })) as WaitingStart;
+      assert.equal(s2.status, "waiting");
+
+      // 2. Stop Broam, put S1's run in status = "preparing" with startedAt = null (never begun!), and restart Broam.
+      await srv.halt();
+      const tPrep = srv.clock.now * 1000;
+      srv.box.setThread({
+        id: s1["thread-id"],
+        project: "shop",
+        model: { instance: "claudeAgent", model: "claude-opus-5-6" },
+        runs: [{
+          id: "run-prep-only",
+          status: "preparing",
+          askedAt: tPrep,
+          startedAt: null,
+          endedAt: null,
+          model: { instance: "claudeAgent", model: "claude-opus-5-6" },
+          conversation: null,
+          message: s1["message-id"],
+        }],
+      });
+      await srv.restart();
+      await until(() => srv.box.isFollowed);
+      await srv.broam.look();
+
+      // 3. Cancel preparation before any hook or provider work!
+      srv.clock.now += 15;
+      srv.box.setThread({
+        id: s1["thread-id"],
+        project: "shop",
+        model: { instance: "claudeAgent", model: "claude-opus-5-6" },
+        runs: [{
+          id: "run-prep-only",
+          status: "cancelled",
+          askedAt: tPrep,
+          startedAt: null,
+          endedAt: srv.clock.now * 1000,
+          model: { instance: "claudeAgent", model: "claude-opus-5-6" },
+          conversation: null,
+          message: s1["message-id"],
+        }],
+      });
+      await sleep(50);
+      await srv.broam.look();
+
+      // 4. Inspect TurnStore: S1 must still have runId = null AND run_span must have ZERO rows for run-prep-only!
+      await srv.halt();
+      const ts = new TurnStore(srv.dataDir());
+      try {
+        assert.equal(ts.start(s1.start)?.runId, null, "cancelled preparation must leave start.runId null");
+        assert.deepEqual(ts.runSpansOfThread(srv.box.id, s1["thread-id"]), [], "cancelled preparation must create no run_span");
+        assert.equal(ts.runSpans().some((one) => one.run === "run-prep-only"), false, "runSpans() must contain no row for cancelled preparation");
+        assert.equal(ts.decided(srv.box.id, "run-prep-only"), null, "preparing run with no start evidence must not be pre-admitted");
+      } finally {
+        ts.close();
+      }
+
+      // 5. Restart Broam and withdraw S1 cleanly (204) -> S2 admits!
+      await srv.restart();
+      await until(() => srv.box.isFollowed);
+      await deleteStart(srv, s1.start);
+      assert.equal((await readStart(srv, s2.start)).status, "admitted", "withdrawing unbegun S1 after cancelled preparation admits S2");
+    } finally {
+      await srv.stop();
+    }
+  });
 });

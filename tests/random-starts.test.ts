@@ -3,11 +3,18 @@ import { randomUUID } from "node:crypto";
 import { after, suite, test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 
+import { Budgets } from "../src/budgets/budgets.ts";
+import { Counting } from "../src/budgets/counting.ts";
 import type { AdmittedDelegation, AdmittedStart, ErrorAnswer, StartAnswer, StartId, StartRequest } from "../src/interface/http-api.generated.ts";
+import { Labels } from "../src/labels/labels.ts";
+import { Pools } from "../src/pools/pools.ts";
 import { DAY, HOUR, INTERVAL, MINUTE, WEEK, type Seconds } from "../src/pools/types.ts";
 import { sessionDigest } from "../src/sources/sessions.ts";
+import { Store } from "../src/store/store.ts";
 import { TurnStore } from "../src/store/turn-store.ts";
 import { AFTER_ASK_CARRY_ON, OVERRIDE_AFTER_ASK_CARRY_ON } from "../src/turns/need.ts";
+import { isPersonMessage } from "../src/turns/origin.ts";
+import { purposesOf } from "../src/workspaces/whose.ts";
 import { Holding } from "./holding.ts";
 import { Serving } from "./serving.ts";
 import type { Agent, Desk } from "./stand-ins/desk.ts";
@@ -67,7 +74,7 @@ suite("random live play of starts with people's turns, held threads, overrides, 
 });
 
 suite("combined random live play of starts, questions, moves, grants, queues, restarts, and lost answers", { concurrency: 4 }, () => {
-  const hit = { starts: 0, delegated: 0, questions: 0, carriedOn: 0, moves: 0, grants: 0 };
+  const hit = { starts: 0, delegated: 0, questions: 0, carriedOn: 0, moves: 0, grants: 0, t3cStartOnOwed: 0, secondStartBeforeCarryOn: 0, cancelledPrepRestart: 0, lateHistoryRecount: 0 };
   for (let seed = FIRST; seed < FIRST + SEQUENCES; seed++) {
     test(`combined starts + need.ask + moves + grants + queues oracle (sequence ${seed})`, Holding.with((broam, desk) => playCombined(seed, randomOf(seed * 131 + 19), broam, desk, hit), prepareCombined));
   }
@@ -79,6 +86,10 @@ suite("combined random live play of starts, questions, moves, grants, queues, re
       assert.ok(hit.carriedOn > 0, `expected owed carry-ons in combined play (got ${JSON.stringify(hit)})`);
       assert.ok(hit.moves > 0, `expected accepted moves in combined play (got ${JSON.stringify(hit)})`);
       assert.ok(hit.grants > 0, `expected accepted grants in combined play (got ${JSON.stringify(hit)})`);
+      assert.ok(hit.t3cStartOnOwed > 0, `expected t3c default start on owed thread in combined play (got ${JSON.stringify(hit)})`);
+      assert.ok(hit.secondStartBeforeCarryOn > 0, `expected second start between question and carry-on in combined play (got ${JSON.stringify(hit)})`);
+      assert.ok(hit.cancelledPrepRestart > 0, `expected cancelled preparation across restart in combined play (got ${JSON.stringify(hit)})`);
+      assert.ok(hit.lateHistoryRecount > 0, `expected late-history interval recount check in combined play (got ${JSON.stringify(hit)})`);
     }
   });
 });
@@ -1207,7 +1218,7 @@ async function playCombined(
   random: Random,
   broam: Holding,
   desk: Desk,
-  hit: { starts: number; delegated: number; questions: number; carriedOn: number; moves: number; grants: number },
+  hit: { starts: number; delegated: number; questions: number; carriedOn: number; moves: number; grants: number; t3cStartOnOwed: number; secondStartBeforeCarryOn: number; cancelledPrepRestart: number; lateHistoryRecount: number },
 ): Promise<void> {
   const { serving } = broam;
   const { box } = serving;
@@ -1263,6 +1274,7 @@ async function playCombined(
   const acceptedQuestions: { readonly threadId: string; readonly changeId: string; readonly heldRun: string; readonly messageId: string; readonly atDisp: number; readonly atRuns: number; invalidated: boolean }[] = [];
   const acceptedMoves: { readonly threadId: string; readonly changeId: string; readonly heldRun: string; readonly toInstance: string; readonly toModel: string; readonly atDisp: number; readonly atRuns: number; invalidated: boolean }[] = [];
   const acceptedGrants: { readonly threadId: string; readonly overrideId: string; readonly forHeld: boolean; readonly atDisp: number; readonly atRuns: number; invalidated: boolean; withdrawn: boolean }[] = [];
+  const cancelledPreps: { readonly startId: StartId; readonly threadId: string; readonly runId: string }[] = [];
   const wrong: string[] = [];
 
   const take = box.onDispatch;
@@ -1352,7 +1364,7 @@ async function playCombined(
   // person move, grant-while-answering, and a start-begun thread with need.ask before the 36 random steps.
   const opening = seed % 4;
   if (opening === 1) {
-    // Held thread -> need.ask -> owed -> open -> broam:asked:<n> carry-on.
+    // Held thread -> need.ask -> owed -> reused-thread t3c start (default createdBy="user") on open Codex -> owed MUST survive and carry on via broam:asked:<n>!
     const view = await serving.person("thread", { thread: { workspace: box.id, thread: "p-claude" } });
     const heldRun = view["held-run"]!;
     const changeId = randomUUID();
@@ -1364,11 +1376,21 @@ async function playCombined(
     hit.questions++;
     acceptedQuestions.push({ threadId: "p-claude", changeId, heldRun, messageId: expectedMsg, atDisp, atRuns, invalidated: false });
     await until(() => desk.runs("p-claude").some((r) => r.message === expectedMsg && r.endedAt !== null));
+    // Admit and run a separate start on the SAME thread using t3c's default createdBy="user" on open Codex.
+    const t3cReq = `comb-t3c-owed-${++seq}`;
+    const t3cAns = await askStart(serving, { "request-id": t3cReq, owner: "storefront", "work-type": "building", thread: "p-claude", models: [MODEL_OF.codex] });
+    assert.equal(t3cAns.status, "admitted");
+    assert.equal(t3cAns.dispatch, "caller");
+    hit.starts++;
+    hit.t3cStartOnOwed++;
+    starts.set(t3cReq, { requestId: t3cReq, id: t3cAns.start, owner: "storefront", delegated: false, reusedThread: "p-claude", models: [MODEL_OF.codex], admitted: t3cAns, withdrawn: false, launched: true, threadId: "p-claude" });
+    const t3cRun = desk.send("p-claude", { messageId: t3cAns["message-id"], model: { instance: "codex", model: "gpt-6.2-sol" } });
+    assert.equal((await desk.over("p-claude", t3cRun)).status, "completed");
     await setShare("storefront", "claude-code", true);
     await until(() => desk.runs("p-claude").some((r) => r.message.startsWith("broam:asked:") && r.endedAt !== null));
     await setShare("storefront", "claude-code", false);
   } else if (opening === 2) {
-    // Held thread -> person thread.move to Codex.
+    // Held thread -> person thread.move to Codex, plus a cancelled preparation across a restart (r5093405197).
     const view = await serving.person("thread", { thread: { workspace: box.id, thread: "p-claude" } });
     const heldRun = view["held-run"]!;
     const offer = view.blocked?.["another-provider"];
@@ -1382,10 +1404,31 @@ async function playCombined(
       acceptedMoves.push({ threadId: "p-claude", changeId, heldRun, toInstance: offer["provider-instance"], toModel: offer.model, atDisp, atRuns, invalidated: false });
       await until(() => desk.dispatched.slice(atDisp).some((d) => d.threadId === "p-claude" && d.commandId.startsWith(`broam:move:${changeId}:`)));
     }
+    const prepReq = `comb-prep-${++seq}`;
+    const prepAns = await askStart(serving, { "request-id": prepReq, owner: "storefront", "work-type": "building", models: [MODEL_OF.codex] });
+    if (prepAns.status === "admitted" && prepAns.dispatch === "caller") {
+      hit.starts++;
+      const prepTid = prepAns["thread-id"];
+      desk.open(prepTid, "codex");
+      openedThreads.add(prepTid);
+      const prepWait = Promise.withResolvers<void>();
+      const prepRunId = desk.send(prepTid, { messageId: prepAns["message-id"], model: { instance: "codex", model: "gpt-6.2-sol" }, prepares: prepWait.promise });
+      await serving.halt();
+      await serving.restart();
+      await until(() => box.isFollowed);
+      await serving.broam.look();
+      desk.cancelPreparing(prepTid, prepRunId);
+      prepWait.resolve();
+      await deleteStart(serving, prepAns.start);
+      starts.set(prepReq, { requestId: prepReq, id: prepAns.start, owner: "storefront", delegated: false, reusedThread: null, models: [MODEL_OF.codex], admitted: prepAns, withdrawn: true, launched: false, threadId: prepTid });
+      cancelledPreps.push({ startId: prepAns.start, threadId: prepTid, runId: prepRunId });
+      hit.cancelledPrepRestart++;
+    }
   } else if (opening === 3) {
-    // Multi-provider start -> run -> hold -> need.ask on the start-begun thread -> owed auto-move/carry-on via broam:asked:<n> with no start reservation!
+    // Multi-provider Start A [Claude, Codex] -> run -> hold -> need.ask -> intervening Start B [Claude, Antigravity] finishes -> carry-on held on Claude MUST NOT auto-move to Start B's Antigravity, and moves to Start A's Codex!
     await setShare("storefront", "claude-code", true);
     await setShare("storefront", "codex", false);
+    await setShare("storefront", "antigravity", false);
     const reqId = `comb-open-${++seq}`;
     const models = [MODEL_OF["claude-code"], MODEL_OF.codex];
     const ans = await askStart(serving, { "request-id": reqId, owner: "storefront", "work-type": "building", models });
@@ -1418,8 +1461,51 @@ async function playCombined(
     hit.questions++;
     acceptedQuestions.push({ threadId: tid, changeId, heldRun, messageId: expectedMsg, atDisp, atRuns, invalidated: false });
     await until(() => desk.runs(tid).some((r) => r.message === expectedMsg && r.endedAt !== null));
+
+    // Intervening Start B [Claude, Antigravity] runs on Antigravity between the question and its broam:asked:<n> carry-on!
+    const holdCarry = Promise.withResolvers<void>();
+    let sawCarry = false;
+    desk.onDispatchedScript = (sent) => {
+      if (sent.threadId === tid && sent.messageId.startsWith("broam:asked:")) {
+        sawCarry = true;
+        return { prepares: holdCarry.promise };
+      }
+      return {};
+    };
+    await setShare("storefront", "antigravity", true);
+    const reqB = `comb-open-b-${++seq}`;
+    const modelsB = [MODEL_OF["claude-code"], MODEL_OF.antigravity];
+    const ansB = await askStart(serving, { "request-id": reqB, owner: "storefront", "work-type": "building", thread: tid, models: modelsB });
+    assert.equal(ansB.status, "admitted");
+    assert.equal(ansB.dispatch, "caller");
+    hit.starts++;
+    starts.set(reqB, { requestId: reqB, id: ansB.start, owner: "storefront", delegated: false, reusedThread: tid, models: modelsB, admitted: ansB, withdrawn: false, launched: true, threadId: tid });
+    const runB = desk.send(tid, { messageId: ansB["message-id"], createdBy: "agent", model: { instance: "antigravity", model: "gemini-3.8-flash" } });
+    assert.equal((await desk.over(tid, runB)).status, "completed");
+    await setShare("storefront", "antigravity", false);
+    if (!sawCarry) {
+      await setShare("storefront", "claude-code", true);
+      await until(() => sawCarry, 10_000);
+      await setShare("storefront", "claude-code", false);
+    }
+    holdCarry.resolve();
+    desk.onDispatchedScript = undefined;
+    await until(() => desk.runs(tid).some((r) => r.message.startsWith("broam:asked:") && r.endedAt !== null), 10_000);
+    await broam.isHeld(tid);
+    // Open ONLY Antigravity (Start B's choice) — carry-on MUST NOT move to Antigravity; then open Codex (Start A's choice) -> moves to Codex!
+    if (desk.model(tid).instance !== "antigravity") {
+      await setShare("storefront", "antigravity", true);
+      await sleep(200);
+      await serving.broam.look();
+      if (desk.dispatched.some((d) => d.threadId === tid && d.commandId.startsWith("broam:auto-move:") && d.modelSelection?.instanceId === "antigravity")) {
+        wrong.push(`${tid}: carry-on illegally auto-moved to Start B's Antigravity provider`);
+      }
+      await setShare("storefront", "antigravity", false);
+    }
     await setShare("storefront", "codex", true);
-    await until(() => desk.runs(tid).some((r) => r.message.startsWith("broam:asked:") && r.endedAt !== null));
+    await until(() => desk.dispatched.some((d) => d.threadId === tid && d.commandId.startsWith("broam:auto-move:") && d.modelSelection?.instanceId === "codex"), 10_000);
+    await until(() => desk.runs(tid).every((r) => r.endedAt !== null), 10_000);
+    hit.secondStartBeforeCarryOn++;
   } else {
     // Held thread -> need.ask + override.grant while held/answering -> carry-on with OVERRIDE_AFTER_ASK_CARRY_ON.
     const view = await serving.person("thread", { thread: { workspace: box.id, thread: "p-claude" } });
@@ -1779,36 +1865,46 @@ async function playCombined(
   await desk.settle();
   await serving.broam.look();
 
-  // 3. PR #51 Invariant A: every executed `broam:need:` question that was not superseded by a newer user message or workspace removal went on via `broam:asked:<n>` (never resuming the ask run!).
-  if (!rejoinedOnce) {
-    for (const id of openedThreads) {
-      const runs = desk.runs(id);
-      const dispatches = desk.dispatched.filter((d) => d.threadId === id);
-      for (const d of dispatches) {
-        if (d.commandId.startsWith("broam:asked:")) {
-          if (d.manualContinuationOfRunId !== undefined) {
-            wrong.push(`${id}: carry-on ${d.commandId} illegally set manualContinuationOfRunId=${d.manualContinuationOfRunId}`);
-          }
-          if (d.text !== AFTER_ASK_CARRY_ON && d.text !== OVERRIDE_AFTER_ASK_CARRY_ON) {
-            wrong.push(`${id}: carry-on ${d.commandId} used unexpected text "${d.text}"`);
-          }
+  // 3. PR #51 Invariant A: every executed `broam:need:` question that was not superseded by a newer person message (never a t3c start, scheduled task, wake, or Broam message!) or workspace removal went on via `broam:asked:<n>` (never resuming the ask run!).
+  const startRecordsByThread = new Map<string, { readonly messageId: string | null; readonly runId: string | null }[]>();
+  for (const s of starts.values()) {
+    if (s.admitted === null || s.admitted.dispatch !== "caller") continue;
+    startRecordsByThread.getOrInsertComputed(s.admitted["thread-id"], () => []).push({ messageId: s.admitted["message-id"], runId: null });
+  }
+  for (const id of openedThreads) {
+    const runs = desk.runs(id);
+    const threadStarts = startRecordsByThread.get(id) ?? [];
+    const dispatches = desk.dispatched.filter((d) => d.threadId === id);
+    for (const d of dispatches) {
+      if (d.commandId.startsWith("broam:asked:")) {
+        if (d.manualContinuationOfRunId !== undefined) {
+          wrong.push(`${id}: carry-on ${d.commandId} illegally set manualContinuationOfRunId=${d.manualContinuationOfRunId}`);
+        }
+        if (d.text !== AFTER_ASK_CARRY_ON && d.text !== OVERRIDE_AFTER_ASK_CARRY_ON) {
+          wrong.push(`${id}: carry-on ${d.commandId} used unexpected text "${d.text}"`);
         }
       }
-      for (const askRun of runs) {
-        if (!askRun.message.startsWith("broam:need:") || askRun.startedAt === null) continue;
-        // Skip questions that ran before an invalidating workspace removal/measured-only toggle.
-        const matchingPress = acceptedQuestions.find((q) => q.threadId === id && q.messageId === askRun.message);
-        if (matchingPress?.invalidated) continue;
-        const askIdx = runs.indexOf(askRun);
-        const later = runs.slice(askIdx + 1);
-        const supersededByUser = later.some(
-          (r) => !r.message.startsWith("broam:") && r.createdBy === "user" && r.askedAt > askRun.startedAt! && (r.startedAt !== null || r.failure !== undefined),
-        );
-        const carriedOn = later.some((r) => r.message.startsWith("broam:asked:") && r.startedAt !== null);
-        if (carriedOn) hit.carriedOn++;
-        if (!supersededByUser && !carriedOn) {
-          wrong.push(`${id}: owed question run ${askRun.id} (${askRun.message}) never carried on and was not superseded by a newer user message`);
-        }
+    }
+    for (const askRun of runs) {
+      if (!askRun.message.startsWith("broam:need:") || askRun.startedAt === null) continue;
+      const askIdx = runs.indexOf(askRun);
+      const later = runs.slice(askIdx + 1);
+      const carriedOn = later.some((r) => r.message.startsWith("broam:asked:") && r.startedAt !== null);
+      if (carriedOn) hit.carriedOn++;
+      // Skip the missing-carry-on failure check for questions invalidated by a later workspace removal or measured-only toggle.
+      const matchingPress = acceptedQuestions.find((q) => q.threadId === id && q.messageId === askRun.message);
+      if (rejoinedOnce || matchingPress?.invalidated) continue;
+      const supersededByUser = later.some(
+        (r) =>
+          isPersonMessage(
+            { id: r.id, message: r.message, createdBy: r.createdBy ?? "user", scheduledTaskId: r.scheduledTaskId ?? null, ...(r.isWake === true ? { isWake: true } : {}) },
+            threadStarts,
+          ) &&
+          r.askedAt > askRun.startedAt! &&
+          (r.startedAt !== null || r.failure !== undefined),
+      );
+      if (!supersededByUser && !carriedOn) {
+        wrong.push(`${id}: owed question run ${askRun.id} (${askRun.message}) never carried on and was not superseded by a newer person message`);
       }
     }
   }
@@ -1887,6 +1983,13 @@ async function playCombined(
         }
       }
     }
+    for (const prep of cancelledPreps) {
+      const row = ts.start(prep.startId);
+      if (row !== null && row.runId !== null) wrong.push(`cancelled prep start ${prep.startId} unexpectedly got runId=${row.runId}`);
+      if (ts.runSpansOfThread(box.id, prep.threadId).some(({ run }) => run === prep.runId)) {
+        wrong.push(`cancelled prep run ${prep.runId} across restart created a run_span`);
+      }
+    }
     for (const id of openedThreads) {
       const spans = new Set(ts.runSpansOfThread(box.id, id).map(({ run }) => run));
       for (const r of desk.runs(id)) {
@@ -1897,6 +2000,65 @@ async function playCombined(
     }
   } finally {
     ts.close();
+  }
+
+  // 7. Round 6 r5093405326 randomized oracle check: late markNeedRun / recordNeedAnswer + late span ends between two counts never change an interval's reserve payment.
+  {
+    const cStore = new Store(null);
+    const cTurns = new TurnStore(null);
+    try {
+      const by = { issuer: "https://id.example.com", subject: "1", name: "Ana" };
+      const limit = { provider: "claude" as const, account: "acc-1", window: "7d", length: WEEK };
+      const resetsAt = MONDAY + WEEK;
+      const askOffset = 5 + Math.floor(random() * 60);
+      const ordOffset = 20 + Math.floor(random() * 120);
+      const nowEnd = MONDAY + INTERVAL;
+      cStore.join({ workspace: "env-r6", name: "env-r6", address: "http://env-r6", clients: ["c1"], token: "tok", session: "s" }, MONDAY);
+      cStore.saveProjects([{ workspace: "env-r6", id: "shop", name: "Shop" }]);
+      cStore.saveThreads([{ workspace: "env-r6", id: "t1", project: "shop", title: "T1", parent: null, group: null, latestRun: "r1", latestRunAt: MONDAY }]);
+      cStore.saveSessions("env-r6", "t1", "r1", ["s1"], MONDAY);
+      cStore.beginAccount("claude", "acc-1", MONDAY);
+      cStore.recordReadings([{ ...limit, at: MONDAY - 10, used: 0, resetsAt }], true, MONDAY - 10);
+      cStore.recordReadings([{ ...limit, at: nowEnd - 10, used: 20, resetsAt }], true, nowEnd - 10);
+      cStore.setState("started-at", MONDAY);
+      cStore.setState("intervals-from", MONDAY);
+      cStore.setState("intervals-to", nowEnd);
+      cStore.addChange({ id: "c-lim", action: "shares.save", at: MONDAY, by, setsLimit: true, answer: {}, replaced: null });
+      const press = cStore.addNeed({ changeId: `p-${seed}`, workspace: "env-r6", thread: "t1", heldRun: "h0", messageId: "m0", provider: "claude", instance: "claudeAgent", model: "claude-opus-5-6", at: MONDAY + askOffset, by })!;
+      // Record ONLY run_span at admission (with needNumber) before counting; hold markNeedRun & recordNeedAnswer!
+      cTurns.recordRunBegan("env-r6", "t1", "ask-1", MONDAY + askOffset, { provider: "claude", kind: "asked", needNumber: press.number, beganMs: (MONDAY + askOffset) * 1000 });
+      cTurns.recordRunBegan("env-r6", "t1", "ord-1", MONDAY + ordOffset, { provider: "claude", kind: "admitted", beganMs: (MONDAY + ordOffset) * 1000 });
+      cStore.recordInterval({ start: MONDAY, usage: [{ account: "acc-1", client: "c1", session: "s1", provider: "claude", model: "claude-opus-5-6", requests: 4, tokens: 4000, price: 200, unpricedTokens: 0 }] });
+      const cBudgets = new Budgets(cStore);
+      const cLabels = new Labels(cStore, () => cBudgets.now().covers, () => nowEnd);
+      const cCounting = new Counting(cStore, { budgets: cBudgets, held: () => [], runSpans: () => cTurns.runSpans() });
+      const cPools = new Pools(cStore, { intervals: async () => ({ next: nowEnd, intervals: [] }), accounts: async () => [] }, [], purposesOf(cStore, cLabels), cCounting, () => nowEnd);
+      cPools.pass();
+      const firstPaid = cStore.paidBack(limit).filter(({ interval }) => interval === MONDAY);
+      const firstCounted = cStore.counted(limit).find(({ interval }) => interval === MONDAY);
+      const expectedAskMs = (INTERVAL - askOffset) * 1000;
+      const expectedOrdMs = (INTERVAL - ordOffset) * 1000;
+      const expectedPct = 20 * (expectedAskMs / (expectedAskMs + expectedOrdMs));
+      if (firstPaid.length !== 1 || firstPaid[0]!.allowance !== `need-${press.number}` || Math.abs(firstPaid[0]!.percent - expectedPct) > 0.05) {
+        wrong.push(`late-history recount pass 1 mismatch: expected ${expectedPct.toFixed(3)}, got ${JSON.stringify(firstPaid)}`);
+      }
+      // Now deliver late markNeedRun, recordNeedAnswer, and late run_span ends AFTER the interval ended, then recount!
+      cStore.markNeedRun(press.number, "ask-1", MONDAY + askOffset);
+      cStore.recordNeedAnswer(press.number, "ask-1", MONDAY + askOffset, nowEnd + 15, { kind: "none" });
+      cTurns.recordRunEnded("env-r6", "t1", "ask-1", nowEnd + 15, (MONDAY + askOffset + 10) * 1000);
+      cTurns.recordRunEnded("env-r6", "t1", "ord-1", nowEnd + 20, (MONDAY + ordOffset + 20) * 1000);
+      cStore.uncountFrom(limit, MONDAY);
+      cStore.setReached(limit, MONDAY);
+      cPools.pass();
+      const secondPaid = cStore.paidBack(limit).filter(({ interval }) => interval === MONDAY);
+      const secondCounted = cStore.counted(limit).find(({ interval }) => interval === MONDAY);
+      assert.deepEqual(secondPaid, firstPaid, "late worker history must not change interval reserve payment");
+      assert.deepEqual(secondCounted, firstCounted, "late worker history must not change counted interval");
+      hit.lateHistoryRecount++;
+    } finally {
+      cTurns.close();
+      cStore.close();
+    }
   }
   assert.deepEqual(wrong, [], `combined oracle violations:\n${wrong.join("\n")}\nStory:\n${story.join("\n")}`);
 }
