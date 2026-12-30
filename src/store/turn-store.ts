@@ -17,8 +17,9 @@ export interface ObservedRead {
 }
 
 /**
- * Awaits a T3 Code thread read and dates what Broam sees at the single moment the answer has arrived, never when the
- * read was sent. Every begin, end, admission, and span written from the look uses the returned `at`.
+ * Awaits a T3 Code thread read and dates what Broam sees at the single moment the answer has arrived on Broam's wall
+ * clock (`Seconds`), never when the read was sent. Every begin, end, admission, and span written from the look uses
+ * the returned `at` (distinct from `Turns.clock()`'s pre-wait `(mono, wall)` pair used for monotonic hold timing).
  */
 export async function readObserved(
   read: () => Promise<ThreadRead | null | undefined>,

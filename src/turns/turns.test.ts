@@ -2599,4 +2599,98 @@ suite("a turn", () => {
       Date.now = realDateNow;
     }
   });
+
+  test("keeps pre-wait arrival clock pair apart from post-read observedAt/settledAt when admitting a start's run off an active hold", async () => {
+    const realDateNow = Date.now;
+    let mono = 500_000;
+    const baseWall = 1_800_000_000_000;
+    let wallShift = 0;
+    let nowSec = Math.floor(baseWall / 1000);
+    Date.now = () => baseWall + (mono - 500_000) + wallShift;
+    try {
+      const threads = new Map<string, ThreadRead>();
+      const session = sessionDigest("codex", "conv-start");
+      const has = (id: string, current: RunRead): void => {
+        threads.set(id, {
+          thread: { workspace: "box", id, project: "shop", title: id, parent: null, group: null, latestRun: current.id, latestRunAt: Math.floor(current.began / 1000) },
+          model: { instance: current.instance, model: current.model },
+          isGone: false,
+          isQueueHeld: false,
+          present: current,
+          last: current,
+          runs: [current],
+          limited: [],
+          conversations: [{ id: "conv-start", isOwn: true }],
+          run: (runId) => (runId === current.id ? current : null),
+        });
+      };
+
+      const startRun = run("r-start", { instance: "codex", began: baseWall + 50, conversation: "conv-start", message: "broam:start:msg-1" });
+      has("t-start", startRun);
+      let endHoldHook: (() => Promise<void>) | undefined;
+      let isBlocked = true;
+      turns = make({
+        now: () => nowSec,
+        blockers: () => (_w, _t, _a, _m, start) => (start !== undefined || !isBlocked ? OPEN : BLOCKED),
+        matchStart: (_w, _t, r, at) => (r.id === "r-start" ? { startId: "s-1", owner: "storefront", workType: "building", reservationPool: "codex/7d", at: at! } as never : null),
+        known: {
+          thread: () => undefined,
+          threadOf: (_w, s) => (s === session ? "t-start" : null),
+          workspaces: () => [{ id: "box", name: "box", address: "", held: true, joinedAt: 0, clients: ["agents/box"] }],
+        },
+        server: () => ({
+          isConnected: true,
+          agentOf: (instance) => AGENTS[instance] ?? null,
+          read: async (id) => {
+            // Advance Broam's wall seconds while reading so observedAt reflects post-read wall time.
+            nowSec += 5;
+            mono += 20;
+            return threads.get(id) ?? null;
+          },
+          instances: Object.keys(AGENTS).map((instance) => ({ instance, name: instance, provider: (instance === "codex" ? "codex" : instance === "antigravity" ? "antigravity" : "claude") as "claude" | "codex" | "antigravity", isAvailable: true, models: [], defaultModel: null })),
+          goOn: async () => ({ refused: null }),
+          resumeQueue: async () => ({ refused: null }),
+        }),
+        xolotl: {
+          nowMonotonic: () => mono,
+          clock: async () => baseWall + 25_000 - 500_000,
+          offset: async () => baseWall + 25_000 - 500_000,
+          hold: async (list) => {
+            if (list.length === 0 && endHoldHook !== undefined) await endHoldHook();
+            return new Map(list.map((h) => [h.id, "held" as const]));
+          },
+        },
+      });
+
+      // Place an initial hold on conv-start via an ordinary blocked turn first.
+      const blockedRun = run("r-prev", { instance: "codex", began: baseWall, conversation: "conv-start", message: "user-1" });
+      has("t-start", blockedRun);
+      await turns.begin("box", { "coding-agent": "codex", conversation: "conv-start", "waits-for": 1800 }, turns.clock());
+      assert.equal(store.decided("box", "r-prev")?.decision, "refused");
+
+      // Now the admitted start's run arrives while that hold is still up.
+      // During holds.end(session), Broam's wall clock jumps +30 s forward (far past wall-until) and nowSec advances +3 s,
+      // while the monotonic clock only advances +30 ms (still well before monotonic `until`).
+      has("t-start", startRun);
+      const arrival = turns.clock();
+      endHoldHook = async () => {
+        wallShift = 30_000;
+        nowSec += 3;
+        mono += 30;
+      };
+      const settledExpected = nowSec + 5 + 3;
+      const ans = await turns.begin("box", { "coding-agent": "codex", conversation: "conv-start", "waits-for": 1800 }, arrival);
+      assert.equal(ans.action, "begin");
+      const decided = store.decided("box", "r-start");
+      assert.equal(decided?.decision, "admitted");
+      assert.equal(decided?.why, null, "monotonic deadline survives a +30 s wall-clock jump during holds.end");
+      assert.notEqual(decided?.clearSince, null);
+      assert.equal(decided?.at, settledExpected, "post-holds.end settlement dates Decided.at on Broam's wall clock");
+      const span = store.runSpansOfThread("box", "t-start").find((one) => one.run === "r-start");
+      assert.equal(span?.beganAt, settledExpected, "post-holds.end settlement dates run_span on Broam's wall clock");
+      isBlocked = false;
+    } finally {
+      Date.now = realDateNow;
+    }
+  });
 });
