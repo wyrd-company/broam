@@ -2949,4 +2949,142 @@ suite("automated work asks before it starts (/v1/starts)", () => {
       await srv.stop();
     }
   });
+
+  test("PR 52 Round 8 r5093968099: a slow thread read crossing a 5-minute interval boundary dates the run's end when the answer arrives and keeps the reservation until that interval is counted", async () => {
+    const startAt = MONDAY + 2 * DAY;
+    const srv = await Serving.start(false, (one) => setupManualPools(one, { at: startAt }));
+    try {
+      await srv.broam.look();
+      await srv.change("budget.add", { budget: { name: "Alpha", product: null, share: 10, covers: [] } });
+      await srv.thread("alpha-seed", { conversations: [{ driver: "claudeAgent", id: "alpha-seed" }] });
+      await srv.thread("other-seed", { conversations: [{ driver: "claudeAgent", id: "other-seed" }] });
+      await srv.automation("PUT", "/v1/threads/{thread}/label", { owner: "alpha", "work-type": "building" }, { thread: "alpha-seed" });
+      // Leave Alpha with 0.4% left (room for ONE 0.5% start, NOT two!).
+      await workOn(srv, "claude", startAt, startAt + 4 * INTERVAL, [{ thread: "alpha-seed", percent: 9.6 }, { thread: "other-seed", percent: 10.4 }], 20);
+      const boundary = startAt + 5 * INTERVAL;
+
+      // Reused thread has an earlier run in progress just before `boundary`.
+      const reused = "reused-r8-slow-read";
+      const conv = "conv-r8-slow-read";
+      await srv.automation("PUT", "/v1/threads/{thread}/label", { owner: "alpha", "work-type": "building" }, { thread: reused });
+      srv.clock.now = boundary - 20;
+      const tPrevBegan = srv.clock.now * 1000;
+      srv.box.setThread({
+        id: reused,
+        project: "shop",
+        model: { instance: "claudeAgent", model: "claude-opus-5-6" },
+        runs: [{ id: "run-prev", status: "running", askedAt: tPrevBegan, startedAt: tPrevBegan, endedAt: null, model: { instance: "claudeAgent", model: "claude-opus-5-6" }, conversation: conv, message: "msg-prev" }],
+        conversations: [{ driver: "claudeAgent", id: conv }],
+      });
+      await sleep(30);
+
+      // Admit S1 on the reused thread (takes the last 0.4% room), and queue S2 waiting behind it.
+      srv.clock.now = boundary - 10;
+      const s1 = (await askStart(srv, { "request-id": "r8-s1", owner: "alpha", "work-type": "building", thread: reused, models: [CLAUDE_MODEL] })) as AdmittedStart;
+      assert.equal(s1.status, "admitted");
+      const s2 = (await askStart(srv, { "request-id": "r8-s2", owner: "alpha", "work-type": "building", models: [CLAUDE_MODEL] })) as WaitingStart;
+      assert.equal(s2.status, "waiting");
+
+      // Pause ALL thread reads of `reused` started before `boundary` (both Starts.#inspectThread and Turns.#inspectRunSpan!).
+      let phase: "pre" | "post" = "pre";
+      const preGates: PromiseWithResolvers<void>[] = [];
+      let finishedReads = 0;
+      srv.box.onBeforeRead = (tid) => {
+        if (tid === reused && phase === "pre") {
+          const gate = Promise.withResolvers<void>();
+          preGates.push(gate);
+          return gate.promise;
+        }
+        return undefined;
+      };
+      srv.box.onRead = (tid) => {
+        if (tid === reused) finishedReads++;
+        return undefined;
+      };
+
+      // At `boundary - 1` (still in the interval ending at `boundary`), report run-prev completed -> triggers BOTH Starts.#inspectThread and Turns.#inspectRunSpan!
+      srv.clock.now = boundary - 1;
+      const tPrevEnd = srv.clock.now * 1000;
+      srv.box.setThread({
+        id: reused,
+        project: "shop",
+        model: { instance: "claudeAgent", model: "claude-opus-5-6" },
+        runs: [{ id: "run-prev", status: "completed", askedAt: tPrevBegan, startedAt: tPrevBegan, endedAt: tPrevEnd, model: { instance: "claudeAgent", model: "claude-opus-5-6" }, conversation: conv, message: "msg-prev" }],
+        conversations: [{ driver: "claudeAgent", id: conv }],
+      });
+      await until(() => preGates.length === 2, 2000);
+
+      // Cross the 5-minute interval boundary: S1 begins at `boundary + 1` (its hook read runs in `phase = "post"`, unpaused) and finishes at `boundary + 10`!
+      phase = "post";
+      srv.clock.now = boundary + 1;
+      const tS1Began = srv.clock.now * 1000;
+      // Update box.threads directly (no shell push yet) so ONLY the pre-boundary reads (#inspectRunSpan / #inspectThread from `boundary - 1`) deliver run-s1's completion!
+      srv.box.threads.set(reused, {
+        id: reused,
+        project: "shop",
+        model: { instance: "claudeAgent", model: "claude-opus-5-6" },
+        runs: [
+          { id: "run-prev", status: "completed", askedAt: tPrevBegan, startedAt: tPrevBegan, endedAt: tPrevEnd, model: { instance: "claudeAgent", model: "claude-opus-5-6" }, conversation: conv, message: "msg-prev" },
+          { id: "run-s1", status: "running", askedAt: tS1Began, startedAt: tS1Began, endedAt: null, model: { instance: "claudeAgent", model: "claude-opus-5-6" }, conversation: conv, message: s1["message-id"] },
+        ],
+        conversations: [{ driver: "claudeAgent", id: conv }],
+      });
+      const hookAns = await srv.automation<{ readonly action: string }>("POST", "/v1/turns", {
+        "coding-agent": "claude-code",
+        conversation: conv,
+        thread: reused,
+        model: "claude-opus-5-6",
+        "waits-for": 2000,
+      });
+      assert.equal(hookAns.action, "begin");
+
+      srv.clock.now = boundary + 10;
+      const tS1End = srv.clock.now * 1000;
+      srv.box.threads.set(reused, {
+        id: reused,
+        project: "shop",
+        model: { instance: "claudeAgent", model: "claude-opus-5-6" },
+        runs: [
+          { id: "run-prev", status: "completed", askedAt: tPrevBegan, startedAt: tPrevBegan, endedAt: tPrevEnd, model: { instance: "claudeAgent", model: "claude-opus-5-6" }, conversation: conv, message: "msg-prev" },
+          { id: "run-s1", status: "completed", askedAt: tS1Began, startedAt: tS1Began, endedAt: tS1End, model: { instance: "claudeAgent", model: "claude-opus-5-6" }, conversation: conv, message: s1["message-id"] },
+        ],
+        conversations: [{ driver: "claudeAgent", id: conv }],
+      });
+
+      // Release Turns.#inspectRunSpan (2nd read) FIRST so it writes run-s1's end before Starts.#inspectThread (1st read), then release the 1st read!
+      const beforeRelease = finishedReads;
+      preGates[1]!.resolve();
+      await until(() => finishedReads >= beforeRelease + 1, 2000);
+      await sleep(25);
+      preGates[0]!.resolve();
+      await until(() => finishedReads >= beforeRelease + 2, 2000);
+      srv.box.onBeforeRead = () => undefined;
+      srv.box.onRead = () => undefined;
+      await sleep(40);
+
+      // Inspect persisted state: run_ended_at and run_span.endedAt MUST be `boundary + 10` (NEVER `boundary - 1`)!
+      await srv.halt();
+      const ts = new TurnStore(srv.dataDir());
+      try {
+        assert.equal(ts.start(s1.start)?.runEndedAt, boundary + 10, "start.runEndedAt must be dated when the read answer arrived (boundary + 10), never when asked (boundary - 1)");
+        assert.equal(ts.runSpansOfThread(srv.box.id, reused).find((sp) => sp.run === "run-s1")?.endedAt, boundary + 10, "run_span.endedAt must be boundary + 10");
+      } finally {
+        ts.close();
+      }
+      await srv.restart();
+      await until(() => srv.box.isFollowed);
+
+      // Count the interval ending at `boundary`: S1 ended in `[boundary, boundary + INTERVAL)`, so S1's reservation MUST STAY LIVE and S2 MUST WAIT!
+      srv.clock.now = boundary + 10;
+      srv.xolotl.reads.push({ at: boundary - 1, provider: "claude", windows: [{ name: "7d", used: 20, resetsAt: startAt + 5 * DAY, length: WEEK }] });
+      await srv.broam.look();
+      assert.equal((await readStart(srv, s2.start)).status, "waiting", "counting through `boundary` must NOT free S1's reservation early or admit S2");
+
+      // Once the interval `[boundary, boundary + INTERVAL)` in which S1 actually ended is counted, S1's reservation settles and S2 is admitted!
+      await workOn(srv, "claude", boundary, boundary + INTERVAL, [], 20);
+      assert.equal((await readStart(srv, s2.start)).status, "admitted", "S2 is admitted once S1's ending interval is counted");
+    } finally {
+      await srv.stop();
+    }
+  });
 });

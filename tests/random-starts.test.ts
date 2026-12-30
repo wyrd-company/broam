@@ -74,7 +74,7 @@ suite("random live play of starts with people's turns, held threads, overrides, 
 });
 
 suite("combined random live play of starts, questions, moves, grants, queues, restarts, and lost answers", { concurrency: 4 }, () => {
-  const hit = { starts: 0, delegated: 0, questions: 0, carriedOn: 0, moves: 0, grants: 0, t3cStartOnOwed: 0, secondStartBeforeCarryOn: 0, cancelledPrepRestart: 0, lateHistoryRecount: 0, looksBeforeHook: 0, looksAfterHook: 0 };
+  const hit = { starts: 0, delegated: 0, questions: 0, carriedOn: 0, moves: 0, grants: 0, t3cStartOnOwed: 0, secondStartBeforeCarryOn: 0, cancelledPrepRestart: 0, lateHistoryRecount: 0, looksBeforeHook: 0, looksAfterHook: 0, slowBoundaryReads: 0 };
   for (let seed = FIRST; seed < FIRST + SEQUENCES; seed++) {
     test(`combined starts + need.ask + moves + grants + queues oracle (sequence ${seed})`, Holding.with((broam, desk) => playCombined(seed, randomOf(seed * 131 + 19), broam, desk, hit), prepareCombined));
   }
@@ -92,6 +92,7 @@ suite("combined random live play of starts, questions, moves, grants, queues, re
       assert.ok(hit.lateHistoryRecount > 0, `expected late-history interval recount check in combined play (got ${JSON.stringify(hit)})`);
       assert.ok(hit.looksBeforeHook > 0, `expected thread inspections before hooks in combined play (got ${JSON.stringify(hit)})`);
       assert.ok(hit.looksAfterHook > 0, `expected thread inspections after hooks in combined play (got ${JSON.stringify(hit)})`);
+      assert.ok(hit.slowBoundaryReads > 0, `expected multi-second reads across interval boundaries in combined play (got ${JSON.stringify(hit)})`);
     }
   });
 });
@@ -259,7 +260,7 @@ async function playManual(random: Random): Promise<void> {
 
     const runManualStep = async (step: number): Promise<void> => {
       const action = one(
-        "new-start", "new-start", "reused-thread-start", "concurrent-pair", "repeat-start", "poll-waiting",
+        "new-start", "new-start", "reused-thread-start", "slow-read-boundary", "concurrent-pair", "repeat-start", "poll-waiting",
         "withdraw-start", "withdraw-running", "begin-start", "begin-start", "queued-and-cancelled-behind-active",
         "queued-and-cancelled-behind-active", "finish-run", "person-turn",
         "advance-interval", "expire-unbegun", "toggle-lending", "adjust-share", "restart",
@@ -335,6 +336,121 @@ async function playManual(random: Random): Promise<void> {
         registerAnswer(req, owner, ans);
         await checkNotClosed(owner, ans, beforeState, priorRes);
         void pool;
+      } else if (action === "slow-read-boundary") {
+        // Delayed #inspectRunSpan read starting 1s before a 5-minute interval boundary and resolving after the boundary with a start's completed run:
+        // must date the run's end at the post-answer time (>= boundary), never at the pre-read time (< boundary).
+        const owner = one("alpha", "gamma") as "alpha" | "gamma";
+        const model = MODEL_OF["claude-code"];
+        const tid = `slow-b-${++seq}`;
+        const conv = `conv-${tid}`;
+        await srv.automation("PUT", "/v1/threads/{thread}/label", { owner, "work-type": "building" }, { thread: tid });
+        const boundary = Math.ceil((srv.clock.now + 2) / INTERVAL) * INTERVAL;
+        srv.clock.now = Math.max(srv.clock.now, boundary - 15);
+        const prevBegan = srv.clock.now;
+        srv.box.setThread({
+          id: tid,
+          project: "shop",
+          model: { instance: model["provider-instance"], model: model.model },
+          runs: [{ id: `prev-${seq}`, status: "running", askedAt: skewedMs(prevBegan), startedAt: skewedMs(prevBegan), endedAt: null, model: { instance: model["provider-instance"], model: model.model }, conversation: conv, message: `msg-prev-${seq}` }],
+          conversations: [{ driver: model["provider-instance"], id: conv }],
+        });
+        const req: StartRequest = { "request-id": `slow-s-${seq}`, owner, "work-type": "building", thread: tid, models: [model] };
+        const ans = await askStart(srv, req);
+        const item = registerAnswer(req, owner, ans);
+        if (ans.status !== "admitted" || ans.dispatch !== "caller") return;
+        let phase: "pre" | "post" = "pre";
+        const preGates: PromiseWithResolvers<void>[] = [];
+        let finishedReads = 0;
+        const prevBefore = srv.box.onBeforeRead;
+        const prevAfter = srv.box.onRead;
+        srv.box.onBeforeRead = (asked) => {
+          if (asked === tid && phase === "pre") {
+            const gate = Promise.withResolvers<void>();
+            preGates.push(gate);
+            return gate.promise;
+          }
+          return prevBefore(asked);
+        };
+        srv.box.onRead = (asked) => {
+          if (asked === tid) finishedReads++;
+          return prevAfter(asked);
+        };
+        try {
+          srv.clock.now = boundary - 1;
+          const prevEnd = srv.clock.now;
+          srv.box.setThread({
+            id: tid,
+            project: "shop",
+            model: { instance: model["provider-instance"], model: model.model },
+            runs: [{ id: `prev-${seq}`, status: "completed", askedAt: skewedMs(prevBegan), startedAt: skewedMs(prevBegan), endedAt: skewedMs(prevEnd), model: { instance: model["provider-instance"], model: model.model }, conversation: conv, message: `msg-prev-${seq}` }],
+            conversations: [{ driver: model["provider-instance"], id: conv }],
+          });
+          await until(() => preGates.length >= 2, 500).catch(() => undefined);
+          phase = "post";
+          srv.clock.now = boundary + 1;
+          const sBegan = srv.clock.now;
+          const sRunId = `run-${item.id}`;
+          srv.box.threads.set(tid, {
+            id: tid,
+            project: "shop",
+            model: { instance: model["provider-instance"], model: model.model },
+            runs: [
+              { id: `prev-${seq}`, status: "completed", askedAt: skewedMs(prevBegan), startedAt: skewedMs(prevBegan), endedAt: skewedMs(prevEnd), model: { instance: model["provider-instance"], model: model.model }, conversation: conv, message: `msg-prev-${seq}` },
+              { id: sRunId, status: "running", askedAt: skewedMs(sBegan), startedAt: skewedMs(sBegan), endedAt: null, model: { instance: model["provider-instance"], model: model.model }, conversation: conv, message: ans["message-id"] },
+            ],
+            conversations: [{ driver: model["provider-instance"], id: conv }],
+          });
+          await srv.automation("POST", "/v1/turns", { "coding-agent": "claude-code", conversation: conv, thread: tid, model: model.model, "waits-for": 2000 });
+          srv.clock.now = boundary + one(4, 8, 12);
+          const sEnded = srv.clock.now;
+          srv.box.threads.set(tid, {
+            id: tid,
+            project: "shop",
+            model: { instance: model["provider-instance"], model: model.model },
+            runs: [
+              { id: `prev-${seq}`, status: "completed", askedAt: skewedMs(prevBegan), startedAt: skewedMs(prevBegan), endedAt: skewedMs(prevEnd), model: { instance: model["provider-instance"], model: model.model }, conversation: conv, message: `msg-prev-${seq}` },
+              { id: sRunId, status: "completed", askedAt: skewedMs(sBegan), startedAt: skewedMs(sBegan), endedAt: skewedMs(sEnded), model: { instance: model["provider-instance"], model: model.model }, conversation: conv, message: ans["message-id"] },
+            ],
+            conversations: [{ driver: model["provider-instance"], id: conv }],
+          });
+          const beforeRel = finishedReads;
+          for (const gate of [...preGates].reverse()) {
+            gate.resolve();
+            await sleep(20);
+          }
+          await until(() => finishedReads >= beforeRel + preGates.length, 500).catch(() => undefined);
+          await sleep(25);
+          item.begunAt = sBegan;
+          item.endedAt = sEnded;
+          item.runId = sRunId;
+          item.conv = conv;
+          item.runCount++;
+          // Count interval ending at `boundary` right away and verify the start's runEndedAt stayed >= boundary (not dated to boundary - 1)!
+          for (const p of ["claude", "codex"] as const) {
+            srv.xolotl.reads.push({ at: boundary - 1, provider: p, windows: [{ name: "7d", used: Math.floor(usedByProvider[p] + 1e-9), resetsAt, length: WEEK }] });
+          }
+          await srv.broam.look();
+          await srv.halt();
+          const tsCheck = new TurnStore(srv.dataDir());
+          try {
+            const row = tsCheck.start(item.id);
+            if (row !== null && row.runEndedAt !== null && row.runEndedAt < boundary) {
+              wrong.push(`slow boundary read dated ${item.id} runEndedAt=${row.runEndedAt} < boundary=${boundary}`);
+            }
+            const sp = tsCheck.runSpansOfThread(srv.box.id, tid).find(({ run }) => run === sRunId);
+            if (sp !== undefined && sp.endedAt !== null && sp.endedAt < boundary) {
+              wrong.push(`slow boundary read dated run_span ${sRunId} endedAt=${sp.endedAt} < boundary=${boundary}`);
+            }
+          } finally {
+            tsCheck.close();
+          }
+          await srv.restart();
+          await until(() => srv.box.isFollowed);
+        } finally {
+          for (const gate of preGates) gate.resolve();
+          srv.box.onBeforeRead = prevBefore;
+          srv.box.onRead = prevAfter;
+        }
       } else if (action === "concurrent-pair") {
         // Two starts racing at the exact same moment on a tight budget: verify they never double-take a single remaining room!
         const owner = one("alpha", "gamma") as "alpha" | "gamma";
@@ -876,6 +992,7 @@ async function playLive(random: Random, broam: Holding, desk: Desk): Promise<voi
   const calm = (): void => {
     [holds.delay, holds.answersAfter, box.loses, serving.xolotl.isSilent] = [0, 0, null, false];
     box.listTakes = () => 0;
+    box.readTakes = () => [0, 0];
   };
 
   const forgottenRefused = new Map<string, string>();
@@ -1196,6 +1313,9 @@ const XOLOTL_PROVIDER: Record<Agent, string> = {
 
 function prepareCombined(srv: Serving): void {
   srv.askHoldAfter = 120;
+  // Align Broam's live clock close to a 5-minute interval boundary so multi-second reads cross interval ends during the play.
+  const realNow = Math.floor(Date.now() / 1000);
+  srv.clockOffset = Math.ceil((realNow + 4) / INTERVAL) * INTERVAL - 4 - realNow;
   const base = Math.floor(srv.clock.now / INTERVAL) * INTERVAL;
   const resetsAt = srv.clock.now + 3 * DAY + 17;
   srv.xolotl.availableFrom = base - 2 * INTERVAL;
@@ -1231,7 +1351,7 @@ async function playCombined(
   random: Random,
   broam: Holding,
   desk: Desk,
-  hit: { starts: number; delegated: number; questions: number; carriedOn: number; moves: number; grants: number; t3cStartOnOwed: number; secondStartBeforeCarryOn: number; cancelledPrepRestart: number; lateHistoryRecount: number; looksBeforeHook: number; looksAfterHook: number },
+  hit: { starts: number; delegated: number; questions: number; carriedOn: number; moves: number; grants: number; t3cStartOnOwed: number; secondStartBeforeCarryOn: number; cancelledPrepRestart: number; lateHistoryRecount: number; looksBeforeHook: number; looksAfterHook: number; slowBoundaryReads: number },
 ): Promise<void> {
   const { serving } = broam;
   const { box } = serving;
@@ -1288,6 +1408,7 @@ async function playCombined(
   const acceptedMoves: { readonly threadId: string; readonly changeId: string; readonly heldRun: string; readonly toInstance: string; readonly toModel: string; readonly atDisp: number; readonly atRuns: number; invalidated: boolean }[] = [];
   const acceptedGrants: { readonly threadId: string; readonly overrideId: string; readonly forHeld: boolean; readonly atDisp: number; readonly atRuns: number; invalidated: boolean; withdrawn: boolean }[] = [];
   const cancelledPreps: { readonly startId: StartId; readonly threadId: string; readonly runId: string }[] = [];
+  const slowBoundaryChecks: { readonly startId: StartId; readonly threadId: string; readonly runId: string; readonly boundary: Seconds; readonly completedAt: Seconds; readonly readStartedAt: Seconds }[] = [];
   const wrong: string[] = [];
 
   const take = box.onDispatch;
@@ -1343,6 +1464,7 @@ async function playCombined(
   const calm = (): void => {
     [holds.delay, holds.answersAfter, box.loses, serving.xolotl.isSilent] = [0, 0, null, false];
     box.listTakes = () => 0;
+    box.readTakes = () => [0, 0];
   };
 
   const invalidatePresses = (): void => {
@@ -1590,19 +1712,146 @@ async function playCombined(
     return held.length > 0 && random() < 0.9 ? one(...held) : one(...openedThreads);
   };
 
+  let seedSlowBoundaryReads = 0;
+  const runSlowBoundaryRead = async (): Promise<void> => {
+    // Exercise a genuine multi-second T3 Code thread read (2.5s–4.1s) starting before a 5-minute interval boundary
+    // and resolving after it with a start run's final state, alongside live chaos in the same combined play.
+    // Ensure the workspace is gated, followed, and not mid-disconnect so both inspection reads and the hook read fire.
+    const prevListTakes = box.listTakes;
+    const prevReadTakes = box.readTakes;
+    const prevOnRead = box.onRead;
+    try {
+      if (isMeasuredOnly) {
+        await serving.change("workspace.hold", { workspace: box.id, held: true });
+        isMeasuredOnly = false;
+      }
+      box.listTakes = () => 0;
+      box.readTakes = () => [0, 0];
+      await until(() => box.isFollowed, 5000);
+      await setShare("storefront", "claude-code", true);
+      const tid = `comb-slow-b-${seed}-${++seq}`;
+      const conv = `conv-${tid}`;
+      const prevBeganMs = Date.now() - 5000;
+      box.setThread({
+        id: tid,
+        project: "shop",
+        model: { instance: "claudeAgent", model: "claude-opus-5-6" },
+        runs: [{ id: `prev-${tid}`, status: "running", askedAt: prevBeganMs, startedAt: prevBeganMs, endedAt: null, model: { instance: "claudeAgent", model: "claude-opus-5-6" }, conversation: conv, message: `msg-prev-${tid}` }],
+        conversations: [{ driver: "claudeAgent", id: conv }],
+      });
+      // Drain any prior chaos-delayed shell backlog and ensure Broam has processed `prev` running before jumping the clock or admitting the start.
+      await until(async () => (await serving.asked("thread", { thread: { workspace: box.id, thread: tid } })).result !== undefined, 5000);
+
+      const resetsAt = serving.clock.now + 3 * DAY + 17;
+      const jumpBeforeBoundary = async (): Promise<Seconds> => {
+        const nextBoundary = Math.ceil((serving.clock.now + 2) / INTERVAL) * INTERVAL;
+        const jump = nextBoundary - 1 - serving.clock.now;
+        if (jump > 0) {
+          serving.clockOffset += jump;
+          for (const p of ["claude", "codex"]) {
+            serving.xolotl.reads.push({ at: serving.clock.now - 1, provider: p, windows: [{ name: "7d", used: 20, resetsAt, length: WEEK }] });
+          }
+          box.setLimits({ readAt: serving.clock.now - 1, windows: [{ id: "gemini-weekly", minutes: WEEK / MINUTE, used: 20, resetsAt }] });
+          await serving.broam.look();
+        }
+        const b = Math.ceil((serving.clock.now + 1) / INTERVAL) * INTERVAL;
+        if (serving.clock.now < b - 1) serving.clockOffset += b - 1 - serving.clock.now;
+        return b;
+      };
+      let boundary = await jumpBeforeBoundary();
+      const reqId = `comb-slow-req-${seed}-${seq}`;
+      const ans = await askStart(serving, { "request-id": reqId, owner: "storefront", "work-type": "building", thread: tid, models: [MODEL_OF["claude-code"]] });
+      if (ans.status !== "admitted" || ans.dispatch !== "caller") return;
+      hit.starts++;
+      starts.set(reqId, { requestId: reqId, id: ans.start, owner: "storefront", delegated: false, reusedThread: tid, models: [MODEL_OF["claude-code"]], admitted: ans, withdrawn: false, launched: true, threadId: tid });
+      if (serving.clock.now >= boundary) boundary = await jumpBeforeBoundary();
+
+      // Make BOTH pre-boundary reads (Starts.#inspectThread and Turns.#inspectRunSpan, triggered by prev completing
+      // before `boundary`) take 2.5s–4.1s across `boundary`, with Turns.#inspectRunSpan (2nd read) landing slightly
+      // ahead of Starts.#inspectThread (1st read), while keeping the hook's post-boundary read fast.
+      const beforeMs = one(2200, 2600, 3000);
+      const afterMs = one(300, 600, 800);
+      let tidReads = 0;
+      let tidFinished = 0;
+      box.readTakes = (asked) => {
+        if (asked === tid) {
+          tidReads++;
+          if (tidReads === 1) return [beforeMs + 250, afterMs];
+          if (tidReads === 2) return [beforeMs, afterMs];
+          return [0, 0];
+        }
+        return prevReadTakes(asked);
+      };
+      box.onRead = (asked) => {
+        if (asked === tid) tidFinished++;
+        return prevOnRead(asked);
+      };
+      const readStartedAt = serving.clock.now;
+      const prevEndMs = Date.now();
+      box.setThread({
+        id: tid,
+        project: "shop",
+        model: { instance: "claudeAgent", model: "claude-opus-5-6" },
+        runs: [{ id: `prev-${tid}`, status: "completed", askedAt: prevBeganMs, startedAt: prevBeganMs, endedAt: prevEndMs, model: { instance: "claudeAgent", model: "claude-opus-5-6" }, conversation: conv, message: `msg-prev-${tid}` }],
+        conversations: [{ driver: "claudeAgent", id: conv }],
+      });
+      await until(() => tidReads >= 2, 5000);
+      // Wait for real wall clock to cross `boundary` while BOTH multi-second reads are still sleeping in `beforeMs`!
+      await until(() => serving.clock.now >= boundary, 3000);
+      const sRunId = `run-slow-${seed}-${seq}`;
+      const sBeganMs = Date.now();
+      box.threads.set(tid, {
+        id: tid,
+        project: "shop",
+        model: { instance: "claudeAgent", model: "claude-opus-5-6" },
+        runs: [
+          { id: `prev-${tid}`, status: "completed", askedAt: prevBeganMs, startedAt: prevBeganMs, endedAt: prevEndMs, model: { instance: "claudeAgent", model: "claude-opus-5-6" }, conversation: conv, message: `msg-prev-${tid}` },
+          { id: sRunId, status: "running", askedAt: sBeganMs, startedAt: sBeganMs, endedAt: null, model: { instance: "claudeAgent", model: "claude-opus-5-6" }, conversation: conv, message: ans["message-id"] },
+        ],
+        conversations: [{ driver: "claudeAgent", id: conv }],
+      });
+      // Hook sees sRunId on the new side of `boundary`; then complete sRunId before the multi-second reads snapshot!
+      await serving.automation("POST", "/v1/turns", { "coding-agent": "claude-code", conversation: conv, thread: tid, model: "claude-opus-5-6", "waits-for": 2000 });
+      const completedAt = serving.clock.now;
+      box.threads.set(tid, {
+        id: tid,
+        project: "shop",
+        model: { instance: "claudeAgent", model: "claude-opus-5-6" },
+        runs: [
+          { id: `prev-${tid}`, status: "completed", askedAt: prevBeganMs, startedAt: prevBeganMs, endedAt: prevEndMs, model: { instance: "claudeAgent", model: "claude-opus-5-6" }, conversation: conv, message: `msg-prev-${tid}` },
+          { id: sRunId, status: "completed", askedAt: sBeganMs, startedAt: sBeganMs, endedAt: Date.now(), model: { instance: "claudeAgent", model: "claude-opus-5-6" }, conversation: conv, message: ans["message-id"] },
+        ],
+        conversations: [{ driver: "claudeAgent", id: conv }],
+      });
+      await until(() => tidFinished >= tidReads && tidFinished >= 3, 8000);
+      await sleep(30);
+      slowBoundaryChecks.push({ startId: ans.start, threadId: tid, runId: sRunId, boundary, completedAt, readStartedAt });
+      seedSlowBoundaryReads++;
+      hit.slowBoundaryReads++;
+    } finally {
+      box.readTakes = prevReadTakes;
+      box.onRead = prevOnRead;
+      box.listTakes = prevListTakes;
+    }
+  };
+
   const story: string[] = [];
   for (let i = 0; i < 36; i++) {
-    const step = one(
-      "toggle-pool", "toggle-pool", "post-start", "post-delegated", "post-concurrent-pair", "repeat-start",
-      "launch-admitted", "launch-admitted", "delete-start", "delete-running",
-      "need-ask", "need-ask", "need-ask", "person-grant", "person-move", "person-move", "withdraw-override",
-      "person-send", "person-send", "queue-and-cancel", "chaos", "restart", "toggle-hold", "remove-undo",
-    );
+    const step = i === 18 && seedSlowBoundaryReads === 0
+      ? "slow-read-boundary"
+      : one(
+        "toggle-pool", "toggle-pool", "post-start", "post-delegated", "post-concurrent-pair", "repeat-start",
+        "launch-admitted", "launch-admitted", "delete-start", "delete-running",
+        "need-ask", "need-ask", "need-ask", "person-grant", "person-move", "person-move", "withdraw-override",
+        "person-send", "person-send", "queue-and-cancel", "chaos", "restart", "toggle-hold", "remove-undo",
+      );
     story.push(`${i}: ${step}`);
 
     if (removedChangeId !== null && step !== "remove-undo") await restoreWorkspace();
 
-    if (step === "toggle-pool") {
+    if (step === "slow-read-boundary") {
+      await runSlowBoundaryRead();
+    } else if (step === "toggle-pool") {
       const owner = one("storefront", "storefront/checkout") as "storefront" | "storefront/checkout";
       const agent = one(...AGENTS);
       await setShare(owner, agent, closedAt[owner][agent] !== null);
@@ -1877,6 +2126,7 @@ async function playCombined(
     } else if (step === "chaos") {
       box.loses = one(null, "answer", "message");
       box.listTakes = () => one(0, 80, 220);
+      box.readTakes = () => [one(0, 60, 180, 420), one(0, 60, 180, 420)];
       holds.delay = one(0, 40, 120);
       if (random() < 0.25) box.disconnect();
     } else if (step === "restart") {
@@ -2055,7 +2305,23 @@ async function playCombined(
         wrong.push(`cancelled prep run ${prep.runId} across restart created a run_span`);
       }
     }
+    for (const check of slowBoundaryChecks) {
+      if (rejoinedOnce) continue;
+      const row = ts.start(check.startId);
+      if (row !== null && (row.runEndedAt === null || row.runEndedAt < check.boundary || row.runEndedAt < check.completedAt)) {
+        wrong.push(`slow boundary read (${check.threadId}) wrote start ${check.startId} runEndedAt=${row.runEndedAt} (expected >= ${Math.max(check.boundary, check.completedAt)}, readStartedAt=${check.readStartedAt})`);
+      }
+      const sp = ts.runSpansOfThread(box.id, check.threadId).find(({ run }) => run === check.runId);
+      if (sp !== undefined && (sp.endedAt === null || sp.endedAt < check.boundary || sp.endedAt < check.completedAt)) {
+        wrong.push(`slow boundary read (${check.threadId}) wrote run_span ${check.runId} endedAt=${sp.endedAt} (expected >= ${Math.max(check.boundary, check.completedAt)}, readStartedAt=${check.readStartedAt})`);
+      }
+    }
     const spanByRun = new Map(ts.runSpans().map((one) => [one.run, one]));
+    for (const sp of spanByRun.values()) {
+      if (sp.endedAt !== null && sp.endedAt < sp.beganAt) {
+        wrong.push(`run_span ${sp.run} on ${sp.thread} has endedAt=${sp.endedAt} < beganAt=${sp.beganAt}`);
+      }
+    }
     for (const id of openedThreads) {
       const spans = new Set(ts.runSpansOfThread(box.id, id).map(({ run }) => run));
       for (const r of desk.runs(id)) {

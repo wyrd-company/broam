@@ -137,6 +137,8 @@ export class T3CodeStandIn {
   delay = 0;
   /** How long each question for a thread is on its way, and then its answer, which says what was so in between. */
   readTakes: (thread: string) => readonly [number, number] = () => [this.delay, 0];
+  /** Is told of each question for a thread before its snapshot is read, and pauses it for as long as what it gives. */
+  onBeforeRead: (thread: string) => Promise<void> | undefined = () => undefined;
   /** Is told of each question for a thread once its answer is made, and keeps that for as long as what it gives. */
   onRead: (thread: string) => Promise<void> | undefined = () => undefined;
   /** How long it takes until a change of its list arrives. A later one never comes first. */
@@ -287,6 +289,7 @@ export class T3CodeStandIn {
     const asked = decodeURIComponent(id ?? "");
     const [before, after] = this.readTakes(asked);
     if (before > 0) await sleep(before);
+    await this.onBeforeRead(asked);
     const thread = this.threads.get(asked);
     if (thread === undefined) return send(404, { error: "not_found" });
     if (bounded !== undefined) {

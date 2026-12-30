@@ -24,6 +24,8 @@ import { until } from "./until.ts";
 export class Serving {
   /** With the real clock, Broam also asks for what is new by itself. */
   readonly clock: { now: Seconds };
+  /** Optional offset in seconds added to the live clock (so live tests can cross 5-minute boundaries deterministically). */
+  clockOffset: Seconds = 0;
   readonly #isLive: boolean;
   #isRunning = false;
   /** What Broam logged. */
@@ -42,7 +44,8 @@ export class Serving {
 
   private constructor(isLive: boolean) {
     this.#isLive = isLive;
-    this.clock = isLive ? { get now() { return Math.floor(Date.now() / 1000); } } : { now: MONDAY };
+    const serving = this;
+    this.clock = isLive ? { get now() { return Math.floor(Date.now() / 1000) + serving.clockOffset; } } : { now: MONDAY };
   }
 
   /** `prepare` puts in what was before Broam starts for the first time. */

@@ -2097,4 +2097,140 @@ suite("a turn", () => {
     assert.deepEqual(await turns.begin("box", { "coding-agent": "claude-code", conversation: "conv-blocked-whole", thread: "blocked-whole", "waits-for": 2000 }), { action: "begin" });
     assert.equal(said.some((text) => text.includes("blocked-whole") && text.includes("it had begun before Broam saw it")), true);
   });
+
+  test("PR 52 Round 8 r5093968099: thread reads date begins, ends, admissions, and spans when the answer arrives, never when asked", async () => {
+    let clock = 599;
+    const readGates = new Map<string, PromiseWithResolvers<void>>();
+    const readEntered = new Map<string, PromiseWithResolvers<void>>();
+    const recordedAnswers: { readonly number: number; readonly answeredAt: number }[] = [];
+    const presses: StoredNeed[] = [];
+    await turns.stop();
+    turns = make({
+      now: () => clock,
+      known: {
+        thread: () => undefined,
+        threadOf: () => null,
+        workspaces: () => [{ id: "box", name: "box", address: "", held: true, joinedAt: 0, clients: ["agents/box"] }],
+        latestNeed: (ws, th) => presses.findLast((p) => p.workspace === ws && p.thread === th) ?? null,
+        needsOf: (ws, th) => presses.filter((p) => p.workspace === ws && p.thread === th),
+      },
+      recordNeedAnswer: async (number, _run, _began, answeredAt) => (recordedAnswers.push({ number, answeredAt }), true),
+      server: () => ({
+        isConnected: true,
+        hasCatalog: true,
+        agentOf: (instance) => AGENTS[instance] ?? null,
+        instances: [{ instance: "claudeAgent", name: "Claude", provider: "claude", isAvailable: true, models: [], defaultModel: null }],
+        read: async (id) => {
+          readEntered.get(id)?.resolve();
+          const gate = readGates.get(id);
+          if (gate !== undefined) await gate.promise;
+          return threads.get(id) ?? null;
+        },
+        goOn: async () => ({ refused: null }),
+        resumeQueue: async () => ({ refused: null }),
+      }),
+    });
+
+    // 1. Direct #inspectRunSpan reproduction: read begins at 599 (before interval 600), S1 begins at 601 and completes at 610, read resolves at 610.
+    store.putStart({
+      id: "start-r8-1", workspace: "box", requestId: "r8-1", owner: "alpha", workType: "building",
+      models: [{ instance: "claudeAgent", model: "claude-opus-5-6" }], requestedThread: "t-delay", forThread: null,
+      delegated: false, launchId: null, workflow: null, status: "admitted", createdAt: 590, lastAskedAt: 590, admittedAt: 590,
+      chosen: { instance: "claudeAgent", model: "claude-opus-5-6" }, threadId: "t-delay", commandId: "cmd-r8-1", messageId: "msg-r8-1",
+      reserved: { "claude/7d": 0.5 }, runId: null, runBeganAt: null, runEndedAt: null, labelledAt: null, withdrawnAt: null,
+    });
+    const rPrev = over("r-prev", { began: 580_000, endedAt: 599_000, message: "msg-prev" });
+    has("t-delay", null, rPrev);
+    const entered1 = Promise.withResolvers<void>();
+    const gate1 = Promise.withResolvers<void>();
+    readEntered.set("t-delay", entered1);
+    readGates.set("t-delay", gate1);
+    // Triggers #takeOver -> #recordShellRunSpan -> #inspectRunSpan while clock === 599 (unbegun start exists on t-delay).
+    turns.heard("box", [seen("t-delay")]);
+    await entered1.promise;
+
+    // Cross the 5-minute boundary (600): S1 begins at 601 and completes at 610 before the delayed read returns!
+    clock = 601;
+    store.markStartBegun("start-r8-1", "t-delay", "r-s1", 601, "msg-r8-1", false);
+    store.recordRunBegan("box", "t-delay", "r-s1", 601, { provider: "claude", kind: "start", beganMs: 601_000 });
+    clock = 610;
+    const rS1Done = over("r-s1", { began: 601_000, endedAt: 610_000, message: "msg-r8-1" });
+    has("t-delay", null, rS1Done);
+    threads.set("t-delay", { ...threads.get("t-delay")!, runs: [rPrev, rS1Done], run: (id) => [rPrev, rS1Done].find((x) => x.id === id) ?? null });
+    gate1.resolve();
+    await until(() => store.start("start-r8-1")?.runEndedAt !== null);
+
+    assert.equal(store.start("start-r8-1")?.runEndedAt, 610, "start.runEndedAt must be dated when the read answer arrived (610), never when asked (599)");
+    assert.equal(store.runSpans().find((s) => s.run === "r-s1")?.endedAt, 610, "run_span.endedAt for r-s1 must be 610");
+    assert.equal(store.runSpans().find((s) => s.run === "r-prev")?.beganAt, 610, "run_span.beganAt from delayed read must be 610");
+    assert.equal(store.runSpans().find((s) => s.run === "r-prev")?.endedAt, 610, "run_span.endedAt from delayed read must be 610");
+
+    // 2. Slow hook #find in #decide: hook asks at 899, #find resolves at 902 (after interval 900) -> admission, span, and earlier start's end all get 902!
+    clock = 899;
+    isBlocked = false;
+    store.putStart({
+      id: "start-r8-2", workspace: "box", requestId: "r8-2", owner: "alpha", workType: "building",
+      models: [{ instance: "claudeAgent", model: "claude-opus-5-6" }], requestedThread: "t-hook", forThread: null,
+      delegated: false, launchId: null, workflow: null, status: "admitted", createdAt: 850, lastAskedAt: 850, admittedAt: 850,
+      chosen: { instance: "claudeAgent", model: "claude-opus-5-6" }, threadId: "t-hook", commandId: "cmd-r8-2", messageId: "msg-r8-2",
+      reserved: { "claude/7d": 0.5 }, runId: "r-old-s2", runBeganAt: 860, runEndedAt: null, labelledAt: null, withdrawnAt: null,
+    });
+    store.recordRunBegan("box", "t-hook", "r-old-s2", 860, { provider: "claude", kind: "start", beganMs: 860_000 });
+    const rOldS2Done = over("r-old-s2", { began: 860_000, endedAt: 901_000, message: "msg-r8-2" });
+    const rHookNow = run("r-hook-now", { began: 902_000, message: "msg-user-hook", conversation: "c-hook" });
+    has("t-hook", rHookNow, rOldS2Done);
+    threads.set("t-hook", { ...threads.get("t-hook")!, runs: [rOldS2Done, rHookNow], run: (id) => [rOldS2Done, rHookNow].find((x) => x.id === id) ?? null });
+    const entered2 = Promise.withResolvers<void>();
+    const gate2 = Promise.withResolvers<void>();
+    readEntered.set("t-hook", entered2);
+    readGates.set("t-hook", gate2);
+    const hookPromise = turns.begin("box", { "coding-agent": "claude-code", conversation: "c-hook", thread: "t-hook", "waits-for": 2000 });
+    await entered2.promise;
+    clock = 902;
+    gate2.resolve();
+    assert.deepEqual(await hookPromise, { action: "begin" });
+    assert.equal(store.start("start-r8-2")?.runEndedAt, 902, "hook #find dates ended start at post-answer time (902)");
+    assert.equal(store.decided("box", "r-hook-now")?.at, 902, "hook #decide dates admission at post-answer time (902)");
+    assert.equal(store.runSpans().find((s) => s.run === "r-hook-now")?.beganAt, 902, "hook #decide dates span begin at post-answer time (902)");
+
+    // 3. Slow #readNeedAnswer read: triggered at 1199, a start run r-s3 begins at 1201 and finishes at 1204 before the read resolves at 1205 -> both answeredAt and r-s3's end get 1205!
+    clock = 1199;
+    presses.push({
+      number: 7, changeId: "p-r8", workspace: "box", thread: "t-need", heldRun: "r-held-n",
+      messageId: "broam:need:p-r8:r-held-n:message", provider: "claude", instance: "claudeAgent", model: "claude-opus-5-6",
+      at: 1180, by: { issuer: "i", subject: "s", name: "Ana" }, askRun: null, askBeganAt: null, answeredAt: null, answer: null,
+    });
+    store.saveQuestion({
+      workspace: "box", thread: "t-need", number: 7, heldRun: "r-held-n",
+      message: "broam:need:p-r8:r-held-n:message", run: "r-ask-7", began: 1185_000,
+      agent: "claude-code", session: "s-need", model: "claude-opus-5-6", boundFrom: 1185_000, state: "asked",
+    });
+    store.putStart({
+      id: "start-r8-3", workspace: "box", requestId: "r8-3", owner: "alpha", workType: "building",
+      models: [{ instance: "claudeAgent", model: "claude-opus-5-6" }], requestedThread: "t-need", forThread: null,
+      delegated: false, launchId: null, workflow: null, status: "admitted", createdAt: 1180, lastAskedAt: 1180, admittedAt: 1180,
+      chosen: { instance: "claudeAgent", model: "claude-opus-5-6" }, threadId: "t-need", commandId: "cmd-r8-3", messageId: "msg-r8-3",
+      reserved: { "claude/7d": 0.5 }, runId: null, runBeganAt: null, runEndedAt: null, labelledAt: null, withdrawnAt: null,
+    });
+    const rAskDone = over("r-ask-7", { began: 1185_000, endedAt: 1199_000, message: "broam:need:p-r8:r-held-n:message", reply: "2-3 requests: finish" });
+    has("t-need", null, rAskDone);
+    const entered3 = Promise.withResolvers<void>();
+    const gate3 = Promise.withResolvers<void>();
+    readEntered.set("t-need", entered3);
+    readGates.set("t-need", gate3);
+    turns.heard("box", [seen("t-need")]);
+    await entered3.promise;
+    clock = 1201;
+    store.markStartBegun("start-r8-3", "t-need", "r-s3", 1201, "msg-r8-3", false);
+    store.recordRunBegan("box", "t-need", "r-s3", 1201, { provider: "claude", kind: "start", beganMs: 1201_000 });
+    clock = 1205;
+    const rS3Done = over("r-s3", { began: 1201_000, endedAt: 1204_000, message: "msg-r8-3" });
+    has("t-need", null, rS3Done);
+    threads.set("t-need", { ...threads.get("t-need")!, runs: [rAskDone, rS3Done], run: (id) => [rAskDone, rS3Done].find((x) => x.id === id) ?? null });
+    gate3.resolve();
+    await until(() => recordedAnswers.length === 1);
+    assert.equal(recordedAnswers[0]!.answeredAt, 1205, "#readNeedAnswer dates recorded answer at post-answer time (1205)");
+    assert.equal(store.start("start-r8-3")?.runEndedAt, 1205, "#readNeedAnswer dates ended start at post-answer time (1205)");
+    assert.equal(store.runSpans().find((s) => s.run === "r-s3")?.endedAt, 1205, "#readNeedAnswer dates span end at post-answer time (1205)");
+  });
 });
