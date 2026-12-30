@@ -86,8 +86,8 @@ test("loading skeleton, active week overview, accounts-left-out, and held thread
   const content = view.text();
   assert.match(content, /Other accounts not measured/u);
   assert.match(content, /1 more Codex account was used this week and is not in these figures\./u);
-  assert.doesNotMatch(content, /Add promotion/u, "promotions stay hidden until task 22");
-  assert.doesNotMatch(content, /Add work/u, "ready work stays hidden until task 22");
+  assert.match(content, /Add promotion/u);
+  assert.match(content, /Add work/u);
   assert.match(content, /Storefront/u);
   assert.match(content, /Checkout/u);
   assert.match(content, /Everything else/u);
@@ -529,7 +529,7 @@ test("slow budget.preview keeps bar and table on base division until preview arr
   assert.match(view.text(), /Moves 4\.2% of Claude this week\./u);
 });
 
-test("deferred features (ready work and promotions) stay tested when enabled, and resets/overrides hide when empty", async (t) => {
+test("resets and overrides hide when empty, and ready work and promotions can always be added", async (t) => {
   const { mountBudgetPage } = await import("../src/frontend/page.mjs");
   const { Window } = await import("happy-dom");
   const overview = makeOverview({ resets: [], overrides: [] });
@@ -545,7 +545,7 @@ test("deferred features (ready work and promotions) stay tested when enabled, an
   });
   const host = { getSettings: () => ({}), openThread: () => {}, openSettings: () => {}, openPage: () => {}, navigate: () => {}, reportError: () => {}, callOperation };
 
-  mountBudgetPage({ element, host, signal: ac.signal, features: { "ready-work": false, promotions: false } });
+  mountBudgetPage({ element, host, signal: ac.signal });
   await settle();
 
   const text = element.shadowRoot.textContent;

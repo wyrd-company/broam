@@ -10,15 +10,6 @@ const MAX_PAYLOAD_BYTES = 60_000;
 const MAX_THREADS_PER_CALL = 100;
 const MAX_FIELD_CHOICES = 50;
 
-/**
- * Parts of the budget page that are built and tested here, but hidden from the screen until
- * Broam implements their actions (task 22). Remove an entry from this list to turn it on.
- */
-const HIDDEN_FEATURES = Object.freeze(["ready-work", "promotions"]);
-
-const isFeatureHidden = (feature, overrides = null) =>
-  overrides && Object.hasOwn(overrides, feature) ? Boolean(overrides[feature]) : HIDDEN_FEATURES.includes(feature);
-
 // Standalone SVGs for Kiroshi contract 1.3 contributions (drawn in one color by the host).
 const standaloneSvg = (inner) =>
   `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${inner}</svg>`;
@@ -169,6 +160,17 @@ function formatDate(iso, { timeZone } = {}) {
   const date = safeDate(iso);
   if (!date) return "";
   return new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "long", ...(timeZone ? { timeZone } : {}) }).format(date);
+}
+
+/** A date field's value for a time, such as "2027-03-20", where the viewer is. */
+function dateValueOf(date) {
+  return new Date(date.getTime() - date.getTimezoneOffset() * 60_000).toISOString().slice(0, 10);
+}
+
+/** The last minute of a date field's day where the viewer is, so that "until 20 March" includes that day. `null` for no date. */
+function endOfDateValue(value) {
+  const date = new Date(`${value}T23:59:00`);
+  return Number.isNaN(date.getTime()) ? null : date.toISOString().replace(".000Z", "Z");
 }
 
 function formatShortDay(iso, { timeZone } = {}) {
@@ -345,6 +347,15 @@ function reconcileChoiceField({ current, saved, validValues, allowEmpty = false,
 
 function poolNameById(division, poolId) {
   return division?.pools?.find((p) => p.id === poolId)?.name ?? "provider";
+}
+
+/** By when a person has to claim a held reset, and why then. `null` while Broam does not say. */
+function describeClaim(reset, division, nowIso) {
+  if (!reset["claim-by"]) return null;
+  const isNow = Date.parse(reset["claim-by"]) <= Date.parse(nowIso);
+  const when = isNow ? "now" : `by ${formatShortTime(reset["claim-by"])}`;
+  if (reset.because === "expires") return { when, why: "It expires then" };
+  return { when, why: `${poolNameById(division, reset.pool)} is down to its reserve${isNow ? "" : " then"}` };
 }
 
 /** Summarizes a budget's `covers` array in words using the workspaces and thread groups from `overview`. */
@@ -1528,6 +1539,13 @@ function focusByKey(root, ...keys) {
   return false;
 }
 
+/** Brings an environment of the page's list into view, with the focus on one of its controls. */
+function showEnvironment(root, workspaceId, control) {
+  const row = [...root.querySelectorAll("[id]")].find((node) => node.id === `env-${workspaceId}`) ?? root.querySelector("#environments");
+  row?.scrollIntoView?.({ block: "center" });
+  row?.querySelector(control)?.focus?.();
+}
+
 const FOCUSABLE_SELECTOR = 'button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex="0"]';
 
 function isUsableFocusable(node) {
@@ -1558,7 +1576,10 @@ function replacementFocusKeys(key) {
   if (key.startsWith("lends:")) return ["section-budgets-head", "section-shares-head"];
   if (key.startsWith("ws-hold:") || key.startsWith("ws-rm:")) return ["section-environments-head", "section-shares-head"];
   if (key.startsWith("withdraw-override:")) return ["section-overrides-head", "section-shares-head"];
-  if (key.startsWith("ready-add:") || key.startsWith("ready-order:") || key.startsWith("ready-remove:")) return ["section-ready-head", "section-shares-head"];
+  // At an end of the order, an item can only move the other way.
+  if (key.startsWith("ready-up:")) return [key.replace("up", "down"), "section-ready-head"];
+  if (key.startsWith("ready-down:")) return [key.replace("down", "up"), "section-ready-head"];
+  if (key.startsWith("ready-add:") || key.startsWith("ready-remove:")) return ["section-ready-head", "section-shares-head"];
   if (key.startsWith("promo-save:") || key.startsWith("promo-remove:")) return ["section-shares-head"];
   if (key.startsWith("cap-input-")) {
     const rest = key.slice("cap-input-".length);
@@ -1774,7 +1795,7 @@ input, select, textarea { font: inherit; color: inherit; }
 .b-success { color: var(--success-foreground, #15803d); }
 .b-info { color: var(--info-foreground, #1d4ed8); }
 .b-muted { color: var(--muted-foreground, #71717a); }
-.b-grow { flex: 1; min-inline-size: 0; }
+.b-grow { flex: 1; min-inline-size: 0; overflow-wrap: anywhere; }
 .b-end { margin-inline-start: auto; }
 .b-gap { inline-size: 97px; }
 .b-sr { position: absolute; inline-size: 1px; block-size: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
@@ -2078,7 +2099,7 @@ input, select, textarea { font: inherit; color: inherit; }
 .b-line-btn { display: flex; align-items: center; gap: 10px; inline-size: 100%; text-align: start; border-radius: 8px; cursor: pointer; padding: 4px 6px; margin: -4px -6px; }
 .b-line-btn:hover { background: color-mix(in srgb, var(--foreground, #18181b) 5%, transparent); }
 .b-order { inline-size: 20px; text-align: center; font-variant-numeric: tabular-nums; color: var(--muted-foreground, #71717a); }
-.b-tools { display: inline-flex; }
+.b-tools { display: inline-flex; align-items: center; margin-inline-start: auto; }
 .b-uses { display: inline-grid; grid-auto-flow: column; grid-auto-columns: 76px; gap: 8px; font-variant-numeric: tabular-nums; font-size: 13px; }
 .b-uses > span { display: inline-flex; gap: 6px; align-items: center; white-space: nowrap; }
 .b-small { inline-size: 100%; border-collapse: collapse; }
@@ -2164,7 +2185,8 @@ input, select, textarea { font: inherit; color: inherit; }
 .b-detail-top .b-acts { flex: none; }
 .b-course { max-inline-size: 720px; }
 .b-link { font: inherit; color: inherit; text-align: start; text-decoration: underline; text-underline-offset: 3px; text-decoration-color: color-mix(in srgb, currentColor 45%, transparent); cursor: pointer; border-radius: 4px; }
-.b-pool .b-link { font-size: 12px; line-height: 17px; color: var(--muted-foreground, #71717a); inline-size: fit-content; }
+.b-pool .b-link:not(.b-state) { font-size: 12px; line-height: 17px; color: var(--muted-foreground, #71717a); inline-size: fit-content; }
+.b-pool .b-link.b-state { inline-size: fit-content; font-size: 13px; line-height: 18px; color: var(--warning-foreground, #b45309); }
 .b-strong { font-weight: 500; }
 .b-link:is(:disabled, [aria-disabled="true"]) { opacity: .55; cursor: default; }
 .b-link[aria-busy="true"] { opacity: 1; }
@@ -3428,21 +3450,26 @@ function renderBanners(ctx) {
               focusId: null,
               text: "Show",
               onclick: () => {
-                const targetId = `env-${ws.id}`;
-                const targetEl =
-                  root.getElementById?.(targetId) ??
-                  [...root.querySelectorAll("[id]")].find((node) => node.id === targetId) ??
-                  root.querySelector("#environments");
-                targetEl?.scrollIntoView?.({ block: "center" });
-                if (!focusByKey(root, `copy-agent-${ws.id}-${agent["provider-instance"]}`)) {
-                  targetEl?.querySelector('[data-action="ws-hold"]')?.focus?.();
-                }
+                showEnvironment(root, ws.id, '[data-action="ws-hold"]');
+                focusByKey(root, `copy-agent-${ws.id}-${agent["provider-instance"]}`);
               },
             }),
           ],
         }),
       );
     }
+  }
+
+  for (const reset of overview.resets) {
+    const claim = describeClaim(reset, overview.division, overview.at);
+    if (claim === null) continue;
+    out.push(
+      makeAlert(`banner-claim:${reset.provider.id}:${reset["expires-at"]}`, {
+        iconName: "ticket",
+        lead: `Claim a ${reset.provider.name} reset ${claim.when}. `,
+        body: `${claim.why}. Broam does not claim it.`,
+      }),
+    );
   }
 
   for (const plan of overview.planned ?? []) {
@@ -3454,7 +3481,7 @@ function renderBanners(ctx) {
         role: null,
         iconName: "target",
         lead: `${plan.name}: planned, no budget. `,
-        body: estList ? `Estimate ${estList}.` : "",
+        body: estList ? `Estimate ${estList}.` : "Not enough data for its estimate.",
         actions: [
           reuseButton(doc, h, reuseNode, `plan-add:${plan.owner}`, {
             focusId: null,
@@ -3619,7 +3646,7 @@ function renderToasts(ctx) {
 }
 
 // === lists.mjs ===
-// Lower lists on the budget page: Held threads, Ready work (feature-gated for task 22),
+// Lower lists on the budget page: Held threads, Ready work,
 // Resets to claim (shown only when present), Overrides this week (shown only when present),
 // By person, and Models.
 function renderHeldList(ctx, heldThreads, listKey = "page") {
@@ -3665,8 +3692,7 @@ function renderHeldNow(ctx) {
 }
 
 function renderReady(ctx) {
-  const { doc, h, reuseNode, state, features, canSendChange, mutationsDisabled, setPendingFocus, render, runAction } = ctx;
-  if (isFeatureHidden("ready-work", features)) return null;
+  const { doc, h, root, reuseNode, state, canSendChange, mutationsDisabled, setPendingFocus, render, runAction } = ctx;
   const ready = state.overview.ready ?? [];
   const division = state.overview.division;
   const readyForm = state.readyForm;
@@ -3678,6 +3704,9 @@ function renderReady(ctx) {
     ...division.budgets
       .filter((b) => b.id !== "unassigned" && !existingOwnerIds.has(b.id))
       .map((b) => ({ key: `owner:${b.id}`, label: b.name, item: { kind: "owner", owner: b.id } })),
+    ...state.overview.planned
+      .filter((plan) => !existingOwnerIds.has(plan.owner))
+      .map((plan) => ({ key: `owner:${plan.owner}`, label: plan.name, item: { kind: "owner", owner: plan.owner } })),
     ...(state.overview.workflows ?? [])
       .filter((w) => !existingWfKeys.has(`${w.workspace.id}/${w.workflow}`))
       .map((w) => ({
@@ -3694,27 +3723,28 @@ function renderReady(ctx) {
     return { moved, ids };
   };
 
+  /** Whether a week that this work may use is on course to leave something over, as Broam forecasts it. */
+  const hasSomethingLeft = ({ providers }) => division.pools.some((pool) => (providers === null || providers.some((one) => one.id === pool.provider)) && pool["above-reserve"] > 0);
+
   const describeReadyState = (entry) => {
-    const poolName = entry.release ? poolNameById(division, entry.release.pool) : "";
+    const { release, "waits-for": lastPlace } = entry;
+    if (lastPlace !== null) {
+      return h("span", { class: "b-state b-warning" }, createIcon(doc, "wifi-off"), `Last seen on ${lastPlace.name}, which can’t be reached, so it starts nowhere else`);
+    }
+    const poolName = release ? poolNameById(division, release.pool) : "";
     if (entry.state === "not-picked-up") {
-      const at = entry.release?.at ? ` at ${formatClockTime(entry.release.at)}` : "";
-      const next = entry["next-try-at"] ? `. Next try ${formatClockTime(entry["next-try-at"])}` : "";
-      return h("span", { class: "b-state b-warning" }, createIcon(doc, "triangle-alert"), `Not picked up${at}${next}`);
+      return h("span", { class: "b-state b-warning" }, createIcon(doc, "triangle-alert"), `No environment began it at ${formatClockTime(release.at)}. Next try after ${formatClockTime(entry["next-try-at"])}`);
     }
-    if (entry.state === "running" && entry.release) {
-      return h(
-        "span",
-        { class: "b-state b-info" },
-        createIcon(doc, "hourglass"),
-        `Running on ${poolName} since ${formatClockTime(entry.release.at)}. ${round1(entry.release.used)} of ${pct(entry.release.amount)} used`,
-      );
+    if (entry.state === "running") {
+      return h("span", { class: "b-state b-info" }, createIcon(doc, "hourglass"), `Running on ${poolName} since ${formatClockTime(release.at)}. ${round1(release.used)} of ${pct(release.amount)} used`);
     }
-    if (entry.state === "released" && entry.release) {
-      return h("span", { class: "b-state b-info" }, createIcon(doc, "hourglass"), `Released on ${poolName}`);
+    if (entry.state === "released") {
+      return h("span", { class: "b-state b-info" }, createIcon(doc, "hourglass"), `Offered on ${poolName} at ${formatClockTime(release.at)}, not begun yet`);
     }
-    if (entry.state === "next") return h("span", { class: "b-dim" }, "Next");
+    if (entry.state === "next") return h("span", { class: "b-dim" }, hasSomethingLeft(entry) ? "Next" : "Next, once something would go unused");
     return null;
   };
+  const environmentOf = ({ item }) => (item.kind === "workflow" ? (state.overview.workspaces.find((one) => one.id === item.workspace)?.name ?? null) : null);
 
   const addWorkBtn = reuseButton(doc, h, reuseNode, "add-ready-btn", {
     disabled: mutationsDisabled() || candidates.length === 0,
@@ -3722,7 +3752,7 @@ function renderReady(ctx) {
     text: "Add work",
     onclick: () => {
       const initialKey = candidates[0]?.key ?? "";
-      state.readyForm = { baseChoiceKey: initialKey, choiceKey: initialKey, savingStage: null, pendingChangeId: null, error: null };
+      state.readyForm = { baseChoiceKey: initialKey, choiceKey: initialKey, label: "", error: null };
       setPendingFocus("ready-select");
       render();
     },
@@ -3737,10 +3767,12 @@ function renderReady(ctx) {
       allowEmpty: false,
     });
     if (readyRes.conflict) {
+      const isAdded = existingOwnerIds.has(readyForm.choiceKey.replace(/^owner:/u, "")) || existingWfKeys.has(readyForm.choiceKey.replace(/^wf:/u, ""));
+      readyForm.error = `${readyForm.label} is ${isAdded ? "in the order already" : "gone"}.`;
       readyForm.choiceKey = readyRes.value;
-      readyForm.error = DIVISION_CHANGED_MESSAGE;
     }
     const chosen = candidates.find((c) => c.key === readyForm.choiceKey) ?? null;
+    if (chosen) readyForm.label = chosen.label;
     const addPayload = chosen && canSendChange() ? { item: chosen.item } : { disabled: true, choiceKey: readyForm.choiceKey };
     const selectEl = reuseNode(
       "ready-select",
@@ -3828,6 +3860,7 @@ function renderReady(ctx) {
       const upPayload = upMove && !mutationsDisabled() ? { items: upMove.ids } : { disabled: true, item: entry.id, dir: -1 };
       const upBtn = reuseButton(doc, h, reuseNode, controlIdentityKey(`ready-order:${entry.id}:up`, upPayload), {
         className: "b-btn b-ghost b-square",
+        focusId: `ready-up:${entry.id}`,
         attrs: { "data-action": "ready-order", "data-ready-id": entry.id, "data-dir": "up" },
         disabled: idx === 0 || mutationsDisabled(),
         ariaLabel: `Move ${entry.name} up`,
@@ -3835,7 +3868,14 @@ function renderReady(ctx) {
         text: "",
         onclick: () => {
           if (!upMove) return;
-          void runAction({ key: `ready-order-${upMove.moved}`, action: "ready.order", payload: { items: upMove.ids }, summary: "Ready work order updated" });
+          void runAction({
+            key: `ready-order-${upMove.moved}`,
+            action: "ready.order",
+            payload: { items: upMove.ids },
+            summary: `${entry.name}: moved up`,
+            okFocus: () => [`ready-up:${entry.id}`, `ready-down:${entry.id}`],
+            staysPut: true,
+          });
         },
       });
 
@@ -3843,6 +3883,7 @@ function renderReady(ctx) {
       const downPayload = downMove && !mutationsDisabled() ? { items: downMove.ids } : { disabled: true, item: entry.id, dir: 1 };
       const downBtn = reuseButton(doc, h, reuseNode, controlIdentityKey(`ready-order:${entry.id}:down`, downPayload), {
         className: "b-btn b-ghost b-square",
+        focusId: `ready-down:${entry.id}`,
         attrs: { "data-action": "ready-order", "data-ready-id": entry.id, "data-dir": "down" },
         disabled: idx === ready.length - 1 || mutationsDisabled(),
         ariaLabel: `Move ${entry.name} down`,
@@ -3850,7 +3891,14 @@ function renderReady(ctx) {
         text: "",
         onclick: () => {
           if (!downMove) return;
-          void runAction({ key: `ready-order-${downMove.moved}`, action: "ready.order", payload: { items: downMove.ids }, summary: "Ready work order updated" });
+          void runAction({
+            key: `ready-order-${downMove.moved}`,
+            action: "ready.order",
+            payload: { items: downMove.ids },
+            summary: `${entry.name}: moved down`,
+            okFocus: () => [`ready-down:${entry.id}`, `ready-up:${entry.id}`],
+            staysPut: true,
+          });
         },
       });
 
@@ -3867,21 +3915,32 @@ function renderReady(ctx) {
             key: `ready-rm-${entry.id}`,
             action: "ready.remove",
             payload: rmPayload,
-            summary: `${entry.name}: removed from ready work`,
+            summary: `${entry.name}: taken out of ready work`,
           }),
       });
 
+      // The person can take the item out here, or remove the environment there.
+      const lastPlace = entry["waits-for"];
+      const showBtn = lastPlace
+        ? reuseButton(doc, h, reuseNode, `ready-place:${entry.id}:${lastPlace.id}`, {
+            text: "Show",
+            ariaLabel: `Show ${lastPlace.name}`,
+            onclick: () => showEnvironment(root, lastPlace.id, '[data-action="ws-rm"]'),
+          })
+        : null;
+
       const tools = reuseNode(`ready-tools:${entry.id}`, () => h("span", { class: "b-tools" }));
-      patchChildren(tools, [upBtn, downBtn, rmBtn]);
+      patchChildren(tools, [showBtn, upBtn, downBtn, rmBtn]);
 
       const li = reuseNode(`ready-row:${entry.id}`, () => h("li", null, h("span", { class: "b-order" }), h("span", { class: "b-grow" })));
       const orderSpan = li.children[0];
       const growSpan = li.children[1];
       if (orderSpan.textContent !== String(idx + 1)) orderSpan.textContent = String(idx + 1);
-      const growSig = JSON.stringify([entry.name, entry.providers?.map((p) => p.name) ?? null, entry.state, entry.release, entry["next-try-at"]]);
+      const where = [environmentOf(entry), entry.providers?.map((one) => one.name).join(", ")].filter(Boolean).join(" · ");
+      const growSig = JSON.stringify([entry.name, where, entry.state, entry.release, entry["next-try-at"], entry["waits-for"], hasSomethingLeft(entry)]);
       patchWhenChanged(growSpan, growSig, () => [
         h("b", null, entry.name),
-        entry.providers?.length ? h("span", { class: "b-dim" }, entry.providers.map((p) => p.name).join(", ")) : null,
+        where ? h("span", { class: "b-dim" }, where) : null,
         describeReadyState(entry),
       ]);
       patchChildren(li, [orderSpan, growSpan, tools]);
@@ -3907,15 +3966,11 @@ function renderResets(ctx) {
   if (resets.length === 0) return null;
   const division = state.overview.division;
   const list = reuseNode("resets-list", () => h("ul", { class: "b-list" }));
-  patchWhenChanged(list, JSON.stringify(resets.map((r) => [r, r.pool ? poolNameById(division, r.pool) : null])), () =>
+  patchWhenChanged(list, JSON.stringify(resets.map((r) => [r, describeClaim(r, division, state.overview.at)])), () =>
     resets.map((reset) => {
       const label = `${reset.count} ${reset.provider.name} ${reset.count === 1 ? "reset" : "resets"}`;
       const expiry = reset["expires-at"] ? `Expires ${formatDate(reset["expires-at"])}` : "Does not expire";
-      const claimText = reset["claim-by"]
-        ? reset.because === "runs-out" && reset.pool
-          ? `Claim by ${formatLongTime(reset["claim-by"])}, when ${poolNameById(division, reset.pool)} reaches its reserve`
-          : `Claim by ${formatLongTime(reset["claim-by"])}`
-        : null;
+      const claim = describeClaim(reset, division, state.overview.at);
       return h(
         "li",
         null,
@@ -3925,7 +3980,7 @@ function renderResets(ctx) {
           { class: "b-grow" },
           h("b", null, label),
           h("span", { class: "b-dim" }, expiry),
-          claimText ? h("span", { class: "b-state b-warning" }, createIcon(doc, "ticket"), claimText) : null,
+          claim ? h("span", { class: "b-state b-warning" }, createIcon(doc, "ticket"), `Claim ${claim.when}. ${claim.why}`) : null,
         ),
       );
     }),
@@ -5887,6 +5942,7 @@ function renderCourse(ctx, budget, division) {
 
   const nodes = [];
   if (estimate) {
+    if (estimate.pools.length === 0) nodes.push(reuseNode(`course-unknown:${budget.id}`, () => h("p", { class: "b-dim" }, "Not enough data for its estimate")));
     const tasksText = estimate.tasks !== null ? `${estimate["finished-tasks"]} of ${estimate.tasks} tasks done` : null;
     const offer = estimate["offers-share"];
     if (tasksText || offer !== null) {
@@ -5898,7 +5954,7 @@ function renderCourse(ctx, budget, division) {
         : null;
       const raiseBtn =
         offer !== null
-          ? reuseButton(doc, h, reuseNode, `course-raise:${budget.id}`, {
+          ? reuseButton(doc, h, reuseNode, controlIdentityKey("course-raise", { budget: budget.id, share: offer }), {
               className: "b-link b-strong",
               focusId: null,
               disabled: mutationsDisabled(),
@@ -5915,8 +5971,11 @@ function renderCourse(ctx, budget, division) {
     if (!slice) continue;
     const nowSummary = (() => {
       if (estPool) {
-        const base = slice.used > 0 ? `Needs ${pct(estPool.needs)}` : `Estimate ${pct(estPool.estimated)}`;
-        return slice.used > 0 && estPool.estimated !== estPool.needs ? `${base}, estimate ${pct(estPool.estimated)}` : base;
+        // What the epic needs in all is one thing, and where it is on course to be when the week ends another.
+        const more = estPool.short > 0 ? `, ${pct(estPool.short)} more than its share` : "";
+        const needs = slice.used > 0 ? `Needs ${pct(estPool.needs)} to finish${more}${estPool.estimated !== estPool.needs ? `, estimate ${pct(estPool.estimated)}` : ""}` : `Estimate ${pct(estPool.estimated)}${more}`;
+        const course = slice.forecast === null ? null : Math.round(slice.forecast);
+        return course !== null && course < Math.round(estPool.needs) ? `${needs}. On course for ${pct(course)} by ${pool["resets-at"] ? formatShortDay(pool["resets-at"]) : "the reset"}` : needs;
       }
       if (slice.forecast === null) return null;
       if (slice["runs-out-at"]) return `Runs out ${formatShortTime(slice["runs-out-at"])}`;
@@ -7312,9 +7371,19 @@ function renderLimits(ctx, division) {
 
 // === week.mjs ===
 // Providers' week headers (progress, forecast, reserve, short windows, promotions) and first-run view.
-function defaultPromotionUntilIso() {
-  const d = new Date(Date.now() + 7 * 86_400_000);
-  return d.toISOString().slice(0, 10);
+/** What the promotion's form starts from, and follows while the person has not changed it. */
+const promotionFields = (promotion) => ({
+  factor: String(promotion?.factor ?? 2),
+  untilDate: dateValueOf(promotion?.until ? new Date(promotion.until) : new Date(Date.now() + 7 * 86_400_000)),
+});
+
+/** Takes over what somebody else recorded meanwhile, and says so when the person had something else in the form. */
+function rebasePromotion(promo, pool) {
+  const next = JSON.stringify(pool.promotion);
+  if (promo.recorded === next) return;
+  const fields = promotionFields(pool.promotion);
+  const wasChanged = promo.factor !== promo.base.factor || promo.untilDate !== promo.base.untilDate;
+  Object.assign(promo, { recorded: next, base: fields, ...fields, error: wasChanged ? "The promotion changed since you saw it." : null });
 }
 
 function poolOutlook(pool) {
@@ -7391,9 +7460,9 @@ function renderWeekBar(ctx, pool, division) {
 }
 
 function renderPromotion(ctx, pool) {
-  const { doc, h, root, reuseNode, state, features, canSendChange, getPress, hasOpenPress, startPress, mutationsDisabled, setPendingFocus, render, runAction } = ctx;
-  if (isFeatureHidden("promotions", features)) return null;
+  const { doc, h, root, reuseNode, state, canSendChange, getPress, hasOpenPress, startPress, mutationsDisabled, setPendingFocus, render, runAction } = ctx;
   const promo = state.promoForm?.poolId === pool.id ? state.promoForm : null;
+  if (promo) rebasePromotion(promo, pool);
   const promoScope = `promo:${pool.id}`;
   const promoPress = getPress(promoScope);
   const promoBusy = promoPress?.stage === "saving" || promoPress?.stage === "checking";
@@ -7403,12 +7472,8 @@ function renderPromotion(ctx, pool) {
       disabled: mutationsDisabled(),
       text: pool.promotion ? `${pool.promotion.factor}× until ${formatDate(pool.promotion.until)}` : "Add promotion",
       onclick: () => {
-        state.promoForm = {
-          poolId: pool.id,
-          factor: String(pool.promotion?.factor ?? 2),
-          untilDate: pool.promotion?.until ? pool.promotion.until.slice(0, 10) : defaultPromotionUntilIso(),
-          error: null,
-        };
+        const fields = promotionFields(pool.promotion);
+        state.promoForm = { poolId: pool.id, recorded: JSON.stringify(pool.promotion), base: fields, ...fields, error: null };
         setPendingFocus(`promo-factor-${pool.id}`);
         render();
       },
@@ -7416,8 +7481,8 @@ function renderPromotion(ctx, pool) {
   }
 
   const factorNum = Number(promo.factor);
-  const untilIso = promo.untilDate ? `${promo.untilDate}T00:00:00Z` : "";
-  const promoValid = Number.isFinite(factorNum) && factorNum > 1 && !Number.isNaN(Date.parse(untilIso));
+  const untilIso = endOfDateValue(promo.untilDate);
+  const promoValid = untilIso !== null;
   const savePayload =
     promoValid && canSendChange() && !promoPress
       ? { pool: pool.id, promotion: { factor: factorNum, until: untilIso } }
@@ -7429,7 +7494,7 @@ function renderPromotion(ctx, pool) {
     if (!canSendChange() || hasOpenPress(promoScope)) return;
     const submitPayload = event.submitter?._payload ?? (promoValid ? { pool: pool.id, promotion: { factor: factorNum, until: untilIso } } : null);
     if (!submitPayload) {
-      promo.error = "Enter a multiplier above 1 and an end date.";
+      promo.error = "Choose the last day.";
       render();
       return;
     }
@@ -7459,16 +7524,8 @@ function renderPromotion(ctx, pool) {
       return el;
     },
     (el) => {
-      syncSelectOptions(
-        h,
-        el,
-        [
-          ["1.5", "1.5× limit"],
-          ["2", "2× limit"],
-          ["3", "3× limit"],
-        ],
-        promo.factor,
-      );
+      const factors = [...new Set([1.5, 2, 3, Number(promo.base.factor)])].sort((a, b) => a - b);
+      syncSelectOptions(h, el, factors.map((one) => [String(one), `${one}× limit`]), promo.factor);
       el._onChange = (e) => {
         promo.factor = e.currentTarget.value;
         render();
@@ -7479,11 +7536,12 @@ function renderPromotion(ctx, pool) {
   const untilInput = reuseNode(
     `promo-until-${pool.id}`,
     () => {
-      const el = h("input", { type: "date", class: "b-input", "data-focus": `promo-until-${pool.id}`, "aria-label": "Until date" });
+      const el = h("input", { type: "date", class: "b-input", "data-focus": `promo-until-${pool.id}`, "aria-label": "Last day" });
       el.addEventListener("input", (e) => el._onInput?.(e));
       return el;
     },
     (el) => {
+      el.min = dateValueOf(new Date());
       syncInputValue(root, el, promo.untilDate);
       el._onInput = (e) => {
         promo.untilDate = e.currentTarget.value;
@@ -7521,7 +7579,7 @@ function renderPromotion(ctx, pool) {
   let removeBtn = null;
   if (pool.promotion) {
     const rmPayload = { pool: pool.id };
-    removeBtn = reuseButton(doc, h, reuseNode, controlIdentityKey("promo-remove", rmPayload), {
+    removeBtn = reuseButton(doc, h, reuseNode, controlIdentityKey("promo-remove", { ...rmPayload, removes: pool.promotion }), {
       className: "b-btn b-ghost b-danger",
       attrs: { "data-action": "promo-remove" },
       disabled: !canSendChange() || Boolean(promoPress),
@@ -7534,6 +7592,7 @@ function renderPromotion(ctx, pool) {
           action: "promotion.remove",
           payload: rmPayload,
           summary: `${pool.name}: promotion removed`,
+          okFocus: () => [`promo-btn-${pool.id}`],
         });
       },
     });
@@ -7568,6 +7627,21 @@ function renderPromotion(ctx, pool) {
     : null;
   patchChildren(form, [inlineRow, errEl, acts]);
   return form;
+}
+
+/** Beside what would go unused: ready work was offered a part of it, and no environment began it. */
+function renderNotBegun(ctx, pool) {
+  const { doc, h, root, reuseNode, state } = ctx;
+  if (!state.overview.ready.some((entry) => entry.state === "not-picked-up" && entry.release.pool === pool.id)) return null;
+  return reuseButton(doc, h, reuseNode, `pool-not-begun:${pool.id}`, {
+    className: "b-link b-state b-warning",
+    iconName: "triangle-alert",
+    text: "Ready work not begun",
+    onclick: () => {
+      root.querySelector("#ready")?.scrollIntoView?.({ block: "center" });
+      focusByKey(root, "section-ready-head");
+    },
+  });
 }
 
 function renderPoolHead(ctx, pool, division, firstRun) {
@@ -7638,7 +7712,7 @@ function renderPoolHead(ctx, pool, division, firstRun) {
       : renderPromotion(ctx, pool);
 
   const head = reuseNode(`pool-head:${pool.id}`, () => h("div", { class: "b-pool" }));
-  patchChildren(head, [poolTop, renderWeekBar(ctx, pool, division), noteEl, subEl, noModelsEl, tailEl]);
+  patchChildren(head, [poolTop, renderWeekBar(ctx, pool, division), noteEl, renderNotBegun(ctx, pool), subEl, noModelsEl, tailEl]);
   return head;
 }
 
@@ -7802,7 +7876,7 @@ const NARROW_BREAKPOINT = 720;
 const REFRESH_INTERVAL_MS = 30_000;
 const NOTICE_MS = 8_000;
 
-function mountBudgetPage({ element, host, signal, features = null }) {
+function mountBudgetPage({ element, host, signal }) {
   const doc = element.ownerDocument;
   const win = doc.defaultView;
   const root = createRoot(element, STYLES);
@@ -8413,7 +8487,7 @@ function mountBudgetPage({ element, host, signal, features = null }) {
    * Synchronously settles a press outcome on the mounted page the instant `broamStore` finishes it,
    * with no await in between. Overview refresh runs separately afterward in the background.
    */
-  function settlePressOutcome(answer, { onOk, okFocus, onRefused, refusedFocus, onLocalError } = {}) {
+  function settlePressOutcome(answer, { onOk, okFocus, staysPut = false, onRefused, refusedFocus, onLocalError } = {}) {
     if (signal?.aborted || answer.kind === "session_changed" || answer.kind === "blocked" || answer.kind === "missing") {
       if (answer.press?.scopeKey) activePressFocus.delete(answer.press.scopeKey);
       return answer;
@@ -8437,7 +8511,7 @@ function mountBudgetPage({ element, host, signal, features = null }) {
         const extraTargets = okFocus ? okFocus(answer.result, press) : [];
         if (answer.addedUndo) {
           const undoKey = controlIdentityKey("toast-undo", { undo: answer.changeId });
-          setAsyncFocus(undoKey, ...extraTargets, lastActionReturnFocus, "add-budget-btn");
+          setAsyncFocus(...(staysPut ? [...extraTargets, undoKey] : [undoKey, ...extraTargets]), lastActionReturnFocus, "add-budget-btn");
         } else {
           setAsyncFocus(...extraTargets, lastActionReturnFocus, "add-budget-btn");
         }
@@ -8481,7 +8555,7 @@ function mountBudgetPage({ element, host, signal, features = null }) {
     return answer;
   }
 
-  async function startPress({ scopeKey, action, payload, label, summary, isUndo = false, undoTargetId = null, onOk, okFocus, onRefused, refusedFocus, onLocalError }) {
+  async function startPress({ scopeKey, action, payload, label, summary, isUndo = false, undoTargetId = null, onOk, okFocus, staysPut, onRefused, refusedFocus, onLocalError }) {
     if (!canSendChange() || hasOpenPress(scopeKey)) return { ok: false, kind: "blocked" };
     const origin = captureFocus(root);
     activePressFocus.set(scopeKey, origin ? { key: origin.key } : null);
@@ -8498,7 +8572,7 @@ function mountBudgetPage({ element, host, signal, features = null }) {
       undoTargetId,
       onSettled: (settled) => {
         lastSettledBySelf = settled.press;
-        settlePressOutcome(settled, { onOk, okFocus, onRefused, refusedFocus, onLocalError });
+        settlePressOutcome(settled, { onOk, okFocus, staysPut, onRefused, refusedFocus, onLocalError });
       },
     });
   }
@@ -8625,7 +8699,8 @@ function mountBudgetPage({ element, host, signal, features = null }) {
     });
   }
 
-  async function runAction({ key, action, payload, summary, afterSuccess }) {
+  /** `okFocus` names where the focus goes after it, before **Undo** when the person stays where they were (`staysPut`). */
+  async function runAction({ key, action, payload, summary, afterSuccess, okFocus, staysPut }) {
     const label = typeof summary === "string" ? summary : action;
     await startPress({
       scopeKey: key,
@@ -8633,6 +8708,8 @@ function mountBudgetPage({ element, host, signal, features = null }) {
       payload,
       label,
       summary,
+      okFocus,
+      staysPut,
       onOk: (result) => afterSuccess?.(result),
     });
   }
@@ -8677,7 +8754,6 @@ function mountBudgetPage({ element, host, signal, features = null }) {
     host,
     signal,
     state,
-    features,
     getSessionId: () => broamStore.sessionId,
     registerActiveDrag,
     onDragStart: () => {

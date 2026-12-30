@@ -77,6 +77,17 @@ export function formatDate(iso, { timeZone } = {}) {
   return new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "long", ...(timeZone ? { timeZone } : {}) }).format(date);
 }
 
+/** A date field's value for a time, such as "2027-03-20", where the viewer is. */
+export function dateValueOf(date) {
+  return new Date(date.getTime() - date.getTimezoneOffset() * 60_000).toISOString().slice(0, 10);
+}
+
+/** The last minute of a date field's day where the viewer is, so that "until 20 March" includes that day. `null` for no date. */
+export function endOfDateValue(value) {
+  const date = new Date(`${value}T23:59:00`);
+  return Number.isNaN(date.getTime()) ? null : date.toISOString().replace(".000Z", "Z");
+}
+
 export function formatShortDay(iso, { timeZone } = {}) {
   const date = safeDate(iso);
   if (!date) return "";
@@ -251,6 +262,15 @@ export function reconcileChoiceField({ current, saved, validValues, allowEmpty =
 
 export function poolNameById(division, poolId) {
   return division?.pools?.find((p) => p.id === poolId)?.name ?? "provider";
+}
+
+/** By when a person has to claim a held reset, and why then. `null` while Broam does not say. */
+export function describeClaim(reset, division, nowIso) {
+  if (!reset["claim-by"]) return null;
+  const isNow = Date.parse(reset["claim-by"]) <= Date.parse(nowIso);
+  const when = isNow ? "now" : `by ${formatShortTime(reset["claim-by"])}`;
+  if (reset.because === "expires") return { when, why: "It expires then" };
+  return { when, why: `${poolNameById(division, reset.pool)} is down to its reserve${isNow ? "" : " then"}` };
 }
 
 /** Summarizes a budget's `covers` array in words using the workspaces and thread groups from `overview`. */

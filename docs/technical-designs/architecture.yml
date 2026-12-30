@@ -467,6 +467,10 @@ proposed-design:
     | Held | The gate as closed, with its reasons and reopening time. The held threads, with what each needs when it was asked | Every reason, the reopening time and the ways on | The draft, with every reason, the reopening time and the ways on. While a turn is in progress, the message goes, and the reasons and amounts stay |
     | Agent asked | | "Estimating" | The seconds, with the amounts, and then what it needs with the high number first, or that there is no estimate |
     | Moved | | The provider it came from, when and why, for a thread that Broam moved | |
+    | An estimate over the epic's share | What the epic needs to finish, how much more than its share that is, and where it is on course to be by the reset, so that it does not contradict a week that leaves something over | | |
+    | Ready work that no environment began | On its line, when it was offered and after when it is offered again, and under the provider whose week would go unused that ready work was not begun | | |
+    | Ready work last seen where nobody answers | On its line, that environment, that it starts nowhere else, and the way to it, where it can be removed | | |
+    | A held reset that is due | At the top and on its line, by when a person has to claim it and why, because Broam does not | | |
     | Override sent | | The pressed button is busy and the others are off | The same, and then the message goes |
     | Override refused | | The reason, which is that the person's sign-in ended, a way to sign in, and the buttons on again | The same, with the draft kept |
     | Override without an answer | | "Checking", while the widget sends the same press again and reads the thread. Then what Broam says | The same, with the draft kept and **Send and wait** on |

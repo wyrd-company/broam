@@ -36,7 +36,7 @@ function makeFirstRunOverview({ joined = true } = {}) {
 
 const FRONTEND_SOURCE = readFileSync(new URL("../src/frontend.mjs", import.meta.url), "utf8");
 
-function makeHostHtml(features = {}) {
+function makeHostHtml() {
   return `<!doctype html>
 <html lang="en">
 <head>
@@ -105,7 +105,7 @@ function makeHostHtml(features = {}) {
     let pageInst = null;
     let detailsAc = null;
     let detailsInst = null;
-    const mountPage = (feats = ${JSON.stringify(features)}) => {
+    const mountPage = () => {
       pageAc?.abort();
       pageInst?.dispose();
       const fresh = document.createElement("div");
@@ -118,7 +118,6 @@ function makeHostHtml(features = {}) {
         scope: { location: { path: "", search: {} } },
         signal: pageAc.signal,
         host,
-        features: feats,
       });
     };
     mountPage();
@@ -127,7 +126,7 @@ function makeHostHtml(features = {}) {
       getRoot: () => document.getElementById("mount").shadowRoot,
       getDetailsRoot: () => document.getElementById("details-mount").shadowRoot,
       triggerRenewal: () => document.dispatchEvent(new Event("visibilitychange")),
-      remountPage: (feats) => mountPage(feats),
+      remountPage: () => mountPage(),
       mountDetails: (environmentId, threadId) => {
         detailsAc?.abort();
         detailsInst?.dispose();
@@ -157,9 +156,9 @@ function makeHostHtml(features = {}) {
 </html>`;
 }
 
-async function startHarness(onAction, { features = {} } = {}) {
+async function startHarness(onAction) {
   const callOperation = createBackendCallOperation(onAction);
-  const html = makeHostHtml(features);
+  const html = makeHostHtml();
   const server = createServer(async (req, res) => {
     if (req.url === "/frontend.mjs") {
       res.writeHead(200, { "content-type": "text/javascript; charset=utf-8" }).end(FRONTEND_SOURCE);
@@ -1102,7 +1101,6 @@ test("Chromium Rule 3 (r5091613717): renderFirstRun repro + full state-walk DOM-
       }
       return { result: { refused: { code: "invalid-call", message: action } } };
     },
-    { features: { "ready-work": false, promotions: false } },
   );
 
   const browser = await launchBrowser();
@@ -1328,7 +1326,7 @@ test("Chromium Rule 3 (r5091613717): renderFirstRun repro + full state-walk DOM-
   // State 14: Denied, unauthenticated, refused transport banners (remount clean so no cached overview)
   for (const transportMode of ["denied", "unauthenticated", "refused"]) {
     mode = transportMode;
-    await page.evaluate('window.__broamTest.remountPage({ "ready-work": false, promotions: false })');
+    await page.evaluate('window.__broamTest.remountPage()');
     await waitFor(page, 'window.__broamTest.getRoot().querySelector(".b-alert") !== null');
     await assertAllElementsStableAcrossTwoRenewals(`transport-${transportMode}`);
   }
@@ -1438,7 +1436,6 @@ test("Chromium Rule 5 (r5091614047): adjacent Ready work arrows get distinct ele
       }
       return { result: { refused: { code: "invalid-call", message: action } } };
     },
-    { features: { "ready-work": false, promotions: false } },
   );
 
   const browser = await launchBrowser();
@@ -1514,7 +1511,7 @@ test("Chromium Rule 5 (r5091614047): adjacent Ready work arrows get distinct ele
       value: sel.value,
       optionCount: sel.options.length,
       addDisabled: root.querySelector('[data-action="ready-add"]').disabled,
-      hasConflict: root.querySelector("#ready").textContent.includes("The division of the week changed since you saw it."),
+      hasConflict: root.querySelector("#ready").textContent.includes("Checkout is in the order already."),
     };
   })()`);
   assert.deepEqual(readyEmptyState, {

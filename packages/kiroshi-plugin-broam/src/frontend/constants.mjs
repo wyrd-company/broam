@@ -6,15 +6,6 @@ export const MAX_PAYLOAD_BYTES = 60_000;
 export const MAX_THREADS_PER_CALL = 100;
 export const MAX_FIELD_CHOICES = 50;
 
-/**
- * Parts of the budget page that are built and tested here, but hidden from the screen until
- * Broam implements their actions (task 22). Remove an entry from this list to turn it on.
- */
-export const HIDDEN_FEATURES = Object.freeze(["ready-work", "promotions"]);
-
-export const isFeatureHidden = (feature, overrides = null) =>
-  overrides && Object.hasOwn(overrides, feature) ? Boolean(overrides[feature]) : HIDDEN_FEATURES.includes(feature);
-
 // Standalone SVGs for Kiroshi contract 1.3 contributions (drawn in one color by the host).
 const standaloneSvg = (inner) =>
   `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${inner}</svg>`;

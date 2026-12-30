@@ -1,11 +1,20 @@
 // Providers' week headers (progress, forecast, reserve, short windows, promotions) and first-run view.
-import { isFeatureHidden } from "./constants.mjs";
-import { controlIdentityKey, createIcon, createProviderMark, patchChildren, patchWhenChanged, renderCopyCommand, renderSection, reuseButton, syncInputValue, syncSelectOptions } from "./dom.mjs";
-import { formatClockTime, formatDate, formatDurationUntil, formatLongTime, formatShortTime, pct, round1 } from "./format.mjs";
+import { controlIdentityKey, createIcon, createProviderMark, focusByKey, patchChildren, patchWhenChanged, renderCopyCommand, renderSection, reuseButton, syncInputValue, syncSelectOptions } from "./dom.mjs";
+import { dateValueOf, endOfDateValue, formatClockTime, formatDate, formatDurationUntil, formatLongTime, formatShortTime, pct, round1 } from "./format.mjs";
 
-function defaultPromotionUntilIso() {
-  const d = new Date(Date.now() + 7 * 86_400_000);
-  return d.toISOString().slice(0, 10);
+/** What the promotion's form starts from, and follows while the person has not changed it. */
+const promotionFields = (promotion) => ({
+  factor: String(promotion?.factor ?? 2),
+  untilDate: dateValueOf(promotion?.until ? new Date(promotion.until) : new Date(Date.now() + 7 * 86_400_000)),
+});
+
+/** Takes over what somebody else recorded meanwhile, and says so when the person had something else in the form. */
+function rebasePromotion(promo, pool) {
+  const next = JSON.stringify(pool.promotion);
+  if (promo.recorded === next) return;
+  const fields = promotionFields(pool.promotion);
+  const wasChanged = promo.factor !== promo.base.factor || promo.untilDate !== promo.base.untilDate;
+  Object.assign(promo, { recorded: next, base: fields, ...fields, error: wasChanged ? "The promotion changed since you saw it." : null });
 }
 
 export function poolOutlook(pool) {
@@ -82,9 +91,9 @@ export function renderWeekBar(ctx, pool, division) {
 }
 
 export function renderPromotion(ctx, pool) {
-  const { doc, h, root, reuseNode, state, features, canSendChange, getPress, hasOpenPress, startPress, mutationsDisabled, setPendingFocus, render, runAction } = ctx;
-  if (isFeatureHidden("promotions", features)) return null;
+  const { doc, h, root, reuseNode, state, canSendChange, getPress, hasOpenPress, startPress, mutationsDisabled, setPendingFocus, render, runAction } = ctx;
   const promo = state.promoForm?.poolId === pool.id ? state.promoForm : null;
+  if (promo) rebasePromotion(promo, pool);
   const promoScope = `promo:${pool.id}`;
   const promoPress = getPress(promoScope);
   const promoBusy = promoPress?.stage === "saving" || promoPress?.stage === "checking";
@@ -94,12 +103,8 @@ export function renderPromotion(ctx, pool) {
       disabled: mutationsDisabled(),
       text: pool.promotion ? `${pool.promotion.factor}× until ${formatDate(pool.promotion.until)}` : "Add promotion",
       onclick: () => {
-        state.promoForm = {
-          poolId: pool.id,
-          factor: String(pool.promotion?.factor ?? 2),
-          untilDate: pool.promotion?.until ? pool.promotion.until.slice(0, 10) : defaultPromotionUntilIso(),
-          error: null,
-        };
+        const fields = promotionFields(pool.promotion);
+        state.promoForm = { poolId: pool.id, recorded: JSON.stringify(pool.promotion), base: fields, ...fields, error: null };
         setPendingFocus(`promo-factor-${pool.id}`);
         render();
       },
@@ -107,8 +112,8 @@ export function renderPromotion(ctx, pool) {
   }
 
   const factorNum = Number(promo.factor);
-  const untilIso = promo.untilDate ? `${promo.untilDate}T00:00:00Z` : "";
-  const promoValid = Number.isFinite(factorNum) && factorNum > 1 && !Number.isNaN(Date.parse(untilIso));
+  const untilIso = endOfDateValue(promo.untilDate);
+  const promoValid = untilIso !== null;
   const savePayload =
     promoValid && canSendChange() && !promoPress
       ? { pool: pool.id, promotion: { factor: factorNum, until: untilIso } }
@@ -120,7 +125,7 @@ export function renderPromotion(ctx, pool) {
     if (!canSendChange() || hasOpenPress(promoScope)) return;
     const submitPayload = event.submitter?._payload ?? (promoValid ? { pool: pool.id, promotion: { factor: factorNum, until: untilIso } } : null);
     if (!submitPayload) {
-      promo.error = "Enter a multiplier above 1 and an end date.";
+      promo.error = "Choose the last day.";
       render();
       return;
     }
@@ -150,16 +155,8 @@ export function renderPromotion(ctx, pool) {
       return el;
     },
     (el) => {
-      syncSelectOptions(
-        h,
-        el,
-        [
-          ["1.5", "1.5× limit"],
-          ["2", "2× limit"],
-          ["3", "3× limit"],
-        ],
-        promo.factor,
-      );
+      const factors = [...new Set([1.5, 2, 3, Number(promo.base.factor)])].sort((a, b) => a - b);
+      syncSelectOptions(h, el, factors.map((one) => [String(one), `${one}× limit`]), promo.factor);
       el._onChange = (e) => {
         promo.factor = e.currentTarget.value;
         render();
@@ -170,11 +167,12 @@ export function renderPromotion(ctx, pool) {
   const untilInput = reuseNode(
     `promo-until-${pool.id}`,
     () => {
-      const el = h("input", { type: "date", class: "b-input", "data-focus": `promo-until-${pool.id}`, "aria-label": "Until date" });
+      const el = h("input", { type: "date", class: "b-input", "data-focus": `promo-until-${pool.id}`, "aria-label": "Last day" });
       el.addEventListener("input", (e) => el._onInput?.(e));
       return el;
     },
     (el) => {
+      el.min = dateValueOf(new Date());
       syncInputValue(root, el, promo.untilDate);
       el._onInput = (e) => {
         promo.untilDate = e.currentTarget.value;
@@ -212,7 +210,7 @@ export function renderPromotion(ctx, pool) {
   let removeBtn = null;
   if (pool.promotion) {
     const rmPayload = { pool: pool.id };
-    removeBtn = reuseButton(doc, h, reuseNode, controlIdentityKey("promo-remove", rmPayload), {
+    removeBtn = reuseButton(doc, h, reuseNode, controlIdentityKey("promo-remove", { ...rmPayload, removes: pool.promotion }), {
       className: "b-btn b-ghost b-danger",
       attrs: { "data-action": "promo-remove" },
       disabled: !canSendChange() || Boolean(promoPress),
@@ -225,6 +223,7 @@ export function renderPromotion(ctx, pool) {
           action: "promotion.remove",
           payload: rmPayload,
           summary: `${pool.name}: promotion removed`,
+          okFocus: () => [`promo-btn-${pool.id}`],
         });
       },
     });
@@ -259,6 +258,21 @@ export function renderPromotion(ctx, pool) {
     : null;
   patchChildren(form, [inlineRow, errEl, acts]);
   return form;
+}
+
+/** Beside what would go unused: ready work was offered a part of it, and no environment began it. */
+function renderNotBegun(ctx, pool) {
+  const { doc, h, root, reuseNode, state } = ctx;
+  if (!state.overview.ready.some((entry) => entry.state === "not-picked-up" && entry.release.pool === pool.id)) return null;
+  return reuseButton(doc, h, reuseNode, `pool-not-begun:${pool.id}`, {
+    className: "b-link b-state b-warning",
+    iconName: "triangle-alert",
+    text: "Ready work not begun",
+    onclick: () => {
+      root.querySelector("#ready")?.scrollIntoView?.({ block: "center" });
+      focusByKey(root, "section-ready-head");
+    },
+  });
 }
 
 export function renderPoolHead(ctx, pool, division, firstRun) {
@@ -329,7 +343,7 @@ export function renderPoolHead(ctx, pool, division, firstRun) {
       : renderPromotion(ctx, pool);
 
   const head = reuseNode(`pool-head:${pool.id}`, () => h("div", { class: "b-pool" }));
-  patchChildren(head, [poolTop, renderWeekBar(ctx, pool, division), noteEl, subEl, noModelsEl, tailEl]);
+  patchChildren(head, [poolTop, renderWeekBar(ctx, pool, division), noteEl, renderNotBegun(ctx, pool), subEl, noModelsEl, tailEl]);
   return head;
 }
 

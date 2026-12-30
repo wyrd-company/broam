@@ -19,7 +19,7 @@ const NARROW_BREAKPOINT = 720;
 const REFRESH_INTERVAL_MS = 30_000;
 const NOTICE_MS = 8_000;
 
-export function mountBudgetPage({ element, host, signal, features = null }) {
+export function mountBudgetPage({ element, host, signal }) {
   const doc = element.ownerDocument;
   const win = doc.defaultView;
   const root = createRoot(element, STYLES);
@@ -630,7 +630,7 @@ export function mountBudgetPage({ element, host, signal, features = null }) {
    * Synchronously settles a press outcome on the mounted page the instant `broamStore` finishes it,
    * with no await in between. Overview refresh runs separately afterward in the background.
    */
-  function settlePressOutcome(answer, { onOk, okFocus, onRefused, refusedFocus, onLocalError } = {}) {
+  function settlePressOutcome(answer, { onOk, okFocus, staysPut = false, onRefused, refusedFocus, onLocalError } = {}) {
     if (signal?.aborted || answer.kind === "session_changed" || answer.kind === "blocked" || answer.kind === "missing") {
       if (answer.press?.scopeKey) activePressFocus.delete(answer.press.scopeKey);
       return answer;
@@ -654,7 +654,7 @@ export function mountBudgetPage({ element, host, signal, features = null }) {
         const extraTargets = okFocus ? okFocus(answer.result, press) : [];
         if (answer.addedUndo) {
           const undoKey = controlIdentityKey("toast-undo", { undo: answer.changeId });
-          setAsyncFocus(undoKey, ...extraTargets, lastActionReturnFocus, "add-budget-btn");
+          setAsyncFocus(...(staysPut ? [...extraTargets, undoKey] : [undoKey, ...extraTargets]), lastActionReturnFocus, "add-budget-btn");
         } else {
           setAsyncFocus(...extraTargets, lastActionReturnFocus, "add-budget-btn");
         }
@@ -698,7 +698,7 @@ export function mountBudgetPage({ element, host, signal, features = null }) {
     return answer;
   }
 
-  async function startPress({ scopeKey, action, payload, label, summary, isUndo = false, undoTargetId = null, onOk, okFocus, onRefused, refusedFocus, onLocalError }) {
+  async function startPress({ scopeKey, action, payload, label, summary, isUndo = false, undoTargetId = null, onOk, okFocus, staysPut, onRefused, refusedFocus, onLocalError }) {
     if (!canSendChange() || hasOpenPress(scopeKey)) return { ok: false, kind: "blocked" };
     const origin = captureFocus(root);
     activePressFocus.set(scopeKey, origin ? { key: origin.key } : null);
@@ -715,7 +715,7 @@ export function mountBudgetPage({ element, host, signal, features = null }) {
       undoTargetId,
       onSettled: (settled) => {
         lastSettledBySelf = settled.press;
-        settlePressOutcome(settled, { onOk, okFocus, onRefused, refusedFocus, onLocalError });
+        settlePressOutcome(settled, { onOk, okFocus, staysPut, onRefused, refusedFocus, onLocalError });
       },
     });
   }
@@ -842,7 +842,8 @@ export function mountBudgetPage({ element, host, signal, features = null }) {
     });
   }
 
-  async function runAction({ key, action, payload, summary, afterSuccess }) {
+  /** `okFocus` names where the focus goes after it, before **Undo** when the person stays where they were (`staysPut`). */
+  async function runAction({ key, action, payload, summary, afterSuccess, okFocus, staysPut }) {
     const label = typeof summary === "string" ? summary : action;
     await startPress({
       scopeKey: key,
@@ -850,6 +851,8 @@ export function mountBudgetPage({ element, host, signal, features = null }) {
       payload,
       label,
       summary,
+      okFocus,
+      staysPut,
       onOk: (result) => afterSuccess?.(result),
     });
   }
@@ -894,7 +897,6 @@ export function mountBudgetPage({ element, host, signal, features = null }) {
     host,
     signal,
     state,
-    features,
     getSessionId: () => broamStore.sessionId,
     registerActiveDrag,
     onDragStart: () => {

@@ -37,7 +37,7 @@ input, select, textarea { font: inherit; color: inherit; }
 .b-success { color: var(--success-foreground, #15803d); }
 .b-info { color: var(--info-foreground, #1d4ed8); }
 .b-muted { color: var(--muted-foreground, #71717a); }
-.b-grow { flex: 1; min-inline-size: 0; }
+.b-grow { flex: 1; min-inline-size: 0; overflow-wrap: anywhere; }
 .b-end { margin-inline-start: auto; }
 .b-gap { inline-size: 97px; }
 .b-sr { position: absolute; inline-size: 1px; block-size: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
@@ -341,7 +341,7 @@ input, select, textarea { font: inherit; color: inherit; }
 .b-line-btn { display: flex; align-items: center; gap: 10px; inline-size: 100%; text-align: start; border-radius: 8px; cursor: pointer; padding: 4px 6px; margin: -4px -6px; }
 .b-line-btn:hover { background: color-mix(in srgb, var(--foreground, #18181b) 5%, transparent); }
 .b-order { inline-size: 20px; text-align: center; font-variant-numeric: tabular-nums; color: var(--muted-foreground, #71717a); }
-.b-tools { display: inline-flex; }
+.b-tools { display: inline-flex; align-items: center; margin-inline-start: auto; }
 .b-uses { display: inline-grid; grid-auto-flow: column; grid-auto-columns: 76px; gap: 8px; font-variant-numeric: tabular-nums; font-size: 13px; }
 .b-uses > span { display: inline-flex; gap: 6px; align-items: center; white-space: nowrap; }
 .b-small { inline-size: 100%; border-collapse: collapse; }
@@ -427,7 +427,8 @@ input, select, textarea { font: inherit; color: inherit; }
 .b-detail-top .b-acts { flex: none; }
 .b-course { max-inline-size: 720px; }
 .b-link { font: inherit; color: inherit; text-align: start; text-decoration: underline; text-underline-offset: 3px; text-decoration-color: color-mix(in srgb, currentColor 45%, transparent); cursor: pointer; border-radius: 4px; }
-.b-pool .b-link { font-size: 12px; line-height: 17px; color: var(--muted-foreground, #71717a); inline-size: fit-content; }
+.b-pool .b-link:not(.b-state) { font-size: 12px; line-height: 17px; color: var(--muted-foreground, #71717a); inline-size: fit-content; }
+.b-pool .b-link.b-state { inline-size: fit-content; font-size: 13px; line-height: 18px; color: var(--warning-foreground, #b45309); }
 .b-strong { font-weight: 500; }
 .b-link:is(:disabled, [aria-disabled="true"]) { opacity: .55; cursor: default; }
 .b-link[aria-busy="true"] { opacity: 1; }

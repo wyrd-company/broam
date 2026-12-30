@@ -61,6 +61,7 @@ function renderCourse(ctx, budget, division) {
 
   const nodes = [];
   if (estimate) {
+    if (estimate.pools.length === 0) nodes.push(reuseNode(`course-unknown:${budget.id}`, () => h("p", { class: "b-dim" }, "Not enough data for its estimate")));
     const tasksText = estimate.tasks !== null ? `${estimate["finished-tasks"]} of ${estimate.tasks} tasks done` : null;
     const offer = estimate["offers-share"];
     if (tasksText || offer !== null) {
@@ -72,7 +73,7 @@ function renderCourse(ctx, budget, division) {
         : null;
       const raiseBtn =
         offer !== null
-          ? reuseButton(doc, h, reuseNode, `course-raise:${budget.id}`, {
+          ? reuseButton(doc, h, reuseNode, controlIdentityKey("course-raise", { budget: budget.id, share: offer }), {
               className: "b-link b-strong",
               focusId: null,
               disabled: mutationsDisabled(),
@@ -89,8 +90,11 @@ function renderCourse(ctx, budget, division) {
     if (!slice) continue;
     const nowSummary = (() => {
       if (estPool) {
-        const base = slice.used > 0 ? `Needs ${pct(estPool.needs)}` : `Estimate ${pct(estPool.estimated)}`;
-        return slice.used > 0 && estPool.estimated !== estPool.needs ? `${base}, estimate ${pct(estPool.estimated)}` : base;
+        // What the epic needs in all is one thing, and where it is on course to be when the week ends another.
+        const more = estPool.short > 0 ? `, ${pct(estPool.short)} more than its share` : "";
+        const needs = slice.used > 0 ? `Needs ${pct(estPool.needs)} to finish${more}${estPool.estimated !== estPool.needs ? `, estimate ${pct(estPool.estimated)}` : ""}` : `Estimate ${pct(estPool.estimated)}${more}`;
+        const course = slice.forecast === null ? null : Math.round(slice.forecast);
+        return course !== null && course < Math.round(estPool.needs) ? `${needs}. On course for ${pct(course)} by ${pool["resets-at"] ? formatShortDay(pool["resets-at"]) : "the reset"}` : needs;
       }
       if (slice.forecast === null) return null;
       if (slice["runs-out-at"]) return `Runs out ${formatShortTime(slice["runs-out-at"])}`;

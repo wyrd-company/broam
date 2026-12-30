@@ -1,7 +1,7 @@
 // Top status banners (connectivity, Xolotl, unmeasured accounts, coding agents not asking, planned epics),
 // loading skeleton, and Undo toast for the Broam budget page.
-import { controlIdentityKey, createIcon, dismissPressIdentityKey, focusByKey, patchChildren, retryPressIdentityKey, reuseButton } from "./dom.mjs";
-import { andList, formatAge, formatClockTime, formatShortTime, pct, poolNameById } from "./format.mjs";
+import { controlIdentityKey, createIcon, dismissPressIdentityKey, focusByKey, patchChildren, retryPressIdentityKey, reuseButton, showEnvironment } from "./dom.mjs";
+import { andList, describeClaim, formatAge, formatClockTime, formatShortTime, pct, poolNameById } from "./format.mjs";
 
 export function formatAccountsLeftOut(entries) {
   const parts = entries.map((entry) => `${entry.accounts} more ${entry.provider.name} ${entry.accounts === 1 ? "account" : "accounts"}`);
@@ -184,21 +184,26 @@ export function renderBanners(ctx) {
               focusId: null,
               text: "Show",
               onclick: () => {
-                const targetId = `env-${ws.id}`;
-                const targetEl =
-                  root.getElementById?.(targetId) ??
-                  [...root.querySelectorAll("[id]")].find((node) => node.id === targetId) ??
-                  root.querySelector("#environments");
-                targetEl?.scrollIntoView?.({ block: "center" });
-                if (!focusByKey(root, `copy-agent-${ws.id}-${agent["provider-instance"]}`)) {
-                  targetEl?.querySelector('[data-action="ws-hold"]')?.focus?.();
-                }
+                showEnvironment(root, ws.id, '[data-action="ws-hold"]');
+                focusByKey(root, `copy-agent-${ws.id}-${agent["provider-instance"]}`);
               },
             }),
           ],
         }),
       );
     }
+  }
+
+  for (const reset of overview.resets) {
+    const claim = describeClaim(reset, overview.division, overview.at);
+    if (claim === null) continue;
+    out.push(
+      makeAlert(`banner-claim:${reset.provider.id}:${reset["expires-at"]}`, {
+        iconName: "ticket",
+        lead: `Claim a ${reset.provider.name} reset ${claim.when}. `,
+        body: `${claim.why}. Broam does not claim it.`,
+      }),
+    );
   }
 
   for (const plan of overview.planned ?? []) {
@@ -210,7 +215,7 @@ export function renderBanners(ctx) {
         role: null,
         iconName: "target",
         lead: `${plan.name}: planned, no budget. `,
-        body: estList ? `Estimate ${estList}.` : "",
+        body: estList ? `Estimate ${estList}.` : "Not enough data for its estimate.",
         actions: [
           reuseButton(doc, h, reuseNode, `plan-add:${plan.owner}`, {
             focusId: null,
