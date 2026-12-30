@@ -26,6 +26,6 @@ Each user turns the plugin on in **Settings → Plugins** and approves its requi
 
 ## Develop
 
-- `task broam:build` regenerates `src/frontend.mjs` from the modular sources under `src/frontend/`.
-- `task broam:lint` checks that `src/frontend.mjs` matches the source modules.
-- `task broam:test` runs the backend, thread field, component, and Chromium browser tests.
+- `task plugin:build` regenerates `src/frontend.mjs` from the modular sources under `src/frontend/`.
+- `task plugin:lint` checks that `src/frontend.mjs` matches the source modules.
+- `task plugin:test` runs the backend, thread field, component, and Chromium browser tests.
