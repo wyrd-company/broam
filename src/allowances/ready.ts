@@ -79,7 +79,7 @@ export interface EventsStopped {
 export type WaitsFor = { readonly kind: "workspace"; readonly workspace: string } | ({ readonly kind: "events" } & EventsStopped);
 
 export interface Parts {
-  readonly store: Pick<TurnStore, "transaction" | "releases" | "addRelease" | "followRelease" | "startsByLaunch" | "announcedLaunches">;
+  readonly store: Pick<TurnStore, "transaction" | "releases" | "addRelease" | "followRelease" | "startsByLaunch" | "publishedNotices">;
   readonly items: () => readonly ReadyItem[];
   readonly standing: () => Stands;
   /** The threads that run or are held, or were when their workspace was last seen, or `null` while Broam still has to hear of some. */
@@ -94,6 +94,9 @@ export interface Parts {
   readonly eventsStopped: () => EventsStopped | null;
   readonly now: () => Seconds;
 }
+
+/** The ID of the event that has a release begun. */
+const noticeId = ({ id }: Pick<StoredRelease, "id">): string => `ready:${id}`;
 
 /** The launch with which an item would be begun now, by its releases. A workflow is launched once. An owner's work is launched again once a run of the launch before has begun. */
 function launchOf({ id, work }: Pick<ReadyItem, "id" | "work">, releases: readonly StoredRelease[]): Pick<StoredRelease, "launch" | "launchNumber"> {
@@ -165,19 +168,24 @@ export class Ready {
    * to be held, because it is launched nowhere else until more is known of it, or that no event goes out to have it begun.
    */
   waitsFor(): ReadonlyMap<ReadyItemId, WaitsFor> {
-    const { items: read, working, eventsStopped, store } = this.#parts;
+    const { items: read, working, eventsStopped, store, now } = this.#parts;
     const items = read();
     const all = items.length === 0 ? null : working();
     // Until it is known what runs, nobody can say what would have to be launched.
     if (all === null) return new Map();
     const stopped = eventsStopped();
     const releases = this.releases();
-    const announced = stopped === null ? new Set() : store.announcedLaunches();
+    const published = stopped === null ? new Set() : store.publishedNotices();
+    // A workspace that heard of a launch can begin it until the item is due for another try. Then it has to be announced again.
+    const isAnnounced = (item: ReadyItem): boolean => {
+      const [{ launch }, isDue] = [launchOf(item, releases), retryAt(releases, item.id, now()) === null];
+      return releases.some((one) => one.launch === launch && published.has(noticeId(one)) && (one.endedAt === null || !isDue));
+    };
     return new Map(items.flatMap((item): [ReadyItemId, WaitsFor][] => {
       const own = all.filter((worker) => isReleasedTo(this.#toOf(item, releases), worker));
       const silent = own.find(({ isSilent }) => isSilent);
       if (silent !== undefined) return [[item.id, { kind: "workspace", workspace: silent.workspace }]];
-      return stopped === null || own.length > 0 || announced.has(launchOf(item, releases).launch) ? [] : [[item.id, { kind: "events", ...stopped }]];
+      return stopped === null || own.length > 0 || isAnnounced(item) ? [] : [[item.id, { kind: "events", ...stopped }]];
     }));
   }
 
@@ -233,7 +241,7 @@ export class Ready {
       const found = items.get(item);
       if (!open.has(id) || !launches || hasBegun || found === undefined || found.owner === null) return [];
       const { work, owner, workspace } = found;
-      return [{ id: `ready:${id}`, type: "broam.ready.released", at: new Date(at * 1000).toISOString().replace(".000Z", "Z"), "launch-id": launch, owner, item: work.kind === "owner" ? { kind: "owner" } : { kind: "workflow", workflow: work.workflow, workspace: workspace! } }];
+      return [{ id: noticeId({ id }), type: "broam.ready.released", at: new Date(at * 1000).toISOString().replace(".000Z", "Z"), "launch-id": launch, owner, item: work.kind === "owner" ? { kind: "owner" } : { kind: "workflow", workflow: work.workflow, workspace: workspace! } }];
     });
   }
 }

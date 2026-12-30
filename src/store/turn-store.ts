@@ -996,12 +996,9 @@ export class TurnStore {
     return this.#db.all("SELECT event FROM notice WHERE published = 0 ORDER BY at, id").map(({ event }) => JSON.parse(event as string) as Notice);
   }
 
-  /** The launches of ready work that somebody can have heard of. */
-  announcedLaunches(): ReadonlySet<string> {
-    return new Set(this.#db.all("SELECT event FROM notice WHERE published = 1").flatMap(({ event }) => {
-      const notice = JSON.parse(event as string) as Notice;
-      return notice.type === "broam.ready.released" ? [notice["launch-id"]] : [];
-    }));
+  /** The IDs of what was said, for as long as that is kept. */
+  publishedNotices(): ReadonlySet<string> {
+    return new Set(this.#db.all("SELECT id FROM notice WHERE published = 1").map(({ id }) => id as string));
   }
 
   markNoticePublished(id: string): void {

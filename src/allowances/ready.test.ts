@@ -175,7 +175,11 @@ suite("ready work", () => {
     store.markNoticePublished(ready.notices()[0]!.id);
     assert.deepEqual([...ready.waitsFor()], [], "a workspace can begin it");
     look(11);
-    assert.deepEqual([...ready.waitsFor()], [], "its next release has the same launch");
+    assert.deepEqual([...ready.waitsFor()], [], "nobody did, and its next try is not due");
+    canLaunch = false;
+    look(48);
+    assert.equal(ready.waitsFor().size, 0);
+    assert.deepEqual([look(1), [...ready.waitsFor()]], [[], [["ready-a", { kind: "events", since: eventsStopped.since }]]], "it would have to be announced again");
   });
 
   test("waits for events when only work that ran already was given something, and that has ended", () => {
