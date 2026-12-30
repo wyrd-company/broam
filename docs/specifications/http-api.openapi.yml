@@ -2550,7 +2550,7 @@ components:
           description: Whether it appeared in this period, after a person had divided the week.
         has-models:
           type: boolean
-          description: '`false` when no model in use matches it. `pools` in Broam''s configuration corrects that.'
+          description: '`false` only when models of its provider have been used and none of them draws on it, and never for a pool that all of the provider''s models draw on. `pools` in Broam''s configuration corrects a mismatch.'
     Window:
       type: object
       required:

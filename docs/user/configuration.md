@@ -133,7 +133,7 @@ The settings of `broam-hook`, read from `/etc/broam/hook.yml` and then from `hoo
 
 ## Secret sources
 
-Where a secret is read from. Name exactly one source. Where a secret for the sign-in to OpenBao is read from, which can be anywhere but OpenBao. Name exactly one source. Never pass a secret literal on a command line or type one where shell history records it; prefer `file` or `vault`, and write secret files directly from OpenBao or with `read -rs`.
+Where a secret is read from. Name exactly one source. Where a secret for the sign-in to OpenBao is read from, which can be anywhere but OpenBao. Name exactly one source. Never pass a secret literal on a command line or type one where shell history records it; prefer `file` or `vault`, and write secret files directly from OpenBao or silently with `stty -echo` and `read -r`.
 
 - `file`: A file that holds the secret and nothing else.
 - `vault`: A key in an OpenBao KV version 2 store, on the server that `vault` at the top of the file names.

@@ -39,6 +39,7 @@ export function divisionView({ now, corrections, standing, covers, revision }: D
     const present = pool.state?.present ?? null;
     const slices = new Map(ids.map((id) => [id, sliceView(standing, stands, id, present === null ? null : elapsed(present, now))]));
     const { forecast, reserve } = stands;
+    const providerModels = models.filter(({ provider }) => provider === pool.limit.provider);
     const view: PoolView = {
       id: pool.id,
       provider: pool.limit.provider,
@@ -59,7 +60,7 @@ export function divisionView({ now, corrections, standing, covers, revision }: D
       short: short.filter(({ limit }) => isShortOf(limit, pool.limit)).map(windowView),
       promotion: null,
       "is-new": stands.isNew,
-      "has-models": models.some(({ provider, model }) => provider === pool.limit.provider && drawsOn(pool.limit, model, limits, corrections)),
+      "has-models": drawsOn(pool.limit, null, limits, corrections) || providerModels.length === 0 || providerModels.some(({ model }) => drawsOn(pool.limit, model, limits, corrections)),
     };
     return { id: pool.id, view, slices };
   });

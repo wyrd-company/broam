@@ -30,7 +30,7 @@ Create the policy and issue the key in the Xolotl web UI:
 2. Enter the **Name** `budget`, uncheck **proxy**, check **budget (read usage, hold conversations)**, and choose **Create policy**.
 3. Open **Client keys**. Under **Issue a key**, choose policy `budget`, enter client name `broam`, and choose **Issue key**.
 
-Xolotl stores the key in OpenBao at `secret/xolotl/keys/budget/broam` under field `api_key` and never prints it in the browser. (Prefer the CLI? Set `XOLOTL_URL` and load Xolotl's bootstrap admin token from OpenBao `secret/xolotl/admin`, field `token`, into `XOLOTL_ADMIN_TOKEN` without typing it on the command line, then run `xolotl policies put` and `xolotl keys issue --policy budget --name broam`; see [Xolotl's budget service guide](https://wyrd.foo/docs/xolotl/budget-service).)
+Xolotl stores the key in OpenBao at `secret/xolotl/keys/budget/broam` under field `api_key` and never prints it in the browser. (Prefer the CLI? Set `XOLOTL_URL` and load Xolotl's bootstrap admin token from OpenBao `secret/xolotl/admin`, field `token`, into `XOLOTL_ADMIN_TOKEN` without typing it on the command line, then follow [Xolotl's budget service guide](https://wyrd.foo/docs/xolotl/budget-service) to create the `budget` policy and issue the `broam` key.)
 
 Now write that key into a file next to your Broam configuration on the machine that will run Broam, without ever typing or pasting the key onto a command line or into shell history. Because the Broam container runs as non-root UID `10001` (`broam`), make the file readable only by UID `10001`.
 
@@ -43,11 +43,11 @@ sudo chown 10001:10001 xolotl-key
 sudo chmod 400 xolotl-key
 ```
 
-If OpenBao is on another machine, read the key silently from standard input so nothing is echoed to the terminal or recorded in shell history:
+If OpenBao is on another machine, read the key silently from standard input so nothing is echoed to the terminal or recorded in shell history (works in any POSIX shell such as `sh`, `dash`, `bash`, or `zsh`):
 
 ```sh
 mkdir -p broam && cd broam
-(umask 077 && IFS= read -rs -p "Xolotl budget key: " key && printf '%s' "$key" > xolotl-key && echo)
+(umask 077 && trap 'stty echo' EXIT INT TERM && printf 'Xolotl budget key: ' && stty -echo && IFS= read -r key && stty echo && printf '\n' && printf '%s' "$key" > xolotl-key)
 sudo chown 10001:10001 xolotl-key
 sudo chmod 400 xolotl-key
 ```
@@ -230,8 +230,8 @@ Look up the message printed by Broam, `broam-hook`, or the Budget page below:
 | Symptom or message | Cause and fix |
 | --- | --- |
 | `<file>, xolotl.key:` followed by `is not there.`, `cannot be read (EACCES)`, or `Xolotl keeps this key in OpenBao, at .../keys/<policy>/<name>, field api_key.` | `xolotl.key` is missing, empty, or not readable by container UID `10001` (`broam`). Verify `./xolotl-key` exists, is non-empty, matches `xolotl.key.file` in `config.yml`, and is owned by UID `10001` (`sudo chown 10001:10001 xolotl-key && sudo chmod 400 xolotl-key`). |
-| `<xolotl-url> does not know this key. Copy it again from OpenBao, where Xolotl keeps it. If it is not there, make it: xolotl keys issue` | Xolotl rejected `xolotl.key` with `401`. Re-write `./xolotl-key` from OpenBao (or with `read -rs`, with no trailing newline or spaces), or issue a fresh key under the `budget` policy, then restart Broam. |
-| `... Broam needs a key whose policy has the scope "budget".` | Xolotl returned `403` because the key's policy lacks the `budget` scope. Create a policy with only the `budget` scope, issue a key under it, update `xolotl-key`, and restart Broam. |
+| `<xolotl-url> does not know this key. Copy it again from OpenBao, where Xolotl keeps it. If it is not there, make it: xolotl keys issue` | Xolotl rejected `xolotl.key` with `401`. Issue or copy the key under the `budget` policy and replace `xolotl-key` using [Replacing `xolotl-key`](#replacing-xolotl-key). |
+| `... Broam needs a key whose policy has the scope "budget".` | Xolotl returned `403` because the key's policy lacks the `budget` scope. Create a policy with only the `budget` scope, issue a key under it, and replace `xolotl-key` using [Replacing `xolotl-key`](#replacing-xolotl-key). |
 | `<url> does not answer.` | Broam or `broam-hook` could not connect to Xolotl, Kiroshi, or Broam. Check the URL, port, firewall, and container networking (`docker compose ps` and `curl -fsS <url>/healthz`). |
 | `<url> has a certificate that Broam does not trust. Set ca-file to the root certificate behind it.` | Xolotl, Kiroshi, or OpenBao uses a private CA certificate. Mount the root CA PEM into the Broam container and set `ca-file` in `config.yml`. |
 | `<url> has a certificate that Node.js does not trust. Pass --ca-file <file> or set NODE_EXTRA_CA_CERTS.` | `broam-hook setup` connected to a Broam endpoint using a private CA. Re-run `npx @wyrd-company/broam-hook setup <url> --ca-file <path-to-ca.pem>`. |
@@ -247,6 +247,22 @@ Look up the message printed by Broam, `broam-hook`, or the Budget page below:
 | `<N> turns since <time> without asking` (on the Budget page under **Environments**) | A coding agent ran turns without calling `broam-hook`. Re-run `npx @wyrd-company/broam-hook setup <Broam's address>` in that workspace. For Codex with a user-home hook, start `codex`, run `/hooks`, and approve `broam-hook`. For Antigravity, make sure the `Broam` hook group is enabled in its `config/hooks.json`. |
 | `state-dir: another Broam uses /data.` | Two Broam processes tried to open the same SQLite database in `state-dir`. Stop the existing container before starting a new one. |
 | A model appears under the wrong limit or no limit | Broam discovers models from Xolotl automatically, but you can override a limit's model glob list with `pools` in `config.yml` and restart Broam. See [Service settings](configuration.md#service-settings). |
+
+### Replacing `xolotl-key`
+
+Once `xolotl-key` belongs to UID `10001` with mode `0400`, your shell cannot overwrite it directly. Write the new key into a new mode-`0600` file and swap it into place with the right owner and mode in one step so the file is never missing:
+
+```sh
+(umask 077 && bao kv get -field=api_key secret/xolotl/keys/budget/broam > xolotl-key.new)
+sudo chown 10001:10001 xolotl-key.new && sudo chmod 400 xolotl-key.new && sudo mv -f xolotl-key.new xolotl-key
+```
+
+If OpenBao is not on this machine, replace the first line with the silent POSIX shell read from [Step 1](#1-give-broam-a-xolotl-key) writing to `xolotl-key.new`. Broam itself re-reads `xolotl.key.file` automatically after a `401` or `403` from Xolotl, but Docker Compose's single-file secret mount (`./xolotl-key:/run/secrets/xolotl-key`) stays bound to the replaced file's old inode inside the running container until Broam restarts:
+
+```sh
+docker compose stop broam
+docker compose up -d broam
+```
 
 ## Updating Broam
 
@@ -276,7 +292,7 @@ Broam keeps an exclusive lock on its SQLite database in `/data` and refuses to s
    `remove` takes out only the exact files and entries that `setup` wrote. Any other hooks in your files stay untouched, and any file you edited by hand is kept and named in the output.
 
 2. Open the **Budget** page in T3 Code Desktop, find the workspace under **Environments**, and press **Remove**. Broam stops following the workspace and deletes its bearer key.
-3. End Broam's old session in T3 Code if you do not want to wait for it to expire. After removal, Broam has already deleted its key so nobody can use that session, but T3 Code keeps listing it until expiry. Inside the workspace, list active sessions and revoke each entry whose `client:` line starts with `Broam`:
+3. End Broam's old session in T3 Code. When you remove a workspace, Broam discards its own credential for it, but T3 Code continues accepting that credential until the session is revoked there or expires. Inside the workspace, list active sessions and revoke each entry whose `client:` line starts with `Broam`:
 
    ```sh
    t3 auth session list
@@ -288,15 +304,23 @@ Broam keeps an exclusive lock on its SQLite database in `/data` and refuses to s
 ### Remove all of Broam
 
 1. Remove each joined workspace as above, confirming `t3 auth session list` no longer lists any `client: Broam` session.
-2. On the machine running Broam, stop and remove the container. Add `-v` if you also want to delete the `broam-data` database volume (omit `-v` to keep the database in case you reinstall Broam later):
+2. On the machine running Broam, stop and remove the container while keeping the `broam-data` database volume:
+
+   ```sh
+   docker compose down
+   ```
+
+   Confirm `docker compose ps` lists no Broam container.
+
+3. If you also want to delete Broam's stored data permanently (all budgets, shares, type caps, override history, and measured usage history—this cannot be undone), remove the `broam-data` volume as well:
 
    ```sh
    docker compose down -v
    ```
 
-   Confirm `docker compose ps` lists no Broam container.
+   Confirm `docker volume ls` no longer lists `broam-data`.
 
-3. Delete the local Xolotl budget key file and revoke Broam's key in Xolotl (or remove Broam's OpenBao AppRole and policy if you configured `xolotl.key.vault`):
+4. Delete the local Xolotl budget key file and revoke Broam's key in Xolotl (or remove Broam's OpenBao AppRole and policy if you configured `xolotl.key.vault`):
 
    ```sh
    sudo rm -f xolotl-key
@@ -304,4 +328,4 @@ Broam keeps an exclusive lock on its SQLite database in `/data` and refuses to s
 
    In Xolotl's web UI, open **Client keys** and revoke `budget/broam` (or run `xolotl keys revoke budget/broam` with `XOLOTL_URL` and `XOLOTL_ADMIN_TOKEN` loaded). Confirm `budget/broam` is revoked in Xolotl and `xolotl-key` is gone.
 
-4. Remove the **Broam** plugin in Kiroshi: open `https://<kiroshi-host>/controller` → **Plugins** → **Broam** → **Versions**, press **Remove Broam**, and confirm. Verify **Broam** is no longer listed under **Plugins** and the **Budget** icon disappears from T3 Code Desktop's sidebar.
+5. Remove the **Broam** plugin in Kiroshi: open `https://<kiroshi-host>/controller` → **Plugins** → **Broam** → **Versions**, press **Remove Broam**, and confirm. Verify **Broam** is no longer listed under **Plugins** and the **Budget** icon disappears from T3 Code Desktop's sidebar.

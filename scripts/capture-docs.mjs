@@ -32,6 +32,7 @@ const { values } = parseArgs({
     "cdp-url": { type: "string", default: "http://127.0.0.1:9222" },
     project: { type: "string", default: "storefront" },
     "thread-hash": { type: "string" },
+    only: { type: "string", default: "all" },
     "playwright-pkg": { type: "string", default: "/tmp/pw/package.json" },
     out: { type: "string", default: "docs/user/assets" },
   },
@@ -61,11 +62,14 @@ async function capturePluginConnection() {
     }
     await page.getByRole("link", { name: /Broam/i }).first().click();
     await page.getByRole("link", { name: "Settings" }).or(page.getByRole("tab", { name: "Settings" })).first().click();
-    const addr = page.getByLabel("Address").or(page.locator("input[type=url], input[type=text]").first());
+    const addr = page.getByLabel("Address").or(page.locator("input[type=url]:visible, input[type=text]:visible").first());
+    await addr.waitFor({ state: "visible" });
     await addr.fill(values["broam-url"]);
     const save = page.getByRole("button", { name: /Save connection/i });
-    if (await save.isEnabled().catch(() => false)) await save.click();
-    await page.getByText(/Saved\. Broam can call it now\./i).waitFor({ state: "visible" });
+    if (await save.isEnabled().catch(() => false)) {
+      await save.click();
+      await page.getByText(/Saved\. Broam can call it now\./i).waitFor({ state: "visible" });
+    }
     await page.screenshot({ path: join(outDir, "plugin-connection.png") });
     console.log(`Wrote ${join(outDir, "plugin-connection.png")}`);
   } finally {
@@ -85,7 +89,7 @@ async function captureFirstBudget(page) {
   const form = host.locator("form");
   await form.locator("input").nth(0).fill(values.project);
   await form.locator("input").nth(1).fill("40");
-  const projectCheckbox = form.locator("label").filter({ hasText: values.project }).locator('input[type="checkbox"]').first();
+  const projectCheckbox = form.getByRole("checkbox", { name: new RegExp(values.project, "iu") }).or(form.locator('input[type="checkbox"]').last()).first();
   if (!(await projectCheckbox.isChecked())) await projectCheckbox.check();
 
   await page.mouse.move(700, 10);
@@ -122,14 +126,17 @@ async function captureHeldThread(page) {
   console.log(`Wrote ${join(outDir, "held-thread.png")}`);
 }
 
-await capturePluginConnection();
-const desktop = await chromium.connectOverCDP(values["cdp-url"]);
-try {
-  const page = desktop.contexts().flatMap((c) => c.pages()).find((p) => p.url().startsWith("t3code://app"));
-  if (!page) throw new Error(`No t3code://app page found at ${values["cdp-url"]}`);
-  page.setDefaultTimeout(15_000);
-  await captureFirstBudget(page);
-  await captureHeldThread(page);
-} finally {
-  await desktop.close();
+const runOnly = values.only;
+if (runOnly === "all" || runOnly === "plugin-connection") await capturePluginConnection();
+if (runOnly !== "plugin-connection") {
+  const desktop = await chromium.connectOverCDP(values["cdp-url"]);
+  try {
+    const page = desktop.contexts().flatMap((c) => c.pages()).find((p) => p.url().startsWith("t3code://app"));
+    if (!page) throw new Error(`No t3code://app page found at ${values["cdp-url"]}`);
+    page.setDefaultTimeout(15_000);
+    if (runOnly === "all" || runOnly === "first-budget") await captureFirstBudget(page);
+    if (runOnly === "all" || runOnly === "held-thread") await captureHeldThread(page);
+  } finally {
+    await desktop.close();
+  }
 }

@@ -650,7 +650,7 @@ export interface Pool {
   readonly promotion: Promotion | null;
   /** Whether it appeared in this period, after a person had divided the week. */
   readonly "is-new": boolean;
-  /** `false` when no model in use matches it. `pools` in Broam's configuration corrects that. */
+  /** `false` only when models of its provider have been used and none of them draws on it, and never for a pool that all of the provider's models draw on. `pools` in Broam's configuration corrects a mismatch. */
   readonly "has-models": boolean;
 }
 
