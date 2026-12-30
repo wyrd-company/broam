@@ -10,8 +10,11 @@ import { VERSION } from "../version.ts";
 import { AGENTS, goesOn, isAnswer, printed, questionOf, WAITS, type Moment } from "./hook.ts";
 
 const HELP = `Usage: broam-hook begin|end ${AGENTS.join("|")} [options]
+       broam-hook mcp
 
 Asks Broam whether a turn may begin or end. A coding agent runs it as its hook and gives it what it knows of the turn on standard input. Without an answer in ${WAITS / 1000} seconds the turn goes ahead.
+
+With mcp it serves Broam's tools for coding agents over standard input and output. T3 Code starts it for each thread.
 
 Example: broam-hook begin claude-code
 
@@ -61,12 +64,20 @@ async function ask(moment: Moment, agent: CodingAgent, given: readonly string[],
 function main([moment, agent, ...given]: readonly string[]): void {
   if (moment === "--version") return console.log(VERSION);
   if (moment === undefined || ["-h", "--help"].includes(moment)) return console.log(HELP);
+  if (moment === "mcp" && agent === undefined) return void serveTools();
   if ((moment !== "begin" && moment !== "end") || !AGENTS.some((one) => one === agent)) {
     // Never 2, with which Claude Code would drop the person's prompt.
     process.exitCode = 1;
     return console.error(HELP);
   }
   void run(moment, agent as CodingAgent, given);
+}
+
+/** It is loaded here alone, so that no turn waits for it. */
+async function serveTools(): Promise<void> {
+  const { serve } = await import("./mcp.ts");
+  await serve({ input: process.stdin, output: process.stdout, environment: process.env, folder: process.cwd(), home: homedir(), log: (text) => console.error(`broam-hook: ${text}`) });
+  process.exit(0);
 }
 
 /** Prints what the coding agent has to do, in time, and ends, also when something that was asked still goes on. */

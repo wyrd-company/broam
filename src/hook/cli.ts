@@ -12,6 +12,7 @@ Commands:
   remove                          Remove Broam's hook and settings from this workspace.
   begin ${AGENTS.join("|")}  Ask Broam whether a turn may begin.
   end   ${AGENTS.join("|")}  Ask Broam whether a turn may end.
+  mcp                             Serve Broam's tools for coding agents. T3 Code starts it.
 
 Example: npx @wyrd-company/broam-hook setup https://broam.example.com
 
@@ -30,7 +31,7 @@ async function main(argv: readonly string[]): Promise<number> {
   }
   if (command === "setup") return runSetup(rest);
   if (command === "remove") return runRemove(rest);
-  if (command === "begin" || command === "end") {
+  if (command === "begin" || command === "end" || command === "mcp") {
     const hookScript = new URL(import.meta.url.endsWith(".mjs") ? "./hook.mjs" : "./main.ts", import.meta.url).pathname;
     const result = spawnSync(process.execPath, [hookScript, command, ...rest], { stdio: "inherit" });
     return result.status ?? 0;

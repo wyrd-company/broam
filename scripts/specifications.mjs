@@ -9,6 +9,7 @@ const json = (name) => JSON.parse(read(`docs/specifications/${name}`));
 
 /** The OpenAPI document, with every alias of the YAML resolved. */
 export const httpApi = () => parse(read("docs/specifications/http-api.openapi.yml"));
+export const agentTools = () => json("agent-tools.schema.v1.json");
 export const gateEvents = () => json("gate-events.schema.v1.json");
 export const serviceConfiguration = () => json("configuration.service.schema.v1.json");
 export const hookConfiguration = () => json("configuration.hook.schema.v1.json");

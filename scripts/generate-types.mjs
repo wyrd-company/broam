@@ -7,7 +7,7 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 
-import { gateEvents, hookConfiguration, httpApi, isOpen, peopleActions, ROOT, serviceConfiguration } from "./specifications.mjs";
+import { agentTools, gateEvents, hookConfiguration, httpApi, isOpen, peopleActions, ROOT, serviceConfiguration } from "./specifications.mjs";
 
 const PRIMITIVES = { string: "string", number: "number", integer: "number", boolean: "boolean", null: "null" };
 const literal = (value) => JSON.stringify(value);
@@ -104,11 +104,23 @@ function configurationTypes(service, hook) {
   ].join("\n");
 }
 
+/** What each tool of a coding agent takes, by the name of the tool. */
+function toolTypes({ $defs }) {
+  const nameOf = (tool) => tool.replaceAll(/(?:^|_)([a-z])/gu, (_, letter) => letter.toUpperCase());
+  const tools = Object.entries($defs);
+  return [
+    header(["agent-tools.schema.v1.json"]),
+    ...tools.map(([tool, schema]) => declaration(nameOf(tool), schema)),
+    `/** What each tool takes, by its name. */\nexport interface ToolInputs {\n${tools.map(([tool]) => `  readonly ${tool}: ${nameOf(tool)};\n`).join("")}}\n`,
+  ].join("\n");
+}
+
 /** Every generated file by its path in the repository. */
 export function generate() {
   const api = httpApi();
   return {
     "src/interface/http-api.generated.ts": httpTypes(api),
+    "src/interface/agent-tools.generated.ts": toolTypes(agentTools()),
     "src/interface/gate-events.generated.ts": eventTypes(gateEvents(), api),
     "src/interface/configuration.generated.ts": configurationTypes(serviceConfiguration(), hookConfiguration()),
   };

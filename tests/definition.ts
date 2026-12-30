@@ -35,6 +35,11 @@ export function assertDefined(method: string, path: string, status: number, body
   assertFits(resolve(response)["content"]["application/json"].schema, body, `${method} ${path} ${status}`);
 }
 
+/** Fails when what Broam is sent is not as the definition has it for its operation. */
+export function assertRequest(method: string, path: string, body: unknown): void {
+  assertFits(api["paths"][path][method.toLowerCase()].requestBody.content["application/json"].schema, body, `${method} ${path}`);
+}
+
 /** Fails when what an action gave is not as the definition has it. */
 export function assertResult(action: string, result: unknown): void {
   const call = api["components"].schemas.PeopleCall.oneOf.find((one: Json) => one["properties"].action.const === action);

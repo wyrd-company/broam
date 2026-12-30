@@ -10,7 +10,7 @@ import Ajv2020 from "ajv/dist/2020.js";
 import addFormats from "ajv-formats";
 
 import { isKnownEvent } from "../src/interface/gate-events.ts";
-import { gateEvents, hookConfiguration, httpApi, isOpen, peopleActions, read, readYaml, ROOT, serviceConfiguration } from "./specifications.mjs";
+import { agentTools, gateEvents, hookConfiguration, httpApi, isOpen, peopleActions, read, readYaml, ROOT, serviceConfiguration } from "./specifications.mjs";
 
 const api = httpApi();
 const events = gateEvents();
@@ -153,6 +153,47 @@ suite("the HTTP API", () => {
     const { operationId: _id, summary: _summary, description: _description, ...people } = api.paths["/v1/people"].post;
     assert.deepEqual(there, people);
     assert.deepEqual(Object.keys(api.paths["/"]), ["post"]);
+  });
+});
+
+suite("the tools of coding agents", () => {
+  const { $defs: tools, description } = agentTools();
+  const parts = ({ title, description: about, "x-annotations": hints, "x-examples": examples, ...input }) => ({ title, about, hints, examples, input });
+  // Claude Code shows this much of what a server says of itself and of a tool.
+  const SHOWN = 2048;
+
+  test("say what an agent has to know, within what it is shown", () => {
+    assert.ok(description.length > 0 && description.length <= SHOWN, `${description.length}`);
+    for (const [name, tool] of Object.entries(tools)) {
+      const { title, about, hints } = parts(tool);
+      assert.match(name, /^[a-z]+(?:_[a-z]+)*$/u);
+      assert.ok(title.length > 0 && about.length > 0 && about.length <= SHOWN, name);
+      assert.equal(typeof hints.readOnlyHint, "boolean", name);
+      assert.ok(hints.readOnlyHint || typeof hints.destructiveHint === "boolean", `${name} says whether it takes something away`);
+    }
+  });
+
+  test("take an object without references, which every coding agent can pass on", () => {
+    for (const [name, tool] of Object.entries(tools)) {
+      const { input } = parts(tool);
+      assert.equal(input.type, "object", name);
+      assert.ok(!/"\$ref"|"\$defs"|"(?:one|any|all)Of"/u.test(JSON.stringify(input)), name);
+      assert.ok(Object.keys(input).every((key) => !key.startsWith("x-")), name);
+      for (const [member, { description: said, enum: values }] of Object.entries(input.properties)) assert.ok(said !== undefined || values !== undefined, `${name}.${member} says what it is`);
+      ajv.compile(input);
+    }
+  });
+
+  test("have examples whose arguments fit, each with an answer in words", () => {
+    for (const [name, tool] of Object.entries(tools)) {
+      const { examples, input } = parts(tool);
+      assert.ok(examples.length > 0, name);
+      assert.equal(new Set(examples.map(({ when }) => when)).size, examples.length, `${name} has each case once`);
+      for (const { when, arguments: given, text } of examples) {
+        fits(input, given, `${name}: ${when}`);
+        assert.ok(text.length > 0, `${name}: ${when}`);
+      }
+    }
   });
 });
 
