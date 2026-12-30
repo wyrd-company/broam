@@ -451,7 +451,7 @@ export function renderBar({
     const bInfo = displayedShare(bTarget);
     const inner = division.budgets.filter((e) => e.product === b.id);
     const isFresh = b.id === freshBudgetId;
-    const canDrag = !disabled && !isFresh;
+    const hasEdge = !isFresh;
 
     if (inner.length > 0) {
       const innerNodes = inner.map((e) => {
@@ -468,7 +468,7 @@ export function renderBar({
         );
         patchChildren(ePart, [
           makeLeaf({ target: eTarget, name: e.name, value: eInfo.share, cls: "d-epic", editable: !eFresh, differs: eInfo.differs, used: eInfo.used }),
-          !disabled && !eFresh ? makeEdge({ target: eTarget, name: e.name }) : null,
+          !eFresh ? makeEdge({ target: eTarget, name: e.name }) : null,
         ]);
         return ePart;
       });
@@ -495,7 +495,7 @@ export function renderBar({
       patchChildren(bPart, [
         makeLeaf({ target: bTarget, name: b.name, value: bInfo.share, cls: "d-top", editable: !isFresh, differs: bInfo.differs }),
         innerWrap,
-        canDrag ? makeEdge({ target: bTarget, name: b.name }) : null,
+        hasEdge ? makeEdge({ target: bTarget, name: b.name }) : null,
       ]);
       parts.push(bPart);
     } else {
@@ -509,7 +509,7 @@ export function renderBar({
       );
       patchChildren(bPart, [
         makeLeaf({ target: bTarget, name: b.name, value: bInfo.share, editable: !isFresh, differs: bInfo.differs, used: bInfo.used }),
-        canDrag ? makeEdge({ target: bTarget, name: b.name }) : null,
+        hasEdge ? makeEdge({ target: bTarget, name: b.name }) : null,
       ]);
       parts.push(bPart);
     }
@@ -525,14 +525,14 @@ export function renderBar({
 
   const reserveTarget = { kind: "reserve" };
   const reserveInfo = displayedShare(reserveTarget);
-  const canDragReserve = !disabled && (topBudgets.length > 0 || reserveInfo.share > 0);
+  const hasReserveEdge = topBudgets.length > 0 || reserveInfo.share > 0;
   const resPart = reuseNode(
     "bar-part:reserve",
     () => h("div", { class: "d-part" }),
     (el) => el.setAttribute("style", grow(reserveInfo.share)),
   );
   patchChildren(resPart, [
-    canDragReserve ? makeEdge({ target: reserveTarget, name: "Reserve", back: true }) : null,
+    hasReserveEdge ? makeEdge({ target: reserveTarget, name: "Reserve", back: true }) : null,
     makeLeaf({ target: reserveTarget, name: "Reserve", value: reserveInfo.share, cls: "d-res", editable: true, differs: reserveInfo.differs }),
   ]);
   parts.push(resPart);

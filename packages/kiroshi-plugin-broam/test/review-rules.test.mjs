@@ -3294,3 +3294,99 @@ test("an epic's estimate names each type of its work, and work without a type as
   const [bar] = env.root.querySelectorAll(".b-course .b-est-bar");
   assert.deepEqual([...bar.querySelectorAll("i[title]")].map((one) => one.getAttribute("title")), ["Building 23%", "Review 11.4%", "Orchestration 6.8%", "None 1%"]);
 });
+
+test("replayed older committed division and pre-commit stale overview never roll back a newer division revision", async (t) => {
+  const serverOverview = makeOverview();
+  let failSaveRemaining = 2;
+  let storedFirstAnswer = null;
+  let holdStaleOverview = false;
+  let releaseStaleOverview = null;
+  const seen = [];
+
+  const env = createPageEnv(async ({ action, payload }) => {
+    seen.push({ action, payload: structuredClone(payload) });
+    if (action === "overview") {
+      if (holdStaleOverview) {
+        holdStaleOverview = false;
+        const staleSnapshot = structuredClone(serverOverview);
+        await new Promise((resolve) => {
+          releaseStaleOverview = resolve;
+        });
+        return { result: { result: staleSnapshot } };
+      }
+      return { result: { result: structuredClone(serverOverview) } };
+    }
+    if (action === "lending.save") {
+      if (storedFirstAnswer && payload["change-id"] === storedFirstAnswer.id) {
+        if (failSaveRemaining > 0) {
+          failSaveRemaining -= 1;
+          return { error: { code: "timeout", message: "Timed out." } };
+        }
+        return { result: { result: storedFirstAnswer.answer } };
+      }
+      if (payload.revision !== serverOverview.division.revision) {
+        return { result: { refused: { code: "division-changed", message: "The division of the week changed since you saw it." } } };
+      }
+      const b = serverOverview.division.budgets.find((x) => x.id === payload.budget);
+      if (b) b.lends = payload.lends;
+      serverOverview.division.revision += 1;
+      const ans = { "undo-until": new Date(Date.now() + 600_000).toISOString(), division: structuredClone(serverOverview.division) };
+      if (failSaveRemaining > 0) {
+        storedFirstAnswer = { id: payload["change-id"], answer: ans };
+        failSaveRemaining -= 1;
+        return { error: { code: "timeout", message: "Timed out." } };
+      }
+      return { result: { result: ans } };
+    }
+    return { result: { refused: { code: "invalid-call", message: action } } };
+  });
+  t.after(() => {
+    releaseStaleOverview?.();
+    env.cleanup();
+  });
+  await waitTick(40);
+
+  // 1. A pre-commit overview started at rev 4 arrives AFTER a lending save commits rev 5:
+  // the stale rev-4 overview must be ignored and Billing must stay at its rev-5 state.
+  env.root.querySelector('[data-focus="twist-billing"]').click();
+  await waitTick(10);
+  failSaveRemaining = 0;
+  holdStaleOverview = true;
+  env.setVisibility("visible");
+  await waitTick(10);
+  env.root.querySelector('[data-action="lends"][data-budget-id="billing"]').click();
+  await waitTick(60);
+  assert.equal(serverOverview.division.revision, 5);
+  releaseStaleOverview?.();
+  releaseStaleOverview = null;
+  await waitTick(40);
+
+  // Next press must still send revision 5 (not rolled back to 4).
+  failSaveRemaining = 2;
+  storedFirstAnswer = null;
+  env.root.querySelector('[data-action="lends"][data-budget-id="billing"]').click();
+  await waitTick(120);
+  const timedOutCalls = seen.filter((c) => c.action === "lending.save").slice(-2);
+  assert.equal(timedOutCalls[0].payload.revision, 5, "stale rev-4 overview must not have rolled back revision 5");
+  assert.equal(serverOverview.division.revision, 6, "first attempt committed rev 6 before timing out");
+
+  // 2. While the timed-out press waits for Try again, another person advances the server to rev 7 (Storefront share 60%).
+  serverOverview.division.budgets.find((b) => b.id === "storefront").share = 60;
+  serverOverview.division.revision = 7;
+  env.setVisibility("visible");
+  await waitTick(50);
+  assert.match(env.root.querySelector('[data-focus="bar-share-budget:storefront"]').textContent, /60%/u);
+
+  // Pressing Try again replays the stored rev-6 answer (Storefront share 55%):
+  // the older rev-6 division must NOT overwrite the rev-7 division on screen!
+  const retryBtn = env.root.querySelector('[data-action="retry-press"]');
+  assert.ok(retryBtn, "expected Try again button for timed-out lending save");
+  retryBtn.click();
+  await waitTick(60);
+  assert.match(env.root.querySelector('[data-focus="bar-share-budget:storefront"]').textContent, /60%/u, "replayed rev-6 division must not roll back rev-7 state");
+
+  // Subsequent change sends revision 7 (not 6).
+  env.root.querySelector('[data-action="lends"][data-budget-id="billing"]').click();
+  await waitTick(60);
+  assert.equal(seen.filter((c) => c.action === "lending.save").at(-1).payload.revision, 7);
+});

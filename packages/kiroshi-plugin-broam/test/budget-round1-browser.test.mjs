@@ -68,7 +68,7 @@ function makeHostHtml(features = {}) {
   <script type="module">
     import plugin from "/frontend.mjs";
     const settings = Object.freeze({ effective: {}, revisions: { baseRevision: 1, personalRevision: 1 } });
-    const settled = { overview: 0, threads: 0, thread: 0 };
+    const settled = { overview: 0, threads: 0, thread: 0, "lending.save": 0 };
     const host = {
       getSettings: () => settings,
       onSettingsChange: () => () => {},
@@ -1281,17 +1281,29 @@ test("Chromium Rule 3 (r5091613717): renderFirstRun repro + full state-walk DOM-
   await waitFor(page, 'window.__broamTest.getRoot().querySelector(\'[data-focus="promo-factor-claude/7d"]\') !== null');
   await assertAllElementsStableAcrossTwoRenewals("promo-form");
 
-  // State 11: Toasts + expanded Undo stack (trigger 2 lending saves)
+  // State 11: Toasts + expanded Undo stack (trigger 2 lending saves on top of State 2's Hold undo).
+  // Wait for each lending.save AND its post-save overview to settle (State 2 already left one Undo
+  // in broamStore, so matching toast-undo or toast-undo-more by presence alone can race mid-save).
   await page.evaluate('window.__broamTest.getRoot().querySelector(\'[data-focus="twist-billing"]\').click()');
   await waitFor(page, 'window.__broamTest.getRoot().querySelector(\'[data-action="lends"]\') !== null');
+  const lendsCountBefore1 = await page.evaluate('window.__broamTest.settled["lending.save"]');
+  const ovBefore1 = await page.evaluate("window.__broamTest.settled.overview");
   await page.evaluate('window.__broamTest.getRoot().querySelector(\'[data-action="lends"]\').click()');
-  await waitFor(page, 'window.__broamTest.getRoot().querySelector(\'[data-action="toast-undo"]\') !== null');
+  await waitFor(
+    page,
+    `window.__broamTest.settled["lending.save"] > ${lendsCountBefore1} && window.__broamTest.settled.overview > ${ovBefore1} && window.__broamTest.getRoot().querySelector('[data-focus="toast-undo-more"]')?.textContent === "+1 more"`,
+  );
   await page.evaluate('window.__broamTest.getRoot().querySelector(\'[data-focus="twist-storefront"]\').click()');
   await waitFor(page, 'window.__broamTest.getRoot().querySelector(\'[data-action="lends"][data-budget-id="storefront"]\') !== null');
+  const lendsCountBefore2 = await page.evaluate('window.__broamTest.settled["lending.save"]');
+  const ovBefore2 = await page.evaluate("window.__broamTest.settled.overview");
   await page.evaluate('window.__broamTest.getRoot().querySelector(\'[data-action="lends"][data-budget-id="storefront"]\').click()');
-  await waitFor(page, 'window.__broamTest.getRoot().querySelector(\'[data-focus="toast-undo-more"]\') !== null');
+  await waitFor(
+    page,
+    `window.__broamTest.settled["lending.save"] > ${lendsCountBefore2} && window.__broamTest.settled.overview > ${ovBefore2} && window.__broamTest.getRoot().querySelector('[data-focus="toast-undo-more"]')?.textContent === "+2 more"`,
+  );
   await page.evaluate('window.__broamTest.getRoot().querySelector(\'[data-focus="toast-undo-more"]\').click()');
-  await waitFor(page, 'window.__broamTest.getRoot().querySelector("#b-undo-more") !== null');
+  await waitFor(page, 'window.__broamTest.getRoot().querySelectorAll("#b-undo-more li").length === 2');
   await assertAllElementsStableAcrossTwoRenewals("toasts-expanded-undo");
 
   // State 12: Active phone width (390px)

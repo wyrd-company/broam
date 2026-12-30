@@ -212,6 +212,7 @@ export function mountBudgetPage({ element, host, signal, features = null }) {
       state.loading = true;
       render();
     }
+    const divisionGeneration = broamStore.divisionGeneration;
     const answer = await callBroam(host, "overview", {}, { signal: combined, viewSignal: signal });
     if (signal?.aborted || answer.kind === "session_changed" || (controller.signal.aborted && answer.kind !== "unauthenticated")) return;
 
@@ -219,7 +220,7 @@ export function mountBudgetPage({ element, host, signal, features = null }) {
     if (answer.ok) {
       const callerSync = broamStore.syncCaller(answer.result.caller, answer.sessionId);
       if (callerSync.changed) return;
-      if (!broamStore.setOverview(answer.result, callerSync.sessionId)) return;
+      if (!broamStore.setOverview(answer.result, callerSync.sessionId, { divisionGeneration })) return;
       state.callerVerified = true;
       state.overview = answer.result;
       state.transport = null;
@@ -1105,6 +1106,14 @@ export function mountBudgetPage({ element, host, signal, features = null }) {
     if (toastsNode) children.push(toastsNode);
 
     patchChildren(shell, children);
+    if (toastResizeObserver && observedToasts !== toastsNode) {
+      if (observedToasts) toastResizeObserver.unobserve(observedToasts);
+      observedToasts = toastsNode ?? null;
+      if (observedToasts) toastResizeObserver.observe(observedToasts);
+    } else {
+      observedToasts = toastsNode ?? null;
+    }
+    syncToastClearance();
     nodeCache.prune();
     const focusedKey = restoreFocus(root, savedFocus, explicitFocus, { allowFocusEntry });
     if (savedFocus?.key && focusedKey && focusedKey !== savedFocus.key) {
@@ -1117,6 +1126,28 @@ export function mountBudgetPage({ element, host, signal, features = null }) {
   }
 
   let resizeObserver = null;
+  let toastResizeObserver = null;
+  let observedToasts = null;
+  let lastToastClearance = 0;
+
+  function syncToastClearance() {
+    const toastsEl = observedToasts?.isConnected ? observedToasts : shell.querySelector(".b-toasts");
+    let clearance = 0;
+    if (toastsEl) {
+      const rect = toastsEl.getBoundingClientRect();
+      const vh = win?.innerHeight || doc.documentElement?.clientHeight || 0;
+      if (rect.height > 0) {
+        const fromBottom = vh > 0 ? vh - rect.top : rect.height + 16;
+        clearance = Math.ceil(Math.max(rect.height + 24, fromBottom + 12));
+      }
+    }
+    if (clearance !== lastToastClearance) {
+      lastToastClearance = clearance;
+      if (clearance > 0) shell.style.setProperty("--b-toast-clearance", `${clearance}px`);
+      else shell.style.removeProperty("--b-toast-clearance");
+    }
+  }
+
   if (win && typeof win.ResizeObserver === "function") {
     resizeObserver = new win.ResizeObserver((entries) => {
       const width = entries[0]?.contentRect?.width;
@@ -1125,10 +1156,14 @@ export function mountBudgetPage({ element, host, signal, features = null }) {
       if (nextNarrow !== state.narrow) {
         state.narrow = nextNarrow;
         render();
+      } else {
+        syncToastClearance();
       }
     });
     resizeObserver.observe(shell);
+    toastResizeObserver = new win.ResizeObserver(() => syncToastClearance());
   }
+  win?.addEventListener?.("resize", syncToastClearance);
 
   const unsubStore = broamStore.subscribe(signal, (reason, detail) => {
     if (signal?.aborted) return;
@@ -1215,8 +1250,12 @@ export function mountBudgetPage({ element, host, signal, features = null }) {
       clearInterval(refreshInterval);
       refreshInterval = null;
     }
+    win?.removeEventListener?.("resize", syncToastClearance);
     resizeObserver?.disconnect();
     resizeObserver = null;
+    toastResizeObserver?.disconnect();
+    toastResizeObserver = null;
+    observedToasts = null;
   };
   signal?.addEventListener("abort", dispose, { once: true });
 

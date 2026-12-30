@@ -24,6 +24,7 @@ input, select, textarea { font: inherit; color: inherit; }
   line-height: 20px;
   color: var(--foreground, #18181b);
   max-inline-size: 1240px;
+  padding-block-end: var(--b-toast-clearance, 0px);
 }
 .broam :is(p, h2, h3, ul, ol) { margin: 0; padding: 0; }
 .broam :is(ul, ol) { list-style: none; }
@@ -255,6 +256,8 @@ input, select, textarea { font: inherit; color: inherit; }
   border-radius: 99px; background: var(--foreground, #18181b); box-shadow: 0 0 0 2px var(--background, #fff); opacity: .62;
 }
 .d-edge:is(:hover, :focus-visible, :active)::after { opacity: 1; inset-block: 8%; }
+.d-edge:disabled { cursor: default; }
+.d-edge:disabled::after { opacity: 0; }
 .d-has > .d-edge::after { inset-block: 4px auto; block-size: 20px; }
 .d-has > .d-edge { inset-block: 0 auto; block-size: 28px; }
 .d-back { inset-inline: -14px auto; }
@@ -383,9 +386,12 @@ input, select, textarea { font: inherit; color: inherit; }
 .b-inline { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
 .b-inline .b-input { inline-size: auto; }
 .b-toasts {
-  position: fixed; z-index: 40; inset-block-start: 5px; inset-inline-end: 24px;
-  display: flex; flex-direction: column; align-items: flex-end; gap: 6px;
-  max-inline-size: calc(100vw - 32px); pointer-events: none;
+  position: fixed; z-index: 40;
+  inset-block-end: calc(env(safe-area-inset-bottom, 0px) + 16px);
+  inset-inline-start: 50%; translate: -50% 0;
+  display: flex; flex-direction: column-reverse; align-items: center; gap: 6px;
+  max-inline-size: calc(100vw - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px) - 32px);
+  pointer-events: none;
 }
 .b-toasts > * { pointer-events: auto; }
 .b-toast {
@@ -394,12 +400,15 @@ input, select, textarea { font: inherit; color: inherit; }
   background: var(--popover, var(--background, #fff)); border: 1px solid var(--border, #e4e4e7);
   box-shadow: 0 14px 34px -12px rgb(0 0 0 / 45%); max-inline-size: 100%;
 }
+.b-toast > span { flex: 1; min-inline-size: 0; }
 .b-toast > .i { color: var(--success-foreground, #15803d); }
 .b-toast.b-toast-error > .i { color: var(--error-foreground, var(--destructive-foreground, #b91c1c)); }
 .b-toast-list {
   display: grid; gap: 2px; padding: 6px; border-radius: 12px;
   background: var(--popover, var(--background, #fff)); border: 1px solid var(--border, #e4e4e7);
   box-shadow: 0 14px 34px -12px rgb(0 0 0 / 45%); max-inline-size: 100%;
+  max-block-size: min(45dvh, max(64px, calc(100dvh - var(--workspace-topbar-height, 52px) - 136px)));
+  overflow-y: auto;
 }
 .b-toast-list li {
   display: flex; align-items: center; gap: 10px; padding: 3px 4px 3px 8px;
@@ -619,7 +628,12 @@ input, select, textarea { font: inherit; color: inherit; }
 @media (max-width: 640px) {
   .b-field, .b-field input, .b-input, .v-find input { font-size: 16px; }
   .d-field { inline-size: 76px; }
-  .b-toasts { inset-inline: 52px 8px; inset-block-start: 5px; align-items: stretch; }
+  .b-toasts {
+    inset-inline: calc(env(safe-area-inset-left, 0px) + 12px) calc(env(safe-area-inset-right, 0px) + 12px);
+    inset-block-end: calc(env(safe-area-inset-bottom, 0px) + 12px);
+    translate: none;
+    align-items: stretch; max-inline-size: none;
+  }
   .b-toast { font-size: 13px; line-height: 17px; }
   .v-list label { min-block-size: 38px; }
   .w-amount { min-block-size: 40px; }

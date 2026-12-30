@@ -282,40 +282,6 @@ export function renderToasts(ctx) {
     });
   };
 
-  if (notice) {
-    const noticeBox = reuseNode(
-      "page-toast-notice",
-      () => {
-        const icon = createIcon(doc, "circle-check");
-        const span = h("span");
-        const el = h("div", { class: "b-toast" }, icon, span);
-        el._els = { icon, span, isError: false };
-        return el;
-      },
-      (el) => {
-        el.className = `b-toast${notice.isError ? " b-toast-error" : ""}`;
-        el.setAttribute("role", notice.isError ? "alert" : "status");
-        if (el._els.isError !== Boolean(notice.isError)) {
-          el._els.isError = Boolean(notice.isError);
-          el._els.icon = createIcon(doc, notice.isError ? "circle-alert" : "circle-check");
-        }
-        if (el._els.span.textContent !== notice.text) el._els.span.textContent = notice.text;
-      },
-    );
-    const dismissBtn = notice.isError
-      ? reuseButton(doc, h, reuseNode, "page-toast-notice-dismiss", {
-          className: "b-btn b-ghost b-square",
-          focusId: null,
-          ariaLabel: "Dismiss",
-          iconName: "x",
-          text: "",
-          onclick: dismissNotice,
-        })
-      : null;
-    patchChildren(noticeBox, [noticeBox._els.icon, noticeBox._els.span, dismissBtn]);
-    items.push(noticeBox);
-  }
-
   if (undos.length > 0) {
     const newest = undos[0];
     const older = undos.slice(1);
@@ -351,6 +317,40 @@ export function renderToasts(ctx) {
       patchChildren(listEl, olderRows);
       items.push(listEl);
     }
+  }
+
+  if (notice) {
+    const noticeBox = reuseNode(
+      "page-toast-notice",
+      () => {
+        const icon = createIcon(doc, "circle-check");
+        const span = h("span");
+        const el = h("div", { class: "b-toast" }, icon, span);
+        el._els = { icon, span, isError: false };
+        return el;
+      },
+      (el) => {
+        el.className = `b-toast${notice.isError ? " b-toast-error" : ""}`;
+        el.setAttribute("role", notice.isError ? "alert" : "status");
+        if (el._els.isError !== Boolean(notice.isError)) {
+          el._els.isError = Boolean(notice.isError);
+          el._els.icon = createIcon(doc, notice.isError ? "circle-alert" : "circle-check");
+        }
+        if (el._els.span.textContent !== notice.text) el._els.span.textContent = notice.text;
+      },
+    );
+    const dismissBtn = notice.isError
+      ? reuseButton(doc, h, reuseNode, "page-toast-notice-dismiss", {
+          className: "b-btn b-ghost b-square",
+          focusId: null,
+          ariaLabel: "Dismiss",
+          iconName: "x",
+          text: "",
+          onclick: dismissNotice,
+        })
+      : null;
+    patchChildren(noticeBox, [noticeBox._els.icon, noticeBox._els.span, dismissBtn]);
+    items.push(noticeBox);
   }
 
   const wrap = reuseNode(

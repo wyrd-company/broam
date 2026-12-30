@@ -228,6 +228,7 @@ export async function fetchThreads(host, threads, { signal, viewSignal } = {}) {
  */
 export const broamStore = {
   sessionId: 0,
+  divisionGeneration: 0,
   hasSeenSettings: false,
   callerKey: null, // Reserved for an opaque caller key when Broam's overview carries one.
   overview: null,
@@ -299,8 +300,13 @@ export const broamStore = {
     return cleanup;
   },
 
-  setOverview(overview, sessionId = this.sessionId) {
+  setOverview(overview, sessionId = this.sessionId, { divisionGeneration = this.divisionGeneration } = {}) {
     if (sessionId !== this.sessionId) return false;
+    if (divisionGeneration !== this.divisionGeneration) {
+      const currentRev = this.overview?.division?.revision;
+      const nextRev = overview?.division?.revision;
+      if (typeof currentRev === "number" && typeof nextRev === "number" && nextRev < currentRev) return false;
+    }
     this.overview = overview;
     this.notify("overview");
     return true;
@@ -460,8 +466,14 @@ export const broamStore = {
       if (this.presses.get(press.scopeKey) === press) {
         this.presses.delete(press.scopeKey);
       }
-      if (answer.result?.division && this.overview) {
-        this.overview = { ...this.overview, division: answer.result.division };
+      const nextDivision = answer.result?.division;
+      if (nextDivision && this.overview) {
+        const currentRev = this.overview.division?.revision;
+        const nextRev = nextDivision.revision;
+        if (typeof currentRev !== "number" || (typeof nextRev === "number" && nextRev > currentRev)) {
+          this.overview = { ...this.overview, division: nextDivision };
+          this.divisionGeneration += 1;
+        }
       }
       const summaryText = typeof press.summary === "function" ? press.summary(answer.result) : press.summary;
       let addedUndo = false;

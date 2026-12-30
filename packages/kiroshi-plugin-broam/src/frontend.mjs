@@ -837,6 +837,7 @@ async function fetchThreads(host, threads, { signal, viewSignal } = {}) {
  */
 const broamStore = {
   sessionId: 0,
+  divisionGeneration: 0,
   hasSeenSettings: false,
   callerKey: null, // Reserved for an opaque caller key when Broam's overview carries one.
   overview: null,
@@ -908,8 +909,13 @@ const broamStore = {
     return cleanup;
   },
 
-  setOverview(overview, sessionId = this.sessionId) {
+  setOverview(overview, sessionId = this.sessionId, { divisionGeneration = this.divisionGeneration } = {}) {
     if (sessionId !== this.sessionId) return false;
+    if (divisionGeneration !== this.divisionGeneration) {
+      const currentRev = this.overview?.division?.revision;
+      const nextRev = overview?.division?.revision;
+      if (typeof currentRev === "number" && typeof nextRev === "number" && nextRev < currentRev) return false;
+    }
     this.overview = overview;
     this.notify("overview");
     return true;
@@ -1069,8 +1075,14 @@ const broamStore = {
       if (this.presses.get(press.scopeKey) === press) {
         this.presses.delete(press.scopeKey);
       }
-      if (answer.result?.division && this.overview) {
-        this.overview = { ...this.overview, division: answer.result.division };
+      const nextDivision = answer.result?.division;
+      if (nextDivision && this.overview) {
+        const currentRev = this.overview.division?.revision;
+        const nextRev = nextDivision.revision;
+        if (typeof currentRev !== "number" || (typeof nextRev === "number" && nextRev > currentRev)) {
+          this.overview = { ...this.overview, division: nextDivision };
+          this.divisionGeneration += 1;
+        }
       }
       const summaryText = typeof press.summary === "function" ? press.summary(answer.result) : press.summary;
       let addedUndo = false;
@@ -1749,6 +1761,7 @@ input, select, textarea { font: inherit; color: inherit; }
   line-height: 20px;
   color: var(--foreground, #18181b);
   max-inline-size: 1240px;
+  padding-block-end: var(--b-toast-clearance, 0px);
 }
 .broam :is(p, h2, h3, ul, ol) { margin: 0; padding: 0; }
 .broam :is(ul, ol) { list-style: none; }
@@ -1980,6 +1993,8 @@ input, select, textarea { font: inherit; color: inherit; }
   border-radius: 99px; background: var(--foreground, #18181b); box-shadow: 0 0 0 2px var(--background, #fff); opacity: .62;
 }
 .d-edge:is(:hover, :focus-visible, :active)::after { opacity: 1; inset-block: 8%; }
+.d-edge:disabled { cursor: default; }
+.d-edge:disabled::after { opacity: 0; }
 .d-has > .d-edge::after { inset-block: 4px auto; block-size: 20px; }
 .d-has > .d-edge { inset-block: 0 auto; block-size: 28px; }
 .d-back { inset-inline: -14px auto; }
@@ -2108,9 +2123,12 @@ input, select, textarea { font: inherit; color: inherit; }
 .b-inline { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
 .b-inline .b-input { inline-size: auto; }
 .b-toasts {
-  position: fixed; z-index: 40; inset-block-start: 5px; inset-inline-end: 24px;
-  display: flex; flex-direction: column; align-items: flex-end; gap: 6px;
-  max-inline-size: calc(100vw - 32px); pointer-events: none;
+  position: fixed; z-index: 40;
+  inset-block-end: calc(env(safe-area-inset-bottom, 0px) + 16px);
+  inset-inline-start: 50%; translate: -50% 0;
+  display: flex; flex-direction: column-reverse; align-items: center; gap: 6px;
+  max-inline-size: calc(100vw - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px) - 32px);
+  pointer-events: none;
 }
 .b-toasts > * { pointer-events: auto; }
 .b-toast {
@@ -2119,12 +2137,15 @@ input, select, textarea { font: inherit; color: inherit; }
   background: var(--popover, var(--background, #fff)); border: 1px solid var(--border, #e4e4e7);
   box-shadow: 0 14px 34px -12px rgb(0 0 0 / 45%); max-inline-size: 100%;
 }
+.b-toast > span { flex: 1; min-inline-size: 0; }
 .b-toast > .i { color: var(--success-foreground, #15803d); }
 .b-toast.b-toast-error > .i { color: var(--error-foreground, var(--destructive-foreground, #b91c1c)); }
 .b-toast-list {
   display: grid; gap: 2px; padding: 6px; border-radius: 12px;
   background: var(--popover, var(--background, #fff)); border: 1px solid var(--border, #e4e4e7);
   box-shadow: 0 14px 34px -12px rgb(0 0 0 / 45%); max-inline-size: 100%;
+  max-block-size: min(45dvh, max(64px, calc(100dvh - var(--workspace-topbar-height, 52px) - 136px)));
+  overflow-y: auto;
 }
 .b-toast-list li {
   display: flex; align-items: center; gap: 10px; padding: 3px 4px 3px 8px;
@@ -2344,7 +2365,12 @@ input, select, textarea { font: inherit; color: inherit; }
 @media (max-width: 640px) {
   .b-field, .b-field input, .b-input, .v-find input { font-size: 16px; }
   .d-field { inline-size: 76px; }
-  .b-toasts { inset-inline: 52px 8px; inset-block-start: 5px; align-items: stretch; }
+  .b-toasts {
+    inset-inline: calc(env(safe-area-inset-left, 0px) + 12px) calc(env(safe-area-inset-right, 0px) + 12px);
+    inset-block-end: calc(env(safe-area-inset-bottom, 0px) + 12px);
+    translate: none;
+    align-items: stretch; max-inline-size: none;
+  }
   .b-toast { font-size: 13px; line-height: 17px; }
   .v-list label { min-block-size: 38px; }
   .w-amount { min-block-size: 40px; }
@@ -3080,7 +3106,7 @@ function renderBar({
     const bInfo = displayedShare(bTarget);
     const inner = division.budgets.filter((e) => e.product === b.id);
     const isFresh = b.id === freshBudgetId;
-    const canDrag = !disabled && !isFresh;
+    const hasEdge = !isFresh;
 
     if (inner.length > 0) {
       const innerNodes = inner.map((e) => {
@@ -3097,7 +3123,7 @@ function renderBar({
         );
         patchChildren(ePart, [
           makeLeaf({ target: eTarget, name: e.name, value: eInfo.share, cls: "d-epic", editable: !eFresh, differs: eInfo.differs, used: eInfo.used }),
-          !disabled && !eFresh ? makeEdge({ target: eTarget, name: e.name }) : null,
+          !eFresh ? makeEdge({ target: eTarget, name: e.name }) : null,
         ]);
         return ePart;
       });
@@ -3124,7 +3150,7 @@ function renderBar({
       patchChildren(bPart, [
         makeLeaf({ target: bTarget, name: b.name, value: bInfo.share, cls: "d-top", editable: !isFresh, differs: bInfo.differs }),
         innerWrap,
-        canDrag ? makeEdge({ target: bTarget, name: b.name }) : null,
+        hasEdge ? makeEdge({ target: bTarget, name: b.name }) : null,
       ]);
       parts.push(bPart);
     } else {
@@ -3138,7 +3164,7 @@ function renderBar({
       );
       patchChildren(bPart, [
         makeLeaf({ target: bTarget, name: b.name, value: bInfo.share, editable: !isFresh, differs: bInfo.differs, used: bInfo.used }),
-        canDrag ? makeEdge({ target: bTarget, name: b.name }) : null,
+        hasEdge ? makeEdge({ target: bTarget, name: b.name }) : null,
       ]);
       parts.push(bPart);
     }
@@ -3154,14 +3180,14 @@ function renderBar({
 
   const reserveTarget = { kind: "reserve" };
   const reserveInfo = displayedShare(reserveTarget);
-  const canDragReserve = !disabled && (topBudgets.length > 0 || reserveInfo.share > 0);
+  const hasReserveEdge = topBudgets.length > 0 || reserveInfo.share > 0;
   const resPart = reuseNode(
     "bar-part:reserve",
     () => h("div", { class: "d-part" }),
     (el) => el.setAttribute("style", grow(reserveInfo.share)),
   );
   patchChildren(resPart, [
-    canDragReserve ? makeEdge({ target: reserveTarget, name: "Reserve", back: true }) : null,
+    hasReserveEdge ? makeEdge({ target: reserveTarget, name: "Reserve", back: true }) : null,
     makeLeaf({ target: reserveTarget, name: "Reserve", value: reserveInfo.share, cls: "d-res", editable: true, differs: reserveInfo.differs }),
   ]);
   parts.push(resPart);
@@ -3500,40 +3526,6 @@ function renderToasts(ctx) {
     });
   };
 
-  if (notice) {
-    const noticeBox = reuseNode(
-      "page-toast-notice",
-      () => {
-        const icon = createIcon(doc, "circle-check");
-        const span = h("span");
-        const el = h("div", { class: "b-toast" }, icon, span);
-        el._els = { icon, span, isError: false };
-        return el;
-      },
-      (el) => {
-        el.className = `b-toast${notice.isError ? " b-toast-error" : ""}`;
-        el.setAttribute("role", notice.isError ? "alert" : "status");
-        if (el._els.isError !== Boolean(notice.isError)) {
-          el._els.isError = Boolean(notice.isError);
-          el._els.icon = createIcon(doc, notice.isError ? "circle-alert" : "circle-check");
-        }
-        if (el._els.span.textContent !== notice.text) el._els.span.textContent = notice.text;
-      },
-    );
-    const dismissBtn = notice.isError
-      ? reuseButton(doc, h, reuseNode, "page-toast-notice-dismiss", {
-          className: "b-btn b-ghost b-square",
-          focusId: null,
-          ariaLabel: "Dismiss",
-          iconName: "x",
-          text: "",
-          onclick: dismissNotice,
-        })
-      : null;
-    patchChildren(noticeBox, [noticeBox._els.icon, noticeBox._els.span, dismissBtn]);
-    items.push(noticeBox);
-  }
-
   if (undos.length > 0) {
     const newest = undos[0];
     const older = undos.slice(1);
@@ -3569,6 +3561,40 @@ function renderToasts(ctx) {
       patchChildren(listEl, olderRows);
       items.push(listEl);
     }
+  }
+
+  if (notice) {
+    const noticeBox = reuseNode(
+      "page-toast-notice",
+      () => {
+        const icon = createIcon(doc, "circle-check");
+        const span = h("span");
+        const el = h("div", { class: "b-toast" }, icon, span);
+        el._els = { icon, span, isError: false };
+        return el;
+      },
+      (el) => {
+        el.className = `b-toast${notice.isError ? " b-toast-error" : ""}`;
+        el.setAttribute("role", notice.isError ? "alert" : "status");
+        if (el._els.isError !== Boolean(notice.isError)) {
+          el._els.isError = Boolean(notice.isError);
+          el._els.icon = createIcon(doc, notice.isError ? "circle-alert" : "circle-check");
+        }
+        if (el._els.span.textContent !== notice.text) el._els.span.textContent = notice.text;
+      },
+    );
+    const dismissBtn = notice.isError
+      ? reuseButton(doc, h, reuseNode, "page-toast-notice-dismiss", {
+          className: "b-btn b-ghost b-square",
+          focusId: null,
+          ariaLabel: "Dismiss",
+          iconName: "x",
+          text: "",
+          onclick: dismissNotice,
+        })
+      : null;
+    patchChildren(noticeBox, [noticeBox._els.icon, noticeBox._els.span, dismissBtn]);
+    items.push(noticeBox);
   }
 
   const wrap = reuseNode(
@@ -7969,6 +7995,7 @@ function mountBudgetPage({ element, host, signal, features = null }) {
       state.loading = true;
       render();
     }
+    const divisionGeneration = broamStore.divisionGeneration;
     const answer = await callBroam(host, "overview", {}, { signal: combined, viewSignal: signal });
     if (signal?.aborted || answer.kind === "session_changed" || (controller.signal.aborted && answer.kind !== "unauthenticated")) return;
 
@@ -7976,7 +8003,7 @@ function mountBudgetPage({ element, host, signal, features = null }) {
     if (answer.ok) {
       const callerSync = broamStore.syncCaller(answer.result.caller, answer.sessionId);
       if (callerSync.changed) return;
-      if (!broamStore.setOverview(answer.result, callerSync.sessionId)) return;
+      if (!broamStore.setOverview(answer.result, callerSync.sessionId, { divisionGeneration })) return;
       state.callerVerified = true;
       state.overview = answer.result;
       state.transport = null;
@@ -8862,6 +8889,14 @@ function mountBudgetPage({ element, host, signal, features = null }) {
     if (toastsNode) children.push(toastsNode);
 
     patchChildren(shell, children);
+    if (toastResizeObserver && observedToasts !== toastsNode) {
+      if (observedToasts) toastResizeObserver.unobserve(observedToasts);
+      observedToasts = toastsNode ?? null;
+      if (observedToasts) toastResizeObserver.observe(observedToasts);
+    } else {
+      observedToasts = toastsNode ?? null;
+    }
+    syncToastClearance();
     nodeCache.prune();
     const focusedKey = restoreFocus(root, savedFocus, explicitFocus, { allowFocusEntry });
     if (savedFocus?.key && focusedKey && focusedKey !== savedFocus.key) {
@@ -8874,6 +8909,28 @@ function mountBudgetPage({ element, host, signal, features = null }) {
   }
 
   let resizeObserver = null;
+  let toastResizeObserver = null;
+  let observedToasts = null;
+  let lastToastClearance = 0;
+
+  function syncToastClearance() {
+    const toastsEl = observedToasts?.isConnected ? observedToasts : shell.querySelector(".b-toasts");
+    let clearance = 0;
+    if (toastsEl) {
+      const rect = toastsEl.getBoundingClientRect();
+      const vh = win?.innerHeight || doc.documentElement?.clientHeight || 0;
+      if (rect.height > 0) {
+        const fromBottom = vh > 0 ? vh - rect.top : rect.height + 16;
+        clearance = Math.ceil(Math.max(rect.height + 24, fromBottom + 12));
+      }
+    }
+    if (clearance !== lastToastClearance) {
+      lastToastClearance = clearance;
+      if (clearance > 0) shell.style.setProperty("--b-toast-clearance", `${clearance}px`);
+      else shell.style.removeProperty("--b-toast-clearance");
+    }
+  }
+
   if (win && typeof win.ResizeObserver === "function") {
     resizeObserver = new win.ResizeObserver((entries) => {
       const width = entries[0]?.contentRect?.width;
@@ -8882,10 +8939,14 @@ function mountBudgetPage({ element, host, signal, features = null }) {
       if (nextNarrow !== state.narrow) {
         state.narrow = nextNarrow;
         render();
+      } else {
+        syncToastClearance();
       }
     });
     resizeObserver.observe(shell);
+    toastResizeObserver = new win.ResizeObserver(() => syncToastClearance());
   }
+  win?.addEventListener?.("resize", syncToastClearance);
 
   const unsubStore = broamStore.subscribe(signal, (reason, detail) => {
     if (signal?.aborted) return;
@@ -8972,8 +9033,12 @@ function mountBudgetPage({ element, host, signal, features = null }) {
       clearInterval(refreshInterval);
       refreshInterval = null;
     }
+    win?.removeEventListener?.("resize", syncToastClearance);
     resizeObserver?.disconnect();
     resizeObserver = null;
+    toastResizeObserver?.disconnect();
+    toastResizeObserver = null;
+    observedToasts = null;
   };
   signal?.addEventListener("abort", dispose, { once: true });
 

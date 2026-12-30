@@ -247,7 +247,8 @@ test("Chromium browser test: drag share, refused share with limit recovery, lost
         b.share = ch.share;
         const parent = overview.division.budgets.find((x) => x.id === b.product);
         if (parent) parent["share-beside-epics"] = Math.max(0, parent.share - ch.share);
-        appliedIds.set(id, { "undo-until": "2099-03-07T10:10:00Z" });
+        overview.division.revision += 1;
+        appliedIds.set(id, { "undo-until": "2099-03-07T10:10:00Z", division: structuredClone(overview.division) });
       }
       if (dropFirstSave) {
         dropFirstSave = false;
@@ -257,8 +258,10 @@ test("Chromium browser test: drag share, refused share with limit recovery, lost
     }
 
     if (action === "change.undo") {
+      const nextRev = overview.division.revision + 1;
       overview = makeOverview();
-      return { result: { result: { "undo-until": null } } };
+      overview.division.revision = nextRev;
+      return { result: { result: { "undo-until": null, division: structuredClone(overview.division) } } };
     }
 
     return { result: { refused: { code: "invalid-call", message: `Unsupported ${action}` } } };
@@ -982,4 +985,474 @@ test("Chromium browser test (#65): unauthenticated transport error during overvi
   mode = "ok";
   await page.evaluate('window.__broamTest.getRoot().querySelector(\'[data-focus="retry-unauth-btn"]\').click()');
   await waitFor(page, 'window.__broamTest.getRoot().textContent.includes("Storefront")');
+});
+
+test("Chromium browser test (#83): Undo notice stays below Desktop title bar, clear of window controls, page buttons, scrolled end (including 4 expanded notices and large text), bottom form actions, and usable on phones", async (t) => {
+  const overview = makeOverview();
+  overview.models = [];
+  let minimalBottom = false;
+  let saveCalls = 0;
+
+  const harness = await startHarness(async ({ action, payload }) => {
+    if (action === "overview") {
+      const ov = structuredClone(overview);
+      if (minimalBottom) {
+        ov["held-threads"] = [];
+        ov.ready = [];
+        ov.resets = [];
+        ov.overrides = [];
+        ov.operators = [];
+        ov.workspaces = [];
+        ov.models = [];
+      }
+      return { result: { result: ov } };
+    }
+    if (action === "lending.save") {
+      saveCalls += 1;
+      const b = overview.division.budgets.find((x) => x.id === payload.budget);
+      if (b) b.lends = payload.lends;
+      overview.division.revision += 1;
+      return {
+        result: {
+          result: {
+            "undo-until": new Date(Date.now() + 60_000).toISOString(),
+            division: structuredClone(overview.division),
+          },
+        },
+      };
+    }
+    return { result: { refused: { code: "invalid-call", message: action } } };
+  });
+
+  const browser = await launchBrowser();
+  const page = await browser.newPage({ width: 1280, height: 860 });
+  t.after(async () => {
+    await page.close();
+    await browser.close();
+    await harness.close();
+  });
+
+  await page.goto(harness.url);
+  await waitFor(page, 'window.__broamTest.getRoot().querySelector(\'[data-focus="add-budget-btn"]\') !== null');
+
+  // Trigger four saves so we exercise both the single Undo notice and an expanded 4-notice stack.
+  const toggleLends = async (budgetId, expectedCount) => {
+    const isOpen = await page.evaluate(
+      `window.__broamTest.getRoot().querySelector('[data-action="lends"][data-budget-id="${budgetId}"]') !== null`,
+    );
+    if (!isOpen) {
+      await page.evaluate(`window.__broamTest.getRoot().querySelector('[data-focus="twist-${budgetId}"]').click()`);
+      await waitFor(page, `window.__broamTest.getRoot().querySelector('[data-action="lends"][data-budget-id="${budgetId}"]') !== null`);
+    }
+    await page.evaluate(`window.__broamTest.getRoot().querySelector('[data-action="lends"][data-budget-id="${budgetId}"]').click()`);
+    await waitFor(
+      page,
+      expectedCount === 1
+        ? 'window.__broamTest.getRoot().querySelector(\'[data-action="toast-undo"]\') !== null'
+        : `window.__broamTest.getRoot().querySelector('[data-focus="toast-undo-more"]')?.textContent.includes("${expectedCount - 1} more")`,
+    );
+  };
+  await toggleLends("billing", 1);
+  await toggleLends("storefront", 2);
+  await toggleLends("billing", 3);
+  await toggleLends("storefront", 4);
+  assert.equal(saveCalls, 4);
+
+  const checkLayout = async ({ label, width, height, topbarHeight, controlsWidth }) => {
+    await page.setViewport(width, height);
+    // Simulate T3 Code Desktop's :root/.wco layout variables and header height above the plugin page.
+    await page.evaluate(`(() => {
+      document.documentElement.classList.add("wco");
+      document.documentElement.style.setProperty("--workspace-topbar-height", "${topbarHeight}px");
+      document.documentElement.style.setProperty("--workspace-controls-right", "${controlsWidth + 12}px");
+      document.documentElement.style.setProperty("--workspace-native-controls-inset", "${controlsWidth + 12}px");
+      document.body.style.paddingTop = "${topbarHeight}px";
+      window.scrollTo(0, 0);
+    })()`);
+    await new Promise((r) => setTimeout(r, 80));
+
+    const checkOnce = async (variant) => {
+      const m = await page.evaluate(`(() => {
+        const r = window.__broamTest.getRoot();
+        const toasts = r.querySelector(".b-toasts").getBoundingClientRect();
+        const undoBtn = r.querySelector('[data-action="toast-undo"]').getBoundingClientRect();
+        const addBtn = r.querySelector('[data-focus="add-budget-btn"]').getBoundingClientRect();
+        const addLimitEl = r.querySelector('[data-focus="add-limit-btn"]');
+        const addLimit = addLimitEl ? addLimitEl.getBoundingClientRect() : null;
+        const winControls = { left: window.innerWidth - ${controlsWidth}, right: window.innerWidth, top: 0, bottom: ${topbarHeight} };
+        const overlaps = (a, b) => a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top;
+        return {
+          vw: window.innerWidth,
+          vh: window.innerHeight,
+          overflowX: document.documentElement.scrollWidth > window.innerWidth,
+          toasts: { left: toasts.left, right: toasts.right, top: toasts.top, bottom: toasts.bottom, width: toasts.width, height: toasts.height },
+          undoBtn: { left: undoBtn.left, right: undoBtn.right, top: undoBtn.top, bottom: undoBtn.bottom },
+          overlapsWindowControls: overlaps(toasts, winControls),
+          overlapsAddBudget: overlaps(toasts, addBtn),
+          overlapsAddLimit: addLimit ? overlaps(toasts, addLimit) : false,
+        };
+      })()`);
+      assert.equal(m.overflowX, false, `${label} (${variant}): must not cause horizontal overflow`);
+      assert.ok(m.toasts.top >= topbarHeight, `${label} (${variant}): .b-toasts top (${m.toasts.top}) must sit below titlebar (${topbarHeight})`);
+      assert.equal(m.overlapsWindowControls, false, `${label} (${variant}): .b-toasts must never overlap Desktop window controls`);
+      assert.equal(m.overlapsAddBudget, false, `${label} (${variant}): .b-toasts must not overlap Add budget button`);
+      if (width > 640 && variant === "collapsed") {
+        assert.equal(m.overlapsAddLimit, false, `${label} (${variant}): .b-toasts must not overlap Add limit button`);
+      }
+      assert.ok(m.toasts.left >= 0 && m.toasts.right <= m.vw, `${label} (${variant}): .b-toasts must stay horizontally inside viewport`);
+      assert.ok(m.toasts.bottom <= m.vh, `${label} (${variant}): .b-toasts must stay vertically inside viewport`);
+      assert.ok(m.undoBtn.right - m.undoBtn.left >= 40, `${label} (${variant}): Undo button must remain visible and pressable`);
+    };
+
+    await checkOnce("collapsed");
+    await page.evaluate('window.__broamTest.getRoot().querySelector(\'[data-focus="toast-undo-more"]\').click()');
+    await waitFor(page, 'window.__broamTest.getRoot().querySelectorAll("#b-undo-more li").length === 3');
+    await checkOnce("expanded");
+    await page.evaluate('window.__broamTest.getRoot().querySelector(\'[data-focus="toast-undo-more"]\').click()');
+    await waitFor(page, 'window.__broamTest.getRoot().querySelector("#b-undo-more") === null');
+  };
+
+  await checkLayout({ label: "Linux Desktop (52px titlebar)", width: 1280, height: 860, topbarHeight: 52, controlsWidth: 113 });
+  await checkLayout({ label: "Windows Desktop (40px titlebar)", width: 1280, height: 860, topbarHeight: 40, controlsWidth: 138 });
+  await checkLayout({ label: "Short Desktop window", width: 1024, height: 360, topbarHeight: 52, controlsWidth: 138 });
+  await checkLayout({ label: "Phone width", width: 390, height: 844, topbarHeight: 52, controlsWidth: 0 });
+
+  // Scrolled to the end of the page: verify the last environment row's Hold to budgets and Remove
+  // buttons sit cleanly above .b-toasts and are hit-testable — both collapsed and with 4 Undo notices
+  // expanded, including at 390x600 phone width and with large text.
+  const checkScrolledEnd = async (label, width, height, { expanded = false, largeText = false } = {}) => {
+    await page.setViewport(width, height);
+    await page.evaluate(`(() => {
+      const r = window.__broamTest.getRoot();
+      let extra = r.getElementById("test-large-text");
+      if (${largeText}) {
+        if (!extra) {
+          extra = document.createElement("style");
+          extra.id = "test-large-text";
+          r.append(extra);
+        }
+        extra.textContent = ".broam, .b-toast, .b-toast-list li { font-size: 20px !important; line-height: 28px !important; }";
+      } else {
+        extra?.remove();
+      }
+      const isOpen = r.querySelector("#b-undo-more") !== null;
+      if (isOpen !== ${expanded}) {
+        r.querySelector('[data-focus="toast-undo-more"]')?.click();
+      }
+    })()`);
+    await waitFor(
+      page,
+      expanded
+        ? 'window.__broamTest.getRoot().querySelectorAll("#b-undo-more li").length === 3'
+        : 'window.__broamTest.getRoot().querySelector("#b-undo-more") === null',
+    );
+    await new Promise((r) => setTimeout(r, 120));
+
+    const endCheck = await page.evaluate(`(() => {
+      window.scrollTo(0, document.documentElement.scrollHeight);
+      const r = window.__broamTest.getRoot();
+      const toastsEl = r.querySelector(".b-toasts");
+      const toasts = toastsEl.getBoundingClientRect();
+      const shell = r.querySelector(".broam");
+      const lastFlowChild = [...shell.children].filter((el) => !el.classList.contains("b-toasts")).at(-1);
+      const lastRect = lastFlowChild.getBoundingClientRect();
+      const lastEnvRow = [...r.querySelectorAll(".b-envs li")].at(-1);
+      const envButtons = [...lastEnvRow.querySelectorAll('[data-action="ws-hold"], [data-action="ws-rm"]')].map((btn) => {
+        const rect = btn.getBoundingClientRect();
+        const cx = rect.left + rect.width / 2;
+        const cy = rect.top + rect.height / 2;
+        const hit = r.elementFromPoint(cx, cy);
+        return {
+          text: btn.textContent.trim(),
+          top: rect.top,
+          bottom: rect.bottom,
+          hitsButton: hit === btn || btn.contains(hit),
+          hitClass: hit?.className ?? null,
+        };
+      });
+      return {
+        lastBottom: lastRect.bottom,
+        toastsTop: toasts.top,
+        toastsHeight: toasts.height,
+        clearanceVar: shell.style.getPropertyValue("--b-toast-clearance"),
+        envButtons,
+      };
+    })()`);
+    assert.ok(
+      endCheck.lastBottom <= endCheck.toastsTop,
+      `${label} scrolled-end: last section bottom (${endCheck.lastBottom}) must sit above .b-toasts top (${endCheck.toastsTop}); clearance=${endCheck.clearanceVar}`,
+    );
+    assert.equal(endCheck.envButtons.length, 2, `${label} scrolled-end: expected Hold to budgets and Remove buttons on last environment row`);
+    for (const btn of endCheck.envButtons) {
+      assert.ok(
+        btn.bottom <= endCheck.toastsTop,
+        `${label} scrolled-end: "${btn.text}" bottom (${btn.bottom}) must sit above .b-toasts top (${endCheck.toastsTop})`,
+      );
+      assert.equal(
+        btn.hitsButton,
+        true,
+        `${label} scrolled-end: "${btn.text}" must be hit-testable above .b-toasts (hitClass=${btn.hitClass})`,
+      );
+    }
+  };
+
+  await checkScrolledEnd("Desktop 1280x860 (collapsed)", 1280, 860, { expanded: false });
+  await checkScrolledEnd("Desktop 1280x860 (4 expanded)", 1280, 860, { expanded: true });
+  await checkScrolledEnd("Phone 390x600 (collapsed)", 390, 600, { expanded: false });
+  await checkScrolledEnd("Phone 390x600 (4 expanded)", 390, 600, { expanded: true });
+  await checkScrolledEnd("Phone 390x600 (4 expanded + large text)", 390, 600, { expanded: true, largeText: true });
+
+  // Open form at the very bottom of the page (Add a limit when no lower sections follow):
+  // verify its row of action buttons clears an expanded 4-notice stack when scrolled to the end on Desktop and Phone.
+  minimalBottom = true;
+  await page.evaluate("window.__broamTest.remount()");
+  await waitFor(page, 'window.__broamTest.getRoot().querySelector(\'[data-focus="add-limit-btn"]\') !== null');
+  await waitFor(page, 'window.__broamTest.getRoot().querySelector(\'[data-focus="toast-undo-more"]\') !== null');
+  await page.evaluate('window.__broamTest.getRoot().querySelector(\'[data-focus="add-limit-btn"]\').click()');
+  await waitFor(page, 'window.__broamTest.getRoot().querySelector(".b-new-limit .b-acts button") !== null');
+  await page.evaluate('window.__broamTest.getRoot().querySelector(\'[data-focus="toast-undo-more"]\').click()');
+  await waitFor(page, 'window.__broamTest.getRoot().querySelectorAll("#b-undo-more li").length === 3');
+
+  for (const [label, width, height] of [["Desktop 1280x860", 1280, 860], ["Phone 390x600", 390, 600]]) {
+    await page.setViewport(width, height);
+    await new Promise((r) => setTimeout(r, 120));
+    const formCheck = await page.evaluate(`(() => {
+      window.scrollTo(0, document.documentElement.scrollHeight);
+      const r = window.__broamTest.getRoot();
+      const toasts = r.querySelector(".b-toasts").getBoundingClientRect();
+      const buttons = [...r.querySelectorAll(".b-new-limit .b-acts button")].map((b) => {
+        const rect = b.getBoundingClientRect();
+        const hit = r.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2);
+        return {
+          text: b.textContent,
+          top: rect.top,
+          bottom: rect.bottom,
+          left: rect.left,
+          right: rect.right,
+          hitsButton: hit === b || b.contains(hit),
+        };
+      });
+      const overlaps = (a, b) => a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top;
+      return {
+        toastsTop: toasts.top,
+        buttonCount: buttons.length,
+        anyOverlaps: buttons.some((b) => overlaps(toasts, b)),
+        allHit: buttons.every((b) => b.hitsButton),
+        maxButtonBottom: Math.max(...buttons.map((b) => b.bottom)),
+      };
+    })()`);
+    assert.ok(formCheck.buttonCount >= 1, `${label} bottom form: expected at least one action button in .b-new-limit .b-acts`);
+    assert.equal(formCheck.anyOverlaps, false, `${label} bottom form: .b-toasts must not cover the form's row of buttons`);
+    assert.equal(formCheck.allHit, true, `${label} bottom form: every form action button must be hit-testable above expanded .b-toasts`);
+    assert.ok(
+      formCheck.maxButtonBottom <= formCheck.toastsTop,
+      `${label} bottom form: form button bottom (${formCheck.maxButtonBottom}) must sit above .b-toasts top (${formCheck.toastsTop})`,
+    );
+  }
+});
+
+test("Chromium browser test: server-returned committed division powers back-to-back mixed changes, preserves follow-up edits, and refuses stale replays", async (t) => {
+  const overview = makeOverview();
+  const applied = new Map();
+  const recorded = [];
+  let holdNextOverview = false;
+  let releaseNextOverview = null;
+  let overviewCallsAfterRev4 = 0;
+  let dropNextLendingOnce = false;
+  let holdNextLendingReplay = false;
+  let releaseLendingReplay = null;
+  let onDroppedLending = null;
+
+  const harness = await startHarness(async ({ action, payload }) => {
+    recorded.push({ action, payload: structuredClone(payload) });
+    if (action === "overview") {
+      if (holdNextOverview) {
+        holdNextOverview = false;
+        await new Promise((resolve) => {
+          releaseNextOverview = resolve;
+        });
+      }
+      if (overview.division.revision > 4) overviewCallsAfterRev4 += 1;
+      return { result: { result: structuredClone(overview) } };
+    }
+    if (action === "shares.preview") {
+      const [ch] = payload.changes;
+      const next = structuredClone(overview.division);
+      const b = next.budgets.find((x) => x.id === ch.target.budget);
+      const from = b.share;
+      b.share = ch.share;
+      if (b.product) {
+        const parent = next.budgets.find((x) => x.id === b.product);
+        parent["share-beside-epics"] = Math.max(0, parent.share - ch.share);
+      }
+      return {
+        result: {
+          result: {
+            division: next,
+            budget: null,
+            changes: [
+              {
+                target: ch.target,
+                pool: ch.pool,
+                from,
+                to: ch.share,
+                left: { budget: { id: "storefront", name: "Storefront" }, share: Math.max(0, 55 - ch.share) },
+              },
+            ],
+            notes: [],
+            opens: [],
+            closes: [],
+            covers: [],
+            offers: [],
+          },
+        },
+      };
+    }
+    if (action === "shares.save") {
+      const id = payload["change-id"];
+      if (!applied.has(id)) {
+        if (payload.revision !== overview.division.revision) {
+          return { result: { refused: { code: "division-changed", message: "The division changed before this was saved." } } };
+        }
+        const [ch] = payload.changes;
+        const b = overview.division.budgets.find((x) => x.id === ch.target.budget);
+        b.share = ch.share;
+        const parent = overview.division.budgets.find((x) => x.id === b.product);
+        if (parent) parent["share-beside-epics"] = Math.max(0, parent.share - ch.share);
+        overview.division.revision += 1;
+        applied.set(id, { "undo-until": "2099-03-07T10:10:00Z", division: structuredClone(overview.division) });
+      }
+      holdNextOverview = true;
+      return { result: { result: applied.get(id) } };
+    }
+    if (action === "lending.save") {
+      const id = payload["change-id"];
+      if (!applied.has(id)) {
+        if (payload.revision !== overview.division.revision) {
+          return { result: { refused: { code: "division-changed", message: "The division changed before this was saved." } } };
+        }
+        const b = overview.division.budgets.find((x) => x.id === payload.budget);
+        if (b) b.lends = payload.lends;
+        overview.division.revision += 1;
+        applied.set(id, { "undo-until": "2099-03-07T10:10:00Z", division: structuredClone(overview.division) });
+      }
+      if (dropNextLendingOnce) {
+        dropNextLendingOnce = false;
+        holdNextLendingReplay = true;
+        // Advance live usage at the same committed revision before the retry lands:
+        // when the retry replays the stored first answer (72%), the fresher 78% reading must win.
+        overview.division.pools[0].used = 78;
+        onDroppedLending?.();
+        return { error: { code: "timeout", message: "The invocation deadline has passed." } };
+      }
+      if (holdNextLendingReplay) {
+        holdNextLendingReplay = false;
+        await new Promise((resolve) => {
+          releaseLendingReplay = resolve;
+        });
+      }
+      return { result: { result: applied.get(id) } };
+    }
+    return { result: { refused: { code: "invalid-call", message: action } } };
+  });
+
+  const browser = await launchBrowser();
+  const page = await browser.newPage({ width: 1280, height: 900 });
+  t.after(async () => {
+    releaseNextOverview?.();
+    releaseLendingReplay?.();
+    await page.close();
+    await browser.close();
+    await harness.close();
+  });
+
+  await page.goto(harness.url);
+  await waitFor(page, 'window.__broamTest.getRoot().textContent.includes("Storefront")');
+
+  // 1. Save Checkout 40% -> 55% (rev 4 -> 5) while holding the follow-up overview.
+  await page.evaluate('window.__broamTest.getRoot().querySelector(\'[data-focus="bar-share-budget:storefront/checkout-epic"]\').click()');
+  await waitFor(page, 'window.__broamTest.getRoot().querySelector(\'[data-focus="bar-share-budget:storefront/checkout-epic-input"]\') !== null');
+  await page.evaluate(`(() => {
+    const inp = window.__broamTest.getRoot().querySelector('[data-focus="bar-share-budget:storefront/checkout-epic-input"]');
+    inp.value = "55";
+    inp.dispatchEvent(new Event("input", { bubbles: true }));
+  })()`);
+  await waitFor(page, 'window.__broamTest.getRoot().querySelector(\'[data-action="save-shares"]\')?.disabled === false');
+  await page.evaluate('window.__broamTest.getRoot().querySelector(\'[data-action="save-shares"]\').click()');
+  await waitFor(page, 'window.__broamTest.getRoot().querySelector(\'[data-action="toast-undo"]\') !== null');
+
+  // Immediately after save settles (before follow-up overview lands), Checkout keeps 55% from the committed answer.
+  const shareRightAfterSave = await page.evaluate(
+    'window.__broamTest.getRoot().querySelector(\'[data-focus="bar-share-budget:storefront/checkout-epic"]\')?.textContent.trim()',
+  );
+  assert.equal(shareRightAfterSave, "55%", "saved share must stay at 55% while follow-up overview is in flight");
+
+  // 2. Back-to-back mixed change while overview is still held: toggle Billing's lending immediately.
+  // Because shares.save adopted the server's committed division (revision 5), lending.save must send revision 5 (not 4) and succeed (5 -> 6).
+  await page.evaluate('window.__broamTest.getRoot().querySelector(\'[data-focus="twist-billing"]\').click()');
+  await waitFor(page, 'window.__broamTest.getRoot().querySelector(\'[data-action="lends"][data-budget-id="billing"]\') !== null');
+  await page.evaluate('window.__broamTest.getRoot().querySelector(\'[data-action="lends"][data-budget-id="billing"]\').click()');
+  await waitFor(page, 'window.__broamTest.getRoot().querySelector(\'[data-focus="toast-undo-more"]\') !== null');
+
+  const firstLendingCall = recorded.find((r) => r.action === "lending.save");
+  assert.equal(firstLendingCall?.payload.revision, 5, "back-to-back lending.save must send revision 5 from shares.save answer");
+  assert.equal(overview.division.revision, 6, "back-to-back lending.save must commit cleanly without division-changed");
+
+  // 3. Start a keyboard share adjustment immediately while the post-save overview is still held,
+  // then release the held overview (rev 6) and verify Cancel is preserved with zero false conflict.
+  await page.evaluate(`(() => {
+    const el = window.__broamTest.getRoot().querySelector('[data-focus="edge-budget:storefront/checkout-epic"]');
+    el.focus();
+    el.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowLeft", bubbles: true, cancelable: true }));
+  })()`);
+  await waitFor(page, 'window.__broamTest.getRoot().querySelector(\'[data-focus="cancel-shares-btn"]\') !== null');
+
+  releaseNextOverview?.();
+  releaseNextOverview = null;
+  await waitFor(page, 'window.__broamTest.getRoot().querySelector(\'[data-action="save-shares"]\')?.disabled === false');
+  assert.ok(overviewCallsAfterRev4 >= 1, "post-save overview must have landed");
+
+  const conflictText = await page.evaluate('window.__broamTest.getRoot().querySelector(".d-wrap .b-error")?.textContent ?? null');
+  assert.equal(conflictText, null, "own post-save overview must not trigger a false division-changed conflict");
+  await page.evaluate('window.__broamTest.getRoot().querySelector(\'[data-focus="cancel-shares-btn"]\').click()');
+  await waitFor(page, 'window.__broamTest.getRoot().querySelector(\'[data-focus="cancel-shares-btn"]\') === null');
+  const shareAfterCancel = await page.evaluate(
+    'window.__broamTest.getRoot().querySelector(\'[data-focus="bar-share-budget:storefront/checkout-epic"]\')?.textContent.trim()',
+  );
+  assert.equal(shareAfterCancel, "55%");
+
+  // 4. Same-revision replay protection: lending.save commits rev 7 (with Claude 72%) and times out once;
+  // a fresher overview at rev 7 lands with Claude 78% before the retry returns the stored rev 7 (72%) answer.
+  // The page must keep 78% (never overwrite newer readings with a replayed same-revision division).
+  const lendingCallsBefore = recorded.filter((r) => r.action === "lending.save").length;
+  dropNextLendingOnce = true;
+  let droppedFired = false;
+  onDroppedLending = () => {
+    droppedFired = true;
+  };
+  await page.evaluate('window.__broamTest.getRoot().querySelector(\'[data-action="lends"][data-budget-id="billing"]\').click()');
+  // Wait for the first attempt to time out, then fire a silent overview refresh while the retry is held.
+  while (!droppedFired) {
+    await new Promise((r) => setTimeout(r, 20));
+  }
+  await page.evaluate('document.dispatchEvent(new Event("visibilitychange"))');
+  await waitFor(page, 'window.__broamTest.getRoot().textContent.includes("78%")');
+
+  // Now hold the post-retry overview and release the held retry of lending.save (same change-id, stored answer still has 72%):
+  // confirm 78% stays on screen immediately after the replay settles (never masked by a follow-up overview).
+  holdNextOverview = true;
+  releaseLendingReplay?.();
+  releaseLendingReplay = null;
+  await waitFor(page, 'window.__broamTest.getRoot().querySelector(\'[data-focus="toast-undo-more"]\')?.textContent.includes("2 more")');
+  const lendingCallsAfter = recorded.filter((r) => r.action === "lending.save");
+  assert.equal(lendingCallsAfter.length, lendingCallsBefore + 2, "lending.save must have retried once after timeout");
+  assert.equal(
+    lendingCallsAfter.at(-1).payload["change-id"],
+    lendingCallsAfter.at(-2).payload["change-id"],
+    "lending.save retry must reuse the same change-id",
+  );
+  const pageTextAfterReplay = await page.evaluate("window.__broamTest.getRoot().textContent");
+  assert.match(pageTextAfterReplay, /78%/u, "same-revision replayed answer (72%) must not overwrite fresher overview reading (78%)");
+  releaseNextOverview?.();
+  releaseNextOverview = null;
 });
