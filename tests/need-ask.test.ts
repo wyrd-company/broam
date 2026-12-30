@@ -1320,6 +1320,7 @@ suite("asking a held thread what it needs (need.ask)", () => {
 
   test("round 2 r5091045766: reserve pays 100% of a solo question interval (even with multiple requests) and time-proportional share of a mixed interval", async () => {
     const { Store } = await import("../src/store/store.ts");
+    const { TurnStore } = await import("../src/store/turn-store.ts");
     const { Budgets } = await import("../src/budgets/budgets.ts");
     const { Labels } = await import("../src/labels/labels.ts");
     const { Counting } = await import("../src/budgets/counting.ts");
@@ -1336,6 +1337,7 @@ suite("asking a held thread what it needs (need.ask)", () => {
       { workspace: "env-1", id: "t-solo", project: "shop", title: "Solo", parent: null, group: null, latestRun: "r-solo", latestRunAt: MONDAY },
       { workspace: "env-1", id: "t-mixed", project: "shop", title: "Mixed", parent: null, group: null, latestRun: "r-mixed", latestRunAt: MONDAY },
       { workspace: "env-1", id: "t-boundary", project: "shop", title: "Boundary", parent: null, group: null, latestRun: "r-b", latestRunAt: MONDAY },
+      { workspace: "env-1", id: "t-inv", project: "shop", title: "Invariant", parent: null, group: null, latestRun: "r-inv", latestRunAt: MONDAY },
     ]);
     store.saveSessions("env-1", "t-solo", "r-solo", ["s-solo"], MONDAY);
     store.saveSessions("env-1", "t-mixed", "r-mixed", ["s-mixed"], MONDAY);
@@ -1351,11 +1353,14 @@ suite("asking a held thread what it needs (need.ask)", () => {
     store.setState("intervals-to", MONDAY + 2 * INTERVAL);
     store.addChange({ id: "c-lim", action: "shares.save", at: MONDAY, by, setsLimit: true, answer: {}, replaced: null });
 
+    const turnStore = new TurnStore(null);
+
     // Interval 1 (`MONDAY`): t-solo has ONLY an ask run (20s) with 4 requests totaling 20% -> reserve pays ALL 20%!
     const soloPress = store.addNeed({ changeId: "p-solo", workspace: "env-1", thread: "t-solo", heldRun: "h1", messageId: "m-solo", provider: "claude", instance: "claudeAgent", model: "claude-opus-5-6", at: MONDAY + 10, by })!;
     store.markNeedRun(soloPress.number, "ask-solo", MONDAY + 10);
     store.recordNeedAnswer(soloPress.number, "ask-solo", MONDAY + 10, MONDAY + 30, { kind: "none" });
-    store.recordRun({ workspace: "env-1", thread: "t-solo", run: "ask-solo", provider: "claude", kind: "asked", began: (MONDAY + 10) * 1000, ended: (MONDAY + 30) * 1000 });
+    turnStore.recordRunBegan("env-1", "t-solo", "ask-solo", MONDAY + 10, { provider: "claude", kind: "asked", beganMs: (MONDAY + 10) * 1000 });
+    turnStore.recordRunEnded("env-1", "t-solo", "ask-solo", MONDAY + 30, (MONDAY + 30) * 1000);
     store.recordInterval({
       start: MONDAY,
       usage: [{ account: "acc-1", client: "c1", session: "s-solo", provider: "claude", model: "claude-opus-5-6", requests: 4, tokens: 4000, price: 200, unpricedTokens: 0 }],
@@ -1366,8 +1371,10 @@ suite("asking a held thread what it needs (need.ask)", () => {
     const mixedPress = store.addNeed({ changeId: "p-mixed", workspace: "env-1", thread: "t-mixed", heldRun: "h2", messageId: "m-mixed", provider: "claude", instance: "claudeAgent", model: "claude-opus-5-6", at: t2 + 10, by })!;
     store.markNeedRun(mixedPress.number, "ask-mixed", t2 + 10);
     store.recordNeedAnswer(mixedPress.number, "ask-mixed", t2 + 10, t2 + 30, { kind: "none" });
-    store.recordRun({ workspace: "env-1", thread: "t-mixed", run: "ask-mixed", provider: "claude", kind: "asked", began: (t2 + 10) * 1000, ended: (t2 + 30) * 1000 });
-    store.recordRun({ workspace: "env-1", thread: "t-mixed", run: "ord-mixed", provider: "claude", kind: "admitted", began: (t2 + 40) * 1000, ended: (t2 + 100) * 1000 });
+    turnStore.recordRunBegan("env-1", "t-mixed", "ask-mixed", t2 + 10, { provider: "claude", kind: "asked", beganMs: (t2 + 10) * 1000 });
+    turnStore.recordRunEnded("env-1", "t-mixed", "ask-mixed", t2 + 30, (t2 + 30) * 1000);
+    turnStore.recordRunBegan("env-1", "t-mixed", "ord-mixed", t2 + 40, { provider: "claude", kind: "admitted", beganMs: (t2 + 40) * 1000 });
+    turnStore.recordRunEnded("env-1", "t-mixed", "ord-mixed", t2 + 100, (t2 + 100) * 1000);
     store.recordInterval({
       start: t2,
       usage: [{ account: "acc-1", client: "c1", session: "s-mixed", provider: "claude", model: "claude-opus-5-6", requests: 4, tokens: 4000, price: 200, unpricedTokens: 0 }],
@@ -1381,8 +1388,10 @@ suite("asking a held thread what it needs (need.ask)", () => {
     const bPress = store.addNeed({ changeId: "p-boundary", workspace: "env-1", thread: "t-boundary", heldRun: "h3", messageId: "m-boundary", provider: "claude", instance: "claudeAgent", model: "claude-opus-5-6", at: t3 - 10, by })!;
     store.markNeedRun(bPress.number, "ask-boundary", t3 - 10);
     store.recordNeedAnswer(bPress.number, "ask-boundary", t3 - 10, t3 + 2, { kind: "none" });
-    store.recordRun({ workspace: "env-1", thread: "t-boundary", run: "ask-boundary", provider: "claude", kind: "asked", began: (t3 - 10) * 1000, ended: t3 * 1000 - 1 });
-    store.recordRun({ workspace: "env-1", thread: "t-boundary", run: "ord-t3", provider: "claude", kind: "admitted", began: t3 * 1000 + 100, ended: t3 * 1000 + 4100 });
+    turnStore.recordRunBegan("env-1", "t-boundary", "ask-boundary", t3 - 10, { provider: "claude", kind: "asked", beganMs: (t3 - 10) * 1000 });
+    turnStore.recordRunEnded("env-1", "t-boundary", "ask-boundary", t3 + 2, t3 * 1000 - 1);
+    turnStore.recordRunBegan("env-1", "t-boundary", "ord-t3", t3, { provider: "claude", kind: "admitted", beganMs: t3 * 1000 + 100 });
+    turnStore.recordRunEnded("env-1", "t-boundary", "ord-t3", t3 + 5, t3 * 1000 + 4100);
     store.recordInterval({
       start: t3,
       usage: [{ account: "acc-1", client: "c1", session: "s-boundary", provider: "claude", model: "claude-opus-5-6", requests: 2, tokens: 2000, price: 200, unpricedTokens: 0 }],
@@ -1390,7 +1399,7 @@ suite("asking a held thread what it needs (need.ask)", () => {
 
     const budgets = new Budgets(store);
     const labels = new Labels(store, () => budgets.now().covers, () => now);
-    const counting = new Counting(store, { budgets, held: () => [] });
+    const counting = new Counting(store, { budgets, held: () => [], runSpans: () => turnStore.runSpans() });
     const pools = new Pools(store, { intervals: async () => ({ next: now, intervals: [] }), accounts: async () => [] }, [], purposesOf(store, labels), counting, () => now);
     pools.pass();
 
@@ -1401,6 +1410,41 @@ suite("asking a held thread what it needs (need.ask)", () => {
     assert.ok(paidSolo !== undefined && Math.abs(paidSolo.percent - 20) < 0.05, `solo interval must pay all 20% from reserve (got ${paidSolo?.percent})`);
     assert.ok(paidMixed !== undefined && Math.abs(paidMixed.percent - 5) < 0.05, `mixed interval must pay time-proportional 5% from reserve (got ${paidMixed?.percent})`);
     assert.equal(paidBoundary, undefined, `r5092040667: interval after ended ask span must pay 0 from reserve (got ${paidBoundary?.percent})`);
+
+    // Interval invariance through full Counting/Pools pass: counting t4 right at t4 + INTERVAL (before late ends arrive)
+    // produces the exact same paidBack and counted records as recounting t4 later once those ends are recorded after t4 + INTERVAL.
+    const t4 = MONDAY + 3 * INTERVAL;
+    store.saveSessions("env-1", "t-inv", "r-inv", ["s-inv"], t4);
+    store.recordReadings([{ ...limit, at: t4 + INTERVAL - 10, used: 80, resetsAt }], true, t4 + INTERVAL - 10);
+    store.setState("intervals-to", t4 + INTERVAL);
+    now = t4 + INTERVAL;
+    const invPress = store.addNeed({ changeId: "p-inv", workspace: "env-1", thread: "t-inv", heldRun: "h4", messageId: "m-inv", provider: "claude", instance: "claudeAgent", model: "claude-opus-5-6", at: t4 + 10, by })!;
+    store.markNeedRun(invPress.number, "ask-inv", t4 + 10);
+    turnStore.recordRunBegan("env-1", "t-inv", "ask-inv", t4 + 10, { provider: "claude", kind: "asked", beganMs: (t4 + 10) * 1000 });
+    turnStore.recordRunBegan("env-1", "t-inv", "ord-inv", t4 + 60, { provider: "claude", kind: "admitted", beganMs: (t4 + 60) * 1000 });
+    store.recordInterval({
+      start: t4,
+      usage: [{ account: "acc-1", client: "c1", session: "s-inv", provider: "claude", model: "claude-opus-5-6", requests: 4, tokens: 4000, price: 200, unpricedTokens: 0 }],
+    });
+    pools.pass();
+    const paidBeforeLate = store.paidBack(limit).filter(({ interval }) => interval === t4);
+    const countedBeforeLate = store.counted(limit).find(({ interval }) => interval === t4);
+
+    // Now late ends (and a late-discovered run) arrive AFTER t4 + INTERVAL, and we force recount of t4.
+    turnStore.recordRunEnded("env-1", "t-inv", "ask-inv", t4 + INTERVAL + 12, (t4 + 30) * 1000);
+    turnStore.recordRunEnded("env-1", "t-inv", "ord-inv", t4 + INTERVAL + 15, (t4 + 120) * 1000);
+    turnStore.recordRunBegan("env-1", "t-inv", "ord-inv-late", t4 + INTERVAL + 20, { provider: "claude", kind: "admitted", beganMs: (t4 + 150) * 1000 });
+    store.recordNeedAnswer(invPress.number, "ask-inv", t4 + 10, t4 + INTERVAL + 12, { kind: "none" });
+    store.uncountFrom(limit, t4);
+    store.setReached(limit, t4);
+    pools.pass();
+    const paidAfterLate = store.paidBack(limit).filter(({ interval }) => interval === t4);
+    const countedAfterLate = store.counted(limit).find(({ interval }) => interval === t4);
+    assert.ok(paidBeforeLate.length === 1 && paidBeforeLate[0]!.percent > 0, "sanity: t4 reserve payment is non-empty");
+    assert.deepEqual(paidAfterLate, paidBeforeLate, "recounting after late run_span ends/begins must write the exact same reserve payment");
+    assert.deepEqual(countedAfterLate, countedBeforeLate, "recounting after late run_span ends/begins must write the exact same counted row");
+
+    turnStore.close();
     store.close();
   });
 

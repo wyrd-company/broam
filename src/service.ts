@@ -172,7 +172,6 @@ export class Service {
       endMovesOf: (workspace, thread, endedAt, upTo) => background.ask("endMovesOf", workspace, thread, endedAt, upTo),
       markNeedRun: (number, askRun, askBeganAt) => background.ask("markNeedRun", number, askRun, askBeganAt),
       recordNeedAnswer: (number, askRun, askBeganAt, answeredAt, answer) => background.ask("recordNeedAnswer", number, askRun, askBeganAt, answeredAt, answer),
-      recordRun: (run) => background.ask("recordRun", run),
       ...(askHoldAfter === undefined ? {} : { askHoldAfter }),
       matchStart: (workspace, thread, run) => this.#starts.matchRun(workspace, thread, run),
       startContext: (workspace, thread, run) => this.#starts.startContext(workspace, thread, run),
@@ -265,6 +264,7 @@ export class Service {
         ...turnStore.claims().map((claim) => ({ ...claim, isRunning: false })),
         ...startClaimsOf(turnStore.reservedStarts(0, at - BEGINS_WITHIN), 0, at, () => false, (workspace, thread, from) => turnStore.runSpansOfThread(workspace, thread, from)),
       ],
+      runSpans: turnStore.runSpans(),
     };
     const background = await Background.start({ configuration: value, keyFolder: originOf(["xolotl", "key"]).folder }, now, isApart, going).catch((error: unknown) => {
       turnStore.close();
@@ -401,6 +401,7 @@ export class Service {
       going: {
         held: [...turnsGoing.held, ...this.#starts.waitingHeld().filter(({ workspace }) => joined.has(workspace))],
         claims: [...turnsGoing.claims, ...this.#starts.claims().filter(({ workspace }) => joined.has(workspace))],
+        runSpans: this.#turnStore.runSpans(),
       },
     };
   }

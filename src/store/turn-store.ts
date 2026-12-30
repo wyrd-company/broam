@@ -5,7 +5,7 @@ import { join } from "node:path";
 import type { KnownProvider, PoolId, StartId } from "../interface/http-api.generated.ts";
 import { intervalAt, type Seconds } from "../pools/types.ts";
 import type { StartStatus, StoredStart } from "../starts/types.ts";
-import type { Claim, Decided, Hold, Milliseconds, Model, Question, RunSpan, ThreadRead, Wait } from "../turns/types.ts";
+import type { Claim, Decided, Hold, Milliseconds, Model, Question, RunSpan, StoredRunSpan, ThreadRead, Wait } from "../turns/types.ts";
 import { Database, type Row } from "./database.ts";
 
 /**
@@ -16,11 +16,12 @@ import { Database, type Row } from "./database.ts";
  * another run.
  */
 export function recordRunsFromRead(
-  store: Pick<TurnStore, "recordRunBegan" | "recordRunEnded" | "endThreadRuns" | "unendedStartsForThread" | "markStartRunEnded" | "markDelegatedChildGone">,
+  store: Pick<TurnStore, "recordRunBegan" | "recordRunEnded" | "endThreadRuns" | "unendedStartsForThread" | "markStartRunEnded" | "markDelegatedChildGone"> & Partial<Pick<TurnStore, "decided">>,
   workspace: string,
   found: ThreadRead,
   at: Seconds,
   hookPresentRunId: string | null = null,
+  options?: { readonly skipBeginRunId?: string | null; readonly providerOf?: (instance: string) => KnownProvider | null },
 ): void {
   const threadId = found.thread.id;
   if (found.isDeleted === true) {
@@ -31,16 +32,23 @@ export function recordRunsFromRead(
   const endedIds = new Set<string>();
   for (const r of found.runs) {
     if (r.isOver) {
-      store.recordRunEnded(workspace, threadId, r.id, at);
+      store.recordRunEnded(workspace, threadId, r.id, at, r.endedAt);
       endedIds.add(r.id);
-    } else if (r.hasBegun || (hookPresentRunId !== null && r.id === hookPresentRunId)) {
-      store.recordRunBegan(workspace, threadId, r.id, at);
+    } else if (r.id !== options?.skipBeginRunId && (r.hasBegun || (hookPresentRunId !== null && r.id === hookPresentRunId))) {
+      const decided = store.decided?.(workspace, r.id) ?? null;
+      if (decided?.decision === "refused" || decided?.decision === "paused" || (decided === null && r.limit !== null)) continue;
+      store.recordRunBegan(workspace, threadId, r.id, at, {
+        provider: options?.providerOf?.(r.instance) ?? null,
+        kind: decided?.decision === "asked" ? "asked" : "admitted",
+        beganMs: r.began,
+      });
     }
   }
   for (const start of store.unendedStartsForThread(workspace, threadId)) {
     if (start.runId !== null && endedIds.has(start.runId)) {
       store.markStartRunEnded(start.id, at);
-      store.recordRunEnded(workspace, threadId, start.runId, at);
+      const run = found.run(start.runId);
+      store.recordRunEnded(workspace, threadId, start.runId, at, run?.endedAt ?? at * 1000);
     }
   }
 }
@@ -128,9 +136,12 @@ CREATE INDEX IF NOT EXISTS start_waiting_active ON start (last_asked_at, created
 CREATE INDEX IF NOT EXISTS start_reserved ON start (admitted_at) WHERE status = 'admitted' AND reserved <> '{}';
 CREATE INDEX IF NOT EXISTS start_delegated_unmatched ON start (workspace, for_thread, request_id) WHERE delegated = 1 AND status = 'admitted' AND thread_id IS NULL;
 CREATE INDEX IF NOT EXISTS start_delegated_seen ON start (workspace, thread_id) WHERE delegated = 1 AND thread_id IS NOT NULL;
--- When Broam observed each begun run of a thread begin and end (Broam's own clock, in seconds), so reservations on reused threads shrink only by their own run's share.
+-- Observed spans of admitted and estimate runs per thread, shared by start reservations (by Broam clock seconds) and interval reserve accounting (by write-once ms timestamps gated by when Broam recorded them).
 CREATE TABLE IF NOT EXISTS run_span (
-  workspace TEXT NOT NULL, thread TEXT NOT NULL, run TEXT NOT NULL, began_at INTEGER NOT NULL, ended_at INTEGER,
+  workspace TEXT NOT NULL, thread TEXT NOT NULL, run TEXT NOT NULL,
+  provider TEXT, kind TEXT NOT NULL DEFAULT 'admitted',
+  began_at INTEGER NOT NULL, ended_at INTEGER,
+  began_ms INTEGER NOT NULL, ended_ms INTEGER,
   PRIMARY KEY (workspace, thread, run)
 ) STRICT, WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS run_span_of_thread ON run_span (workspace, thread, began_at);
@@ -506,14 +517,29 @@ export class TurnStore {
     return this.#db.all("SELECT * FROM start WHERE workflow IS NOT NULL AND status <> 'superseded' ORDER BY created_at ASC, rowid ASC").map(startRowOf);
   }
 
-  // Observed run spans per thread (Broam's own clock), for splitting interval usage between runs of one thread.
+  // Observed run spans per thread (write-once begin and write-once end), shared by start reservations and interval reserve accounting.
 
-  recordRunBegan(workspace: string, thread: string, run: string, at: Seconds): void {
-    this.#db.run("INSERT INTO run_span (workspace, thread, run, began_at, ended_at) VALUES (?, ?, ?, ?, NULL) ON CONFLICT (workspace, thread, run) DO NOTHING", workspace, thread, run, at);
+  recordRunBegan(
+    workspace: string,
+    thread: string,
+    run: string,
+    at: Seconds,
+    details?: { readonly provider?: KnownProvider | null; readonly kind?: "admitted" | "asked"; readonly beganMs?: Milliseconds },
+  ): void {
+    const provider = details?.provider ?? null;
+    const kind = details?.kind ?? "admitted";
+    const beganMs = details?.beganMs ?? at * 1000;
+    this.#db.run(
+      "INSERT INTO run_span (workspace, thread, run, provider, kind, began_at, ended_at, began_ms, ended_ms) VALUES (?, ?, ?, ?, ?, ?, NULL, ?, NULL) ON CONFLICT (workspace, thread, run) DO NOTHING",
+      workspace, thread, run, provider, kind, at, beganMs,
+    );
   }
 
-  recordRunEnded(workspace: string, thread: string, run: string, at: Seconds): void {
-    this.#db.run("UPDATE run_span SET ended_at = coalesce(ended_at, ?) WHERE workspace = ? AND thread = ? AND run = ?", at, workspace, thread, run);
+  recordRunEnded(workspace: string, thread: string, run: string, at: Seconds, endedMs?: Milliseconds | null): void {
+    this.#db.run(
+      "UPDATE run_span SET ended_at = ?, ended_ms = ? WHERE workspace = ? AND thread = ? AND run = ? AND ended_at IS NULL",
+      at, endedMs ?? at * 1000, workspace, thread, run,
+    );
   }
 
   unendedRunSpansOfThread(workspace: string, thread: string): string[] {
@@ -529,7 +555,7 @@ export class TurnStore {
   /** Ends every unended run and start of a thread once T3 Code has confirmed that thread was deleted. */
   endThreadRuns(workspace: string, thread: string, at: Seconds): void {
     this.#db.run("UPDATE start SET run_ended_at = coalesce(run_ended_at, ?) WHERE workspace = ? AND thread_id = ? AND run_id IS NOT NULL AND run_ended_at IS NULL", at, workspace, thread);
-    this.#db.run("UPDATE run_span SET ended_at = coalesce(ended_at, ?) WHERE workspace = ? AND thread = ? AND ended_at IS NULL", at, workspace, thread);
+    this.#db.run("UPDATE run_span SET ended_at = ?, ended_ms = max(began_ms, ? * 1000) WHERE workspace = ? AND thread = ? AND ended_at IS NULL", at, at, workspace, thread);
   }
 
   runSpansOfThread(workspace: string, thread: string, from?: Seconds): RunSpan[] {
@@ -539,6 +565,12 @@ export class TurnStore {
     }
     return this.#db
       .all("SELECT run, began_at AS beganAt, ended_at AS endedAt FROM run_span WHERE workspace = ? AND thread = ? ORDER BY began_at ASC", workspace, thread) as unknown as RunSpan[];
+  }
+
+  /** Every recorded admitted or estimate run span, handed into counting on each pass for interval reserve accounting. */
+  runSpans(): StoredRunSpan[] {
+    return this.#db
+      .all("SELECT workspace, thread, run, provider, kind, began_at AS beganAt, ended_at AS endedAt, began_ms AS beganMs, ended_ms AS endedMs FROM run_span ORDER BY began_ms ASC, run ASC") as unknown as StoredRunSpan[];
   }
 
   touchStartAsked(id: StartId, at: Seconds): void {
@@ -574,7 +606,7 @@ export class TurnStore {
     this.#db.transaction(() => {
       this.#db.run("UPDATE start SET status = 'withdrawn', withdrawn_at = coalesce(withdrawn_at, ?) WHERE workspace = ? AND status = 'waiting'", at, workspace);
       this.#db.run("UPDATE start SET reserved = '{}', run_ended_at = CASE WHEN run_id IS NOT NULL THEN coalesce(run_ended_at, ?) ELSE run_ended_at END WHERE workspace = ?", at, workspace);
-      this.#db.run("UPDATE run_span SET ended_at = coalesce(ended_at, ?) WHERE workspace = ? AND ended_at IS NULL", at, workspace);
+      this.#db.run("UPDATE run_span SET ended_at = ?, ended_ms = max(began_ms, ? * 1000) WHERE workspace = ? AND ended_at IS NULL", at, at, workspace);
     });
   }
 

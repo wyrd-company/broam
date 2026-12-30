@@ -86,4 +86,31 @@ suite("what is kept of turns", () => {
     store.forgetWorkspace("env-1");
     assert.equal(store.question("env-1", "draft-t"), null);
   });
+
+  test("run_span records write-once begin and write-once end for both reservations and interval reserve accounting", () => {
+    const store = new TurnStore(null);
+    store.recordRunBegan("env-1", "t1", "ask-1", AT + 12, { provider: "claude", kind: "asked", beganMs: (AT + 12) * 1000 + 250 });
+    // Second begin call must never mutate provider, kind, beganAt, or beganMs.
+    store.recordRunBegan("env-1", "t1", "ask-1", AT + 99, { provider: "codex", kind: "admitted", beganMs: (AT + 5) * 1000 });
+    // First end call records endedAt and endedMs; second end call never mutates them.
+    store.recordRunEnded("env-1", "t1", "ask-1", AT + 25, (AT + 24) * 1000 + 999);
+    store.recordRunEnded("env-1", "t1", "ask-1", AT + 99, (AT + 99) * 1000);
+    // Ending an unknown run creates no span.
+    store.recordRunEnded("env-1", "t1", "never-begun", AT + 30, (AT + 30) * 1000);
+
+    assert.deepEqual(store.runSpans(), [{
+      workspace: "env-1",
+      thread: "t1",
+      run: "ask-1",
+      provider: "claude",
+      kind: "asked",
+      beganAt: AT + 12,
+      endedAt: AT + 25,
+      beganMs: (AT + 12) * 1000 + 250,
+      endedMs: (AT + 24) * 1000 + 999,
+    }]);
+    assert.deepEqual(store.runSpansOfThread("env-1", "t1"), [{ run: "ask-1", beganAt: AT + 12, endedAt: AT + 25 }]);
+    store.forget(AT + 40);
+    assert.deepEqual(store.runSpans(), []);
+  });
 });

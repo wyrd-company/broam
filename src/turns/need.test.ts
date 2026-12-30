@@ -7,7 +7,8 @@ import { MONDAY } from "../../tests/told.ts";
 import type { Charge } from "../pools/measure.ts";
 import type { Pool } from "../pools/pools.ts";
 import { DAY, INTERVAL, WEEK, type Seconds } from "../pools/types.ts";
-import type { StoredNeed, StoredRun } from "../store/store.ts";
+import type { StoredNeed } from "../store/store.ts";
+import type { StoredRunSpan } from "./types.ts";
 import {
   amountsWithNeed,
   askNote,
@@ -18,6 +19,7 @@ import {
   needsIn,
   parseNeedAnswer,
   parseStoredNeedAnswer,
+  runSpansAsOf,
   taskQuartilesOn,
 } from "./need.ts";
 import { questionViewOf } from "./question.ts";
@@ -197,7 +199,7 @@ suite("need question parsing, pricing, offers, and reserve accounting", () => {
     const budgetOf = () => "shop";
 
     // Solo interval: question run was the thread's only admitted run, even with 4 model requests -> reserve pays all 2.0%.
-    const askRun: StoredRun = { workspace: "env-1", thread: "t1", run: "ask-1", provider: "claude", kind: "asked", began: (MONDAY + 10) * 1000, ended: (MONDAY + 30) * 1000 };
+    const askRun: StoredRunSpan = { workspace: "env-1", thread: "t1", run: "ask-1", provider: "claude", kind: "asked", beganAt: MONDAY + 10, endedAt: MONDAY + 30, beganMs: (MONDAY + 10) * 1000, endedMs: (MONDAY + 30) * 1000 };
     const solo: Charge = { interval: MONDAY, workspace: "env-1", client: "c", session: "t1", model: "m", work: 20, percent: 2.0, requests: 4 };
     const paidSolo = needsIn([solo], [need], MONDAY, whoseOf, budgetOf, [], [askRun]);
     assert.equal(paidSolo.length, 1);
@@ -206,7 +208,7 @@ suite("need question parsing, pricing, offers, and reserve accounting", () => {
     assert.equal(paidSolo[0]!.allowance, "need-7");
 
     // Mixed interval: another admitted run ran 60s in the same interval while ask ran 20s -> reserve pays 20 / (20 + 60) = 25% of 2.0% = 0.5%.
-    const otherRun: StoredRun = { workspace: "env-1", thread: "t1", run: "ord-1", provider: "claude", kind: "admitted", began: (MONDAY + 40) * 1000, ended: (MONDAY + 100) * 1000 };
+    const otherRun: StoredRunSpan = { workspace: "env-1", thread: "t1", run: "ord-1", provider: "claude", kind: "admitted", beganAt: MONDAY + 40, endedAt: MONDAY + 100, beganMs: (MONDAY + 40) * 1000, endedMs: (MONDAY + 100) * 1000 };
     const paidMixed = needsIn([solo], [need], MONDAY, whoseOf, budgetOf, [], [askRun, otherRun]);
     assert.equal(paidMixed.length, 1);
     close(paidMixed[0]!.percent, 0.5);
@@ -216,9 +218,27 @@ suite("need question parsing, pricing, offers, and reserve accounting", () => {
     const boundaryNeed: StoredNeed = {
       ...need, number: 8, askRun: "ask-boundary", askBeganAt: nextInterval - 10, answeredAt: nextInterval + 2,
     };
-    const boundaryAskRun: StoredRun = { workspace: "env-1", thread: "t1", run: "ask-boundary", provider: "claude", kind: "asked", began: (nextInterval - 10) * 1000, ended: nextInterval * 1000 - 1 };
-    const nextOrdinaryRun: StoredRun = { workspace: "env-1", thread: "t1", run: "ord-next", provider: "claude", kind: "admitted", began: nextInterval * 1000 + 500, ended: nextInterval * 1000 + 4500 };
+    const boundaryAskRun: StoredRunSpan = { workspace: "env-1", thread: "t1", run: "ask-boundary", provider: "claude", kind: "asked", beganAt: nextInterval - 10, endedAt: nextInterval + 2, beganMs: (nextInterval - 10) * 1000, endedMs: nextInterval * 1000 - 1 };
+    const nextOrdinaryRun: StoredRunSpan = { workspace: "env-1", thread: "t1", run: "ord-next", provider: "claude", kind: "admitted", beganAt: nextInterval, endedAt: nextInterval + 5, beganMs: nextInterval * 1000 + 500, endedMs: nextInterval * 1000 + 4500 };
     const nextCharge: Charge = { interval: nextInterval, workspace: "env-1", client: "c", session: "t1", model: "m", work: 20, percent: 2.0, requests: 2 };
     assert.deepEqual(needsIn([nextCharge], [boundaryNeed], nextInterval, whoseOf, budgetOf, [], [boundaryAskRun, nextOrdinaryRun]), []);
+
+    // Interval invariance: what is written for [MONDAY, nextInterval) depends ONLY on what was recorded before nextInterval,
+    // even when an end (or another run's begin) becomes known later.
+    const openAsk: StoredRunSpan = { ...askRun, endedAt: null, endedMs: null };
+    const openOrd: StoredRunSpan = { ...otherRun, endedAt: null, endedMs: null };
+    const lateEndedAsk: StoredRunSpan = { ...askRun, endedAt: nextInterval + 15, endedMs: (MONDAY + 30) * 1000 };
+    const lateEndedOrd: StoredRunSpan = { ...otherRun, endedAt: nextInterval + 20, endedMs: (MONDAY + 100) * 1000 };
+    const lateDiscoveredOrd: StoredRunSpan = { workspace: "env-1", thread: "t1", run: "ord-late", provider: "claude", kind: "admitted", beganAt: nextInterval + 5, endedAt: nextInterval + 6, beganMs: (MONDAY + 50) * 1000, endedMs: (MONDAY + 90) * 1000 };
+    assert.deepEqual(
+      runSpansAsOf([lateEndedAsk, lateEndedOrd, lateDiscoveredOrd], nextInterval),
+      runSpansAsOf([openAsk, openOrd], nextInterval),
+      "runSpansAsOf projects late ends as open and drops late-recorded begins",
+    );
+    assert.deepEqual(
+      needsIn([solo], [need], MONDAY, whoseOf, budgetOf, [], [lateEndedAsk, lateEndedOrd, lateDiscoveredOrd]),
+      needsIn([solo], [need], MONDAY, whoseOf, budgetOf, [], [openAsk, openOrd]),
+      "needsIn produces identical reserve payments before and after late end/begin writes",
+    );
   });
 });

@@ -781,7 +781,6 @@ suite("random sequences of need.ask against an independent oracle", () => {
             room: () => (_ws, _th, provider) => (provider === "codex" ? { pool: { id: "codex/7d", limit: { provider: "codex", account: "codex-1", window: "7d", length: WEEK }, kind: "weekly", slices: new Map(), types: new Map(), reserve: 5, reserveLeft: 5, forecast: null, beganAt: null, resetsAt: null } as never, left: 10, decision: OPEN } : null),
             markNeedRun: (num, runId, beganAt) => faultWrite(() => store.markNeedRun(num, runId, beganAt)),
             recordNeedAnswer: (num, runId, beganAt, ansAt, ans) => faultWrite(() => store.recordNeedAnswer(num, runId, beganAt, ansAt, ans)),
-            recordRun: async (r) => { await faultWrite(() => store.recordRun(r)).catch(() => undefined); },
             askHoldAfter: 5000,
             log: { good: () => undefined, bad: () => undefined, plain: () => undefined },
             now: () => Math.floor(clockMs / 1000),
@@ -1210,8 +1209,8 @@ suite("random sequences of need.ask against an independent oracle", () => {
         const ordEndMs = ordStartMs + 2000 + Math.floor(rand() * 10_000);
         const bNeed = { ...press, askRun: askRunId, askBeganAt: Math.floor(askStartMs / 1000), answeredAt: answeredSec };
         const spanRuns = [
-          { workspace: "box", thread: "t1", run: askRunId, provider: "claude" as const, kind: "asked" as const, began: askStartMs, ended: askEndMs },
-          { workspace: "box", thread: "t1", run: `ord-${seed}`, provider: "claude" as const, kind: "admitted" as const, began: ordStartMs, ended: ordEndMs },
+          { workspace: "box", thread: "t1", run: askRunId, provider: "claude" as const, kind: "asked" as const, beganAt: Math.floor(askStartMs / 1000), endedAt: answeredSec, beganMs: askStartMs, endedMs: askEndMs },
+          { workspace: "box", thread: "t1", run: `ord-${seed}`, provider: "claude" as const, kind: "admitted" as const, beganAt: Math.floor(ordStartMs / 1000), endedAt: Math.floor(ordEndMs / 1000), beganMs: ordStartMs, endedMs: ordEndMs },
         ];
         const nextCharge = { interval: boundarySec, workspace: "box", client: "c", session: "t1", model: "claude-opus-5-6", work: 20, percent: 2.0, requests: 3 };
         const paidNext = needsIn([nextCharge], [bNeed], boundarySec, () => ({ workspace: "box", thread: "t1" }), () => "shop", [], spanRuns);

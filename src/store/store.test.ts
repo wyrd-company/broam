@@ -666,20 +666,14 @@ suite("workspaces", () => {
     });
     assert.ok(afterUndo !== null && afterUndo.number > second.number, "removal invalidated prior press even after undo");
 
-    // thread_run records and merges run spans idempotently.
-    store.recordRun({ workspace: "env-1", thread: "t1", run: "ask-run-1", provider: "claude", kind: "asked", began: (START + 12) * 1000, ended: null });
-    store.recordRun({ workspace: "env-1", thread: "t1", run: "ask-run-1", provider: "claude", kind: "admitted", began: (START + 13) * 1000, ended: (START + 25) * 1000 });
-    assert.deepEqual(store.threadRuns(), [{ workspace: "env-1", thread: "t1", run: "ask-run-1", provider: "claude", kind: "asked", began: (START + 12) * 1000, ended: (START + 25) * 1000 }]);
-
     // threadRequests reads historical usage samples for a thread's sessions.
     store.saveThreads([{ workspace: "env-1", id: "t1", project: "shop", title: "T1", parent: null, group: null, latestRun: "run-1", latestRunAt: START }]);
     store.saveSessions("env-1", "t1", "run-1", ["s1"], START);
     store.recordInterval({ start: START, usage: [used("s1", 6, { requests: 3 })] });
     assert.deepEqual(store.threadRequests("env-1", "t1", CLAUDE.provider, CLAUDE.account), [{ work: 6, requests: 3 }]);
 
-    // Old needs and runs are pruned with deleteBefore.
+    // Old needs are pruned with deleteBefore.
     store.deleteBefore(START + 40);
     assert.deepEqual(store.needs(), []);
-    assert.deepEqual(store.threadRuns(), []);
   });
 });

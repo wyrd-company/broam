@@ -14,7 +14,7 @@ import type { Charge, MeasuredPeriod } from "../pools/measure.ts";
 import type { Measured, Pool, Pools, Purposes, WhoseOf } from "../pools/pools.ts";
 import { endOf, intervalAt, intervalFrom, type Limit, type Seconds } from "../pools/types.ts";
 import type { Purpose, Store, StoredOverride, WorkspaceRemoval } from "../store/store.ts";
-import type { Claim } from "../turns/types.ts";
+import type { Claim, StoredRunSpan } from "../turns/types.ts";
 import { borrowersOf, type Borrower, type Work as WaitingWork } from "./borrowers.ts";
 import { chargeShareOf, claimKey, isOfPeriod, liveClaims, remainsOf } from "./claims.ts";
 import { loansFor } from "./decisions.ts";
@@ -111,6 +111,8 @@ export type GoingClaim = Claim & { readonly isRunning: boolean };
 export interface Going {
   readonly held: readonly Held[];
   readonly claims: readonly GoingClaim[];
+  /** Run spans from `TurnStore.run_span`, handed into counting on each pass. */
+  readonly runSpans?: readonly StoredRunSpan[];
 }
 
 export interface Known {

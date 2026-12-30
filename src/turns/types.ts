@@ -1,4 +1,4 @@
-import type { Blocker, BudgetId, CodingAgent, PoolId, Reopening } from "../interface/http-api.generated.ts";
+import type { Blocker, BudgetId, CodingAgent, KnownProvider, PoolId, Reopening } from "../interface/http-api.generated.ts";
 import type { Seconds } from "../pools/types.ts";
 import type { Thread } from "../store/store.ts";
 
@@ -134,6 +134,20 @@ export interface RunSpan {
   readonly run: string;
   readonly beganAt: Seconds;
   readonly endedAt: Seconds | null;
+}
+
+/**
+ * One persisted run span in `TurnStore.run_span`, shared by start reservations (by `beganAt`/`endedAt` on Broam's own
+ * clock) and interval reserve accounting for estimate questions (by `beganMs`/`endedMs`, gated strictly by `beganAt < to`
+ * and `endedAt < to` so an interval's result never changes when counted later).
+ */
+export interface StoredRunSpan extends RunSpan {
+  readonly workspace: string;
+  readonly thread: string;
+  readonly provider: KnownProvider | null;
+  readonly kind: "admitted" | "asked";
+  readonly beganMs: Milliseconds;
+  readonly endedMs: Milliseconds | null;
 }
 
 /**

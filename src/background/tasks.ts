@@ -12,7 +12,7 @@ import { Pools, type Measured } from "../pools/pools.ts";
 import { WEEK, type Seconds } from "../pools/types.ts";
 import type { AccountsThere } from "../sources/t3code.ts";
 import { Xolotl, type AccountNow } from "../sources/xolotl.ts";
-import { Store, type Joining, type Project, type StoredMove, type StoredRun, type Thread } from "../store/store.ts";
+import { Store, type Joining, type Project, type StoredMove, type Thread } from "../store/store.ts";
 import type { ParsedNeed } from "../turns/need.ts";
 import { purposesOf, settleRemovals } from "../workspaces/whose.ts";
 
@@ -51,7 +51,7 @@ export class Tasks {
     const budgets = new Budgets(store);
     const labels = new Labels(store, () => budgets.now().covers, time);
     const purposes = purposesOf(store, labels);
-    const counting = new Counting(store, { budgets, held: () => labels.withLabels(this.#front.going.held) });
+    const counting = new Counting(store, { budgets, held: () => labels.withLabels(this.#front.going.held), runSpans: () => this.#front.going.runSpans ?? [] });
     const pools = new Pools(store, xolotl, configuration.pools, purposes, counting, time, (until, onlyFrom) => settleRemovals(store, labels, until, onlyFrom));
     const standings: Standings = new Standings({ pools, budgets, labels, store, purposes, going: () => this.#front.going, corrections: configuration.pools, clock: time, refreshed: () => {
       const { workOf: _, measured: __, ...standing } = standings.now;
@@ -163,11 +163,6 @@ export class Tasks {
   /** Records the parsed bounded answer of a question turn once read from T3 Code (display/paying only). */
   recordNeedAnswer(number: number, askRun: string, askBeganAt: Seconds, answeredAt: Seconds, answer: ParsedNeed): boolean {
     return this.#store.recordNeedAnswer(number, askRun, askBeganAt, answeredAt, answer);
-  }
-
-  /** Records the span of an admitted or estimate run for interval reserve accounting. */
-  recordRun(run: StoredRun): void {
-    this.#store.recordRun(run);
   }
 
   /** Keeps whose a conversation is, as its hook says. `thread` is one that nothing has shown before. */

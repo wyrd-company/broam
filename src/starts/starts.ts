@@ -30,7 +30,7 @@ import { intervalAt, MINUTE, WEEK, type Seconds } from "../pools/types.ts";
 import { DRIVERS, providerOf } from "../sources/sessions.ts";
 import type { Place, Store, Thread } from "../store/store.ts";
 import { recordRunsFromRead, type TurnStore } from "../store/turn-store.ts";
-import type { Model, RunRead, RunSpan, ThreadRead, ThreadSeen } from "../turns/types.ts";
+import type { Milliseconds, Model, RunRead, RunSpan, ThreadRead, ThreadSeen } from "../turns/types.ts";
 import type { Launch, LaunchLookup, StartRefusal, StoredStart } from "./types.ts";
 
 /** How long a waiting start stays active after its caller last asked. Asking again puts it back. */
@@ -628,7 +628,6 @@ export class Starts {
     let result: TurnStartContext | null = null;
     store.transaction(() => {
       const now = this.#parts.now();
-      store.recordRunBegan(workspace, thread.id, run.id, now);
       let matched: StoredStart | null = null;
       const byMsg = store.startByMessage(workspace, run.message);
       if (
@@ -711,16 +710,18 @@ export class Starts {
   #observeStartRun(
     start: StoredStart,
     threadId: string,
-    run: { readonly id: string; readonly isOver: boolean; readonly message?: string | null },
+    run: { readonly id: string; readonly isOver: boolean; readonly began?: Milliseconds; readonly endedAt?: Milliseconds | null; readonly instance?: string; readonly message?: string | null },
     now: Seconds,
     toLabel: { readonly start: StoredStart; readonly threadId: string }[],
   ): void {
     const { store } = this.#parts;
+    const instance = run.instance ?? start.chosen?.instance;
+    const provider = instance === undefined ? null : this.#providerOf(start.workspace, instance);
     store.markStartBegun(start.id, threadId, run.id, now, run.message || null, isExpiredBeforeBegin(start, now));
-    store.recordRunBegan(start.workspace, threadId, run.id, now);
+    store.recordRunBegan(start.workspace, threadId, run.id, now, { provider, kind: "admitted", beganMs: run.began ?? now * 1000 });
     if (run.isOver) {
       store.markStartRunEnded(start.id, now);
-      store.recordRunEnded(start.workspace, threadId, run.id, now);
+      store.recordRunEnded(start.workspace, threadId, run.id, now, run.endedAt ?? now * 1000);
     }
     if (this.#needsPendingLabel(start, threadId, now)) toLabel.push({ start, threadId });
   }
@@ -745,14 +746,14 @@ export class Starts {
           if (start.runId === null) continue;
           if (one.latest?.id === start.runId && one.latest.isOver) {
             store.markStartRunEnded(start.id, now);
-            store.recordRunEnded(workspace, one.id, start.runId, now);
+            store.recordRunEnded(workspace, one.id, start.runId, now, one.latest.endedAt);
           } else if (one.active !== start.runId) {
             toInspect.add(one.id);
           }
         }
         for (const runId of store.unendedRunSpansOfThread(workspace, one.id)) {
           if (one.latest?.id === runId && one.latest.isOver) {
-            store.recordRunEnded(workspace, one.id, runId, now);
+            store.recordRunEnded(workspace, one.id, runId, now, one.latest.endedAt);
           } else if (one.active !== runId) {
             toInspect.add(one.id);
           }
@@ -763,7 +764,7 @@ export class Starts {
           if (reqId !== null) {
             const start = store.startByRequest(workspace, reqId);
             if (start !== null && start.delegated && start.forThread === one.parent && start.status === "admitted" && start.runId === null) {
-              if (one.latest !== null && one.latest.hasBegun) this.#observeStartRun(start, one.id, one.latest, now, toLabel);
+              if (one.latest !== null && one.latest.hasBegun) this.#observeStartRun(start, one.id, { ...one.latest, instance: one.model.instance }, now, toLabel);
               else if (one.active !== null) toInspect.add(one.id);
             }
           }
@@ -839,7 +840,7 @@ export class Starts {
                 if (start !== null && run !== undefined) this.#observeStartRun(start, threadId, run, now, toLabel);
               }
             }
-            recordRunsFromRead(this.#parts.store, workspace, found, now, null);
+            recordRunsFromRead(this.#parts.store, workspace, found, now, null, { providerOf: (instance) => this.#providerOf(workspace, instance) });
           });
           for (const item of toLabel) this.#label(item.start, item.threadId);
         } finally {

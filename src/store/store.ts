@@ -171,13 +171,6 @@ CREATE TABLE IF NOT EXISTS thread_need (
   ask_run TEXT, ask_began_at INTEGER, answered_at INTEGER, answer TEXT
 ) STRICT;
 CREATE INDEX IF NOT EXISTS thread_need_of_thread ON thread_need (workspace, thread, number);
--- Admitted and question runs of a thread with their span in milliseconds, kept for interval reserve accounting of estimate questions.
-CREATE TABLE IF NOT EXISTS thread_run (
-  workspace TEXT NOT NULL, thread TEXT NOT NULL, run TEXT NOT NULL,
-  provider TEXT, kind TEXT NOT NULL, began INTEGER NOT NULL, ended INTEGER,
-  PRIMARY KEY (workspace, run)
-) STRICT, WITHOUT ROWID;
-CREATE INDEX IF NOT EXISTS thread_run_of_thread ON thread_run (workspace, thread, began);
 -- Whose each conversation is, and since when that is known. The last that is known of one counts.
 CREATE TABLE IF NOT EXISTS thread_session (workspace TEXT NOT NULL, session TEXT NOT NULL, thread TEXT NOT NULL, since INTEGER NOT NULL, since_number INTEGER NOT NULL, PRIMARY KEY (workspace, session, thread), FOREIGN KEY (workspace, thread) REFERENCES thread ON DELETE CASCADE) STRICT;
 -- Each change that a person made, once: who made it and when, whether it set a limit or revised the division, what it was answered, and what it replaced for as long as it can be undone.
@@ -440,17 +433,6 @@ export interface StoredNeed {
   readonly answeredAt: Seconds | null;
   /** Parsed bounded estimate (`requests`, `tasks`, or `none`), for display only. */
   readonly answer: ParsedNeed | null;
-}
-
-/** One admitted or estimate run of a thread with its span in milliseconds, for interval reserve accounting. */
-export interface StoredRun {
-  readonly workspace: string;
-  readonly thread: string;
-  readonly run: string;
-  readonly provider: KnownProvider | null;
-  readonly kind: "admitted" | "asked";
-  readonly began: number;
-  readonly ended: number | null;
 }
 
 /** One move of a held thread to another provider, as kept in the store. */
@@ -1067,7 +1049,6 @@ export class Store {
       this.#run("DELETE FROM measured_model WHERE hour < ?", until);
       this.#run("DELETE FROM thread_move WHERE at < ?", until);
       this.#run("DELETE FROM thread_need WHERE at < ?", until);
-      this.#run("DELETE FROM thread_run WHERE began < ?", until * 1000);
     });
   }
 
@@ -1345,28 +1326,6 @@ export class Store {
       "UPDATE thread_need SET ask_run = coalesce(ask_run, ?), ask_began_at = coalesce(ask_began_at, ?), answered_at = ?, answer = ? WHERE number = ? AND answered_at IS NULL",
       askRun, askBeganAt, answeredAt, JSON.stringify(answer), number,
     ) > 0;
-  }
-
-  /** Records or updates the time span of an admitted or estimate run of a thread for interval reserve accounting. */
-  recordRun({ workspace, thread, run, provider, kind, began, ended }: StoredRun): void {
-    this.#run(
-      `INSERT INTO thread_run VALUES (?, ?, ?, ?, ?, ?, ?)
-       ON CONFLICT (workspace, run) DO UPDATE SET
-         provider = coalesce(thread_run.provider, excluded.provider),
-         kind = CASE WHEN thread_run.kind = 'asked' OR excluded.kind = 'asked' THEN 'asked' ELSE excluded.kind END,
-         began = min(thread_run.began, excluded.began),
-         ended = CASE
-           WHEN thread_run.ended IS NULL THEN excluded.ended
-           WHEN excluded.ended IS NULL THEN thread_run.ended
-           ELSE max(thread_run.ended, excluded.ended)
-         END`,
-      workspace, thread, run, provider, kind, began, ended,
-    );
-  }
-
-  /** Every recorded admitted or estimate run of threads (for interval reserve accounting). */
-  threadRuns(): StoredRun[] {
-    return this.#all("SELECT workspace, thread, run, provider, kind, began, ended FROM thread_run ORDER BY began, run") as unknown as StoredRun[];
   }
 
   /** How many child threads were started by `parent` in `workspace`. */

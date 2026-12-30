@@ -7,6 +7,7 @@ import type { KnownAt } from "../pools/pools.ts";
 import { DAY, INTERVAL, intervalAt, intervalFrom, poolId, type Limit, type Seconds } from "../pools/types.ts";
 import type { Counted, PaidBack, Store, StoredNeed, StoredOverride, WorkspaceRemoval } from "../store/store.ts";
 import { needsIn } from "../turns/need.ts";
+import type { StoredRunSpan } from "../turns/types.ts";
 import type { Budgets } from "./budgets.ts";
 import { budgetFor, reserveOn, type Division } from "./division.ts";
 import { borrowedOf, comesBack, inProportion, lendersOf, lentOf, loansOf, totalOf, weigh, type Percents, type Weighed } from "./lending.ts";
@@ -47,6 +48,8 @@ interface Known {
   readonly budgets: Pick<Budgets, "now" | "limitedSince">;
   /** The threads that are held now. */
   readonly held: () => readonly HeldFor[];
+  /** Observed run spans from `TurnStore.run_span`, handed in on each pass. */
+  readonly runSpans?: () => readonly StoredRunSpan[];
 }
 
 /** Counts the intervals of one pool. */
@@ -83,10 +86,10 @@ export function withPaid<One extends Charge>(charges: readonly One[], paid: read
  * it is counted, together with what, or on what is settled by then. So everything else is handed to it, as it was then.
  */
 export class Counting {
-  readonly #store: Pick<Store, "transaction" | "counted" | "paidBack" | "keepCounted" | "uncountFrom" | "overrides" | "removals"> & Partial<Pick<Store, "needs" | "threadRuns">>;
+  readonly #store: Pick<Store, "transaction" | "counted" | "paidBack" | "keepCounted" | "uncountFrom" | "overrides" | "removals"> & Partial<Pick<Store, "needs">>;
   readonly #known: Known;
 
-  constructor(store: Pick<Store, "transaction" | "counted" | "paidBack" | "keepCounted" | "uncountFrom" | "overrides" | "removals"> & Partial<Pick<Store, "needs" | "threadRuns">>, known: Known) {
+  constructor(store: Pick<Store, "transaction" | "counted" | "paidBack" | "keepCounted" | "uncountFrom" | "overrides" | "removals"> & Partial<Pick<Store, "needs">>, known: Known) {
     this.#store = store;
     this.#known = known;
   }
@@ -116,7 +119,7 @@ export class Counting {
       return null;
     }
     const first = intervalAt(Math.min(limitedSince ?? Infinity, ...poolOverrides.map(({ at }) => at), ...poolNeeds.map(({ askBeganAt, answeredAt, at }) => askBeganAt ?? answeredAt ?? at)));
-    const facts = { corrections, limit, pool: poolId(limit), division: budgets.now().division, held: held(), knownAt, removals: this.#store.removals(), runs: this.#store.threadRuns?.() ?? [] };
+    const facts = { corrections, limit, pool: poolId(limit), division: budgets.now().division, held: held(), knownAt, removals: this.#store.removals(), runs: this.#known.runSpans?.() ?? [] };
     let counted = this.#store.counted(limit);
     const isIn = ({ interval, start, from }: Counted, week: OpenWeek): boolean => start === week.start && from === week.from && interval >= week.from && (week.end === null || interval < week.end);
     const count: Counter["count"] = (weeks, through) => this.#store.transaction(() => {
@@ -197,7 +200,7 @@ interface Facts {
   readonly knownAt: KnownAt;
   readonly corrections: Corrections;
   readonly removals: readonly WorkspaceRemoval[];
-  readonly runs: readonly import("../store/store.ts").StoredRun[];
+  readonly runs: readonly StoredRunSpan[];
 }
 
 const sumsOf = (parts: Iterable<readonly [BudgetId, number]>): Percents => {
