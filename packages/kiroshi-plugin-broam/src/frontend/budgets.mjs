@@ -90,11 +90,13 @@ function renderCourse(ctx, budget, division) {
     if (!slice) continue;
     const nowSummary = (() => {
       if (estPool) {
-        // What the epic needs in all is one thing, and where it is on course to be when the week ends another.
-        const more = estPool.short > 0 ? `, ${pct(estPool.short)} more than its share` : "";
-        const needs = slice.used > 0 ? `Needs ${pct(estPool.needs)} to finish${more}${estPool.estimated !== estPool.needs ? `, estimate ${pct(estPool.estimated)}` : ""}` : `Estimate ${pct(estPool.estimated)}${more}`;
-        const course = slice.forecast === null ? null : Math.round(slice.forecast);
-        return course !== null && course < Math.round(estPool.needs) ? `${needs}. On course for ${pct(course)} by ${pool["resets-at"] ? formatShortDay(pool["resets-at"]) : "the reset"}` : needs;
+        // What it needs this week, used and still needed, is what its share is for. The whole estimate can have had work in weeks before.
+        const { needs, short, estimated } = estPool;
+        const says = [`Needs ${pct(needs)} this week${short > 0 ? `, ${pct(short)} more than its share` : ""}`];
+        const course = slice.forecast === null ? null : Math.max(Math.round(slice.forecast), slice.used);
+        if (course !== null && course < needs) says.push(`On course for ${pct(course)} by ${pool["resets-at"] ? formatShortDay(pool["resets-at"]) : "the reset"}`);
+        if (estimated !== needs) says.push(`Estimate ${pct(estimated)}`);
+        return says.join(". ");
       }
       if (slice.forecast === null) return null;
       if (slice["runs-out-at"]) return `Runs out ${formatShortTime(slice["runs-out-at"])}`;

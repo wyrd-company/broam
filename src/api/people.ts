@@ -10,7 +10,7 @@ import type { Changes } from "../changes/changes.ts";
 import { blockersOf, roomOnOf } from "../decisions/blockers.ts";
 import { budgetName, capGateOf, drawnOn, gateOf } from "../decisions/decisions.ts";
 import type { Going, PoolNow, Standing, Standings } from "../decisions/standing.ts";
-import type { BudgetAdded, BudgetId, BudgetPreviewPayload, BudgetRef, BudgetRemoved, Changed as Made, CoverChange, Effect, GateChange, Label, NeedAskPayload, PoolId, ReadyAdded, ReadyItemId, OverrideGrantPayload, OverrideGranted, OverrideWithdrawPayload, SignedCall, Source, ThreadLabelPayload, ThreadList, ThreadMovePayload } from "../interface/http-api.generated.ts";
+import type { BudgetAdded, BudgetId, BudgetPreviewPayload, BudgetRef, BudgetRemoved, Changed as Made, CoverChange, Effect, GateChange, Label, NeedAskPayload, PoolId, ReadyAdded, ReadyOrdered, ReadyItemId, OverrideGrantPayload, OverrideGranted, OverrideWithdrawPayload, SignedCall, Source, ThreadLabelPayload, ThreadList, ThreadMovePayload } from "../interface/http-api.generated.ts";
 import { effectiveCover, sourceKey, sourceOf, type Covers, type History, type Labels } from "../labels/labels.ts";
 import { dueResets } from "../pools/held-resets.ts";
 import { kindOf, nameOf } from "../pools/limits.ts";
@@ -219,11 +219,15 @@ export function peopleActions({ store, budgets, labels, changes, standings, fini
         const item = `ready-${id}`;
         return { answer: { item }, settings: new Map([[READY(item), { work, providers: providers === undefined ? null : [...new Set(providers)] } satisfies ReadyMark]]) };
       }),
-    "ready.order": ({ "change-id": id, items }, call) =>
-      make<Made>(id, "ready.order", call, () => {
+    "ready.order": ({ "change-id": id, item, side, other }, call) =>
+      make<ReadyOrdered>(id, "ready.order", call, () => {
         const order = ready().map((one) => one.id);
-        if (items.some((one) => !order.includes(one))) throw new Refused("not-found", "Something in this order is not there any more.");
-        return { settings: new Map([[READY_ORDER, [...items, ...order.filter((one) => !items.includes(one))]]]) };
+        const rest = order.filter((one) => one !== item);
+        if (rest.length === order.length || !rest.includes(other)) throw new Refused("not-found", "One of these is not in the order any more.");
+        // Somebody else can have put it there already, and further than this would.
+        if (order.indexOf(item) < order.indexOf(other) === (side === "before")) return { answer: { items: order } };
+        rest.splice(rest.indexOf(other) + (side === "before" ? 0 : 1), 0, item);
+        return { answer: { items: rest }, settings: new Map([[READY_ORDER, rest]]) };
       }),
     "ready.remove": ({ "change-id": id, item }, call) =>
       make<Made>(id, "ready.remove", call, () => {

@@ -1430,9 +1430,10 @@ test("Chromium Rule 5 (r5091614047): adjacent Ready work arrows get distinct ele
         return { result: { result: structuredClone(serverOverview) } };
       }
       if (action === "ready.order") {
-        const byId = new Map(serverOverview.ready.map((r) => [r.id, r]));
-        serverOverview.ready = payload.items.map((id) => byId.get(id)).filter(Boolean);
-        return { result: { result: { "undo-until": new Date(Date.now() + 60_000).toISOString() } } };
+        const moved = serverOverview.ready.find((r) => r.id === payload.item);
+        serverOverview.ready = serverOverview.ready.filter((r) => r !== moved);
+        serverOverview.ready.splice(serverOverview.ready.findIndex((r) => r.id === payload.other) + (payload.side === "after" ? 1 : 0), 0, moved);
+        return { result: { result: { "undo-until": new Date(Date.now() + 60_000).toISOString(), items: serverOverview.ready.map((r) => r.id) } } };
       }
       return { result: { refused: { code: "invalid-call", message: action } } };
     },
@@ -1473,25 +1474,25 @@ test("Chromium Rule 5 (r5091614047): adjacent Ready work arrows get distinct ele
     distinctAdjacent: true,
   });
 
-  // Split press on Billing's Down arrow across changed meaning (third item inserted -> outgoing order changes) sends nothing!
+  // Split press on Billing's Down arrow across changed meaning (third item comes between -> it would move past another one) sends nothing!
   const downSel = '[data-action="ready-order"][data-ready-id="r-billing"][data-dir="down"]';
   const pos = await centerOf(page, downSel);
   await page.evaluate(`window.__savedDown = window.__broamTest.getRoot().querySelector(${JSON.stringify(downSel)})`);
   await page.mouse("mouseMoved", pos.x, pos.y, { buttons: 0 });
   await page.mouse("mousePressed", pos.x, pos.y, { buttons: 1 });
-  serverOverview.ready.push({ id: "r-third", name: "Checkout", item: { kind: "owner", owner: "storefront/checkout-epic" }, providers: [], state: "next", "waits-for": null, release: null, "next-try-at": null });
+  serverOverview.ready.splice(1, 0, { id: "r-third", name: "Checkout", item: { kind: "owner", owner: "storefront/checkout-epic" }, providers: [], state: "next", "waits-for": null, release: null, "next-try-at": null });
   await renewAndWait();
   assert.equal(await page.evaluate(`window.__savedDown !== window.__broamTest.getRoot().querySelector(${JSON.stringify(downSel)})`), true);
   await page.mouse("mouseReleased", pos.x, pos.y, { buttons: 0 });
   await new Promise((r) => setTimeout(r, 100));
   assert.equal(recorded.filter((r) => r.action === "ready.order").length, 0);
 
-  // Clicking Billing's Down arrow now sends the exact current order.
+  // Clicking Billing's Down arrow now sends what it passes.
   await page.evaluate(`window.__broamTest.getRoot().querySelector(${JSON.stringify(downSel)}).click()`);
-  await waitFor(page, 'window.__broamTest.getRoot().querySelectorAll(".b-ready > li")[0].textContent.includes("Storefront")');
+  await waitFor(page, 'window.__broamTest.getRoot().querySelectorAll(".b-ready > li")[1].textContent.includes("Billing")');
   const orderCalls = recorded.filter((r) => r.action === "ready.order");
   assert.equal(orderCalls.length, 1);
-  assert.deepEqual(orderCalls[0].payload.items, ["r-storefront", "r-billing", "r-third"]);
+  assert.deepEqual([orderCalls[0].payload.item, orderCalls[0].payload.side, orderCalls[0].payload.other], ["r-billing", "after", "r-third"]);
 
   // Round 3 Rule 2 on Ready work: when the last candidate disappears while Add work form is open,
   // ready-select becomes empty ("") with conflict message and Add button is disabled.

@@ -1607,9 +1607,17 @@ export interface ReadyAdded {
   readonly item: ReadyItemId;
 }
 
+/** Puts an item directly before or after another one. What a person sees can be old, so an item that is on that side of the other already stays where it is, and what somebody else moved meanwhile keeps its place. */
 export interface ReadyOrderPayload {
   readonly "change-id": ChangeId;
-  /** Every item, in the new order. One that is left out comes after them, in the order it had. */
+  readonly item: ReadyItemId;
+  readonly side: "before" | "after";
+  readonly other: ReadyItemId;
+}
+
+export interface ReadyOrdered {
+  readonly "undo-until": UndoUntil;
+  /** Every item, in the order as it is after the change. */
   readonly items: readonly ReadyItemId[];
 }
 
@@ -1674,7 +1682,7 @@ export interface PeopleActions {
   readonly "need.ask": { readonly payload: NeedAskPayload; readonly result: Changed };
   readonly "thread.move": { readonly payload: ThreadMovePayload; readonly result: Changed };
   readonly "ready.add": { readonly payload: ReadyAddPayload; readonly result: ReadyAdded };
-  readonly "ready.order": { readonly payload: ReadyOrderPayload; readonly result: Changed };
+  readonly "ready.order": { readonly payload: ReadyOrderPayload; readonly result: ReadyOrdered };
   readonly "ready.remove": { readonly payload: ReadyRemovePayload; readonly result: Changed };
   readonly "promotion.save": { readonly payload: PromotionSavePayload; readonly result: Changed };
   readonly "promotion.remove": { readonly payload: PromotionRemovePayload; readonly result: Changed };

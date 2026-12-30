@@ -217,6 +217,12 @@ export async function fetchThreads(host, threads, { signal, viewSignal } = {}) {
   return combined ?? { ok: true, sessionId: broamStore.sessionId, result: { caller: null, threads: [], budgets: [], "work-types": [] } };
 }
 
+/** An overview with its ready work in the order of `ids`. What is not in them comes last. */
+function inReadyOrder(overview, ids) {
+  const placeOf = ({ id }) => (ids.includes(id) ? ids.indexOf(id) : ids.length);
+  return { ...overview, ready: overview.ready.toSorted((one, other) => placeOf(one) - placeOf(other)) };
+}
+
 /**
  * Session-scoped store shared between the budget page and thread fields (and future details/composer).
  * Holds immutable open press records (action, exact payload, change-id, sessionId) and independent
@@ -418,6 +424,7 @@ export const broamStore = {
     this.syncSession(host, signal);
     const press = this.getPress(scopeKey, host, signal);
     if (!press || press.stage !== "open") return { ok: false, kind: "missing" };
+    press.isTriedAgain = true;
     return this._runPress(press, host, signal, onSettled);
   },
 
@@ -475,6 +482,8 @@ export const broamStore = {
           this.divisionGeneration += 1;
         }
       }
+      // The first answer comes again to a press that is tried again, and others can have moved items since.
+      if (press.action === "ready.order" && this.overview && !press.isTriedAgain) this.overview = inReadyOrder(this.overview, answer.result.items);
       const summaryText = typeof press.summary === "function" ? press.summary(answer.result) : press.summary;
       let addedUndo = false;
       if (press.isUndo && press.undoTargetId) {

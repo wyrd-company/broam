@@ -37,6 +37,7 @@ export function mountBudgetPage({ element, host, signal }) {
     win?.innerWidth ||
     1280;
 
+  let overviewReadAt = -Infinity;
   const state = {
     overview: null,
     drawnOverviewRevision: null,
@@ -58,6 +59,7 @@ export function mountBudgetPage({ element, host, signal }) {
     capEdit: null,
     promoForm: null,
     readyForm: null,
+    moves: Promise.resolve(),
     notice: null,
     undoExpanded: false,
     copiedKey: null,
@@ -160,13 +162,16 @@ export function mountBudgetPage({ element, host, signal }) {
   }
 
   /** Single mutation guard: decides whether a new change may be sent now from what the last overview established. */
-  const canSendChange = () =>
+  const canSendChange = (ownScope = null) =>
     state.callerVerified &&
     !state.loading &&
     Boolean(state.overview) &&
     !state.transport &&
-    !getPresses().some((p) => p.stage === "saving" || p.stage === "checking");
+    !getPresses().some((p) => (p.stage === "saving" || p.stage === "checking") && p.scopeKey !== ownScope);
   const mutationsDisabled = () => !canSendChange();
+
+  /** Whether the page shows what is so now, and not what was last seen. */
+  const isCurrent = () => state.callerVerified && !state.transport && Date.now() - overviewReadAt < 2 * REFRESH_INTERVAL_MS;
 
   const clearTimer = (id) => {
     if (id !== null) clearTimeout(id);
@@ -223,6 +228,7 @@ export function mountBudgetPage({ element, host, signal }) {
       if (!broamStore.setOverview(answer.result, callerSync.sessionId, { divisionGeneration })) return;
       state.callerVerified = true;
       state.overview = answer.result;
+      overviewReadAt = Date.now();
       state.transport = null;
       validateActiveGestures();
       if (state.envError && !answer.result.workspaces.some((w) => w.id === state.envError.workspaceId)) {
@@ -939,6 +945,7 @@ export function mountBudgetPage({ element, host, signal }) {
     isUnreachable,
     canSendChange,
     mutationsDisabled,
+    isCurrent,
     setPendingFocus,
     render,
     loadOverview,
@@ -1227,7 +1234,9 @@ export function mountBudgetPage({ element, host, signal }) {
   });
 
   const onVisibilityChange = () => {
-    if (!signal?.aborted && isPageVisible()) void loadOverview({ silent: true });
+    if (signal?.aborted || !isPageVisible()) return;
+    render();
+    void loadOverview({ silent: true });
   };
   doc.addEventListener("visibilitychange", onVisibilityChange);
 

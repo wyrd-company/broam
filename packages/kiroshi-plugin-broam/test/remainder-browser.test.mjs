@@ -36,6 +36,13 @@ const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 const owner = (id, name, more = {}) => ({ id, item: { kind: "owner", owner: id }, name, providers: null, state: "waiting", release: null, "next-try-at": null, "waits-for": null, ...more });
 const GEMINI = "antigravity/gemini-weekly";
+/** Moves an item as Broam does. */
+const reorder = (overview, { item, side, other }) => {
+  const moved = overview.ready.find(({ id }) => id === item);
+  overview.ready = overview.ready.filter((one) => one !== moved);
+  overview.ready.splice(overview.ready.findIndex(({ id }) => id === other) + (side === "after" ? 1 : 0), 0, moved);
+  return { result: { "undo-until": UNDO(), items: overview.ready.map(({ id }) => id) } };
+};
 
 describe("the time to come, on the budget page", () => {
   let browser;
@@ -44,16 +51,16 @@ describe("the time to come, on the budget page", () => {
   });
   after(() => browser?.close());
 
-  /** Opens the page on `overview`, which a test changes as others or Broam would. What a person changes, `apply` puts into it. */
-  async function open(t, overview, { width = 1185, apply = () => undefined } = {}) {
+  /** Opens the page on `overview`, which a test changes as others or Broam would. What a person changes, `apply` puts into it. `read` can hold back an answer with it, or fail. */
+  async function open(t, overview, { width = 1185, apply = () => undefined, read = (one) => one } = {}) {
     const calls = [];
     const callOperation = createBackendCallOperation(async ({ action, payload }) => {
       if (action === "overview") {
         reads += 1;
-        return { result: { result: structuredClone(overview) } };
+        return { result: { result: await read(structuredClone(overview)) } };
       }
       calls.push({ action, payload: structuredClone(payload) });
-      return { result: apply(action, payload) ?? { result: { "undo-until": UNDO() } } };
+      return { result: (await apply(action, payload)) ?? { result: { "undo-until": UNDO() } } };
     });
     let reads = 0;
     const server = createServer(async (req, res) => {
@@ -140,7 +147,7 @@ describe("the time to come, on the budget page", () => {
           overview.ready.push(item.kind === "owner" ? owner(item.owner, names[item.owner], { id, state: overview.ready.length === 0 ? "next" : "waiting" }) : { ...owner("x", item.workflow, { id }), item });
           return { result: { "undo-until": UNDO(), item: id } };
         }
-        if (action === "ready.order") overview.ready = payload.items.map((id) => overview.ready.find((one) => one.id === id));
+        if (action === "ready.order") return reorder(overview, payload);
         if (action === "ready.remove") overview.ready = overview.ready.filter(({ id }) => id !== payload.item);
       },
     });
@@ -160,7 +167,7 @@ describe("the time to come, on the budget page", () => {
     await s.until("page.focused() === 'Move Search up'");
     await s.key("Enter", "\r");
     await s.until("page.text('.b-ready b').startsWith('Search | Billing')");
-    assert.deepEqual(s.of("ready.order").map(({ items }) => items), [["ready-1", "ready-3", "ready-2"], ["ready-3", "ready-1", "ready-2"]]);
+    assert.deepEqual(s.of("ready.order"), [{ item: "ready-3", side: "before", other: "ready-2" }, { item: "ready-3", side: "before", other: "ready-1" }]);
     await s.until("page.focused() === 'Move Search down'");
     await s.press("Take Billing out");
     await s.until("!page.text('#ready').includes('Billing')");
@@ -182,8 +189,8 @@ describe("the time to come, on the budget page", () => {
     ];
     const s = await open(t, overview);
     const row = (n) => s.text(`.b-ready > li:nth-child(${n}) .b-grow`);
-    assert.match(await row(1), /^FirstRunning on Gemini since \d\d:05\. 0\.8 of 2% used$/u);
-    assert.match(await row(2), /^SecondOffered on Gemini at \d\d:05, not begun yet$/u);
+    assert.match(await row(1), /^FirstRunning\. Given 2% of Gemini at \d\d:05, 0\.8% used$/u);
+    assert.match(await row(2), /^SecondGiven 2% of Gemini at \d\d:05$/u);
     assert.equal(await row(3), "ThirdNext");
     assert.equal(await row(4), "Fourth");
     assert.ok(!(await s.text(".b-pool")).includes("not begun"));
@@ -192,7 +199,7 @@ describe("the time to come, on the budget page", () => {
     for (const pool of overview.division.pools) pool["above-reserve"] = -1;
     await s.renew();
     assert.match(await row(2), /^SecondNo environment began it at \d\d:05\. Next try after \d\d:05$/u);
-    assert.equal(await row(3), "ThirdNext, once something would go unused");
+    assert.equal(await row(3), "ThirdNext", "Broam alone says what is next");
     await s.press("Ready work not begun");
     await s.until("page.focused() === 'Ready work'");
     assert.deepEqual(s.calls, []);
@@ -217,8 +224,8 @@ describe("the time to come, on the budget page", () => {
   test("a press on ready work counts only for what was under it", async (t) => {
     const list = () => [owner("billing", "Billing", { id: "r-1" }), owner("storefront", "Storefront", { id: "r-2" })];
     const moved = makeOverview({ ready: list() });
-    const order = await open(t, moved);
-    assert.deepEqual(await order.split("Move Billing down", "ready.order", () => void moved.ready.push(owner("docs", "Docs", { id: "r-3" }))), { items: ["r-2", "r-1", "r-3"] });
+    const order = await open(t, moved, { apply: (_action, payload) => reorder(moved, payload) });
+    assert.deepEqual(await order.split("Move Billing down", "ready.order", () => void moved.ready.splice(1, 0, owner("docs", "Docs", { id: "r-3" }))), { item: "r-1", side: "after", other: "r-3" });
 
     const removed = makeOverview({ ready: list() });
     const remove = await open(t, removed);
@@ -230,6 +237,68 @@ describe("the time to come, on the budget page", () => {
     await add.choose("Budget or workflow", "owner:billing");
     assert.deepEqual(await add.split("Add", "ready.add", () => void added.ready.push(owner("billing", "Billing", { id: "r-1" }))), { item: { kind: "owner", owner: "storefront" } });
     assert.deepEqual(add.of("ready.add").length, 1);
+  });
+
+  test("each press on an arrow moves the item on, before Broam has answered and with an overview from before it", async (t) => {
+    const overview = makeOverview({ ready: ["a", "b", "c", "d"].map((id) => owner(id, id.toUpperCase())) });
+    let late = null;
+    const s = await open(t, overview, {
+      apply: async (_action, payload) => {
+        await wait(150);
+        return reorder(overview, payload);
+      },
+      read: async (one) => {
+        await late?.promise;
+        return one;
+      },
+    });
+    const order = () => s.text(".b-ready b");
+    late = Promise.withResolvers();
+    await s.page.evaluate("document.dispatchEvent(new Event('visibilitychange'))");
+    await wait(50);
+    await s.page.evaluate("page.control('Move D up').focus()");
+    for (let press = 0; press < 3; press++) await s.key("Enter", "\r");
+    await s.until("page.text('.b-ready b') === 'D | A | B | C'");
+    assert.deepEqual(s.of("ready.order"), ["c", "b", "a"].map((other) => ({ item: "d", side: "before", other })));
+    // An answer that was read before the moves takes none of them back, and nobody has to wait for a new one.
+    late.resolve();
+    await wait(150);
+    assert.equal(await order(), "D | A | B | C");
+    await s.press("Move C up");
+    await s.until("page.text('.b-ready b') === 'D | A | C | B'");
+    assert.deepEqual(s.of("ready.order").at(-1), { item: "c", side: "before", other: "b" });
+    // What somebody else moved comes with the next overview.
+    reorder(overview, { item: "a", side: "after", other: "b" });
+    await s.renew();
+    assert.equal(await order(), "D | C | B | A");
+  });
+
+  test("a move whose answer was lost shows the order as Broam has it, not as it was at the first try", async (t) => {
+    const overview = makeOverview({ ready: ["a", "b", "c"].map((id) => owner(id, id.toUpperCase())) });
+    let first = null;
+    const answer = Promise.withResolvers();
+    let isHeld = false;
+    const s = await open(t, overview, {
+      read: async (one) => (isHeld ? (await answer.promise, one) : one),
+      apply: (_action, payload) => {
+        if (first === null) first = reorder(overview, payload);
+        else if (isLost === false) return first;
+        throw Object.assign(new Error("gone"), { code: "backend_failed" });
+      },
+    });
+    let isLost = true;
+    await s.press("Move C up");
+    await s.sees("Outcome unknown: C: moved up");
+    assert.equal(await s.page.evaluate("page.control('Move A down').disabled"), true, "nothing is moved on top of what nobody knows");
+    reorder(overview, { item: "a", side: "after", other: "b" });
+    await s.renew();
+    isLost = false;
+    isHeld = true;
+    await s.press("Try again");
+    await s.sees("C: moved up", ".b-toasts");
+    assert.equal(await s.text(".b-ready b"), "C | B | A");
+    answer.resolve();
+    assert.equal(new Set(s.calls.map(({ payload }) => payload["change-id"])).size, 1);
   });
 
   test("a promotion is recorded until the end of a day, changed and removed", async (t) => {
@@ -301,7 +370,41 @@ describe("the time to come, on the budget page", () => {
     assert.deepEqual(s.calls, []);
   });
 
-  test("an epic says what it needs to finish and where it gets to this week, beside a week that leaves some over", async (t) => {
+  test("a page that is not current tells nobody to claim a reset, and still shows it", async (t) => {
+    const overview = makeOverview({ resets: [{ provider: { id: "claude", name: "Claude" }, count: 1, "expires-at": "2027-03-19T12:00:00Z", "claim-by": "2027-03-07T09:00:00Z", because: "runs-out", pool: "claude/7d" }] });
+    let isGone = false;
+    const s = await open(t, overview, {
+      read: (one) => {
+        if (isGone) throw Object.assign(new Error("gone"), { code: "backend_failed" });
+        return one;
+      },
+    });
+    await s.sees("Claim a Claude reset now");
+    overview.resets = [];
+    isGone = true;
+    await s.page.evaluate("document.dispatchEvent(new Event('visibilitychange'))");
+    await s.sees("Broam can’t be reached");
+    assert.match(await s.text(".b-alert"), /Figures from \d\d:/u);
+    assert.equal(await s.text("#resets li"), "1 Claude resetExpires 19 March");
+    assert.ok(!(await s.text("*")).includes("Claim "), "neither at the top nor in the list");
+    isGone = false;
+    overview.resets = [{ provider: { id: "claude", name: "Claude" }, count: 1, "expires-at": "2027-03-19T12:00:00Z", "claim-by": "2027-03-07T09:00:00Z", because: "runs-out", pool: "claude/7d" }];
+    await s.press("Retry");
+    await s.sees("Claim a Claude reset now");
+
+    // A page that nobody looked at for minutes has only what was last seen, until its next answer.
+    const answer = Promise.withResolvers();
+    let isHeld = false;
+    const other = await open(t, overview, { read: async (one) => (isHeld ? (await answer.promise, one) : one) });
+    await other.sees("Claim a Claude reset now");
+    isHeld = true;
+    await other.page.evaluate("(() => { const now = Date.now(); Date.now = () => now + 5 * 60_000; document.dispatchEvent(new Event('visibilitychange')); })()");
+    await other.until("!page.text('*').includes('Claim ')");
+    answer.resolve();
+    await other.sees("Claim a Claude reset now");
+  });
+
+  test("an epic says what it needs this week and where it gets to, beside a week that leaves some over", async (t) => {
     const overview = makeOverview();
     const epic = overview.division.budgets.find(({ id }) => id === "storefront/checkout-epic");
     const own = epic.pools.find(({ pool }) => pool === GEMINI).own;
@@ -310,13 +413,25 @@ describe("the time to come, on the budget page", () => {
     const s = await open(t, overview);
     await s.press("Checkout");
     const est = (n) => s.text(`.b-est:nth-of-type(${n}) .b-est-top`);
-    assert.match(await est(3), /^Gemini3 of 18%Needs 30% to finish, 12% more than its share\. On course for 12% by Mon$/u);
+    assert.match(await est(3), /^Gemini3 of 18%Needs 30% this week, 12% more than its share\. On course for 12% by Mon$/u);
     assert.ok((await s.text(".b-pool")).includes("33% would go unused"));
-    assert.match(await est(2), /Needs 46% to finish, 6% more than its share, estimate 34%\. On course for 41% by Mon/u);
-    own.forecast = 30;
-    epic.estimate.pools.at(-1).short = 0;
-    await s.renew();
-    assert.match(await est(3), /Needs 30% to finish$/u);
+    assert.match(await est(2), /Needs 46% this week, 6% more than its share\. On course for 41% by Mon\. Estimate 34%/u);
+    // Before the work begins and after, with work in weeks before and without, short of its share and not.
+    const gemini = epic.estimate.pools.at(-1);
+    for (const [used, forecast, estimated, needs, short, says] of [
+      [3, 30, 30, 30, 0, "3 of 18%Needs 30% this week"],
+      [0, 0, 40, 20, 2, "0 of 18%Needs 20% this week, 2% more than its share. On course for 0% by Mon. Estimate 40%"],
+      [0, null, 12, 12, 0, "0 of 18%Needs 12% this week"],
+      [0, null, 40, 0, 0, "0 of 18%Needs 0% this week. Estimate 40%"],
+      [4, 9, 40, 16, 0, "4 of 18%Needs 16% this week. On course for 9% by Mon. Estimate 40%"],
+      [18.4, 18.4, 25, 25, 7, "18.4 of 18%Needs 25% this week, 7% more than its share. On course for 18.4% by Mon"],
+      [8, 8, 8, 8, 0, "8 of 18%Needs 8% this week"],
+    ]) {
+      Object.assign(own, { used, forecast });
+      Object.assign(gemini, { estimated, needs, short, "still-needs": Math.round((needs - used) * 10) / 10, used: used === 0 ? [] : [{ "work-type": "building", used }] });
+      await s.renew();
+      assert.equal(await est(3), `Gemini${says}`);
+    }
 
     // Raising the share is for what Broam offers now.
     const release = await s.down("Raise to 52%");

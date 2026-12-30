@@ -10,7 +10,7 @@ export function formatAccountsLeftOut(entries) {
 }
 
 export function renderBanners(ctx) {
-  const { doc, h, root, reuseNode, host, state, mutationsDisabled, getPresses, retryPress, dismissPress, loadOverview, openAddForm } = ctx;
+  const { doc, h, root, reuseNode, host, state, mutationsDisabled, isCurrent, getPresses, retryPress, dismissPress, loadOverview, openAddForm } = ctx;
   const out = [];
   const overview = state.overview;
   const presses = getPresses();
@@ -195,7 +195,7 @@ export function renderBanners(ctx) {
   }
 
   for (const reset of overview.resets) {
-    const claim = describeClaim(reset, overview.division, overview.at);
+    const claim = isCurrent() ? describeClaim(reset, overview.division, overview.at) : null;
     if (claim === null) continue;
     out.push(
       makeAlert(`banner-claim:${reset.provider.id}:${reset["expires-at"]}`, {

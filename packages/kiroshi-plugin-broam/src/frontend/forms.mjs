@@ -1007,12 +1007,12 @@ export function renderAddBudget(ctx) {
     );
   }
   if (form.plan?.estimate?.pools?.length) {
-    const estList = andList(form.plan.estimate.pools.map((ep) => `${pct(ep.estimated)} of ${poolNameById(baseDivision, ep.pool)}`));
+    const estList = andList(form.plan.estimate.pools.map((ep) => `${pct(ep.needs)} of ${poolNameById(baseDivision, ep.pool)}`));
     const shortPools = shareParsed?.ok && !form.refusal ? form.plan.estimate.pools.filter((ep) => ep.needs > shareParsed.value) : [];
     const planSig = JSON.stringify([estList, shareParsed?.ok && !form.refusal ? shortPools.map((ep) => [ep.pool, ep.needs - shareParsed.value]) : null]);
     saysNodes.push(
       patchWhenChanged(reuseNode(`add-plan-p:${fk}`, () => h("p")), planSig, () => [
-        doc.createTextNode(`Estimate ${estList}. `),
+        doc.createTextNode(`Needs ${estList} this week. `),
         shareParsed?.ok && !form.refusal
           ? shortPools.length > 0
             ? h("span", { class: "b-warning" }, `${andList(shortPools.map((ep) => `${pct(ep.needs - shareParsed.value)} short on ${poolNameById(baseDivision, ep.pool)}`))}.`)

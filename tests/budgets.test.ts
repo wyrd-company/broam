@@ -445,6 +445,31 @@ suite("dividing the week, as a person and an agent do it", () => {
     await broam.automation("PUT", "/v1/threads/{thread}/label", { owner: "docs" }, { thread: "one" }, 401);
   });
 
+  test("two people who move different ready work both get theirs, and each answer has the order as it then is", async () => {
+    const ids: string[] = [];
+    for (const owner of ["a", "b", "c", "d"]) ids.push((await broam.change("ready.add", { item: { kind: "owner", owner } })).item);
+    const [a, b, c, d] = ids as [string, string, string, string];
+    const names = async (): Promise<string[]> => (await broam.person("overview", {})).ready.map(({ id }) => id);
+    // Both saw a, b, c, d.
+    const press = randomUUID();
+    const first = await broam.change("ready.order", { item: b, side: "before", other: a }, press);
+    assert.deepEqual(first.items, [b, a, c, d]);
+    assert.deepEqual((await broam.change("ready.order", { item: d, side: "before", other: c })).items, [b, a, d, c]);
+    assert.deepEqual(await names(), [b, a, d, c]);
+    assert.deepEqual(await broam.change("ready.order", { item: b, side: "before", other: a }, press), first, "the same press gives the same");
+    assert.deepEqual(await names(), [b, a, d, c]);
+    // The same move by somebody else, who did not see it: it is there already, further than this would put it.
+    const again = await broam.change("ready.order", { item: b, side: "before", other: d });
+    assert.deepEqual([again.items, again["undo-until"]], [[b, a, d, c], null]);
+    const last = randomUUID();
+    assert.deepEqual((await broam.change("ready.order", { item: b, side: "after", other: d }, last)).items, [a, d, b, c]);
+    await broam.change("change.undo", { undo: last });
+    assert.deepEqual(await names(), [b, a, d, c]);
+    await broam.change("ready.remove", { item: d });
+    for (const move of [{ item: c, side: "before", other: d }, { item: d, side: "before", other: c }, { item: c, side: "after", other: c }] as const) assert.equal((await broam.asked("ready.order", { "change-id": randomUUID(), ...move })).refused!.code, "not-found");
+    assert.deepEqual(await names(), [b, a, c]);
+  });
+
   test("two people, two windows, a repeated press with an old revision, and an undo between preview and save", async () => {
     await broam.thread("one", { project: "shop" });
     await broam.thread("two", { project: "docs" });

@@ -48,7 +48,7 @@ export function renderHeldNow(ctx) {
 }
 
 export function renderReady(ctx) {
-  const { doc, h, root, reuseNode, state, canSendChange, mutationsDisabled, setPendingFocus, render, runAction } = ctx;
+  const { doc, h, root, reuseNode, state, canSendChange, mutationsDisabled, getPress, setPendingFocus, render, runAction } = ctx;
   const ready = state.overview.ready ?? [];
   const division = state.overview.division;
   const readyForm = state.readyForm;
@@ -72,32 +72,63 @@ export function renderReady(ctx) {
       })),
   ];
 
-  const orderForMove = (index, delta) => {
-    const ids = ready.map((r) => r.id);
-    const [moved] = ids.splice(index, 1);
-    ids.splice(index + delta, 0, moved);
-    return { moved, ids };
+  // Each press counts, also while Broam answers the one before: it then moves the item on from where that put it.
+  const ORDER = "ready-order";
+  const canMove = canSendChange(ORDER) && getPress(ORDER)?.stage !== "open";
+  const payloadOfMove = (id, step) => {
+    const list = state.overview?.ready ?? [];
+    const at = list.findIndex((one) => one.id === id);
+    const other = at === -1 ? undefined : list[at + step];
+    return other && { item: id, side: step < 0 ? "before" : "after", other: other.id };
   };
-
-  /** Whether a week that this work may use is on course to leave something over, as Broam forecasts it. */
-  const hasSomethingLeft = ({ providers }) => division.pools.some((pool) => (providers === null || providers.some((one) => one.id === pool.provider)) && pool["above-reserve"] > 0);
+  const move = ({ id, name }, step) => {
+    const payload = payloadOfMove(id, step);
+    if (!payload) return;
+    const focus = [`ready-up:${id}`, `ready-down:${id}`];
+    return runAction({
+      key: ORDER,
+      action: "ready.order",
+      payload,
+      summary: `${name}: moved ${step < 0 ? "up" : "down"}`,
+      okFocus: () => (step < 0 ? focus : focus.toReversed()),
+      staysPut: true,
+    });
+  };
+  const moveButton = (entry, step) => {
+    const direction = step < 0 ? "up" : "down";
+    const payload = payloadOfMove(entry.id, step);
+    const disabled = !payload || !canMove;
+    return reuseButton(doc, h, reuseNode, controlIdentityKey(`ready-order:${entry.id}:${direction}`, disabled ? { disabled } : payload), {
+      className: "b-btn b-ghost b-square",
+      focusId: `ready-${direction}:${entry.id}`,
+      attrs: { "data-action": "ready-order", "data-ready-id": entry.id, "data-dir": direction },
+      disabled,
+      ariaLabel: `Move ${entry.name} ${direction}`,
+      iconName: `chevron-${direction}`,
+      text: "",
+      onclick: () => {
+        state.moves = state.moves.then(() => move(entry, step));
+      },
+    });
+  };
 
   const describeReadyState = (entry) => {
     const { release, "waits-for": lastPlace } = entry;
     if (lastPlace !== null) {
       return h("span", { class: "b-state b-warning" }, createIcon(doc, "wifi-off"), `Last seen on ${lastPlace.name}, which can’t be reached, so it starts nowhere else`);
     }
-    const poolName = release ? poolNameById(division, release.pool) : "";
+    // Broam does not say when the work began, and it can have run before it was given anything.
+    const given = release ? `Given ${pct(release.amount)} of ${poolNameById(division, release.pool)} at ${formatClockTime(release.at)}` : "";
     if (entry.state === "not-picked-up") {
       return h("span", { class: "b-state b-warning" }, createIcon(doc, "triangle-alert"), `No environment began it at ${formatClockTime(release.at)}. Next try after ${formatClockTime(entry["next-try-at"])}`);
     }
     if (entry.state === "running") {
-      return h("span", { class: "b-state b-info" }, createIcon(doc, "hourglass"), `Running on ${poolName} since ${formatClockTime(release.at)}. ${round1(release.used)} of ${pct(release.amount)} used`);
+      return h("span", { class: "b-state b-info" }, createIcon(doc, "hourglass"), `Running. ${given}, ${pct(release.used)} used`);
     }
     if (entry.state === "released") {
-      return h("span", { class: "b-state b-info" }, createIcon(doc, "hourglass"), `Offered on ${poolName} at ${formatClockTime(release.at)}, not begun yet`);
+      return h("span", { class: "b-state b-info" }, createIcon(doc, "hourglass"), given);
     }
-    if (entry.state === "next") return h("span", { class: "b-dim" }, hasSomethingLeft(entry) ? "Next" : "Next, once something would go unused");
+    if (entry.state === "next") return h("span", { class: "b-dim" }, "Next");
     return null;
   };
   const environmentOf = ({ item }) => (item.kind === "workflow" ? (state.overview.workspaces.find((one) => one.id === item.workspace)?.name ?? null) : null);
@@ -212,52 +243,6 @@ export function renderReady(ctx) {
   if (ready.length > 0) {
     listNode = reuseNode("ready-list", () => h("ol", { class: "b-list b-ready" }));
     const rows = ready.map((entry, idx) => {
-      const upMove = idx > 0 ? orderForMove(idx, -1) : null;
-      const upPayload = upMove && !mutationsDisabled() ? { items: upMove.ids } : { disabled: true, item: entry.id, dir: -1 };
-      const upBtn = reuseButton(doc, h, reuseNode, controlIdentityKey(`ready-order:${entry.id}:up`, upPayload), {
-        className: "b-btn b-ghost b-square",
-        focusId: `ready-up:${entry.id}`,
-        attrs: { "data-action": "ready-order", "data-ready-id": entry.id, "data-dir": "up" },
-        disabled: idx === 0 || mutationsDisabled(),
-        ariaLabel: `Move ${entry.name} up`,
-        iconName: "chevron-up",
-        text: "",
-        onclick: () => {
-          if (!upMove) return;
-          void runAction({
-            key: `ready-order-${upMove.moved}`,
-            action: "ready.order",
-            payload: { items: upMove.ids },
-            summary: `${entry.name}: moved up`,
-            okFocus: () => [`ready-up:${entry.id}`, `ready-down:${entry.id}`],
-            staysPut: true,
-          });
-        },
-      });
-
-      const downMove = idx < ready.length - 1 ? orderForMove(idx, 1) : null;
-      const downPayload = downMove && !mutationsDisabled() ? { items: downMove.ids } : { disabled: true, item: entry.id, dir: 1 };
-      const downBtn = reuseButton(doc, h, reuseNode, controlIdentityKey(`ready-order:${entry.id}:down`, downPayload), {
-        className: "b-btn b-ghost b-square",
-        focusId: `ready-down:${entry.id}`,
-        attrs: { "data-action": "ready-order", "data-ready-id": entry.id, "data-dir": "down" },
-        disabled: idx === ready.length - 1 || mutationsDisabled(),
-        ariaLabel: `Move ${entry.name} down`,
-        iconName: "chevron-down",
-        text: "",
-        onclick: () => {
-          if (!downMove) return;
-          void runAction({
-            key: `ready-order-${downMove.moved}`,
-            action: "ready.order",
-            payload: { items: downMove.ids },
-            summary: `${entry.name}: moved down`,
-            okFocus: () => [`ready-down:${entry.id}`, `ready-up:${entry.id}`],
-            staysPut: true,
-          });
-        },
-      });
-
       const rmPayload = { item: entry.id };
       const rmBtn = reuseButton(doc, h, reuseNode, controlIdentityKey("ready-remove", rmPayload), {
         className: "b-btn b-ghost b-square",
@@ -286,14 +271,14 @@ export function renderReady(ctx) {
         : null;
 
       const tools = reuseNode(`ready-tools:${entry.id}`, () => h("span", { class: "b-tools" }));
-      patchChildren(tools, [showBtn, upBtn, downBtn, rmBtn]);
+      patchChildren(tools, [showBtn, moveButton(entry, -1), moveButton(entry, 1), rmBtn]);
 
       const li = reuseNode(`ready-row:${entry.id}`, () => h("li", null, h("span", { class: "b-order" }), h("span", { class: "b-grow" })));
       const orderSpan = li.children[0];
       const growSpan = li.children[1];
       if (orderSpan.textContent !== String(idx + 1)) orderSpan.textContent = String(idx + 1);
       const where = [environmentOf(entry), entry.providers?.map((one) => one.name).join(", ")].filter(Boolean).join(" · ");
-      const growSig = JSON.stringify([entry.name, where, entry.state, entry.release, entry["next-try-at"], entry["waits-for"], hasSomethingLeft(entry)]);
+      const growSig = JSON.stringify([entry.name, where, entry.state, entry.release, entry["next-try-at"], entry["waits-for"]]);
       patchWhenChanged(growSpan, growSig, () => [
         h("b", null, entry.name),
         where ? h("span", { class: "b-dim" }, where) : null,
@@ -317,16 +302,17 @@ export function renderReady(ctx) {
 }
 
 export function renderResets(ctx) {
-  const { doc, h, reuseNode, state } = ctx;
+  const { doc, h, reuseNode, state, isCurrent } = ctx;
   const resets = state.overview.resets ?? [];
   if (resets.length === 0) return null;
-  const division = state.overview.division;
+  // A claim cannot be taken back, so what was last seen asks for none.
+  const claimOf = (reset) => (isCurrent() ? describeClaim(reset, state.overview.division, state.overview.at) : null);
   const list = reuseNode("resets-list", () => h("ul", { class: "b-list" }));
-  patchWhenChanged(list, JSON.stringify(resets.map((r) => [r, describeClaim(r, division, state.overview.at)])), () =>
+  patchWhenChanged(list, JSON.stringify(resets.map((r) => [r, claimOf(r)])), () =>
     resets.map((reset) => {
       const label = `${reset.count} ${reset.provider.name} ${reset.count === 1 ? "reset" : "resets"}`;
       const expiry = reset["expires-at"] ? `Expires ${formatDate(reset["expires-at"])}` : "Does not expire";
-      const claim = describeClaim(reset, division, state.overview.at);
+      const claim = claimOf(reset);
       return h(
         "li",
         null,

@@ -2412,7 +2412,7 @@ components:
         - {title: need.ask, required: [action, payload], properties: {action: {const: need.ask}, payload: {$ref: '#/components/schemas/NeedAskPayload'}}, x-result: {$ref: '#/components/schemas/Changed'}}
         - {title: thread.move, required: [action, payload], properties: {action: {const: thread.move}, payload: {$ref: '#/components/schemas/ThreadMovePayload'}}, x-result: {$ref: '#/components/schemas/Changed'}}
         - {title: ready.add, required: [action, payload], properties: {action: {const: ready.add}, payload: {$ref: '#/components/schemas/ReadyAddPayload'}}, x-result: {$ref: '#/components/schemas/ReadyAdded'}}
-        - {title: ready.order, required: [action, payload], properties: {action: {const: ready.order}, payload: {$ref: '#/components/schemas/ReadyOrderPayload'}}, x-result: {$ref: '#/components/schemas/Changed'}}
+        - {title: ready.order, required: [action, payload], properties: {action: {const: ready.order}, payload: {$ref: '#/components/schemas/ReadyOrderPayload'}}, x-result: {$ref: '#/components/schemas/ReadyOrdered'}}
         - {title: ready.remove, required: [action, payload], properties: {action: {const: ready.remove}, payload: {$ref: '#/components/schemas/ReadyRemovePayload'}}, x-result: {$ref: '#/components/schemas/Changed'}}
         - {title: promotion.save, required: [action, payload], properties: {action: {const: promotion.save}, payload: {$ref: '#/components/schemas/PromotionSavePayload'}}, x-result: {$ref: '#/components/schemas/Changed'}}
         - {title: promotion.remove, required: [action, payload], properties: {action: {const: promotion.remove}, payload: {$ref: '#/components/schemas/PromotionRemovePayload'}}, x-result: {$ref: '#/components/schemas/Changed'}}
@@ -5389,21 +5389,41 @@ components:
         - {undo-until: '2027-03-07T10:10:00Z', item: ready-2}
     ReadyOrderPayload:
       type: object
+      description: Puts an item directly before or after another one. What a person sees can be old, so an item that is on that side of the other already stays where it is, and what somebody else moved meanwhile keeps its place.
       required:
         - change-id
-        - items
+        - item
+        - side
+        - other
       properties:
         change-id:
           $ref: '#/components/schemas/ChangeId'
+        item:
+          $ref: '#/components/schemas/ReadyItemId'
+        side:
+          type: string
+          enum:
+            - before
+            - after
+        other:
+          $ref: '#/components/schemas/ReadyItemId'
+      examples:
+        - {change-id: 6d7e8f90-1234-4c5d-8e6f-7a8b9c0d1e2f, item: ready-2, side: before, other: ready-1}
+    ReadyOrdered:
+      type: object
+      required:
+        - undo-until
+        - items
+      properties:
+        undo-until:
+          $ref: '#/components/schemas/UndoUntil'
         items:
           type: array
-          minItems: 1
-          uniqueItems: true
-          description: Every item, in the new order. One that is left out comes after them, in the order it had.
+          description: Every item, in the order as it is after the change.
           items:
             $ref: '#/components/schemas/ReadyItemId'
       examples:
-        - {change-id: 6d7e8f90-1234-4c5d-8e6f-7a8b9c0d1e2f, items: [ready-2, ready-1]}
+        - {undo-until: '2027-03-07T10:10:00Z', items: [ready-2, ready-1]}
     ReadyRemovePayload:
       type: object
       description: Takes work out of the order. What it is doing goes on.
