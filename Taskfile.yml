@@ -34,12 +34,12 @@ tasks:
       - node scripts/generate-docs.mjs --check
       - node scripts/check-docs.mjs
       - pnpm exec tsc
-      - node --test --test-concurrency=3 scripts/ src/ tests/
+      - node --test --test-concurrency=2 scripts/ src/ tests/
 
   test:plugin:
     internal: true
     cmds:
-      - node --test --test-concurrency=2 "packages/kiroshi-plugin-broam/test/*.test.mjs"
+      - node --test --test-concurrency=1 "packages/kiroshi-plugin-broam/test/*.test.mjs"
 
   test:parallel:
     internal: true
@@ -96,19 +96,18 @@ tasks:
       - task: build:packages
       - node scripts/check-licenses.mjs
 
-  check:parallel:
+  check:fast:
     internal: true
     deps:
       - lint
-      - test:core
-      - test:plugin
       - build-and-licenses
 
   check:
     desc: Run everything CI runs, before pushing
     cmds:
       - task: install
-      - task: check:parallel
+      - task: check:fast
+      - task: test:parallel
 
 includes:
   plugin:
