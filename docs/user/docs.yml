@@ -13,6 +13,8 @@ assets:
   - assets/social.png
   - definitions/configuration.service.schema.v1.json
   - definitions/configuration.hook.schema.v1.json
+  - definitions/gate-events.schema.v1.json
+  - definitions/http-api.openapi.yml
   - examples/compose.yml
   - examples/config-minimal.yml
   - examples/config.yml
@@ -69,6 +71,11 @@ products:
             pages:
               - budget-page
               - projects-and-epics
+      - section: Developers
+        groups:
+          - group: How-to guides
+            pages:
+              - start-work-from-a-workflow
       - section: References
         groups:
           - group: Reference

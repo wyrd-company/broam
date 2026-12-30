@@ -22,7 +22,7 @@ What the work uses counts in its own budget and never comes out of the reserve. 
 ### What begins the work
 
 - **Threads of a marked budget that are held or running** go on by themselves. Nothing else is needed.
-- **New work** has to be started by something of yours. Broam starts no thread itself: it announces the work over NATS, as the event `broam.ready.released`, and a workflow in one of your environments has to listen for that, ask Broam for the start and begin it. Broam brings no such workflow. For the announcements, set `nats` in [Broam's configuration](configuration.md#service-settings).
+- **New work** has to be started by something of yours. Broam starts no thread itself: it announces the work over NATS, as the event `broam.ready.released`, and a workflow in one of your environments has to listen for that, ask Broam for the start and begin it. Broam brings no such workflow. [Start work from a workflow](start-work-from-a-workflow.md) says how to write one. For the announcements, set `nats` in [Broam's configuration](configuration.md#service-settings).
 
 A workflow leaves the list when its work is done. A budget stays until you take it out, and an epic also until it is finished.
 

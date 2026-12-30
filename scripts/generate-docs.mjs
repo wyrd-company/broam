@@ -1,6 +1,6 @@
-// Generates docs/user/configuration.md and published schema copies under docs/user/definitions/
-// from docs/specifications/configuration.{service,hook}.schema.v1.json, and docs/user/agent-tools.md
-// from docs/specifications/agent-tools.schema.v1.json.
+// Generates docs/user/configuration.md from docs/specifications/configuration.{service,hook}.schema.v1.json,
+// docs/user/agent-tools.md from docs/specifications/agent-tools.schema.v1.json, and under
+// docs/user/definitions/ the published copies of the definitions that people configure and build against.
 //
 //   node scripts/generate-docs.mjs           write the files
 //   node scripts/generate-docs.mjs --check   fail when a generated file differs from its schema
@@ -12,8 +12,8 @@ import { agentTools, hookConfiguration, read, ROOT, serviceConfiguration } from 
 
 const SERVICE_SCHEMA_SRC = "docs/specifications/configuration.service.schema.v1.json";
 const HOOK_SCHEMA_SRC = "docs/specifications/configuration.hook.schema.v1.json";
-const SERVICE_SCHEMA_PUB = "docs/user/definitions/configuration.service.schema.v1.json";
-const HOOK_SCHEMA_PUB = "docs/user/definitions/configuration.hook.schema.v1.json";
+/** The definitions that are published as they are. */
+const PUBLISHED = [SERVICE_SCHEMA_SRC, HOOK_SCHEMA_SRC, "docs/specifications/http-api.openapi.yml", "docs/specifications/gate-events.schema.v1.json"];
 const CONFIG_DOC = "docs/user/configuration.md";
 const TOOLS_DOC = "docs/user/agent-tools.md";
 
@@ -335,8 +335,7 @@ export function generate() {
   const service = serviceConfiguration();
   const hook = hookConfiguration();
   return {
-    [SERVICE_SCHEMA_PUB]: read(SERVICE_SCHEMA_SRC),
-    [HOOK_SCHEMA_PUB]: read(HOOK_SCHEMA_SRC),
+    ...Object.fromEntries(PUBLISHED.map((path) => [path.replace("docs/specifications/", "docs/user/definitions/"), read(path)])),
     [CONFIG_DOC]: buildConfigMarkdown(service, hook),
     [TOOLS_DOC]: buildToolsMarkdown(agentTools()),
   };
@@ -356,7 +355,7 @@ if (import.meta.main) {
     const path = join(ROOT, name);
     if (process.argv.includes("--check")) {
       if (current(path) === content) continue;
-      console.error(`${name} differs from its schema definition. Run \`task generate\` and commit it.`);
+      console.error(`${name} differs from its definition. Run \`task generate\` and commit it.`);
       process.exitCode = 1;
     } else {
       mkdirSync(dirname(path), { recursive: true });

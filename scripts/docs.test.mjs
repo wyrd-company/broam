@@ -5,6 +5,7 @@ import { suite, test } from "node:test";
 import { parse } from "yaml";
 
 import { settingsOf } from "../src/configuration/settings.ts";
+import { assertGateEvent, assertRequest } from "../tests/definition.ts";
 import { checkComposeExample, checkUserDocs } from "./check-docs.mjs";
 import { generate } from "./generate-docs.mjs";
 import { hookConfiguration, ROOT, serviceConfiguration } from "./specifications.mjs";
@@ -45,6 +46,14 @@ suite("user documentation", () => {
       const actual = readFileSync(join(ROOT, name), "utf8");
       assert.equal(actual, expected, `${name} is out of date; run \`task generate\`.`);
     }
+  });
+
+  test("shows a workflow's author a start and events that fit the definitions", () => {
+    const page = readFileSync(join(ROOT, "docs/user/start-work-from-a-workflow.md"), "utf8");
+    const [start, ...events] = [...page.matchAll(/^```json\n([\s\S]*?)^```/gmu)].map(([, text]) => JSON.parse(text));
+    assertRequest("POST", "/v1/starts", start);
+    for (const event of events) assertGateEvent(event);
+    assert.deepEqual(events.map(({ type }) => type), ["broam.gate.closed", "broam.gate.removed", "broam.ready.released", "broam.reset.due"]);
   });
 
   test("documents every environment variable and CLI flag derived from both schemas", () => {

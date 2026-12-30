@@ -28,6 +28,7 @@ Divide each AI provider's week between your products, epics and types of work, a
 - [Measure an environment without holding it](docs/user/measure-only.md) — let one environment go on whatever its budgets say.
 - [What the Budget page shows](docs/user/budget-page.md) — every figure and word on the page, and how budgets lend.
 - [How projects and epics share the week](docs/user/projects-and-epics.md) — an epic's budget inside its project's, and what happens when the epic is finished.
+- [Start work from a workflow](docs/user/start-work-from-a-workflow.md) — ask Broam before a workflow of your own starts a thread, listen to its events, and begin ready work.
 - [Configuration reference](docs/user/configuration.md) — every setting, environment variable, CLI flag, secret source, and downloadable schema for `broam serve` and `broam-hook`.
 - [Tools for coding agents](docs/user/agent-tools.md) — what Claude Code, Codex and Antigravity can ask Broam themselves.
 
