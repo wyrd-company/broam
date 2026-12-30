@@ -32,6 +32,8 @@ export const isUsedUp = ({ share, ordinary }: Pick<Payers, "share" | "ordinary">
 
 /** How much of a weekly pool can be used before nothing is left but what there still is of its reserve. Ordinary work stops there. */
 export const usableOf = (reserveLeft: number): number => 100 - reserveLeft;
+/** What a weekly pool's forecast leaves unused before it is down to its reserve. Below zero, it is how far the forecast goes into what there still is of that. `null` when nobody can say. */
+export const leavesUnused = ({ forecast, reserveLeft: left }: { readonly forecast: { readonly pool: { readonly forecast: number } } | null; readonly reserveLeft: number | null }): number | null => (forecast === null || left === null ? null : usableOf(left) - forecast.pool.forecast);
 /** Whether nothing is left of a weekly pool but its reserve, or what of that is not drawn yet. */
 export const isDownToReserve = ({ used, reserveLeft: left }: { readonly used: number | null; readonly reserveLeft: number | null }): boolean => used !== null && left !== null && used >= usableOf(left) - NEARLY;
 

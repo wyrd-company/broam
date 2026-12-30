@@ -1,4 +1,4 @@
-import { NEARLY } from "../budgets/payments.ts";
+import { leavesUnused, NEARLY } from "../budgets/payments.ts";
 import { roomIn, type Stands } from "../decisions/decisions.ts";
 import type { ReadyEvent } from "../interface/gate-events.generated.ts";
 import type { KnownProvider, Owner, PoolId, ReadyItemId, ReadyWork } from "../interface/http-api.generated.ts";
@@ -163,9 +163,10 @@ export class Ready {
     // What was used while Broam was stopped, or while Xolotl does not answer, is in no forecast.
     if (!stands.isLimited || !isPresent()) return false;
     let hasReleased = false;
-    for (const { id: pool, limit, kind, resetsAt, reserveLeft, forecast } of stands.pools.values()) {
-      if (kind !== "weekly" || resetsAt === null || reserveLeft === null || forecast === null) continue;
-      const over = 100 - reserveLeft - forecast.pool.forecast;
+    for (const stand of stands.pools.values()) {
+      const { id: pool, limit, kind, resetsAt } = stand;
+      const over = leavesUnused(stand);
+      if (kind !== "weekly" || resetsAt === null || over === null) continue;
       if (over <= PART + NEARLY && !going.has(pool)) continue;
       let room = over - this.open(stands).reduce((sum, one) => (one.pool === pool ? sum + one.left : sum), 0);
       for (const { id: item, work, owner, providers } of items) {

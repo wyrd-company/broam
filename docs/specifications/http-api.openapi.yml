@@ -224,7 +224,7 @@ paths:
 
         - Only a workspace that has the work asks. For a workflow, that is the one that the event names.
         - Broam first checks the request against the item: the owner, the workflow and its workspace when the item is a workflow, and that a named model is of a provider that the item may use when a person named those. One that does not pass gets the error `launch-mismatch`. A request that is refused, for this or anything else, takes nothing, so the launch stays free for the workspace that has the work.
-        - The first start that is admitted has the launch until a run of it has begun, or until its ten minutes for that are over. As long as it has, another request ID of the same workspace gets the answer of that start, and any other workspace gets the error `launch-taken` and stops. A start that waits has nothing yet.
+        - The first start that is admitted has the launch until a run of it has begun, its workspace withdraws it or its workspace is removed. After ten minutes only the usage that is set aside for it is free again. As long as it has the launch, another request ID of the same workspace gets the answer of that start, and any other workspace gets the error `launch-taken` and stops. A start that waits has nothing yet.
         - Take the launch ID as the first request ID too, so that an event that comes twice asks for the same start.
         - While it waits, wait like for any other, or stop asking. The next release is announced with the same launch ID.
 
@@ -3151,9 +3151,9 @@ components:
           type:
             - number
             - 'null'
-          description: What the forecast leaves unused above the reserve. Below zero, it is how far the forecast goes into the reserve. `null` without a forecast.
+          description: What the forecast leaves unused above what is left of the reserve, and what ready work is released from. Below zero, it is how far the forecast goes into that. `null` without a forecast.
         reaches-reserve-at:
-          description: When the pool will be down to its reserve at this pace, or `null` when that is not before the reset.
+          description: When the pool will be down to what is left of its reserve at this pace, or `null` when that is not before the reset.
           anyOf:
             - $ref: '#/components/schemas/Time'
             - type: 'null'

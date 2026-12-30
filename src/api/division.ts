@@ -1,5 +1,5 @@
 import { boundsOf, epicsOf, inOrder, productOf, RESERVE, shareOf, shareOn, sharesOf, sliceOn, UNASSIGNED } from "../budgets/division.ts";
-import { isDownToReserve, isUsedUp } from "../budgets/payments.ts";
+import { isDownToReserve, isUsedUp, leavesUnused } from "../budgets/payments.ts";
 import { tenth } from "../budgets/tenths.ts";
 import { remainsOf } from "../decisions/claims.ts";
 import { capGateOf, gateOf, openNow } from "../decisions/decisions.ts";
@@ -55,7 +55,7 @@ export function divisionView(drawn: Drawn, estimates = estimateViews(drawn)): Vi
       "resets-at": timeOrNull(present?.resetsAt ?? null),
       "even-pace": present === null ? null : tenth((100 - reserve) * elapsed(present, now)),
       forecast: tenthOrNull(forecast?.pool.forecast ?? null),
-      "above-reserve": forecast === null ? null : tenth(100 - reserve - forecast.pool.forecast),
+      "above-reserve": tenthOrNull(leavesUnused(stands)),
       "reaches-reserve-at": timeOrNull(isDownToReserve(stands) ? null : runsOutAt(stands, now)),
       outside: stands.shown.outside,
       "before-measuring": stands.shown.before,

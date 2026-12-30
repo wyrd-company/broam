@@ -750,9 +750,9 @@ export interface Pool {
   readonly "even-pace": Percent | null;
   /** What will be used at the reset. From 100 on, the pool runs out before. `null` while there is not enough data, and when the week has not begun. */
   readonly forecast: Percent | null;
-  /** What the forecast leaves unused above the reserve. Below zero, it is how far the forecast goes into the reserve. `null` without a forecast. */
+  /** What the forecast leaves unused above what is left of the reserve, and what ready work is released from. Below zero, it is how far the forecast goes into that. `null` without a forecast. */
   readonly "above-reserve": number | null;
-  /** When the pool will be down to its reserve at this pace, or `null` when that is not before the reset. */
+  /** When the pool will be down to what is left of its reserve at this pace, or `null` when that is not before the reset. */
   readonly "reaches-reserve-at": Time | null;
   /** What was used and never passed through a workspace. `null` while it is not known yet. */
   readonly outside: Percent | null;
