@@ -2286,4 +2286,25 @@ suite("a turn", () => {
     assert.equal(pollHold.hookAskedAt, null);
     assert.ok(pollHold.quietSince! >= beforePoll + skew - 100 && pollHold.quietSince! <= Date.now() + skew + 100, `quietSince ${pollHold.quietSince} not on Xolotl clock`);
   });
+
+  test("retries an idle Codex hold once after a short pause on busy, then leaves it alone if still busy", async () => {
+    let calls = 0;
+    gateway = async () => (++calls === 1 ? "busy" : "held");
+    has("idle-retry", null, over("r1", { instance: "codex" }));
+    turns.heard("box", [seen("idle-retry")]);
+    const of = (thread: string): readonly Hold[] => holds.filter((one) => one.thread === thread);
+    await until(() => of("idle-retry").length === 1);
+    await until(() => of("idle-retry").length === 2, 1500);
+    assert.ok(of("idle-retry")[1]!.quietSince! >= of("idle-retry")[0]!.quietSince! + 400);
+
+    // If the retry is still busy, it backs off for BUSY_FOR instead of retrying again.
+    gateway = async () => "busy";
+    has("still-busy", null, over("r1", { instance: "codex" }));
+    turns.heard("box", [seen("still-busy")]);
+    await until(() => of("still-busy").length === 2, 1500);
+    await sleep(650);
+    turns.review();
+    await sleep(50);
+    assert.equal(of("still-busy").length, 2);
+  });
 });

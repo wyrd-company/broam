@@ -38,6 +38,8 @@ const AGAIN = 100;
 const READERS = 3;
 /** How long an idle conversation is left alone after the gateway found it busy. */
 const BUSY_FOR = 60_000;
+/** Short pause before one retry when an idle hold gets `busy`, in case the turn that just ended finished within the gateway answer's transit. */
+const BUSY_RETRY = 500;
 /** How long ago a thread can have run whose conversation is put on hold while it is idle: in this period or in the one before. */
 const IN_USE = 2 * WEEK;
 /** How long a question turn runs before Broam polls Xolotl with an immediate quiet-time hold so no further request begins after the in-flight one. */
@@ -172,7 +174,7 @@ export class Turns {
   readonly #toPlace = new Map<string, ThreadSeen>();
   readonly #placing = new Map<string, ThreadSeen>();
   /** The run after which there was nothing to put on hold in an idle thread, and until when that is taken to be so. */
-  readonly #left = new Map<string, { readonly run: string; readonly until: Milliseconds }>();
+  readonly #left = new Map<string, { readonly run: string; readonly until: Milliseconds; readonly retried?: boolean }>();
   readonly #stop = new AbortController();
   readonly #work = new Set<Promise<unknown>>();
   /** Need question numbers whose T3 Code reply read is currently in flight. */
@@ -1428,8 +1430,21 @@ export class Turns {
     if (decision.reasons.length === 0) return;
     const session = sessionDigest("codex", last.conversation);
     const became = await this.#holds.ask({ workspace, thread: id, agent: "codex", session, clients: this.#clientsOf(workspace), model: model.model, pool: decision.reasons[0]!.pool, ...toldOf(decision, this.#parts.now()), quietSince, waitsUntil: null });
-    // A turn has begun there, or the workspace/budget opened while asking for the hold.
-    if (became !== "held") leave(BUSY_FOR);
+    // A turn has begun there, or the just-finished turn ended within the answer's transit before `quietSince`. Try once more after a short pause before leaving it alone for `BUSY_FOR`.
+    if (became === "busy" && !(this.#left.get(key)?.run === latest!.id && this.#left.get(key)?.retried)) {
+      this.#left.set(key, { run: latest!.id, until: Date.now() + BUSY_RETRY, retried: true });
+      this.#run(
+        sleep(BUSY_RETRY, undefined, { signal: this.#stop.signal }).then(
+          () => {
+            if (this.#left.get(key)?.run === latest!.id) this.#left.set(key, { run: latest!.id, until: 0, retried: true });
+            const current = this.#seen.get(key);
+            if (current !== undefined) this.#holdIdle(current, once(() => this.#parts.blockers()));
+          },
+          () => undefined,
+        ),
+        "A conversation that waits is not on hold",
+      );
+    } else if (became !== "held") leave(BUSY_FOR);
     else if (this.#parts.blockers()(workspace, id, "codex", model.model).reasons.length === 0) this.#run(this.#holds.end(session), "A hold does not end");
   }
 
