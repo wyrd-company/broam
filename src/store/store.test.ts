@@ -328,6 +328,10 @@ suite("workspaces", () => {
     for (const id of ["new", "child", "other"]) store.saveSessions("env-1", id, "run", ["shared"], START + 3);
     assert.deepEqual(store.threadSessions().map(({ thread: owner, since }) => [owner, since - START]), [["child", 0], ["new", 2]]);
     assert.equal(store.threadOf("env-1", "shared"), "new");
+    // What it used is that thread's too, by whichever key.
+    for (const [index, client] of [[1, "agents/box"], [3, "agents/laptop"], [4, null]] as const) store.recordInterval({ start: START + index * INTERVAL, usage: [used("shared", 1, { client }), used("a", 1)] });
+    store.recordInterval({ start: START + 5 * INTERVAL, usage: [used("shared", 0)] });
+    assert.deepEqual([store.usedIn("env-1", "new").map((start) => (start - START) / INTERVAL), store.usedIn("env-1", "child")], [[4, 3, 1], []]);
   });
 
   test("a conversation that no thread is known to have is found among those that were measured with the workspace's keys", () => {

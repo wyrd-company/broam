@@ -1403,6 +1403,17 @@ export class Store {
     ) > 0;
   }
 
+  /** The intervals in which a thread's conversations used something, the latest first, as far back as intervals are kept. A conversation belongs to the thread that it is known to have last. */
+  usedIn(workspace: string, thread: string): Seconds[] {
+    return this.#all(
+      `SELECT DISTINCT start FROM usage WHERE tokens > 0 AND (workspace = ?1 OR workspace IS NULL) AND session IN (
+         SELECT session FROM thread_session AS own WHERE workspace = ?1 AND thread = ?2
+         AND NOT EXISTS (SELECT 1 FROM thread_session AS later WHERE later.workspace = own.workspace AND later.session = own.session AND (later.since, later.since_number) > (own.since, own.since_number))
+       ) ORDER BY start DESC`,
+      workspace, thread,
+    ).map(({ start }) => start as Seconds);
+  }
+
   /** How many child threads were started by `parent` in `workspace`. */
   childCount(workspace: string, parent: string): number {
     return (this.#get("SELECT count(*) AS count FROM thread WHERE workspace = ? AND parent = ?", workspace, parent)?.["count"] as number | undefined) ?? 0;
@@ -1524,11 +1535,6 @@ export class Store {
   /** What stands under an epic's end now, or `null` for one that goes on as if it had never ended. */
   endOf(epic: Owner): "finished" | "kept-open" | null {
     return (this.#setting(END(epic))?.value as "finished" | "kept-open" | null | undefined) ?? null;
-  }
-
-  /** The intervals until which a thread used something in weeks that are over, as far as that was for an owner. */
-  settledUseOf(workspace: string, thread: string, owner: Owner): Seconds[] {
-    return this.#all("SELECT DISTINCT period_charge.latest FROM period_charge JOIN thread_session USING (workspace, session) WHERE workspace = ? AND thread = ? AND owner = ? ORDER BY latest DESC", workspace, thread, owner).map(({ latest }) => latest as Seconds);
   }
 
   /** Takes an epic's end off the page. */

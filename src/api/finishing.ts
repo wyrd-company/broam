@@ -69,7 +69,7 @@ export class Finishing {
 
   /** What a person's change does that finishes an epic. */
   byPerson(epic: Owner, change: string): Made {
-    const { store, budgets, front } = this.#parts;
+    const { budgets, front } = this.#parts;
     const { budgets: all, finished } = budgets.now().division;
     if (finished.has(epic)) throw new Refused("not-found", "This epic is finished already.");
     const hasRelease = (front().going.releases ?? []).some(({ endedAt, to }) => endedAt === null && "owner" in to && to.owner === epic);
@@ -121,17 +121,11 @@ export class Finishing {
     });
   }
 
-  /** Whether a thread's own use was counted from an interval at whose end it worked for the epic already, in a present week or in one that is over. */
+  /** Whether a thread used something in an interval at whose end it worked for the epic already. To whom that is charged now says nothing of it. */
   #hasWorked(workspace: string, thread: string, epic: Owner): boolean {
-    const { store, labels, standings } = this.#parts;
-    const [history, { measured, workOf }] = [labels.history(), standings.now];
-    const isProof = (interval: Seconds): boolean => history.ownerThen({ workspace, thread }, interval) === epic;
-    return (
-      measured.pools.some(({ state }) => state?.present?.charges.some((charge) => {
-        const who = workOf(charge);
-        return who.workspace === workspace && who.thread === thread && isProof(charge.interval);
-      })) || store.settledUseOf(workspace, thread, epic).some(isProof)
-    );
+    const { store, labels } = this.#parts;
+    const history = labels.history();
+    return store.usedIn(workspace, thread).some((interval) => history.ownerThen({ workspace, thread }, interval) === epic);
   }
 
   /** How many other threads of an epic have a turn in progress, and how many of them and of its starts wait. */

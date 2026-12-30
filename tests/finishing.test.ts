@@ -151,6 +151,26 @@ suite("the end of an epic", () => {
     assert.equal((await report("steer")).already, false);
   });
 
+  test("a thread proves at a reset, before its week is settled, that it ran the epic", async () => {
+    await running();
+    broam.reset();
+    broam.clock.now = MONDAY + WEEK;
+    assert.equal((await report("steer")).already, false);
+  });
+
+  test("a thread that ran the epic stays proven when a person gave its week to the product, also once that is settled", async () => {
+    await running();
+    await broam.change("thread.label", { thread: { workspace: broam.box.id, thread: "steer" }, owner: "storefront", "whole-period": true });
+    assert.equal((await report("steer", "a", CHECKOUT, 422)).error.code, "epic-not-this-thread");
+    broam.reset();
+    broam.clock.now = MONDAY + WEEK + HOUR;
+    broam.read(0, broam.clock.now - MINUTE);
+    await broam.broam.look();
+    await broam.work(broam.clock.now + 2 * HOUR, { shop: 0.5 });
+    await label("steer", CHECKOUT, "orchestration");
+    assert.equal((await report("steer")).already, false);
+  });
+
   test("a report that is sent again gets the same answer, also after a restart, and is told when a person has put the epic back", async () => {
     await running();
     const [first, second] = await Promise.all([report("steer"), report("steer")]);
