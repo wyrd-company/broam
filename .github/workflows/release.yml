@@ -175,6 +175,20 @@ jobs:
           overwrite: true
           retention-days: 30
 
+  approve:
+    name: Approve production
+    needs: [claim, build, smoke-npm, smoke-ghcr, download-publish]
+    if: >-
+      !failure() && !cancelled() && needs.claim.outputs.claimed == 'true' && needs.build.result == 'success' && (!(fromJSON(inputs.plan).targets['npm'] || fromJSON(inputs.plan).targets['ghcr']) || (fromJSON(inputs.plan).hooks['product-page'] && !(fromJSON(inputs.plan).targets['npm'] || fromJSON(inputs.plan).targets['ghcr'])) || (fromJSON(inputs.plan).hooks['docs'] && !(fromJSON(inputs.plan).targets['npm'] || fromJSON(inputs.plan).targets['ghcr'])))
+    environment: "production"
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      - name: Record approval
+        env:
+          RELEASE: ${{ inputs.release }}
+        run: echo "Approved release $RELEASE for production."
+
   publish-npm:
     needs: [claim, build, smoke-npm, smoke-ghcr, download-publish]
     if: >-
@@ -204,9 +218,37 @@ jobs:
       staged: ${{ needs.build.outputs.staged }}
       version: ${{ fromJSON(needs.download-publish.outputs.versions)['broam'] }}
 
+  hook-product-page:
+    needs: [claim, build, smoke-npm, smoke-ghcr, download-publish, approve, publish-npm, publish-ghcr]
+    if: >-
+      !failure() && !cancelled() && needs.claim.outputs.claimed == 'true' && needs.build.result == 'success' &&
+      fromJSON(inputs.plan).hooks['product-page'].release_unit == 'broam'
+    permissions:
+      contents: write
+    uses: ./.github/workflows/publish-docs.yml
+    with:
+      "ref": ${{ fromJSON(needs.claim.outputs.tags)['broam'] }}
+    secrets:
+      WYRD_TOOLS_DOCS_PUBLISHER_APP_ID: ${{ secrets.WYRD_TOOLS_DOCS_PUBLISHER_APP_ID }}
+      WYRD_TOOLS_DOCS_PUBLISHER_PRIVATE_KEY: ${{ secrets.WYRD_TOOLS_DOCS_PUBLISHER_PRIVATE_KEY }}
+
+  hook-docs:
+    needs: [claim, build, smoke-npm, smoke-ghcr, download-publish, approve, publish-npm, publish-ghcr]
+    if: >-
+      !failure() && !cancelled() && needs.claim.outputs.claimed == 'true' && needs.build.result == 'success' &&
+      fromJSON(inputs.plan).hooks['docs'].release_unit == 'broam-docs'
+    permissions:
+      contents: write
+    uses: ./.github/workflows/publish-docs.yml
+    with:
+      "ref": ${{ fromJSON(needs.claim.outputs.tags)['broam-docs'] }}
+    secrets:
+      WYRD_TOOLS_DOCS_PUBLISHER_APP_ID: ${{ secrets.WYRD_TOOLS_DOCS_PUBLISHER_APP_ID }}
+      WYRD_TOOLS_DOCS_PUBLISHER_PRIVATE_KEY: ${{ secrets.WYRD_TOOLS_DOCS_PUBLISHER_PRIVATE_KEY }}
+
   publish-notes:
     name: Publish the GitHub Release
-    needs: [claim, build, smoke-npm, smoke-ghcr, download-publish, publish-npm, publish-ghcr]
+    needs: [claim, build, smoke-npm, smoke-ghcr, download-publish, approve, publish-npm, publish-ghcr, hook-product-page, hook-docs]
     if: >-
       !failure() && !cancelled() && needs.claim.outputs.claimed == 'true' && needs.build.result == 'success'
     runs-on: ubuntu-latest
@@ -226,7 +268,7 @@ jobs:
 
   end:
     name: End the release
-    needs: [claim, build, smoke-npm, smoke-ghcr, download-publish, publish-npm, publish-ghcr, publish-notes]
+    needs: [claim, build, smoke-npm, smoke-ghcr, download-publish, approve, publish-npm, publish-ghcr, hook-product-page, hook-docs, publish-notes]
     if: >-
       !failure() && !cancelled() && needs.claim.outputs.claimed == 'true' && needs.build.result == 'success'
     runs-on: ubuntu-latest

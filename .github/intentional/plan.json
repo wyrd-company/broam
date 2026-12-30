@@ -22,12 +22,32 @@
       }
     }
   },
+  "hooks": {
+    "product-page": {
+      "release_unit": "broam",
+      "follows": [
+        "npm",
+        "ghcr"
+      ],
+      "tag_input": "ref"
+    },
+    "docs": {
+      "release_unit": "broam-docs",
+      "follows": [
+        "npm",
+        "ghcr"
+      ],
+      "tag_input": "ref"
+    }
+  },
   "environments": [],
   "workflows": {
     "built": "build.yml",
     "smoked:npm": "smoke.yml",
     "smoked:ghcr": "smoke.yml",
     "published:npm": "publish-npm.yml",
-    "published:ghcr": "publish-ghcr.yml"
+    "published:ghcr": "publish-ghcr.yml",
+    "ran:product-page": "publish-docs.yml",
+    "ran:docs": "publish-docs.yml"
   }
 }
