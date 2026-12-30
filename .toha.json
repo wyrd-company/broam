@@ -18,7 +18,7 @@
         "hooks": [],
         "keep_staged_files": false,
         "npm_build_recipe": "./.github/actions/build-npm",
-        "npm_node_version": "26.14.0",
+        "npm_node_version": "26.15.1",
         "npm_packages": [
           "@wyrd-company/broam-hook"
         ],
@@ -294,7 +294,7 @@
           "origin": "toha"
         },
         ".github/workflows/build.yml": {
-          "blob": "1c8b502287bfe12b11b36081927b4e55c958cbdb",
+          "blob": "24c405c27706df7f31349aecf8a618ea779bc551",
           "mode": "100644",
           "origin": "toha"
         },
@@ -304,7 +304,7 @@
           "origin": "toha"
         },
         ".github/workflows/publish-npm.yml": {
-          "blob": "af2e6dc4bd2837594cc6d847ce92e3ac6df533a4",
+          "blob": "e55431a75100e2afdc7a2a34c2919322606ffa1f",
           "mode": "100644",
           "origin": "toha"
         },
@@ -314,7 +314,7 @@
           "origin": "toha"
         },
         ".github/workflows/smoke.yml": {
-          "blob": "8b00b807465ee0e89b5ed5b0e4741c599dc93223",
+          "blob": "01a647af90066df6abe4c2dab7ef1be9ddff75d2",
           "mode": "100644",
           "origin": "toha"
         },
@@ -326,14 +326,99 @@
       },
       "render_inputs": {
         "previous": {
-          "answers": {},
-          "exists": false
+          "answers": {
+            "after_apply": "",
+            "announce": false,
+            "approval": true,
+            "approval_environment": "production",
+            "approval_path": "github-environment",
+            "ci_workflow": "Checks",
+            "deploy_target": "none",
+            "ghcr_build_recipe": "./.github/actions/build-image",
+            "ghcr_floating_tags": true,
+            "ghcr_from_npm": false,
+            "ghcr_image": "wyrd-company/broam",
+            "ghcr_smoke_recipe": "./.github/actions/smoke-image",
+            "hooks": [],
+            "keep_staged_files": false,
+            "npm_build_recipe": "./.github/actions/build-npm",
+            "npm_node_version": "26.14.0",
+            "npm_packages": [
+              "@wyrd-company/broam-hook"
+            ],
+            "release_model": {
+              "$schema": "https://intentional.foo/schemas/release-model/1",
+              "paths": {
+                "config": ".intentional/config.yml",
+                "intents": ".intentional/intents",
+                "model": ".intentional/release-model.json"
+              },
+              "release_groups": {
+                "fixed": [],
+                "linked": []
+              },
+              "release_units": {
+                "broam": {
+                  "changelog": "CHANGELOG.md",
+                  "depends_on": [],
+                  "disposition": "managed",
+                  "ecosystems": [
+                    "npm"
+                  ],
+                  "path": ".",
+                  "projections": [
+                    {
+                      "adapter": "npm",
+                      "file": "package.json",
+                      "generic": false,
+                      "mode": "committed",
+                      "native_identity": "broam",
+                      "workspace_file": "package.json"
+                    },
+                    {
+                      "adapter": "npm",
+                      "file": "packages/broam-hook/package.json",
+                      "generic": false,
+                      "mode": "committed",
+                      "native_identity": "@wyrd-company/broam-hook",
+                      "workspace_file": "packages/broam-hook/package.json"
+                    }
+                  ],
+                  "release_record": "required",
+                  "sources": [
+                    {
+                      "detector": "npm-package",
+                      "path": "package.json"
+                    },
+                    {
+                      "detector": "npm-package",
+                      "path": "packages/broam-hook/package.json"
+                    }
+                  ],
+                  "tags": {
+                    "primary": {
+                      "role": "primary",
+                      "tag_after": [],
+                      "template": "{version}"
+                    }
+                  }
+                }
+              },
+              "workspace_tags": {}
+            },
+            "requires_pull_requests": false,
+            "targets": [
+              "npm",
+              "ghcr"
+            ]
+          },
+          "exists": true
         },
         "projection": 2
       },
       "source": "gh:wyrd-company/intentional-release#templates/release-chain",
       "target": ".",
-      "template": "gh:wyrd-company/intentional-release#templates/release-chain",
+      "template": "gh:wyrd-company/intentional-release@948262e5da6efd8308ddfc803dd3a0c5fb48371f#templates/release-chain",
       "template_version": "0.8.0"
     }
   ]
