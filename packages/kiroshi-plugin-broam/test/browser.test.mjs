@@ -934,3 +934,52 @@ test("Chromium browser test: edit preview with environment fallback, stale-revis
   await page.evaluate(`window.__broamTest.remount()`);
   await waitFor(page, 'window.__broamTest.getRoot().querySelector("[data-action=\\"toast-undo\\"]") === null');
 });
+
+test("Chromium browser test (#65): unauthenticated transport error during overview load renders sign-in banner and recovers on retry", async (t) => {
+  let mode = "unauthenticated";
+  const overview = makeOverview();
+
+  const harness = await startHarness(async ({ action }) => {
+    if (action === "overview") {
+      if (mode === "unauthenticated") {
+        return { error: { code: "unauthenticated", message: "Session expired. Please sign in again." } };
+      }
+      return { result: { result: structuredClone(overview) } };
+    }
+    return { result: { refused: { code: "invalid-call", message: action } } };
+  });
+
+  const browser = await launchBrowser();
+  const page = await browser.newPage({ width: 1280, height: 900 });
+  t.after(async () => {
+    await page.close();
+    await browser.close();
+    await harness.close();
+  });
+
+  // 1. Sign-in expired during initial overview load: must show the sign-in banner (not stay blank or stuck loading).
+  await page.goto(harness.url);
+  await waitFor(page, 'window.__broamTest.getRoot().querySelector(".b-alert")?.textContent.includes("Sign-in ended.")');
+  const initialBanner = await page.evaluate('window.__broamTest.getRoot().querySelector(".b-alert").textContent');
+  assert.match(initialBanner, /Sign-in ended\./u);
+  assert.match(initialBanner, /Session expired\. Please sign in again\./u);
+
+  // 2. Signing back in and pressing Retry loads the budget page cleanly.
+  mode = "ok";
+  await page.evaluate('window.__broamTest.getRoot().querySelector(\'[data-focus="retry-unauth-btn"]\').click()');
+  await waitFor(page, 'window.__broamTest.getRoot().textContent.includes("Storefront")');
+  assert.equal(await page.evaluate('window.__broamTest.getRoot().querySelector(".b-alert")'), null);
+
+  // 3. Sign-in expires while refreshing an already-loaded page: clears figures and renders the sign-in banner.
+  mode = "unauthenticated";
+  await page.evaluate('document.dispatchEvent(new Event("visibilitychange"))');
+  await waitFor(page, 'window.__broamTest.getRoot().querySelector(".b-alert")?.textContent.includes("Sign-in ended.")');
+  const refreshText = await page.evaluate('window.__broamTest.getRoot().textContent');
+  assert.match(refreshText, /Sign-in ended\./u);
+  assert.doesNotMatch(refreshText, /Storefront/u);
+
+  // 4. Retry recovers again once signed back in.
+  mode = "ok";
+  await page.evaluate('window.__broamTest.getRoot().querySelector(\'[data-focus="retry-unauth-btn"]\').click()');
+  await waitFor(page, 'window.__broamTest.getRoot().textContent.includes("Storefront")');
+});

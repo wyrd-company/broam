@@ -7900,7 +7900,7 @@ function mountBudgetPage({ element, host, signal, features = null }) {
       render();
     }
     const answer = await callBroam(host, "overview", {}, { signal: combined, viewSignal: signal });
-    if (signal?.aborted || controller.signal.aborted || answer.kind === "session_changed") return;
+    if (signal?.aborted || answer.kind === "session_changed" || (controller.signal.aborted && answer.kind !== "unauthenticated")) return;
 
     state.loading = false;
     if (answer.ok) {
@@ -7949,6 +7949,11 @@ function mountBudgetPage({ element, host, signal, features = null }) {
       } else if (state.capEdit) {
         limits.reconcileCapSelectOnOverview(answer.result);
       }
+    } else if (answer.kind === "unauthenticated") {
+      state.transport = { kind: "unauthenticated", code: answer.code, message: answer.message };
+      state.callerVerified = false;
+      state.overview = null;
+      clearPendingRebases(answer.message);
     } else if (answer.kind === "refused") {
       state.transport = { kind: "refused", code: answer.refused.code, message: answer.refused.message };
       clearPendingRebases(answer.refused.message);
@@ -8832,7 +8837,9 @@ function mountBudgetPage({ element, host, signal, features = null }) {
     }
     if (reason === "session") {
       cancelActiveDrag();
-      nodeCache.clear();
+      if (state.overview !== null || state.callerVerified || state.transport?.kind !== "unauthenticated") {
+        nodeCache.clear();
+      }
       overviewController?.abort();
       previewController?.abort();
       forms.dispose();

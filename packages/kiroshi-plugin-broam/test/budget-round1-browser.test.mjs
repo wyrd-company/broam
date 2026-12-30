@@ -1048,7 +1048,7 @@ test("Chromium Rule 3 (r5091613717): renderFirstRun repro + full state-walk DOM-
       if (action === "overview") {
         overviewCount += 1;
         if (mode === "denied") throw Object.assign(new Error("Broam is not connected."), { code: "denied" });
-        if (mode === "unauthenticated") return { result: { refused: { code: "not-a-person", message: "Sign in again." } } };
+        if (mode === "unauthenticated") throw Object.assign(new Error("Sign in again."), { code: "unauthenticated" });
         if (mode === "refused") return { result: { refused: { code: "other-caller", message: "Access denied." } } };
         if (mode === "unreachable") throw Object.assign(new Error("ECONNREFUSED"), { code: "unavailable" });
         if (mode === "first-unjoined") return { result: { result: structuredClone(firstRunUnjoined) } };
