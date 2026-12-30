@@ -10,7 +10,7 @@ const PKG_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const FRONTEND_DIR = join(PKG_ROOT, "src", "frontend");
 const OUTPUT = join(PKG_ROOT, "src", "frontend.mjs");
 
-// Explicit topological order. Future tasks add `details/*.mjs` and `composer/*.mjs` before `entry.mjs`.
+// Explicit topological order.
 const MODULES = [
   "constants.mjs",
   "format.mjs",
@@ -28,6 +28,7 @@ const MODULES = [
   "limits.mjs",
   "week.mjs",
   "page.mjs",
+  "choices.mjs",
   "details.mjs",
   "fields.mjs",
   "entry.mjs",

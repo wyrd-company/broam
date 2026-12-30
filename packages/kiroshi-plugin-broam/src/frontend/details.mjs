@@ -4,6 +4,23 @@
 // ask what it needs, grant an override, or withdraw an active override.
 import { broamStore, callBroam } from "./api.mjs";
 import {
+  buildAskPayload,
+  buildMovePayload,
+  buildOverridePayload,
+  createAmountOrder,
+  createElapsedTicker,
+  isProviderLimitBlocked,
+  oldestEstimatedReadAt,
+  overrideContextOf,
+  renderAnotherForm,
+  renderCheckingPress,
+  renderOpenPress,
+  renderRefusal,
+  reserveLeavesText,
+  threadKeyOf,
+  threadPoolIds,
+} from "./choices.mjs";
+import {
   captureFocus,
   controlIdentityKey,
   createElements,
@@ -11,13 +28,10 @@ import {
   createNodeCache,
   createProviderMark,
   createRoot,
-  dismissPressIdentityKey,
   focusByKey,
   patchChildren,
   restoreFocus,
-  retryPressIdentityKey,
   reuseButton,
-  syncInputValue,
   syncSelectOptions,
 } from "./dom.mjs";
 import {
@@ -30,7 +44,6 @@ import {
   formatReopens,
   formatShortDay,
   formatShortTime,
-  parseOverrideAmount,
   pct,
   rebaseField,
   reconcileChoiceField,
@@ -41,47 +54,6 @@ import { STYLES } from "./styles.mjs";
 
 const POLL_IDLE_MS = 4_000;
 const POLL_ANSWERING_MS = 2_000;
-const ELAPSED_TICK_MS = 1_000;
-
-function threadPoolIds(drawn) {
-  const ids = new Set();
-  for (const u of drawn?.used ?? []) {
-    if (u?.pool?.id) ids.add(u.pool.id);
-  }
-  for (const r of drawn?.blocked?.reasons ?? []) {
-    if (r?.pool) ids.add(r.pool);
-  }
-  return [...ids].sort();
-}
-
-function buildOverridePayload(drawn, amount) {
-  const normalizedAmount = amount === "no-limit" || amount === "custom" ? amount : round1(amount);
-  return {
-    thread: drawn.thread,
-    "provider-instance": drawn.model["provider-instance"],
-    model: drawn.model.model,
-    amount: normalizedAmount,
-    ...((drawn.state === "held" || drawn.state === "answering") && drawn["held-run"] ? { "held-run": drawn["held-run"] } : {}),
-  };
-}
-
-function buildMovePayload(drawn, ap) {
-  return {
-    thread: drawn.thread,
-    "provider-instance": ap["provider-instance"],
-    model: ap.model,
-    ...(drawn["held-run"] ? { "held-run": drawn["held-run"] } : {}),
-  };
-}
-
-function buildAskPayload(drawn) {
-  return {
-    thread: drawn.thread,
-    "provider-instance": drawn.model["provider-instance"],
-    model: drawn.model.model,
-    ...(drawn["held-run"] ? { "held-run": drawn["held-run"] } : {}),
-  };
-}
 
 function buildWithdrawPayload(ov) {
   return { override: ov.id };
@@ -101,20 +73,6 @@ function buildLabelPayload(drawn, form) {
   };
 }
 
-const overrideContextOf = (drawn) => {
-  const payload = buildOverridePayload(drawn, "custom");
-  const pools = threadPoolIds(drawn);
-  return {
-    payload,
-    pools,
-    key: controlIdentityKey("details-another", payload, pools),
-    btnKey: controlIdentityKey("details-another-btn", payload, pools),
-    inputKey: controlIdentityKey("details-another-input", payload, pools),
-  };
-};
-
-const retryPressFocusKey = (press) => retryPressIdentityKey("details-retry-press", press);
-const dismissPressFocusKey = (press) => dismissPressIdentityKey("details-dismiss-press", press);
 const labelSaveFocusKey = (drawn, form) => {
   const payload = buildLabelPayload(drawn, form);
   return controlIdentityKey("details-label-save", payload ?? { noop: true, thread: drawn?.thread ?? null, saw: form?.baseLabel ?? null });
@@ -127,7 +85,6 @@ function labelConflictMessage({ owner, workType }) {
   return null;
 }
 
-const threadKeyOf = (ref) => (ref ? `${ref.environmentId}\0${ref.threadId}` : "");
 const pressPrefixOf = (ref) => `thread:${threadKeyOf(ref)}:`;
 
 function ownerSelectValue(view) {
@@ -144,22 +101,6 @@ function sameWorkTypeState(a, b) {
 
 function hasThreadUsage(view) {
   return (view?.used ?? []).some((u) => typeof u.thread === "number" && u.thread > 0);
-}
-
-function oldestEstimatedReadAt(used) {
-  const times = (used ?? []).filter((u) => u.estimated && u["read-at"]).map((u) => u["read-at"]);
-  if (times.length === 0) return null;
-  return times.reduce((oldest, cur) => (Date.parse(cur) < Date.parse(oldest) ? cur : oldest));
-}
-
-function isProviderLimitBlocked(blocked) {
-  return Boolean(blocked?.reasons?.some((r) => r.kind === "provider-limit"));
-}
-
-function reserveLeavesText(reserveLeft, amount) {
-  if (typeof reserveLeft !== "number" || !Number.isFinite(reserveLeft)) return "";
-  const left = round1(reserveLeft - amount);
-  return left >= 0 ? `reserve ${pct(left)}` : "reserve used up";
 }
 
 function summarizeOpenOverrides(openOverrides) {
@@ -208,17 +149,11 @@ export function mountThreadDetails({ element, scope, host, signal, pollIdleMs = 
     labelForm: null, // { baseLabel, baseOwnerState, baseTypeState, owner, workType, wholePeriod, conflictMessage, refusal, choicesLoading }
     choices: null, // { budgets: BudgetRef[], workTypes: string[] }
     lastWithdrawn: false,
-    pointerInOverrideList: false,
-    focusInOverrideList: false,
-    pinnedAmountOrder: null,
-    pinnedAppendedAmounts: [],
-    pinnedOverrideContext: null,
   };
 
   let threadController = null;
   let choicesController = null;
   let pollTimer = null;
-  let elapsedInterval = null;
   let pendingFocusKeys = [];
   let pendingAllowFocusEntry = false;
   let pendingSelectInput = false;
@@ -227,46 +162,8 @@ export function mountThreadDetails({ element, scope, host, signal, pollIdleMs = 
   const nodeCache = createNodeCache(shell);
   const reuseNode = nodeCache.reuseNode;
   const pruneNodeCache = nodeCache.prune;
-
-  function maybeReorderAmounts() {
-    if (state.pointerInOverrideList || state.focusInOverrideList) return;
-    const latest = state.threadView?.blocked?.override?.amounts;
-    if (!latest || !state.pinnedAmountOrder) return;
-    const normalized = latest.map((a) => round1(a));
-    const same =
-      state.pinnedAppendedAmounts.length === 0 &&
-      normalized.length === state.pinnedAmountOrder.length &&
-      normalized.every((v, i) => v === state.pinnedAmountOrder[i]);
-    if (!same) {
-      state.pinnedAmountOrder = null;
-      state.pinnedAppendedAmounts = [];
-      render();
-    }
-  }
-
-  function resolveDisplayedAmounts(drawn, offerAmounts, contextKey) {
-    const incoming = (offerAmounts ?? []).map((a) => round1(a));
-    const overGroup = nodeCache.get("w-over");
-    const active = root.activeElement;
-    const focusInside = state.focusInOverrideList || Boolean(active && overGroup?.contains(active));
-    if ((state.pointerInOverrideList || focusInside) && state.pinnedAmountOrder && state.pinnedOverrideContext === contextKey) {
-      const incomingSet = new Set(incoming);
-      const keptPinned = state.pinnedAmountOrder.filter((a) => incomingSet.has(a));
-      const keptPinnedSet = new Set(keptPinned);
-      const keptAppended = state.pinnedAppendedAmounts.filter((a) => incomingSet.has(a) && !keptPinnedSet.has(a));
-      const seen = new Set([...keptPinned, ...keptAppended]);
-      for (const a of incoming) {
-        if (!seen.has(a)) keptAppended.push(a);
-      }
-      state.pinnedAmountOrder = keptPinned;
-      state.pinnedAppendedAmounts = keptAppended;
-      return { pinned: keptPinned, appended: keptAppended };
-    }
-    state.pinnedAmountOrder = [...incoming];
-    state.pinnedAppendedAmounts = [];
-    state.pinnedOverrideContext = contextKey;
-    return { pinned: incoming, appended: [] };
-  }
+  const elapsed = createElapsedTicker(shell, signal);
+  const amountOrder = createAmountOrder({ root, nodeCache, groupKey: "w-over", latestAmounts: () => state.threadView?.blocked?.override?.amounts, render: () => render() });
 
   const isVisible = () => doc.visibilityState !== "hidden";
   const currentRef = () => state.scope?.thread ?? null;
@@ -300,35 +197,6 @@ export function mountThreadDetails({ element, scope, host, signal, pollIdleMs = 
     return null;
   };
 
-  const clearElapsedTicker = () => {
-    if (elapsedInterval !== null) {
-      clearInterval(elapsedInterval);
-      elapsedInterval = null;
-    }
-  };
-
-  const syncElapsedTicker = () => {
-    const view = state.drawnThread;
-    const isAnswering = Boolean(state.callerVerified && view?.state === "answering" && view.blocked?.need?.state === "asking" && view.blocked.need.since);
-    if (!isAnswering) {
-      clearElapsedTicker();
-      return;
-    }
-    if (elapsedInterval !== null) return;
-    elapsedInterval = setInterval(() => {
-      if (signal?.aborted) {
-        clearElapsedTicker();
-        return;
-      }
-      const node = shell.querySelector("[data-elapsed-since]");
-      const since = node?.getAttribute("data-elapsed-since");
-      if (node && since) {
-        node.textContent = formatElapsedSeconds(since);
-      }
-    }, ELAPSED_TICK_MS);
-    elapsedInterval?.unref?.();
-  };
-
   const schedulePoll = () => {
     pollTimer = clearTimer(pollTimer);
     if (signal?.aborted || !state.scope?.isServerThread || !currentRef() || !isVisible()) return;
@@ -358,7 +226,7 @@ export function mountThreadDetails({ element, scope, host, signal, pollIdleMs = 
     threadController?.abort();
     choicesController?.abort();
     pollTimer = clearTimer(pollTimer);
-    clearElapsedTicker();
+    elapsed.stop();
     activePressFocus.clear();
     nodeCache.clear();
     state.callerVerified = false;
@@ -370,11 +238,7 @@ export function mountThreadDetails({ element, scope, host, signal, pollIdleMs = 
     state.labelForm = null;
     state.choices = null;
     state.lastWithdrawn = false;
-    state.pointerInOverrideList = false;
-    state.focusInOverrideList = false;
-    state.pinnedAmountOrder = null;
-    state.pinnedAppendedAmounts = [];
-    state.pinnedOverrideContext = null;
+    amountOrder.reset();
   }
 
   function reconcileLabelForm(nextView) {
@@ -525,7 +389,7 @@ export function mountThreadDetails({ element, scope, host, signal, pollIdleMs = 
       }
       if (answer.result.state === "free") {
         state.otherForm = null;
-      } else if (state.otherForm && state.otherForm.contextKey !== overrideContextOf(answer.result).key) {
+      } else if (state.otherForm && state.otherForm.contextKey !== overrideContextOf("details", answer.result).key) {
         state.otherForm = null;
       }
       if (answer.result.overrides?.some((o) => o.state === "open")) {
@@ -808,63 +672,16 @@ export function mountThreadDetails({ element, scope, host, signal, pollIdleMs = 
 
   // ---- Rendering ----
 
+  const openPressBox = (press) =>
+    renderOpenPress({ doc, h, reuseNode, prefix: "details", disabled: anyBusyPress(), onRetry: (p) => void retryDetailsPress(p), onDismiss: dismissDetailsPress }, press);
+
   function renderPressFeedback(place, presses) {
     const out = [];
-    const matchingPresses = presses.filter((p) => (p.meta?.place ?? "top") === place);
-    for (const press of matchingPresses) {
-      if (press.stage === "checking") {
-        out.push(
-          h(
-            "p",
-            { class: "b-line", role: "status" },
-            createIcon(doc, "loader-circle", "spin"),
-            "No answer. Checking…",
-          ),
-        );
-      } else if (press.stage === "open") {
-        const retryBtn = reuseButton(doc, h, reuseNode, retryPressFocusKey(press), {
-          className: "b-btn b-primary",
-          disabled: anyBusyPress(),
-          text: "Try again",
-          onclick: () => void retryDetailsPress(press),
-        });
-        const dismissBtn = reuseButton(doc, h, reuseNode, dismissPressFocusKey(press), {
-          className: "b-btn b-ghost",
-          disabled: anyBusyPress(),
-          text: "Dismiss",
-          onclick: () => dismissDetailsPress(press),
-        });
-        const boxKey = `w-press-box:${press.scopeKey}:${press.id}`;
-        const box = reuseNode(
-          boxKey,
-          () => h("div", { class: "w-press-box", role: "alert" }),
-          (el) => {
-            const acts = reuseNode(`${boxKey}:acts`, () => h("div", { class: "b-acts" }));
-            patchChildren(acts, [retryBtn, dismissBtn]);
-            patchChildren(el, [
-              h(
-                "p",
-                { class: "b-line b-error" },
-                createIcon(doc, "circle-alert"),
-                h("span", null, `Outcome unknown: ${press.label}.`),
-              ),
-              acts,
-            ]);
-          },
-        );
-        out.push(box);
-      }
+    for (const press of presses.filter((p) => (p.meta?.place ?? "top") === place)) {
+      if (press.stage === "checking") out.push(renderCheckingPress({ doc, h }));
+      else if (press.stage === "open") out.push(openPressBox(press));
     }
-    if (state.placeError && state.placeError.place === place) {
-      out.push(
-        h(
-          "p",
-          { class: "b-line b-error", role: "alert" },
-          createIcon(doc, "circle-alert"),
-          h("span", null, state.placeError.message),
-        ),
-      );
-    }
+    if (state.placeError?.place === place) out.push(renderRefusal({ doc, h }, state.placeError.message));
     return out;
   }
 
@@ -1124,133 +941,10 @@ export function mountThreadDetails({ element, scope, host, signal, pollIdleMs = 
     return [renderPressFeedback("label", presses), labelBtn];
   }
 
-  function renderAnotherForm(drawn, offer, ctx, busy, overridePress) {
-    const form = state.otherForm;
-    const parsed = parseOverrideAmount(form.text);
-    const lastsText = parsed.ok ? formatLasts(offer["minutes-for-each-percent"], parsed.value) : null;
-    const poolNames = andList((drawn.used ?? []).map((u) => u.pool.name)) || "provider";
-    const isBusyOther = busy && overridePress?.meta?.buttonKey === "other";
-    const showInvalid = !parsed.ok && (form.tried || form.text.trim() !== "");
-    const hintText = parsed.ok ? (lastsText ?? "") : parsed.message;
-    const hintId = "broam-another-hint";
-
-    const labelEl = reuseNode(
-      `w-another-label:${ctx.key}`,
-      () => h("label", { class: "b-sr", for: "broam-another-input" }),
-      (el) => {
-        const text = `Percent of ${poolNames}’s week`;
-        if (el.textContent !== text) el.textContent = text;
-      },
-    );
-
-    const inputEl = reuseNode(
-      ctx.inputKey,
-      () => {
-        const inp = h("input", {
-          id: "broam-another-input",
-          "data-focus": ctx.inputKey,
-          type: "text",
-          inputmode: "decimal",
-          autocomplete: "off",
-        });
-        inp.value = form.text;
-        inp.addEventListener("input", (e) => inp._onInput?.(e));
-        inp.addEventListener("keydown", (e) => {
-          if (e.key === "Enter" && e.isComposing) e.preventDefault();
-        });
-        return inp;
-      },
-      (inp) => {
-        // Never write to a text field while somebody is in it, so typing and IME composition are never disturbed.
-        syncInputValue(root, inp, form.text);
-        if (showInvalid) inp.setAttribute("aria-invalid", "true");
-        else inp.removeAttribute("aria-invalid");
-        if (hintText) inp.setAttribute("aria-describedby", hintId);
-        else inp.removeAttribute("aria-describedby");
-        inp._onInput = (e) => {
-          const f = state.otherForm;
-          if (!f) return;
-          f.text = e.currentTarget.value;
-          render();
-        };
-      },
-    );
-
-    const fieldSpan = reuseNode(`w-another-field:${ctx.key}`, () =>
-      h("span", { class: "b-field" }, inputEl, h("span", { "aria-hidden": "true" }, "%")),
-    );
-    patchChildren(fieldSpan, [inputEl, fieldSpan.lastChild]);
-
-    const submitPayload = parsed.ok ? buildOverridePayload(drawn, parsed.value) : null;
-    const submitKey = controlIdentityKey(
-      "details-another-submit",
-      submitPayload ?? buildOverridePayload(drawn, "invalid"),
-      ctx.pools,
-    );
-    const submitBtn = reuseButton(doc, h, reuseNode, submitKey, {
-      type: "submit",
-      className: "b-btn b-primary",
-      disabled: !parsed.ok || !canSendChange(),
-      ariaBusy: Boolean(isBusyOther),
-      iconName: isBusyOther ? "loader-circle" : null,
-      iconCls: isBusyOther ? "spin" : "",
-      text: "Override",
-    });
-
-    const hintEl = hintText
-      ? reuseNode(
-          `w-another-hint:${ctx.key}`,
-          () => h("span", { id: hintId }),
-          (el) => {
-            el.className = showInvalid ? "b-error" : "b-dim";
-            if (el.textContent !== hintText) el.textContent = hintText;
-          },
-        )
-      : null;
-
-    const formEl = reuseNode(
-      `w-another-form:${ctx.key}`,
-      () => {
-        const el = h("form", { class: "b-another", novalidate: true });
-        el.addEventListener("keydown", (e) => {
-          if (e.key === "Escape") {
-            e.preventDefault();
-            el._onEscape?.();
-          }
-        });
-        el.addEventListener("submit", (e) => {
-          e.preventDefault();
-          el._onSubmit?.();
-        });
-        return el;
-      },
-      (el) => {
-        el._onEscape = () => {
-          state.otherForm = null;
-          setPendingFocus(ctx.btnKey, { allowFocusEntry: true });
-          render();
-        };
-        el._onSubmit = () => {
-          const f = state.otherForm;
-          if (!f) return;
-          f.tried = true;
-          if (!submitPayload || !canSendChange()) {
-            render();
-            return;
-          }
-          pressOverride(submitPayload, "other");
-        };
-      },
-    );
-
-    patchChildren(formEl, [labelEl, fieldSpan, submitBtn, hintEl]);
-    return formEl;
-  }
-
   function renderOverrideGroup(drawn, blocked, presses) {
     const offer = blocked?.override;
     if (!offer) return null;
-    const ctx = overrideContextOf(drawn);
+    const ctx = overrideContextOf("details", drawn);
     if (state.otherForm && state.otherForm.contextKey !== ctx.key) {
       state.otherForm = null;
     }
@@ -1299,7 +993,7 @@ export function mountThreadDetails({ element, scope, host, signal, pollIdleMs = 
       });
     };
 
-    const { pinned: pinnedAmounts, appended: appendedAmounts } = resolveDisplayedAmounts(drawn, offer.amounts, ctx.key);
+    const { pinned: pinnedAmounts, appended: appendedAmounts } = amountOrder.resolve(offer.amounts, ctx.key);
     const noLimitDay = offer.until ? formatShortDay(offer.until) : "";
     const makePresetButton = (amount) =>
       amountButton(
@@ -1320,7 +1014,32 @@ export function mountThreadDetails({ element, scope, host, signal, pollIdleMs = 
     );
 
     const anotherControl = state.otherForm
-      ? renderAnotherForm(drawn, offer, ctx, busy, overridePress)
+      ? renderAnotherForm({
+          doc,
+          h,
+          root,
+          reuseNode,
+          prefix: "details",
+          form: state.otherForm,
+          drawn,
+          offer,
+          ctx,
+          label: `Percent of ${andList((drawn.used ?? []).map((u) => u.pool.name)) || "provider"}’s week`,
+          isBusy: busyKey === "other",
+          canSend: canSendChange,
+          onInput: (text) => {
+            if (!state.otherForm) return;
+            state.otherForm.text = text;
+            render();
+          },
+          onCancel: () => {
+            state.otherForm = null;
+            setPendingFocus(ctx.btnKey, { allowFocusEntry: true });
+            render();
+          },
+          onSubmit: (payload) => pressOverride(payload, "other"),
+          render,
+        })
       : reuseButton(doc, h, reuseNode, ctx.btnKey, {
           className: "w-amount",
           ariaDisabled: busy,
@@ -1333,32 +1052,7 @@ export function mountThreadDetails({ element, scope, host, signal, pollIdleMs = 
           },
         });
 
-    const group = reuseNode("w-over", () => {
-      const el = h("div", { class: "w-over", role: "group", "aria-label": "Override" });
-      const onEnter = () => {
-        state.pointerInOverrideList = true;
-      };
-      const onLeave = () => {
-        if (!state.pointerInOverrideList) return;
-        state.pointerInOverrideList = false;
-        maybeReorderAmounts();
-      };
-      el.addEventListener("pointerenter", onEnter);
-      el.addEventListener("mouseenter", onEnter);
-      el.addEventListener("pointerleave", onLeave);
-      el.addEventListener("mouseleave", onLeave);
-      el.addEventListener("focusin", () => {
-        state.focusInOverrideList = true;
-      });
-      el.addEventListener("focusout", (e) => {
-        const next = e.relatedTarget;
-        if (!next || !el.contains(next)) {
-          state.focusInOverrideList = false;
-          maybeReorderAmounts();
-        }
-      });
-      return el;
-    });
+    const group = reuseNode("w-over", () => amountOrder.watch(h("div", { class: "w-over", role: "group", "aria-label": "Override" })));
 
     patchChildren(group, [
       heading,
@@ -1480,7 +1174,7 @@ export function mountThreadDetails({ element, scope, host, signal, pollIdleMs = 
       children.push(h("p", { class: "b-dim" }, "Not started yet"));
       shell.replaceChildren(...children);
       pruneNodeCache();
-      clearElapsedTicker();
+      elapsed.stop();
       return;
     }
 
@@ -1494,7 +1188,7 @@ export function mountThreadDetails({ element, scope, host, signal, pollIdleMs = 
       );
       shell.replaceChildren(...children);
       pruneNodeCache();
-      clearElapsedTicker();
+      elapsed.stop();
       return;
     }
     shell.removeAttribute("aria-busy");
@@ -1543,7 +1237,7 @@ export function mountThreadDetails({ element, scope, host, signal, pollIdleMs = 
       shell.replaceChildren(...children.flat().filter(Boolean));
       pruneNodeCache();
       restoreFocus(root, savedFocus, explicitFocus, { allowFocusEntry });
-      clearElapsedTicker();
+      elapsed.stop();
       return;
     }
 
@@ -1565,33 +1259,7 @@ export function mountThreadDetails({ element, scope, host, signal, pollIdleMs = 
         h("p", { class: "w-head b-warning", tabindex: "-1", "data-focus": "details-head" }, createIcon(doc, "wifi-off"), h("span", null, "Broam can’t be reached")),
         h("p", { class: "b-dim" }, `Budgets may not be applied.${ageText}`),
         openPresses.length > 0
-          ? openPresses.map((openPress) => {
-              const retryBtn = reuseButton(doc, h, reuseNode, retryPressFocusKey(openPress), {
-                className: "b-btn b-primary",
-                disabled: anyBusyPress(),
-                text: "Try again",
-                onclick: () => void retryDetailsPress(openPress),
-              });
-              const dismissBtn = reuseButton(doc, h, reuseNode, dismissPressFocusKey(openPress), {
-                className: "b-btn b-ghost",
-                disabled: anyBusyPress(),
-                text: "Dismiss",
-                onclick: () => dismissDetailsPress(openPress),
-              });
-              const boxKey = `w-press-box:${openPress.scopeKey}:${openPress.id}`;
-              return reuseNode(
-                boxKey,
-                () => h("div", { class: "w-press-box", role: "alert" }),
-                (el) => {
-                  const acts = reuseNode(`${boxKey}:acts`, () => h("div", { class: "b-acts" }));
-                  patchChildren(acts, [retryBtn, dismissBtn]);
-                  patchChildren(el, [
-                    h("p", { class: "b-line b-error" }, createIcon(doc, "circle-alert"), h("span", null, `Outcome unknown: ${openPress.label}.`)),
-                    acts,
-                  ]);
-                },
-              );
-            })
+          ? openPresses.map(openPressBox)
           : h("div", { class: "w-pad" }, retryUnreachableBtn),
         drawn ? renderUsageRows(drawn) : null,
         drawn ? renderLabelControl(drawn, presses) : null,
@@ -1599,14 +1267,14 @@ export function mountThreadDetails({ element, scope, host, signal, pollIdleMs = 
       patchChildren(shell, children);
       pruneNodeCache();
       restoreFocus(root, savedFocus, explicitFocus, { allowFocusEntry });
-      clearElapsedTicker();
+      elapsed.stop();
       return;
     }
 
     if (!drawn) {
       patchChildren(shell, []);
       pruneNodeCache();
-      clearElapsedTicker();
+      elapsed.stop();
       return;
     }
 
@@ -1798,7 +1466,7 @@ export function mountThreadDetails({ element, scope, host, signal, pollIdleMs = 
         if (entry?.key === savedFocus.key) entry.key = focusedKey;
       }
     }
-    syncElapsedTicker();
+    elapsed.sync();
   }
 
   const unsubStore = broamStore.subscribe(signal, (reason, detail) => {
@@ -1858,7 +1526,7 @@ export function mountThreadDetails({ element, scope, host, signal, pollIdleMs = 
     threadController?.abort();
     choicesController?.abort();
     pollTimer = clearTimer(pollTimer);
-    clearElapsedTicker();
+    elapsed.stop();
   };
   signal?.addEventListener("abort", dispose, { once: true });
 
@@ -1883,7 +1551,7 @@ export function mountThreadDetails({ element, scope, host, signal, pollIdleMs = 
       threadController?.abort();
       choicesController?.abort();
       pollTimer = clearTimer(pollTimer);
-      clearElapsedTicker();
+      elapsed.stop();
       activePressFocus.clear();
       nodeCache.clear();
       state.loading = Boolean(state.scope.isServerThread && nextRef);
@@ -1895,10 +1563,7 @@ export function mountThreadDetails({ element, scope, host, signal, pollIdleMs = 
       state.otherForm = null;
       state.labelForm = null;
       state.lastWithdrawn = false;
-      state.pointerInOverrideList = false;
-      state.focusInOverrideList = false;
-      state.pinnedAmountOrder = null;
-      state.pinnedOverrideContext = null;
+      amountOrder.reset();
       render();
       if (state.scope.isServerThread && nextRef && isVisible()) {
         void loadThread();
