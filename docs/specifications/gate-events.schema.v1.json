@@ -19,6 +19,9 @@
           "$ref": "#/$defs/GateEvent"
         },
         {
+          "$ref": "#/$defs/GateRemovedEvent"
+        },
+        {
           "$ref": "#/$defs/ReadyEvent"
         },
         {
@@ -45,6 +48,7 @@
               "broam.gate.opened",
               "broam.gate.narrowed",
               "broam.gate.closed",
+              "broam.gate.removed",
               "broam.ready.released",
               "broam.reset.due"
             ]
@@ -125,6 +129,46 @@
             "reasons": [],
             "reopens": null
           }
+        }
+      ]
+    },
+    "GateRemovedEvent": {
+      "type": "object",
+      "description": "The budget for this gate has been removed, so the gate no longer exists on this weekly pool. If the removal is undone, Broam announces the gate's present state anew.",
+      "required": [
+        "id",
+        "type",
+        "at",
+        "budget",
+        "pool"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/EventId"
+        },
+        "type": {
+          "const": "broam.gate.removed"
+        },
+        "at": {
+          "description": "When the budget was removed.",
+          "$ref": "#/$defs/Time"
+        },
+        "budget": {
+          "description": "The budget whose gate ended.",
+          "$ref": "#/$defs/BudgetId"
+        },
+        "pool": {
+          "description": "The weekly pool whose gate ended.",
+          "$ref": "#/$defs/PoolId"
+        }
+      },
+      "examples": [
+        {
+          "id": "event-1081",
+          "type": "broam.gate.removed",
+          "at": "2027-03-08T11:20:00Z",
+          "budget": "storefront/checkout-epic",
+          "pool": "claude/7d"
         }
       ]
     },

@@ -1,8 +1,7 @@
 import { setTimeout as sleep } from "node:timers/promises";
 
-import type { GateEvent } from "../../src/interface/gate-events.generated.ts";
 import type { GateState } from "../../src/interface/http-api.generated.ts";
-import { STREAM, type EventSink } from "../../src/sources/nats.ts";
+import { STREAM, type EventSink, type GateStreamEvent } from "../../src/sources/nats.ts";
 
 /** One message stored on the stand-in JetStream `BROAM` stream. */
 export interface PublishedMessage {
@@ -11,7 +10,7 @@ export interface PublishedMessage {
   readonly subject: string;
   readonly msgId: string;
   readonly body: string;
-  readonly event: GateEvent;
+  readonly event: GateStreamEvent;
 }
 
 /**
@@ -22,7 +21,7 @@ export class NatsStandIn implements EventSink {
   /** Messages stored on stream `BROAM` (deduplicated by `Nats-Msg-Id`). */
   readonly stream: PublishedMessage[] = [];
   /** Every publish attempt that reached the server (including duplicates before dedup). */
-  readonly attempts: { readonly subject: string; readonly msgId: string; readonly event: GateEvent; readonly duplicate: boolean }[] = [];
+  readonly attempts: { readonly subject: string; readonly msgId: string; readonly event: GateStreamEvent; readonly duplicate: boolean }[] = [];
   /** When `true`, both `ready()` and `publish()` fail as an unreachable NATS server. */
   isSilent = false;
   /** When `true` (or number of times > 0), `publish()` stores the message on the stream and then fails as a lost ack. */
@@ -30,7 +29,7 @@ export class NatsStandIn implements EventSink {
   /** Optional delay before answering `ready` / `publish`. */
   delayMs = 0;
   /** Optional hook called right before acknowledging a publish (e.g., to trigger a crash/restart or concurrent change). */
-  onPublish: ((event: GateEvent, duplicate: boolean) => Promise<void> | void) | null = null;
+  onPublish: ((event: GateStreamEvent, duplicate: boolean) => Promise<void> | void) | null = null;
   /** Count of `ready()` calls that succeeded. */
   readyCount = 0;
   /** Count of `close()` calls. */
@@ -44,13 +43,13 @@ export class NatsStandIn implements EventSink {
     this.readyCount++;
   }
 
-  async publish(event: GateEvent, signal: AbortSignal): Promise<void> {
+  async publish(event: GateStreamEvent, signal: AbortSignal): Promise<void> {
     if (this.delayMs > 0) await sleep(this.delayMs, undefined, { signal });
     if (signal.aborted) throw signal.reason ?? new Error("Aborted");
     if (this.isSilent) throw new Error("NATS server is unreachable");
 
     const body = JSON.stringify(event);
-    const parsed = JSON.parse(body) as GateEvent;
+    const parsed = JSON.parse(body) as GateStreamEvent;
     const duplicate = this.#seenMsgIds.has(event.id);
     this.attempts.push({ subject: event.type, msgId: event.id, event: parsed, duplicate });
     if (!duplicate) {
@@ -79,12 +78,16 @@ export class NatsStandIn implements EventSink {
     this.closeCount++;
   }
 
-  /** Replays stream `BROAM` from sequence 1 and returns the final state each consumer sees for every `(budget, pool)`. */
+  /** Replays stream `BROAM` from sequence 1 and returns the final state each consumer sees for every live `(budget, pool)`. */
   consumerState(): Map<string, GateState> {
     const state = new Map<string, GateState>();
     for (const msg of this.stream) {
-      const { budget, pool, state: gateState } = msg.event.gate;
-      state.set(`${budget}\n${pool}`, gateState);
+      if (msg.event.type === "broam.gate.removed") {
+        state.delete(`${msg.event.budget}\n${msg.event.pool}`);
+      } else {
+        const { budget, pool, state: gateState } = msg.event.gate;
+        state.set(`${budget}\n${pool}`, gateState);
+      }
     }
     return state;
   }

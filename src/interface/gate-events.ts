@@ -5,6 +5,7 @@ const KNOWN_TYPES: Readonly<Record<KnownEvent["type"], true>> = {
   "broam.gate.opened": true,
   "broam.gate.narrowed": true,
   "broam.gate.closed": true,
+  "broam.gate.removed": true,
   "broam.ready.released": true,
   "broam.reset.due": true,
 };

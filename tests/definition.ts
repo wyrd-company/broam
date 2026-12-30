@@ -20,10 +20,10 @@ const ajv = new Ajv2020({ strict: false, allErrors: true, multipleOfPrecision: 6
 (addFormats as unknown as (ajv: Ajv2020) => void)(ajv);
 const rebased = (schema: Json): Json => JSON.parse(JSON.stringify(closed(schema)).replaceAll("#/components/schemas/", "api#/$defs/")) as Json;
 ajv.addSchema({ $id: "api", $defs: JSON.parse(JSON.stringify(closed(api["components"].schemas)).replaceAll("#/components/schemas/", "#/$defs/")) as Json });
-const validateGateEvent = ajv.compile(closed({ ...gateEventsSchema, $ref: "#/$defs/GateEvent" }));
+const validateGateEvent = ajv.compile(closed({ ...gateEventsSchema, oneOf: [{ $ref: "#/$defs/GateEvent" }, { $ref: "#/$defs/GateRemovedEvent" }] }));
 const resolve = (part: Json): Json => (part["$ref"] === undefined ? part : (part["$ref"] as string).split("/").slice(1).reduce((at, name) => at[name], api));
 
-/** Fails when an event does not fit `GateEvent` in `docs/specifications/gate-events.schema.v1.json`. */
+/** Fails when an event does not fit `GateEvent` or `GateRemovedEvent` in `docs/specifications/gate-events.schema.v1.json`. */
 export function assertGateEvent(event: unknown): void {
   assert.ok(validateGateEvent(event), `GateEvent: ${validateGateEvent.errors?.map(({ instancePath, message, params }) => `${instancePath} ${message} ${JSON.stringify(params)}`).join("\n")}`);
 }

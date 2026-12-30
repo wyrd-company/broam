@@ -126,16 +126,26 @@ export interface ThreadStartRecord {
   readonly at: Seconds;
 }
 
-/** Last observed gate state and publication acknowledgement for one `(budget, pool)` gate. */
-export interface StoredGateState {
-  readonly budget: BudgetId;
-  readonly pool: PoolId;
-  readonly state: GateState;
-  readonly number: number;
-  readonly at: Seconds;
-  readonly gate: Gate;
-  readonly publishedNumber: number;
-}
+/** Last observed gate state (or `"removed"` for a removed budget) and publication acknowledgement for one `(budget, pool)` gate. */
+export type StoredGateState =
+  | {
+      readonly budget: BudgetId;
+      readonly pool: PoolId;
+      readonly state: GateState;
+      readonly number: number;
+      readonly at: Seconds;
+      readonly gate: Gate;
+      readonly publishedNumber: number;
+    }
+  | {
+      readonly budget: BudgetId;
+      readonly pool: PoolId;
+      readonly state: "removed";
+      readonly number: number;
+      readonly at: Seconds;
+      readonly gate: null;
+      readonly publishedNumber: number;
+    };
 
 const SCHEMA = `
 -- What was decided about each run: "admitted", "refused", "paused" or "asked", and since when its conversation was off hold then, in milliseconds. "end_acted" is 1 once POST /v1/turn-ends acted on an "asked" run.
@@ -238,7 +248,7 @@ CREATE TABLE IF NOT EXISTS gate_state (
   state TEXT NOT NULL,
   number INTEGER NOT NULL,
   at INTEGER NOT NULL,
-  gate TEXT NOT NULL,
+  gate TEXT,
   published_number INTEGER NOT NULL DEFAULT 0,
   PRIMARY KEY (budget, pool)
 ) STRICT, WITHOUT ROWID;
@@ -911,14 +921,15 @@ export class TurnStore {
 
   pendingGateStates(): StoredGateState[] {
     return this.#db
-      .all("SELECT budget, pool, state, number, at, gate, published_number FROM gate_state WHERE state <> 'removed' AND published_number < number ORDER BY number ASC, budget ASC, pool ASC")
+      .all("SELECT budget, pool, state, number, at, gate, published_number FROM gate_state WHERE published_number < number ORDER BY number ASC, budget ASC, pool ASC")
       .map(gateStateRowOf);
   }
 
   /**
    * Atomically compares the current gates with what was last recorded: seeds newly seen open gates without publishing,
    * increments a gate's sequence number in place whenever its state changes (without touching unchanged rows so pending
-   * retries keep the exact same ID and payload), and retires removed budgets while preserving monotonic numbers.
+   * retries keep the exact same ID and payload), marks gates of removed budgets as `"removed"` so `broam.gate.removed`
+   * is published with the same retry guarantees, and announces restored gates anew when a removal is undone.
    * Returns `true` when at least one gate has an unacknowledged change to publish.
    */
   syncGates(gates: readonly Gate[], at: Seconds): boolean {
@@ -936,10 +947,12 @@ export class TurnStore {
         });
       }
       const seen = new Set<string>();
+      const presentPools = new Set<PoolId>();
       let hasPending = false;
       for (const gate of gates) {
         const key = `${gate.budget}\n${gate.pool}`;
         seen.add(key);
+        presentPools.add(gate.pool);
         const prev = existing.get(key);
         if (prev === undefined) {
           const number = gate.state === "open" ? 0 : 1;
@@ -969,14 +982,24 @@ export class TurnStore {
           hasPending = true;
         }
       }
-      if (gates.length > 0) {
-        for (const [key, prev] of existing) {
-          if (seen.has(key) || prev.state === "removed") continue;
+      for (const [key, prev] of existing) {
+        if (seen.has(key)) continue;
+        if (prev.state === "removed") {
+          if (prev.publishedNumber < prev.number) hasPending = true;
+          continue;
+        }
+        if (presentPools.has(prev.pool)) {
+          const next = prev.number + 1;
           this.#db.run(
-            "UPDATE gate_state SET state = 'removed', published_number = number WHERE budget = ? AND pool = ?",
+            "UPDATE gate_state SET state = 'removed', number = ?, at = ?, gate = NULL WHERE budget = ? AND pool = ?",
+            next,
+            at,
             prev.budget,
             prev.pool,
           );
+          hasPending = true;
+        } else if (prev.publishedNumber < prev.number) {
+          hasPending = true;
         }
       }
       return hasPending;
@@ -1099,15 +1122,18 @@ const startRowOf = (row: Row): StoredStart => ({
   withdrawnAt: row["withdrawn_at"] as Seconds | null,
 });
 
-const gateStateRowOf = (row: Row): StoredGateState => ({
-  budget: row["budget"] as BudgetId,
-  pool: row["pool"] as PoolId,
-  state: row["state"] as GateState,
-  number: row["number"] as number,
-  at: row["at"] as Seconds,
-  gate: JSON.parse(row["gate"] as string) as Gate,
-  publishedNumber: row["published_number"] as number,
-});
+const gateStateRowOf = (row: Row): StoredGateState => {
+  const base = {
+    budget: row["budget"] as BudgetId,
+    pool: row["pool"] as PoolId,
+    number: row["number"] as number,
+    at: row["at"] as Seconds,
+    publishedNumber: row["published_number"] as number,
+  };
+  const state = row["state"] as GateState | "removed";
+  if (state === "removed") return { ...base, state: "removed", gate: null };
+  return { ...base, state, gate: JSON.parse(row["gate"] as string) as Gate };
+};
 
 const waitOf = ({ reasons, reopens, is_person: isPerson, is_automation: isAutomation, ended_move: endedMove, ...row }: Row): Wait => ({
   ...(row as unknown as Wait),

@@ -7,7 +7,7 @@ import type { GateEvent } from "../interface/gate-events.generated.ts";
 import type { BudgetId, GateState, PoolId } from "../interface/http-api.generated.ts";
 import { onChange, type Log } from "../log.ts";
 import type { Seconds } from "../pools/types.ts";
-import { STREAM, type EventSink } from "../sources/nats.ts";
+import { STREAM, type EventSink, type GateStreamEvent } from "../sources/nats.ts";
 import type { StoredGateState, TurnStore } from "../store/turn-store.ts";
 
 const DEFAULT_RETRY_MS = 2000;
@@ -22,16 +22,18 @@ const EVENT_TYPE: Readonly<Record<GateState, GateEvent["type"]>> = {
  * Deterministic event ID and `Nats-Msg-Id` derived strictly from the gate (`budget`, `pool`), its `state`, and its
  * monotonic transition `number`. Never depends on randomness or unsettled period boundaries.
  */
-export const gateEventId = (budget: BudgetId, pool: PoolId, state: GateState, number: number): string =>
+export const gateEventId = (budget: BudgetId, pool: PoolId, state: GateState | "removed", number: number): string =>
   `gate:${budget}:${pool.replaceAll("%", "%25").replaceAll(":", "%3A")}:${state}:${number}`;
 
-/** Turns one stored gate row into its wire `GateEvent` payload. */
-export const gateEventOf = ({ budget, pool, state, number, at, gate }: StoredGateState): GateEvent => ({
-  id: gateEventId(budget, pool, state, number),
-  type: EVENT_TYPE[state],
-  at: new Date(at * 1000).toISOString().replace(".000Z", "Z"),
-  gate,
-});
+/** Turns one stored gate row into its wire `GateEvent` or `GateRemovedEvent` payload. */
+export const gateEventOf = (row: StoredGateState): GateStreamEvent => {
+  const id = gateEventId(row.budget, row.pool, row.state, row.number);
+  const at = new Date(row.at * 1000).toISOString().replace(".000Z", "Z");
+  if (row.state === "removed") {
+    return { id, type: "broam.gate.removed", at, budget: row.budget, pool: row.pool };
+  }
+  return { id, type: EVENT_TYPE[row.state], at, gate: row.gate };
+};
 
 export interface GateEventsParts {
   readonly store: Pick<TurnStore, "syncGates" | "pendingGateStates" | "markGatePublished">;

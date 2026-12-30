@@ -3,7 +3,7 @@
 import type { Blocker, BudgetId, Gate, GateState, Owner, PoolId, Provider, ProviderRef, Reopening, Time, WorkspaceId, WorkspaceRef } from "./http-api.generated.ts";
 
 /** An event to act on. Its `type` says which it is. */
-export type KnownEvent = GateEvent | ReadyEvent | ResetEvent;
+export type KnownEvent = GateEvent | GateRemovedEvent | ReadyEvent | ResetEvent;
 
 /** An event of a type that came later. Ignore it. */
 export interface OtherEvent {
@@ -21,6 +21,18 @@ export interface GateEvent {
   readonly at: Time;
   /** The gate as it was then, in the form of `GET /v1/gates`. */
   readonly gate: Gate;
+}
+
+/** The budget for this gate has been removed, so the gate no longer exists on this weekly pool. If the removal is undone, Broam announces the gate's present state anew. */
+export interface GateRemovedEvent {
+  readonly id: EventId;
+  readonly type: "broam.gate.removed";
+  /** When the budget was removed. */
+  readonly at: Time;
+  /** The budget whose gate ended. */
+  readonly budget: BudgetId;
+  /** The weekly pool whose gate ended. */
+  readonly pool: PoolId;
 }
 
 /** Work that a person marked as ready may begin, because a pool would otherwise reset with usage left over. The workspace that has this work asks `POST /v1/starts` with the `launch-id`, the `owner`, the workflow when `item` is one, and every model that the work may use. It begins the work only when that is admitted. When Broam does not answer, or answers that another workspace has the launch, it begins nothing. Broam offers the work again later. Nothing is published when the work already has threads that are held or running, because those go on. */

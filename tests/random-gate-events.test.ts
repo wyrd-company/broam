@@ -70,11 +70,18 @@ function assertConsumerMatchesTruth(
     assert.equal(isKnownEvent(msg.event), true);
     assertGateEvent(msg.event);
     assert.doesNotMatch(msg.body, /SECRET|Ana Lee|issuer|subject/iu);
-    consumer.set(`${msg.event.gate.budget}\n${msg.event.gate.pool}`, msg.event.gate.state);
+    if (msg.event.type === "broam.gate.removed") {
+      consumer.delete(`${msg.event.budget}\n${msg.event.pool}`);
+    } else {
+      consumer.set(`${msg.event.gate.budget}\n${msg.event.gate.pool}`, msg.event.gate.state);
+    }
   }
   for (const [key, expected] of truth) {
     const actual = consumer.get(key) ?? "open";
     assert.equal(actual, expected, `consumer state mismatch for ${key} (${context})`);
+  }
+  for (const key of consumer.keys()) {
+    assert.ok(truth.has(key), `consumer still holds removed gate ${key} (${context})`);
   }
 }
 

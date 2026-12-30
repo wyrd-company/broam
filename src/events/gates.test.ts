@@ -47,8 +47,11 @@ suite("gate events persistence and publisher", () => {
       assert.equal(e1.event.id, e1.msgId);
       assert.equal(isKnownEvent(e1.event), true);
       assertGateEvent(e1.event);
-      assert.equal(e1.event.gate.state, "narrowed");
-      assert.equal(e1.event.gate.reopens, null);
+      assert.notEqual(e1.event.type, "broam.gate.removed");
+      if (e1.event.type !== "broam.gate.removed") {
+        assert.equal(e1.event.gate.state, "narrowed");
+        assert.equal(e1.event.gate.reopens, null);
+      }
 
       // Syncing again with the same state invents nothing and does not change the row's sequence number.
       now += 60;
@@ -163,41 +166,57 @@ suite("gate events persistence and publisher", () => {
     }
   });
 
-  test("retires pending events for a deleted budget and emits a fresh monotonic ID if undone", async () => {
+  test("publishes broam.gate.removed with retry and dedup for a removed budget, and announces the gate anew when undone", async () => {
     const store = new TurnStore(null);
     const nats = new NatsStandIn();
-    nats.isSilent = true;
     let now: Seconds = MONDAY;
     const withB = keeping({ a: 40, b: 30 });
     const withoutB = keeping({ a: 40 });
     let current = standing(withB, [poolOf(CLAUDE, { by: { a: 10, b: 30 }, resetsIn: 3.5 * DAY })]);
-    const events = new GateEvents({ store, sink: nats, standing: () => current, now: () => now, log: SILENT_LOG, url: "nats://test", retryMs: 20 });
+    const first = new GateEvents({ store, sink: nats, standing: () => current, now: () => now, log: SILENT_LOG, url: "nats://test", retryMs: 20 });
+    first.start();
+    await until(() => nats.stream.length === 1);
+    assert.equal(nats.stream[0]!.subject, "broam.gate.closed");
+    assert.equal(nats.consumerState().get(`b\n${POOL}`), "closed");
+
+    // Remove budget b while NATS loses acks; restart must retry the exact same broam.gate.removed ID.
+    nats.loseAck = true;
+    now += 30;
+    current = standing(withoutB, [poolOf(CLAUDE, { by: { a: 10 }, resetsIn: 3.5 * DAY })]);
+    first.sync();
+    await until(() => nats.attempts.filter(({ subject }) => subject === "broam.gate.removed").length >= 2);
+    await first.stop();
+    const removedAttempts = nats.attempts.filter(({ subject }) => subject === "broam.gate.removed");
+    assert.equal(removedAttempts[0]!.msgId, gateEventId("b", POOL, "removed", 2));
+    assert.equal(removedAttempts[0]!.msgId, removedAttempts[1]!.msgId);
+    assert.equal(store.pendingGateStates().length, 1);
+
+    nats.loseAck = false;
+    now += 120;
+    const second = new GateEvents({ store, sink: nats, standing: () => current, now: () => now, log: SILENT_LOG, url: "nats://test", retryMs: 20 });
     try {
-      events.start();
-      assert.equal(store.pendingGateStates().length, 1);
-      assert.equal(store.pendingGateStates()[0]!.budget, "b");
-      assert.equal(store.pendingGateStates()[0]!.number, 1);
-
-      // Delete budget b while NATS is down: pending event stops retrying.
-      now += 30;
-      current = standing(withoutB, [poolOf(CLAUDE, { by: { a: 10 }, resetsIn: 3.5 * DAY })]);
-      events.sync();
-      assert.equal(store.pendingGateStates().length, 0);
-
-      // Undo deletion (budget b returns closed): gets number 2, never reusing number 1!
-      now += 30;
-      current = standing(withB, [poolOf(CLAUDE, { by: { a: 10, b: 30 }, resetsIn: 3.5 * DAY })]);
-      events.sync();
-      assert.equal(store.pendingGateStates().length, 1);
-      assert.equal(store.pendingGateStates()[0]!.number, 2);
-
-      nats.isSilent = false;
+      second.start();
       await until(() => store.pendingGateStates().length === 0);
-      assert.equal(nats.stream.length, 1);
-      assert.equal(nats.stream[0]!.msgId, gateEventId("b", POOL, "closed", 2));
-      assertGateEvent(nats.stream[0]!.event);
+      assert.equal(nats.stream.length, 2, "JetStream deduplicates broam.gate.removed across restart");
+      const removed = nats.stream[1]!;
+      assert.equal(removed.subject, "broam.gate.removed");
+      assert.equal(removed.msgId, gateEventId("b", POOL, "removed", 2));
+      assert.equal(isKnownEvent(removed.event), true);
+      assertGateEvent(removed.event);
+      assert.equal(nats.consumerState().has(`b\n${POOL}`), false, "consumer drops removed budget's gate");
+
+      // Undo removal (even if b returns open!): announces present state anew with monotonic number 3.
+      now += 30;
+      current = standing(withB, [poolOf(CLAUDE, { by: { a: 10, b: 5 }, resetsIn: 3.5 * DAY })]);
+      second.sync();
+      await until(() => nats.stream.length === 3);
+      const restored = nats.stream[2]!;
+      assert.equal(restored.subject, "broam.gate.opened");
+      assert.equal(restored.msgId, gateEventId("b", POOL, "open", 3));
+      assertGateEvent(restored.event);
+      assert.equal(nats.consumerState().get(`b\n${POOL}`), "open");
     } finally {
-      await events.stop();
+      await second.stop();
       store.close();
     }
   });
