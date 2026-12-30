@@ -5,7 +5,7 @@ import type { KnownProvider } from "../interface/http-api.generated.ts";
 import type { Interval, Seconds } from "../pools/types.ts";
 import type { HeldReset, LimitReading, Used } from "../store/store.ts";
 import type { Hold } from "../turns/types.ts";
-import { below, whyNoAnswer } from "./reach.ts";
+import { below, isConnectionReset, retryLostRead, whyNoAnswer } from "./reach.ts";
 
 const Window = z.object({ name: z.string(), used_percent: z.number(), resets_at: z.int().nullable(), window_secs: z.int().nullable(), fetched_at: z.int() });
 const Account = z.object({ account_id: z.string(), provider: z.string(), windows: z.array(Window).nullable() });
@@ -85,6 +85,7 @@ interface Request {
   readonly method?: "GET" | "PUT" | "DELETE";
   readonly body?: string;
   readonly timeout?: number;
+  readonly signal?: AbortSignal;
 }
 
 /** What Broam asks of Xolotl. */
@@ -118,7 +119,7 @@ export class Xolotl {
   /** Reads Xolotl's holds clock without changing any hold, via `DELETE` of an unused ID. Returns the monotonic offset, or `null` on Xolotl older than 0.9.5. */
   async clock(): Promise<number | null> {
     try {
-      const { now_ms: nowMs } = await this.#ask(`/admin/holds/${CLOCK_PROBE_ID}?refusals_after=${NO_REFUSALS}`, HoldsAnswer, { method: "DELETE", timeout: HOLD_TIMEOUT });
+      const { now_ms: nowMs } = await this.#read(`/admin/holds/${CLOCK_PROBE_ID}?refusals_after=${NO_REFUSALS}`, HoldsAnswer, { method: "DELETE", timeout: HOLD_TIMEOUT });
       return this.#recordClock(nowMs);
     } catch (error) {
       this.#clearClock();
@@ -154,7 +155,7 @@ export class Xolotl {
 
   /** The closed intervals from a time on, and where to go on. */
   async intervals(since: Seconds): Promise<{ readonly next: Seconds; readonly intervals: readonly IntervalRead[] }> {
-    const { next_since: next, intervals } = await this.#ask(`/admin/usage/intervals?since=${since}`, IntervalPage);
+    const { next_since: next, intervals } = await this.#read(`/admin/usage/intervals?since=${since}`, IntervalPage);
     return {
       next,
       intervals: intervals.map(({ starts_at: start, usage, accounts }) => ({ interval: { start, usage: usage.map(usageOf) }, accounts: accounts.flatMap(accountOf) })),
@@ -163,7 +164,7 @@ export class Xolotl {
 
   /** The latest readings of each account, with the resets that it holds. */
   async accounts(): Promise<readonly AccountNow[]> {
-    const accounts = await this.#ask("/admin/usage/accounts", Accounts);
+    const accounts = await this.#read("/admin/usage/accounts", Accounts);
     return accounts.flatMap((account) => accountOf(account).map((own) => ({ ...own, heldResets: account.held_resets?.map(({ expires_at: expiresAt, count }) => ({ expiresAt, count })) ?? null })));
   }
 
@@ -201,7 +202,7 @@ export class Xolotl {
 
   /** What Xolotl calls the client key with a SHA-256, or `null` when it has none. */
   async clientOf(sha256: string): Promise<string | null> {
-    return (await this.#ask(`/admin/key-lookup/${sha256}`, KeyLookup)).client_id;
+    return (await this.#read(`/admin/key-lookup/${sha256}`, KeyLookup)).client_id;
   }
 
   /** What Xolotl calls Broam's own key. */
@@ -226,7 +227,10 @@ export class Xolotl {
         if (again !== key) answer = await this.#fetch(path, again, request);
       }
       if (answer.status === 401) throw new XolotlError("refused", `${this.url} does not know this key. Copy it again from OpenBao, where Xolotl keeps it. If it is not there, make it: xolotl keys issue`);
-      const body: unknown = await answer.json().catch(() => null);
+      const body: unknown = await answer.json().catch((error) => {
+        if (isConnectionReset(error)) throw new XolotlError("silent", whyNoAnswer(this.url, error), error);
+        return null;
+      });
       if (answer.status === 403) throw new XolotlError("refused", `${Failure.safeParse(body).data?.error.message ?? "The key may not read usage"}. Broam needs a key whose policy has the scope "budget".`);
       const read = schema.safeParse(body);
       if (!answer.ok || !read.success) throw new XolotlError("silent", `${this.url} gave an answer that Broam does not understand (status ${answer.status} for ${path.split("?")[0]}).`, read.error);
@@ -237,9 +241,14 @@ export class Xolotl {
     }
   }
 
-  async #fetch(path: string, key: string, { timeout = 30_000, body, method = "GET" }: Request): Promise<Response> {
+  #read<Answer>(path: string, schema: z.ZodType<Answer>, request: Request = {}): Promise<Answer> {
+    const signal = AbortSignal.timeout(request.timeout ?? 30_000);
+    return retryLostRead(() => this.#ask(path, schema, { ...request, signal }), signal);
+  }
+
+  async #fetch(path: string, key: string, { timeout = 30_000, body, method = "GET", signal = AbortSignal.timeout(timeout) }: Request): Promise<Response> {
     try {
-      return await fetch(below(this.url, path), { method, headers: { authorization: `Bearer ${key}`, ...(body === undefined ? {} : { "content-type": "application/json" }) }, redirect: "error", signal: AbortSignal.timeout(timeout), ...(body === undefined ? {} : { body }) });
+      return await fetch(below(this.url, path), { method, headers: { authorization: `Bearer ${key}`, ...(body === undefined ? {} : { "content-type": "application/json" }) }, redirect: "error", signal, ...(body === undefined ? {} : { body }) });
     } catch (error) {
       throw new XolotlError("silent", whyNoAnswer(this.url, error), error);
     }

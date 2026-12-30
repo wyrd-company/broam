@@ -1,6 +1,6 @@
 import { createHash, generateKeyPairSync, sign } from "node:crypto";
 import { once } from "node:events";
-import { createServer, type Server } from "node:http";
+import { createServer, type IncomingMessage, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 
 /** Stands in for a Kiroshi Controller: it gives its public key, and signs calls as its guide to signed calls says. */
@@ -8,14 +8,19 @@ export class KiroshiStandIn {
   url = "";
   isSilent = false;
   keysAsked = 0;
+  /** Optional HTTP request interceptor for tests; returning `true` stops further handling (e.g. after resetting the socket). */
+  onHttp: ((request: IncomingMessage) => boolean | void | Promise<boolean | void>) | undefined;
   readonly #keys = generateKeyPairSync("ml-dsa-44");
   readonly #server: Server;
 
   constructor() {
     this.#server = createServer((request, response) => {
-      if (this.isSilent || request.url !== "/api/v1/signing-key") return void request.socket.destroy();
-      this.keysAsked++;
-      response.setHeader("content-type", "application/json").end(JSON.stringify({ algorithm: "ML-DSA-44", fingerprint: this.fingerprint, publicKey: this.#publicKey.toString("base64url") }));
+      void (async () => {
+        if (this.onHttp !== undefined && (await this.onHttp(request)) === true) return;
+        if (this.isSilent || request.url !== "/api/v1/signing-key") return void request.socket.destroy();
+        this.keysAsked++;
+        response.setHeader("content-type", "application/json").end(JSON.stringify({ algorithm: "ML-DSA-44", fingerprint: this.fingerprint, publicKey: this.#publicKey.toString("base64url") }));
+      })();
     });
     // In-process stand-in shares an event loop with synchronous test passes; `stop()` closes all connections.
     this.#server.keepAliveTimeout = 0;

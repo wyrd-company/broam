@@ -81,3 +81,66 @@ test("probes Xolotl's clock with DELETE, sends asked_at_ms on 0.9.5, and omits i
     await gateway.stop();
   }
 });
+
+test("retries Xolotl reads once on a lost connection, stops after two, and never repeats a PUT hold write", async () => {
+  const gateway = await XolotlStandIn.start(() => 0);
+  gateway.keys.set("xol_a", "agents/a");
+  const xolotl = new Xolotl(gateway.url, async () => gateway.key);
+  try {
+    // 1. Reads (accounts and clock probe) recover after one lost connection.
+    for (const [label, run] of [
+      ["accounts", () => xolotl.accounts()],
+      ["clock", () => xolotl.clock()],
+    ] as const) {
+      let hits = 0;
+      gateway.onHttp = (req) => {
+        hits++;
+        if (hits === 1) {
+          req.socket.resetAndDestroy();
+          return true;
+        }
+        return false;
+      };
+      await run();
+      assert.equal(hits, 2, `${label}: expected 1 retry after lost connection`);
+    }
+
+    // 1b. Connection lost mid-body also retries once.
+    let midBodyHits = 0;
+    gateway.onHttp = (req) => {
+      midBodyHits++;
+      if (midBodyHits === 1) {
+        req.socket.write('HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 80\r\n\r\n[{"account_id":"partial"', () => req.socket.destroy());
+        return true;
+      }
+      return false;
+    };
+    await xolotl.accounts();
+    assert.equal(midBodyHits, 2, "mid-body reset must retry once");
+
+    // 2. Two lost connections in a row fail after 2 attempts.
+    let doubleHits = 0;
+    gateway.onHttp = (req) => {
+      doubleHits++;
+      req.socket.resetAndDestroy();
+      return true;
+    };
+    await assert.rejects(xolotl.accounts(), /does not answer\.$/u);
+    assert.equal(doubleHits, 2);
+
+    // 3. Write (PUT /admin/holds) is never repeated on a lost connection.
+    let putHits = 0;
+    gateway.onHttp = (req) => {
+      if (req.method === "PUT") {
+        putHits++;
+        req.socket.resetAndDestroy();
+        return true;
+      }
+      return false;
+    };
+    await assert.rejects(xolotl.hold([]), /does not answer\.$/u);
+    assert.equal(putHits, 1, "PUT /admin/holds must not be repeated");
+  } finally {
+    await gateway.stop();
+  }
+});

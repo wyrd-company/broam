@@ -60,4 +60,44 @@ suite("a call of a person", () => {
     await later.readKey();
     assert.equal(await checked(other.signed("overview"), later), "overview");
   });
+
+  test("retries signing-key reads once on a lost connection and stops after two", async () => {
+    const fresh = new Kiroshi(other.url);
+    let hits = 0;
+    other.onHttp = (req) => {
+      hits++;
+      if (hits === 1) {
+        req.socket.resetAndDestroy();
+        return true;
+      }
+      return false;
+    };
+    try {
+      await fresh.readKey();
+      assert.equal(hits, 2);
+
+      let midBodyHits = 0;
+      other.onHttp = (req) => {
+        midBodyHits++;
+        if (midBodyHits === 1) {
+          req.socket.write('HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 80\r\n\r\n{"fingerprint":"partial"', () => req.socket.destroy());
+          return true;
+        }
+        return false;
+      };
+      await fresh.readKey();
+      assert.equal(midBodyHits, 2);
+
+      let doubleHits = 0;
+      other.onHttp = (req) => {
+        doubleHits++;
+        req.socket.resetAndDestroy();
+        return true;
+      };
+      await assert.rejects(fresh.readKey(), /does not answer\.$/u);
+      assert.equal(doubleHits, 2);
+    } finally {
+      other.onHttp = undefined;
+    }
+  });
 });

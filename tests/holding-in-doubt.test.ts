@@ -675,3 +675,167 @@ suite("when a proxy spoils a hook answer after Broam has acted", () => {
     }
   }));
 });
+
+suite("when a T3 Code connection is lost during a hook", () => {
+  test("a held turn stays held after one lost connection, for both a known Claude thread and an unidentified Codex thread", Holding.with(async (broam, desk) => {
+    const { box, said } = broam.serving;
+    await broam.close();
+
+    // 1. Known Claude Code thread: one lost connection retries and holds the turn.
+    desk.open("known-claude", "claude-code");
+    let claudeHits = 0;
+    let claudeBeginHits = 0;
+    box.listTakes = () => 200;
+    box.onHttp = (req) => {
+      if (req.url === "/api/orchestration/threads/known-claude/bounded") {
+        claudeHits++;
+        if (claudeHits === 1) {
+          req.socket.resetAndDestroy();
+          return true;
+        }
+      }
+      return false;
+    };
+    desk.onAfterHook = (moment) => {
+      if (moment === "begin") claudeBeginHits = claudeHits;
+    };
+    try {
+      said.length = 0;
+      const claudeRun = await desk.over("known-claude", desk.send("known-claude"));
+      assert.equal(claudeRun.failure?.class, "usage_limit");
+      assert.equal(claudeRun.hasWorked, undefined);
+      assert.equal(claudeBeginHits, 2);
+      assert.equal(said.some((text) => text.includes("went ahead")), false, said.join("\n"));
+    } finally {
+      box.listTakes = () => 0;
+      desk.onAfterHook = undefined;
+      box.onHttp = undefined;
+    }
+
+    // 2. Unidentified Codex thread: one lost connection retries and holds the turn.
+    desk.open("fresh-codex", "codex");
+    let codexHits = 0;
+    box.onHttp = (req) => {
+      if (req.url === "/api/orchestration/threads/fresh-codex/bounded") {
+        codexHits++;
+        if (codexHits === 1) {
+          req.socket.resetAndDestroy();
+          return true;
+        }
+      }
+      return false;
+    };
+    try {
+      said.length = 0;
+      const codexRun = await desk.over("fresh-codex", desk.send("fresh-codex"));
+      assert.equal(codexRun.failure?.class, "usage_limit");
+      assert.equal(codexRun.hasWorked, undefined);
+      assert.ok(codexHits >= 2);
+      assert.equal(said.some((text) => text.includes("went ahead")), false, said.join("\n"));
+    } finally {
+      box.onHttp = undefined;
+    }
+  }));
+
+  test("two lost connections in a row let the turn begin and log why, for both a known Claude thread and an unidentified Codex thread", Holding.with(async (broam, desk) => {
+    const { box, said } = broam.serving;
+    await broam.close();
+
+    // 1. Known Claude thread: two lost connections in a row fail open and log why.
+    desk.open("two-reset-claude", "claude-code");
+    let claudeAttempts = 0;
+    let claudeBeginAttempts = 0;
+    box.listTakes = () => 200;
+    box.onHttp = (req) => {
+      if (req.url === "/api/orchestration/threads/two-reset-claude/bounded") {
+        claudeAttempts++;
+        req.socket.resetAndDestroy();
+        return true;
+      }
+      return false;
+    };
+    desk.onAfterHook = (moment) => {
+      if (moment === "begin") claudeBeginAttempts = claudeAttempts;
+    };
+    try {
+      said.length = 0;
+      const done = await desk.over("two-reset-claude", desk.send("two-reset-claude"));
+      assert.equal(done.status, "completed");
+      assert.equal(claudeBeginAttempts, 2, "must try once more and stop after two resets");
+      assert.ok(said.some((text) => /Turns: A turn of the thread two-reset-claude went ahead: T3 Code did not say which run it was/u.test(text)), said.join("\n"));
+    } finally {
+      box.listTakes = () => 0;
+      desk.onAfterHook = undefined;
+      box.onHttp = undefined;
+    }
+
+    // 2. Unidentified Codex thread: two lost connections in a row fail open and log why (never silent).
+    desk.open("two-reset-codex", "codex");
+    let codexAttempts = 0;
+    let codexBeginAttempts = 0;
+    box.onHttp = (req) => {
+      if (req.url === "/api/orchestration/threads/two-reset-codex/bounded") {
+        codexAttempts++;
+        req.socket.resetAndDestroy();
+        return true;
+      }
+      return false;
+    };
+    desk.onAfterHook = (moment) => {
+      if (moment === "begin") codexBeginAttempts = codexAttempts;
+    };
+    try {
+      said.length = 0;
+      const done = await desk.over("two-reset-codex", desk.send("two-reset-codex"));
+      assert.equal(done.status, "completed");
+      assert.ok(codexBeginAttempts >= 2, `expected at least 2 attempts (initial + 1 retry), got ${codexBeginAttempts}`);
+      assert.ok(said.some((text) => /Turns: A turn went ahead: T3 Code did not say which run it was/u.test(text)), said.join("\n"));
+    } finally {
+      desk.onAfterHook = undefined;
+      box.onHttp = undefined;
+    }
+  }));
+
+  test("keeps the hook deadline across the first attempt and its retry when T3 Code stalls", Holding.with(async (broam, desk) => {
+    const { box, said } = broam.serving;
+    await broam.close();
+    desk.open("deadline-claude", "claude-code");
+
+    // Attempt 1 stalls 900 ms then resets; attempt 2 stalls 1200 ms. Neither alone exceeds the 1500 ms hook budget,
+    // but together they exceed it so the retry must abort within the same deadline.
+    let attempts = 0;
+    let beginAttempts = 0;
+    let beginElapsed = 0;
+    box.listTakes = () => 2500;
+    box.onHttp = async (req) => {
+      if (req.url !== "/api/orchestration/threads/deadline-claude/bounded") return false;
+      attempts++;
+      if (attempts === 1) {
+        await sleep(900);
+        if (!req.socket.destroyed) req.socket.resetAndDestroy();
+        return true;
+      }
+      if (attempts === 2) await sleep(1200);
+      return false;
+    };
+    const began = performance.now();
+    desk.onAfterHook = (moment) => {
+      if (moment === "begin") {
+        beginAttempts = attempts;
+        beginElapsed = performance.now() - began;
+      }
+    };
+    try {
+      said.length = 0;
+      const done = await desk.over("deadline-claude", desk.send("deadline-claude"));
+      assert.equal(done.status, "completed");
+      assert.equal(beginAttempts, 2);
+      assert.ok(beginElapsed < 2000, `expected hook deadline to be kept across retry, begin took ${Math.round(beginElapsed)} ms`);
+      assert.ok(said.some((text) => /Turns: A turn of the thread deadline-claude went ahead:/u.test(text)), said.join("\n"));
+    } finally {
+      box.listTakes = () => 0;
+      desk.onAfterHook = undefined;
+      box.onHttp = undefined;
+    }
+  }));
+});

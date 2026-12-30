@@ -1418,6 +1418,16 @@ suite("a turn", () => {
     assert.equal(said.some((text) => text.includes("T3 Code did not say")), false);
   });
 
+  test("logs why an unidentified Codex turn went ahead when T3 Code fails fast before the hook deadline", async () => {
+    isBlocked = true;
+    has("codex-unid", run("r-codex-unid", { instance: "codex" }));
+    turns.heard("box", [seen("codex-unid")]);
+    isSilent = true;
+    said.length = 0;
+    assert.deepEqual(await turns.begin("box", { "coding-agent": "codex", conversation: "codex-unknown-conv", "waits-for": 1500 }), { action: "begin" });
+    assert.ok(said.some((text) => text === "A turn went ahead: T3 Code did not say which run it was (no answer)"), said.join("\n"));
+  });
+
   test("never waits for move-history writes on the hook path, even when markMoveRan stalls or rejects", async () => {
     const move: StoredMove = {
       number: 7, workspace: "box", thread: "one", kind: "auto", changeId: null, heldRun: "r1",

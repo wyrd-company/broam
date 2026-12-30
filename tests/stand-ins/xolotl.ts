@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { once } from "node:events";
-import { createServer, type Server, type ServerResponse } from "node:http";
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { json } from "node:stream/consumers";
 
@@ -48,25 +48,30 @@ export class XolotlStandIn {
   readonly holds = new HoldsStandIn((key) => this.keys.get(key));
   /** Whether Xolotl has an account at a time. */
   isThere: (account: string, at: number) => boolean = () => true;
+  /** Optional HTTP request interceptor for tests; returning `true` stops further handling (e.g. after resetting the socket). */
+  onHttp: ((request: IncomingMessage) => boolean | void | Promise<boolean | void>) | undefined;
   url = "";
   readonly #now: () => number;
   readonly #server: Server;
 
   private constructor(now: () => number) {
     this.#now = now;
-    this.#server = createServer((request, response) => {
-      // A coding agent can reach it also when Broam cannot.
-      if (request.method === "POST") return void this.holds.serve(request, response);
-      if (this.isSilent) return void request.socket.destroy();
-      const url = new URL(request.url ?? "/", "http://xolotl");
-      if (request.method === "PUT" && url.pathname === "/admin/holds" && request.headers.authorization === `Bearer ${this.key}`) return void json(request).then((body) => this.holds.put(body, response));
-      const del = request.method === "DELETE" ? /^\/admin\/holds\/([^/]+)$/u.exec(url.pathname)?.[1] : undefined;
-      if (del !== undefined && request.headers.authorization === `Bearer ${this.key}`) return void this.holds.remove(decodeURIComponent(del), response);
-      this.#answer(url, request.headers.authorization, response);
-    });
+    this.#server = createServer((request, response) => void this.#handle(request, response));
     // In-process tests share one event loop with synchronous `isApart: false` passes; disable the default 5 s idle timeout
     // so a long pass never lets Node's server timeout reset a pooled keep-alive socket out from under a client fetch. `stop()` closes all connections.
     this.#server.keepAliveTimeout = 0;
+  }
+
+  async #handle(request: IncomingMessage, response: ServerResponse): Promise<void> {
+    if (this.onHttp !== undefined && (await this.onHttp(request)) === true) return;
+    // A coding agent can reach it also when Broam cannot.
+    if (request.method === "POST") return void this.holds.serve(request, response);
+    if (this.isSilent) return void request.socket.destroy();
+    const url = new URL(request.url ?? "/", "http://xolotl");
+    if (request.method === "PUT" && url.pathname === "/admin/holds" && request.headers.authorization === `Bearer ${this.key}`) return void json(request).then((body) => this.holds.put(body, response));
+    const del = request.method === "DELETE" ? /^\/admin\/holds\/([^/]+)$/u.exec(url.pathname)?.[1] : undefined;
+    if (del !== undefined && request.headers.authorization === `Bearer ${this.key}`) return void this.holds.remove(decodeURIComponent(del), response);
+    this.#answer(url, request.headers.authorization, response);
   }
 
   static async start(now: () => number): Promise<XolotlStandIn> {
