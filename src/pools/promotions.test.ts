@@ -37,6 +37,12 @@ suite("what a person recorded of a promotion", () => {
     assert.deepEqual(promotionsOf(all, { ...CLAUDE, account: "claude-2", window: "7d-fable" }), []);
   });
 
+  test("that was taken back before its end and is put back after it was not there when it ended, whenever that is looked at", () => {
+    const all = recorded([1, { factor: 2 }], [71, null], [73, { factor: 2 }]);
+    for (const hour of [72.5, 73, 74, 100]) assert.deepEqual(factors(all, hour), []);
+    assert.deepEqual(factors(recorded([1, { factor: 2 }], [70, null], [71, { factor: 2 }]), 100), [2], "and one that is back by then was");
+  });
+
   test("goes with an undo, and what was before it comes back", () => {
     const store = new Store(null);
     const by = { issuer: "", subject: "", name: null };

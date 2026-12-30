@@ -4,8 +4,8 @@ import { test } from "node:test";
 import { withNewBudget, type There } from "../src/budgets/budgets.ts";
 import { UNASSIGNED } from "../src/budgets/division.ts";
 import type { Going } from "../src/decisions/standing.ts";
-import { DAY, HOUR, INTERVAL, WEEK, type Limit, type Seconds } from "../src/pools/types.ts";
-import { Store, type Person } from "../src/store/store.ts";
+import { DAY, HOUR, INTERVAL, MINUTE, WEEK, type Limit, type Seconds } from "../src/pools/types.ts";
+import { PROMOTION, Store, type Person } from "../src/store/store.ts";
 import { asXolotl, close } from "./running.ts";
 import { MONDAY, told, used, type Told } from "./told.ts";
 import { wired, type Wired } from "./wired.ts";
@@ -211,4 +211,32 @@ test("an account that is gone has everything counted before its week is settled"
   assert.ok(paidIn(often) > 0.3, `${paidIn(often)}`);
   assert.deepEqual(seldom.periodsOf(LIMIT), often.periodsOf(LIMIT));
   assert.deepEqual([often.counted(LIMIT), often.paidBack(LIMIT)], [[], []]);
+});
+
+test("a promotion that is taken back before its end and put back after it counts the same, whether Broam looked in between or not", async () => {
+  // The provider halves the limit when the promotion ends, and six points are used in the next five minutes.
+  const change = MONDAY + 36 * HOUR;
+  const story = told({ from: MONDAY, to: change + 2 * HOUR, weeks: [{ start: MONDAY }], takes: (at) => (at < change ? 20 : 10), work: (start) => [used("shop", start === change ? 60 : 2)] });
+  let now = MONDAY;
+  const source = asXolotl(new Map([[LIMIT, story]]), () => now);
+  const [often, seldom] = [wired(new Store(null), source, () => now), wired(new Store(null), source, () => now)];
+  const both = [often, seldom];
+  for (const { store, labels, changes, budgets } of both) {
+    store.join({ workspace: "box", name: "build-box", address: "http://box", clients: ["agents/box"], token: "t", session: "{}" }, now);
+    store.saveThreads([{ workspace: "box", id: "shop", project: "p", title: "shop", parent: null, group: null, latestRun: "run", latestRunAt: now }]);
+    store.saveSessions("box", "shop", "run", ["shop"], now);
+    labels.say("box", "shop", { owner: "shop" }, PERSON);
+    changes.make("shop", "", PERSON, () => ({ settings: budgets.settingsFor(withNewBudget(budgets.now(), { name: "Shop", owner: "shop", product: null, share: 20, covers: [] }, THERE)), setsLimit: true }));
+    changes.make("save", "promotion.save", PERSON, () => ({ settings: new Map([[PROMOTION("claude/7d"), { factor: 2, until: change, account: "claude-1" }]]) }));
+  }
+  now = change - 2 * MINUTE;
+  for (const { changes } of both) changes.make("remove", "promotion.remove", PERSON, () => ({ settings: new Map([[PROMOTION("claude/7d"), null]]) }));
+  for (const broam of both) await pass(broam);
+  now = change + INTERVAL + 20;
+  await pass(often);
+  now = change + 6 * MINUTE;
+  for (const { changes } of both) changes.undo("back", "remove", PERSON);
+  for (; now <= change + HOUR; now += INTERVAL) for (const broam of both) await pass(broam);
+  assert.ok(often.store.counted(LIMIT).at(-1)!.loans > 5);
+  assert.deepEqual(rows(seldom.store), rows(often.store));
 });

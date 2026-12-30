@@ -415,7 +415,7 @@ export class Pools {
   #measuredBy(limit: Lasting, limits: readonly Limit[], usage: readonly UsageIn[], through: Seconds): MeasuredBy {
     const read = lazy(() => {
       const known = new Map(limits.map((one) => [one, this.#store.knownSince(one).known ?? Infinity]));
-      // Of a promotion only its end says something here, and nobody records one that is over, so it was always known by then.
+      // Of a promotion only its end says something here, and only when it was there by then, so none has to be left out for an earlier time.
       return { known, readings: this.#store.knownReadings(limit, this.#store.settledUntil(limit).beginning?.at ?? 0), workspacesBy: this.#store.workspacesBy(), promotions: promotionsOf(this.#store.promotions(), limit) };
     });
     // A limit that nobody had read yet did not say which models draw on the others.
