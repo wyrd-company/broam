@@ -27,6 +27,16 @@ import { overrideNote, pauseNote, reasonOf, refusalOf, toldOf } from "./words.ts
 const HOOK_WAITS = 2000;
 /** How much sooner than its hook Broam gives up: for the question to get here and be taken, and for the answer to get back. */
 const ON_THE_WAY = 500;
+/**
+ * Margins for `asked_at_ms = arrival + min(waits-for, HOOK_WAITS) - ASKED_AT_TRANSIT_MARGIN`. With the hook's start as
+ * 0, the hook waits `HOOK_WAITS` before the turn can send a request; the question arrives at `s + d` (`s` used before
+ * sending, `d` on its way) and Xolotl's clock offset errs early by its reply transit `r`, so `asked_at_ms` lands at
+ * `ASKED_AT_REPLY_MARGIN + d - r` after the hook's start:
+ * - any request of the turn (from 2000 ms on) is after it for every question transit `d <= ASKED_AT_TRANSIT_MARGIN`;
+ * - any earlier turn's request or dropped suggestion (before 0) is before it for every reply transit `r <= ASKED_AT_REPLY_MARGIN` (and more when `d > 0`).
+ */
+const ASKED_AT_REPLY_MARGIN = 500;
+const ASKED_AT_TRANSIT_MARGIN = HOOK_WAITS - ASKED_AT_REPLY_MARGIN;
 /** How long T3 Code can take for anything that no hook waits for. */
 const PATIENCE = 30_000;
 /** How long after a hook asked without a run the run that it was for can begin. */
@@ -137,7 +147,7 @@ export function unseen(waits: readonly Wait[], questions: readonly Question[] = 
 }
 
 /** A decision about a turn whose run T3 Code has not shown yet. */
-type Unjoined = Omit<Decided, "run"> & { readonly waits: Waits | null; readonly session: string; readonly askedAt: Milliseconds; readonly provider: KnownProvider | null };
+type Unjoined = Omit<Decided, "run"> & { readonly waits: Waits | null; readonly session: string; readonly askedAt: Milliseconds; readonly askedMono: Milliseconds; readonly provider: KnownProvider | null };
 
 /** Works something out when it is first needed, and only once. */
 function once<Value>(work: () => Value): () => Value {
@@ -161,8 +171,8 @@ export class Turns {
   readonly #listed = new Set<string>();
   /** The threads that a hook has shown before their server did. */
   readonly #met = new Map<string, Thread>();
-  /** When Broam first saw the latest run of each thread. */
-  readonly #saw = new Map<string, { readonly run: string; readonly at: Milliseconds }>();
+  /** When Broam first saw the latest run of each thread, on both wall and monotonic clocks. */
+  readonly #saw = new Map<string, { readonly run: string; readonly at: Milliseconds; readonly mono: Milliseconds }>();
   /** After which run Broam sent something last to go on with each thread, and on which coding agent. Whatever ran since on that agent began while its conversation was off hold. */
   readonly #sent = new Map<string, { readonly after: string; readonly clearSince: Milliseconds; readonly message: string; readonly agent: CodingAgent | null }>();
   /** The run behind which Broam looked last for one that it had missed, by the thread. */
@@ -179,9 +189,11 @@ export class Turns {
   readonly #work = new Set<Promise<unknown>>();
   /** Need question numbers whose T3 Code reply read is currently in flight. */
   readonly #readingNeed = new Set<number>();
-  /** One shared timer polling `asked` question rows older than 15 seconds, and its scheduled fire time. */
+  /** One shared timer polling `asked` question rows older than 15 seconds, and its scheduled fire time on the monotonic clock. */
   #boundTimer: ReturnType<typeof setTimeout> | null = null;
   #boundAt: Milliseconds = Infinity;
+  /** Monotonic start of each active `asked` row's 15-second bound, seeded once from `boundFrom` after restart. */
+  readonly #boundMono = new Map<string, { readonly run: string; readonly from: Milliseconds }>();
   /** Conversations with a bound-hold request currently in flight (at most one per conversation per round). */
   readonly #bounding = new Set<string>();
   /** Latest `(questionNumber:runId)` already checked against T3 Code for ending an `owed` question. */
@@ -242,35 +254,45 @@ export class Turns {
     return shown === undefined ? this.#parts.known.thread(workspace, id) : { workspace, id, project: shown.project, title: shown.title, parent: shown.parent, group: shown.group?.id ?? null };
   }
 
+  /** Broam's monotonic clock in milliseconds, shared with `Holds` and `Xolotl` so hook arrivals, deadlines, quiet points and offsets use one clock. */
+  nowMonotonic(): Milliseconds {
+    return this.#mono();
+  }
+
+  #mono(): Milliseconds {
+    return this.#parts.xolotl.nowMonotonic?.() ?? Date.now();
+  }
+
   // A hook asks.
 
-  /** Whether a turn may begin. It answers before the hook stops waiting, and lets the turn begin when it is not decided by then. */
-  async begin(workspace: string, question: TurnRequest, arrived: Milliseconds = Date.now()): Promise<TurnAnswer> {
+  /** Whether a turn may begin. `arrived` is on Broam's monotonic clock (`nowMonotonic()`). It answers before the hook stops waiting, and lets the turn begin when it is not decided by then. */
+  async begin(workspace: string, question: TurnRequest, arrived: Milliseconds = this.#mono()): Promise<TurnAnswer> {
     if (question.trial === true) {
       this.#instances.setUp(workspace);
       return BEGIN;
     }
+    const wallArrived = Date.now();
     const { "coding-agent": agent, conversation, "root-conversation": root = conversation, thread } = question;
     const session = sessionDigest(agent, conversation);
     const shown = this.#seen.get(keyOf(workspace, thread ?? this.#parts.known.threadOf(workspace, session) ?? ""));
-    this.#instances.asked(workspace, agent, shown !== undefined && this.#agentOf(shown) === agent ? shown.model.instance : null, arrived);
+    this.#instances.asked(workspace, agent, shown !== undefined && this.#agentOf(shown) === agent ? shown.model.instance : null, wallArrived);
     if (root !== conversation) {
       // A subagent's use is its thread's, and it is never refused.
       if (thread !== undefined) this.#parts.meet(workspace, thread, session, null);
       return BEGIN;
     }
+    const waits = Math.min(question["waits-for"], HOOK_WAITS);
+    const until = arrived + waits - ON_THE_WAY;
     if (!this.#parts.isLimited(workspace) || !this.#parts.isCurrent()) {
       if (this.#holds.hasSession(session)) {
-        const until = arrived + Math.min(question["waits-for"], HOOK_WAITS) - ON_THE_WAY;
-        await Promise.race([this.#holds.end(session), sleep(Math.max(0, until - Date.now()), undefined, { ref: false })]);
+        await Promise.race([this.#holds.end(session), sleep(Math.max(0, Math.ceil(until - this.#mono())), undefined, { ref: false })]);
       }
       return BEGIN;
     }
     // The hook says how long it waits and not until when. Its clock could be ahead, and a hold be taken up after it has let its turn go.
-    const until = arrived + Math.min(question["waits-for"], HOOK_WAITS) - ON_THE_WAY;
     let asked = this.#asking.get(session);
-    if (asked === undefined || asked.until < Date.now()) {
-      asked = { until, answer: this.#decide(workspace, question, session, arrived, until) };
+    if (asked === undefined || asked.until < this.#mono()) {
+      asked = { until, answer: this.#decide(workspace, question, session, arrived, until, wallArrived) };
       this.#asking.set(session, asked);
       const own = asked;
       // Broam does not close its store under a question.
@@ -278,10 +300,10 @@ export class Turns {
       this.#work.add(decided);
       void own.answer.finally(() => this.#asking.get(session) === own && this.#asking.delete(session)).catch(() => undefined);
     }
-    return Promise.race([asked.answer, sleep(Math.max(0, until - Date.now()), BEGIN, { ref: false })]);
+    return Promise.race([asked.answer, sleep(Math.max(0, Math.ceil(until - this.#mono())), BEGIN, { ref: false })]);
   }
 
-  async #decide(workspace: string, question: TurnRequest, session: string, askedAt: Milliseconds, until: Milliseconds): Promise<TurnAnswer> {
+  async #decide(workspace: string, question: TurnRequest, session: string, askedMono: Milliseconds, until: Milliseconds, wallAskedAt: Milliseconds): Promise<TurnAnswer> {
     const { store, blockers, now } = this.#parts;
     const { "coding-agent": agent } = question;
     /** Turns what became of the turn into the hook's answer. Every admitted turn gets the current override note when an override covers it; only a paused wake keeps its pause note; an estimate turn gets its ask note. */
@@ -291,14 +313,14 @@ export class Turns {
       if (outcome === "refused") return agent === "antigravity" ? { action: "refuse", refusal: refusalOf(toldOf(decision, at), at) } : BEGIN;
       return decision.overrides.length === 0 ? BEGIN : { action: "begin", note: overrideNote(decision.overrides) };
     };
-    const alreadyLate = Date.now() >= until;
+    const alreadyLate = this.#mono() >= until;
     let observed: ObservedRead | undefined;
     try {
-      observed = await readObserved(() => this.#find(workspace, question, session, AbortSignal.timeout(Math.max(1, until - Date.now()))), now);
+      observed = await readObserved(() => this.#find(workspace, question, session, AbortSignal.timeout(Math.max(1, Math.ceil(until - this.#mono())))), now);
     } catch (error) {
       const thread = question.thread ?? this.#parts.known.threadOf(workspace, session);
       if (thread === null) {
-        if (Date.now() >= until) this.#parts.log.bad("Turns", "A turn went ahead: the decision came too late");
+        if (this.#mono() >= until) this.#parts.log.bad("Turns", "A turn went ahead: the decision came too late");
         return BEGIN;
       }
       const seen = this.#seen.get(keyOf(workspace, thread));
@@ -307,7 +329,7 @@ export class Turns {
       this.#claims.make({ workspace, thread, run: seen?.active ?? null, after: seen?.latest?.id ?? null }, decision);
       const isClear = !this.#holds.hasSession(session);
       const why = alreadyLate ? "the decision came too late" : `T3 Code did not say which run it was (${(error as Error).message})`;
-      this.#keep(workspace, thread, null, { session, askedAt, provider: providerOf(agent) }, { decision: "admitted", why: reasons.length > 0 ? why : isClear ? null : STILL_ON_HOLD, clearSince: isClear ? Date.now() : null });
+      this.#keep(workspace, thread, null, { session, askedAt: wallAskedAt, askedMono, provider: providerOf(agent) }, { decision: "admitted", why: reasons.length > 0 ? why : isClear ? null : STILL_ON_HOLD, clearSince: isClear ? Date.now() : null });
       this.#retirePendingQuestion(workspace, thread);
       return answer("admitted", decision);
     }
@@ -337,7 +359,7 @@ export class Turns {
     }
     // A hook that asked before its run was there can have been for one that has ended since.
     if (last !== null && store.decided(workspace, last.id) === null) this.#join(workspace, thread.id, last, session, readAt);
-    const keep = (verdict: Verdict, at?: Seconds): void => this.#keep(workspace, thread.id, run, { session, askedAt, provider: providerOf(agent) }, verdict, at);
+    const keep = (verdict: Verdict, at?: Seconds): void => this.#keep(workspace, thread.id, run, { session, askedAt: wallAskedAt, askedMono, provider: providerOf(agent) }, verdict, at);
     const before = run === null ? this.#joining(workspace, thread.id, session) : (store.decided(workspace, run.id) ?? this.#join(workspace, thread.id, run, session, readAt));
     const model = question.model ?? (run ?? found.model).model;
     const startContext = run === null ? null : (this.#parts.matchStart?.(workspace, thread, run, readAt) ?? null);
@@ -378,7 +400,7 @@ export class Turns {
     /** Lets the run begin, also in the gateway. That can refuse it until it says that its conversation is off hold, and the hook does not wait for that for ever. */
     const admit = async (why: string | null): Promise<TurnAnswer> => {
       if (this.#holds.hasSession(session)) {
-        const isClear = (await this.#holds.end(session)) && Date.now() < until;
+        const isClear = (await this.#holds.end(session)) && this.#mono() < until;
         return settle({ decision: "admitted", why: why ?? (isClear ? null : STILL_ON_HOLD), clearSince: isClear ? Date.now() : null });
       }
       if (before?.decision !== "admitted" || before.clearSince === null) keep({ decision: "admitted", why, clearSince: Date.now() }, readAt);
@@ -408,16 +430,18 @@ export class Turns {
             beganMs: run.began,
           });
         });
+        this.#boundMono.set(keyOf(workspace, thread.id), { run: run.id, from: this.#mono() });
         if (this.#parts.markNeedRun !== undefined) {
           this.#run(this.#parts.markNeedRun(press.number, run.id, Math.floor(run.began / 1000)), "A question run is not recorded");
         }
       }
       if (this.#holds.hasSession(session)) {
-        const isClear = (await this.#holds.end(session)) && Date.now() < until;
+        const isClear = (await this.#holds.end(session)) && this.#mono() < until;
         const settledAt = now();
         const out = settle({ decision: "asked", clearSince: isClear ? Date.now() : null, waits: makeWaits(settledAt) }, askText, settledAt);
         if (run !== null && store.question(workspace, thread.id)?.state === "asked" && store.question(workspace, thread.id)?.run === run.id) {
           store.saveQuestion(askedQuestion(press, run, { agent, session, model, boundFrom: Date.now() }));
+          this.#boundMono.set(keyOf(workspace, thread.id), { run: run.id, from: this.#mono() });
         }
         this.#syncAskBound();
         return out;
@@ -447,7 +471,7 @@ export class Turns {
     if (run?.hasWorked) return admit(BEGAN_UNSEEN);
     if (run !== null && last !== null && this.#isOwn(workspace, thread.id, run.message, last.id, decision.overrides) && ["refused", "paused"].includes(store.decided(workspace, last.id)?.decision ?? "")) return admit(null);
 
-    if (Date.now() >= until) return admit("the decision came too late");
+    if (this.#mono() >= until) return admit("the decision came too late");
     const pool = reasons[0]!.pool;
     if (agent === "antigravity") {
       const waits: Waits = { pool, reasons, reopens, model, since: this.#waitsSince(workspace, thread.id, readAt) };
@@ -459,11 +483,11 @@ export class Turns {
       keep({ decision: "refused", why: told.reason, waits }, readAt);
       return answer("refused", decision, undefined, readAt);
     }
-    const hookAskedAt = askedAt - (HOOK_WAITS - Math.min(question["waits-for"], HOOK_WAITS));
+    const hookAskedAt = askedMono + Math.min(question["waits-for"], HOOK_WAITS) - ASKED_AT_TRANSIT_MARGIN;
     const became = await this.#holds.ask({
       workspace, thread: thread.id, agent, session, clients: this.#clientsOf(workspace), model, pool, ...told,
       // Codex can compact its conversation before its hook asks. Claude Code sends requests between two turns, so nothing says since when it is quiet.
-      quietSince: agent === "codex" ? Math.min(askedAt, run === null ? Infinity : this.#beganOf(workspace, thread.id, run)) : null,
+      quietSince: agent === "codex" ? this.#beganMonoOf(workspace, thread.id, run, askedMono, wallAskedAt) : null,
       waitsUntil: until,
       hookAskedAt,
     });
@@ -476,13 +500,14 @@ export class Turns {
 
   /**
    * Decides how an estimate (`asked`) turn ends, so the thread is held behind its answer unless an override or reset
-   * opened it meanwhile. Ordinary turns always get `{ action: "end" }`.
+   * opened it meanwhile. Ordinary turns always get `{ action: "end" }`. `arrived` is on Broam's monotonic clock.
    */
-  async end(workspace: string, request: TurnEndRequest, arrived: Milliseconds = Date.now()): Promise<TurnEndAnswer> {
+  async end(workspace: string, request: TurnEndRequest, arrived: Milliseconds = this.#mono()): Promise<TurnEndAnswer> {
     const { "coding-agent": agent, conversation, "root-conversation": root = conversation, thread } = request;
     if (root !== conversation || !this.#parts.isLimited(workspace) || !this.#parts.isCurrent()) return END;
-    const until = arrived + Math.min(request["waits-for"], HOOK_WAITS) - ON_THE_WAY;
-    if (Date.now() >= until) return END;
+    const waits = Math.min(request["waits-for"], HOOK_WAITS);
+    const until = arrived + waits - ON_THE_WAY;
+    if (this.#mono() >= until) return END;
 
     const { store, blockers, now } = this.#parts;
     const session = sessionDigest(agent, conversation);
@@ -510,7 +535,7 @@ export class Turns {
           workspace,
           { "coding-agent": agent, conversation, ...(thread === undefined ? {} : { thread }), "waits-for": request["waits-for"] },
           session,
-          AbortSignal.timeout(Math.max(1, until - Date.now())),
+          AbortSignal.timeout(Math.max(1, Math.ceil(until - this.#mono()))),
         ).catch(() => null),
         now,
       );
@@ -527,7 +552,7 @@ export class Turns {
 
     if (decided === null || decided.decision !== "asked" || decided.endActed === true || threadId === null || runId === null) return END;
     const decision = blockers()(workspace, threadId, agent, model);
-    if (decision.reasons.length === 0 || Date.now() >= until) return END;
+    if (decision.reasons.length === 0 || this.#mono() >= until) return END;
 
     const at = readAt ?? now();
     const told = toldOf(decision, at);
@@ -541,7 +566,7 @@ export class Turns {
       store.markEndActed(workspace, runId);
       return { action: "go-on", reason: ASK_END_REASON };
     }
-    const hookAskedAt = arrived - (HOOK_WAITS - Math.min(request["waits-for"], HOOK_WAITS));
+    const hookAskedAt = arrived + waits - ASKED_AT_TRANSIT_MARGIN;
     const became = await this.#holds.ask({
       workspace, thread: threadId, agent, session, clients: this.#clientsOf(workspace), model, pool: decision.reasons[0]!.pool, ...told,
       quietSince: null,
@@ -565,7 +590,7 @@ export class Turns {
       const found = await server.read(known, signal);
       return own(found) ? found : null;
     }
-    for (const began = Date.now(); ; await sleep(AGAIN, undefined, { signal })) {
+    for (const began = this.#mono(); ; await sleep(AGAIN, undefined, { signal })) {
       const running = [...this.#seen.values()].filter((seen) => seen.workspace === workspace && seen.active !== null && server.agentOf(seen.model.instance) === "codex");
       const reads = running.map(({ id }) => server.read(id, signal));
       const has = (one: ThreadRead | null): boolean => one !== null && one.conversations.some(({ id }) => id === conversation);
@@ -574,7 +599,7 @@ export class Turns {
       if (found !== null) return own(found) ? found : null;
       const read = await Promise.all(reads);
       const isUnknown = read.some((one) => one?.present != null && one.present.conversation === null);
-      if (!isUnknown && Date.now() - began > APPEARS_WITHIN) return null;
+      if (!isUnknown && this.#mono() - began > APPEARS_WITHIN) return null;
     }
   }
 
@@ -587,7 +612,7 @@ export class Turns {
   }
 
   /** Keeps what was decided. `asked` says whose question it was and when, for one whose run is not there yet. */
-  #keep(workspace: string, thread: string, run: (Pick<Run, "id" | "began"> & Partial<Pick<RunRead, "message">>) | null, asked: Pick<Unjoined, "session" | "askedAt" | "provider">, { decision, why = null, clearSince = null, waits = null }: Verdict, at: Seconds = this.#parts.now()): void {
+  #keep(workspace: string, thread: string, run: (Pick<Run, "id" | "began"> & Partial<Pick<RunRead, "message">>) | null, asked: Pick<Unjoined, "session" | "askedAt" | "askedMono" | "provider">, { decision, why = null, clearSince = null, waits = null }: Verdict, at: Seconds = this.#parts.now()): void {
     const decided = { workspace, thread, decision, at, why, clearSince };
     if (run === null) this.#unjoined.set(keyOf(workspace, thread), { ...decided, ...asked, waits });
     else this.#settle({ ...decided, run: run.id }, run.began, waits, asked.provider, run.message ?? null);
@@ -624,7 +649,7 @@ export class Turns {
   /** What was decided for a turn of this conversation whose run is not there yet. */
   #joining(workspace: string, thread: string, session: string | null): Unjoined | null {
     const decided = this.#unjoined.get(keyOf(workspace, thread));
-    return decided !== undefined && Date.now() - decided.askedAt < JOINS_WITHIN && (session === null || decided.session === session) ? decided : null;
+    return decided !== undefined && this.#mono() - decided.askedMono < JOINS_WITHIN && (session === null || decided.session === session) ? decided : null;
   }
 
   /** Gives such a decision to its run: the one that was in progress when the hook asked, or that began soon after. */
@@ -632,7 +657,7 @@ export class Turns {
     const found = this.#joining(workspace, thread, session);
     if (found === null || (run.endedAt ?? Infinity) < found.askedAt || this.#beganOf(workspace, thread, run) > found.askedAt + JOINS_WITHIN) return null;
     this.#unjoined.delete(keyOf(workspace, thread));
-    const { session: _, askedAt: __, provider, waits, ...rest } = found;
+    const { session: _, askedAt: __, askedMono: ___, provider, waits, ...rest } = found;
     const decided = { ...rest, at, run: run.id };
     this.#settle(decided, run.began, waits, provider, run.message ?? null);
     return decided;
@@ -642,6 +667,14 @@ export class Turns {
   #beganOf(workspace: string, thread: string, { id, began }: Pick<Run, "id" | "began">): Milliseconds {
     const saw = this.#saw.get(keyOf(workspace, thread));
     return Math.min(began, saw?.run === id ? saw.at : Date.now());
+  }
+
+  /** When a Codex run began on Broam's monotonic clock, never later than `askedMono` or Broam's sighting of the run. */
+  #beganMonoOf(workspace: string, thread: string, run: Pick<Run, "id" | "began"> | null, askedMono: Milliseconds, wallAskedAt: Milliseconds): Milliseconds {
+    if (run === null) return askedMono;
+    const saw = this.#saw.get(keyOf(workspace, thread));
+    if (saw?.run === run.id) return Math.min(askedMono, saw.mono - Math.max(0, saw.at - run.began));
+    return askedMono - Math.max(0, wallAskedAt - run.began);
   }
 
   #isOverrideMessage(workspace: string, thread: string, message: string, after: string, overrides: readonly ActiveOverride[]): boolean {
@@ -800,6 +833,15 @@ export class Turns {
     this.#boundAt = Infinity;
   }
 
+  #boundFromMono(row: Question & { readonly run: string; readonly boundFrom: Milliseconds }): Milliseconds {
+    const key = keyOf(row.workspace, row.thread);
+    const kept = this.#boundMono.get(key);
+    if (kept?.run === row.run) return kept.from;
+    const from = this.#mono() - Math.max(0, Date.now() - row.boundFrom);
+    this.#boundMono.set(key, { run: row.run, from });
+    return from;
+  }
+
   #armBoundTimer(target: Milliseconds): void {
     if (this.#boundTimer !== null && this.#boundAt <= target) return;
     this.#clearBoundTimer();
@@ -807,7 +849,7 @@ export class Turns {
     this.#boundTimer = setTimeout(() => {
       this.#clearBoundTimer();
       this.#pollAskBounds();
-    }, Math.max(0, target - Date.now()));
+    }, Math.max(0, Math.ceil(target - this.#mono())));
     this.#boundTimer.unref();
   }
 
@@ -823,22 +865,30 @@ export class Turns {
     if (this.#stop.signal.aborted) return;
     const after = this.#parts.askHoldAfter ?? ASK_HOLD_AFTER;
     let earliest = Infinity;
-    for (const row of this.#parts.store.questions()) if (this.#isAskBoundRow(row)) earliest = Math.min(earliest, row.boundFrom + after);
+    const active = new Set<string>();
+    for (const row of this.#parts.store.questions()) {
+      if (!this.#isAskBoundRow(row)) continue;
+      active.add(keyOf(row.workspace, row.thread));
+      earliest = Math.min(earliest, this.#boundFromMono(row) + after);
+    }
+    for (const key of this.#boundMono.keys()) if (!active.has(key)) this.#boundMono.delete(key);
     if (!Number.isFinite(earliest)) return this.#clearBoundTimer();
-    this.#armBoundTimer(Math.max(Date.now(), earliest));
+    this.#armBoundTimer(Math.max(this.#mono(), earliest));
   }
 
   /** One 200 ms round over all `asked` rows older than 15 seconds, issuing at most one hold request per conversation. */
   #pollAskBounds(): void {
     if (this.#stop.signal.aborted) return;
-    const nowMs = Date.now();
+    const nowMono = this.#mono();
     const after = this.#parts.askHoldAfter ?? ASK_HOLD_AFTER;
     const eligible = this.#parts.store.questions().filter((row) => this.#isAskBoundRow(row));
+    const active = new Set(eligible.map((row) => keyOf(row.workspace, row.thread)));
+    for (const key of this.#boundMono.keys()) if (!active.has(key)) this.#boundMono.delete(key);
     if (eligible.length === 0) return;
     if (this.#parts.isCurrent()) {
       const known = this.#parts.blockers();
       for (const row of eligible) {
-        if (nowMs < row.boundFrom + after || !this.#parts.isLimited(row.workspace) || this.#bounding.has(row.session)) continue;
+        if (nowMono < this.#boundFromMono(row) + after || !this.#parts.isLimited(row.workspace) || this.#bounding.has(row.session)) continue;
         if (this.#holds.all().some((hold) => hold.session === row.session && hold.isUp)) continue;
         const decision = known(row.workspace, row.thread, row.agent, row.model);
         if (decision.reasons.length === 0) continue;
@@ -848,15 +898,15 @@ export class Turns {
             .ask({
               workspace: row.workspace, thread: row.thread, agent: row.agent, session: row.session,
               clients: this.#clientsOf(row.workspace), model: row.model, pool: decision.reasons[0]!.pool, ...toldOf(decision, this.#parts.now()),
-              quietSince: Date.now(), waitsUntil: null,
+              quietSince: this.#mono(), waitsUntil: null,
             })
             .finally(() => this.#bounding.delete(row.session)),
           "A question's hold does not stand",
         );
       }
     }
-    const nextDue = Math.min(...eligible.map((row) => row.boundFrom + after));
-    this.#armBoundTimer(nextDue > nowMs ? nextDue : nowMs + ASK_HOLD_POLL);
+    const nextDue = Math.min(...eligible.map((row) => this.#boundFromMono(row) + after));
+    this.#armBoundTimer(nextDue > nowMono ? nextDue : nowMono + ASK_HOLD_POLL);
   }
 
   /** Determines whether a run after a `state: "sent"` wait is Broam's continuation (`"open"` / `"override"`) or not (`null`). */
@@ -1044,7 +1094,7 @@ export class Turns {
         this.#parts.store.recordRunEnded(workspace, one.id, one.latest.id, at, one.latest.endedAt);
       }
       const run = one.active ?? one.latest?.id;
-      if (run !== undefined && this.#saw.get(key)?.run !== run) this.#saw.set(key, { run, at: Date.now() });
+      if (run !== undefined && this.#saw.get(key)?.run !== run) this.#saw.set(key, { run, at: Date.now(), mono: this.#mono() });
       this.#seen.set(key, one);
       this.#met.delete(key);
       this.#claims.follow(one);
@@ -1095,7 +1145,7 @@ export class Turns {
     }
     this.#claims.remove(workspace);
     this.#listed.delete(workspace);
-    for (const map of [this.#seen, this.#met, this.#saw, this.#sent, this.#lookedBack, this.#unjoined, this.#toPlace, this.#left, this.#continued, this.#checkedOwed]) {
+    for (const map of [this.#seen, this.#met, this.#saw, this.#sent, this.#lookedBack, this.#unjoined, this.#toPlace, this.#left, this.#continued, this.#checkedOwed, this.#boundMono]) {
       for (const key of map.keys()) if (key.startsWith(`${workspace}\n`)) map.delete(key);
     }
     this.#goingOn.remove(workspace);
@@ -1390,7 +1440,7 @@ export class Turns {
     if (isGone || active !== null || latest === null || !latest.isOver || this.#agentOf(seen) !== "codex" || !this.#parts.isCurrent() || !this.#parts.server(workspace)?.isConnected) return;
     if (latest.askedAt < (this.#parts.now() - IN_USE) * 1000 || this.#placing.has(key) || this.#toPlace.has(key)) return;
     const left = this.#left.get(key);
-    if (left?.run === latest.id && Date.now() < left.until) return;
+    if (left?.run === latest.id && this.#mono() < left.until) return;
     if (this.#holds.all().some((hold) => hold.workspace === workspace && hold.thread === id && hold.agent === "codex")) return;
     // What Broam sent to go on after this run is about to begin.
     if (holdOf(this.#parts.store.wait(workspace, id), this.#parts.store.question(workspace, id), seen, this.#parts.now()).kind === "on-its-way") return;
@@ -1419,10 +1469,10 @@ export class Turns {
   async #holdThis(key: string, { workspace, id, model, latest }: ThreadSeen): Promise<void> {
     const server = this.#parts.server(workspace);
     // No run is in progress when the server answers this, so whatever ends later has begun a turn.
-    const quietSince = Date.now();
+    const quietSince = this.#mono();
     const read = await server?.read(id, this.#patience());
     if (read == null || read.isGone || read.present !== null) return;
-    const leave = (milliseconds: number): void => void this.#left.set(key, { run: latest!.id, until: Date.now() + milliseconds });
+    const leave = (milliseconds: number): void => void this.#left.set(key, { run: latest!.id, until: this.#mono() + milliseconds });
     const { last } = read;
     // Its latest run can have been another coding agent's. Codex then begins a conversation, and runs its hook for that.
     if (last === null || last.conversation === null || server!.agentOf(last.instance) !== "codex") return leave(Infinity);
@@ -1432,7 +1482,7 @@ export class Turns {
     const became = await this.#holds.ask({ workspace, thread: id, agent: "codex", session, clients: this.#clientsOf(workspace), model: model.model, pool: decision.reasons[0]!.pool, ...toldOf(decision, this.#parts.now()), quietSince, waitsUntil: null });
     // A turn has begun there, or the just-finished turn ended within the answer's transit before `quietSince`. Try once more after a short pause before leaving it alone for `BUSY_FOR`.
     if (became === "busy" && !(this.#left.get(key)?.run === latest!.id && this.#left.get(key)?.retried)) {
-      this.#left.set(key, { run: latest!.id, until: Date.now() + BUSY_RETRY, retried: true });
+      this.#left.set(key, { run: latest!.id, until: this.#mono() + BUSY_RETRY, retried: true });
       this.#run(
         sleep(BUSY_RETRY, undefined, { signal: this.#stop.signal }).then(
           () => {

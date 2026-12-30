@@ -84,24 +84,23 @@ export class Holds {
   /**
    * Asks the gateway to hold a conversation, and says what became of it. While the hook that asks for it waits, a
    * request that fails is sent again. After that the next set still names it, so that Broam learns whether it stands.
+   * `quietSince`, `waitsUntil` and `hookAskedAt` are on Broam's monotonic clock and translated onto Xolotl's clock once.
    */
   async ask(hold: Asked): Promise<HoldStatus> {
     if (this.#isStopped) return "late";
-    const wallNow = Date.now();
-    const monoNow = this.#mono();
-    const localWaitsUntil = hold.waitsUntil === null ? null : monoNow + (hold.waitsUntil - wallNow);
+    const localWaitsUntil = hold.waitsUntil;
     const before = this.#holds.get(hold.session);
     // A conversation that is on hold keeps its hold. An ID that Xolotl has rejected is never sent again.
-    const { id, askedAt } = before?.isUp ? before : { id: crypto.randomUUID() as string, askedAt: wallNow };
+    const { id, askedAt } = before?.isUp ? before : { id: crypto.randomUUID() as string, askedAt: Date.now() };
     if (before !== undefined && before.id !== id) this.#end(before, this.#sentAt);
     const { promise, resolve } = Promise.withResolvers<HoldStatus>();
     this.#asking.get(hold.session)?.settle("late");
     this.#asking.set(hold.session, { id, workspace: hold.workspace, thread: hold.thread, agent: hold.agent, localWaitsUntil, settle: resolve });
-    void this.#place(hold, id, askedAt, wallNow, monoNow, localWaitsUntil);
+    void this.#place(hold, id, askedAt, localWaitsUntil);
     return promise;
   }
 
-  async #place(hold: Asked, id: string, askedAt: Milliseconds, wallNow: Milliseconds, monoNow: Milliseconds, localWaitsUntil: Milliseconds | null): Promise<void> {
+  async #place(hold: Asked, id: string, askedAt: Milliseconds, localWaitsUntil: Milliseconds | null): Promise<void> {
     let offset: number | null = null;
     if (this.#xolotl.offset !== undefined) {
       for (;;) {
@@ -124,10 +123,10 @@ export class Holds {
       }
     }
     if (this.#isStopped || this.#asking.get(hold.session)?.id !== id) return;
-    // Translate each time onto Xolotl's clock once when the event happens, and keep that number unchanged in `turns.db`.
-    const toGateway = (wall: Milliseconds | null | undefined): Milliseconds | null => {
-      if (wall == null) return null;
-      return offset === null ? wall : Math.floor(monoNow + (wall - wallNow) + offset);
+    // Translate each monotonic time onto Xolotl's clock once when the event happens, and keep that number unchanged in `turns.db`.
+    const toGateway = (at: Milliseconds | null | undefined): Milliseconds | null => {
+      if (at == null) return null;
+      return offset === null ? Math.floor(Date.now() + (at - this.#mono())) : Math.floor(at + offset);
     };
     const asked: Hold = {
       ...hold,

@@ -16,7 +16,7 @@ export type Actions = { readonly [Action in keyof PeopleActions]?: (payload: Peo
 export interface Parts {
   readonly workspaces: Workspaces;
   readonly kiroshi: Kiroshi;
-  readonly turns: Pick<Turns, "begin" | "end">;
+  readonly turns: Pick<Turns, "begin" | "end"> & Partial<Pick<Turns, "nowMonotonic">>;
   readonly starts: Pick<Starts, "request" | "read" | "withdraw">;
   /** The actions that this version of Broam has. */
   readonly actions: ReadonlySet<string>;
@@ -89,7 +89,7 @@ export function api({ workspaces, kiroshi, turns, starts, actions, act: perform,
   });
 
   app.post("/v1/turns", async (context) => {
-    const arrived = Date.now();
+    const arrived = turns.nowMonotonic?.() ?? performance.now();
     const workspace = await workspaceOf(context);
     if (workspace === null) return unknownToken(context);
     const request = turnRequest.safeParse(await bodyOf(context));
@@ -98,7 +98,7 @@ export function api({ workspaces, kiroshi, turns, starts, actions, act: perform,
   });
 
   app.post("/v1/turn-ends", async (context) => {
-    const arrived = Date.now();
+    const arrived = turns.nowMonotonic?.() ?? performance.now();
     const workspace = await workspaceOf(context);
     if (workspace === null) return unknownToken(context);
     const request = turnEndRequest.safeParse(await bodyOf(context));
