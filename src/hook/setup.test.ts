@@ -1026,6 +1026,27 @@ describe("broam-hook setup and remove", () => {
     });
   });
 
+  test("remove leaves a server that takes the place of Broam's while it writes, and does not say that it took the tools out", async () => {
+    setupWorkspaceFixtures();
+    const list = new ToolListStandIn(stateDir);
+    const said: string[] = [];
+    const deps = (more: Partial<Parameters<typeof runSetup>[1]> = {}) => makeDeps({ openToolList: list.open, stdout: (line) => said.push(line), stderr: (line) => said.push(line), ...more });
+    assert.equal(await runSetup([broam.url, "--user", "--no-color"], deps()), 0);
+    const file = join(stateDir, "settings.json");
+    const own = { enabled: true, transport: { type: "stdio", command: "/usr/bin/my-broam", args: [], env: [] } };
+    let isReplaced = false;
+    const beforeWrite = (path: string): void => {
+      if (path !== file || isReplaced) return;
+      isReplaced = true;
+      const settings = JSON.parse(readFileSync(file, "utf8")) as { mcpServers: Record<string, unknown> };
+      writeFileSync(file, JSON.stringify({ ...settings, mcpServers: { broam: own } }));
+    };
+    said.splice(0);
+    assert.equal(await runRemove(["--no-color"], deps({ discoverServer: async () => null, beforeWrite })), 0);
+    assert.deepEqual([isReplaced, (JSON.parse(readFileSync(file, "utf8")) as { mcpServers: unknown }).mcpServers], [true, { broam: own }]);
+    assert.ok(!said.some((line) => line.includes("Broam's tools")), said.join("\n"));
+  });
+
   test("hookDigestForBytes matches sha256 prefix", () => {
     assert.equal(hookDigestForBytes(fakeHookBytes), sha256(fakeHookBytes.toString("utf8")).slice(0, 16));
   });

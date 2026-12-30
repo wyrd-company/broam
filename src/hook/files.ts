@@ -685,8 +685,18 @@ export function removeAntigravityHooks(existingText: string, ownedHookDirs: Read
 
 // --- Secret-safe YAML edits and multi-digest ownership for `hook.yml` ---
 
-/** Takes one server out of the list of servers in T3 Code's settings file, and changes nothing else in it. */
-export function withoutServer(existingText: string, name: string): FileChange {
+/** The servers for agents in the text of a settings file of T3 Code, or `undefined` when there are none that can be read. */
+export function serversIn(text: string | null): Readonly<Record<string, unknown>> | undefined {
+  try {
+    return parseJsoncObject(text, "settings.json").value["mcpServers"] as Readonly<Record<string, unknown>> | undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Takes one server out of that list when it is ours as it stands there now, and changes nothing else. */
+export function withoutServer(existingText: string | null, name: string, isOurs: (entry: unknown) => boolean): FileChange {
+  if (existingText === null || !isOurs(serversIn(existingText)?.[name])) return { changed: false, content: existingText };
   return { changed: true, content: applyJsoncModify(existingText, ["mcpServers", name], undefined, detectFormatting(existingText)) };
 }
 

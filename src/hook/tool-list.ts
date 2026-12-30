@@ -1,8 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { basename, dirname } from "node:path";
 
-import { T3Client } from "@wyrd-company/t3code-lib";
-
 import type { RunningT3Server } from "./discover.ts";
 import { parseContentAddressedHookName } from "./files.ts";
 
@@ -88,6 +86,8 @@ export async function openToolList({ baseDir, origin }: Pick<RunningT3Server, "b
   }
   const { sessionId, token } = session;
   if (typeof sessionId !== "string" || typeof token !== "string") throw new Error("`t3 auth session issue` gave no session.");
+  // It takes longer to load than all the rest, and only setup and remove need it.
+  const { T3Client } = await import("@wyrd-company/t3code-lib");
   const client = T3Client.create({ baseUrl: origin, accessToken: token, clientLabel: "Broam setup", openTimeoutMs: LIMIT });
   // What T3 Code says when it refuses something can be told. The token is in none of it, and is taken out all the same.
   const asked = async <Result>(work: (signal: AbortSignal) => Promise<Result>): Promise<Result> => {

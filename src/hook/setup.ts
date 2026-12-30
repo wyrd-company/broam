@@ -47,11 +47,11 @@ import {
   mergeHookYaml,
   mergePromptAndStopHooks,
   parseContentAddressedHookName,
-  parseJsoncObject,
   redactUrl,
   removeAntigravityHooks,
   removeHookYaml,
   removePromptAndStopHooks,
+  serversIn,
   sha256Hex,
   shellCommand,
   withoutServer,
@@ -685,15 +685,6 @@ function tryReadFile(filePath: string): Buffer | null {
     return readFileSync(filePath);
   } catch {
     return null;
-  }
-}
-
-/** The servers for agents in a settings file of T3 Code, or `undefined` when there are none that can be read. */
-function serversIn(file: string): Readonly<Record<string, unknown>> | undefined {
-  try {
-    return parseJsoncObject(tryReadFile(file)?.toString("utf8") ?? null, file).value["mcpServers"] as Readonly<Record<string, unknown>> | undefined;
-  } catch {
-    return undefined;
   }
 }
 
@@ -1501,12 +1492,13 @@ export async function runRemove(args: readonly string[], deps: SetupDeps = {}): 
 
     // 2. Take the tools out of T3 Code's list. T3 Code does it while it runs. Otherwise nobody else changes its settings file.
     const settingsFiles = (["userdata", "dev"] as const).map((variant) => join(baseDir, variant, "settings.json")).filter((file) => existsSync(file));
-    const withTools = settingsFiles.filter((file) => foundIn(serversIn(file)?.[TOOLS_ENTRY], ownedHookDirs).kind === "ours");
+    const isOurs = (entry: unknown): boolean => foundIn(entry, ownedHookDirs).kind === "ours";
+    const withTools = settingsFiles.filter((file) => isOurs(serversIn(tryReadFile(file)?.toString("utf8") ?? null)?.[TOOLS_ENTRY]));
     const running = withTools.length === 0 ? null : await (deps.discoverServer ?? discoverT3Server)({ home, env, baseDir, ...(deps.fetchImpl ? { fetchImpl: deps.fetchImpl } : {}) });
     for (const file of withTools) {
       if (running === null || dirname(file) !== running.stateDir) {
-        commitUserEdit(file, (text) => withoutServer(text!, TOOLS_ENTRY), editOpts);
-        removed.push(`Broam's tools from ${shortPath(file, home)}`);
+        const { changed } = commitUserEdit(file, (text) => withoutServer(text, TOOLS_ENTRY, isOurs), editOpts);
+        if (changed) removed.push(`Broam's tools from ${shortPath(file, home)}`);
       } else {
         let list: ToolList | undefined;
         try {
