@@ -16,6 +16,8 @@ export const ACTIONS = Object.freeze([
   "budget.add",
   "budget.edit",
   "budget.remove",
+  "epic.finish",
+  "epic.dismiss",
   "lending.save",
   "thread.label",
   "override.grant",

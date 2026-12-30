@@ -493,6 +493,7 @@ export function makeOverview(overrides = {}) {
       ],
     },
     planned: [],
+    finished: [],
     "work-types": [
       { "work-type": "building", used: [{ pool: "claude/7d", used: 41 }, { pool: "codex/7d", used: 45 }] },
       { "work-type": "review", used: [{ pool: "claude/7d", used: 18 }, { pool: "codex/7d", used: 20 }] },
