@@ -43,7 +43,7 @@ export class Changes {
   }
 
   /** Makes a change with everything that follows from it, or nothing of it. Inside the transaction, a known ID first gets its stored answer even with an older revision; then `expectedRevision` is checked; then the change is made. When `work` says that it is `Refused`, nothing of it is kept. */
-  make(id: string, action: string, by: Person, work: () => Made, expectedRevision?: number): Answer {
+  make(id: string, action: string, by: Person, work: () => Made, expectedRevision?: number, after?: (revises: boolean) => Answer | undefined): Answer {
     return this.#store.transaction(() => {
       const before = this.#store.change(id);
       if (before !== null) return before.answer;
@@ -56,15 +56,19 @@ export class Changes {
       const replaced = settings === undefined ? null : this.#store.changeSettings(settings, id, at);
       if (revises) this.#store.bumpDivisionRevision();
       const until = Math.min(at + UNDOABLE, this.#around.nextReset() ?? Infinity);
-      const whole = { "undo-until": replaced === null ? null : new Date(until * 1000).toISOString().replace(".000Z", "Z"), ...answer };
-      this.#store.addChange({ id, action, at, by, setsLimit, revises, answer: whole, replaced });
+      const base = { "undo-until": replaced === null ? null : new Date(until * 1000).toISOString().replace(".000Z", "Z"), ...answer };
+      this.#store.addChange({ id, action, at, by, setsLimit, revises, answer: base, replaced });
       if (settings !== undefined) this.#around.follow(id, action);
+      const extra = after?.(revises);
+      if (extra === undefined) return base;
+      const whole = { ...base, ...extra };
+      this.#store.setChangeAnswer(id, whole);
       return whole;
     });
   }
 
   /** Puts back exactly what a change replaced. It is refused when that is not possible any more, or would alter what came after. */
-  undo(id: string, undone: string, by: Person): Answer {
+  undo(id: string, undone: string, by: Person, after?: (revises: boolean) => Answer | undefined): Answer {
     return this.make(id, "change.undo", by, () => {
       const refuse = (why: string): never => {
         throw new Refused("cannot-undo", why);
@@ -82,7 +86,7 @@ export class Changes {
       if (back === "changed") refuse("Something newer changed the same.");
       if (back === "taken" || !this.#around.isSound()) refuse("It does not fit any more. Something newer took what it would need.");
       return { revises: change.revises };
-    });
+    }, undefined, after);
   }
 
   /** Forgets what expired changes replaced, and deletes the T3 Code sessions of removed workspaces whose undo time is over. */

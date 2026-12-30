@@ -58,8 +58,8 @@ suite("dividing the week, as a person and an agent do it", () => {
     assert.deepEqual({ ...(await broam.person("overview", {})), at: "" }, { ...before, at: "" }, "a preview changes nothing");
 
     const added = await broam.change("budget.add", { budget: wanted });
-    assert.deepEqual(added, { "undo-until": "2027-03-03T09:10:00Z", budget: "storefront" });
     const after = await broam.person("overview", {});
+    assert.deepEqual(added, { "undo-until": "2027-03-03T09:10:00Z", budget: "storefront", division: after.division });
     assert.deepEqual(after.division, { ...preview.division, revision: preview.division.revision + 1 }, "a preview says what a save then does");
     assert.deepEqual([after["limits-set"], after.workspaces[0]!.projects.map((project) => project["covered-by"])], [true, [null, "storefront"]]);
     const { gates } = await broam.automation<GateList>("GET", "/v1/gates");
@@ -727,5 +727,95 @@ suite("dividing the week, as a person and an agent do it", () => {
     const benAfter = await broam.person("overview", {}, ben);
     assert.equal(anaAfter.caller, anaBefore.caller);
     assert.equal(benAfter.caller, benBefore.caller);
+  });
+
+  test("every division-revising action returns the committed division and revision, supports back-to-back mixed changes without overview, and preserves the first division on replay", async () => {
+    await broam.thread("one");
+    await broam.work(MONDAY + DAY, { one: 0.1 });
+    const thread = { workspace: broam.box.id, thread: "one" };
+    const startRev = (await division()).revision;
+
+    // 1. budget.add returns committed division (revision + 1) matching overview.
+    const addId = randomUUID();
+    const added = await broam.person("budget.add", { "change-id": addId, revision: startRev, budget: budget("Storefront", 40, { covers: [shop()] }) });
+    assert.ok(added.division, "budget.add must return committed division");
+    assert.equal(added.division.revision, startRev + 1);
+    assert.deepEqual(added.division, await division());
+
+    // 2. Back-to-back mixed change without calling overview: shares.save (budget share, reserve, type cap) uses added.division.revision!
+    const shareId = randomUUID();
+    const shared = await broam.person("shares.save", {
+      "change-id": shareId,
+      revision: added.division.revision,
+      changes: [
+        { target: target("storefront"), pool: null, share: 45 },
+        { target: { kind: "reserve" }, pool: null, share: 12 },
+        { target: { kind: "type-cap", "work-type": "review" }, pool: null, share: 25 },
+      ],
+    });
+    assert.ok(shared.division, "shares.save must return committed division");
+    assert.equal(shared.division.revision, startRev + 2);
+    assert.equal(shared.division.budgets.find(({ id }) => id === "storefront")?.share, 45);
+    assert.equal(shared.division.reserve.share, 12);
+    assert.equal(shared.division.caps.find((c) => c["work-type"] === "review")?.share, 25);
+    assert.deepEqual(shared.division, await division());
+
+    // 3. Back-to-back lending.save using shared.division.revision (no intervening overview!).
+    const lendId = randomUUID();
+    const lent = await broam.person("lending.save", { "change-id": lendId, revision: shared.division.revision, budget: "storefront", lends: false });
+    assert.ok(lent.division, "lending.save must return committed division");
+    assert.equal(lent.division.revision, startRev + 3);
+    assert.equal(lent.division.budgets.find(({ id }) => id === "storefront")?.lends, false);
+    assert.deepEqual(lent.division, await division());
+
+    // 4. budget.edit (name + covers/sources) using lent.division.revision.
+    const editId = randomUUID();
+    const edited = await broam.person("budget.edit", { "change-id": editId, revision: lent.division.revision, budget: "storefront", name: "Shop", covers: [] });
+    assert.ok(edited.division, "budget.edit must return committed division");
+    assert.equal(edited.division.revision, startRev + 4);
+    assert.equal(edited.division.budgets.find(({ id }) => id === "storefront")?.name, "Shop");
+    assert.deepEqual(edited.division, await division());
+
+    // 5. workspace.hold using edited.division.revision.
+    const holdId = randomUUID();
+    const held = await broam.person("workspace.hold", { "change-id": holdId, revision: edited.division.revision, workspace: broam.box.id, held: false });
+    assert.ok(held.division, "workspace.hold must return committed division");
+    assert.equal(held.division.revision, startRev + 5);
+    assert.deepEqual(held.division, await division());
+
+    // 6. change.undo of a division-revising change returns the restored division and bumped revision.
+    const undoHold = await broam.person("change.undo", { "change-id": randomUUID(), undo: holdId });
+    assert.ok(undoHold.division, "undo of division change must return committed division");
+    assert.equal(undoHold.division.revision, startRev + 6);
+    assert.deepEqual(undoHold.division, await division());
+
+    const undoEdit = await broam.person("change.undo", { "change-id": randomUUID(), undo: editId });
+    assert.ok(undoEdit.division);
+    assert.equal(undoEdit.division.revision, startRev + 7);
+    assert.equal(undoEdit.division.budgets.find(({ id }) => id === "storefront")?.name, "Storefront");
+    assert.deepEqual(undoEdit.division, await division());
+
+    // 7. Replay of an earlier change-id returns its exact stored first answer (with its original revision) and does not alter current state.
+    const replayedShare = await broam.person("shares.save", {
+      "change-id": shareId,
+      revision: startRev + 1,
+      changes: [{ target: target("storefront"), pool: null, share: 45 }],
+    });
+    assert.deepEqual(replayedShare, shared);
+    assert.equal((await division()).revision, startRev + 7);
+
+    // 8. non-division change (thread.label) omits division; budget.remove and workspace.remove return committed division.
+    const labeled = await broam.change("thread.label", { thread, "work-type": "review", "whole-period": false });
+    assert.equal("division" in labeled, false, "non-division changes must not include division");
+
+    const removed = await broam.person("budget.remove", { "change-id": randomUUID(), revision: undoEdit.division.revision, budget: "storefront" });
+    assert.ok(removed.division, "budget.remove must return committed division");
+    assert.equal(removed.division.revision, startRev + 8);
+    assert.deepEqual(removed.division, await division());
+
+    const wsRemoved = await broam.person("workspace.remove", { "change-id": randomUUID(), revision: removed.division.revision, workspace: broam.box.id });
+    assert.ok(wsRemoved.division, "workspace.remove must return committed division");
+    assert.equal(wsRemoved.division.revision, startRev + 9);
+    assert.deepEqual(wsRemoved.division, await division());
   });
 });

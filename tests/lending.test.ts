@@ -74,7 +74,8 @@ suite("budgets that lend each other, as people and agents meet it", () => {
     assert.deepEqual(await open(), ["open", [true, true, true]]);
     const [first, second] = [randomUUID(), randomUUID()];
     const answer = await broam.change("lending.save", { budget: "docs", lends: false }, first);
-    assert.deepEqual(answer, { "undo-until": "2027-03-05T09:10:00Z" });
+    assert.equal(answer["undo-until"], "2027-03-05T09:10:00Z");
+    assert.deepEqual(answer.division, await division(broam));
     await broam.change("lending.save", { budget: "unassigned", lends: false }, second);
     assert.deepEqual(await open(), ["closed", [true, false, false]]);
     // The same press again changes nothing, also when a newer one came in between.

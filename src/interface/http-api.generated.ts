@@ -601,9 +601,11 @@ export interface ShareLimit {
 /** The plugin's ID for this press, such as a UUID. The ID alone says that it is the same change. */
 export type ChangeId = string;
 
-/** The change is made. Read `overview` or `thread` again to see what follows from it. */
+/** The change is made. Actions that revise the division include `division` as it is after the change, with its new `revision`. Read `overview` or `thread` again to see what else follows from it. */
 export interface Changed {
   readonly "undo-until": UndoUntil;
+  /** The division of the week as it is after the change, with its new `revision`. Present when the action revised the division (including `change.undo` of one). */
+  readonly division?: Division;
 }
 
 /** Until when `change.undo` can put back what this change replaced, or `null` for a change that cannot be put back. Offer Undo only with a time. */
@@ -1520,6 +1522,8 @@ export interface BudgetAddPayload {
 export interface BudgetAdded {
   readonly "undo-until": UndoUntil;
   readonly budget: BudgetId;
+  /** The division of the week as it is after the change, with its new `revision`. */
+  readonly division?: Division;
 }
 
 /** Sets both. */
@@ -1542,6 +1546,8 @@ export interface BudgetRemoved {
   readonly "undo-until": UndoUntil;
   /** The budget that its use counts in from now on. */
   readonly "counts-in": BudgetRef;
+  /** The division of the week as it is after the change, with its new `revision`. */
+  readonly division?: Division;
 }
 
 /** The epic's share goes back to where it was taken from, and its estimate, its ready mark and what is left of its releases end. It works for an epic without a share too. One that has none of these, or that is finished already, is refused as `not-found`. `undo-until` of the answer is later than after other changes, and until then the epic is in `finished`. */

@@ -1461,6 +1461,11 @@ export class Store {
     this.#run("INSERT INTO change VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)", id, action, at, by.issuer, by.subject, by.name, setsLimit ? 1 : 0, revises ? 1 : 0, JSON.stringify(answer), replaced === null ? null : JSON.stringify(replaced));
   }
 
+  /** Replaces the stored answer of a change just committed in the same transaction, once post-change views have been built. */
+  setChangeAnswer(id: string, answer: Readonly<Record<string, unknown>>): void {
+    this.#run("UPDATE change SET answer = ? WHERE id = ?", JSON.stringify(answer), id);
+  }
+
   /** When the first change was made that set a limit and still stands, or `null`. */
   firstLimit(): Seconds | null {
     return this.#get("SELECT min(at) AS at FROM change WHERE undone_by IS NULL AND sets_limit = 1")!["at"] as number | null;

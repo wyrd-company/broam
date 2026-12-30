@@ -156,4 +156,39 @@ suite("the changes that people make", () => {
     assert.equal(store.divisionRevision(), 3);
     assert.deepEqual(settings(), { a: 1 });
   });
+
+  test("post-commit answer fields from `after` are stored, returned on replay, and skipped on replay or refusal", () => {
+    let calls = 0;
+    const after = (revises: boolean) => {
+      calls += 1;
+      return revises ? { rev: store.divisionRevision() } : undefined;
+    };
+    const first = changes.make("c1", "shares.save", ANA, () => ({ settings: new Map([["a", 1]]) }), 0, after);
+    assert.deepEqual(first, { "undo-until": "2027-03-01T09:10:00Z", rev: 1 });
+    assert.equal(calls, 1);
+    assert.deepEqual(store.change("c1")!.answer, first);
+
+    const second = changes.make("c2", "shares.save", BEN, () => ({ settings: new Map([["a", 2]]) }), 1, after);
+    assert.deepEqual(second, { "undo-until": "2027-03-01T09:10:00Z", rev: 2 });
+    assert.equal(calls, 2);
+
+    // Replaying c1 returns its stored first answer without calling after again.
+    assert.deepEqual(changes.make("c1", "shares.save", ANA, () => ({ settings: new Map([["a", 99]]) }), 0, after), first);
+    assert.equal(calls, 2);
+
+    // A refused call does not invoke after.
+    assert.throws(() => changes.make("c3", "shares.save", ANA, () => ({ settings: new Map([["a", 99]]) }), 0, after), Refused);
+    assert.equal(calls, 2);
+
+    // Undo of a revising change calls after with revises=true and persists its result.
+    const undone = changes.undo("u2", "c2", BEN, after);
+    assert.deepEqual(undone, { "undo-until": null, rev: 3 });
+    assert.equal(calls, 3);
+    assert.deepEqual(store.change("u2")!.answer, undone);
+
+    // Non-revising change gets revises=false and omits extra fields.
+    const nonRev = changes.make("lbl", "thread.label", ANA, () => ({}), undefined, after);
+    assert.deepEqual(nonRev, { "undo-until": null });
+    assert.equal(calls, 4);
+  });
 });

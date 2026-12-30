@@ -82,9 +82,12 @@ export function peopleActions({ store, budgets, labels, changes, standings, draw
     if (found?.kind !== "weekly") throw new Refused("not-found", `There is no weekly limit ${id}.`);
     return found;
   };
+  /** Builds the committed division right after a division-revising change, using the same view function as `overview`. */
+  const afterDivision = (revises: boolean): { readonly division: ReturnType<typeof divisionView> } | undefined =>
+    revises ? { division: divisionView({ ...drawn(), standing: { ...standings.work(), claims: front().going.claims }, covers: budgets.now().covers, revision: store.divisionRevision() }) } : undefined;
   /** Makes a change with what follows from it, and has everything decided by it at once. */
   const make = <Answer extends Made>(id: string, action: string, call: SignedCall, work: Parameters<Changes["make"]>[3], expectedRevision?: number): Answer => {
-    const answer = changes.make(id, action, by(call), work, expectedRevision);
+    const answer = changes.make(id, action, by(call), work, expectedRevision, afterDivision);
     standings.refresh();
     return answer as unknown as Answer;
   };
@@ -251,7 +254,7 @@ export function peopleActions({ store, budgets, labels, changes, standings, draw
     "need.ask": (payload, call) => make<Made>(payload["change-id"], "need.ask", call, () => askNeed(payload, by(call))),
     "thread.move": (payload, call) => make<Made>(payload["change-id"], "thread.move", call, () => moveThread(payload, by(call))),
     "change.undo": ({ "change-id": id, undo }, call) => {
-      const answer = changes.undo(id, undo, by(call));
+      const answer = changes.undo(id, undo, by(call), afterDivision);
       standings.refresh();
       return answer as unknown as Made;
     },
