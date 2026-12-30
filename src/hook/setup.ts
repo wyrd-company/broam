@@ -980,14 +980,15 @@ export async function runSetup(args: readonly string[], deps: SetupDeps = {}): P
       ? [...keyGroupsMap.entries()].map(([digest, agents]) => ({ sha256: digest, "coding-agents": [...agents] }))
       : [...keyResult.keys];
 
-  if (keyResult.withoutXolotl.length > 0) {
-    const names = listNames(keyResult.withoutXolotl.map((a) => AGENT_NAMES[a]));
-    err(formatErrorLine(icons.bad, `${names} here ${keyResult.withoutXolotl.length === 1 ? "does" : "do"} not go through Xolotl, so Broam cannot see what it uses. Point ${keyResult.withoutXolotl.length === 1 ? "it" : "them"} at Xolotl first:\nhttps://wyrd.foo/docs/xolotl/clients`));
-    return 1;
-  }
   if (finalKeys.length === 0) {
-    if (skippedIssues.length > 0) err("Nothing was changed.");
-    else err(formatErrorLine(icons.bad, "No coding agent here goes through Xolotl, so Broam cannot identify this workspace. Point an agent at Xolotl first:\nhttps://wyrd.foo/docs/xolotl/clients"));
+    if (skippedIssues.length > 0) {
+      if (skippedIssues.some((i) => i.kind === "no-gateway")) {
+        err("To point an agent at Xolotl first: https://wyrd.foo/docs/xolotl/clients");
+      }
+      err("Nothing was changed.");
+    } else {
+      err(formatErrorLine(icons.bad, "No Xolotl client key was found or supplied, so Broam cannot identify this workspace. Supply one with --key-file <instance>=<path> or point an agent at Xolotl first:\nhttps://wyrd.foo/docs/xolotl/clients\nNothing was changed."));
+    }
     return 1;
   }
 

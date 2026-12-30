@@ -95,7 +95,6 @@ describe("client key discovery, --key-file, and secret-safe helper execution", (
       );
       const res = await discoverClientKeys({ instances: [makeCodex()], etcDir, home });
       assert.deepEqual(res.issues, []);
-      assert.deepEqual(res.withoutXolotl, []);
       assert.deepEqual(res.keys, [{ sha256: sha256("xol_codex_helper_key_1"), "coding-agents": ["codex"] }]);
       assert.equal(res.byInstance["codex"], sha256("xol_codex_helper_key_1"));
 
@@ -147,11 +146,10 @@ describe("client key discovery, --key-file, and secret-safe helper execution", (
       );
       const agyUnset = await discoverClientKeys({ instances: [makeAntigravity({ environment: {} })], etcDir, home });
       assert.deepEqual(agyUnset.issues, []);
-      assert.deepEqual(agyUnset.withoutXolotl, []);
     });
   });
 
-  describe("All 5 round-1 review reproductions and issue #70 deadline enforcement", () => {
+  describe("Review reproductions and issue #70 deadline enforcement", () => {
     test("Finding 1 (PRRT_kwDOWhdO5M7KT_2M): NUL byte in auth.args never throws uncaught or leaks the value", async () => {
       const secretNul = "SECRET_NUL_VALUE_901";
       writeFileSync(
@@ -159,7 +157,6 @@ describe("client key discovery, --key-file, and secret-safe helper execution", (
         `model_provider = "xolotl"\n[model_providers.xolotl]\nbase_url = "https://xolotl.example.com/codex/v1"\n[model_providers.xolotl.auth]\ncommand = "cat"\nargs = ["${secretNul}\\u0000tail"]\n`,
       );
       const res = await discoverClientKeys({ instances: [makeCodex()], etcDir, home });
-      assert.deepEqual(res.withoutXolotl, []);
       assert.equal(res.issues.length, 1);
       assert.equal(res.issues[0]!.kind, "helper-failed");
       assert.ok(res.issues[0]!.message.includes(join(codexHome, "config.toml")));
@@ -186,7 +183,7 @@ describe("client key discovery, --key-file, and secret-safe helper execution", (
       assert.equal(res.issues[0]!.message.includes("ENV_SECRET_2"), false);
     });
 
-    test("Finding 3 (PRRT_kwDOWhdO5M7KT_4Q): launchArgs overriding auth/provider via -c refuses to guess", async () => {
+    test("Finding 3 (PRRT_kwDOWhdO5M7KT_4Q, discussion_r5094388842): launchArgs or T3CODE_CODEX_LAUNCH_ARGS overriding auth/provider via -c refuses to guess", async () => {
       const keyFile = join(root, "file-key.txt");
       writeFileSync(keyFile, "xol_from_file");
       writeFileSync(
@@ -202,6 +199,35 @@ describe("client key discovery, --key-file, and secret-safe helper execution", (
       assert.equal(res.issues.length, 1);
       assert.equal(res.issues[0]!.kind, "ambiguous");
       assert.match(res.issues[0]!.message, /launch arguments/u);
+
+      // T3CODE_CODEX_LAUNCH_ARGS in host or instance environment also refuses to guess.
+      const resEnv = await discoverClientKeys({
+        instances: [
+          makeCodex({
+            environment: {
+              PATH: process.env["PATH"],
+              HOME: home,
+              T3CODE_CODEX_LAUNCH_ARGS: `-c 'model_providers.gateway.auth.args=["/override/key"]'`,
+            },
+          }),
+        ],
+        etcDir,
+        home,
+      });
+      assert.deepEqual(resEnv.keys, []);
+      assert.equal(resEnv.issues.length, 1);
+      assert.equal(resEnv.issues[0]!.kind, "ambiguous");
+      assert.match(resEnv.issues[0]!.message, /T3CODE_CODEX_LAUNCH_ARGS/u);
+
+      // Claude --setting-sources also refuses to guess.
+      writeFileSync(join(claudeHome, "settings.json"), JSON.stringify({ env: { ANTHROPIC_BASE_URL: "https://xolotl.example.com/claude", ANTHROPIC_AUTH_TOKEN: "xol_c" } }));
+      const resClaude = await discoverClientKeys({
+        instances: [makeClaude({ launchArgs: "--setting-sources project" })],
+        etcDir,
+        home,
+      });
+      assert.deepEqual(resClaude.keys, []);
+      assert.equal(resClaude.issues[0]!.kind, "ambiguous");
     });
 
     test("Finding 4 (PRRT_kwDOWhdO5M7KT_5I): Codex instance with shadowHomePath refuses to guess", async () => {
@@ -270,6 +296,110 @@ describe("client key discovery, --key-file, and secret-safe helper execution", (
         const pid = Number(readFileSync(pidFile, "utf8").trim());
         assert.throws(() => process.kill(pid, 0), { code: "ESRCH" }, "helper process should be dead and reaped");
       }
+    });
+
+    test("Issue #70 / discussion_r5094378469: helper exiting while background child holds stdout settles promptly, keeps printed output, and kills left-behind child", async () => {
+      // Case A: helper prints nothing, spawns background sleep holding stdout, and exits 0.
+      const orphanPidEmpty = join(root, "orphan-empty.pid");
+      writeFileSync(
+        join(codexHome, "config.toml"),
+        `model_provider = "xolotl"\n[model_providers.xolotl]\nbase_url = "https://xolotl.example.com/codex/v1"\n[model_providers.xolotl.auth]\ncommand = "/bin/sh"\nargs = ["-c", ${JSON.stringify(`sleep 2 & echo $! > ${JSON.stringify(orphanPidEmpty)}; exit 0`)}]\ntimeout_ms = 120\n`,
+      );
+      const t0 = Date.now();
+      const emptyRes = await discoverClientKeys({ instances: [makeCodex()], etcDir, home });
+      const elapsedEmpty = Date.now() - t0;
+      assert.equal(emptyRes.issues.length, 1);
+      assert.equal(emptyRes.issues[0]!.kind, "helper-failed");
+      assert.match(emptyRes.issues[0]!.message, /returned no key/u);
+      assert.ok(elapsedEmpty < 600, `expected prompt return (<600ms), got ${elapsedEmpty}ms`);
+      if (existsSync(orphanPidEmpty)) {
+        const pid = Number(readFileSync(orphanPidEmpty, "utf8").trim());
+        assert.throws(() => process.kill(pid, 0), { code: "ESRCH" }, "background child left by helper should be killed");
+      }
+
+      // Case B: helper prints a key, spawns background sleep holding stdout, and exits 0 -> keeps key and kills child.
+      const orphanPidKey = join(root, "orphan-key.pid");
+      writeFileSync(
+        join(codexHome, "config.toml"),
+        `model_provider = "xolotl"\n[model_providers.xolotl]\nbase_url = "https://xolotl.example.com/codex/v1"\n[model_providers.xolotl.auth]\ncommand = "/bin/sh"\nargs = ["-c", ${JSON.stringify(`echo xol_from_exited_helper; sleep 2 & echo $! > ${JSON.stringify(orphanPidKey)}; exit 0`)}]\ntimeout_ms = 120\n`,
+      );
+      const t1 = Date.now();
+      const keyRes = await discoverClientKeys({ instances: [makeCodex()], etcDir, home });
+      const elapsedKey = Date.now() - t1;
+      assert.deepEqual(keyRes.issues, []);
+      assert.equal(keyRes.byInstance["codex"], sha256("xol_from_exited_helper"));
+      assert.ok(elapsedKey < 600, `expected prompt return (<600ms), got ${elapsedKey}ms`);
+      if (existsSync(orphanPidKey)) {
+        const pid = Number(readFileSync(orphanPidKey, "utf8").trim());
+        assert.throws(() => process.kill(pid, 0), { code: "ESRCH" }, "background child left by helper should be killed");
+      }
+    });
+
+    test("Ruling 2 (discussion_r5094378342): missing global gateway names where setup looked, mentions project-level settings, and offers --key-file and prompt", async () => {
+      // Neither Claude Code nor Codex has a gateway in user/managed config or env (e.g. only in project .claude/settings.local.json).
+      const res = await discoverClientKeys({ instances: [makeClaude(), makeCodex()], etcDir, home });
+      assert.equal(res.issues.length, 2);
+      const claudeIssue = res.issues.find((i) => i.instanceId === "claudeAgent")!;
+      const codexIssue = res.issues.find((i) => i.instanceId === "codex")!;
+      assert.equal(claudeIssue.kind, "no-gateway");
+      assert.ok(claudeIssue.message.includes(join(claudeHome, "settings.json")));
+      assert.match(claudeIssue.message, /Project-level settings/u);
+      assert.equal(claudeIssue.message.includes("does not go through Xolotl"), false);
+      assert.equal(codexIssue.kind, "no-gateway");
+      assert.ok(codexIssue.message.includes(join(codexHome, "config.toml")));
+      assert.match(codexIssue.message, /Project-level settings/u);
+      assert.equal(codexIssue.message.includes("does not go through Xolotl"), false);
+
+      // In runSetup: offers --key-file and prompt instead of aborting with "does not go through Xolotl".
+      const stateDir = join(home, ".t3", "userdata");
+      mkdirSync(stateDir, { recursive: true });
+      const mockFetch = (async (url: string | URL, init?: RequestInit) => {
+        if (String(url).endsWith("/healthz")) return new Response("ok", { status: 200 });
+        const body = JSON.parse(String(init?.body)) as { "client-keys": { sha256: string }[] };
+        return new Response(
+          JSON.stringify({
+            "broam-version": "0.1.0",
+            workspace: { id: "env-1", name: "build-box" },
+            address: "http://127.0.0.1:3773",
+            "client-keys": body["client-keys"].map((k) => ({ sha256: k.sha256, "client-id": "agents/project-local" })),
+            held: true,
+            "limits-set": false,
+            token: "brm_test_token_local",
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }) as typeof fetch;
+
+      const errNoKey: string[] = [];
+      const base = {
+        home,
+        env: { PATH: process.env["PATH"], HOME: home },
+        systemRoot: root,
+        isInteractive: false,
+        fetchImpl: mockFetch,
+        discoverServer: async () => ({ baseDir: join(home, ".t3"), stateDir, origin: "http://127.0.0.1:3773", host: "127.0.0.1", port: 3773, id: "env-1", name: "build-box", serverVersion: "0.1.18" }),
+        discoverInstancesFn: () => [makeClaude()],
+        createPairingCode: () => "pair-code",
+        runTrialCommand: async () => ({ ok: true, elapsedMs: 5 }),
+      };
+      assert.equal(await runSetup(["https://broam.example.com", "--user", "--no-color"], { ...base, stderr: (l) => errNoKey.push(l) }), 1);
+      assert.ok(errNoKey.some((l) => l.includes("--key-file claudeAgent=")));
+      assert.ok(errNoKey.some((l) => l.includes("Project-level settings")));
+      assert.equal(errNoKey.some((l) => l.includes("does not go through Xolotl")), false);
+
+      // Prompt supplies the project-local Claude key and joins cleanly!
+      const outPrompt: string[] = [];
+      assert.equal(
+        await runSetup(["https://broam.example.com", "--user", "--no-color"], {
+          ...base,
+          isInteractive: true,
+          promptForKey: async () => "xol_project_local_key",
+          stdout: (l) => outPrompt.push(l),
+          stderr: () => {},
+        }),
+        0,
+      );
+      assert.ok(outPrompt.some((l) => l.includes("Claude Code uses the Xolotl key agents/project-local")));
     });
   });
 

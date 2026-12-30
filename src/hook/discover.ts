@@ -47,14 +47,13 @@ export interface KeyDiscoveryIssue {
   readonly instanceId: string;
   readonly instanceName: string;
   readonly agent: CodingAgent;
-  readonly kind: "helper-failed" | "ambiguous" | "invalid-file";
+  readonly kind: "helper-failed" | "ambiguous" | "invalid-file" | "no-gateway";
   readonly message: string;
 }
 
 export interface KeyDiscoveryResult {
   readonly keys: readonly ClientKeyGroup[];
   readonly byInstance: Readonly<Record<string, string>>;
-  readonly withoutXolotl: readonly CodingAgent[];
   readonly issues: readonly KeyDiscoveryIssue[];
 }
 
@@ -429,31 +428,21 @@ function runBoundedProcess(options: {
     let settled = false;
     let timedOut = false;
     let exited = false;
-    let stdoutEnded = false;
+    let stdoutDone = false;
     let exitCode: number | null = null;
     let exitSignal: NodeJS.Signals | null = null;
+    let drainTimer: ReturnType<typeof setTimeout> | undefined;
     const chunks: Buffer[] = [];
 
     const finish = (result: HelperRunResult): void => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      if (drainTimer !== undefined) clearTimeout(drainTimer);
       resolveResult(result);
     };
 
-    const maybeFinishNormal = (): void => {
-      if (!exited || !stdoutEnded || timedOut) return;
-      if (exitSignal !== null) {
-        finish({ ok: false, reason: `was terminated by signal ${exitSignal}` });
-      } else if (exitCode !== 0) {
-        finish({ ok: false, reason: `failed with exit code ${exitCode ?? "unknown"}` });
-      } else {
-        const value = Buffer.concat(chunks).toString("utf8").trim();
-        finish(value === "" ? { ok: false, reason: "returned no key" } : { ok: true, value });
-      }
-    };
-
-    const killGroup = (): void => {
+    const killProcessGroup = (): void => {
       const pid = child.pid;
       if (pid !== undefined && process.platform !== "win32") {
         try {
@@ -462,7 +451,7 @@ function runBoundedProcess(options: {
           try {
             child.kill("SIGKILL");
           } catch {
-            // Process already exited.
+            // Process group already exited.
           }
         }
       } else {
@@ -472,22 +461,44 @@ function runBoundedProcess(options: {
           // Process already exited.
         }
       }
+    };
+
+    const destroyStdio = (): void => {
       child.stdout?.destroy();
       child.stderr?.destroy();
     };
 
+    const settleAfterExit = (): void => {
+      if (timedOut) {
+        finish({ ok: false, reason: `timed out after ${timeoutMs} ms` });
+      } else if (exitSignal !== null) {
+        finish({ ok: false, reason: `was terminated by signal ${exitSignal}` });
+      } else if (exitCode !== 0) {
+        finish({ ok: false, reason: `failed with exit code ${exitCode ?? "unknown"}` });
+      } else {
+        const value = Buffer.concat(chunks).toString("utf8").trim();
+        finish(value === "" ? { ok: false, reason: "returned no key" } : { ok: true, value });
+      }
+    };
+
     const timer = setTimeout(() => {
       timedOut = true;
-      killGroup();
+      killProcessGroup();
+      destroyStdio();
+      if (exited) finish({ ok: false, reason: `timed out after ${timeoutMs} ms` });
     }, timeoutMs);
+
+    const onStdoutDone = (): void => {
+      if (stdoutDone) return;
+      stdoutDone = true;
+      if (exited) settleAfterExit();
+    };
 
     child.stdout?.on("data", (chunk: Buffer) => {
       if (!timedOut) chunks.push(chunk);
     });
-    child.stdout?.on("end", () => {
-      stdoutEnded = true;
-      maybeFinishNormal();
-    });
+    child.stdout?.on("end", onStdoutDone);
+    child.stdout?.on("close", onStdoutDone);
     // Drain stderr without retaining it so the helper cannot block on a full pipe and stderr is never leaked.
     child.stderr?.resume();
 
@@ -501,8 +512,18 @@ function runBoundedProcess(options: {
       exitSignal = signal;
       if (timedOut) {
         finish({ ok: false, reason: `timed out after ${timeoutMs} ms` });
+        return;
+      }
+      // The helper itself has ended: terminate any background children it left behind,
+      // then take whatever stdout was printed once the pipe drains (bounded by a short grace window).
+      killProcessGroup();
+      if (stdoutDone) {
+        settleAfterExit();
       } else {
-        maybeFinishNormal();
+        drainTimer = setTimeout(() => {
+          destroyStdio();
+          settleAfterExit();
+        }, 50);
       }
     });
   });
@@ -537,7 +558,7 @@ const hasAuthCustomHeaders = (raw: string | undefined): boolean =>
 
 type AgentKeyOutcome =
   | { readonly kind: "key"; readonly key: string }
-  | { readonly kind: "not-xolotl" }
+  | { readonly kind: "optional-unset" }
   | { readonly kind: "issue"; readonly issue: KeyDiscoveryIssue };
 
 const makeIssue = (instance: DiscoveredInstance, kind: KeyDiscoveryIssue["kind"], message: string): AgentKeyOutcome => ({
@@ -550,6 +571,22 @@ const instanceTag = (instance: DiscoveredInstance, label: string): string =>
     ? label
     : `${label} (${instance.name})`;
 
+const codexLaunchArgsTouchConfig = (raw: string | undefined): boolean =>
+  raw !== undefined &&
+  splitLaunchArgs(raw).some(
+    (tok) =>
+      tok === "-c" ||
+      tok.startsWith("-c=") ||
+      /^-c[^-].*=/u.test(tok) ||
+      tok === "--config" ||
+      tok.startsWith("--config=") ||
+      tok === "-p" ||
+      tok.startsWith("-p=") ||
+      /^-p[^-]/u.test(tok) ||
+      tok === "--profile" ||
+      tok.startsWith("--profile="),
+  );
+
 async function claudeKeyOf(
   instance: DiscoveredInstance,
   etcDir: string,
@@ -558,8 +595,16 @@ async function claudeKeyOf(
   const tag = instanceTag(instance, "Claude Code");
   if (instance.launchArgs !== undefined) {
     const tokens = splitLaunchArgs(instance.launchArgs);
-    if (tokens.some((tok) => tok === "--settings" || tok.startsWith("--settings="))) {
-      return makeIssue(instance, "ambiguous", `${tag}: launch arguments pass --settings, so setup will not guess its key.`);
+    if (
+      tokens.some(
+        (tok) =>
+          tok === "--settings" ||
+          tok.startsWith("--settings=") ||
+          tok === "--setting-sources" ||
+          tok.startsWith("--setting-sources="),
+      )
+    ) {
+      return makeIssue(instance, "ambiguous", `${tag}: launch arguments pass --settings or --setting-sources, so setup will not guess its key.`);
     }
   }
 
@@ -645,7 +690,13 @@ async function claudeKeyOf(
     return makeIssue(instance, "ambiguous", `${tag}: ${where} set different ANTHROPIC_BASE_URL values, so setup will not guess.`);
   }
   const activeUrl = baseUrls[0];
-  if (!activeUrl || isOfficialHost(activeUrl.value, ["anthropic.com", "claude.ai"])) return { kind: "not-xolotl" };
+  if (!activeUrl || isOfficialHost(activeUrl.value, ["anthropic.com", "claude.ai"])) {
+    return makeIssue(
+      instance,
+      "no-gateway",
+      `${tag}: found no gateway in its environment, ${join(instance.homeDir, "settings.json")}, or ${join(etcDir, "claude-code")}. Project-level settings (such as .claude/settings.local.json) are not read here.`,
+    );
+  }
 
   if (keyCandidates.length === 0) {
     return makeIssue(instance, "ambiguous", `${tag}: ${activeUrl.source} points ANTHROPIC_BASE_URL at a gateway, but no token, API key, or apiKeyHelper was found.`);
@@ -674,21 +725,11 @@ async function codexKeyOf(
   if (instance.shadowHomeDir !== undefined) {
     return makeIssue(instance, "ambiguous", `${tag}: uses a shadow home, so setup will not guess which key it uses.`);
   }
-  if (instance.launchArgs !== undefined) {
-    const tokens = splitLaunchArgs(instance.launchArgs);
-    const touchesConfig = tokens.some(
-      (tok) =>
-        tok === "-c" ||
-        tok === "--config" ||
-        tok.startsWith("--config=") ||
-        /^-c.+=/u.test(tok) ||
-        tok === "-p" ||
-        tok === "--profile" ||
-        tok.startsWith("--profile="),
-    );
-    if (touchesConfig) {
-      return makeIssue(instance, "ambiguous", `${tag}: launch arguments override Codex provider or profile settings, so setup will not guess its key.`);
-    }
+  if (codexLaunchArgsTouchConfig(instance.environment["T3CODE_CODEX_LAUNCH_ARGS"])) {
+    return makeIssue(instance, "ambiguous", `${tag}: T3CODE_CODEX_LAUNCH_ARGS overrides Codex provider or profile settings, so setup will not guess its key.`);
+  }
+  if (codexLaunchArgsTouchConfig(instance.launchArgs)) {
+    return makeIssue(instance, "ambiguous", `${tag}: launch arguments override Codex provider or profile settings, so setup will not guess its key.`);
   }
 
   const configFiles = [join(etcDir, "codex", "config.toml"), join(instance.homeDir, "config.toml"), join(etcDir, "codex", "managed_config.toml")];
@@ -738,7 +779,13 @@ async function codexKeyOf(
       if (!baseUrl) {
         return makeIssue(instance, "ambiguous", `${tag}: ${file} defines the active provider without a base_url.`);
       }
-      if (isOfficialHost(baseUrl, ["openai.com", "chatgpt.com"])) return { kind: "not-xolotl" };
+      if (isOfficialHost(baseUrl, ["openai.com", "chatgpt.com"])) {
+        return makeIssue(
+          instance,
+          "no-gateway",
+          `${tag}: found no gateway in ${join(instance.homeDir, "config.toml")}, ${join(etcDir, "codex")}, or OPENAI_BASE_URL. Project-level settings (such as .codex/config.toml) are not read here.`,
+        );
+      }
 
       const hasEnvKey = typeof provider["env_key"] === "string" && provider["env_key"].trim() !== "";
       const hasBearer = typeof provider["experimental_bearer_token"] === "string" && provider["experimental_bearer_token"].trim() !== "";
@@ -828,7 +875,11 @@ async function codexKeyOf(
     return makeIssue(instance, "ambiguous", `${tag}: OPENAI_BASE_URL points at a gateway, but OPENAI_API_KEY is not set.`);
   }
 
-  return { kind: "not-xolotl" };
+  return makeIssue(
+    instance,
+    "no-gateway",
+    `${tag}: found no gateway in ${join(instance.homeDir, "config.toml")}, ${join(etcDir, "codex")}, or OPENAI_BASE_URL. Project-level settings (such as .codex/config.toml) are not read here.`,
+  );
 }
 
 function antigravityKeyOf(instance: DiscoveredInstance): AgentKeyOutcome {
@@ -839,7 +890,7 @@ function antigravityKeyOf(instance: DiscoveredInstance): AgentKeyOutcome {
     return makeIssue(instance, "ambiguous", `${tag}: both HTTPS_PROXY and https_proxy are set to different values, so setup will not guess.`);
   }
   const proxy = upper || lower;
-  if (!proxy) return { kind: "not-xolotl" };
+  if (!proxy) return { kind: "optional-unset" };
   try {
     const parsed = new URL(proxy);
     if (parsed.password !== "") return { kind: "key", key: decodeURIComponent(parsed.password) };
@@ -866,7 +917,6 @@ export async function discoverClientKeys(options: {
   } = options;
   const agentsByDigest = new Map<string, Set<CodingAgent>>();
   const byInstance: Record<string, string> = {};
-  const withoutXolotl = new Set<CodingAgent>();
   const issues: KeyDiscoveryIssue[] = [];
 
   for (const instance of instances) {
@@ -885,8 +935,6 @@ export async function discoverClientKeys(options: {
       agentsByDigest.set(digest, set);
     } else if (outcome.kind === "issue") {
       issues.push(outcome.issue);
-    } else if (instance.agent !== "antigravity") {
-      withoutXolotl.add(instance.agent);
     }
   }
 
@@ -894,7 +942,7 @@ export async function discoverClientKeys(options: {
     sha256: digest,
     "coding-agents": [...agents],
   }));
-  return { keys, byInstance, withoutXolotl: [...withoutXolotl], issues };
+  return { keys, byInstance, issues };
 }
 
 const isLoopbackHost = (host: string): boolean => {
