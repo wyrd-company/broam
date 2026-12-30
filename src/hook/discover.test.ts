@@ -20,6 +20,36 @@ function writeExecutable(filePath: string, script: string): void {
   chmodSync(filePath, 0o755);
 }
 
+function isProcessEnded(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "ESRCH";
+  }
+  if (process.platform === "linux") {
+    try {
+      const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
+      const closeParen = stat.lastIndexOf(")");
+      if (closeParen !== -1) {
+        const state = stat[closeParen + 2];
+        return state === "Z" || state === "X" || state === "x";
+      }
+    } catch {
+      return true;
+    }
+  }
+  return false;
+}
+
+async function assertProcessEnded(pid: number, message: string, timeoutMs = 500): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (isProcessEnded(pid)) return;
+    await new Promise((resolveWait) => setTimeout(resolveWait, 10));
+  }
+  assert.ok(isProcessEnded(pid), message);
+}
+
 describe("client key discovery, --key-file, and secret-safe helper execution", () => {
   let root: string;
   let home: string;
@@ -294,7 +324,7 @@ describe("client key discovery, --key-file, and secret-safe helper execution", (
 
       if (existsSync(pidFile)) {
         const pid = Number(readFileSync(pidFile, "utf8").trim());
-        assert.throws(() => process.kill(pid, 0), { code: "ESRCH" }, "helper process should be dead and reaped");
+        await assertProcessEnded(pid, "helper process should be dead and reaped");
       }
     });
 
@@ -312,10 +342,8 @@ describe("client key discovery, --key-file, and secret-safe helper execution", (
       assert.equal(emptyRes.issues[0]!.kind, "helper-failed");
       assert.match(emptyRes.issues[0]!.message, /returned no key/u);
       assert.ok(elapsedEmpty < 600, `expected prompt return (<600ms), got ${elapsedEmpty}ms`);
-      if (existsSync(orphanPidEmpty)) {
-        const pid = Number(readFileSync(orphanPidEmpty, "utf8").trim());
-        assert.throws(() => process.kill(pid, 0), { code: "ESRCH" }, "background child left by helper should be killed");
-      }
+      assert.ok(existsSync(orphanPidEmpty), "expected helper to record orphan pid");
+      await assertProcessEnded(Number(readFileSync(orphanPidEmpty, "utf8").trim()), "background child left by helper should be killed");
 
       // Case B: helper prints a key, spawns background sleep holding stdout, and exits 0 -> keeps key and kills child.
       const orphanPidKey = join(root, "orphan-key.pid");
@@ -329,10 +357,8 @@ describe("client key discovery, --key-file, and secret-safe helper execution", (
       assert.deepEqual(keyRes.issues, []);
       assert.equal(keyRes.byInstance["codex"], sha256("xol_from_exited_helper"));
       assert.ok(elapsedKey < 600, `expected prompt return (<600ms), got ${elapsedKey}ms`);
-      if (existsSync(orphanPidKey)) {
-        const pid = Number(readFileSync(orphanPidKey, "utf8").trim());
-        assert.throws(() => process.kill(pid, 0), { code: "ESRCH" }, "background child left by helper should be killed");
-      }
+      assert.ok(existsSync(orphanPidKey), "expected helper to record orphan pid");
+      await assertProcessEnded(Number(readFileSync(orphanPidKey, "utf8").trim()), "background child left by helper should be killed");
     });
 
     test("Ruling 2 (discussion_r5094378342): missing global gateway names where setup looked, mentions project-level settings, and offers --key-file and prompt", async () => {
