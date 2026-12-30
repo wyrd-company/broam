@@ -9,11 +9,12 @@ The Broam logo is a gem in a ring of seven segments, one for each day of a provi
 | `broam-logo.svg` | The master, for light backgrounds: an ink gem and a gold ring on a transparent background. |
 | `broam-logo-dark.svg` | The same drawing in one lighter gold, for dark backgrounds. |
 | `broam-icon.svg` | The small mark, for 32 pixels and below, and the favicon. It changes to the dark colours when the reader's system is dark. |
-| `broam-social.png` | The repository's social preview, 1280x640. |
-| `build.sh` | Regenerates `broam-social.png` and `docs/user/assets/social.png` (1200x630, the social image of the published docs), then runs `published-copies.sh write`. Needs `agent-svgtools` and ImageMagick. |
+| `broam-social.svg` | The master of the social images: the dark logo, the name and what Broam does, on night. |
+| `broam-social.png` | The repository's social preview, 1280x640. Upload it in the repository's settings after it changes. |
+| `build.sh` | Regenerates from it `broam-social.png` and `docs/user/assets/social.png` (1200x630, the social image of the published docs), then runs `published-copies.sh write`. Needs `agent-svgtools` and ImageMagick. |
 | `published-copies.sh` | Lists the published logo, dark logo and favicon in `docs/user/assets` with their sources. `write` copies them from their sources. `check` fails when a copy differs from its source, and `task lint` runs it. |
 
-The two logos share their geometry. Change both together, then run `build.sh`.
+The two logos and the social image share their geometry. Change them together, then run `build.sh`.
 
 ## Colours
 
@@ -23,6 +24,8 @@ The two logos share their geometry. Change both together, then run `build.sh`.
 | Deep gold | `#b87d00` | The ring on light backgrounds | 3.5:1 on white |
 | Gold | `#f6c556` | The whole logo on dark backgrounds | 11.9:1 on night |
 | Night | `#0b0e1a` | The background of the social images | |
+| Paper | `#f4f5f7` | The name on night | 17.6:1 on night |
+| Mist | `#b9bfd0` | The line below the name | 10.5:1 on night |
 
 Gold on white has a contrast of only 1.6:1, so light backgrounds have their own version. In a single colour, give all three shapes the same one.
 
@@ -34,3 +37,5 @@ The logo is on a 512-unit square, centred at 256,256. Angles run clockwise from 
 - **Gem:** a closed outline of six points and six facets, with a stroke of 11 and round joins. Every facet line ends on a corner that another line shares.
 
 The small mark is on a 24-unit square. It keeps the seven segments, with 13° between them, and draws the open ones as a stroke of 1.25 beside the solid ones' 2.5. The gem is only its outline, solid and with sharper points, because its facet lines blur at that size.
+
+The social image says the `tagline` of `docs/user/docs.yml`, so that a shared link tells what Broam is. Its type is Inter, bold at 124 units and regular at 38, converted to outlines so that rendering needs no installed font. When the tagline changes, convert the new one the same way.
