@@ -45,7 +45,7 @@ export class Claims {
    */
   follow({ workspace, id, active, latest, isGone, isDeleted }: Pick<ThreadSeen, "workspace" | "id" | "active" | "latest" | "isGone" | "isDeleted">): boolean {
     const { store, now } = this.#parts;
-    const deleted = isDeleted === true || (isGone && isDeleted !== false);
+    const deleted = isDeleted === true;
     const present = active ?? (latest !== null && (latest.hasBegun || latest.isOver) ? latest.id : null);
     let needsInspect = false;
     for (const claim of store.claims()) {
@@ -64,7 +64,7 @@ export class Claims {
         store.moveClaim(claim, { ...claim, run, endedAt });
       } else {
         if (run !== claim.run) store.moveClaim(claim, { ...claim, run });
-        if (active !== run) needsInspect = true;
+        if (active !== run || isGone) needsInspect = true;
       }
     }
     return needsInspect;
@@ -108,11 +108,6 @@ export class Claims {
       }
     }
     return changed;
-  }
-
-  /** Ends those of a workspace whose thread is not among the ones that its server has. */
-  keepOnly(workspace: string, threads: ReadonlySet<string>): void {
-    for (const claim of this.#parts.store.claims()) if (claim.workspace === workspace && !threads.has(claim.thread)) this.follow({ workspace, id: claim.thread, active: null, latest: null, isGone: true });
   }
 
   /** Deletes every claim of a workspace that was removed, whether its run has begun or not. */

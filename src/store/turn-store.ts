@@ -673,11 +673,12 @@ export class TurnStore {
     return this.#db.all("SELECT thread, run FROM run_span WHERE workspace = ? AND ended_at IS NULL", workspace) as unknown as { thread: string; run: string }[];
   }
 
-  /** Ends every unended run, start, and unstarted automation holder of a thread once T3 Code has confirmed that thread was deleted. */
-  endThreadRuns(workspace: string, thread: string, at: Seconds): void {
-    this.#db.run("UPDATE start SET run_ended_at = coalesce(run_ended_at, ?) WHERE workspace = ? AND thread_id = ? AND run_id IS NOT NULL AND run_ended_at IS NULL", at, workspace, thread);
+  /** Ends every unended run, start, and unstarted automation holder of a thread once T3 Code has confirmed that thread was deleted. Returns `true` when any start or unstarted automation holder ended. */
+  endThreadRuns(workspace: string, thread: string, at: Seconds): boolean {
+    const starts = this.#db.run("UPDATE start SET run_ended_at = coalesce(run_ended_at, ?) WHERE workspace = ? AND thread_id = ? AND run_id IS NOT NULL AND run_ended_at IS NULL", at, workspace, thread);
     this.#db.run("UPDATE run_span SET ended_at = ?, ended_ms = max(began_ms, ? * 1000) WHERE workspace = ? AND thread = ? AND ended_at IS NULL", at, at, workspace, thread);
-    this.#db.run("DELETE FROM auto_run WHERE workspace = ? AND thread = ?", workspace, thread);
+    const autos = this.#db.run("DELETE FROM auto_run WHERE workspace = ? AND thread = ?", workspace, thread);
+    return starts > 0 || autos > 0;
   }
 
   runSpansOfThread(workspace: string, thread: string, from?: Seconds): RunSpan[] {

@@ -47,7 +47,7 @@ export class AutoRuns {
    */
   follow({ workspace, id, active, latest, isGone, isDeleted }: Pick<ThreadSeen, "workspace" | "id" | "active" | "latest" | "isGone" | "isDeleted">): { readonly needsInspect: boolean; readonly ended: boolean } {
     const { store } = this.#parts;
-    const deleted = isDeleted === true || (isGone && isDeleted !== false);
+    const deleted = isDeleted === true;
     const present = active ?? (latest !== null && (latest.hasBegun || latest.isOver) ? latest.id : null);
     let needsInspect = false;
     let ended = false;
@@ -70,7 +70,7 @@ export class AutoRuns {
         ended = true;
       } else {
         if (run !== one.run) store.moveAutoRun(one, { ...one, run });
-        if (active !== run) needsInspect = true;
+        if (active !== run || isGone) needsInspect = true;
       }
     }
     return { needsInspect, ended };
@@ -112,18 +112,6 @@ export class AutoRuns {
       }
     }
     return { changed, ended };
-  }
-
-  /** Frees entries of threads not in a full non-archived snapshot of a workspace. */
-  keepOnly(workspace: string, threads: ReadonlySet<string>): boolean {
-    let ended = false;
-    for (const one of this.#parts.store.autoRuns()) {
-      if (one.workspace === workspace && !threads.has(one.thread)) {
-        this.#parts.store.moveAutoRun(one);
-        ended = true;
-      }
-    }
-    return ended;
   }
 
   /** Deletes every entry of a removed workspace. */

@@ -96,19 +96,20 @@ suite("what a run on a loan sets aside", () => {
     assert.deepEqual(live(), []);
   });
 
-  test("ends on direct end evidence for its run or deletion, requests detail inspection when another run is active, and never records an end later than now", () => {
-    for (const [thread, then] of [["next", { active: "2" }], ["gone", { latest: run("1"), isGone: true }], ["ahead", { latest: run("1", now + 60 * MINUTE) }]] as const) {
+  test("ends on direct end evidence for its run or confirmed deletion, requests detail inspection when another run is active or removal reason is unknown, and never records an end later than now", () => {
+    for (const [thread, then] of [["next", { active: "2" }], ["gone", { latest: run("1"), isGone: true, isDeleted: true }], ["ahead", { latest: run("1", now + 60 * MINUTE) }]] as const) {
       claims.make({ workspace: "box", thread, run: "1", after: null }, LOAN);
       const needsInspect = claims.follow(seen({ id: thread, ...then }));
       assert.equal(needsInspect, thread === "next");
     }
     assert.deepEqual(live().filter(([thread]) => thread === "next"), [["next", "1", null]], "active: 2 alone does not end claim 1 without detail evidence");
     assert.equal(claims.followRead("box", "next", detail("next", [runRead("1", now), runRead("2")])), true);
-    claims.make({ workspace: "box", thread: "unlisted", run: "1", after: null }, LOAN);
-    claims.make({ workspace: "laptop", thread: "unlisted", run: "1", after: null }, LOAN);
-    claims.keepOnly("box", new Set(["next", "gone", "ahead"]));
-    assert.deepEqual(live(), [["gone", "1", now], ["ahead", "1", now], ["next", "1", now], ["unlisted", "1", null], ["unlisted", "1", now]]);
-    assert.equal(claims.live().find(({ endedAt }) => endedAt === null)!.workspace, "laptop");
+    // An unknown removal (isGone without isDeleted: true, as on thread.removed) inspects rather than ending prematurely.
+    claims.make({ workspace: "box", thread: "removed", run: "1", after: null }, LOAN);
+    assert.equal(claims.follow(seen({ id: "removed", active: "1", latest: run("1"), isGone: true })), true);
+    assert.deepEqual(live().filter(([thread]) => thread === "removed"), [["removed", "1", null]]);
+    assert.equal(claims.followRead("box", "removed", null), true);
+    assert.deepEqual(live(), [["gone", "1", now], ["ahead", "1", now], ["next", "1", now], ["removed", "1", now]]);
   });
 
   test("keeps a loan claim when a delayed shell update about an earlier final run arrives before the current run appears (issue #56)", () => {
@@ -128,7 +129,7 @@ suite("what a run on a loan sets aside", () => {
   test("an archived thread shell update inspects detail rather than ending an active loan claim", () => {
     claims.make({ workspace: "box", thread: "arch", run: "1", after: null }, LOAN);
     const needsInspect = claims.follow(seen({ id: "arch", active: "1", latest: run("1"), isGone: true, isDeleted: false }));
-    assert.equal(needsInspect, false, "still active while archived");
+    assert.equal(needsInspect, true, "archived thread is inspected even while active");
     assert.deepEqual(live(), [["arch", "1", null]]);
     assert.equal(claims.follow(seen({ id: "arch", active: null, latest: null, isGone: true, isDeleted: false })), true);
     assert.deepEqual(live(), [["arch", "1", null]], "archived without final evidence keeps claim alive until detail confirms");

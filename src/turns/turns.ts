@@ -1154,17 +1154,24 @@ export class Turns {
     const at = this.#parts.now();
     let endedAuto = false;
     let claimsChanged = false;
+    const inspectClaims = new Set<string>();
     const leave = (id: string): void => {
       this.#retireMove(workspace, id);
       this.#endQuestion(workspace, id);
       this.#continued.delete(keyOf(workspace, id));
       this.#checkedOwed.delete(keyOf(workspace, id));
+      if (
+        this.#parts.store.claims().some((c) => c.workspace === workspace && c.thread === id && c.endedAt === null) ||
+        this.#parts.store.autoRuns().some((r) => r.workspace === workspace && r.thread === id && r.endedAt === null)
+      ) {
+        inspectClaims.add(id);
+      }
       const before = this.#seen.get(keyOf(workspace, id));
       if (before === undefined) return;
-      this.#seen.set(keyOf(workspace, id), { ...before, isGone: true });
-      this.#claims.follow({ ...before, isGone: true });
-      if (this.#autoRuns.follow({ ...before, isGone: true }).ended) endedAuto = true;
-      this.#findAsking([{ ...before, isGone: true }], false);
+      const { isDeleted: _, ...rest } = before;
+      const goneSeen: ThreadSeen = { ...rest, isGone: true };
+      this.#seen.set(keyOf(workspace, id), goneSeen);
+      this.#findAsking([goneSeen], false);
     };
     if (isWhole) {
       const there = new Set(seen.map(({ id }) => id));
@@ -1174,7 +1181,6 @@ export class Turns {
     }
     gone.forEach(leave);
     const changed = isWhole ? seen : seen.filter((one) => JSON.stringify(this.#seen.get(keyOf(workspace, one.id))) !== JSON.stringify(one));
-    const inspectClaims = new Set<string>();
     for (const one of changed) {
       const key = keyOf(workspace, one.id);
       if (one.isGone) {
@@ -1184,8 +1190,7 @@ export class Turns {
         this.#checkedOwed.delete(keyOf(workspace, one.id));
       }
       if (one.isDeleted === true) {
-        if (this.#parts.store.autoRuns().some((r) => r.workspace === workspace && r.thread === one.id)) endedAuto = true;
-        this.#parts.store.endThreadRuns(workspace, one.id, at);
+        if (this.#parts.store.endThreadRuns(workspace, one.id, at)) endedAuto = true;
       } else if (one.latest !== null && one.latest.isOver) {
         this.#parts.store.recordRunEnded(workspace, one.id, one.latest.id, at, one.latest.endedAt);
       }
@@ -1205,10 +1210,12 @@ export class Turns {
     if (isWhole) {
       this.#listed.add(workspace);
       const ids = new Set(seen.map(({ id }) => id));
-      const openBefore = this.#parts.store.claims().filter((c) => c.endedAt === null).length;
-      this.#claims.keepOnly(workspace, ids);
-      if (this.#parts.store.claims().filter((c) => c.endedAt === null).length !== openBefore) claimsChanged = true;
-      if (this.#autoRuns.keepOnly(workspace, ids)) endedAuto = true;
+      for (const claim of this.#parts.store.claims()) {
+        if (claim.workspace === workspace && claim.endedAt === null && !ids.has(claim.thread)) inspectClaims.add(claim.thread);
+      }
+      for (const auto of this.#parts.store.autoRuns()) {
+        if (auto.workspace === workspace && auto.endedAt === null && !ids.has(auto.thread)) inspectClaims.add(auto.thread);
+      }
     }
     for (const id of inspectClaims) this.#inspectClaims(workspace, id);
     this.#parts.startsHeard?.(workspace, seen, isWhole, gone);
@@ -1233,14 +1240,16 @@ export class Turns {
           if (server === undefined) return;
           const found = await server.read(id, this.#patience());
           const result = this.#parts.store.transaction(() => {
+            const now = this.#parts.now();
+            const endedDeleted = found === null ? this.#parts.store.endThreadRuns(workspace, id, now) : false;
             const endedStart = found !== null
-              ? recordRunsFromRead(this.#parts.store, workspace, found, this.#parts.now(), null, {
+              ? recordRunsFromRead(this.#parts.store, workspace, found, now, null, {
                   providerOf: (instance) => this.#providerOfInstance(workspace, instance),
                 })
               : false;
             const claimChanged = this.#claims.followRead(workspace, id, found);
             const autoChanged = this.#autoRuns.followRead(workspace, id, found);
-            return { claimChanged, endedAny: endedStart || autoChanged.ended };
+            return { claimChanged, endedAny: endedDeleted || endedStart || autoChanged.ended };
           });
           if (result.endedAny) this.#parts.onRunEnded?.();
           if (result.claimChanged) this.#parts.onClaimsChanged?.();
@@ -1284,12 +1293,12 @@ export class Turns {
 
   /** Ends everything in memory for a workspace that was removed: its runs in progress, claims, held threads in view and holds in the gateway. */
   remove(workspace: string): void {
+    this.#claims.remove(workspace);
+    const endedAuto = this.#autoRuns.remove(workspace);
     this.heard(workspace, [], true);
     for (const need of this.#parts.known.needs?.() ?? []) {
       if (need.workspace === workspace) this.#endQuestion(workspace, need.thread);
     }
-    this.#claims.remove(workspace);
-    const endedAuto = this.#autoRuns.remove(workspace);
     this.#listed.delete(workspace);
     for (const map of [this.#seen, this.#met, this.#saw, this.#sent, this.#lookedBack, this.#unjoined, this.#toPlace, this.#left, this.#continued, this.#checkedOwed, this.#boundMono]) {
       for (const key of map.keys()) if (key.startsWith(`${workspace}\n`)) map.delete(key);

@@ -402,4 +402,33 @@ suite("narrowed gates end to end", () => {
       await srv.stop();
     }
   });
+
+  test("an archived unstarted automated thread keeps its narrowed place across snapshots, while deleting it via thread.removed frees the place", async () => {
+    const srv = await Serving.start(false);
+    try {
+      await setupNarrowed(srv, 15);
+      // Begin an unstarted scheduled-task run holding storefront's single narrowed place.
+      assert.equal((await askTurn(srv, "t-sched-arch", "r-sa-1", { owner: "storefront", scheduledTaskId: "sched-arch" })).action, "begin");
+      const waiter = (await askStart(srv, { "request-id": "after-arch-del", owner: "storefront", "work-type": "building", models: [CLAUDE_MODEL] })) as WaitingStart;
+      assert.equal(waiter.status, "waiting");
+
+      // Archive t-sched-arch (live thread.updated + omitted from full snapshot) while r-sa-1 is still running -> narrowed place stays held!
+      const sched = srv.box.threads.get("t-sched-arch")!;
+      srv.box.setThread({ ...sched, isArchived: true });
+      await srv.broam.look();
+      await sleep(80);
+      assert.equal((await readStart(srv, waiter.start, 0)).status, "waiting", "archiving active scheduled run must not free narrowed place");
+
+      // Hold a long-poll on waiter, then actually delete t-sched-arch (server.read returns 404, thread.removed emitted) -> immediate wakeup admits waiter without waiting out the 10s poll!
+      const waking = readStart(srv, waiter.start, 10);
+      await sleep(30);
+      const deletedAt = performance.now();
+      srv.box.deleteThread("t-sched-arch");
+      const woken = await waking;
+      assert.equal(woken.status, "admitted", "deleting active unstarted automated thread wakes long-polling waiter immediately");
+      assert.ok(performance.now() - deletedAt < 2000, "deleting active unstarted automated thread wakes long-polling waiter before poll expiry");
+    } finally {
+      await srv.stop();
+    }
+  });
 });

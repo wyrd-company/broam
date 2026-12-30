@@ -1019,8 +1019,13 @@ suite("a turn", () => {
     assert.deepEqual(turns.claims().map(({ isRunning }) => isRunning), [false, false], "their server has not shown anything since the restart");
     through = Math.floor(Date.now() / 1000) + 600;
     assert.deepEqual(turns.claims().map(({ thread }) => thread), ["one"]);
-    // It was deleted while Broam was away.
+    // An archived thread omitted from a full snapshot keeps its active claim after inspection; once deleted, inspection ends it.
     turns.heard("box", [], true);
+    await sleep(40);
+    assert.deepEqual(turns.claims().map(({ thread }) => thread), ["one"], "archived/unlisted thread with active run keeps its loan claim after detail read");
+    threads.delete("one");
+    turns.heard("box", [], true);
+    await until(() => turns.claims().length === 0);
     assert.deepEqual(turns.claims(), []);
   });
 

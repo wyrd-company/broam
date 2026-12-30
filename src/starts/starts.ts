@@ -778,8 +778,7 @@ export class Starts {
 
       for (const one of seen) {
         if (one.isDeleted === true) {
-          if (store.unendedStartsForThread(workspace, one.id).length > 0) endedAny = true;
-          store.endThreadRuns(workspace, one.id, now);
+          if (store.endThreadRuns(workspace, one.id, now)) endedAny = true;
           store.markDelegatedChildGone(workspace, one.id);
           continue;
         }
@@ -870,8 +869,7 @@ export class Starts {
           let endedAny = false;
           this.#parts.store.transaction(() => {
             if (found === null) {
-              if (this.#parts.store.unendedStartsForThread(workspace, threadId).length > 0) endedAny = true;
-              this.#parts.store.endThreadRuns(workspace, threadId, now);
+              if (this.#parts.store.endThreadRuns(workspace, threadId, now)) endedAny = true;
               this.#parts.store.markDelegatedChildGone(workspace, threadId);
               return;
             }
