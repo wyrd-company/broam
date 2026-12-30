@@ -123,8 +123,17 @@ export interface ContinuedThread {
   readonly at: Seconds;
 }
 
-/** Threads that wait, as far as Broam wrote that down, before their server has shown them again. */
-export const unseen = (waits: readonly Wait[]): Held[] => waits.flatMap(({ workspace, thread, state, pool, model }) => (state === "sent" ? [] : [{ workspace, thread, provider: pool.split("/")[0] as KnownProvider, model, goesOn: false }]));
+/** Threads that wait (by stored wait or `owed` question), as far as Broam wrote that down, before their server has shown them again. */
+export function unseen(waits: readonly Wait[], questions: readonly Question[] = []): Held[] {
+  const waitKeys = new Set(waits.map(({ workspace, thread }) => keyOf(workspace, thread)));
+  const fromWaits: Held[] = waits.flatMap(({ workspace, thread, state, pool, model }) => (state === "sent" ? [] : [{ workspace, thread, provider: pool.split("/")[0] as KnownProvider, model, goesOn: false }]));
+  const fromOwed: Held[] = questions.flatMap((q) =>
+    isQuestionOwed(q) && q.agent !== null && !waitKeys.has(keyOf(q.workspace, q.thread))
+      ? [{ workspace: q.workspace, thread: q.thread, provider: providerOf(q.agent), model: q.model, goesOn: false }]
+      : [],
+  );
+  return [...fromWaits, ...fromOwed];
+}
 
 /** A decision about a turn whose run T3 Code has not shown yet. */
 type Unjoined = Omit<Decided, "run"> & { readonly waits: Waits | null; readonly session: string; readonly askedAt: Milliseconds };
@@ -1172,15 +1181,10 @@ export class Turns {
     const joined = new Set(this.#parts.known.workspaces().map(({ id }) => id));
     const held = this.held().flatMap(({ seen, agent, goesOn }): Held[] => (agent === null ? [] : [{ workspace: seen.workspace, thread: seen.id, provider: providerOf(agent), model: seen.model.model, goesOn: goesOn && this.#parts.isLimited(seen.workspace) }]));
     const isUnseen = (workspace: string, thread: string): boolean => joined.has(workspace) && !this.#listed.has(workspace) && !this.#seen.has(keyOf(workspace, thread));
-    const storedWaits = this.#parts.store.waits();
-    const waitKeys = new Set(storedWaits.map(({ workspace, thread }) => keyOf(workspace, thread)));
-    const unseenOwed: Held[] = this.#parts.store.questions().flatMap((q) =>
-      isQuestionOwed(q) && q.agent !== null && isUnseen(q.workspace, q.thread) && !waitKeys.has(keyOf(q.workspace, q.thread))
-        ? [{ workspace: q.workspace, thread: q.thread, provider: providerOf(q.agent), model: q.model, goesOn: false }]
-        : [],
-    );
+    const unseenWaits = this.#parts.store.waits().filter(({ workspace, thread }) => isUnseen(workspace, thread));
+    const unseenQuestions = this.#parts.store.questions().filter(({ workspace, thread }) => isUnseen(workspace, thread));
     return {
-      held: [...held, ...unseen(storedWaits.filter(({ workspace, thread }) => isUnseen(workspace, thread))), ...unseenOwed],
+      held: [...held, ...unseen(unseenWaits, unseenQuestions)],
       claims: this.claims().filter(({ workspace }) => joined.has(workspace)),
     };
   }

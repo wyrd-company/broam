@@ -1848,26 +1848,230 @@ suite("a turn", () => {
     await until(() => markedAuto.length === 1);
     assert.deepEqual(markedAuto, [21], "begun run confirms the auto-move");
 
-    // 2. GoingOn.#goOnAfterAsk: must not dispatch post-ask carry-on while the ask run is queued or in an unknown non-final state (isOver: false); dispatches once final.
+    // 2. Question row `asked` -> `owed` and carry-on dispatch: must not transition or send carry-on while the ask run is queued or in an unknown non-final state (isOver: false); transitions and sends `broam:asked:1` once final.
     isBlocked = false;
     const tryAfterAsk = async (threadId: string, askRun: RunRead, expectSent: boolean): Promise<void> => {
-      const rAfter = over(`after-${threadId}`, { began: Date.now() - 500 });
-      store.keepWait({ workspace: "box", thread: threadId, run: askRun.id, began: askRun.began, state: "passed", isAsked: true, since: 0, pool: "claude/7d", reasons: BLOCKED.reasons, reopens: BLOCKED.reopens, model: "claude-opus-5-6" });
-      has(threadId, null, rAfter);
-      const list = [askRun, rAfter];
+      store.saveQuestion({
+        workspace: "box",
+        thread: threadId,
+        number: 1,
+        heldRun: `held-${threadId}`,
+        message: `broam:need:p1:held-${threadId}:message`,
+        run: askRun.id,
+        began: askRun.began,
+        agent: "claude-code",
+        session: `sess-${threadId}`,
+        model: "claude-opus-5-6",
+        boundFrom: askRun.began,
+        state: "asked",
+      });
+      has(threadId, null, askRun);
+      const list = [askRun];
       threads.set(threadId, { ...threads.get(threadId)!, runs: list, run: (id) => list.find((one) => one.id === id) ?? null });
       const before = sent.length;
       turns.heard("box", [seen(threadId)]);
       if (expectSent) {
         await until(() => sent.length > before);
         assert.equal(sent.at(-1)?.thread, threadId);
+        assert.equal(sent.at(-1)?.command, "broam:asked:1");
+        assert.equal(store.question("box", threadId)?.state, "owed");
       } else {
         await sleep(60);
-        assert.equal(sent.length, before, `#goOnAfterAsk must not fire on ${threadId}`);
+        assert.equal(sent.length, before, `carry-on must not fire on ${threadId} while ask run is not final`);
+        assert.equal(store.question("box", threadId)?.state, "asked");
       }
     };
     await tryAfterAsk("ask-queued", run("r-ask-q", { hasBegun: false, isOver: false, isQueued: true, began: Date.now() - 1000 }), false);
     await tryAfterAsk("ask-unknown", run("r-ask-u", { hasBegun: false, isOver: false, isQueued: false, began: Date.now() - 1000 }), false);
     await tryAfterAsk("ask-done", over("r-ask-d", { hasBegun: true, began: Date.now() - 1000 }), true);
+  });
+
+  test("unseen counts owed questions without a wait row, startModelsForRun crosses need asks and cancelled runs, and carry-on on a start thread gets no reservation", async () => {
+    const store = new TurnStore(null);
+    // 1. unseen(waits, questions) includes owed questions that have no wait row (e.g. on first pass after restart).
+    store.saveQuestion({
+      workspace: "box",
+      thread: "owed-only",
+      number: 2,
+      heldRun: "r1",
+      message: "broam:need:p2:r1:message",
+      run: "r-ask",
+      began: Date.now() - 5000,
+      agent: "claude-code",
+      session: "sess-owed",
+      model: "claude-opus-5-6",
+      boundFrom: Date.now() - 5000,
+      state: "owed",
+    });
+    assert.deepEqual(unseen(store.waits(), store.questions()), [
+      { workspace: "box", thread: "owed-only", provider: "claude", model: "claude-opus-5-6", goesOn: false },
+    ]);
+
+    // 2. startModelsForRun follows broam:need:<press>:<heldRun> and broam:asked:<n> back to the originating start even across a cancelled queued run.
+    const { startModelsForRun } = await import("./going-on.ts");
+    const models = [
+      { instance: "claudeAgent", model: "claude-opus-5-6" },
+      { instance: "codex", model: "gpt-6.2-sol" },
+    ];
+    const startRun = over("r-start", { message: "broam-abc-message", began: 1000, limit: LIMIT });
+    const cancelledQueued = over("r-canc", { hasBegun: false, isStopped: true, message: "user-cancelled", began: 2000 });
+    const askRun = over("r-ask", { message: "broam:need:p1:r-start:message", began: 3000 });
+    const carryRun = over("r-carry", { message: "broam:asked:1:message", began: 4000, limit: LIMIT });
+    const starts = [{ models, messageId: "broam-abc-message", runId: "r-start", at: 1 }];
+    assert.deepEqual(startModelsForRun([startRun, cancelledQueued, askRun], "r-ask", starts), models);
+    assert.deepEqual(startModelsForRun([startRun, cancelledQueued, askRun, carryRun], "r-carry", starts), models);
+
+    // 3. An owed question on a multi-provider start-begun thread auto-moves through holdOf + planGoOn using broam:asked:<n>, and its carry-on gets no start reservation.
+    const { AFTER_ASK_CARRY_ON } = await import("./need.ts");
+    const { idsOfAsked } = await import("./question.ts");
+    const { Starts, startIdOf } = await import("../starts/starts.ts");
+    const startModels = [
+      { instance: "claudeAgent", model: "claude-opus-5-6" },
+      { instance: "codex", model: "gpt-6.2-sol" },
+    ];
+    const delId = startIdOf("box", "del-carry");
+    store.putStart({
+      id: delId,
+      workspace: "box",
+      requestId: "del-carry",
+      owner: "shop",
+      workType: "building",
+      models: startModels,
+      requestedThread: null,
+      forThread: "orch-1",
+      delegated: true,
+      launchId: null,
+      workflow: null,
+      status: "admitted",
+      createdAt: 100,
+      lastAskedAt: 100,
+      admittedAt: 100,
+      chosen: startModels[0]!,
+      threadId: null,
+      commandId: null,
+      messageId: null,
+      reserved: { "claude/7d": 1.0 },
+      runId: null,
+      runBeganAt: null,
+      runEndedAt: null,
+      labelledAt: null,
+      withdrawnAt: null,
+    });
+    const startsSvc = new Starts({
+      store,
+      known: { workspaces: () => [{ id: "box", name: "box", address: "", held: true, joinedAt: 0, clients: ["agents/box"] }], workflows: () => [], saidOf: () => undefined, latestSaidAt: () => null },
+      server: () => undefined,
+      standing: () => ({ at: 100, through: 100, isLimited: true, division: { budgets: new Map(), caps: new Map(), reserve: { share: 10, only: new Map() }, keeps: new Set() }, pools: new Map(), claims: [], borrowers: new Map(), overrides: [] }),
+      through: () => 100,
+      corrections: [],
+      place: () => undefined,
+      isHeld: () => true,
+      isRunning: () => false,
+      labelThread: async () => undefined,
+      recordWorkflow: async () => undefined,
+      log: { good: () => undefined, bad: () => undefined, plain: () => undefined },
+      now: () => 105,
+    });
+    const delThread = `thread:delegated-task:${encodeURIComponent("command:mcp:ns1:delegate-task:del-carry")}`;
+    assert.equal(
+      startsSvc.matchRun("box", { id: delThread, parent: "orch-1" }, { id: "r-carry-1", message: idsOfAsked(1).message }),
+      null,
+      "post-question carry-on must never claim a start reservation",
+    );
+    assert.equal(
+      startsSvc.matchRun("box", { id: delThread, parent: "orch-1" }, { id: "r-need-1", message: "broam:need:p1:r0:message" }),
+      null,
+      "question turn must never claim a start reservation",
+    );
+    assert.equal(store.start(delId)?.runId, null, "unbegun delegated start remains untouched by broam: messages");
+
+    // Auto-move of an owed question on a start-begun thread sends broam:asked:<n> with AFTER_ASK_CARRY_ON and target model.
+    const sentMoves: GoOn[] = [];
+    const recordedMoves: import("../store/store.ts").StoredMove[] = [];
+    const threads = new Map<string, ThreadRead>();
+    const currentSeen = new Map<string, ThreadSeen>();
+    const tId = "owed-auto-move";
+    const r0 = over("r0", { message: "broam-start0-message", askedAt: 1000, began: 1000, limit: LIMIT });
+    const rAsk = over("r-ask-0", { message: "broam:need:p1:r0:message", askedAt: 2000, began: 2000 });
+    store.saveStart({ workspace: "box", thread: tId, models: startModels, messageIds: ["broam-start0-message"], at: 1 });
+    store.keepWait({ workspace: "box", thread: tId, run: "r-ask-0", began: 2000, state: "waiting", since: 1, pool: "claude/7d", reasons: BLOCKED.reasons, reopens: BLOCKED.reopens, model: "claude-opus-5-6" });
+    store.saveQuestion({ workspace: "box", thread: tId, number: 9, heldRun: "r0", message: "broam:need:p1:r0:message", run: "r-ask-0", began: 2000, agent: "claude-code", session: "s-auto", model: "claude-opus-5-6", boundFrom: 2000, state: "owed" });
+    threads.set(tId, {
+      thread: { workspace: "box", id: tId, project: "shop", title: tId, parent: null, group: null, latestRun: "r-ask-0", latestRunAt: 2 },
+      model: startModels[0]!,
+      present: null,
+      last: rAsk,
+      run: (id) => [r0, rAsk].find((one) => one.id === id) ?? null,
+      runs: [r0, rAsk],
+      limited: [r0],
+      isQueueHeld: false,
+      conversations: [{ id: "conv-auto", isOwn: true }],
+      isGone: false,
+    });
+    currentSeen.set(tId, {
+      workspace: "box", id: tId, project: "shop", title: tId, parent: null, group: null,
+      model: startModels[0]!, active: null, latest: rAsk, isQueueWaiting: false, isGone: false,
+    });
+    const codexPool = { id: "codex/7d", limit: { provider: "codex", account: "codex-1", window: "7d", length: 604_800 }, kind: "weekly", used: 10, beganAt: 1, resetsAt: 604_801, reserve: 10, reserveLeft: 10, slices: new Map(), types: new Map(), forecast: null, lending: null, expected: new Map(), charged: new Map(), shown: { outside: 0, before: 0, notDivided: 0 }, isNew: false } as const;
+    const turns = new Turns({
+      store,
+      known: {
+        thread: () => undefined,
+        threadOf: () => null,
+        workspaces: () => [{ id: "box", name: "box", address: "", held: true, joinedAt: 0, clients: ["agents/box"] }],
+        activeMove: (ws, th, heldRun) => recordedMoves.find((m) => m.workspace === ws && m.thread === th && m.heldRun === heldRun && m.endedAt === null) ?? null,
+      },
+      meet: () => undefined,
+      xolotl: { hold: async (list) => new Map(list.map(({ id }) => [id, "held" as const])) },
+      server: () => ({
+        isConnected: true,
+        hasCatalog: true,
+        instances: [
+          { instance: "claudeAgent", name: "Claude", provider: "claude", isAvailable: true, models: [{ slug: "claude-opus-5-6", name: "Opus", isDefault: true, isLegacy: false }], defaultModel: { slug: "claude-opus-5-6", name: "Opus", isDefault: true, isLegacy: false } },
+          { instance: "codex", name: "Codex", provider: "codex", isAvailable: true, models: [{ slug: "gpt-6.2-sol", name: "Sol", isDefault: true, isLegacy: false }], defaultModel: { slug: "gpt-6.2-sol", name: "Sol", isDefault: true, isLegacy: false } },
+        ],
+        agentOf: (inst) => (inst === "codex" ? "codex" : "claude-code"),
+        read: async (id) => threads.get(id) ?? null,
+        goOn: async (cmd) => (sentMoves.push(cmd), { refused: null }),
+        resumeQueue: async () => ({ refused: null }),
+      }),
+      isLimited: () => true,
+      isCurrent: () => true,
+      through: () => 100,
+      blockers: () => (_ws, _th, agent) => (agent === "codex" ? OPEN : BLOCKED),
+      room: () => (_ws, _th, provider) => (provider === "codex" ? { pool: codexPool, left: 20, decision: OPEN } : null),
+      autoTarget: () => (_ws, _th, _cur, cands) => {
+        const pick = cands.find((c) => c.provider === "codex");
+        return pick === undefined ? null : { ...pick, pool: codexPool, left: 20, decision: OPEN };
+      },
+      recordAutoMove: async (plan) => {
+        const row: import("../store/store.ts").StoredMove = {
+          number: recordedMoves.length + 1,
+          workspace: plan.workspace,
+          thread: plan.thread,
+          kind: "auto",
+          changeId: null,
+          heldRun: plan.heldRun,
+          from: { provider: "claude", account: "c1", window: "7d", periodStart: 1, until: 604_801 },
+          to: { provider: "codex", account: "codex-1", window: "7d", instance: plan.toInstance, model: plan.toModel },
+          at: plan.at,
+          text: "moved",
+          by: null,
+          ranAt: null,
+          endedAt: null,
+        };
+        recordedMoves.push(row);
+        return row;
+      },
+      log: { good: () => undefined, bad: () => undefined, plain: () => undefined },
+      now: () => 105,
+    });
+    turns.heard("box", [currentSeen.get(tId)!]);
+    await until(() => sentMoves.length === 1);
+    assert.equal(sentMoves[0]!.command, idsOfAsked(9).command);
+    assert.equal(sentMoves[0]!.message, idsOfAsked(9).message);
+    assert.equal(sentMoves[0]!.text, AFTER_ASK_CARRY_ON);
+    assert.deepEqual(sentMoves[0]!.model, { instance: "codex", model: "gpt-6.2-sol" });
+    await turns.stop();
   });
 });

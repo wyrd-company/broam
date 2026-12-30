@@ -9,7 +9,7 @@ import type { Store, StoredMove, StoredNeed } from "../store/store.ts";
 import type { ThreadStartRecord, TurnStore } from "../store/turn-store.ts";
 import type { Claims } from "./claims.ts";
 import type { Holds } from "./holds.ts";
-import { AFTER_ASK_CARRY_ON, ASK_MESSAGE, idsOfNeed, OVERRIDE_AFTER_ASK_CARRY_ON } from "./need.ts";
+import { AFTER_ASK_CARRY_ON, ASK_MESSAGE, idsOfNeed, needIdsFromMessage, OVERRIDE_AFTER_ASK_CARRY_ON } from "./need.ts";
 import { dueQuestionOf, gonePendingQuestion, goneQuestion, holdOf, idsOfAsked, isCarryOnHeldBack, isQuestionOwed, isQuestionSatisfied, type ActiveHold, type ThreadHold } from "./question.ts";
 import type { Blockers } from "./turns.ts";
 import type { Milliseconds, Model, RunRead, ThreadRead, ThreadSeen, Wait } from "./types.ts";
@@ -40,6 +40,21 @@ export const idsOfAutoMove = (run: string, kind: "resume" | "message"): { readon
   return { command: base, message: `${base}:message` };
 };
 
+/** Walks back from a wake or Broam-sent message to the preceding executed/refused run (or the held run named by a need question), skipping queued or cancelled-before-start runs. */
+function previousActiveRun(runs: readonly RunRead[], current: RunRead): RunRead | undefined {
+  const need = needIdsFromMessage(current.message);
+  if (need !== null) {
+    const held = runs.find(({ id }) => id === need.heldRun);
+    if (held !== undefined) return held;
+  }
+  const index = runs.findIndex(({ id }) => id === current.id);
+  for (let prev = index - 1; prev >= 0; prev--) {
+    const candidate = runs[prev]!;
+    if (candidate.hasBegun || candidate.limit !== null) return candidate;
+  }
+  return undefined;
+}
+
 /**
  * Whether automation began a run: its message carries a start's ID or a T3 Code scheduled task's, or T3 Code recorded an
  * agent as its author. A wake, continuation, or Broam-sent message inherits whoever began the run before it.
@@ -57,8 +72,7 @@ export function isAutomationRun(runs: readonly RunRead[], runId: string, startMe
       continue;
     }
     if (current.isWake || current.message.startsWith("broam:")) {
-      const index = runs.findIndex(({ id }) => id === current!.id);
-      current = index > 0 ? runs[index - 1] : undefined;
+      current = previousActiveRun(runs, current);
       continue;
     }
     return false;
@@ -97,8 +111,7 @@ export function startModelsForRun(
       continue;
     }
     if (current.isWake || current.message.startsWith("broam:")) {
-      const index = runs.findIndex(({ id }) => id === current!.id);
-      current = index > 0 ? runs[index - 1] : undefined;
+      current = previousActiveRun(runs, current);
       continue;
     }
     return null;

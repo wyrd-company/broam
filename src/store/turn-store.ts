@@ -453,7 +453,8 @@ export class TurnStore {
       this.#db.run(
         `DELETE FROM start
          WHERE delegated = 1 AND child_gone = 1 AND reserved = '{}'
-           AND NOT EXISTS (SELECT 1 FROM wait WHERE wait.workspace = start.workspace AND wait.thread = start.thread_id)`,
+           AND NOT EXISTS (SELECT 1 FROM wait WHERE wait.workspace = start.workspace AND wait.thread = start.thread_id)
+           AND NOT EXISTS (SELECT 1 FROM question WHERE question.workspace = start.workspace AND question.thread = start.thread_id AND question.state <> 'gone')`,
       );
       return settled;
     });
@@ -486,7 +487,8 @@ export class TurnStore {
       this.#db.run(
         `DELETE FROM start
          WHERE workspace = ? AND thread_id = ? AND delegated = 1 AND child_gone = 1 AND reserved = '{}'
-           AND NOT EXISTS (SELECT 1 FROM wait WHERE wait.workspace = start.workspace AND wait.thread = start.thread_id)`,
+           AND NOT EXISTS (SELECT 1 FROM wait WHERE wait.workspace = start.workspace AND wait.thread = start.thread_id)
+           AND NOT EXISTS (SELECT 1 FROM question WHERE question.workspace = start.workspace AND question.thread = start.thread_id AND question.state <> 'gone')`,
         workspace,
         thread,
       );
@@ -698,7 +700,13 @@ export class TurnStore {
            )`,
         before,
       );
-      this.#db.run("DELETE FROM hold WHERE state = 'gone' AND gone_at < ? AND NOT EXISTS (SELECT 1 FROM wait WHERE wait.workspace = hold.workspace AND wait.thread = hold.thread)", before * 1000);
+      this.#db.run(
+        `DELETE FROM hold
+         WHERE state = 'gone' AND gone_at < ?
+           AND NOT EXISTS (SELECT 1 FROM wait WHERE wait.workspace = hold.workspace AND wait.thread = hold.thread)
+           AND NOT EXISTS (SELECT 1 FROM question WHERE question.workspace = hold.workspace AND question.thread = hold.thread AND question.state <> 'gone')`,
+        before * 1000,
+      );
       this.#db.run(
         `DELETE FROM start
          WHERE (
@@ -710,7 +718,8 @@ export class TurnStore {
              AND NOT (delegated = 1 AND thread_id IS NOT NULL AND child_gone = 0)
            )
          )
-           AND NOT EXISTS (SELECT 1 FROM wait WHERE wait.workspace = start.workspace AND wait.thread = start.thread_id)`,
+           AND NOT EXISTS (SELECT 1 FROM wait WHERE wait.workspace = start.workspace AND wait.thread = start.thread_id)
+           AND NOT EXISTS (SELECT 1 FROM question WHERE question.workspace = start.workspace AND question.thread = start.thread_id AND question.state <> 'gone')`,
         before, before,
       );
       if (kept !== undefined) {

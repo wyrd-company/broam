@@ -258,7 +258,7 @@ export class Service {
     const at = now();
     const going: Going = {
       held: [
-        ...unseen(turnStore.waits()),
+        ...unseen(turnStore.waits(), turnStore.questions()),
         ...waitingStartsOf(turnStore.activeWaitingStarts(at - WAITING_FOR), savedProviderOf(turnStore), () => true, at),
       ],
       claims: [

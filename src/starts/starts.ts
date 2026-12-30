@@ -620,6 +620,9 @@ export class Starts {
    * start label.
    */
   matchRun(workspace: string, thread: Pick<Thread, "id" | "parent">, run: Pick<RunRead, "id" | "message">): TurnStartContext | null {
+    // Broam's own follow-up messages (questions, post-question carry-ons, continuations, overrides, and moves) are
+    // decided at the hook like any other run and never claim or inherit a start's reservation.
+    if (run.message.startsWith("broam:")) return null;
     const { store } = this.#parts;
     let labelStart: StoredStart | null = null;
     let result: TurnStartContext | null = null;
@@ -831,7 +834,7 @@ export class Starts {
                 const start = this.#parts.store.startByRequest(workspace, reqId);
                 const run =
                   start !== null && start.delegated && start.forThread === found.thread.parent && start.status === "admitted" && start.runId === null
-                    ? found.runs.find((one) => one.hasBegun)
+                    ? found.runs.find((one) => one.hasBegun && !one.message.startsWith("broam:"))
                     : undefined;
                 if (start !== null && run !== undefined) this.#observeStartRun(start, threadId, run, now, toLabel);
               }
