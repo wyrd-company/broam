@@ -17,7 +17,7 @@ import { ConfigurationError } from "./configuration/configuration.ts";
 import { readSecret, SecretError } from "./configuration/secrets.ts";
 import type { Configuration } from "./configuration/service.ts";
 import { blockersOf, isCurrentStanding, otherProviderOf, roomOnOf, type BlockersFacts } from "./decisions/blockers.ts";
-import { budgetName, gateOf } from "./decisions/decisions.ts";
+import { budgetName, drawnOn, gateOf } from "./decisions/decisions.ts";
 import { asTimePasses, type Going } from "./decisions/standing.ts";
 import type { Secret } from "./interface/configuration.generated.ts";
 import type { PeopleAnswer } from "./interface/http-api.generated.ts";
@@ -94,7 +94,11 @@ export class Service {
     /** Where everything stands at this moment, which a reset can have changed since it was worked out, and what has been set aside by now. */
     const standing = (): Stands => {
       const [stands, turns, starts] = [asTimePasses(background.stands, now()), this.#turns, this.#starts];
-      return { ...stands, get claims() { return [...turns.claims(), ...starts.claims()]; } };
+      return {
+        ...stands,
+        get claims() { return [...turns.claims(), ...starts.claims()]; },
+        get narrowedHolders() { return [...turns.narrowedHolders(), ...starts.narrowedHolders()]; },
+      };
     };
     /** The workspaces that budgets hold, once there is a limit. */
     const heldToBudgets = (): Set<string> => new Set(background.stands.isLimited ? store.workspaces().flatMap(({ id, held }) => (held ? [id] : [])) : []);
@@ -116,12 +120,13 @@ export class Service {
     };
     const room = () => {
       const current = facts();
-      return (workspace: string, thread: string, provider: "claude" | "codex" | "antigravity", model: string) => roomOnOf(current, { workspace, thread, provider, model }, NEARLY);
+      return (workspace: string, thread: string, provider: "claude" | "codex" | "antigravity", model: string, isAutomation = false) =>
+        roomOnOf(current, { workspace, thread, provider, model, isAutomation }, NEARLY);
     };
     const autoTarget = () => {
       const current = facts();
-      return (workspace: string, thread: string, currentProvider: "claude" | "codex" | "antigravity" | null, candidates: readonly { readonly provider: "claude" | "codex" | "antigravity"; readonly instance: string; readonly model: string }[]) =>
-        otherProviderOf(current, { workspace, thread, provider: currentProvider }, candidates, NEARLY);
+      return (workspace: string, thread: string, currentProvider: "claude" | "codex" | "antigravity" | null, candidates: readonly { readonly provider: "claude" | "codex" | "antigravity"; readonly instance: string; readonly model: string }[], isAutomation = false) =>
+        otherProviderOf(current, { workspace, thread, provider: currentProvider, isAutomation }, candidates, NEARLY);
     };
     const recordAutoMove = ({ workspace, thread, heldRun, fromPoolId, toPool, toInstance, toModel, reasons, budget, at, endedMove }: AutoMovePlan): Promise<StoredMove | null> => {
       const stands = standing();
@@ -177,6 +182,8 @@ export class Service {
       startContext: (workspace, thread, run) => this.#starts.startContext(workspace, thread, run),
       hasUnbegunStart: (workspace, thread, parent) => this.#starts.hasUnbegunStart(workspace, thread, parent),
       startsHeard: (workspace, seen, isWhole, gone) => this.#starts.heard(workspace, seen, isWhole, gone),
+      drawnPools: (provider, model) => drawnOn(standing(), provider, model, configuration.pools).filter(({ kind, resetsAt }) => kind === "weekly" && resetsAt !== null).map(({ id }) => id),
+      onRunEnded: () => this.#starts.review(),
       log,
       now,
     });
@@ -194,7 +201,7 @@ export class Service {
       labelThread: (workspace, thread, parts) => background.ask("label", workspace, thread, parts),
       recordWorkflow: (workspace, workflow, owner, at) => background.ask("recordWorkflow", workspace, workflow, owner, at),
       onChanged: (change) => {
-        if (change === "freed") this.#turns.review();
+        if (change === "freed") this.#turns.review(true);
         this.#scheduleRefresh();
       },
       log,
@@ -301,6 +308,7 @@ export class Service {
     const gone = new Set([
       ...this.#turnStore.holds().map(({ hold }) => hold.workspace),
       ...this.#turnStore.claims().map(({ workspace }) => workspace),
+      ...this.#turnStore.autoRuns().map(({ workspace }) => workspace),
       ...this.#turnStore.waits().map(({ workspace }) => workspace),
       ...this.#turnStore.questions().map(({ workspace }) => workspace),
       ...this.#turnStore.waitingStarts().map(({ workspace }) => workspace),

@@ -67,6 +67,8 @@ export interface Decision {
   readonly loans: Readonly<Record<PoolId, number>>;
   /** The open overrides covering this thread (or its ancestors) on the weekly pools its model draws on. */
   readonly overrides: readonly ActiveOverride[];
+  /** True when at least one begun weekly pool the model draws on currently has a narrowed gate for this budget. */
+  readonly isNarrowed?: boolean;
 }
 
 /** What a decision reads of where everything stands. */
@@ -230,9 +232,10 @@ export function decide(standing: Stands, asked: Asked, corrections: Corrections)
     const covered = isOverridden(pool);
     return [...blockersOn(pool, standing, budget, { ...asked, isOverridden: covered }), ...(type === null ? [] : typeBlocker(pool, type, covered))];
   });
-  if (reasons.length > 0) return { ...decided(reasons, standing, budget), budget, loans: {}, overrides };
+  const isNarrowed = weekly.some((pool) => pool.narrowed.has(budget));
+  if (reasons.length > 0) return { ...decided(reasons, standing, budget), budget, loans: {}, overrides, ...(isNarrowed ? { isNarrowed: true } : {}) };
   const isCovered = (id: PoolId): boolean => overridden.has(id) || asked.isReserved === true || (asked.reservedPools?.has(id) ?? false) || (asked.readyPools?.has(id) ?? false);
-  return { ...NOTHING, budget, loans: Object.fromEntries(usedUpOn(pools, budget).filter(({ id }) => !isCovered(id)).map(({ id, expected }) => [id, expectedOf(expected, type, model)])), overrides };
+  return { ...NOTHING, budget, loans: Object.fromEntries(usedUpOn(pools, budget).filter(({ id }) => !isCovered(id)).map(({ id, expected }) => [id, expectedOf(expected, type, model)])), overrides, ...(isNarrowed ? { isNarrowed: true } : {}) };
 }
 
 /** What an admitted start sets aside on each begun weekly pool its chosen model draws on (nothing on overridden or ready-covered pools, or when nothing holds the workspace). */

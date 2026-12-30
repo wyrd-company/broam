@@ -6,7 +6,7 @@ import type { KnownProvider, PoolId, StartId } from "../interface/http-api.gener
 import { intervalAt, type Seconds } from "../pools/types.ts";
 import type { StartStatus, StoredStart } from "../starts/types.ts";
 import { classifyRunSpan } from "../turns/origin.ts";
-import type { Claim, Decided, Hold, Milliseconds, Model, Question, RunSpan, RunSpanKind, StoredRunSpan, ThreadRead, Wait } from "../turns/types.ts";
+import type { AutoRun, Claim, Decided, Hold, Milliseconds, Model, Question, RunSpan, RunSpanKind, StoredRunSpan, ThreadRead, Wait } from "../turns/types.ts";
 import { Database, type Row } from "./database.ts";
 import type { StoredNeed } from "./store.ts";
 
@@ -47,12 +47,13 @@ export function recordRunsFromRead(
     readonly providerOf?: (instance: string) => KnownProvider | null;
     readonly presses?: readonly Pick<StoredNeed, "number" | "heldRun" | "messageId">[];
   },
-): void {
+): boolean {
   const threadId = found.thread.id;
   if (found.isDeleted === true) {
+    const hadUnended = store.unendedStartsForThread(workspace, threadId).length > 0;
     store.endThreadRuns(workspace, threadId, at);
     store.markDelegatedChildGone(workspace, threadId);
-    return;
+    return hadUnended;
   }
   const endedIds = new Set<string>();
   const spanContext = {
@@ -77,13 +78,16 @@ export function recordRunsFromRead(
       });
     }
   }
+  let endedStart = false;
   for (const start of store.unendedStartsForThread(workspace, threadId)) {
     if (start.runId !== null && endedIds.has(start.runId)) {
       store.markStartRunEnded(start.id, at);
       const run = found.run(start.runId);
       store.recordRunEnded(workspace, threadId, start.runId, at, run?.endedAt ?? at * 1000);
+      endedStart = true;
     }
   }
+  return endedStart;
 }
 
 /** What an admitted start handed over for a thread: the models it allowed, and the message IDs that start it. */
@@ -113,7 +117,7 @@ CREATE TABLE IF NOT EXISTS turn (
 CREATE TABLE IF NOT EXISTS wait (
   workspace TEXT NOT NULL, thread TEXT NOT NULL, run TEXT NOT NULL, began INTEGER NOT NULL, state TEXT NOT NULL,
   since INTEGER NOT NULL, pool TEXT NOT NULL, reasons TEXT NOT NULL, reopens TEXT, model TEXT,
-  is_person INTEGER NOT NULL DEFAULT 0, ended_move INTEGER,
+  is_person INTEGER NOT NULL DEFAULT 0, is_automation INTEGER NOT NULL DEFAULT 0, ended_move INTEGER,
   PRIMARY KEY (workspace, thread)
 ) STRICT, WITHOUT ROWID;
 -- The conversations that Broam has or had on hold in the gateway. "state" is "asked", "up", "ending" while the gateway can still have it, or "gone" at a time in milliseconds. "hold" is JSON: {id, workspace, thread, agent, session, clients: [text], model, reason, reopensAt, quietSince, waitsUntil, askedAt, isUp}.
@@ -125,6 +129,11 @@ CREATE TABLE IF NOT EXISTS claim (
   workspace TEXT NOT NULL, thread TEXT NOT NULL, run TEXT, after TEXT, at INTEGER NOT NULL, ended_at INTEGER, budget TEXT NOT NULL, parts TEXT NOT NULL
 ) STRICT;
 CREATE UNIQUE INDEX IF NOT EXISTS claim_of_run ON claim (workspace, thread, coalesce(run, ''));
+-- Automated runs begun without a start (scheduled tasks, agent-authored runs, or continued held automated threads) that hold a narrowed budget's one place while running.
+CREATE TABLE IF NOT EXISTS auto_run (
+  workspace TEXT NOT NULL, thread TEXT NOT NULL, run TEXT, after TEXT, at INTEGER NOT NULL, ended_at INTEGER, budget TEXT NOT NULL, pools TEXT NOT NULL
+) STRICT;
+CREATE UNIQUE INDEX IF NOT EXISTS auto_run_of_run ON auto_run (workspace, thread, coalesce(run, ''));
 -- When a hook of a provider instance asked last, in milliseconds, how many turns went ahead without asking since, and when the first of them began. The row without an instance has when the setup command ran.
 CREATE TABLE IF NOT EXISTS asking (
   workspace TEXT NOT NULL, instance TEXT NOT NULL, at INTEGER NOT NULL, unasked INTEGER NOT NULL, since INTEGER,
@@ -255,10 +264,10 @@ export class TurnStore {
     return this.#db.all("SELECT * FROM wait ORDER BY since, began, run").map(waitOf);
   }
 
-  keepWait({ workspace, thread, run, began, state, since, pool, reasons, reopens, model, isPersonRun, endedMove }: Wait): void {
+  keepWait({ workspace, thread, run, began, state, since, pool, reasons, reopens, model, isPersonRun, isAutomation, endedMove }: Wait): void {
     this.#db.run(
-      "INSERT OR REPLACE INTO wait VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-      workspace, thread, run, began, state, since, pool, JSON.stringify(reasons), reopens === null ? null : JSON.stringify(reopens), model, isPersonRun ? 1 : 0, endedMove ?? null,
+      "INSERT OR REPLACE INTO wait VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+      workspace, thread, run, began, state, since, pool, JSON.stringify(reasons), reopens === null ? null : JSON.stringify(reopens), model, isPersonRun ? 1 : 0, isAutomation ? 1 : 0, endedMove ?? null,
     );
   }
 
@@ -310,6 +319,27 @@ export class TurnStore {
   /** Deletes every claim of a workspace that was removed, whether its run has begun or not. */
   removeClaims(workspace: string): void {
     this.#db.run("DELETE FROM claim WHERE workspace = ?", workspace);
+  }
+
+  // Live unstarted automation runs holding narrowed places.
+
+  autoRuns(): AutoRun[] {
+    return this.#db
+      .all("SELECT workspace, thread, run, after, at, ended_at AS endedAt, budget, pools FROM auto_run WHERE ended_at IS NULL ORDER BY at, rowid")
+      .map((row) => ({ ...(row as unknown as AutoRun), pools: JSON.parse(row["pools"] as string) as readonly PoolId[] }));
+  }
+
+  moveAutoRun(from: Pick<AutoRun, "workspace" | "thread" | "run">, to?: AutoRun): void {
+    this.#db.transaction(() => {
+      this.#db.run("DELETE FROM auto_run WHERE workspace = ? AND thread = ? AND run IS ?", from.workspace, from.thread, from.run);
+      if (to !== undefined && to.endedAt === null) {
+        this.#db.run("INSERT OR REPLACE INTO auto_run VALUES (?, ?, ?, ?, ?, NULL, ?, ?)", to.workspace, to.thread, to.run, to.after, to.at, to.budget, JSON.stringify(to.pools));
+      }
+    });
+  }
+
+  removeAutoRuns(workspace: string): void {
+    this.#db.run("DELETE FROM auto_run WHERE workspace = ?", workspace);
   }
 
   // Whether the hooks of each provider instance ask.
@@ -433,6 +463,22 @@ export class TurnStore {
   /** Only active waiting starts whose caller asked more recently than `askedAfter`, in FIFO order. */
   activeWaitingStarts(askedAfter: Seconds): StoredStart[] {
     return this.#db.all("SELECT * FROM start WHERE status = 'waiting' AND last_asked_at > ? ORDER BY created_at ASC, rowid ASC", askedAfter).map(startRowOf);
+  }
+
+  /** Admitted starts currently holding a narrowed budget's one place (unbegun within the begin window, or with an unended run). */
+  activeNarrowedStarts(unbegunAfter: Seconds): StoredStart[] {
+    return this.#db
+      .all(
+        `SELECT * FROM start
+         WHERE status = 'admitted' AND owner <> ''
+           AND (
+             (run_id IS NULL AND admitted_at > ?)
+             OR (run_id IS NOT NULL AND run_ended_at IS NULL)
+           )
+         ORDER BY coalesce(admitted_at, created_at) ASC, rowid ASC`,
+        unbegunAfter,
+      )
+      .map(startRowOf);
   }
 
   /**
@@ -604,10 +650,11 @@ export class TurnStore {
     return this.#db.all("SELECT thread, run FROM run_span WHERE workspace = ? AND ended_at IS NULL", workspace) as unknown as { thread: string; run: string }[];
   }
 
-  /** Ends every unended run and start of a thread once T3 Code has confirmed that thread was deleted. */
+  /** Ends every unended run, start, and unstarted automation holder of a thread once T3 Code has confirmed that thread was deleted. */
   endThreadRuns(workspace: string, thread: string, at: Seconds): void {
     this.#db.run("UPDATE start SET run_ended_at = coalesce(run_ended_at, ?) WHERE workspace = ? AND thread_id = ? AND run_id IS NOT NULL AND run_ended_at IS NULL", at, workspace, thread);
     this.#db.run("UPDATE run_span SET ended_at = ?, ended_ms = max(began_ms, ? * 1000) WHERE workspace = ? AND thread = ? AND ended_at IS NULL", at, at, workspace, thread);
+    this.#db.run("DELETE FROM auto_run WHERE workspace = ? AND thread = ?", workspace, thread);
   }
 
   runSpansOfThread(workspace: string, thread: string, from?: Seconds): RunSpan[] {
@@ -808,7 +855,7 @@ export class TurnStore {
       );
       if (kept !== undefined) {
         const list = JSON.stringify([...kept]);
-        for (const table of ["turn", "wait", "asking", "start", "run_span", "workspace_driver", "question"]) this.#db.run(`DELETE FROM ${table} WHERE workspace NOT IN (SELECT value FROM json_each(?))`, list);
+        for (const table of ["turn", "wait", "asking", "start", "run_span", "workspace_driver", "question", "auto_run"]) this.#db.run(`DELETE FROM ${table} WHERE workspace NOT IN (SELECT value FROM json_each(?))`, list);
         this.#db.run("DELETE FROM hold WHERE state = 'gone' AND workspace NOT IN (SELECT value FROM json_each(?))", list);
       }
     });
@@ -817,7 +864,7 @@ export class TurnStore {
   /** Forgets everything remembered of a workspace that joined again after it had been removed. */
   forgetWorkspace(workspace: string): void {
     this.#db.transaction(() => {
-      for (const table of ["turn", "wait", "asking", "start", "run_span", "workspace_driver", "question"]) this.#db.run(`DELETE FROM ${table} WHERE workspace = ?`, workspace);
+      for (const table of ["turn", "wait", "asking", "start", "run_span", "workspace_driver", "question", "auto_run"]) this.#db.run(`DELETE FROM ${table} WHERE workspace = ?`, workspace);
       this.#db.run("DELETE FROM hold WHERE state = 'gone' AND workspace = ?", workspace);
     });
   }
@@ -828,10 +875,12 @@ const maxDefined = (a: number | undefined, b: number | undefined): number | unde
 const preserveWait = (before: Wait | null, next: Wait): Wait => {
   if (before === null || before.run !== next.run) return next;
   const isPersonRun = before.isPersonRun || next.isPersonRun;
+  const isAutomation = before.isAutomation || next.isAutomation;
   const endedMove = maxDefined(before.endedMove, next.endedMove);
   return {
     ...next,
     ...(isPersonRun ? { isPersonRun: true } : {}),
+    ...(isAutomation ? { isAutomation: true } : {}),
     ...(endedMove === undefined ? {} : { endedMove }),
   };
 };
@@ -875,10 +924,11 @@ const startRowOf = (row: Row): StoredStart => ({
   withdrawnAt: row["withdrawn_at"] as Seconds | null,
 });
 
-const waitOf = ({ reasons, reopens, is_person: isPerson, ended_move: endedMove, ...row }: Row): Wait => ({
+const waitOf = ({ reasons, reopens, is_person: isPerson, is_automation: isAutomation, ended_move: endedMove, ...row }: Row): Wait => ({
   ...(row as unknown as Wait),
   reasons: JSON.parse(reasons as string) as Wait["reasons"],
   reopens: reopens === null ? null : (JSON.parse(reopens as string) as Wait["reopens"]),
   ...(isPerson === 1 ? { isPersonRun: true } : {}),
+  ...(isAutomation === 1 ? { isAutomation: true } : {}),
   ...(endedMove == null ? {} : { endedMove: endedMove as number }),
 });

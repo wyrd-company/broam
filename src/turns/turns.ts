@@ -2,10 +2,10 @@ import { setTimeout as sleep } from "node:timers/promises";
 
 import type { ActiveOverride } from "../allowances/overrides.ts";
 import type { TurnStartContext } from "../decisions/blockers.ts";
-import type { Decision } from "../decisions/decisions.ts";
+import type { Decision, NarrowedHolder } from "../decisions/decisions.ts";
 import type { Held } from "../budgets/waiting.ts";
 import type { Going, GoingClaim } from "../decisions/standing.ts";
-import type { CodingAgent, KnownProvider, TurnAnswer, TurnEndAnswer, TurnEndRequest, TurnRequest } from "../interface/http-api.generated.ts";
+import type { CodingAgent, KnownProvider, PoolId, TurnAnswer, TurnEndAnswer, TurnEndRequest, TurnRequest } from "../interface/http-api.generated.ts";
 import { onChange, type Log } from "../log.ts";
 import { WEEK, type Seconds } from "../pools/types.ts";
 import { providerOf, sessionDigest } from "../sources/sessions.ts";
@@ -14,8 +14,9 @@ import type { HoldStatus, Xolotl } from "../sources/xolotl.ts";
 import type { KnownThread, Store, StoredMove, StoredNeed, Thread } from "../store/store.ts";
 import { readObserved, recordRunsFromRead, type ObservedRead, type TurnStore } from "../store/turn-store.ts";
 import { Asking, type InstanceSeen } from "./asking.ts";
+import { AutoRuns } from "./auto-runs.ts";
 import { Claims } from "./claims.ts";
-import { GoingOn, autoMoveHeldRunOf, continuationOf, idsAfter, idsOfOverride, isMoveMessageOf, type AutoMovePlan, type AutoTargetPick, type RoomCheck, type Waiting } from "./going-on.ts";
+import { GoingOn, autoMoveHeldRunOf, continuationOf, idsAfter, idsOfOverride, isAutomationRun, isMoveMessageOf, type AutoMovePlan, type AutoTargetPick, type RoomCheck, type Waiting } from "./going-on.ts";
 import { Holds } from "./holds.ts";
 import { ASK_END_REASON, askNote, needIdsFromMessage, parseNeedAnswer, type ParsedNeed } from "./need.ts";
 import { classifyRunSpan, type RunSpanContext } from "./origin.ts";
@@ -120,6 +121,12 @@ export interface Parts {
   readonly hasUnbegunStart?: (workspace: string, thread: string, parent: string | null) => boolean;
   /** Notifies `Starts` of thread updates from T3 Code before turns act on them. */
   readonly startsHeard?: (workspace: string, seen: readonly ThreadSeen[], isWhole: boolean, gone: readonly string[]) => void;
+  /** Begun weekly pools that a provider and model draw on (for recording unstarted automation holders on narrowed gates). */
+  readonly drawnPools?: (provider: KnownProvider, model: string | null) => readonly PoolId[];
+  /** Notifies `Starts` whenever a run ends or a narrowed place frees so waiting starts can be admitted at once. */
+  readonly onRunEnded?: () => void;
+  /** Notifies gate events whenever live loan claims change. */
+  readonly onClaimsChanged?: () => void;
   readonly log: Log;
   readonly now: () => Seconds;
 }
@@ -156,7 +163,7 @@ export function unseen(waits: readonly Wait[], questions: readonly Question[] = 
 }
 
 /** A decision about a turn whose run T3 Code has not shown yet. */
-type Unjoined = Omit<Decided, "run"> & { readonly waits: Waits | null; readonly session: string; readonly askedAt: Milliseconds; readonly askedMono: Milliseconds; readonly provider: KnownProvider | null };
+type Unjoined = Omit<Decided, "run"> & { readonly waits: Waits | null; readonly session: string; readonly askedAt: Milliseconds; readonly askedMono: Milliseconds; readonly provider: KnownProvider | null; readonly isAutomation?: boolean };
 
 /** Works something out when it is first needed, and only once. */
 function once<Value>(work: () => Value): () => Value {
@@ -166,13 +173,14 @@ function once<Value>(work: () => Value): () => Value {
 
 const keyOf = (workspace: string, thread: string): string => `${workspace}\n${thread}`;
 /** What is decided of a run. */
-type Verdict = Pick<Decided, "decision"> & { readonly why?: string | null; readonly clearSince?: Milliseconds | null; readonly waits?: Waits | null };
+type Verdict = Pick<Decided, "decision"> & { readonly why?: string | null; readonly clearSince?: Milliseconds | null; readonly waits?: Waits | null; readonly isAutomation?: boolean };
 
 /** Decides about each run once, keeps the conversations of blocked threads on hold, and goes on with held threads when nothing blocks them. */
 export class Turns {
   readonly #parts: Parts;
   readonly #holds: Holds;
   readonly #claims: Claims;
+  readonly #autoRuns: AutoRuns;
   readonly #goingOn: GoingOn;
   readonly #instances: Asking;
   readonly #seen = new Map<string, ThreadSeen>();
@@ -226,12 +234,18 @@ export class Turns {
     this.#instances = new Asking({ store: parts.store, server: parts.server, read: async (workspace, id) => (await parts.server(workspace)?.read(id, this.#patience())) ?? null });
     this.#holds = new Holds(parts.store, parts.xolotl);
     this.#claims = new Claims(parts);
+    this.#autoRuns = new AutoRuns(parts);
     const { endMove, ...goingParts } = parts;
     this.#goingOn = new GoingOn({
       ...goingParts,
       ...(endMove === undefined ? {} : { endMove: (number, endedAt) => this.#run(endMove(number, endedAt), "A move does not end") }),
       holds: this.#holds,
       claims: this.#claims,
+      autoRuns: this.#autoRuns,
+      onAutoRunDropped: () => {
+        this.#parts.onRunEnded?.();
+        this.review(true);
+      },
       sends: ({ workspace, thread, run }, clearSince, message, agent) => void this.#sent.set(keyOf(workspace, thread), { after: run, clearSince, message, agent }),
       shown: (workspace, thread) => this.#seen.get(keyOf(workspace, thread)),
       stop: this.#stop.signal,
@@ -345,6 +359,7 @@ export class Turns {
       const decision = blockers()(workspace, thread, agent, question.model ?? seen?.model.model ?? null);
       const { reasons } = decision;
       this.#claims.make({ workspace, thread, run: seen?.active ?? null, after: seen?.latest?.id ?? null }, decision);
+      if (Object.keys(decision.loans).length > 0) this.#parts.onClaimsChanged?.();
       const isClear = !this.#holds.hasSession(session);
       const why = alreadyLate ? "the decision came too late" : `T3 Code did not say which run it was (${(error as Error).message})`;
       this.#keep(workspace, thread, null, { session, askedAt: wallAskedAt, askedMono, provider: providerOf(agent) }, { decision: "admitted", why: reasons.length > 0 ? why : isClear ? null : STILL_ON_HOLD, clearSince: isClear ? Date.now() : null });
@@ -356,14 +371,18 @@ export class Turns {
     const { found, at: observedAt } = observed;
     const { thread, present: run, last } = found;
     this.#meet(found, session);
-    store.transaction(() => {
-      recordRunsFromRead(store, workspace, found, observedAt, null, {
+    const readUpdates = store.transaction(() => {
+      const endedStart = recordRunsFromRead(store, workspace, found, observedAt, null, {
         skipBeginRunId: run?.id ?? null,
         providerOf: (instance) => this.#providerOfInstance(workspace, instance),
         presses: this.#needPressesOf(workspace, thread.id),
       });
-      this.#claims.followRead(workspace, thread.id, found);
+      const claimChanged = this.#claims.followRead(workspace, thread.id, found);
+      const autoChanged = this.#autoRuns.followRead(workspace, thread.id, found);
+      return { endedAny: endedStart || autoChanged.ended, claimChanged };
     });
+    if (readUpdates.endedAny) this.#parts.onRunEnded?.();
+    if (readUpdates.claimChanged) this.#parts.onClaimsChanged?.();
     // Record that an automatic move's run was seen off the hook's path so a slow or failed write never delays admission.
     const movedFrom = run === null ? null : autoMoveHeldRunOf(run.message);
     if (movedFrom !== null && this.#parts.markMoveRan !== undefined) {
@@ -385,7 +404,28 @@ export class Turns {
     const before = run === null ? this.#joining(workspace, thread.id, session) : (store.decided(workspace, run.id) ?? this.#join(workspace, thread.id, run, session, observedAt));
     const model = question.model ?? (run ?? found.model).model;
     const startContext = run === null ? null : (this.#parts.matchStart?.(workspace, thread, run, observedAt) ?? null);
-    const decision = blockers()(workspace, thread.id, agent, model, startContext ?? undefined);
+    const startMessageIds = store.startOf(workspace, thread.id)?.messageIds ?? [];
+    const isAutomation =
+      startContext !== null ||
+      (run !== null
+        ? isAutomationRun(found.runs, run.id, startMessageIds)
+        : last !== null && isAutomationRun(found.runs, last.id, startMessageIds));
+    const turnContext: TurnStartContext | undefined =
+      startContext !== null
+        ? { ...startContext, isAutomation: true }
+        : isAutomation
+          ? { isAutomation: true, ...(run === null ? {} : { run: run.id }) }
+          : undefined;
+    const decision = blockers()(workspace, thread.id, agent, model, turnContext);
+    const recordAuto = (): void => {
+      if (isAutomation && startContext?.startId == null && decision.budget !== null) {
+        this.#autoRuns.make(
+          { workspace, thread: thread.id, run: run?.id ?? null, after: last?.id ?? null },
+          decision.budget,
+          this.#parts.drawnPools?.(providerOf(agent), model) ?? [],
+        );
+      }
+    };
     const { reasons, reopens } = decision;
     const told = toldOf(decision, observedAt);
     if (run !== null) {
@@ -476,7 +516,10 @@ export class Turns {
       return answer("asked", decision, askText, observedAt);
     };
 
-    if (before?.decision === "admitted") return admit(before.why);
+    if (before?.decision === "admitted") {
+      recordAuto();
+      return admit(before.why);
+    }
     // Repeated begin hook for the same `asked` run gets the exact same answer and touches neither hold nor timer.
     const latestPress = this.#parts.known.latestNeed?.(workspace, thread.id) ?? null;
     const removals = this.#parts.known.removals?.() ?? [];
@@ -490,11 +533,19 @@ export class Turns {
 
     if (reasons.length === 0) {
       this.#claims.make({ workspace, thread: thread.id, run: run?.id ?? null, after: last?.id ?? null }, decision, observedAt);
+      if (Object.keys(decision.loans).length > 0) this.#parts.onClaimsChanged?.();
+      recordAuto();
       return admit(null);
     }
     // It began before Broam was asked, or it is what Broam itself sent to go on with the thread.
-    if (run?.hasWorked) return admit(BEGAN_UNSEEN);
-    if (run !== null && last !== null && this.#isOwn(workspace, thread.id, run.message, last.id, decision.overrides) && ["refused", "paused"].includes(store.decided(workspace, last.id)?.decision ?? "")) return admit(null);
+    if (run?.hasWorked) {
+      recordAuto();
+      return admit(BEGAN_UNSEEN);
+    }
+    if (run !== null && last !== null && this.#isOwn(workspace, thread.id, run.message, last.id, decision.overrides) && ["refused", "paused"].includes(store.decided(workspace, last.id)?.decision ?? "")) {
+      recordAuto();
+      return admit(null);
+    }
 
     if (this.#mono() >= until) return admit("the decision came too late");
     const pool = reasons[0]!.pool;
@@ -502,15 +553,16 @@ export class Turns {
       const waits: Waits = { pool, reasons, reopens, model, since: this.#waitsSince(workspace, thread.id, observedAt) };
       if (run === null || run.isWake) {
         // Antigravity begins a turn that its own background work began again when a hook ends it.
-        keep({ decision: "paused", waits }, observedAt);
+        keep({ decision: "paused", waits, isAutomation }, observedAt);
         return answer("paused", decision, undefined, observedAt);
       }
-      keep({ decision: "refused", why: told.reason, waits }, observedAt);
+      keep({ decision: "refused", why: told.reason, waits, isAutomation }, observedAt);
       return answer("refused", decision, undefined, observedAt);
     }
     const hookAskedAt = askedMono + Math.min(question["waits-for"], HOOK_WAITS) - ASKED_AT_TRANSIT_MARGIN;
     const became = await this.#holds.ask({
       workspace, thread: thread.id, agent, session, clients: this.#clientsOf(workspace), model, pool, ...told,
+      ...(isAutomation ? { isAutomation: true } : {}),
       // Codex can compact its conversation before its hook asks. Claude Code sends requests between two turns, so nothing says since when it is quiet.
       quietSince: agent === "codex" ? this.#beganMonoOf(workspace, thread.id, run, arrival) : null,
       waitsUntil: until,
@@ -520,7 +572,8 @@ export class Turns {
     if (this.#stop.signal.aborted) return answer("admitted", decision);
     const heldAt = now();
     const waits: Waits = { pool, reasons, reopens, model, since: this.#waitsSince(workspace, thread.id, heldAt) };
-    return settle(became === "held" ? { decision: "refused", waits } : { decision: "admitted", why: WHY[became] }, undefined, heldAt);
+    if (became !== "held") recordAuto();
+    return settle(became === "held" ? { decision: "refused", waits, isAutomation } : { decision: "admitted", why: WHY[became] }, undefined, heldAt);
   }
 
   /**
@@ -638,19 +691,29 @@ export class Turns {
   }
 
   /** Keeps what was decided. `asked` says whose question it was and when, for one whose run is not there yet. */
-  #keep(workspace: string, thread: string, run: (Pick<Run, "id" | "began"> & Partial<Pick<RunRead, "message">>) | null, asked: Pick<Unjoined, "session" | "askedAt" | "askedMono" | "provider">, { decision, why = null, clearSince = null, waits = null }: Verdict, at: Seconds = this.#parts.now()): void {
+  #keep(workspace: string, thread: string, run: (Pick<Run, "id" | "began"> & Partial<Pick<RunRead, "message">>) | null, asked: Pick<Unjoined, "session" | "askedAt" | "askedMono" | "provider">, { decision, why = null, clearSince = null, waits = null, isAutomation = false }: Verdict, at: Seconds = this.#parts.now()): void {
     const decided = { workspace, thread, decision, at, why, clearSince };
-    if (run === null) this.#unjoined.set(keyOf(workspace, thread), { ...decided, ...asked, waits });
-    else this.#settle({ ...decided, run: run.id }, run.began, waits, asked.provider, run.message ?? null);
+    if (run === null) this.#unjoined.set(keyOf(workspace, thread), { ...decided, ...asked, waits, ...(isAutomation ? { isAutomation: true } : {}) });
+    else this.#settle({ ...decided, run: run.id }, run.began, waits, asked.provider, run.message ?? null, isAutomation);
     if (decision === "admitted" && why !== null) this.#parts.log.bad("Turns", `A turn of the thread ${this.#seen.get(keyOf(workspace, thread))?.title ?? thread} went ahead: ${why}`);
   }
 
   /** Decides about a run. One that is refused, paused or asked makes its thread wait after it, whatever that waited for before. */
-  #settle(decided: Decided, began: Milliseconds, waits: Waits | null, knownProvider?: KnownProvider | null, message: string | null = null): void {
+  #settle(decided: Decided, began: Milliseconds, waits: Waits | null, knownProvider?: KnownProvider | null, message: string | null = null, isAutomation = false): void {
     const { workspace, thread, run } = decided;
     this.#parts.store.decide(
       decided,
-      waits === null ? null : { workspace, thread, run, began, state: "waiting", ...waits },
+      waits === null
+        ? null
+        : {
+            workspace,
+            thread,
+            run,
+            began,
+            state: "waiting",
+            ...waits,
+            ...(isAutomation ? { isAutomation: true } : {}),
+          },
     );
     if (decided.decision === "admitted" || decided.decision === "asked") {
       const seen = this.#seen.get(keyOf(workspace, thread));
@@ -683,9 +746,9 @@ export class Turns {
     const found = this.#joining(workspace, thread, session);
     if (found === null || (run.endedAt ?? Infinity) < found.askedAt || this.#beganOf(workspace, thread, run) > found.askedAt + JOINS_WITHIN) return null;
     this.#unjoined.delete(keyOf(workspace, thread));
-    const { session: _, askedAt: __, askedMono: ___, provider, waits, ...rest } = found;
+    const { session: _, askedAt: __, askedMono: ___, provider, waits, isAutomation = false, ...rest } = found;
     const decided = { ...rest, at, run: run.id };
-    this.#settle(decided, run.began, waits, provider, run.message ?? null);
+    this.#settle(decided, run.began, waits, provider, run.message ?? null, isAutomation);
     return decided;
   }
 
@@ -1089,6 +1152,8 @@ export class Turns {
   /** Takes what a server says of its threads. `isWhole` is the list of all that are not archived, as it comes when Broam begins to follow the server. */
   heard(workspace: string, seen: readonly ThreadSeen[], isWhole = false, gone: readonly string[] = []): void {
     const at = this.#parts.now();
+    let endedAuto = false;
+    let claimsChanged = false;
     const leave = (id: string): void => {
       this.#retireMove(workspace, id);
       this.#endQuestion(workspace, id);
@@ -1098,6 +1163,7 @@ export class Turns {
       if (before === undefined) return;
       this.#seen.set(keyOf(workspace, id), { ...before, isGone: true });
       this.#claims.follow({ ...before, isGone: true });
+      if (this.#autoRuns.follow({ ...before, isGone: true }).ended) endedAuto = true;
       this.#findAsking([{ ...before, isGone: true }], false);
     };
     if (isWhole) {
@@ -1118,6 +1184,7 @@ export class Turns {
         this.#checkedOwed.delete(keyOf(workspace, one.id));
       }
       if (one.isDeleted === true) {
+        if (this.#parts.store.autoRuns().some((r) => r.workspace === workspace && r.thread === one.id)) endedAuto = true;
         this.#parts.store.endThreadRuns(workspace, one.id, at);
       } else if (one.latest !== null && one.latest.isOver) {
         this.#parts.store.recordRunEnded(workspace, one.id, one.latest.id, at, one.latest.endedAt);
@@ -1126,17 +1193,30 @@ export class Turns {
       if (run !== undefined && this.#saw.get(key)?.run !== run) this.#saw.set(key, { run, at: Date.now(), mono: this.#mono() });
       this.#seen.set(key, one);
       this.#met.delete(key);
+      const claimsBefore = this.#parts.store.claims().length;
+      const openBefore = this.#parts.store.claims().filter((c) => c.endedAt === null).length;
       if (this.#claims.follow(one)) inspectClaims.add(one.id);
+      const openAfter = this.#parts.store.claims().filter((c) => c.endedAt === null).length;
+      if (openAfter !== openBefore || this.#parts.store.claims().length !== claimsBefore) claimsChanged = true;
+      const autoFollowed = this.#autoRuns.follow(one);
+      if (autoFollowed.needsInspect) inspectClaims.add(one.id);
+      if (autoFollowed.ended) endedAuto = true;
     }
     if (isWhole) {
       this.#listed.add(workspace);
-      this.#claims.keepOnly(workspace, new Set(seen.map(({ id }) => id)));
+      const ids = new Set(seen.map(({ id }) => id));
+      const openBefore = this.#parts.store.claims().filter((c) => c.endedAt === null).length;
+      this.#claims.keepOnly(workspace, ids);
+      if (this.#parts.store.claims().filter((c) => c.endedAt === null).length !== openBefore) claimsChanged = true;
+      if (this.#autoRuns.keepOnly(workspace, ids)) endedAuto = true;
     }
     for (const id of inspectClaims) this.#inspectClaims(workspace, id);
     this.#parts.startsHeard?.(workspace, seen, isWhole, gone);
     if (changed.length > 0) this.#take(changed, isWhole);
     this.#findAsking(changed, isWhole);
-    if (isWhole || gone.length > 0 || changed.some(({ isGone }) => isGone)) this.review();
+    if (endedAuto) this.#parts.onRunEnded?.();
+    if (claimsChanged) this.#parts.onClaimsChanged?.();
+    if (endedAuto || isWhole || gone.length > 0 || changed.some(({ isGone }) => isGone)) this.review(endedAuto);
   }
 
   #inspectClaims(workspace: string, id: string): void {
@@ -1152,13 +1232,19 @@ export class Turns {
           const server = this.#parts.server(workspace);
           if (server === undefined) return;
           const found = await server.read(id, this.#patience());
-          const changed = this.#parts.store.transaction(() => {
-            if (found !== null) recordRunsFromRead(this.#parts.store, workspace, found, this.#parts.now(), null, {
-              providerOf: (instance) => this.#providerOfInstance(workspace, instance),
-            });
-            return this.#claims.followRead(workspace, id, found);
+          const result = this.#parts.store.transaction(() => {
+            const endedStart = found !== null
+              ? recordRunsFromRead(this.#parts.store, workspace, found, this.#parts.now(), null, {
+                  providerOf: (instance) => this.#providerOfInstance(workspace, instance),
+                })
+              : false;
+            const claimChanged = this.#claims.followRead(workspace, id, found);
+            const autoChanged = this.#autoRuns.followRead(workspace, id, found);
+            return { claimChanged, endedAny: endedStart || autoChanged.ended };
           });
-          if (changed) this.review();
+          if (result.endedAny) this.#parts.onRunEnded?.();
+          if (result.claimChanged) this.#parts.onClaimsChanged?.();
+          if (result.claimChanged || result.endedAny) this.review(result.endedAny);
         } finally {
           this.#inspectingClaims.delete(key);
           if (this.#inspectClaimsAgain.delete(key) && !this.#stop.signal.aborted) this.#inspectClaims(workspace, id);
@@ -1203,12 +1289,15 @@ export class Turns {
       if (need.workspace === workspace) this.#endQuestion(workspace, need.thread);
     }
     this.#claims.remove(workspace);
+    const endedAuto = this.#autoRuns.remove(workspace);
     this.#listed.delete(workspace);
     for (const map of [this.#seen, this.#met, this.#saw, this.#sent, this.#lookedBack, this.#unjoined, this.#toPlace, this.#left, this.#continued, this.#checkedOwed, this.#boundMono]) {
       for (const key of map.keys()) if (key.startsWith(`${workspace}\n`)) map.delete(key);
     }
     this.#goingOn.remove(workspace);
     this.#run(this.#holds.endWorkspace(workspace), "A hold does not end");
+    if (endedAuto) this.#parts.onRunEnded?.();
+    this.#parts.onClaimsChanged?.();
   }
 
   /** Forgets what was remembered in the turn store of a workspace that joined again after it had been removed. */
@@ -1242,9 +1331,10 @@ export class Turns {
     if (!isWhole && (run === null || this.#refusingHold(workspace, id, agent, run) !== undefined)) return;
     const startContext = this.#parts.startContext?.(workspace, id, active) ?? undefined;
     const decision = known()(workspace, id, agent, seen.model.model, startContext);
-    if (!isWhole && decision.reasons.length > 0) return;
+    if (!isWhole && (decision.reasons.length > 0 || decision.isNarrowed === true)) return;
     const at = this.#parts.now();
     this.#claims.make({ workspace, thread: id, run: active, after: null }, decision);
+    if (Object.keys(decision.loans).length > 0) this.#parts.onClaimsChanged?.();
     this.#parts.store.decide({ workspace, thread: id, run: active, decision: "admitted", at, why: isWhole && decision.reasons.length > 0 ? BEGAN_UNSEEN : null, clearSince: isWhole ? null : Date.now() });
     if (run !== null && run.hasBegun) {
       this.#recordShellRunSpan(workspace, id, run, at, providerOf(agent), null);
@@ -1295,8 +1385,9 @@ export class Turns {
         { workspace, thread, run: run.id, decision: "refused", at, why: null, clearSince: null },
         run.began,
         { pool: reasons[0]?.pool ?? hold.pool, reasons, reopens, model: this.#seen.get(keyOf(workspace, thread))?.model.model ?? null, since: this.#waitsSince(workspace, thread, at) },
-        undefined,
+        agent === null ? null : providerOf(agent),
         run.message ?? null,
+        hold.isAutomation === true,
       );
     }
   }
@@ -1420,13 +1511,14 @@ export class Turns {
   // What follows when something else blocks a thread, or nothing does.
 
   /** Looks at every hold and every held thread again. It is called whenever a blocker can have changed. */
-  review(): void {
+  review(freed = false): void {
     const { blockers, isCurrent } = this.#parts;
     if (!isCurrent()) return;
+    if (freed) this.#goingOn.again();
     const known = blockers();
     for (const hold of this.#holds.all()) {
       if (!hold.isUp) continue;
-      const decision = known(hold.workspace, hold.thread, hold.agent, hold.model);
+      const decision = known(hold.workspace, hold.thread, hold.agent, hold.model, hold.isAutomation ? { isAutomation: true } : undefined);
       const isGone = this.#seen.get(keyOf(hold.workspace, hold.thread))?.isGone ?? false;
       if (decision.reasons.length === 0 || isGone) this.#run(this.#holds.end(hold.session), "A hold does not end");
       else this.#holds.tell(hold.session, toldOf(decision, this.#parts.now()), decision.reasons[0]!.pool);
@@ -1441,7 +1533,7 @@ export class Turns {
       }
       if ((hold.kind === "after-run" && hold.isLeft) || hold.wait === null) continue;
       const { model } = seen.model;
-      const { reasons, reopens } = known(seen.workspace, seen.id, this.#agentOf(seen), model);
+      const { reasons, reopens } = known(seen.workspace, seen.id, this.#agentOf(seen), model, hold.wait.isAutomation ? { isAutomation: true } : undefined);
       // When it reopens can change while the reason stays, as with a loan, whose time is an estimate.
       const pool = reasons[0]?.pool;
       const isSame = pool === hold.wait.pool && reasonOf(reasons) === reasonOf(hold.wait.reasons) && reopens?.at === hold.wait.reopens?.at && reopens?.about === hold.wait.reopens?.about && model === hold.wait.model;
@@ -1487,8 +1579,18 @@ export class Turns {
     return this.#claims.live().map((claim) => ({ ...claim, isRunning: claim.run !== null && this.#parts.server(claim.workspace)?.isConnected === true && this.#seen.get(keyOf(claim.workspace, claim.thread))?.active === claim.run }));
   }
 
+  /** Live unstarted automation runs holding narrowed places on joined, held workspaces. */
+  narrowedHolders(): NarrowedHolder[] {
+    const joined = new Set(this.#parts.known.workspaces().map(({ id }) => id));
+    return this.#autoRuns
+      .live()
+      .filter(({ workspace }) => joined.has(workspace) && this.#parts.isLimited(workspace))
+      .map(({ workspace, thread, run, at, budget, pools }) => ({ startId: null, workspace, thread, run, at, budget, pools }));
+  }
+
   forget(kept?: ReadonlySet<string>): void {
     this.#claims.forget();
+    this.#autoRuns.forget();
     this.#parts.store.forget(this.#parts.now() - KEPT, kept);
   }
 

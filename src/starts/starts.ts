@@ -5,7 +5,7 @@ import { budgetFor } from "../budgets/division.ts";
 import type { Held } from "../budgets/waiting.ts";
 import { isCurrentStanding, type TurnStartContext } from "../decisions/blockers.ts";
 import { isOfPeriod, liveClaims } from "../decisions/claims.ts";
-import { decide, drawnOn, furthestBehind, reserveFor, type Stands } from "../decisions/decisions.ts";
+import { decide, drawnOn, furthestBehind, reserveFor, type NarrowedHolder, type Stands } from "../decisions/decisions.ts";
 import type { GoingClaim } from "../decisions/standing.ts";
 import type {
   AdmittedDelegation,
@@ -260,6 +260,33 @@ export class Starts {
       (start) => start.runId !== null && start.threadId !== null && this.#parts.server(start.workspace)?.isConnected === true && this.#parts.isRunning(start.workspace, start.threadId, start.runId),
       (workspace, thread, from) => this.#parts.store.runSpansOfThread(workspace, thread, from),
     );
+  }
+
+  /** Admitted starts currently holding a narrowed budget's one place (unbegun within the begin window, or with an unended run). */
+  narrowedHolders(): NarrowedHolder[] {
+    const now = this.#parts.now();
+    const standing = this.#parts.standing();
+    const joined = new Set(this.#parts.known.workspaces().map(({ id }) => id));
+    const out: NarrowedHolder[] = [];
+    for (const start of this.#parts.store.activeNarrowedStarts(now - BEGINS_WITHIN)) {
+      if (!joined.has(start.workspace) || !this.#parts.isHeld(start.workspace) || start.chosen === null || start.admittedAt === null) continue;
+      const provider = this.#providerOf(start.workspace, start.chosen.instance);
+      if (provider === null) continue;
+      const pools = drawnOn(standing, provider, start.chosen.model, this.#parts.corrections)
+        .filter(({ kind, resetsAt }) => kind === "weekly" && resetsAt !== null)
+        .map(({ id }) => id);
+      if (pools.length === 0) continue;
+      out.push({
+        startId: start.id,
+        workspace: start.workspace,
+        thread: start.threadId ?? "",
+        run: start.runId,
+        at: start.admittedAt,
+        budget: start.owner,
+        pools,
+      });
+    }
+    return out;
   }
 
   /** Durably clears reservations that have expired, been counted past their ending interval, or crossed a weekly reset. */
@@ -555,7 +582,7 @@ export class Starts {
         };
       }
       const now = this.#parts.now();
-      freed = current.status === "waiting" || Object.keys(current.reserved).length > 0;
+      freed = current.status === "waiting" || current.status === "admitted" || Object.keys(current.reserved).length > 0;
       store.putStart({ ...current, status: "withdrawn", reserved: {}, withdrawnAt: now });
       return null;
     });
@@ -609,7 +636,9 @@ export class Starts {
     const reservedPools = matched.status === "admitted" ? this.#liveReservedPools(matched) : undefined;
     const needsLabel = this.#needsPendingLabel(matched, thread, matched.runBeganAt ?? matched.createdAt);
     return {
+      startId: matched.id,
       run,
+      isAutomation: true,
       ...(reservedPools === undefined ? {} : { reservedPools }),
       ...(needsLabel ? { label: { owner: matched.owner, workType: matched.workType } } : {}),
     };
@@ -672,7 +701,9 @@ export class Starts {
       const needsLabel = this.#needsPendingLabel(matched, thread.id, matched.runBeganAt ?? now);
       if (needsLabel) labelStart = matched;
       result = {
+        startId: matched.id,
         run: run.id,
+        isAutomation: true,
         ...(reservedPools === undefined ? {} : { reservedPools }),
         ...(needsLabel ? { label: { owner: matched.owner, workType: matched.workType } } : {}),
       };
@@ -740,12 +771,14 @@ export class Starts {
     const { store } = this.#parts;
     const toLabel: { readonly start: StoredStart; readonly threadId: string }[] = [];
     const toInspect = new Set<string>();
+    let endedAny = false;
 
     store.transaction(() => {
       const now = this.#parts.now();
 
       for (const one of seen) {
         if (one.isDeleted === true) {
+          if (store.unendedStartsForThread(workspace, one.id).length > 0) endedAny = true;
           store.endThreadRuns(workspace, one.id, now);
           store.markDelegatedChildGone(workspace, one.id);
           continue;
@@ -756,6 +789,7 @@ export class Starts {
           if (one.latest?.id === start.runId && one.latest.isOver) {
             store.markStartRunEnded(start.id, now);
             store.recordRunEnded(workspace, one.id, start.runId, now, one.latest.endedAt);
+            endedAny = true;
           } else if (one.active !== start.runId) {
             toInspect.add(one.id);
           }
@@ -810,6 +844,10 @@ export class Starts {
     });
 
     for (const { start, threadId } of toLabel) this.#label(start, threadId);
+    if (endedAny) {
+      this.review();
+      this.#parts.onChanged?.("freed");
+    }
     for (const threadId of toInspect) this.#inspectThread(workspace, threadId);
   }
 
@@ -829,8 +867,10 @@ export class Starts {
           if (observed === undefined) return;
           const { found, at: now } = observed;
           const toLabel: { readonly start: StoredStart; readonly threadId: string }[] = [];
+          let endedAny = false;
           this.#parts.store.transaction(() => {
             if (found === null) {
+              if (this.#parts.store.unendedStartsForThread(workspace, threadId).length > 0) endedAny = true;
               this.#parts.store.endThreadRuns(workspace, threadId, now);
               this.#parts.store.markDelegatedChildGone(workspace, threadId);
               return;
@@ -838,7 +878,10 @@ export class Starts {
             for (const start of this.#parts.store.unbegunStartsForThread(workspace, threadId)) {
               if (start.delegated || start.owner === "" || start.messageId === null) continue;
               const run = found.runs.find((one) => one.message === start.messageId && one.hasBegun);
-              if (run !== undefined) this.#observeStartRun(start, threadId, run, now, toLabel);
+              if (run !== undefined) {
+                this.#observeStartRun(start, threadId, run, now, toLabel);
+                if (run.isOver) endedAny = true;
+              }
             }
             if (found.thread.parent !== null) {
               const reqId = delegatedRequestIdOf(threadId);
@@ -848,15 +891,22 @@ export class Starts {
                   start !== null && start.delegated && start.forThread === found.thread.parent && start.status === "admitted" && start.runId === null
                     ? found.runs.find((one) => one.hasBegun && !one.message.startsWith("broam:"))
                     : undefined;
-                if (start !== null && run !== undefined) this.#observeStartRun(start, threadId, run, now, toLabel);
+                if (start !== null && run !== undefined) {
+                  this.#observeStartRun(start, threadId, run, now, toLabel);
+                  if (run.isOver) endedAny = true;
+                }
               }
             }
-            recordRunsFromRead(this.#parts.store, workspace, found, now, null, {
+            if (recordRunsFromRead(this.#parts.store, workspace, found, now, null, {
               providerOf: (instance) => this.#providerOf(workspace, instance),
               presses: this.#parts.known.needsOf?.(workspace, threadId) ?? [],
-            });
+            })) endedAny = true;
           });
           for (const item of toLabel) this.#label(item.start, item.threadId);
+          if (endedAny) {
+            this.review();
+            this.#parts.onChanged?.("freed");
+          }
         } finally {
           this.#inspecting.delete(key);
           if (this.#inspectAgain.delete(key) && !this.#stop.signal.aborted) this.#inspectThread(workspace, threadId);

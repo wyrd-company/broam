@@ -139,6 +139,22 @@ export interface RunSpan {
 /** Classification of a run in `run_span`, derived strictly from its message ID via `classifyRunSpan`. */
 export type RunSpanKind = "ordinary" | "start" | "asked";
 
+/** An automated run begun without a start (scheduled task, agent-authored run, or continued held automated thread) that holds a narrowed budget's one place while running. */
+export interface AutoRun {
+  readonly workspace: string;
+  readonly thread: string;
+  /** `null` while dispatched by Broam and not yet shown by T3 Code. */
+  readonly run: string | null;
+  /** The thread's latest run before this one, used to attach an unbegun entry. */
+  readonly after: string | null;
+  readonly at: Seconds;
+  readonly endedAt: Seconds | null;
+  /** Budget or owner, resolved against the current division. */
+  readonly budget: BudgetId;
+  /** Weekly pools this run draws on. */
+  readonly pools: readonly PoolId[];
+}
+
 /**
  * One persisted run span in `TurnStore.run_span`, shared by start reservations (by `beganAt`/`endedAt` on Broam's own
  * clock) and interval reserve accounting for estimate questions (by `beganMs`/`endedMs`, gated strictly by `beganAt < to`,
@@ -210,6 +226,8 @@ export interface Wait extends Waits {
   readonly state: "waiting" | "sent" | "left" | "passed";
   /** True once Broam confirmed this held run was begun by a person, so automatic moves skip it while this wait lasts. */
   readonly isPersonRun?: boolean;
+  /** True when automation began this held run, so narrowed gates still apply while reviewing holds and releasing it. */
+  readonly isAutomation?: boolean;
   /** Highest move number already ended locally for this wait, so stale moves never dispatch before the worker writes `ended_at`. */
   readonly endedMove?: number;
 }
@@ -266,4 +284,6 @@ export interface Hold {
   readonly askedAt: Milliseconds;
   /** Whether Xolotl has taken it up. */
   readonly isUp: boolean;
+  /** True when automation began the held turn, so narrowed gates still hold it during reviews. */
+  readonly isAutomation?: boolean;
 }
