@@ -3,7 +3,7 @@ relationships:
   models:
     - broam
 description: >-
-  Usage budgeting divides provider pools that refill between owners and types of work, and decides from measured usage which work may start or continue. Broam owns pools, budgets, type caps, thread labels, turn decisions, holds, starts, overrides and ready work. T3 Code owns threads and their runs. The gateway, Xolotl, owns requests and provider accounts. A person changes budgets, caps, the reserve, overrides, ready marks and promotions. For some minutes they can put back what a change to budgets, caps, the reserve, ready marks, promotions or workspaces replaced. Automation asks to start work, labels threads, submits estimates, and says that an epic it has worked on is finished.
+  Usage budgeting divides provider pools that refill between owners and types of work, and decides from measured usage which work may start or continue. Broam owns pools, budgets, type caps, thread labels, turn decisions, holds, starts, overrides and ready work. T3 Code owns threads and their runs. The gateway, Xolotl, owns requests and provider accounts. A person changes budgets, caps, the reserve, overrides, ready marks and promotions. For some minutes they can put back what a change to budgets, caps, the reserve, ready marks, promotions or workspaces replaced, and for about a week longer the end of an epic that a workspace reported. Automation asks to start work, labels threads, submits estimates, and says that an epic it has worked on is finished.
 aggregates:
   - name: Pool
     description: >-

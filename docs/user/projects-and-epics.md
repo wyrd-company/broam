@@ -39,7 +39,7 @@ An epic often ends at night. When an agent finished one, the top of the Budget p
 
 **Undo** gives the epic its share, its estimate and its ready mark back. From then on its agent can no longer finish it: it stays open until you finish it, or give it a budget again. If the share has gone to something else in the meantime, Broam says so, and you can give the epic a new one.
 
-Work that somebody starts later in the name of a finished epic counts for the project. The epic opens again only when you give it a budget or mark it as ready work, or when an agent sends a new estimate for it, which lists it as planned.
+Work that somebody starts later in the name of a finished epic counts for the project. The epic opens again when you undo its end, give it a budget or mark it as ready work. It also opens again when an agent sends a new estimate for it, which lists it as planned.
 
 ## What an agent can and cannot change
 
