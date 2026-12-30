@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { suite, test } from "node:test";
 
 import type { CodingAgent } from "../interface/http-api.generated.ts";
-import { printed, questionOf, type Moment } from "./hook.ts";
+import { isAnswer, printed, questionOf, type Moment } from "./hook.ts";
 
 const PROMPT = "Rewrite the checkout";
 /** What each coding agent gives its hook, as they did when they were tried. */
@@ -52,10 +52,20 @@ suite("the hook of a coding agent", () => {
   test("lets the turn go on for an answer that is not as it has to be, or is not for its coding agent", () => {
     for (const answer of [null, "begin", {}, { action: "begin", note: 3 }, { action: "refuse" }, { action: "go-on" }, { action: "wait" }]) {
       for (const moment of ["begin", "end"] as const) {
+        assert.equal(isAnswer(moment, answer), false);
         assert.equal(printed(moment, "claude-code", answer), "");
         assert.equal(printed(moment, "antigravity", answer), "{}");
       }
     }
+    assert.equal(isAnswer("begin", { action: "begin" }), true);
+    assert.equal(isAnswer("begin", { action: "begin", note: "ok" }), true);
+    assert.equal(isAnswer("begin", { action: "refuse", refusal: "no" }), true);
+    assert.equal(isAnswer("begin", { action: "end" }), false);
+    assert.equal(isAnswer("begin", { action: "go-on", reason: "wait" }), false);
+    assert.equal(isAnswer("end", { action: "end" }), true);
+    assert.equal(isAnswer("end", { action: "go-on", reason: "wait" }), true);
+    assert.equal(isAnswer("end", { action: "refuse", refusal: "no" }), true);
+    assert.equal(isAnswer("end", { action: "begin" }), false);
     assert.equal(printed("begin", "codex", { action: "refuse", refusal: "no" }), "");
     assert.equal(printed("begin", "claude-code", { action: "go-on", reason: "no" }), "");
   });

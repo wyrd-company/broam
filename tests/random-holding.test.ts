@@ -1,4 +1,8 @@
 import assert from "node:assert/strict";
+import { once } from "node:events";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
+import { text as readStream } from "node:stream/consumers";
 import { setTimeout as sleep } from "node:timers/promises";
 import { suite, test } from "node:test";
 
@@ -98,6 +102,75 @@ suite("whatever happens to held threads", { concurrency: 8 }, () => {
   }, (serving) => serving.xolotl.holds.restart(Math.round((randomOf(42_424)() * 2 - 1) * 30_000))));
 });
 
+suite("whatever happens under wall-clock steps during reads and a spoiling hook proxy", () => {
+  test("random wall-clock steps during T3 Code reads and spoiled hook answers stop no turn in its middle and lose no standing hold", Holding.with(async (broam, desk) => {
+    const random = randomOf(42_425);
+    const { box, xolotl: { holds } } = broam.serving;
+    const realDateNow = Date.now;
+    let wallShift = 0;
+    Date.now = () => realDateNow() + wallShift;
+    const proxy = createServer(async (req, res) => {
+      try {
+        const body = await readStream(req);
+        const upstream = fetch(`${broam.serving.broam.url}${req.url}`, {
+          method: req.method ?? "POST",
+          headers: { "content-type": req.headers["content-type"] ?? "application/json", ...(req.headers.authorization === undefined ? {} : { authorization: req.headers.authorization }) },
+          body,
+        }).catch(() => null);
+        const mode = Math.floor(random() * 4);
+        if (mode === 0) {
+          const ans = await upstream;
+          if (ans === null) return void res.writeHead(502).end("upstream failed");
+          return void res.writeHead(ans.status, { "content-type": "application/json" }).end(await ans.text());
+        }
+        await Promise.race([upstream, sleep(Math.floor(random() * 80))]);
+        if (mode === 1) return void res.writeHead(502, { "content-type": "text/plain" }).end("Bad Gateway");
+        if (mode === 2) return void res.destroy();
+        return void res.writeHead(200, { "content-type": "application/json" }).end(random() < 0.5 ? "not json" : "{}");
+      } catch {
+        res.destroy();
+      }
+    });
+    proxy.listen(0, "127.0.0.1");
+    await once(proxy, "listening");
+    const proxyUrl = `http://127.0.0.1:${(proxy.address() as AddressInfo).port}`;
+    try {
+      holds.takes = () => [Math.floor(random() * 120), Math.floor(random() * 250)];
+      desk.hookTransit = () => Math.floor(random() * 200);
+      desk.asksElsewhere.set("claude-code", proxyUrl);
+      desk.asksElsewhere.set("codex", proxyUrl);
+      desk.learnsLate = 80;
+      await broam.close();
+      box.onRead = async () => {
+        wallShift = random() < 0.5 ? -10_000 : 10_000;
+        await sleep(Math.floor(random() * 120));
+      };
+      const ids: string[] = [];
+      for (let round = 0; round < 4; round++) {
+        wallShift = 0;
+        const ccId = `step-cc-${round}`;
+        const cxId = `step-cx-${round}`;
+        ids.push(ccId, cxId);
+        desk.open(ccId, "claude-code");
+        desk.open(cxId, "codex");
+        const ccRun = desk.send(ccId, { requests: [20, 20], tool: 200 });
+        const cxRun = desk.send(cxId, { compacts: round % 2 === 0, requests: [20, 20], tool: 200 });
+        await Promise.all([desk.over(ccId, ccRun), desk.over(cxId, cxRun)]);
+      }
+      for (const id of ids) {
+        assert.deepEqual(desk.runs(id).filter(({ hasWorked, status }) => hasWorked && status !== "completed"), [], `${id}: a turn was stopped in its middle`);
+      }
+    } finally {
+      Date.now = realDateNow;
+      box.onRead = () => undefined;
+      desk.asksElsewhere.clear();
+      proxy.closeAllConnections();
+      proxy.close();
+      await once(proxy, "close");
+    }
+  }, (serving) => serving.xolotl.holds.restart(Math.round((randomOf(42_426)() * 2 - 1) * 30_000))));
+});
+
 async function play(random: Random, broam: Holding, desk: Desk): Promise<void> {
   const { serving } = broam;
   const { box } = serving;
@@ -133,12 +206,42 @@ async function play(random: Random, broam: Holding, desk: Desk): Promise<void> {
   watch(well);
   const wrong: string[] = [];
   let hookSlow = 0;
+  let spoilHooks = false;
   const baseDelay = Math.floor(random() * 100);
   const baseReply = Math.floor(random() * 250);
   const baseHook = Math.floor(random() * 250);
   let settledMode = false;
+  const broamUrl = serving.broam.url;
+  const hookProxy = createServer(async (req, res) => {
+    try {
+      const body = await readStream(req);
+      const upstream = fetch(`${broamUrl}${req.url}`, {
+        method: req.method ?? "POST",
+        headers: { "content-type": req.headers["content-type"] ?? "application/json", ...(req.headers.authorization === undefined ? {} : { authorization: req.headers.authorization }) },
+        body,
+      }).catch(() => null);
+      if (!spoilHooks || settledMode || random() < 0.4) {
+        const ans = await upstream;
+        if (ans === null) return void res.writeHead(502).end("upstream failed");
+        return void res.writeHead(ans.status, { "content-type": "application/json" }).end(await ans.text());
+      }
+      // Wait until Broam has received/acted or a brief delay, then spoil the reply after Broam may have placed a hold.
+      await Promise.race([upstream, sleep(80)]);
+      const how = Math.floor(random() * 3);
+      if (how === 0) return void res.writeHead(502, { "content-type": "text/plain" }).end("Bad Gateway");
+      if (how === 1) return void res.destroy();
+      return void res.writeHead(200, { "content-type": "application/json" }).end(random() < 0.5 ? "not json" : "{}");
+    } catch {
+      res.destroy();
+    }
+  });
+  hookProxy.listen(0, "127.0.0.1");
+  await once(hookProxy, "listening");
+  const proxyUrl = `http://127.0.0.1:${(hookProxy.address() as AddressInfo).port}`;
+  desk.asksElsewhere.set("claude-code", proxyUrl);
+  desk.asksElsewhere.set("codex", proxyUrl);
   const calm = (): void => {
-    [holds.delay, holds.answersAfter, hookSlow, box.loses, serving.xolotl.isSilent] = [0, 0, 0, null, false];
+    [holds.delay, holds.answersAfter, hookSlow, spoilHooks, box.loses, serving.xolotl.isSilent] = [0, 0, 0, false, null, false];
     [slow.list, slow.question, slow.answer] = [0, 0, 0];
     desk.limited.clear();
   };
@@ -229,6 +332,7 @@ async function play(random: Random, broam: Holding, desk: Desk): Promise<void> {
     "Xolotl is slow": () => (holds.delay = one(100, 400, 900, 2200)),
     "Xolotl answers late": () => (holds.answersAfter = one(100, 400, 900, 2200)),
     "a hook's question is slow": () => (hookSlow = one(100, 400, 900, 1400)),
+    "a proxy spoils hook answers": () => (spoilHooks = true),
     "Xolotl restarts with another clock": () => {
       // Forward clock jump or steady clock on restart (backward wall-clock step across restart within the renewal window is an accepted limit).
       const nextSkew = Math.max(-30_000, holds.behind - one(0, 5_000, 15_000, 30_000));
@@ -320,6 +424,11 @@ async function play(random: Random, broam: Holding, desk: Desk): Promise<void> {
     }
   } catch (error) {
     throw new Error(`${(error as Error).message}\n${told()}`);
+  } finally {
+    desk.asksElsewhere.clear();
+    hookProxy.closeAllConnections();
+    hookProxy.close();
+    await once(hookProxy, "close");
   }
 }
 

@@ -1,5 +1,9 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
+import { once } from "node:events";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
+import { text as readStream } from "node:stream/consumers";
 import { setTimeout as sleep } from "node:timers/promises";
 import { suite, test } from "node:test";
 
@@ -596,8 +600,78 @@ suite("when Broam's wall clock steps during a hook read", () => {
       assert.equal((await desk.over("wall-step", run)).status, "completed");
       assert.deepEqual(broam.asked("wall-step", "claude-code"), ["answered", "answered"]);
       assert.equal(broam.isOnHold("wall-step", "claude-code"), false);
+
+      // 3. Round 2 r5093777885 probe: Codex compacts before its hook, hook arrives, Broam's wall clock steps -10 s during T3 Code's read while the first sighting arrives late -> quiet_since_ms stays before compaction, Xolotl returns busy, and all turn requests get 200.
+      wallShift = 0;
+      holds.after = () => Promise.resolve();
+      box.onRead = () => undefined;
+      await broam.open();
+      desk.open("codex-compacts-step", "codex");
+      const warm = desk.send("codex-compacts-step", { requests: [20], tool: 300 });
+      await until(() => desk.run("codex-compacts-step", warm).hasWorked === true);
+      await broam.close();
+      // Delay T3 Code's list notifications so Turn 2's first sighting arrives ONLY after the -10 s wall step during box.onRead,
+      // and give the hook an 80 ms startup gap after compaction so a shifted arrival-time quiet_since_ms lands well after compaction.
+      box.listTakes = () => 260;
+      await desk.over("codex-compacts-step", warm);
+      desk.startsFor = 80;
+      box.onRead = async (thread) => {
+        if (thread === "codex-compacts-step") {
+          wallShift = -10_000;
+          await sleep(320);
+        }
+      };
+      const codexRun = desk.send("codex-compacts-step", { compacts: true, requests: [20, 20], tool: 250 });
+      assert.equal((await desk.over("codex-compacts-step", codexRun)).status, "completed");
+      assert.deepEqual(broam.asked("codex-compacts-step", "codex"), ["answered", "answered", "answered", "answered"]);
+      assert.equal(broam.isOnHold("codex-compacts-step", "codex"), false);
+      desk.startsFor = 0;
+      box.listTakes = () => 0;
     } finally {
       Date.now = realDateNow;
     }
   }, (serving) => serving.xolotl.holds.restart(-25_000)));
+});
+
+suite("when a proxy spoils a hook answer after Broam has acted", () => {
+  test("round 2 r5093779127: real broam-hook waits out its 2 s on 502 after forwarding to Broam, so a delayed hold never stops a Claude Code turn mid-turn", Holding.withCommand(async (broam, desk) => {
+    const { holds } = broam.serving.xolotl;
+    await broam.close();
+    const proxy = createServer(async (req, res) => {
+      const body = await readStream(req);
+      const beforeSets = holds.sets.length;
+      const upstream = fetch(`${broam.serving.broam.url}${req.url}`, {
+        method: req.method ?? "POST",
+        headers: { "content-type": req.headers["content-type"] ?? "application/json", ...(req.headers.authorization === undefined ? {} : { authorization: req.headers.authorization }) },
+        body,
+      });
+      upstream.catch(() => undefined);
+      // Wait until Broam has forwarded the hold request to Xolotl, then immediately fail the hook with 502.
+      await until(() => holds.sets.length > beforeSets, 3000);
+      res.writeHead(502, { "content-type": "text/plain" }).end("Bad Gateway");
+    });
+    proxy.listen(0, "127.0.0.1");
+    await once(proxy, "listening");
+    const proxyUrl = `http://127.0.0.1:${(proxy.address() as AddressInfo).port}`;
+    try {
+      desk.asksElsewhere.set("claude-code", proxyUrl);
+      // Delay Xolotl applying the hold by 300 ms: if broam-hook exited early on 502, request 1 would land at ~70 ms (< asked_at_ms = 500 ms -> 200) and request 2 would hit the hold (429 mid-turn!).
+      holds.after = () => sleep(300);
+      desk.open("proxy-502", "claude-code");
+      const began = performance.now();
+      const run = desk.send("proxy-502", { requests: [20, 20], tool: 400 });
+      const done = await desk.over("proxy-502", run);
+      const elapsed = performance.now() - began;
+      // The real hook waited out its 2 s despite the early 502, so request 1 met the hold cleanly (429) and never ran mid-turn.
+      assert.ok(elapsed >= 1900, `expected hook to wait out 2 s on 502, elapsed ${elapsed} ms`);
+      assert.equal(done.failure?.class, "usage_limit");
+      assert.equal(done.hasWorked, undefined);
+      assert.deepEqual(broam.asked("proxy-502", "claude-code"), ["refused"]);
+    } finally {
+      desk.asksElsewhere.delete("claude-code");
+      proxy.closeAllConnections();
+      proxy.close();
+      await once(proxy, "close");
+    }
+  }));
 });

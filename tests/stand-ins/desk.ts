@@ -4,7 +4,7 @@ import { randomUUID } from "node:crypto";
 import { text as read } from "node:stream/consumers";
 import { setTimeout as sleep } from "node:timers/promises";
 
-import { goesOn, printed, questionOf, WAITS, type Moment } from "../../src/hook/hook.ts";
+import { goesOn, isAnswer, printed, questionOf, WAITS, type Moment } from "../../src/hook/hook.ts";
 import { until } from "../until.ts";
 import { latestExecuted, type Dispatched, type StandInRun, type StandInThread, type T3CodeStandIn } from "./t3code.ts";
 
@@ -364,7 +364,8 @@ export class Desk {
   }
 
   async #command(moment: Moment, agent: Agent, input: object, environment: Record<string, string>): Promise<string> {
-    const child = spawn(process.execPath, [HOOK, moment, agent], { env: { PATH: process.env["PATH"], HOME: this.#hookAt.home, ...environment }, stdio: ["pipe", "pipe", "pipe"] });
+    const elsewhere = this.asksElsewhere.get(agent);
+    const child = spawn(process.execPath, [HOOK, moment, agent], { env: { PATH: process.env["PATH"], HOME: this.#hookAt.home, ...(typeof elsewhere === "string" ? { BROAM_HOOK_BROAM_URL: elsewhere } : {}), ...environment }, stdio: ["pipe", "pipe", "pipe"] });
     child.stdin.end(JSON.stringify(input));
     const [output, said] = await Promise.all([read(child.stdout), read(child.stderr)]);
     if (/did not answer in time/u.test(said)) this.isTooBusy = true;
@@ -372,17 +373,44 @@ export class Desk {
   }
 
   async #call(moment: Moment, agent: Agent, input: object, environment: Record<string, string>): Promise<string> {
+    const started = performance.now();
     const waits = WAITS - this.startsFor;
     await sleep(this.startsFor);
     const question = questionOf(moment, agent, input as Record<string, unknown>, environment);
     if (question === null) return goesOn(agent);
     const transit = typeof this.hookTransit === "function" ? this.hookTransit() : this.hookTransit;
+    const left = (): number => Math.max(0, WAITS - (performance.now() - started));
+    let sent = false;
     const send = async (): Promise<string> => {
       if (transit > 0) await sleep(transit);
-      const answer = await fetch(`${this.asksElsewhere.get(agent) ?? this.#hookAt.broam}/v1/${moment === "begin" ? "turns" : "turn-ends"}`, { method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${this.#hookAt.token}` }, body: JSON.stringify({ ...question, "waits-for": waits }), signal: AbortSignal.timeout(Math.max(waits, transit + 500)) });
-      return printed(moment, agent, answer.status === 200 ? await answer.json() : null);
+      const body = (async function* () {
+        sent = true;
+        yield Buffer.from(JSON.stringify({ ...question, "waits-for": Math.floor(waits) }));
+      })();
+      const answer = await fetch(`${this.asksElsewhere.get(agent) ?? this.#hookAt.broam}/v1/${moment === "begin" ? "turns" : "turn-ends"}`, {
+        method: "POST",
+        headers: { "content-type": "application/json", authorization: `Bearer ${this.#hookAt.token}` },
+        body,
+        duplex: "half",
+        redirect: "error",
+        signal: AbortSignal.timeout(Math.max(waits, transit + 500)),
+      } as RequestInit);
+      if (answer.status !== 200) throw new Error(`status ${answer.status}`);
+      const parsed: unknown = await answer.json();
+      if (!isAnswer(moment, parsed)) throw new Error("unusable answer");
+      return printed(moment, agent, parsed);
     };
-    return Promise.race([send().catch(() => goesOn(agent)), sleep(waits, goesOn(agent), { ref: false })]);
+    const pending = send();
+    pending.catch(() => undefined);
+    try {
+      return await Promise.race([pending, sleep(Math.max(0, Math.ceil(left())), goesOn(agent), { ref: false })]);
+    } catch {
+      if (sent) {
+        const remaining = left();
+        if (remaining > 0) await sleep(Math.ceil(remaining), undefined, { ref: false });
+      }
+      return goesOn(agent);
+    }
   }
 
   /** Sends one request in the conversation, for a run or for none. */

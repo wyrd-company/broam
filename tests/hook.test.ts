@@ -90,23 +90,45 @@ suite("the hook command", () => {
     }));
   });
 
-  test("lets the turn go when anything is wrong, says why, and never fails", async () => {
-    const goesOn = async (why: RegExp, input: unknown = CLAUDE, given = ["begin", "claude-code"]): Promise<void> => {
-      const { code, output, said } = await run(given, input);
+  test("lets the turn go when anything is wrong, says why, waits out two seconds after sending, and releases early before connecting", async () => {
+    const goesOn = async (why: RegExp, input: unknown = CLAUDE, given: readonly string[] = ["begin", "claude-code"], expectWait = false): Promise<void> => {
+      const { code, output, said, took } = await run(given, input);
       assert.deepEqual([code, output], [0, ""]);
       assert.match(said, why);
+      if (expectWait) assert.ok(took >= 1900 && took < 3500, `${given.join(" ")} (${why}) should wait out 2 s, took ${took} ms`);
+      else assert.ok(took < 1500, `${given.join(" ")} (${why}) should release early, took ${took} ms`);
     };
+    // Uncertain outcomes after the request went out on a connection wait out the full 2 s for both begin and end.
     answer = saying({ error: { code: "unknown-token", message: "no" } }, 401);
-    await goesOn(/status 401/u);
+    await goesOn(/status 401/u, CLAUDE, ["begin", "claude-code"], true);
+    answer = saying({ error: { code: "bad-gateway", message: "proxy" } }, 502);
+    await Promise.all([
+      goesOn(/status 502/u, CLAUDE, ["begin", "claude-code"], true),
+      goesOn(/status 502/u, { ...CLAUDE, hook_event_name: "Stop" }, ["end", "claude-code"], true),
+    ]);
     answer = (response) => void response.writeHead(200).end("not JSON");
-    await goesOn(/JSON/u);
+    await goesOn(/JSON/u, CLAUDE, ["begin", "claude-code"], true);
+    answer = saying({});
+    await goesOn(/unusable answer/u, CLAUDE, ["begin", "claude-code"], true);
     answer = (response) => void response.destroy();
-    await goesOn(/fetch failed/u);
-    await goesOn(/JSON/u, "no input");
+    await goesOn(/fetch failed/u, CLAUDE, ["begin", "claude-code"], true);
+
+    // Failures before any connection is established release immediately without waiting.
+    const closed = createServer();
+    closed.listen(0, "127.0.0.1");
+    await once(closed, "listening");
+    const closedPort = (closed.address() as AddressInfo).port;
+    closed.close();
+    await once(closed, "close");
+    configure(`broam-url: http://127.0.0.1:${closedPort}\ntoken: {file: token}\n`);
+    await goesOn(/fetch failed/u, CLAUDE, ["begin", "claude-code"], false);
+    configure(`broam-url: ${url}\ntoken: {file: token}\n`);
+
+    await goesOn(/JSON/u, "no input", ["begin", "claude-code"], false);
     configure(`broam-url: ${url}\ntokn: {file: token}\n`);
-    await goesOn(/there is no setting "tokn"/u);
+    await goesOn(/there is no setting "tokn"/u, CLAUDE, ["begin", "claude-code"], false);
     configure("token: {file: token}\n");
-    await goesOn(/\.config\/broam\/hook\.yml, broam-url: is missing/u);
+    await goesOn(/\.config\/broam\/hook\.yml, broam-url: is missing/u, CLAUDE, ["begin", "claude-code"], false);
     const SECRET = "SECRET_HOOK_MARKER_8812";
     configure(`broam-url: ${url}\ntoken:\n  value: "${SECRET}\n`);
     const leaked = await run(["begin", "claude-code"], CLAUDE);

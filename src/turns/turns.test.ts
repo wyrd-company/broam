@@ -2506,4 +2506,97 @@ suite("a turn", () => {
     await sleep(50);
     assert.equal(of("still-busy").length, 2);
   });
+
+  test("round 2 r5093777885: late Codex sighting after a backward or forward wall-clock step during T3 Code read keeps quiet_since_ms anchored to arrival pair", async () => {
+    const realDateNow = Date.now;
+    const baseWall = realDateNow();
+    let wallShift = 0;
+    let mono = 100_000;
+    const xolotlOffset = 25_000;
+    const captured: Hold[] = [];
+    Date.now = () => baseWall + (mono - 100_000) + wallShift;
+    try {
+      await turns.stop();
+      let onReadHook: ((id: string) => Promise<void>) | undefined;
+      let threadBySession: string | null = null;
+      turns = make({
+        known: {
+          thread: () => undefined,
+          threadOf: () => threadBySession,
+          workspaces: () => [{ id: "box", name: "box", address: "", held: true, joinedAt: 0, clients: ["agents/box"] }],
+        },
+        server: () => ({
+          isConnected: true,
+          agentOf: (instance) => AGENTS[instance] ?? null,
+          read: async (id) => {
+            if (onReadHook !== undefined) await onReadHook(id);
+            return threads.get(id) ?? null;
+          },
+          instances: Object.keys(AGENTS).map((instance) => ({ instance, name: instance, provider: (instance === "codex" ? "codex" : instance === "antigravity" ? "antigravity" : "claude") as "claude" | "codex" | "antigravity", isAvailable: true, models: [], defaultModel: null })),
+          goOn: async () => ({ refused: null }),
+          resumeQueue: async () => ({ refused: null }),
+        }),
+        xolotl: {
+          nowMonotonic: () => mono,
+          clock: async () => baseWall + xolotlOffset - 100_000,
+          offset: async () => baseWall + xolotlOffset - 100_000,
+          hold: async (list) => {
+            captured.push(...list.map((h) => ({ ...h })));
+            return new Map(list.map((h) => [h.id, "held" as const]));
+          },
+        },
+      });
+
+      // Case 1 (exact reviewer probe): run began at +100, compacted at +150, hook arrives at +200;
+      // while T3 Code's read waits, Broam's wall clock steps -10 s and first sighting arrives at +250.
+      const runBegan = baseWall + 100;
+      threadBySession = "cx-back";
+      has("cx-back", run("r-back", { instance: "codex", began: runBegan, conversation: "conv-back" }));
+      mono = 100_200;
+      const arrivalBack = turns.clock(); // { mono: 100_200, wall: baseWall + 200 }
+      onReadHook = async (id) => {
+        if (id !== "cx-back") return;
+        mono = 100_250;
+        wallShift = -10_000;
+        turns.heard("box", [seen("cx-back")]);
+      };
+      await turns.begin("box", { "coding-agent": "codex", conversation: "conv-back", "waits-for": 1800 }, arrivalBack);
+      const backHold = captured.findLast((h) => h.thread === "cx-back")!;
+      // quietSince must be anchored at runBegan (+100 -> baseWall + 25_100), strictly before compaction (+150), NOT +200!
+      assert.equal(backHold.quietSince, baseWall + xolotlOffset + 100);
+
+      // Case 2: forward +10 s wall-clock step during read + late sighting at +250 also leaves quietSince at +100.
+      wallShift = 0;
+      mono = 101_000;
+      const runBeganFwd = baseWall + 1100;
+      threadBySession = "cx-fwd";
+      has("cx-fwd", run("r-fwd", { instance: "codex", began: runBeganFwd, conversation: "conv-fwd" }));
+      mono = 101_200;
+      const arrivalFwd = turns.clock(); // { mono: 101_200, wall: baseWall + 1200 }
+      onReadHook = async (id) => {
+        if (id !== "cx-fwd") return;
+        mono = 101_250;
+        wallShift = 10_000;
+        turns.heard("box", [seen("cx-fwd")]);
+      };
+      await turns.begin("box", { "coding-agent": "codex", conversation: "conv-fwd", "waits-for": 1800 }, arrivalFwd);
+      const fwdHold = captured.findLast((h) => h.thread === "cx-fwd")!;
+      assert.equal(fwdHold.quietSince, baseWall + xolotlOffset + 1100);
+
+      // Case 3: T3 Code server clock is +5 s ahead of Broam, but Broam sighted the run monotonically at +120 before hook arrived at +200.
+      wallShift = 0;
+      mono = 102_120;
+      threadBySession = "cx-ahead";
+      has("cx-ahead", run("r-ahead", { instance: "codex", began: baseWall + 7_100, conversation: "conv-ahead" }));
+      turns.heard("box", [seen("cx-ahead")]); // saw.mono = 102_120
+      mono = 102_200;
+      const arrivalAhead = turns.clock();
+      onReadHook = undefined;
+      await turns.begin("box", { "coding-agent": "codex", conversation: "conv-ahead", "waits-for": 1800 }, arrivalAhead);
+      const aheadHold = captured.findLast((h) => h.thread === "cx-ahead")!;
+      assert.equal(aheadHold.quietSince, baseWall + xolotlOffset + 2120);
+    } finally {
+      Date.now = realDateNow;
+    }
+  });
 });
