@@ -93,6 +93,11 @@ function createGhcrStandIn(state) {
 
     const manifestMatch = /^\/v2\/wyrd-company\/broam\/manifests\/(.+)$/u.exec(reqUrl.pathname);
     if (manifestMatch) {
+      if (state.manifestStatusOverride) {
+        res.writeHead(state.manifestStatusOverride, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ errors: [{ code: "UNAVAILABLE" }] }));
+        return;
+      }
       const ref = decodeURIComponent(manifestMatch[1]);
       if (state.images && Object.prototype.hasOwnProperty.call(state.images, ref)) {
         const image = state.images[ref];
@@ -446,10 +451,11 @@ test("image from another commit refuses before any push and reports next free pr
       "0.1.0-preview.2": { gitHead: OTHER_SHA },
     },
   });
+  const npmEmpty = await createNpmStandIn({ packageExists: true, versions: {} });
   const api = await createGithubApiStandIn({ packageExists: true });
 
   try {
-    const res = await runCli({
+    const resBoth = await runCli({
       version: "0.1.0-preview.1",
       tarballPath: tarball.filePath,
       ghcrUrl: ghcr.url,
@@ -457,13 +463,25 @@ test("image from another commit refuses before any push and reports next free pr
       githubApiUrl: api.url,
       outputPath,
     });
-    assert.notEqual(res.code, 0);
-    assert.match(res.stderr, /another build/u);
-    assert.match(res.stderr, /never overwritten/u);
-    assert.match(res.stderr, /Next free preview number: 4 \(0\.1\.0-preview\.4\)/u);
+    assert.notEqual(resBoth.code, 0);
+    assert.match(resBoth.stderr, /another build/u);
+    assert.match(resBoth.stderr, /never overwritten/u);
+    assert.match(resBoth.stderr, /Next free preview number: 4 \(0\.1\.0-preview\.4\)/u);
     assert.equal(npm.requests.filter((r) => r.method === "PUT").length, 0);
+
+    const resImageOnly = await runCli({
+      version: "0.1.0-preview.1",
+      tarballPath: tarball.filePath,
+      ghcrUrl: ghcr.url,
+      npmUrl: npmEmpty.url,
+      githubApiUrl: api.url,
+    });
+    assert.notEqual(resImageOnly.code, 0);
+    assert.match(resImageOnly.stderr, /GHCR image .* already exists from another build/u);
+    assert.match(resImageOnly.stderr, /Next free preview number: 4 \(0\.1\.0-preview\.4\)/u);
+    assert.equal(npmEmpty.requests.filter((r) => r.method === "PUT").length, 0);
   } finally {
-    await Promise.all([ghcr.close(), npm.close(), api.close()]);
+    await Promise.all([ghcr.close(), npm.close(), npmEmpty.close(), api.close()]);
     rmSync(dir, { recursive: true, force: true });
   }
 });
@@ -472,7 +490,13 @@ test("plugin from another commit refuses before any push even when image is abse
   const dir = mkdtempSync(join(tmpdir(), "broam-preflight-"));
   const tarball = makeTarballFixture(dir);
   const ghcr = await createGhcrStandIn({ images: {} });
-  const npm = await createNpmStandIn({
+  const npmDiffGitHead = await createNpmStandIn({
+    packageExists: true,
+    versions: {
+      "0.1.0-preview.2": { gitHead: OTHER_SHA, dist: { integrity: tarball.integrity } },
+    },
+  });
+  const npmDiffDigest = await createNpmStandIn({
     packageExists: true,
     versions: {
       "0.1.0-preview.2": { dist: { integrity: "sha512-someone-else" } },
@@ -481,19 +505,21 @@ test("plugin from another commit refuses before any push even when image is abse
   const api = await createGithubApiStandIn({ packageExists: true });
 
   try {
-    const res = await runCli({
-      version: "0.1.0-preview.2",
-      tarballPath: tarball.filePath,
-      ghcrUrl: ghcr.url,
-      npmUrl: npm.url,
-      githubApiUrl: api.url,
-    });
-    assert.notEqual(res.code, 0);
-    assert.match(res.stderr, /already exists from another build/u);
-    assert.match(res.stderr, /Next free preview number: 3 \(0\.1\.0-preview\.3\)/u);
-    assert.equal(npm.requests.filter((r) => r.method === "PUT").length, 0);
+    for (const npm of [npmDiffGitHead, npmDiffDigest]) {
+      const res = await runCli({
+        version: "0.1.0-preview.2",
+        tarballPath: tarball.filePath,
+        ghcrUrl: ghcr.url,
+        npmUrl: npm.url,
+        githubApiUrl: api.url,
+      });
+      assert.notEqual(res.code, 0);
+      assert.match(res.stderr, /already exists from another build/u);
+      assert.match(res.stderr, /Next free preview number: 3 \(0\.1\.0-preview\.3\)/u);
+      assert.equal(npm.requests.filter((r) => r.method === "PUT").length, 0);
+    }
   } finally {
-    await Promise.all([ghcr.close(), npm.close(), api.close()]);
+    await Promise.all([ghcr.close(), npmDiffGitHead.close(), npmDiffDigest.close(), api.close()]);
     rmSync(dir, { recursive: true, force: true });
   }
 });
@@ -611,7 +637,7 @@ test("registry that does not answer (timeout, 5xx, or unexpected 2xx on empty pr
   const tarball = makeTarballFixture(dir);
   const ghcrOk = await createGhcrStandIn({ images: {} });
   const ghcrHang = await createGhcrStandIn({ hang: true });
-  const ghcr503 = await createGhcrStandIn({ statusOverride: 503 });
+  const ghcr503 = await createGhcrStandIn({ manifestStatusOverride: 503 });
   const npmOk = await createNpmStandIn({ packageExists: true, versions: {} });
   const npmHang = await createNpmStandIn({ hang: true });
   const npm502 = await createNpmStandIn({ statusOverride: 502 });
@@ -621,9 +647,9 @@ test("registry that does not answer (timeout, 5xx, or unexpected 2xx on empty pr
   try {
     const cases = [
       { label: "GHCR timeout", ghcrUrl: ghcrHang.url, npmUrl: npmOk.url, pattern: /GHCR did not answer/u },
-      { label: "GHCR 503", ghcrUrl: ghcr503.url, npmUrl: npmOk.url, pattern: /HTTP 503/u },
+      { label: "GHCR 503", ghcrUrl: ghcr503.url, npmUrl: npmOk.url, pattern: /GHCR manifest lookup failed.*HTTP 503/u },
       { label: "npm timeout", ghcrUrl: ghcrOk.url, npmUrl: npmHang.url, pattern: /GitHub Packages npm registry did not answer/u },
-      { label: "npm 502", ghcrUrl: ghcrOk.url, npmUrl: npm502.url, pattern: /HTTP 502/u },
+      { label: "npm 502", ghcrUrl: ghcrOk.url, npmUrl: npm502.url, pattern: /GitHub Packages npm registry answered HTTP 502/u },
       { label: "npm unexpected 200 on empty PUT", ghcrUrl: ghcrOk.url, npmUrl: npmBad200.url, pattern: /unexpected HTTP 200/u },
     ];
     for (const c of cases) {
