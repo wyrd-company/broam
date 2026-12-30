@@ -11,7 +11,25 @@ import { build } from "esbuild";
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const PKG_DIR = join(REPO_ROOT, "packages", "broam-hook");
+const LICENSES_DIR = join(REPO_ROOT, "LICENSES");
 const SEMVER = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/u;
+
+export function renderThirdPartyNotices(bundledPackages) {
+  const sections = [
+    "Third-party software bundled in @wyrd-company/broam-hook\n\nEach license text below is copied from LICENSES/ in the Broam repository.",
+  ];
+  for (const name of [...bundledPackages].sort()) {
+    const manifestPath = join(REPO_ROOT, "node_modules", name, "package.json");
+    const licenseId = JSON.parse(readFileSync(manifestPath, "utf8")).license;
+    const licenseFile = join(LICENSES_DIR, `${name}-${licenseId}.txt`);
+    if (!existsSync(licenseFile)) {
+      throw new Error(`Missing license file ${licenseFile} for bundled package "${name}" (${licenseId}).`);
+    }
+    const text = readFileSync(licenseFile, "utf8").replace(/\r\n/gu, "\n").trim();
+    sections.push(`${"=".repeat(80)}\n${name} (${licenseId})\n${"=".repeat(80)}\n\n${text}`);
+  }
+  return `${sections.join("\n\n")}\n`;
+}
 
 const rootManifest = JSON.parse(readFileSync(join(REPO_ROOT, "package.json"), "utf8"));
 const { values } = parseArgs({
@@ -74,10 +92,12 @@ async function bundleInto(outDir) {
     const match = /node_modules\/(?:\.pnpm\/[^/]+\/node_modules\/)?((?:@[^/]+\/)?[^/]+)/u.exec(input);
     if (match) bundledPackages.add(match[1]);
   }
-  writeFileSync(join(outDir, "bundled-packages.json"), `${JSON.stringify([...bundledPackages].sort(), null, 2)}\n`);
+  const sortedBundled = [...bundledPackages].sort();
+  writeFileSync(join(outDir, "bundled-packages.json"), `${JSON.stringify(sortedBundled, null, 2)}\n`);
+  writeFileSync(join(outDir, "THIRD_PARTY_NOTICES.txt"), renderThirdPartyNotices(sortedBundled));
   chmodSync(join(outDir, "hook.mjs"), 0o755);
   chmodSync(join(outDir, "cli.mjs"), 0o755);
-  return { hookResult, cliResult, bundledPackages: [...bundledPackages].sort() };
+  return { hookResult, cliResult, bundledPackages: sortedBundled };
 }
 
 function assertOnlyNodeBuiltins(filePath) {
@@ -121,7 +141,7 @@ if (values.pack) {
     writeFileSync(join(stageDir, "package.json"), `${JSON.stringify(pkgManifest, null, 2)}\n`);
     cpSync(join(REPO_ROOT, "LICENSE"), join(stageDir, "LICENSE"));
     cpSync(join(PKG_DIR, "README.md"), join(stageDir, "README.md"));
-    cpSync(join(PKG_DIR, "THIRD_PARTY_NOTICES.txt"), join(stageDir, "THIRD_PARTY_NOTICES.txt"));
+    cpSync(join(distDir, "THIRD_PARTY_NOTICES.txt"), join(stageDir, "THIRD_PARTY_NOTICES.txt"));
     mkdirSync(join(stageDir, "dist"), { recursive: true });
     cpSync(join(distDir, "cli.mjs"), join(stageDir, "dist", "cli.mjs"));
     cpSync(join(distDir, "hook.mjs"), join(stageDir, "dist", "hook.mjs"));
