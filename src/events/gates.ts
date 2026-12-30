@@ -176,11 +176,10 @@ export class GateEvents {
           await sink.publish(next.event, signal);
           if (signal.aborted) return;
           next.sent();
-          this.#worksNow();
           this.#bad("");
           this.#good(`${url}, stream ${STREAM}`);
         }
-        // An answer alone does not say that an event is taken, so one that waits has to have gone out.
+        // Neither an answer nor another event says that one that waits is taken, so all that waited have to have gone out.
         this.#worksNow();
         await this.#waitForWake();
       } catch (error) {

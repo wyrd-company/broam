@@ -174,9 +174,9 @@ export class Ready {
       const silent = own.find(({ isSilent }) => isSilent);
       if (silent !== undefined) return [[item.id, { kind: "workspace", workspace: silent.workspace }]];
       if (stopped === null || own.length > 0) return [];
-      // Somebody can have heard of a release that is open already.
-      const open = releases.findLast((one) => one.item === item.id && one.endedAt === null);
-      return open !== undefined && !unsent.has(noticeId(open)) ? [] : [[item.id, { kind: "events", ...stopped }]];
+      // Somebody can have heard of its launch by any release that is open already.
+      const isAnnounced = releases.some((one) => one.item === item.id && one.endedAt === null && !unsent.has(noticeId(one)));
+      return isAnnounced ? [] : [[item.id, { kind: "events", ...stopped }]];
     }));
   }
 

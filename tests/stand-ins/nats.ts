@@ -26,6 +26,8 @@ export class NatsStandIn implements EventSink {
   isSilent = false;
   /** When `true` (or number of times > 0), `publish()` stores the message on the stream and then fails as a lost ack. */
   loseAck: boolean | number = false;
+  /** Events of these types are not taken, as when the credentials do not allow their subject. */
+  readonly refuses = new Set<StreamEvent["type"]>();
   /** Optional delay before answering `ready` / `publish`. */
   delayMs = 0;
   /** Optional hook called right before acknowledging a publish (e.g., to trigger a crash/restart or concurrent change). */
@@ -47,6 +49,7 @@ export class NatsStandIn implements EventSink {
     if (this.delayMs > 0) await sleep(this.delayMs, undefined, { signal });
     if (signal.aborted) throw signal.reason ?? new Error("Aborted");
     if (this.isSilent) throw new Error("NATS server is unreachable");
+    if (this.refuses.has(event.type)) throw new Error(`Permissions violation for publish to ${event.type}`);
 
     const body = JSON.stringify(event);
     const parsed = JSON.parse(body) as StreamEvent;

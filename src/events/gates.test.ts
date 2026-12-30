@@ -3,7 +3,7 @@ import { suite, test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 
 import { UNASSIGNED } from "../budgets/division.ts";
-import type { ResetEvent } from "../interface/gate-events.generated.ts";
+import type { ReadyEvent, ResetEvent } from "../interface/gate-events.generated.ts";
 import { isKnownEvent } from "../interface/gate-events.ts";
 import { DAY, MINUTE, WEEK, type Seconds } from "../pools/types.ts";
 import { TurnStore } from "../store/turn-store.ts";
@@ -352,6 +352,31 @@ suite("gate events persistence and publisher", () => {
       nats.isSilent = false;
       await until(() => events.works);
       assert.deepEqual(said(), [true, null, 2]);
+    } finally {
+      await events.stop();
+      store.close();
+    }
+  });
+
+  test("no event goes out for as long as one waits, also when NATS takes one of another kind", async () => {
+    const store = new TurnStore(null);
+    const nats = new NatsStandIn();
+    nats.refuses.add("broam.ready.released");
+    let [now, worked, share]: [Seconds, number, number] = [MONDAY, 0, 40];
+    const ready: ReadyEvent = { id: "ready:release-1", type: "broam.ready.released", at: "2027-03-01T09:00:00Z", "launch-id": "launch-1", owner: "a", item: { kind: "owner" } };
+    const events = new GateEvents({ store, sink: nats, standing: () => standing(keeping({ a: share }), [poolOf(CLAUDE, { by: { a: 40 }, resetsIn: 3.5 * DAY })]), notices: () => [ready], now: () => now, log: SILENT_LOG, url: "nats://test", retryMs: 5, onWorks: () => void worked++ });
+    try {
+      events.start();
+      await until(() => nats.stream.some(({ subject }) => subject === "broam.gate.closed"));
+      now += MINUTE;
+      assert.deepEqual([events.works, events.stoppedSince, worked], [false, MONDAY, 0]);
+      share = 60;
+      events.sync();
+      await until(() => nats.stream.some(({ subject }) => subject === "broam.gate.opened"));
+      assert.deepEqual([events.works, events.stoppedSince, worked], [false, MONDAY, 0], "a gate that is said changes nothing for the ready work");
+      nats.refuses.clear();
+      await until(() => events.works);
+      assert.deepEqual([store.pendingNotices().length, events.stoppedSince, worked], [0, null, 1]);
     } finally {
       await events.stop();
       store.close();

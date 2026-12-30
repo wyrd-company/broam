@@ -178,6 +178,23 @@ suite("ready work", () => {
     assert.deepEqual([...ready.waitsFor()].length, 1, "nobody did, and the next cannot be announced");
   });
 
+  test("does not wait for events once one of its releases on several providers was announced, whichever that is", () => {
+    items = [owner("a")];
+    used = { claude: { by: { none: 30 } }, codex: { by: { none: 30 } } };
+    assert.equal(look().length, 2);
+    const notices = ready.notices();
+    assert.deepEqual([notices.length, new Set(notices.map((one) => one["launch-id"])).size], [2, 1]);
+    for (const { id } of notices) {
+      store.syncNotices([], now);
+      store.syncNotices(notices, now);
+      eventsStopped = { since: now };
+      assert.equal(ready.waitsFor().size, 1, "nobody has heard of it");
+      store.markNoticePublished(id);
+      assert.equal(ready.waitsFor().size, 0, id);
+      store.syncNotices([], now + 7 * 7 * DAY * 2);
+    }
+  });
+
   test("ends ten minutes after the last run of its threads, and one that nobody picked up comes again after an hour", () => {
     items = [owner("a")];
     used.claude = { by: { none: 30 } };
