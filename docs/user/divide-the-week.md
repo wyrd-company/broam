@@ -48,7 +48,7 @@ A share counts for every provider until you say otherwise. To change it for one 
 
 The cell then says **Differs here**. To see and drag the whole division of one provider, press its symbol beside **Every provider**. A dot on the symbol says that something differs there.
 
-To go back, press the cell again and choose **Same as everywhere**, then **Save**. With one provider chosen above the bar, **Same as everywhere** does that for all of its shares at once.
+To go back, press the cell again and choose **Same as everywhere, 30%**, which names the share for every provider, then **Save**. With one provider chosen above the bar, **Same as everywhere** does that for all of its shares at once.
 
 When you change the share for every provider later, a provider with a share of its own keeps it. The preview says so, for example **Claude: keeps 2%**.
 
