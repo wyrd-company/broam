@@ -129,31 +129,23 @@ suite("the end of an epic", () => {
     assert.equal((await finished()).length, 1);
   });
 
-  test("a workspace can do nothing else to the division of the week", async () => {
+  test("a report of a workspace says only that an epic is finished, and nothing that it can call finishes a product or takes a finish back", async () => {
     await running();
-    const { division } = await page();
-    const send = async (method: string, path: string, body?: object): Promise<Response> =>
-      fetch(`${broam.broam.url}${path}`, { method, headers: { authorization: `Bearer ${broam.token}`, "content-type": "application/json" }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
+    const send = async (method: string, path: string, body?: object): Promise<number> =>
+      (await fetch(`${broam.broam.url}${path}`, { method, headers: { authorization: `Bearer ${broam.token}`, "content-type": "application/json" }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) })).status;
     const done = { "report-id": "done", thread: "steer" };
-    // No call finishes a product, puts an epic back or changes a budget.
-    for (const [method, path, body] of [
-      ["POST", "/v1/owners/storefront/finish", { ...done, thread: "shop" }],
-      ["POST", "/v1/owners/unassigned/finish", done],
-      ["DELETE", `/v1/owners/${CHECKOUT}/finish`],
-      ["PUT", `/v1/owners/${CHECKOUT}/finish`, done],
-      ["DELETE", `/v1/owners/${CHECKOUT}`],
-      ["PUT", `/v1/owners/${CHECKOUT}`, { share: 90 }],
-      ["PUT", "/v1/budgets", { share: 90 }],
-    ] as const) assert.equal((await send(method, path, body)).status, 404, `${method} ${path}`);
-    // Nor does its token make it a person.
-    const asPerson = await send("POST", "/v1/people", { connection: "wyrd.broam.service", sentAt: new Date().toISOString(), action: "epic.finish", payload: { "change-id": randomUUID(), revision: division.revision, epic: CHECKOUT } });
-    assert.equal(((await asPerson.json()) as { readonly refused: Refusal }).refused.code, "unknown-kiroshi");
+    const { division } = await page();
+    for (const product of ["storefront", "unassigned"]) assert.equal(await send("POST", `/v1/owners/${product}/finish`, { ...done, thread: "shop" }), 404, product);
     assert.deepEqual((await page()).division, division);
 
-    // A report that names a share and a budget gives neither.
-    assert.equal((await send("POST", `/v1/owners/${CHECKOUT}/finish`, { ...done, share: 90, "counts-in": "unassigned" })).status, 200);
+    // Naming a share and a budget gives neither.
+    assert.equal(await send("POST", `/v1/owners/${CHECKOUT}/finish`, { ...done, share: 90, "counts-in": "unassigned" }), 200);
     const after = await page();
     assert.deepEqual([after.finished[0]!.returned!.share, after.finished[0]!["counts-in"].id, after.division.budgets.map(({ id, share }) => [id, share])], [30, "storefront", [["storefront", 50], ["unassigned", 40]]]);
+
+    // What people do for that is in people-only.test.ts. The workspace's own calls have no other way to it.
+    for (const [method, path] of [["DELETE", `/v1/owners/${CHECKOUT}/finish`], ["PUT", `/v1/owners/${CHECKOUT}/finish`], ["DELETE", `/v1/owners/${CHECKOUT}`], ["PUT", `/v1/owners/${CHECKOUT}`], ["PUT", "/v1/budgets"]] as const) assert.equal(await send(method, path, method === "PUT" ? { ...done, share: 30 } : undefined), 404, `${method} ${path}`);
+    assert.deepEqual([(await page()).division, (await page()).finished], [after.division, after.finished]);
   });
 
   test("use from before a label or a cover is no proof that a thread ran the epic, though the budget counts it", async () => {
