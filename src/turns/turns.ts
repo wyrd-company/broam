@@ -213,6 +213,9 @@ export class Turns {
   readonly #checkingContinued = new Set<string>();
   /** Shell-sighted runs currently being read from T3 Code so `classifyRunSpan` can see their message ID. */
   readonly #inspectingSpans = new Set<string>();
+  /** Threads whose open loan claims are currently being inspected via a T3 Code thread detail read. */
+  readonly #inspectingClaims = new Set<string>();
+  readonly #inspectClaimsAgain = new Set<string>();
   /** What was said to be wrong, so that it is said once. */
   readonly #said = new Set<string>();
   readonly #behind: (text: string) => void;
@@ -353,11 +356,14 @@ export class Turns {
     const { found, at: observedAt } = observed;
     const { thread, present: run, last } = found;
     this.#meet(found, session);
-    store.transaction(() => recordRunsFromRead(store, workspace, found, observedAt, null, {
-      skipBeginRunId: run?.id ?? null,
-      providerOf: (instance) => this.#providerOfInstance(workspace, instance),
-      presses: this.#needPressesOf(workspace, thread.id),
-    }));
+    store.transaction(() => {
+      recordRunsFromRead(store, workspace, found, observedAt, null, {
+        skipBeginRunId: run?.id ?? null,
+        providerOf: (instance) => this.#providerOfInstance(workspace, instance),
+        presses: this.#needPressesOf(workspace, thread.id),
+      });
+      this.#claims.followRead(workspace, thread.id, found);
+    });
     // Record that an automatic move's run was seen off the hook's path so a slow or failed write never delays admission.
     const movedFrom = run === null ? null : autoMoveHeldRunOf(run.message);
     if (movedFrom !== null && this.#parts.markMoveRan !== undefined) {
@@ -1102,6 +1108,7 @@ export class Turns {
     }
     gone.forEach(leave);
     const changed = isWhole ? seen : seen.filter((one) => JSON.stringify(this.#seen.get(keyOf(workspace, one.id))) !== JSON.stringify(one));
+    const inspectClaims = new Set<string>();
     for (const one of changed) {
       const key = keyOf(workspace, one.id);
       if (one.isGone) {
@@ -1119,16 +1126,46 @@ export class Turns {
       if (run !== undefined && this.#saw.get(key)?.run !== run) this.#saw.set(key, { run, at: Date.now(), mono: this.#mono() });
       this.#seen.set(key, one);
       this.#met.delete(key);
-      this.#claims.follow(one);
+      if (this.#claims.follow(one)) inspectClaims.add(one.id);
     }
     if (isWhole) {
       this.#listed.add(workspace);
       this.#claims.keepOnly(workspace, new Set(seen.map(({ id }) => id)));
     }
+    for (const id of inspectClaims) this.#inspectClaims(workspace, id);
     this.#parts.startsHeard?.(workspace, seen, isWhole, gone);
     if (changed.length > 0) this.#take(changed, isWhole);
     this.#findAsking(changed, isWhole);
     if (isWhole || gone.length > 0 || changed.some(({ isGone }) => isGone)) this.review();
+  }
+
+  #inspectClaims(workspace: string, id: string): void {
+    const key = keyOf(workspace, id);
+    if (this.#inspectingClaims.has(key)) {
+      this.#inspectClaimsAgain.add(key);
+      return;
+    }
+    this.#inspectingClaims.add(key);
+    this.#run(
+      (async () => {
+        try {
+          const server = this.#parts.server(workspace);
+          if (server === undefined) return;
+          const found = await server.read(id, this.#patience());
+          const changed = this.#parts.store.transaction(() => {
+            if (found !== null) recordRunsFromRead(this.#parts.store, workspace, found, this.#parts.now(), null, {
+              providerOf: (instance) => this.#providerOfInstance(workspace, instance),
+            });
+            return this.#claims.followRead(workspace, id, found);
+          });
+          if (changed) this.review();
+        } finally {
+          this.#inspectingClaims.delete(key);
+          if (this.#inspectClaimsAgain.delete(key) && !this.#stop.signal.aborted) this.#inspectClaims(workspace, id);
+        }
+      })(),
+      `A loan claim's thread ${id} is not inspected`,
+    );
   }
 
   #findAsking(threads: Iterable<ThreadSeen>, isWhole: boolean): void {

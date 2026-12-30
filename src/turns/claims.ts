@@ -2,7 +2,7 @@ import { liveClaims } from "../decisions/claims.ts";
 import type { Decision } from "../decisions/decisions.ts";
 import type { Seconds } from "../pools/types.ts";
 import type { TurnStore } from "../store/turn-store.ts";
-import type { Claim, ThreadSeen } from "./types.ts";
+import type { Claim, ThreadRead, ThreadSeen } from "./types.ts";
 
 interface Parts {
   readonly store: Pick<TurnStore, "claims" | "moveClaim" | "removeClaims">;
@@ -38,19 +38,76 @@ export class Claims {
     this.#parts.store.moveClaim({ workspace, thread, run: null });
   }
 
-  /** Follows from what T3 Code shows of a thread which run a claim is for, and when that has ended. */
-  follow({ workspace, id, active, latest, isGone }: Pick<ThreadSeen, "workspace" | "id" | "active" | "latest" | "isGone">): void {
+  /**
+   * Follows from what T3 Code's shell list shows of a thread which run a claim is for, and ends a claim only on direct
+   * end evidence for that run (final state matching the claim's run ID, or thread deletion). Returns `true` when an
+   * open claim is no longer active in the shell update so the caller should inspect the thread's detail for its run.
+   */
+  follow({ workspace, id, active, latest, isGone, isDeleted }: Pick<ThreadSeen, "workspace" | "id" | "active" | "latest" | "isGone" | "isDeleted">): boolean {
     const { store, now } = this.#parts;
-    const present = active ?? latest?.id ?? null;
+    const deleted = isDeleted === true || (isGone && isDeleted !== false);
+    const present = active ?? (latest !== null && (latest.hasBegun || latest.isOver) ? latest.id : null);
+    let needsInspect = false;
     for (const claim of store.claims()) {
       if (claim.workspace !== workspace || claim.thread !== id || claim.endedAt !== null) continue;
       const run = claim.run ?? (present === claim.after ? null : present);
-      if (run === null && !isGone) continue;
-      const isOver = isGone || (active !== run && (active !== null || (latest !== null && (latest.id !== run || latest.isOver))));
-      // A server's clock can be ahead. When it says nothing of the end, another run has begun since.
-      const endedAt = isOver ? Math.min(now(), latest?.id === run ? Math.ceil((latest.endedAt ?? Infinity) / 1000) : Infinity) : null;
-      if (run !== claim.run || endedAt !== null) store.moveClaim(claim, run === null ? undefined : { ...claim, run, endedAt });
+      if (run === null) {
+        if (deleted) store.moveClaim(claim);
+        else if (isGone) needsInspect = true;
+        continue;
+      }
+      const latestIsOwn = latest?.id === run;
+      const isOver = deleted || (latestIsOwn && latest.isOver);
+      if (isOver) {
+        // A server's clock can be ahead.
+        const endedAt = Math.min(now(), latestIsOwn && latest.endedAt !== null ? Math.ceil(latest.endedAt / 1000) : Infinity);
+        store.moveClaim(claim, { ...claim, run, endedAt });
+      } else {
+        if (run !== claim.run) store.moveClaim(claim, { ...claim, run });
+        if (active !== run) needsInspect = true;
+      }
     }
+    return needsInspect;
+  }
+
+  /**
+   * Follows a direct T3 Code thread detail read (`ThreadRead`, or `null` when deleted): attaches unbegun claims to a
+   * run that began after `claim.after` and ends a claim only when T3 Code gives that exact run ID a final state or
+   * confirms the thread was deleted. Returns `true` when any claim changed.
+   */
+  followRead(workspace: string, id: string, found: ThreadRead | null): boolean {
+    const { store, now } = this.#parts;
+    const deleted = found === null || found.isDeleted === true;
+    let changed = false;
+    for (const claim of store.claims()) {
+      if (claim.workspace !== workspace || claim.thread !== id || claim.endedAt !== null) continue;
+      if (deleted) {
+        store.moveClaim(claim, claim.run === null ? undefined : { ...claim, endedAt: now() });
+        changed = true;
+        continue;
+      }
+      let run = claim.run;
+      if (run === null) {
+        const afterIndex = claim.after === null ? -1 : found.runs.findIndex((one) => one.id === claim.after);
+        const candidates = afterIndex >= 0 ? found.runs.slice(afterIndex + 1) : found.runs;
+        const begun =
+          (found.present !== null && found.present.id !== claim.after ? found.present : null) ??
+          candidates.find((one) => one.id !== claim.after && (one.hasBegun || one.isOver)) ??
+          null;
+        if (begun === null) continue;
+        run = begun.id;
+      }
+      const own = found.run(run);
+      if (own !== null && own.isOver) {
+        const endedAt = Math.min(now(), own.endedAt !== null ? Math.ceil(own.endedAt / 1000) : Infinity);
+        store.moveClaim(claim, { ...claim, run, endedAt });
+        changed = true;
+      } else if (run !== claim.run) {
+        store.moveClaim(claim, { ...claim, run });
+        changed = true;
+      }
+    }
+    return changed;
   }
 
   /** Ends those of a workspace whose thread is not among the ones that its server has. */

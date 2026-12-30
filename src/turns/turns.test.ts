@@ -2693,4 +2693,34 @@ suite("a turn", () => {
       Date.now = realDateNow;
     }
   });
+
+  test("keeps a loan claim alive across a delayed shell update for an earlier run, and ends it only on detail evidence for that run (issue #56)", async () => {
+    room = 1;
+    const r1 = over("1", { conversation: "c1", began: Date.now() - 60_000, endedAt: Date.now() - 30_000 });
+    const r2 = run("2", { conversation: "c1", began: Date.now() });
+    has("one", r2, r1);
+    threads.set("one", { ...threads.get("one")!, runs: [r1, r2], run: (id) => [r1, r2].find((one) => one.id === id) ?? null });
+
+    await ask({ thread: "one", conversation: "c1" });
+    assert.deepEqual(turns.claims().map(({ thread, run: of, endedAt }) => [thread, of, endedAt]), [["one", "2", null]]);
+
+    // Delayed shell update reporting only previous run "1" as over and no active run must not end claim "2".
+    turns.heard("box", [{ ...seen("one"), active: null, latest: r1 }]);
+    await sleep(40);
+    assert.deepEqual(turns.claims().map(({ thread, run: of, endedAt }) => [thread, of, endedAt]), [["one", "2", null]], "delayed shell update about run 1 keeps claim 2 open");
+
+    // Current run "2" appears active, and advancing through the next measured interval keeps it alive.
+    turns.heard("box", [{ ...seen("one"), active: "2", latest: r2 }]);
+    through = Math.floor(Date.now() / 1000) + 600;
+    assert.deepEqual(turns.claims().map(({ thread, run: of, endedAt, isRunning }) => [thread, of, endedAt, isRunning]), [["one", "2", null, true]]);
+
+    // Once a third run begins and thread detail reports run "2" as final, inspection ends claim "2" by its own final state.
+    const r2Done = over("2", { conversation: "c1", began: r2.began, endedAt: Date.now() });
+    const r3 = run("3", { conversation: "c1", began: Date.now() + 10 });
+    has("one", r3, r2Done);
+    threads.set("one", { ...threads.get("one")!, runs: [r1, r2Done, r3], run: (id) => [r1, r2Done, r3].find((one) => one.id === id) ?? null });
+    turns.heard("box", [{ ...seen("one"), active: "3", latest: r3 }]);
+    await until(() => turns.claims().every((c) => c.run !== "2"));
+    assert.deepEqual(turns.claims().map(({ thread, run: of, endedAt }) => [thread, of, endedAt]), [["one", "3", null]], "detail read with final state for run 2 ends claim 2 while new run 3 holds its own claim");
+  });
 });

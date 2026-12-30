@@ -5,7 +5,7 @@ import { MONDAY } from "../../tests/told.ts";
 import { INTERVAL, MINUTE, type Seconds } from "../pools/types.ts";
 import { TurnStore } from "../store/turn-store.ts";
 import { Claims } from "./claims.ts";
-import type { Run, ThreadSeen } from "./types.ts";
+import type { Run, RunRead, ThreadRead, ThreadSeen } from "./types.ts";
 
 const POOL = "claude/7d";
 const LOAN = { budget: "checkout", loans: { [POOL]: 0.5 } };
@@ -21,7 +21,35 @@ suite("what a run on a loan sets aside", () => {
   });
   const run = (id: string, endedAt: Seconds | null = null): Run => ({ id, hasBegun: true, isOver: endedAt !== null, askedAt: now * 1000, began: now * 1000, endedAt: endedAt === null ? null : endedAt * 1000, limit: null, isFailed: false, isStopped: false });
   const seen = (rest: Partial<ThreadSeen>): Pick<ThreadSeen, "workspace" | "id" | "active" | "latest" | "isGone"> => ({ workspace: "box", id: "one", active: null, latest: null, isGone: false, ...rest });
-  const live = (): unknown => claims.live().map(({ thread, run: of, endedAt }) => [thread, of, endedAt]);
+  const runRead = (id: string, endedAt: Seconds | null = null): RunRead => ({
+    ...run(id, endedAt),
+    instance: "claude",
+    model: "claude-opus-5-6",
+    conversation: "c1",
+    message: `m-${id}`,
+    createdBy: "user",
+    scheduledTaskId: null,
+    isWake: false,
+    isPrompt: true,
+    continues: null,
+    hasWorked: false,
+    canResume: true,
+  });
+  const detail = (id: string, runs: readonly RunRead[], { isDeleted = false, isGone = isDeleted }: { isDeleted?: boolean; isGone?: boolean } = {}): ThreadRead => ({
+    thread: { workspace: "box", id, project: "p", title: id, parent: null, group: null, latestRun: null, latestRunAt: null, model: { instance: "claude", model: "claude-opus-5-6" } },
+    model: { instance: "claude", model: "claude-opus-5-6" },
+    present: runs.find((one) => !one.isOver) ?? null,
+    last: runs.findLast((one) => one.isOver) ?? null,
+    run: (runId) => runs.find((one) => one.id === runId) ?? null,
+    runs,
+    limited: [],
+    isQueueHeld: false,
+    conversations: [],
+    isGone,
+    isDeleted,
+  });
+
+  const live = (): readonly [string, string | null, Seconds | null][] => claims.live().map(({ thread, run: of, endedAt }) => [thread, of, endedAt]);
 
   test("counts until the interval in which the run ended is measured, whatever that holds", () => {
     claims.make({ workspace: "box", thread: "one", run: "1", after: null }, LOAN);
@@ -68,16 +96,46 @@ suite("what a run on a loan sets aside", () => {
     assert.deepEqual(live(), []);
   });
 
-  test("ends when another run has begun since, or the thread is gone, and never later than now", () => {
+  test("ends on direct end evidence for its run or deletion, requests detail inspection when another run is active, and never records an end later than now", () => {
     for (const [thread, then] of [["next", { active: "2" }], ["gone", { latest: run("1"), isGone: true }], ["ahead", { latest: run("1", now + 60 * MINUTE) }]] as const) {
       claims.make({ workspace: "box", thread, run: "1", after: null }, LOAN);
-      claims.follow(seen({ id: thread, ...then }));
+      const needsInspect = claims.follow(seen({ id: thread, ...then }));
+      assert.equal(needsInspect, thread === "next");
     }
+    assert.deepEqual(live().filter(([thread]) => thread === "next"), [["next", "1", null]], "active: 2 alone does not end claim 1 without detail evidence");
+    assert.equal(claims.followRead("box", "next", detail("next", [runRead("1", now), runRead("2")])), true);
     claims.make({ workspace: "box", thread: "unlisted", run: "1", after: null }, LOAN);
     claims.make({ workspace: "laptop", thread: "unlisted", run: "1", after: null }, LOAN);
     claims.keepOnly("box", new Set(["next", "gone", "ahead"]));
-    assert.deepEqual(live(), [["next", "1", now], ["gone", "1", now], ["ahead", "1", now], ["unlisted", "1", null], ["unlisted", "1", now]]);
+    assert.deepEqual(live(), [["gone", "1", now], ["ahead", "1", now], ["next", "1", now], ["unlisted", "1", null], ["unlisted", "1", now]]);
     assert.equal(claims.live().find(({ endedAt }) => endedAt === null)!.workspace, "laptop");
+  });
+
+  test("keeps a loan claim when a delayed shell update about an earlier final run arrives before the current run appears (issue #56)", () => {
+    claims.make({ workspace: "box", thread: "one", run: "2", after: "1" }, LOAN);
+    const needsInspect = claims.follow(seen({ active: null, latest: run("1", now - MINUTE), isGone: false }));
+    assert.equal(needsInspect, true, "caller may inspect thread detail, while keeping claim 2 alive");
+    assert.deepEqual(live(), [["one", "2", null]], "delayed shell update for run 1 does not end claim 2");
+    assert.equal(claims.followRead("box", "one", detail("one", [runRead("1", now - MINUTE), runRead("2")])), false);
+    assert.equal(claims.follow(seen({ active: "2", latest: run("2"), isGone: false })), false);
+    now += INTERVAL;
+    through = now;
+    assert.deepEqual(live(), [["one", "2", null]], "advancing through the next measured interval keeps active claim 2 alive");
+    claims.follow(seen({ active: null, latest: run("2", now), isGone: false }));
+    assert.deepEqual(live(), [["one", "2", now]], "final state for run 2 ends claim 2");
+  });
+
+  test("an archived thread shell update inspects detail rather than ending an active loan claim", () => {
+    claims.make({ workspace: "box", thread: "arch", run: "1", after: null }, LOAN);
+    const needsInspect = claims.follow(seen({ id: "arch", active: "1", latest: run("1"), isGone: true, isDeleted: false }));
+    assert.equal(needsInspect, false, "still active while archived");
+    assert.deepEqual(live(), [["arch", "1", null]]);
+    assert.equal(claims.follow(seen({ id: "arch", active: null, latest: null, isGone: true, isDeleted: false })), true);
+    assert.deepEqual(live(), [["arch", "1", null]], "archived without final evidence keeps claim alive until detail confirms");
+    assert.equal(claims.followRead("box", "arch", detail("arch", [runRead("1")], { isGone: true, isDeleted: false })), false);
+    assert.deepEqual(live(), [["arch", "1", null]]);
+    assert.equal(claims.followRead("box", "arch", detail("arch", [runRead("1", now)], { isGone: true, isDeleted: false })), true);
+    assert.deepEqual(live(), [["arch", "1", now]]);
   });
 
   test("a queued/empty or non-final shell update does not end an active loan claim", () => {
