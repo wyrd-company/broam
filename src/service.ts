@@ -254,7 +254,7 @@ export class Service {
       store: turnStore,
       sink,
       standing,
-      notices: () => resetEvents(store.heldResets(), standing().pools.values(), now()),
+      notices: () => (background.stands.isPresent ? resetEvents(store.heldResets(), standing().pools.values(), now()) : []),
       now,
       log,
       url: nats?.url ?? "nats://stand-in",

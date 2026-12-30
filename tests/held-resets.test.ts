@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { setTimeout as sleep } from "node:timers/promises";
 
 import type { ResetEvent } from "../src/interface/gate-events.generated.ts";
 import { DAY, HOUR, INTERVAL, MINUTE, WEEK } from "../src/pools/types.ts";
@@ -49,6 +50,51 @@ test("a held reset is on the page with when to claim it, and is announced once f
     await look(50);
     await until(() => nats.stream.some(({ event }) => event.type === "broam.reset.due" && (event as ResetEvent).because === "expires") || nats.attempts.length > 50);
     assert.deepEqual(said().map(({ because }) => because), ["runs-out", "expires"]);
+  } finally {
+    await broam.stop();
+  }
+});
+
+test("after a start nothing is said to be claimed before the provider's present list was read, and what is gone by then is never said", async () => {
+  const nats = new NatsStandIn();
+  const broam = await Serving.start(false, (one) => {
+    [one.events, one.eventRetryMs] = [nats, 20];
+  });
+  try {
+    const { xolotl, clock } = broam;
+    const reads = (heldResets: { readonly expiresAt: number; readonly count: number }[]): void => void xolotl.reads.push({ at: clock.now - MINUTE, provider: "claude", heldResets, windows: [{ name: "7d", used: 3, resetsAt: MONDAY + WEEK, length: WEEK }] });
+    const resets = async () => (await broam.person("overview", {})).resets.map(({ because }) => because);
+    const said = (): number => nats.attempts.filter(({ event }) => event.type === "broam.reset.due").length;
+    nats.isSilent = true;
+    clock.now = MONDAY + HOUR;
+    reads([{ expiresAt: clock.now + 10 * HOUR, count: 1 }]);
+    await broam.broam.look();
+    assert.deepEqual(await resets(), ["expires"]);
+    await broam.halt();
+
+    // Somebody claims it while Broam is stopped. Broam starts before it can ask Xolotl.
+    reads([]);
+    nats.isSilent = false;
+    xolotl.isSilent = true;
+    await broam.restart();
+    await broam.broam.look().catch(() => undefined);
+    await until(() => nats.readyCount > 0);
+    await sleep(60);
+    assert.deepEqual([await resets(), said()], [[null], 0], "it is remembered, and nobody is told to claim it");
+    xolotl.isSilent = false;
+    await broam.broam.look();
+    await sleep(60);
+    assert.deepEqual([await resets(), said()], [[], 0]);
+
+    // While Xolotl does not answer, the list is as old as its last answer.
+    reads([{ expiresAt: clock.now + 9 * HOUR, count: 1 }]);
+    await broam.broam.look();
+    await until(() => said() === 1);
+    xolotl.isSilent = true;
+    await broam.broam.look().catch(() => undefined);
+    assert.deepEqual(await resets(), [null]);
+    clock.now += 9 * HOUR;
+    assert.deepEqual(await resets(), [], "it has expired");
   } finally {
     await broam.stop();
   }

@@ -1,3 +1,4 @@
+import { NEARLY } from "../budgets/payments.ts";
 import type { Charge, MeasuredPeriod, PoolState } from "./measure.ts";
 import { DAY, type Promotion, type Seconds } from "./types.ts";
 
@@ -128,7 +129,8 @@ export function poolReaches(forecast: Forecast, level: number): Seconds | null {
     if (found !== null) return found;
     used += pace * lasting(forecast, at, end);
     at = end;
-    if (used >= level && at < resetsAt) return at;
+    // Budgets that all end at their shares come to the reserve exactly, but for how small numbers are added up.
+    if (used >= level - NEARLY && at < resetsAt) return at;
   }
   return null;
 }

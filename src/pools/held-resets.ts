@@ -1,33 +1,40 @@
+import { isDownToReserve, usableOf } from "../budgets/payments.ts";
 import type { PoolNow } from "../decisions/standing.ts";
 import type { PoolId } from "../interface/http-api.generated.ts";
 import type { HeldReset } from "../store/store.ts";
 import { poolReaches } from "./forecast.ts";
 import { DAY, type Seconds } from "./types.ts";
 
+type Known = Pick<PoolNow, "id" | "limit" | "kind" | "used" | "beganAt" | "reserveLeft" | "forecast">;
+
+/** When a weekly pool is down to what is left of its reserve, which is now when it is already, or `null` when that is not before its reset. */
+export function runsOutAt(pool: Pick<Known, "used" | "reserveLeft" | "forecast">, now: Seconds): Seconds | null {
+  if (pool.forecast === null || pool.reserveLeft === null) return null;
+  const at = isDownToReserve(pool) ? now : poolReaches(pool.forecast, usableOf(pool.reserveLeft));
+  return at === null ? null : Math.max(now, Math.floor(at));
+}
+
 /** Why a held reset is worth claiming, and until when. */
 export type Due =
-  | { readonly because: "runs-out"; readonly claimBy: Seconds; /** The pool that it would refill, and its present period. */ readonly pool: PoolId; readonly beganAt: Seconds }
+  | { readonly because: "runs-out"; readonly claimBy: Seconds; /** The pool that it would refill. */ readonly pool: PoolId; /** The provider's present week, by when it began, whichever pool that is. */ readonly week: Seconds }
   | { readonly because: "expires"; readonly claimBy: Seconds };
 
 /**
- * Whether each held reset is due: when a weekly pool of its provider is forecast to be down to its reserve before that
- * resets, or in the last day before the held reset expires. One claim refills the pool, so only the one that expires
- * first is due for that, and not one that is gone by then.
+ * The held resets that are still there, each with whether it is due: when a weekly pool of its provider is forecast to be
+ * down to its reserve before that resets, or in the last day before the held reset expires. One claim refills the pool,
+ * so only the one that expires first is due for that, and not one that is gone by then.
  */
-export function dueResets<One extends HeldReset>(resets: readonly One[], pools: Iterable<Pick<PoolNow, "id" | "limit" | "kind" | "beganAt" | "reserve" | "forecast">>, now: Seconds): (One & { readonly due: Due | null })[] {
-  const all = [...pools];
+export function dueResets<One extends HeldReset>(resets: readonly One[], pools: Iterable<Known>, now: Seconds): (One & { readonly due: Due | null })[] {
+  const weekly = [...pools].filter(({ kind, beganAt }) => kind === "weekly" && beganAt !== null).sort((one, other) => (one.id < other.id ? -1 : 1));
   const seen = new Set<string>();
-  return resets.toSorted((one, other) => (one.expiresAt ?? Infinity) - (other.expiresAt ?? Infinity)).map((reset) => {
+  return resets.filter(({ expiresAt }) => expiresAt === null || expiresAt > now).sort((one, other) => (one.expiresAt ?? Infinity) - (other.expiresAt ?? Infinity)).map((reset) => {
     const { provider, expiresAt } = reset;
-    if (expiresAt !== null && expiresAt <= now) return { ...reset, due: null };
-    const isFirst = !seen.has(provider);
+    const own = seen.has(provider) ? [] : weekly.filter(({ limit }) => limit.provider === provider);
     seen.add(provider);
-    const runsOut = (isFirst ? all : []).flatMap(({ id, limit, kind, beganAt, reserve, forecast }) => {
-      if (kind !== "weekly" || limit.provider !== provider || forecast === null || beganAt === null) return [];
-      const at = forecast.pool.used >= 100 - reserve ? now : poolReaches(forecast, 100 - reserve);
-      return at === null || at > (expiresAt ?? Infinity) ? [] : [{ because: "runs-out", claimBy: Math.floor(at), pool: id, beganAt } as const];
-    });
-    const [first] = runsOut.sort((one, other) => one.claimBy - other.claimBy);
+    const [first] = own.flatMap((pool) => {
+      const at = runsOutAt(pool, now);
+      return at === null || at > (expiresAt ?? Infinity) ? [] : [{ because: "runs-out", claimBy: at, pool: pool.id, week: own[0]!.beganAt! } as const];
+    }).sort((one, other) => one.claimBy - other.claimBy);
     return { ...reset, due: first ?? (expiresAt !== null && expiresAt - now <= DAY ? { because: "expires", claimBy: expiresAt } : null) };
   });
 }
