@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { afterEach, beforeEach, suite, test } from "node:test";
 
 import type { Division, GateList, Label, NewBudget, ShareTarget } from "../src/interface/http-api.generated.ts";
@@ -696,13 +696,31 @@ suite("dividing the week, as a person and an agent do it", () => {
   });
 
   test("overview carries an opaque caller key that stays stable across restarts and differs between people", async () => {
-    const ana = { caller: { origin: "person", place: "controller", pluginId: "wyrd.broam", user: { issuer: "https://id.example.com", subject: "ana-subject-42", name: "Ana Lee" } } };
+    const anaUser = { issuer: "https://id.example.com", subject: "ana-subject-42", name: "Ana Lee" };
+    const ana = { caller: { origin: "person", place: "controller", pluginId: "wyrd.broam", user: anaUser } };
     const ben = { caller: { origin: "person", place: "controller", pluginId: "wyrd.broam", user: { issuer: "https://id.example.com", subject: "ben-subject-99", name: "Ben Ito" } } };
+    const lengthPrefixed = (...parts: readonly string[]): Buffer =>
+      Buffer.concat(
+        parts.flatMap((part) => {
+          const bytes = Buffer.from(part, "utf8");
+          const length = Buffer.alloc(8);
+          length.writeBigUInt64BE(BigInt(bytes.length));
+          return [length, bytes];
+        }),
+      );
+    const plainHashes = [anaUser.issuer, anaUser.subject, `${anaUser.issuer}:${anaUser.subject}`, `${anaUser.issuer}\n${anaUser.subject}`, lengthPrefixed(anaUser.issuer, anaUser.subject)].flatMap(
+      (input) => [createHash("sha256").update(input).digest("base64url"), createHash("sha256").update(input).digest("hex")],
+    );
 
     const anaBefore = await broam.person("overview", {}, ana);
     const benBefore = await broam.person("overview", {}, ben);
     assert.notEqual(anaBefore.caller, benBefore.caller);
-    assert.ok(!anaBefore.caller.includes("ana") && !anaBefore.caller.includes("42") && !anaBefore.caller.includes("example"));
+    assert.match(anaBefore.caller, /^[A-Za-z0-9_-]{43}$/u);
+    assert.match(benBefore.caller, /^[A-Za-z0-9_-]{43}$/u);
+    assert.notEqual(anaBefore.caller, anaUser.issuer);
+    assert.notEqual(anaBefore.caller, anaUser.subject);
+    assert.notEqual(anaBefore.caller, anaUser.name);
+    for (const digest of plainHashes) assert.notEqual(anaBefore.caller, digest);
 
     await broam.restart();
     const anaAfter = await broam.person("overview", {}, ana);

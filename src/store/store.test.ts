@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -577,8 +578,22 @@ suite("workspaces", () => {
       const anaKey1 = first.callerKey(ana);
       const benKey1 = first.callerKey(ben);
       assert.notEqual(anaKey1, benKey1);
-      assert.ok(anaKey1.length >= 32);
-      assert.ok(!anaKey1.includes("ana") && !anaKey1.includes("example"));
+      assert.match(anaKey1, /^[A-Za-z0-9_-]{43}$/u);
+      assert.match(benKey1, /^[A-Za-z0-9_-]{43}$/u);
+      assert.notEqual(anaKey1, ana.issuer);
+      assert.notEqual(anaKey1, ana.subject);
+      const plainInput = Buffer.concat(
+        [ana.issuer, ana.subject].flatMap((part) => {
+          const bytes = Buffer.from(part, "utf8");
+          const length = Buffer.alloc(8);
+          length.writeBigUInt64BE(BigInt(bytes.length));
+          return [length, bytes];
+        }),
+      );
+      for (const input of [ana.issuer, ana.subject, `${ana.issuer}:${ana.subject}`, `${ana.issuer}\n${ana.subject}`, plainInput]) {
+        assert.notEqual(anaKey1, createHash("sha256").update(input).digest("base64url"));
+        assert.notEqual(anaKey1, createHash("sha256").update(input).digest("hex"));
+      }
       assert.notEqual(first.callerKey({ issuer: "a", subject: "bc" }), first.callerKey({ issuer: "ab", subject: "c" }));
       first.close();
 
