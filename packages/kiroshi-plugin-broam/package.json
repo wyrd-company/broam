@@ -42,6 +42,9 @@
     "access": {
       "required": [
         "connection.call:wyrd.broam.service"
+      ],
+      "optional": [
+        "message.check"
       ]
     },
     "configuration": {

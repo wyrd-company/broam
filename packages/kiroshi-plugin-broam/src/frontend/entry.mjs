@@ -1,5 +1,5 @@
 // Kiroshi frontend plugin entry for Broam (contract 1.3).
-// Task 19 adds `message-check` beside these contributions.
+import { checkMessage, mountMessageChoices } from "./composer.mjs";
 import { PLUGIN_ID, SIDEBAR_PAGE_ICON } from "./constants.mjs";
 import { mountThreadDetails } from "./details.mjs";
 import { createThreadFieldContributions } from "./fields.mjs";
@@ -25,5 +25,14 @@ export default {
       mount: mountThreadDetails,
     },
     ...createThreadFieldContributions(),
+    {
+      point: "message-check",
+      id: "budget-check",
+      title: "Budget",
+      progress: "Checking the budget",
+      tone: "warning",
+      check: checkMessage,
+      mount: mountMessageChoices,
+    },
   ],
 };

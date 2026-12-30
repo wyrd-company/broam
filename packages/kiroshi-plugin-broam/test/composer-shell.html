@@ -1,0 +1,173 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>A message box that keeps to Kiroshi's contract for message checks</title>
+  <style>
+    :root {
+      --background: #ffffff; --foreground: #18181b; --card: #fafafa; --popover: #ffffff;
+      --primary: #2563eb; --primary-foreground: #ffffff; --muted-foreground: #71717a;
+      --border: #e4e4e7; --input: #d4d4d8; --ring: #2563eb;
+      --warning: #d97706; --warning-foreground: #b45309;
+      --error: #dc2626; --error-foreground: #b91c1c;
+      --success: #16a34a; --success-foreground: #15803d;
+      --info: #2563eb; --info-foreground: #1d4ed8;
+    }
+    html.dark {
+      --background: #0a0a0a; --foreground: #fafafa; --card: #141414; --popover: #171717;
+      --primary: #3b82f6; --muted-foreground: #a1a1aa; --border: #27272a; --input: #3f3f46; --ring: #60a5fa;
+      --warning: #f59e0b; --warning-foreground: #fbbf24; --error: #ef4444; --error-foreground: #f87171;
+      --success: #22c55e; --success-foreground: #4ade80; --info: #3b82f6; --info-foreground: #60a5fa;
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; padding: 16px; background: var(--background); color: var(--foreground); font: 14px/20px system-ui, sans-serif; }
+    .notice { margin: 0 14px; padding: 8px 10px; border: 1px solid color-mix(in srgb, var(--warning) 34%, transparent); border-block-end: 0; border-radius: 16px 16px 0 0; background: color-mix(in srgb, var(--warning) 8%, var(--card)); }
+    .blank { position: absolute; height: 0; overflow: hidden; padding: 0; border: 0; }
+    #message { inline-size: 100%; min-block-size: 90px; padding: 12px; font: inherit; color: inherit; border: 1px solid var(--input); border-radius: 16px; background: var(--card); }
+    #card { inline-size: 262px; margin-block-start: 24px; }
+  </style>
+</head>
+<body>
+  <main>
+    <p id="stock" hidden>Usage limit reached</p>
+    <div id="row" class="notice blank"></div>
+    <textarea id="message" aria-label="Message"></textarea>
+    <aside id="card" aria-label="Thread details"></aside>
+  </main>
+  <script type="module">
+    import plugin from "/frontend.mjs";
+    const query = new URLSearchParams(location.search);
+    document.documentElement.classList.toggle("dark", query.get("theme") === "dark");
+    const box = document.querySelector("#message");
+    const row = document.querySelector("#row");
+    const check = plugin.contributions.find(({ point }) => point === "message-check");
+    const thread = Object.freeze({ environmentId: "%WORKSPACE%", threadId: query.has("draft") ? "thread-draft-19" : "thread-address" });
+    const project = Object.freeze({ environmentId: "%WORKSPACE%", projectId: "project-store" });
+    const settings = Object.freeze({ effective: {}, revisions: { baseRevision: 1, personalRevision: 1 } });
+    const callOperation = async (operation, { target, input, signal }) => {
+      const reply = await fetch("/api/call", { method: "POST", body: JSON.stringify({ operation, target, input }), signal });
+      const body = await reply.json();
+      if (!reply.ok) throw Object.assign(new Error(body.message), { code: body.code });
+      return body;
+    };
+    const base = { callOperation, getSettings: () => settings, onSettingsChange: () => () => {}, openSettings() {} };
+
+    let count = 0;
+    let asked = null; // { message, isKept }
+    let shown = null;
+    let chosenFor = null; // the message that a real press was for, until it sends it
+    let view;
+    const sent = [];
+    const limitReached = query.has("limited");
+    const scopeOf = () => Object.freeze({ thread, project, isServerThread: !query.has("draft"), limitReached, message: asked?.message ?? null });
+    const draw = () => {
+      const isVisible = asked !== null || shown !== null;
+      const isFilled = slot.offsetHeight > 0;
+      row.classList.toggle("blank", !isVisible || !isFilled);
+      row.inert = !isVisible;
+      document.querySelector("#stock").hidden = !limitReached || (isVisible && isFilled && shown?.replacesLimitNotice === true);
+    };
+    const changed = () => {
+      view.update(scopeOf());
+      draw();
+    };
+    const end = () => {
+      if (asked === null) return;
+      asked = null;
+      changed();
+    };
+    const take = (message, model) => {
+      sent.push({ messageId: message.messageId, text: box.value, ...(model ? { model } : {}) });
+      box.value = "";
+    };
+    const host = {
+      ...base,
+      show(options) {
+        shown = { replacesLimitNotice: options?.replacesLimitNotice === true };
+        draw();
+      },
+      close() {
+        shown = null;
+        end();
+        draw();
+      },
+      modelName: ({ providerInstanceId }) => (query.has("noModel") ? null : `A model of ${providerInstanceId}`),
+      async send({ messageId, model }) {
+        await null;
+        if (!asked?.isKept || asked.message.messageId !== messageId) return { ok: false, reason: "no-message" };
+        if (chosenFor !== messageId) return { ok: false, reason: "no-choice" };
+        chosenFor = null;
+        const { message } = asked;
+        end();
+        take(message, model);
+        return { ok: true };
+      },
+    };
+
+    // As in Kiroshi: a real click, or a key on a button. Enter in a field presses nothing.
+    const slot = document.createElement("form");
+    slot.addEventListener("submit", (event) => event.preventDefault());
+    const element = document.createElement("div");
+    slot.append(element);
+    row.append(slot);
+    let isSubmitting = false;
+    slot.addEventListener("click", (event) => {
+      if (!event.isTrusted || (isSubmitting && event.detail === 0)) return;
+      if (event.composedPath().some((part) => part.matches?.("button"))) chosenFor = asked?.message.messageId ?? null;
+    }, true);
+    slot.addEventListener("keydown", (event) => (isSubmitting = event.key === "Enter" && !event.composedPath()[0].matches("button")), true);
+    slot.addEventListener("keyup", () => (isSubmitting = false), true);
+    row.addEventListener("keydown", (event) => {
+      if (event.key === "Escape" && !event.defaultPrevented) end();
+    });
+    new ResizeObserver(draw).observe(slot);
+    view = check.mount({ element, scope: scopeOf(), host, signal: new AbortController().signal });
+    draw();
+
+    const runCheck = async (message) => {
+      const stop = new AbortController();
+      const late = new Promise((resolve) => setTimeout(resolve, 2_000, { action: "send" }));
+      const verdict = await Promise.race([check.check(message, { ...base, signal: stop.signal }), late]).catch(() => ({ action: "send" }));
+      stop.abort();
+      return verdict.action;
+    };
+    const send = async () => {
+      const delivery = query.get("delivery") ?? "new-turn";
+      const message = Object.freeze({ messageId: `message-${++count}`, thread, project, isServerThread: !query.has("draft"), providerInstanceId: "claudeAgent", model: "claude-opus-5-6", delivery });
+      end();
+      if (delivery === "running-turn") take(message);
+      const action = await runCheck(message);
+      if (action === "ask") asked = { message, isKept: delivery !== "running-turn" };
+      else if (delivery !== "running-turn") take(message);
+      changed();
+    };
+    box.addEventListener("keydown", (event) => {
+      if (event.key !== "Enter") return;
+      event.preventDefault();
+      void send();
+    });
+    box.addEventListener("input", () => {
+      if (asked?.isKept) end();
+    });
+    if (query.has("details")) {
+      const card = document.createElement("div");
+      document.querySelector("#card").append(card);
+      plugin.contributions.find(({ point }) => point === "thread-details-widget").mount({ element: card, scope: { thread, project, isServerThread: true }, host: base, signal: new AbortController().signal });
+    }
+
+    const root = () => element.shadowRoot;
+    window.shell = {
+      sent,
+      root,
+      text: () => root().querySelector(".p").textContent,
+      control: (name) => [...root().querySelectorAll("button")].find((b) => b.getAttribute("aria-label") === name || b.textContent === name || b.querySelector("b > span")?.textContent === name) ?? null,
+      focused: () => root().activeElement,
+      stockNoticeShown: () => !document.querySelector("#stock").hidden,
+      endTurn: end,
+      details: () => document.querySelector("#card > div")?.shadowRoot.querySelector(".broam").textContent,
+      anotherCheck: () => runCheck(Object.freeze({ messageId: "message-elsewhere", thread: { ...thread, threadId: "thread-elsewhere" }, project, isServerThread: true, providerInstanceId: "claudeAgent", model: "claude-opus-5-6", delivery: "new-turn" })),
+    };
+  </script>
+</body>
+</html>

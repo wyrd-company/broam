@@ -451,6 +451,9 @@ function replacementFocusKeys(key) {
   if (key === "details-override-head" || key === "details-active-override-head") {
     return ["details-head"];
   }
+  if (key.startsWith("composer-") && key !== "composer-head") {
+    return ["composer-head"];
+  }
   if (key.startsWith("details-move:") || key.startsWith("details-ask:")) {
     return ["details-head"];
   }

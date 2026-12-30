@@ -30,6 +30,7 @@ const MODULES = [
   "page.mjs",
   "choices.mjs",
   "details.mjs",
+  "composer.mjs",
   "fields.mjs",
   "entry.mjs",
 ];

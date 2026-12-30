@@ -1395,11 +1395,12 @@ export function mountThreadDetails({ element, scope, host, signal, pollIdleMs = 
     }
     children.push(renderEstimatedLine(drawn), usageNode);
 
-    // 5. Ways on when blocked or answering.
-    if (drawn.state === "answering" && blocked) {
+    // 5. Ways on when blocked or answering, unless the choices above the message box show them.
+    const offered = broamStore.hasComposerChoices(threadKeyOf(currentRef())) ? null : blocked;
+    if (drawn.state === "answering" && offered) {
       if (blocked.override && !providerLimit) renderedPlaces.add("override");
       children.push(providerLimit ? h("p", { class: "b-dim" }, `Resets ${formatReopens(blocked.reopens, { short: true })}. No override.`) : renderOverrideGroup(drawn, blocked, presses));
-    } else if (blocked) {
+    } else if (offered) {
       const reopensText = formatReopens(blocked.reopens, { short: true });
       if (blocked["another-provider"] && drawn.state === "held" && drawn["held-run"]) renderedPlaces.add("move");
       if (blocked.ask && drawn.state === "held" && drawn["held-run"]) renderedPlaces.add("ask");
@@ -1479,6 +1480,10 @@ export function mountThreadDetails({ element, scope, host, signal, pollIdleMs = 
         if (isVisible()) void loadThread();
         return;
       }
+      render();
+      return;
+    }
+    if (reason === "composer") {
       render();
       return;
     }

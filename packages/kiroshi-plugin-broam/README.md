@@ -6,6 +6,7 @@ Kiroshi plugin that shows and divides each AI provider's weekly allowance in T3 
 
 - **Budget page.** Opened from the pie-chart icon in T3 Code's sidebar icon row. Shows each provider's weekly pool, even pace, forecast, short limits and reserve, lets people divide the week by dragging edges or typing numbers, previews what each change opens or closes before saving, manages budgets and what they cover (environments, projects and thread groups), sets limits by type of work, toggles whether a budget lends unused share, lists held threads (including what each says it needs once asked), ready work, resets to claim, overrides, usage by person and joined environments, and offers Undo while Broam allows it.
 - **Thread details.** Shown inside a thread's details card. Displays the thread's budget, type of work, and weekly usage with in-place label editing; shows why a thread is blocked or held and when it reopens; and lets a person continue a held thread with another provider (naming the model before pressing), ask what the agent needs, or grant and withdraw overrides.
+- **Check before a message is sent.** When a message would be held, it stays in the message box with the reasons, the time it reopens, and the choices: continue with another provider (naming the model), override with an amount, ask what the agent needs, or send it and wait. A new thread's first message can be overridden the same way. A message for a running turn goes at once, and the reasons and amounts stay beside it. A held thread shows the same choices in place of T3 Code's own notice, and **Wait** folds them away. The plugin never reads the message, and when Broam does not answer within two seconds the message goes.
 - **Thread list fields.** Adds **Budget** (shown on each thread row, plus grouping and filtering in T3 Code's filter menu) and **Type of work** (grouping and filtering).
 
 The backend runs on the Kiroshi Controller only and forwards each action to Broam over one signed connection (`wyrd.broam.service`), holding no budget rules of its own.
@@ -22,7 +23,7 @@ As a Kiroshi service owner:
 1. Add `@wyrd-company/kiroshi-plugin-broam` in Kiroshi (from npm, or from your GitHub Packages organization source when testing a preview), trust the version, and bind it to the Controller.
 2. Open the plugin's page in **Settings → Plugins** and enter Broam's base address for the **Broam** connection. No credential is required because Kiroshi signs each call with its service signing key.
 
-Each user turns the plugin on in **Settings → Plugins** and approves its required permission (`connection.call:wyrd.broam.service`).
+Each user turns the plugin on in **Settings → Plugins** and approves its required permission (`connection.call:wyrd.broam.service`). The check before a message is sent also needs the optional permission `message.check`; everything else works without it.
 
 ## Develop
 

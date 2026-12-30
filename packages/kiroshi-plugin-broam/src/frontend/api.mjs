@@ -234,6 +234,7 @@ export const broamStore = {
   presses: new Map(),
   undos: [],
   listeners: new Set(),
+  composerChoices: new Map(), // the thread that each view above a message box shows the ways on for
 
   _clearAllUndos() {
     for (const entry of this.undos) entry.cancelTimer?.();
@@ -335,6 +336,17 @@ export const broamStore = {
     }
     if (pruned) this.undos = kept;
     return [...this.undos];
+  },
+
+  setComposerChoices(view, threadKey) {
+    if ((this.composerChoices.get(view) ?? null) === threadKey) return;
+    if (threadKey === null) this.composerChoices.delete(view);
+    else this.composerChoices.set(view, threadKey);
+    this.notify("composer");
+  },
+
+  hasComposerChoices(threadKey) {
+    return [...this.composerChoices.values()].includes(threadKey);
   },
 
   addUndo({ changeId, text, undoUntil, sessionId = this.sessionId, silent = false }) {

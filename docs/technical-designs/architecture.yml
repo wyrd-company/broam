@@ -471,7 +471,8 @@ proposed-design:
     | Override refused | | The reason, which is that the person's sign-in ended, a way to sign in, and the buttons on again | The same, with the draft kept |
     | Override without an answer | | "Checking", while the widget sends the same press again and reads the thread. Then what Broam says | The same, with the draft kept and **Send and wait** on |
     | A coding agent that does not ask | A line at the top that names it and its workspace, and what to run there | | |
-    | Broam unreachable | The last figures with their age, a note that budgets may not be applied — because Broam can be up and only Kiroshi cannot reach it — and every change turned off | The same note, and no buttons | At the check, the message goes. Once the draft is waiting, the same note, with **Send** alone |
+    | Broam unreachable | The last figures with their age, a note that budgets may not be applied — because Broam can be up and only Kiroshi cannot reach it — and every change turned off | The same note, and no buttons | At the check, the message goes. Once the draft is waiting, the same note, with **Send** alone. A held thread has T3 Code's own notice again |
+    | Opened while the draft waits | | | That nothing blocks it now, with **Send** alone |
 
     Colour never carries a state alone: each has a word and an icon. While the composer shows the ways on, the details leave them out.
   what-other-systems-provide: |-
