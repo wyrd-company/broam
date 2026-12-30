@@ -214,6 +214,13 @@ const keptSession = (store: Sessions, number: number): CredentialStore => ({
   clear: async () => undefined,
 });
 
+/** Whether `t3code-lib` could start a session renewal during an HTTP read (its 60 s window plus the longest read timeout, 30 s). */
+const renewalDueSoon = (credential: StoredCredentials): boolean =>
+  credential.accessToken !== undefined &&
+  credential.dpopKey !== undefined &&
+  credential.expiresAt !== undefined &&
+  !(Date.parse(credential.expiresAt) - Date.now() > 90_000);
+
 /** What a server says of Antigravity's limits: from which accounts its workspace uses it, and the readings of each. */
 export interface AccountsThere {
   readonly accounts: readonly string[];
@@ -377,7 +384,7 @@ export class T3Code {
   async check(): Promise<"there" | "silent" | "refused"> {
     if ((await describe(this.address))?.id !== this.workspace) return "silent";
     const signal = AbortSignal.timeout(10_000);
-    const state = await retryLostRead(() => this.#client.auth.sessionState(signal), signal).catch((error: unknown) => (error instanceof T3AuthError ? { authenticated: false } : null));
+    const state = await this.#read(() => this.#client.auth.sessionState(signal), signal).catch((error: unknown) => (error instanceof T3AuthError ? { authenticated: false } : null));
     if (state === null) return "silent";
     return state.authenticated ? "there" : "refused";
   }
@@ -401,7 +408,7 @@ export class T3Code {
   async read(thread: string, signal: AbortSignal): Promise<ThreadRead | null> {
     try {
       // Only the newest part of the conversation comes with it, so that a long one takes no longer.
-      const { projection } = await retryLostRead(
+      const { projection } = await this.#read(
         () => this.#client.routes.call("orchestration.threadBoundedSnapshot", { params: { threadId: thread as ThreadId }, query: {} }, signal),
         signal,
       );
@@ -451,7 +458,7 @@ export class T3Code {
   /** The sessions by which Xolotl knows a thread's conversations. A thread that is gone, or that this version cannot read, has none. */
   async sessionsOf(thread: string): Promise<string[]> {
     const signal = AbortSignal.timeout(30_000);
-    const detail = await retryLostRead(() => this.#client.threads.detail(thread as ThreadId, signal), signal).catch((error: unknown) => {
+    const detail = await this.#read(() => this.#client.threads.detail(thread as ThreadId, signal), signal).catch((error: unknown) => {
       if (error instanceof T3NotFoundError || error instanceof T3DecodeError) return null;
       throw error;
     });
@@ -459,6 +466,32 @@ export class T3Code {
       const agent = DRIVERS[driver]?.agent;
       return agent === undefined || !nativeThreadRef?.nativeId ? [] : [sessionDigest(agent, nativeThreadRef.nativeId)];
     });
+  }
+
+  /** Renews any due session outside the retry loop, bounded by the read's signal, then retries only the GET on a lost connection. */
+  async #read<T>(read: () => Promise<T>, signal: AbortSignal): Promise<T> {
+    const credential = await this.#ensureSession(signal);
+    signal.throwIfAborted();
+    if (renewalDueSoon(credential)) return read();
+    return retryLostRead(read, signal);
+  }
+
+  async #ensureSession(signal: AbortSignal): Promise<StoredCredentials> {
+    signal.throwIfAborted();
+    const pending = this.#client.auth.requestCredential();
+    pending.catch(() => undefined);
+    let onAbort: (() => void) | undefined;
+    try {
+      return await Promise.race([
+        pending,
+        new Promise<never>((_, reject) => {
+          onAbort = () => reject(signal.reason);
+          signal.addEventListener("abort", onAbort, { once: true });
+        }),
+      ]);
+    } finally {
+      if (onAbort !== undefined) signal.removeEventListener("abort", onAbort);
+    }
   }
 
   async close(): Promise<void> {
