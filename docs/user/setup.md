@@ -152,7 +152,7 @@ Note that `/healthz` reports that Broam's HTTP server is running; check `docker 
 
 ## 3. Add the Broam plugin and open it in T3 Code Desktop
 
-Broam's **Budget** page runs inside **T3 Code Desktop** through your Kiroshi Controller (`@wyrd-company/kiroshi-plugin-broam`).
+Broam's **Budget** page runs inside **T3 Code Desktop** through your Kiroshi Controller, using the `@wyrd-company/kiroshi-plugin-broam` plugin package published from Broam's repository (under `packages/kiroshi-plugin-broam`).
 
 1. Open your Kiroshi Controller web interface at `https://<kiroshi-host>/controller` and go to **Plugins**.
 2. Choose **Add plugin**, select `@wyrd-company/kiroshi-plugin-broam` (from npm or a GitHub organization you added; note that a plugin installed from one source cannot later be updated from a different source), choose **View**, pick where it runs and who uses it, and press **Add**.

@@ -46,6 +46,7 @@ Broam budgets AI provider subscription usage for agent work in T3 Code. It is on
 
 - Checks: `task check`. [CONTRIBUTING.md](CONTRIBUTING.md) has the rest.
 - `docs/technical-designs/architecture.yml` is the module map. Put code where it says.
+- `packages/broam-hook` holds `@wyrd-company/broam-hook`, and `packages/kiroshi-plugin-broam` holds the Kiroshi plugin `@wyrd-company/kiroshi-plugin-broam` (`wyrd.broam`), whose actions and test stand-ins are checked against `docs/specifications/http-api.openapi.yml`.
 
 ## Thar be Dragons
 

@@ -12,6 +12,11 @@ Divide each AI provider's week between your products, epics and types of work, a
 - Override a closed gate for one thread, by the amount you choose.
 - Start work you marked as ready when a provider would otherwise reset with usage left over.
 
+## Packages
+
+- [`packages/broam-hook`](packages/broam-hook/README.md) (`@wyrd-company/broam-hook`) — coding-agent hook and workspace setup command.
+- [`packages/kiroshi-plugin-broam`](packages/kiroshi-plugin-broam/README.md) (`@wyrd-company/kiroshi-plugin-broam`) — Kiroshi plugin (`wyrd.broam`) that adds the Budget page, thread details card, and thread list fields in T3 Code Desktop.
+
 ## Documentation
 
 - [Set up Broam](docs/user/setup.md) — deploy Broam, add its Kiroshi plugin, join a T3 Code workspace, create your first budget, and troubleshoot common issues.
