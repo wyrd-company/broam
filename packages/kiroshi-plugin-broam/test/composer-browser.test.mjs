@@ -465,6 +465,8 @@ describe("the check before a message is sent", () => {
       return granted(payload);
     });
     await s.write("The first words");
+    // The held thread has a "3%" of its own until the message is checked.
+    await s.sees("Not sent");
     await s.press("3%");
     await s.sees("Outcome unknown: 3% override.");
     await s.page.evaluate("document.querySelector('#message').focus()");

@@ -7397,8 +7397,9 @@ function poolOutlook(pool) {
   if (pool["reaches-reserve-at"]) {
     return { tone: "warning", icon: "triangle-alert", text: `Reaches reserve ${formatShortTime(pool["reaches-reserve-at"])}` };
   }
-  if (pool["above-reserve"] !== null && pool["above-reserve"] > 0) {
-    return { tone: "info", icon: "hourglass", text: `${pct(Math.round(pool["above-reserve"]))} would go unused` };
+  const unused = Math.round(pool["above-reserve"] ?? 0);
+  if (unused > 0) {
+    return { tone: "info", icon: "hourglass", text: `${pct(unused)} would go unused` };
   }
   if (pool.forecast >= 100) return { tone: "warning", icon: "triangle-alert", text: "Forecast to run out" };
   return { tone: "success", icon: "circle-check", text: `Lands at ${pct(Math.round(pool.forecast))}` };
@@ -7409,6 +7410,8 @@ function renderWeekBar(ctx, pool, division) {
   const reservePool = division.reserve.pools.find((rp) => rp.pool === pool.id);
   const reserveShare = reservePool?.share ?? division.reserve.share;
   const reserveLeft = reservePool?.left ?? null;
+  // What would go unused is counted above what is left of the reserve, so the bar shows that.
+  const stillReserved = reserveLeft ?? reserveShare;
   const notBegun = pool["began-at"] === null;
   const usedVal = pool.used;
   const evenPace = pool["even-pace"];
@@ -7442,7 +7445,7 @@ function renderWeekBar(ctx, pool, division) {
         el._sig = sig;
         patchChildren(el, [
           h("i", { class: "b-track" }),
-          reserveShare > 0 ? h("i", { class: "b-reserve", style: `inline-size:${Math.min(100, reserveShare)}%` }) : null,
+          stillReserved > 0 ? h("i", { class: "b-reserve", style: `inline-size:${Math.min(100, stillReserved)}%` }) : null,
           forecast !== null ? h("i", { class: "b-forecast", style: `inline-size:${Math.min(100, forecast)}%` }) : null,
           usedVal !== null
             ? h("i", {

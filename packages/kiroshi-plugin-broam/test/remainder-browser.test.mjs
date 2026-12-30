@@ -234,6 +234,23 @@ describe("the time to come, on the budget page", () => {
     assert.match(await s.text(".b-ready > li:nth-child(2) .b-grow"), /^SecondWaits for NATS since Sun \d\d:05$/u);
   });
 
+  test("the bar holds back what is left of the reserve, and less than half a percent is nothing that would go unused", async (t) => {
+    const overview = makeOverview();
+    const { pools, reserve } = overview.division;
+    const gemini = pools.findIndex(({ id }) => id === GEMINI);
+    pools[gemini]["above-reserve"] = 0.4;
+    Object.assign(reserve.pools.find(({ pool }) => pool === "claude/7d"), { share: 10, left: 4 });
+    const s = await open(t, overview);
+    const widths = () => s.page.evaluate("[...page.root.querySelectorAll('.b-week')].map((el) => el.querySelector('.b-reserve')?.style.inlineSize ?? null)");
+    assert.deepEqual((await widths())[pools.findIndex(({ id }) => id === "claude/7d")], "4%");
+    assert.ok(!(await s.text("*")).includes("would go unused"));
+    pools[gemini]["above-reserve"] = 0.5;
+    reserve.pools.find(({ pool }) => pool === "claude/7d").left = 0;
+    await s.renew();
+    await s.sees("1% would go unused");
+    assert.equal((await widths())[pools.findIndex(({ id }) => id === "claude/7d")], null);
+  });
+
   test("a press on ready work counts only for what was under it", async (t) => {
     const list = () => [owner("billing", "Billing", { id: "r-1" }), owner("storefront", "Storefront", { id: "r-2" })];
     const moved = makeOverview({ ready: list() });

@@ -1202,14 +1202,14 @@ test("Chromium browser test (#83): Undo notice stays below Desktop title bar, cl
   await checkScrolledEnd("Phone 390x600 (4 expanded)", 390, 600, { expanded: true });
   await checkScrolledEnd("Phone 390x600 (4 expanded + large text)", 390, 600, { expanded: true, largeText: true });
 
-  // Open form at the very bottom of the page (Add a limit when no lower sections follow):
+  // Open form at the very bottom of the page (Add work when no lower sections follow):
   // verify its row of action buttons clears an expanded 4-notice stack when scrolled to the end on Desktop and Phone.
   minimalBottom = true;
   await page.evaluate("window.__broamTest.remount()");
-  await waitFor(page, 'window.__broamTest.getRoot().querySelector(\'[data-focus="add-limit-btn"]\') !== null');
+  await waitFor(page, 'window.__broamTest.getRoot().querySelector(\'[data-focus="add-ready-btn"]\') !== null');
   await waitFor(page, 'window.__broamTest.getRoot().querySelector(\'[data-focus="toast-undo-more"]\') !== null');
-  await page.evaluate('window.__broamTest.getRoot().querySelector(\'[data-focus="add-limit-btn"]\').click()');
-  await waitFor(page, 'window.__broamTest.getRoot().querySelector(".b-new-limit .b-acts button") !== null');
+  await page.evaluate('window.__broamTest.getRoot().querySelector(\'[data-focus="add-ready-btn"]\').click()');
+  await waitFor(page, 'window.__broamTest.getRoot().querySelector("#ready form button") !== null');
   await page.evaluate('window.__broamTest.getRoot().querySelector(\'[data-focus="toast-undo-more"]\').click()');
   await waitFor(page, 'window.__broamTest.getRoot().querySelectorAll("#b-undo-more li").length === 3');
 
@@ -1220,7 +1220,7 @@ test("Chromium browser test (#83): Undo notice stays below Desktop title bar, cl
       window.scrollTo(0, document.documentElement.scrollHeight);
       const r = window.__broamTest.getRoot();
       const toasts = r.querySelector(".b-toasts").getBoundingClientRect();
-      const buttons = [...r.querySelectorAll(".b-new-limit .b-acts button")].map((b) => {
+      const buttons = [...r.querySelectorAll("#ready form button")].map((b) => {
         const rect = b.getBoundingClientRect();
         const hit = r.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2);
         return {
@@ -1241,7 +1241,7 @@ test("Chromium browser test (#83): Undo notice stays below Desktop title bar, cl
         maxButtonBottom: Math.max(...buttons.map((b) => b.bottom)),
       };
     })()`);
-    assert.ok(formCheck.buttonCount >= 1, `${label} bottom form: expected at least one action button in .b-new-limit .b-acts`);
+    assert.ok(formCheck.buttonCount >= 1, `${label} bottom form: expected at least one action button in the form`);
     assert.equal(formCheck.anyOverlaps, false, `${label} bottom form: .b-toasts must not cover the form's row of buttons`);
     assert.equal(formCheck.allHit, true, `${label} bottom form: every form action button must be hit-testable above expanded .b-toasts`);
     assert.ok(
