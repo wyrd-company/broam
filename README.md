@@ -22,7 +22,7 @@ Divide each AI provider's week between your products, epics and types of work, a
 - [Set up Broam](docs/user/setup.md) — deploy Broam, add its Kiroshi plugin, join a T3 Code workspace, create your first budget, and troubleshoot common issues.
 - [Configuration reference](docs/user/configuration.md) — every setting, environment variable, CLI flag, secret source, and downloadable schema for `broam serve` and `broam-hook`.
 
-Broam has no release yet. Its [concept](docs/concepts/broam.yml) says what it does, and its [technical design](docs/technical-designs/architecture.yml) says how it is built.
+The [release notes](https://github.com/wyrd-company/broam/releases) say what each version brings. Broam's [concept](docs/concepts/broam.yml) says what it does, and its [technical design](docs/technical-designs/architecture.yml) says how it is built.
 
 ## Credits
 
