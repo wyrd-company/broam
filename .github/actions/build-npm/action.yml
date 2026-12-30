@@ -1,12 +1,12 @@
-name: Build and pack @wyrd-company/broam-hook
-description: Bundles the single-file Broam hook and its setup/remove CLI with zero runtime dependencies and writes the verified npm tarball.
+name: Build and pack Broam npm packages
+description: Bundles @wyrd-company/broam-hook and verifies @wyrd-company/kiroshi-plugin-broam, writing both verified npm tarballs with zero runtime dependencies.
 
 inputs:
   version:
     description: Semantic version to pack.
     required: true
   output-directory:
-    description: Directory where wyrd-company-broam-hook-<version>.tgz is written.
+    description: Directory where wyrd-company-broam-hook-<version>.tgz and wyrd-company-kiroshi-plugin-broam-<version>.tgz are written.
     required: true
 
 runs:
@@ -24,3 +24,9 @@ runs:
         VERSION: ${{ inputs.version }}
         OUT_DIR: ${{ inputs.output-directory }}
       run: node scripts/build-hook.mjs --version "$VERSION" --pack --verify --out "$OUT_DIR"
+    - name: Pack and verify @wyrd-company/kiroshi-plugin-broam
+      shell: bash
+      env:
+        VERSION: ${{ inputs.version }}
+        OUT_DIR: ${{ inputs.output-directory }}
+      run: node scripts/build-plugin.mjs --version "$VERSION" --pack --verify --out "$OUT_DIR"

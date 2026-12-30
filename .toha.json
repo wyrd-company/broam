@@ -20,7 +20,8 @@
         "npm_build_recipe": "./.github/actions/build-npm",
         "npm_node_version": "26.15.1",
         "npm_packages": [
-          "@wyrd-company/broam-hook"
+          "@wyrd-company/broam-hook",
+          "@wyrd-company/kiroshi-plugin-broam"
         ],
         "release_model": {
           "$schema": "https://intentional.foo/schemas/release-model/1",
@@ -58,6 +59,14 @@
                   "mode": "committed",
                   "native_identity": "@wyrd-company/broam-hook",
                   "workspace_file": "packages/broam-hook/package.json"
+                },
+                {
+                  "adapter": "npm",
+                  "file": "packages/kiroshi-plugin-broam/package.json",
+                  "generic": false,
+                  "mode": "committed",
+                  "native_identity": "@wyrd-company/kiroshi-plugin-broam",
+                  "workspace_file": "packages/kiroshi-plugin-broam/package.json"
                 }
               ],
               "release_record": "required",
@@ -69,6 +78,10 @@
                 {
                   "detector": "npm-package",
                   "path": "packages/broam-hook/package.json"
+                },
+                {
+                  "detector": "npm-package",
+                  "path": "packages/kiroshi-plugin-broam/package.json"
                 }
               ],
               "tags": {
@@ -88,7 +101,7 @@
           "ghcr"
         ]
       },
-      "commit": "948262e5da6efd8308ddfc803dd3a0c5fb48371f",
+      "commit": "d9b5e62bf6ce911a0107aa04b74fd0be603923da",
       "context": {},
       "generated": "2026-12-29T10:15:49.033707998-08:00[America/Los_Angeles]",
       "parts": [],
@@ -279,7 +292,7 @@
           "origin": "toha"
         },
         ".github/intentional/plan.json": {
-          "blob": "9b9c9788381b9a4cede5e1c7934aa4bff284e77f",
+          "blob": "8cecfb64b22ea07a16629fb64ec72ac53dc038cb",
           "mode": "100644",
           "origin": "toha"
         },
@@ -294,7 +307,7 @@
           "origin": "toha"
         },
         ".github/workflows/build.yml": {
-          "blob": "24c405c27706df7f31349aecf8a618ea779bc551",
+          "blob": "544b41f34e166a5aedc78a4f069b10f9ed31465a",
           "mode": "100644",
           "origin": "toha"
         },
@@ -342,7 +355,7 @@
             "hooks": [],
             "keep_staged_files": false,
             "npm_build_recipe": "./.github/actions/build-npm",
-            "npm_node_version": "26.14.0",
+            "npm_node_version": "26.15.1",
             "npm_packages": [
               "@wyrd-company/broam-hook"
             ],
@@ -418,7 +431,7 @@
       },
       "source": "gh:wyrd-company/intentional-release#templates/release-chain",
       "target": ".",
-      "template": "gh:wyrd-company/intentional-release@948262e5da6efd8308ddfc803dd3a0c5fb48371f#templates/release-chain",
+      "template": "gh:wyrd-company/intentional-release#templates/release-chain",
       "template_version": "0.8.0"
     }
   ]

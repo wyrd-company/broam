@@ -1,19 +1,125 @@
-// Fails when an installed package has a license that does not go with Broam's Apache-2.0,
-// or when LICENSES/ or @wyrd-company/broam-hook's generated THIRD_PARTY_NOTICES.txt is out of sync with bundled packages.
-import { execFileSync } from "node:child_process";
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+// Fails when an installed package across the pnpm workspace (root or packages/*) has a license
+// that does not go with Broam's Apache-2.0, or when LICENSES/ or @wyrd-company/broam-hook's
+// generated THIRD_PARTY_NOTICES.txt is out of sync with bundled packages.
+import { existsSync, lstatSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const ALLOWED = new Set(["0BSD", "Apache-2.0", "BlueOak-1.0.0", "BSD-2-Clause", "BSD-3-Clause", "CC0-1.0", "ISC", "MIT", "Unlicense"]);
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
 
-const found = JSON.parse(execFileSync("pnpm", ["licenses", "list", "--json"], { cwd: ROOT, encoding: "utf8" }));
-const packages = Object.entries(found).flatMap(([license, list]) => list.map(({ name }) => ({ license, name })));
-if (packages.length === 0) throw new Error("No package is installed. Run `task install`.");
-const refused = packages.filter(({ license }) => !ALLOWED.has(license));
-for (const { license, name } of refused) console.error(`${name} has the license ${license}, which is not allowed here.`);
-if (refused.length > 0) process.exitCode = 1;
+function normalizeLicense(raw) {
+  if (typeof raw === "string") return raw.trim();
+  if (raw && typeof raw === "object" && typeof raw.type === "string") return raw.type.trim();
+  return "";
+}
+
+function isSpdxAllowed(expression) {
+  const cleaned = expression.trim();
+  if (!cleaned) return false;
+  const tokens = [];
+  const pattern = /\s*([()]|[A-Za-z0-9.+-]+)\s*/gyu;
+  let index = 0;
+  while (index < cleaned.length) {
+    pattern.lastIndex = index;
+    const match = pattern.exec(cleaned);
+    if (!match) return false;
+    const raw = match[1];
+    if (raw === "(" || raw === ")" || raw === "AND" || raw === "OR") tokens.push({ kind: raw });
+    else if (raw === "WITH") return false;
+    else tokens.push({ kind: "ID", value: raw });
+    index = pattern.lastIndex;
+  }
+  let cursor = 0;
+  const parseOr = () => {
+    let left = parseAnd();
+    if (!left) return null;
+    while (tokens[cursor]?.kind === "OR") {
+      cursor += 1;
+      const right = parseAnd();
+      if (!right) return null;
+      left = { kind: "OR", left, right };
+    }
+    return left;
+  };
+  const parseAnd = () => {
+    let left = parsePrimary();
+    if (!left) return null;
+    while (tokens[cursor]?.kind === "AND") {
+      cursor += 1;
+      const right = parsePrimary();
+      if (!right) return null;
+      left = { kind: "AND", left, right };
+    }
+    return left;
+  };
+  const parsePrimary = () => {
+    const token = tokens[cursor];
+    if (!token) return null;
+    if (token.kind === "(") {
+      cursor += 1;
+      const inner = parseOr();
+      if (!inner || tokens[cursor]?.kind !== ")") return null;
+      cursor += 1;
+      return inner;
+    }
+    if (token.kind === "ID") {
+      cursor += 1;
+      return token;
+    }
+    return null;
+  };
+  const ast = parseOr();
+  if (!ast || cursor !== tokens.length) return false;
+  const evalAst = (node) => {
+    if (node.kind === "ID") return ALLOWED.has(node.value);
+    if (node.kind === "AND") return evalAst(node.left) && evalAst(node.right);
+    if (node.kind === "OR") return evalAst(node.left) || evalAst(node.right);
+    return false;
+  };
+  return evalAst(ast);
+}
+
+function collectInstalledManifests(root) {
+  const virtualStore = join(root, "node_modules", ".pnpm");
+  if (!existsSync(virtualStore)) {
+    throw new Error("No package is installed. Run `task install`.");
+  }
+  const manifests = [];
+  for (const storeEntry of readdirSync(virtualStore)) {
+    if (storeEntry === "node_modules" || storeEntry.startsWith(".")) continue;
+    const nested = join(virtualStore, storeEntry, "node_modules");
+    if (!existsSync(nested)) continue;
+    for (const entry of readdirSync(nested)) {
+      const fullPath = join(nested, entry);
+      if (entry.startsWith("@")) {
+        if (!lstatSync(fullPath).isDirectory()) continue;
+        for (const scoped of readdirSync(fullPath)) {
+          const pkgPath = join(fullPath, scoped);
+          if (lstatSync(pkgPath).isSymbolicLink()) continue;
+          const manifestPath = join(pkgPath, "package.json");
+          if (existsSync(manifestPath)) manifests.push(manifestPath);
+        }
+      } else {
+        if (lstatSync(fullPath).isSymbolicLink()) continue;
+        const manifestPath = join(fullPath, "package.json");
+        if (existsSync(manifestPath)) manifests.push(manifestPath);
+      }
+    }
+  }
+  return manifests;
+}
+
+const manifests = collectInstalledManifests(ROOT);
+if (manifests.length === 0) throw new Error("No package is installed. Run `task install`.");
+for (const manifestPath of manifests) {
+  const pkg = JSON.parse(readFileSync(manifestPath, "utf8"));
+  const license = normalizeLicense(pkg.license);
+  if (!isSpdxAllowed(license)) {
+    console.error(`${pkg.name ?? manifestPath} has the license ${license || "(missing)"}, which is not allowed here.`);
+    process.exitCode = 1;
+  }
+}
 
 // Verify that every package bundled into @wyrd-company/broam-hook has its standalone upstream license in LICENSES/
 // and that the generated THIRD_PARTY_NOTICES.txt matches LICENSES/ verbatim.

@@ -6,7 +6,8 @@
       "follows": [],
       "consumer_path": {
         "packages": [
-          "@wyrd-company/broam-hook"
+          "@wyrd-company/broam-hook",
+          "@wyrd-company/kiroshi-plugin-broam"
         ],
         "registry": "https://registry.npmjs.org"
       }

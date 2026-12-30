@@ -136,7 +136,7 @@ jobs:
       - name: Collect the npm recipe tarballs
         if: contains(fromJSON(env.TARGETS), 'npm')
         env:
-          PACKAGES: "[\"@wyrd-company/broam-hook\"]"
+          PACKAGES: "[\"@wyrd-company/broam-hook\",\"@wyrd-company/kiroshi-plugin-broam\"]"
           VERSION: ${{ fromJSON(steps.describe.outputs.versions)['broam'] }}
         run: |
           output="$RUNNER_TEMP/npm-build"

@@ -27,16 +27,31 @@ tasks:
       - node scripts/generate-types.mjs
       - node scripts/generate-docs.mjs
 
-  test:
-    desc: Run the full test suite
-    deps:
-      - install
+  test:core:
+    internal: true
     cmds:
       - node scripts/generate-types.mjs --check
       - node scripts/generate-docs.mjs --check
       - node scripts/check-docs.mjs
       - pnpm exec tsc
-      - node --test scripts/ src/ tests/
+      - node --test --test-concurrency=3 scripts/ src/ tests/
+
+  test:plugin:
+    internal: true
+    cmds:
+      - node --test --test-concurrency=2 "packages/kiroshi-plugin-broam/test/*.test.mjs"
+
+  test:parallel:
+    internal: true
+    deps:
+      - test:core
+      - test:plugin
+
+  test:
+    desc: Run the full test suite
+    cmds:
+      - task: install
+      - task: test:parallel
 
   audit:
     desc: Look the installed packages up in the list of known vulnerabilities
@@ -44,11 +59,12 @@ tasks:
       - pnpm audit
 
   lint:
-    desc: Check Markdown and YAML and their formatting, changing nothing
+    desc: Check Markdown, YAML, their formatting, and the plugin bundle, changing nothing
     cmds:
       - "{{.RUMDL}} check ."
       - "{{.RYL}} check ."
       - "{{.RYL}} format --check ."
+      - node packages/kiroshi-plugin-broam/scripts/build.mjs --check
 
   lint:commit-msg:
     desc: Check a commit message follows Conventional Commits
@@ -62,17 +78,39 @@ tasks:
       - "{{.RUMDL}} fmt ."
       - "{{.RYL}} format ."
 
-  build:
-    desc: Build and pack @wyrd-company/broam-hook
-    deps:
-      - install
+  build:packages:
+    internal: true
     cmds:
       - node scripts/build-hook.mjs --pack --verify
+      - node scripts/build-plugin.mjs --pack --verify
+
+  build:
+    desc: Build and pack @wyrd-company/broam-hook and @wyrd-company/kiroshi-plugin-broam
+    cmds:
+      - task: install
+      - task: build:packages
+
+  build-and-licenses:
+    internal: true
+    cmds:
+      - task: build:packages
+      - node scripts/check-licenses.mjs
+
+  check:parallel:
+    internal: true
+    deps:
+      - lint
+      - test:core
+      - test:plugin
+      - build-and-licenses
 
   check:
     desc: Run everything CI runs, before pushing
     cmds:
-      - task: lint
-      - task: test
-      - task: build
-      - node scripts/check-licenses.mjs
+      - task: install
+      - task: check:parallel
+
+includes:
+  plugin:
+    taskfile: ./packages/kiroshi-plugin-broam/Taskfile.yml
+    dir: ./packages/kiroshi-plugin-broam
