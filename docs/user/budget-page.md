@@ -7,9 +7,9 @@ product: broam
 
 The Budget page shows one week for each provider: what is used, where the week will end, and how each budget stands in it. Every percentage is a percentage of that provider's own week. One percent of Claude and one percent of Codex are never added up or exchanged.
 
-![The Budget page: the bar of shares, a head for Claude, Codex and Gemini, and a row for each budget. Checkout's row is open and shows that it borrowed 4% of Claude's week from Docs, Tools and Unassigned](assets/budget-page.png)
+![The Budget page: the bar of shares, a column each for Claude, Codex and Gemini, and a row for each budget. Checkout's row is open and shows that it borrowed 4% of Claude's week from Docs, Tools and Unassigned](assets/budget-page.png)
 
-## The head of a provider
+## A provider's week
 
 The bar at the top of each column is that provider's whole week.
 
@@ -47,14 +47,14 @@ Below that are the time of the reset and the provider's shorter limits, such as 
 
 Under **Used elsewhere**, **Before measuring** is what was used before Broam began to measure the provider, and **Not divided yet** is use of the last minutes that has not reached a budget.
 
-In a budget's cell the figure is what it used. When its share of that provider is not the one in the **Share** column, the cell adds it, as in **0% of 2%**. The bar is the budget's share, with its own forecast, and with the black mark where an even pace through its share would be by now. Below it stands a word only when there is something to say:
+In a budget's cell the figure is what it used. When its share of that provider is not the one in the **Share** column, the cell adds it, as in **0% of 2%**. The bar is the budget's share, with its own forecast, and with the black mark where an even pace through its share would be by now. Below the bar the cell names only what is out of the ordinary:
 
 | Text | Meaning |
 | --- | --- |
 | **Closed until Mon 05:00** | Its next turns and starts on this provider wait. With "about", the time is an estimate, because the budget waits for a loan. Turns that run already go on to their end. |
 | **One at a time** | The provider is on course to run into its reserve, and this budget is among those furthest ahead of an even pace. Only one automated run of it goes at a time on this provider. Messages that you send yourself are not affected. |
-| **Borrowed 4%** | It has used its share and goes on with what others lend. |
-| **Lent 1.9%** | Others use so much of its share. |
+| **Borrowed 4%** | It has used its share and has taken so much of what others lend. |
+| **Lent 1.9%** | Other budgets have borrowed so much of its share. |
 | **Runs out Sat 12:43** | At its own pace it has used its share by then. |
 | **Differs here** | It has another share of this provider than of the others. |
 
@@ -62,7 +62,7 @@ Beside the name, **Keeps** means that the budget lends nothing, and **2 held** c
 
 ## How budgets lend
 
-A budget that has used its share does not have to stop while others leave theirs. It borrows from what the others are not on course to use, a little early in the week and nearly all of it at the end. Unassigned lends too. Nothing is lent on the first day of a week, and never from the reserve. One budget borrows at a time on each provider, so that whoever starts most does not take everything.
+A budget that has used its share does not have to stop while others leave theirs. It borrows from what the others are not on course to use, a little early in the week and nearly all of it at the end. Unassigned lends too. Nothing is lent on the first day of a week, and never from the reserve. Only one budget borrows at a time on each provider, so that the one with the most work does not take everything. A budget with a share of 0% borrows nothing.
 
 The lender keeps its share. When it needs more than expected, it lends less, and the borrower can close. When the whole week is down to its reserve, a lender can still have back from the reserve what it lent, for as long as that lasts.
 
@@ -99,4 +99,4 @@ The time at the top left of the table is when these figures were worked out. The
 - **Overrides this week** says who let which thread use more, how much, and what of it is used.
 - **By person** shows what each person's threads used, by the name that their environment registered for them.
 - **Environments** lists the T3 Code servers that have joined, and whether each coding agent asks Broam. See [Measure an environment without holding it](measure-only.md).
-- **Models** lists only models that need a word: **No weekly limit** is measured and never held, **Unpriced** counts at the average price of its provider's other work, and **Not read yet** belongs to a provider without a reading.
+- **Models** lists only models that are treated differently. A model with **No weekly limit** is measured and never held. An **Unpriced** one counts at the average price of its provider's other work. **Not read yet** marks the models of a provider without a reading.

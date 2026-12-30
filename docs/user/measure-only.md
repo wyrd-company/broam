@@ -12,7 +12,7 @@ An environment that has joined is held to budgets. You can have Broam only measu
 1. On the **Budget** page, find the environment under **Environments**.
 2. Press **Only measure**.
 
-It then says **Measured only**. Its held threads go on, and every turn and start there goes ahead, also when a budget is closed.
+The environment is then marked **Measured only**. Its held threads go on, and every turn and start there goes ahead, also when a budget is closed.
 
 What it uses still counts in its budgets. So it can use up a share that another environment waits for. To keep its use apart, give the environment a budget of its own, with [the environment ticked under **Covers**](divide-the-week.md#add-a-budget).
 

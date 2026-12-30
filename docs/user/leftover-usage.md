@@ -5,7 +5,7 @@ product: broam
 
 # Use what the week would leave over
 
-What a provider's week has left at the reset is gone. The head of each provider on the **Budget** page says how much that would be, as in **73% would go unused**. Budgets lend each other what they do not need by themselves. This guide is for what is left even then.
+What a provider's week has left at the reset is gone. The **Budget** page says at the top of each provider's column how much that would be, as in **73% would go unused**. Budgets already lend each other what they are not on course to use, and this is what would be left after that.
 
 ## Mark work as ready
 
@@ -24,7 +24,7 @@ What the work uses counts in its own budget and never comes out of the reserve. 
 - **Threads of a marked budget that are held or running** go on by themselves. Nothing else is needed.
 - **New work** has to be started by something of yours. Broam starts no thread itself: it announces the work over NATS, as the event `broam.ready.released`, and a workflow in one of your environments has to listen for that, ask Broam for the start and begin it. Broam brings no such workflow. For the announcements, set `nats` in [Broam's configuration](configuration.md#service-settings).
 
-A workflow leaves the list when its work is done. A budget stays until you take it out, or until it is an epic that is finished.
+A workflow leaves the list when its work is done. A budget stays until you take it out, and an epic also until it is finished.
 
 ### Why it does not start
 
@@ -44,11 +44,11 @@ The line below the work says where it stands. Without a line, it waits because n
 
 When a provider raises its limit for some days, Broam notices from its readings, and shares and forecasts follow. It cannot know when the promotion ends. Tell it, so that the forecast expects the drop:
 
-1. Press **Add promotion** in the head of the provider.
+1. Press **Add promotion** at the top of the provider's column.
 2. Choose how much the limit is raised: **1.5× limit**, **2× limit** or **3× limit**.
 3. Set the last day of the promotion, and press **Save**.
 
-The head then says **2× until 19 January**. Press that to change it or to **Remove** it. The date changes the forecast only when the promotion ends before the provider's next reset. No share changes.
+The column then says **2× until 19 January**. Press that to change it or to **Remove** it. The date changes the forecast only when the promotion ends before the provider's next reset. No share changes.
 
 A provider marked **New** has no **Add promotion** until its next week.
 

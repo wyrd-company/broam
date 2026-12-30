@@ -18,7 +18,9 @@ In the thread list a held thread shows **Limited**. **Held threads** on the **Bu
 | **Claude is down to its reserve, 10%** | The reset, or a smaller reserve |
 | **Claude's 5-hour limit is nearly full, at 96%** | The reset of that shorter limit |
 | **Another automated run holds Docs's one place on Codex's week** | The end of that run. This holds automated work only, never a message of yours |
-| **Claude's own limit is reached** | The provider's reset. No override passes this |
+| **Claude's own limit is reached** | The provider's reset |
+
+Every reason that applies is listed, and the thread goes on when none is left. An override passes all of them except the provider's own limit.
 
 ## Choose before a message is sent
 
@@ -42,7 +44,7 @@ Messages from a phone, from T3 Code's own web page or from its command line do n
 
 ## Continue with another provider
 
-Press **Continue with Codex**, or whichever provider the button names. Broam offers the one where the budget is furthest behind an even pace, with at least 1% left. Nothing is taken from the reserve, and from then on the thread counts on that provider.
+Press **Continue with Codex**, or whichever provider the button names. Broam offers the one where the budget is furthest behind an even pace, with at least 1% left. Nothing is taken from the reserve, and from then on the thread uses that provider's week.
 
 The other agent gets the conversation from T3 Code, of a long thread only the beginning and the newest part. The button is missing when no other provider has room.
 
@@ -75,6 +77,6 @@ Press **Withdraw** beside it under **Overrides this week**, or **Withdraw overri
 
 ## When it does not go on by itself
 
-- **Needs a person** beside a held thread means that Broam tried to continue it and T3 Code did not take that. Open the thread and send a message.
+- **Needs a person** beside a held thread means that Broam tried to continue it and T3 Code did not accept that. Open the thread and send a message.
 - When the clock of an environment is some seconds behind, a held thread there can wait until a person continues it. Keep the clocks of all machines in step.
 - For a new Gemini model that is refused, see [When something is wrong](setup.md#when-something-is-wrong).
