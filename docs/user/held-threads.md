@@ -34,7 +34,9 @@ When a message would have to wait, it stays in the message box, and the choices 
 - **Send and wait** puts the message into the thread, where it waits. For a message that would go into the queue the button says **Queue and wait**.
 - The cross, Escape, or changing the message or the model takes you back to it. Nothing is sent.
 
-The first message of a new thread has the same choices except **Ask what it needs**. A message for a turn that is running goes at once, and the reasons and amounts stay beside it for the turn after.
+The first message of a new thread has the same choices except **Ask what it needs**. To help you choose an amount, it can say **5 of 10 threads stay under 1%**: so many of the threads that finished in the last four weeks used less than 1% in all.
+
+When the budget opens while your message waits there, the text changes to **Nothing blocks it now**, and **Send** sends it. A message for a turn that is running goes at once, and the reasons and amounts stay beside it for the turn after.
 
 When Broam does not answer within two seconds, the message is sent. If the budget is closed after all, the thread is held then.
 
