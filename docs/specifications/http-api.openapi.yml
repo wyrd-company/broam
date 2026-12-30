@@ -2963,7 +2963,10 @@ components:
                     - used
                   properties:
                     work-type:
-                      $ref: '#/components/schemas/WorkType'
+                      description: '`null` for work without a type.'
+                      anyOf:
+                        - $ref: '#/components/schemas/WorkType'
+                        - type: 'null'
                     used:
                       $ref: '#/components/schemas/Percent'
     PlannedEpic:

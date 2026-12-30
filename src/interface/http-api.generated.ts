@@ -795,7 +795,7 @@ export interface Estimate {
   /** The largest share that the epic needs on any pool and that fits. `null` when it has that much, or when no percentage is known yet. */
   readonly "offers-share": Share | null;
   /** The pools that the estimate has work for, and whose percentages are known. A pool is left out while there is not enough data. */
-  readonly pools: readonly {
+  readonly pools: readonly ({
     readonly pool: PoolId;
     /** What the estimate comes to in all. */
     readonly estimated: Percent;
@@ -806,11 +806,12 @@ export interface Estimate {
     /** How far its share falls short of `needs`. 0 when it covers it. */
     readonly short: Percent;
     /** What it has used, by work type. The parts add up to what is charged to it. */
-    readonly used: readonly {
-      readonly "work-type": WorkType;
+    readonly used: readonly ({
+      /** `null` for work without a type. */
+      readonly "work-type": WorkType | null;
       readonly used: Percent;
-    }[];
-  }[];
+    })[];
+  })[];
 }
 
 export interface PlannedEpic {

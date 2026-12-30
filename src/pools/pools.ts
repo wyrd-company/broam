@@ -8,6 +8,7 @@ import { isFirstDay } from "./forecast.ts";
 import { kindOf, type Corrections } from "./limits.ts";
 import { measure, summed, type Charge, type EndedPeriod, type MeasuredPeriod, type PoolState, type Recorded } from "./measure.ts";
 import { periodsOf } from "./periods.ts";
+import { promotionsOf } from "./promotions.ts";
 import { DAY, endOf, INTERVAL, intervalAt, intervalFrom, poolId, WEEK, type Limit, type Reading, type Seconds, type UsageIn } from "./types.ts";
 
 /** How long intervals and readings are kept. An open period keeps those that it needs for longer. */
@@ -305,7 +306,7 @@ export class Pools {
       const own = { ...limit, length };
       const work = (): Measurement => {
         const settled = this.#store.settledUntil(own);
-        return measure(own, limits, this.#corrections, { ...settled, readings: this.#store.readingsOf(own, settled.beginning?.at), usage: ownIn(usageOf(own)), through }, now);
+        return measure(own, limits, this.#corrections, { ...settled, readings: this.#store.readingsOf(own, settled.beginning?.at), usage: ownIn(usageOf(own)), through, promotions: promotionsOf(this.#store.promotions(), own) }, now);
       };
       let found = work();
       if (this.#goOn(own, this.#measuredBy(own, limits, usageOf(own), through), through, found.ended[0]?.period.end ?? null, knownAt)) found = work();
@@ -414,15 +415,16 @@ export class Pools {
   #measuredBy(limit: Lasting, limits: readonly Limit[], usage: readonly UsageIn[], through: Seconds): MeasuredBy {
     const read = lazy(() => {
       const known = new Map(limits.map((one) => [one, this.#store.knownSince(one).known ?? Infinity]));
-      return { known, readings: this.#store.knownReadings(limit, this.#store.settledUntil(limit).beginning?.at ?? 0), workspacesBy: this.#store.workspacesBy() };
+      // Of a promotion only its end says something here, and nobody records one that is over, so it was always known by then.
+      return { known, readings: this.#store.knownReadings(limit, this.#store.settledUntil(limit).beginning?.at ?? 0), workspacesBy: this.#store.workspacesBy(), promotions: promotionsOf(this.#store.promotions(), limit) };
     });
     // A limit that nobody had read yet did not say which models draw on the others.
     const limitsBy = (time: Seconds): Limit[] => limits.filter((one) => poolId(one) === poolId(limit) || read().known.get(one)! < time);
     const measured = (time: Seconds, settled: Settled, goneAt?: Seconds): Measurement => {
-      const { readings, workspacesBy } = read();
+      const { readings, workspacesBy, promotions } = read();
       const workspaceOf = workspacesBy(time);
       const used = ownIn(usage.slice(0, usage.findLastIndex(({ interval }) => interval < time) + 1), time);
-      return measure(limit, limitsBy(time), this.#corrections, { ...settled, readings: readings.filter(({ known }) => known < time), usage: workspaceOf === null ? used : used.map((one) => ({ ...one, workspace: workspaceOf(one) })), through: time, isOver: goneAt !== undefined }, goneAt ?? time);
+      return measure(limit, limitsBy(time), this.#corrections, { ...settled, readings: readings.filter(({ known }) => known < time), usage: workspaceOf === null ? used : used.map((one) => ({ ...one, workspace: workspaceOf(one) })), through: time, promotions, isOver: goneAt !== undefined }, goneAt ?? time);
     };
     return Object.assign(measured, { limitsBy, hasReadingIn: (interval: Seconds): boolean => read().readings.some(({ known }) => known >= interval && known < interval + INTERVAL) });
   }

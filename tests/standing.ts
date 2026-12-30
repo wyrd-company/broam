@@ -5,7 +5,7 @@ import { UNDIVIDED, withBudget, withShare, type Divided, type Division, type Out
 import { totalOf } from "../src/budgets/lending.ts";
 import type { Borrower } from "../src/decisions/borrowers.ts";
 import type { Asked, NarrowedHolder, Stands } from "../src/decisions/decisions.ts";
-import { standingOf, type Going, type Standing, type StoredNarrowed } from "../src/decisions/standing.ts";
+import { standingOf, type Going, type Known, type Standing, type StoredNarrowed } from "../src/decisions/standing.ts";
 import { History } from "../src/labels/labels.ts";
 import type { Charge, MeasuredPeriod } from "../src/pools/measure.ts";
 import type { Pool } from "../src/pools/pools.ts";
@@ -45,7 +45,7 @@ export function poolOf(one: Limit, { by = {}, used, resetsIn = 3 * DAY, hasBegun
   return { id: poolId(one), limit: one, latest: null, previous: null, endedAt: null, prevEnd: 0, firstReadAt: null, charges, before: () => [], noted: { ...NOTHING_NOTED, ...lent, drawn, paid: paidRows }, state: { status: hasBegun ? "begun" : "not-begun", used: whole, estimated: false, readAt: MONDAY, notDivided: 0, present: hasBegun ? present : null } };
 }
 
-export interface Around extends Partial<Going> {
+export interface Around extends Partial<Going>, Partial<Pick<Known, "promotions" | "estimates">> {
   readonly limitedSince?: Seconds | null;
   /** Whose turn it is to borrow. */
   readonly borrowers?: Readonly<Record<string, Borrower>>;
@@ -56,7 +56,7 @@ export interface Around extends Partial<Going> {
   readonly overrides?: readonly StoredOverride[];
 }
 /** Where everything stands when each session is a thread that says what it is for. */
-export const standing = (division: Division, pools: readonly Pool[], { limitedSince = 0, held = [], claims = [], borrowers = {}, narrowed = {}, narrowedHolders, expected = new Map(), overrides = [] }: Around = {}): Standing & Pick<Stands, "narrowedHolders"> => {
+export const standing = (division: Division, pools: readonly Pool[], { limitedSince = 0, held = [], claims = [], borrowers = {}, narrowed = {}, narrowedHolders, expected = new Map(), overrides = [], promotions = [], estimates = [] }: Around = {}): Standing & Pick<Stands, "narrowedHolders"> => {
   const threads = [...new Set([...pools.flatMap(({ state }) => state?.present?.charges ?? []).map(({ session }) => session!), ...held.map(({ thread }) => thread)])];
   const built = standingOf({
     measured: { at: MONDAY, through: MONDAY, pools, models: [], accountsLeftOut: [] },
@@ -73,6 +73,8 @@ export const standing = (division: Division, pools: readonly Pool[], { limitedSi
     borrowers: new Map(Object.entries(borrowers)),
     narrowed: new Map(Object.entries(narrowed)),
     overrides,
+    promotions,
+    estimates,
     corrections: [],
   });
   return narrowedHolders === undefined ? built : { ...built, narrowedHolders };

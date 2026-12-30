@@ -53,7 +53,7 @@ export class Changes {
       const at = this.#now();
       this.#store.forgetReplaced(at - UNDOABLE);
       const { answer = {}, settings, setsLimit = false, revises = expectedRevision !== undefined } = work();
-      const replaced = settings === undefined ? null : this.#store.changeSettings(settings, id);
+      const replaced = settings === undefined ? null : this.#store.changeSettings(settings, id, at);
       if (revises) this.#store.bumpDivisionRevision();
       const until = Math.min(at + UNDOABLE, this.#around.nextReset() ?? Infinity);
       const whole = { "undo-until": replaced === null ? null : new Date(until * 1000).toISOString().replace(".000Z", "Z"), ...answer };

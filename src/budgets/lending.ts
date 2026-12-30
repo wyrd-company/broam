@@ -1,8 +1,9 @@
 import type { BudgetId, PoolId } from "../interface/http-api.generated.ts";
-import { coursesOf, elapsed, isFirstDay, sumsOf, type BudgetOf, type Courses } from "../pools/forecast.ts";
+import { coursesOf, elapsed, isFirstDay, lasting, stillTakes, sumsOf, type BudgetOf, type Course, type Courses } from "../pools/forecast.ts";
 import type { MeasuredPeriod, PoolState } from "../pools/measure.ts";
-import { DAY } from "../pools/types.ts";
+import { DAY, type Promotion } from "../pools/types.ts";
 import { inOrder, sliceOn, type Division } from "./division.ts";
+import { countsOf } from "./estimates.ts";
 import { isUsedUp, NEARLY } from "./payments.ts";
 
 // What each budget is on course for on one weekly pool, what it lends, and what the others borrowed. Every number is a
@@ -36,22 +37,42 @@ export interface Weighed {
 /** What a budget is not on course to use: its share without its ordinary use, what waits, and the larger of what its pace adds until the reset and what an estimate still asks for. */
 export const spareOf = ({ share, ordinary, waiting = 0, adds, needs = 0 }: { readonly share: number; readonly ordinary: number; readonly waiting?: number; readonly adds: number; readonly needs?: number }): number => Math.max(0, share - ordinary - waiting - Math.max(adds, needs));
 
+/** What a course adds until the reset. */
+const growthOf = (course: Pick<Course, "used" | "heading"> | undefined): number => (course === undefined ? 0 : course.heading - course.used);
+
 /** What a budget has borrowed: its ordinary use beyond the share that it has now. */
 export const borrowedOf = ({ share, ordinary }: Pick<Own, "share" | "ordinary">): number => (ordinary > share + NEARLY ? ordinary - share : 0);
 
+/** What was said of the time to come on a weekly pool. */
+export interface Ahead {
+  readonly promotions?: readonly Promotion[];
+  /** The work that is left of each budget's estimate, where it has one for the pool. */
+  readonly left?: ReadonlyMap<BudgetId, number>;
+}
+
 /** Works out where each budget stands on a weekly pool, and what it can lend. `waiting` is what the work that waits in it is expected to use. */
-export function weigh(state: Pick<PoolState, "present" | "used"> | null, previous: MeasuredPeriod | null, budgetOf: BudgetOf, division: Division, pool: PoolId, waiting: Percents = new Map()): Weighed {
+export function weigh(state: Pick<PoolState, "present" | "used"> | null, previous: MeasuredPeriod | null, budgetOf: BudgetOf, division: Division, pool: PoolId, waiting: Percents = new Map(), { promotions, left = new Map() }: Ahead = {}): Weighed {
   const period = state?.present ?? null;
   const sums = sumsOf(period?.charges ?? [], budgetOf);
-  const courses = state === null ? null : coursesOf(state, sums, previous, budgetOf);
+  const byPace = state === null ? null : coursesOf(state, sums, previous, budgetOf, promotions);
   // A pace says nothing before a day of it was measured.
   const isEarly = period === null || isFirstDay(period) || period.to - period.from < DAY;
   const passed = period === null ? 0 : elapsed(period, period.to);
+  // An epic with an estimate goes on until that is done, and not at its pace.
+  const budgets = new Map(byPace?.budgets);
+  for (const [id, work] of byPace === null ? [] : left) {
+    const { used, ordinary, heading } = budgets.get(id) ?? { used: 0, ordinary: 0, heading: 0 };
+    const takes = stillTakes(work, period!.workPerPercent!, byPace!);
+    const adds = isEarly ? takes : countsOf({ takes, byPace: heading - used, shareLeft: sliceOn(division, id, pool) - ordinary, weekLeft: 1 - passed });
+    const seconds = lasting(byPace!, byPace!.from, byPace!.resetsAt);
+    budgets.set(id, { used, ordinary, pace: seconds > 0 ? adds / seconds : 0, heading: used + adds });
+  }
+  const courses = byPace === null ? null : { ...byPace, budgets };
   const own = new Map(inOrder(division).map((id) => {
     const share = sliceOn(division, id, pool);
     const { used, ordinary } = sums.get(id) ?? { used: 0, ordinary: 0 };
     const course = courses?.budgets.get(id);
-    const spare = courses === null || isEarly || division.keeps.has(id) ? 0 : spareOf({ share, ordinary, waiting: waiting.get(id) ?? 0, adds: course === undefined ? 0 : course.heading - course.used });
+    const spare = courses === null || isEarly || division.keeps.has(id) ? 0 : spareOf({ share, ordinary, waiting: waiting.get(id) ?? 0, adds: growthOf(byPace?.budgets.get(id)), needs: growthOf(course) });
     return [id, { share, used, ordinary, spare, lends: spare * passed ** 2 }] as const;
   }));
   return { own, courses };

@@ -303,6 +303,7 @@ export class Service {
         return { at: time(now()), gates: inOrder(stands.division).flatMap((budget) => weekly.map(({ id }) => gateOf(stands, budget, id))) };
       },
       label: (...given) => background.ask("label", ...given),
+      estimate: (...given) => background.ask("estimate", ...given),
       actions: new Set(actions),
       act: async (action, payload, call, address) => {
         const answer = (await background.ask("act", action, payload, call, address, this.#front())) as PeopleAnswer;

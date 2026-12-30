@@ -3,7 +3,7 @@ import { bodyLimit } from "hono/body-limit";
 import type { z } from "zod";
 
 import { apiValidator, payloadValidators } from "../interface/definitions.ts";
-import type { ErrorAnswer, GateList, JoinRequest, Label, LabelRequest, PeopleActions, PeopleAnswer, SignedCall, StartRequest, TurnEndRequest, TurnRequest } from "../interface/http-api.generated.ts";
+import type { ErrorAnswer, EstimateRequest, GateList, JoinRequest, Label, LabelRequest, Owner, PeopleActions, PeopleAnswer, SignedCall, StartRequest, TurnEndRequest, TurnRequest } from "../interface/http-api.generated.ts";
 import { XolotlError } from "../sources/xolotl.ts";
 import type { Starts } from "../starts/starts.ts";
 import type { Turns } from "../turns/turns.ts";
@@ -25,6 +25,8 @@ export interface Parts {
   readonly gates: () => GateList;
   /** Changes what a thread of a workspace says it is for, and gives what it is for then. */
   readonly label: (workspace: string, thread: string, parts: LabelRequest) => Promise<Label>;
+  /** Keeps what an epic takes, or says what is wrong with it. */
+  readonly estimate: (workspace: string, owner: Owner, request: EstimateRequest) => Promise<Pick<ErrorAnswer["error"], "code" | "message"> | null>;
   readonly failed: (error: unknown) => void;
 }
 
@@ -36,6 +38,8 @@ const turnRequest = apiValidator<TurnRequest>("TurnRequest");
 const turnEndRequest = apiValidator<TurnEndRequest>("TurnEndRequest");
 const startRequest = apiValidator<StartRequest>("StartRequest");
 const labelRequest = apiValidator<LabelRequest>("LabelRequest");
+const estimateRequest = apiValidator<EstimateRequest>("EstimateRequest");
+const slug = apiValidator<string>("Slug");
 const payloads = payloadValidators();
 
 /** What is wrong with a request first, by where it is in the body. */
@@ -48,7 +52,7 @@ function addressOf(context: Context): string {
 }
 
 /** Broam's HTTP API, as docs/specifications/http-api.openapi.yml defines it. */
-export function api({ workspaces, kiroshi, turns, starts, actions, act: perform, gates, label, failed }: Parts): Hono {
+export function api({ workspaces, kiroshi, turns, starts, actions, act: perform, gates, label, estimate, failed }: Parts): Hono {
   const app = new Hono();
   app.use(bodyLimit({ maxSize: 1024 * 1024, onError: (context) => failure(context, 400, "invalid-request", "The body is larger than 1 MiB.") }));
   app.onError((error, context) => {
@@ -86,6 +90,17 @@ export function api({ workspaces, kiroshi, turns, starts, actions, act: perform,
     const request = labelRequest.safeParse(await bodyOf(context));
     if (!request.success) return failure(context, 400, "invalid-request", firstProblem(request.error));
     return context.json(await label(workspace, context.req.param("thread"), request.data));
+  });
+
+  app.put("/v1/owners/:product/:epic/estimate", async (context) => {
+    const workspace = await workspaceOf(context);
+    if (workspace === null) return unknownToken(context);
+    const owner = [context.req.param("product"), context.req.param("epic")];
+    if (!owner.every((part) => slug.safeParse(part).success)) return failure(context, 400, "invalid-request", "The path has to name a product and an epic, such as storefront/checkout-epic.");
+    const request = estimateRequest.safeParse(await bodyOf(context));
+    if (!request.success) return failure(context, 400, "invalid-request", firstProblem(request.error));
+    const problem = await estimate(workspace, owner.join("/"), request.data);
+    return problem === null ? context.body(null, 204) : failure(context, 422, problem.code, problem.message);
   });
 
   app.post("/v1/turns", async (context) => {

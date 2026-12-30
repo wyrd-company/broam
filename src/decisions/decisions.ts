@@ -76,7 +76,7 @@ export interface Decision {
 }
 
 /** What a decision reads of where everything stands. */
-export type Stands = Omit<Standing, "workOf" | "measured"> & {
+export type Stands = Omit<Standing, "workOf" | "measured" | "estimates"> & {
   /** Live holders of narrowed budgets' single places, read synchronously from `TurnStore`. */
   readonly narrowedHolders?: readonly NarrowedHolder[];
 };

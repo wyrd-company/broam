@@ -12,6 +12,8 @@ import { DAY, endOf, HOUR, INTERVAL, MINUTE, type Interval, type Limit, type Rea
 import { DRIVERS } from "../sources/sessions.ts";
 import { parseStoredNeedAnswer, type ParsedNeed, type RequestSample } from "../turns/need.ts";
 import { Database, type Access, type Row } from "./database.ts";
+import type { Estimate } from "../budgets/estimates.ts";
+import type { RecordedPromotion } from "../pools/promotions.ts";
 
 const SCHEMA = `
 -- An interval of measured usage that is over. One that is here is never taken again.
@@ -205,6 +207,9 @@ CREATE TABLE IF NOT EXISTS workflow (
   number INTEGER NOT NULL,
   PRIMARY KEY (workspace, workflow)
 ) STRICT, WITHOUT ROWID;
+-- Each value that a pool's promotion and an epic's estimate had, by the name of the setting, as JSON, in their order. Each counts from "at" until the next of its name, and NULL takes it away. What was counted before then went without it.
+CREATE TABLE IF NOT EXISTS recorded (number INTEGER PRIMARY KEY, name TEXT NOT NULL, value TEXT, at INTEGER NOT NULL) STRICT;
+CREATE INDEX IF NOT EXISTS recorded_of_name ON recorded (name, number);
 CREATE TABLE IF NOT EXISTS state (name TEXT PRIMARY KEY, value INTEGER) STRICT;
 -- Secrets generated once for this store, such as the HMAC key that derives opaque caller keys.
 CREATE TABLE IF NOT EXISTS secret (name TEXT PRIMARY KEY, value BLOB NOT NULL) STRICT;
@@ -244,6 +249,17 @@ export interface Project {
 
 export const WORKSPACE_HELD = (workspace: string): string => `workspace:${workspace}:held`;
 export const WORKSPACE_REMOVED = (workspace: string): string => `workspace:${workspace}:removed`;
+
+/** The setting that holds a pool's promotion. */
+export const PROMOTION = (pool: PoolId): string => `promotion:${pool}`;
+/** The setting that holds an epic's estimate. */
+export const ESTIMATE = (owner: Owner): string => `estimate:${owner}`;
+
+/** Something that counts from when it was recorded until something took its place. */
+export interface Since {
+  readonly at: Seconds;
+  readonly goneAt: Seconds | null;
+}
 
 /** What is kept for as long as removing a workspace can be undone. */
 export interface RemovedWorkspace {
@@ -1056,6 +1072,7 @@ export class Store {
       for (const { provider } of this.#all("SELECT DISTINCT provider FROM usage")) this.#run("DELETE FROM usage WHERE provider = ? AND start < ?", provider!, needed.get(provider as string) ?? until);
       this.#run("DELETE FROM removed_charge WHERE interval < ?", Math.min(until, ...needed.values()));
       this.#run("DELETE FROM reported_reading WHERE known < ?", until);
+      this.#run("DELETE FROM recorded WHERE EXISTS (SELECT 1 FROM recorded AS next WHERE next.name = recorded.name AND next.number > recorded.number AND next.at < ?)", until);
       this.#run("DELETE FROM interval WHERE start < ?", until);
       this.#run("DELETE FROM measured_session WHERE latest < ?", until);
       this.#run("DELETE FROM measured_model WHERE hour < ?", until);
@@ -1456,15 +1473,41 @@ export class Store {
     return row === undefined ? null : { value: JSON.parse((row["value"] as string | null) ?? "null") as unknown, change: row["change"] as string };
   }
 
-  #set(name: string, value: unknown, change: string): void {
+  #set(name: string, value: unknown, change: string, at: Seconds): void {
     this.#run("INSERT INTO setting VALUES (?, ?, ?) ON CONFLICT DO UPDATE SET value = excluded.value, change = excluded.change", name, value === null ? null : JSON.stringify(value), change);
+    this.#recordSetting(name, value, at);
+  }
+
+  /** Keeps since when a promotion or an estimate is so. */
+  #recordSetting(name: string, value: unknown, at: Seconds): void {
+    if ([PROMOTION(""), ESTIMATE("")].some((kind) => name.startsWith(kind))) this.#run("INSERT INTO recorded (name, value, at) VALUES (?, ?, ?)", name, value === null ? null : JSON.stringify(value), at);
+  }
+  #recorded<Value>(kind: string): (Value & Since & { readonly of: string })[] {
+    return this.#all("SELECT * FROM (SELECT number, name, value, at, lead(at) OVER (PARTITION BY name ORDER BY number) AS goneAt FROM recorded WHERE substr(name, 1, ?1) = ?2) WHERE value IS NOT NULL ORDER BY number", kind.length, kind).map(({ name, value, at, goneAt }) => ({ ...(JSON.parse(value as string) as Value), of: (name as string).slice(kind.length), at: at as Seconds, goneAt: goneAt as Seconds | null }));
+  }
+
+  /** Every promotion that was ever recorded, with since when and until when it was. */
+  promotions(): RecordedPromotion[] {
+    return this.#recorded(PROMOTION(""));
+  }
+
+  /** Every estimate that an epic was given, with since when and until when it was. */
+  estimates(): (Estimate & Since)[] {
+    return this.#recorded<Estimate>(ESTIMATE(""));
+  }
+
+  /** Puts an epic's estimate in the place of the one before. The same one again changes nothing. */
+  setEstimate(owner: Owner, estimate: Omit<Estimate, "of">, workspace: string, at: Seconds): void {
+    this.transaction(() => {
+      if (JSON.stringify(this.#setting(ESTIMATE(owner))?.value) !== JSON.stringify(estimate)) this.#set(ESTIMATE(owner), estimate, `workspace:${workspace}`, at);
+    });
   }
 
   /** Sets some settings for a change, `null` to take one away, and gives what each was before. */
-  changeSettings(settings: ReadonlyMap<string, unknown>, change: string): Replaced[] {
+  changeSettings(settings: ReadonlyMap<string, unknown>, change: string, now: Seconds = 0): Replaced[] {
     return [...settings].map(([name, value]) => {
       const before = this.#setting(name);
-      this.#set(name, value, change);
+      this.#set(name, value, change, now);
       if (name.startsWith("workspace:") && name.endsWith(":removed") && value !== null) {
         const workspace = name.slice("workspace:".length, -":removed".length);
         const { at } = value as RemovedWorkspace;
@@ -1514,8 +1557,11 @@ export class Store {
       if (plan.conflict !== null) return plan.conflict;
       const undoNumber = this.#nextNumber();
       for (const { name, before } of plan.settings) {
-        if (before === null) this.#run("DELETE FROM setting WHERE name = ?", name);
-        else this.#set(name, before.value, before.change);
+        if (before !== null) this.#set(name, before.value, before.change, undoneAt);
+        else {
+          this.#run("DELETE FROM setting WHERE name = ?", name);
+          this.#recordSetting(name, null, undoneAt);
+        }
       }
       if (plan.workspace !== null) {
         const { id: workspace, at, removalNumber, activeClients } = plan.workspace;

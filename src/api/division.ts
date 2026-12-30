@@ -10,7 +10,8 @@ import { elapsed, poolReaches, reaches, type Course } from "../pools/forecast.ts
 import { drawsOn, isShortOf, kindOf, nameOf, providerName, windowNameOf, type Corrections } from "../pools/limits.ts";
 import type { Pool } from "../pools/pools.ts";
 import type { Seconds } from "../pools/types.ts";
-import { tenthOrNull, timeOrNull } from "./words.ts";
+import { estimateViews } from "./estimates.ts";
+import { tenthOrNull, time, timeOrNull } from "./words.ts";
 
 /** Everything that the page's division is made of. */
 export interface Drawn {
@@ -25,7 +26,8 @@ const NONE: Course = { used: 0, ordinary: 0, pace: 0, heading: 0, forecast: 0 };
 const sum = (percents: readonly Percent[]): Percent => tenth(percents.reduce((total, percent) => total + percent, 0));
 
 /** How every week is divided, with what follows from it: as it is, or as a change would make it. */
-export function divisionView({ now, corrections, standing, covers, revision }: Drawn): View {
+export function divisionView(drawn: Drawn, estimates = estimateViews(drawn)): View {
+  const { now, corrections, standing, covers, revision } = drawn;
   const { division, measured } = standing;
   const { pools, models } = measured;
   const limits = pools.map(({ limit }) => limit);
@@ -58,7 +60,7 @@ export function divisionView({ now, corrections, standing, covers, revision }: D
       "before-measuring": stands.shown.before,
       "not-divided": stands.shown.notDivided,
       short: short.filter(({ limit }) => isShortOf(limit, pool.limit)).map(windowView),
-      promotion: null,
+      promotion: stands.promotion === null ? null : { factor: stands.promotion.factor, until: time(stands.promotion.until) },
       "is-new": stands.isNew,
       "has-models": drawsOn(pool.limit, null, limits, corrections) || providerModels.length === 0 || providerModels.some(({ model }) => drawsOn(pool.limit, model, limits, corrections)),
     };
@@ -84,7 +86,7 @@ export function divisionView({ now, corrections, standing, covers, revision }: D
         "share-beside-epics": sliceOn(division, id, null),
         lends: !division.keeps.has(id),
         covers: [...covers].filter(([, budget]) => budget === id).map(([key]) => sourceOf(key)),
-        estimate: null,
+        estimate: estimates.get(id) ?? null,
         pools: views.map(({ id: pool, slices }): BudgetOnPool => {
           const all = [id, ...epics].map((one) => slices.get(one)!);
           return {
