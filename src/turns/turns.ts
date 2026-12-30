@@ -1103,7 +1103,7 @@ export class Turns {
     if (!isWhole && decision.reasons.length > 0) return;
     const at = this.#parts.now();
     this.#claims.make({ workspace, thread: id, run: active, after: null }, decision);
-    this.#parts.store.decide({ workspace, thread: id, run: active, decision: "admitted", at, why: isWhole ? BEGAN_UNSEEN : null, clearSince: isWhole ? null : Date.now() });
+    this.#parts.store.decide({ workspace, thread: id, run: active, decision: "admitted", at, why: isWhole && decision.reasons.length > 0 ? BEGAN_UNSEEN : null, clearSince: isWhole ? null : Date.now() });
     if (run !== null && run.hasBegun) {
       this.#recordShellRunSpan(workspace, id, run, at, providerOf(agent), null);
     }

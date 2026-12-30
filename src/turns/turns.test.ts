@@ -2075,4 +2075,26 @@ suite("a turn", () => {
     assert.deepEqual(sentMoves[0]!.model, { instance: "codex", model: "gpt-6.2-sol" });
     await turns.stop();
   });
+
+  test("whole snapshot (#takeRunning with isWhole) does not set BEGAN_UNSEEN or log on an open budget, but still logs when blocked", async () => {
+    // 1. Open budget: reconnect snapshot sees an active run before its hook -> why stays null and hook logs nothing.
+    isBlocked = false;
+    const openRun = run("r-open-whole", { hasBegun: true, isOver: false, hasWorked: false, conversation: "conv-open-whole" });
+    has("open-whole", openRun);
+    turns.heard("box", [seen("open-whole")], true);
+    assert.equal(store.decided("box", "r-open-whole")?.decision, "admitted");
+    assert.equal(store.decided("box", "r-open-whole")?.why, null, "unblocked run in initial snapshot must not record BEGAN_UNSEEN");
+    assert.deepEqual(await turns.begin("box", { "coding-agent": "claude-code", conversation: "conv-open-whole", thread: "open-whole", "waits-for": 2000 }), { action: "begin" });
+    assert.equal(said.length, 0, "hook for unblocked run seen in initial snapshot must emit no extra admission log line");
+
+    // 2. Closed budget: reconnect snapshot sees an active run while blocked -> keeps BEGAN_UNSEEN and logs once at hook.
+    isBlocked = true;
+    const blockedRun = run("r-blocked-whole", { hasBegun: true, isOver: false, hasWorked: false, conversation: "conv-blocked-whole" });
+    has("blocked-whole", blockedRun);
+    turns.heard("box", [seen("blocked-whole")], true);
+    assert.equal(store.decided("box", "r-blocked-whole")?.decision, "admitted");
+    assert.equal(store.decided("box", "r-blocked-whole")?.why, "it had begun before Broam saw it");
+    assert.deepEqual(await turns.begin("box", { "coding-agent": "claude-code", conversation: "conv-blocked-whole", thread: "blocked-whole", "waits-for": 2000 }), { action: "begin" });
+    assert.equal(said.some((text) => text.includes("blocked-whole") && text.includes("it had begun before Broam saw it")), true);
+  });
 });

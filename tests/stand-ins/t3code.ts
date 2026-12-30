@@ -160,7 +160,7 @@ export class T3CodeStandIn {
   #port = 0;
   #sequence = 1;
   /** Where to send the changes of what a client follows. */
-  readonly #following: { readonly tag: string; readonly send: (value: unknown) => void }[] = [];
+  readonly #following: { readonly client: WebSocket; readonly tag: string; readonly send: (value: unknown) => void }[] = [];
 
   constructor(name = "build-box", id: string = randomUUID()) {
     this.name = name;
@@ -169,7 +169,14 @@ export class T3CodeStandIn {
     this.#server.on("upgrade", (request, socket, head) => {
       const ticket = new URL(request.url ?? "/", "http://t3").searchParams.get("wsTicket") ?? "";
       if (!this.#tickets.delete(ticket)) return void socket.destroy();
-      this.#sockets.handleUpgrade(request, socket, head, (client) => client.on("message", (data) => this.#receive(client, String(data))));
+      this.#sockets.handleUpgrade(request, socket, head, (client) => {
+        client.on("message", (data) => this.#receive(client, String(data)));
+        client.on("close", () => {
+          for (let i = this.#following.length - 1; i >= 0; i--) {
+            if (this.#following[i]!.client === client) this.#following.splice(i, 1);
+          }
+        });
+      });
     });
   }
 
@@ -187,7 +194,7 @@ export class T3CodeStandIn {
   }
   /** Whether somebody has the list of its threads and hears of every change from now on. */
   get isFollowed(): boolean {
-    return this.#following.some(({ tag }) => tag === "orchestration.subscribeShell");
+    return this.#following.some(({ tag, client }) => tag === "orchestration.subscribeShell" && client.readyState === client.OPEN);
   }
 
   /** Stops answering. `start` brings it back at the same address. */
@@ -338,7 +345,7 @@ export class T3CodeStandIn {
         send({ _tag: "Exit", requestId: id, exit: { _tag: "Success", value } });
         continue;
       }
-      this.#following.push({ tag, send: chunk });
+      this.#following.push({ client, tag, send: chunk });
     }
   }
 
