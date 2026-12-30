@@ -205,6 +205,16 @@ export class Service {
         });
         return budgetFor(stands.division, owner.value);
       },
+      narrowedGates: () => {
+        const current = asTimePasses(background.stands, now());
+        const out: { readonly budget: string; readonly pool: string }[] = [];
+        for (const pool of current.pools.values()) {
+          if (pool.kind !== "weekly" || pool.resetsAt === null) continue;
+          for (const budget of pool.narrowed) out.push({ budget, pool: pool.id });
+        }
+        return out;
+      },
+      hasConnectFailed: (workspace) => this.#workspaces.hasConnectFailed(workspace),
       onRunEnded: () => this.#starts.review(),
       onClaimsChanged: () => this.#events?.sync(),
       log,
@@ -267,6 +277,10 @@ export class Service {
       providers: (id) => {
         this.#starts.providersChanged(id);
         this.#turns.review();
+      },
+      connectFailed: () => {
+        this.#starts.review();
+        this.#turns.review(true);
       },
     }, log, now);
     const app = api({

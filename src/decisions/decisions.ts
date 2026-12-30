@@ -177,6 +177,7 @@ function blockersOn(
     const isOwnHolder = (holder: NarrowedHolder): boolean => {
       if (isStart) return false;
       if (startId !== null && holder.startId === startId) return true;
+      if (startId !== null && holder.startId === null && holder.thread === "" && holder.run === null && holder.messageId === null) return true;
       if (thread !== undefined && holder.workspace === thread.workspace && holder.thread === thread.thread) {
         if (holder.messageId != null) return messageId !== null && holder.messageId === messageId;
         return run != null && holder.run === run;

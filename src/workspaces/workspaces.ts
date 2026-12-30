@@ -36,6 +36,8 @@ export interface Others {
   readonly rejoined?: (workspace: string) => void;
   /** A server's list of provider instances arrived or changed. */
   readonly providers?: (workspace: string) => void;
+  /** Called once when a workspace's T3 Code stream fails to connect, so narrowed gates do not wait on an offline server. */
+  readonly connectFailed?: (workspace: string) => void;
 }
 
 /** The workspaces that have joined: whose they are, and what their T3 Code servers have. */
@@ -49,6 +51,7 @@ export class Workspaces {
   readonly #connect: (workspace: Workspace) => T3Code;
   readonly #followed = new Map<string, { readonly server: T3Code; readonly stop: AbortController }>();
   readonly #unreachableSince = new Map<string, Seconds>();
+  readonly #connectFailed = new Set<string>();
   /** The look at each workspace that is under way. */
   readonly #looking = new Map<string, Promise<void>>();
   /** What was last wrong with each server, so that it is said once. */
@@ -89,6 +92,11 @@ export class Workspaces {
     return this.#followed.get(id)?.server;
   }
 
+  /** Whether following this workspace's T3 Code server has failed since the last whole snapshot. */
+  hasConnectFailed(id: string): boolean {
+    return this.#connectFailed.has(id);
+  }
+
   /** The workspace that a token belongs to, or `null`. The first use of a new token puts what came with it into effect. */
   async authenticate(token: string): Promise<string | null> {
     // Every hook asks this, and hardly ever is a token new.
@@ -109,6 +117,7 @@ export class Workspaces {
       const followed = this.#followed.get(id)!;
       this.#followed.delete(id);
       this.#unreachableSince.delete(id);
+      this.#connectFailed.delete(id);
       this.#failures.delete(id);
       followed.stop.abort();
       const closing = this.#close(id, followed.server, this.#changes.get(id));
@@ -201,6 +210,7 @@ export class Workspaces {
     this.#followed.set(id, { server, stop });
     const report = ({ projects = [], threads = [], seen = [], isWhole, gone, antigravity, providers }: Followed): void => {
       if (stop.signal.aborted) return;
+      if (isWhole) this.#connectFailed.delete(id);
       // Nobody waits for what is written, and what threads do is taken at once.
       const writes = [projects.length > 0 && this.#writer.saveProjects(projects), threads.length > 0 && this.#writer.saveThreads(threads, server.drivers), antigravity !== undefined && this.#writer.takeLimits(id, antigravity)];
       void Promise.all(writes).catch((error: unknown) => this.#failed(id, error));
@@ -208,7 +218,12 @@ export class Workspaces {
       if (providers) this.#others.providers?.(id);
     };
     this.#failures.set(id, onChange((text) => this.#log.bad("Workspaces", `${name} at ${address}: ${text}`)));
-    void server.follow(report, (error) => this.#failed(id, error), stop.signal);
+    void server.follow(report, (error) => {
+      const wasFailed = this.#connectFailed.has(id);
+      this.#connectFailed.add(id);
+      this.#failed(id, error);
+      if (!wasFailed) this.#others.connectFailed?.(id);
+    }, stop.signal);
   }
 
   #failed(id: string, error: unknown): void {

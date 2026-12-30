@@ -127,6 +127,10 @@ export interface Parts {
   readonly drawnPools?: (provider: KnownProvider, model: string | null) => readonly PoolId[];
   /** Present budget covering `(workspace, thread)` against the current division (for narrowed-gate holder derivation). */
   readonly budgetOf?: (workspace: string, thread: string) => BudgetId;
+  /** Currently narrowed `(budget, pool)` pairs (used to hold narrowed gates until reconnecting workspaces deliver their initial snapshot). */
+  readonly narrowedGates?: () => readonly { readonly budget: BudgetId; readonly pool: PoolId }[];
+  /** Whether a workspace's T3 Code stream has failed its connect attempt (so narrowed gates do not wait indefinitely on an offline server). */
+  readonly hasConnectFailed?: (workspace: string) => boolean;
   /** Notifies `Starts` whenever a run ends or a narrowed place frees so waiting starts can be admitted at once. */
   readonly onRunEnded?: () => void;
   /** Notifies gate events whenever live loan claims change. */
@@ -1382,6 +1386,7 @@ export class Turns {
         if (unendedSpans.some((spanRun) => spanRun !== one.active)) inspectThreads.add(one.id);
       }
     }
+    const wasUnlisted = !this.#listed.has(workspace);
     if (isWhole) {
       this.#listed.add(workspace);
       const ids = new Set(seen.map(({ id }) => id));
@@ -1405,9 +1410,9 @@ export class Turns {
     this.#parts.startsHeard?.(workspace, seen, isWhole, gone);
     if (changed.length > 0) this.#take(changed, isWhole);
     this.#findAsking(changed, isWhole);
-    if (freedPlace) this.#parts.onRunEnded?.();
+    if (freedPlace || (isWhole && wasUnlisted)) this.#parts.onRunEnded?.();
     if (claimsChanged) this.#parts.onClaimsChanged?.();
-    if (freedPlace || isWhole || gone.length > 0 || changed.some(({ isGone }) => isGone)) this.review(freedPlace);
+    if (freedPlace || isWhole || gone.length > 0 || changed.some(({ isGone }) => isGone)) this.review(freedPlace || (isWhole && wasUnlisted));
   }
 
   #inspectThread(workspace: string, id: string): void {
@@ -1835,6 +1840,17 @@ export class Turns {
         budget: pending.budget,
         pools: pending.pools,
       });
+    }
+
+    // While any joined, held workspace is still awaiting its initial reconnect snapshot from T3 Code (and has not
+    // failed to connect), narrowed gates count as taken until that snapshot arrives and active runs are inspected.
+    if (this.#parts.narrowedGates !== undefined) {
+      const awaiting = [...joined].find((id) => this.#parts.isLimited(id) && !this.#listed.has(id) && this.#parts.hasConnectFailed?.(id) !== true);
+      if (awaiting !== undefined) {
+        for (const { budget, pool } of this.#parts.narrowedGates()) {
+          holders.push({ startId: null, workspace: awaiting, thread: "", run: null, messageId: null, at: now, budget, pools: [pool] });
+        }
+      }
     }
     return holders;
   }
