@@ -326,8 +326,9 @@ export class T3Code {
         report({ synced: false });
         return;
       } catch (error) {
-        if (stop.aborted || error instanceof T3InterruptedError) return;
+        if (stop.aborted) return;
         report({ synced: false });
+        if (error instanceof T3InterruptedError) return;
         const canResubscribe =
           error instanceof T3ConnectionError &&
           this.#client.rpc.connection.state === "connecting" &&

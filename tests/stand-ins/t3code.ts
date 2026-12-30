@@ -168,7 +168,7 @@ export class T3CodeStandIn {
   /** Sequenced shell updates recorded for `replayOnResume`. */
   readonly #shellLog: { readonly sequence: number; readonly event: unknown }[] = [];
   /** Where to send the changes of what a client follows. */
-  readonly #following: { readonly client: WebSocket; readonly tag: string; readonly send: (value: unknown) => void }[] = [];
+  readonly #following: { readonly client: WebSocket; readonly id: string; readonly tag: string; readonly send: (value: unknown) => void }[] = [];
 
   constructor(name = "build-box", id: string = randomUUID()) {
     this.name = name;
@@ -200,9 +200,31 @@ export class T3CodeStandIn {
   get connected(): number {
     return this.#sockets.clients.size;
   }
+  /** Whether an active RPC subscription for `tag` is open. */
+  isSubscribed(tag: "orchestration.subscribeShell" | "subscribeServerConfig"): boolean {
+    return this.#following.some((one) => one.tag === tag && one.client.readyState === one.client.OPEN);
+  }
   /** Whether somebody has the list of its threads and hears of every change from now on. */
   get isFollowed(): boolean {
-    return this.#following.some(({ tag, client }) => tag === "orchestration.subscribeShell" && client.readyState === client.OPEN);
+    return this.isSubscribed("orchestration.subscribeShell");
+  }
+
+  /** Ends active RPC stream subscriptions for `tag` while leaving the WebSocket and other subscriptions open. */
+  endSubscription(tag: "orchestration.subscribeShell" | "subscribeServerConfig", failure?: string): number {
+    let ended = 0;
+    for (let i = this.#following.length - 1; i >= 0; i--) {
+      const entry = this.#following[i]!;
+      if (entry.tag !== tag) continue;
+      this.#following.splice(i, 1);
+      if (entry.client.readyState !== entry.client.OPEN) continue;
+      const exit =
+        failure === undefined
+          ? { _tag: "Success", value: undefined }
+          : { _tag: "Failure", cause: [{ _tag: "Fail", error: { _tag: "StreamFailedError", message: failure } }] };
+      entry.client.send(JSON.stringify({ _tag: "Exit", requestId: entry.id, exit }));
+      ended++;
+    }
+    return ended;
   }
 
   /** Stops answering. `start` brings it back at the same address. */
@@ -378,7 +400,7 @@ export class T3CodeStandIn {
         send({ _tag: "Exit", requestId: id, exit: { _tag: "Success", value } });
         continue;
       }
-      this.#following.push({ client, tag, send: chunk });
+      this.#following.push({ client, id, tag, send: chunk });
     }
   }
 

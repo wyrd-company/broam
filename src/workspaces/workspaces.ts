@@ -352,15 +352,12 @@ export class Workspaces {
       const writes = [projects.length > 0 && this.#writer.saveProjects(projects), threads.length > 0 && this.#writer.saveThreads(threads, server.drivers), antigravity !== undefined && this.#writer.takeLimits(id, antigravity)];
       void Promise.all(writes).catch((error: unknown) => this.#failed(id, error));
       if (seen.length > 0 || isWhole || (gone?.length ?? 0) > 0) this.#others.heard(id, seen, isWhole, gone);
-      if (synced === true || isWhole === true) this.#pictures.markCurrent(id);
+      if (synced === true) this.#pictures.markCurrent(id);
       else if (synced === false) this.#pictures.beginCatchUp(id);
       if (providers) this.#others.providers?.(id);
     };
     this.#failures.set(id, onChange((text) => this.#log.bad("Workspaces", `${name} at ${address}: ${text}`)));
-    void server.follow(report, (error) => {
-      this.#pictures.beginCatchUp(id);
-      this.#failed(id, error);
-    }, stop.signal);
+    void server.follow(report, (error) => this.#failed(id, error), stop.signal);
   }
 
   #failed(id: string, error: unknown): void {

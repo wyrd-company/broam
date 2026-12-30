@@ -144,3 +144,46 @@ test("WorkspacePictures enforces a 60 s monotonic catch-up window immune to wall
     timed.stop();
   }
 });
+
+test("Workspaces picture follows only shell synced signals and ignores follow errors or config updates", async () => {
+  const store = new Store(null);
+  const now = (): number => MONDAY;
+  store.join({ workspace: "env-1", name: "build-box", address: "http://box:3773", clients: ["agents/box"], token: createHash("sha256").update("tok").digest("hex"), session: "sess" }, now());
+  let emitReport!: (followed: Parameters<Parameters<T3Code["follow"]>[0]>[0]) => void;
+  let emitError!: (error: unknown) => void;
+  const logged: string[] = [];
+  const changes: [string, WorkspacePicture][] = [];
+  const connect = (): T3Code =>
+    ({
+      drivers: {},
+      follow: async (report: typeof emitReport, failed: typeof emitError) => {
+        emitReport = report;
+        emitError = failed;
+      },
+      close: async () => undefined,
+    }) as unknown as T3Code;
+  const log = { good: () => undefined, bad: (_where: string, text: string) => logged.push(text), plain: () => undefined };
+  const unused = { saveProjects: () => undefined, saveThreads: () => undefined, saveSessions: () => undefined, takeLimits: () => undefined, join: () => undefined, workspaceOf: () => null, renewSession: () => false };
+  const workspaces = new Workspaces(store, unused, {} as Xolotl, { heard: () => undefined, isLimited: () => false, pictureChanged: (id, state) => changes.push([id, state]) }, log, now, connect);
+  workspaces.start();
+  try {
+    assert.equal(workspaces.picture("env-1"), "catching-up");
+    emitReport({ providers: true });
+    assert.equal(workspaces.picture("env-1"), "catching-up", "provider catalog updates never mark the shell picture current");
+
+    emitReport({ synced: true });
+    assert.equal(workspaces.picture("env-1"), "current");
+
+    // Non-shell errors reported via follow's error callback log only and leave a healthy shell picture current.
+    emitError(new Error("subscribeServerConfig failed"));
+    assert.equal(workspaces.picture("env-1"), "current", "follow error callback must not move a current shell picture to catching-up");
+    assert.equal(logged.length, 1);
+
+    // Only a shell synced: false signal transitions current -> catching-up.
+    emitReport({ synced: false });
+    assert.equal(workspaces.picture("env-1"), "catching-up");
+    assert.deepEqual(changes, [["env-1", "current"], ["env-1", "catching-up"]]);
+  } finally {
+    await workspaces.stop();
+  }
+});

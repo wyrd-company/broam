@@ -1113,4 +1113,152 @@ suite("narrowed gates end to end", () => {
       await srv.stop();
     }
   });
+
+  test("Round 3 r5094740055: subscribeServerConfig RPC failure alone leaves a healthy shell picture current past the catch-up deadline", async () => {
+    const srv = await Serving.start(false, (one) => {
+      one.catchUpMs = 250;
+    });
+    const box2 = await new T3CodeStandIn("build-box-2").start();
+    try {
+      srv.xolotl.keys.set("xol_box2", "agents/build-box-2");
+      const joined2 = await srv.join(box2, "xol_box2");
+      await until(() => box2.isFollowed && box2.isSubscribed("subscribeServerConfig"));
+      await setupNarrowed(srv, 15);
+      await srv.change("workspace.hold", { workspace: box2.id, held: true });
+
+      const schedRun = {
+        id: "r-cfg-fail-sched",
+        status: "running" as const,
+        askedAt: srv.clock.now,
+        startedAt: srv.clock.now,
+        endedAt: null,
+        model: { instance: "claudeAgent", model: "claude-opus-5-6" },
+        conversation: "conv-cfg-fail",
+        message: "m-cfg-fail",
+        scheduledTaskId: "sched-cfg-fail",
+      };
+      box2.setThread({
+        id: "t-cfg-fail",
+        project: "shop",
+        title: "cfg-fail-sched",
+        model: { instance: "claudeAgent", model: "claude-opus-5-6" },
+        ranAt: srv.clock.now,
+        conversations: [{ driver: "claudeAgent", id: "conv-cfg-fail" }],
+        runs: [schedRun],
+      });
+      await srv.automation("PUT", "/v1/threads/{thread}/label", { owner: "storefront" }, { thread: "t-cfg-fail" }, 200, joined2.token);
+      await sleep(60);
+
+      // Start on box1 waits behind box2's active scheduled run.
+      const s1 = await askStart(srv, { "request-id": "r3-cfg-fail-1", owner: "storefront", "work-type": "building", models: [CLAUDE_MODEL] });
+      assert.equal(s1.status, "waiting");
+      assert.equal((s1 as WaitingStart).reasons[0]!.kind, "narrowed");
+
+      // Fail ONLY subscribeServerConfig with an RPC error while keeping the WebSocket and orchestration.subscribeShell open.
+      assert.equal(box2.endSubscription("subscribeServerConfig", "config stream reset"), 1);
+      assert.equal(box2.isFollowed, true, "shell stream remains open");
+      // Wait for subscribeServerConfig to reconnect and past catchUpMs (250 ms).
+      await until(() => box2.isSubscribed("subscribeServerConfig"), 5000);
+      await sleep(400);
+
+      assert.equal((await readStart(srv, (s1 as WaitingStart).start, 0)).status, "waiting", "existing waiting start must stay waiting past catch-up deadline when only config failed");
+      const s2 = await askStart(srv, { "request-id": "r3-cfg-fail-2", owner: "storefront", "work-type": "building", models: [CLAUDE_MODEL] });
+      assert.equal(s2.status, "waiting", "fresh start must still see box2's running scheduled task after a config-only failure");
+      assert.equal((s2 as WaitingStart).reasons[0]!.kind, "narrowed");
+
+      // Ending the scheduled run admits s1 (and keeps s2 waiting behind s1).
+      box2.setThread({ ...box2.threads.get("t-cfg-fail")!, runs: [{ ...schedRun, status: "completed", endedAt: srv.clock.now + 5 }] });
+      await until(async () => (await readStart(srv, (s1 as WaitingStart).start, 0)).status === "admitted");
+      assert.equal((await readStart(srv, (s2 as WaitingStart).start, 0)).status, "waiting");
+    } finally {
+      await box2.stop().catch(() => undefined);
+      await srv.stop();
+    }
+  });
+
+  test("Round 3 r5094740055 counterpart: ending only orchestration.subscribeShell while subscribeServerConfig stays open moves the picture to catching-up", async () => {
+    const srv = await Serving.start(false, (one) => {
+      one.catchUpMs = 250;
+    });
+    const box2 = await new T3CodeStandIn("build-box-2").start();
+    try {
+      srv.xolotl.keys.set("xol_box2", "agents/build-box-2");
+      const joined2 = await srv.join(box2, "xol_box2");
+      await until(() => box2.isFollowed && box2.isSubscribed("subscribeServerConfig"));
+      await setupNarrowed(srv, 15);
+      await srv.change("workspace.hold", { workspace: box2.id, held: true });
+
+      // Hold the upcoming shell resubscription so we observe catching-up -> out-of-reach -> current cleanly while config keeps flowing.
+      let releaseShell!: () => void;
+      const shellGate = new Promise<void>((resolve) => {
+        releaseShell = resolve;
+      });
+      box2.onSubscribeShell = () => shellGate;
+
+      // End ONLY orchestration.subscribeShell with an RPC failure; WebSocket and subscribeServerConfig stay open!
+      assert.equal(box2.endSubscription("orchestration.subscribeShell", "shell stream ended"), 1);
+      assert.equal(box2.isSubscribed("subscribeServerConfig"), true, "config stream stays open on the same socket");
+      await sleep(40);
+      // Config updates on the open stream must NOT mark the shell picture current.
+      box2.pushProviders();
+      await sleep(30);
+
+      // Even with no active run on box2, box1's start waits because box2's shell picture is catching-up.
+      const s1 = await askStart(srv, { "request-id": "r3-shell-only-1", owner: "storefront", "work-type": "building", models: [CLAUDE_MODEL] });
+      assert.equal(s1.status, "waiting", "ending only the shell subscription moves the workspace picture to catching-up");
+      assert.equal((s1 as WaitingStart).reasons[0]!.kind, "narrowed");
+
+      // After catchUpMs (250 ms), box2 expires to out-of-reach and wakes s1 by timer alone.
+      const s1Admitted = (await readStart(srv, (s1 as WaitingStart).start, 2)) as AdmittedStart;
+      assert.equal(s1Admitted.status, "admitted", "shell-only failure expires to out-of-reach at catchUpMs");
+      await deleteStart(srv, s1Admitted.start);
+
+      // Once the shell subscription recovers with a snapshot containing an active run, box2 becomes current again immediately.
+      const schedRun = {
+        id: "r-shell-recover",
+        status: "running" as const,
+        askedAt: srv.clock.now + 5,
+        startedAt: srv.clock.now + 5,
+        endedAt: null,
+        model: { instance: "claudeAgent", model: "claude-opus-5-6" },
+        conversation: "conv-shell-recover",
+        message: "m-shell-recover",
+        scheduledTaskId: "sched-shell-recover",
+      };
+      box2.threads.set("t-shell-recover", {
+        id: "t-shell-recover",
+        project: "shop",
+        title: "shell-recover",
+        model: { instance: "claudeAgent", model: "claude-opus-5-6" },
+        ranAt: srv.clock.now + 5,
+        conversations: [{ driver: "claudeAgent", id: "conv-shell-recover" }],
+        runs: [schedRun],
+      });
+      await srv.automation("PUT", "/v1/threads/{thread}/label", { owner: "storefront" }, { thread: "t-shell-recover" }, 200, joined2.token);
+      box2.onSubscribeShell = () => undefined;
+      releaseShell();
+      await until(() => box2.isFollowed, 5000);
+      await sleep(80);
+
+      const s2 = await askStart(srv, { "request-id": "r3-shell-only-2", owner: "storefront", "work-type": "building", models: [CLAUDE_MODEL] });
+      assert.equal(s2.status, "waiting", "recovered shell snapshot restores current state and counts active run");
+      assert.equal((s2 as WaitingStart).reasons[0]!.kind, "narrowed");
+
+      // Clean shell stream end (without RPC failure) while config stays open also moves the picture to catching-up.
+      box2.setThread({ ...box2.threads.get("t-shell-recover")!, runs: [{ ...schedRun, status: "completed", endedAt: srv.clock.now + 8 }] });
+      const s2Admitted = (await readStart(srv, (s2 as WaitingStart).start, 2)) as AdmittedStart;
+      assert.equal(s2Admitted.status, "admitted");
+      await deleteStart(srv, s2Admitted.start);
+      box2.onSubscribeShell = () => "silent";
+      assert.equal(box2.endSubscription("orchestration.subscribeShell"), 1);
+      assert.equal(box2.isSubscribed("subscribeServerConfig"), true);
+      await sleep(40);
+      const s3 = await askStart(srv, { "request-id": "r3-shell-clean-eof", owner: "storefront", "work-type": "building", models: [CLAUDE_MODEL] });
+      assert.equal(s3.status, "waiting", "clean shell stream end alone moves the workspace picture to catching-up");
+      assert.equal((s3 as WaitingStart).reasons[0]!.kind, "narrowed");
+    } finally {
+      await box2.stop().catch(() => undefined);
+      await srv.stop();
+    }
+  });
 });
