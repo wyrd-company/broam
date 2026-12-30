@@ -212,7 +212,7 @@ paths:
 
         1. **Ask,** with a request ID that is the same each time this piece of work is asked for. The same request ID from the same workspace is the same start, whatever else the call says. Broam derives the start ID and its T3 Code IDs deterministically from the workspace ID and the request ID, so a repeat after any time, a cleanup or an empty store yields the exact same command ID and T3 Code runs it once.
         2. **`admitted`, with `dispatch` `caller`:** start the work with the `model` of the answer and its three IDs. With `t3c` from version 0.3.5 on, that is `t3c thread start --thread-id <thread-id>` for a new thread, or `t3c thread start --thread <thread-id>` for one that the request named, each with `--provider <provider-instance> --model <model> --command-id <command-id> --message-id <message-id>`. T3 Code runs a command ID once, so a repeat after a lost answer joins the same run.
-        3. **`waiting`:** ask `GET /v1/starts/{start}?wait=50` again and again until it is admitted. Waiting is a decision and not a failure. A start whose caller has not asked for ten minutes stops waiting, and asking again puts it back.
+        3. **`waiting`:** ask `GET /v1/starts/{start}?wait=50` again and again until it is admitted. Waiting is a decision and not a failure. A start whose caller has not asked for ten minutes stops waiting. Asking again, by its ID or with the same request, puts it behind those that wait by then, with the same IDs.
 
         **When Broam cannot be reached, ordinary work starts anyway:** when this first request has no answer within five seconds, twice, or when no later one has an answer for two minutes. The caller then takes the first model that it listed and IDs of its own. Ready work never does this.
 

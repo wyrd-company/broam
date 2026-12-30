@@ -431,10 +431,8 @@ export class Starts {
           return settleAndAnswer(revived, true);
         }
         // Existing waiting start: refresh lastAskedAt and run the shared FIFO admission pass.
-        const wasInactive = now >= existing.lastAskedAt + WAITING_FOR;
-        const refreshed: StoredStart = { ...existing, lastAskedAt: Math.max(existing.lastAskedAt, now) };
-        store.touchStartAsked(existing.id, refreshed.lastAskedAt);
-        return settleAndAnswer(refreshed, wasInactive);
+        const wasInactive = this.#askedAgainInTx(existing, now);
+        return settleAndAnswer(store.start(existing.id)!, wasInactive);
       }
 
       const models: Model[] = request.models.map((one) => ({ instance: one["provider-instance"], model: one.model }));
@@ -498,6 +496,14 @@ export class Starts {
     return outcome;
   }
 
+  /** Keeps that a waiting start was asked for. One that nobody had asked for in ten minutes has lost its place, so it goes behind those that wait. Gives whether it had. */
+  #askedAgainInTx(start: StoredStart, now: Seconds): boolean {
+    const hasLostPlace = now >= start.lastAskedAt + WAITING_FOR;
+    if (hasLostPlace) this.#parts.store.reviveStart({ ...start, createdAt: now, lastAskedAt: now });
+    else this.#parts.store.touchStartAsked(start.id, Math.max(start.lastAskedAt, now));
+    return hasLostPlace;
+  }
+
   /** Handles `GET /v1/starts/{start}?wait=N`: returns immediately if admitted, or waits up to `waitSeconds`. */
   async read(workspace: string, id: StartId, waitSeconds: number, signal?: AbortSignal): Promise<StartAnswer | StartRefusal> {
     const deadline = Date.now() + waitSeconds * 1000;
@@ -516,10 +522,7 @@ export class Starts {
         if (current === null) return UNKNOWN_START;
         if (current.status === "withdrawn") return this.#afterLaunch(current);
         if (current.status === "admitted") return admittedAnswerOf(current);
-        const wasInactive = now >= current.lastAskedAt + WAITING_FOR;
-        const lastAskedAt = Math.max(current.lastAskedAt, now);
-        this.#parts.store.touchStartAsked(id, lastAskedAt);
-        if (wasInactive) shouldRevive = true;
+        if (this.#askedAgainInTx(current, now)) shouldRevive = true;
 
         const queue = this.#admitQueueInTx(now, joined);
         admittedIds = queue.admitted;

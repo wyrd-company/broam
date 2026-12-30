@@ -95,6 +95,13 @@ const readStart = (srv: Serving, id: string, wait?: number, token = srv.token): 
 const deleteStart = (srv: Serving, id: string, token = srv.token): Promise<void> =>
   srv.automation<void>("DELETE", "/v1/starts/{start}", undefined, { start: id }, 204, token);
 
+/** Lets time pass in which nobody uses anything, and Broam still knows how things stand. */
+const later = async (srv: Serving, seconds: Seconds): Promise<void> => {
+  srv.clock.now += seconds;
+  srv.xolotl.reads.push({ at: srv.clock.now - 60, provider: "claude", windows: [{ name: "7d", used: 0, resetsAt: MONDAY + WEEK, length: WEEK }] });
+  await srv.broam.look();
+};
+
 suite("automated work asks before it starts (/v1/starts)", () => {
   test("idempotency by (workspace, request-id), workspace isolation, validation, unknown instances, and missing catalog guard", async () => {
     const catalogGate = Promise.withResolvers<void>();
@@ -325,6 +332,59 @@ suite("automated work asks before it starts (/v1/starts)", () => {
     assert.equal(reAsked["command-id"], admitted1["command-id"]);
     assert.equal(reAsked["message-id"], admitted1["message-id"]);
   }));
+
+  test("a start that lost its place goes behind those that wait when it is asked for again, by its ID or with the same request, and keeps its ID", async () => {
+    const srv = await Serving.start(false, (one) => setupManualPools(one));
+    try {
+      await srv.broam.look();
+      await srv.change("budget.add", { budget: { name: "Storefront", product: null, share: 0, covers: [{ kind: "workspace", workspace: srv.box.id }] } });
+      const ask = (id: string): Promise<StartAnswer> => askStart(srv, { "request-id": id, owner: "storefront", "work-type": "building", models: [CLAUDE_MODEL] });
+      const [first, second] = [await ask("first"), await ask("second")];
+      await later(srv, 10 * MINUTE);
+      const third = await ask("third");
+      // Both come back within the same second, and one that asks in time keeps its place.
+      assert.deepEqual([(await readStart(srv, first.start)).start, (await ask("second")).start], [first.start, second.start]);
+      await later(srv, 5 * MINUTE);
+      for (const { start } of [second, first, third]) assert.equal((await readStart(srv, start)).status, "waiting");
+
+      // Room for one start at a time: half a percent each.
+      const order: string[] = [];
+      for (const share of [0.5, 1, 1.5]) {
+        await srv.change("shares.save", { changes: [{ target: { kind: "budget", budget: "storefront" }, pool: null, share }] });
+        for (const [name, { start }] of Object.entries({ first, second, third })) if (!order.includes(name) && (await readStart(srv, start)).status === "admitted") order.push(name);
+      }
+      assert.deepEqual(order, ["third", "first", "second"]);
+    } finally {
+      await srv.stop();
+    }
+  });
+
+  test("a start for ready work that lost its place goes behind another workspace's for the same launch, which then has it", async () => {
+    const srv = await Serving.start(false, (one) => setupManualPools(one));
+    const other = await new T3CodeStandIn("docs-box").start();
+    try {
+      await srv.broam.look();
+      srv.xolotl.keys.set("xol_docs", "agents/docs-box");
+      const { token } = await srv.join(other, "xol_docs");
+      await srv.change("budget.add", { budget: { name: "Storefront", product: null, share: 0, covers: [{ kind: "workspace", workspace: srv.box.id }] } });
+      let isOpen = false;
+      srv.launch = (id) => ({ id, owner: "storefront", workflow: null, providers: null, openPools: new Map(isOpen ? [["claude/7d", "release-1"]] : []) });
+      const ask = (id: string, by: string): Promise<StartAnswer> => askStart(srv, { "request-id": id, "launch-id": "launch-1", owner: "storefront", "work-type": "building", models: [CLAUDE_MODEL] }, by);
+      const [mine, theirs] = [await ask("mine", srv.token), await ask("theirs", token)];
+      assert.deepEqual([mine.status, theirs.status], ["waiting", "waiting"]);
+      await later(srv, 5 * MINUTE);
+      assert.equal((await readStart(srv, theirs.start, undefined, token)).status, "waiting");
+      await later(srv, 5 * MINUTE);
+      assert.equal((await readStart(srv, mine.start)).status, "waiting");
+      isOpen = true;
+      assert.equal((await srv.automation<ErrorAnswer>("GET", "/v1/starts/{start}", undefined, { start: mine.start }, 409)).error.code, "launch-taken");
+      const begins = await readStart(srv, theirs.start, undefined, token);
+      assert.deepEqual([begins.status, begins.start], ["admitted", theirs.start]);
+    } finally {
+      await srv.stop();
+      await other.stop();
+    }
+  });
 
   test("waiting start stops waiting after 10 minutes without asking, and asking again puts it back; measured-only admits waiting starts at once; GET ?wait=1 times out and wakes on DELETE or removal", async () => {
     const srv = await Serving.start(false, (one) => setupManualPools(one));

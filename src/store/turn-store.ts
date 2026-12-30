@@ -526,7 +526,7 @@ export class TurnStore {
     );
   }
 
-  /** Re-inserts a withdrawn start with a fresh `created_at` and new rowid so it queues anew at the back of the waiting line, even within the same second. */
+  /** Re-inserts a start that was withdrawn or lost its place with a fresh `created_at` and new rowid so it queues anew at the back of the waiting line, even within the same second. */
   reviveStart(start: StoredStart): void {
     this.#db.transaction(() => {
       this.#db.run("DELETE FROM start WHERE id = ?", start.id);
