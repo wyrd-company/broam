@@ -22,7 +22,14 @@ Divide each AI provider's week between your products, epics and types of work, a
 ## Documentation
 
 - [Set up Broam](docs/user/setup.md) — deploy Broam, add its Kiroshi plugin, join a T3 Code workspace, create your first budget, and troubleshoot common issues.
+- [Divide the week](docs/user/divide-the-week.md) — add budgets, change shares, give one provider another share, limit a type of work, and undo a change.
+- [Continue a held thread](docs/user/held-threads.md) — see why a thread waits, and go on with another provider or an override.
+- [Use what the week would leave over](docs/user/leftover-usage.md) — mark work as ready, record a promotion, and claim a reset in time.
+- [Measure an environment without holding it](docs/user/measure-only.md) — let one environment go on whatever its budgets say.
+- [What the Budget page shows](docs/user/budget-page.md) — every figure and word on the page, and how budgets lend.
+- [How projects and epics share the week](docs/user/projects-and-epics.md) — an epic's budget inside its project's, and what happens when the epic is finished.
 - [Configuration reference](docs/user/configuration.md) — every setting, environment variable, CLI flag, secret source, and downloadable schema for `broam serve` and `broam-hook`.
+- [Tools for coding agents](docs/user/agent-tools.md) — what Claude Code, Codex and Antigravity can ask Broam themselves.
 
 The [release notes](https://github.com/wyrd-company/broam/releases) say what each version brings. Broam's [concept](docs/concepts/broam.yml) says what it does, and its [technical design](docs/technical-designs/architecture.yml) says how it is built.
 

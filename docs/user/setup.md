@@ -1,6 +1,5 @@
 ---
 title: Set up Broam
-description: Step-by-step guide to deploying Broam, connecting T3 Code Desktop through Kiroshi, joining a workspace, creating your first budget, seeing a thread wait, and troubleshooting.
 product: broam
 ---
 
@@ -249,7 +248,7 @@ Now let us confirm end-to-end that Broam holds a thread when its budget runs out
    If you are unsure how much to grant, press **Ask what it needs** in the thread's **Budget** details card first. Broam asks the agent for a short estimate and tells it to leave the work paused. If it begins the work anyway, Broam stops it before long. If it gets a usable answer, the card shows a range as a percentage of the weekly limit and a short note (otherwise it says the agent could not estimate). Asking spends a small turn that the **Reserve** pays for, and the thread stays held afterward until you grant an override, move it to another provider, or its budget reopens.
 6. Watch the thread continue on its own: Broam lifts the hold and dispatches the continuation automatically, so do not send the message again. (Only if a held thread shows **Needs a person**—meaning automatic continuation could not run—send a message yourself to resume it.)
 
-You now have Broam measuring usage, enforcing budgets across your workspace's coding agents, and letting operators override individual threads when needed. For all configuration options, environment variables, OpenBao authentication modes, and CLI flags, see the [Configuration reference](configuration.md).
+You now have Broam measuring usage, enforcing budgets across your workspace's coding agents, and letting operators override individual threads when needed. [What the Budget page shows](budget-page.md) explains its figures, and [Divide the week](divide-the-week.md) and [Continue a held thread](held-threads.md) cover daily use. For all configuration options, environment variables, OpenBao authentication modes, and CLI flags, see the [Configuration reference](configuration.md).
 
 ## When something is wrong
 
