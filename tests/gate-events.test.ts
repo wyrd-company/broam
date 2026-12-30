@@ -86,11 +86,11 @@ suite("gate events end to end", () => {
       srv.clock.now += INTERVAL;
       srv.xolotl.reads.push({ at: srv.clock.now - MINUTE, provider: "claude", windows: [{ name: "7d", used: 68, resetsAt, length: WEEK }] });
       await srv.broam.look();
-      await until(() => nats.stream.some((m) => m.subject === "broam.gate.narrowed" && m.event.type !== "broam.gate.removed" && m.event.gate.budget === "storefront"));
+      await until(() => nats.stream.some((m) => m.subject === "broam.gate.narrowed" && "gate" in m.event && m.event.gate.budget === "storefront"));
 
       // Close storefront via share reduction.
       await srv.change("shares.save", { changes: [{ target: { kind: "budget", budget: "storefront" }, pool: null, share: 30 }] });
-      await until(() => nats.stream.some((m) => m.subject === "broam.gate.closed" && m.event.type !== "broam.gate.removed" && m.event.gate.budget === "storefront"));
+      await until(() => nats.stream.some((m) => m.subject === "broam.gate.closed" && "gate" in m.event && m.event.gate.budget === "storefront"));
 
       // Reopen storefront via weekly reset (checkGates without a pass!).
       srv.clock.now = resetsAt + 10;
@@ -228,7 +228,7 @@ suite("gate events end to end", () => {
       await until(() => nats.consumerState().get(`storefront\n${POOL}`) === "open", 3500);
       assert.ok(Date.now() < resetAt * 1000 + 1500, "#watchResets published opened event promptly at resetAt without waiting for #renew");
       assert.equal(nats.consumerState().get(`storefront\n${POOL}`), "open", "#watchResets published opened event at weekly reset with nobody acting");
-      const opened = nats.stream.findLast((m) => m.event.type !== "broam.gate.removed" && m.event.gate.budget === "storefront" && m.event.gate.pool === POOL)!;
+      const opened = nats.stream.findLast((m) => "gate" in m.event && m.event.gate.budget === "storefront" && m.event.gate.pool === POOL)!;
       assert.equal(opened.subject, "broam.gate.opened");
       assertGateEvent(opened.event);
     } finally {
@@ -263,15 +263,15 @@ suite("gate events end to end", () => {
       nats.delayMs = 0;
       nats.loseAck = true;
       nats.isSilent = false;
-      await until(() => nats.stream.some((m) => m.event.type !== "broam.gate.removed" && m.event.gate.budget === "storefront" && m.event.gate.state === "closed"));
-      const beforeRestart = nats.stream.find((m) => m.event.type !== "broam.gate.removed" && m.event.gate.budget === "storefront")!;
-      assert.equal(nats.stream.filter((m) => m.event.type !== "broam.gate.removed" && m.event.gate.budget === "storefront").length, 1, "coalesced rapid transitions into single present-state event");
+      await until(() => nats.stream.some((m) => "gate" in m.event && m.event.gate.budget === "storefront" && m.event.gate.state === "closed"));
+      const beforeRestart = nats.stream.find((m) => "gate" in m.event && m.event.gate.budget === "storefront")!;
+      assert.equal(nats.stream.filter((m) => "gate" in m.event && m.event.gate.budget === "storefront").length, 1, "coalesced rapid transitions into single present-state event");
 
       await srv.restart();
       nats.loseAck = false;
       await until(() => nats.attempts.some((a) => a.msgId === beforeRestart.msgId && a.duplicate));
       await sleep(50);
-      assert.equal(nats.stream.filter((m) => m.event.type !== "broam.gate.removed" && m.event.gate.budget === "storefront").length, 1, "post-restart retry used exact same Nats-Msg-Id and deduplicated");
+      assert.equal(nats.stream.filter((m) => "gate" in m.event && m.event.gate.budget === "storefront").length, 1, "post-restart retry used exact same Nats-Msg-Id and deduplicated");
       assert.equal(nats.consumerState().get(`storefront\n${POOL}`), "closed");
     } finally {
       await srv.stop();
@@ -318,7 +318,7 @@ suite("gate events end to end", () => {
       await until(() => nats.consumerState().has(`billing\n${POOL}`));
       const expectedBilling = (await gatesOf(srv)).gates.find((g) => g.budget === "billing" && g.pool === POOL)!;
       assert.equal(nats.consumerState().get(`billing\n${POOL}`), expectedBilling.state, "change.undo announces restored budget's present gate state");
-      const lastBilling = nats.stream.findLast((m) => m.event.type !== "broam.gate.removed" && m.event.gate.budget === "billing" && m.event.gate.pool === POOL)!;
+      const lastBilling = nats.stream.findLast((m) => "gate" in m.event && m.event.gate.budget === "billing" && m.event.gate.pool === POOL)!;
       assert.notEqual(lastBilling.msgId, beforeRestart.msgId);
       assertGateEvent(lastBilling.event);
     } finally {

@@ -3,12 +3,16 @@ import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 
 import type { BudgetId, Gate, GateState, KnownProvider, PoolId, StartId } from "../interface/http-api.generated.ts";
-import { intervalAt, type Seconds } from "../pools/types.ts";
+import { intervalAt, WEEK, type Seconds } from "../pools/types.ts";
 import type { StartStatus, StoredStart } from "../starts/types.ts";
 import { classifyRunSpan, runOriginOf, type QuestionHeldRunOf } from "../turns/origin.ts";
 import type { Claim, Decided, Hold, Milliseconds, Model, PendingSend, Question, RunOrigin, RunSpan, RunSpanKind, StoredRunSpan, ThreadRead, Wait } from "../turns/types.ts";
 import { Database, type Row } from "./database.ts";
+import type { Notice } from "../sources/nats.ts";
 import type { StoredNeed } from "./store.ts";
+
+/** For how long an event that was sent is remembered, so that it is not sent again. Nothing that is said once comes up again after that. */
+const NOTICES_KEPT = 5 * WEEK;
 
 /** A T3 Code thread detail read paired with the single Broam timestamp taken right after the answer arrived. */
 export interface ObservedRead {
@@ -252,6 +256,8 @@ CREATE TABLE IF NOT EXISTS gate_state (
   published_number INTEGER NOT NULL DEFAULT 0,
   PRIMARY KEY (budget, pool)
 ) STRICT, WITHOUT ROWID;
+-- Other events, each said once: when Broam first had it to say, the event as JSON, and whether NATS has acknowledged it.
+CREATE TABLE IF NOT EXISTS notice (id TEXT PRIMARY KEY, at INTEGER NOT NULL, event TEXT NOT NULL, published INTEGER NOT NULL DEFAULT 0) STRICT, WITHOUT ROWID;
 `;
 
 /**
@@ -923,6 +929,24 @@ export class TurnStore {
     return this.#db
       .all("SELECT budget, pool, state, number, at, gate, published_number FROM gate_state WHERE published_number < number ORDER BY number ASC, budget ASC, pool ASC")
       .map(gateStateRowOf);
+  }
+
+  /** Keeps what there is to say now, each once, and forgets what is not so any more before anybody was told. Says whether something waits to be sent. */
+  syncNotices(notices: readonly Notice[], at: Seconds): boolean {
+    return this.#db.transaction(() => {
+      const ids = JSON.stringify(notices.map(({ id }) => id));
+      this.#db.run("DELETE FROM notice WHERE (published = 0 OR at < ?) AND id NOT IN (SELECT value FROM json_each(?))", at - NOTICES_KEPT, ids);
+      for (const notice of notices) this.#db.run("INSERT OR IGNORE INTO notice (id, at, event) VALUES (?, ?, ?)", notice.id, at, JSON.stringify(notice));
+      return this.pendingNotices().length > 0;
+    });
+  }
+
+  pendingNotices(): Notice[] {
+    return this.#db.all("SELECT event FROM notice WHERE published = 0 ORDER BY at, id").map(({ event }) => JSON.parse(event as string) as Notice);
+  }
+
+  markNoticePublished(id: string): void {
+    this.#db.run("UPDATE notice SET published = 1 WHERE id = ?", id);
   }
 
   /**

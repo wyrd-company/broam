@@ -3,8 +3,9 @@ import { suite, test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 
 import { UNASSIGNED } from "../budgets/division.ts";
+import type { ResetEvent } from "../interface/gate-events.generated.ts";
 import { isKnownEvent } from "../interface/gate-events.ts";
-import { DAY, type Seconds } from "../pools/types.ts";
+import { DAY, WEEK, type Seconds } from "../pools/types.ts";
 import { TurnStore } from "../store/turn-store.ts";
 import { assertGateEvent } from "../../tests/definition.ts";
 import { NatsStandIn } from "../../tests/stand-ins/nats.ts";
@@ -28,7 +29,7 @@ suite("gate events persistence and publisher", () => {
     const week = keeping({ a: 40, b: 30 });
     let now: Seconds = MONDAY;
     let current = standing(week, [poolOf(CLAUDE, { by: { a: 10, b: 10, none: 5 }, resetsIn: 3.5 * DAY })]);
-    const events = new GateEvents({ store, sink: nats, standing: () => current, now: () => now, log: SILENT_LOG, url: "nats://test", retryMs: 20 });
+    const events = new GateEvents({ store, sink: nats, standing: () => current, notices: () => [], now: () => now, log: SILENT_LOG, url: "nats://test", retryMs: 20 });
     try {
       events.start();
       await until(() => nats.readyCount === 1);
@@ -48,7 +49,7 @@ suite("gate events persistence and publisher", () => {
       assert.equal(isKnownEvent(e1.event), true);
       assertGateEvent(e1.event);
       assert.notEqual(e1.event.type, "broam.gate.removed");
-      if (e1.event.type !== "broam.gate.removed") {
+      if ("gate" in e1.event) {
         assert.equal(e1.event.gate.state, "narrowed");
         assert.equal(e1.event.gate.reopens, null);
       }
@@ -92,7 +93,7 @@ suite("gate events persistence and publisher", () => {
     let now: Seconds = MONDAY;
     let current = standing(week, [poolOf(CLAUDE, { by: { a: 10, b: 10 }, resetsIn: 3.5 * DAY })]);
 
-    const first = new GateEvents({ store, sink: nats, standing: () => current, now: () => now, log: SILENT_LOG, url: "nats://test", retryMs: 20 });
+    const first = new GateEvents({ store, sink: nats, standing: () => current, notices: () => [], now: () => now, log: SILENT_LOG, url: "nats://test", retryMs: 20 });
     first.start();
     await until(() => nats.readyCount === 1);
 
@@ -112,7 +113,7 @@ suite("gate events persistence and publisher", () => {
     // Restart with NATS now acknowledging, and with a later clock (must keep original event timestamp and ID!).
     nats.loseAck = false;
     now += 300;
-    const second = new GateEvents({ store, sink: nats, standing: () => current, now: () => now, log: SILENT_LOG, url: "nats://test", retryMs: 20 });
+    const second = new GateEvents({ store, sink: nats, standing: () => current, notices: () => [], now: () => now, log: SILENT_LOG, url: "nats://test", retryMs: 20 });
     try {
       second.start();
       await until(() => store.pendingGateStates().length === 0);
@@ -133,7 +134,7 @@ suite("gate events persistence and publisher", () => {
     const week = keeping({ a: 40, b: 30 });
     let now: Seconds = MONDAY;
     let current = standing(week, [poolOf(CLAUDE, { by: { a: 10, b: 10 }, resetsIn: 3.5 * DAY })]);
-    const events = new GateEvents({ store, sink: nats, standing: () => current, now: () => now, log: SILENT_LOG, url: "nats://test", retryMs: 25 });
+    const events = new GateEvents({ store, sink: nats, standing: () => current, notices: () => [], now: () => now, log: SILENT_LOG, url: "nats://test", retryMs: 25 });
     try {
       events.start();
       // Bounce open -> closed -> open -> narrowed while NATS is completely unreachable.
@@ -173,7 +174,7 @@ suite("gate events persistence and publisher", () => {
     const withB = keeping({ a: 40, b: 30 });
     const withoutB = keeping({ a: 40 });
     let current = standing(withB, [poolOf(CLAUDE, { by: { a: 10, b: 30 }, resetsIn: 3.5 * DAY })]);
-    const first = new GateEvents({ store, sink: nats, standing: () => current, now: () => now, log: SILENT_LOG, url: "nats://test", retryMs: 20 });
+    const first = new GateEvents({ store, sink: nats, standing: () => current, notices: () => [], now: () => now, log: SILENT_LOG, url: "nats://test", retryMs: 20 });
     first.start();
     await until(() => nats.stream.length === 1);
     assert.equal(nats.stream[0]!.subject, "broam.gate.closed");
@@ -193,7 +194,7 @@ suite("gate events persistence and publisher", () => {
 
     nats.loseAck = false;
     now += 120;
-    const second = new GateEvents({ store, sink: nats, standing: () => current, now: () => now, log: SILENT_LOG, url: "nats://test", retryMs: 20 });
+    const second = new GateEvents({ store, sink: nats, standing: () => current, notices: () => [], now: () => now, log: SILENT_LOG, url: "nats://test", retryMs: 20 });
     try {
       second.start();
       await until(() => store.pendingGateStates().length === 0);
@@ -229,7 +230,7 @@ suite("gate events persistence and publisher", () => {
     const withoutB = keeping({ a: 40 });
     // Both budget a and budget b start closed on CLAUDE pool.
     let current = standing(withB, [poolOf(CLAUDE, { by: { a: 40, b: 30 }, resetsIn: 3.5 * DAY })]);
-    const first = new GateEvents({ store, sink: nats, standing: () => current, now: () => now, log: SILENT_LOG, url: "nats://test", retryMs: 20 });
+    const first = new GateEvents({ store, sink: nats, standing: () => current, notices: () => [], now: () => now, log: SILENT_LOG, url: "nats://test", retryMs: 20 });
     first.start();
     await until(() => nats.stream.length === 2);
     assert.equal(nats.consumerState().get(`a\n${POOL}`), "closed");
@@ -260,7 +261,7 @@ suite("gate events persistence and publisher", () => {
     // 3. Restart Broam while pool is still absent and allow acks -> exact same Nats-Msg-Id deduplicates and settles; a stays closed.
     nats.loseAck = false;
     now += 120;
-    const second = new GateEvents({ store, sink: nats, standing: () => current, now: () => now, log: SILENT_LOG, url: "nats://test", retryMs: 20 });
+    const second = new GateEvents({ store, sink: nats, standing: () => current, notices: () => [], now: () => now, log: SILENT_LOG, url: "nats://test", retryMs: 20 });
     try {
       second.start();
       await until(() => store.pendingGateStates().length === 0, 1000);
@@ -291,6 +292,34 @@ suite("gate events persistence and publisher", () => {
       assert.equal(nats.consumerState().get(`a\n${POOL}`), "closed");
     } finally {
       await second.stop();
+      store.close();
+    }
+  });
+
+  test("says a notice once, with the same ID after a lost answer, and never one that is not so any more", async () => {
+    const store = new TurnStore(null);
+    const nats = new NatsStandIn();
+    const notice = (id: string): ResetEvent => ({ id, type: "broam.reset.due", at: "2027-03-01T09:00:00Z", provider: { id: "claude", name: "Claude" }, because: "expires", "claim-by": "2027-03-02T09:00:00Z", "expires-at": "2027-03-02T09:00:00Z", pool: null });
+    let [now, notices]: [Seconds, ResetEvent[]] = [MONDAY, [notice("one"), notice("two")]];
+    const events = new GateEvents({ store, sink: nats, standing: () => standing(keeping({ a: 40 }), []), notices: () => notices, now: () => now, log: SILENT_LOG, url: "nats://test", retryMs: 20 });
+    nats.isSilent = true;
+    try {
+      events.start();
+      notices = [notice("two")];
+      events.sync();
+      nats.loseAck = 1;
+      nats.isSilent = false;
+      await until(() => nats.attempts.length === 2 && store.pendingNotices().length === 0);
+      assert.deepEqual([nats.stream.map(({ msgId }) => msgId), nats.attempts.map(({ msgId }) => msgId)], [["two"], ["two", "two"]]);
+      for (const next of [[], [notice("two")], []]) {
+        notices = next;
+        events.sync();
+      }
+      now += 6 * WEEK;
+      events.sync();
+      assert.deepEqual([store.pendingNotices(), nats.attempts.length], [[], 2]);
+    } finally {
+      await events.stop();
       store.close();
     }
   });

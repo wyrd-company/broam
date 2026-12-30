@@ -3,6 +3,7 @@ import { tenth } from "../budgets/tenths.ts";
 import { typeName } from "../decisions/decisions.ts";
 import type { HeldThread as HeldView, KnownProvider, Label, Need, Override, Overview, Source, UsedByPool, Workspace as WorkspaceView, WorkType } from "../interface/http-api.generated.ts";
 import { sourceKey } from "../labels/labels.ts";
+import { dueResets } from "../pools/held-resets.ts";
 import { drawsOn, kindOf, nameOf, providerName } from "../pools/limits.ts";
 import type { Seconds } from "../pools/types.ts";
 import type { ProviderInstanceInfo } from "../sources/t3code.ts";
@@ -105,7 +106,7 @@ export function overview(known: Known): Overview {
       const found = workspaces.find((one) => one.id === id);
       return found === undefined ? [] : [{ workspace: { id: found.id, name: found.name }, workflow, owner }];
     }),
-    resets: known.heldResets.map(({ provider, expiresAt, count }) => ({ provider: { id: provider, name: providerName(provider) }, count, "expires-at": timeOrNull(expiresAt), "claim-by": null, because: null, pool: null })),
+    resets: dueResets(known.heldResets, standing.pools.values(), now).map(({ provider, expiresAt, count, due }) => ({ provider: { id: provider, name: providerName(provider) }, count, "expires-at": timeOrNull(expiresAt), "claim-by": timeOrNull(due?.claimBy ?? null), because: due?.because ?? null, pool: due?.because === "runs-out" ? due.pool : null })),
     overrides: known.overrides,
     "accounts-left-out": measured.accountsLeftOut.map(({ provider, accounts }) => ({ provider: { id: provider, name: providerName(provider) }, accounts })),
     operators: operators.names().map((operator) => ({ operator, used: operators.of(operator) })),
