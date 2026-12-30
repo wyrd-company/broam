@@ -163,9 +163,9 @@ export class T3CodeStandIn {
   /** The Google account that its Antigravity is signed in to. */
   email = "Ana@example.com";
   /** Overrides of provider statuses for tests (disabled, unavailable, or custom models). */
-  /** The provider instances that a client had it look at again, and whether it says nothing to that. */
+  /** The provider instances that a client had it look at again, and what that takes. */
   readonly lookedAt: string[] = [];
-  looksInVain = false;
+  looking: Promise<unknown> = Promise.resolve();
   providerOverrides = new Map<string, { readonly enabled?: boolean; readonly installed?: boolean; readonly status?: string; readonly availability?: string; readonly auth?: { readonly status: string; readonly email?: string }; readonly displayName?: string; readonly models?: readonly { readonly slug: string; readonly name: string; readonly shortName?: string; readonly subProvider?: string; readonly isDefault?: boolean; readonly isLegacy?: boolean; readonly aliases?: readonly string[]; readonly capabilities?: object }[] }>();
   /** Optional HTTP request interceptor for tests; returning `true` stops further handling (e.g. after resetting the socket). */
   onHttp: ((request: IncomingMessage) => boolean | void | Promise<boolean | void>) | undefined;
@@ -424,8 +424,7 @@ export class T3CodeStandIn {
         if (tag === "server.refreshProviders" && (envelope.payload as { readonly limitsOnly?: boolean }).limitsOnly !== true) {
           const { instanceId } = envelope.payload as unknown as { readonly instanceId: string };
           this.lookedAt.push(instanceId);
-          if (this.looksInVain) continue;
-          send({ _tag: "Exit", requestId: id, exit: { _tag: "Success", value: (this.#providerStatuses() as { readonly payload: unknown }).payload } });
+          void this.looking.then(() => send({ _tag: "Exit", requestId: id, exit: { _tag: "Success", value: (this.#providerStatuses() as { readonly payload: unknown }).payload } }));
           continue;
         }
         if (tag === "server.refreshProviders") this.limitsAsked++;

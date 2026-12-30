@@ -158,6 +158,8 @@ suite("ready work, from a person's mark to the work that a workspace begins", ()
     await until(() => other.desk.run(thread, run).hasWorked === true);
     serving.xolotl.log.push({ at: serving.clock.now, client: "agents/docs-box", session: sessionDigest("claude-code", other.desk.conversation(thread)), price: 25 });
     await later(broam, INTERVAL + 30);
+    // A new release is seen to be used at the look after the one that made it.
+    await until(async () => (await items(broam))[0]!.state === "running");
     const [topped] = await items(broam);
     assert.deepEqual([topped!.state, topped!.release!.used, events().length], ["running", 0, 2]);
     assert.equal((await other.desk.over(thread, run)).status, "completed");

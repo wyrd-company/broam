@@ -1060,7 +1060,7 @@ suite("automated work asks before it starts (/v1/starts)", () => {
       assert.deepEqual([await ask("claudeAgent", "claude-opus-6"), await ask("claudeAgent_off", "claude-fable-5-1")], ["claude-opus-6", "claude-fable-5-1"]);
 
       // Without an answer nobody knows, and the start goes on as if there were no list.
-      box.looksInVain = true;
+      box.looking = new Promise(() => undefined);
       const began = Date.now();
       assert.equal(await ask("claudeAgent", "claude-opus-7"), "claude-opus-7");
       assert.ok(Date.now() - began < 4500, "within the time that a caller waits");
@@ -1102,6 +1102,17 @@ suite("automated work asks before it starts (/v1/starts)", () => {
     }
   };
   const nobody = { "work-type": "building", models: [CLAUDE_MODEL] } as const;
+  /** A start with a model that nobody has on a list yet, so that T3 Code is asked, and what the answer to that waits for. */
+  const inQuestion = (srv: Serving) => {
+    const looked = Promise.withResolvers<void>();
+    srv.box.looking = looked.promise;
+    srv.box.providerOverrides.set("claudeAgent", { models: [{ slug: "claude-opus-5-6", name: "Claude Opus 5.6" }, { slug: "claude-opus-6", name: "Claude Opus 6" }] });
+    const ask = async (id: string, rest: Partial<StartRequest>, token = srv.token): Promise<{ readonly status: number; readonly body: AdmittedStart & ErrorAnswer }> => {
+      const answer = await fetch(`${srv.broam.url}/v1/starts`, { method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${token}` }, body: JSON.stringify({ "request-id": id, "work-type": "building", models: [{ "provider-instance": "claudeAgent", model: "claude-opus-6" }], ...rest }) });
+      return { status: answer.status, body: (await answer.json()) as AdmittedStart & ErrorAnswer };
+    };
+    return { ask, answer: () => looked.resolve(), isAsked: (times: number) => until(() => srv.box.lookedAt.length === times) };
+  };
   const whom = ({ owner, budget }: StartAnswer): unknown[] => [owner, budget.id, budget.name];
 
   test("a start without an owner is for what the thread, the delegating thread or the project is for, in this order", covered(async (srv, { cover }) => {
@@ -1144,6 +1155,57 @@ suite("automated work asks before it starts (/v1/starts)", () => {
     assert.deepEqual(await labelOf(start["thread-id"]), [{ value: "storefront", from: "project" }, "thread", "storefront"]);
     assert.deepEqual([await left("storefront"), await left("docs")], [of - aside, by]);
     assert.deepEqual(await askStart(srv, { "request-id": "one", ...nobody, project: "shop" }), start, "its answer stays the one that it was decided for");
+  }));
+
+  test("what changes while T3 Code looks for a model counts: the cover, the same request, and ready work that is over", covered(async (srv, { cover }) => {
+    srv.launch = (id) => (id === "launch-1" ? { id, owner: "docs", workflow: null, providers: null, openPools: new Map([["claude/7d", "release-1"]]) } : null);
+    const { ask, answer, isAsked } = inQuestion(srv);
+    const asked = [ask("one", { project: "shop" }), ask("one", { project: "shop" }), ask("launch-1", { "launch-id": "launch-1" })];
+    await isAsked(3);
+    await cover("docs", "*", "shop");
+    srv.launch = () => null;
+    answer();
+    const [one, same, launch] = await Promise.all(asked);
+    assert.deepEqual([one!.status, one!.body.status, ...whom(one!.body)], [200, "admitted", "docs", "docs", "Docs"]);
+    assert.deepEqual(same, one, "one start");
+    assert.deepEqual([launch!.status, launch!.body.error.code], [409, "launch-over"]);
+  }));
+
+  test("a workspace that a person removes while T3 Code looks for a model gets no start, and takes no launch with it", covered(async (srv) => {
+    const other = await new T3CodeStandIn("docs-box").start();
+    try {
+      srv.xolotl.keys.set("xol_other", "agents/docs-box");
+      const { token } = await srv.join(other, "xol_other");
+      srv.launch = (id) => ({ id, owner: "docs", workflow: null, providers: null, openPools: new Map([["claude/7d", "release-1"]]) });
+      const { ask, answer, isAsked } = inQuestion(srv);
+      const asked = [ask("one", { project: "shop", workflow: "sweep" }), ask("launch-1", { "launch-id": "launch-1" })];
+      await isAsked(2);
+      const removal = randomUUID();
+      await srv.change("workspace.remove", { workspace: srv.box.id }, removal);
+      answer();
+      assert.deepEqual((await Promise.all(asked)).map(({ status, body }) => [status, body.error.code]), [[401, "unknown-token"], [401, "unknown-token"]]);
+      const taken = await askStart(srv, { "request-id": "launch-1", "launch-id": "launch-1", ...nobody }, token);
+      assert.equal(taken.status, "admitted", "nobody has the launch");
+      await srv.change("change.undo", { undo: removal });
+      assert.equal((await srv.person("overview", {})).workflows.length, 0);
+    } finally {
+      await other.stop();
+    }
+  }));
+
+  test("Broam can stop while T3 Code looks for a model, and the same request makes the start after that", covered(async (srv) => {
+    const { ask, isAsked } = inQuestion(srv);
+    const cut = ask("one", { project: "shop" }).then(() => "answered", () => "cut");
+    await isAsked(1);
+    const began = Date.now();
+    await srv.halt();
+    assert.ok(Date.now() - began < 2000, "it does not wait for that");
+    assert.equal(await cut, "cut");
+    srv.box.looking = Promise.resolve();
+    await srv.restart();
+    await until(() => srv.box.isFollowed);
+    assert.equal((await ask("one", { project: "shop" })).body.status, "admitted");
+    assert.deepEqual(srv.said, []);
   }));
 
   test("a named owner is the thread's own, and unassigned as well", covered(async (srv, { begin, labelOf }) => {

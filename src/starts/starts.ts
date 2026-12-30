@@ -46,6 +46,7 @@ export const WORKFLOW_KEPT = 5 * WEEK;
 const PATIENCE = 30_000;
 
 const LAUNCH_OVER: StartRefusal = { status: 409, error: { code: "launch-over", message: "This ready work has begun already, a person took it out of the order, or its epic is finished." } };
+const UNKNOWN_TOKEN: StartRefusal = { status: 401, error: { code: "unknown-token", message: "No workspace has this token. Run broam-hook setup again." } };
 const UNKNOWN_START: StartRefusal = { status: 404, error: { code: "unknown-start", message: "This workspace has no such start. Ask for it again." } };
 const DELEGATED_PREFIX = "thread:delegated-task:";
 /** A start that was refused keeps nothing, so its request ID is as good as new. */
@@ -426,7 +427,8 @@ export class Starts {
     const outcome = store.transaction((): StartAnswer | StartRefusal => {
       const now = this.#parts.now();
       const joined = new Set(this.#parts.known.workspaces().map(({ id }) => id));
-      joined.add(workspace);
+      // A person can have removed it while T3 Code was asked. Everything else that decides is read from here on, too.
+      if (!joined.has(workspace)) return UNKNOWN_TOKEN;
 
       const settleAndAnswer = (target: StoredStart, changedWaiting: boolean): StartAnswer | StartRefusal => {
         const queue = this.#admitQueueInTx(now, joined);
@@ -573,7 +575,7 @@ export class Starts {
         const now = this.#parts.now();
         const joined = new Set(this.#parts.known.workspaces().map(({ id: ws }) => ws));
         if (!joined.has(workspace)) {
-          return { status: 401, error: { code: "unknown-token", message: "No workspace has this token. Run broam-hook setup again." } };
+          return UNKNOWN_TOKEN;
         }
         const current = this.#parts.store.startOfWorkspace(workspace, id);
         if (current === null) return UNKNOWN_START;
