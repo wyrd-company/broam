@@ -146,17 +146,22 @@ export function checkUserDocs() {
     }
   }
 
-  // Verify every listed asset exists, is not a Markdown page, and is linked by a page (wyrd.foo used-assets rule).
+  // The product's own logo, favicon and social image are used without a page linking them.
+  for (const field of ["logo", "logo-dark", "favicon", "social-image"]) {
+    if (product[field] !== undefined) linkedAssets.add(product[field]);
+  }
+
+  // Verify every listed asset exists, is not a Markdown page, and is used by a page or the product (wyrd.foo used-assets rule).
   const assets = docsYml.assets ?? [];
   assert.ok(Array.isArray(assets) && assets.length > 0, "docs/user/docs.yml must list published assets.");
   assert.equal(new Set(assets).size, assets.length, "docs/user/docs.yml contains duplicate assets.");
   for (const asset of assets) {
     assert.ok(!asset.endsWith(".md"), `docs/user/docs.yml lists Markdown page in assets: ${asset}`);
     assert.ok(existsSync(join(DOCS_DIR, asset)), `docs/user/docs.yml lists missing asset: ${asset}`);
-    assert.ok(linkedAssets.has(asset), `docs/user/docs.yml asset "${asset}" is not linked from any docs/user/*.md page.`);
+    assert.ok(linkedAssets.has(asset), `docs/user/docs.yml asset "${asset}" is not used by any docs/user/*.md page or by products.broam.`);
   }
   for (const used of linkedAssets) {
-    assert.ok(assets.includes(used), `docs/user/docs.yml is missing linked asset "${used}".`);
+    assert.ok(assets.includes(used), `docs/user/docs.yml is missing used asset "${used}".`);
   }
 
   // Verify docs/user/examples/compose.yml is valid Compose YAML matching config-minimal.yml mounts and secrets.
