@@ -12,7 +12,7 @@ In this guide we deploy Broam, add its Kiroshi plugin and open it in T3 Code Des
 
 Make sure these parts are running and reachable over the network:
 
-- **Xolotl `0.9.4` or later** (with your provider accounts added and your workspace's coding agents already routed through it). Once Broam sends hold timestamps on Xolotl's clock, Xolotl `0.9.5` or later is required.
+- **Xolotl `0.9.5` or later** (with your provider accounts added and your workspace's coding agents already routed through it). Broam also runs against Xolotl `0.9.4` without clock translation and logs a reminder on startup to upgrade to `0.9.5`.
 - **Kiroshi `0.6.0` or later** running outside the workspaces as a Kiroshi Controller with sign-in enabled, reachable over HTTPS (or localhost HTTP on the same host).
 - **T3 Code Desktop** matching your Kiroshi build (Broam's Budget page and plugin settings appear in T3 Code Desktop when connected to Kiroshi, not in the stock T3 Code web page).
 - **A T3 Code workspace** running a T3 Code server reachable from Broam (`t3 serve --lan` or `t3 up`), with Node.js `26.14.0` or later installed so `npx` can run `@wyrd-company/broam-hook`.
