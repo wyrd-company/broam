@@ -1,4 +1,4 @@
 $schema: https://refinery.systems/ontology/term
 title: Finished epic
 description: >-
-  An epic that a person, or the agent that runs it, said is done. Its [share](share.yml) is back with its product's [budget](budget.yml), or with [Unassigned](unassigned.yml), and what it used stays on record. An epic whose tasks are all done is not finished until somebody says so.
+  An epic that a person, or the agent that runs it, said is done. Its [share](share.yml) is back with its product's [budget](budget.yml), or with [Unassigned](unassigned.yml), and what it used stays on record. An epic whose tasks are all done is not finished until somebody says so, and only a person opens it again.

@@ -2,12 +2,12 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/wyrd-company/broam/blob/main/docs/specifications/agent-tools.schema.v1.json",
   "title": "Broam's tools for coding agents",
-  "description": "Broam divides the weekly limits of the coding-agent subscriptions that this workspace shares into budgets for projects and epics. When a thread's budget is used up, its next turn is held and goes on by itself later. You need to do nothing for that.\n\n- Before you hand work to another thread with `delegate_task`, call `request_start` and use the provider and the model that it names.\n- `show_budget` says what this thread works for and what its budget has left. When it names the wrong project or epic, or none, say the right one with `label_thread`.\n- When you plan or run an epic, send its estimate with `send_estimate`. When you run one and all of it is done, call `finish_epic`.\n\nOnly people change shares and limits. When a budget is closed, use a provider that is open, wait, or tell the person. Do not look for a way around it.",
+  "description": "Broam divides the weekly limits of the coding-agent subscriptions that this workspace shares into budgets for projects and epics. When a thread's budget is used up, its next turn is held and goes on by itself later. You need to do nothing for that.\n\n- Before you hand work to another thread with `delegate_task`, call `request_start` and use the provider and the model that it names. When it has to wait, call `wait_for_start`.\n- `show_budget` says what this thread works for and what its budget has left. When it names the wrong project or epic, or none, say the right one with `label_thread`.\n- When you plan or run an epic, send its estimate with `send_estimate`. When you run one and all of it is done, call `finish_epic`.\n\nOnly people change shares and limits. When a budget is closed, use a provider that is open, wait, or tell the person. Do not look for a way around it.",
   "$comment": "Each entry of `$defs` is one tool. Its key is the tool's name, `title` and `description` are what an agent reads of it, and the entry without those and without the members that begin with `x-` is its input schema. `x-annotations` are its hints. `x-examples` are answers: `when` says in which case, `arguments` is what the agent sends, `text` is what it reads, and `error` marks an answer that is given as an error. The `description` above is what the server tells of itself.",
   "$defs": {
     "show_budget": {
       "title": "Show the budget",
-      "description": "Shows what this thread's budget has left of each provider's week, whether it is open, and when it opens again if it is not. With `epic`, says whether that epic is finished and what it has left. With `all`, shows every budget. The figures are those that people see on the Budget page.",
+      "description": "Shows what this thread's budget has left of each provider's week for a new start, whether it is open, and when it opens again if it is not. With `epic`, says whether that epic is finished and what its budget has left. With `all`, shows every budget.",
       "type": "object",
       "additionalProperties": false,
       "properties": {
@@ -30,24 +30,47 @@
         {
           "when": "The thread works for an epic",
           "arguments": {},
-          "text": "This thread counts for Checkout (storefront/checkout-epic), as orchestration.\nClaude: closed. Checkout has used its 40% of Claude's week and 2.2% borrowed. Opens Wed 10 Mar 09:00 UTC.\nCodex: open, 12% of the week left, of a share of 40%. Resets Thu 11 Mar 07:00 UTC.\nCheckout is not finished: 17 of 24 tasks are."
+          "text": "This thread counts for Checkout (storefront/checkout-epic), as orchestration.\nClaude: closed. Checkout has used its 40% of Claude's week and 2.2% borrowed. Opens Wed 10 Mar 09:00 UTC.\nCodex: open, 9% of the week left for a new start. It has used 28% of its 40%. Resets Thu 11 Mar 07:00 UTC.\nCheckout is not finished: 17 of 24 tasks are."
+        },
+        {
+          "when": "The epic has no budget of its own, and a gate is narrowed",
+          "arguments": {},
+          "text": "This thread works for storefront/checkout-epic, which has no budget of its own and counts for Storefront, as orchestration.\nClaude: open for one piece of automated work at a time, 6% of the week left for a new start. It has used 44% of its 50%. Resets Wed 10 Mar 09:00 UTC.\ncheckout-epic is not finished."
+        },
+        {
+          "when": "The budget borrows, and one provider was not read",
+          "arguments": {},
+          "text": "This thread counts for Storefront (storefront).\nClaude: open, 3.4% of the week left to borrow for a new start. It has used 22.1% and its share is 20%. Resets Wed 10 Mar 09:00 UTC.\nCodex: open, and what is left is not known. Codex's week has not been read yet."
         },
         {
           "when": "The thread works for nothing that has a name",
           "arguments": {},
-          "text": "This thread works for no project or epic, so it counts for Unassigned.\nClaude: open, 28% of the week left, of a share of 40%. Resets Wed 10 Mar 09:00 UTC."
+          "text": "This thread works for no project or epic, so it counts for Unassigned.\nClaude: open, 28% of the week left for a new start. It has used 12% of its 40%. Resets Wed 10 Mar 09:00 UTC."
         },
         {
           "when": "A finished epic",
           "arguments": {
             "epic": "storefront/checkout-epic"
           },
-          "text": "Checkout (storefront/checkout-epic) is finished. An agent said so on Sun 7 Mar 02:10 UTC. Its work counts for Storefront now.\nClaude: open, 46% of the week left, of a share of 50%. Resets Wed 10 Mar 09:00 UTC."
+          "text": "Checkout (storefront/checkout-epic) is finished. An agent said so on Sun 7 Mar 02:10 UTC. Its work counts for Storefront now.\nClaude: open, 46% of the week left for a new start. It has used 4% of its 50%. Resets Wed 10 Mar 09:00 UTC."
+        },
+        {
+          "when": "Every budget",
+          "arguments": {
+            "all": true
+          },
+          "text": "Storefront (storefront)\nClaude: open, 6% of the week left for a new start. It has used 4% of its 10%. Resets Wed 10 Mar 09:00 UTC.\n\nCheckout (storefront/checkout-epic)\nClaude: closed. Checkout has used its 40% of Claude's week and 2.2% borrowed. Opens about Mon 8 Mar 11:20 UTC.\n\nUnassigned\nClaude: open, 28% of the week left for a new start. It has used 12% of its 40%. Resets Wed 10 Mar 09:00 UTC."
         },
         {
           "when": "Nobody has set a budget yet",
           "arguments": {},
           "text": "No budget is set in Broam yet, so nothing waits."
+        },
+        {
+          "when": "The session is no thread",
+          "arguments": {},
+          "error": true,
+          "text": "This session is not a thread of T3 Code, so it has no budget of its own. Name an epic, or ask for all."
         },
         {
           "when": "Broam does not answer",
@@ -58,7 +81,7 @@
     },
     "request_start": {
       "title": "Ask to start work",
-      "description": "Asks whether work that you want to hand to another thread may begin. Ask before each call of T3 Code's `delegate_task`, also for a review. Subagents inside your own session count for this thread and need no start. The answer names the provider and the model to use, or says why the work has to wait and until about when. To go on waiting, ask again with the same `request_id`. The work keeps its place for ten minutes after you last asked.",
+      "description": "Asks whether work that you want to hand to another thread may begin. Ask before each call of T3 Code's `delegate_task`, also for a review. Subagents inside your own session count for this thread and need no start. The answer comes at once. It names the provider and the model to use, or says why the work has to wait and until about when.",
       "type": "object",
       "additionalProperties": false,
       "required": [
@@ -82,7 +105,7 @@
         "models": {
           "type": "array",
           "minItems": 1,
-          "description": "Every model that may do the work, the one you like best first, as T3 Code names them. Name several providers when you can, so that the work can go to one that has room. Broam may move the thread between them later, so for a review leave out the provider that did the work.",
+          "description": "Every model that may do the work, the one you like best first, as T3 Code names them. Name several providers when you can, so that the work can go to one that has room. They are fixed for this `request_id`. Broam may move the thread between them later, so for a review leave out the provider that did the work.",
           "items": {
             "type": "object",
             "additionalProperties": false,
@@ -108,13 +131,6 @@
           "type": "string",
           "maxLength": 201,
           "description": "The project or epic that the work is for, such as `storefront` or `storefront/checkout-epic`. Leave it out for what this thread works for."
-        },
-        "wait_seconds": {
-          "type": "integer",
-          "minimum": 0,
-          "maximum": 120,
-          "default": 0,
-          "description": "How long this call waits for the work to be let in, when it cannot begin at once."
         }
       },
       "x-annotations": {
@@ -166,10 +182,9 @@
                 "provider_instance": "claudeAgent",
                 "model": "claude-opus-5-6"
               }
-            ],
-            "wait_seconds": 120
+            ]
           },
-          "text": "Wait: nothing you named is open. Checkout has used its 40% of Claude's week and 2.2% borrowed. Opens about Sat 6 Mar 02:00 UTC.\nAsk again with the same request_id to go on waiting, or name a model of another provider as well. If that is too long, do other work or end your turn, and ask again then."
+          "text": "This work has to wait, as start-7ab2. Checkout has used its 40% of Claude's week and 2.2% borrowed. Opens about Sat 6 Mar 02:00 UTC.\nTo go on waiting, call wait_for_start with start-7ab2 within ten minutes. To give up, or to name other models, call withdraw_start with it. Other models need a new request_id."
         },
         {
           "when": "Broam does not answer",
@@ -199,12 +214,95 @@
           },
           "error": true,
           "text": "This thread works for no project or epic. Name the one that the work is for in owner."
+        },
+        {
+          "when": "The session is no thread",
+          "arguments": {
+            "request_id": "tidy-up-1",
+            "work_type": "building",
+            "models": [
+              {
+                "provider_instance": "codex",
+                "model": "gpt-6.2-sol"
+              }
+            ]
+          },
+          "error": true,
+          "text": "This session is not a thread of T3 Code, so it cannot hand work to another one."
+        }
+      ]
+    },
+    "wait_for_start": {
+      "title": "Wait for a start",
+      "description": "Waits for a start that `request_start` said has to wait, and says so as soon as it may begin. A start keeps its place for ten minutes after you last asked for it. For a wait of hours, do other work or end your turn, and ask again then: a start that has lost its place goes to the end of the line.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "start"
+      ],
+      "properties": {
+        "start": {
+          "type": "string",
+          "minLength": 1,
+          "description": "The start's ID, from the answer of `request_start`."
+        },
+        "wait_seconds": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 120,
+          "default": 120,
+          "description": "How long this call waits at most."
+        }
+      },
+      "x-annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      },
+      "x-examples": [
+        {
+          "when": "It may begin",
+          "arguments": {
+            "start": "start-7ab2"
+          },
+          "text": "Begin now: call delegate_task with clientRequestId checkout-epic-task-13-attempt-1, provider instance claudeAgent and model claude-opus-5-6. Room is kept for it for ten minutes. If you do not begin it, call withdraw_start with start-7ab2."
+        },
+        {
+          "when": "It still has to wait",
+          "arguments": {
+            "start": "start-7ab2",
+            "wait_seconds": 60
+          },
+          "text": "This work still has to wait. Checkout has used its 40% of Claude's week and 2.2% borrowed. Opens about Sat 6 Mar 02:00 UTC.\nTo go on waiting, call wait_for_start with start-7ab2 again within ten minutes. To give up, or to name other models, call withdraw_start with it. Other models need a new request_id."
+        },
+        {
+          "when": "Broam does not answer",
+          "arguments": {
+            "start": "start-7ab2"
+          },
+          "text": "Broam does not answer, and it had said that this work has to wait. So it still waits. Ask again in a minute."
+        },
+        {
+          "when": "Broam has not answered for ten minutes",
+          "arguments": {
+            "start": "start-7ab2"
+          },
+          "text": "Broam has not answered for ten minutes. Begin the work anyway: call delegate_task with your request_id as clientRequestId and with the first model that you named. The new thread asks Broam itself before its first turn."
+        },
+        {
+          "when": "Broam does not know the start",
+          "arguments": {
+            "start": "start-0000"
+          },
+          "error": true,
+          "text": "This workspace has no such start. Ask for it again."
         }
       ]
     },
     "withdraw_start": {
       "title": "Give up a start",
-      "description": "Gives up a start that you asked for and will not use, so that other work can have its room. Work that has begun is not stopped by it.",
+      "description": "Gives up a start that you asked for and will not use, so that other work can have its room or its place. Work that has begun is not stopped by it.",
       "type": "object",
       "additionalProperties": false,
       "required": [
@@ -427,6 +525,21 @@
           "text": "Name a model for antigravity: its limits are for families of models, and each line has to say which it counts on."
         },
         {
+          "when": "The epic is finished",
+          "arguments": {
+            "epic": "storefront/checkout-epic",
+            "work": [
+              {
+                "provider": "codex",
+                "work_type": "building",
+                "usd": 260
+              }
+            ]
+          },
+          "error": true,
+          "text": "Checkout is finished, so it takes no estimate. A person can open it again on the Budget page."
+        },
+        {
           "when": "Broam does not answer",
           "arguments": {
             "epic": "storefront/checkout-epic",
@@ -444,7 +557,7 @@
     },
     "finish_epic": {
       "title": "Say that the epic is finished",
-      "description": "Says that the epic this thread works for is finished. Only the agent that runs the whole epic says it, once, when all of its work is done and nothing is left to start. A finished task is not a finished epic, and a project has no end. The epic's share goes back to its project at once, and a person can put it back. Nothing is stopped, and this thread goes on.",
+      "description": "Says that the epic this thread runs is finished. Say it once, when all of the epic's work is done and nothing is left to start. A thread that another one of the epic started does not say it, and a finished task is not a finished epic. The epic's share goes back to its project at once, and a person can put it back. Nothing is stopped, and this thread goes on.",
       "type": "object",
       "additionalProperties": false,
       "required": [
@@ -455,7 +568,7 @@
           "type": "string",
           "minLength": 3,
           "maxLength": 201,
-          "description": "The epic, with its project, such as `storefront/checkout-epic`. It has to be the one that this thread works for."
+          "description": "The epic that this thread runs, with its project, such as `storefront/checkout-epic`."
         }
       },
       "x-annotations": {
@@ -470,7 +583,14 @@
           "arguments": {
             "epic": "storefront/checkout-epic"
           },
-          "text": "Checkout is finished. Its 40% is back with Storefront, and people see that on the Budget page. This thread goes on, and what it uses from now on counts for Storefront. Send no estimate for this epic any more."
+          "text": "Checkout is finished. Its share of 40%, and 20% on Codex, is back in Storefront, and people see that on the Budget page. 2 other threads of Checkout are still running and 1 waits. They and this thread go on, and count for Storefront now."
+        },
+        {
+          "when": "It had no budget",
+          "arguments": {
+            "epic": "storefront/checkout-epic"
+          },
+          "text": "Checkout is finished, and people see that on the Budget page. This thread goes on, and counts for Storefront."
         },
         {
           "when": "It was finished before",
@@ -485,7 +605,7 @@
             "epic": "storefront/checkout-epic"
           },
           "error": true,
-          "text": "A person put Checkout back after an agent had reported it finished. It stays open until a person finishes it. Do not report it again."
+          "text": "A person put Checkout back after an agent had finished it. It stays open until a person finishes it. Do not report it again."
         },
         {
           "when": "The thread works for a project",
@@ -493,22 +613,38 @@
             "epic": "storefront/checkout-epic"
           },
           "error": true,
-          "text": "This thread counts for storefront, which is a project, and a project has no end. If it runs storefront/checkout-epic, say so with label_thread first."
+          "text": "This thread works for storefront, and not for storefront/checkout-epic. If it runs that epic, label it with the epic first."
         },
         {
-          "when": "The thread works for another epic",
+          "when": "Another thread of the epic started this one",
           "arguments": {
             "epic": "storefront/checkout-epic"
           },
           "error": true,
-          "text": "This thread counts for storefront/search-epic and not for storefront/checkout-epic. Leave that epic to the thread that runs it."
+          "text": "Another thread of Checkout started this one, and that thread reports the end of the epic. Tell it that your part is done."
+        },
+        {
+          "when": "Its use is not counted yet",
+          "arguments": {
+            "epic": "storefront/checkout-epic"
+          },
+          "error": true,
+          "text": "Broam has not counted yet what this thread used for Checkout. Report it again in ten minutes."
+        },
+        {
+          "when": "The session is no thread",
+          "arguments": {
+            "epic": "storefront/checkout-epic"
+          },
+          "error": true,
+          "text": "This session is not a thread of T3 Code, so Broam cannot tell who reports this."
         },
         {
           "when": "Broam does not answer",
           "arguments": {
             "epic": "storefront/checkout-epic"
           },
-          "text": "Broam does not answer, so the epic is not finished there yet. Nothing waits for it: try again before you end your work."
+          "text": "Broam does not answer, so the epic may not be finished there yet. Nothing waits for it: try again before you end your work."
         }
       ]
     }

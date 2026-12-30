@@ -3,7 +3,7 @@ relationships:
   models:
     - broam
 description: >-
-  Usage budgeting divides provider pools that refill between owners and types of work, and decides from measured usage which work may start or continue. Broam owns pools, budgets, type caps, thread labels, turn decisions, holds, starts, overrides and ready work. T3 Code owns threads and their runs. The gateway, Xolotl, owns requests and provider accounts. A person changes budgets, caps, the reserve, overrides, ready marks and promotions. For some minutes they can put back what a change to budgets, caps, the reserve, ready marks, promotions or workspaces replaced, and for about a week longer the end of an epic that a workspace reported. Automation asks to start work, labels threads, submits estimates, and says that an epic it has worked on is finished.
+  Usage budgeting divides provider pools that refill between owners and types of work, and decides from measured usage which work may start or continue. Broam owns pools, budgets, type caps, thread labels, turn decisions, holds, starts, overrides and ready work. T3 Code owns threads and their runs. The gateway, Xolotl, owns requests and provider accounts. A person changes budgets, caps, the reserve, overrides, ready marks and promotions. For some minutes they can put back what a change to budgets, caps, the reserve, ready marks, promotions or workspaces replaced, and for a week and more the end of an epic. Automation asks to start work, labels threads, and submits estimates, and the agent that runs an epic says when it is finished.
 aggregates:
   - name: Pool
     description: >-
@@ -41,22 +41,22 @@ aggregates:
       - name: Set Lending
         description: A person sets whether a budget lends what it is not on course to use, or keeps its share. Every budget lends until then, Unassigned included.
       - name: Submit Estimate
-        description: Planning states the work an epic needs from each provider, by work type, and names a model where a provider has a pool for each family. The epic states it again as tasks finish, with the part of it that they covered. It never finishes the epic. For a finished epic it opens the epic again, as a planned one without a budget.
+        description: Planning states the work an epic needs from each provider, by work type, and names a model where a provider has a pool for each family. The epic states it again as tasks finish, with the part of it that they covered. It never finishes the epic, and one for a finished epic is refused.
       - name: Finish Epic
-        description: The agent or workflow that runs an epic says that all of its work is done, or a person does. What the epic has ends in one step, namely its budget as when it is removed, its estimate, its ready mark and its open allowances. A workspace can say it only of an epic that one of its threads was charged for, never of a product, and says nothing about where the share goes. The same report has one effect however often it is sent.
+        description: The agent that runs an epic says that all of its work is done, or a person does. What the epic has ends in one step, namely its share with its exceptions, as when its budget is removed, its estimate, its ready mark and its open allowances. The epic stays the owner of its threads and of what it covers. An agent can say it of the epic that its own thread works for and was charged for, unless another thread of the epic started that one, never of a product, and says nothing about where the share goes. A report has one effect however often it is sent.
       - name: Put Epic Back
-        description: A person undoes the end of an epic. It has its budget, its estimate and its ready mark again, if nothing else has what they need by then. When a workspace had reported the end, the epic is kept open from then on, so a workspace's report changes nothing until a person finishes it or gives it a budget again.
+        description: A person undoes one finish, by whomever it was, until seven days after the last weekly reset that was known then. The share, the estimate and the ready mark come back, each when nobody has set that one since, and labels and settled periods stay as they are. It is refused when the share does not fit any more. An epic that an agent had finished is kept open from then on, so an agent's report is refused until a person finishes it or gives it a budget again.
       - name: Dismiss Finished Epic
-        description: A person takes an epic that a workspace reported finished off the page. It stays finished and can no longer be put back.
+        description: A person takes one finish by an agent off the page. The epic stays finished.
     events:
       - name: Budget Changed
         description: A share was set or removed, or lending was turned on or off, by whom and when. The owner's use so far in the period moves with it.
       - name: Estimate Submitted
         description: An epic's page shows how far its budget falls short of its estimate.
       - name: Epic Finished
-        description: An epic ended, when, and by which person or workspace. Its share is back with its product, or with Unassigned, and what it was charged stays the epic's on record. Its threads keep their label, and what they use from then on is charged where the share went. Nothing is stopped, and a held thread is decided again. Later work in its name leaves it finished.
+        description: An epic ended, when, and by which person or which thread of which workspace. Its share is back with its product, or with Unassigned, and what it is charged counts there. Nothing is stopped, and a held thread or a waiting start is decided again. Later work in its name leaves it finished.
       - name: Epic Opened Again
-        description: A person put a finished epic back, gave it a budget or marked it as ready, or its estimate was submitted anew.
+        description: A person put a finished epic back, gave it a budget or marked it as ready.
   - name: Type Cap
     description: >-
       One work type's share of every weekly pool, across every owner, with another share of one pool where a person set one. It adds up charges that budgets already hold and is never added to them.

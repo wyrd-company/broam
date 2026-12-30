@@ -35,5 +35,30 @@ findings:
     verdict: The rule to use
     notes: >-
       As little expired as with lending at once, and work was held only a little longer. The lenders were short of much less, because a pace says little early in the week and then little is lent. The part of the week without the square lay between the two. A reserve of a tenth, which nothing used in the replay, was more than nearly every lender was short of.
+  an-estimate-that-counts-in-full-keeps-a-share-until-it-expires:
+    verdict: Unsuitable
+    notes: |-
+      A second play asked what an epic's estimate should count for, because the lending formula subtracts it like a pace. It has two epics with 30% and 20% of the week and estimates of one and a half to three times that, a busy budget, a quiet one and a reserve of a tenth, hour by hour, in 80 random weeks for each case. The weeks are made up, and nobody's figures are in them. "Expired" is what was left above the reserve while work waited, and "short" is what an epic could not use of its own share because the pool was gone. Both are in percent of the week. With "others busy" the busy budget can use nearly all that is left, and with "others idle" only ready work can.
+
+      | Epics | What the estimate counts for | Busy: expired | Busy: short | Idle: expired | Idle: short |
+      |---|---|---|---|---|---|
+      | Slow all week | Nothing | 0.4 | 0 | 0.2 | 0 |
+      | | All of it | 28.2 | 0 | 28.3 | 0 |
+      | | At most the pace of its fastest day | 0.5 | 0 | 0.5 | 0 |
+      | | Falls to twice its pace | 0.8 | 0 | 1.9 | 0 |
+      | Begin after three to four and a half days, and are fast then | Nothing | 0 | 1.9 | 0 | 18.3 |
+      | | All of it | 3.7 | 0 | 2.5 | 1.8 |
+      | | At most the pace of its fastest day | 0 | 1.5 | 0 | 9.5 |
+      | | Falls to twice its pace | 0.1 | 0.1 | 0 | 11.6 |
+      | Work eight hours a day | Nothing | 0.2 | 0 | 0 | 1.7 |
+      | | All of it | 2.7 | 0 | 1.6 | 0.9 |
+      | | At most the pace of its fastest day | 0.3 | 0 | 0 | 1.1 |
+      | | Falls to twice its pace | 0.3 | 0 | 0.5 | 0.9 |
+      | Stop for two days | All of it | 0.5 | 0 | 0.1 | 7.2 |
+      | | Falls to twice its pace | 0.1 | 0 | 0 | 7.7 |
+  an-estimate-that-falls-to-twice-the-pace-until-the-reset-balances-both:
+    verdict: The rule to use
+    notes: >-
+      Hardly more expired than without an estimate, and an epic that began late kept its share while others worked. It needs no figure that Broam does not have. When nobody but ready work used the rest, an epic that began late was short of a good part of its share, because until then nothing tells it from one that never begins. Falling with the square of the week, to the pace of the fastest day, made that less, and was not worth what it takes to keep.
 conclusion: >-
-  A budget lends its share, less what it used, less what waits, less its own pace to the reset, times the square of the part of the week that has passed. The reserve stands behind the lenders. The replay cannot show how people change shares and grant overrides, or whether held work is still wanted later.
+  A budget lends its share, less what it used, less what waits, less its own pace to the reset, times the square of the part of the week that has passed. An epic's estimate stands in the place of its pace where it is more, and falls to twice that pace until the reset. The reserve stands behind the lenders. The replay cannot show how people change shares and grant overrides, or whether held work is still wanted later.
