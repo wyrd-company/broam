@@ -21,6 +21,7 @@
     "broam-hook": "./dist/cli.mjs"
   },
   "files": [
+    "CHANGELOG.md",
     "dist/cli.mjs",
     "dist/hook.mjs",
     "LICENSE",

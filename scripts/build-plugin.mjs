@@ -108,7 +108,8 @@ if (values.pack) {
     writeFileSync(join(stageDir, "package.json"), `${JSON.stringify(pkgManifest, null, 2)}\n`);
     cpSync(join(PKG_DIR, "LICENSE"), join(stageDir, "LICENSE"));
     cpSync(join(PKG_DIR, "README.md"), join(stageDir, "README.md"));
-    cpSync(join(PKG_DIR, "CHANGELOG.md"), join(stageDir, "CHANGELOG.md"));
+    // The image, the hook and the plugin are one release unit, so both packages carry its one changelog. Kiroshi shows it before an update.
+    cpSync(join(REPO_ROOT, "CHANGELOG.md"), join(stageDir, "CHANGELOG.md"));
     mkdirSync(join(stageDir, "src"), { recursive: true });
     cpSync(join(PKG_DIR, "src", "backend.mjs"), join(stageDir, "src", "backend.mjs"));
     cpSync(join(PKG_DIR, "src", "frontend.mjs"), join(stageDir, "src", "frontend.mjs"));

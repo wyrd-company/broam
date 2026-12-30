@@ -141,6 +141,7 @@ if (values.pack) {
     }
     writeFileSync(join(stageDir, "package.json"), `${JSON.stringify(pkgManifest, null, 2)}\n`);
     cpSync(join(REPO_ROOT, "LICENSE"), join(stageDir, "LICENSE"));
+    cpSync(join(REPO_ROOT, "CHANGELOG.md"), join(stageDir, "CHANGELOG.md"));
     cpSync(join(PKG_DIR, "README.md"), join(stageDir, "README.md"));
     cpSync(join(distDir, "THIRD_PARTY_NOTICES.txt"), join(stageDir, "THIRD_PARTY_NOTICES.txt"));
     mkdirSync(join(stageDir, "dist"), { recursive: true });
@@ -166,7 +167,7 @@ if (values.pack) {
         .trim()
         .split(/\r?\n/u)
         .sort();
-      const expected = ["package/LICENSE", "package/README.md", "package/THIRD_PARTY_NOTICES.txt", "package/dist/cli.mjs", "package/dist/hook.mjs", "package/package.json"];
+      const expected = ["package/CHANGELOG.md", "package/LICENSE", "package/README.md", "package/THIRD_PARTY_NOTICES.txt", "package/dist/cli.mjs", "package/dist/hook.mjs", "package/package.json"];
       if (JSON.stringify(entries) !== JSON.stringify(expected)) {
         throw new Error(`Unexpected tarball entries:\nexpected: ${expected.join(", ")}\nactual:   ${entries.join(", ")}`);
       }
