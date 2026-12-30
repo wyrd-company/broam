@@ -57,13 +57,12 @@ suite("when Broam cannot tell, a turn goes ahead", { concurrency: 6 }, () => {
     }));
   }
 
-  test("a hold of Claude Code that the gateway takes up after the hook went is taken off before the turn's next request", Holding.with(async (broam, desk) => {
+  test("a hold of Claude Code that an older gateway takes up after the hook went is taken off before the turn's next request", Holding.with(async (broam, desk) => {
     const { holds } = broam.serving.xolotl;
     await broam.close();
     desk.open("late", "claude-code");
-    // The gateway looks at the hold only once the hook went and the turn's first request is through, by a clock that is behind. What takes it off waits until it was seen here.
+    // An older (< 0.9.5) gateway whose clock is behind looks at the hold only once the hook went and the turn's first request is through. Broam's local deadline still takes it off before the turn's next request.
     let isSeen = false;
-    holds.behind = 60_000;
     holds.after = () => until(() => desk.run("late", run).hasWorked === true && (isSeen || holds.held.length === 0), 12_000);
     const run = desk.send("late", { requests: [20, 20], tool: until(() => isSeen && holds.held.length === 0, 20_000) });
     await until(() => holds.held.length > 0, 12_000);
@@ -72,7 +71,23 @@ suite("when Broam cannot tell, a turn goes ahead", { concurrency: 6 }, () => {
     assert.deepEqual(holds.held, []);
     assert.deepEqual(await broam.heldNames(), []);
     assert.ok(broam.serving.said.some((text) => text.includes("went ahead: Xolotl did not take up its hold in time")), broam.serving.said.join("\n"));
+  }, (serving) => {
+    serving.xolotl.holds.legacy = true;
+    serving.xolotl.holds.behind = 60_000;
   }));
+
+  test("Xolotl 0.9.5 whose clock is 60 seconds behind rejects a late hold of Claude Code itself", Holding.with(async (broam, desk) => {
+    const { holds } = broam.serving.xolotl;
+    await broam.close();
+    desk.open("skewed", "claude-code");
+    // The gateway's clock is 60 s behind, yet Broam translated wait_until_ms and asked_at_ms onto Xolotl's clock, so Xolotl rejects the delayed hold itself.
+    holds.after = () => until(() => desk.run("skewed", run).hasWorked === true, 12_000);
+    const run = desk.send("skewed", { requests: [20, 20], tool: 400 });
+    assert.equal((await desk.over("skewed", run)).status, "completed");
+    assert.deepEqual(holds.held, []);
+    assert.deepEqual(await broam.heldNames(), []);
+    assert.ok(broam.serving.said.some((text) => /went ahead: (Xolotl did not take up its hold in time|another turn of its conversation had begun)/u.test(text)), broam.serving.said.join("\n"));
+  }, (serving) => serving.xolotl.holds.restart(60_000)));
 
   test("Xolotl loses a hold of Claude Code right after its hook went, and does not take it up again in the middle of the turn", Holding.with(async (broam, desk) => {
     const { holds } = broam.serving.xolotl;

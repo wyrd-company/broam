@@ -29,9 +29,10 @@ function mulberry32(seed: number): () => number {
   };
 }
 
-function prepareAllAgents(convByAgent: Readonly<Record<Agent, string>>): (srv: Serving) => void {
+function prepareAllAgents(convByAgent: Readonly<Record<Agent, string>>, xolotlSkewMs: number): (srv: Serving) => void {
   return (srv) => {
     srv.askHoldAfter = 100;
+    srv.xolotl.holds.restart(xolotlSkewMs);
     const base = Math.floor(srv.clock.now / INTERVAL) * INTERVAL;
     const resetsAt = srv.clock.now + 3 * DAY + 17;
     srv.xolotl.availableFrom = base - 2 * INTERVAL;
@@ -62,7 +63,9 @@ function prepareAllAgents(convByAgent: Readonly<Record<Agent, string>>): (srv: S
 suite("random sequences of need.ask against an independent oracle", () => {
   test(`across ${SEEDS} seeds: bounded asks, owed carry-ons, concurrent grants, moves after answers, closed-on-hook refusal, failed worker writes, and never sticking`, async () => {
     const convs: Record<Agent, string> = { "claude-code": "rnd-claude", codex: "rnd-codex", antigravity: "rnd-agy" };
-    const broam = await Holding.start(prepareAllAgents(convs));
+    // Run the entire random play with Xolotl's clock skewed by a deterministic random amount up to ±30 seconds.
+    const xolotlSkewMs = Math.round((mulberry32(99173)() * 2 - 1) * 30_000);
+    const broam = await Holding.start(prepareAllAgents(convs, xolotlSkewMs));
     const { serving: srv, desk } = broam;
     const hit = {
       ignoredNote: 0,

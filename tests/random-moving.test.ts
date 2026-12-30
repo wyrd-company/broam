@@ -34,7 +34,11 @@ function randomOf(seed: number): Random {
 
 suite("random sequences of moving held threads across providers", { concurrency: 4 }, () => {
   for (let seed = FIRST; seed < FIRST + SEQUENCES; seed++) {
-    test(`every thread goes on once, none is stuck, and nothing runs where its budget is closed (sequence ${seed})`, Holding.with((broam, desk) => play(randomOf(seed), broam, desk)));
+    const skew = Math.round((randomOf(seed + 20_000)() * 2 - 1) * 30_000);
+    test(
+      `every thread goes on once, none is stuck, and nothing runs where its budget is closed (sequence ${seed}, skew ${skew} ms)`,
+      Holding.with((broam, desk) => play(randomOf(seed), broam, desk), (serving) => serving.xolotl.holds.restart(skew)),
+    );
   }
 });
 

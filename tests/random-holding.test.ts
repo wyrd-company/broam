@@ -33,7 +33,11 @@ function randomOf(seed: number): Random {
 
 suite("whatever happens to held threads", { concurrency: 8 }, () => {
   for (let seed = FIRST; seed < FIRST + SEQUENCES; seed++) {
-    test(`none is stuck or runs twice, and no turn that had begun is stopped (sequence ${seed})`, Holding.with((broam, desk) => play(randomOf(seed), broam, desk)));
+    const skew = Math.round((randomOf(seed + 10_000)() * 2 - 1) * 30_000);
+    test(
+      `none is stuck or runs twice, and no turn that had begun is stopped (sequence ${seed}, skew ${skew} ms)`,
+      Holding.with((broam, desk) => play(randomOf(seed), broam, desk), (serving) => serving.xolotl.holds.restart(skew)),
+    );
   }
 });
 
@@ -72,7 +76,7 @@ async function play(random: Random, broam: Holding, desk: Desk): Promise<void> {
   watch(well);
   const wrong: string[] = [];
   const calm = (): void => {
-    [holds.delay, holds.answersAfter, holds.behind, box.loses, serving.xolotl.isSilent] = [0, 0, 0, null, false];
+    [holds.delay, holds.answersAfter, box.loses, serving.xolotl.isSilent] = [0, 0, null, false];
     [slow.list, slow.question, slow.answer] = [0, 0, 0];
     desk.limited.clear();
   };
@@ -161,9 +165,13 @@ async function play(random: Random, broam: Holding, desk: Desk): Promise<void> {
     "background work wakes it": (id, agent) => agent !== "codex" && desk.runs(id).length > 0 && isIdle(id) && desk.wake(id),
     "Xolotl is slow": () => (holds.delay = one(100, 400, 900, 2200)),
     "Xolotl answers late": () => (holds.answersAfter = one(100, 400, 900, 2200)),
-    "Xolotl's clock is another": () => (holds.behind = one(-300, 300)),
+    "Xolotl restarts with another clock": () => {
+      // Forward clock jump or steady clock on restart (backward wall-clock step across restart within the renewal window is an accepted limit).
+      const nextSkew = Math.max(-30_000, holds.behind - one(0, 5_000, 15_000, 30_000));
+      holds.restart(nextSkew);
+    },
     "Xolotl does not answer": () => (serving.xolotl.isSilent = true),
-    "Xolotl starts again": () => holds.age(16_000),
+    "Xolotl starts again": () => holds.restart(holds.behind),
     "T3 Code starts again": (id) => isIdle(id) && desk.restart(id),
     // A machine starts again: Broam is away for a while, and T3 Code goes on by itself with what waited.
     "Broam is away while T3 Code starts again and resumes by itself": () =>

@@ -2233,4 +2233,57 @@ suite("a turn", () => {
     assert.equal(store.start("start-r8-3")?.runEndedAt, 1205, "#readNeedAnswer dates ended start at post-answer time (1205)");
     assert.equal(store.runSpans().find((s) => s.run === "r-s3")?.endedAt, 1205, "#readNeedAnswer dates span end at post-answer time (1205)");
   });
+
+  test("hook holds derive asked_at_ms from waits-for and need.ask polling translates quietSince onto Xolotl's clock", async () => {
+    const skew = 25_000;
+    const captured: Hold[] = [];
+    const mono = (): number => performance.now();
+    const offset = (): number => Date.now() + skew - mono();
+    const press: StoredNeed = {
+      number: 41, changeId: "p-clk", workspace: "box", thread: "ask-clock", heldRun: "h0", messageId: "broam:need:p-clk:h0:message",
+      provider: "claude", instance: "claudeAgent", model: "claude-opus-5-6", at: Math.floor(Date.now() / 1000),
+      by: { issuer: "i", subject: "s", name: "Ana" }, askRun: null, askBeganAt: null, answeredAt: null, answer: null,
+    };
+    await turns.stop();
+    turns = make({
+      known: {
+        thread: () => undefined,
+        threadOf: () => null,
+        workspaces: () => [{ id: "box", name: "box", address: "", held: true, joinedAt: 0, clients: ["agents/box"] }],
+        latestNeed: (_ws, id) => (id === "ask-clock" ? press : null),
+      },
+      xolotl: {
+        nowMonotonic: mono,
+        clock: async () => offset(),
+        offset: async () => offset(),
+        hold: async (list) => {
+          captured.push(...list.map((one) => ({ ...one })));
+          return new Map(list.map(({ id }) => [id, "held" as HoldStatus]));
+        },
+      },
+      askHoldAfter: 15,
+    });
+
+    // 1. Begin hook with waits-for = 1700 (300 ms spent starting) sends hookAskedAt ≈ arrived - 300 + skew.
+    const arrived = Date.now();
+    has("hook-t", run("r-hook", { message: "hi" }));
+    turns.heard("box", [seen("hook-t")]);
+    await turns.begin("box", { "coding-agent": "claude-code", conversation: "c-hook", thread: "hook-t", "waits-for": 1700 }, arrived);
+    const beginHold = captured.find((h) => h.thread === "hook-t")!;
+    assert.ok(beginHold.hookAskedAt != null, "hook hold carries hookAskedAt");
+    const expectedAsked = arrived - 300 + skew;
+    assert.ok(Math.abs(beginHold.hookAskedAt - expectedAsked) < 100, `expected ~${expectedAsked}, got ${beginHold.hookAskedAt}`);
+    assert.ok(Math.abs(beginHold.waitsUntil! - (arrived + 1200 + skew)) < 100);
+
+    // 2. need.ask 200 ms poll translates quietSince onto Xolotl's clock (+25 s skew) with waitsUntil = null and hookAskedAt = null.
+    has("ask-clock", run("r-ask", { message: press.messageId }), over("h0", { limit: LIMIT }));
+    turns.heard("box", [seen("ask-clock")]);
+    const beforePoll = Date.now();
+    await turns.begin("box", { "coding-agent": "claude-code", conversation: "c-ask", thread: "ask-clock", "waits-for": 1800 });
+    await until(() => captured.some((h) => h.thread === "ask-clock" && h.quietSince !== null), 2000);
+    const pollHold = captured.find((h) => h.thread === "ask-clock" && h.quietSince !== null)!;
+    assert.equal(pollHold.waitsUntil, null);
+    assert.equal(pollHold.hookAskedAt, null);
+    assert.ok(pollHold.quietSince! >= beforePoll + skew - 100 && pollHold.quietSince! <= Date.now() + skew + 100, `quietSince ${pollHold.quietSince} not on Xolotl clock`);
+  });
 });

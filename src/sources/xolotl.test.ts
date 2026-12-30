@@ -27,3 +27,57 @@ test("a conversation is held under whichever of its workspace's keys it has, and
     await gateway.stop();
   }
 });
+
+test("probes Xolotl's clock with DELETE, sends asked_at_ms on 0.9.5, and omits it on older Xolotl", async () => {
+  const gateway = await XolotlStandIn.start(() => 0);
+  gateway.keys.set("xol_a", "agents/a");
+  gateway.holds.behind = 20_000;
+  let mono = 1_000;
+  const xolotl = new Xolotl(gateway.url, async () => gateway.key, () => mono);
+  try {
+    const offset = await xolotl.offset();
+    assert.equal(xolotl.supportsClock, true);
+    assert.equal(offset !== null, true);
+    assert.deepEqual(gateway.holds.deleted, ["broam-clock"]);
+    assert.equal(gateway.holds.sets.length, 0, "probing never sends an empty PUT");
+
+    const nowOnGateway = Math.floor(mono + offset!);
+    const session = sessionDigest("claude-code", "s1");
+    const hookHold: Hold = {
+      id: "h1",
+      workspace: "box",
+      thread: "t1",
+      agent: "claude-code",
+      session,
+      clients: ["agents/a"],
+      model: null,
+      pool: "claude/7d",
+      reason: "Blocked",
+      reopensAt: 4_000_000_000,
+      quietSince: null,
+      waitsUntil: nowOnGateway + 1500,
+      hookAskedAt: nowOnGateway,
+      askedAt: Date.now(),
+      isUp: false,
+    };
+    assert.deepEqual([...(await xolotl.hold([hookHold]))], [["h1", "held"]]);
+    // Release h1, let a request start at nowOnGateway + 50, then send a hook hold whose asked_at_ms is before that start: Xolotl must answer busy (proving asked_at_ms crossed the wire).
+    await xolotl.hold([]);
+    const req = await fetch(`${gateway.url}/claude/v1/messages`, { method: "POST", headers: { authorization: "Bearer xol_a", "x-claude-code-session-id": "s1" } });
+    assert.equal(req.status, 200);
+    assert.deepEqual([...(await xolotl.hold([{ ...hookHold, id: "h1b", hookAskedAt: nowOnGateway - 10, waitsUntil: nowOnGateway + 5000 }]))], [["h1b", "busy"]]);
+
+    // A failure clears the offset so the next call re-probes with DELETE; against < 0.9.5 (no now_ms, 422 on asked_at_ms), asked_at_ms is omitted.
+    gateway.isSilent = true;
+    await assert.rejects(xolotl.hold([]));
+    gateway.isSilent = false;
+    gateway.holds.legacy = true;
+    gateway.holds.behind = 0;
+    assert.equal(await xolotl.offset(), null);
+    assert.equal(xolotl.supportsClock, false);
+    assert.equal(gateway.holds.deleted.length, 2);
+    assert.deepEqual([...(await xolotl.hold([{ ...hookHold, id: "h2", waitsUntil: Date.now() + 1500 }]))], [["h2", "held"]]);
+  } finally {
+    await gateway.stop();
+  }
+});

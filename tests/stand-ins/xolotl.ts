@@ -60,6 +60,8 @@ export class XolotlStandIn {
       if (this.isSilent) return void request.socket.destroy();
       const url = new URL(request.url ?? "/", "http://xolotl");
       if (request.method === "PUT" && url.pathname === "/admin/holds" && request.headers.authorization === `Bearer ${this.key}`) return void json(request).then((body) => this.holds.put(body, response));
+      const del = request.method === "DELETE" ? /^\/admin\/holds\/([^/]+)$/u.exec(url.pathname)?.[1] : undefined;
+      if (del !== undefined && request.headers.authorization === `Bearer ${this.key}`) return void this.holds.remove(decodeURIComponent(del), response);
       this.#answer(url, request.headers.authorization, response);
     });
   }

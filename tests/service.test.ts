@@ -345,6 +345,19 @@ suite("Broam with stand-ins for Xolotl, Kiroshi and T3 Code", () => {
     kiroshi.isSilent = false;
   });
 
+  test("warns in Xolotl's startup line when Xolotl is older than 0.9.5", async () => {
+    await broam.stop();
+    said.length = 0;
+    readClaude(34);
+    clock.now += 1;
+    xolotl.keys.set(xolotl.key, "broam/broam");
+    xolotl.holds.legacy = true;
+    broam = await start({ runs: true });
+    await until(() => said.some((line) => line.startsWith("✓ Xolotl ")));
+    assert.ok(said.includes(`✓ Xolotl ${xolotl.url}, with the key broam/broam (older than 0.9.5; upgrade to 0.9.5 so holds do not compare clocks)`), said.join("\n"));
+    xolotl.holds.legacy = false;
+  });
+
   test("a store of another version stops it, and says what to do", async () => {
     mkdirSync(join(folder, "data-of-another"));
     const file = join(folder, "data-of-another", "broam.db");
