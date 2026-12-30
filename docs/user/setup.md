@@ -34,22 +34,43 @@ Xolotl stores the key in OpenBao at `secret/xolotl/keys/budget/broam` under fiel
 
 Now write that key into a file next to your Broam configuration on the machine that will run Broam, without ever typing or pasting the key onto a command line or into shell history. Because the Broam container runs as non-root UID `10001` (`broam`), make the file readable only by UID `10001`.
 
-If OpenBao (`bao`) is configured on the Broam host, write the key straight from OpenBao:
+If OpenBao (`bao`) is configured on the Broam host, write the key straight from OpenBao into a temporary file in the same folder, check that it is not empty, and move it into place only if every step succeeds (so a failed lookup removes the temporary file and leaves any existing `xolotl-key` untouched):
 
 ```sh
-mkdir -p broam && cd broam
-(umask 077 && bao kv get -field=api_key secret/xolotl/keys/budget/broam > xolotl-key)
-sudo chown 10001:10001 xolotl-key
-sudo chmod 400 xolotl-key
+mkdir -p broam && cd broam && (
+  umask 077 &&
+  tmp=$(mktemp ./xolotl-key.XXXXXX) &&
+  trap 'rm -f "$tmp"' EXIT &&
+  trap 'rm -f "$tmp"; exit 130' INT &&
+  trap 'rm -f "$tmp"; exit 143' TERM &&
+  bao kv get -field=api_key secret/xolotl/keys/budget/broam > "$tmp" &&
+  grep -q '[^[:space:]]' "$tmp" &&
+  sudo chown 10001:10001 "$tmp" &&
+  sudo chmod 400 "$tmp" &&
+  sudo mv -f "$tmp" xolotl-key
+)
 ```
 
-If OpenBao is on another machine, read the key silently from standard input so nothing is echoed to the terminal or recorded in shell history (works in any POSIX shell such as `sh`, `dash`, `bash`, or `zsh`):
+If OpenBao is on another machine, read the key silently from standard input into a temporary file so nothing is echoed to the terminal or recorded in shell history (works in any POSIX shell such as `sh`, `dash`, `bash`, or `zsh`, and removes the temporary file without touching `xolotl-key` if the prompt is interrupted or empty):
 
 ```sh
-mkdir -p broam && cd broam
-(umask 077 && trap 'stty echo' EXIT INT TERM && printf 'Xolotl budget key: ' && stty -echo && IFS= read -r key && stty echo && printf '\n' && printf '%s' "$key" > xolotl-key)
-sudo chown 10001:10001 xolotl-key
-sudo chmod 400 xolotl-key
+mkdir -p broam && cd broam && (
+  umask 077 &&
+  tmp=$(mktemp ./xolotl-key.XXXXXX) &&
+  trap 'stty echo 2>/dev/null; rm -f "$tmp"' EXIT &&
+  trap 'stty echo 2>/dev/null; rm -f "$tmp"; exit 130' INT &&
+  trap 'stty echo 2>/dev/null; rm -f "$tmp"; exit 143' TERM &&
+  printf 'Xolotl budget key: ' &&
+  stty -echo &&
+  IFS= read -r key &&
+  stty echo &&
+  printf '\n' &&
+  printf '%s' "$key" > "$tmp" &&
+  grep -q '[^[:space:]]' "$tmp" &&
+  sudo chown 10001:10001 "$tmp" &&
+  sudo chmod 400 "$tmp" &&
+  sudo mv -f "$tmp" xolotl-key
+)
 ```
 
 If Broam itself can reach OpenBao, you can point `xolotl.key.vault` at OpenBao in `config.yml` instead of storing `xolotl-key` on disk; see the [Configuration reference](configuration.md#openbao-sign-in-modes).
@@ -250,14 +271,46 @@ Look up the message printed by Broam, `broam-hook`, or the Budget page below:
 
 ### Replacing `xolotl-key`
 
-Once `xolotl-key` belongs to UID `10001` with mode `0400`, your shell cannot overwrite it directly. Write the new key into a new mode-`0600` file and swap it into place with the right owner and mode in one step so the file is never missing:
+Once `xolotl-key` belongs to UID `10001` with mode `0400`, your shell cannot overwrite it directly. Inside your `broam/` folder, write the new key into a mode-`0600` temporary file in the same folder, verify it is non-empty, and swap it into place with the right owner and mode in one chained command so `xolotl-key` is never missing and any failure removes the temporary file while keeping the old key intact:
 
 ```sh
-(umask 077 && bao kv get -field=api_key secret/xolotl/keys/budget/broam > xolotl-key.new)
-sudo chown 10001:10001 xolotl-key.new && sudo chmod 400 xolotl-key.new && sudo mv -f xolotl-key.new xolotl-key
+(
+  umask 077 &&
+  tmp=$(mktemp ./xolotl-key.XXXXXX) &&
+  trap 'rm -f "$tmp"' EXIT &&
+  trap 'rm -f "$tmp"; exit 130' INT &&
+  trap 'rm -f "$tmp"; exit 143' TERM &&
+  bao kv get -field=api_key secret/xolotl/keys/budget/broam > "$tmp" &&
+  grep -q '[^[:space:]]' "$tmp" &&
+  sudo chown 10001:10001 "$tmp" &&
+  sudo chmod 400 "$tmp" &&
+  sudo mv -f "$tmp" xolotl-key
+)
 ```
 
-If OpenBao is not on this machine, replace the first line with the silent POSIX shell read from [Step 1](#1-give-broam-a-xolotl-key) writing to `xolotl-key.new`. Broam itself re-reads `xolotl.key.file` automatically after a `401` or `403` from Xolotl, but Docker Compose's single-file secret mount (`./xolotl-key:/run/secrets/xolotl-key`) stays bound to the replaced file's old inode inside the running container until Broam restarts:
+If OpenBao is not on this machine, read the replacement key silently in any POSIX shell (`sh`, `dash`, `bash`, or `zsh`) instead:
+
+```sh
+(
+  umask 077 &&
+  tmp=$(mktemp ./xolotl-key.XXXXXX) &&
+  trap 'stty echo 2>/dev/null; rm -f "$tmp"' EXIT &&
+  trap 'stty echo 2>/dev/null; rm -f "$tmp"; exit 130' INT &&
+  trap 'stty echo 2>/dev/null; rm -f "$tmp"; exit 143' TERM &&
+  printf 'Xolotl budget key: ' &&
+  stty -echo &&
+  IFS= read -r key &&
+  stty echo &&
+  printf '\n' &&
+  printf '%s' "$key" > "$tmp" &&
+  grep -q '[^[:space:]]' "$tmp" &&
+  sudo chown 10001:10001 "$tmp" &&
+  sudo chmod 400 "$tmp" &&
+  sudo mv -f "$tmp" xolotl-key
+)
+```
+
+Broam itself re-reads `xolotl.key.file` automatically after a `401` or `403` from Xolotl, but Docker Compose's single-file secret mount (`./xolotl-key:/run/secrets/xolotl-key`) stays bound to the replaced file's old inode inside the running container until Broam restarts:
 
 ```sh
 docker compose stop broam
