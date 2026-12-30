@@ -79,9 +79,10 @@ export class GateEvents {
   sync(): void {
     if (this.#stop.signal.aborted) return;
     const stands = this.#parts.standing();
+    const budgets = inOrder(stands.division);
     const weekly = [...stands.pools.values()].filter(({ kind }) => kind === "weekly");
-    const gates = inOrder(stands.division).flatMap((budget) => weekly.map(({ id }) => gateOf(stands, budget, id)));
-    if (this.#parts.store.syncGates(gates, this.#parts.now())) this.#wake();
+    const gates = budgets.flatMap((budget) => weekly.map(({ id }) => gateOf(stands, budget, id)));
+    if (this.#parts.store.syncGates(gates, new Set(budgets), this.#parts.now())) this.#wake();
   }
 
   /** Stops the publisher loop cleanly and closes the NATS connection. */

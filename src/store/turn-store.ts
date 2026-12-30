@@ -928,11 +928,12 @@ export class TurnStore {
   /**
    * Atomically compares the current gates with what was last recorded: seeds newly seen open gates without publishing,
    * increments a gate's sequence number in place whenever its state changes (without touching unchanged rows so pending
-   * retries keep the exact same ID and payload), marks gates of removed budgets as `"removed"` so `broam.gate.removed`
-   * is published with the same retry guarantees, and announces restored gates anew when a removal is undone.
-   * Returns `true` when at least one gate has an unacknowledged change to publish.
+   * retries keep the exact same ID and payload), marks every recorded gate of a budget absent from `currentBudgets` as
+   * `"removed"` (whether its pool is present or absent) so `broam.gate.removed` is published with the same retry
+   * guarantees, leaves gates of surviving budgets on temporarily absent pools unchanged, and announces restored gates
+   * anew when a removal is undone. Returns `true` when at least one gate has an unacknowledged change to publish.
    */
-  syncGates(gates: readonly Gate[], at: Seconds): boolean {
+  syncGates(gates: readonly Gate[], currentBudgets: ReadonlySet<BudgetId>, at: Seconds): boolean {
     return this.#db.transaction(() => {
       const existing = new Map<string, { readonly budget: BudgetId; readonly pool: PoolId; readonly state: string; readonly number: number; readonly publishedNumber: number }>();
       for (const row of this.#db.all("SELECT budget, pool, state, number, published_number FROM gate_state")) {
@@ -947,12 +948,10 @@ export class TurnStore {
         });
       }
       const seen = new Set<string>();
-      const presentPools = new Set<PoolId>();
       let hasPending = false;
       for (const gate of gates) {
         const key = `${gate.budget}\n${gate.pool}`;
         seen.add(key);
-        presentPools.add(gate.pool);
         const prev = existing.get(key);
         if (prev === undefined) {
           const number = gate.state === "open" ? 0 : 1;
@@ -988,7 +987,7 @@ export class TurnStore {
           if (prev.publishedNumber < prev.number) hasPending = true;
           continue;
         }
-        if (presentPools.has(prev.pool)) {
+        if (!currentBudgets.has(prev.budget)) {
           const next = prev.number + 1;
           this.#db.run(
             "UPDATE gate_state SET state = 'removed', number = ?, at = ?, gate = NULL WHERE budget = ? AND pool = ?",

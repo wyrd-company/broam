@@ -220,4 +220,78 @@ suite("gate events persistence and publisher", () => {
       store.close();
     }
   });
+
+  test("Round 2 r5094497468: retires a removed budget's gate even when its pool is absent (across lost ack, restart, and undo) while keeping an existing budget's gate on an absent pool", async () => {
+    const store = new TurnStore(null);
+    const nats = new NatsStandIn();
+    let now: Seconds = MONDAY;
+    const withB = keeping({ a: 40, b: 30 });
+    const withoutB = keeping({ a: 40 });
+    // Both budget a and budget b start closed on CLAUDE pool.
+    let current = standing(withB, [poolOf(CLAUDE, { by: { a: 40, b: 30 }, resetsIn: 3.5 * DAY })]);
+    const first = new GateEvents({ store, sink: nats, standing: () => current, now: () => now, log: SILENT_LOG, url: "nats://test", retryMs: 20 });
+    first.start();
+    await until(() => nats.stream.length === 2);
+    assert.equal(nats.consumerState().get(`a\n${POOL}`), "closed");
+    assert.equal(nats.consumerState().get(`b\n${POOL}`), "closed");
+
+    // 1. Pool disappears while BOTH budgets still exist: neither gate is retired!
+    now += 30;
+    current = standing(withB, []);
+    first.sync();
+    await sleep(60);
+    assert.equal(nats.stream.length, 2, "temporarily absent pool leaves existing budgets' gates untouched");
+    assert.equal(nats.consumerState().get(`a\n${POOL}`), "closed");
+    assert.equal(nats.consumerState().get(`b\n${POOL}`), "closed");
+
+    // 2. While the pool is still absent, remove budget b with lost acks -> b's gate MUST retire with deterministic ID and retry across restart, while a's gate stays untouched!
+    nats.loseAck = true;
+    now += 30;
+    current = standing(withoutB, []);
+    first.sync();
+    await until(() => nats.attempts.filter(({ subject }) => subject === "broam.gate.removed").length >= 2, 1000);
+    await first.stop();
+    const removedAttempts = nats.attempts.filter(({ subject }) => subject === "broam.gate.removed");
+    assert.equal(removedAttempts[0]!.msgId, gateEventId("b", POOL, "removed", 2));
+    assert.equal(removedAttempts[0]!.msgId, removedAttempts[1]!.msgId);
+    assert.equal(store.pendingGateStates().length, 1);
+    assert.equal(store.pendingGateStates()[0]!.budget, "b");
+
+    // 3. Restart Broam while pool is still absent and allow acks -> exact same Nats-Msg-Id deduplicates and settles; a stays closed.
+    nats.loseAck = false;
+    now += 120;
+    const second = new GateEvents({ store, sink: nats, standing: () => current, now: () => now, log: SILENT_LOG, url: "nats://test", retryMs: 20 });
+    try {
+      second.start();
+      await until(() => store.pendingGateStates().length === 0, 1000);
+      assert.equal(nats.stream.length, 3, "JetStream deduplicates absent-pool broam.gate.removed across restart");
+      const removed = nats.stream[2]!;
+      assert.equal(removed.subject, "broam.gate.removed");
+      assert.equal(removed.msgId, gateEventId("b", POOL, "removed", 2));
+      assertGateEvent(removed.event);
+      assert.equal(nats.consumerState().has(`b\n${POOL}`), false, "consumer retires removed budget even when pool is absent");
+      assert.equal(nats.consumerState().get(`a\n${POOL}`), "closed", "surviving budget on absent pool stays closed");
+
+      // 4. Undo removal while pool is still absent -> stays retired until pool returns; once pool returns, announces b's present state anew!
+      now += 30;
+      current = standing(withB, []);
+      second.sync();
+      await sleep(60);
+      assert.equal(nats.stream.length, 3, "undo while pool is still absent waits until pool returns");
+
+      now += 30;
+      current = standing(withB, [poolOf(CLAUDE, { by: { a: 40, b: 5 }, resetsIn: 3.5 * DAY })]);
+      second.sync();
+      await until(() => nats.stream.length === 4, 1000);
+      const restored = nats.stream[3]!;
+      assert.equal(restored.subject, "broam.gate.opened");
+      assert.equal(restored.msgId, gateEventId("b", POOL, "open", 3));
+      assertGateEvent(restored.event);
+      assert.equal(nats.consumerState().get(`b\n${POOL}`), "open");
+      assert.equal(nats.consumerState().get(`a\n${POOL}`), "closed");
+    } finally {
+      await second.stop();
+      store.close();
+    }
+  });
 });
