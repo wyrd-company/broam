@@ -19,7 +19,7 @@ info:
     - **A change that would break a caller** gets a new path or a new action, and the old one stays.
     - **`null`** means that there is none, or that it is not known, as the member's description says. It is never zero. An optional member that is missing has the meaning that its description gives.
     - **Names** of members and values are in kebab-case. Only the envelope of a person's call has names of another form, because Kiroshi signs it.
-    - **Times** are in UTC. Broam compares a time that it is sent with its own clock, and Xolotl compares a hook's with its clock, so the machines keep the same time.
+    - **Times** are in UTC. Broam compares a time that it is sent with its own clock, so machines sending timestamps keep the same time. Hooks send durations (`waits-for`), and Broam translates hold times onto Xolotl's clock (from Xolotl 0.9.5).
     - **Percentages** are parts of one pool's period, such as a provider's week, and never of a budget.
 
     ## Errors of the automation interface
