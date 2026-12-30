@@ -192,7 +192,7 @@ function risenAtRest({ from, readings }: Period, usage: readonly UsageIn[], thro
 }
 
 /** Takes one more stretch. It adds to the present figure, or shows that the provider changed the allowance. */
-function take(rates: Rate[], stretch: Stretch, promotions: readonly Promotion[], elsewhere: Elsewhere): void {
+function take(rates: Rate[], stretch: Stretch, promotions: readonly Promotion[], elsewhere: Elsewhere): "ended" | void {
   const rate = rates.at(-1);
   if (rate === undefined) {
     rates.push({ since: stretch.since, stretches: [stretch.figure], low: [] });
@@ -204,7 +204,7 @@ function take(rates: Rate[], stretch: Stretch, promotions: readonly Promotion[],
   if (ended !== undefined && stretch.figure < (figure * (1 + 1 / ended.factor)) / 2) {
     // A person said that the allowance falls and by how much, so nothing has to confirm it. From its end on it is learned like any other, and the same end says nothing more.
     rates.push({ since: ended.until, stretches: [figure / ended.factor], low: [] });
-    return;
+    return "ended";
   }
   if (stretch.figure >= figure * (elsewhere.left > 0 ? SAME_AT_LEAST : 0.75)) {
     rate.stretches.push(stretch.figure);
@@ -239,7 +239,8 @@ function learn(rates: Rate[], { from, end, readings }: Period, through: Seconds,
     } else if (done.price > 0 && done.unpricedTokens <= done.tokens * UNPRICED_AT_MOST) {
       // What an average price says of work without one is a guess, so it teaches nothing, and a stretch with much of it is passed over.
       const stretch = { since: before.at, to: interval + INTERVAL, figure: done.price / rise };
-      for (let count = Math.floor(rise / STRETCH); count > 0; count--) take(rates, stretch, promotions, elsewhere);
+      // After a gap in the readings, one of them can cover several stretches on both sides of a promotion's end. Once that end is counted, this mixture says nothing about what follows it.
+      for (let count = Math.floor(rise / STRETCH); count > 0; count--) if (take(rates, stretch, promotions, elsewhere) === "ended") break;
     }
     before = { at: interval + INTERVAL, used };
     done = { price: 0, tokens: 0, unpricedTokens: 0 };

@@ -84,6 +84,8 @@ interface Reached {
   movedBegin: number;
   /** A week that no reading confirmed for a day. */
   silentDay: number;
+  /** Promotions that really began or ended while nobody read Claude, with ten points or more in the next reading. */
+  promotionUnread: number;
   /** What allowances paid, in percent. */
   paid: number;
   /** What overrides paid, in percent. */
@@ -137,8 +139,10 @@ async function play(seed: number): Promise<Reached> {
   const isThere = (limit: Limit, at: Seconds): boolean => at >= (appears.get(limit) ?? 0);
   const claude = [new Provider(CLAUDE, () => true, within(0, 15), weeks), new Provider(FABLE, (model) => model === NEW, within(0, 15), weeks), new Provider(SHORT, () => true, 0, shorts)];
   const google = [new Provider(GEMINI, (model) => model === GEM, within(0, 30), googleWeeks), new Provider(OTHERS, (model) => model !== GEM, within(0, 30), googleWeeks)];
-  /** When nobody can read Claude: often around a reset, for up to more than a day. */
-  const outages = [...resets.flatMap((reset) => (oneIn(2) ? [{ from: reset - time(0, HOUR), to: reset + time(0, oneIn(3) ? 1.6 * DAY : 5 * HOUR) }] : [])), ...Array.from({ length: 4 }, () => { const from = time(MONDAY, END); return { from, to: from + time(0, 6 * HOUR) }; })];
+  // When a promotion for Claude begins and ends.
+  const [raise, drop] = [MONDAY + 0.5 * DAY + (((seed * 6101) % 89) / 89) * 1.5 * DAY, MONDAY + 2.5 * DAY + (((seed * 7919) % 97) / 97) * 3 * DAY].map(Math.floor) as [Seconds, Seconds];
+  /** When nobody can read Claude: often around a reset, for up to more than a day, and often for hours in which a promotion begins or ends. */
+  const outages = [...[raise, drop].flatMap((at) => (seed % 4 === 1 || oneIn(2) ? [{ from: at - time(HOUR, 10 * HOUR), to: at + time(HOUR, 10 * HOUR) }] : [])), ...resets.flatMap((reset) => (oneIn(2) ? [{ from: reset - time(0, HOUR), to: reset + time(0, oneIn(3) ? 1.6 * DAY : 5 * HOUR) }] : [])), ...Array.from({ length: 4 }, () => { const from = time(MONDAY, END); return { from, to: from + time(0, 6 * HOUR) }; })];
   const isRead = (at: Seconds): boolean => !outages.some(({ from, to }) => at >= from && at < to) && !oneIn(12);
 
   // Who works, for whom, and when anybody knows it.
@@ -293,15 +297,16 @@ async function play(seed: number): Promise<Reached> {
   }
   const isGoogle = ({ session }: Conversation): boolean => session.startsWith("google");
 
-  // What the providers say of it. In some weeks Claude's limit is smaller from a time on, and work takes as much more of it.
-  const drop = Math.floor(MONDAY + 2.5 * DAY + (((seed * 7919) % 97) / 97) * 3 * DAY);
-  const takes = (start: Seconds): number => (start < drop || seed % 4 !== 1 ? TAKES : TAKES / 1.6);
+  // What the providers say of it. In some weeks Claude's limit is raised only from `raise` until `drop`, and work takes as much more of it before and after.
+  const takes = (start: Seconds): number => (seed % 4 !== 1 || (start >= raise && start < drop) ? TAKES : TAKES / 1.6);
   claude[0]!.takes = takes;
   // Nobody works with Claude at night and in the first hours after the interval of a reset, and somebody uses the account elsewhere, then and by day.
   const isAfterReset = (start: Seconds): boolean => resets.some((reset) => start > reset && start < reset + 3 * HOUR);
   const isNight = (start: Seconds): boolean => (start - MONDAY) % DAY >= 18 * HOUR || isAfterReset(start);
   const elsewhere = (start: Seconds): number => (isAfterReset(start) ? 0.12 : isNight(start) ? 0.05 : 0.02);
   const intervals: Interval[] = [];
+  let lastRead: Reading | null = null;
+  let promotionUnread = 0;
   const [read, between] = [new Map<Limit, Reading[]>(), new Map<Limit, Reading[]>()];
   for (let start = MONDAY; start < END; start += INTERVAL) {
     const usage = conversations.filter(({ from, to }) => from < start + INTERVAL && to > start && !idle.some((gap) => start + INTERVAL > gap.from && start < gap.to) && oneIn(3)).filter((one) => isGoogle(one) || !isNight(start)).map((one) => used(one.session, 3 * one.pace * (isGoogle(one) ? TAKES : takes(start)) * within(0.5, 1.5), { model: one.model, client: one.client, ...(isGoogle(one) ? { provider: "antigravity", account: "" } : {}) }));
@@ -310,6 +315,11 @@ async function play(seed: number): Promise<Reached> {
     const isReadNow = isRead(start);
     for (const one of claude) {
       if (isThere(one.limit, start) && isReadNow) between.getOrInsertComputed(one.limit, () => []).push(one.read(start + 2 * MINUTE));
+      if (one === claude[0] && isReadNow) {
+        const now = one.read(start + 2 * MINUTE);
+        if (seed % 4 === 1 && lastRead !== null && now.resetsAt === lastRead.resetsAt && now.used - lastRead.used >= 10) promotionUnread += [raise, drop].filter((at) => at > lastRead!.at && at < start).length;
+        lastRead = now;
+      }
       one.add(start, usage.filter(({ provider }) => provider === "claude"));
       if (one === claude[0] && !idle.some((gap) => start + INTERVAL > gap.from && start < gap.to)) one.level += elsewhere(start);
       if (isThere(one.limit, start) && isReadNow) read.getOrInsertComputed(one.limit, () => []).push(one.read(start + 4 * MINUTE));
@@ -523,7 +533,7 @@ async function play(seed: number): Promise<Reached> {
   };
   const LIMITS = [CLAUDE, FABLE, SHORT, GEMINI, OTHERS];
   const rows = (store: Store): unknown[] => [...LIMITS.map((limit) => [store.counted(limit).map(({ lent, ...one }) => ({ ...one, lent: [...lent] })), store.paidBack(limit), store.periodsOf(limit), store.settledUntil(limit)]), store.overrides()];
-  const reached: Reached = { overReset: 0, appeared: 0, movedBegin: 0, silentDay: 0, paid: 0, overridePaid: 0, overrideGrantedLate: 0, overridePressRepeatedLate: 0, overrideWithdrawnLate: 0, overrideRanOutLate: 0, overrideStacked: 0, overrideAndReturning: 0, removals, undos, overrideEndedByRemoval: 0, overrideRestoredByUndo: 0, promotionChangedLate: 0, estimateChangedLate: 0, releasePaid: 0, releaseChangedLate: 0, foundElsewhere: 0 };
+  const reached: Reached = { overReset: 0, appeared: 0, movedBegin: 0, silentDay: 0, promotionUnread, paid: 0, overridePaid: 0, overrideGrantedLate: 0, overridePressRepeatedLate: 0, overrideWithdrawnLate: 0, overrideRanOutLate: 0, overrideStacked: 0, overrideAndReturning: 0, removals, undos, overrideEndedByRemoval: 0, overrideRestoredByUndo: 0, promotionChangedLate: 0, estimateChangedLate: 0, releasePaid: 0, releaseChangedLate: 0, foundElsewhere: 0 };
   let [openSince, chargedThen]: [Seconds, number] = [0, 0];
   const overrideEverPaid = new Set<string>();
   const overrideRanOutAt = new Map<string, Seconds>();
@@ -970,7 +980,7 @@ async function play(seed: number): Promise<Reached> {
 
 const SEEDS = process.env["SEEDS"];
 const all: Reached[] = [];
-for (const seed of (SEEDS ?? "585,594").split(",").map(Number)) {
+for (const seed of (SEEDS ?? "585,646").split(",").map(Number)) {
   test(`random weeks are written down the same with every pass and with some left out ${seed}`, async () => {
     const reached = await play(seed);
     all.push(reached);
@@ -979,5 +989,5 @@ for (const seed of (SEEDS ?? "585,594").split(",").map(Number)) {
 }
 
 test("these weeks have everything that can come between two passes", { skip: SEEDS !== undefined }, () => {
-  for (const state of ["overReset", "appeared", "movedBegin", "silentDay", "paid", "overridePaid", "overrideGrantedLate", "overridePressRepeatedLate", "overrideWithdrawnLate", "overrideRanOutLate", "overrideStacked", "overrideAndReturning", "removals", "undos", "overrideEndedByRemoval", "overrideRestoredByUndo", "promotionChangedLate", "estimateChangedLate", "releasePaid", "releaseChangedLate", "foundElsewhere"] as const) assert.ok(all.reduce((sum, one) => sum + one[state], 0) >= 1, state);
+  for (const state of ["overReset", "appeared", "movedBegin", "silentDay", "promotionUnread", "paid", "overridePaid", "overrideGrantedLate", "overridePressRepeatedLate", "overrideWithdrawnLate", "overrideRanOutLate", "overrideStacked", "overrideAndReturning", "removals", "undos", "overrideEndedByRemoval", "overrideRestoredByUndo", "promotionChangedLate", "estimateChangedLate", "releasePaid", "releaseChangedLate", "foundElsewhere"] as const) assert.ok(all.reduce((sum, one) => sum + one[state], 0) >= 1, state);
 });

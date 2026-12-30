@@ -29,6 +29,8 @@ interface Case {
   readonly isReadLate?: boolean;
   /** Every third reading is a point too low. */
   readonly isRounded?: boolean;
+  /** From when until when nobody reads the provider in the first week, in days. */
+  readonly unread?: readonly [from: number, to: number];
 }
 interface Week {
   /** What was used really, and what the page says of it, in percent. */
@@ -39,7 +41,7 @@ interface Week {
 
 const newWeek = (): Week => ({ elsewhere: { real: 0, page: 0 }, early: { real: 0, page: 0 }, late: { real: 0, page: 0 } });
 /** Plays the weeks, and gives what each was at its end. */
-function play({ outside = 0, isOnlyBeside = false, cut = 0, promotion, weeks = 1, stops = false, isReadLate = false, isRounded = false }: Case): Week[] {
+function play({ outside = 0, isOnlyBeside = false, cut = 0, promotion, weeks = 1, stops = false, isReadLate = false, isRounded = false, unread: [unreadFrom, unreadTo] = [0, 0] }: Case): Week[] {
   const promotions: Promotion[] = promotion?.isRecorded === true ? [{ factor: promotion.said ?? promotion.factor ?? 2, until: MONDAY + promotion.until * DAY }] : [];
   let [usage, readings]: [UsageIn[], Reading[]] = [[], []];
   let settled: Pick<Recorded, "beginning" | "learned"> = { beginning: null, learned: null };
@@ -68,7 +70,8 @@ function play({ outside = 0, isOnlyBeside = false, cut = 0, promotion, weeks = 1
     }
     level = Math.min(100, level + rise);
     const now = start + INTERVAL;
-    if (!isReadLate || hour < 8.5 || hour >= 12) readings.push({ at: now - 5, used: Math.max(0, Math.round(level) - (isRounded && Math.floor(start / (5 * INTERVAL)) % 3 === 0 ? 1 : 0)), resetsAt: MONDAY + (number + 1) * WEEK });
+    const isUnread = number === 0 && since / DAY >= unreadFrom && since / DAY < unreadTo;
+    if (!isUnread && (!isReadLate || hour < 8.5 || hour >= 12)) readings.push({ at: now - 5, used: Math.max(0, Math.round(level) - (isRounded && Math.floor(start / (5 * INTERVAL)) % 3 === 0 ? 1 : 0)), resetsAt: MONDAY + (number + 1) * WEEK });
     if (now % HOUR !== 0 && now % WEEK !== MONDAY % WEEK) continue;
     // As Broam does it: a week that is over is settled, and the next goes on from what was learned.
     const { ended, state } = measure(LIMIT, [LIMIT], [], { ...settled, readings, usage, through: now, promotions }, now);
@@ -126,6 +129,13 @@ suite("use from elsewhere", () => {
   test("goes by what a person recorded of a promotion when that ends, once and whatever its size", () => {
     for (const factor of [1.25, 1.5, 2]) {
       for (const outside of [0, 0.3, 0.5]) for (const until of [3, 4]) for (const weeks of [1, 2]) isRight({ outside, promotion: { until, factor, isRecorded: true }, weeks }, 2);
+    }
+  });
+  test("counts that end once, too, when nobody read the provider around it and one reading covers both sides", () => {
+    for (const [factor, outside] of [[1.25, 0], [1.5, 0], [2, 0], [1.25, 0.1], [1.5, 0.1], [2, 0.3], [3, 0.3]] as const) {
+      for (const [until, before, after] of [[3.35, 0.3, 0.1], [4, 0.9, 0.9], [4.2, 0.7, 0.3]] as const) {
+        for (const weeks of [1, 2]) isRight({ outside, promotion: { until, factor, isRecorded: true }, unread: [until - before, until + after], weeks }, 2);
+      }
     }
   });
   test("finds by what follows what a person recorded wrongly of a promotion, or not at all", () => {
