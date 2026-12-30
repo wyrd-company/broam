@@ -3,7 +3,7 @@ import type { BudgetId, Owner, PoolId, ReadyItemId } from "../interface/http-api
 import { ordinaryOf, type BudgetOf } from "../pools/forecast.ts";
 import type { Charge } from "../pools/measure.ts";
 import type { WhoseOf } from "../pools/pools.ts";
-import { INTERVAL, poolId, type Limit, type Seconds } from "../pools/types.ts";
+import { INTERVAL, MINUTE, poolId, type Limit, type Seconds } from "../pools/types.ts";
 import type { PaidBack } from "../store/store.ts";
 import type { PeriodSpan } from "./overrides.ts";
 
@@ -27,6 +27,8 @@ export interface Release {
   readonly at: Seconds;
   /** `null` while it is open. What is unspent of one that has ended is free again. */
   readonly endedAt: Seconds | null;
+  /** Since when none of its threads runs, or `null` while one does. */
+  readonly idleSince: Seconds | null;
   /** Whether a run of the work was seen in progress since. */
   readonly hasRun: boolean;
   /** What a workspace asks to begin the work with. */
@@ -72,12 +74,15 @@ export function releasesIn(charges: readonly Charge[], interval: Seconds, releas
   });
 }
 
-/** The releases that are open on the present periods of some pools. */
-export function openReleases(all: readonly Release[], pools: ReadonlyMap<PoolId, { readonly limit: Release["limit"]; readonly beganAt: Seconds | null; readonly resetsAt: Seconds | null }>, used: ReadonlyMap<string, number>): OpenRelease[] {
-  return all.flatMap(({ id, item, to, limit, amount, at, endedAt }) => {
+/** After how long without a run of its work a release ends. */
+export const IDLE = 10 * MINUTE;
+
+/** The releases that are open at a time, on the present periods of some pools. One can be over before anybody has written that down, as after a stop. */
+export function openReleases(all: readonly Release[], pools: ReadonlyMap<PoolId, { readonly limit: Release["limit"]; readonly beganAt: Seconds | null; readonly resetsAt: Seconds | null }>, used: ReadonlyMap<string, number>, now: Seconds): OpenRelease[] {
+  return all.flatMap(({ id, item, to, limit, amount, at, endedAt, idleSince }) => {
     const pool = pools.get(poolId(limit));
     const left = amount - (used.get(id) ?? 0);
-    if (endedAt !== null || left <= NEARLY || pool === undefined || !isOn({ limit }, pool.limit) || pool.resetsAt === null || at < (pool.beganAt ?? Infinity)) return [];
+    if (endedAt !== null || (idleSince !== null && now >= idleSince + IDLE) || left <= NEARLY || pool === undefined || !isOn({ limit }, pool.limit) || pool.resetsAt === null || at < (pool.beganAt ?? Infinity)) return [];
     return [{ id, item, to, at, pool: poolId(limit), left }];
   });
 }

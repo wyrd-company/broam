@@ -23,7 +23,7 @@ suite("what is released for ready work", () => {
   test("lets its owner's work past its budget, and nobody else's, until it is spent or ended", () => {
     assert.deepEqual(reasons(week([])), ["budget"]);
     const open = week([release("one", { owner: "a" })]);
-    assert.deepEqual([reasons(open), decide(open, asked("a"), []).loans], [[], {}]);
+    assert.deepEqual([reasons(open), decide(open, asked("a"), []).loans, decide(open, asked("a"), []).releases], [[], { [POOL]: 0.5 }, { [POOL]: "one" }], "it sets aside what it is expected to use of the release");
     assert.deepEqual(reasons(week([release("one", { owner: "b" })])), ["budget"]);
     assert.deepEqual(reasons(week([release("one", { owner: "a" }, 2, { endedAt: MONDAY })])), ["budget"]);
     const paid = [{ interval: MONDAY, client: null, session: null, model: null, budget: "a", kind: "release" as const, allowance: "one", percent: 2 }];
@@ -52,6 +52,16 @@ suite("what is released for ready work", () => {
     const full = week(releases, { claims: [first, second] });
     assert.deepEqual(reasons(full, { ...thread("s1"), run: "run-s1" }), []);
     assert.deepEqual(reasons(week([], { by: { a: 39.7 }, claims: [first, second] }), start), []);
+  });
+
+  test("lets on as many held threads as it can pay for, and each goes on with its own turns", () => {
+    const releases = [release("one", { owner: "a" }, 1)];
+    const claim = (id: string): GoingClaim => ({ workspace: "box", thread: id, run: `run-${id}`, after: null, at: MONDAY, endedAt: null, budget: "a", parts: { [POOL]: 0.5 }, releases: { [POOL]: "one" }, isRunning: true });
+    const stand = week(releases, { claims: [claim("t1"), claim("t2")] });
+    assert.deepEqual([reasons(stand, thread("t3")), reasons(stand, thread("t1")), reasons(week(releases, { claims: [claim("t1")] }), thread("t3"))], [["budget"], [], []]);
+    // The run of a start has set its part aside already.
+    const started = decide(week(releases, { claims: [reserves("s1", "one", 0.5)] }), asked("a", { ...thread("s1"), run: "run-s1", startId: "s1" }), []);
+    assert.deepEqual([started.reasons, started.loans], [[], {}]);
   });
 
   test("is room for a held thread that can go on with another provider", () => {

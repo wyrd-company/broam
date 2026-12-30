@@ -10,7 +10,7 @@ import type { Changes } from "../changes/changes.ts";
 import { blockersOf, roomOnOf } from "../decisions/blockers.ts";
 import { budgetName, capGateOf, drawnOn, gateOf } from "../decisions/decisions.ts";
 import type { Going, PoolNow, Standing, Standings } from "../decisions/standing.ts";
-import type { BudgetAdded, BudgetId, BudgetPreviewPayload, BudgetRef, BudgetRemoved, Changed as Made, CoverChange, Effect, GateChange, Label, NeedAskPayload, PoolId, ReadyAdded, OverrideGrantPayload, OverrideGranted, OverrideWithdrawPayload, SignedCall, Source, ThreadLabelPayload, ThreadList, ThreadMovePayload } from "../interface/http-api.generated.ts";
+import type { BudgetAdded, BudgetId, BudgetPreviewPayload, BudgetRef, BudgetRemoved, Changed as Made, CoverChange, Effect, GateChange, Label, NeedAskPayload, PoolId, ReadyAdded, ReadyItemId, OverrideGrantPayload, OverrideGranted, OverrideWithdrawPayload, SignedCall, Source, ThreadLabelPayload, ThreadList, ThreadMovePayload } from "../interface/http-api.generated.ts";
 import { effectiveCover, sourceKey, sourceOf, type Covers, type History, type Labels } from "../labels/labels.ts";
 import { dueResets } from "../pools/held-resets.ts";
 import { kindOf, nameOf } from "../pools/limits.ts";
@@ -52,6 +52,8 @@ export interface Front {
   readonly questions?: readonly Question[];
   /** Waits whose dispatch is currently on its way (`state === "sent"`). */
   readonly sentWaits?: readonly { readonly workspace: string; readonly thread: string; readonly run: string }[];
+  /** The workspace that does not answer in which each item of ready work was last seen to run. */
+  readonly waitsFor?: ReadonlyMap<ReadyItemId, string>;
   /** What loans depend on, and what ready work was given. */
   readonly going: Going;
 }
@@ -154,7 +156,7 @@ export function peopleActions({ store, budgets, labels, changes, standings, draw
     overview: (_payload, call, address) => {
       const state = now();
       const threads = store.threads();
-      return overview({ ...state, caller: store.callerKey(by(call)), workspaces: front().workspaces, projects: store.projects(), threads, threadGroups: store.threadGroups(), heldResets: dueResets(store.heldResets(), state.standing.pools.values(), state.now).map((one) => (isPresent() ? one : { ...one, due: null })), xolotlSilentSince: store.state("xolotl-silent-since"), workTypes: store.workTypes(), held: heldThreads(state), overrides: presentOverrides(store.overrides(), state.standing, labels, threads, (limit) => store.paidBack(limit), store.removals()), workflows: store.workflows(state.now - 5 * WEEK), ready: readyViews(readyItems(store), front().going.releases ?? [], state.standing, state.now), address });
+      return overview({ ...state, caller: store.callerKey(by(call)), workspaces: front().workspaces, projects: store.projects(), threads, threadGroups: store.threadGroups(), heldResets: dueResets(store.heldResets(), state.standing.pools.values(), state.now).map((one) => (isPresent() ? one : { ...one, due: null })), xolotlSilentSince: store.state("xolotl-silent-since"), workTypes: store.workTypes(), held: heldThreads(state), overrides: presentOverrides(store.overrides(), state.standing, labels, threads, (limit) => store.paidBack(limit), store.removals()), workflows: store.workflows(state.now - 5 * WEEK), ready: readyViews(readyItems(store), front().going.releases ?? [], state.standing, state.now, new Map([...(front().waitsFor ?? [])].flatMap(([item, id]) => front().workspaces.filter((one) => one.id === id).map(({ name }) => [item, { id, name }])))), address });
     },
     thread: ({ thread }, call) => {
       const found = threadView(checkContext(call), thread);

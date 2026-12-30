@@ -3,6 +3,7 @@ import { beforeEach, suite, test } from "node:test";
 
 import { CLAUDE, divided, limit, poolOf, standing, type Used } from "../../tests/standing.ts";
 import { MONDAY } from "../../tests/told.ts";
+import type { Stands } from "../decisions/decisions.ts";
 import type { ReadyWork } from "../interface/http-api.generated.ts";
 import { DAY, HOUR, MINUTE, type Seconds } from "../pools/types.ts";
 import { idsOfStart, startIdOf } from "../starts/starts.ts";
@@ -25,15 +26,20 @@ suite("ready work", () => {
   let spent: Map<string, number>;
   let canLaunch: boolean;
   let isLimited: boolean;
+  let isPresent: boolean;
   beforeEach(() => {
-    [store, now, items, working, spent, canLaunch, isLimited] = [new TurnStore(null), MONDAY, [owner("a"), owner("b"), owner("c")], [], new Map(), true, true];
+    [store, now, items, working, spent, canLaunch, isLimited, isPresent] = [new TurnStore(null), MONDAY, [owner("a"), owner("b"), owner("c")], [], new Map(), true, true, true];
     used = { claude: { by: { a: 40 } }, codex: { by: { a: 45 } } };
   });
-  const make = (): Ready => new Ready({ store, items: () => items, working: () => working, isCurrent: () => true, canLaunch, now: () => now, standing: () => {
-    const stands = standing(divided({ a: 40, b: 5, c: 5 }), [poolOf(CLAUDE, { resetsIn: 3.5 * DAY, ...used.claude }), poolOf(CODEX, { resetsIn: 3.5 * DAY, ...used.codex })], { limitedSince: isLimited ? 0 : null });
-    return { ...stands, released: spent, get releases() { return ready.open(stands.pools.size === 0 ? stands : { pools: stands.pools, released: spent }); } };
-  } });
-  let ready: Ready;
+  const make = (): Ready & { readonly stands: () => Stands } => {
+    const stands = (): Stands => {
+      const at = standing(divided({ a: 40, b: 5, c: 5 }), [poolOf(CLAUDE, { resetsIn: 3.5 * DAY, ...used.claude }), poolOf(CODEX, { resetsIn: 3.5 * DAY, ...used.codex })], { limitedSince: isLimited ? 0 : null });
+      return { ...at, released: spent, get releases() { return ready.open({ pools: at.pools, released: spent }); } };
+    };
+    const ready: Ready = new Ready({ store, items: () => items, working: () => working, isCurrent: () => true, isPresent: () => isPresent, canLaunch, now: () => now, standing: stands });
+    return Object.assign(ready, { stands });
+  };
+  let ready: ReturnType<typeof make>;
   /** Looks again after some minutes, and gives what is open: the item, its provider and how much. */
   const look = (minutes = 0): unknown[] => {
     ready = make();
@@ -42,7 +48,7 @@ suite("ready work", () => {
     return ready.releases().filter(({ endedAt }) => endedAt === null).map(({ item, limit: { provider }, amount }) => [item.slice("ready-".length), provider, Math.round(amount * 10) / 10]);
   };
   const launches = (): string[] => ready.notices().map((one) => one["launch-id"]);
-  const runs = (id: string, isRunning = true): Working => ({ workspace: "box", lineage: [`${id}-thread`], owner: id, isRunning });
+  const runs = (id: string, isRunning = true): Working => ({ workspace: "box", lineage: [`${id}-thread`], owner: id, isRunning, isSilent: false });
   const begins = (launch: string): string => {
     const id = startIdOf("box", launch);
     const thread = idsOfStart(id, null).threadId;
@@ -98,6 +104,46 @@ suite("ready work", () => {
     assert.deepEqual(launches(), []);
   });
 
+  test("a series that has begun goes on until nothing would be left over, also with less than it takes to begin one", () => {
+    items = [owner("a")];
+    used.claude = { by: { none: 42.5 } };
+    assert.deepEqual(look(), [["a", "claude", 2]]);
+    working = [runs("a")];
+    const spend = (release: string, percent: number): unknown[] => {
+      spent = new Map([...spent, [release, percent]]);
+      // What it used is in the forecast then.
+      used.claude = { by: { none: 42.5 }, used: 42.5 + [...spent.values()].reduce((sum, one) => sum + one, 0) / 2 };
+      return look(5);
+    };
+    assert.deepEqual([spend("release-1", 2), spend("release-2", 2), spend("release-3", 1)], [[["a", "claude", 2]], [["a", "claude", 1]], []]);
+    // Another begins only when there is more than two points again.
+    used.claude = { by: { none: 44 } };
+    assert.deepEqual(look(1), []);
+  });
+
+  test("after a stop nothing begins by what is only remembered", () => {
+    items = [owner("a")];
+    used.claude = { by: { none: 30 } };
+    look();
+    assert.equal(launches().length, 1);
+    // Broam starts again, and does not know yet what runs.
+    working = null;
+    look(3);
+    assert.deepEqual([launches(), ready.open(ready.stands()).length], [[], 1]);
+    // It was stopped for longer than a release lasts without a run, which nobody has written down.
+    look(8);
+    assert.deepEqual([launches(), ready.open(ready.stands()).length], [[], 0]);
+    working = [];
+    look(60);
+    assert.equal(launches().length, 1);
+    // Xolotl does not answer, so nobody knows what was used since.
+    isPresent = false;
+    items = [owner("a"), owner("b")];
+    assert.equal(look(1).length, 1);
+    isPresent = true;
+    assert.equal(look(1).length, 2);
+  });
+
   test("tops up work that is running or held, and publishes nothing for it, also without NATS", () => {
     canLaunch = false;
     used.claude = { by: { none: 30 } };
@@ -139,6 +185,19 @@ suite("ready work", () => {
     assert.deepEqual([launches(), ready.launch("launch-ready-a-1")], [[], null]);
   });
 
+  test("is launched nowhere else while the workspace in which it was last seen to run does not answer", () => {
+    items = [owner("a"), owner("b")];
+    used.claude = { by: { none: 30 } };
+    working = [{ ...runs("a"), isSilent: true }];
+    assert.deepEqual([look().length, launches(), [...ready.waitsFor()]], [2, ["launch-ready-b-1"], [["ready-a", "box"]]]);
+    look(9);
+    working = [{ ...runs("a", false), isSilent: true }, runs("b")];
+    assert.deepEqual([look(1).length, launches(), [...ready.waitsFor()]], [2, ["launch-ready-b-1"], [["ready-a", "box"]]], "also when it was held there");
+    working = [runs("b")];
+    look(11);
+    assert.deepEqual([launches().includes("launch-ready-a-1"), ready.waitsFor().size], [true, 0]);
+  });
+
   test("uses only the providers that a person named", () => {
     items = [owner("a", { providers: ["codex"] }), owner("b")];
     used.claude = { by: { none: 30 } };
@@ -152,12 +211,12 @@ suite("ready work", () => {
     assert.deepEqual(ready.notices()[0]!.item, { kind: "workflow", workflow: "pass", workspace: { id: "box", name: "build-box" } });
     const thread = begins("launch-ready-pass-1");
     // A thread that it started, and one of the same owner that is not its own.
-    working = [{ workspace: "box", lineage: ["child", thread], owner: "a", isRunning: true }, runs("a")];
+    working = [{ workspace: "box", lineage: ["child", thread], owner: "a", isRunning: true, isSilent: false }, runs("a")];
     look(1);
     spent = new Map([["release-1", 2]]);
     look(1);
     assert.deepEqual(ready.releases().filter(({ item }) => item === "ready-pass").map(({ launch, launches: one }) => [launch, one]), [["launch-ready-pass-1", true], ["launch-ready-pass-1", false]]);
-    working = [{ workspace: "box", lineage: ["child", thread], owner: "a", isRunning: false }];
+    working = [{ workspace: "box", lineage: ["child", thread], owner: "a", isRunning: false, isSilent: false }];
     look(11);
     look(11);
     assert.equal(ready.releases().some(({ isDone }) => isDone), false, "it is held, and goes on");
@@ -190,7 +249,7 @@ suite("the order of ready work", () => {
   const mark = (id: string, work: ReadyWork = { kind: "owner", owner: id }): void => void store.changeSettings(new Map([[READY(id), { work, providers: null }]]), `add-${id}`, MONDAY);
   const order = (): string[] => readyItems(store).map(({ id }) => id);
 
-  test("is what a person said, with what came later at its end, and one that comes back in its place", () => {
+  test("is what a person said, with what came later at its end, and one that comes back behind everything", () => {
     for (const id of ["a", "b", "c"]) mark(id);
     assert.deepEqual(order(), ["a", "b", "c"]);
     store.changeSettings(new Map([[READY_ORDER, ["c", "a", "b"]]]), "order", MONDAY);
@@ -199,7 +258,9 @@ suite("the order of ready work", () => {
     store.addChange({ id: "out", action: "ready.remove", at: MONDAY, by, setsLimit: false, answer: {}, replaced: store.changeSettings(new Map([[READY("a"), null]]), "out", MONDAY) });
     assert.deepEqual(order(), ["c", "b", "d"]);
     store.putBack(store.change("out")!, "back", MONDAY + 60);
-    assert.deepEqual(order(), ["c", "a", "b", "d"]);
+    assert.deepEqual(order(), ["c", "b", "d", "a"]);
+    store.changeSettings(new Map([[READY_ORDER, ["a", "b", "c", "d"]]]), "order-2", MONDAY);
+    assert.deepEqual(order(), ["a", "b", "c", "d"], "a person can put it anywhere again");
   });
 
   test("a workflow is charged to the owner of its last start, for as long as it is marked and its workspace is there", () => {

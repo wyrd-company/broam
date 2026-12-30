@@ -1,12 +1,12 @@
 import { NEARLY } from "../budgets/payments.ts";
 import { roomIn, type Stands } from "../decisions/decisions.ts";
 import type { ReadyEvent } from "../interface/gate-events.generated.ts";
-import type { KnownProvider, Owner, ReadyItemId, ReadyWork } from "../interface/http-api.generated.ts";
-import { HOUR, MINUTE, poolId, type Seconds } from "../pools/types.ts";
+import type { KnownProvider, Owner, PoolId, ReadyItemId, ReadyWork } from "../interface/http-api.generated.ts";
+import { HOUR, poolId, type Seconds } from "../pools/types.ts";
 import type { Launch } from "../starts/types.ts";
 import { READY, READY_ORDER, type Store } from "../store/store.ts";
 import type { StoredRelease, TurnStore } from "../store/turn-store.ts";
-import { isReleasedTo, openReleases, type OpenRelease } from "./releases.ts";
+import { IDLE, isReleasedTo, openReleases, type OpenRelease, type ReleasedTo } from "./releases.ts";
 
 /** What a person marked, as it is set. */
 export interface ReadyMark {
@@ -25,12 +25,15 @@ export interface ReadyItem extends ReadyMark {
 
 export const isSameWork = (one: ReadyWork, other: ReadyWork): boolean => (one.kind === "owner" ? other.kind === "owner" && other.owner === one.owner : other.kind === "workflow" && other.workspace === one.workspace && other.workflow === one.workflow);
 
-/** The ready work in its order. What nobody put in a place comes last, as it was added. */
+/** The ready work in its order. What nobody put in a place comes last, as it was added or put back. */
 export function readyItems(store: Pick<Store, "settings" | "workflows" | "workspaces">): ReadyItem[] {
-  const settings = store.settings();
-  const marks = [...settings].filter(([name]) => name.startsWith(READY("")));
+  const settings = [...store.settings()];
+  const marks = settings.filter(([name]) => name.startsWith(READY("")));
   if (marks.length === 0) return [];
-  const order = (settings.get(READY_ORDER) as readonly ReadyItemId[] | undefined) ?? [];
+  // The order says nothing of what was marked or put back after it.
+  const said = settings.findIndex(([name]) => name === READY_ORDER);
+  const before = new Set(settings.slice(0, Math.max(0, said)).map(([name]) => name));
+  const order = said === -1 ? [] : (settings[said]![1] as readonly ReadyItemId[]).filter((id) => before.has(READY(id)));
   const placeOf = (id: ReadyItemId): number => (order.includes(id) ? order.indexOf(id) : order.length);
   const [workflows, workspaces] = [store.workflows(), store.workspaces()];
   return marks.map(([name, value]): ReadyItem => {
@@ -46,8 +49,6 @@ export function readyItems(store: Pick<Store, "settings" | "workflows" | "worksp
 const PART = 2;
 /** Less than what a page shows is not given. */
 const LEAST = 0.1;
-/** After how long without a run of its work a release ends. */
-const IDLE = 10 * MINUTE;
 /** How soon after a release that nobody picked up an item gets another. */
 export const RETRY = HOUR;
 
@@ -65,16 +66,20 @@ export interface Working {
   readonly lineage: readonly string[];
   readonly owner: Owner | null;
   readonly isRunning: boolean;
+  /** Whether its workspace does not answer, so that this is only what was seen last. */
+  readonly isSilent: boolean;
 }
 
 export interface Parts {
   readonly store: Pick<TurnStore, "transaction" | "releases" | "addRelease" | "followRelease" | "startsByLaunch">;
   readonly items: () => readonly ReadyItem[];
   readonly standing: () => Stands;
-  /** The threads that run or are held in the workspaces that Broam reaches, or `null` while it does not know all of them. */
+  /** The threads that run or are held, or were when their workspace was last seen, or `null` while Broam still has to hear of some. */
   readonly working: () => readonly Working[] | null;
   /** Whether what Broam knows is current. */
   readonly isCurrent: () => boolean;
+  /** Whether what the providers said is known as it is now, and not only remembered. */
+  readonly isPresent: () => boolean;
   /** Whether anybody hears of a release that has to begin something. */
   readonly canLaunch: boolean;
   readonly now: () => Seconds;
@@ -94,7 +99,7 @@ export class Ready {
 
   /** The releases that are open on the present periods. */
   open({ pools, released }: Pick<Stands, "pools" | "released">): OpenRelease[] {
-    return openReleases(this.releases(), pools, released);
+    return openReleases(this.releases(), pools, released, this.#parts.now());
   }
 
   /** Ends releases and makes others, as what is known now says. Gives whether it did. It is called whenever that can have changed. */
@@ -105,8 +110,9 @@ export class Ready {
     const all = working();
     if (all === null) return false;
     return store.transaction(() => {
+      const going = new Set(store.releases().flatMap(({ endedAt, limit }) => (endedAt === null ? [poolId(limit)] : [])));
       const hasEnded = this.#follow(all);
-      return this.#release(items, all) || hasEnded;
+      return this.#release(items, all, going) || hasEnded;
     });
   }
 
@@ -123,25 +129,44 @@ export class Ready {
       const hasBegun = one.hasBegun || store.startsByLaunch(one.launch).some(({ runId }) => runId !== null);
       const idleSince = isRunning ? null : (one.idleSince ?? now);
       const isIdle = idleSince !== null && now >= idleSince + IDLE;
-      // It is spent, or its week is over.
-      const isOver = openReleases([one], pools, released).length === 0;
-      const next: StoredRelease = { ...one, hasRun: one.hasRun || (isRunning && one.endedAt === null), idleSince, hasBegun, endedAt: one.endedAt ?? (isIdle || isOver ? now : null), isDone: one.work.kind === "workflow" && hasBegun && isIdle && own.length === 0 };
+      // Without a run for too long, spent, or its week is over.
+      const isOver = openReleases([{ ...one, idleSince }], pools, released, now).length === 0;
+      const next: StoredRelease = { ...one, hasRun: one.hasRun || (isRunning && one.endedAt === null), idleSince, hasBegun, endedAt: one.endedAt ?? (isOver ? now : null), isDone: one.work.kind === "workflow" && hasBegun && isIdle && own.length === 0 };
       if (JSON.stringify(next) !== JSON.stringify(one)) store.followRelease(next);
       hasEnded ||= next.endedAt !== one.endedAt || next.isDone !== one.isDone;
     }
     return hasEnded;
   }
 
-  /** Gives the items in their order a part of what each pool would leave over, until its forecast with that lands on its reserve. */
-  #release(items: readonly ReadyItem[], all: readonly Working[]): boolean {
-    const { store, standing, canLaunch, now: clock } = this.#parts;
+  /** Who has an item's work, by what was launched of it. */
+  #toOf({ id, work }: Pick<ReadyItem, "id" | "work">, releases = this.releases()): ReleasedTo {
+    return work.kind === "owner" ? { owner: work.owner } : (releases.findLast(({ item }) => item === id)?.to ?? { roots: [] });
+  }
+
+  /** The workspace that does not answer in which each item was last seen to run or to be held. It is launched nowhere else until more is known of it. */
+  waitsFor(): ReadonlyMap<ReadyItemId, string> {
+    const items = this.#parts.items();
+    const silent = items.length === 0 ? [] : (this.#parts.working() ?? []).filter(({ isSilent }) => isSilent);
+    return new Map(silent.length === 0 ? [] : items.flatMap((item) => {
+      const found = silent.find((worker) => isReleasedTo(this.#toOf(item), worker));
+      return found === undefined ? [] : [[item.id, found.workspace] as const];
+    }));
+  }
+
+  /**
+   * Gives the items in their order a part of what each pool would leave over, until its forecast with that lands on its
+   * reserve. That begins only when more than a part would be left over. `going` are the pools on which it had begun.
+   */
+  #release(items: readonly ReadyItem[], all: readonly Working[], going: ReadonlySet<PoolId>): boolean {
+    const { store, standing, canLaunch, isPresent, now: clock } = this.#parts;
     const [now, stands] = [clock(), standing()];
-    if (!stands.isLimited) return false;
+    // What was used while Broam was stopped, or while Xolotl does not answer, is in no forecast.
+    if (!stands.isLimited || !isPresent()) return false;
     let hasReleased = false;
     for (const { id: pool, limit, kind, resetsAt, reserveLeft, forecast } of stands.pools.values()) {
       if (kind !== "weekly" || resetsAt === null || reserveLeft === null || forecast === null) continue;
       const over = 100 - reserveLeft - forecast.pool.forecast;
-      if (over <= PART + NEARLY) continue;
+      if (over <= PART + NEARLY && !going.has(pool)) continue;
       let room = over - this.open(stands).reduce((sum, one) => (one.pool === pool ? sum + one.left : sum), 0);
       for (const { id: item, work, owner, providers } of items) {
         if (room < LEAST) break;
@@ -149,8 +174,7 @@ export class Ready {
         const own = releases.filter((one) => one.item === item);
         if (owner === null || isDone(own, item) || retryAt(own, item, now) !== null || !(providers?.includes(limit.provider) ?? true) || own.some((one) => one.endedAt === null && poolId(one.limit) === pool)) continue;
         const last = own.at(-1);
-        const to = work.kind === "owner" ? { owner } : (last?.to ?? { roots: [] });
-        const isWorking = all.some((worker) => isReleasedTo(to, worker));
+        const isWorking = all.some((worker) => isReleasedTo(this.#toOf({ id: item, work }, own), worker));
         if (!isWorking && !canLaunch) continue;
         // A workflow is launched once. An owner's work is launched again once a run of the launch before has begun.
         const number = last === undefined ? 1 : last.launchNumber + (work.kind === "owner" && last.hasBegun ? 1 : 0);
@@ -174,12 +198,14 @@ export class Ready {
     return { id, owner, providers, workflow: work.kind === "workflow" ? { workspace: work.workspace, name: work.workflow } : null, openPools: roomIn(stands, stands.releases.filter((one) => one.item === item.id)) };
   }
 
-  /** What the workspaces are to begin. */
+  /** What the workspaces are to begin. Nothing is, until it is known what runs already, which can have changed while Broam was stopped. */
   notices(): ReadyEvent[] {
-    const items = new Map(this.#parts.items().map((one) => [one.id, one]));
-    return this.releases().flatMap(({ id, item, at, endedAt, launch, launches, hasBegun }): ReadyEvent[] => {
+    const releases = this.releases();
+    if (releases.every(({ endedAt, launches }) => endedAt !== null || !launches) || !this.#parts.isCurrent() || this.#parts.working() === null) return [];
+    const [items, open] = [new Map(this.#parts.items().map((one) => [one.id, one])), new Set(this.open(this.#parts.standing()).map(({ id }) => id))];
+    return releases.flatMap(({ id, item, at, launch, launches, hasBegun }): ReadyEvent[] => {
       const found = items.get(item);
-      if (endedAt !== null || !launches || hasBegun || found === undefined || found.owner === null) return [];
+      if (!open.has(id) || !launches || hasBegun || found === undefined || found.owner === null) return [];
       const { work, owner, workspace } = found;
       return [{ id: `ready:${id}`, type: "broam.ready.released", at: new Date(at * 1000).toISOString().replace(".000Z", "Z"), "launch-id": launch, owner, item: work.kind === "owner" ? { kind: "owner" } : { kind: "workflow", workflow: work.workflow, workspace: workspace! } }];
     });

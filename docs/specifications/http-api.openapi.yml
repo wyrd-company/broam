@@ -224,11 +224,11 @@ paths:
 
         - Only a workspace that has the work asks. For a workflow, that is the one that the event names.
         - Broam first checks the request against the item: the owner, the workflow and its workspace when the item is a workflow, and that a named model is of a provider that the item may use when a person named those. One that does not pass gets the error `launch-mismatch`. A request that is refused, for this or anything else, takes nothing, so the launch stays free for the workspace that has the work.
-        - The first workspace whose request passes has the launch, admitted or waiting, until a run of it has begun. Any other gets the error `launch-taken` and stops.
+        - The first start that is admitted has the launch until a run of it has begun, or until its ten minutes for that are over. As long as it has, another request ID of the same workspace gets the answer of that start, and any other workspace gets the error `launch-taken` and stops. A start that waits has nothing yet.
         - Take the launch ID as the first request ID too, so that an event that comes twice asks for the same start.
         - While it waits, wait like for any other, or stop asking. The next release is announced with the same launch ID.
 
-        **When T3 Code refuses the command for good,** such as for an ID that is taken, which `t3c` reports with the exit code 11, ask again with a new request ID. The new start takes the place of the one before, and its answer has IDs of its own. For ready work, send the same `launch-id` with it, and make the new request ID from that, such as `<launch-id>-2`. The workspace keeps the launch and what the item may use.
+        **When T3 Code refuses the command for good,** such as for an ID that is taken, which `t3c` reports with the exit code 11, ask again with a new request ID. Its answer has IDs of its own. For ready work, first withdraw the start with `DELETE /v1/starts/{start}`, because only the caller knows that it can never begin, and Broam gives the launch to one start at a time. Then send the same `launch-id` with the new request ID, and make that from it, such as `<launch-id>-2`.
       requestBody:
         required: true
         content:
@@ -300,24 +300,7 @@ paths:
         '401':
           $ref: '#/components/responses/UnknownToken'
         '409':
-          description: The launch is not this workspace's to begin. Stop, and begin nothing.
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorAnswer'
-              examples:
-                launch-taken:
-                  summary: Another workspace that may begin it asked first
-                  value:
-                    error:
-                      code: launch-taken
-                      message: The workspace docs-box already starts this ready work.
-                launch-over:
-                  summary: Nothing waits under this launch ID, because its work has begun in another start or a person took it out
-                  value:
-                    error:
-                      code: launch-over
-                      message: This ready work has begun already, or a person took it out of the order.
+          $ref: '#/components/responses/OtherLaunch'
         '422':
           description: The request names something that does not go with this workspace or with the ready work. Correct it.
           content:
@@ -372,15 +355,7 @@ paths:
         '404':
           $ref: '#/components/responses/UnknownStart'
         '409':
-          description: The start waits with a launch ID whose ready work is gone, because a person took it out of the order or its epic was finished. It is answered at once, also while this call waits. Stop, and begin nothing.
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorAnswer'
-              example:
-                error:
-                  code: launch-over
-                  message: This ready work has begun already, or a person took it out of the order.
+          $ref: '#/components/responses/OtherLaunch'
     delete:
       operationId: withdrawStart
       tags:
@@ -1201,6 +1176,25 @@ components:
             error:
               code: unknown-token
               message: No workspace has this token. Run broam-hook setup again to join.
+    OtherLaunch:
+      description: The launch is not this workspace's to begin. Stop, and begin nothing.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorAnswer'
+          examples:
+            launch-taken:
+              summary: A start of another workspace was admitted first, and may begin it
+              value:
+                error:
+                  code: launch-taken
+                  message: The workspace docs-box already starts this ready work.
+            launch-over:
+              summary: Nothing waits under this launch ID, because its work has begun in another start, a person took it out of the order or its epic was finished. A call that waits is answered at once
+              value:
+                error:
+                  code: launch-over
+                  message: This ready work has begun already, or a person took it out of the order.
     UnknownStart:
       description: This workspace has no such start.
       content:
@@ -3000,6 +2994,7 @@ components:
               name: Docs site
               providers: null
               state: running
+              waits-for: null
               release: {pool: claude/7d, amount: 2, used: 0.8, at: '2027-03-07T09:12:00Z'}
               next-try-at: null
             - id: ready-2
@@ -3007,6 +3002,7 @@ components:
               name: accessibility-pass
               providers: [{id: claude, name: Claude}, {id: codex, name: Codex}]
               state: next
+              waits-for: null
               release: null
               next-try-at: null
           workflows:
@@ -3895,6 +3891,7 @@ components:
         - name
         - providers
         - state
+        - waits-for
         - release
         - next-try-at
       properties:
@@ -3920,6 +3917,11 @@ components:
             - running
             - not-picked-up
           description: '`next`: the next release is its. `waiting`: others come first. `released`: it may begin, and has not yet. `running`: it works on its release. `not-picked-up`: no workspace began it, and Broam tries again at `next-try-at`.'
+        waits-for:
+          description: The workspace that does not answer and in which its work was last seen to run or to be held. It is launched nowhere else until that workspace answers, or a person removes the workspace or takes the item out. `null` when there is none.
+          anyOf:
+            - $ref: '#/components/schemas/WorkspaceRef'
+            - type: 'null'
         release:
           description: Its latest release that has not ended, or that was not picked up. `null` otherwise.
           anyOf:

@@ -15,8 +15,6 @@ import type { StoredNeed } from "./store.ts";
 /** A release with what is known of the work that it was made for. */
 export interface StoredRelease extends Release {
   readonly work: ReadyWork;
-  /** Since when none of its threads runs, or `null` while one does. */
-  readonly idleSince: Seconds | null;
   readonly launchNumber: number;
   /** Whether a workspace is told to begin the work. */
   readonly launches: boolean;
@@ -182,9 +180,9 @@ CREATE TABLE IF NOT EXISTS wait (
 CREATE TABLE IF NOT EXISTS hold (id TEXT PRIMARY KEY, workspace TEXT NOT NULL, thread TEXT NOT NULL, state TEXT NOT NULL, gone_at INTEGER, hold TEXT NOT NULL) STRICT;
 CREATE INDEX IF NOT EXISTS hold_of_thread ON hold (workspace, thread);
 CREATE INDEX IF NOT EXISTS hold_there ON hold (state) WHERE state <> 'gone';
--- What is set aside for each run that goes on a loan. "run" is NULL until T3 Code shows it, and "after" is the thread's latest run before it. "parts" is JSON: {pool: percent}.
+-- What is set aside for each run that goes on a loan or on a ready release, which "releases" names as JSON: {pool: release}. "run" is NULL until T3 Code shows it, and "after" is the thread's latest run before it. "parts" is JSON: {pool: percent}.
 CREATE TABLE IF NOT EXISTS claim (
-  workspace TEXT NOT NULL, thread TEXT NOT NULL, run TEXT, after TEXT, at INTEGER NOT NULL, ended_at INTEGER, budget TEXT NOT NULL, parts TEXT NOT NULL
+  workspace TEXT NOT NULL, thread TEXT NOT NULL, run TEXT, after TEXT, at INTEGER NOT NULL, ended_at INTEGER, budget TEXT NOT NULL, parts TEXT NOT NULL, releases TEXT NOT NULL
 ) STRICT;
 CREATE UNIQUE INDEX IF NOT EXISTS claim_of_run ON claim (workspace, thread, coalesce(run, ''));
 -- Automated continuations, moves, and queue resumes that Broam dispatched and has not yet seen begin, keyed strictly by message ID.
@@ -197,7 +195,7 @@ CREATE TABLE IF NOT EXISTS asking (
   workspace TEXT NOT NULL, instance TEXT NOT NULL, at INTEGER NOT NULL, unasked INTEGER NOT NULL, since INTEGER,
   PRIMARY KEY (workspace, instance)
 ) STRICT, WITHOUT ROWID;
--- Automated starts: waiting, admitted, withdrawn or superseded. One record holds its models, IDs, reservation and run evidence.
+-- Automated starts: waiting, admitted or withdrawn. One record holds its models, IDs, reservation and run evidence.
 CREATE TABLE IF NOT EXISTS start (
   id TEXT PRIMARY KEY,
   workspace TEXT NOT NULL,
@@ -386,14 +384,14 @@ export class TurnStore {
   // What runs that go on a loan have set aside.
 
   claims(): Claim[] {
-    return this.#db.all("SELECT workspace, thread, run, after, at, ended_at AS endedAt, budget, parts FROM claim ORDER BY at, rowid").map((row) => ({ ...(row as unknown as Claim), parts: JSON.parse(row["parts"] as string) as Claim["parts"] }));
+    return this.#db.all("SELECT workspace, thread, run, after, at, ended_at AS endedAt, budget, parts, releases FROM claim ORDER BY at, rowid").map((row) => ({ ...(row as unknown as Claim), parts: JSON.parse(row["parts"] as string) as Claim["parts"], releases: JSON.parse(row["releases"] as string) as NonNullable<Claim["releases"]> }));
   }
 
   /** Puts a claim in the place of another one, or of none. Without `to`, that one is gone. */
   moveClaim(from: Pick<Claim, "workspace" | "thread" | "run">, to?: Claim): void {
     this.#db.transaction(() => {
       this.#db.run("DELETE FROM claim WHERE workspace = ? AND thread = ? AND run IS ?", from.workspace, from.thread, from.run);
-      if (to !== undefined) this.#db.run("INSERT OR REPLACE INTO claim VALUES (?, ?, ?, ?, ?, ?, ?, ?)", to.workspace, to.thread, to.run, to.after, to.at, to.endedAt, to.budget, JSON.stringify(to.parts));
+      if (to !== undefined) this.#db.run("INSERT OR REPLACE INTO claim VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", to.workspace, to.thread, to.run, to.after, to.at, to.endedAt, to.budget, JSON.stringify(to.parts), JSON.stringify(to.releases ?? {}));
     });
   }
 
@@ -702,9 +700,9 @@ export class TurnStore {
 
   workflowStarts(since?: Seconds): StoredStart[] {
     if (since !== undefined) {
-      return this.#db.all("SELECT * FROM start WHERE workflow IS NOT NULL AND status <> 'superseded' AND created_at >= ? ORDER BY created_at ASC, rowid ASC", since).map(startRowOf);
+      return this.#db.all("SELECT * FROM start WHERE workflow IS NOT NULL AND created_at >= ? ORDER BY created_at ASC, rowid ASC", since).map(startRowOf);
     }
-    return this.#db.all("SELECT * FROM start WHERE workflow IS NOT NULL AND status <> 'superseded' ORDER BY created_at ASC, rowid ASC").map(startRowOf);
+    return this.#db.all("SELECT * FROM start WHERE workflow IS NOT NULL ORDER BY created_at ASC, rowid ASC").map(startRowOf);
   }
 
   // Observed run spans per thread (write-once begin, write-once hook admission for `asked`, and write-once end), shared by start reservations and interval reserve accounting.
@@ -827,7 +825,7 @@ export class TurnStore {
 
   endWorkspaceStarts(workspace: string, at: Seconds): void {
     this.#db.transaction(() => {
-      this.#db.run("UPDATE start SET status = 'withdrawn', withdrawn_at = coalesce(withdrawn_at, ?) WHERE workspace = ? AND status = 'waiting'", at, workspace);
+      this.#db.run("UPDATE start SET status = 'withdrawn', withdrawn_at = coalesce(withdrawn_at, ?) WHERE workspace = ? AND (status = 'waiting' OR (status = 'admitted' AND launch_id IS NOT NULL AND run_id IS NULL))", at, workspace);
       this.#db.run("UPDATE start SET reserved = '{}', run_ended_at = CASE WHEN run_id IS NOT NULL THEN coalesce(run_ended_at, ?) ELSE run_ended_at END WHERE workspace = ?", at, workspace);
       this.#db.run("UPDATE run_span SET ended_at = ?, ended_ms = max(began_ms, ? * 1000) WHERE workspace = ? AND ended_at IS NULL", at, at, workspace);
     });
@@ -1121,6 +1119,7 @@ export class TurnStore {
              AND NOT (status = 'waiting' AND last_asked_at >= ?)
              AND NOT (status = 'admitted' AND reserved <> '{}' AND run_id IS NOT NULL AND run_ended_at IS NULL)
              AND NOT (delegated = 1 AND thread_id IS NOT NULL AND child_gone = 0)
+             AND NOT (status = 'admitted' AND launch_id IN (SELECT launch FROM release))
            )
          )
            AND NOT EXISTS (SELECT 1 FROM wait WHERE wait.workspace = start.workspace AND wait.thread = start.thread_id)

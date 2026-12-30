@@ -1031,8 +1031,8 @@ test("Chromium Rule 3 (r5091613717): renderFirstRun repro + full state-walk DOM-
       },
     ];
     ov.ready = [
-      { id: "r-billing", name: "Billing", item: { kind: "owner", owner: "billing" }, providers: [{ id: "claude", name: "Claude" }], state: "next", release: null, "next-try-at": null },
-      { id: "r-storefront", name: "Storefront", item: { kind: "owner", owner: "storefront" }, providers: [{ id: "codex", name: "Codex" }], state: "released", release: { pool: "codex/7d", at: "2027-03-07T09:00:00Z", used: 1, amount: 5 }, "next-try-at": null },
+      { id: "r-billing", name: "Billing", item: { kind: "owner", owner: "billing" }, providers: [{ id: "claude", name: "Claude" }], state: "next", "waits-for": null, release: null, "next-try-at": null },
+      { id: "r-storefront", name: "Storefront", item: { kind: "owner", owner: "storefront" }, providers: [{ id: "codex", name: "Codex" }], state: "released", "waits-for": null, release: { pool: "codex/7d", at: "2027-03-07T09:00:00Z", used: 1, amount: 5 }, "next-try-at": null },
     ];
     ov.workflows = [{ workspace: { id: WS_BUILD, name: "Build" }, workflow: "nightly-sync", owner: "storefront" }];
     return ov;
@@ -1406,8 +1406,8 @@ test("Chromium Rule 4 (r5091613882): moveBefore keeps focus and a held Space pre
 test("Chromium Rule 5 (r5091614047): adjacent Ready work arrows get distinct elements and honor row + direction identity", async (t) => {
   const serverOverview = makeOverview();
   serverOverview.ready = [
-    { id: "r-billing", name: "Billing", item: { kind: "owner", owner: "billing" }, providers: [{ id: "claude", name: "Claude" }], state: "next", release: null, "next-try-at": null },
-    { id: "r-storefront", name: "Storefront", item: { kind: "owner", owner: "storefront" }, providers: [{ id: "codex", name: "Codex" }], state: "next", release: null, "next-try-at": null },
+    { id: "r-billing", name: "Billing", item: { kind: "owner", owner: "billing" }, providers: [{ id: "claude", name: "Claude" }], state: "next", "waits-for": null, release: null, "next-try-at": null },
+    { id: "r-storefront", name: "Storefront", item: { kind: "owner", owner: "storefront" }, providers: [{ id: "codex", name: "Codex" }], state: "next", "waits-for": null, release: null, "next-try-at": null },
   ];
   let overviewCount = 0;
   const recorded = [];
@@ -1470,7 +1470,7 @@ test("Chromium Rule 5 (r5091614047): adjacent Ready work arrows get distinct ele
   await page.evaluate(`window.__savedDown = window.__broamTest.getRoot().querySelector(${JSON.stringify(downSel)})`);
   await page.mouse("mouseMoved", pos.x, pos.y, { buttons: 0 });
   await page.mouse("mousePressed", pos.x, pos.y, { buttons: 1 });
-  serverOverview.ready.push({ id: "r-third", name: "Checkout", item: { kind: "owner", owner: "storefront/checkout-epic" }, providers: [], state: "next", release: null, "next-try-at": null });
+  serverOverview.ready.push({ id: "r-third", name: "Checkout", item: { kind: "owner", owner: "storefront/checkout-epic" }, providers: [], state: "next", "waits-for": null, release: null, "next-try-at": null });
   await renewAndWait();
   assert.equal(await page.evaluate(`window.__savedDown !== window.__broamTest.getRoot().querySelector(${JSON.stringify(downSel)})`), true);
   await page.mouse("mouseReleased", pos.x, pos.y, { buttons: 0 });
@@ -1493,7 +1493,7 @@ test("Chromium Rule 5 (r5091614047): adjacent Ready work arrows get distinct ele
   await waitFor(page, 'window.__broamTest.getRoot().querySelector(\'[data-focus="ready-select"]\') !== null');
   assert.equal(await page.evaluate('window.__broamTest.getRoot().querySelector(\'[data-action="ready-add"]\').disabled'), false);
   // Peer adds the last remaining candidate ("storefront/checkout-epic") -> candidates becomes [].
-  serverOverview.ready.push({ id: "r-third", name: "Checkout", item: { kind: "owner", owner: "storefront/checkout-epic" }, providers: [], state: "next", release: null, "next-try-at": null });
+  serverOverview.ready.push({ id: "r-third", name: "Checkout", item: { kind: "owner", owner: "storefront/checkout-epic" }, providers: [], state: "next", "waits-for": null, release: null, "next-try-at": null });
   await renewAndWait();
   const readyEmptyState = await page.evaluate(`(() => {
     const root = window.__broamTest.getRoot();

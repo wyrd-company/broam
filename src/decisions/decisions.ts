@@ -68,8 +68,10 @@ export interface Decision {
   readonly reopens: Reopening | null;
   /** The budget that it falls in. `null` where nothing is decided. */
   readonly budget: BudgetId | null;
-  /** What it is expected to use of each pool on which it goes on a loan. Whoever lets it begin sets that aside in the same step. */
+  /** What it is expected to use of each pool on which it goes on a loan, or on a ready release. Whoever lets it begin sets that aside in the same step. */
   readonly loans: Readonly<Record<PoolId, number>>;
+  /** The ready release that is to pay for it, on the pools where one is. */
+  readonly releases?: Readonly<Record<PoolId, string>>;
   /** The open overrides covering this thread (or its ancestors) on the weekly pools its model draws on. */
   readonly overrides: readonly ActiveOverride[];
   /** True when at least one begun weekly pool the model draws on currently has a narrowed gate for this budget. */
@@ -128,18 +130,18 @@ export function overridesFor(standing: Pick<Stands, "overrides">, weekly: readon
 /**
  * The ready release that pays for some work on each pool where one is open for it: its owner's, its workflow's, or its
  * launch's. It lets the work past its budget and a narrowed gate, and never past the reserve, a type cap, a short pool
- * or the provider's own limit. What admitted starts have reserved of it is gone for every other.
+ * or the provider's own limit. What starts and runs have set aside of it is gone for every other.
  */
 export function releasesFor({ releases, claims, pools }: Pick<Stands, "releases" | "claims" | "pools">, { owner, thread, ancestors, readyPools, startId, run }: Partial<Pick<Asked, "owner" | "thread" | "ancestors" | "readyPools" | "startId" | "run">>): ReadonlyMap<PoolId, string> {
   const found = new Map(readyPools);
   if (releases.length === 0) return found;
   const worker = { owner: owner ?? null, ...(thread === undefined ? {} : { workspace: thread.workspace, lineage: ancestors ?? [thread.thread] }) };
-  const isOwn = ({ id, run: of, workspace }: Claim): boolean => (startId != null && id === startId) || (run != null && of === run && workspace === thread?.workspace);
+  const isOwn = (claim: Claim): boolean => (startId != null && claim.id === startId) || (claim.workspace === thread?.workspace && claim.thread === thread.thread && (claim.isReservation === true ? run != null && claim.run === run : claim.endedAt === null));
   for (const [pool, id] of roomIn({ claims, pools }, releases.filter(({ to }) => isReleasedTo(to, worker)), isOwn)) if (!found.has(pool)) found.set(pool, id);
   return found;
 }
 
-/** The first of some releases on each pool with something left beside what admitted starts have reserved of it. */
+/** The first of some releases on each pool with something left beside what starts and runs have set aside of it. */
 export function roomIn({ claims, pools }: Pick<Stands, "claims" | "pools">, releases: readonly OpenRelease[], isOwn: (claim: Claim) => boolean = () => false): Map<PoolId, string> {
   const found = new Map<PoolId, string>();
   for (const { id, pool, left } of releases) {
@@ -273,7 +275,11 @@ export function decide(standing: Stands, asked: Asked, corrections: Corrections)
   const isNarrowed = weekly.some((pool) => pool.narrowed.has(budget));
   if (reasons.length > 0) return { ...decided(reasons, standing, budget), budget, loans: {}, overrides, ...(isNarrowed ? { isNarrowed: true } : {}) };
   const isCovered = (id: PoolId): boolean => overridden.has(id) || asked.isReserved === true || (asked.reservedPools?.has(id) ?? false) || readyPools.has(id);
-  return { ...NOTHING, budget, loans: Object.fromEntries(usedUpOn(pools, budget).filter(({ id }) => !isCovered(id)).map(({ id, expected }) => [id, expectedOf(expected, type, model)])), overrides, ...(isNarrowed ? { isNarrowed: true } : {}) };
+  // The run of a start has reserved its part of the release already.
+  const reserved = asked.startId == null ? undefined : standing.claims.find(({ id }) => id === asked.startId)?.releases;
+  const onRelease = weekly.filter(({ id }) => readyPools.has(id) && !overridden.has(id) && reserved?.[id] === undefined);
+  const onLoan = usedUpOn(pools, budget).filter(({ id }) => !isCovered(id));
+  return { ...NOTHING, budget, loans: Object.fromEntries([...onLoan, ...onRelease].map(({ id, expected }) => [id, expectedOf(expected, type, model)])), ...(onRelease.length === 0 ? {} : { releases: Object.fromEntries(onRelease.map(({ id }) => [id, readyPools.get(id)!])) }), overrides, ...(isNarrowed ? { isNarrowed: true } : {}) };
 }
 
 /** What an admitted start sets aside on each begun weekly pool its chosen model draws on, and the ready release that is to pay for it where one is (nothing on overridden pools, or when nothing holds the workspace). */

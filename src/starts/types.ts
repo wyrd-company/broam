@@ -2,7 +2,7 @@ import type { ErrorAnswer, KnownProvider, Owner, PoolId, StartId, WorkType } fro
 import type { Seconds } from "../pools/types.ts";
 import type { Model } from "../turns/types.ts";
 
-export type StartStatus = "waiting" | "admitted" | "withdrawn" | "superseded";
+export type StartStatus = "waiting" | "admitted" | "withdrawn";
 
 /** One automated start request, its admission, its reservation, and evidence of its run. */
 export interface StoredStart {

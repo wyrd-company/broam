@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { suite, test } from "node:test";
+import { setTimeout as sleep } from "node:timers/promises";
 
 import type { ReadyEvent } from "../src/interface/gate-events.generated.ts";
 import type { AdmittedStart, ErrorAnswer, ReadyItem, StartAnswer, StartRequest } from "../src/interface/http-api.generated.ts";
@@ -41,7 +42,7 @@ suite("ready work, from a person's mark to the work that a workspace begins", ()
       await work(broam, desk);
     }, (serving) => {
       nats = new NatsStandIn();
-      [serving.events, serving.eventRetryMs] = [nats, 20];
+      [serving.events, serving.eventRetryMs, serving.catchUpMs] = [nats, 20, 1500];
       fourDays(serving);
     });
   const events = (): ReadyEvent[] => nats.stream.flatMap(({ event }) => (event.type === "broam.ready.released" ? [event as ReadyEvent] : []));
@@ -135,6 +136,8 @@ suite("ready work, from a person's mark to the work that a workspace begins", ()
     assert.deepEqual([events()[1]!["launch-id"], events()[1]!.id === event!.id], [event!["launch-id"], false]);
 
     const refused = await start(broam, asks(event!), 200, other.token);
+    assert.deepEqual(await start(broam, asks(event!, `${event!["launch-id"]}-2`), 200, other.token), refused, "as long as that one can begin, there is no second");
+    await serving.automation("DELETE", "/v1/starts/{start}", undefined, { start: refused.start }, 204, other.token);
     const again = await start(broam, asks(event!, `${event!["launch-id"]}-2`), 200, other.token);
     assert.equal(new Set([refused, again].map((one) => one["thread-id"])).size, 2, "T3 Code refused the first for good, so this one has IDs of its own");
     // What was released ends before the work begins, so its first turn is held like any other, and the next release has it go on.
@@ -162,5 +165,54 @@ suite("ready work, from a person's mark to the work that a workspace begins", ()
     await later(broam, 2 * HOUR);
     assert.equal(events().length, 2, "its work is done");
     assert.deepEqual(serving.said, []);
+  }));
+
+  test("a release has as many held threads go on as it can pay for, in the order in which they were held", withNats(async (broam, desk) => {
+    const { serving } = broam;
+    const names = ["one", "two", "three", "four", "five", "six"];
+    for (const name of names) {
+      desk.open(name, "claude-code");
+      assert.equal((await desk.over(name, desk.send(name))).failure?.class, "usage_limit");
+      await broam.isHeld(name);
+    }
+    await serving.change("ready.add", { item: OWNER });
+    // Two points for work of half a point each.
+    await until(() => names.filter((name) => desk.story(name).at(-1) === "completed").length === 4, 15_000);
+    await sleep(6000);
+    assert.deepEqual(names.map((name) => desk.story(name).at(-1)), ["completed", "completed", "completed", "completed", "refused", "refused"]);
+    assert.deepEqual([events().length, serving.said], [0, []]);
+  }));
+
+  test("work whose workspace stops answering is launched nowhere else, also after a restart, until a person removes the workspace", withNats(async (broam) => {
+    const { serving } = broam;
+    const other = await broam.another("docs-box");
+    await broam.close();
+    await serving.change("ready.add", { item: OWNER });
+    await until(() => events().length === 1);
+    const one = await start(broam, asks(events()[0]!), 200, other.token);
+    const tool = Promise.withResolvers<void>();
+    const run = await begin(other.desk, one, { requests: [20, 20], tool: tool.promise });
+    await until(async () => (await items(broam))[0]!.state === "running");
+    assert.equal(other.desk.run(one["thread-id"], run).status, "running");
+
+    // Its server goes, and the run may go on there.
+    await other.box.stop();
+    const waits = async (): Promise<unknown> => (await items(broam))[0]!["waits-for"];
+    await until(async () => (await serving.broam.look(), (await waits()) !== null));
+    assert.deepEqual(await waits(), { id: other.box.id, name: "docs-box" });
+    await later(broam, 25 * MINUTE);
+    await serving.restart();
+    await until(async () => (await serving.broam.look(), (await waits()) !== null));
+    await later(broam, 2 * HOUR);
+    assert.equal(events().length, 1);
+
+    await serving.change("workspace.remove", { workspace: other.box.id });
+    await later(broam, 11 * MINUTE);
+    await until(() => events().length === 2);
+    assert.notEqual(events()[1]!["launch-id"], events()[0]!["launch-id"]);
+    // What still works there ends before the test does.
+    await other.box.start();
+    tool.resolve();
+    await other.desk.settle();
   }));
 });

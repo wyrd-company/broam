@@ -348,21 +348,19 @@ export class Starts {
   #admitQueueInTx(
     now: Seconds,
     joined: ReadonlySet<string>,
-    knownLaunches?: ReadonlyMap<string, Launch>,
   ): { readonly admitted: readonly StartId[]; readonly withdrawn: readonly StartId[]; readonly settledAny: boolean } {
     const settledAny = this.#settleReservationsInTx(now) > 0;
     const admitted: StartId[] = [];
     const withdrawn: StartId[] = [];
     for (const start of this.#parts.store.activeWaitingStarts(now - WAITING_FOR)) {
       if (!joined.has(start.workspace)) continue;
-      const launch = start.launchId === null ? null : (knownLaunches?.get(start.launchId) ?? this.#parts.launch?.(start.launchId) ?? null);
-      if (start.launchId !== null && launch === null) {
-        // Its work was taken out of the order, or has begun in another start. Asked again, it is told so, or waits again once the work is back.
+      if (start.launchId !== null && (this.#parts.launch?.(start.launchId) == null || this.#holderOf(start.launchId) !== null)) {
+        // Its work was taken out of the order, or another start was admitted for it. Asked again, it is told so.
         this.#parts.store.putStart({ ...start, status: "withdrawn", withdrawnAt: now });
         withdrawn.push(start.id);
         continue;
       }
-      const evaluated = this.#evaluate(start, launch, now);
+      const evaluated = this.#evaluate(start, now);
       if (evaluated.admitted) {
         this.#admitInTx(start, evaluated, now);
         admitted.push(start.id);
@@ -377,7 +375,6 @@ export class Starts {
       return { status: 400, error: { code: "invalid-request", message: "A delegated start creates a new thread and cannot name an existing thread." } };
     }
     const { store } = this.#parts;
-    const supersededIds: StartId[] = [];
     let admittedIds: readonly StartId[] = [];
     let workflowRecord: { readonly workflow: string; readonly owner: Owner; readonly at: Seconds } | null = null;
     let notify: "refresh" | "freed" | null = null;
@@ -386,45 +383,35 @@ export class Starts {
       const now = this.#parts.now();
       const joined = new Set(this.#parts.known.workspaces().map(({ id }) => id));
       joined.add(workspace);
-      const knownLaunches = new Map<string, Launch>();
 
-      const settleAndAnswer = (target: StoredStart, launch: Launch | null, changedWaiting: boolean): StartAnswer | StartRefusal => {
-        if (launch !== null && target.launchId !== null) knownLaunches.set(target.launchId, launch);
-        const queue = this.#admitQueueInTx(now, joined, knownLaunches);
+      const settleAndAnswer = (target: StoredStart, changedWaiting: boolean): StartAnswer | StartRefusal => {
+        const queue = this.#admitQueueInTx(now, joined);
         admittedIds = queue.admitted;
         const current = store.start(target.id)!;
-        if (current.status === "withdrawn") return LAUNCH_OVER;
+        if (current.status === "withdrawn") return this.#afterLaunch(current);
         if (current.status === "admitted") {
-          notify = supersededIds.length > 0 ? "freed" : queue.admitted.length > 0 || queue.settledAny || Object.keys(current.reserved).length > 0 ? "refresh" : null;
+          notify = queue.admitted.length > 0 || queue.settledAny || Object.keys(current.reserved).length > 0 ? "refresh" : null;
           return admittedAnswerOf(current);
         }
-        const evaluated = this.#evaluate(current, launch, now);
+        const evaluated = this.#evaluate(current, now);
         if (evaluated.admitted) {
           const admitted = this.#admitInTx(current, evaluated, now);
           admittedIds = [...admittedIds, admitted.id];
-          notify = supersededIds.length > 0 ? "freed" : "refresh";
+          notify = "refresh";
           return admittedAnswerOf(admitted);
         }
-        notify = supersededIds.length > 0 ? "freed" : changedWaiting || queue.admitted.length > 0 || queue.settledAny ? "refresh" : null;
+        notify = changedWaiting || queue.admitted.length > 0 || queue.settledAny ? "refresh" : null;
         return waitingAnswerOf(current, evaluated.reasons, evaluated.reopens);
       };
 
       const existing = store.startByRequest(workspace, request["request-id"]);
       if (existing !== null) {
-        if (existing.status === "superseded") {
-          return { status: 409, error: { code: "launch-over", message: "This start was replaced by a newer request for the same ready work." } };
-        }
         if (existing.status === "admitted") return admittedAnswerOf(existing);
         if (existing.status === "withdrawn") {
-          let launch: Launch | null = null;
           if (existing.launchId !== null) {
-            const checked = this.#checkLaunch(workspace, existing.owner, existing.workflow, existing.models, existing.launchId, existing.id);
+            const checked = this.#checkLaunch(workspace, existing.owner, existing.workflow, existing.models, existing.launchId);
             if ("status" in checked) return checked;
-            launch = checked.launch;
-            for (const old of checked.toSupersede) {
-              store.putStart({ ...old, status: "superseded", reserved: {}, releases: {}, withdrawnAt: now });
-              supersededIds.push(old.id);
-            }
+            if (checked.holder !== null) return admittedAnswerOf(checked.holder);
           }
           const revived: StoredStart = {
             ...existing,
@@ -441,13 +428,13 @@ export class Starts {
             withdrawnAt: null,
           };
           store.reviveStart(revived);
-          return settleAndAnswer(revived, launch, true);
+          return settleAndAnswer(revived, true);
         }
         // Existing waiting start: refresh lastAskedAt and run the shared FIFO admission pass.
         const wasInactive = now >= existing.lastAskedAt + WAITING_FOR;
         const refreshed: StoredStart = { ...existing, lastAskedAt: Math.max(existing.lastAskedAt, now) };
         store.touchStartAsked(existing.id, refreshed.lastAskedAt);
-        return settleAndAnswer(refreshed, null, wasInactive);
+        return settleAndAnswer(refreshed, wasInactive);
       }
 
       const models: Model[] = request.models.map((one) => ({ instance: one["provider-instance"], model: one.model }));
@@ -461,15 +448,10 @@ export class Starts {
         }
       }
 
-      let launch: Launch | null = null;
       if (request["launch-id"] !== undefined) {
-        const checked = this.#checkLaunch(workspace, request.owner, request.workflow ?? null, models, request["launch-id"], null);
+        const checked = this.#checkLaunch(workspace, request.owner, request.workflow ?? null, models, request["launch-id"]);
         if ("status" in checked) return checked;
-        launch = checked.launch;
-        for (const old of checked.toSupersede) {
-          store.putStart({ ...old, status: "superseded", reserved: {}, releases: {}, withdrawnAt: now });
-          supersededIds.push(old.id);
-        }
+        if (checked.holder !== null) return admittedAnswerOf(checked.holder);
       }
 
       const id = startIdOf(workspace, request["request-id"]);
@@ -503,10 +485,9 @@ export class Starts {
       };
       if (created.workflow !== null) workflowRecord = { workflow: created.workflow, owner: created.owner, at: now };
       store.putStart(created);
-      return settleAndAnswer(created, launch, true);
+      return settleAndAnswer(created, true);
     });
 
-    for (const oldId of supersededIds) this.#wake(oldId);
     for (const id of admittedIds) this.#wake(id);
     // Record workflow history asynchronously off the decision path; syncPending recovers any crash before commit.
     if (workflowRecord !== null && !("error" in outcome)) {
@@ -532,9 +513,8 @@ export class Starts {
           return { status: 401, error: { code: "unknown-token", message: "No workspace has this token. Run broam-hook setup again." } };
         }
         const current = this.#parts.store.startOfWorkspace(workspace, id);
-        if (current === null || current.status === "withdrawn" || current.status === "superseded") {
-          return UNKNOWN_START;
-        }
+        if (current === null) return UNKNOWN_START;
+        if (current.status === "withdrawn") return this.#afterLaunch(current);
         if (current.status === "admitted") return admittedAnswerOf(current);
         const wasInactive = now >= current.lastAskedAt + WAITING_FOR;
         const lastAskedAt = Math.max(current.lastAskedAt, now);
@@ -547,8 +527,8 @@ export class Starts {
 
         const after = this.#parts.store.startOfWorkspace(workspace, id)!;
         if (after.status === "admitted") return admittedAnswerOf(after);
-        if (after.status === "withdrawn") return UNKNOWN_START;
-        const evaluated = this.#evaluate(after, null, now);
+        if (after.status === "withdrawn") return this.#afterLaunch(after);
+        const evaluated = this.#evaluate(after, now);
         if (evaluated.admitted) {
           const admitted = this.#admitInTx(after, evaluated, now);
           admittedIds = [...admittedIds, admitted.id];
@@ -585,7 +565,7 @@ export class Starts {
     let freed = false;
     const refused = store.transaction((): StartRefusal | null => {
       const current = store.startOfWorkspace(workspace, id);
-      if (current === null || current.status === "withdrawn" || current.status === "superseded") {
+      if (current === null || current.status === "withdrawn") {
         return UNKNOWN_START;
       }
       if (current.runId !== null) {
@@ -967,8 +947,7 @@ export class Starts {
     workflow: string | null,
     models: readonly Model[],
     launchId: string,
-    ignoreStartId: StartId | null,
-  ): { readonly launch: Launch; readonly toSupersede: readonly StoredStart[] } | StartRefusal {
+  ): { readonly holder: StoredStart | null } | StartRefusal {
     const launch = this.#parts.launch?.(launchId) ?? null;
     const all = this.#parts.store.startsByLaunch(launchId);
     if (launch === null || all.some((one) => one.runId !== null)) {
@@ -997,13 +976,25 @@ export class Starts {
         };
       }
     }
-    const active = all.filter((one) => one.id !== ignoreStartId && one.status !== "withdrawn" && one.status !== "superseded");
-    const other = active.find((one) => one.workspace !== workspace);
-    if (other !== undefined) {
-      const name = this.#parts.known.workspaces().find(({ id }) => id === other.workspace)?.name ?? other.workspace;
+    const holder = this.#holderOf(launchId);
+    if (holder !== null && holder.workspace !== workspace) {
+      const name = this.#parts.known.workspaces().find(({ id }) => id === holder.workspace)?.name ?? holder.workspace;
       return { status: 409, error: { code: "launch-taken", message: `The workspace ${name} already starts this ready work.` } };
     }
-    return { launch, toSupersede: active };
+    return { holder };
+  }
+
+  /** The start that may begin some ready work: the one that was admitted, however long ago, because only its workspace knows what became of its command. One that waits has nothing yet. */
+  #holderOf(launchId: string): StoredStart | null {
+    return this.#parts.store.startsByLaunch(launchId).find((one) => one.status === "admitted") ?? null;
+  }
+
+  /** What a start that was ended is told: who has its launch, that its work is over, or that it has to be asked for again. */
+  #afterLaunch({ workspace, owner, workflow, models, launchId }: StoredStart): StartAnswer | StartRefusal {
+    if (launchId === null) return UNKNOWN_START;
+    const checked = this.#checkLaunch(workspace, owner, workflow, models, launchId);
+    if ("status" in checked) return checked.status === 409 ? checked : UNKNOWN_START;
+    return checked.holder === null ? UNKNOWN_START : admittedAnswerOf(checked.holder);
   }
 
   #admitInTx(start: StoredStart, { chosen, reserved, releases }: Extract<Evaluated, { readonly admitted: true }>, now: Seconds): StoredStart {
@@ -1022,7 +1013,7 @@ export class Starts {
     return admitted;
   }
 
-  #evaluate(start: StoredStart, knownLaunch: Launch | null, now: Seconds): Evaluated {
+  #evaluate(start: StoredStart, now: Seconds): Evaluated {
     const standing = this.#parts.standing();
     const isCurrent = isCurrentStanding(standing, now);
     const isHeld = this.#parts.isHeld(start.workspace) && isCurrent;
@@ -1046,11 +1037,12 @@ export class Starts {
     };
 
     if (start.launchId !== null) {
-      const launch = knownLaunch ?? this.#parts.launch?.(start.launchId) ?? null;
+      const launch = this.#holderOf(start.launchId) === null ? (this.#parts.launch?.(start.launchId) ?? null) : null;
       const allowedProviders = launch?.providers == null ? null : new Set(launch.providers);
       for (const candidate of candidates) {
         if (allowedProviders !== null && (candidate.provider === null || !allowedProviders.has(candidate.provider))) continue;
-        const weekly = candidate.provider === null ? [] : drawnOn(standing, candidate.provider, candidate.model, corrections).filter((pool) => pool.kind === "weekly" && pool.resetsAt !== null);
+        const weekly = candidate.provider === null ? [] : drawnOn(standing, candidate.provider, candidate.model, corrections).filter((pool) => pool.kind === "weekly");
+        // A pool whose week has not begun has no release either, so nothing says that anything of it would be left over.
         const hasOpenAllowance = launch !== null && isCurrent && weekly.length > 0 && weekly.every(({ id }) => launch.openPools.has(id));
         if (!hasOpenAllowance) {
           if (candidate.provider !== null) {

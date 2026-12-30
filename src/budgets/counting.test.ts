@@ -344,7 +344,7 @@ suite("each interval of a week is counted once", () => {
     close(slice(stand, "b").used, 13);
   });
 
-  const release = (id: string, to: Release["to"], amount: number, at: Seconds, endedAt: Seconds | null = null): Release => ({ id, item: "ready-1", to, limit: CLAUDE, amount, at, endedAt, hasRun: true, launch: "launch-1" });
+  const release = (id: string, to: Release["to"], amount: number, at: Seconds, endedAt: Seconds | null = null): Release => ({ id, item: "ready-1", to, limit: CLAUDE, amount, at, endedAt, idleSince: null, hasRun: true, launch: "launch-1" });
   const paidBy = (): [string, string | null, number][] => store.paidBack(CLAUDE).map(({ kind, allowance, percent }) => [kind, allowance, Math.round(percent * 100) / 100]);
 
   test("a ready release beside an override: the override pays first, then the release, and only then the share, and the reserve is not touched by it", () => {

@@ -993,8 +993,13 @@ suite("automated work asks before it starts (/v1/starts)", () => {
       assert.equal(wfAdmitted.status, "admitted");
       assert.deepEqual(wfAdmitted.model, CLAUDE_MODEL);
 
-      // T3 Code refuses the command for good (e.g. exit 11): box2 asks again with the SAME launch-id and a NEW request-id!
-      // Gets brand-new start/thread/command/message IDs, supersedes the old start, and keeps the launch!
+      // Another request ID of the same workspace gets the start that has the launch, as long as that can still begin.
+      const twice = { "request-id": "launch-wf-1-2", "launch-id": "launch-wf-1", owner: "storefront", "work-type": "review", workflow: "accessibility-pass", models: [CLAUDE_MODEL] } as const;
+      assert.deepEqual(await askStart(srv, twice, token2), wfAdmitted);
+
+      // T3 Code refuses the command for good (e.g. exit 11): box2 withdraws the start and asks again with the SAME launch-id and a NEW request-id!
+      // Gets brand-new start/thread/command/message IDs, and keeps the launch!
+      await deleteStart(srv, wfAdmitted.start, token2);
       const retriedAfterRefusal = (await askStart(
         srv,
         { "request-id": "launch-wf-1-2", "launch-id": "launch-wf-1", owner: "storefront", "work-type": "review", workflow: "accessibility-pass", models: [CLAUDE_MODEL] },
@@ -1005,16 +1010,9 @@ suite("automated work asks before it starts (/v1/starts)", () => {
       assert.notEqual(retriedAfterRefusal["thread-id"], wfAdmitted["thread-id"]);
       assert.notEqual(retriedAfterRefusal["command-id"], wfAdmitted["command-id"]);
       assert.notEqual(retriedAfterRefusal["message-id"], wfAdmitted["message-id"]);
-      // Old superseded start is gone (404 on GET, 409 on re-POST of old request-id).
-      await srv.automation<ErrorAnswer>("GET", "/v1/starts/{start}", undefined, { start: wfAdmitted.start }, 404, token2);
-      await srv.automation<ErrorAnswer>(
-        "POST",
-        "/v1/starts",
-        { "request-id": "launch-wf-1", "launch-id": "launch-wf-1", owner: "storefront", "work-type": "review", workflow: "accessibility-pass", models: [CLAUDE_MODEL] },
-        {},
-        409,
-        token2,
-      );
+      // Whoever still asks for the old one, by its ID or its request ID, is given the new one.
+      assert.deepEqual(await readStart(srv, wfAdmitted.start, undefined, token2), retriedAfterRefusal);
+      assert.deepEqual(await askStart(srv, { ...twice, "request-id": "launch-wf-1" }, token2), retriedAfterRefusal);
 
       // Once a run carrying retriedAfterRefusal begins, another request-id for launch-wf-1 gets 409 launch-over!
       box2.setThread({
@@ -1055,6 +1053,71 @@ suite("automated work asks before it starts (/v1/starts)", () => {
       assert.match(taken.error.message, /docs-box/u);
     } finally {
       await box2.stop();
+      await srv.stop();
+    }
+  });
+
+  test("ready work is begun by the first start that is admitted: one that waits takes nothing, the one that has it keeps its command until it is withdrawn, and one whose work was taken out is told so", async () => {
+    const srv = await Serving.start(false, (one) => setupManualPools(one));
+    const box2 = await new T3CodeStandIn("docs-box").start();
+    try {
+      await srv.broam.look();
+      srv.xolotl.keys.set("xol_box2", "agents/docs-box");
+      const token2 = (await srv.join(box2, "xol_box2")).token;
+      await until(() => box2.isFollowed);
+      await srv.change("budget.add", { budget: { name: "Storefront", product: null, share: 0, covers: [] } });
+      let isThere = true;
+      srv.launch = (id) => (isThere && id === "launch-1" ? { id, owner: "storefront", workflow: null, providers: null, openPools: new Map([["claude/7d", "release-1"]]) } : null);
+      const ask = (request: string, model: typeof CLAUDE_MODEL | typeof CODEX_MODEL, token: string, status = 200): Promise<unknown> => srv.automation("POST", "/v1/starts", { "request-id": request, "launch-id": "launch-1", owner: "storefront", "work-type": "building", models: [model] }, {}, status, token);
+      const code = (answer: unknown): string => (answer as ErrorAnswer).error.code;
+
+      // Codex has nothing to spare, so the first workspace waits, and the second begins the work.
+      const waiting = (await ask("launch-1", CODEX_MODEL, srv.token)) as WaitingStart;
+      assert.equal(waiting.status, "waiting");
+      const first = (await ask("launch-1", CLAUDE_MODEL, token2)) as AdmittedStart;
+      assert.equal(first.status, "admitted");
+      assert.equal(code(await srv.automation("GET", "/v1/starts/{start}", undefined, { start: waiting.start }, 409)), "launch-taken");
+      assert.equal(code(await ask("launch-1", CLAUDE_MODEL, srv.token, 409)), "launch-taken");
+
+      // However long ago that was, another request ID of its workspace gets the same command, which T3 Code begins once.
+      srv.clock.now += 3 * HOUR;
+      await srv.broam.look();
+      assert.deepEqual(await ask("launch-1-b", CLAUDE_MODEL, token2), first);
+      assert.equal(code(await ask("launch-1", CLAUDE_MODEL, srv.token, 409)), "launch-taken");
+      // Only once its workspace has withdrawn it can another start have the launch.
+      await srv.automation("DELETE", "/v1/starts/{start}", undefined, { start: first.start }, 204, token2);
+      const second = (await ask("launch-1-b", CLAUDE_MODEL, token2)) as AdmittedStart;
+      assert.equal(second.status, "admitted");
+      assert.equal(new Set([first, second].flatMap((one) => [one["thread-id"], one["command-id"], one["message-id"]])).size, 6);
+
+      // A person takes the work out while a start waits for it.
+      await srv.automation("DELETE", "/v1/starts/{start}", undefined, { start: second.start }, 204, token2);
+      const again = (await ask("launch-1-b", CODEX_MODEL, srv.token)) as WaitingStart;
+      const poll = srv.automation("GET", "/v1/starts/{start}", undefined, { start: again.start }, 409, srv.token, "?wait=20");
+      await sleep(50);
+      isThere = false;
+      srv.broam.checkGates();
+      assert.equal(code(await poll), "launch-over");
+      assert.equal(code(await srv.automation("GET", "/v1/starts/{start}", undefined, { start: again.start }, 409)), "launch-over");
+      assert.equal(code(await ask("launch-1-b", CODEX_MODEL, srv.token, 409)), "launch-over");
+    } finally {
+      await box2.stop();
+      await srv.stop();
+    }
+  });
+
+  test("ready work is begun only with a model whose every weekly limit has a release, also one whose week has not begun", async () => {
+    const srv = await Serving.start(false, (one) => setupManualPools(one));
+    try {
+      srv.xolotl.reads.push({ at: srv.clock.now - 30, provider: "claude", windows: [{ name: "7d", used: 0, resetsAt: MONDAY + WEEK, length: WEEK }, { name: "7d-fable", used: 0, resetsAt: null, length: WEEK }] });
+      await srv.broam.look();
+      await srv.change("budget.add", { budget: { name: "Storefront", product: null, share: 0, covers: [] } });
+      srv.launch = (id) => ({ id, owner: "storefront", workflow: null, providers: null, openPools: new Map([["claude/7d", "release-1"]]) });
+      const body = { "launch-id": "launch-1", owner: "storefront", "work-type": "building" } as const;
+      assert.equal((await askStart(srv, { ...body, "request-id": "fable", models: [FABLE_MODEL] })).status, "waiting");
+      const other = (await askStart(srv, { ...body, "request-id": "both", models: [FABLE_MODEL, CLAUDE_MODEL] })) as AdmittedStart;
+      assert.deepEqual([other.status, other.model], ["admitted", CLAUDE_MODEL]);
+    } finally {
       await srv.stop();
     }
   });

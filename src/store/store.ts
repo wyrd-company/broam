@@ -1477,6 +1477,8 @@ export class Store {
   }
 
   #set(name: string, value: unknown, change: string, at: Seconds): void {
+    // Ready work that is marked, or put back, comes after everything that was there before, also after the order.
+    if (name.startsWith("ready")) this.#run("DELETE FROM setting WHERE name = ?", name);
     this.#run("INSERT INTO setting VALUES (?, ?, ?) ON CONFLICT DO UPDATE SET value = excluded.value, change = excluded.change", name, value === null ? null : JSON.stringify(value), change);
     this.#recordSetting(name, value, at);
   }

@@ -248,16 +248,19 @@ export class Service {
       log,
       now,
     });
-    /** The threads that run or are held, each with what it is for. A run of a workspace that is out of reach is not known to go on. */
+    /** The threads that run or are held, each with what it is for. Of a workspace that is out of reach that is what was seen last, because nothing says that it has ended. */
     const working = (): Working[] | null => {
       const pictures = new Map(store.workspaces().map(({ id }) => [id, this.#workspaces.picture(id)]));
       if ([...pictures.values()].includes("catching-up")) return null;
       const { covers, place, said } = facts();
       const of = (workspace: string, thread: string, run: string | null): Working[] =>
-        pictures.get(workspace) !== "current" ? [] : [{ workspace, lineage: ancestorsFrom(workspace, thread, place), isRunning: run !== null, owner: (run === null ? undefined : this.#starts.startContext(workspace, thread, run)?.label?.owner) ?? labelNow(workspace, thread, { covers, place, said }).owner.value }];
+        !pictures.has(workspace) ? [] : [{ workspace, isSilent: pictures.get(workspace) !== "current", lineage: ancestorsFrom(workspace, thread, place), isRunning: run !== null, owner: (run === null ? undefined : this.#starts.startContext(workspace, thread, run)?.label?.owner) ?? labelNow(workspace, thread, { covers, place, said }).owner.value }];
       const isLetThrough = (workspace: string, run: string): boolean => !["refused", "paused"].includes(turnStore.decided(workspace, run)?.decision ?? "");
       return [
         ...this.#turns.running().filter(({ workspace, run }) => isLetThrough(workspace, run)).flatMap(({ workspace, thread, run }) => of(workspace, thread, run)),
+        // A server that has not answered since a start has shown nothing. What was seen before that is kept.
+        ...turnStore.unendedRunSpans().filter(({ workspace }) => pictures.get(workspace) === "out-of-reach").flatMap(({ workspace, thread, run }) => of(workspace, thread, run)),
+        ...turnStore.waits().filter(({ workspace, state }) => pictures.get(workspace) === "out-of-reach" && (state === "waiting" || state === "sent")).flatMap(({ workspace, thread }) => of(workspace, thread, null)),
         ...this.#turns.held().filter(({ goesOn }) => goesOn).flatMap(({ seen }) => of(seen.workspace, seen.id, null)),
       ];
     };
@@ -266,7 +269,7 @@ export class Service {
       url: nats.url,
       ...(nats.credentials === undefined ? {} : { credentials: () => readSecret(nats.credentials!, configuration.vault, originOf(["nats", "credentials"]).folder) }),
     }));
-    this.#ready = new Ready({ store: turnStore, items: () => background.stands.ready, standing, working, isCurrent: () => isCurrentStanding(background.stands, now()), canLaunch: sink !== null, now });
+    this.#ready = new Ready({ store: turnStore, items: () => background.stands.ready, standing, working, isCurrent: () => isCurrentStanding(background.stands, now()), isPresent: () => background.stands.isPresent, canLaunch: sink !== null, now });
     this.#events = sink === null ? null : new GateEvents({
       store: turnStore,
       sink,
@@ -515,6 +518,7 @@ export class Service {
       continued: this.#turns.continued(),
       questions: this.#turns.questions(),
       sentWaits: this.#turns.sentWaits(),
+      waitsFor: this.#ready.waitsFor(),
       going: {
         held: [...turnsGoing.held, ...this.#starts.waitingHeld().filter(({ workspace }) => joined.has(workspace))],
         claims: [...turnsGoing.claims, ...this.#starts.claims().filter(({ workspace }) => joined.has(workspace))],

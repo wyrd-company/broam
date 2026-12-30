@@ -1069,6 +1069,8 @@ export interface ReadyItem {
   readonly providers: readonly ProviderRef[] | null;
   /** `next`: the next release is its. `waiting`: others come first. `released`: it may begin, and has not yet. `running`: it works on its release. `not-picked-up`: no workspace began it, and Broam tries again at `next-try-at`. */
   readonly state: "waiting" | "next" | "released" | "running" | "not-picked-up";
+  /** The workspace that does not answer and in which its work was last seen to run or to be held. It is launched nowhere else until that workspace answers, or a person removes the workspace or takes the item out. `null` when there is none. */
+  readonly "waits-for": WorkspaceRef | null;
   /** Its latest release that has not ended, or that was not picked up. `null` otherwise. */
   readonly release: Release | null;
   /** With `not-picked-up`, when it is released again at the earliest. `null` otherwise. */

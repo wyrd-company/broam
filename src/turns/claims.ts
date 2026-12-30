@@ -12,7 +12,7 @@ interface Parts {
 }
 
 /**
- * What runs that go on a loan have set aside, so that none is given room that another one has claimed. A claim is made
+ * What runs that go on a loan or on a ready release have set aside, so that none is given room that another one has claimed. A claim is made
  * in the step that lets its run begin, before anything else can be decided.
  */
 export class Claims {
@@ -26,11 +26,11 @@ export class Claims {
     return liveClaims(this.#parts.store.claims(), this.#parts.through(), this.#parts.now());
   }
 
-  /** Sets aside what a run is expected to use, when it goes on a loan. `run` is `null` for one that T3 Code has not shown yet, which comes after the thread's latest one. */
-  make({ workspace, thread, run, after }: Pick<Claim, "workspace" | "thread" | "run" | "after">, { budget, loans }: Pick<Decision, "budget" | "loans">, at: Seconds = this.#parts.now()): void {
+  /** Sets aside what a run is expected to use, when it goes on a loan or on a ready release. `run` is `null` for one that T3 Code has not shown yet, which comes after the thread's latest one. */
+  make({ workspace, thread, run, after }: Pick<Claim, "workspace" | "thread" | "run" | "after">, { budget, loans, releases }: Pick<Decision, "budget" | "loans" | "releases">, at: Seconds = this.#parts.now()): void {
     // It takes the place of one that was made for the same turn before T3 Code showed it.
     this.drop({ workspace, thread });
-    if (budget !== null && Object.keys(loans).length > 0) this.#parts.store.moveClaim({ workspace, thread, run }, { workspace, thread, run, after, at, endedAt: null, budget, parts: loans });
+    if (budget !== null && Object.keys(loans).length > 0) this.#parts.store.moveClaim({ workspace, thread, run }, { workspace, thread, run, after, at, endedAt: null, budget, parts: loans, ...(releases === undefined ? {} : { releases }) });
   }
 
   /** Gives back what was set aside for a run that does not begin after all. */
