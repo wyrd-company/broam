@@ -23,6 +23,8 @@ const INSTANCE = {
 /** Prepares Xolotl intervals before Broam starts so a conversation has known prior requests and a measured per-request price. */
 function preparePrice(agent: Agent, conversation: string, requests = 4, priceEach = 0.5, lookBack = 2 * INTERVAL, extra: (srv: Serving, base: number) => void = () => undefined): (srv: Serving) => void {
   return (srv) => {
+    // A test adds readings of some seconds ago. Right after the end of an interval they would be in that one, and all that they show would be divided at once.
+    srv.clockOffset += Math.max(0, 10 - (srv.clock.now % INTERVAL));
     const { xolotlProvider, model } = INSTANCE[agent];
     const base = Math.floor(srv.clock.now / INTERVAL) * INTERVAL;
     const resetsAt = srv.clock.now + 3 * DAY + 17;
