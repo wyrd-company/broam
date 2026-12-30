@@ -1192,6 +1192,7 @@ test("Chromium review repros 4 & 6 (r5090318115, r5090323158): open override and
   // Repro 6: open label form -> checkbox says "Move this week’s use" (no single-provider figure) and Save sends whole-period: true.
   await page.evaluate(`window.__detailsTest.getRoot().querySelector('[data-focus="details-label-btn"]').click()`);
   await waitFor(page, 'window.__detailsTest.getRoot().querySelector("[data-focus=\\"details-label-whole\\"]") !== null');
+  await waitFor(page, 'window.__detailsTest.getRoot().querySelector("#broam-lf-budget option[value=\\"billing\\"]") !== null');
   const checkText = await page.evaluate('window.__detailsTest.getRoot().querySelector(".b-check").textContent.trim()');
   assert.equal(checkText, "Move this week’s use", "checkbox must describe whole-period effect across all providers with no single-provider figure");
   await page.evaluate(`(() => {
