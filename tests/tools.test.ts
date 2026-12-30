@@ -400,6 +400,14 @@ suite("the tools of a coding agent", { concurrency: false }, () => {
     assert.deepEqual(asked, []);
   });
 
+  test("shows the budgets of a Broam that does not say yet which providers were never read", async () => {
+    const { "unread-providers": _, ...body } = budgets({ storefront: [room(CLAUDE, 50, 4)] }, { label: label("storefront"), in: "storefront" }).body as BudgetList;
+    // As text, because it is not what the definition says now.
+    answer = () => ({ status: 200, body: JSON.stringify(body) });
+    const { use } = startHere();
+    for (const given of [{}, { all: true }]) assert.deepEqual([(await use("show_budget", given)).isError ?? false, (await use("show_budget", given)).text.split("\n")[1]], [false, "Claude: open, 46% of the week left for a new start. It has used 4% of its 50%. Resets Wed 10 Mar 09:00 UTC."]);
+  });
+
   test("uses the token that is there when it asks, and says who has to repair settings that it cannot read", async () => {
     const { use } = start();
     answer = () => ({ status: 200, body: label("docs") });

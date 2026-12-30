@@ -77,8 +77,8 @@ function room({ pool, state, reasons, reopens, left, borrows, used, share, "rese
   return `${pool.name}: ${open}${what}${resetsAt === null ? "" : ` Resets ${when(resetsAt)}.`}`;
 }
 
-/** How a budget stands with every provider. */
-const roomsOf = (rooms: readonly BudgetRoom[], { "unread-providers": unread }: BudgetList): string[] => [...rooms.map(room), ...unread.map(({ provider }) => `${provider.name}: open. ${NOT_READ}`)];
+/** How a budget stands with every provider. A Broam from before this hook does not name those that were never read. */
+const roomsOf = (rooms: readonly BudgetRoom[], { "unread-providers": unread = [] }: Partial<BudgetList>): string[] => [...rooms.map(room), ...unread.map(({ provider }) => `${provider.name}: open. ${NOT_READ}`)];
 
 /** Whether an epic is finished, in a sentence that begins with what it is called. */
 function endOf({ finished, estimate }: Epic, called: string): string {
