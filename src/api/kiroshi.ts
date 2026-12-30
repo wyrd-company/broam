@@ -2,7 +2,7 @@ import { createPublicKey, verify, type KeyObject } from "node:crypto";
 import { z } from "zod";
 
 import type { Refusal, SignedCall } from "../interface/http-api.generated.ts";
-import { below, whyNoAnswer } from "../sources/reach.ts";
+import { below, isConnectionReset, retryLostRead, whyNoAnswer } from "../sources/reach.ts";
 
 const SigningKey = z.object({ fingerprint: z.string(), publicKey: z.string() });
 const Call = z.looseObject({
@@ -35,14 +35,23 @@ export class Kiroshi {
   /** Asks Kiroshi for its key. Fails with what to tell a person. */
   async readKey(): Promise<void> {
     this.#askedAt = this.#now();
-    let answer: Response;
+    const signal = AbortSignal.timeout(10_000);
+    let status: number;
+    let body: unknown;
     try {
-      answer = await fetch(below(this.url, "/api/v1/signing-key"), { headers: { "kiroshi-api-version": "1.4" }, redirect: "error", signal: AbortSignal.timeout(10_000) });
+      ({ status, body } = await retryLostRead(async () => {
+        const answer = await fetch(below(this.url, "/api/v1/signing-key"), { headers: { "kiroshi-api-version": "1.4" }, redirect: "error", signal });
+        const body: unknown = await answer.json().catch((error) => {
+          if (isConnectionReset(error)) throw error;
+          return null;
+        });
+        return { status: answer.status, body };
+      }, signal));
     } catch (error) {
       throw new Error(whyNoAnswer(this.url, error), { cause: error });
     }
-    const read = SigningKey.safeParse(await answer.json().catch(() => null));
-    if (!answer.ok || !read.success) throw new Error(`${this.url} gives no signing key (status ${answer.status}). It has to be a Kiroshi Controller that signs its calls.`);
+    const read = SigningKey.safeParse(body);
+    if (status < 200 || status >= 300 || !read.success) throw new Error(`${this.url} gives no signing key (status ${status}). It has to be a Kiroshi Controller that signs its calls.`);
     this.#key = { fingerprint: read.data.fingerprint, key: createPublicKey({ key: Buffer.from(read.data.publicKey, "base64url"), format: "der", type: "spki" }) };
   }
 

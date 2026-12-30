@@ -6,6 +6,7 @@ import type { CodingAgent, KnownProvider } from "../interface/http-api.generated
 import type { Seconds } from "../pools/types.ts";
 import type { LimitReading, Project, Store, Thread } from "../store/store.ts";
 import type { GoOn, LimitReached, Milliseconds, RunRead, ThreadRead, ThreadSeen } from "../turns/types.ts";
+import { retryLostRead } from "./reach.ts";
 import { DRIVERS, sessionDigest } from "./sessions.ts";
 
 /** One model that a T3 Code provider instance offers, with the name T3 Code shows for it. */
@@ -375,7 +376,8 @@ export class T3Code {
   /** `silent`: the server that joined does not answer at its address. `refused`: it does, and does not take Broam's session. */
   async check(): Promise<"there" | "silent" | "refused"> {
     if ((await describe(this.address))?.id !== this.workspace) return "silent";
-    const state = await this.#client.auth.sessionState(AbortSignal.timeout(10_000)).catch((error: unknown) => (error instanceof T3AuthError ? { authenticated: false } : null));
+    const signal = AbortSignal.timeout(10_000);
+    const state = await retryLostRead(() => this.#client.auth.sessionState(signal), signal).catch((error: unknown) => (error instanceof T3AuthError ? { authenticated: false } : null));
     if (state === null) return "silent";
     return state.authenticated ? "there" : "refused";
   }
@@ -399,7 +401,10 @@ export class T3Code {
   async read(thread: string, signal: AbortSignal): Promise<ThreadRead | null> {
     try {
       // Only the newest part of the conversation comes with it, so that a long one takes no longer.
-      const { projection } = await this.#client.routes.call("orchestration.threadBoundedSnapshot", { params: { threadId: thread as ThreadId }, query: {} }, signal);
+      const { projection } = await retryLostRead(
+        () => this.#client.routes.call("orchestration.threadBoundedSnapshot", { params: { threadId: thread as ThreadId }, query: {} }, signal),
+        signal,
+      );
       return readOf(this.workspace, projection);
     } catch (error) {
       if (error instanceof T3NotFoundError) return null;
@@ -445,7 +450,8 @@ export class T3Code {
 
   /** The sessions by which Xolotl knows a thread's conversations. A thread that is gone, or that this version cannot read, has none. */
   async sessionsOf(thread: string): Promise<string[]> {
-    const detail = await this.#client.threads.detail(thread as ThreadId, AbortSignal.timeout(30_000)).catch((error: unknown) => {
+    const signal = AbortSignal.timeout(30_000);
+    const detail = await retryLostRead(() => this.#client.threads.detail(thread as ThreadId, signal), signal).catch((error: unknown) => {
       if (error instanceof T3NotFoundError || error instanceof T3DecodeError) return null;
       throw error;
     });
@@ -464,7 +470,8 @@ export class T3Code {
 export async function describe(address: string): Promise<{ readonly id: string; readonly name: string } | null> {
   const client = T3Client.create({ baseUrl: address });
   try {
-    const { environmentId: id, label: name } = await client.auth.descriptor(AbortSignal.timeout(3000));
+    const signal = AbortSignal.timeout(3000);
+    const { environmentId: id, label: name } = await retryLostRead(() => client.auth.descriptor(signal), signal);
     return { id, name };
   } catch {
     return null;

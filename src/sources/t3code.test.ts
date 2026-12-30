@@ -214,4 +214,77 @@ suite("a T3 Code server", () => {
     server.sessions.clear();
     assert.equal(await client.check(), "refused");
   });
+
+  test("retries HTTP reads once on a lost connection, keeps the deadline, and never repeats pairing writes", async () => {
+    const dedicated = new T3CodeStandIn();
+    const localStore = new Store(null);
+    await dedicated.start();
+    dedicated.projects.set("shop", "Shop");
+    dedicated.threads.set("t1", { id: "t1", project: "shop", title: "Retry thread", ranAt: AT, conversations: [{ driver: "claudeAgent", id: "conv-1" }] });
+    const session = (await pair(dedicated.url, dedicated.pairingCode())) ?? assert.fail("pairing refused");
+    localStore.join({ workspace: dedicated.id, name: dedicated.name, address: dedicated.url, clients: ["agents/box"], token: "digest", session }, AT);
+    const t3 = new T3Code(localStore, dedicated.id, dedicated.url);
+    try {
+      // 1. Single lost connection on read() recovers on retry.
+      let readHits = 0;
+      dedicated.onHttp = (req) => {
+        if (req.url === "/api/orchestration/threads/t1/bounded") {
+          readHits++;
+          if (readHits === 1) {
+            req.socket.resetAndDestroy();
+            return true;
+          }
+        }
+        return false;
+      };
+      assert.equal((await t3.read("t1", AbortSignal.timeout(5000)))?.thread.id, "t1");
+      assert.equal(readHits, 2);
+
+      // 2. Two lost connections in a row fail after 2 attempts.
+      let doubleHits = 0;
+      dedicated.onHttp = (req) => {
+        doubleHits++;
+        req.socket.resetAndDestroy();
+        return true;
+      };
+      await assert.rejects(t3.read("t1", AbortSignal.timeout(5000)));
+      assert.equal(doubleHits, 2);
+
+      // 3. Deadline is kept across the first attempt and its retry.
+      let deadlineHits = 0;
+      dedicated.onHttp = async (req) => {
+        deadlineHits++;
+        if (deadlineHits === 1) {
+          await new Promise((r) => setTimeout(r, 120));
+          req.socket.resetAndDestroy();
+          return true;
+        }
+        await new Promise((r) => setTimeout(r, 300));
+        return false;
+      };
+      const began = performance.now();
+      await assert.rejects(t3.read("t1", AbortSignal.timeout(200)));
+      const elapsed = performance.now() - began;
+      assert.equal(deadlineHits, 2);
+      assert.ok(elapsed < 320, `expected shared 200ms deadline, took ${Math.round(elapsed)}ms`);
+
+      // 4. Write (POST /oauth/token in pair) is never repeated on a lost connection.
+      const code = dedicated.pairingCode();
+      let pairHits = 0;
+      dedicated.onHttp = (req) => {
+        if (req.url === "/oauth/token") {
+          pairHits++;
+          req.socket.resetAndDestroy();
+          return true;
+        }
+        return false;
+      };
+      await assert.rejects(pair(dedicated.url, code));
+      assert.equal(pairHits, 1, "POST /oauth/token must never be retried");
+    } finally {
+      await t3.close();
+      await dedicated.stop();
+      localStore.close();
+    }
+  });
 });

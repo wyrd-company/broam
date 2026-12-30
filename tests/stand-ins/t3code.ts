@@ -159,6 +159,8 @@ export class T3CodeStandIn {
   email = "Ana@example.com";
   /** Overrides of provider statuses for tests (disabled, unavailable, or custom models). */
   providerOverrides = new Map<string, { readonly enabled?: boolean; readonly installed?: boolean; readonly status?: string; readonly availability?: string; readonly auth?: { readonly status: string; readonly email?: string }; readonly displayName?: string; readonly models?: readonly { readonly slug: string; readonly name: string; readonly shortName?: string; readonly subProvider?: string; readonly isDefault?: boolean; readonly isLegacy?: boolean }[] }>();
+  /** Optional HTTP request interceptor for tests; returning `true` stops further handling (e.g. after resetting the socket). */
+  onHttp: ((request: IncomingMessage) => boolean | void | Promise<boolean | void>) | undefined;
   url = "";
   readonly #server: Server;
   readonly #sockets = new WebSocketServer({ noServer: true });
@@ -300,6 +302,7 @@ export class T3CodeStandIn {
   }
 
   async #answer(request: IncomingMessage, response: ServerResponse): Promise<void> {
+    if (this.onHttp !== undefined && (await this.onHttp(request)) === true) return;
     const send = (status: number, body: unknown): void => void response.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(body));
     const { pathname } = new URL(request.url ?? "/", "http://t3");
     const refuse = (): void => send(401, { _tag: "EnvironmentAuthInvalidError", code: "auth_invalid", reason: "invalid_credential" });
