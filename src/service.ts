@@ -442,7 +442,9 @@ export class Service {
       try {
         const accounts = await this.#background.ask("read");
         key ??= (await this.#xolotl.self()) ?? "that it was given";
-        good(`${this.#xolotl.url}, with the key ${key}`);
+        await this.#xolotl.offset();
+        const clockNote = this.#xolotl.supportsClock === false ? " (older than 0.9.5; upgrade to 0.9.5 so holds do not compare clocks)" : "";
+        good(`${this.#xolotl.url}, with the key ${key}${clockNote}`);
         const limits = accounts.flatMap(({ readings }) => readings.map((one) => `${one.account} ${poolId(one)}`)).join();
         if (limits !== found) this.#log.good("Limits", limitsOf(accounts));
         found = limits;

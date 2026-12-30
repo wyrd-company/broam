@@ -256,11 +256,13 @@ export interface Hold {
   readonly pool: PoolId;
   readonly reason: string;
   readonly reopensAt: Seconds;
-  /** Since when Broam believes that the conversation is quiet. A request that ended later has begun a turn. */
+  /** Since when Broam believes that the conversation is quiet, on Xolotl's holds clock (translated once when established). */
   readonly quietSince: Milliseconds | null;
-  /** When the hook that asked for it stops waiting. */
+  /** When the hook that asked for it stops waiting, on Xolotl's holds clock (translated once when asked). */
   readonly waitsUntil: Milliseconds | null;
-  /** When it was asked for first. Nothing was refused because of it before that. */
+  /** When the hook that asked for it began, on Xolotl's holds clock (`null` when no hook asked, on Xolotl older than 0.9.5, or once the hold stands). */
+  readonly hookAskedAt?: Milliseconds | null;
+  /** When it was asked for first, on Broam's wall clock. Nothing was refused because of it before that. */
   readonly askedAt: Milliseconds;
   /** Whether Xolotl has taken it up. */
   readonly isUp: boolean;

@@ -25,7 +25,7 @@ import { overrideNote, pauseNote, reasonOf, refusalOf, toldOf } from "./words.ts
 
 /** How long a hook waits at most, whatever it says. */
 const HOOK_WAITS = 2000;
-/** How much sooner than its hook Broam gives up: for the question to get here and be taken, for the answer to get back, and for how far Xolotl's clock can be from Broam's. */
+/** How much sooner than its hook Broam gives up: for the question to get here and be taken, and for the answer to get back. */
 const ON_THE_WAY = 500;
 /** How long T3 Code can take for anything that no hook waits for. */
 const PATIENCE = 30_000;
@@ -62,7 +62,7 @@ export interface Parts {
   readonly known: Pick<Store, "thread" | "threadOf" | "workspaces"> & Partial<Pick<Store, "activeMove" | "movesOf" | "latestNeed" | "needsOf" | "needs" | "removals" | "childCount" | "workTypes">>;
   /** Keeps whose a conversation is, and the thread itself when only its hook has shown it. */
   readonly meet: (workspace: string, id: string, session: string, thread: Thread | null) => void;
-  readonly xolotl: Pick<Xolotl, "hold">;
+  readonly xolotl: Pick<Xolotl, "hold"> & Partial<Pick<Xolotl, "clock" | "offset" | "nowMonotonic">>;
   /** The T3 Code server of a workspace. */
   readonly server: (workspace: string) => (Pick<T3Code, "isConnected" | "read" | "goOn" | "resumeQueue" | "agentOf" | "instances"> & Partial<Pick<T3Code, "hasCatalog">>) | undefined;
   /** Whether anything can block a turn in a workspace. */
@@ -457,11 +457,13 @@ export class Turns {
       keep({ decision: "refused", why: told.reason, waits }, readAt);
       return answer("refused", decision, undefined, readAt);
     }
+    const hookAskedAt = askedAt - (HOOK_WAITS - Math.min(question["waits-for"], HOOK_WAITS));
     const became = await this.#holds.ask({
       workspace, thread: thread.id, agent, session, clients: this.#clientsOf(workspace), model, pool, ...told,
       // Codex can compact its conversation before its hook asks. Claude Code sends requests between two turns, so nothing says since when it is quiet.
       quietSince: agent === "codex" ? Math.min(askedAt, run === null ? Infinity : this.#beganOf(workspace, thread.id, run)) : null,
       waitsUntil: until,
+      hookAskedAt,
     });
     // Whether it came in time is not known when Broam stops here. It is found out after the restart, as after a crash.
     if (this.#stop.signal.aborted) return answer("admitted", decision);
@@ -537,10 +539,12 @@ export class Turns {
       store.markEndActed(workspace, runId);
       return { action: "go-on", reason: ASK_END_REASON };
     }
+    const hookAskedAt = arrived - (HOOK_WAITS - Math.min(request["waits-for"], HOOK_WAITS));
     const became = await this.#holds.ask({
       workspace, thread: threadId, agent, session, clients: this.#clientsOf(workspace), model, pool: decision.reasons[0]!.pool, ...told,
       quietSince: null,
       waitsUntil: until,
+      hookAskedAt,
     });
     if (this.#stop.signal.aborted || became !== "held") return END;
     store.markEndActed(workspace, runId);

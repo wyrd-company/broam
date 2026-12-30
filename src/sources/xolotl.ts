@@ -34,9 +34,11 @@ const IntervalPage = z.object({
   ),
 });
 const Accounts = z.array(Account.extend({ held_resets: z.array(z.object({ expires_at: z.int().nullable(), count: z.int() })).nullable() }));
-const HoldsAnswer = z.object({ holds: z.array(z.object({ id: z.string(), status: z.enum(["held", "busy", "late"]) })) });
+const HoldsAnswer = z.object({ holds: z.array(z.object({ id: z.string(), status: z.enum(["held", "busy", "late"]) })), now_ms: z.int().optional() });
 /** Xolotl also lists the requests that it refused after one of them. Broam does not need them, and none comes after this one. */
 const NO_REFUSALS = Number.MAX_SAFE_INTEGER;
+/** Unused hold ID for reading Xolotl's holds clock with `DELETE /admin/holds/{id}`, which changes no standing hold. */
+const CLOCK_PROBE_ID = "broam-clock";
 const KeyLookup = z.object({ client_id: z.string().nullable() });
 const Failure = z.object({ error: z.object({ message: z.string() }) });
 
@@ -80,7 +82,7 @@ const STRONGEST: readonly HoldStatus[] = ["busy", "late", "held"];
 const HOLD_TIMEOUT = 5000;
 
 interface Request {
-  readonly method?: "GET" | "PUT";
+  readonly method?: "GET" | "PUT" | "DELETE";
   readonly body?: string;
   readonly timeout?: number;
 }
@@ -89,11 +91,65 @@ interface Request {
 export class Xolotl {
   readonly url: string;
   readonly #readKey: () => Promise<string>;
+  readonly #monotonic: () => number;
   #key: Promise<string> | undefined;
+  /** `now_ms - arrival` on Broam's monotonic clock, from the newest holds answer of the running Xolotl. */
+  #offset: number | null = null;
+  /** Whether the running Xolotl returned `now_ms` (`true` for 0.9.5+, `false` for older, `undefined` until probed or after a failure). */
+  #supportsClock: boolean | undefined;
+  #probing: Promise<number | null> | undefined;
 
-  constructor(url: string, readKey: () => Promise<string>) {
+  constructor(url: string, readKey: () => Promise<string>, monotonic: () => number = () => performance.now()) {
     this.url = url;
     this.#readKey = readKey;
+    this.#monotonic = monotonic;
+  }
+
+  /** Whether the running Xolotl reported `now_ms` (`false` when older than 0.9.5). */
+  get supportsClock(): boolean | undefined {
+    return this.#supportsClock;
+  }
+
+  /** Broam's monotonic clock in milliseconds, shared with `Holds` so offsets and event times use the same clock. */
+  nowMonotonic(): number {
+    return this.#monotonic();
+  }
+
+  /** Reads Xolotl's holds clock without changing any hold, via `DELETE` of an unused ID. Returns the monotonic offset, or `null` on Xolotl older than 0.9.5. */
+  async clock(): Promise<number | null> {
+    try {
+      const { now_ms: nowMs } = await this.#ask(`/admin/holds/${CLOCK_PROBE_ID}?refusals_after=${NO_REFUSALS}`, HoldsAnswer, { method: "DELETE", timeout: HOLD_TIMEOUT });
+      return this.#recordClock(nowMs);
+    } catch (error) {
+      this.#clearClock();
+      throw error;
+    }
+  }
+
+  /** Current monotonic offset to Xolotl's clock, probing with `DELETE` first when there is no reading yet or after a failed call. Returns `null` on Xolotl older than 0.9.5. */
+  offset(): Promise<number | null> {
+    if (this.#offset !== null) return Promise.resolve(this.#offset);
+    if (this.#supportsClock === false) return Promise.resolve(null);
+    this.#probing ??= this.clock().finally(() => {
+      this.#probing = undefined;
+    });
+    return this.#probing;
+  }
+
+  #recordClock(nowMs: number | undefined): number | null {
+    if (nowMs === undefined) {
+      this.#offset = null;
+      this.#supportsClock = false;
+      return null;
+    }
+    this.#offset = nowMs - this.#monotonic();
+    this.#supportsClock = true;
+    return this.#offset;
+  }
+
+  #clearClock(): void {
+    this.#offset = null;
+    this.#supportsClock = undefined;
   }
 
   /** The closed intervals from a time on, and where to go on. */
@@ -114,9 +170,31 @@ export class Xolotl {
   /** Puts exactly these conversations on hold and ends every other hold. Gives what became of each, by its ID. */
   async hold(holds: readonly Hold[]): Promise<ReadonlyMap<string, HoldStatus>> {
     // A conversation is one of a client key, and which of its workspace's keys it has is not known before its first request.
-    const all = holds.flatMap((hold) => hold.clients.map((client, index) => ({ hold, sent: { id: `${hold.id}:${index}`, client_id: client, session_key: hold.session, reason: hold.reason, reopens_at: hold.reopensAt, quiet_since_ms: hold.quietSince, wait_until_ms: hold.waitsUntil } })));
-    const { holds: became } = await this.#ask(`/admin/holds?refusals_after=${NO_REFUSALS}`, HoldsAnswer, { method: "PUT", body: JSON.stringify({ holds: all.map(({ sent }) => sent) }), timeout: HOLD_TIMEOUT });
-    const statuses = new Map(became.map(({ id, status }) => [id, status]));
+    const sendAskedAt = this.#supportsClock !== false;
+    const all = holds.flatMap((hold) =>
+      hold.clients.map((client, index) => ({
+        hold,
+        sent: {
+          id: `${hold.id}:${index}`,
+          client_id: client,
+          session_key: hold.session,
+          reason: hold.reason,
+          reopens_at: hold.reopensAt,
+          quiet_since_ms: hold.quietSince,
+          wait_until_ms: hold.waitsUntil,
+          ...(sendAskedAt && hold.hookAskedAt != null ? { asked_at_ms: hold.hookAskedAt } : {}),
+        },
+      })),
+    );
+    let answer: z.infer<typeof HoldsAnswer>;
+    try {
+      answer = await this.#ask(`/admin/holds?refusals_after=${NO_REFUSALS}`, HoldsAnswer, { method: "PUT", body: JSON.stringify({ holds: all.map(({ sent }) => sent) }), timeout: HOLD_TIMEOUT });
+    } catch (error) {
+      this.#clearClock();
+      throw error;
+    }
+    this.#recordClock(answer.now_ms);
+    const statuses = new Map(answer.holds.map(({ id, status }) => [id, status]));
     const settled = Map.groupBy(all, ({ hold }) => hold.id);
     return new Map([...settled].map(([id, own]) => [id, STRONGEST.find((status) => own.some(({ sent }) => (statuses.get(sent.id) ?? "late") === status))!]));
   }
@@ -138,20 +216,25 @@ export class Xolotl {
   }
 
   async #ask<Answer>(path: string, schema: z.ZodType<Answer>, request: Request = {}): Promise<Answer> {
-    const key = await this.#currentKey();
-    let answer = await this.#fetch(path, key, request);
-    if (answer.status === 401 || answer.status === 403) {
-      // Somebody may have replaced the key since it was read.
-      this.#key = undefined;
-      const again = await this.#currentKey();
-      if (again !== key) answer = await this.#fetch(path, again, request);
+    try {
+      const key = await this.#currentKey();
+      let answer = await this.#fetch(path, key, request);
+      if (answer.status === 401 || answer.status === 403) {
+        // Somebody may have replaced the key since it was read.
+        this.#key = undefined;
+        const again = await this.#currentKey();
+        if (again !== key) answer = await this.#fetch(path, again, request);
+      }
+      if (answer.status === 401) throw new XolotlError("refused", `${this.url} does not know this key. Copy it again from OpenBao, where Xolotl keeps it. If it is not there, make it: xolotl keys issue`);
+      const body: unknown = await answer.json().catch(() => null);
+      if (answer.status === 403) throw new XolotlError("refused", `${Failure.safeParse(body).data?.error.message ?? "The key may not read usage"}. Broam needs a key whose policy has the scope "budget".`);
+      const read = schema.safeParse(body);
+      if (!answer.ok || !read.success) throw new XolotlError("silent", `${this.url} gave an answer that Broam does not understand (status ${answer.status} for ${path.split("?")[0]}).`, read.error);
+      return read.data;
+    } catch (error) {
+      this.#clearClock();
+      throw error;
     }
-    if (answer.status === 401) throw new XolotlError("refused", `${this.url} does not know this key. Copy it again from OpenBao, where Xolotl keeps it. If it is not there, make it: xolotl keys issue`);
-    const body: unknown = await answer.json().catch(() => null);
-    if (answer.status === 403) throw new XolotlError("refused", `${Failure.safeParse(body).data?.error.message ?? "The key may not read usage"}. Broam needs a key whose policy has the scope "budget".`);
-    const read = schema.safeParse(body);
-    if (!answer.ok || !read.success) throw new XolotlError("silent", `${this.url} gave an answer that Broam does not understand (status ${answer.status} for ${path.split("?")[0]}).`, read.error);
-    return read.data;
   }
 
   async #fetch(path: string, key: string, { timeout = 30_000, body, method = "GET" }: Request): Promise<Response> {
