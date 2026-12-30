@@ -8681,7 +8681,10 @@ function mountBudgetPage({ element, host, signal }) {
       if (press.isUndo) {
         if (getUndos().length <= 1) state.undoExpanded = false;
         showNotice({ text: answer.summaryText, isError: false, renderNow: false });
-      } else if (!answer.addedUndo && !hasOwnLine) {
+      } else if (hasOwnLine) {
+        // A notice from before, such as that this epic goes on, may not be so any more.
+        clearNotice();
+      } else if (!answer.addedUndo) {
         showNotice({ text: answer.summaryText, isError: false, renderNow: false });
       }
 

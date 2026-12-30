@@ -1661,7 +1661,8 @@ test("Chromium: Finish epic counts for the division that it was pressed in, and 
     await enter('[data-action="finished-undo"]');
     await waitFor(page, `${root}.activeElement?.dataset.focus === "twist-${CHECKOUT}"`);
 
-    // Whoever goes elsewhere while the answer is on its way stays there.
+    // Whoever goes elsewhere while the answer is on its way stays there. What the undo said is not so any more.
+    await has("Checkout goes on.");
     await openRow();
     const release = holdAnswers();
     await enter('[data-action="finish-epic"]');
@@ -1671,6 +1672,7 @@ test("Chromium: Finish epic counts for the division that it was pressed in, and 
     await has("Checkout is finished.");
     await new Promise((resolve) => setTimeout(resolve, 100));
     assert.equal(await page.evaluate(`${root}.activeElement.dataset.focus`), "twist-billing");
+    assert.equal(await page.evaluate(`${root}.textContent.includes("Checkout goes on.")`), false);
 
     // An undo that is refused gives the focus to what takes its place.
     opened.overview.finished = [finishedBy(null, { id: opened.overview.workspaces[0].id, name: "build-box" }, "finish-7")];
