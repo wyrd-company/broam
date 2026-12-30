@@ -129,6 +129,33 @@ suite("the end of an epic", () => {
     assert.equal((await finished()).length, 1);
   });
 
+  test("a workspace can do nothing else to the division of the week", async () => {
+    await running();
+    const { division } = await page();
+    const send = async (method: string, path: string, body?: object): Promise<Response> =>
+      fetch(`${broam.broam.url}${path}`, { method, headers: { authorization: `Bearer ${broam.token}`, "content-type": "application/json" }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
+    const done = { "report-id": "done", thread: "steer" };
+    // No call finishes a product, puts an epic back or changes a budget.
+    for (const [method, path, body] of [
+      ["POST", "/v1/owners/storefront/finish", { ...done, thread: "shop" }],
+      ["POST", "/v1/owners/unassigned/finish", done],
+      ["DELETE", `/v1/owners/${CHECKOUT}/finish`],
+      ["PUT", `/v1/owners/${CHECKOUT}/finish`, done],
+      ["DELETE", `/v1/owners/${CHECKOUT}`],
+      ["PUT", `/v1/owners/${CHECKOUT}`, { share: 90 }],
+      ["PUT", "/v1/budgets", { share: 90 }],
+    ] as const) assert.equal((await send(method, path, body)).status, 404, `${method} ${path}`);
+    // Nor does its token make it a person.
+    const asPerson = await send("POST", "/v1/people", { connection: "wyrd.broam.service", sentAt: new Date().toISOString(), action: "epic.finish", payload: { "change-id": randomUUID(), revision: division.revision, epic: CHECKOUT } });
+    assert.equal(((await asPerson.json()) as { readonly refused: Refusal }).refused.code, "unknown-kiroshi");
+    assert.deepEqual((await page()).division, division);
+
+    // A report that names a share and a budget gives neither.
+    assert.equal((await send("POST", `/v1/owners/${CHECKOUT}/finish`, { ...done, share: 90, "counts-in": "unassigned" })).status, 200);
+    const after = await page();
+    assert.deepEqual([after.finished[0]!.returned!.share, after.finished[0]!["counts-in"].id, after.division.budgets.map(({ id, share }) => [id, share])], [30, "storefront", [["storefront", 50], ["unassigned", 40]]]);
+  });
+
   test("use from before a label or a cover is no proof that a thread ran the epic, though the budget counts it", async () => {
     await broam.thread("steer", { project: "loose" });
     await broam.thread("covered", { project: "docs" });
