@@ -45,7 +45,7 @@ export const WORKFLOW_KEPT = 5 * WEEK;
 const PATIENCE = 30_000;
 
 const LAUNCH_OVER: StartRefusal = { status: 409, error: { code: "launch-over", message: "This ready work has begun already, or a person took it out of the order." } };
-const UNKNOWN_START: StartRefusal = { status: 404, error: { code: "unknown-start", message: "This workspace has no such start. Ask for it again with POST /v1/starts." } };
+const UNKNOWN_START: StartRefusal = { status: 404, error: { code: "unknown-start", message: "This workspace has no such start. Ask for it again." } };
 const DELEGATED_PREFIX = "thread:delegated-task:";
 const listed = (names: readonly string[]): string => new Intl.ListFormat("en-GB", { type: "conjunction" }).format(names);
 

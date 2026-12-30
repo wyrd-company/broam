@@ -5,6 +5,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { createAdaptorServer } from "@hono/node-server";
 
 import { Ready, type Working } from "./allowances/ready.ts";
+import { budgetList, epicView } from "./api/budgets.ts";
 import { Kiroshi } from "./api/kiroshi.ts";
 import type { Front } from "./api/people.ts";
 import { api } from "./api/server.ts";
@@ -12,6 +13,7 @@ import { time } from "./api/words.ts";
 import { Background, type Answer } from "./background/background.ts";
 import type { Stands } from "./background/tasks.ts";
 import { budgetFor, inOrder } from "./budgets/division.ts";
+import { estimatesBy } from "./budgets/estimates.ts";
 import type { Loaded } from "./configuration/configuration.ts";
 import { trust } from "./configuration/authorities.ts";
 import { ConfigurationError } from "./configuration/configuration.ts";
@@ -328,6 +330,12 @@ export class Service {
         const weekly = [...stands.pools.values()].filter(({ kind }) => kind === "weekly");
         return { at: time(now()), gates: inOrder(stands.division).flatMap((budget) => weekly.map(({ id }) => gateOf(stands, budget, id))) };
       },
+      budgets: (workspace, thread) => {
+        const { standing: stands, covers, place, said } = facts();
+        if (thread === null) return budgetList(stands, now(), null);
+        return place(workspace, thread) === undefined ? null : budgetList(stands, now(), { thread, label: labelNow(workspace, thread, { covers, place, said }) });
+      },
+      epic: (epic) => epicView(standing(), epic, estimatesBy(store.estimates()).find(({ of }) => of === epic) ?? null, () => store.isKnownOwner(epic)),
       label: (...given) => background.ask("label", ...given),
       estimate: (...given) => background.ask("estimate", ...given),
       actions: new Set(actions),

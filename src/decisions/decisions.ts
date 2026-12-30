@@ -155,6 +155,28 @@ export function roomIn({ claims, pools }: Pick<Stands, "claims" | "pools">, rele
 const overriddenPoolsOf = (overrides: readonly ActiveOverride[]): Set<PoolId> =>
   new Set(overrides.flatMap(({ pools }) => [...pools].filter(([, { left }]) => left > NEARLY).map(([id]) => id)));
 
+/** What live reservations have set aside of a pool for a budget. */
+const reservedOn = ({ id, beganAt, charged }: PoolNow, { claims, division }: Pick<Stands, "claims" | "division">, budget: BudgetId): number =>
+  claims
+    .filter((claim) => claim.isReservation === true && isOfPeriod(claim, beganAt) && budgetFor(division, claim.budget) === budget)
+    .reduce((sum, claim) => sum + remainsOf(claim, id, charged), 0);
+
+/** What a pool has above its reserve, or no end of it while nothing is known of its use. */
+const aboveReserve = ({ used, reserveLeft: left }: PoolNow): number => (used === null || left === null ? Infinity : Math.max(0, 100 - left - used));
+
+/**
+ * What a new start could set aside of a weekly pool for a budget, by the same figures that decide one: what reservations
+ * leave of its share, or what it can borrow after every claim once that is used, and what it may have back once the pool
+ * is down to its reserve. It says nothing about a type cap or a narrowed gate's place.
+ */
+export function leftForStart(pool: PoolNow, standing: Stands, budget: BudgetId): { readonly left: number; readonly borrows: boolean } {
+  const { share, ordinary, back } = pool.slices.get(budget)!;
+  const own = { share, ordinary: ordinary + reservedOn(pool, standing, budget) };
+  if (pool.reserve > 0 && isDownToReserve(pool)) return { left: Math.max(0, Math.min(back, share - own.ordinary)), borrows: false };
+  const borrows = isUsedUp(own);
+  return { left: Math.min(borrows ? openNow(pool, standing, budget) : share - own.ordinary, aboveReserve(pool)), borrows };
+}
+
 type On = PoolNow & { readonly resetsAt: Seconds };
 /** Everything that blocks work on one pool, in the order in which a person is told. */
 function blockersOn(
@@ -190,11 +212,7 @@ function blockersOn(
   if (!isOverridden && reserve > 0 && isDownToReserve(pool) && slice.back <= NEARLY) add("reserve", left === 0 ? `${its(limit, `reserve of ${tenth(reserve)}`)} is used up` : `${its(limit)} is down to its reserve, ${tenth(reserve)}`);
   const poolReserved = isReserved || (reservedPools?.has(id) ?? false);
   const isReady = readyPools?.has(id) ?? false;
-  const reserved = isStart
-    ? standing.claims
-        .filter((claim) => claim.isReservation === true && isOfPeriod(claim, pool.beganAt) && budgetFor(division, claim.budget) === budget)
-        .reduce((sum, claim) => sum + remainsOf(claim, id, pool.charged), 0)
-    : 0;
+  const reserved = isStart ? reservedOn(pool, standing, budget) : 0;
   const usedUp = isUsedUp({ share: slice.share, ordinary: slice.ordinary + reserved });
   if (!isOverridden && !isReady && !poolReserved && usedUp && openNow(pool, standing, budget, isStart ? undefined : thread, isStart ? undefined : run) <= NEARLY) {
     const { borrowed, from } = slice.shown;
@@ -361,8 +379,7 @@ export function roomOn(
     const slice = pool.slices.get(budget)!;
     const release = standing.releases.find(({ id }) => id === ready.get(pool.id));
     const budgetLeft = release !== undefined ? release.left : isUsedUp(slice) ? openNow(pool, standing, budget, asked.thread, asked.run) : Math.max(0, slice.share - slice.ordinary);
-    const aboveReserve = pool.used === null || pool.reserveLeft === null ? Infinity : Math.max(0, 100 - pool.reserveLeft - pool.used);
-    const left = Math.min(budgetLeft, aboveReserve);
+    const left = Math.min(budgetLeft, aboveReserve(pool));
     if (left < minLeft - NEARLY) return null;
     if (least === null || left < least.left) least = { pool, left };
   }

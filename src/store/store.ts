@@ -1654,6 +1654,11 @@ export class Store {
     return (this.#get("SELECT value FROM label_event WHERE workspace = ? AND thread = ? AND part = ? AND kind = 'said' ORDER BY number DESC LIMIT 1", workspace, thread, part)?.["value"] as string | null | undefined) ?? undefined;
   }
 
+  /** Whether a thread was ever said to be for an owner, or was charged for it in a settled period. */
+  isKnownOwner(owner: string): boolean {
+    return this.#get("SELECT 1 AS known FROM label_event WHERE value = ?1 AND ((kind = 'said' AND part = 'owner') OR kind = 'covered') UNION ALL SELECT 1 FROM period_charge WHERE owner = ?1 LIMIT 1", owner) !== undefined;
+  }
+
   /** Timestamp of the newest `said` label event recorded for a thread, or `null` when none was ever written. */
   latestSaidAt(workspace: string, thread: string): Seconds | null {
     const row = this.#get("SELECT max(at) AS at FROM label_event WHERE workspace = ? AND thread = ? AND kind = 'said'", workspace, thread);

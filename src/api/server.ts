@@ -3,7 +3,7 @@ import { bodyLimit } from "hono/body-limit";
 import type { z } from "zod";
 
 import { apiValidator, payloadValidators } from "../interface/definitions.ts";
-import type { ErrorAnswer, EstimateRequest, GateList, JoinRequest, Label, LabelRequest, Owner, PeopleActions, PeopleAnswer, SignedCall, StartRequest, TurnEndRequest, TurnRequest } from "../interface/http-api.generated.ts";
+import type { BudgetList, Epic, ErrorAnswer, EstimateRequest, GateList, JoinRequest, Label, LabelRequest, Owner, PeopleActions, PeopleAnswer, SignedCall, Slug, StartRequest, ThreadId, TurnEndRequest, TurnRequest } from "../interface/http-api.generated.ts";
 import { XolotlError } from "../sources/xolotl.ts";
 import type { Starts } from "../starts/starts.ts";
 import type { Turns } from "../turns/turns.ts";
@@ -23,6 +23,10 @@ export interface Parts {
   /** Does one of them for a person, once the call and its payload are checked. */
   readonly act: (action: string, payload: unknown, call: SignedCall, address: string) => Promise<PeopleAnswer>;
   readonly gates: () => GateList;
+  /** What every budget has left, and what a thread of a workspace is for when one is named, or `null` for a thread that Broam does not know. */
+  readonly budgets: (workspace: string, thread: ThreadId | null) => BudgetList | null;
+  /** An epic by its path, or `null` for one that Broam knows nothing of. */
+  readonly epic: (epic: string) => Epic | null;
   /** Changes what a thread of a workspace says it is for, and gives what it is for then. */
   readonly label: (workspace: string, thread: string, parts: LabelRequest) => Promise<Label>;
   /** Keeps what an epic takes, or says what is wrong with it. */
@@ -39,7 +43,7 @@ const turnEndRequest = apiValidator<TurnEndRequest>("TurnEndRequest");
 const startRequest = apiValidator<StartRequest>("StartRequest");
 const labelRequest = apiValidator<LabelRequest>("LabelRequest");
 const estimateRequest = apiValidator<EstimateRequest>("EstimateRequest");
-const slug = apiValidator<string>("Slug");
+const slug = apiValidator<Slug>("Slug");
 const payloads = payloadValidators();
 
 /** What is wrong with a request first, by where it is in the body. */
@@ -52,7 +56,7 @@ function addressOf(context: Context): string {
 }
 
 /** Broam's HTTP API, as docs/specifications/http-api.openapi.yml defines it. */
-export function api({ workspaces, kiroshi, turns, starts, actions, act: perform, gates, label, estimate, failed }: Parts): Hono {
+export function api({ workspaces, kiroshi, turns, starts, actions, act: perform, gates, budgets, epic, label, estimate, failed }: Parts): Hono {
   const app = new Hono();
   app.use(bodyLimit({ maxSize: 1024 * 1024, onError: (context) => failure(context, 400, "invalid-request", "The body is larger than 1 MiB.") }));
   app.onError((error, context) => {
@@ -83,6 +87,24 @@ export function api({ workspaces, kiroshi, turns, starts, actions, act: perform,
   const unknownToken = (context: Context): Response => failure(context, 401, "unknown-token", "Broam does not know this token. Run broam-hook setup again.");
 
   app.get("/v1/gates", async (context) => ((await workspaceOf(context)) === null ? unknownToken(context) : context.json(gates())));
+
+  app.get("/v1/budgets", async (context) => {
+    const workspace = await workspaceOf(context);
+    if (workspace === null) return unknownToken(context);
+    const thread = context.req.query("thread");
+    if (thread === "") return failure(context, 400, "invalid-request", "thread: Name a thread, or leave it out.");
+    const answer = budgets(workspace, thread ?? null);
+    return answer === null ? failure(context, 404, "unknown-thread", "Broam does not know this thread yet. Ask again in a minute.") : context.json(answer);
+  });
+
+  app.get("/v1/owners/:product/:epic", async (context) => {
+    if ((await workspaceOf(context)) === null) return unknownToken(context);
+    const parts = [context.req.param("product"), context.req.param("epic")];
+    if (!parts.every((part) => slug.safeParse(part).success)) return failure(context, 400, "invalid-request", "The path has to be that of an epic with its product, such as storefront/checkout-epic.");
+    const path = parts.join("/");
+    const answer = epic(path);
+    return answer === null ? failure(context, 404, "unknown-epic", `Broam knows no epic ${path}. Check the name.`) : context.json(answer);
+  });
 
   app.put("/v1/threads/:thread/label", async (context) => {
     const workspace = await workspaceOf(context);
