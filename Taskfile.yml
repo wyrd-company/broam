@@ -61,12 +61,13 @@ tasks:
       - pnpm audit
 
   lint:
-    desc: Check Markdown, YAML, their formatting, and the plugin bundle, changing nothing
+    desc: Check Markdown, YAML, their formatting, the plugin bundle, and the published copies of the logo, changing nothing
     cmds:
       - "{{.RUMDL}} check ."
       - "{{.RYL}} check ."
       - "{{.RYL}} format --check ."
       - node packages/kiroshi-plugin-broam/scripts/build.mjs --check
+      - brand/published-copies.sh check
 
   lint:commit-msg:
     desc: Check a commit message follows Conventional Commits
