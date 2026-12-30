@@ -20,8 +20,8 @@ interface Case {
   readonly isOnlyBeside?: boolean;
   /** By how much the provider lowers its allowance on Wednesday, for good. */
   readonly cut?: number;
-  /** A promotion that doubles the allowance until a day of the first week, and whether a person recorded it. */
-  readonly promotion?: { readonly until: number; readonly isRecorded: boolean };
+  /** A promotion that raises the allowance, to twice as much where nothing else is said, until a day of the first week, and whether a person recorded it, with the factor that they said when that is another. */
+  readonly promotion?: { readonly until: number; readonly isRecorded: boolean; readonly factor?: number; readonly said?: number };
   /** How many weeks are played after a first one in which nothing happens, and whether use from elsewhere stops after one of them. */
   readonly weeks?: number;
   readonly stops?: boolean;
@@ -40,7 +40,7 @@ interface Week {
 const newWeek = (): Week => ({ elsewhere: { real: 0, page: 0 }, early: { real: 0, page: 0 }, late: { real: 0, page: 0 } });
 /** Plays the weeks, and gives what each was at its end. */
 function play({ outside = 0, isOnlyBeside = false, cut = 0, promotion, weeks = 1, stops = false, isReadLate = false, isRounded = false }: Case): Week[] {
-  const promotions: Promotion[] = promotion?.isRecorded === true ? [{ factor: 2, until: MONDAY + promotion.until * DAY }] : [];
+  const promotions: Promotion[] = promotion?.isRecorded === true ? [{ factor: promotion.said ?? promotion.factor ?? 2, until: MONDAY + promotion.until * DAY }] : [];
   let [usage, readings]: [UsageIn[], Reading[]] = [[], []];
   let settled: Pick<Recorded, "beginning" | "learned"> = { beginning: null, learned: null };
   const played: Week[] = [];
@@ -52,7 +52,7 @@ function play({ outside = 0, isOnlyBeside = false, cut = 0, promotion, weeks = 1
     const works = hour < 10;
     const isChanged = start >= MONDAY + 2 * DAY;
     /** What one dollar takes of the pool. */
-    const takes = (isChanged ? 1 / (1 - cut) : 1) / (promotion !== undefined && start < MONDAY + promotion.until * DAY ? 2 : 1);
+    const takes = (isChanged ? 1 / (1 - cut) : 1) / (promotion !== undefined && start < MONDAY + promotion.until * DAY ? (promotion.factor ?? 2) : 1);
     let rise = 0;
     for (const [who, pace] of [["early", 0.075], ["late", day < 3 ? 0.03 : 0.105]] as const) {
       if (!works || level >= 90 || (number >= 0 && week[who].page >= SHARE)) continue;
@@ -123,12 +123,15 @@ suite("use from elsewhere", () => {
     }
   });
 
-  test("goes by what a person recorded of a promotion when that ends, and does without when nobody did and it is little", () => {
-    isRight({ promotion: { until: 4, isRecorded: true } }, 2);
+  test("goes by what a person recorded of a promotion when that ends, once and whatever its size", () => {
+    for (const factor of [1.25, 1.5, 2]) {
+      for (const outside of [0, 0.3, 0.5]) for (const until of [3, 4]) for (const weeks of [1, 2]) isRight({ outside, promotion: { until, factor, isRecorded: true }, weeks }, 2);
+    }
+  });
+  test("finds by what follows what a person recorded wrongly of a promotion, or not at all", () => {
+    // It ends with another factor, or without any change.
+    for (const [factor, said] of [[2, 1.5], [1.5, 2], [1, 2], [1, 1.25]] as const) isRight({ promotion: { until: 3, factor, said, isRecorded: true } }, 4);
     isRight({ promotion: { until: 4, isRecorded: false } }, 2);
-    // Without the factor that they recorded, the page would say a third less.
-    const { elsewhere } = isRight({ outside: 0.3, promotion: { until: 4, isRecorded: true } }, 7);
-    assert.ok(elsewhere.page > 28, `${elsewhere.page}`);
     isRight({ outside: 0.1, promotion: { until: 2, isRecorded: false }, weeks: 2 }, 7);
   });
 });

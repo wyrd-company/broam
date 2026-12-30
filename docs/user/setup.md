@@ -229,7 +229,7 @@ Open the **Budget** page in T3 Code Desktop and check **Environments**: your wor
 
 Broam divides the weekly limit across your budgets, **Unassigned**, and **Reserve**. Existing usage from this week counts immediately against the matching project's budget.
 
-**Used elsewhere** in the list of budgets is what somebody used of the same account outside your workspaces, for example in ChatGPT. It can show late: Broam only recognizes it once the limit rises while no agent works, often overnight, and then lowers what it charged your budgets for this week.
+**Used elsewhere** in the list of budgets is Broam's estimate of what somebody used of the same account outside your workspaces, for example in ChatGPT. It can show late: when usage rises while no agent works, often overnight, Broam can raise this figure for the whole week and lower what it charged your budgets.
 
 ## 6. See a thread wait and override it
 

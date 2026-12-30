@@ -290,3 +290,36 @@ test("once a pool rose while nobody worked, the open week is worked out anew, wh
   assert.deepEqual(morning.paid.filter(({ interval }) => interval < begins + 10 * HOUR), evening.paid);
   await look(end);
 });
+
+test("what a pool rose at rest is the same whether the week before was settled already, also when its reset fell in the interval of the last work", async () => {
+  // The pool resets two minutes into an interval in which there was work. Nobody works after that, and somebody uses the account elsewhere.
+  const reset = MONDAY + 3 * DAY + 2 * MINUTE;
+  const crossed = MONDAY + 3 * DAY;
+  const resumes = crossed + 3 * HOUR;
+  const end = resumes + 12 * HOUR;
+  const story = told({
+    from: MONDAY, to: end, weeks: [{ start: MONDAY }, { start: reset }], takes: () => TAKES,
+    work: (start) => (start <= crossed || start >= resumes ? [used("shop", 0.1 * TAKES), used("docs", 0.02 * TAKES)] : []),
+    // All that it rises by at rest comes after a reading that is half an hour after the reset, and less than that after the interval.
+    outside: (start) => (start === crossed + 7 * INTERVAL ? 2 : start >= resumes ? 0.05 : 0),
+  });
+  // Its readings come three minutes into an interval.
+  const readings = story.readings.map((one) => (one.at > reset ? { ...one, at: one.at - MINUTE } : one));
+  let now = MONDAY;
+  const source = asXolotl(new Map([[LIMIT, { ...story, readings }]]), () => now);
+  const [often, seldom] = [new Store(null), new Store(null)];
+  const [steady, rare] = [wired(often, source, () => now), wired(seldom, source, () => now)];
+  for (const broam of [steady, rare]) dividedFor(broam, now);
+  now += INTERVAL;
+  for (const broam of [steady, rare]) await pass(broam);
+  for (; now < resumes; now += INTERVAL) await pass(steady);
+  for (const { changes, store } of [steady, rare]) {
+    await pass(steady);
+    changes.make("grant", "override.grant", PERSON, () => ({ answer: { id: store.addOverride({ changeId: "grant", workspace: "box", thread: "shop", provider: "claude", model: "claude-opus-5-6", amount: 5, at: now, by: PERSON, pools: [{ provider: "claude", account: "claude-1", window: "7d", periodStart: reset, until: reset + WEEK }] }).id } }));
+  }
+  for (; now < end; now += INTERVAL) await pass(steady);
+  for (const broam of [steady, rare]) await pass(broam);
+  assert.equal(often.periodsOf(LIMIT).length, 1);
+  assert.deepEqual(rows(seldom), rows(often));
+  assert.deepEqual(rare.pools.latest.pools[0]!.state, steady.pools.latest.pools[0]!.state);
+});

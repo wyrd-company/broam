@@ -297,9 +297,10 @@ async function play(seed: number): Promise<Reached> {
   const drop = Math.floor(MONDAY + 2.5 * DAY + (((seed * 7919) % 97) / 97) * 3 * DAY);
   const takes = (start: Seconds): number => (start < drop || seed % 4 !== 1 ? TAKES : TAKES / 1.6);
   claude[0]!.takes = takes;
-  // Nobody works with Claude at night, and somebody uses the account elsewhere, by night and more by day.
-  const isNight = (start: Seconds): boolean => (start - MONDAY) % DAY >= 18 * HOUR;
-  const elsewhere = (start: Seconds): number => (isNight(start) ? 0.05 : 0.02);
+  // Nobody works with Claude at night and in the first hours after the interval of a reset, and somebody uses the account elsewhere, then and by day.
+  const isAfterReset = (start: Seconds): boolean => resets.some((reset) => start > reset && start < reset + 3 * HOUR);
+  const isNight = (start: Seconds): boolean => (start - MONDAY) % DAY >= 18 * HOUR || isAfterReset(start);
+  const elsewhere = (start: Seconds): number => (isAfterReset(start) ? 0.12 : isNight(start) ? 0.05 : 0.02);
   const intervals: Interval[] = [];
   const [read, between] = [new Map<Limit, Reading[]>(), new Map<Limit, Reading[]>()];
   for (let start = MONDAY; start < END; start += INTERVAL) {
@@ -903,7 +904,7 @@ async function play(seed: number): Promise<Reached> {
     // Run the independent oracle on every newly counted interval and track override coverage before settlement clears open-week rows.
     const poolsById = new Map(steady.pools.latest.pools.map((p) => [p.id, p]));
     const finite = amountById();
-    const present = poolsById.get("claude/7d")!.state?.present;
+    const present = poolsById.get("claude/7d")?.state?.present;
     const chargedNow = present?.charges.reduce((sum, { percent }) => sum + percent, 0) ?? 0;
     if (present?.start === openSince && chargedNow < chargedThen - 0.5 && present.outside! > 1) reached.foundElsewhere++;
     [openSince, chargedThen] = [present?.start ?? 0, chargedNow];

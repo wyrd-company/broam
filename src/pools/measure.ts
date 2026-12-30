@@ -1,6 +1,6 @@
 import { drawsOn, type Corrections } from "./limits.ts";
 import { periodsOf, type Beginning, type FirstWork, type Period } from "./periods.ts";
-import { DAY, INTERVAL, intervalFrom, MINUTE, type Limit, type Promotion, type Reading, type Seconds, type UsageIn } from "./types.ts";
+import { DAY, INTERVAL, intervalFrom, MINUTE, WEEK, type Limit, type Promotion, type Reading, type Seconds, type UsageIn } from "./types.ts";
 
 /** What one session did with one model in one interval, and what that is of the pool. Several of one session can be added up. */
 export interface Charge {
@@ -112,6 +112,8 @@ const RISEN_AT_REST = 2;
 const EXPLAINS = 6;
 /** What a stretch has to say of the present figure, as a part of it, to be taken for the same while the account is used elsewhere. */
 const SAME_AT_LEAST = 0.95;
+/** How long after the end of a promotion that a person recorded a stretch can begin that shows it. A later one says something else. */
+const ENDS_WITHIN = WEEK;
 /** The part of a stretch's tokens that can be without a price while its work still says how much one percent takes. */
 const UNPRICED_AT_MOST = 0.1;
 /** After how long without a reading use is carried forward. */
@@ -168,10 +170,12 @@ interface Elsewhere {
 /**
  * What a pool rose while nobody worked, which a smaller allowance never makes it do. A rise counts between two readings in
  * the same rest, so one that was read late counts for nothing, and only above every reading before, because a rounded one
- * can fall by a point and rise again.
+ * can fall by a point and rise again. It goes by nothing from before the period, because what is known of that depends on
+ * what was settled by then, and takes the interval that the period began in for one with work.
  */
 function risenAtRest({ from, readings }: Period, usage: readonly UsageIn[], through: Seconds): number {
-  let rests = from.at + REST;
+  const begins = intervalFrom(from.at);
+  let rests = begins + REST;
   let last = -Infinity;
   let highest = from.used;
   let risen = 0;
@@ -179,7 +183,7 @@ function risenAtRest({ from, readings }: Period, usage: readonly UsageIn[], thro
   for (const { at, used } of readings) {
     // What was done since the last interval is not known yet.
     if (at > through) break;
-    for (; next < usage.length && usage[next]!.interval < at; next++) rests = Math.max(rests, usage[next]!.interval + INTERVAL + REST);
+    for (; next < usage.length && usage[next]!.interval < at; next++) if (usage[next]!.interval >= begins) rests = usage[next]!.interval + INTERVAL + REST;
     if (last >= rests) risen += Math.max(0, used - highest);
     highest = Math.max(highest, used);
     last = at;
@@ -196,16 +200,18 @@ function take(rates: Rate[], stretch: Stretch, promotions: readonly Promotion[],
   }
   const figure = figureOf(rate);
   if (stretch.figure > figure * 1.25) return void rates.push({ since: stretch.since, stretches: [stretch.figure], low: [] });
+  const ended = promotions.find(({ until }) => rate.since < until && until < stretch.to && stretch.since < until + ENDS_WITHIN);
+  if (ended !== undefined && stretch.figure < (figure * (1 + 1 / ended.factor)) / 2) {
+    // A person said that the allowance falls and by how much, so nothing has to confirm it. From its end on it is learned like any other, and the same end says nothing more.
+    rates.push({ since: ended.until, stretches: [figure / ended.factor], low: [] });
+    return;
+  }
   if (stretch.figure >= figure * (elsewhere.left > 0 ? SAME_AT_LEAST : 0.75)) {
     rate.stretches.push(stretch.figure);
     rate.low.length = 0;
     return;
   }
-  const ended = promotions.find(({ until }) => rate.since < until && until < stretch.to);
-  if (stretch.figure < figure * 0.75 && ended !== undefined) {
-    // The end of a promotion says that the allowance falls, so nothing has to confirm it. While the account is used elsewhere, what the person recorded says better by how much.
-    rates.push({ since: stretch.since, stretches: [elsewhere.left > 0 ? Math.max(stretch.figure, figure / ended.factor) : stretch.figure], low: [] });
-  } else if (elsewhere.left > 0) {
+  if (elsewhere.left > 0) {
     rate.low.length = 0;
     elsewhere.left -= STRETCH * (1 - stretch.figure / figure);
   } else if (rate.low.push(stretch) === LOWERED_AFTER) rates.push({ since: rate.low[0]!.since, stretches: rate.low.map((one) => one.figure), low: [] });
