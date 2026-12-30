@@ -4,7 +4,10 @@
 // Strictly read-only (GET requests only): checks existing versions against the
 // target commit/tarball, refuses to overwrite versions from another commit
 // (suggesting the next free preview number), and checks GitHub Packages metadata
-// ownership and readability before any push.
+// readability (resolving the package settings URL) before any push. GitHub keeps
+// a package's linked repository separate from Manage Actions access, so a readable
+// package linked to another repository proceeds to npm publish first, where a
+// permission refusal stops before any container image push.
 import { createHash } from "node:crypto";
 import { appendFileSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
@@ -413,22 +416,6 @@ async function verifyPluginPackageAccess({
   const meta = await readJsonResponse(metaRes, "GitHub Packages API", metaUrl);
   if (typeof meta?.html_url === "string" && meta.html_url.length > 0) {
     settingsUrl = `${meta.html_url.replace(/\/+$/u, "")}/settings`;
-  }
-  const linkedRepo = typeof meta?.repository?.full_name === "string" && meta.repository.full_name.length > 0
-    ? meta.repository.full_name
-    : null;
-  if (linkedRepo === null || linkedRepo.toLowerCase() !== repository.toLowerCase()) {
-    const ownerDetail = linkedRepo
-      ? `package is linked to ${linkedRepo}, not ${repository}`
-      : `package is not linked to ${repository}`;
-    throw new Error(
-      formatPackagePermissionMessage({
-        repository,
-        packageName: pkg.fullName,
-        settingsUrl,
-        detail: ownerDetail,
-      }),
-    );
   }
   return { settingsUrl };
 }

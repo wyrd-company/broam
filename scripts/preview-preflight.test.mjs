@@ -541,7 +541,7 @@ test("mixed or missing image revision label refuses overwrite", async () => {
   }
 });
 
-test("plugin package owned by another repository or unlinked refuses before any push with Manage Actions access instructions", async () => {
+test("readable plugin package linked to another repository or unlinked proceeds to publish with settings URL", async () => {
   const dir = mkdtempSync(join(tmpdir(), "broam-preflight-"));
   const tarball = makeTarballFixture(dir);
   const ghcr = await createGhcrStandIn({ images: {} });
@@ -550,22 +550,30 @@ test("plugin package owned by another repository or unlinked refuses before any 
   const apiUnlinked = await createGithubApiStandIn({ packageExists: true, linkedRepository: null });
 
   try {
-    for (const [label, api, detailPattern] of [
-      ["other repo", apiOtherRepo, /linked to wyrd-company\/kiroshi-plugins, not wyrd-company\/broam/u],
-      ["unlinked", apiUnlinked, /not linked to wyrd-company\/broam/u],
+    for (const [label, api] of [
+      ["other repo", apiOtherRepo],
+      ["unlinked", apiUnlinked],
     ]) {
+      const outputPath = join(dir, `github-output-${label.replace(/\s+/gu, "-")}`);
       const res = await runCli({
         tarballPath: tarball.filePath,
         ghcrUrl: ghcr.url,
         npmUrl: npm.url,
         githubApiUrl: api.url,
+        outputPath,
       });
-      assert.notEqual(res.code, 0, `expected refusal for ${label}`);
-      assert.match(res.stderr, detailPattern);
-      assert.match(res.stderr, /https:\/\/github\.com\/orgs\/wyrd-company\/packages\/npm\/package\/kiroshi-plugin-broam\/settings/u);
-      assert.match(res.stderr, /Manage Actions access/u);
-      assert.match(res.stderr, /wyrd-company\/broam/u);
-      assert.match(res.stderr, /Write/u);
+      assert.equal(res.code, 0, `expected readable ${label} package to proceed: ${res.stderr}`);
+      const summary = JSON.parse(res.stdout.trim());
+      assert.equal(summary.pushPlugin, true);
+      assert.equal(summary.pushImage, true);
+      assert.equal(summary.settingsUrl, "https://github.com/orgs/wyrd-company/packages/npm/package/kiroshi-plugin-broam/settings");
+      const ghOutput = readFileSync(outputPath, "utf8");
+      assert.match(ghOutput, /^push-plugin=true$/mu);
+      assert.match(ghOutput, /^push-image=true$/mu);
+      assert.match(
+        ghOutput,
+        /^settings-url=https:\/\/github\.com\/orgs\/wyrd-company\/packages\/npm\/package\/kiroshi-plugin-broam\/settings$/mu,
+      );
       assertOnlyGetRequests(ghcr, npm, api);
     }
   } finally {
