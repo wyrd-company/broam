@@ -1739,4 +1739,147 @@ suite("asking a held thread what it needs (need.ask)", () => {
     }
     srv.box.limits = { readAt: base - 2 * INTERVAL, windows: [{ id: "gemini-weekly", minutes: WEEK / MINUTE, used: 0, resetsAt }] };
   }));
+
+  test("round 5 r5092630512: owed row wakes on its own after sent wait drops behind broam:message (live and across restart, showing held and held-run while blocked)", Holding.with(async (broam, desk) => {
+    const srv = broam.serving;
+    await linkThread(srv, desk, "r5-live", "claude-code", "conv-r5-live");
+    await linkThread(srv, desk, "r5-restart", "claude-code", "conv-r5-restart");
+    await broam.close();
+    desk.nextReply = (_t, _r, note) => (note?.includes("model requests") ? "2-4 requests: finish original work" : undefined);
+
+    const askPauseA = Promise.withResolvers<void>();
+    const msgPauseA = Promise.withResolvers<void>();
+    const askPauseB = Promise.withResolvers<void>();
+    const msgPauseB = Promise.withResolvers<void>();
+    try {
+      // --- Case A (live): estimate ends with usage_limit while replacement is queued -> budget opens -> broam:message runs -> replacement is cancelled -> broam:message finishes & drops sent wait -> owed row wakes on its own and sends broam:asked ---
+      const hA = desk.send("r5-live");
+      assert.equal((await desk.over("r5-live", hA)).failure?.class, "usage_limit");
+      await broam.isHeld("r5-live");
+
+      desk.onDispatchedScript = (sent) => {
+        if (sent.threadId !== "r5-live") return {};
+        if (sent.commandId.startsWith("broam:need:")) return { beforeEnd: askPauseA.promise, reply: "2-4 requests: finish original work A" };
+        if (sent.commandId.startsWith("broam:message:")) return { beforeEnd: msgPauseA.promise };
+        return {};
+      };
+      const pA = randomUUID();
+      await srv.change("need.ask", { thread: { workspace: srv.box.id, thread: "r5-live" }, "provider-instance": "claudeAgent", model: "claude-opus-5-6", "held-run": hA }, pA);
+      await until(() => desk.runs("r5-live").some((r) => r.message === `broam:need:${pA}:${hA}:message` && r.reply !== undefined));
+      const askRunA = desk.runs("r5-live").find((r) => r.message === `broam:need:${pA}:${hA}:message`)!;
+
+      const qNewA = desk.send("r5-live", {}, "queued replacement A");
+      assert.equal(desk.run("r5-live", qNewA).status, "queued");
+      askPauseA.resolve();
+      assert.equal((await desk.over("r5-live", askRunA.id)).failure?.class, "usage_limit");
+      assert.equal(desk.run("r5-live", qNewA).status, "queued");
+      await broam.isHeld("r5-live");
+
+      const dispBeforeOpenA = desk.dispatched.length;
+      await broam.open();
+      await until(() => desk.runs("r5-live").some((r) => r.message.startsWith("broam:message:") && r.status === "running" && r.hasWorked === true));
+      const msgRunA = desk.runs("r5-live").find((r) => r.message.startsWith("broam:message:"))!;
+      // Cancel the queued replacement while broam:message is in progress, then let broam:message finish and drop its sent wait.
+      desk.cancelQueued("r5-live", qNewA);
+      msgPauseA.resolve();
+      assert.equal((await desk.over("r5-live", msgRunA.id)).status, "completed");
+
+      await until(() => desk.dispatched.slice(dispBeforeOpenA).some((d) => d.threadId === "r5-live" && d.commandId.startsWith("broam:asked:")), 6000);
+      const carryA = desk.dispatched.slice(dispBeforeOpenA).find((d) => d.threadId === "r5-live" && d.commandId.startsWith("broam:asked:"))!;
+      assert.equal(carryA.text, AFTER_ASK_CARRY_ON);
+      await until(() => desk.runs("r5-live").every((r) => r.endedAt !== null));
+      desk.archive("r5-live");
+      await broam.close();
+
+      // --- Case B (with restart + blocked/held/held-run/overview): close budget before broam:message finishes so sent wait drops with no stored wait left, restart, verify held & held-run, then open budget -> broam:asked wakes ---
+      const hB = desk.send("r5-restart");
+      assert.equal((await desk.over("r5-restart", hB)).failure?.class, "usage_limit");
+      await broam.isHeld("r5-restart");
+
+      desk.onDispatchedScript = (sent) => {
+        if (sent.threadId !== "r5-restart") return {};
+        if (sent.commandId.startsWith("broam:need:")) return { beforeEnd: askPauseB.promise, reply: "2-4 requests: finish original work B" };
+        if (sent.commandId.startsWith("broam:message:")) return { beforeEnd: msgPauseB.promise };
+        return {};
+      };
+      const pB = randomUUID();
+      await srv.change("need.ask", { thread: { workspace: srv.box.id, thread: "r5-restart" }, "provider-instance": "claudeAgent", model: "claude-opus-5-6", "held-run": hB }, pB);
+      await until(() => desk.runs("r5-restart").some((r) => r.message === `broam:need:${pB}:${hB}:message` && r.reply !== undefined));
+      const askRunB = desk.runs("r5-restart").find((r) => r.message === `broam:need:${pB}:${hB}:message`)!;
+
+      const qNewB = desk.send("r5-restart", {}, "queued replacement B");
+      assert.equal(desk.run("r5-restart", qNewB).status, "queued");
+      askPauseB.resolve();
+      assert.equal((await desk.over("r5-restart", askRunB.id)).failure?.class, "usage_limit");
+      await broam.isHeld("r5-restart");
+
+      await broam.open();
+      await until(() => desk.runs("r5-restart").some((r) => r.message.startsWith("broam:message:") && r.status === "running" && r.hasWorked === true));
+      const msgRunB = desk.runs("r5-restart").find((r) => r.message.startsWith("broam:message:"))!;
+      desk.cancelQueued("r5-restart", qNewB);
+      await broam.close();
+      msgPauseB.resolve();
+      assert.equal((await desk.over("r5-restart", msgRunB.id)).status, "completed");
+
+      // While blocked with NO stored wait, the owed row alone makes the thread held with its held-run and estimate!
+      await broam.isHeld("r5-restart");
+      const beforeRestartView = await srv.person("thread", { thread: { workspace: srv.box.id, thread: "r5-restart" } });
+      assert.equal(beforeRestartView.state, "held");
+      assert.equal(beforeRestartView["held-run"], hB);
+      assert.equal(beforeRestartView.blocked?.need?.state, "given");
+      assert.ok((await srv.person("overview", {}))["held-threads"].some((t) => t.thread.thread === "r5-restart"));
+
+      // Halt Broam and prove directly from TurnStore that wait is null while question is owed!
+      await srv.halt();
+      const ts = srv.turns();
+      try {
+        assert.equal(ts.wait(srv.box.id, "r5-restart"), null, "sent wait must have been dropped when broam:message finished");
+        assert.equal(ts.question(srv.box.id, "r5-restart")?.state, "owed", "question row remains owed with no stored wait");
+      } finally {
+        ts.close();
+      }
+
+      // Restart Broam: still shows held + held-run while blocked, and wakes on its own when budget opens!
+      await srv.restart();
+      await until(() => srv.box.isFollowed);
+      await broam.isHeld("r5-restart");
+      const afterRestartView = await srv.person("thread", { thread: { workspace: srv.box.id, thread: "r5-restart" } });
+      assert.equal(afterRestartView.state, "held");
+      assert.equal(afterRestartView["held-run"], hB);
+      assert.equal(afterRestartView.blocked?.need?.state, "given");
+      assert.ok((await srv.person("overview", {}))["held-threads"].some((t) => t.thread.thread === "r5-restart"));
+
+      const dispBeforeOpenB = desk.dispatched.length;
+      await broam.open();
+      await until(() => desk.dispatched.slice(dispBeforeOpenB).some((d) => d.threadId === "r5-restart" && d.commandId.startsWith("broam:asked:")), 6000);
+      const carryB = desk.dispatched.slice(dispBeforeOpenB).find((d) => d.threadId === "r5-restart" && d.commandId.startsWith("broam:asked:"))!;
+      assert.equal(carryB.text, AFTER_ASK_CARRY_ON);
+      await until(() => desk.runs("r5-restart").every((r) => r.endedAt !== null));
+      await broam.isHeld("r5-restart", false);
+      assert.deepEqual(srv.said, []);
+    } finally {
+      desk.onDispatchedScript = undefined;
+      askPauseA.resolve();
+      msgPauseA.resolve();
+      askPauseB.resolve();
+      msgPauseB.resolve();
+    }
+  }, (srv) => {
+    const base = Math.floor(srv.clock.now / INTERVAL) * INTERVAL;
+    const resetsAt = srv.clock.now + 3 * DAY + 17;
+    srv.xolotl.availableFrom = base - 2 * INTERVAL;
+    const at = base - INTERVAL + 10;
+    for (const conv of ["conv-r5-live", "conv-r5-restart"]) {
+      const session = sessionDigest("claude-code", conv);
+      for (let i = 0; i < 4; i++) srv.xolotl.log.push({ at: at + i * 5, client: "agents/build-box", session, provider: "claude", model: "claude-opus-5-6", price: 0.5 });
+    }
+    srv.xolotl.log.push({ at, client: "agents/other", session: "other-claude", provider: "claude", model: "claude-opus-5-6", price: 14 });
+    srv.xolotl.log.push({ at, client: "agents/other", session: "other-codex", provider: "codex", model: "gpt-6.2-sol", price: 14 });
+    srv.xolotl.reads.length = 0;
+    for (const p of ["claude", "codex"]) {
+      srv.xolotl.reads.push({ at: base - 2 * INTERVAL, provider: p, windows: [{ name: "7d", used: 0, resetsAt, length: WEEK }] });
+      srv.xolotl.reads.push({ at: base - 1, provider: p, windows: [{ name: "7d", used: 20, resetsAt, length: WEEK }] });
+    }
+    srv.box.limits = { readAt: base - 2 * INTERVAL, windows: [{ id: "gemini-weekly", minutes: WEEK / MINUTE, used: 0, resetsAt }] };
+  }));
 });

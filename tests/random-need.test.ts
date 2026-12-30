@@ -423,9 +423,64 @@ suite("random sequences of need.ask against an independent oracle", () => {
             removedUndoId = remId;
             await sleep(30);
           } else {
+            await srv.halt();
+            const ts = srv.turns();
+            const rowsBeforeRestart = ts.questions();
+            ts.close();
             await srv.restart();
             await until(() => srv.box.isFollowed);
             await sleep(40);
+            // Check exact TurnStore question-row invariant after every restart.
+            for (const q of rowsBeforeRestart) {
+              if (q.workspace !== srv.box.id || q.thread !== threadId || archived || removedUndoId !== null) continue;
+              if (q.state === "asked") {
+                await until(async () => {
+                  const askRunning = desk.runs(threadId).some((r) => r.id === q.run && r.endedAt === null);
+                  if (askRunning) return true;
+                  const v = await srv.person("thread", { thread: { workspace: srv.box.id, thread: threadId } });
+                  return v.state !== "answering";
+                }, 6000);
+              } else if (q.state === "owed") {
+                await until(async () => {
+                  const runsNow = desk.runs(threadId);
+                  const askBegan = q.began ?? 0;
+                  const heldBack = runsNow.some((r) => r.status === "queued" && !r.message.startsWith("broam:") && r.askedAt > askBegan);
+                  if (heldBack) return true;
+                  const running = runsNow.some((r) => r.endedAt === null && r.status !== "queued");
+                  if (running) return true;
+                  const disp = desk.dispatched.some((d) => d.threadId === threadId && d.commandId === `broam:asked:${q.number}`);
+                  if (disp) return true;
+                  const satisfied = runsNow.some(
+                    (r) =>
+                      (r.message === `broam:asked:${q.number}:message` && (r.hasWorked || r.endedAt !== null))
+                      || (!r.message.startsWith("broam:") && r.askedAt > askBegan && (r.status === "running" || r.hasWorked || r.failure?.class === "usage_limit")),
+                  );
+                  if (satisfied) return true;
+                  const chk = await srv.person("turn.check", { thread: { workspace: srv.box.id, thread: threadId }, project: "shop", "provider-instance": current.instance, model: current.model });
+                  if (chk.blocked !== null) return (await broam.heldNames()).includes(threadId);
+                  return false;
+                }, 6000);
+              }
+            }
+          }
+
+          // Live step-by-step invariant after every step (when thread is active and followed).
+          if (!archived && removedUndoId === null && srv.box.loses === null) {
+            await until(async () => {
+              const v = await srv.person("thread", { thread: { workspace: srv.box.id, thread: threadId } });
+              const runsNow = desk.runs(threadId);
+              if (v.state === "answering") {
+                const askRunning = runsNow.some((r) => r.message.startsWith("broam:need:") && r.endedAt === null);
+                const pendingDispatch = runsNow.every((r) => r.endedAt !== null);
+                return askRunning || pendingDispatch;
+              }
+              if (v.blocked?.need !== null && v.blocked?.need !== undefined) {
+                const running = runsNow.some((r) => r.endedAt === null && r.status !== "queued");
+                if (running) return true;
+                return v.state === "held" && (await broam.heldNames()).includes(threadId);
+              }
+              return true;
+            }, 6000);
           }
         }
 
@@ -504,7 +559,7 @@ suite("random sequences of need.ask against an independent oracle", () => {
     const { Store } = await import("../src/store/store.ts");
     const { Turns } = await import("../src/turns/turns.ts");
     const { idsOfNeed } = await import("../src/turns/need.ts");
-    const { askedNumberOf, mayGrantHeldRun, canPressQuestion, questionViewOf } = await import("../src/turns/question.ts");
+    const { askedNumberOf, isCarryOnHeldBack, mayGrantHeldRun, canPressQuestion, questionViewOf } = await import("../src/turns/question.ts");
 
     const dir = mkdtempSync(join(tmpdir(), "broam-rnd-fault-"));
     const by = { issuer: "https://id.example.com", subject: "1", name: "Ana" };
@@ -572,21 +627,21 @@ suite("random sequences of need.ask against an independent oracle", () => {
         };
 
         const seenNow = () => {
-          const active = runs.find((r) => !r.isOver) ?? null;
-          const latest = active ?? runs.at(-1) ?? null;
+          const active = runs.find((r) => r.hasBegun && !r.isOver) ?? null;
+          const latest = active ?? runs.filter((r) => r.hasBegun || (r.isOver && !r.isStopped)).at(-1) ?? null;
           return {
             workspace: "box", id: "t1", project: "shop", title: "T1", parent: null, group: null,
             model: { instance: "claudeAgent", model: "claude-opus-5-6" },
             active: active?.id ?? null,
             latest: latest === null ? null : { id: latest.id, hasBegun: latest.hasBegun, isOver: latest.isOver, askedAt: latest.askedAt, began: latest.began, endedAt: latest.endedAt, limit: latest.limit, isFailed: latest.isFailed, isStopped: latest.isStopped },
-            isQueueWaiting: false,
+            isQueueWaiting: runs.some((r) => !r.hasBegun && !r.isStopped),
             isGone: archived,
           };
         };
 
         const readNow = () => {
-          const present = runs.find((r) => !r.isOver) ?? null;
-          const last = runs.filter((r) => r.isOver).at(-1) ?? null;
+          const present = runs.find((r) => r.hasBegun && !r.isOver) ?? null;
+          const last = runs.filter((r) => r.hasBegun && r.isOver).at(-1) ?? null;
           return {
             thread: { workspace: "box", id: "t1", project: "shop", title: "T1", parent: null, group: null, latestRun: last?.id ?? null, latestRunAt: 100, model: { instance: "claudeAgent", model: "claude-opus-5-6" } },
             model: { instance: "claudeAgent", model: "claude-opus-5-6" },
@@ -595,7 +650,7 @@ suite("random sequences of need.ask against an independent oracle", () => {
             run: (id: string) => runs.find((r) => r.id === id) ?? null,
             runs: [...runs],
             limited: runs.filter((r) => r.limit !== null),
-            isQueueHeld: false,
+            isQueueHeld: runs.some((r) => !r.hasBegun && !r.isStopped),
             conversations: [{ id: "conv-1", isOwn: true }],
             isGone: archived,
           };
@@ -632,6 +687,43 @@ suite("random sequences of need.ask against an independent oracle", () => {
             now: () => Math.floor(clockMs / 1000),
           });
 
+        /** Round 5 invariant checked after every step and every restart: owed rows wake or show held without needing a stored wait; asked rows are running or become owed within one round. */
+        const assertQuestionRowInvariant = async (label: string): Promise<void> => {
+          for (const q of turnStore.questions()) {
+            if (q.state === "asked") {
+              const askRunning = runs.some((r) => r.id === q.run && r.hasBegun && !r.isOver);
+              if (!askRunning) {
+                turns.heard("box", [seenNow()]);
+                await turns.renew();
+                const after = turnStore.question(q.workspace, q.thread);
+                assert.ok(after?.state === "owed" || (archived && after?.state === "gone"), `${label}: asked row whose run is over must become owed within one round (got ${after?.state})`);
+              }
+            } else if (q.state === "owed") {
+              if (archived) {
+                turns.heard("box", [seenNow()]);
+                assert.equal(turnStore.question(q.workspace, q.thread)?.state, "gone", `${label}: archived owed row must become gone`);
+                continue;
+              }
+              const heldBack = isCarryOnHeldBack(q, runs);
+              const inProgress = runs.some((r) => r.hasBegun && !r.isOver);
+              if (heldBack || inProgress) continue;
+              if (isBlocked) {
+                assert.ok(
+                  turns.held().some(({ after }) => after.workspace === q.workspace && after.thread === q.thread),
+                  `${label}: blocked owed row must appear in turns.held() (wait=${turnStore.wait(q.workspace, q.thread)?.state ?? "null"})`,
+                );
+                assert.ok(
+                  turns.going().held.some((h) => h.workspace === q.workspace && h.thread === q.thread),
+                  `${label}: blocked owed row must appear in turns.going().held (for loans)`,
+                );
+              } else {
+                await turns.renew();
+                await until(() => dispatched.some((d) => d.command === `broam:asked:${q.number}`), 1000);
+              }
+            }
+          }
+        };
+
         let turns = makeTurns();
         const crashAndRestart = async () => {
           // Simulate a crash: any in-flight worker writes are randomly either lost (rejected) or committed just before death.
@@ -645,6 +737,7 @@ suite("random sequences of need.ask against an independent oracle", () => {
           turnStore = new TurnStore(sub);
           turns = makeTurns();
           turns.heard("box", [seenNow()], true);
+          await assertQuestionRowInvariant(`seed ${seed} post-restart`);
         };
 
         // Independent oracle for this thread's question lifecycle:
@@ -671,14 +764,16 @@ suite("random sequences of need.ask against an independent oracle", () => {
             assert.equal(ans.action, "begin");
             assert.match((ans.action === "begin" ? ans.note : undefined) ?? "", /requests/u, `seed ${seed}: pending question must get ask note`);
             oracle = { phase: "asked", number: oracle.number, heldRun: oracle.heldRun, run: id, began: activeRun.began };
-            // End the ask run (either refused or plain).
+            await assertQuestionRowInvariant(`seed ${seed} asked-running`);
+            // End the ask run (either refused or plain), optionally crashing before heard() sees it so invariant proves asked -> owed within one round!
             clockMs += 50;
             activeRun.isOver = true;
             activeRun.endedAt = clockMs;
             activeRun.limit = rand() < 0.5 ? LIMIT : null;
             activeRun.isFailed = activeRun.limit !== null;
             activeRun.reply = "2-3 requests: work";
-            turns.heard("box", [seenNow()]);
+            if (rand() < 0.5) await crashAndRestart();
+            else await assertQuestionRowInvariant(`seed ${seed} asked-ended`);
             oracle = { phase: "owed", number: oracle.number, heldRun: oracle.heldRun, run: id, began: activeRun.began };
           } else {
             // Check Rule B1: newer person message ends owed even when refused; carry-on ends owed when its hook asks!
@@ -739,15 +834,43 @@ suite("random sequences of need.ask against an independent oracle", () => {
           } else if (cur.phase === "pending" && !archived && roll < 0.7) {
             // Execute the pending ask turn.
             await addRefusedRun(cur.message, "user", clockMs);
+          } else if (cur.phase === "owed" && !archived && roll < 0.3) {
+            // Simulate sent wait dropped while owed remains (Round 5 scenario): drop stored wait and test both blocked (held/loans) and unblocked (sent within one round)!
+            const existingWait = turnStore.wait("box", "t1");
+            if (existingWait !== null) turnStore.moveWait(existingWait, null);
+            assert.equal(turnStore.wait("box", "t1"), null);
+            await assertQuestionRowInvariant(`seed ${seed} step ${step} dropped-wait-blocked`);
+            if (rand() < 0.5) await crashAndRestart();
+            // Open budget -> owed row with NO stored wait must dispatch broam:asked:<n> within one round!
+            isBlocked = false;
+            await assertQuestionRowInvariant(`seed ${seed} step ${step} dropped-wait-open`);
+            const carryMsg = `broam:asked:${cur.number}:message`;
+            await addRefusedRun(carryMsg, "system", clockMs + 10);
+            isBlocked = true;
           } else if (cur.phase === "owed" && !archived && roll < 0.5) {
             // Pre-existing queued message (askedAt <= oracle.began) arrives and is refused -> MUST NOT end `owed`!
             await addRefusedRun(`q-old-${step}`, "user", cur.began - 500);
             assert.equal(turnStore.question("box", "t1")?.state, "owed", `seed ${seed}: pre-existing queued refusal must keep owed`);
-          } else if (cur.phase === "owed" && !archived && roll < 0.75) {
+          } else if (cur.phase === "owed" && !archived && roll < 0.65) {
+            // Newer person message queued (holds back carry-on) and then taken out of the queue -> owed stays and wakes when open!
+            const qId = `q-hold-${step}`;
+            const qRun: FakeRun = {
+              id: qId, message: `user-queued-${step}`, createdBy: "user", askedAt: clockMs + 5, began: clockMs + 5, endedAt: null,
+              hasBegun: false, isOver: false, limit: null, reply: null, instance: "claudeAgent", model: "claude-opus-5-6",
+              conversation: "conv-1", scheduledTaskId: null, isWake: false, isPrompt: true, continues: null, hasWorked: false, canResume: true, isFailed: false, isStopped: false,
+            };
+            runs.push(qRun);
+            turns.heard("box", [seenNow()]);
+            await assertQuestionRowInvariant(`seed ${seed} step ${step} held-back`);
+            // Cancel the queued replacement -> no longer held back.
+            qRun.isStopped = true;
+            qRun.isOver = true;
+            turns.heard("box", [seenNow()]);
+          } else if (cur.phase === "owed" && !archived && roll < 0.8) {
             // Brand-new person message (askedAt > oracle.began) arrives while blocked -> REFUSED and MUST end `owed`!
             await addRefusedRun(`user-new-${step}`, "user", clockMs + 10);
             assert.equal(turnStore.question("box", "t1")?.state, "gone", `seed ${seed}: newer refused person message must end owed`);
-          } else if (cur.phase === "owed" && !archived && roll < 0.9) {
+          } else if (cur.phase === "owed" && !archived && roll < 0.92) {
             // Carry-on arrives (`broam:asked:<number>:message`) while blocked -> gets NO #isOwn admission (refused!) AND ends `owed`!
             const carryMsg = `broam:asked:${cur.number}:message`;
             await addRefusedRun(carryMsg, "user", clockMs + 10);
@@ -762,6 +885,7 @@ suite("random sequences of need.ask against an independent oracle", () => {
             archived = false;
             turns.heard("box", [seenNow()]);
           }
+          await assertQuestionRowInvariant(`seed ${seed} step ${step}`);
         }
 
         // Flush any remaining delayed worker writes cleanly before closing.
