@@ -1,10 +1,11 @@
-import { execFileSync } from "node:child_process";
+import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { accessSync, constants, existsSync, readdirSync, readFileSync } from "node:fs";
-import { hostname, networkInterfaces } from "node:os";
-import { isAbsolute, join, resolve } from "node:path";
+import { homedir, hostname, networkInterfaces } from "node:os";
+import { dirname, isAbsolute, join, resolve, sep } from "node:path";
 
-import { parse as parseJsonc } from "jsonc-parser";
+import { parse as parseJsonc, type ParseError } from "jsonc-parser";
+import { parse as parseToml, TomlError } from "smol-toml";
 
 import type { CodingAgent } from "../interface/http-api.generated.ts";
 
@@ -29,6 +30,12 @@ export interface DiscoveredInstance {
   /** True when the instance uses a non-default home folder. */
   readonly hasCustomHome: boolean;
   readonly environment: Readonly<Record<string, string | undefined>>;
+  /** Set when Codex uses a T3 Code shadow home (`shadowHomePath`). */
+  readonly shadowHomeDir?: string;
+  /** Optional CLI launch arguments configured on the T3 Code provider instance. */
+  readonly launchArgs?: string;
+  /** User home directory for `~` expansion in paths such as Codex `auth.cwd`. */
+  readonly home?: string;
 }
 
 export interface ClientKeyGroup {
@@ -36,14 +43,46 @@ export interface ClientKeyGroup {
   readonly "coding-agents": readonly CodingAgent[];
 }
 
+export interface KeyDiscoveryIssue {
+  readonly instanceId: string;
+  readonly instanceName: string;
+  readonly agent: CodingAgent;
+  readonly kind: "helper-failed" | "ambiguous" | "invalid-file";
+  readonly message: string;
+}
+
 export interface KeyDiscoveryResult {
   readonly keys: readonly ClientKeyGroup[];
-  /** Coding agents that are installed in T3 Code and do not go through Xolotl. */
+  readonly byInstance: Readonly<Record<string, string>>;
   readonly withoutXolotl: readonly CodingAgent[];
+  readonly issues: readonly KeyDiscoveryIssue[];
 }
+
+export type HelperRunResult =
+  | { readonly ok: true; readonly value: string }
+  | { readonly ok: false; readonly reason: string };
+
+export interface CodexAuthRunSpec {
+  readonly command: string;
+  readonly args: readonly string[];
+  readonly cwd: string;
+  readonly timeoutMs: number;
+  readonly env: Readonly<Record<string, string | undefined>>;
+}
+
+export interface ClaudeHelperRunSpec {
+  readonly command: string;
+  readonly timeoutMs: number;
+  readonly env: Readonly<Record<string, string | undefined>>;
+}
+
+/** Codex 0.180.0 `DEFAULT_PROVIDER_AUTH_TIMEOUT_MS` (`codex-rs/protocol/src/config_types.rs`). */
+export const DEFAULT_CODEX_AUTH_TIMEOUT_MS = 5_000;
+export const DEFAULT_CLAUDE_HELPER_TIMEOUT_MS = 10_000;
 
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
 const sha256 = (text: string): string => createHash("sha256").update(text).digest("hex");
+const hasNul = (value: string): boolean => value.includes("\0");
 
 export const expandHome = (path: string, home: string): string => (path === "~" ? home : path.startsWith("~/") ? join(home, path.slice(2)) : path);
 
@@ -170,7 +209,6 @@ export function discoverInstances(options: {
     readonly enabled: boolean | undefined;
     readonly environment: unknown;
     readonly config: Record<string, unknown>;
-    readonly explicit: boolean;
   }
 
   const byId = new Map<string, RawInstance>();
@@ -187,21 +225,18 @@ export function discoverInstances(options: {
         enabled: explicitEnabled,
         environment: entry["environment"],
         config,
-        explicit: true,
       });
     }
   }
 
-  // Legacy `providers` map, matching T3 Code's serverSettings.ts migration rules.
   if (isRecord(settings["providers"])) {
     for (const [driver, blob] of Object.entries(settings["providers"])) {
       if (!(driver in DRIVER_TO_AGENT) || !isRecord(blob) || byId.has(driver)) continue;
       const explicitEnabled = typeof blob["enabled"] === "boolean" ? blob["enabled"] : undefined;
-      byId.set(driver, { id: driver, driver, displayName: undefined, enabled: explicitEnabled, environment: undefined, config: blob, explicit: true });
+      byId.set(driver, { id: driver, driver, displayName: undefined, enabled: explicitEnabled, environment: undefined, config: blob });
     }
   }
 
-  // Default instances that T3 Code enables even when settings.json omits them.
   for (const driver of ["claudeAgent", "codex", "antigravity"] as const) {
     if (!byId.has(driver)) {
       const hasAntigravityProfile = driver === "antigravity" && existsSync(antigravityProfileDir(stateDir, driver));
@@ -209,10 +244,9 @@ export function discoverInstances(options: {
         id: driver,
         driver,
         displayName: undefined,
-        enabled: driver === "antigravity" ? (hasAntigravityProfile ? true : false) : true,
+        enabled: driver === "antigravity" ? hasAntigravityProfile : true,
         environment: undefined,
         config: {},
-        explicit: false,
       });
     }
   }
@@ -221,9 +255,7 @@ export function discoverInstances(options: {
   const instances: DiscoveredInstance[] = [];
   for (const entry of byId.values()) {
     const agent = DRIVER_TO_AGENT[entry.driver]!;
-    const defaultEnabled = entry.driver !== "antigravity";
-    const isEnabled = entry.enabled ?? defaultEnabled;
-    if (!isEnabled && !options.includeDisabled) continue;
+    if (!(entry.enabled ?? entry.driver !== "antigravity") && !options.includeDisabled) continue;
 
     const mergedEnv = instanceEnv(env, entry.environment);
     const configuredBin = typeof entry.config["binaryPath"] === "string" && entry.config["binaryPath"].trim() !== "" ? expandHome(entry.config["binaryPath"].trim(), home) : undefined;
@@ -232,6 +264,7 @@ export function discoverInstances(options: {
 
     let homeDir: string;
     let hasCustomHome = false;
+    let shadowHomeDir: string | undefined;
     if (agent === "antigravity") {
       homeDir = antigravityProfileDir(stateDir, entry.id);
       hasCustomHome = entry.id !== "antigravity";
@@ -240,13 +273,18 @@ export function discoverInstances(options: {
       const rawHome = typeof entry.config["homePath"] === "string" && entry.config["homePath"].trim() !== "" ? entry.config["homePath"].trim() : mergedEnv["CLAUDE_CONFIG_DIR"]?.trim() || "";
       homeDir = rawHome !== "" ? resolve(expandHome(rawHome, home)) : defaultHome;
       hasCustomHome = homeDir !== resolve(defaultHome);
+      if (hasCustomHome) mergedEnv["CLAUDE_CONFIG_DIR"] = homeDir;
     } else {
       const defaultHome = join(home, ".codex");
       const rawHome = typeof entry.config["homePath"] === "string" && entry.config["homePath"].trim() !== "" ? entry.config["homePath"].trim() : mergedEnv["CODEX_HOME"]?.trim() || "";
       homeDir = rawHome !== "" ? resolve(expandHome(rawHome, home)) : defaultHome;
       hasCustomHome = homeDir !== resolve(defaultHome);
+      if (hasCustomHome) mergedEnv["CODEX_HOME"] = homeDir;
+      const rawShadow = typeof entry.config["shadowHomePath"] === "string" && entry.config["shadowHomePath"].trim() !== "" ? entry.config["shadowHomePath"].trim() : undefined;
+      if (rawShadow !== undefined) shadowHomeDir = resolve(expandHome(rawShadow, home));
     }
 
+    const rawLaunchArgs = typeof entry.config["launchArgs"] === "string" && entry.config["launchArgs"].trim() !== "" ? entry.config["launchArgs"].trim() : undefined;
     const installed = binFound || (agent === "antigravity" && existsSync(homeDir));
     instances.push({
       id: entry.id,
@@ -256,88 +294,81 @@ export function discoverInstances(options: {
       homeDir,
       hasCustomHome,
       environment: mergedEnv,
+      ...(shadowHomeDir === undefined ? {} : { shadowHomeDir }),
+      ...(rawLaunchArgs === undefined ? {} : { launchArgs: rawLaunchArgs }),
+      home,
     });
   }
   return instances;
 }
 
-/** Minimal TOML reader for Codex's `config.toml` (`model_provider` and `[model_providers.<name>]` / `.auth`). */
+/** Parses Codex `config.toml` with `smol-toml`. Throws `TomlError` on duplicate keys or syntax errors. */
 export function parseCodexToml(text: string): {
   readonly modelProvider?: string;
-  readonly providers: Record<string, { baseUrl?: string; envKey?: string; bearerToken?: string; authCommand?: string }>;
+  readonly profile?: string;
+  readonly openaiBaseUrl?: string;
+  readonly hasProfileProviders: boolean;
+  readonly providers: Record<string, Record<string, unknown>>;
 } {
-  let modelProvider: string | undefined;
-  const providers: Record<string, { baseUrl?: string; envKey?: string; bearerToken?: string; authCommand?: string }> = {};
-  let section = "";
-
-  const unquote = (raw: string): string => {
-    const trimmed = raw.trim();
-    if (trimmed.startsWith('"') && trimmed.endsWith('"')) {
-      try {
-        return JSON.parse(trimmed) as string;
-      } catch {
-        return trimmed.slice(1, -1);
-      }
-    }
-    if (trimmed.startsWith("'") && trimmed.endsWith("'")) return trimmed.slice(1, -1);
-    return trimmed;
-  };
-
-  for (const rawLine of text.split(/\r?\n/u)) {
-    const line = rawLine.replace(/#(?=(?:[^"']*["'][^"']*["'])*[^"']*$).*$/u, "").trim();
-    if (line === "") continue;
-    const header = /^\[([^\]]+)\]$/u.exec(line);
-    if (header) {
-      section = header[1]!.trim();
-      continue;
-    }
-    const pair = /^([A-Za-z0-9_-]+)\s*=\s*(.+)$/u.exec(line);
-    if (!pair) continue;
-    const key = pair[1]!;
-    const value = unquote(pair[2]!);
-    if (section === "" && key === "model_provider") modelProvider = value;
-    const providerMatch = /^model_providers\.([A-Za-z0-9_-]+|"(?:[^"\\]|\\.)+")(?:\.(auth))?$/u.exec(section);
-    if (!providerMatch) continue;
-    const name = unquote(providerMatch[1]!);
-    const sub = providerMatch[2];
-    const target = (providers[name] ??= {});
-    if (sub === undefined) {
-      if (key === "base_url") target.baseUrl = value;
-      else if (key === "env_key") target.envKey = value;
-      else if (key === "experimental_bearer_token") target.bearerToken = value;
-    } else if (sub === "auth" && key === "command") {
-      const trimmed = pair[2]!.trim();
-      if (trimmed.startsWith("[") && trimmed.endsWith("]")) {
-        try {
-          const items = JSON.parse(trimmed) as unknown;
-          if (Array.isArray(items) && items.every((item) => typeof item === "string")) target.authCommand = items.map((part) => `'${part.replaceAll("'", `'\\''`)}'`).join(" ");
-        } catch {
-          target.authCommand = value;
-        }
-      } else {
-        target.authCommand = value;
-      }
+  const root = parseToml(text) as Record<string, unknown>;
+  const modelProvider = typeof root["model_provider"] === "string" && root["model_provider"].trim() !== "" ? root["model_provider"].trim() : undefined;
+  const profile = typeof root["profile"] === "string" && root["profile"].trim() !== "" ? root["profile"].trim() : undefined;
+  const openaiBaseUrl = typeof root["openai_base_url"] === "string" && root["openai_base_url"].trim() !== "" ? root["openai_base_url"].trim() : undefined;
+  let hasProfileProviders = false;
+  if (isRecord(root["profiles"])) {
+    for (const entry of Object.values(root["profiles"])) {
+      if (isRecord(entry) && typeof entry["model_provider"] === "string" && entry["model_provider"].trim() !== "") hasProfileProviders = true;
     }
   }
-  return { ...(modelProvider === undefined ? {} : { modelProvider }), providers };
+  const providers: Record<string, Record<string, unknown>> = {};
+  if (isRecord(root["model_providers"])) {
+    for (const [name, entry] of Object.entries(root["model_providers"])) {
+      if (isRecord(entry)) providers[name] = entry;
+    }
+  }
+  return {
+    ...(modelProvider === undefined ? {} : { modelProvider }),
+    ...(profile === undefined ? {} : { profile }),
+    ...(openaiBaseUrl === undefined ? {} : { openaiBaseUrl }),
+    hasProfileProviders,
+    providers,
+  };
 }
 
-function readJsonEnvAndHelper(filePath: string): { readonly env: Record<string, string>; readonly apiKeyHelper?: string } {
-  if (!existsSync(filePath)) return { env: {} };
-  try {
-    const parsed: unknown = parseJsonc(readFileSync(filePath, "utf8"));
-    if (!isRecord(parsed)) return { env: {} };
-    const env: Record<string, string> = {};
-    if (isRecord(parsed["env"])) {
-      for (const [k, v] of Object.entries(parsed["env"])) {
-        if (typeof v === "string") env[k] = v;
+/** Splits a CLI launchArgs string without invoking a shell. */
+export function splitLaunchArgs(raw: string): string[] {
+  const tokens: string[] = [];
+  let current = "";
+  let quote: "'" | '"' | null = null;
+  let hasToken = false;
+  for (let i = 0; i < raw.length; i += 1) {
+    const ch = raw[i]!;
+    if (quote === "'") {
+      if (ch === "'") quote = null;
+      else current += ch;
+    } else if (quote === '"') {
+      if (ch === '"') quote = null;
+      else if (ch === "\\" && i + 1 < raw.length && /["\\$`]/u.test(raw[i + 1]!)) current += raw[++i]!;
+      else current += ch;
+    } else if (ch === "'" || ch === '"') {
+      quote = ch;
+      hasToken = true;
+    } else if (ch === "\\" && i + 1 < raw.length) {
+      current += raw[++i]!;
+      hasToken = true;
+    } else if (/\s/u.test(ch)) {
+      if (hasToken) {
+        tokens.push(current);
+        current = "";
+        hasToken = false;
       }
+    } else {
+      current += ch;
+      hasToken = true;
     }
-    const apiKeyHelper = typeof parsed["apiKeyHelper"] === "string" && parsed["apiKeyHelper"].trim() !== "" ? parsed["apiKeyHelper"].trim() : undefined;
-    return { env, ...(apiKeyHelper === undefined ? {} : { apiKeyHelper }) };
-  } catch {
-    return { env: {} };
   }
+  if (hasToken) tokens.push(current);
+  return tokens;
 }
 
 const isOfficialHost = (rawUrl: string | undefined, officialHosts: readonly string[]): boolean => {
@@ -350,103 +381,510 @@ const isOfficialHost = (rawUrl: string | undefined, officialHosts: readonly stri
   }
 };
 
-function runKeyHelper(command: string, env: Readonly<Record<string, string | undefined>>): string | null {
-  try {
-    const out = execFileSync("/bin/sh", ["-c", command], { env: env as NodeJS.ProcessEnv, encoding: "utf8", timeout: 10_000, stdio: ["ignore", "pipe", "ignore"] }).trim();
-    return out === "" ? null : out;
-  } catch {
-    return null;
-  }
+/** Resolves Codex's `auth.command` as `resolve_provider_auth_program` in Codex 0.180.0 does. */
+export function resolveCodexAuthProgram(command: string, cwd: string): string {
+  if (isAbsolute(command)) return command;
+  if (command.includes("/") || (sep !== "/" && command.includes(sep))) return resolve(cwd, command);
+  return command;
 }
 
-function claudeKeyOf(instance: DiscoveredInstance, etcDir: string, runHelper: typeof runKeyHelper): string | null {
-  const mergedEnv: Record<string, string | undefined> = {};
-  let helper: string | undefined;
-  const apply = (filePath: string): void => {
-    const read = readJsonEnvAndHelper(filePath);
-    Object.assign(mergedEnv, read.env);
-    if (read.apiKeyHelper !== undefined) helper = read.apiKeyHelper;
-  };
-  apply(join(instance.homeDir, "settings.json"));
-  apply(join(etcDir, "claude-code", "managed-settings.json"));
+/** Runs a child process with a hard deadline (process-group SIGKILL and reaping) and secret-safe errors. */
+function runBoundedProcess(options: {
+  readonly program: string;
+  readonly args: readonly string[];
+  readonly cwd?: string;
+  readonly env: Readonly<Record<string, string | undefined>>;
+  readonly timeoutMs: number;
+}): Promise<HelperRunResult> {
+  const { program, args, cwd, env, timeoutMs } = options;
+  if (hasNul(program) || args.some(hasNul) || (cwd !== undefined && hasNul(cwd))) {
+    return Promise.resolve({ ok: false, reason: "has an invalid argument" });
+  }
+  const cleanEnv: NodeJS.ProcessEnv = {};
+  for (const [k, v] of Object.entries(env)) {
+    if (v === undefined) continue;
+    if (hasNul(k) || hasNul(v)) return Promise.resolve({ ok: false, reason: "has an invalid environment value" });
+    cleanEnv[k] = v;
+  }
+  if (cwd !== undefined && !existsSync(cwd)) {
+    return Promise.resolve({ ok: false, reason: "could not be started (working directory does not exist)" });
+  }
+
+  return new Promise((resolveResult) => {
+    let child;
+    try {
+      child = spawn(program, [...args], {
+        ...(cwd === undefined ? {} : { cwd }),
+        env: cleanEnv,
+        stdio: ["ignore", "pipe", "pipe"],
+        shell: false,
+        detached: process.platform !== "win32",
+      });
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      resolveResult({ ok: false, reason: `could not be started (${code ?? "invalid spawn input"})` });
+      return;
+    }
+
+    let settled = false;
+    let timedOut = false;
+    let exited = false;
+    let stdoutEnded = false;
+    let exitCode: number | null = null;
+    let exitSignal: NodeJS.Signals | null = null;
+    const chunks: Buffer[] = [];
+
+    const finish = (result: HelperRunResult): void => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolveResult(result);
+    };
+
+    const maybeFinishNormal = (): void => {
+      if (!exited || !stdoutEnded || timedOut) return;
+      if (exitSignal !== null) {
+        finish({ ok: false, reason: `was terminated by signal ${exitSignal}` });
+      } else if (exitCode !== 0) {
+        finish({ ok: false, reason: `failed with exit code ${exitCode ?? "unknown"}` });
+      } else {
+        const value = Buffer.concat(chunks).toString("utf8").trim();
+        finish(value === "" ? { ok: false, reason: "returned no key" } : { ok: true, value });
+      }
+    };
+
+    const killGroup = (): void => {
+      const pid = child.pid;
+      if (pid !== undefined && process.platform !== "win32") {
+        try {
+          process.kill(-pid, "SIGKILL");
+        } catch {
+          try {
+            child.kill("SIGKILL");
+          } catch {
+            // Process already exited.
+          }
+        }
+      } else {
+        try {
+          child.kill("SIGKILL");
+        } catch {
+          // Process already exited.
+        }
+      }
+      child.stdout?.destroy();
+      child.stderr?.destroy();
+    };
+
+    const timer = setTimeout(() => {
+      timedOut = true;
+      killGroup();
+    }, timeoutMs);
+
+    child.stdout?.on("data", (chunk: Buffer) => {
+      if (!timedOut) chunks.push(chunk);
+    });
+    child.stdout?.on("end", () => {
+      stdoutEnded = true;
+      maybeFinishNormal();
+    });
+    // Drain stderr without retaining it so the helper cannot block on a full pipe and stderr is never leaked.
+    child.stderr?.resume();
+
+    child.on("error", (error) => {
+      const code = (error as NodeJS.ErrnoException).code;
+      finish({ ok: false, reason: `could not be started (${code ?? "spawn error"})` });
+    });
+    child.on("exit", (code, signal) => {
+      exited = true;
+      exitCode = code;
+      exitSignal = signal;
+      if (timedOut) {
+        finish({ ok: false, reason: `timed out after ${timeoutMs} ms` });
+      } else {
+        maybeFinishNormal();
+      }
+    });
+  });
+}
+
+/** Runs Codex's `[model_providers.<id>.auth]` helper directly (never via shell) with a hard deadline. */
+export function runCodexAuthHelper(spec: CodexAuthRunSpec): Promise<HelperRunResult> {
+  if (hasNul(spec.command) || hasNul(spec.cwd)) return Promise.resolve({ ok: false, reason: "has an invalid argument" });
+  const program = resolveCodexAuthProgram(spec.command, spec.cwd);
+  return runBoundedProcess({ program, args: spec.args, cwd: spec.cwd, env: spec.env, timeoutMs: spec.timeoutMs });
+}
+
+/** Runs Claude Code's `apiKeyHelper` via `/bin/sh -c` with a hard deadline. */
+export function runClaudeApiKeyHelper(spec: ClaudeHelperRunSpec): Promise<HelperRunResult> {
+  return runBoundedProcess({ program: "/bin/sh", args: ["-c", spec.command], env: spec.env, timeoutMs: spec.timeoutMs });
+}
+
+const hasAuthHeaderMap = (value: unknown): boolean =>
+  isRecord(value) && Object.keys(value).some((k) => {
+    const lower = k.trim().toLowerCase();
+    return lower === "authorization" || lower === "x-api-key";
+  });
+
+const hasAuthCustomHeaders = (raw: string | undefined): boolean =>
+  raw !== undefined &&
+  raw.split(/\r?\n/u).some((line) => {
+    const idx = line.indexOf(":");
+    if (idx <= 0) return false;
+    const name = line.slice(0, idx).trim().toLowerCase();
+    return name === "authorization" || name === "x-api-key";
+  });
+
+type AgentKeyOutcome =
+  | { readonly kind: "key"; readonly key: string }
+  | { readonly kind: "not-xolotl" }
+  | { readonly kind: "issue"; readonly issue: KeyDiscoveryIssue };
+
+const makeIssue = (instance: DiscoveredInstance, kind: KeyDiscoveryIssue["kind"], message: string): AgentKeyOutcome => ({
+  kind: "issue",
+  issue: { instanceId: instance.id, instanceName: instance.name, agent: instance.agent, kind, message },
+});
+
+const instanceTag = (instance: DiscoveredInstance, label: string): string =>
+  instance.name === instance.id && (instance.id === "codex" || instance.id === "claudeAgent" || instance.id === "antigravity")
+    ? label
+    : `${label} (${instance.name})`;
+
+async function claudeKeyOf(
+  instance: DiscoveredInstance,
+  etcDir: string,
+  runClaudeHelper: typeof runClaudeApiKeyHelper,
+): Promise<AgentKeyOutcome> {
+  const tag = instanceTag(instance, "Claude Code");
+  if (instance.launchArgs !== undefined) {
+    const tokens = splitLaunchArgs(instance.launchArgs);
+    if (tokens.some((tok) => tok === "--settings" || tok.startsWith("--settings="))) {
+      return makeIssue(instance, "ambiguous", `${tag}: launch arguments pass --settings, so setup will not guess its key.`);
+    }
+  }
+
+  const localFile = join(instance.homeDir, "settings.local.json");
+  if (existsSync(localFile)) {
+    const errors: ParseError[] = [];
+    let parsed: unknown;
+    try {
+      parsed = parseJsonc(readFileSync(localFile, "utf8"), errors, { allowTrailingComma: true });
+    } catch {
+      return makeIssue(instance, "invalid-file", `${tag}: ${localFile} could not be read.`);
+    }
+    if (errors.length > 0 || !isRecord(parsed)) {
+      return makeIssue(instance, "invalid-file", `${tag}: ${localFile} could not be parsed as JSON.`);
+    }
+    const envObj = isRecord(parsed["env"]) ? parsed["env"] : {};
+    const touches =
+      typeof parsed["apiKeyHelper"] === "string" ||
+      ["ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY", "ANTHROPIC_CUSTOM_HEADERS"].some((k) => typeof envObj[k] === "string");
+    if (touches) {
+      return makeIssue(instance, "ambiguous", `${tag}: ${localFile} overrides Claude Code gateway or key settings, so setup will not guess its key.`);
+    }
+  }
+
+  interface ClaudeSource {
+    readonly label: string;
+    readonly env: Record<string, string | undefined>;
+    readonly apiKeyHelper?: string;
+  }
+
+  const sources: ClaudeSource[] = [{ label: "its environment", env: instance.environment }];
+  const settingsFiles = [join(instance.homeDir, "settings.json"), join(etcDir, "claude-code", "managed-settings.json")];
   const managedDir = join(etcDir, "claude-code", "managed-settings.d");
   if (existsSync(managedDir)) {
-    for (const file of readdirSync(managedDir).filter((name) => name.endsWith(".json")).sort()) apply(join(managedDir, file));
+    for (const file of readdirSync(managedDir).filter((name) => name.endsWith(".json")).sort()) settingsFiles.push(join(managedDir, file));
   }
-  for (const [k, v] of Object.entries(instance.environment)) {
-    if (v !== undefined) mergedEnv[k] = v;
-  }
-  if (isOfficialHost(mergedEnv["ANTHROPIC_BASE_URL"], ["anthropic.com", "claude.ai"])) return null;
-  const direct = mergedEnv["ANTHROPIC_AUTH_TOKEN"]?.trim() || mergedEnv["ANTHROPIC_API_KEY"]?.trim();
-  if (direct) return direct;
-  if (helper !== undefined) return runHelper(helper, mergedEnv);
-  return null;
-}
 
-function codexKeyOf(instance: DiscoveredInstance, etcDir: string, runHelper: typeof runKeyHelper): string | null {
-  let modelProvider: string | undefined;
-  const providers: Record<string, { baseUrl?: string; envKey?: string; bearerToken?: string; authCommand?: string }> = {};
-  for (const file of [join(etcDir, "codex", "config.toml"), join(instance.homeDir, "config.toml")]) {
+  for (const file of settingsFiles) {
     if (!existsSync(file)) continue;
-    const parsed = parseCodexToml(readFileSync(file, "utf8"));
-    if (parsed.modelProvider !== undefined) modelProvider = parsed.modelProvider;
-    for (const [name, entry] of Object.entries(parsed.providers)) {
-      providers[name] = { ...providers[name], ...entry };
+    const errors: ParseError[] = [];
+    let parsed: unknown;
+    try {
+      parsed = parseJsonc(readFileSync(file, "utf8"), errors, { allowTrailingComma: true });
+    } catch {
+      return makeIssue(instance, "invalid-file", `${tag}: ${file} could not be read.`);
     }
-  }
-  if (modelProvider !== undefined && providers[modelProvider] !== undefined) {
-    const provider = providers[modelProvider]!;
-    if (!isOfficialHost(provider.baseUrl, ["openai.com", "chatgpt.com"])) {
-      if (provider.envKey !== undefined) {
-        const val = instance.environment[provider.envKey]?.trim();
-        if (val) return val;
+    if (errors.length > 0 || !isRecord(parsed)) {
+      return makeIssue(instance, "invalid-file", `${tag}: ${file} could not be parsed as JSON.`);
+    }
+    const env: Record<string, string> = {};
+    if (isRecord(parsed["env"])) {
+      for (const [k, v] of Object.entries(parsed["env"])) {
+        if (typeof v === "string") env[k] = v;
       }
-      if (provider.bearerToken?.trim()) return provider.bearerToken.trim();
-      if (provider.authCommand !== undefined) return runHelper(provider.authCommand, instance.environment);
     }
-    return null;
+    const apiKeyHelper = typeof parsed["apiKeyHelper"] === "string" && parsed["apiKeyHelper"].trim() !== "" ? parsed["apiKeyHelper"].trim() : undefined;
+    sources.push({ label: file, env, ...(apiKeyHelper === undefined ? {} : { apiKeyHelper }) });
   }
-  if (!isOfficialHost(instance.environment["OPENAI_BASE_URL"], ["openai.com", "chatgpt.com"])) {
-    const val = instance.environment["OPENAI_API_KEY"]?.trim();
-    if (val) return val;
+
+  const baseUrls: { readonly value: string; readonly source: string }[] = [];
+  const keyCandidates: { readonly kind: "token" | "api-key" | "helper"; readonly value: string; readonly source: string }[] = [];
+  const mergedEnv: Record<string, string | undefined> = {};
+
+  for (const src of sources) {
+    for (const [k, v] of Object.entries(src.env)) {
+      if (v !== undefined) mergedEnv[k] = v;
+    }
+    if (hasAuthCustomHeaders(src.env["ANTHROPIC_CUSTOM_HEADERS"])) {
+      return makeIssue(instance, "ambiguous", `${tag}: ${src.label} sets custom auth headers in ANTHROPIC_CUSTOM_HEADERS, so setup will not guess its key.`);
+    }
+    const base = src.env["ANTHROPIC_BASE_URL"]?.trim();
+    if (base) baseUrls.push({ value: base, source: src.label });
+    const token = src.env["ANTHROPIC_AUTH_TOKEN"]?.trim();
+    if (token) keyCandidates.push({ kind: "token", value: token, source: src.label });
+    const apiKey = src.env["ANTHROPIC_API_KEY"]?.trim();
+    if (apiKey) keyCandidates.push({ kind: "api-key", value: apiKey, source: src.label });
+    if (src.apiKeyHelper !== undefined) keyCandidates.push({ kind: "helper", value: src.apiKeyHelper, source: src.label });
   }
-  return null;
+
+  const distinctUrls = [...new Set(baseUrls.map((u) => u.value))];
+  if (distinctUrls.length > 1) {
+    const where = [...new Set(baseUrls.map((u) => u.source))].join(" and ");
+    return makeIssue(instance, "ambiguous", `${tag}: ${where} set different ANTHROPIC_BASE_URL values, so setup will not guess.`);
+  }
+  const activeUrl = baseUrls[0];
+  if (!activeUrl || isOfficialHost(activeUrl.value, ["anthropic.com", "claude.ai"])) return { kind: "not-xolotl" };
+
+  if (keyCandidates.length === 0) {
+    return makeIssue(instance, "ambiguous", `${tag}: ${activeUrl.source} points ANTHROPIC_BASE_URL at a gateway, but no token, API key, or apiKeyHelper was found.`);
+  }
+
+  const distinctKeys = new Set(keyCandidates.map((c) => `${c.kind}:${c.value}`));
+  if (distinctKeys.size > 1) {
+    const where = [...new Set(keyCandidates.map((c) => c.source))].join(" and ");
+    return makeIssue(instance, "ambiguous", `${tag}: ${where} configure more than one key source, so setup will not guess which key it uses.`);
+  }
+
+  const chosen = keyCandidates[0]!;
+  if (chosen.kind !== "helper") return { kind: "key", key: chosen.value };
+  const res = await runClaudeHelper({ command: chosen.value, env: mergedEnv, timeoutMs: DEFAULT_CLAUDE_HELPER_TIMEOUT_MS });
+  if (res.ok) return { kind: "key", key: res.value };
+  return makeIssue(instance, "helper-failed", `${tag}: apiKeyHelper in ${chosen.source} ${res.reason}.`);
 }
 
-function antigravityKeyOf(instance: DiscoveredInstance): string | null {
-  const proxy = instance.environment["HTTPS_PROXY"]?.trim() || instance.environment["https_proxy"]?.trim();
-  if (!proxy) return null;
+async function codexKeyOf(
+  instance: DiscoveredInstance,
+  etcDir: string,
+  home: string,
+  runCodexHelper: typeof runCodexAuthHelper,
+): Promise<AgentKeyOutcome> {
+  const tag = instanceTag(instance, "Codex");
+  if (instance.shadowHomeDir !== undefined) {
+    return makeIssue(instance, "ambiguous", `${tag}: uses a shadow home, so setup will not guess which key it uses.`);
+  }
+  if (instance.launchArgs !== undefined) {
+    const tokens = splitLaunchArgs(instance.launchArgs);
+    const touchesConfig = tokens.some(
+      (tok) =>
+        tok === "-c" ||
+        tok === "--config" ||
+        tok.startsWith("--config=") ||
+        /^-c.+=/u.test(tok) ||
+        tok === "-p" ||
+        tok === "--profile" ||
+        tok.startsWith("--profile="),
+    );
+    if (touchesConfig) {
+      return makeIssue(instance, "ambiguous", `${tag}: launch arguments override Codex provider or profile settings, so setup will not guess its key.`);
+    }
+  }
+
+  const configFiles = [join(etcDir, "codex", "config.toml"), join(instance.homeDir, "config.toml"), join(etcDir, "codex", "managed_config.toml")];
+  const parsedFiles: { readonly file: string; readonly parsed: ReturnType<typeof parseCodexToml> }[] = [];
+
+  for (const file of configFiles) {
+    if (!existsSync(file)) continue;
+    let text: string;
+    try {
+      text = readFileSync(file, "utf8");
+    } catch {
+      return makeIssue(instance, "invalid-file", `${tag}: ${file} could not be read.`);
+    }
+    try {
+      parsedFiles.push({ file, parsed: parseCodexToml(text) });
+    } catch (error) {
+      const line = error instanceof TomlError ? ` (line ${error.line})` : "";
+      return makeIssue(instance, "invalid-file", `${tag}: ${file} could not be parsed as TOML${line}.`);
+    }
+  }
+
+  for (const { file, parsed } of parsedFiles) {
+    if (parsed.profile !== undefined || parsed.hasProfileProviders) {
+      return makeIssue(instance, "ambiguous", `${tag}: ${file} configures a Codex profile, so setup will not guess its key.`);
+    }
+  }
+
+  const filesWithProviderSettings = parsedFiles.filter(
+    ({ parsed }) => parsed.modelProvider !== undefined || parsed.openaiBaseUrl !== undefined || Object.keys(parsed.providers).length > 0,
+  );
+  if (filesWithProviderSettings.length > 1) {
+    const names = filesWithProviderSettings.map(({ file }) => file).join(" and ");
+    return makeIssue(instance, "ambiguous", `${tag}: ${names} both set provider configuration, so setup will not guess which layer wins.`);
+  }
+
+  if (filesWithProviderSettings.length === 1) {
+    const { file, parsed } = filesWithProviderSettings[0]!;
+    if (parsed.openaiBaseUrl !== undefined && !isOfficialHost(parsed.openaiBaseUrl, ["openai.com", "chatgpt.com"])) {
+      return makeIssue(instance, "ambiguous", `${tag}: ${file} sets openai_base_url without a single custom model_provider, so setup will not guess its key.`);
+    }
+    if (parsed.modelProvider !== undefined && parsed.modelProvider !== "openai") {
+      const provider = parsed.providers[parsed.modelProvider];
+      if (!provider) {
+        return makeIssue(instance, "ambiguous", `${tag}: ${file} selects a model_provider that is not defined in this file.`);
+      }
+      const baseUrl = typeof provider["base_url"] === "string" ? provider["base_url"].trim() : undefined;
+      if (!baseUrl) {
+        return makeIssue(instance, "ambiguous", `${tag}: ${file} defines the active provider without a base_url.`);
+      }
+      if (isOfficialHost(baseUrl, ["openai.com", "chatgpt.com"])) return { kind: "not-xolotl" };
+
+      const hasEnvKey = typeof provider["env_key"] === "string" && provider["env_key"].trim() !== "";
+      const hasBearer = typeof provider["experimental_bearer_token"] === "string" && provider["experimental_bearer_token"].trim() !== "";
+      const hasAuth = provider["auth"] !== undefined;
+      const hasHeaderAuth = hasAuthHeaderMap(provider["http_headers"]) || hasAuthHeaderMap(provider["env_http_headers"]);
+      const hasOtherAuth = provider["requires_openai_auth"] === true || provider["gateway_oauth"] !== undefined || provider["aws"] !== undefined;
+      const authCount = [hasEnvKey, hasBearer, hasAuth, hasHeaderAuth, hasOtherAuth].filter(Boolean).length;
+
+      if (authCount > 1) {
+        return makeIssue(instance, "ambiguous", `${tag}: ${file} configures more than one key source on the active provider, so setup will not guess.`);
+      }
+      if (hasHeaderAuth || hasOtherAuth) {
+        return makeIssue(instance, "ambiguous", `${tag}: ${file} configures header or non-standard provider auth, so setup will not guess its key.`);
+      }
+      if (authCount === 0) {
+        return makeIssue(instance, "ambiguous", `${tag}: ${file} points the active provider at a gateway with no key configured.`);
+      }
+
+      if (hasEnvKey) {
+        const val = instance.environment[(provider["env_key"] as string).trim()]?.trim();
+        if (val) return { kind: "key", key: val };
+        return makeIssue(instance, "ambiguous", `${tag}: ${file} configures an env_key that is not set in Codex's environment.`);
+      }
+      if (hasBearer) return { kind: "key", key: (provider["experimental_bearer_token"] as string).trim() };
+
+      const auth = provider["auth"];
+      if (!isRecord(auth) || typeof auth["command"] !== "string" || auth["command"].trim() === "") {
+        return makeIssue(instance, "ambiguous", `${tag}: ${file} has an invalid provider auth configuration (command must be a non-empty string).`);
+      }
+      const rawArgs = auth["args"];
+      if (rawArgs !== undefined && (!Array.isArray(rawArgs) || !rawArgs.every((a): a is string => typeof a === "string"))) {
+        return makeIssue(instance, "ambiguous", `${tag}: ${file} has an invalid provider auth configuration (args must be an array of strings).`);
+      }
+      const rawCwd = auth["cwd"];
+      if (rawCwd !== undefined && (typeof rawCwd !== "string" || rawCwd.trim() === "")) {
+        return makeIssue(instance, "ambiguous", `${tag}: ${file} has an invalid provider auth configuration (cwd must be a non-empty string).`);
+      }
+      const rawTimeout = auth["timeout_ms"];
+      if (rawTimeout !== undefined && (typeof rawTimeout !== "number" || !Number.isInteger(rawTimeout) || rawTimeout <= 0)) {
+        return makeIssue(instance, "ambiguous", `${tag}: ${file} has an invalid provider auth configuration (timeout_ms must be a positive integer).`);
+      }
+
+      const configBaseDir = dirname(file);
+      const cwd = rawCwd !== undefined ? resolve(configBaseDir, expandHome(rawCwd, home)) : configBaseDir;
+      const timeoutMs = rawTimeout ?? DEFAULT_CODEX_AUTH_TIMEOUT_MS;
+      const res = await runCodexHelper({ command: auth["command"].trim(), args: rawArgs ?? [], cwd, timeoutMs, env: instance.environment });
+      if (res.ok) return { kind: "key", key: res.value };
+      return makeIssue(instance, "helper-failed", `${tag}: auth helper in ${file} ${res.reason}.`);
+    }
+
+    // No custom model_provider selected: refuse to guess if the file customizes openai or defines a gateway provider.
+    const openaiOverride = parsed.providers["openai"];
+    if (openaiOverride !== undefined) {
+      const baseUrl = typeof openaiOverride["base_url"] === "string" ? openaiOverride["base_url"].trim() : undefined;
+      if (!isOfficialHost(baseUrl, ["openai.com", "chatgpt.com"])) {
+        return makeIssue(instance, "ambiguous", `${tag}: ${file} customizes the built-in openai provider, so setup will not guess its key.`);
+      }
+    }
+    for (const [id, entry] of Object.entries(parsed.providers)) {
+      if (id === "openai") continue;
+      const baseUrl = typeof entry["base_url"] === "string" ? entry["base_url"].trim() : undefined;
+      if (!isOfficialHost(baseUrl, ["openai.com", "chatgpt.com"])) {
+        return makeIssue(instance, "ambiguous", `${tag}: ${file} defines a gateway provider without selecting it via model_provider.`);
+      }
+    }
+  }
+
+  // Environment-only fallback: OPENAI_BASE_URL + OPENAI_API_KEY (unless auth.json also carries a different key).
+  if (!isOfficialHost(instance.environment["OPENAI_BASE_URL"], ["openai.com", "chatgpt.com"])) {
+    const envKey = instance.environment["OPENAI_API_KEY"]?.trim();
+    const authJson = join(instance.homeDir, "auth.json");
+    let authJsonKey: string | undefined;
+    if (existsSync(authJson)) {
+      try {
+        const parsed: unknown = JSON.parse(readFileSync(authJson, "utf8"));
+        if (!isRecord(parsed)) return makeIssue(instance, "invalid-file", `${tag}: ${authJson} could not be parsed as JSON.`);
+        if (typeof parsed["OPENAI_API_KEY"] === "string" && parsed["OPENAI_API_KEY"].trim() !== "") authJsonKey = parsed["OPENAI_API_KEY"].trim();
+      } catch {
+        return makeIssue(instance, "invalid-file", `${tag}: ${authJson} could not be parsed as JSON.`);
+      }
+    }
+    if (envKey && authJsonKey && envKey !== authJsonKey) {
+      return makeIssue(instance, "ambiguous", `${tag}: both OPENAI_API_KEY and ${authJson} set different keys, so setup will not guess.`);
+    }
+    if (envKey) return { kind: "key", key: envKey };
+    if (authJsonKey) return { kind: "key", key: authJsonKey };
+    return makeIssue(instance, "ambiguous", `${tag}: OPENAI_BASE_URL points at a gateway, but OPENAI_API_KEY is not set.`);
+  }
+
+  return { kind: "not-xolotl" };
+}
+
+function antigravityKeyOf(instance: DiscoveredInstance): AgentKeyOutcome {
+  const tag = instanceTag(instance, "Antigravity");
+  const upper = instance.environment["HTTPS_PROXY"]?.trim();
+  const lower = instance.environment["https_proxy"]?.trim();
+  if (upper && lower && upper !== lower) {
+    return makeIssue(instance, "ambiguous", `${tag}: both HTTPS_PROXY and https_proxy are set to different values, so setup will not guess.`);
+  }
+  const proxy = upper || lower;
+  if (!proxy) return { kind: "not-xolotl" };
   try {
     const parsed = new URL(proxy);
-    if (parsed.password === "") return null;
-    return decodeURIComponent(parsed.password);
+    if (parsed.password !== "") return { kind: "key", key: decodeURIComponent(parsed.password) };
   } catch {
-    return null;
+    // Fall through to secret-safe diagnostic without printing the URL.
   }
+  return makeIssue(instance, "ambiguous", `${tag}: proxy environment variable does not contain a valid URL with a client key password.`);
 }
 
-/** Discovers the SHA-256 digests of the Xolotl client keys used by the workspace's installed coding agents. Never returns raw keys. */
-export function discoverClientKeys(options: {
+/** Discovers SHA-256 digests of the Xolotl client keys for the workspace's installed coding agents. Never returns raw keys. */
+export async function discoverClientKeys(options: {
   readonly instances: readonly DiscoveredInstance[];
   readonly etcDir?: string;
-  readonly runHelper?: typeof runKeyHelper;
-}): KeyDiscoveryResult {
-  const { instances, etcDir = "/etc", runHelper = runKeyHelper } = options;
+  readonly home?: string;
+  readonly runCodexHelper?: typeof runCodexAuthHelper;
+  readonly runClaudeHelper?: typeof runClaudeApiKeyHelper;
+}): Promise<KeyDiscoveryResult> {
+  const {
+    instances,
+    etcDir = "/etc",
+    home = homedir(),
+    runCodexHelper = runCodexAuthHelper,
+    runClaudeHelper = runClaudeApiKeyHelper,
+  } = options;
   const agentsByDigest = new Map<string, Set<CodingAgent>>();
+  const byInstance: Record<string, string> = {};
   const withoutXolotl = new Set<CodingAgent>();
+  const issues: KeyDiscoveryIssue[] = [];
 
   for (const instance of instances) {
     if (!instance.installed) continue;
-    let rawKey: string | null = null;
-    if (instance.agent === "claude-code") rawKey = claudeKeyOf(instance, etcDir, runHelper);
-    else if (instance.agent === "codex") rawKey = codexKeyOf(instance, etcDir, runHelper);
-    else rawKey = antigravityKeyOf(instance);
+    const effectiveHome = instance.home ?? home;
+    let outcome: AgentKeyOutcome;
+    if (instance.agent === "claude-code") outcome = await claudeKeyOf(instance, etcDir, runClaudeHelper);
+    else if (instance.agent === "codex") outcome = await codexKeyOf(instance, etcDir, effectiveHome, runCodexHelper);
+    else outcome = antigravityKeyOf(instance);
 
-    if (rawKey !== null) {
-      const digest = sha256(rawKey);
+    if (outcome.kind === "key") {
+      const digest = sha256(outcome.key);
+      byInstance[instance.id] = digest;
       const set = agentsByDigest.get(digest) ?? new Set<CodingAgent>();
       set.add(instance.agent);
       agentsByDigest.set(digest, set);
+    } else if (outcome.kind === "issue") {
+      issues.push(outcome.issue);
     } else if (instance.agent !== "antigravity") {
       withoutXolotl.add(instance.agent);
     }
@@ -456,7 +894,7 @@ export function discoverClientKeys(options: {
     sha256: digest,
     "coding-agents": [...agents],
   }));
-  return { keys, withoutXolotl: [...withoutXolotl] };
+  return { keys, byInstance, withoutXolotl: [...withoutXolotl], issues };
 }
 
 const isLoopbackHost = (host: string): boolean => {

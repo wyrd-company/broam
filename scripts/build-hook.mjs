@@ -65,9 +65,9 @@ async function bundleInto(outDir) {
     outfile: join(outDir, "cli.mjs"),
   });
   const hookInputs = Object.keys(hookResult.metafile?.inputs ?? {});
-  const forbiddenInHook = hookInputs.filter((input) => input.includes("jsonc-parser"));
+  const forbiddenInHook = hookInputs.filter((input) => input.includes("jsonc-parser") || input.includes("smol-toml"));
   if (forbiddenInHook.length > 0) {
-    throw new Error(`dist/hook.mjs must not bundle jsonc-parser: ${forbiddenInHook.join(", ")}`);
+    throw new Error(`dist/hook.mjs must not bundle CLI-only parsers: ${forbiddenInHook.join(", ")}`);
   }
   const bundledPackages = new Set();
   for (const input of [...hookInputs, ...Object.keys(cliResult.metafile?.inputs ?? {})]) {

@@ -173,7 +173,7 @@ Inside a workspace where T3 Code is running, run the setup command with Broam's 
 npx @wyrd-company/broam-hook setup https://broam.example.com
 ```
 
-Replace `https://broam.example.com` with your Broam address. If Broam uses a private certificate authority that Node.js does not already trust, pass `--ca-file <path-to-ca.pem>` (or set `NODE_EXTRA_CA_CERTS`). Pass `--user` if you do not have administrator rights or want to install only in your own home folders.
+Replace `https://broam.example.com` with your Broam address. If Broam uses a private certificate authority that Node.js does not already trust, pass `--ca-file <path-to-ca.pem>` (or set `NODE_EXTRA_CA_CERTS`). Pass `--user` if you do not have administrator rights or want to install only in your own home folders. If `setup` cannot tell which Xolotl key an instance uses, pass `--key-file <instance>=<path>` pointing to a mode-`0600` or `0400` file holding that instance's key (or enter it at the hidden prompt in a terminal).
 
 What `setup` does:
 

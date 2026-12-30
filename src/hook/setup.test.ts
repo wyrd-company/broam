@@ -804,7 +804,7 @@ describe("broam-hook setup and remove", () => {
     const parsed = parseCodexToml('model_provider = "xolotl"\n[model_providers.xolotl]\nbase_url = "https://xolotl.example.com/openai"\nenv_key = "XOL_KEY"\n');
     assert.equal(parsed.modelProvider, "xolotl");
     const instances: DiscoveredInstance[] = [{ id: "codex", name: "codex", agent: "codex", installed: true, homeDir: codexHome, hasCustomHome: false, environment: { XOLOTL_CODEX_KEY: "xol_raw_secret" } }];
-    assert.deepEqual(discoverClientKeys({ instances, etcDir }).keys, [{ sha256: sha256("xol_raw_secret"), "coding-agents": ["codex"] }]);
+    assert.deepEqual((await discoverClientKeys({ instances, etcDir })).keys, [{ sha256: sha256("xol_raw_secret"), "coding-agents": ["codex"] }]);
   });
 
   test("keeps referenced hook file and reports retained entry when home path has apostrophe, space, quote, and non-Latin letter (discussion_r5090709412)", async () => {

@@ -29,7 +29,7 @@ import { parse as parseYaml } from "yaml";
 
 import { trust } from "../configuration/authorities.ts";
 import type { CodingAgent, ErrorAnswer, JoinAnswer, JoinRequest } from "../interface/http-api.generated.ts";
-import { antigravityProfileDir, broamUserPaths, candidateAddresses, discoverClientKeys, discoverInstances, discoverT3Server, expandHome, type DiscoveredInstance, type RunningT3Server } from "./discover.ts";
+import { antigravityProfileDir, broamUserPaths, candidateAddresses, discoverClientKeys, discoverInstances, discoverT3Server, expandHome, type ClientKeyGroup, type DiscoveredInstance, type KeyDiscoveryIssue, type RunningT3Server } from "./discover.ts";
 import {
   ANTIGRAVITY_GROUP,
   classifyHookYaml,
@@ -72,12 +72,13 @@ Joins this workspace to Broam and installs Broam's hook for Claude Code, Codex a
 
 Example: npx @wyrd-company/broam-hook setup https://broam.example.com
 
-  --t3-code-url <address>  Where Broam can reach this machine's T3 Code server.
-  --t3-base-dir <folder>   T3 Code data folder (defaults to T3CODE_HOME or ~/.t3).
-  --ca-file <file>         PEM file of extra certificate authorities to trust.
-  --user                   Install in each provider's home folder instead of machine-wide.
-  --no-color               Do not colour output.
-  -h, --help               Show this.
+  --t3-code-url <address>     Where Broam can reach this machine's T3 Code server.
+  --t3-base-dir <folder>      T3 Code data folder (defaults to T3CODE_HOME or ~/.t3).
+  --ca-file <file>            PEM file of extra certificate authorities to trust.
+  --key-file <inst>=<file>    Supply an instance's Xolotl key from a private (0600/0400) file (repeatable).
+  --user                      Install in each provider's home folder instead of machine-wide.
+  --no-color                  Do not colour output.
+  -h, --help                  Show this.
 
 Exit codes: 0 when the workspace joined, 1 when it could not, 2 for a command that is none.`;
 
@@ -256,6 +257,7 @@ export interface SetupDeps {
   readonly applySystemInstall?: (payload: SystemInstallPayload) => PrivilegedResult;
   readonly applySystemRemove?: (payload: SystemRemovePayload) => PrivilegedResult;
   readonly confirmUserFallback?: (reason: string) => Promise<boolean>;
+  readonly promptForKey?: (instance: DiscoveredInstance) => Promise<string | null>;
   readonly runTrialCommand?: (command: string, agent: CodingAgent, env: Readonly<Record<string, string | undefined>>) => Promise<TrialRunResult> | TrialRunResult;
   readonly beforeWrite?: (filePath: string) => void;
   readonly onStep?: (stepName: string) => void;
@@ -798,13 +800,67 @@ async function defaultRunTrialCommand(command: string, agent: CodingAgent, env: 
 const instanceLabel = (list: readonly DiscoveredInstance[], instance: DiscoveredInstance): string =>
   list.length > 1 || instance.hasCustomHome ? `${AGENT_NAMES[instance.agent]} (${instance.name})` : AGENT_NAMES[instance.agent];
 
+function readPrivateKeyFile(rawPath: string, home: string): string {
+  const filePath = resolve(expandHome(rawPath, home));
+  let st;
+  try {
+    st = statSync(filePath);
+  } catch (error) {
+    throw new Error(`Key file ${filePath} cannot be read (${(error as NodeJS.ErrnoException).code ?? "stat failed"}).`);
+  }
+  if (!st.isFile()) throw new Error(`Key file ${filePath} is not a regular file.`);
+  if (process.platform !== "win32" && ((typeof process.getuid === "function" && st.uid !== process.getuid()) || (st.mode & 0o077) !== 0)) {
+    throw new Error(`Key file ${filePath} must be owned by you and readable only by you (mode 0600 or 0400).`);
+  }
+  let value: string;
+  try {
+    value = readFileSync(filePath, "utf8").trim();
+  } catch (error) {
+    throw new Error(`Key file ${filePath} cannot be read (${(error as NodeJS.ErrnoException).code ?? "read failed"}).`);
+  }
+  if (value === "") throw new Error(`Key file ${filePath} is empty.`);
+  return value;
+}
+
+function defaultPromptForKey(label: string): Promise<string | null> {
+  if (!process.stdin.isTTY) return Promise.resolve(null);
+  return new Promise((resolveKey) => {
+    const stdin = process.stdin;
+    const wasRaw = stdin.isRaw;
+    let buf = "";
+    process.stderr.write(`Enter Xolotl client key for ${label} (leave empty to skip): `);
+    stdin.setRawMode(true);
+    stdin.resume();
+    const cleanup = (result: string | null): void => {
+      stdin.off("data", onData);
+      stdin.setRawMode(wasRaw);
+      stdin.pause();
+      process.stderr.write("\n");
+      resolveKey(result);
+    };
+    const onData = (chunk: Buffer): void => {
+      for (const ch of chunk.toString("utf8")) {
+        if (ch === "\u0003" || ch === "\u0004") { cleanup(null); return; }
+        if (ch === "\r" || ch === "\n") {
+          const trimmed = buf.trim();
+          cleanup(trimmed === "" ? null : trimmed);
+          return;
+        }
+        if (ch === "\u007f" || ch === "\b") buf = buf.slice(0, -1);
+        else buf += ch;
+      }
+    };
+    stdin.on("data", onData);
+  });
+}
+
 /** Runs `broam-hook setup`. Returns 0 on success, 1 on failure, 2 on bad CLI usage. */
 export async function runSetup(args: readonly string[], deps: SetupDeps = {}): Promise<number> {
-  let parsed: { readonly values: Record<string, string | boolean | undefined>; readonly positionals: string[] };
+  let parsed: { readonly values: Record<string, string | boolean | string[] | undefined>; readonly positionals: string[] };
   try {
     parsed = parseArgs({
       args: [...args],
-      options: { "t3-code-url": { type: "string" }, "t3-base-dir": { type: "string" }, "ca-file": { type: "string" }, user: { type: "boolean", default: false }, "no-color": { type: "boolean", default: false }, help: { type: "boolean", short: "h", default: false } },
+      options: { "t3-code-url": { type: "string" }, "t3-base-dir": { type: "string" }, "ca-file": { type: "string" }, "key-file": { type: "string", multiple: true }, user: { type: "boolean", default: false }, "no-color": { type: "boolean", default: false }, help: { type: "boolean", short: "h", default: false } },
       strict: true,
       allowPositionals: true,
     });
@@ -860,17 +916,84 @@ export async function runSetup(args: readonly string[], deps: SetupDeps = {}): P
   const installed = (deps.discoverInstancesFn ?? discoverInstances)({ home, stateDir: server.stateDir, env }).filter((i) => i.installed);
   if (installed.length === 0) { err(formatErrorLine(icons.bad, "T3 Code has no Claude Code, Codex or Antigravity installed here. Nothing was changed.")); return 1; }
 
-  const keyResult = (deps.discoverKeysFn ?? discoverClientKeys)({ instances: installed, etcDir: sysPaths.etcDir });
+  const isInteractive = deps.isInteractive ?? process.stdin.isTTY === true;
+  const suppliedDigests = new Map<string, string>();
+  const rawKeyFiles = Array.isArray(parsed.values["key-file"]) ? parsed.values["key-file"] : [];
+  for (const spec of rawKeyFiles) {
+    const eq = spec.indexOf("=");
+    if (eq <= 0 || eq === spec.length - 1) {
+      err(formatErrorLine(icons.bad, "--key-file must have the form <instance>=<path>. Nothing was changed."));
+      return 2;
+    }
+    const targetName = spec.slice(0, eq).trim();
+    const rawPath = spec.slice(eq + 1).trim();
+    const matches = installed.filter((i) => i.id === targetName || i.name === targetName);
+    const agentMatches = matches.length > 0 ? matches : installed.filter((i) => i.agent === targetName);
+    if (agentMatches.length === 0) {
+      err(formatErrorLine(icons.bad, `Unknown provider instance "${targetName}" for --key-file. Installed: ${installed.map((i) => i.id).join(", ")}. Nothing was changed.`));
+      return 2;
+    }
+    if (agentMatches.length > 1) {
+      err(formatErrorLine(icons.bad, `More than one installed instance matches "${targetName}"; name one of: ${agentMatches.map((i) => i.id).join(", ")}. Nothing was changed.`));
+      return 2;
+    }
+    try {
+      suppliedDigests.set(agentMatches[0]!.id, sha256Hex(readPrivateKeyFile(rawPath, home)));
+    } catch (error) {
+      err(formatErrorLine(icons.bad, `${(error as Error).message} Nothing was changed.`));
+      return 1;
+    }
+  }
+
+  const toDiscover = installed.filter((i) => !suppliedDigests.has(i.id));
+  const keyResult = await (deps.discoverKeysFn ?? discoverClientKeys)({ instances: toDiscover, etcDir: sysPaths.etcDir, home });
+  const digestByInstance = new Map<string, string>(suppliedDigests);
+  for (const [id, digest] of Object.entries(keyResult.byInstance ?? {})) digestByInstance.set(id, digest);
+
+  const skippedIssues: KeyDiscoveryIssue[] = [];
+  for (const issue of keyResult.issues ?? []) {
+    err(formatErrorLine(icons.warn, `${issue.message}\n  Supply its key with --key-file ${issue.instanceId}=<path> (a file readable only by you).`));
+    const inst = installed.find((i) => i.id === issue.instanceId);
+    if (inst && (deps.promptForKey !== undefined || isInteractive)) {
+      const label = instanceLabel(installed.filter((x) => x.agent === inst.agent), inst);
+      const entered = await (deps.promptForKey ? deps.promptForKey(inst) : defaultPromptForKey(label));
+      if (entered !== null && entered.trim() !== "") {
+        digestByInstance.set(inst.id, sha256Hex(entered.trim()));
+        continue;
+      }
+    }
+    skippedIssues.push(issue);
+  }
+
+  const skippedIds = new Set(skippedIssues.map((i) => i.instanceId));
+  const knownInstances = installed.filter((i) => !skippedIds.has(i.id));
+  const keyGroupsMap = new Map<string, Set<CodingAgent>>();
+  for (const inst of knownInstances) {
+    const digest = digestByInstance.get(inst.id);
+    if (digest === undefined) continue;
+    const agents = keyGroupsMap.get(digest) ?? new Set<CodingAgent>();
+    agents.add(inst.agent);
+    keyGroupsMap.set(digest, agents);
+  }
+  const finalKeys: ClientKeyGroup[] =
+    keyGroupsMap.size > 0
+      ? [...keyGroupsMap.entries()].map(([digest, agents]) => ({ sha256: digest, "coding-agents": [...agents] }))
+      : [...keyResult.keys];
+
   if (keyResult.withoutXolotl.length > 0) {
     const names = listNames(keyResult.withoutXolotl.map((a) => AGENT_NAMES[a]));
     err(formatErrorLine(icons.bad, `${names} here ${keyResult.withoutXolotl.length === 1 ? "does" : "do"} not go through Xolotl, so Broam cannot see what it uses. Point ${keyResult.withoutXolotl.length === 1 ? "it" : "them"} at Xolotl first:\nhttps://wyrd.foo/docs/xolotl/clients`));
     return 1;
   }
-  if (keyResult.keys.length === 0) { err(formatErrorLine(icons.bad, "No coding agent here goes through Xolotl, so Broam cannot identify this workspace. Point an agent at Xolotl first:\nhttps://wyrd.foo/docs/xolotl/clients")); return 1; }
+  if (finalKeys.length === 0) {
+    if (skippedIssues.length > 0) err("Nothing was changed.");
+    else err(formatErrorLine(icons.bad, "No coding agent here goes through Xolotl, so Broam cannot identify this workspace. Point an agent at Xolotl first:\nhttps://wyrd.foo/docs/xolotl/clients"));
+    return 1;
+  }
 
-  const claudeInstances = installed.filter((i) => i.agent === "claude-code");
-  const codexInstances = installed.filter((i) => i.agent === "codex");
-  const antigravityInstances = installed.filter((i) => i.agent === "antigravity");
+  const claudeInstances = knownInstances.filter((i) => i.agent === "claude-code");
+  const codexInstances = knownInstances.filter((i) => i.agent === "codex");
+  const antigravityInstances = knownInstances.filter((i) => i.agent === "antigravity");
   const claudeManaged = claudeInstances.length > 0 && isClaudeManagedElsewhere(sysPaths.etcDir);
   const codexManaged = codexInstances.length > 0 && isCodexManagedInToml(sysPaths.etcDir);
 
@@ -884,7 +1007,6 @@ export async function runSetup(args: readonly string[], deps: SetupDeps = {}): P
   const ownedHookDirs = new Set([sysPaths.hookDir, paths.dataDir]);
 
   const isRoot = deps.isRoot ?? (typeof process.getuid === "function" && process.getuid() === 0);
-  const isInteractive = deps.isInteractive ?? process.stdin.isTTY === true;
   const machineNode = chooseMachineNode(nodePath, adminUid);
   const sysCmd = (moment: "begin" | "end", agent: CodingAgent): string => shellCommand([machineNode, sysHookFile, moment, agent]);
   const userCmd = (moment: "begin" | "end", agent: CodingAgent): string => shellCommand([nodePath, userHookFile, moment, agent]);
@@ -1030,7 +1152,7 @@ export async function runSetup(args: readonly string[], deps: SetupDeps = {}): P
     server: { id: server.id, name: server.name },
     addresses: candidateAddresses({ host: server.host, port: server.port, origin: server.origin, broamUrl, ...(explicitT3Url ? { explicitUrl: explicitT3Url } : {}) }),
     "pairing-code": pairingCode,
-    "client-keys": keyResult.keys.map((g) => ({ sha256: g.sha256, "coding-agents": [...g["coding-agents"]] })),
+    "client-keys": finalKeys.map((g) => ({ sha256: g.sha256, "coding-agents": [...g["coding-agents"]] })),
   };
 
   let joined: JoinAnswer;
@@ -1142,7 +1264,7 @@ export async function runSetup(args: readonly string[], deps: SetupDeps = {}): P
     };
 
     if (claudeInstances.length === 0) {
-      hookLines.push(`${icons.dim} ${"Claude Code".padEnd(18)} not installed in T3 Code, skipped`);
+      if (!installed.some((i) => i.agent === "claude-code")) hookLines.push(`${icons.dim} ${"Claude Code".padEnd(18)} not installed in T3 Code, skipped`);
     } else if (claudeManaged) {
       cleanupHomes(claudeInstances, "settings.json");
       for (const inst of claudeInstances) hookLines.push(`${icons.ok} ${instanceLabel(claudeInstances, inst).padEnd(18)} hook already managed for the whole machine`);
@@ -1158,7 +1280,7 @@ export async function runSetup(args: readonly string[], deps: SetupDeps = {}): P
     }
 
     if (codexInstances.length === 0) {
-      hookLines.push(`${icons.dim} ${"Codex".padEnd(18)} not installed in T3 Code, skipped`);
+      if (!installed.some((i) => i.agent === "codex")) hookLines.push(`${icons.dim} ${"Codex".padEnd(18)} not installed in T3 Code, skipped`);
     } else if (codexManaged) {
       cleanupHomes(codexInstances, "hooks.json");
       for (const inst of codexInstances) hookLines.push(`${icons.ok} ${instanceLabel(codexInstances, inst).padEnd(18)} hook already managed for the whole machine`);
@@ -1176,7 +1298,7 @@ export async function runSetup(args: readonly string[], deps: SetupDeps = {}): P
     }
 
     if (antigravityInstances.length === 0) {
-      hookLines.push(`${icons.dim} ${"Antigravity".padEnd(18)} not installed in T3 Code, skipped`);
+      if (!installed.some((i) => i.agent === "antigravity")) hookLines.push(`${icons.dim} ${"Antigravity".padEnd(18)} not installed in T3 Code, skipped`);
     } else {
       const begin = userCmd("begin", "antigravity");
       const end = userCmd("end", "antigravity");
@@ -1230,7 +1352,7 @@ export async function runSetup(args: readonly string[], deps: SetupDeps = {}): P
 
   // 9. Trial question: execute each exact written hook command entry.
   const runTrial = deps.runTrialCommand ?? defaultRunTrialCommand;
-  if (trialEntries.length === 0) trialEntries.push({ command: shellCommand([nodePath, hookSourceFile, "begin", installed[0]!.agent]), agent: installed[0]!.agent });
+  if (trialEntries.length === 0) trialEntries.push({ command: shellCommand([nodePath, hookSourceFile, "begin", knownInstances[0]!.agent]), agent: knownInstances[0]!.agent });
   const trialEnv: Record<string, string | undefined> = { ...env, HOME: home };
   let trialMs = 0;
   for (const entry of trialEntries) {
@@ -1239,15 +1361,33 @@ export async function runSetup(args: readonly string[], deps: SetupDeps = {}): P
     if (!res.ok) { err(formatErrorLine(icons.bad, `Trial question for ${AGENT_NAMES[entry.agent]} failed: ${res.error ?? "unknown error"}`)); return 1; }
   }
 
-  // 10. Report every provider instance and status.
+  // 10. Report every provider instance and status (including which Xolotl client each instance uses).
   out(`${icons.ok} Broam ${joined["broam-version"]} at ${redactUrl(broamUrl)}`);
   out(`${icons.ok} T3 Code${server.serverVersion ? ` ${server.serverVersion}` : ""}, server "${joined.workspace.name}"`);
-  for (const key of joined["client-keys"]) {
-    const matching = keyResult.keys.find((e) => e.sha256 === key.sha256);
-    out(`${icons.ok} Xolotl key of ${matching ? listNames(matching["coding-agents"].map((a) => AGENT_NAMES[a])) : "this workspace"}: ${key["client-id"]}`);
+  const clientByDigest = new Map(joined["client-keys"].map((k) => [k.sha256, k["client-id"]]));
+  let printedInstanceKey = false;
+  for (const inst of knownInstances) {
+    const digest = digestByInstance.get(inst.id);
+    const clientId = digest === undefined ? undefined : clientByDigest.get(digest);
+    if (clientId !== undefined) {
+      const label = instanceLabel(knownInstances.filter((x) => x.agent === inst.agent), inst);
+      out(`${icons.ok} ${label} uses the Xolotl key ${clientId}`);
+      printedInstanceKey = true;
+    }
+  }
+  if (!printedInstanceKey) {
+    for (const key of joined["client-keys"]) {
+      const matching = finalKeys.find((e) => e.sha256 === key.sha256);
+      out(`${icons.ok} Xolotl key of ${matching ? listNames(matching["coding-agents"].map((a) => AGENT_NAMES[a])) : "this workspace"}: ${key["client-id"]}`);
+    }
   }
   out(`${icons.ok} Broam reaches this server at ${redactUrl(joined.address)}`);
   for (const line of hookLines) out(line);
+  for (const issue of skippedIssues) {
+    const inst = installed.find((i) => i.id === issue.instanceId);
+    const label = inst ? instanceLabel(installed.filter((x) => x.agent === inst.agent), inst) : issue.instanceName;
+    out(`${icons.warn} ${label.padEnd(18)} skipped (pass --key-file ${issue.instanceId}=<path> to include it)`);
+  }
   out(`${icons.ok} Trial question answered by Broam in ${trialMs} ms\n`);
   out(`${joined.workspace.name} has joined. The budget page shows each agent as "holds threads" once its hook has asked, at its next turn.`);
   if (!joined["limits-set"]) out("There are no budgets yet, so nothing waits now.");
