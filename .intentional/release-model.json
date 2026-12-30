@@ -42,6 +42,14 @@
           "mode": "committed",
           "native_identity": "@wyrd-company/kiroshi-plugin-broam",
           "workspace_file": "packages/kiroshi-plugin-broam/package.json"
+        },
+        {
+          "adapter": "yaml",
+          "file": "docs/user/docs.yml",
+          "generic": true,
+          "mode": "committed",
+          "pointer": "/products/broam/version",
+          "workspace_file": "docs/user/docs.yml"
         }
       ],
       "release_record": "required",
@@ -64,6 +72,34 @@
           "role": "primary",
           "tag_after": [],
           "template": "{version}"
+        }
+      }
+    },
+    "broam-docs": {
+      "changelog": "docs/user/CHANGELOG.md",
+      "depends_on": [
+        "broam"
+      ],
+      "disposition": "managed",
+      "ecosystems": [],
+      "path": "docs/user",
+      "projections": [
+        {
+          "adapter": "yaml",
+          "file": "docs.yml",
+          "generic": true,
+          "mode": "committed",
+          "pointer": "/products/broam/docs-version",
+          "workspace_file": "docs/user/docs.yml"
+        }
+      ],
+      "release_record": "none",
+      "sources": [],
+      "tags": {
+        "primary": {
+          "role": "primary",
+          "tag_after": [],
+          "template": "{id}@{version}"
         }
       }
     }

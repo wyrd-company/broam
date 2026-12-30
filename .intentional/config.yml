@@ -26,7 +26,25 @@ release-units:
       - adapter: npm
         file: packages/kiroshi-plugin-broam/package.json
         mode: committed
+      - adapter: yaml
+        file: docs/user/docs.yml
+        pointer: /products/broam/version
+        mode: committed
     tags:
       primary:
         role: primary
         template: '{version}'
+  broam-docs:
+    path: docs/user
+    release-record: none
+    depends-on:
+      - broam
+    projections:
+      - adapter: yaml
+        file: docs.yml
+        pointer: /products/broam/docs-version
+        mode: committed
+    tags:
+      primary:
+        role: primary
+        template: '{id}@{version}'
