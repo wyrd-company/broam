@@ -9,7 +9,7 @@ info:
   description: |-
     Broam divides each AI provider's week between budgets and decides whether work may start or continue. It has two interfaces:
 
-    - **Automation** is for the hook in each coding agent, workflows and orchestrating agents. Each call has the token that a workspace got when it joined. It can make none of the changes that are reserved for people.
+    - **Automation** is for the hook in each coding agent, workflows and orchestrating agents. Each call has the token that a workspace got when it joined. Of what is reserved for people it can do one thing: say that an epic it has worked on is finished, with `POST /v1/owners/{product}/{epic}/finish`.
     - **People** is one operation, `POST /v1/people`, that the Kiroshi Controller calls for a signed-in person, and that no other caller can use.
 
     ## Rules for every call
@@ -37,8 +37,12 @@ tags:
     description: May automated work begin, and with which model? For workflows and orchestrating agents.
   - name: Gates
     description: Which budgets are open now?
+  - name: Budgets
+    description: What has each budget left?
   - name: Labels and estimates
     description: What a thread is for, and what an epic needs.
+  - name: Epics
+    description: Is an epic finished? And that it is.
   - name: Workspaces
     description: How a workspace joins.
   - name: People
@@ -427,6 +431,94 @@ paths:
                     reopens: null
         '401':
           $ref: '#/components/responses/UnknownToken'
+  /v1/budgets:
+    get:
+      operationId: listBudgets
+      tags:
+        - Budgets
+      summary: Read what each budget has left
+      description: |-
+        Every budget with what it has of every weekly pool beside its epics, how much of that is left and whether its gate is open. The figures are those of the budget page, worked out in the same place and at the same time.
+
+        With `thread`, the answer also says which budget that thread counts in, and what the thread is for. A coding agent asks this about its own thread.
+
+        A gate says nothing about type caps and short pools, which only a start or a turn meets, so ask for a start to know whether work can begin.
+      parameters:
+        - name: thread
+          in: query
+          description: A thread of the workspace.
+          schema:
+            $ref: '#/components/schemas/ThreadId'
+          example: thread-8b71
+      responses:
+        '200':
+          description: The budgets now.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BudgetList'
+              example:
+                at: '2027-03-07T10:00:00Z'
+                limits-set: true
+                thread:
+                  thread: thread-8b71
+                  label:
+                    owner: {value: storefront/checkout-epic, from: thread}
+                    work-type: {value: orchestration, from: thread}
+                    operator: {value: ana, from: parent-thread}
+                  budget: {id: storefront/checkout-epic, name: Checkout}
+                budgets:
+                  - id: storefront
+                    name: Storefront
+                    product: null
+                    pools:
+                      - pool: {id: claude/7d, provider: claude, name: Claude}
+                        resets-at: '2027-03-10T09:00:00Z'
+                        share: 10
+                        used: 4
+                        left: 6
+                        state: open
+                        reasons: []
+                        reopens: null
+                  - id: storefront/checkout-epic
+                    name: Checkout
+                    product: storefront
+                    pools:
+                      - pool: {id: claude/7d, provider: claude, name: Claude}
+                        resets-at: '2027-03-10T09:00:00Z'
+                        share: 40
+                        used: 42.2
+                        left: 0
+                        state: closed
+                        reasons:
+                          - {kind: budget, text: Checkout has used its 40% of Claude's week and 2.2% borrowed, pool: claude/7d}
+                        reopens: {at: '2027-03-10T09:00:00Z', about: false}
+                  - id: unassigned
+                    name: Unassigned
+                    product: null
+                    pools:
+                      - pool: {id: claude/7d, provider: claude, name: Claude}
+                        resets-at: '2027-03-10T09:00:00Z'
+                        share: 40
+                        used: 12
+                        left: 28
+                        state: open
+                        reasons: []
+                        reopens: null
+        '400':
+          $ref: '#/components/responses/InvalidRequest'
+        '401':
+          $ref: '#/components/responses/UnknownToken'
+        '404':
+          description: T3 Code has not reported such a thread of this workspace to Broam. A new thread is known within a minute.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorAnswer'
+              example:
+                error:
+                  code: unknown-thread
+                  message: Broam does not know this thread yet. Ask again in a minute.
   /v1/threads/{thread}/label:
     put:
       operationId: labelThread
@@ -494,6 +586,8 @@ paths:
         Planning sends the work that the whole epic is expected to take, for each provider that could do it and each work type. The budget page turns it into a percentage of each pool and compares it with the epic's budget. An epic that has no budget is shown there as planned.
 
         While the epic runs, its orchestrator sends the whole estimate again as tasks finish, with `finished-usd` for the part of it that the finished tasks were to take. Each one replaces the one before. Broam works out what is left from the finished part and what it measured, and takes that part as it is sent.
+
+        No estimate finishes an epic, also when all of its tasks are. An estimate for an epic that is finished opens it again, as a planned one without a budget. So send none after the end.
       parameters:
         - name: product
           in: path
@@ -581,6 +675,156 @@ paths:
                     error:
                       code: model-without-pool
                       message: 'glm-5.2-air of antigravity has no weekly limit, so its work counts on none. Name another model, or leave the line out.'
+  /v1/owners/{product}/{epic}:
+    parameters: &epicPath
+      - name: product
+        in: path
+        required: true
+        description: The first part of the owner's path, `storefront` in `storefront/checkout-epic`.
+        schema:
+          $ref: '#/components/schemas/Slug'
+        example: storefront
+      - name: epic
+        in: path
+        required: true
+        description: The second part of the owner's path, `checkout-epic` in `storefront/checkout-epic`.
+        schema:
+          $ref: '#/components/schemas/Slug'
+        example: checkout-epic
+    get:
+      operationId: readEpic
+      tags:
+        - Epics
+      summary: See whether an epic is finished
+      description: Any workspace may read any epic. An epic that is not finished goes on, with a budget or without one.
+      responses:
+        '200':
+          description: The epic now.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Epic'
+              examples:
+                goes-on:
+                  value:
+                    epic: storefront/checkout-epic
+                    name: Checkout
+                    finished: null
+                    kept-open: false
+                    share: 40
+                    counts-in: {id: storefront/checkout-epic, name: Checkout}
+                    estimate: {tasks: 24, finished-tasks: 17}
+                finished:
+                  value:
+                    epic: storefront/checkout-epic
+                    name: Checkout
+                    finished: {at: '2027-03-07T02:10:00Z', by: agent}
+                    kept-open: false
+                    share: null
+                    counts-in: {id: storefront, name: Storefront}
+                    estimate: null
+                kept-open:
+                  summary: An agent said that it is finished, and a person put it back
+                  value:
+                    epic: storefront/checkout-epic
+                    name: Checkout
+                    finished: null
+                    kept-open: true
+                    share: 40
+                    counts-in: {id: storefront/checkout-epic, name: Checkout}
+                    estimate: {tasks: 24, finished-tasks: 24}
+        '400':
+          $ref: '#/components/responses/InvalidRequest'
+        '401':
+          $ref: '#/components/responses/UnknownToken'
+        '404':
+          description: Broam has no budget, no estimate and no use of such an epic, and no record of its end.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorAnswer'
+              example:
+                error:
+                  code: unknown-epic
+                  message: Broam knows no epic storefront/chekout-epic. Check the name.
+  /v1/owners/{product}/{epic}/finish:
+    parameters: *epicPath
+    post:
+      operationId: finishEpic
+      tags:
+        - Epics
+      summary: Say that an epic is finished
+      description: |-
+        The agent or the workflow that runs an epic says this once, when all of its work is done. In the same step the epic's share goes back to its product's budget, or to Unassigned when the product has none, and its estimate, its mark as ready work and what is left of its releases end. What the epic used stays on record. A person sees it on the budget page and can put it back.
+
+        Nothing is stopped. The epic's threads keep their label, the one that reports this included, and what they use from then on counts in `counts-in`. A held one is decided again there at once. New work in the epic's name counts there too, and does not open the epic again.
+
+        **This is all that a workspace can change about the division of the week.** The report names no share and no budget to give it to. There is no such call for a product, and none that takes a report back.
+
+        - **The epic has to be one that this workspace has worked on:** Broam has counted use of one of the workspace's threads for exactly this epic, in the present week or one before. Use is counted within about ten minutes. Otherwise the report is refused with `epic-not-worked-on`.
+        - **The same `report-id` again gets the first answer** and changes nothing, whatever else the call says and whatever has happened since.
+        - **An epic that is finished already** stays as it is. The answer has `already` and says who finished it.
+        - **After a person has put the epic back,** a report is refused with `epic-kept-open`, until a person finishes the epic or gives it a budget again. Do not send it again.
+
+        A report needs no revision of the division and is not refused because a person is changing it. When the epic had a budget, the report raises the revision, so what that person has not saved yet is refused with `division-changed` and shown to them against the new division.
+
+        When Broam does not answer, send the same report again later. Nothing has to wait for it.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/FinishRequest'
+            example:
+              report-id: checkout-epic-finished-1
+              thread: thread-8b71
+      responses:
+        '200':
+          description: The epic is finished.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EpicFinished'
+              examples:
+                finished:
+                  value:
+                    epic: storefront/checkout-epic
+                    finished: {at: '2027-03-07T02:10:00Z', by: agent}
+                    already: false
+                    returned: 40
+                    counts-in: {id: storefront, name: Storefront}
+                already:
+                  summary: A person had finished it before
+                  value:
+                    epic: storefront/checkout-epic
+                    finished: {at: '2027-03-06T18:30:00Z', by: person}
+                    already: true
+                    returned: null
+                    counts-in: {id: storefront, name: Storefront}
+        '400':
+          $ref: '#/components/responses/InvalidRequest'
+        '401':
+          $ref: '#/components/responses/UnknownToken'
+        '409':
+          description: A person has put the epic back after an agent's report. It goes on until a person finishes it or gives it a budget again.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorAnswer'
+              example:
+                error:
+                  code: epic-kept-open
+                  message: A person put Checkout back after an agent had reported it finished. It stays open until a person finishes it.
+        '422':
+          description: This workspace has not worked on such an epic. Nothing is changed.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorAnswer'
+              example:
+                error:
+                  code: epic-not-worked-on
+                  message: Broam has counted no work of this workspace for storefront/chekout-epic. Check the name. Work of the last ten minutes may not be counted yet.
   /v1/workspaces:
     post:
       operationId: joinWorkspace
@@ -722,9 +966,11 @@ paths:
 
         An action either reads or changes, and each change has a `change-id`, which the plugin makes once for each press, such as a UUID. Broam keeps it with the change, the person and the time. **The same `change-id` again gets the first answer and changes nothing,** also when something newer was changed since. So a plugin that got no answer sends the same call again. A refused change is not kept, and is decided again when it comes again.
 
-        **Division revision.** `Division.revision` is one number for the whole division, raised by each change of the division (shares, budgets and what they cover, lending, limits, the reserve, removing a workspace that changes what budgets cover, and an undo of any of them). Every save of the division (`shares.save`, `budget.add`, `budget.edit`, `budget.remove`, `lending.save`) names the `revision` that the person saw (from the preview when previewed, or from the overview otherwise). When the division has moved on, Broam refuses with `division-changed` and writes nothing, unless the `change-id` is already known, in which case it returns the first answer.
+        **Division revision.** `Division.revision` is one number for the whole division, raised by each change of the division (shares, budgets and what they cover, lending, limits, the reserve, removing a workspace that changes what budgets cover, the end of an epic that had a budget, and an undo of any of them). Every save of the division (`shares.save`, `budget.add`, `budget.edit`, `budget.remove`, `epic.finish`, `lending.save`) names the `revision` that the person saw (from the preview when previewed, or from the overview otherwise). When the division has moved on, Broam refuses with `division-changed` and writes nothing, unless the `change-id` is already known, in which case it returns the first answer.
 
-        **Undo.** For ten minutes, `change.undo` puts back what a change replaced. It covers shares, budgets, lending, ready work, promotions and workspaces, and none of the other changes. The answer to each change says until when, which is never after the end of a week in which it was made. Broam also refuses when it could not put it back exactly.
+        **Undo.** For ten minutes, `change.undo` puts back what a change replaced. It covers shares, budgets, lending, ready work, promotions, workspaces and the end of an epic, and none of the other changes. The answer to each change says until when, which is never after the end of a week in which it was made. Broam also refuses when it could not put it back exactly.
+
+        **The end of an epic** can be put back for longer when an agent reported it: until `undo-until` of its entry in `finished` of `overview`, or until a person sends `epic.dismiss`. The end of a week does not matter to it. The epic then gets back its share, its estimate and its ready mark, and a week that is over by then stays as it is. It is refused when somebody has given away what it needs.
 
         ## Actions
 
@@ -740,7 +986,7 @@ paths:
             {
               "name": "service",
               "title": "Broam",
-              "actions": ["overview", "thread", "threads", "turn.check", "shares.preview", "shares.save", "budget.preview", "budget.add", "budget.edit", "budget.remove", "lending.save", "thread.label", "override.grant", "override.withdraw", "need.ask", "thread.move", "ready.add", "ready.order", "ready.remove", "promotion.save", "promotion.remove", "workspace.hold", "workspace.remove", "change.undo"],
+              "actions": ["overview", "thread", "threads", "turn.check", "shares.preview", "shares.save", "budget.preview", "budget.add", "budget.edit", "budget.remove", "epic.finish", "epic.dismiss", "lending.save", "thread.label", "override.grant", "override.withdraw", "need.ask", "thread.move", "ready.add", "ready.order", "ready.remove", "promotion.save", "promotion.remove", "workspace.hold", "workspace.remove", "change.undo"],
               "credential": false,
               "signed": true,
               "personOnly": true,
@@ -762,6 +1008,7 @@ paths:
         | `shares.preview`, `budget.preview` | Say what a change to the division would do. They change nothing |
         | `shares.save` | Sets shares of budgets, of type caps and of the reserve, for every pool or one |
         | `budget.add`, `budget.edit`, `budget.remove` | Give an owner a budget with what it covers, change its name and what it covers, and take it away |
+        | `epic.finish`, `epic.dismiss` | Say that an epic is finished, and take one that an agent reported off the page |
         | `lending.save` | Has a budget lend what it is not on course to use, or keep its share |
         | `thread.label` | Says which budget and work type a thread counts in |
         | `override.grant`, `override.withdraw` | Give a thread more than its limits allow, and end that |
@@ -1020,6 +1267,11 @@ components:
       maxLength: 201
       pattern: ^(?!unassigned$)[a-z0-9]+(?:[._-][a-z0-9]+)*(?:/[a-z0-9]+(?:[._-][a-z0-9]+)*)?$
       description: The product or epic that work is for, as a path, such as `storefront` or `storefront/checkout-epic`. `GET /v1/gates` lists the owners that have a budget. One without a budget is fine, and nothing has to be registered. The work of an epic then counts in its product's budget, and otherwise in Unassigned.
+    EpicPath:
+      type: string
+      maxLength: 201
+      pattern: ^[a-z0-9]+(?:[._-][a-z0-9]+)*/[a-z0-9]+(?:[._-][a-z0-9]+)*$
+      description: The path of an epic, with its product, such as `storefront/checkout-epic`. A product alone does not fit, because a product has no end.
     BudgetId:
       type: string
       maxLength: 201
@@ -1257,6 +1509,10 @@ components:
                     - unknown-token
                     - unknown-start
                     - start-begun
+                    - unknown-thread
+                    - unknown-epic
+                    - epic-not-worked-on
+                    - epic-kept-open
                     - unknown-provider-instance
                     - launch-taken
                     - launch-over
@@ -1582,6 +1838,206 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/Gate'
+    BudgetList:
+      type: object
+      required:
+        - at
+        - limits-set
+        - thread
+        - budgets
+      properties:
+        at:
+          $ref: '#/components/schemas/Time'
+        limits-set:
+          type: boolean
+          description: Whether a person has set a share, a type cap or the reserve yet. Until then nothing is blocked.
+        thread:
+          description: What the named thread is for and the budget that it counts in. `null` when the call named none.
+          anyOf:
+            - type: object
+              required:
+                - thread
+                - label
+                - budget
+              properties:
+                thread:
+                  $ref: '#/components/schemas/ThreadId'
+                label:
+                  $ref: '#/components/schemas/Label'
+                budget:
+                  $ref: '#/components/schemas/BudgetRef'
+            - type: 'null'
+        budgets:
+          type: array
+          description: In the order of the budget page, each product with its epics after it and Unassigned last.
+          items:
+            type: object
+            required:
+              - id
+              - name
+              - product
+              - pools
+            properties:
+              id:
+                $ref: '#/components/schemas/BudgetId'
+              name:
+                type: string
+              product:
+                description: The budget that this epic's is taken out of. `null` for a product, for an epic whose product has no budget, and for Unassigned.
+                anyOf:
+                  - $ref: '#/components/schemas/BudgetId'
+                  - type: 'null'
+              pools:
+                type: array
+                description: One entry for each weekly pool, in the order of the budget page.
+                items:
+                  $ref: '#/components/schemas/BudgetRoom'
+    BudgetRoom:
+      type: object
+      description: What a budget has of one weekly pool beside its epics.
+      if: {properties: {state: {const: closed}}}
+      then: {properties: {reasons: {minItems: 1}, reopens: {type: object}}}
+      else:
+        if: {properties: {state: {const: open}}}
+        then: {properties: {reasons: {maxItems: 0}, reopens: {type: 'null'}}}
+        else: {properties: {reasons: {minItems: 1}, reopens: {type: 'null'}}}
+      required:
+        - pool
+        - resets-at
+        - share
+        - used
+        - left
+        - state
+        - reasons
+        - reopens
+      properties:
+        pool:
+          $ref: '#/components/schemas/PoolRef'
+        resets-at:
+          description: '`null` while the pool''s week has not begun.'
+          anyOf:
+            - $ref: '#/components/schemas/Time'
+            - type: 'null'
+        share:
+          $ref: '#/components/schemas/Share'
+        used:
+          description: Everything charged to it, also what an override or a release paid for.
+          $ref: '#/components/schemas/Percent'
+        left:
+          description: What it can use now without an override. What is left of its share, or what it can borrow once that is used, and never more than the pool has above its reserve.
+          $ref: '#/components/schemas/Percent'
+        state:
+          $ref: '#/components/schemas/GateState'
+        reasons:
+          type: array
+          items:
+            $ref: '#/components/schemas/Blocker'
+          description: Why it is closed or narrowed. Empty when it is open.
+        reopens:
+          description: '`null` when it is not closed.'
+          anyOf:
+            - $ref: '#/components/schemas/Reopening'
+            - type: 'null'
+    Epic:
+      type: object
+      required:
+        - epic
+        - name
+        - finished
+        - kept-open
+        - share
+        - counts-in
+        - estimate
+      properties:
+        epic:
+          $ref: '#/components/schemas/EpicPath'
+        name:
+          type: string
+          description: What the budget page calls it, or the last part of its path.
+        finished:
+          description: '`null` while it goes on.'
+          anyOf:
+            - $ref: '#/components/schemas/EpicEnd'
+            - type: 'null'
+        kept-open:
+          type: boolean
+          description: Whether a person has put it back after an agent had reported it finished. An agent's report is refused then.
+        share:
+          description: The share of its own budget. `null` without one.
+          anyOf:
+            - $ref: '#/components/schemas/Share'
+            - type: 'null'
+        counts-in:
+          description: The budget that its work counts in.
+          $ref: '#/components/schemas/BudgetRef'
+        estimate:
+          description: '`null` without one.'
+          anyOf:
+            - type: object
+              required:
+                - tasks
+                - finished-tasks
+              properties:
+                tasks:
+                  type:
+                    - integer
+                    - 'null'
+                  description: '`null` when the estimate names no number.'
+                finished-tasks:
+                  type: integer
+                  minimum: 0
+            - type: 'null'
+    EpicEnd:
+      type: object
+      description: When an epic was finished, and by whom.
+      required:
+        - at
+        - by
+      properties:
+        at:
+          $ref: '#/components/schemas/Time'
+        by:
+          enum:
+            - agent
+            - person
+          description: '`agent`: a workspace reported it. `person`: somebody finished it on the budget page.'
+    FinishRequest:
+      type: object
+      required:
+        - report-id
+      properties:
+        report-id:
+          type: string
+          minLength: 1
+          maxLength: 256
+          description: Your ID for this report, the same each time you send it. It is your workspace's own.
+        thread:
+          description: The thread whose agent reports it, for the person who reads it on the budget page. Left out by a workflow.
+          $ref: '#/components/schemas/ThreadId'
+    EpicFinished:
+      type: object
+      required:
+        - epic
+        - finished
+        - already
+        - returned
+        - counts-in
+      properties:
+        epic:
+          $ref: '#/components/schemas/EpicPath'
+        finished:
+          $ref: '#/components/schemas/EpicEnd'
+        already:
+          type: boolean
+          description: Whether it was finished before this report, which then changed nothing.
+        returned:
+          description: The share that this report gave back. `null` when the epic had no budget, and with `already`.
+          anyOf:
+            - $ref: '#/components/schemas/Share'
+            - type: 'null'
+        counts-in:
+          description: The budget that the epic's work counts in from now on.
+          $ref: '#/components/schemas/BudgetRef'
     LabelRequest:
       type: object
       minProperties: 1
@@ -1828,6 +2284,8 @@ components:
         - {title: budget.add, required: [action, payload], properties: {action: {const: budget.add}, payload: {$ref: '#/components/schemas/BudgetAddPayload'}}, x-result: {$ref: '#/components/schemas/BudgetAdded'}}
         - {title: budget.edit, required: [action, payload], properties: {action: {const: budget.edit}, payload: {$ref: '#/components/schemas/BudgetEditPayload'}}, x-result: {$ref: '#/components/schemas/Changed'}}
         - {title: budget.remove, required: [action, payload], properties: {action: {const: budget.remove}, payload: {$ref: '#/components/schemas/BudgetRemovePayload'}}, x-result: {$ref: '#/components/schemas/BudgetRemoved'}}
+        - {title: epic.finish, required: [action, payload], properties: {action: {const: epic.finish}, payload: {$ref: '#/components/schemas/EpicFinishPayload'}}, x-result: {$ref: '#/components/schemas/BudgetRemoved'}}
+        - {title: epic.dismiss, required: [action, payload], properties: {action: {const: epic.dismiss}, payload: {$ref: '#/components/schemas/EpicDismissPayload'}}, x-result: {$ref: '#/components/schemas/Changed'}}
         - {title: lending.save, required: [action, payload], properties: {action: {const: lending.save}, payload: {$ref: '#/components/schemas/LendingSavePayload'}}, x-result: {$ref: '#/components/schemas/Changed'}}
         - {title: thread.label, required: [action, payload], properties: {action: {const: thread.label}, payload: {$ref: '#/components/schemas/ThreadLabelPayload'}}, x-result: {$ref: '#/components/schemas/Changed'}}
         - {title: override.grant, required: [action, payload], properties: {action: {const: override.grant}, payload: {$ref: '#/components/schemas/OverrideGrantPayload'}}, x-result: {$ref: '#/components/schemas/OverrideGranted'}}
@@ -2024,6 +2482,7 @@ components:
         - join-command
         - division
         - planned
+        - finished
         - work-types
         - workspaces
         - thread-groups
@@ -2062,6 +2521,11 @@ components:
           description: The epics that have an estimate and no budget.
           items:
             $ref: '#/components/schemas/PlannedEpic'
+        finished:
+          type: array
+          description: The epics that an agent reported finished, the newest first, until a person dismisses each, puts it back or opens it again, or its `undo-until` has come. One that a person finished is not here.
+          items:
+            $ref: '#/components/schemas/ReportedEpic'
         work-types:
           type: array
           description: The usual work types (`building`, `review`, `orchestration`, `dependency-updates`) together with every other work type that Broam has seen or that has a cap, with each type's use in every budget together.
@@ -2337,6 +2801,17 @@ components:
                 offers-share: 12
                 pools:
                   - {pool: claude/7d, estimated: 12, needs: 12, still-needs: 12, short: 12, used: []}
+          finished:
+            - epic: storefront/search-epic
+              name: Search
+              at: '2027-03-07T02:10:00Z'
+              workspace: {id: 3e1f0a52-7c4b-4d19-8a26-5b9d0c7e4f11, name: build-box}
+              thread: thread-2c77
+              title: Search epic, last pass
+              returned: 8
+              counts-in: {id: storefront, name: Storefront}
+              change: report-7
+              undo-until: '2027-03-17T09:00:00Z'
           work-types:
             - {work-type: building, used: [{pool: claude/7d, used: 36}]}
             - {work-type: review, used: [{pool: claude/7d, used: 16}]}
@@ -2980,6 +3455,55 @@ components:
           type: string
         estimate:
           $ref: '#/components/schemas/Estimate'
+    ReportedEpic:
+      type: object
+      description: An epic that an agent reported finished. The page says so, with Undo and Dismiss.
+      required:
+        - epic
+        - name
+        - at
+        - workspace
+        - thread
+        - title
+        - returned
+        - counts-in
+        - change
+        - undo-until
+      properties:
+        epic:
+          $ref: '#/components/schemas/EpicPath'
+        name:
+          type: string
+          description: What the page called it.
+        at:
+          $ref: '#/components/schemas/Time'
+        workspace:
+          description: The workspace that reported it.
+          $ref: '#/components/schemas/WorkspaceRef'
+        thread:
+          description: The thread that the report named, or `null`.
+          anyOf:
+            - $ref: '#/components/schemas/ThreadId'
+            - type: 'null'
+        title:
+          description: The title of that thread. `null` without a thread, and when T3 Code no longer has it.
+          type:
+            - string
+            - 'null'
+        returned:
+          description: The share that went back. `null` when it had no budget. Offer it when the person gives the epic a budget again.
+          anyOf:
+            - $ref: '#/components/schemas/Share'
+            - type: 'null'
+        counts-in:
+          description: Where the share went, and what the epic's work counts in.
+          $ref: '#/components/schemas/BudgetRef'
+        change:
+          description: Send it as `undo` of `change.undo`.
+          $ref: '#/components/schemas/ChangeId'
+        undo-until:
+          description: Until when the page shows it and it can be put back.
+          $ref: '#/components/schemas/Time'
     Source:
       description: Where threads get their owner from. The closest one decides, a thread group before a project and a project before its workspace. A workspace covers its projects, also those added later.
       oneOf:
@@ -4590,6 +5114,35 @@ components:
           $ref: '#/components/schemas/BudgetRef'
       examples:
         - {undo-until: '2027-03-07T10:10:00Z', counts-in: {id: storefront, name: Storefront}}
+    EpicFinishPayload:
+      type: object
+      description: The epic's share goes back to where it was taken from, with what was charged, as when its budget is removed. Its estimate, its ready mark and what is left of its releases end too. It works for a planned epic without a budget. One that Broam shows nowhere on the page, or that is finished already, is refused as `not-found`.
+      required:
+        - change-id
+        - revision
+        - epic
+      properties:
+        change-id:
+          $ref: '#/components/schemas/ChangeId'
+        revision:
+          $ref: '#/components/schemas/DivisionRevision'
+        epic:
+          $ref: '#/components/schemas/EpicPath'
+      examples:
+        - {change-id: 9f3a5b72-2d4e-4c6b-8f80-1b2c3d4e5f60, revision: 4, epic: storefront/checkout-epic}
+    EpicDismissPayload:
+      type: object
+      description: Takes an epic that an agent reported finished off the page, for everybody. It stays finished, and `change.undo` no longer puts it back.
+      required:
+        - change-id
+        - epic
+      properties:
+        change-id:
+          $ref: '#/components/schemas/ChangeId'
+        epic:
+          $ref: '#/components/schemas/EpicPath'
+      examples:
+        - {change-id: a04b6c83-3e5f-4d7c-9091-2c3d4e5f6071, epic: storefront/checkout-epic}
     LendingSavePayload:
       type: object
       required:

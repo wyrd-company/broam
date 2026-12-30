@@ -82,6 +82,7 @@ export function overview(known: Known): Overview {
     "join-command": `npx @wyrd-company/broam-hook setup ${known.address}`,
     division: divisionView(known),
     planned: [],
+    finished: [],
     "work-types": typesOf(known).map((type) => ({ "work-type": type, used: usedAs(type) })),
     workspaces: workspaces.map((workspace): WorkspaceView => ({
       id: workspace.id,

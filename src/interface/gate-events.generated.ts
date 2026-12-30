@@ -23,7 +23,7 @@ export interface GateEvent {
   readonly gate: Gate;
 }
 
-/** The budget for this gate has been removed, so the gate no longer exists on this weekly pool. If the removal is undone, Broam announces the gate's present state anew. */
+/** The budget for this gate has been removed, by itself or because its epic is finished, so the gate no longer exists on this weekly pool. The work that it stood for meets the gate of the budget that it counts in now. If the removal is undone, Broam announces the gate's present state anew. */
 export interface GateRemovedEvent {
   readonly id: EventId;
   readonly type: "broam.gate.removed";

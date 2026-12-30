@@ -15,6 +15,9 @@ export type Slug = string;
 /** The product or epic that work is for, as a path, such as `storefront` or `storefront/checkout-epic`. `GET /v1/gates` lists the owners that have a budget. One without a budget is fine, and nothing has to be registered. The work of an epic then counts in its product's budget, and otherwise in Unassigned. */
 export type Owner = string;
 
+/** The path of an epic, with its product, such as `storefront/checkout-epic`. A product alone does not fit, because a product has no end. */
+export type EpicPath = string;
+
 /** Which budget it is. It is the path of the budget's owner, or `unassigned`, and stays when the budget gets another name. */
 export type BudgetId = string;
 
@@ -115,7 +118,7 @@ export type Operator = string;
 export interface ErrorAnswer {
   readonly error: {
     /** What is wrong. More can come. For one that you do not know, go by the status and show the message. */
-    readonly code: "invalid-request" | "unknown-token" | "unknown-start" | "start-begun" | "unknown-provider-instance" | "launch-taken" | "launch-over" | "launch-mismatch" | "model-needed" | "model-without-pool" | "unknown-client-key" | "client-key-taken" | "server-unreachable" | "pairing-refused" | "xolotl-unreachable" | (string & {});
+    readonly code: "invalid-request" | "unknown-token" | "unknown-start" | "start-begun" | "unknown-thread" | "unknown-epic" | "epic-not-worked-on" | "epic-kept-open" | "unknown-provider-instance" | "launch-taken" | "launch-over" | "launch-mismatch" | "model-needed" | "model-without-pool" | "unknown-client-key" | "client-key-taken" | "server-unreachable" | "pairing-refused" | "xolotl-unreachable" | (string & {});
     /** The same in words for a person, with what to do. */
     readonly message: string;
     /** Comes with `server-unreachable`, and with nothing else. Each address that Broam tried. */
@@ -262,6 +265,89 @@ export interface GateList {
   readonly gates: readonly Gate[];
 }
 
+export interface BudgetList {
+  readonly at: Time;
+  /** Whether a person has set a share, a type cap or the reserve yet. Until then nothing is blocked. */
+  readonly "limits-set": boolean;
+  /** What the named thread is for and the budget that it counts in. `null` when the call named none. */
+  readonly thread: {
+    readonly thread: ThreadId;
+    readonly label: Label;
+    readonly budget: BudgetRef;
+  } | null;
+  /** In the order of the budget page, each product with its epics after it and Unassigned last. */
+  readonly budgets: readonly ({
+    readonly id: BudgetId;
+    readonly name: string;
+    /** The budget that this epic's is taken out of. `null` for a product, for an epic whose product has no budget, and for Unassigned. */
+    readonly product: BudgetId | null;
+    /** One entry for each weekly pool, in the order of the budget page. */
+    readonly pools: readonly BudgetRoom[];
+  })[];
+}
+
+/** What a budget has of one weekly pool beside its epics. */
+export interface BudgetRoom {
+  readonly pool: PoolRef;
+  /** `null` while the pool's week has not begun. */
+  readonly "resets-at": Time | null;
+  readonly share: Share;
+  /** Everything charged to it, also what an override or a release paid for. */
+  readonly used: Percent;
+  /** What it can use now without an override. What is left of its share, or what it can borrow once that is used, and never more than the pool has above its reserve. */
+  readonly left: Percent;
+  readonly state: GateState;
+  /** Why it is closed or narrowed. Empty when it is open. */
+  readonly reasons: readonly Blocker[];
+  /** `null` when it is not closed. */
+  readonly reopens: Reopening | null;
+}
+
+export interface Epic {
+  readonly epic: EpicPath;
+  /** What the budget page calls it, or the last part of its path. */
+  readonly name: string;
+  /** `null` while it goes on. */
+  readonly finished: EpicEnd | null;
+  /** Whether a person has put it back after an agent had reported it finished. An agent's report is refused then. */
+  readonly "kept-open": boolean;
+  /** The share of its own budget. `null` without one. */
+  readonly share: Share | null;
+  /** The budget that its work counts in. */
+  readonly "counts-in": BudgetRef;
+  /** `null` without one. */
+  readonly estimate: {
+    /** `null` when the estimate names no number. */
+    readonly tasks: number | null;
+    readonly "finished-tasks": number;
+  } | null;
+}
+
+/** When an epic was finished, and by whom. */
+export interface EpicEnd {
+  readonly at: Time;
+  /** `agent`: a workspace reported it. `person`: somebody finished it on the budget page. */
+  readonly by: "agent" | "person";
+}
+
+export interface FinishRequest {
+  /** Your ID for this report, the same each time you send it. It is your workspace's own. */
+  readonly "report-id": string;
+  /** The thread whose agent reports it, for the person who reads it on the budget page. Left out by a workflow. */
+  readonly thread?: ThreadId;
+}
+
+export interface EpicFinished {
+  readonly epic: EpicPath;
+  readonly finished: EpicEnd;
+  /** Whether it was finished before this report, which then changed nothing. */
+  readonly already: boolean;
+  /** The share that this report gave back. `null` when the epic had no budget, and with `already`. */
+  readonly returned: Share | null;
+  /** The budget that the epic's work counts in from now on. */
+  readonly "counts-in": BudgetRef;
+}
+
 export interface LabelRequest {
   readonly owner?: OwnerLabel | null;
   readonly "work-type"?: WorkType | null;
@@ -397,6 +483,12 @@ export type PeopleCall = SignedCall & ({
 } | {
   readonly action: "budget.remove";
   readonly payload: BudgetRemovePayload;
+} | {
+  readonly action: "epic.finish";
+  readonly payload: EpicFinishPayload;
+} | {
+  readonly action: "epic.dismiss";
+  readonly payload: EpicDismissPayload;
 } | {
   readonly action: "lending.save";
   readonly payload: LendingSavePayload;
@@ -538,6 +630,8 @@ export interface Overview {
   readonly division: Division;
   /** The epics that have an estimate and no budget. */
   readonly planned: readonly PlannedEpic[];
+  /** The epics that an agent reported finished, the newest first, until a person dismisses each, puts it back or opens it again, or its `undo-until` has come. One that a person finished is not here. */
+  readonly finished: readonly ReportedEpic[];
   /** The usual work types (`building`, `review`, `orchestration`, `dependency-updates`) together with every other work type that Broam has seen or that has a cap, with each type's use in every budget together. */
   readonly "work-types": readonly {
     readonly "work-type": WorkType;
@@ -818,6 +912,28 @@ export interface PlannedEpic {
   readonly owner: Owner;
   readonly name: string;
   readonly estimate: Estimate;
+}
+
+/** An epic that an agent reported finished. The page says so, with Undo and Dismiss. */
+export interface ReportedEpic {
+  readonly epic: EpicPath;
+  /** What the page called it. */
+  readonly name: string;
+  readonly at: Time;
+  /** The workspace that reported it. */
+  readonly workspace: WorkspaceRef;
+  /** The thread that the report named, or `null`. */
+  readonly thread: ThreadId | null;
+  /** The title of that thread. `null` without a thread, and when T3 Code no longer has it. */
+  readonly title: string | null;
+  /** The share that went back. `null` when it had no budget. Offer it when the person gives the epic a budget again. */
+  readonly returned: Share | null;
+  /** Where the share went, and what the epic's work counts in. */
+  readonly "counts-in": BudgetRef;
+  /** Send it as `undo` of `change.undo`. */
+  readonly change: ChangeId;
+  /** Until when the page shows it and it can be put back. */
+  readonly "undo-until": Time;
 }
 
 /** Where threads get their owner from. The closest one decides, a thread group before a project and a project before its workspace. A workspace covers its projects, also those added later. */
@@ -1407,6 +1523,19 @@ export interface BudgetRemoved {
   readonly "counts-in": BudgetRef;
 }
 
+/** The epic's share goes back to where it was taken from, with what was charged, as when its budget is removed. Its estimate, its ready mark and what is left of its releases end too. It works for a planned epic without a budget. One that Broam shows nowhere on the page, or that is finished already, is refused as `not-found`. */
+export interface EpicFinishPayload {
+  readonly "change-id": ChangeId;
+  readonly revision: DivisionRevision;
+  readonly epic: EpicPath;
+}
+
+/** Takes an epic that an agent reported finished off the page, for everybody. It stays finished, and `change.undo` no longer puts it back. */
+export interface EpicDismissPayload {
+  readonly "change-id": ChangeId;
+  readonly epic: EpicPath;
+}
+
 export interface LendingSavePayload {
   readonly "change-id": ChangeId;
   readonly revision: DivisionRevision;
@@ -1487,6 +1616,8 @@ export interface PeopleActions {
   readonly "budget.add": { readonly payload: BudgetAddPayload; readonly result: BudgetAdded };
   readonly "budget.edit": { readonly payload: BudgetEditPayload; readonly result: Changed };
   readonly "budget.remove": { readonly payload: BudgetRemovePayload; readonly result: BudgetRemoved };
+  readonly "epic.finish": { readonly payload: EpicFinishPayload; readonly result: BudgetRemoved };
+  readonly "epic.dismiss": { readonly payload: EpicDismissPayload; readonly result: Changed };
   readonly "lending.save": { readonly payload: LendingSavePayload; readonly result: Changed };
   readonly "thread.label": { readonly payload: ThreadLabelPayload; readonly result: Changed };
   readonly "override.grant": { readonly payload: OverrideGrantPayload; readonly result: OverrideGranted };
