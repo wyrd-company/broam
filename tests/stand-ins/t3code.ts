@@ -163,7 +163,10 @@ export class T3CodeStandIn {
   /** The Google account that its Antigravity is signed in to. */
   email = "Ana@example.com";
   /** Overrides of provider statuses for tests (disabled, unavailable, or custom models). */
-  providerOverrides = new Map<string, { readonly enabled?: boolean; readonly installed?: boolean; readonly status?: string; readonly availability?: string; readonly auth?: { readonly status: string; readonly email?: string }; readonly displayName?: string; readonly models?: readonly { readonly slug: string; readonly name: string; readonly shortName?: string; readonly subProvider?: string; readonly isDefault?: boolean; readonly isLegacy?: boolean; readonly aliases?: readonly string[] }[] }>();
+  /** The provider instances that a client had it look at again, and whether it says nothing to that. */
+  readonly lookedAt: string[] = [];
+  looksInVain = false;
+  providerOverrides = new Map<string, { readonly enabled?: boolean; readonly installed?: boolean; readonly status?: string; readonly availability?: string; readonly auth?: { readonly status: string; readonly email?: string }; readonly displayName?: string; readonly models?: readonly { readonly slug: string; readonly name: string; readonly shortName?: string; readonly subProvider?: string; readonly isDefault?: boolean; readonly isLegacy?: boolean; readonly aliases?: readonly string[]; readonly capabilities?: object }[] }>();
   /** Optional HTTP request interceptor for tests; returning `true` stops further handling (e.g. after resetting the socket). */
   onHttp: ((request: IncomingMessage) => boolean | void | Promise<boolean | void>) | undefined;
   url = "";
@@ -418,6 +421,13 @@ export class T3CodeStandIn {
           send({ _tag: "Exit", requestId: id, exit: { _tag: "Success", value: this.settings } });
           continue;
         }
+        if (tag === "server.refreshProviders" && (envelope.payload as { readonly limitsOnly?: boolean }).limitsOnly !== true) {
+          const { instanceId } = envelope.payload as unknown as { readonly instanceId: string };
+          this.lookedAt.push(instanceId);
+          if (this.looksInVain) continue;
+          send({ _tag: "Exit", requestId: id, exit: { _tag: "Success", value: (this.#providerStatuses() as { readonly payload: unknown }).payload } });
+          continue;
+        }
         if (tag === "server.refreshProviders") this.limitsAsked++;
         const value = tag === "orchestration.getArchivedShellSnapshot" ? { schemaVersion: 2, snapshotSequence: this.#sequence, projects: [], threads: [] } : { providers: [] };
         send({ _tag: "Exit", requestId: id, exit: { _tag: "Success", value } });
@@ -528,8 +538,8 @@ export class T3CodeStandIn {
     const antigravity = build("antigravity", "antigravity", "Antigravity", { auth: this.providerOverrides.get("antigravity")?.auth ?? { status: "authenticated", email: this.email }, ...usageLimits });
     const claude = build("claudeAgent", "claudeAgent", "Claude");
     const codex = build("codex", "codex", "Codex");
-    const disabled = { ...claude, instanceId: "claudeAgent_off", enabled: false };
-    const cursor = { ...claude, instanceId: "cursor", driver: "cursor", displayName: "Cursor", models: [] };
+    const disabled = { ...claude, instanceId: "claudeAgent_off", enabled: this.providerOverrides.get("claudeAgent_off")?.enabled ?? false, models: defaults.get("claudeAgent")! };
+    const cursor = { ...claude, instanceId: "cursor", driver: "cursor", displayName: "Cursor", models: (this.providerOverrides.get("cursor")?.models ?? []).map((one) => ({ isCustom: false, capabilities: null, ...one })) };
     return { version: 1, type: "providerStatuses", payload: { providers: [claude, codex, antigravity, disabled, cursor] } };
   }
 }

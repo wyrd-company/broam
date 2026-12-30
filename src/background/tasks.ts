@@ -3,14 +3,15 @@ import { peopleActions, type Front } from "../api/people.ts";
 import { readyItems, type ReadyItem } from "../allowances/ready.ts";
 import { Budgets, COVERING, isSound, Refused } from "../budgets/budgets.ts";
 import { Counting } from "../budgets/counting.ts";
+import { UNASSIGNED } from "../budgets/division.ts";
 import { estimateFrom, problemWith } from "../budgets/estimates.ts";
 import { Changes } from "../changes/changes.ts";
 import { readSecret } from "../configuration/secrets.ts";
 import type { Configuration } from "../configuration/service.ts";
 import type { Stands as Decidable } from "../decisions/decisions.ts";
-import { nextReset, Standings } from "../decisions/standing.ts";
+import { nextReset, Standings, type Going } from "../decisions/standing.ts";
 import type { EpicFinished, EstimateRequest, FinishRequest, Label, LabelRequest, Owner, PeopleActions, Refusal, SignedCall } from "../interface/http-api.generated.ts";
-import { Labels, type Covers } from "../labels/labels.ts";
+import { Labels, labelThere, type Covers, type Facts } from "../labels/labels.ts";
 import type { Corrections } from "../pools/limits.ts";
 import { Pools, type Measured } from "../pools/pools.ts";
 import { WEEK, type Seconds } from "../pools/types.ts";
@@ -46,6 +47,7 @@ export class Tasks {
   readonly #store: Store;
   readonly #corrections: Corrections;
   readonly #pools: Pools;
+  readonly #budgets: Budgets;
   readonly #labels: Labels;
   readonly #changes: Changes;
   readonly #standings: Standings;
@@ -62,9 +64,9 @@ export class Tasks {
     const budgets = new Budgets(store);
     const labels = new Labels(store, () => budgets.now().covers, time);
     const purposes = purposesOf(store, labels);
-    const counting = new Counting(store, { budgets, held: () => labels.withLabels(this.#front.going.held), runSpans: () => this.#front.going.runSpans ?? [], releases: () => this.#front.going.releases ?? [] });
+    const counting = new Counting(store, { budgets, held: () => labels.withLabels(this.#going().held), runSpans: () => this.#front.going.runSpans ?? [], releases: () => this.#front.going.releases ?? [] });
     const pools = new Pools(store, xolotl, configuration.pools, purposes, counting, time, (until, onlyFrom) => settleRemovals(store, labels, until, onlyFrom));
-    const standings: Standings = new Standings({ pools, budgets, labels, store, purposes, going: () => this.#front.going, corrections: configuration.pools, clock: time, refreshed: () => {
+    const standings: Standings = new Standings({ pools, budgets, labels, store, purposes, going: () => this.#going(), corrections: configuration.pools, clock: time, refreshed: () => {
       const { workOf: _, measured: __, estimates: ___, ...standing } = standings.now;
       stands({ ...standing, covers: budgets.now().covers, isPresent: pools.isPresent, ready: readyItems(store) });
     } });
@@ -80,8 +82,8 @@ export class Tasks {
       lastWeekEnd: () => pools.lastWeekEnd(),
       isChangedSince: (change) => labels.history().isChangedSince(change),
     }, time);
-    const finishing = new Finishing({ store, budgets, labels, changes, standings, front: () => this.#front, now: time });
-    [this.#store, this.#pools, this.#labels, this.#changes, this.#standings, this.#finishing] = [store, pools, labels, changes, standings, finishing];
+    const finishing = new Finishing({ store, budgets, labels, changes, standings, front: () => this.#present(), now: time });
+    [this.#store, this.#pools, this.#budgets, this.#labels, this.#changes, this.#standings, this.#finishing] = [store, pools, budgets, labels, changes, standings, finishing];
     this.#actions = peopleActions({
       store,
       budgets,
@@ -90,7 +92,7 @@ export class Tasks {
       changes,
       finishing,
       drawn: () => ({ now: this.now, corrections: configuration.pools }),
-      front: () => this.#front,
+      front: () => this.#present(),
       isPresent: () => pools.isPresent,
     });
   }
@@ -128,6 +130,21 @@ export class Tasks {
         held: front.going.held.filter(({ id, workspace }) => (id === undefined ? heldByWorkspace.has(workspace) : heldByWorkspace.get(workspace) === true)),
       },
     };
+  }
+
+  /** What goes on and waits, each start with what it counts for now when nobody named that. A person can have changed it since the front said so, also before a restart. */
+  #going(): Going {
+    const { going } = this.#front;
+    if ([...going.held, ...going.claims].every(({ follows }) => follows === undefined)) return going;
+    const facts: Facts = { covers: this.#budgets.now().covers, place: (workspace, id) => this.#store.thread(workspace, id), said: (workspace, id, part) => this.#store.saidOf(workspace, id, part) };
+    return {
+      ...going,
+      held: going.held.map((one) => (one.follows === undefined ? one : { ...one, label: { ...one.label!, owner: labelThere(one.workspace, one.follows, facts).owner } })),
+      claims: going.claims.map((one) => (one.follows === undefined ? one : { ...one, budget: labelThere(one.workspace, one.follows, facts).owner.value ?? UNASSIGNED })),
+    };
+  }
+  #present(): Front {
+    return { ...this.#front, going: this.#going() };
   }
 
   takeLimits(workspace: string, there: AccountsThere): void {

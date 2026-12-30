@@ -154,6 +154,18 @@ export function labelNow(workspace: string, thread: string, { covers, place, sai
   return new History(events).present({ workspace, thread });
 }
 
+/** Where the thread of some work is, or will be once it is there. */
+export interface There {
+  readonly thread: string;
+  readonly project: string | null;
+  readonly parent: string | null;
+}
+/** What work is for now that has nothing of its own to say it, by the same rules: by its thread, or else by the place that this will have. */
+export function labelThere(workspace: string, { thread, project, parent }: There, facts: Facts): Label {
+  const there: Place = { project: project ?? (parent === null ? undefined : facts.place(workspace, parent)?.project) ?? "", parent, group: null };
+  return labelNow(workspace, thread, { ...facts, place: (of, id) => facts.place(of, id) ?? (of === workspace && id === thread ? there : undefined) });
+}
+
 /** From when a question is asked: by the events before this one. */
 interface AsOf {
   /** What a thread said and where it was. */

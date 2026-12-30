@@ -199,7 +199,7 @@ export interface StartRequest {
   /** The T3 Code project of this workspace in which the new thread will be. It says whom the work is for when nothing before it does. */
   readonly project?: ProjectId;
   readonly "work-type": WorkType;
-  /** The models that may do the work, in your order of preference, by the names that T3 Code has for them in this workspace. While Broam has its list, a name that is not on it is refused. Broam takes one that nothing blocks, on the provider where the budget is furthest behind its line, and of one provider's the first you named. Name models of several providers only when Broam may also move the thread between them later, while it is held. For `thread`, name only models that it can go on with. */
+  /** The models that may do the work, in your order of preference, by the names that T3 Code has for them in this workspace. A name that T3 Code does not have there is refused. Before that Broam has T3 Code look once more, for three seconds at most, and without an answer it takes the name as it is. Broam takes one that nothing blocks, on the provider where the budget is furthest behind its line, and of one provider's the first you named. Name models of several providers only when Broam may also move the thread between them later, while it is held. For `thread`, name only models that it can go on with. */
   readonly models: readonly ModelChoice[];
   /** The thread that the work goes on in, when it is not a new one. */
   readonly thread?: ThreadId;

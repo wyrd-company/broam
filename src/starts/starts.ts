@@ -23,12 +23,12 @@ import type {
   WaitingStart,
   WorkType,
 } from "../interface/http-api.generated.ts";
-import { ancestorsFrom } from "../labels/labels.ts";
+import { ancestorsFrom, type There } from "../labels/labels.ts";
 import type { Log } from "../log.ts";
 import { providerName, type Corrections } from "../pools/limits.ts";
 import { intervalAt, MINUTE, WEEK, type Seconds } from "../pools/types.ts";
 import { DRIVERS, providerOf } from "../sources/sessions.ts";
-import type { ProviderInstanceInfo } from "../sources/t3code.ts";
+import type { ProviderModel } from "../sources/t3code.ts";
 import type { Place, Store, Thread } from "../store/store.ts";
 import { readObserved, recordRunsFromRead, type TurnStore } from "../store/turn-store.ts";
 import { classifyRunSpan } from "../turns/origin.ts";
@@ -51,11 +51,11 @@ const DELEGATED_PREFIX = "thread:delegated-task:";
 /** A start that was refused keeps nothing, so its request ID is as good as new. */
 const ASK_AGAIN = " Correct it and ask again with the same request ID.";
 /** The model that T3 Code takes a name for, or `null` when an instance has none of that name. While nobody knows what it has, every name is taken as it is. */
-function modelNamed(name: string, offered: Pick<ProviderInstanceInfo, "provider" | "models"> | undefined): string | null {
-  if (offered === undefined || offered.models.length === 0) return name;
-  const named = (wanted: string): string | undefined => offered.models.find(({ slug, aliases = [] }) => [slug, ...aliases].some((one) => one.toLowerCase() === wanted.toLowerCase()))?.slug;
-  // T3 Code takes a name of Antigravity with the thinking level at its end, too.
-  return named(name) ?? (offered.provider === "antigravity" && named(name.slice(0, Math.max(0, name.lastIndexOf("-")))) !== undefined ? name : null);
+function modelNamed(name: string, offered: readonly ProviderModel[] = []): string | null {
+  if (offered.length === 0) return name;
+  const found = offered.find(({ slug, aliases = [] }) => [slug, ...aliases].some((one) => one.toLowerCase() === name.toLowerCase()));
+  // T3 Code takes a name of Antigravity with one of the model's thinking levels at its end, too.
+  return found?.slug ?? (offered.some(({ slug, thinking = [] }) => thinking.some((level) => name === `${slug}-${level}`)) ? name : null);
 }
 const listed = (names: readonly string[]): string => new Intl.ListFormat("en-GB", { type: "conjunction" }).format(names);
 
@@ -110,6 +110,9 @@ export function delegatedRequestIdOf(threadId: string): string | null {
   }
 }
 
+/** What says whom a start is for when nobody named that: its thread, or where that will be. T3 Code records the one that delegates as its parent. */
+const thereOf = ({ id, threadId, requestedThread, project, delegated, forThread }: StoredStart): There => ({ thread: threadId ?? requestedThread ?? id, project, parent: delegated ? forThread : null });
+
 /** Active waiting ordinary starts as `Held[]` for `going.held` (lending spare and borrowing turns), also right after a restart. */
 export function waitingStartsOf(
   starts: readonly StoredStart[],
@@ -137,6 +140,7 @@ export function waitingStartsOf(
         model,
         goesOn: true,
         label,
+        ...(start.isNamed ? {} : { follows: thereOf(start) }),
         ...(overrideThread === undefined ? {} : { overrideThread }),
       });
     }
@@ -168,6 +172,7 @@ export function startClaimsOf(
       beganAt: start.runBeganAt,
       endedAt: start.runEndedAt,
       budget: start.owner,
+      ...(start.isNamed ? {} : { follows: thereOf(start) }),
       parts: start.reserved,
       releases: start.releases,
       isReservation: true,
@@ -186,8 +191,10 @@ export interface StartServer {
   readonly isConnected: boolean;
   readonly hasCatalog: boolean;
   readonly enabledInstances: readonly string[];
-  /** What each instance offers. One that is not ready yet can have an empty list. */
-  readonly instances?: readonly Pick<ProviderInstanceInfo, "instance" | "provider" | "models">[];
+  /** The models of every enabled instance, by its ID. One that is not ready yet can have an empty list. */
+  readonly offered?: ReadonlyMap<string, readonly ProviderModel[]>;
+  /** Has T3 Code look at an instance now, and gives whether it said what it has. */
+  readonly askAgain?: (instance: string) => Promise<boolean>;
   readonly drivers: Readonly<Record<string, KnownProvider>>;
   readonly agentOf: (instance: string) => CodingAgent | null;
   readonly read: (thread: string, signal: AbortSignal) => Promise<ThreadRead | null>;
@@ -201,8 +208,8 @@ export interface Parts {
   readonly through: () => Seconds;
   readonly corrections: Corrections;
   readonly place: (workspace: string, thread: string) => Place | undefined;
-  /** What a thread is for now. `place` is where it will be, for one that is not there yet. */
-  readonly labelOf: (workspace: string, thread: string, place?: Place) => Label;
+  /** What work is for now that has no owner of its own. */
+  readonly labelOf: (workspace: string, there: There) => Label;
   /** Whether budgets hold this workspace right now (limits set and workspace held). */
   readonly isHeld: (workspace: string) => boolean;
   readonly isRunning: (workspace: string, thread: string, run: string) => boolean;
@@ -260,11 +267,7 @@ export class Starts {
 
   /** A start with what it is for now, by the rule for threads when nobody named that. */
   #asOfNow(start: StoredStart): StoredStart {
-    if (start.isNamed) return start;
-    const { workspace, project, requestedThread, threadId, id } = start;
-    const parent = start.delegated ? start.forThread : null;
-    const place = { project: project ?? (parent === null ? undefined : this.#parts.place(workspace, parent)?.project) ?? "", parent, group: null };
-    return { ...start, owner: this.#parts.labelOf(workspace, threadId ?? requestedThread ?? id, place).owner.value ?? UNASSIGNED };
+    return start.isNamed ? start : { ...start, owner: this.#parts.labelOf(start.workspace, thereOf(start)).owner.value ?? UNASSIGNED };
   }
 
   /** Active waiting starts for `going.held`. */
@@ -378,6 +381,7 @@ export class Starts {
     for (const stored of this.#parts.store.activeWaitingStarts(now - WAITING_FOR)) {
       if (!joined.has(stored.workspace)) continue;
       const start = this.#asOfNow(stored);
+      if (start.owner !== stored.owner) this.#followWorkflow(start);
       if (start.launchId !== null && (this.#parts.launch?.(start.launchId) == null || this.#holderOf(start.launchId) !== null)) {
         // Its work was taken out of the order, or another start was admitted for it. Asked again, it is told so.
         this.#parts.store.putStart({ ...start, status: "withdrawn", withdrawnAt: now });
@@ -393,12 +397,28 @@ export class Starts {
     return { admitted, withdrawn, settledAny };
   }
 
+  /** Asks T3 Code once about each instance that lacks a name, because the list can be older than that. Gives those of which it did not say in time. */
+  async #askAboutMissing(workspace: string, models: StartRequest["models"]): Promise<ReadonlySet<string>> {
+    const server = this.#parts.server(workspace);
+    if (server?.hasCatalog !== true) return new Set();
+    const missing = new Set(models.filter(({ "provider-instance": instance, model }) => !server.enabledInstances.includes(instance) || modelNamed(model, server.offered?.get(instance)) === null).map((one) => one["provider-instance"]));
+    const asked = await Promise.all([...missing].map(async (instance) => [instance, (await server.askAgain?.(instance)) ?? false] as const));
+    return new Set(asked.flatMap(([instance, hasSaid]) => (hasSaid ? [] : [instance])));
+  }
+
+  /** Has the ready list know what a workflow's last start counts for once that is something else. */
+  #followWorkflow({ id, workspace, workflow, owner, createdAt }: StoredStart): void {
+    if (workflow === null || this.#parts.store.workflowStarts().findLast((one) => one.workspace === workspace && one.workflow === workflow)!.id !== id) return;
+    this.#track(Promise.resolve().then(() => this.#parts.recordWorkflow(workspace, workflow, owner, createdAt)), "A workflow is not recorded");
+  }
+
   /** Handles `POST /v1/starts`: idempotent by `(workspace, request-id)`, atomic FIFO admission and reservation. */
   async request(workspace: string, request: StartRequest): Promise<StartAnswer | StartRefusal> {
     if (request.delegated === true && request.thread !== undefined) {
       return { status: 400, error: { code: "invalid-request", message: "A delegated start creates a new thread and cannot name an existing thread." } };
     }
     const { store } = this.#parts;
+    const unasked = store.startByRequest(workspace, request["request-id"]) === null ? await this.#askAboutMissing(workspace, request.models) : new Set<string>();
     let admittedIds: readonly StartId[] = [];
     let workflowRecord: { readonly workflow: string; readonly owner: Owner; readonly at: Seconds } | null = null;
     let notify: "refresh" | "freed" | null = null;
@@ -460,7 +480,7 @@ export class Starts {
       }
 
       const server = this.#parts.server(workspace);
-      const offered = new Map(server?.hasCatalog === true ? (server.instances ?? []).map((one) => [one.instance, one]) : []);
+      const offered: NonNullable<StartServer["offered"]> = (server?.hasCatalog === true ? server.offered : undefined) ?? new Map();
       const named = request.models.map(({ "provider-instance": instance, model }) => ({ instance, asked: model, model: modelNamed(model, offered.get(instance)) }));
       const models: Model[] = named.map(({ instance, asked, model }) => ({ instance, model: model ?? asked }));
       if (server?.hasCatalog === true) {
@@ -471,9 +491,9 @@ export class Starts {
           return { status: 422, error: { code: "unknown-provider-instance", message: `This workspace has no provider instance "${unknown.instance}".${has}${ASK_AGAIN}` } };
         }
       }
-      const unknownModels = named.filter(({ model }) => model === null);
+      const unknownModels = named.filter(({ instance, model }) => model === null && !unasked.has(instance));
       if (unknownModels.length > 0) {
-        const said = unknownModels.map(({ instance, asked }) => `${instance} has no model "${asked}". It has ${listed(offered.get(instance)!.models.filter(({ isLegacy }) => !isLegacy).map(({ slug }) => slug))}.`);
+        const said = unknownModels.map(({ instance, asked }) => `${instance} has no model "${asked}". It has ${listed(offered.get(instance)!.filter(({ isLegacy }) => !isLegacy).map(({ slug }) => slug))}.`);
         return { status: 422, error: { code: "unknown-model", message: `${said.join(" ")}${ASK_AGAIN}` } };
       }
 

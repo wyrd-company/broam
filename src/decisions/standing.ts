@@ -9,7 +9,7 @@ import { isDownToReserve, NEARLY, reserveLeft } from "../budgets/payments.ts";
 import { roundedParts, tenth } from "../budgets/tenths.ts";
 import { expectedIn, waitingOn, type Expected, type Held, type HeldFor } from "../budgets/waiting.ts";
 import type { BudgetId, Percent, PoolId, Share, WorkType } from "../interface/http-api.generated.ts";
-import type { History, Labels } from "../labels/labels.ts";
+import type { History, Labels, There } from "../labels/labels.ts";
 import { elapsed, forecastOf, lasting, type Forecast } from "../pools/forecast.ts";
 import { kindOf, type Corrections, type LimitKind } from "../pools/limits.ts";
 import type { Charge, MeasuredPeriod } from "../pools/measure.ts";
@@ -127,7 +127,11 @@ export interface Standing {
 }
 
 /** A claim with whether its run goes on, as far as its server shows that now. */
-export type GoingClaim = Claim & { readonly isRunning: boolean };
+export type GoingClaim = Claim & {
+  readonly isRunning: boolean;
+  /** For a start whose owner nobody named: what says it now, in the place of `budget`. */
+  readonly follows?: There;
+};
 /** What is known where turns are decided. */
 export interface Going {
   readonly held: readonly Held[];

@@ -6,6 +6,7 @@ import { DAY, WEEK, type Limit, type Seconds } from "../pools/types.ts";
 import type { SettledCharge } from "../store/store.ts";
 import { budgetFor, type Division } from "./division.ts";
 import type { Percents } from "./lending.ts";
+import type { There } from "../labels/labels.ts";
 
 // What work is expected to use, and what waits. Everything here comes from what it is given, and nothing is kept.
 
@@ -26,6 +27,8 @@ export interface Held {
   readonly goesOn: boolean;
   /** Explicit label for a waiting start whose thread is not labelled yet. */
   readonly label?: Label;
+  /** For a start whose owner nobody named: what says it now, in the place of the label's. */
+  readonly follows?: There;
   /** Thread whose lineage's overrides may cover a waiting start (`for-thread` for a delegated start, or reused `thread`). */
   readonly overrideThread?: string;
 }

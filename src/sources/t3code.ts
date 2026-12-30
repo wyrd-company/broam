@@ -14,6 +14,8 @@ export interface ProviderModel {
   readonly slug: string;
   /** Other names that T3 Code takes for it. */
   readonly aliases?: readonly string[];
+  /** The thinking levels with which T3 Code takes a name of Antigravity. */
+  readonly thinking?: readonly string[];
   readonly name: string;
   readonly isDefault: boolean;
   readonly isLegacy: boolean;
@@ -44,6 +46,14 @@ export function displayModelName(model: { readonly name: string; readonly shortN
 /** Picks the default model of a provider instance from its catalog, preferring a non-legacy default. */
 export function defaultModelOf(models: readonly ProviderModel[]): ProviderModel | null {
   return models.find(({ isDefault, isLegacy }) => isDefault && !isLegacy) ?? models.find(({ isDefault }) => isDefault) ?? models.find(({ isLegacy }) => !isLegacy) ?? models[0] ?? null;
+}
+
+/** How long T3 Code can take to look at an instance again. The caller of a start waits for five seconds. */
+const ANSWERS_IN = 3000;
+
+function modelOf(driver: string, { slug, aliases, isDefault, isLegacy, capabilities, ...names }: ProviderStatus["models"][number]): ProviderModel {
+  const levels = driver === "antigravity" ? (capabilities?.optionDescriptors ?? []).flatMap((one) => ("role" in one && one.type === "select" && one.role === "reasoning" ? one.options.map(({ id }) => id) : [])) : [];
+  return { slug, ...(aliases === undefined ? {} : { aliases }), ...(levels.length === 0 ? {} : { thinking: levels }), name: displayModelName(names), isDefault: isDefault === true, isLegacy: isLegacy === true };
 }
 
 /** What Broam needs of a T3 Code server: to read its threads, and to continue them. */
@@ -257,6 +267,8 @@ export class T3Code {
   instances: readonly ProviderInstanceInfo[] = [];
   /** Every enabled, installed provider instance ID reported by T3 Code in its latest config snapshot. */
   enabledInstances: readonly string[] = [];
+  /** The models of each of these, also of a provider that Broam does not measure. */
+  offered: ReadonlyMap<string, readonly ProviderModel[]> = new Map();
   /** Whether the server's list of provider instances has arrived since the current connection opened. */
   hasCatalog = false;
 
@@ -349,6 +361,33 @@ export class T3Code {
     }
   }
 
+  /** Keeps which provider instances there are, and what each offers. */
+  #take(providers: readonly ProviderStatus[]): void {
+    const enabled = providers.filter((one) => one.enabled && one.installed);
+    this.#drivers = new Map(providers.map(({ instanceId, driver }) => [instanceId, driver]));
+    this.enabledInstances = enabled.map(({ instanceId }) => instanceId);
+    this.offered = new Map(enabled.map(({ instanceId, driver, models }) => [instanceId, models.map((one) => modelOf(driver, one))]));
+    this.instances = enabled.flatMap(({ instanceId, driver, displayName, status, auth, availability }) => {
+      if (DRIVERS[driver] === undefined) return [];
+      const catalog = this.offered.get(instanceId)!;
+      const isAvailable = availability !== "unavailable" && status !== "error" && auth.status !== "unauthenticated";
+      return [{ instance: instanceId, name: displayName ?? instanceId, provider: DRIVERS[driver].provider, isAvailable, models: catalog, defaultModel: defaultModelOf(catalog) }];
+    });
+    this.hasCatalog = true;
+  }
+
+  /** Has T3 Code look at a provider instance now, as it does itself before it says that there is no such model. Gives whether it said in time what there is. */
+  async askAgain(instanceId: string): Promise<boolean> {
+    try {
+      const { providers } = await this.#client.server.refreshProviders({ instanceId: instanceId as ProviderStatus["instanceId"], workspaceSnapshotsOnDemand: true }, AbortSignal.timeout(ANSWERS_IN));
+      if (providers.length === 0 || !this.hasCatalog) return false;
+      this.#take(providers);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   async #followLimits(report: (followed: Followed) => void, stop: AbortSignal): Promise<void> {
     this.hasCatalog = false;
     try {
@@ -357,15 +396,7 @@ export class T3Code {
         if (!("type" in event)) continue;
         const providers: readonly ProviderStatus[] | null = event.type === "snapshot" ? event.config.providers : event.type === "providerStatuses" ? event.payload.providers : null;
         if (providers === null) continue;
-        this.#drivers = new Map(providers.map(({ instanceId, driver }) => [instanceId, driver]));
-        this.enabledInstances = providers.filter(({ enabled, installed }) => enabled && installed).map(({ instanceId }) => instanceId);
-        this.instances = providers.flatMap(({ instanceId, driver, displayName, enabled, installed, status, auth, availability, models }) => {
-          if (!enabled || !installed || DRIVERS[driver] === undefined) return [];
-          const catalog: ProviderModel[] = models.map((one) => ({ slug: one.slug, ...(one.aliases === undefined ? {} : { aliases: one.aliases }), name: displayModelName(one), isDefault: one.isDefault === true, isLegacy: one.isLegacy === true }));
-          const isAvailable = availability !== "unavailable" && status !== "error" && auth.status !== "unauthenticated";
-          return [{ instance: instanceId, name: displayName ?? instanceId, provider: DRIVERS[driver].provider, isAvailable, models: catalog, defaultModel: defaultModelOf(catalog) }];
-        });
-        this.hasCatalog = true;
+        this.#take(providers);
         const own = providers.filter(({ driver, enabled }) => driver === "antigravity" && enabled);
         this.#limited = own.map(({ instanceId }) => instanceId);
         // Without a reading, the server has not found out yet which account it is.

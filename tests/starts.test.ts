@@ -167,16 +167,6 @@ suite("automated work asks before it starts (/v1/starts)", () => {
       assert.deepEqual(unknown.error, { code: "unknown-model", message: 'claudeAgent has no model "opus-5.6". It has claude-opus-5-6 and claude-fable-5-1. Correct it and ask again with the same request ID.' });
       assert.match((await ofModels([{ "provider-instance": "codex", model: "gpt" }, { "provider-instance": "antigravity", model: "gemini-high" }], 422)).error.message, /^codex has no model "gpt"\. It has .*\. antigravity has no model "gemini-high"\. It has /u);
       assert.deepEqual((await ofModels([CLAUDE_MODEL])).model, CLAUDE_MODEL);
-      // T3 Code takes other names for some, and Broam's limits go by the real one.
-      srv.box.providerOverrides.set("claudeAgent", { models: [{ slug: "claude-opus-5-6", name: "Claude Opus 5.6", aliases: ["opus"] }] });
-      srv.box.providerOverrides.set("codex", { models: [] });
-      srv.box.pushProviders();
-      await until(async () => ((await srv.automation<ErrorAnswer & AdmittedStart>("POST", "/v1/starts", { "request-id": `alias-${randomUUID()}`, owner: "storefront", "work-type": "building", models: [{ "provider-instance": "claudeAgent", model: "Opus" }] }, {}, 200).catch(() => null))?.model.model === "claude-opus-5-6"));
-      for (const model of [{ "provider-instance": "antigravity", model: "gemini-3.8-flash-high" }, { "provider-instance": "codex", model: "gpt-7" }]) {
-        const { status, model: chosen } = (await askStart(srv, { "request-id": model.model, owner: "storefront", "work-type": "building", models: [model] })) as AdmittedStart;
-        assert.deepEqual([status, chosen], ["admitted", model], "a thinking level at the end, and an instance of which nobody knows what it has");
-      }
-
       // Validation refusals use plain language (400 invalid-request).
       const noForThread = await srv.automation<ErrorAnswer>(
         "POST",
@@ -726,6 +716,53 @@ suite("automated work asks before it starts (/v1/starts)", () => {
     }
   });
 
+  test("a start whose project a person moved takes its new budget's turn to borrow at once, and on the first pass after a restart", async () => {
+    const srv = await Serving.start(false, (one) => {
+      setupManualPools(one, { at: MONDAY });
+      one.box.projects.set("store", "store");
+    });
+    const now = MONDAY + 5 * DAY;
+    const read = (short: number): void => void srv.xolotl.reads.push({ at: srv.clock.now, provider: "claude", windows: [{ name: "7d", used: 55, resetsAt: MONDAY + WEEK, length: WEEK }, { name: "5h", used: short, resetsAt: now + 2 * MINUTE, length: 5 * HOUR }] });
+    const cover = (budget: string, ...projects: string[]) => srv.change("budget.edit", { budget, name: `${budget[0]!.toUpperCase()}${budget.slice(1)}`, covers: projects.map((project) => ({ kind: "project", workspace: srv.box.id, project })) });
+    try {
+      await srv.broam.look();
+      for (const [name, share] of [["Alpha", 10], ["Beta", 55], ["Gamma", 10]] as const) await srv.change("budget.add", { budget: { name, product: null, share, covers: [] } });
+      await srv.change("lending.save", { budget: "unassigned", lends: false });
+      for (const owner of ["alpha", "beta", "gamma"]) {
+        await srv.thread(`${owner}-s`, { conversations: [{ driver: "claudeAgent", id: `${owner}-s` }] });
+        await srv.automation("PUT", "/v1/threads/{thread}/label", { owner, "work-type": "building" }, { thread: `${owner}-s` });
+      }
+      await srv.thread("unassigned-s", { conversations: [{ driver: "claudeAgent", id: "unassigned-s" }] });
+      await workOn(srv, "claude", MONDAY, now, [{ thread: "alpha-s", percent: 11.02 }, { thread: "gamma-s", percent: 10 }, { thread: "beta-s", percent: 33.4 }, { thread: "unassigned-s", percent: 0.58 }], 55);
+      await cover("alpha", "store");
+      const ask = (id: string, rest: Partial<StartRequest>): Promise<StartAnswer> => askStart(srv, { "request-id": id, "work-type": "building", models: [CLAUDE_MODEL], ...rest });
+      const moves = await readStart(srv, (await ask("moves", { project: "store" })).start);
+      assert.deepEqual([moves.status, moves.owner], ["admitted", "alpha"], "on Alpha's loan");
+      const waits = await ask("gamma-1", { owner: "gamma" });
+      assert.deepEqual([waits.status, (await readStart(srv, waits.start)).status], ["waiting", "waiting"], "while Alpha has its turn");
+      // Beta has room of its own, so nobody has the turn any more.
+      await cover("beta", "store");
+      assert.equal((await readStart(srv, waits.start)).status, "admitted");
+
+      // The same with a restart between the change and the next pass, which another limit holds up here.
+      await deleteStart(srv, waits.start);
+      await cover("alpha", "store");
+      srv.clock.now += MINUTE;
+      read(96);
+      await srv.broam.look();
+      const later = await ask("gamma-2", { owner: "gamma" });
+      assert.equal(later.status, "waiting");
+      await cover("beta", "store");
+      await srv.halt();
+      // Within the five minutes for which a budget keeps its turn for a start that has not begun.
+      srv.clock.now = now + 3 * MINUTE;
+      await srv.restart();
+      assert.equal((await readStart(srv, later.start)).status, "admitted");
+    } finally {
+      await srv.stop();
+    }
+  });
+
   test("reservation shrinks by its run's charges, protects against budget only (never reserve, type-cap, other provider, or late run), and ends once the ending interval is counted", async () => {
     const srv = await Serving.start(false, (one) => setupManualPools(one, { at: MONDAY }));
     try {
@@ -993,6 +1030,45 @@ suite("automated work asks before it starts (/v1/starts)", () => {
     assert.deepEqual(srv.said, []);
   }));
 
+  test("a model is refused only when T3 Code does not have it now, by every name that it takes, on every provider", async () => {
+    const srv = await Serving.start(false, (one) => {
+      setupManualPools(one);
+      const levels = { optionDescriptors: [{ id: "thinking", label: "Thinking", type: "select", role: "reasoning", options: [{ id: "low", label: "Low" }, { id: "high", label: "High" }] }] };
+      one.box.providerOverrides.set("claudeAgent", { models: [{ slug: "claude-opus-5-6", name: "Claude Opus 5.6", aliases: ["opus"] }] });
+      one.box.providerOverrides.set("antigravity", { models: [{ slug: "gemini-3.8-flash", name: "Gemini 3.8 Flash", capabilities: levels }] });
+      one.box.providerOverrides.set("cursor", { models: [{ slug: "cursor-model", name: "Cursor" }] });
+      one.box.providerOverrides.set("codex", { models: [] });
+    });
+    const { box } = srv;
+    let last = 0;
+    const ask = async (instance: string, model: string): Promise<string> => {
+      const answer = await fetch(`${srv.broam.url}/v1/starts`, { method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${srv.token}` }, body: JSON.stringify({ "request-id": `model-${++last}`, owner: "storefront", "work-type": "building", models: [{ "provider-instance": instance, model }] }) });
+      const said = (await answer.json()) as AdmittedStart & ErrorAnswer;
+      return answer.status === 200 ? said.model.model : said.error.code;
+    };
+    try {
+      await until(async () => (await ask("claudeAgent", "Opus")) === "claude-opus-5-6");
+      box.lookedAt.length = 0;
+      assert.deepEqual([await ask("antigravity", "gemini-3.8-flash-high"), await ask("codex", "gpt-7"), await ask("cursor", "cursor-model")], ["gemini-3.8-flash-high", "gpt-7", "cursor-model"], "a thinking level, an instance of which nobody knows what it has, and a provider that Broam does not measure");
+      assert.deepEqual(box.lookedAt, [], "nothing is asked for a name that is there");
+      assert.deepEqual([await ask("antigravity", "gemini-3.8-flash-typo"), await ask("cursor", "absent-model")], ["unknown-model", "unknown-model"]);
+      assert.deepEqual(box.lookedAt, ["antigravity", "cursor"], "each is looked at once");
+
+      // What came since T3 Code told of its list last is found when it is asked.
+      box.providerOverrides.set("claudeAgent", { models: [{ slug: "claude-opus-6", name: "Claude Opus 6" }] });
+      box.providerOverrides.set("claudeAgent_off", { enabled: true });
+      assert.deepEqual([await ask("claudeAgent", "claude-opus-6"), await ask("claudeAgent_off", "claude-fable-5-1")], ["claude-opus-6", "claude-fable-5-1"]);
+
+      // Without an answer nobody knows, and the start goes on as if there were no list.
+      box.looksInVain = true;
+      const began = Date.now();
+      assert.equal(await ask("claudeAgent", "claude-opus-7"), "claude-opus-7");
+      assert.ok(Date.now() - began < 4500, "within the time that a caller waits");
+    } finally {
+      await srv.stop();
+    }
+  });
+
   /** Two projects of one workspace: a budget covers `shop`, and another the workspace. */
   const covered = (work: (srv: Serving, tools: { readonly left: (budget: string) => Promise<number>; readonly cover: (budget: string, ...projects: string[]) => Promise<unknown>; readonly begin: (start: AdmittedStart, project: string, rest?: object) => Promise<void>; readonly labelOf: (thread: string) => Promise<unknown[]> }) => Promise<void>) => async (): Promise<void> => {
     const srv = await Serving.start(false, (one) => {
@@ -1084,8 +1160,27 @@ suite("automated work asks before it starts (/v1/starts)", () => {
     assert.deepEqual([waits.status, ...whom(waits)], ["waiting", "storefront", "storefront", "Storefront"]);
     const poll = readStart(srv, waits.start, 20);
     await cover("storefront");
-    const let_in = await poll;
-    assert.deepEqual([let_in.status, ...whom(let_in)], ["admitted", "docs", "docs", "Docs"]);
+    const letIn = await poll;
+    assert.deepEqual([letIn.status, ...whom(letIn)], ["admitted", "docs", "docs", "Docs"]);
+    // The ready list goes by the last start of a workflow, also when what that is for changes while it waits, and never by one before it.
+    const owner = async (): Promise<unknown> => (await srv.person("overview", {})).workflows.find(({ workflow }) => workflow === "sweep")?.owner;
+    await cover("docs", "*");
+    await cover("storefront", "shop");
+    const sweeps = await askStart(srv, { "request-id": "two", ...nobody, project: "shop", workflow: "sweep" });
+    assert.equal(sweeps.status, "waiting");
+    await until(async () => (await owner()) === "storefront");
+    await cover("storefront");
+    assert.deepEqual(whom(await readStart(srv, sweeps.start)), ["docs", "docs", "Docs"]);
+    await until(async () => (await owner()) === "docs");
+    await srv.change("shares.save", { changes: [{ target: { kind: "budget", budget: "docs" }, pool: null, share: 0 }] });
+    await askStart(srv, { "request-id": "three", ...nobody, project: "docs", workflow: "sweep" });
+    srv.clock.now += 1;
+    await askStart(srv, { "request-id": "four", ...nobody, owner: "storefront", workflow: "sweep" });
+    await until(async () => (await owner()) === "storefront");
+    await cover("docs");
+    await srv.broam.look();
+    await sleep(50);
+    assert.equal(await owner(), "storefront");
   }));
 
   test("a launch without an owner is for the owner whose work it is, and a workflow's for what covers its project", covered(async (srv, { begin, labelOf }) => {
