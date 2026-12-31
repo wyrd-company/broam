@@ -22,6 +22,8 @@
     "@seriousme/openapi-schema-validator": "2.12.0",
     "@types/node": "26.6.12",
     "@types/ws": "8.18.2",
+    "@wyrd-company/kiroshi-frontend-extensions": "github:wyrd-company/kiroshi#8916cafec5a9ea9c8aedd37b6da8d9a0c8532b68&path:/packages/frontend-extensions",
+    "@wyrd-company/kiroshi-service-contract": "github:wyrd-company/kiroshi#8916cafec5a9ea9c8aedd37b6da8d9a0c8532b68&path:/packages/service-contract",
     "ajv": "8.21.0",
     "ajv-formats": "3.0.1",
     "esbuild": "0.28.2",
