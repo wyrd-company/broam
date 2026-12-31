@@ -1,0 +1,74 @@
+$schema: https://refinery.systems/ontology/technical-design
+relationships:
+  models:
+    - usage-budgeting
+objective: >-
+  Plan each provider's week toward a reset that a person knows of from the provider's announcement, so that what would be left at that time is used before it, while only a reading ends a week and the reserve stays whole.
+background:
+  current-design: >-
+    The [architecture](architecture.yml) finds the periods of a pool in its readings, also one that ends early, and paces, forecasts, lends and releases ready work toward the reset that the provider names.
+  problems:
+    - >-
+        A provider can announce a reset for everybody days ahead. No reading shows it before it happens, so budgets are held back for a week that ends sooner, and what is left at that time is lost.
+design-challenges:
+  an-announcement-is-no-reading: >-
+    What a person enters changes what Broam plans toward and nothing that it counts. A period ends by its readings alone, by the rules of `tell-a-reset-from-a-stale-reading`, and every charge, share, override and settled week follows the period.
+  a-reset-that-comes-late-or-never: >-
+    What was lent and released toward the expected time is used, and the week goes on when the reset does not come. The reserve is compared with nothing new, so it is as large as without the entry, and the plan goes back to the week's own reset by itself.
+  which-reset-it-was: >-
+    A reading that shows a new week does not say why. A claimed reset, days before an announced one, begins a new week as well, and the announcement still stands. So a new week ends the entry only when it began in the day before the expected time or after that.
+proposed-design:
+  an-entry: |-
+    An entry belongs to one weekly pool of the measured account and holds a time and the person who entered it. The time is later than now and before the pool's own reset. A week that has not begun takes none, because nothing of it would be lost. A person changes and removes it, and each of these can be undone like a promotion, until the time in it is over.
+
+    A pool for one family of models, such as Fable's, is inside the pool of the whole account. A reset of the whole account refills both, so the pool inside goes by the earlier of its own entry and the other's. The form for Claude enters **The whole week** for `claude/7d` and **Fable** for `claude/7d-fable`. That for Antigravity enters one of its two allowances or both, in one change.
+  what-goes-by-it: |-
+    Each pool has one time that everything which looks ahead goes by, `plan-until`. It is the expected time while that is to come and for an hour after it, and otherwise the week's own reset. `pools` works it out once for each interval, from the entries and readings that were known when the interval ended, so what is written for an interval stays the same whenever it is counted.
+
+    | Goes by `plan-until` | What that changes |
+    |---|---|
+    | The even pace, and every budget's line | Both reach their end at that time, so budgets are further behind their lines |
+    | Forecasts, and when a budget or a pool runs out | They end there. What would run out only after it does not run out |
+    | Which gates narrow | Fewer do, because less is on course to be used |
+    | What budgets lend | The part of the week that has passed is larger and fewer hours are left, so they lend more. In a week's first day they lend nothing all the same |
+    | How much of an epic's estimate counts | It falls to the epic's own pace by that time |
+    | Ready work | More would go unused, so it is released before that time |
+    | When a closed budget and a held thread go on | At that time, with "about" and marked as expected |
+    | Which held resets are due | As `beside-a-held-reset` says |
+
+    | Stays as it is | |
+    |---|---|
+    | Shares, exceptions, lending switches and the reserve | |
+    | When a pool stops ordinary work, which is what is left of its reserve | |
+    | Charges, periods, what was settled | |
+    | Overrides and reservations | An override ends with the period, whenever that is |
+    | Short pools | |
+
+    A forecast that there is not enough data for stays unknown, and then the entry moves the even pace and the lines alone.
+
+    **In the hour after the time** nothing is left of the plan: no hours are left and all of the week has passed. So budgets lend all that they have not used, ready work is released as long as anything would be left over, and both stop at the reserve. No reopening time is ever in the past, so a held thread shows the week's own reset again, and goes on before that when the reset comes.
+
+    **What a person reads.** A reason that waits for the expected time ends in words with "and a reset is expected before its own", which the thread's details, the composer, the tools and the gateway show as they show any reason. The time beside it is an estimate, so each of them says "about".
+  how-an-entry-ends: |-
+    Each pool's entry is looked at after every pass:
+
+    | What is known | What becomes of the entry |
+    |---|---|
+    | A week of the pool began less than a day before the expected time, or after it | It goes. The new week begins as after any reset. That holds for a reset that comes early, one that comes late, and one that Broam finds only later because nobody could read the provider |
+    | A week began a day or more before the time | It stays, when its time is before the new week's own reset, and goes otherwise |
+    | A reading from an hour after the time or later still belongs to the old week, and something of the week was used | It is `missed`. Everything goes by the own reset, and a person is told |
+    | The same, and nothing of the week was used | It goes, because a reset would show nothing |
+    | An hour has passed and the provider was not read since | It is `unknown`. Everything goes by the own reset, and nobody is told that it did not come. The next reading settles it by the lines above |
+    | The week's own reset has come, or the account is measured no more | It goes, also when it was `missed` |
+
+    A `missed` entry stays as a [notification](four-pages.yml) until a person enters a new time or removes it, or a line above ends it.
+
+    A pool inside another follows the other's entry for as long as that stands. Once it is gone, the pool inside goes by its own reset or its own entry, whatever its readings show.
+  beside-a-held-reset: >-
+    A held reset is not due, and no `broam.reset.due` is published for it, while every weekly pool that it refills has an entry that is `expected` or `due`. One of which Broam does not know what it refills counts as one for all weekly pools of its provider. The provider's column lists it with its expiry all the same. When the entry is over, the rule for held resets applies again at the next pass. A held reset for the whole week stays due beside an entry for Fable alone, because it refills more.
+  beside-a-promotion: >-
+    A promotion counts as always. One that ends after `plan-until` divides nothing, because the plan does not reach it.
+  storage: >-
+    An entry is one value like a promotion. Every value that it had is kept with since when it was so. Whether an entry is `due`, `unknown` or `missed` follows from it, the readings and the time, and is kept nowhere.
+  testing: >-
+    Recorded weeks with an entry are played with a reset at its time, five hours early, two days early, forty minutes late and three hours late, one that never comes, one that comes while nobody can read the provider, one that comes at the week's own reset, a claimed reset three days before it and one an hour before it, an entry in a week's first day, one beside a promotion that ends before it and after it, one for Fable alone, one for Claude's whole week, and one for each and both of Antigravity's. After each step the test compares the parts that `what-goes-by-it` lists, and that nothing ordinary was admitted with the pool down to its reserve, with the same weeks without the entry. The random weeks enter, change, remove and undo entries, are counted interval by interval and all together, and come out the same.

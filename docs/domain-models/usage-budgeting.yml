@@ -3,11 +3,11 @@ relationships:
   models:
     - broam
 description: >-
-  Usage budgeting divides provider pools that refill between owners and types of work, and decides from measured usage which work may start or continue. Broam owns pools, budgets, type caps, thread labels, turn decisions, holds, starts, overrides and ready work. T3 Code owns threads and their runs. The gateway, Xolotl, owns requests and provider accounts. A person changes budgets, caps, the reserve, overrides, ready marks and promotions. For some minutes they can put back what a change to budgets, caps, the reserve, ready marks, promotions or workspaces replaced, and for a week and more the end of an epic. Automation asks to start work, labels threads, and submits estimates, and the agent that runs an epic says when it is finished.
+  Usage budgeting divides provider pools that refill between owners and types of work, and decides from measured usage which work may start or continue. Broam owns pools, budgets, old limits by type of work, thread labels, turn decisions, holds, starts, overrides and ready work. T3 Code owns threads and their runs. The gateway, Xolotl, owns requests and provider accounts. A person changes budgets, the reserve, overrides, ready marks, promotions and the resets they expect, and ends old limits. For some minutes they can put back what a change to budgets, old limits, the reserve, ready marks, promotions, expected resets or workspaces replaced, and for a week and more the end of an epic. Automation asks to start work, labels threads, and submits estimates, and the agent that runs an epic says when it is finished.
 aggregates:
   - name: Pool
     description: >-
-      One limit of one provider account and its current period. When the account is gone, the pool ends, and another account's limit is another pool. A weekly pool holds shares and a reserve. A short pool, such as a five-hour window, holds neither. Every charge in a period is worked out from the period's readings and all of its intervals so far, so the charges, the use before Broam began measuring and the outside use always add up to the period's own latest reading by the end of the last interval. A period has an identity of its own, and an interval belongs to the period in which it began. When the first reading of the next period has come, or none has for a day, the one before is settled at its last reading and never changes again.
+      One limit of one provider account and its current period. When the account is gone, the pool ends, and another account's limit is another pool. A weekly pool holds shares and a reserve. A short pool, such as a five-hour window, holds neither. Every charge in a period is worked out from the period's readings and all of its intervals so far, so the charges, the use before Broam began measuring and the outside use always add up to the period's own latest reading by the end of the last interval. A period has an identity of its own, and an interval belongs to the period in which it began. When the first reading of the next period has come, or none has for a day, the one before is settled at its last reading, with how each budget stood at its end, and never changes again. A person can expect a reset before the period's own. What looks ahead then goes by that time, and the period still ends by a reading alone.
     commands:
       - name: Record Reading
         description: Takes the provider's used percentage and reset time, with the time the provider was read. A reading from before the current period, or one that names a reset time already past or before the present one, changes nothing.
@@ -17,11 +17,15 @@ aggregates:
         description: A person sets the part of every weekly pool that is kept back for overrides and for lenders, or another part of one pool. It follows the rules of Set Share.
       - name: Record Promotion
         description: A person states that the provider multiplies its limit until a date, so the forecast expects the drop back.
+      - name: Expect Reset
+        description: A person states that the provider announced a reset for a time before the period's own, states another time, or takes that back. It changes no charge, no share and not the reserve.
     events:
       - name: Usage Charged
         description: The charges of the current period were worked out again after an interval.
       - name: Period Started
-        description: The pool reset, on its date or early. Every budget, cap and override counts from zero.
+        description: The pool reset, on its date or early. Every budget, old limit and override counts from zero. An expected reset is over when the period began in the day before its time or later.
+      - name: Expected Reset Missed
+        description: A reading from an hour after the expected time or later still belongs to the period before it. What looks ahead goes by the period's own reset again, and people are told.
       - name: Reading Lost
         description: No reading has succeeded for ten minutes. Used is carried forward from measured work and marked as estimated.
       - name: Allowance Changed
@@ -30,7 +34,7 @@ aggregates:
         description: The provider reports a reset waiting to be claimed.
   - name: Budget
     description: >-
-      One owner's share of every weekly pool. It is the same percentage of each, except where a person set another for one pool. The slices never overlap. An epic's is taken out of its product's, or out of Unassigned when its product has no budget, so on each pool the slices and the reserve add up to 100%. A product's share contains its epics' shares and is never smaller than their sum. Where a product's share differs on a pool, its epics have the same part of it there. Every request is charged to exactly one budget, and to the same one on each pool it draws on: the one belonging to the thread's owner, or else to the owner's product, or else Unassigned. A budget lends what it is not on course to use, unless a person set it to keep its share. A loan changes no share and no charge. When a pool is down to its reserve, a lender may take what it lent from there.
+      The share of every weekly pool that an owner has: a product, an epic, or a budget for types of work, which counts as an owner of its own. It is the same percentage of each, except where a person set another for one pool. The slices never overlap. An epic's is taken out of its product's, or out of Unassigned when its product has no budget, so on each pool the slices and the reserve add up to 100%. A product's share contains its epics' shares and is never smaller than their sum. Where a product's share differs on a pool, its epics have the same part of it there. Every request is charged to exactly one budget, and to the same one on each pool it draws on: the one belonging to the thread's owner, or else to the owner's product, or else the one that covers the thread's work type, or else Unassigned. A budget lends what it is not on course to use, unless a person set it to keep its share, and borrows, unless a person set it to never borrow. A loan changes no share and no charge. When a pool is down to its reserve, a lender may take what it lent from there.
     commands:
       - name: Set Share
         description: A person gives an owner a share of every weekly pool, or another share of one. A product's first share takes over the shares its epics already have. A share is refused when what it is taken from has too little left to give, or when it is less than the epics inside it already have, and the refusal says the least and the most it can be. For every pool, only the common division can refuse it. A pool where an exception leaves less gives the budget what is left there, and a product keeps what its epics have there.
@@ -40,6 +44,8 @@ aggregates:
         description: A person returns an owner's shares to the budget they were taken from, with what was charged to them. When a product's budget goes, its epics keep theirs, taken from Unassigned.
       - name: Set Lending
         description: A person sets whether a budget lends what it is not on course to use, or keeps its share. Every budget lends until then, Unassigned included.
+      - name: Set Borrowing
+        description: A person sets whether a budget borrows when its share is used, or closes there whatever the others lend. Every budget borrows until then.
       - name: Submit Estimate
         description: Planning states the work an epic needs from each provider, by work type, and names a model where a provider has a pool for each family. The epic states it again as tasks finish, with the part of it that they covered. It never finishes the epic, and one for a finished epic is refused.
       - name: Finish Epic
@@ -50,32 +56,30 @@ aggregates:
         description: A person takes one finish off the page, by whomever it was. The epic stays finished.
     events:
       - name: Budget Changed
-        description: A share was set or removed, or lending was turned on or off, by whom and when. The owner's use so far in the period moves with it.
+        description: A share was set or removed, or lending or borrowing was turned on or off, by whom and when. The owner's use so far in the period moves with it.
       - name: Estimate Submitted
         description: An epic's page shows how far its budget falls short of its estimate.
       - name: Epic Finished
         description: An epic ended, when, and by which person or which thread of which workspace. Its share is back with its product, or with Unassigned, and what it is charged counts there. Nothing is stopped, and a held thread or a waiting start is decided again. Later work in its name leaves it finished.
       - name: Epic Opened Again
         description: A person put a finished epic back or gave it a budget.
-  - name: Type Cap
+  - name: Old Limit
     description: >-
-      One work type's share of every weekly pool, across every owner, with another share of one pool where a person set one. It adds up charges that budgets already hold and is never added to them.
+      The most of every weekly pool that one work type may use across every owner, with another share of one pool where a person set one, from an installation in which budgets could not cover types of work. It adds up charges that budgets already hold and is never added to them. It holds until it is ended, and none can be set.
     commands:
-      - name: Set Cap
-        description: A person sets or changes the share that a work type may use, of every weekly pool or of one.
-      - name: Remove Cap
-        description: A person lifts a work type's limit.
+      - name: End Limit
+        description: A person lifts it, or gives a budget to its work type, which ends it in the same change.
     events:
-      - name: Cap Changed
-        description: A cap was set, changed or removed, by whom and when.
+      - name: Limit Ended
+        description: An old limit was ended, by whom and when.
   - name: Thread Label
     description: >-
-      A thread's owner, work type and operator. Each comes from the first of these that sets it, namely the thread, the thread that started it, its thread group, its T3 Code project and its workspace. What a budget covers holds for each pool's present period from its start. A label that a thread gets for itself applies to the intervals that end after it. When nothing labelled or covered the thread before, it applies to everything the thread has used in the periods that are not over.
+      A thread's owner, work type and operator. Each comes from the first of these that sets it, namely the thread, the thread that started it, for an owner the budget that covers its work type, its thread group, its T3 Code project and its workspace. What a budget covers holds for each pool's present period from its start. A label that a thread gets for itself applies to the intervals that end after it. When nothing labelled or covered the thread before, it applies to everything the thread has used in the periods that are not over.
     commands:
       - name: Label Thread
         description: Sets the owner, work type or operator of one thread.
       - name: Label Source
-        description: A person sets what a thread group, a T3 Code project or a workspace gives the threads in it. A budget covers a source by giving it the owner, and what the threads there used in the present period moves to that budget. A workspace gives its owner to projects that are added later too.
+        description: A person sets what a work type gives the threads that have it, and what a thread group, a T3 Code project or a workspace gives the threads in it. A budget covers types of work or places, never both. A budget covers a source by giving it the owner, and what the threads there used in the present period moves to that budget. A workspace gives its owner to projects that are added later too.
       - name: Relabel Period
         description: A person applies a thread's present label to everything it used in the current period.
     events:

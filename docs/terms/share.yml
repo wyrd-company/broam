@@ -1,4 +1,4 @@
 $schema: https://refinery.systems/ontology/term
 title: Share
 description: >-
-  The part of every weekly [pool](pool.yml) that a [budget](budget.yml) or a [type cap](type-cap.yml) allows, as a percentage of each pool's [period](period.yml). A person can set another percentage for one pool. Use of one pool is never converted into use of another.
+  The part of every weekly [pool](pool.yml) that a [budget](budget.yml) allows, as a percentage of each pool's [period](period.yml). A person can set another percentage for one pool. Use of one pool is never converted into use of another.
