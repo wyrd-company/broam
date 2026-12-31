@@ -29,6 +29,8 @@ test("frontend bundle is self-contained, up to date, and conforms to Kiroshi con
   assert.equal(page.title, "Budget");
   assert.match(page.icon, /http:\/\/www\.w3\.org\/2000\/svg/u);
   assert.ok(new TextEncoder().encode(page.icon).length <= 8192);
+  assert.equal(page.icon.match(/A10 10/gu).length, 7, "Broam's own icon has a segment for each day");
+  assert.equal(definition.contributions.find((c) => c.id === "thread-budget").icon, page.icon, "Broam has one icon");
 
   const details = definition.contributions.find((c) => c.point === "thread-details-widget");
   assert.equal(details.id, "thread-details");

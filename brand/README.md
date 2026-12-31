@@ -38,4 +38,6 @@ The logo is on a 512-unit square, centred at 256,256. Angles run clockwise from 
 
 The small mark is on a 24-unit square. It keeps the seven segments, with 13° between them, and draws the open ones as a stroke of 1.25 beside the solid ones' 2.5. The gem is only its outline, solid and with sharper points, because its facet lines blur at that size.
 
+T3 Code draws its icons in one colour with lines 2 wide, at 16 pixels, so the Kiroshi plugin has a simpler mark for its sidebar and its thread list, `BROAM_ICON` in `packages/kiroshi-plugin-broam/src/frontend/constants.mjs`. All seven segments are alike there, with a stroke of 2 and 20° between them, and the gem has four points. A thinner or fainter segment is lost at that size.
+
 The social image says the `tagline` of `docs/user/docs.yml`, so that a shared link tells what Broam is. Its type is Inter, bold at 124 units and regular at 38, converted to outlines so that rendering needs no installed font. When the tagline changes, convert the new one the same way.

@@ -12,7 +12,6 @@ const standaloneSvg = (inner) =>
 
 export const ICONS = Object.freeze({
   "arrow-right": '<path d="M5 12h14"/><path d="m12 5 7 7-7 7"/>',
-  "chart-pie": '<path d="M21 12c.552 0 1.005-.449.95-.998a10 10 0 0 0-8.953-8.951c-.55-.055-.998.398-.998.95v8a1 1 0 0 0 1 1z"/><path d="M21.21 15.89A10 10 0 1 1 8 2.83"/>',
   check: '<path d="M20 6 9 17l-5-5"/>',
   "chevron-down": '<path d="m6 9 6 6 6-6"/>',
   "chevron-right": '<path d="m9 18 6-6-6-6"/>',
@@ -47,8 +46,13 @@ export const ICONS = Object.freeze({
   x: '<path d="M18 6 6 18"/><path d="m6 6 12 12"/>',
 });
 
-export const SIDEBAR_PAGE_ICON = standaloneSvg(ICONS["chart-pie"]);
-export const BUDGET_FIELD_ICON = standaloneSvg(ICONS["chart-pie"]);
+// Broam's own icon, `brand/broam-icon.svg` made simpler for one colour and 16 pixels: a gem in a ring of seven segments,
+// all as wide as T3 Code's lines. The segments end square, because round ends would close the gaps between them.
+const BROAM_ICON =
+  '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none"><path d="M13.74 2.15A10 10 0 0 1 18.62 4.5M20.78 7.22A10 10 0 0 1 21.99 12.5M21.21 15.88A10 10 0 0 1 17.84 20.12M14.71 21.63A10 10 0 0 1 9.29 21.63M6.16 20.12A10 10 0 0 1 2.79 15.88M2.01 12.5A10 10 0 0 1 3.22 7.22M5.38 4.5A10 10 0 0 1 10.26 2.15" stroke="#000" stroke-width="2"/><path d="M12 5.5L16.5 11L12 18.5L7.5 11Z" fill="#000"/></svg>';
+
+export const SIDEBAR_PAGE_ICON = BROAM_ICON;
+export const BUDGET_FIELD_ICON = BROAM_ICON;
 export const WORK_TYPE_FIELD_ICON = standaloneSvg(ICONS.tag);
 
 // Provider marks as T3 Code draws them (with their brand colours).
