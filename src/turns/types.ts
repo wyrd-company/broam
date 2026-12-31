@@ -290,4 +290,6 @@ export interface Hold {
   readonly isUp: boolean;
   /** True when automation began the held turn, so narrowed gates still hold it during reviews. */
   readonly isAutomation?: boolean;
+  /** True when the turn is refused for good, because its start lost its ready work. No room ends such a hold, and its thread waits for nothing. */
+  readonly isForGood?: boolean;
 }

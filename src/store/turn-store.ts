@@ -194,7 +194,7 @@ CREATE TABLE IF NOT EXISTS asking (
   workspace TEXT NOT NULL, instance TEXT NOT NULL, at INTEGER NOT NULL, unasked INTEGER NOT NULL, since INTEGER,
   PRIMARY KEY (workspace, instance)
 ) STRICT, WITHOUT ROWID;
--- Automated starts: waiting, admitted or withdrawn. One record holds its models, IDs, reservation and run evidence.
+-- Automated starts: waiting, admitted, withdrawn or taken. One record holds its models, IDs, reservation and run evidence.
 CREATE TABLE IF NOT EXISTS start (
   id TEXT PRIMARY KEY,
   workspace TEXT NOT NULL,
@@ -565,6 +565,16 @@ export class TurnStore {
     return row === undefined ? null : startRowOf(row);
   }
 
+  /** Has a start lose its ready work for good. Its request ID is free again, because whoever asks with that next gets another start. */
+  takeStart(id: StartId, at: Seconds): void {
+    this.#db.run("UPDATE start SET status = 'taken', request_id = id, reserved = '{}', releases = '{}', withdrawn_at = ? WHERE id = ?", at, id);
+  }
+
+  /** The starts of a thread that lost their ready work. */
+  takenStarts(workspace: string, thread: string): StoredStart[] {
+    return this.#db.all("SELECT * FROM start WHERE workspace = ? AND thread_id = ? AND status = 'taken'", workspace, thread).map(startRowOf);
+  }
+
   startsByLaunch(launchId: string): StoredStart[] {
     return this.#db.all("SELECT * FROM start WHERE launch_id = ? ORDER BY created_at ASC, rowid ASC", launchId).map(startRowOf);
   }
@@ -670,9 +680,8 @@ export class TurnStore {
     });
   }
 
-  /** The starts whose run T3 Code can still begin in a thread. The command of one for ready work can be on its way also after it was ended. */
   unbegunStartsForThread(workspace: string, thread: string): StoredStart[] {
-    return this.#db.all("SELECT * FROM start WHERE workspace = ? AND thread_id = ? AND (status = 'admitted' OR (status = 'withdrawn' AND launch_id IS NOT NULL)) AND run_id IS NULL ORDER BY admitted_at ASC, rowid ASC", workspace, thread).map(startRowOf);
+    return this.#db.all("SELECT * FROM start WHERE workspace = ? AND thread_id = ? AND status = 'admitted' AND run_id IS NULL ORDER BY admitted_at ASC, rowid ASC", workspace, thread).map(startRowOf);
   }
 
   unendedStartsForThread(workspace: string, thread: string): StoredStart[] {
@@ -813,9 +822,7 @@ export class TurnStore {
   markStartBegun(id: StartId, threadId: string, runId: string, beganAt: Seconds, messageId: string | null, clearReserved: boolean): void {
     this.#db.run(
       `UPDATE start
-       SET status = 'admitted',
-           withdrawn_at = NULL,
-           thread_id = coalesce(thread_id, ?),
+       SET thread_id = coalesce(thread_id, ?),
            run_id = coalesce(run_id, ?),
            run_began_at = coalesce(run_began_at, ?),
            message_id = coalesce(message_id, ?),
@@ -1136,7 +1143,7 @@ export class TurnStore {
          WHERE (
            (delegated = 1 AND child_gone = 1 AND reserved = '{}')
            OR (
-             coalesce(admitted_at, created_at) < ?
+             coalesce(withdrawn_at, admitted_at, created_at) < ?
              AND NOT (status = 'waiting' AND last_asked_at >= ?)
              AND NOT (status = 'admitted' AND reserved <> '{}' AND run_id IS NOT NULL AND run_ended_at IS NULL)
              AND NOT (delegated = 1 AND thread_id IS NOT NULL AND child_gone = 0)

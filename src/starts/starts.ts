@@ -513,7 +513,9 @@ export class Starts {
         if (launch.workflow === null || (request.thread === undefined && request.project === undefined && request.delegated !== true)) owner ??= launch.owner;
       }
 
-      const id = startIdOf(workspace, request["request-id"]);
+      // The IDs of one whose work was taken are lost with it: T3 Code can have run its command already, and runs it once.
+      let id = startIdOf(workspace, request["request-id"]);
+      while (store.start(id)?.status === "taken") id = startIdOf(workspace, id);
       const created = this.#asOfNow({
         id,
         workspace,
@@ -583,7 +585,7 @@ export class Starts {
         }
         const current = this.#parts.store.startOfWorkspace(workspace, id);
         if (current === null) return UNKNOWN_START;
-        if (current.status === "withdrawn") return this.#afterLaunch(current);
+        if (current.status === "withdrawn" || current.status === "taken") return this.#afterLaunch(current);
         if (current.status === "admitted") return this.#admittedAnswer(current);
         if (this.#askedAgainInTx(current, now)) shouldRevive = true;
 
@@ -632,7 +634,7 @@ export class Starts {
     let freed = false;
     const refused = store.transaction((): StartRefusal | null => {
       const current = store.startOfWorkspace(workspace, id);
-      if (current === null || current.status === "withdrawn") {
+      if (current === null || current.status === "withdrawn" || current.status === "taken") {
         return UNKNOWN_START;
       }
       if (current.runId !== null) {
@@ -731,7 +733,7 @@ export class Starts {
         !byMsg.delegated &&
         byMsg.owner !== "" &&
         byMsg.threadId === thread.id &&
-        (byMsg.status === "admitted" || this.#countsAfterAll(byMsg)) &&
+        byMsg.status === "admitted" &&
         (byMsg.runId === null || byMsg.runId === run.id)
       ) {
         matched = byMsg;
@@ -947,7 +949,7 @@ export class Starts {
               return;
             }
             for (const start of this.#parts.store.unbegunStartsForThread(workspace, threadId)) {
-              if (start.delegated || start.owner === "" || start.messageId === null || (start.status !== "admitted" && !this.#countsAfterAll(start))) continue;
+              if (start.delegated || start.owner === "" || start.messageId === null) continue;
               const run = found.runs.find((one) => one.message === start.messageId && one.hasBegun);
               if (run !== undefined) {
                 this.#observeStartRun(start, threadId, run, now, toLabel);
@@ -1065,27 +1067,17 @@ export class Starts {
     return holder.workspace !== workspace && isLeft && this.#parts.isHeld(holder.workspace) ? null : holder;
   }
 
-  /** The start that got the ready work of one that had been admitted for it before. */
-  #successorOf({ id, status, launchId }: StoredStart): StoredStart | null {
-    if (status !== "withdrawn" || launchId === null) return null;
-    return this.#parts.store.startsByLaunch(launchId).find((one) => one.id !== id && one.status === "admitted") ?? null;
-  }
-
-  /** Whether the thread of a start that was ended is the one that does its ready work, because no other start has that. */
-  #countsAfterAll(start: StoredStart): boolean {
-    return start.status === "withdrawn" && start.launchId !== null && this.#successorOf(start) === null;
-  }
-
   /**
-   * Why a turn may not begin however much room there is: it is the first of a start whose ready work another workspace
-   * has got since. `null` for any other. Without a message it is the first turn of a thread that T3 Code does not show yet.
+   * Why a turn may not begin however much room there is: it is the first of a start whose ready work was taken. `null` for
+   * any other. Without a message it is the first turn of a thread that T3 Code does not show yet.
    */
   takenFrom(workspace: string, thread: string, message: string | null): string | null {
     const { store, known } = this.#parts;
-    const start = message === null ? store.unbegunStartsForThread(workspace, thread).find(({ requestedThread }) => requestedThread === null) : store.startByMessage(workspace, message);
-    const successor = start == null || start.threadId !== thread ? null : this.#successorOf(start);
-    if (successor === null) return null;
-    return `This ready work went to the workspace ${known.workspaces().find(({ id }) => id === successor.workspace)?.name ?? successor.workspace}`;
+    const start = store.takenStarts(workspace, thread).find(({ requestedThread, messageId }) => (message === null ? requestedThread === null : messageId === message));
+    if (start === undefined) return null;
+    const holder = store.startsByLaunch(start.launchId!).find((one) => one.status === "admitted");
+    const name = known.workspaces().find(({ id }) => id === holder?.workspace)?.name;
+    return `This ready work went to ${name === undefined ? "another workspace" : `the workspace ${name}`}`;
   }
 
   /** What a start that was ended is told: who has its launch, that its work is over, or that it has to be asked for again. */
@@ -1109,9 +1101,9 @@ export class Starts {
       withdrawnAt: null,
     };
     this.#parts.store.putStart(admitted);
-    // Another workspace had its ready work for too long, and has it no more.
+    // Another workspace had its ready work for too long, and has lost it.
     for (const before of start.launchId === null ? [] : this.#parts.store.startsByLaunch(start.launchId)) {
-      if (before.id !== start.id && before.status === "admitted") this.#parts.store.putStart({ ...before, status: "withdrawn", reserved: {}, releases: {}, withdrawnAt: now });
+      if (before.id !== start.id && before.status === "admitted") this.#parts.store.takeStart(before.id, now);
     }
     return admitted;
   }

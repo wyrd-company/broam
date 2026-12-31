@@ -370,7 +370,7 @@ export class Turns {
         return { action: "refuse", refusal: refusalOf(told, at) };
       }
       const became = await this.#holds.ask({
-        workspace, thread, agent, session, clients: this.#clientsOf(workspace), model, pool: `${providerOf(agent)}/7d`, ...told, isAutomation: true,
+        workspace, thread, agent, session, clients: this.#clientsOf(workspace), model, pool: `${providerOf(agent)}/7d`, ...told, isAutomation: true, isForGood: true,
         quietSince: agent === "codex" ? this.#beganMonoOf(workspace, thread, run, arrival) : null,
         waitsUntil: until,
         hookAskedAt: askedMono + Math.min(question["waits-for"], HOOK_WAITS) - ASKED_AT_TRANSIT_MARGIN,
@@ -379,6 +379,15 @@ export class Turns {
       const isRefused = became === "held" || (run !== null && store.decided(workspace, run.id)?.decision === "refused");
       if (!this.#stop.signal.aborted) keep(isRefused ? { decision: "refused" } : { decision: "admitted", why: WHY[became] });
       return BEGIN;
+    };
+    /** Why the present turn may not begin at all. A turn that goes on with one without a new message is refused with it. */
+    const takenFrom = ({ thread, present, runs }: ThreadRead): string | null => {
+      if (present === null) return this.#parts.takenFrom?.(workspace, thread.id, null) ?? null;
+      for (let one: RunRead | undefined = present; one !== undefined; one = runs.find(({ id }) => id === one!.continues)) {
+        const reason = this.#parts.takenFrom?.(workspace, thread.id, one.message) ?? null;
+        if (reason !== null) return reason;
+      }
+      return null;
     };
     const alreadyLate = this.#mono() >= until;
     let observed: ObservedRead | undefined;
@@ -439,7 +448,8 @@ export class Turns {
     const keep = (verdict: Verdict, at?: Seconds): void => this.#keep(workspace, thread.id, run, { session, askedAt: wallAskedAt, askedMono, provider: providerOf(agent) }, verdict, at);
     const before = run === null ? this.#joining(workspace, thread.id, session) : (store.decided(workspace, run.id) ?? this.#join(workspace, thread.id, run, session, observedAt));
     const model = question.model ?? (run ?? found.model).model;
-    const taken = run?.hasWorked || before?.decision === "admitted" || (run === null && last !== null) ? null : (this.#parts.takenFrom?.(workspace, thread.id, run?.message ?? null) ?? null);
+    // It comes before what was decided earlier, because a turn that the list showed first was only taken to be admitted.
+    const taken = run?.hasWorked || (run === null && last !== null) ? null : takenFrom(found);
     if (taken !== null) return refuse(thread.id, run, model, taken);
     const startContext = run === null ? null : (this.#parts.matchStart?.(workspace, thread, run, observedAt) ?? null);
     const starts = store.startsOfThread(workspace, thread.id);
@@ -1595,7 +1605,7 @@ export class Turns {
       this.#settle(
         { workspace, thread, run: run.id, decision: "refused", at, why: null, clearSince: null },
         run.began,
-        { pool: reasons[0]?.pool ?? hold.pool, reasons, reopens, model: this.#seen.get(keyOf(workspace, thread))?.model.model ?? null, since: this.#waitsSince(workspace, thread, at) },
+        hold.isForGood ? null : { pool: reasons[0]?.pool ?? hold.pool, reasons, reopens, model: this.#seen.get(keyOf(workspace, thread))?.model.model ?? null, since: this.#waitsSince(workspace, thread, at) },
         agent === null ? null : providerOf(agent),
         run.message ?? null,
         hold.isAutomation === true,
@@ -1720,11 +1730,9 @@ export class Turns {
     for (const hold of this.#holds.all()) {
       if (!hold.isUp) continue;
       const decision = known(hold.workspace, hold.thread, hold.agent, hold.model, hold.isAutomation ? { isAutomation: true } : undefined);
-      const seen = this.#seen.get(keyOf(hold.workspace, hold.thread));
-      const isGone = seen?.isGone ?? false;
-      // A turn that is refused for good waits for nothing, so its hold stands until the turn is over.
-      const active = seen?.active ?? null;
-      if (!isGone && active !== null && this.#parts.store.decided(hold.workspace, active)?.decision === "refused" && this.#parts.store.wait(hold.workspace, hold.thread)?.run !== active) continue;
+      const isGone = this.#seen.get(keyOf(hold.workspace, hold.thread))?.isGone ?? false;
+      // One for good stands until a hook lets another turn begin there, because T3 Code can go on by itself with what was refused, and Codex runs no hook for that.
+      if (hold.isForGood && !isGone) continue;
       if (decision.reasons.length === 0 || isGone) this.#run(this.#holds.end(hold.session), "A hold does not end");
       else this.#holds.tell(hold.session, toldOf(decision, this.#parts.now()), decision.reasons[0]!.pool);
     }
