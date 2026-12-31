@@ -23,7 +23,7 @@ aggregates:
       - name: Usage Charged
         description: The charges of the current period were worked out again after an interval.
       - name: Period Started
-        description: The pool reset, on its date or early. Every budget, old limit and override counts from zero. An expected reset is over when the period began in the day before its time or later.
+        description: The pool reset, on its date or early. Every budget, old limit and override counts from zero. A reset that was expected in the period before is over with it.
       - name: Expected Reset Missed
         description: A reading from an hour after the expected time or later still belongs to the period before it. What looks ahead goes by the period's own reset again, and people are told.
       - name: Reading Lost
@@ -41,7 +41,7 @@ aggregates:
       - name: Clear Exception
         description: A person gives a budget its common share back on one pool.
       - name: Remove Budget
-        description: A person returns an owner's shares to the budget they were taken from, with what was charged to them. When a product's budget goes, its epics keep theirs, taken from Unassigned.
+        description: A person returns an owner's shares to the budget they were taken from, with what was charged to them until then. When a product's budget goes, its epics keep theirs, taken from Unassigned.
       - name: Set Lending
         description: A person sets whether a budget lends what it is not on course to use, or keeps its share. Every budget lends until then, Unassigned included.
       - name: Set Borrowing

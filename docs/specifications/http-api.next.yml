@@ -1,7 +1,7 @@
 # What Broam 0.2.0 makes of http-api.openapi.yml, as a JSON merge patch (RFC 7386): an object here is merged into the one of
 # the same name there, `null` takes a member away, and everything else, a list included, takes the place of what is there.
-# The task that builds a part moves it into the definition and takes it out here. `Blocker` and `Reopening` are also in
-# gate-events.schema.v1.json and change there in the same step, because `task generate` compares the two. The last
+# The task that builds a part moves it into the definition and takes it out here. `Blocker`, `Reopening`, `Owner`
+# and `PoolId` are also in gate-events.schema.v1.json and change there in the same step, as `task generate` checks. The last
 # one deletes this file and scripts/next-definition.test.mjs, which checks the definition that comes of the two.
 info:
   version: 0.2.0
@@ -89,7 +89,7 @@ paths:
 
         An action either reads or changes, and each change has a `change-id`, which the plugin makes once for each press, such as a UUID. Broam keeps it with the change, the person and the time. **The same `change-id` again gets the first answer and changes nothing,** also when something newer was changed since. So a plugin that got no answer sends the same call again. A refused change is not kept, and is decided again when it comes again.
 
-        **Division revision.** `Division.revision` is one number for the whole division, raised by each change of the division (shares, budgets and what they cover, lending and borrowing, the end of an old limit, the reserve, workspaces, the end of an epic that had a budget, and an undo of any of them). Every save of the division (`shares.save`, `budget.add`, `budget.edit`, `budget.remove`, `epic.finish`, `lending.save`, `limit.end`, `workspace.hold`, `workspace.remove`) names the `revision` that the person saw (from the preview when previewed, or else from `budgets` or `environments`). When the division has moved on, Broam refuses with `division-changed` and writes nothing, unless the `change-id` is already known, in which case it returns the first answer. Every action that revises the division — including `change.undo` when it undoes one — returns the resulting `division` (with its new `revision`) in its result, built the same way `budgets` builds it, and a repeated `change-id` returns that first stored answer again.
+        **Division revision.** `Division.revision` is one number for the whole division, raised by each change of the division (shares, budgets and what they cover, lending and borrowing, the end of an old limit, the reserve, workspaces, the end of an epic that had a budget, and an undo of any of them). Every save of the division (`shares.save`, `budget.add`, `budget.edit`, `budget.remove`, `epic.finish`, `lending.save`, `limit.end`, `workspace.hold`, `workspace.remove`) names the `revision` that the person saw (from the preview when previewed, or else from `budgets`, `notifications` or `environments`). When the division has moved on, Broam refuses with `division-changed` and writes nothing, unless the `change-id` is already known, in which case it returns the first answer. Every action that revises the division — including `change.undo` when it undoes one — returns the resulting `division` (with its new `revision`) in its result, built the same way `budgets` builds it, and a repeated `change-id` returns that first stored answer again.
 
         **Undo.** For ten minutes, `change.undo` puts back what a change of shares, budgets, lending, old limits, ready work, expected resets, promotions or workspaces replaced, and for longer the end of an epic. It covers none of the other changes. The answer to each change says until when, which is never after the end of a week in which it was made. Broam also refuses when it could not put it back exactly.
 
@@ -202,6 +202,34 @@ components:
           type: boolean
           default: false
           description: Whether the time is that of a reset that a person expects. `about` is then true, and the text of the reason says that a reset is expected.
+
+    Owner:
+      description: The product or epic that work is for, as a path, such as `storefront` or `storefront/checkout-epic`. A budget for types of work counts as an owner like a product. `GET /v1/gates` lists the owners that have a budget. One without a budget is fine, and nothing has to be registered. The work of an epic then counts in its product's budget. When that has none either, the work counts in the budget that covers its work type, and otherwise in Unassigned.
+    PoolId:
+      description: One limit of one provider, as the provider and the name of its usage window, such as `claude/7d`, `claude/7d-fable` or `antigravity/gemini-weekly`. `GET /v1/gates` and `budgets` list those there are.
+    BudgetList:
+      properties:
+        limits-set:
+          description: Whether a person has set a share or the reserve yet, or had set a limit by type of work in Broam 0.1. Until then nothing is blocked.
+    ThreadList:
+      properties:
+        work-types:
+          description: The usual work types (`building`, `review`, `orchestration`, `dependency-updates`) together with every other work type that Broam has seen, that a budget covers or that has an old limit.
+    ThreadView:
+      properties:
+        used:
+          items:
+            properties:
+              cap:
+                description: What its work type used in every budget, of what an old limit allows it. `null` when it has none.
+    FinishedEpic:
+      properties:
+        counts-in:
+          description: Where the share went, with what the epic was charged in the present week until then.
+    BudgetRemoved:
+      properties:
+        counts-in:
+          description: Where the share went, with what was charged in the present week until then. Later use counts where the next of the order says.
 
     # ---- Answers in parts ----
     After:
@@ -347,8 +375,6 @@ components:
                 lends: true
                 never-borrows: false
                 held: 0
-                covers:
-                  - {kind: project, workspace: 3e1f0a52-7c4b-4d19-8a26-5b9d0c7e4f11, project: project-store}
                 estimate: null
                 pools:
                   - pool: claude/7d
@@ -377,8 +403,6 @@ components:
                 lends: true
                 never-borrows: false
                 held: 1
-                covers:
-                  - {kind: thread-group, thread-group: g-checkout}
                 estimate: null
                 pools:
                   - pool: claude/7d
@@ -426,8 +450,6 @@ components:
                 lends: true
                 never-borrows: true
                 held: 0
-                covers:
-                  - {kind: work-type, work-type: dependency-updates}
                 estimate: null
                 pools:
                   - pool: claude/7d
@@ -456,7 +478,6 @@ components:
                 lends: true
                 never-borrows: false
                 held: 0
-                covers: []
                 estimate: null
                 pools:
                   - pool: claude/7d
@@ -643,12 +664,12 @@ components:
         resets-at:
           description: The week's own reset, as the provider named it. `null` together with `began-at`.
         expected-reset:
-          description: The earlier reset that a person expects, or `null`. A pool that is `inside` another has that one's when it is earlier than its own.
+          description: The reset that a person expects, or `null`. It is the entry that `plan-until` goes by, and without one the pool's own that is `missed` or `unknown`, or else that of the pool that it is `inside`.
           anyOf:
             - $ref: '#/components/schemas/ExpectedReset'
             - type: 'null'
         plan-until:
-          description: The time that everything which looks ahead goes by, here and in the budgets. It is `resets-at`, or the time of an `expected-reset` that is `expected` or `due`. `null` together with `began-at`.
+          description: The time that everything which looks ahead goes by, here and in the budgets. It is the earliest of `resets-at` and each entry that is `expected` or `due`, of this pool or of the one that it is `inside`. `null` together with `began-at`.
           anyOf:
             - $ref: '#/components/schemas/Time'
             - type: 'null'
@@ -675,7 +696,7 @@ components:
             - due
             - unknown
             - missed
-          description: '`expected`: its time is to come. `due`: it has come, less than an hour ago, and no reading shows the reset yet. `unknown`: an hour has passed, and the provider could not be read since. `missed`: a reading from an hour after it or later still shows the old week. With the last two, everything goes by `resets-at` again. It is gone once a reading shows the reset.'
+          description: '`expected`: its time is to come. `due`: it has come, less than an hour ago, and no reading shows the reset yet. `unknown`: an hour has passed, and no reading was taken since that hour was over. `missed`: a reading from then or later still shows the old week. With the last two, everything goes by `resets-at` again. It is gone once the week in which it was entered is over.'
         pool:
           description: The pool that it was entered for. Name it in `reset.expect`.
           $ref: '#/components/schemas/PoolId'
@@ -694,7 +715,6 @@ components:
         - lends
         - never-borrows
         - held
-        - covers
         - estimate
         - pools
       properties:
@@ -704,12 +724,12 @@ components:
         held:
           type: integer
           minimum: 0
-          description: How many of its threads are held. `budget` lists them.
-        covers:
-          description: What a person gave it, either work types or places. `budget` names them. Unassigned has whatever nothing else covers, and lists nothing here.
+          description: How many of its threads are held. `budget` lists them, with what the budget covers.
+        covers: null
     BudgetForecast:
       description: What will be charged to it at the pool's `plan-until`. `null` while the pool has no forecast.
     Slice:
+      description: What a budget has of one pool beside its epics, and how it stands there. The row of a product shows the totals beside `own`, and its state, its words and its colour go by this. The open row names this part, and the share bar has a block for it. It has no row of its own.
       properties:
         leaves:
           description: What it will leave of its share at the pool's `plan-until`. `null` without a forecast.
@@ -883,7 +903,7 @@ components:
           $ref: '#/components/schemas/Time'
         work-types:
           type: array
-          description: The usual work types (`building`, `review`, `orchestration`, `dependency-updates`) together with every other work type that Broam has seen or that a budget covers, in the order in which to show them.
+          description: The usual work types (`building`, `review`, `orchestration`, `dependency-updates`) together with every other work type that Broam has seen, that a budget covers or that has an old limit, in the order in which to show them.
           items:
             type: object
             required:
@@ -942,7 +962,7 @@ components:
                 $ref: '#/components/schemas/OwnerLabel'
         environments:
           type: array
-          description: The workspaces that have joined, with their projects.
+          description: The workspaces that have joined, each with all of its projects. A part of an answer has whole workspaces.
           items:
             type: object
             required:
@@ -1022,6 +1042,7 @@ components:
         - revision
         - xolotl-silent-since
         - join-command
+        - unread-providers
         - environments
         - unjoined
         - next
@@ -1038,9 +1059,12 @@ components:
         join-command:
           type: string
           description: The command that makes a workspace join or its hook work again, with the address that this call came to.
+        unread-providers:
+          description: The providers that were never read. Their agents are not held to budgets until they are, whatever their `state` is.
+          $ref: '#/components/schemas/UnreadProviders'
         environments:
           type: array
-          description: The workspaces that have joined, by name.
+          description: The workspaces that have joined, those with a problem first and then by name. A problem is that it does not answer, or that an agent of a held one is `not-asking`.
           items:
             $ref: '#/components/schemas/Workspace'
         unjoined:
@@ -1065,6 +1089,8 @@ components:
           revision: 4
           xolotl-silent-since: null
           join-command: npx @wyrd-company/broam-hook setup https://broam.example.com
+          unread-providers:
+            - {provider: {id: codex, name: Codex}, since: '2027-03-06T18:00:00Z'}
           environments:
             - id: 3e1f0a52-7c4b-4d19-8a26-5b9d0c7e4f11
               name: build-box
@@ -1130,6 +1156,8 @@ components:
       required:
         - at
         - caller
+        - revision
+        - xolotl-silent-since
         - notifications
         - more
       properties:
@@ -1137,10 +1165,15 @@ components:
           $ref: '#/components/schemas/Time'
         caller:
           $ref: '#/components/schemas/Caller'
+        revision:
+          description: Send it with `limit.end` and `epic.finish`.
+          $ref: '#/components/schemas/DivisionRevision'
+        xolotl-silent-since:
+          $ref: '#/components/schemas/XolotlSilentSince'
         notifications:
           type: array
           maxItems: 200
-          description: In the order in which to show them, by kind and then the oldest first.
+          description: In the order in which to show them, by kind and then the oldest first. Broam ends the list at 200 entries or at 200 KiB, whichever comes first.
           items:
             $ref: '#/components/schemas/Notification'
         more:
@@ -1150,6 +1183,8 @@ components:
       examples:
         - at: '2027-03-07T10:00:00Z'
           caller: 4f8k2mQ9xL7pN1vR3sT6uW8yZ0aB2cD4eF6gH8iJ0kL
+          revision: 4
+          xolotl-silent-since: null
           notifications:
             - id: reset-due:claude:2027-03-08T14:00:00Z
               kind: reset-due
@@ -1234,6 +1269,7 @@ components:
           description: Since when its cause is so.
           $ref: '#/components/schemas/Time'
         reset:
+          description: What to show of when to claim it and when it expires. `text` names what it is for, so nothing has to be made of the ID in `pool`.
           $ref: '#/components/schemas/HeldReset'
         environment:
           $ref: '#/components/schemas/WorkspaceRef'
@@ -1273,7 +1309,7 @@ components:
                 then: {properties: {epic: true}, required: [epic]}
     OldLimit:
       type: object
-      description: A limit on one work type across every budget, set before Broam 0.2.0. It holds until a person ends it, and none can be set. A budget that covers the type ends it too. Begin the form of such a budget with these shares and `never-borrows`.
+      description: A limit on one work type across every budget, set before Broam 0.2.0. It holds until a person ends it, and none can be set. A budget that covers the type ends it too. Begin the form of such a budget with these shares, lowered to what is free on each pool, and with `never-borrows`.
       required:
         - work-type
         - name
@@ -1286,10 +1322,13 @@ components:
           type: string
           description: What a page calls the type.
         share:
-          $ref: '#/components/schemas/Share'
+          description: The most of every pool. `null` for a limit that was set for some pools alone. Then the others have none.
+          anyOf:
+            - $ref: '#/components/schemas/Share'
+            - type: 'null'
         exceptions:
           type: array
-          description: The pools on which it is another share.
+          description: The pools on which it is another share, or with `share` `null` those on which it is one at all.
           items:
             type: object
             required:
@@ -1300,6 +1339,9 @@ components:
                 $ref: '#/components/schemas/PoolId'
               share:
                 $ref: '#/components/schemas/Share'
+      examples:
+        - {work-type: dependency-updates, name: Dependency updates, share: 3, exceptions: [{pool: codex/7d, share: 5}]}
+        - {work-type: review, name: Review, share: null, exceptions: [{pool: codex/7d, share: 20}]}
     LimitEndPayload:
       type: object
       description: Ends an old limit. What it held goes on where its budget has room.
@@ -1341,6 +1383,7 @@ components:
       required:
         - at
         - caller
+        - xolotl-silent-since
         - pools
         - next
       properties:
@@ -1348,22 +1391,29 @@ components:
           $ref: '#/components/schemas/Time'
         caller:
           $ref: '#/components/schemas/Caller'
+        xolotl-silent-since:
+          $ref: '#/components/schemas/XolotlSilentSince'
         pools:
           type: array
-          description: The weekly pools that have a finished week, in the order in which to show them, without those that are `inside` another. A part of an answer has whole pools.
+          description: The weekly pools in the order in which to show them, without those that are `inside` another. A part of an answer has whole pools.
           items:
             type: object
             required:
               - pool
+              - resets-at
               - weeks
             properties:
               pool:
                 $ref: '#/components/schemas/PoolRef'
+              resets-at:
+                description: The own reset of the present week, at which the next week is finished. `null` when that week has not begun.
+                anyOf:
+                  - $ref: '#/components/schemas/Time'
+                  - type: 'null'
               weeks:
                 type: array
-                minItems: 1
                 maxItems: 6
-                description: The newest first.
+                description: The newest first. Empty until the first one is finished.
                 items:
                   $ref: '#/components/schemas/FinishedWeek'
         next:
@@ -1371,8 +1421,10 @@ components:
       examples:
         - at: '2027-03-12T10:00:00Z'
           caller: 4f8k2mQ9xL7pN1vR3sT6uW8yZ0aB2cD4eF6gH8iJ0kL
+          xolotl-silent-since: null
           pools:
             - pool: {id: claude/7d, provider: claude, name: Claude}
+              resets-at: '2027-03-17T09:00:00Z'
               weeks:
                 - began-at: '2027-03-03T09:00:00Z'
                   ended-at: '2027-03-10T09:00:00Z'
@@ -1380,17 +1432,22 @@ components:
                   expired: 22.5
                   elsewhere: 1.5
                   before-measuring: 0
-                  reserve: {share: 10, left: 8.5}
+                  reserve: {share: 10, left: 10}
                   rows:
                     - {kind: budget, id: storefront, name: Storefront, product: null, used: 53, extra: 0, share: 55, borrowed: 4, lent: 1.3, expired: 4.7}
                     - {kind: budget, id: storefront/checkout-epic, name: Checkout, product: storefront, used: 44, extra: 0, share: 40, borrowed: 4, lent: 0, expired: 0}
                     - {kind: budget, id: dependency-updates, name: Dependency updates, product: null, used: 6, extra: 0, share: 10, borrowed: 0, lent: 0.9, expired: 3.1}
                     - {kind: budget, id: unassigned, name: Unassigned, product: null, used: 17, extra: 0, share: 25, borrowed: 0, lent: 1.8, expired: 6.2}
+            - pool: {id: codex/7d, provider: codex, name: Codex}
+              resets-at: '2027-03-15T12:30:00Z'
+              weeks: []
           next: null
         - at: '2027-03-12T10:00:00Z'
           caller: 4f8k2mQ9xL7pN1vR3sT6uW8yZ0aB2cD4eF6gH8iJ0kL
+          xolotl-silent-since: null
           pools:
             - pool: {id: claude/7d, provider: claude, name: Claude}
+              resets-at: '2027-03-17T09:00:00Z'
               weeks:
                 - began-at: '2027-03-03T09:00:00Z'
                   ended-at: '2027-03-10T09:00:00Z'
@@ -1398,7 +1455,7 @@ components:
                   expired: 22.5
                   elsewhere: 1.5
                   before-measuring: 0
-                  reserve: {share: 10, left: 8.5}
+                  reserve: {share: 10, left: 10}
                   rows:
                     - {kind: operator, id: ana, name: ana, product: null, used: 40, extra: 0, share: null, borrowed: null, lent: null, expired: null}
                     - {kind: operator, id: ben, name: ben, product: null, used: 20, extra: 0, share: null, borrowed: null, lent: null, expired: null}
@@ -1495,8 +1552,10 @@ components:
           description: Everything charged to it. For a product, that of its epics included.
           $ref: '#/components/schemas/Percent'
         extra:
-          description: The part of `used` that overrides paid.
-          $ref: '#/components/schemas/Percent'
+          description: The part of `used` that overrides paid. `null` for a week that was settled before Broam 0.2.0.
+          anyOf:
+            - $ref: '#/components/schemas/Percent'
+            - type: 'null'
         share:
           description: The budget's share at the end of the week. `null` for a work type or a person, and like the three after it for a week that was settled before Broam 0.2.0.
           anyOf:
@@ -1557,7 +1616,7 @@ components:
             | `page-outdated` | The action is `overview`, which the plugin of Broam 0.1 asks for. The message says to update the plugin |
             | `share-too-large`, `share-too-small` | What the share is taken from has too little left, or the epics inside have more. `limit` says which share and the most or the least that it can be |
             | `budget-exists` | The owner has a budget |
-            | `cannot-cover` | The budget would cover work types beside something else, or work types although it is an epic's or has epics |
+            | `cannot-cover` | The budget would cover work types beside something else, or work types although it is an epic's or has epics, or it would be an epic's inside one that covers work types |
             | `not-found` | There is no such thing, or no longer |
             | `provider-limit` | The provider's own limit is reached, and no override passes that |
             | `no-weekly-pool` | The model draws on no weekly pool, so there is nothing to override |
