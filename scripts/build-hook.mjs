@@ -3,6 +3,7 @@
 // with zero runtime dependencies, and optionally packs and verifies the npm tarball.
 import { execFileSync } from "node:child_process";
 import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { isBuiltin } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -12,6 +13,8 @@ import { build } from "esbuild";
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const PKG_DIR = join(REPO_ROOT, "packages", "broam-hook");
 const LICENSES_DIR = join(REPO_ROOT, "LICENSES");
+/** Packages that `ws` tries to load for speed, and goes without. */
+const WITHOUT = new Set(["bufferutil", "utf-8-validate"]);
 const SEMVER = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/u;
 
 /** `bundledPackages` has each package's folder by its name, because pnpm puts what a dependency needs beside that dependency alone. */
@@ -83,6 +86,11 @@ async function bundleInto(outDir) {
     entryPoints: [join(REPO_ROOT, "src", "hook", "cli.ts")],
     outfile: join(outDir, "cli.mjs"),
   });
+  // What the bundle still loads, as esbuild knows it, also where it is loaded only when it is needed.
+  for (const [name, { metafile }] of Object.entries({ "hook.mjs": hookResult, "cli.mjs": cliResult })) {
+    const outside = Object.values(metafile.outputs).flatMap((output) => output.imports).map(({ path }) => path).filter((path) => !isBuiltin(path) && !WITHOUT.has(path));
+    if (outside.length > 0) throw new Error(`dist/${name} must run as a single file, and loads ${outside.join(", ")}`);
+  }
   const hookInputs = Object.keys(hookResult.metafile?.inputs ?? {});
   const forbiddenInHook = hookInputs.filter((input) => input.includes("jsonc-parser") || input.includes("smol-toml"));
   if (forbiddenInHook.length > 0) {
@@ -112,6 +120,19 @@ function assertOnlyNodeBuiltins(filePath) {
   }
 }
 
+/** `cli.mjs` runs as one file: an installer keeps a copy of it beside the settings, to remove them when the package is gone. */
+function verifyAlone(cli) {
+  const folder = mkdtempSync(join(tmpdir(), "broam-hook-alone-"));
+  try {
+    const copy = join(folder, "remove-broam.mjs");
+    cpSync(cli, copy);
+    const run = (...given) => execFileSync(process.execPath, [copy, ...given], { cwd: folder, encoding: "utf8" });
+    if (run("--version").trim() !== version || !run("remove", "--help").startsWith("Usage: broam-hook remove")) throw new Error("A copy of cli.mjs alone does not run.");
+  } finally {
+    rmSync(folder, { recursive: true, force: true });
+  }
+}
+
 function verifyBundle(distDir) {
   for (const name of ["hook.mjs", "cli.mjs"]) {
     const file = join(distDir, name);
@@ -119,6 +140,7 @@ function verifyBundle(distDir) {
     const out = execFileSync(process.execPath, [file, "--version"], { encoding: "utf8" }).trim();
     if (out !== version) throw new Error(`Expected ${name} --version to print ${version}, got ${out}`);
   }
+  verifyAlone(join(distDir, "cli.mjs"));
   const help = execFileSync(process.execPath, [join(distDir, "cli.mjs"), "--help"], { encoding: "utf8" });
   if (!help.includes("setup") || !help.includes("remove")) {
     throw new Error("cli.mjs --help did not list setup and remove.");
