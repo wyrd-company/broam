@@ -523,8 +523,8 @@ describe("client key discovery, --key-file, and secret-safe helper execution", (
       assert.equal(await runSetup(["https://broam.example.com", "--user", "--no-color", `--key-file=codex=${looseKey}`], { ...baseDeps(), stderr: (l) => errLoose.push(l) }), 1);
       assert.ok(errLoose.some((l) => l.includes("readable only by you")));
 
-      // 2b. Installers call setup with a made-up name and read from this answer which instances Broam counts, because nothing else says so
-      // (https://github.com/wyrd-company/broam/issues/118). So its words, the order and the exit code stay until there is another way.
+      // 2b. Installers from before `--key-file '*=<path>'` call setup with a made-up name and read from this answer which instances Broam counts
+      // (https://github.com/wyrd-company/broam/issues/118). So its words, the order and the exit code stay for them.
       const errUnknown: string[] = [];
       assert.equal(await runSetup(["https://broam.example.com", "--no-color", "--key-file=which=/dev/null"], { ...baseDeps(), stderr: (l) => errUnknown.push(l) }), 2);
       assert.deepEqual(errUnknown, ['✗ Unknown provider instance "which" for --key-file. Installed: claudeAgent, codex. Nothing was changed.']);
@@ -537,6 +537,26 @@ describe("client key discovery, --key-file, and secret-safe helper execution", (
       assert.equal(await runSetup(["https://broam.example.com", "--user", "--no-color", `--key-file=codex=${privateKey}`], { ...baseDeps(), stdout: (l) => out3.push(l) }), 0);
       assert.ok(out3.some((l) => l.includes("Claude Code uses the Xolotl key agents/claude-box")));
       assert.ok(out3.some((l) => l.includes("Codex uses the Xolotl key agents/codex-box")));
+
+      // 3b. One file for every instance, whatever the machine has. A file of an instance's own goes before it, in either order.
+      const [sharedKey, codexKey] = ["shared", "codex-own"].map((name) => {
+        const file = join(root, `${name}.key`);
+        writeFileSync(file, `xol_${name}\n`, { mode: 0o600 });
+        return file;
+      });
+      const joinedWith = async (...keyFiles: readonly string[]): Promise<unknown> => {
+        seenJoinBodies.splice(0);
+        assert.equal(await runSetup(["https://broam.example.com", "--user", "--no-color", ...keyFiles.map((one) => `--key-file=${one}`)], { ...baseDeps(), stdout: () => {}, stderr: () => {} }), 0);
+        return seenJoinBodies[0]!["client-keys"];
+      };
+      const key = (name: string, ...agents: readonly string[]) => ({ sha256: sha256(`xol_${name}`), "coding-agents": agents });
+      assert.deepEqual(await joinedWith(`*=${sharedKey}`), [key("shared", "claude-code", "codex")]);
+      for (const order of [[`*=${sharedKey}`, `codex=${codexKey}`], [`codex=${codexKey}`, `*=${sharedKey}`]]) {
+        assert.deepEqual(await joinedWith(...order), [key("shared", "claude-code"), key("codex-own", "codex")]);
+      }
+      const errAll: string[] = [];
+      assert.equal(await runSetup(["https://broam.example.com", "--no-color", `--key-file=*=${looseKey}`], { ...baseDeps(), stderr: (l) => errAll.push(l) }), 1);
+      assert.ok(errAll.some((l) => l.includes("readable only by you")));
 
       // 4. Interactive hidden prompt resolves Codex without --key-file!
       const out4: string[] = [];

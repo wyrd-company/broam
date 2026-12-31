@@ -79,6 +79,7 @@ Example: npx @wyrd-company/broam-hook setup https://broam.example.com
   --t3-base-dir <folder>      T3 Code data folder (defaults to T3CODE_HOME or ~/.t3).
   --ca-file <file>            PEM file of extra certificate authorities to trust.
   --key-file <inst>=<file>    Supply an instance's Xolotl key from a private (0600/0400) file (repeatable).
+                              '*=<file>' is the key of every instance that has no --key-file of its own.
   --user                      Install in each provider's home folder instead of machine-wide.
   --no-color                  Do not colour output.
   -h, --help                  Show this.
@@ -923,6 +924,7 @@ export async function runSetup(args: readonly string[], deps: SetupDeps = {}): P
   const isInteractive = deps.isInteractive ?? process.stdin.isTTY === true;
   const suppliedDigests = new Map<string, string>();
   const rawKeyFiles = Array.isArray(parsed.values["key-file"]) ? parsed.values["key-file"] : [];
+  let keyFileForAll: string | null = null;
   for (const spec of rawKeyFiles) {
     const eq = spec.indexOf("=");
     if (eq <= 0 || eq === spec.length - 1) {
@@ -931,9 +933,14 @@ export async function runSetup(args: readonly string[], deps: SetupDeps = {}): P
     }
     const targetName = spec.slice(0, eq).trim();
     const rawPath = spec.slice(eq + 1).trim();
+    if (targetName === "*") {
+      keyFileForAll = rawPath;
+      continue;
+    }
     const matches = installed.filter((i) => i.id === targetName || i.name === targetName);
     const agentMatches = matches.length > 0 ? matches : installed.filter((i) => i.agent === targetName);
     if (agentMatches.length === 0) {
+      // Installers written before `*` ask with a made-up name and read the instances here, so the words stay as they are.
       err(formatErrorLine(icons.bad, `Unknown provider instance "${targetName}" for --key-file. Installed: ${installed.map((i) => i.id).join(", ")}. Nothing was changed.`));
       return 2;
     }
@@ -943,6 +950,16 @@ export async function runSetup(args: readonly string[], deps: SetupDeps = {}): P
     }
     try {
       suppliedDigests.set(agentMatches[0]!.id, sha256Hex(readPrivateKeyFile(rawPath, home)));
+    } catch (error) {
+      err(formatErrorLine(icons.bad, `${(error as Error).message} Nothing was changed.`));
+      return 1;
+    }
+  }
+
+  if (keyFileForAll !== null) {
+    try {
+      const digest = sha256Hex(readPrivateKeyFile(keyFileForAll, home));
+      for (const { id } of installed) if (!suppliedDigests.has(id)) suppliedDigests.set(id, digest);
     } catch (error) {
       err(formatErrorLine(icons.bad, `${(error as Error).message} Nothing was changed.`));
       return 1;
