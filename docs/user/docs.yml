@@ -22,7 +22,7 @@ assets:
 products:
   broam:
     name: Broam
-    version: 0.1.0
+    version: 0.1.1
     docs-version: 0.1.0
     tagline: Divide each AI provider's weekly limit between your products, epics and types of work.
     blurb: A self-hosted usage budget service for T3 Code workspaces that measures subscription usage through Xolotl, enforces shares and limits with a lightweight workspace hook, and puts budget controls inside T3 Code through a Kiroshi plugin.

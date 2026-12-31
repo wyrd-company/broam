@@ -1,6 +1,6 @@
 {
   "name": "@wyrd-company/broam-hook",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Coding-agent hook and workspace setup command for Broam",
   "license": "Apache-2.0",
   "type": "module",
