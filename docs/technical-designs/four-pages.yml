@@ -57,7 +57,7 @@ proposed-design:
   a-part-of-the-week: |-
     Fable's limit is a part of Claude's week and never more than half of it. So the Budgets page shows it in percent of Claude's week: "22.7% of 50%", with a bar half as long as Claude's. A budget with a share of 35% has "of 17.5%" there.
 
-    Everything else keeps the pool's own percent. A share is one number for every pool, readings, charges and decisions go by the pool's own limit, and the [HTTP API](../specifications/http-api.yml) gives every figure of a pool in its own percent, with `part` beside it. The page multiplies by `part` in one function, through which every figure in a line of a pool that is `inside` another goes: what is used, the share, the forecast, what is borrowed and lent, what is left of the reserve, and the marks on the bar. It rounds to a tenth after that. What a person types or grants, such as a share or an override's amount, stays the number that it is, and so does the text of a reason, which names the limit that it is about.
+    Everything else keeps the pool's own percent. A share is one number for every pool, readings, charges and decisions go by the pool's own limit, and the [HTTP API](../specifications/http-api.yml) gives every figure of a pool in its own percent, with `part` beside it. The page multiplies by `part` in one function, through which every figure in a line of a pool that is `inside` another goes: what is used, the share, the forecast, what is borrowed and lent, what is left of the reserve, and the marks on the bar. It rounds to a tenth after that. What a person types or grants, such as a share or an override's amount with what of it is used, stays the number that it is, and so does the text of a reason, which names the limit that it is about.
 
     | `part` | Figures and bar | Words |
     |---|---|---|
@@ -73,7 +73,7 @@ proposed-design:
         part: 40
     ```
 
-    `part` is a number above 0 and up to 100, in percent of the provider's limit for all models. An entry has `models`, `part` or both, and what it leaves out stays as Broam finds it. One with `part` for a limit that is inside no other stops the service at its start like any other wrong setting. The setting's description in the configuration's schema, and so the published reference, names the help page as the source of the 50%.
+    `part` is a number above 0 and up to 100, in percent of the provider's limit for all models. An entry has `models`, `part` or both, and what it leaves out stays as Broam finds it. Limits are found while Broam runs, so a `part` for one that is inside no other changes nothing, and the log says so once the limit is found. The setting's description in the configuration's schema, and so the published reference, names the help page as the source of the 50%.
   colour: |-
     | Amber | By |
     |---|---|
