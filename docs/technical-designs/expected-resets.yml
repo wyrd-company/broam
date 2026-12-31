@@ -1,7 +1,7 @@
 $schema: https://refinery.systems/ontology/technical-design
 relationships:
-  models:
-    - usage-budgeting
+  related-to:
+    - architecture
 objective: >-
   Plan each provider's week toward a reset that a person knows of from the provider's announcement, so that what would be left at that time is used before it, while only a reading ends a week and the reserve stays whole.
 background:
@@ -18,6 +18,8 @@ design-challenges:
   which-reset-it-was: >-
     A reading that shows a new week does not say why. A claimed reset, days before an announced one, begins a new week as well, and the announcement still stands. So a new week ends the entry only when it began in the day before the expected time or after that.
 proposed-design:
+  high-level-overview: >-
+    A person enters the time of an announced reset for a weekly pool. Until an hour after it, everything that looks ahead goes by that time, so that budgets lend more and ready work starts before it. Charges, shares, the reserve and the week itself go by readings alone. The entry ends when a reading shows the reset, and people are told when a reading shows that it did not come.
   an-entry: |-
     An entry belongs to one weekly pool of the measured account and holds a time and the person who entered it. The time is later than now and before the pool's own reset. A week that has not begun takes none, because nothing of it would be lost. A person changes and removes it, and each of these can be undone like a promotion, until the time in it is over.
 

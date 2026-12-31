@@ -1,7 +1,7 @@
 $schema: https://refinery.systems/ontology/technical-design
 relationships:
-  models:
-    - usage-budgeting
+  related-to:
+    - architecture
 objective: >-
   Let a budget cover a type of work across every project, let any budget be kept from borrowing, and end limits by type of work without changing a share or dropping a limit unannounced.
 background:
@@ -20,6 +20,8 @@ design-challenges:
   limits-that-people-rely-on: >-
     An installation can have limits by type of work. Turning one into a budget would take a share from somebody, and dropping it would let work run on that a person had limited. So it goes on holding, where people see it, until one of them decides, as the [decision](../decisions/old-limits-hold-until-a-person-ends-them.yml) records.
 proposed-design:
+  high-level-overview: >-
+    A work type is one more source that a budget can cover, asked after what a thread was given or got from the thread that started it, and before its thread group, project and workspace. Never borrowing is a second switch of every budget beside lending. A limit by type of work from Broam 0.1 holds until a person gives the type a budget or drops the limit.
   covering-a-type: |-
     A work type is a source like a workspace, a project and a thread group: `{ "kind": "work-type", "work-type": "dependency-updates" }`, with the key `["work-type", "dependency-updates"]`. It is kept, previewed, moved from one budget to another and undone like every other source, and holds for each pool's present period from its start. It is covered in every workspace, those that join later included.
 
