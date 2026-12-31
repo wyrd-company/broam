@@ -571,7 +571,7 @@ proposed-design:
     | `xolotl.key` | Yes | A client key with the `budget` scope, as a secret |
     | `kiroshi.url` | Yes | The address of the Kiroshi Controller whose signed calls Broam accepts: HTTPS, or HTTP on a loopback address |
     | `nats` | No | The NATS server and Broam's credentials for it. Without it no gate event is published |
-    | `pools` | No | Corrections: for a provider's window, the models that draw on it |
+    | `pools` | No | Corrections: for a provider's window, the models that draw on it, and which `part` of the provider's week it is, as the [design of the four pages](four-pages.yml) says |
     | `ca-file` | No | Certificate authorities to trust besides the system's, for a deployment that has its own |
     | `listen-address`, `state-dir` | No | Where Broam listens and keeps its files. Built-in defaults suit the container image (`0.0.0.0:8420` and `/data`), and values in `config.yml` win over them. The container health check reads the same file and environment sources as `broam serve` and does not see command-line flags, so set these in the file or environment when running the container |
     | `vault` | No | The OpenBao server for secrets that are read from one |
