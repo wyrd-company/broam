@@ -7907,14 +7907,11 @@ function renderPoolHead(ctx, pool, division, firstRun) {
       ? reuseNode(`pool-nomodels:${pool.id}`, () => h("span", { class: "b-sub b-warning" }, "No model used lately counts toward this limit."))
       : null;
 
-  const tailEl = pool["is-new"]
-    ? reuseNode(`pool-new:${pool.id}`, () => h("span", { class: "b-sub b-info" }, "New"))
-    : firstRun
-      ? null
-      : renderPromotion(ctx, pool);
+  const newEl = pool["is-new"] ? reuseNode(`pool-new:${pool.id}`, () => h("span", { class: "b-sub b-info" }, "New")) : null;
+  const promotionEl = firstRun ? null : renderPromotion(ctx, pool);
 
   const head = reuseNode(`pool-head:${pool.id}`, () => h("div", { class: "b-pool" }));
-  patchChildren(head, [poolTop, renderWeekBar(ctx, pool, division), noteEl, renderNotBegun(ctx, pool), subEl, noModelsEl, tailEl]);
+  patchChildren(head, [poolTop, renderWeekBar(ctx, pool, division), noteEl, renderNotBegun(ctx, pool), subEl, noModelsEl, newEl, promotionEl]);
   return head;
 }
 

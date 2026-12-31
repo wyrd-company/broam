@@ -219,6 +219,9 @@ CREATE TABLE IF NOT EXISTS secret (name TEXT PRIMARY KEY, value BLOB NOT NULL) S
 /** A change of a table above also needs a migration here, as `Tables` says. */
 export const TABLES: Tables = { name: "broam.db", mark: 0x42726d53, schema: SCHEMA, migrations: [] };
 
+/** The state that has the time of a pool's first reading. */
+const firstReadingOf = ({ provider, account, window }: Pool): `first-reading ${string}` => `first-reading ${provider}/${account}/${window}`;
+
 export interface HeldReset {
   readonly provider: Limit["provider"];
   readonly expiresAt: Seconds | null;
@@ -685,6 +688,7 @@ export class Store {
         if ((lastStart != null && at < lastStart) || (lastEnd != null && resetsAt !== null && resetsAt <= lastEnd)) continue;
         this.#run("INSERT INTO usage_limit (provider, account, window, length) VALUES (?, ?, ?, ?) ON CONFLICT DO UPDATE SET length = excluded.length WHERE excluded.length IS NOT NULL AND length IS NOT excluded.length", provider, account, window, length);
         if (isKept && length !== null) this.#run("UPDATE usage_limit SET known = ?1 WHERE provider = ?2 AND account = ?3 AND window = ?4 AND (known IS NULL OR known > ?1)", known, provider, account, window);
+        this.#keepFirstReading({ provider, account, window }, at);
         if (isKept) this.#run("DELETE FROM reading INDEXED BY reading_not_kept WHERE provider = ? AND account = ? AND window = ? AND kept = 0 AND at <= ?", provider, account, window, at);
         else if (this.#get("SELECT 1 FROM reading WHERE provider = ? AND account = ? AND window = ? AND at >= ? AND kept = 1", provider, account, window, at) !== undefined) continue;
         this.#run("INSERT INTO reading VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING", provider, account, window, at, used, resetsAt, isKept ? 1 : 0, known);
@@ -753,6 +757,7 @@ export class Store {
   endAccount({ provider, id }: Account, at: Seconds = Infinity): void {
     this.transaction(() => {
       for (const table of ["reading", "usage_limit", "counted", "paid"]) this.#run(`DELETE FROM ${table} WHERE provider = ? AND account = ?`, provider, id);
+      this.#run("DELETE FROM state WHERE substr(name, 1, length(?1)) = ?1", firstReadingOf({ provider, account: id, window: "" }));
       // When it comes back, or when nothing says whose something was by `at`, what is settled must not count again.
       if (HELD_BY_XOLOTL.has(provider)) {
         this.#run("DELETE FROM usage WHERE provider = ? AND account = ?", provider, id);
@@ -852,9 +857,17 @@ export class Store {
     this.#run("UPDATE usage_limit SET reached = ? WHERE provider = ? AND account = ? AND window = ?", reached, provider, account, window);
   }
 
-  /** When a pool was read for the first time, by the readings that are kept. */
-  firstReadingAt({ provider, account, window }: Pool): Seconds | null {
-    return this.#get("SELECT min(at) AS at FROM reading WHERE provider = ? AND account = ? AND window = ?", provider, account, window)!["at"] as number | null;
+  /** When a pool was read for the first time, also when that reading was not kept. */
+  firstReadingAt(pool: Pool): Seconds | null {
+    const { provider, account, window } = pool;
+    // A file of a version that did not note it has only the readings.
+    return this.state(firstReadingOf(pool)) ?? this.#get("SELECT min(at) AS at FROM reading WHERE provider = ? AND account = ? AND window = ?", provider, account, window)!["at"] as number | null;
+  }
+
+  /** Notes the time of a pool's first reading apart from the readings, because one that is not kept is gone with the next interval. */
+  #keepFirstReading(pool: Pool, at: Seconds): void {
+    const noted = this.state(firstReadingOf(pool));
+    if (noted === null || at < noted) this.setState(firstReadingOf(pool), Math.min(at, this.firstReadingAt(pool) ?? at));
   }
 
   /** Puts these in the place of all that a provider had. */
@@ -1113,8 +1126,10 @@ export class Store {
         // A pool with no settled period yet needs everything since its first reading.
         const since = Math.min(until, this.settledUntil(limit).beginning?.at ?? (readings["first"] as number | null) ?? until);
         this.#run("DELETE FROM reading WHERE provider = ? AND account = ? AND window = ? AND at < ?", provider, account, window, isGone ? until : since);
-        if (isGone) for (const table of ["usage_limit", "counted", "paid"]) this.#run(`DELETE FROM ${table} WHERE provider = ? AND account = ? AND window = ?`, provider, account, window);
-        else needed.set(provider, Math.min(needed.get(provider) ?? until, since));
+        if (isGone) {
+          for (const table of ["usage_limit", "counted", "paid"]) this.#run(`DELETE FROM ${table} WHERE provider = ? AND account = ? AND window = ?`, provider, account, window);
+          this.#run("DELETE FROM state WHERE name = ?", firstReadingOf(limit));
+        } else needed.set(provider, Math.min(needed.get(provider) ?? until, since));
       }
       for (const { provider } of this.#all("SELECT DISTINCT provider FROM usage")) this.#run("DELETE FROM usage WHERE provider = ? AND start < ?", provider!, needed.get(provider as string) ?? until);
       this.#run("DELETE FROM removed_charge WHERE interval < ?", Math.min(until, ...needed.values()));
@@ -1135,7 +1150,7 @@ export class Store {
 
   // How far Xolotl's intervals were read, and since when it has been silent.
 
-  state(name: "started-at" | "antigravity-started" | "intervals-from" | "intervals-to" | "xolotl-silent-since" | "filled-in"): Seconds | null {
+  state(name: `first-reading ${string}` | "started-at" | "antigravity-started" | "intervals-from" | "intervals-to" | "xolotl-silent-since" | "filled-in"): Seconds | null {
     return (this.#get("SELECT value FROM state WHERE name = ?", name)?.["value"] as number | undefined) ?? null;
   }
 

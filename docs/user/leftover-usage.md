@@ -50,8 +50,6 @@ When a provider raises its limit for some days, Broam notices from its readings,
 
 The column then says **2× until 19 January**. Press that to change it or to **Remove** it. The date changes the forecast only when the promotion ends before the provider's next reset. No share changes.
 
-A provider marked **New** has no **Add promotion** until its next week.
-
 ## Claim a reset in time
 
 Some providers grant a reset that starts only when you claim it, usually before a date. **Resets to claim** lists each one with its expiry.

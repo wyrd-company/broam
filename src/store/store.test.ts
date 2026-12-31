@@ -85,6 +85,37 @@ suite("what was measured", () => {
     assert.deepEqual(store.knownReadings(CLAUDE, START + 60).map((one) => [one.at - START, one.known]), [[60, 20], [120, 30], [180, 40]]);
   });
 
+  test("a pool's first reading is remembered when a later one takes its place, until the pool or its account is gone", () => {
+    const store = new Store(null);
+    store.recordReadings([reading(START + 60, 1)], false, START + 60);
+    store.recordReadings([reading(START + 240, 1)], true, START + 299);
+    assert.deepEqual(store.readingsOf(CLAUDE).map((one) => one.at - START), [240]);
+    assert.equal(store.firstReadingAt(CLAUDE), START + 60);
+    store.recordReadings([reading(START + 30, 1)], true, START + 600);
+    assert.equal(store.firstReadingAt(CLAUDE), START + 30, "one that comes late can be earlier");
+    store.deleteBefore(START + DAY);
+    assert.equal(store.firstReadingAt(CLAUDE), null);
+    for (const account of ["claude-1", "claude-10"]) store.recordReadings([reading(START + 60, 1, { account })], false, START + 60);
+    store.endAccount({ provider: "claude", id: "claude-1", since: START });
+    assert.deepEqual([store.firstReadingAt(CLAUDE), store.firstReadingAt({ ...CLAUDE, account: "claude-10" })], [null, START + 60]);
+  });
+
+  test("a file that has only readings says by them when a pool was read first", () => {
+    inFolder((folder) => {
+      const store = new Store(folder);
+      store.recordReadings([reading(START + 60, 1)], true, START + 60);
+      store.close();
+      const db = new DatabaseSync(join(folder, "broam.db"));
+      db.exec("DELETE FROM state WHERE name LIKE 'first-reading %'");
+      db.close();
+      const again = new Store(folder);
+      assert.equal(again.firstReadingAt(CLAUDE), START + 60);
+      again.recordReadings([reading(START + 360, 2)], true, START + 599);
+      assert.equal(again.firstReadingAt(CLAUDE), START + 60);
+      again.close();
+    });
+  });
+
   test("intervals are given in their order, whichever came first, and only a provider's own", () => {
     const store = new Store(null);
     for (const index of [5, 6, 0, 1, 7]) store.recordInterval(interval(index));

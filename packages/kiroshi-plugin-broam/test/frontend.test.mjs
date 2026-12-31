@@ -556,6 +556,15 @@ test("resets and overrides hide when empty, and ready work and promotions can al
   assert.doesNotMatch(text, /Overrides this week/u, "overrides section hides when empty");
 });
 
+test("a provider in its first week is new and can have a promotion", async (t) => {
+  const overview = makeOverview();
+  overview.division.pools[1]["is-new"] = true;
+  const view = await mountPage(t, async () => ({ result: { result: overview } }));
+  await settle();
+  const heads = [...view.root.querySelectorAll(".b-pool")].map((head) => [/New/u.test(head.textContent), /Add promotion/u.test(head.textContent)]);
+  assert.deepEqual(heads, [[false, true], [true, true], [false, true]]);
+});
+
 test("a time a week or more away has its date beside the weekday", async () => {
   const { describeClaim, formatLongTime, formatReopens, formatShortDay, formatShortTime } = await import("../src/frontend/format.mjs");
   const tuesday = (iso) => ({ timeZone: "UTC", nowMs: Date.parse(iso) });
