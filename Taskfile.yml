@@ -35,8 +35,9 @@ tasks:
       - node scripts/check-docs.mjs
       - pnpm exec tsc
       # The limit is for each test, so that one that hangs has a name. No with it: that reports
-      # success for a file that throws after its tests.
-      - node --test --test-timeout=120000 --test-concurrency=2 scripts/ src/ tests/
+      # success for a file that throws after its tests. The guard fails a file that looks at how
+      # this machine is set up.
+      - node --import ./tests/guard.ts --test --test-timeout=120000 --test-concurrency=2 scripts/ src/ tests/
 
   test:plugin:
     internal: true

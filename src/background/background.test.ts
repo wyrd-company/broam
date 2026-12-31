@@ -5,13 +5,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { suite, test } from "node:test";
 
-import { loadService } from "../configuration/service.ts";
+import { load } from "../configuration/configuration.ts";
+import { SERVICE, type Configuration } from "../configuration/service.ts";
 import { OtherVersionError } from "../store/database.ts";
 import { XolotlError } from "../sources/xolotl.ts";
 import { Store } from "../store/store.ts";
 import { Background } from "./background.ts";
 
-const setup = (folder: string) => ({ keyFolder: folder, configuration: loadService({ arguments: [], environment: { BROAM_XOLOTL_URL: "http://127.0.0.1:9", BROAM_XOLOTL_KEY_VALUE: "xol_1", BROAM_KIROSHI_URL: "http://localhost:3000", BROAM_STATE_DIR: folder }, folder, home: folder }).value });
+const setup = (folder: string) => ({ keyFolder: folder, configuration: load<Configuration>({ ...SERVICE, file: join(folder, "config.yml") }, { arguments: [], environment: { BROAM_XOLOTL_URL: "http://127.0.0.1:9", BROAM_XOLOTL_KEY_VALUE: "xol_1", BROAM_KIROSHI_URL: "http://localhost:3000", BROAM_STATE_DIR: folder }, folder, home: folder }).value });
 const inFolder = async (work: (folder: string) => Promise<void>): Promise<void> => {
   const folder = mkdtempSync(join(tmpdir(), "broam-background-"));
   await work(folder).finally(() => rmSync(folder, { recursive: true, force: true }));

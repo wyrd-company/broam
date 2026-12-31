@@ -9,7 +9,7 @@ import { after, suite, test } from "node:test";
 import { ConfigurationError, load, type Given } from "./configuration.ts";
 import { HOOK } from "./hook.ts";
 import { readSecret, SecretError } from "./secrets.ts";
-import { loadService, SERVICE } from "./service.ts";
+import { loadService, SERVICE, type Configuration } from "./service.ts";
 import { settingsOf } from "./settings.ts";
 
 const folder = mkdtempSync(join(tmpdir(), "broam-configuration-"));
@@ -53,7 +53,7 @@ suite("the configuration of the service", () => {
 
   test("can be given without a file", () => {
     const environment = { BROAM_XOLOTL_URL: "https://xolotl.example.com", BROAM_XOLOTL_KEY_VALUE: "xol_1", BROAM_KIROSHI_URL: "http://localhost:3000" };
-    assert.deepEqual(loadService(given({ environment })).value.xolotl.key, { value: "xol_1" });
+    assert.deepEqual(load<Configuration>({ ...SERVICE, file: join(folder, "missing.yml") }, given({ environment })).value.xolotl.key, { value: "xol_1" });
   });
 
   const mistakes: Record<string, readonly [string | (() => Given), RegExp]> = {

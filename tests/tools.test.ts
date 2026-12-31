@@ -17,7 +17,7 @@ import type { BudgetList, Label, StartAnswer } from "../src/interface/http-api.g
 import { assertDefined, assertRequest } from "./definition.ts";
 import { until } from "./until.ts";
 
-const COMMAND = new URL("../src/hook/main.ts", import.meta.url).pathname;
+const COMMAND = new URL("./stand-ins/hook.ts", import.meta.url).pathname;
 const LAST = "2027-03-05T21:10:00Z";
 const TOKEN = "brm_never_shown_to_an_agent";
 
@@ -125,7 +125,7 @@ suite("the tools of a coding agent", { concurrency: false }, () => {
   const startHere = (thread: string | null = "thread-3f2a") => {
     const [input, output] = [new PassThrough(), new PassThrough()];
     const time = { now: () => clock, sleep: (async (milliseconds: number) => void (clock += milliseconds)) as typeof sleep };
-    const ended = serve({ input, output, environment: { HOME: home, ...(thread === null ? {} : { T3CODE_THREAD_ID: thread }) }, folder: home, home, log: (line) => void spoken.push(line), time });
+    const ended = serve({ input, output, environment: { BROAM_HOOK_CONFIG: join(home, ".config/broam/hook.yml"), ...(thread === null ? {} : { T3CODE_THREAD_ID: thread }) }, folder: home, home, log: (line) => void spoken.push(line), time });
     const lines = createInterface({ input: output })[Symbol.asyncIterator]();
     const use = async (tool: string, given: object): Promise<Said> => {
       input.write(`${JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: tool, arguments: given } })}\n`);

@@ -12,7 +12,7 @@ import { afterEach, beforeEach, suite, test } from "node:test";
 import { apiValidator } from "../src/interface/definitions.ts";
 import type { TurnRequest } from "../src/interface/http-api.generated.ts";
 
-const COMMAND = new URL("../src/hook/main.ts", import.meta.url).pathname;
+const COMMAND = new URL("./stand-ins/hook.ts", import.meta.url).pathname;
 const PROMPT = "Rewrite the checkout, and tell nobody about MOONSHOT";
 const CLAUDE = { session_id: "c-1", transcript_path: "/home/ana/.claude/moonshot.jsonl", cwd: "/work/moonshot", hook_event_name: "UserPromptSubmit", prompt: PROMPT };
 
@@ -152,13 +152,17 @@ suite("the hook command", () => {
     assert.match(badStdin.said, /stdin is not valid JSON/u);
   });
 
-  test("takes its settings from the user's folder, a named file or the environment", async () => {
+  test("takes its settings from the file for everyone, the user's folder, a named file or the environment", async () => {
     const other = join(home, "elsewhere");
     configure(`broam-url: ${url}\ntoken: {value: brm_other}\n`, join(other, "broam"));
+    // The file for everyone gives what the user's own leaves out.
+    configure(`broam-url: ${url}\ntoken: {value: brm_everyone}\n`, join(home, "etc/broam"));
+    configure("");
+    await run(["begin", "claude-code"], CLAUDE);
     await run(["begin", "claude-code"], CLAUDE, { XDG_CONFIG_HOME: other });
     await run(["begin", "claude-code", "--config", join(other, "broam/hook.yml")], CLAUDE);
     await run(["begin", "claude-code"], CLAUDE, { BROAM_HOOK_TOKEN_VALUE: "brm_named" });
-    assert.deepEqual(asked.map(({ authorization }) => authorization), ["Bearer brm_other", "Bearer brm_other", "Bearer brm_named"]);
+    assert.deepEqual(asked.map(({ authorization }) => authorization), ["Bearer brm_everyone", "Bearer brm_other", "Bearer brm_other", "Bearer brm_named"]);
   });
 
   test("says how it is used, and never ends as Claude Code takes for a refused prompt", async () => {

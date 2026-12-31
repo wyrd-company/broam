@@ -8,7 +8,7 @@ import { goesOn, isAnswer, printed, questionOf, WAITS, type Moment } from "../..
 import { until } from "../until.ts";
 import { latestExecuted, type Dispatched, type StandInRun, type StandInThread, type T3CodeStandIn } from "./t3code.ts";
 
-const HOOK = new URL("../../src/hook/main.ts", import.meta.url).pathname;
+const HOOK = new URL("./hook.ts", import.meta.url).pathname;
 export const PROVIDER_FAILED = "The provider closed the connection";
 export const PROVIDERS_OWN = "You've reached your weekly limit";
 export type Agent = "claude-code" | "codex" | "antigravity";
