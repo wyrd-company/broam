@@ -670,8 +670,9 @@ export class TurnStore {
     });
   }
 
+  /** The starts whose run T3 Code can still begin in a thread. The command of one for ready work can be on its way also after it was ended. */
   unbegunStartsForThread(workspace: string, thread: string): StoredStart[] {
-    return this.#db.all("SELECT * FROM start WHERE workspace = ? AND thread_id = ? AND status = 'admitted' AND run_id IS NULL ORDER BY admitted_at ASC, rowid ASC", workspace, thread).map(startRowOf);
+    return this.#db.all("SELECT * FROM start WHERE workspace = ? AND thread_id = ? AND (status = 'admitted' OR (status = 'withdrawn' AND launch_id IS NOT NULL)) AND run_id IS NULL ORDER BY admitted_at ASC, rowid ASC", workspace, thread).map(startRowOf);
   }
 
   unendedStartsForThread(workspace: string, thread: string): StoredStart[] {
@@ -812,7 +813,9 @@ export class TurnStore {
   markStartBegun(id: StartId, threadId: string, runId: string, beganAt: Seconds, messageId: string | null, clearReserved: boolean): void {
     this.#db.run(
       `UPDATE start
-       SET thread_id = coalesce(thread_id, ?),
+       SET status = 'admitted',
+           withdrawn_at = NULL,
+           thread_id = coalesce(thread_id, ?),
            run_id = coalesce(run_id, ?),
            run_began_at = coalesce(run_began_at, ?),
            message_id = coalesce(message_id, ?),

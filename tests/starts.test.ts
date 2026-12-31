@@ -1492,6 +1492,49 @@ suite("automated work asks before it starts (/v1/starts)", () => {
     }
   });
 
+  test("ready work stays with the workspace that has it while that asks for it, also after a day, and where its late thread could not be refused", async () => {
+    const srv = await Serving.start(false, (one) => setupManualPools(one));
+    const box2 = await new T3CodeStandIn("docs-box").start();
+    try {
+      await srv.broam.look();
+      srv.xolotl.keys.set("xol_box2", "agents/docs-box");
+      const token2 = (await srv.join(box2, "xol_box2")).token;
+      await until(() => box2.isFollowed);
+      await srv.change("budget.add", { budget: { name: "Storefront", product: null, share: 0, covers: [] } });
+      srv.launch = (id) => ({ id, owner: "storefront", workflow: null, providers: null, openPools: new Map([["claude/7d", "release-1"]]) });
+      const gets = async (expected: "admitted" | "launch-taken", launch: string, token: string, rest: Partial<StartRequest> = {}, why?: string): Promise<void> => {
+        const answer = await srv.automation<StartAnswer | ErrorAnswer>("POST", "/v1/starts", { "request-id": launch, "launch-id": launch, owner: "storefront", "work-type": "building", models: [CLAUDE_MODEL], ...rest }, {}, expected === "admitted" ? 200 : 409, token);
+        assert.equal("error" in answer ? answer.error.code : answer.status, expected, why);
+      };
+      const pass = async (seconds: number): Promise<void> => {
+        srv.clock.now += seconds;
+        await srv.broam.look();
+      };
+
+      await gets("admitted", "asked", srv.token);
+      await pass(20 * HOUR);
+      await gets("admitted", "asked", srv.token);
+      await pass(20 * HOUR);
+      await gets("launch-taken", "asked", token2, {}, "its workspace asked for it less than a day ago");
+      await pass(4 * HOUR);
+      await gets("admitted", "asked", token2);
+      await gets("launch-taken", "asked", srv.token);
+
+      // T3 Code makes the ID of a delegate's thread, so nothing says which one is late.
+      await gets("admitted", "delegated", srv.token, { delegated: true, "for-thread": "parent" });
+      await gets("admitted", "measured", srv.token);
+      await pass(2 * DAY);
+      await gets("launch-taken", "delegated", token2);
+      await srv.change("workspace.hold", { workspace: srv.box.id, held: false });
+      await gets("launch-taken", "measured", token2);
+      await srv.change("workspace.hold", { workspace: srv.box.id, held: true });
+      await gets("admitted", "measured", token2);
+    } finally {
+      await box2.stop();
+      await srv.stop();
+    }
+  });
+
   test("ready work is begun only with a model whose every weekly limit has a release, also one whose week has not begun", async () => {
     const srv = await Serving.start(false, (one) => setupManualPools(one));
     try {
