@@ -33,7 +33,7 @@ Point at the bar to read the same as figures. The line below it says what follow
 | **Week not begun** | Nobody has used this provider since its last reset. Nothing is held on it. |
 | **Not read yet** | Broam has never read this provider's limits. What is used is unknown, which is not the same as nothing. Budgets do not hold its work until the first reading. [Set up Broam](setup.md#when-something-is-wrong) says what to check. |
 
-Below that are the time of the reset and the provider's shorter limits, such as **5-hour limit 3% used**. When a shorter limit reaches 95%, it holds the threads of every budget until it resets. **New** marks a provider whose first reading came after you divided the week. The common shares apply to it, and you can [record a promotion](leftover-usage.md#record-a-promotion) for it like for any other.
+Below that are the time of the reset and the provider's shorter limits, such as **5-hour limit 3% used**. Each is named by its length. When a shorter limit reaches 95%, it holds the threads of every budget until it resets. **New** marks a provider whose first reading came after you divided the week. The common shares apply to it, and you can [record a promotion](leftover-usage.md#record-a-promotion) for it like for any other.
 
 ## The rows
 

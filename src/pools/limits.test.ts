@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { drawsOn, isShortOf, kindOf, nameOf, windowNameOf } from "./limits.ts";
-import { DAY, HOUR, WEEK, type Limit } from "./types.ts";
+import { drawsOn, isLimit, isShortOf, kindOf, nameOf, windowNameOf } from "./limits.ts";
+import { DAY, HOUR, MINUTE, WEEK, type Limit } from "./types.ts";
 
 const limit = (provider: Limit["provider"], window: string, length: number | null = WEEK): Limit => ({ provider, account: "one", window, length });
 const CLAUDE = [limit("claude", "5h", 5 * HOUR), limit("claude", "7d"), limit("claude", "7d-fable")];
@@ -34,6 +34,14 @@ test("the configuration corrects which models draw on a window", () => {
 
 test("a window of a week is weekly, a shorter one than a day is short, and any other is only shown", () => {
   assert.deepEqual([WEEK, WEEK - 60, 5 * HOUR, DAY, 30 * DAY, null].map((length) => kindOf(limit("codex", "x", length))), ["weekly", "weekly", "short", "other", "other", "other"]);
+});
+
+test("a limit is named by its real length, also one that is given a minute short", () => {
+  assert.deepEqual([MINUTE, 15 * MINUTE, 29 * MINUTE, HOUR, 90 * MINUTE, 299 * MINUTE, DAY, 36 * HOUR].map((length) => windowNameOf(limit("codex", "x", length))), ["1-minute limit", "15-minute limit", "29-minute limit", "1-hour limit", "1.5-hour limit", "5-hour limit", "1-day limit", "1.5-day limit"]);
+});
+
+test("a window without a length worth the name is no limit, and one whose length nobody says is", () => {
+  assert.deepEqual([0, -MINUTE, MINUTE - 1, MINUTE, null].map((length) => isLimit({ length })), [false, false, false, true, true]);
 });
 
 test("a short window belongs to the weekly ones of the same models", () => {

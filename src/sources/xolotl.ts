@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { z } from "zod";
 
 import type { KnownProvider } from "../interface/http-api.generated.ts";
+import { isLimit } from "../pools/limits.ts";
 import type { Interval, Seconds } from "../pools/types.ts";
 import type { HeldReset, LimitReading, Used } from "../store/store.ts";
 import type { Hold } from "../turns/types.ts";
@@ -259,7 +260,7 @@ export class Xolotl {
 function accountOf({ account_id: account, provider: name, windows }: z.infer<typeof Account>): AccountReadings[] {
   const provider = PROVIDERS.find((one) => one === name);
   if (provider === undefined) return [];
-  return [{ provider, account, readings: (windows ?? []).map((window) => ({ provider, account, window: window.name, length: window.window_secs, at: window.fetched_at, used: window.used_percent, resetsAt: window.resets_at })) }];
+  return [{ provider, account, readings: (windows ?? []).map((window) => ({ provider, account, window: window.name, length: window.window_secs, at: window.fetched_at, used: window.used_percent, resetsAt: window.resets_at })).filter(isLimit) }];
 }
 
 function usageOf(row: z.infer<typeof IntervalPage>["intervals"][number]["usage"][number]): Used {

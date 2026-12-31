@@ -5,6 +5,7 @@ import type { SQLInputValue, SQLOutputValue } from "node:sqlite";
 import type { Borrower } from "../decisions/borrowers.ts";
 import type { StoredNarrowed } from "../decisions/standing.ts";
 import type { Amount, BudgetId, KnownProvider, OverrideId, Owner, PoolId, ReadyItemId, Share } from "../interface/http-api.generated.ts";
+import { isLimit } from "../pools/limits.ts";
 import { summed, type Charge, type EndedPeriod, type Learned, type MeasuredPeriod } from "../pools/measure.ts";
 import type { Beginning } from "../pools/periods.ts";
 import { DAY, endOf, HOUR, INTERVAL, MINUTE, type Interval, type Limit, type Reading, type Seconds, type Usage, type UsageIn } from "../pools/types.ts";
@@ -833,8 +834,12 @@ export class Store {
     }));
   }
 
-  /** The limits that were found, in the order of their names. */
+  /** The limits that were found, in the order of their names. An earlier version also kept windows that are none. */
   limits(): Limit[] {
+    return this.#windows().filter(isLimit);
+  }
+
+  #windows(): Limit[] {
     return this.#all("SELECT provider, account, window, length FROM usage_limit ORDER BY provider, length, window") as unknown as Limit[];
   }
 
@@ -1119,7 +1124,7 @@ export class Store {
   deleteBefore(until: Seconds): void {
     this.transaction(() => {
       const needed = new Map<string, Seconds>();
-      for (const limit of this.limits()) {
+      for (const limit of this.#windows()) {
         const { provider, account, window } = limit;
         const readings = this.#get("SELECT max(at) AS latest, min(at) AS first FROM reading WHERE provider = ? AND account = ? AND window = ?", provider, account, window)!;
         const isGone = ((readings["latest"] as number | null) ?? 0) < until;

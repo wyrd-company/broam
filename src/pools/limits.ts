@@ -1,8 +1,12 @@
+import { tenth } from "../budgets/tenths.ts";
 import type { ServiceConfiguration } from "../interface/configuration.generated.ts";
 import type { KnownProvider } from "../interface/http-api.generated.ts";
-import { DAY, HOUR, WEEK, type Limit } from "./types.ts";
+import { DAY, HOUR, MINUTE, WEEK, type Limit } from "./types.ts";
 
 export type Corrections = NonNullable<ServiceConfiguration["pools"]>;
+
+/** Whether a provider's window is a limit at all. Codex's own client takes one with a length of zero for none, and a limit of less than a minute says nothing useful. */
+export const isLimit = ({ length }: Pick<Limit, "length">): boolean => length === null || length >= MINUTE;
 
 /** `weekly` holds shares, `short` only blocks when it is nearly full, and `other` is shown and blocks nothing. */
 export type LimitKind = "weekly" | "short" | "other";
@@ -53,8 +57,9 @@ export function nameOf(limit: Limit): string {
   return limit.provider === "antigravity" ? capitalized(family) : `${PROVIDERS[limit.provider]} ${capitalized(family)}`;
 }
 
-/** What a page calls a limit beside others of its kind, such as "5-hour limit". */
+/** What a page calls a limit beside others of its kind by its real length, such as "15-minute limit" or "5-hour limit". */
 export function windowNameOf({ window, length }: Limit): string {
   if (length === null) return `${window} limit`;
-  return length < DAY ? `${Math.round(length / HOUR)}-hour limit` : `${Math.round(length / DAY)}-day limit`;
+  if (length < HOUR) return `${Math.round(length / MINUTE)}-minute limit`;
+  return length < DAY ? `${tenth(length / HOUR)}-hour limit` : `${tenth(length / DAY)}-day limit`;
 }

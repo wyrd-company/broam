@@ -472,6 +472,21 @@ suite("a client key that changes hands", () => {
   });
 });
 
+test("a window without a length is no limit, also one that an earlier version kept", async () => {
+  const { xolotl, clock, live } = await world();
+  live(RESET + HOUR);
+  const windows = [{ name: "7d", used: 20, resetsAt: RESET + DAY, length: WEEK }, { name: "secondary", used: 0, resetsAt: RESET, length: 0 }];
+  xolotl.reads.push({ at: clock.now, provider: "codex", windows });
+  const broam = running(xolotl, () => clock.now);
+  await broam.look();
+  const ids = (): string[] => broam.pools.latest.pools.map(({ id }) => id);
+  assert.deepEqual(ids(), ["claude/7d", "codex/7d"]);
+  assert.deepEqual((await new Xolotl(xolotl.url, async () => xolotl.key).accounts()).map(({ readings }) => readings.map(({ window }) => window)), [["7d"], ["7d"]]);
+  broam.store.recordReadings([{ provider: "codex", account: broam.store.accountOf("codex")!.id, window: "secondary", length: 0, at: clock.now, used: 0, resetsAt: null }], false, clock.now);
+  broam.pools.pass();
+  assert.deepEqual(ids(), ["claude/7d", "codex/7d"]);
+});
+
 suite("a pass", () => {
   test("reads only what is open once a period is settled, and leaves it alone after that", async () => {
     let now = MONDAY + DAY;
