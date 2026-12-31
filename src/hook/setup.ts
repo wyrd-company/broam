@@ -33,6 +33,7 @@ import { addTools, foundIn, openToolList, removeTools, TOOLS_ENTRY, type ToolLis
 import { antigravityProfileDir, broamUserPaths, candidateAddresses, discoverClientKeys, discoverInstances, discoverT3Server, expandHome, type ClientKeyGroup, type DiscoveredInstance, type KeyDiscoveryIssue, type RunningT3Server } from "./discover.ts";
 import {
   ANTIGRAVITY_GROUP,
+  caFileIn,
   classifyHookYaml,
   findReferencingEvents,
   formatSystemHookJson,
@@ -700,7 +701,11 @@ function readTokenDigests(file: string): Set<string> {
   return digests;
 }
 
-const formatTokenDigests = (digests: Iterable<string>): Buffer => Buffer.from(`${[...new Set(digests)].join("\n")}\n`, "utf8");
+/** The mark for a `ca-file` that `setup` wrote. It stands in the file of the token's digests, on a line that they do not read. */
+const caFileMark = (path: string): string => `ca-file ${sha256Hex(path)}`;
+const hasMark = (file: string, mark: string): boolean => (tryReadFile(file)?.toString("utf8") ?? "").split(/\r?\n/u).includes(mark);
+
+const formatTokenDigests = (digests: Iterable<string>, marks: readonly string[]): Buffer => Buffer.from(`${[...new Set(digests), ...marks].join("\n")}\n`, "utf8");
 
 function defaultCreatePairingCode(baseDir: string, env: Readonly<Record<string, string | undefined>>): string {
   let output: string;
@@ -1348,10 +1353,14 @@ export async function runSetup(args: readonly string[], deps: SetupDeps = {}): P
     //    Step C: narrow setup-token.sha256 to the new digest alone AFTER hook.yml succeeds.
     const newDigest = sha256Hex(joined.token);
     const dualDigests = new Set<string>([...recordedDigests, newDigest]);
+    // The certificates' path is ours when this run changes it or an earlier one is known to have written it. Any other is a person's.
+    const caFileBefore = caFileIn(tryReadFile(paths.configFile)?.toString("utf8") ?? null, paths.configFile);
+    const caFileAfter = caFileToWrite ?? caFileBefore;
+    const marks = caFileAfter !== undefined && (caFileAfter !== caFileBefore || hasMark(paths.tokenDigestFile, caFileMark(caFileAfter))) ? [caFileMark(caFileAfter)] : [];
     const digestDir = dirname(paths.tokenDigestFile);
     if (!recordedDigests.has(newDigest)) {
       mkdirSync(digestDir, { recursive: true, mode: 0o755 });
-      writeTempAndRename(paths.tokenDigestFile, formatTokenDigests(dualDigests), 0o600, deps.writeSyncImpl ?? writeSync);
+      writeTempAndRename(paths.tokenDigestFile, formatTokenDigests(dualDigests, marks), 0o600, deps.writeSyncImpl ?? writeSync);
       deps.onStep?.("user:token-digest-add");
     }
 
@@ -1363,7 +1372,7 @@ export async function runSetup(args: readonly string[], deps: SetupDeps = {}): P
     });
     if (hookYmlRes.changed) deps.onStep?.("user:hook-yml");
 
-    const finalDigestBytes = formatTokenDigests([newDigest]);
+    const finalDigestBytes = formatTokenDigests([newDigest], marks);
     const existingDigestBytes = tryReadFile(paths.tokenDigestFile);
     if (existingDigestBytes === null || !existingDigestBytes.equals(finalDigestBytes)) {
       mkdirSync(digestDir, { recursive: true, mode: 0o755 });
@@ -1549,7 +1558,7 @@ export async function runRemove(args: readonly string[], deps: SetupDeps = {}): 
     // 4. Remove broam-url and token from hook.yml FIRST (while setup-token.sha256 still exists for crash recovery).
     let hookYmlStillOurs = false;
     if (existsSync(paths.configFile)) {
-      const res = commitUserEdit(paths.configFile, (text) => removeHookYaml(text!, recordedDigests, paths.configFile), { emptyLinkFallback: Buffer.from("", "utf8"), ...editOpts });
+      const res = commitUserEdit(paths.configFile, (text) => removeHookYaml(text!, recordedDigests, paths.configFile, (path) => hasMark(paths.tokenDigestFile, caFileMark(path))), { emptyLinkFallback: Buffer.from("", "utf8"), ...editOpts });
       if (res.changed) {
         if (!existsSync(paths.configFile)) removeEmptyDir(paths.configDir);
         removed.push(shortPath(paths.configFile, home));

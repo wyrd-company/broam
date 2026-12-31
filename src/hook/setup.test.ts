@@ -6,6 +6,7 @@ import { createServer, type IncomingMessage, type ServerResponse } from "node:ht
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, test } from "node:test";
+import { rootCertificates } from "node:tls";
 
 import { ToolListStandIn } from "../../tests/stand-ins/tool-list.ts";
 import { antigravityProfileDir, discoverClientKeys, discoverInstances, parseCodexToml, type DiscoveredInstance } from "./discover.ts";
@@ -1024,6 +1025,45 @@ describe("broam-hook setup and remove", () => {
       assert.ok(after.startsWith("{\n  // mine\n") && after.includes("providerInstances") && !after.includes("broam"), after);
       assert.deepEqual([list.done, existsSync(inHome(fakeHookName))], [[], false]);
     });
+  });
+
+  test("remove takes out the certificates' path that setup wrote, and leaves one that a person set", async () => {
+    setupWorkspaceFixtures();
+    const config = join(home, ".config/broam/hook.yml");
+    const [certificates, others] = ["ours.pem", "theirs.pem"].map((name) => {
+      const file = join(root, name);
+      writeFileSync(file, rootCertificates[0]!);
+      return file;
+    }) as [string, string];
+    const withEnv = (file?: string) => makeDeps({ env: { ...makeDeps().env, ...(file === undefined ? {} : { NODE_EXTRA_CA_CERTS: file }) } });
+    const setup = async (file?: string) => assert.equal(await runSetup([broam.url, "--user", "--no-color"], withEnv(file)), 0);
+    const remove = async () => assert.equal(await runRemove(["--no-color"], withEnv()), 0);
+
+    // Each run gives a new token, and a later one does not have to say the path again.
+    await setup(certificates);
+    assert.match(readFileSync(config, "utf8"), new RegExp(`ca-file: ${certificates}`, "u"));
+    broam.setToken("brm_second");
+    await setup(certificates);
+    broam.setToken("brm_third");
+    await setup();
+    assert.match(readFileSync(config, "utf8"), new RegExp(`ca-file: ${certificates}`, "u"));
+    await remove();
+    assert.equal(existsSync(config), false);
+
+    // A person's own, which setup is given as well.
+    mkdirSync(join(home, ".config/broam"), { recursive: true });
+    writeFileSync(config, `ca-file: ${others}\n`);
+    await setup(others);
+    await setup(others);
+    await remove();
+    assert.equal(readFileSync(config, "utf8"), `ca-file: ${others}\n`);
+
+    // One that a person puts in the place of setup's.
+    rmSync(config);
+    await setup(certificates);
+    writeFileSync(config, readFileSync(config, "utf8").replace(certificates, others));
+    await remove();
+    assert.equal(readFileSync(config, "utf8"), `ca-file: ${others}\n`);
   });
 
   test("remove leaves a server that takes the place of Broam's while it writes, and does not say that it took the tools out", async () => {

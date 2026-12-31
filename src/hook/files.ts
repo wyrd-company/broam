@@ -799,13 +799,22 @@ export function mergeHookYaml(
   return { changed: next !== existingText, content: next };
 }
 
-export function removeHookYaml(existingText: string, recordedDigests: ReadonlySet<string>, fileLabel: string): FileChange {
+/** The path in `ca-file`, or `undefined` when there is none. */
+export function caFileIn(existingText: string | null, fileLabel: string): string | undefined {
+  const value = existingText === null ? undefined : parseHookYamlDoc(existingText, fileLabel).get("ca-file");
+  return typeof value === "string" ? value : undefined;
+}
+
+/** Takes out what `setup` wrote: the address, the token, and `ca-file` when `isOurCaFile` says so of its path. */
+export function removeHookYaml(existingText: string, recordedDigests: ReadonlySet<string>, fileLabel: string, isOurCaFile: (path: string) => boolean): FileChange {
   if (classifyHookYaml(existingText, recordedDigests, fileLabel) !== "ours") {
     return { changed: false, content: existingText };
   }
   const doc = parseHookYamlDoc(existingText, fileLabel);
   deleteYamlKeyPreservingComments(doc, "broam-url");
   deleteYamlKeyPreservingComments(doc, "token");
+  const caFile = caFileIn(existingText, fileLabel);
+  if (caFile !== undefined && isOurCaFile(caFile)) deleteYamlKeyPreservingComments(doc, "ca-file");
 
   const hasKeys = isMap(doc.contents) && doc.contents.items.length > 0;
   const hasComments = Boolean(doc.commentBefore || doc.comment || (isMap(doc.contents) && (doc.contents.commentBefore || doc.contents.comment)));

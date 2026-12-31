@@ -272,7 +272,7 @@ describe("hook.yml multi-digest ownership and secret-safe parse errors", () => {
     assert.equal(classifyHookYaml(created.content, new Set([d2]), "hook.yml"), "external");
     assert.equal(classifyHookYaml(created.content, empty, "hook.yml"), "external");
 
-    const removed = removeHookYaml(created.content!, new Set([d1, d2]), "hook.yml");
+    const removed = removeHookYaml(created.content!, new Set([d1, d2]), "hook.yml", () => false);
     assert.equal(removed.changed, true);
     assert.equal(removed.content, null);
   });
@@ -281,7 +281,7 @@ describe("hook.yml multi-digest ownership and secret-safe parse errors", () => {
     const caOnly = "# Corporate root CA\nca-file: /etc/ssl/corp.pem\n";
     assert.equal(classifyHookYaml(caOnly, new Set(), "hook.yml"), "unconfigured");
     const updated = mergeHookYaml(caOnly, new Set(), { broamUrl: "https://broam.example.com", token: "brm_owned_2" }, "hook.yml");
-    const removed = removeHookYaml(updated.content!, new Set([sha256Hex("brm_owned_2")]), "hook.yml");
+    const removed = removeHookYaml(updated.content!, new Set([sha256Hex("brm_owned_2")]), "hook.yml", () => false);
     assert.ok(removed.content!.includes("# Corporate root CA"));
     assert.ok(removed.content!.includes("ca-file: /etc/ssl/corp.pem"));
     assert.ok(!removed.content!.includes("brm_owned_2"));
