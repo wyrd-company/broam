@@ -2,6 +2,8 @@ $schema: https://refinery.systems/ontology/technical-design
 relationships:
   related-to:
     - architecture
+  assumes:
+    - fable-has-half-of-claudes-week
 objective: >-
   Show a person what each provider's week is on course for, what needs them, whether each environment is held, and what finished weeks were used for, on four pages at the window's full width that each read only what they show.
 background:
@@ -41,7 +43,7 @@ proposed-design:
 
     **The table** has a row for each budget with its share, for Unassigned, for the reserve and for what was used elsewhere, and one column for each provider. A cell has a line for each of the provider's pools that is `inside` no other. So Antigravity always shows its two allowances. What a cell says in words is what is out of the ordinary: closed until when, one at a time, borrowed how much, runs out when.
 
-    A pool that is `inside` another, such as Fable's, stands below that one when the column or the row is open, and when it stops work first. In a column it does when it reaches its reserve before the outer pool does. In a row it does when the budget is closed on it or runs out there earlier than on the outer one. Its bar is as long as `part` of the outer one's, or as long as that when `part` is not known. Its figures are percent of its own limit, as those of every pool, so that a share, an exception and an override are the same number everywhere.
+    A pool that is `inside` another, such as Fable's, stands below that one when the column or the row is open, and when it stops work first. In a column it does when it reaches its reserve before the outer pool does. In a row it does when the budget is closed on it or runs out there earlier than on the outer one. It is shown as a part of the outer pool's week, as `a-part-of-the-week` says.
 
     **An open column** has the forecast, the reset, a line for an expected reset, one for a promotion, the shorter limits, what was lent, the held resets with their expiry, and what is unusual about the provider: a model without a limit or a price, other limits, accounts that are not measured. **Expect a reset** and **Add promotion** open a form there, and a press on an entry opens the same form with **Remove**. The pages say "expected" with the time, and show the week's own reset beside it.
 
@@ -52,6 +54,26 @@ proposed-design:
     **The form** of a budget has its name, its share, the two switches and **Covers**, which offers **Projects and epics** or **Type of work**. The first lists environments with their projects, thread groups, and epics without a budget. A tick at such an epic makes the budget that epic's, inside its product's when that has one. **Part of** makes it an epic that Broam does not know yet. The second lists the work types, with what those that are ticked used in the last finished week. What another budget covers says so and moves when a person ticks it. One save sets everything in the form.
 
     **Ready work** stands below the table: each item with its budget, its providers, what an epic's estimate still asks for, and where it stands, in the words of the [HTTP API](../specifications/http-api.yml)'s states. **Add work** offers the budgets, the epics without one and the workflows that have asked for a start. An item begins when its turn has come and a provider would leave something over, so it has no time of its own to show. That no event goes out stands here, because only this work waits for one.
+  a-part-of-the-week: |-
+    Fable's limit is a part of Claude's week and never more than half of it. So the Budgets page shows it in percent of Claude's week: "22.7% of 50%", with a bar half as long as Claude's. A budget with a share of 35% has "of 17.5%" there.
+
+    Everything else keeps the pool's own percent. A share is one number for every pool, readings, charges and decisions go by the pool's own limit, and the [HTTP API](../specifications/http-api.yml) gives every figure of a pool in its own percent, with `part` beside it. The page multiplies by `part` in one function, through which every figure in a line of a pool that is `inside` another goes: what is used, the share, the forecast, what is borrowed and lent, what is left of the reserve, and the marks on the bar. It rounds to a tenth after that. What a person types or grants, such as a share or an override's amount, stays the number that it is, and so does the text of a reason, which names the limit that it is about.
+
+    | `part` | Figures and bar | Words |
+    |---|---|---|
+    | Known, as Fable's 50 | Percent of the outer week, and a bar of that part of its length | "Fable, 22.7% of 50%", and in the bar's label "of Claude's week" |
+    | `null` | The pool's own percent, and a bar of full length | "45.4% of its own limit" |
+
+    No reading names the part. `pools` has it as a known fact beside how a limit's name is read, for `claude/7d-fable` alone, with its [source](../assumptions/fable-has-half-of-claudes-week.yml). An entry of `pools` in the configuration corrects it, or gives it for another limit of this kind:
+
+    ```yaml
+    pools:
+      - provider: claude
+        window: 7d-fable
+        part: 40
+    ```
+
+    `part` is a number above 0 and up to 100, in percent of the provider's limit for all models. An entry has `models`, `part` or both, and what it leaves out stays as Broam finds it. One with `part` for a limit that is inside no other stops the service at its start like any other wrong setting. The setting's description in the configuration's schema, and so the published reference, names the help page as the source of the 50%.
   colour: |-
     | Amber | By |
     |---|---|
@@ -118,4 +140,4 @@ proposed-design:
 
     The service and the plugin are updated one after the other, in either order. Until both are, the page alone says which of the two to update: the old page shows the words of `page-outdated`, and the new one takes `invalid-call` for `budgets` as a service that is older. Holding, the thread's details, the thread list and the composer work all the time.
   testing: >-
-    The pages are driven in a browser against a stand-in that takes its answers from the definition's examples, and against the real service, in each state of `first-days`, each situation of the accepted prototype, light and dark, at 390, 1280 and 1920 pixels, with the keyboard alone. Each notification is brought about, dealt with by its action and seen to go, also while no page is open and with a Kiroshi without the dot. An installation with 200 environments of 30 projects each, 500 held threads and 60 budgets is read page by page, every answer stays below 256 KiB, and the parts have everything once. The finished weeks of random weeks add up to the provider's figure in each view, before and after every budget in them is changed and removed. A store of 0.1 is opened, and shows what `updating-from-0-1` says.
+    The pages are driven in a browser against a stand-in that takes its answers from the definition's examples, and against the real service, in each state of `first-days`, each situation of the accepted prototype, light and dark, at 390, 1280 and 1920 pixels, with the keyboard alone. Each notification is brought about, dealt with by its action and seen to go, also while no page is open and with a Kiroshi without the dot. An installation with 200 environments of 30 projects each, 500 held threads and 60 budgets is read page by page, every answer stays below 256 KiB, and the parts have everything once. The finished weeks of random weeks add up to the provider's figure in each view, before and after every budget in them is changed and removed. Fable's lines are read with the part that is known, one that the configuration gives and none, and the shares that are saved from the page are the same numbers in all three. A store of 0.1 is opened, and shows what `updating-from-0-1` says.
