@@ -118,6 +118,28 @@ suite("budgets that lend each other, as people and agents meet it", () => {
     assert.deepEqual(await division(broam), before);
   }));
 
+  test("of many turns that a server shows at once, only those have a part of a loan that find something of it left", serving(async (broam) => {
+    await twoBudgets(broam);
+    await broam.work(MONDAY + 3.5 * DAY, { one: 0.24, two: 0.1 });
+    await broam.work(MONDAY + 3.5 * DAY + 6 * HOUR, { one: 1, two: 0.1 });
+    const open = own(await division(broam), "storefront").loan!["open-now"];
+    // They began while Broam was stopped, and each is expected to use half a percent.
+    await broam.halt();
+    const turns = Math.ceil(open / 0.5) + 10;
+    for (let index = 0; index < turns; index++) {
+      const [at, model] = [broam.clock.now * 1000, { instance: "claudeAgent", model: "claude-opus-5-6" }];
+      broam.box.threads.set(`turn-${index}`, { id: `turn-${index}`, project: "shop", model, runs: [{ id: `run-${index}`, status: "running", askedAt: at, startedAt: at, endedAt: null, model, conversation: `turn-${index}`, message: `message-${index}` }] });
+    }
+    await broam.restart();
+    await until(async () => (await broam.person("threads", { threads: [{ workspace: broam.box.id, thread: `turn-${turns - 1}` }] })).threads.length === 1);
+    await broam.halt();
+    const store = broam.turns();
+    const claims = store.claims().map(({ parts }) => parts["claude/7d"]);
+    store.close();
+    // The page rounds what is open to a tenth.
+    assert.ok(claims.every((part) => part === 0.5) && claims.length >= Math.ceil((open - 0.05) / 0.5) && claims.length <= Math.ceil((open + 0.05) / 0.5), `${claims.length} of ${turns} turns share ${open}%: ${claims}`);
+  }));
+
   /** Four days in which a thread of the workspace used 30% of Claude's week. */
   const fourDays = ({ xolotl: { reads, log }, clock, box }: Serving): void => {
     const { now } = clock;

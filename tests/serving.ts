@@ -35,6 +35,8 @@ export class Serving {
   askHoldAfter: number | undefined;
   /** Optional override of the 60-second workspace catch-up window (in ms) for fast deterministic tests. */
   catchUpMs: number | undefined;
+  /** Optional override of the 100 ms for which reports of provider instances wait for each other. On a clock that the test holds they do not wait, so that no review comes between two of its steps. */
+  togetherMs: number | undefined;
   readonly kiroshi = new KiroshiStandIn();
   readonly box = new T3CodeStandIn("build-box");
   xolotl!: XolotlStandIn;
@@ -57,6 +59,7 @@ export class Serving {
 
   private constructor(isLive: boolean) {
     this.#isLive = isLive;
+    if (!isLive) this.togetherMs = 0;
     const serving = this;
     this.clock = isLive ? { get now() { return Math.floor(Date.now() / 1000) + serving.clockOffset; } } : { now: MONDAY };
   }
@@ -109,6 +112,7 @@ export class Serving {
       isApart: this.#isLive,
       ...(this.askHoldAfter === undefined ? {} : { askHoldAfter: this.askHoldAfter }),
       ...(this.catchUpMs === undefined ? {} : { catchUpMs: this.catchUpMs }),
+      ...(this.togetherMs === undefined ? {} : { togetherMs: this.togetherMs }),
       launch: (id) => this.launch(id),
       ...(this.events === undefined ? {} : { events: this.events }),
       ...(this.eventRetryMs === undefined ? {} : { eventRetryMs: this.eventRetryMs }),

@@ -540,6 +540,7 @@ suite("starts pure helpers and store rules", () => {
         read: async () => null,
       };
       starts.providersChanged("ws-1");
+      starts.review();
       assert.equal((await starts.read("ws-1", (customRes as { readonly start: string }).start, 0) as { readonly status: string }).status, "waiting");
 
       // Opening Codex admits the waiting custom-instance start automatically!

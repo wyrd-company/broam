@@ -205,6 +205,7 @@ export interface Parts {
   readonly store: TurnStore;
   readonly known: Pick<Store, "workspaces" | "workflows" | "saidOf" | "latestSaidAt"> & Partial<Pick<Store, "needsOf">>;
   readonly server: (workspace: string) => StartServer | undefined;
+  /** Where everything stands. What is set aside is always that of the moment in it, also after another start was admitted. */
   readonly standing: () => Stands;
   readonly through: () => Seconds;
   readonly corrections: Corrections;
@@ -352,11 +353,10 @@ export class Starts {
     }
   }
 
-  /** Records a server's provider drivers once its catalog arrives and reviews waiting starts. */
+  /** Records a server's provider drivers once its catalog arrives. Whoever says so has waiting starts reviewed. */
   providersChanged(workspace: string): void {
     const server = this.#parts.server(workspace);
     if (server?.hasCatalog) this.#parts.store.saveWorkspaceDrivers(workspace, server.drivers);
-    this.review();
   }
 
   #settleReservationsInTx(now: Seconds): number {
@@ -379,6 +379,8 @@ export class Starts {
     const settledAny = this.#settleReservationsInTx(now) > 0;
     const admitted: StartId[] = [];
     const withdrawn: StartId[] = [];
+    // What each one that is admitted sets aside is gone for those behind it, also in this.
+    const standing = this.#parts.standing();
     for (const stored of this.#parts.store.activeWaitingStarts(now - WAITING_FOR)) {
       if (!joined.has(stored.workspace)) continue;
       const start = this.#asOfNow(stored);
@@ -389,7 +391,7 @@ export class Starts {
         withdrawn.push(start.id);
         continue;
       }
-      const evaluated = this.#evaluate(start, now);
+      const evaluated = this.#evaluate(start, now, standing);
       if (evaluated.admitted) {
         this.#admitInTx(start, evaluated, now);
         admitted.push(start.id);
@@ -1077,8 +1079,7 @@ export class Starts {
     return admitted;
   }
 
-  #evaluate(start: StoredStart, now: Seconds): Evaluated {
-    const standing = this.#parts.standing();
+  #evaluate(start: StoredStart, now: Seconds, standing = this.#parts.standing()): Evaluated {
     const isCurrent = isCurrentStanding(standing, now);
     const isHeld = this.#parts.isHeld(start.workspace) && isCurrent;
     const { corrections } = this.#parts;

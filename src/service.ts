@@ -27,7 +27,7 @@ import { resetEvents } from "./events/resets.ts";
 import type { Secret } from "./interface/configuration.generated.ts";
 import type { PeopleAnswer } from "./interface/http-api.generated.ts";
 import { consoleLog, onChange, type Log } from "./log.ts";
-import { ancestorsFrom, labelNow, labelThere } from "./labels/labels.ts";
+import { ancestorsFrom, labelNow, labelThere, type Facts } from "./labels/labels.ts";
 import { kindOf, nameOf, providerName, windowNameOf } from "./pools/limits.ts";
 import { poolId, type Seconds } from "./pools/types.ts";
 import { NEARLY } from "./budgets/payments.ts";
@@ -37,7 +37,7 @@ import { Xolotl, XolotlError, type AccountNow } from "./sources/xolotl.ts";
 import { BEGINS_WITHIN, savedProviderOf, startClaimsOf, Starts, WAITING_FOR, waitingStartsOf } from "./starts/starts.ts";
 import type { LaunchLookup } from "./starts/types.ts";
 import { check, OtherVersionError } from "./store/database.ts";
-import { Store, TABLES, type LabelPart, type StoredMove } from "./store/store.ts";
+import { Store, TABLES, type StoredMove } from "./store/store.ts";
 import { TABLES as TURN_TABLES, TurnStore } from "./store/turn-store.ts";
 import type { AutoMovePlan } from "./turns/going-on.ts";
 import { Turns, unseen, type Blockers } from "./turns/turns.ts";
@@ -50,6 +50,8 @@ const EVERY = 60_000;
 const AGAIN = 5000;
 /** How often Broam sends Xolotl the conversations on hold, which Xolotl keeps for 15 seconds. */
 const RENEWS = 5000;
+/** How long, in milliseconds, a report of what a T3 Code server's provider instances are waits for others at most, so that one review does for them all. */
+const TOGETHER = 100;
 const SETUP = "npx @wyrd-company/broam-hook setup";
 
 export interface Options {
@@ -69,9 +71,21 @@ export interface Options {
   readonly eventRetryMs?: number;
   /** Override of the 60-second monotonic catch-up window before a workspace becomes out of reach (for tests). */
   readonly catchUpMs?: number;
+  /** Override of the 100 milliseconds for which reports of provider instances wait for each other (for tests). */
+  readonly togetherMs?: number;
 }
 
 const clock = (): Seconds => Math.floor(Date.now() / 1000);
+
+/** Works something out when it is first needed, and again only once `state` gives something else than before. */
+function keptUntil<Value>(state: () => number, work: () => Value): () => Value {
+  let kept: { readonly state: number; readonly value: Value } | undefined;
+  return () => {
+    const present = state();
+    if (kept?.state !== present) kept = { state: present, value: work() };
+    return kept.value;
+  };
+}
 
 /** `broam serve`: everything put together. Hooks are answered here, and what takes long is done in the background. */
 export class Service {
@@ -90,18 +104,21 @@ export class Service {
   readonly #ready: Ready;
   readonly #standing: () => Stands;
   readonly #now: () => Seconds;
+  readonly #togetherMs: number;
   readonly #server: Server;
   readonly #stop = new AbortController();
   #loops: Promise<unknown> = Promise.resolve();
   #refreshing: Promise<void> | null = null;
   #refreshAgain = false;
   #resetWake: (() => void) | null = null;
+  #soon: ReturnType<typeof setTimeout> | null = null;
 
-  private constructor({ value: configuration, originOf }: Loaded<Configuration>, turnStore: TurnStore, background: Background, actions: readonly string[], { log = consoleLog, now = clock, runs = true, askHoldAfter, launch, events, eventRetryMs, catchUpMs }: Options) {
+  private constructor({ value: configuration, originOf }: Loaded<Configuration>, turnStore: TurnStore, background: Background, actions: readonly string[], { log = consoleLog, now = clock, runs = true, askHoldAfter, launch, events, eventRetryMs, catchUpMs, togetherMs = TOGETHER }: Options) {
     this.#configuration = configuration;
     this.#log = log;
     this.#runs = runs;
     this.#now = now;
+    this.#togetherMs = togetherMs;
     this.#background = background;
     this.#turnStore = turnStore;
     const store = new Store(configuration["state-dir"], "read");
@@ -110,31 +127,36 @@ export class Service {
     this.#kiroshi = new Kiroshi(configuration.kiroshi.url);
     const failed = (error: unknown): void => log.bad("Broam", error instanceof XolotlError ? error.message : String((error as Error).stack ?? error));
 
-    /** Where everything stands at this moment, which a reset can have changed since it was worked out, and what has been set aside by now. */
+    /**
+     * Where everything stands at this moment, which a reset can have changed since it was worked out, and what has been
+     * set aside by now. That is worked out when it is first needed, and again only once one of its tables was written to,
+     * so that hundreds of decisions in a row can share it, and one always sees what the one before it set aside. It is for
+     * one step: what T3 Code shows can change whenever something is waited for.
+     */
     const standing = (): Stands => {
       const [stands, turns, starts, ready] = [asTimePasses(background.stands, now()), this.#turns, this.#starts, this.#ready];
+      // The other runs of a claim's thread come from `run_span`. Only the background counts with those, and it is given them anew.
+      const claims = keptUntil(() => turnStore.writesTo("claim", "start"), () => [...turns.claims(), ...starts.claims()]);
+      const releases = keptUntil(() => turnStore.writesTo("release"), () => ready.open(stands));
+      const narrowedHolders = keptUntil(() => turnStore.writesTo("turn", "start", "run_span", "pending_send"), () => [...turns.narrowedHolders(), ...starts.narrowedHolders()]);
       return {
         ...stands,
-        get claims() { return [...turns.claims(), ...starts.claims()]; },
-        get releases() { return ready.open(stands); },
-        get narrowedHolders() { return [...turns.narrowedHolders(), ...starts.narrowedHolders()]; },
+        get claims() { return claims(); },
+        get releases() { return releases(); },
+        get narrowedHolders() { return narrowedHolders(); },
       };
     };
     this.#standing = standing;
+    const held = keptUntil(() => store.othersWrote, () => new Set(store.workspaces().flatMap((one) => (one.held ? [one.id] : []))));
     /** The workspaces that budgets hold, once there is a limit. */
-    const heldToBudgets = (): Set<string> => new Set(background.stands.isLimited ? store.workspaces().flatMap(({ id, held }) => (held ? [id] : [])) : []);
-    const facts = (): BlockersFacts => {
-      const stands = standing();
-      return {
-        standing: stands,
-        covers: stands.covers,
-        now: now(),
-        held: heldToBudgets(),
-        place: (workspace: string, id: string) => this.#turns.thread(workspace, id),
-        said: (workspace: string, id: string, part: LabelPart) => store.saidOf(workspace, id, part),
-        corrections: configuration.pools,
-      };
-    };
+    const heldToBudgets = (): ReadonlySet<string> => (background.stands.isLimited ? held() : new Set());
+    /** What says whom a thread is for. */
+    const labelFacts = (): Facts => ({
+      covers: background.stands.covers,
+      place: (workspace, id) => this.#turns.thread(workspace, id),
+      said: (workspace, id, part) => store.saidOf(workspace, id, part),
+    });
+    const facts = (): BlockersFacts => ({ standing: standing(), ...labelFacts(), now: now(), held: heldToBudgets(), corrections: configuration.pools });
     const blockers = (): Blockers => {
       const current = facts();
       return (workspace, thread, agent, model, start) => blockersOf(current, { workspace, thread, provider: agent === null ? null : providerOf(agent), model, ...(start === undefined ? {} : { start }) });
@@ -205,13 +227,8 @@ export class Service {
       startsHeard: (workspace, seen, isWhole, gone) => this.#starts.heard(workspace, seen, isWhole, gone),
       drawnPools: (provider, model) => drawnOn(asTimePasses(background.stands, now()), provider, model, configuration.pools).filter(({ kind, resetsAt }) => kind === "weekly" && resetsAt !== null).map(({ id }) => id),
       budgetOf: (workspace, id) => {
-        const stands = background.stands;
-        const { owner } = labelNow(workspace, id, {
-          covers: stands.covers,
-          place: (ws, tid) => this.#turns.thread(ws, tid),
-          said: (ws, tid, part) => store.saidOf(ws, tid, part),
-        });
-        return budgetFor(stands.division, owner.value);
+        const { owner } = labelNow(workspace, id, labelFacts());
+        return budgetFor(background.stands.division, owner.value);
       },
       narrowedGates: () => {
         const current = asTimePasses(background.stands, now());
@@ -236,7 +253,7 @@ export class Service {
       through: () => background.stands.through,
       corrections: configuration.pools,
       place: (workspace, id) => this.#turns.thread(workspace, id),
-      labelOf: (workspace, there) => labelThere(workspace, there, facts()),
+      labelOf: (workspace, there) => labelThere(workspace, there, labelFacts()),
       isHeld: (workspace) => heldToBudgets().has(workspace),
       isRunning: (workspace, thread, run) => this.#turns.isRunActive(workspace, thread, run),
       workspacePicture: (workspace) => this.#workspaces.picture(workspace),
@@ -310,7 +327,7 @@ export class Service {
       rejoined: (id) => this.#turns.forgetWorkspace(id),
       providers: (id) => {
         this.#starts.providersChanged(id);
-        this.#turns.review();
+        this.#reviewSoon();
       },
       pictureChanged: (_id, state) => {
         if (state === "current" || state === "out-of-reach") {
@@ -446,6 +463,7 @@ export class Service {
 
   async stop(): Promise<void> {
     this.#stop.abort();
+    if (this.#soon !== null) clearTimeout(this.#soon);
     this.#wakeResetWatch();
     this.#server.close();
     this.#server.closeAllConnections();
@@ -466,6 +484,20 @@ export class Service {
     this.#starts.review();
     this.#turns.review();
     this.#events?.sync();
+  }
+
+  /** Looks at every waiting start and held thread once for all reports that come close together. One that comes later has another look, so none is lost. */
+  #reviewSoon(): void {
+    if (this.#soon !== null || this.#stop.signal.aborted) return;
+    this.#soon = setTimeout(() => {
+      this.#soon = null;
+      try {
+        this.#starts.review();
+        this.#turns.review();
+      } catch (error) {
+        this.#log.bad("Broam", String((error as Error).stack ?? error));
+      }
+    }, this.#togetherMs);
   }
 
   /** Gives ready work what would be left over, and has what waits for that go on. */

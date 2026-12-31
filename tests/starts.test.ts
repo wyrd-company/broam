@@ -506,6 +506,27 @@ suite("automated work asks before it starts (/v1/starts)", () => {
     }
   });
 
+  test("of several starts that wait for the last room, one look at them all admits only as many as fit", async () => {
+    const srv = await Serving.start(false, (one) => setupManualPools(one, { at: MONDAY }));
+    try {
+      await srv.broam.look();
+      await srv.change("budget.add", { budget: { name: "Storefront", product: null, share: 0.4, covers: [{ kind: "workspace", workspace: srv.box.id }] } });
+      // Each is expected to use 0.5%, so there is room for one more as long as anything is left.
+      const ask = (id: string, named: boolean): Promise<StartAnswer> => askStart(srv, { "request-id": id, ...(named ? { owner: "storefront" } : { project: "shop" }), "work-type": "building", models: [CLAUDE_MODEL] });
+      const first = await ask("first", true);
+      assert.equal(first.status, "admitted");
+      const waiting = [await ask("second", true), await ask("third", false), await ask("fourth", true)];
+      assert.deepEqual(waiting.map(({ status }) => status), ["waiting", "waiting", "waiting"]);
+      const statuses = async (): Promise<string[]> => Promise.all(waiting.map(async ({ start }) => (await readStart(srv, start)).status));
+      await deleteStart(srv, first.start);
+      assert.deepEqual(await statuses(), ["admitted", "waiting", "waiting"]);
+      await deleteStart(srv, waiting[0]!.start);
+      assert.deepEqual(await Promise.all(waiting.slice(1).map(async ({ start }) => (await readStart(srv, start)).status)), ["admitted", "waiting"]);
+    } finally {
+      await srv.stop();
+    }
+  });
+
   test("expected usage uses median of 5 finished threads (vs 0.5% default), and waiting starts reduce a lender's spare once per pool", async () => {
     const srv = await Serving.start(false, (one) => setupManualPools(one, { at: MONDAY }));
     try {

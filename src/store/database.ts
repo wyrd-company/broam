@@ -82,6 +82,9 @@ function headerOf(file: string): Buffer | null {
 
 export type Row = Record<string, SQLOutputValue>;
 
+/** The table that a statement writes to. */
+const WRITES_TO = /^\s*(?:INSERT(?:\s+OR\s+\w+)?\s+INTO|UPDATE|DELETE\s+FROM)\s+(\w+)/iu;
+
 /**
  * How a file is opened. `alone`: no other process can open it that way as long as this one runs. `write`: other
  * connections can read it. `read`: it is there already, and nothing can be written.
@@ -92,6 +95,9 @@ export type Access = "alone" | "write" | "read";
 export class Database {
   readonly #db: DatabaseSync;
   readonly #statements = new Map<string, StatementSync>();
+  /** How often each table was written to here, and how often something was that is not known by its table, or was taken back. */
+  readonly #writes = new Map<string, number>();
+  #otherWrites = 0;
 
   /** `folder` is `null` for one that is kept in memory. */
   constructor(folder: string | null, tables: Tables, access: Access) {
@@ -138,7 +144,21 @@ export class Database {
     return this.#statements.getOrInsertComputed(sql, () => this.#db.prepare(sql));
   }
   run(sql: string, ...values: SQLInputValue[]): number {
-    return Number(this.prepared(sql).run(...values).changes);
+    const changes = Number(this.prepared(sql).run(...values).changes);
+    if (changes > 0) {
+      const table = WRITES_TO.exec(sql)?.[1];
+      if (table === undefined) this.#otherWrites++;
+      else this.#writes.set(table, (this.#writes.get(table) ?? 0) + 1);
+    }
+    return changes;
+  }
+  /** Is another number once anything was written to one of these tables through this connection. */
+  writesTo(tables: readonly string[]): number {
+    return tables.reduce((sum, table) => sum + (this.#writes.get(table) ?? 0), this.#otherWrites);
+  }
+  /** Is another number once any other connection has written something. */
+  get othersWrote(): number {
+    return this.get("PRAGMA data_version")!["data_version"] as number;
   }
   all(sql: string, ...values: SQLInputValue[]): Row[] {
     return this.prepared(sql).all(...values).map((row) => ({ ...row }));
@@ -157,6 +177,7 @@ export class Database {
       return result;
     } catch (error) {
       this.exec("ROLLBACK");
+      this.#otherWrites++;
       throw error;
     }
   }
@@ -169,6 +190,7 @@ export class Database {
       return work();
     } finally {
       this.exec("ROLLBACK");
+      this.#otherWrites++;
     }
   }
 }
