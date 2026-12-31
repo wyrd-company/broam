@@ -30,6 +30,7 @@ async function serving({ workspaces, idle, starts }: Load): Promise<{ readonly s
   };
   const srv = await Serving.start(false, (one) => {
     one.clock.now = MONDAY + DAY;
+    one.togetherMs = undefined;
     one.xolotl.availableFrom = MONDAY;
     one.xolotl.reads.push({ at: MONDAY + DAY - 60, provider: "codex", windows: [{ name: "7d", used: 0, resetsAt: MONDAY + WEEK, length: WEEK }] });
     fill(one.box);

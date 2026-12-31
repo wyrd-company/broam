@@ -71,6 +71,8 @@ export interface Options {
   readonly eventRetryMs?: number;
   /** Override of the 60-second monotonic catch-up window before a workspace becomes out of reach (for tests). */
   readonly catchUpMs?: number;
+  /** Override of the 100 milliseconds for which reports of provider instances wait for each other (for tests). */
+  readonly togetherMs?: number;
 }
 
 const clock = (): Seconds => Math.floor(Date.now() / 1000);
@@ -102,6 +104,7 @@ export class Service {
   readonly #ready: Ready;
   readonly #standing: () => Stands;
   readonly #now: () => Seconds;
+  readonly #togetherMs: number;
   readonly #server: Server;
   readonly #stop = new AbortController();
   #loops: Promise<unknown> = Promise.resolve();
@@ -110,11 +113,12 @@ export class Service {
   #resetWake: (() => void) | null = null;
   #soon: ReturnType<typeof setTimeout> | null = null;
 
-  private constructor({ value: configuration, originOf }: Loaded<Configuration>, turnStore: TurnStore, background: Background, actions: readonly string[], { log = consoleLog, now = clock, runs = true, askHoldAfter, launch, events, eventRetryMs, catchUpMs }: Options) {
+  private constructor({ value: configuration, originOf }: Loaded<Configuration>, turnStore: TurnStore, background: Background, actions: readonly string[], { log = consoleLog, now = clock, runs = true, askHoldAfter, launch, events, eventRetryMs, catchUpMs, togetherMs = TOGETHER }: Options) {
     this.#configuration = configuration;
     this.#log = log;
     this.#runs = runs;
     this.#now = now;
+    this.#togetherMs = togetherMs;
     this.#background = background;
     this.#turnStore = turnStore;
     const store = new Store(configuration["state-dir"], "read");
@@ -493,7 +497,7 @@ export class Service {
       } catch (error) {
         this.#log.bad("Broam", String((error as Error).stack ?? error));
       }
-    }, TOGETHER);
+    }, this.#togetherMs);
   }
 
   /** Gives ready work what would be left over, and has what waits for that go on. */
