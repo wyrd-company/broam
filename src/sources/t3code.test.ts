@@ -17,7 +17,7 @@ const AT = Date.UTC(2027, 2, 1, 9) / 1000;
 suite("a T3 Code server", () => {
   const server = new T3CodeStandIn();
   const store = new Store(null);
-  const seen = { projects: new Map<string, Project>(), threads: new Map<string, Thread>(), shells: new Map<string, ThreadSeen>(), limits: [] as LimitReading[] };
+  const seen = { projects: new Map<string, Project>(), threads: new Map<string, Thread>(), shells: new Map<string, ThreadSeen>(), limits: [] as LimitReading[], providers: 0 };
   const stop = new AbortController();
   let client: T3Code;
 
@@ -28,7 +28,8 @@ suite("a T3 Code server", () => {
     const session = (await pair(server.url, server.pairingCode())) ?? assert.fail("the code was refused");
     store.join({ workspace: server.id, name: server.name, address: server.url, clients: ["agents/box"], token: "digest", session }, AT);
     client = new T3Code(store, server.id, server.url);
-    void client.follow(({ projects = [], threads = [], seen: shells = [], antigravity }: Followed) => {
+    void client.follow(({ projects = [], threads = [], seen: shells = [], antigravity, providers }: Followed) => {
+      if (providers) seen.providers++;
       for (const project of projects) seen.projects.set(project.id, project);
       for (const thread of threads) seen.threads.set(thread.id, thread);
       for (const shell of shells) seen.shells.set(shell.id, shell);
@@ -71,6 +72,30 @@ suite("a T3 Code server", () => {
     ]);
     await client.refreshLimits();
     assert.equal(server.limitsAsked, 1);
+  });
+
+  test("says that the provider instances changed only when something is new in what is kept of them, and once more on each connection", async () => {
+    // The limits of Antigravity come with every report, so they say that one has arrived.
+    const pushed = async (): Promise<void> => {
+      const before = seen.limits.length;
+      server.pushProviders();
+      await until(() => seen.limits.length > before);
+    };
+    await pushed();
+    const before = seen.providers;
+    await pushed();
+    assert.equal(seen.providers, before);
+    server.providerOverrides.set("codex", { status: "error" });
+    // What was asked for in between is as new to whoever follows.
+    assert.equal(await client.askAgain("codex"), true);
+    assert.equal(seen.providers, before);
+    await pushed();
+    assert.equal(seen.providers, before + 1);
+    server.disconnect();
+    await until(() => seen.providers === before + 2, 10_000);
+    server.providerOverrides.delete("codex");
+    await pushed();
+    assert.equal(seen.providers, before + 3);
   });
 
   test("exposes enabled provider instances with their model display names and defaults, and dispatches with modelSelection", async () => {

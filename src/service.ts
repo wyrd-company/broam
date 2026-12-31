@@ -50,6 +50,8 @@ const EVERY = 60_000;
 const AGAIN = 5000;
 /** How often Broam sends Xolotl the conversations on hold, which Xolotl keeps for 15 seconds. */
 const RENEWS = 5000;
+/** How long, in milliseconds, a report of what a T3 Code server's provider instances are waits for others at most, so that one review does for them all. */
+const TOGETHER = 100;
 const SETUP = "npx @wyrd-company/broam-hook setup";
 
 export interface Options {
@@ -106,6 +108,7 @@ export class Service {
   #refreshing: Promise<void> | null = null;
   #refreshAgain = false;
   #resetWake: (() => void) | null = null;
+  #soon: ReturnType<typeof setTimeout> | null = null;
 
   private constructor({ value: configuration, originOf }: Loaded<Configuration>, turnStore: TurnStore, background: Background, actions: readonly string[], { log = consoleLog, now = clock, runs = true, askHoldAfter, launch, events, eventRetryMs, catchUpMs }: Options) {
     this.#configuration = configuration;
@@ -320,7 +323,7 @@ export class Service {
       rejoined: (id) => this.#turns.forgetWorkspace(id),
       providers: (id) => {
         this.#starts.providersChanged(id);
-        this.#turns.review();
+        this.#reviewSoon();
       },
       pictureChanged: (_id, state) => {
         if (state === "current" || state === "out-of-reach") {
@@ -456,6 +459,7 @@ export class Service {
 
   async stop(): Promise<void> {
     this.#stop.abort();
+    if (this.#soon !== null) clearTimeout(this.#soon);
     this.#wakeResetWatch();
     this.#server.close();
     this.#server.closeAllConnections();
@@ -476,6 +480,20 @@ export class Service {
     this.#starts.review();
     this.#turns.review();
     this.#events?.sync();
+  }
+
+  /** Looks at every waiting start and held thread once for all reports that come close together. One that comes later has another look, so none is lost. */
+  #reviewSoon(): void {
+    if (this.#soon !== null || this.#stop.signal.aborted) return;
+    this.#soon = setTimeout(() => {
+      this.#soon = null;
+      try {
+        this.#starts.review();
+        this.#turns.review();
+      } catch (error) {
+        this.#log.bad("Broam", String((error as Error).stack ?? error));
+      }
+    }, TOGETHER);
   }
 
   /** Gives ready work what would be left over, and has what waits for that go on. */

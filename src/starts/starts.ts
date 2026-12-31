@@ -353,11 +353,10 @@ export class Starts {
     }
   }
 
-  /** Records a server's provider drivers once its catalog arrives and reviews waiting starts. */
+  /** Records a server's provider drivers once its catalog arrives. Whoever says so has waiting starts reviewed. */
   providersChanged(workspace: string): void {
     const server = this.#parts.server(workspace);
     if (server?.hasCatalog) this.#parts.store.saveWorkspaceDrivers(workspace, server.drivers);
-    this.review();
   }
 
   #settleReservationsInTx(now: Seconds): number {

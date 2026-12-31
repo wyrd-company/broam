@@ -5,7 +5,9 @@ import { setTimeout as sleep } from "node:timers/promises";
 
 import type { StartAnswer } from "../src/interface/http-api.generated.ts";
 import { DAY, HOUR, WEEK } from "../src/pools/types.ts";
+import { Starts } from "../src/starts/starts.ts";
 import { Database } from "../src/store/database.ts";
+import { Turns } from "../src/turns/turns.ts";
 import { Serving } from "./serving.ts";
 import { T3CodeStandIn } from "./stand-ins/t3code.ts";
 import { MONDAY } from "./told.ts";
@@ -104,5 +106,41 @@ suite("reviews with much around Broam", () => {
     };
     const [few, many] = [await read({ workspaces: 2, idle: 2, starts: 2 }), await read({ workspaces: 8, idle: 12, starts: 20 })];
     assert.deepEqual(many, few);
+  });
+
+  test("reports of provider instances that come together lead to one review, none is lost, and one with nothing new leads to none", async (context) => {
+    const { boxes, stop } = await serving({ workspaces: 3, idle: 1, starts: 1 });
+    try {
+      /** What every review of held threads found. */
+      const found: string[][] = [];
+      const ofStarts = context.mock.method(Starts.prototype, "review");
+      const review = Turns.prototype.review;
+      context.mock.method(Turns.prototype, "review", function (this: Turns, freed?: boolean) {
+        found.push(boxes.map(({ id }) => this.instancesOf(id).find(({ instance }) => instance === "codex")!.name));
+        return review.call(this, freed);
+      });
+      for (let round = 0; round < 10; round++) for (const box of boxes) box.pushProviders();
+      await sleep(300);
+      assert.deepEqual([found, ofStarts.mock.callCount()], [[], 0], "nothing was new");
+
+      for (let round = 0; round < 10; round++) {
+        for (const box of boxes) {
+          box.providerOverrides.set("codex", { displayName: `Codex ${round}` });
+          box.pushProviders();
+        }
+        await sleep(5);
+      }
+      await until(() => found.at(-1)?.every((name) => name === "Codex 9") === true);
+      // On a machine that is very busy, the last ones can come after the first review.
+      assert.ok(found.length <= 3, `30 reports led to ${found.length} reviews`);
+      assert.equal(ofStarts.mock.callCount(), found.length, "waiting starts are looked at as well");
+
+      const before = found.length;
+      boxes[1]!.providerOverrides.set("codex", { status: "error" });
+      boxes[1]!.pushProviders();
+      await until(() => found.length > before);
+    } finally {
+      await stop();
+    }
   });
 });

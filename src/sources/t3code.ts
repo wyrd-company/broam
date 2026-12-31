@@ -248,7 +248,7 @@ export interface Followed {
   /** The threads that were archived or deleted. */
   readonly gone?: readonly string[];
   readonly antigravity?: AccountsThere;
-  /** Whether the server's list of provider instances arrived or changed. */
+  /** Whether the server's list of provider instances arrived or changed, in anything that Broam keeps of it. */
   readonly providers?: boolean;
   /** Whether this connection's shell state has been taken in completely (`true` on an authoritative snapshot or `synchronized` replay marker, `false` when the connection drops). */
   readonly synced?: boolean;
@@ -269,6 +269,8 @@ export class T3Code {
   enabledInstances: readonly string[] = [];
   /** The models of each of these, also of a provider that Broam does not measure. */
   offered: ReadonlyMap<string, readonly ProviderModel[]> = new Map();
+  /** What was reported last of the provider instances, on the current connection. */
+  #reported: string | null = null;
   /** Whether the server's list of provider instances has arrived since the current connection opened. */
   hasCatalog = false;
 
@@ -390,6 +392,7 @@ export class T3Code {
 
   async #followLimits(report: (followed: Followed) => void, stop: AbortSignal): Promise<void> {
     this.hasCatalog = false;
+    this.#reported = null;
     try {
       const watched = this.#client.server.watchConfig({ signal: stop, omitKeybindings: true, workspaceSnapshotsOnDemand: true, providerCatalogsOnDemand: true, modelCapabilityProfiles: true });
       for await (const event of watched) {
@@ -401,7 +404,11 @@ export class T3Code {
         this.#limited = own.map(({ instanceId }) => instanceId);
         // Without a reading, the server has not found out yet which account it is.
         const limits = own.flatMap(limitsOf);
-        report({ providers: true, ...(limits.length > 0 ? { antigravity: { accounts: [...new Set(limits.map(({ account }) => account))], limits } } : {}) });
+        // A server says it all again whenever it has looked at one of them, mostly with nothing new in what is kept of it.
+        const present = JSON.stringify([...this.#drivers, this.instances, ...this.offered]);
+        const isNews = present !== this.#reported;
+        this.#reported = present;
+        if (isNews || limits.length > 0) report({ ...(isNews ? { providers: true } : {}), ...(limits.length > 0 ? { antigravity: { accounts: [...new Set(limits.map(({ account }) => account))], limits } } : {}) });
       }
     } finally {
       this.hasCatalog = false;
