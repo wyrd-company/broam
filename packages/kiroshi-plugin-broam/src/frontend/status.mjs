@@ -1,6 +1,6 @@
 // Single source of truth for enforcement mode and both visible and spoken states of
 // budgets, type-of-work limits, coding agents, and held threads.
-import { formatReopens, formatShortTime, pct, round1 } from "./format.mjs";
+import { formatReopens, formatShortTime, pct, round1, untilOf } from "./format.mjs";
 
 /**
  * Returns what the last answer establishes about budget enforcement:
@@ -129,9 +129,7 @@ export function describeState(kind, item, mode, opts = {}) {
     const why = needsPerson ? "Waiting for a person to continue" : (held.reasons ?? []).map((r) => r.text).join(" · ");
     const badge = needsPerson
       ? { text: "Needs a person", tone: mode === "unknown" ? "muted" : "warning", icon: "hand" }
-      : held.reopens
-        ? { text: `Until ${formatReopens(held.reopens)}`, tone: mode === "unknown" ? "muted" : "warning", icon: "lock" }
-        : { text: (held.reasons ?? []).every(({ kind }) => kind === "narrowed") ? "Until that run ends" : "No known time", tone: mode === "unknown" ? "muted" : "warning", icon: "lock" };
+      : { text: untilOf(held)?.replace(/^u/u, "U") ?? "No known time", tone: mode === "unknown" ? "muted" : "warning", icon: "lock" };
     const title = held.title || "Thread";
     const needSpoken = held.need ? `needs ${round1(held.need.low)} to ${pct(held.need.high)}` : null;
     const detail = [why, needSpoken, badge?.text].filter(Boolean).join(", ");

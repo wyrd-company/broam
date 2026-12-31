@@ -331,6 +331,21 @@ describe("the check before a message is sent", () => {
     assert.equal((await s.sent()).length, 0);
   });
 
+  test("a thread that only waits for another automated run has no choices, and one that also waits for its budget has no known time", async (t) => {
+    const narrowed = { kind: "narrowed", text: "Another automated run holds Checkout's one place on Claude's week", pool: "claude/7d" };
+    let view = makeThreadView({ blocked: blockedBy({ reasons: [narrowed], reopens: null, ask: null }) });
+    const s = await open(t, async ({ action }) => (action === "turn.check" ? checked(null) : { result: view }), { query: "limited" });
+    await s.count("thread", 1);
+    await wait(200);
+    assert.equal(await s.text(), "");
+    assert.equal(await s.page.evaluate("shell.stockNoticeShown()"), true, "T3 Code's own notice stays");
+    view = makeThreadView({ blocked: blockedBy({ reasons: [...held.blocked.reasons, narrowed], reopens: null }) });
+    await s.renew();
+    await s.sees("No known time");
+    await s.press("Wait");
+    await s.sees("Waits, no known time");
+  });
+
   test("a held thread goes on with another provider, or is asked, naming the run it waits after", async (t) => {
     let view = held;
     const s = await open(t, async ({ action }) => {

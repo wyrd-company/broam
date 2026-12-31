@@ -1244,14 +1244,15 @@ export interface UsedOf {
 
 /** What blocks a thread's next turn, and the ways on. */
 export interface Blocked {
-  /** Every reason. A `provider-limit` among them is the provider's own, which only waiting or another provider gets past. */
+  /** Every reason. A `provider-limit` among them is the provider's own, which only waiting or another provider gets past. A `narrowed` among them holds a thread whose last run automation began, and never a person's message, so `turn.check` does not give it. */
   readonly reasons: readonly Blocker[];
-  readonly reopens: Reopening;
+  /** When nothing blocks it any more. `null` when that has no known time, because it waits, whatever else blocks it, for the run that holds a narrowed budget's one place. */
+  readonly reopens: Reopening | null;
   /** The provider where the thread can go on without taking from the reserve, or `null`. A draft is sent with this model. A thread that is held goes on with `thread.move`. One that is blocked and has no draft has nothing to go on with there. */
   readonly "another-provider": AnotherProvider | null;
   /** What `override.grant` can give. `null` when the provider's own limit blocks the thread. */
   readonly override: OverrideOffer | null;
-  /** What `need.ask` would cost. `null` when it cannot be asked, because the thread is new or no percentage is known yet, when an override cannot help, and once it was asked. A question for a draft counts once the turn of its message begins. */
+  /** What `need.ask` would cost. `null` when it cannot be asked, because the thread is new or no percentage is known yet, when an override cannot help, when only the run that holds a narrowed budget's one place blocks it, and once it was asked. A question for a draft counts once the turn of its message begins. */
   readonly ask: AskOffer | null;
   /** What the agent was asked and said. `null` when it was not asked since the thread's last admitted run. */
   readonly need: Need | null;

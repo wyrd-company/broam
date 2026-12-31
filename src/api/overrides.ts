@@ -234,6 +234,9 @@ function movedView(stored: StoredMove | null, standing: Standing, now: Seconds, 
 
 export const waitRunOf = (held: HeldThread | undefined): string | null => (held === undefined ? null : held.hold.run);
 
+/** Whether automation began the run after which a thread is held, so that a narrowed gate holds it too. A person's next message still passes that gate. */
+export const isHeldAutomation = (held: HeldThread | undefined): boolean => held?.hold.wait?.isAutomation === true;
+
 /** The run named by a thread's present wait, including a dispatched `sent` wait whose question is on its way. */
 export const presentWaitRunOf = (front: Front, workspace: string, thread: string, held: HeldThread | undefined): string | null =>
   waitRunOf(held) ?? front.sentWaits?.find((one) => one.workspace === workspace && one.thread === thread)?.run ?? null;
@@ -321,7 +324,7 @@ function blockedView(
   const override = baseOverride === null ? null : { ...baseOverride, amounts: amountsWithNeed(baseOverride.amounts, need) };
   return {
     reasons: decision.reasons,
-    reopens: decision.reopens!,
+    reopens: decision.reopens,
     "another-provider": another,
     override,
     ask: override === null ? null : ask,
@@ -398,8 +401,9 @@ export function threadView({ caller, store, labels, standing, covers, correction
   const held = new Set(front.workspaces.filter((one) => one.held).map(({ id }) => id));
   const label = labels.labelOf(workspace, thread);
   const budgetId = budgetFor(standing.division, label.owner.value);
-  const facts: BlockersFacts = { standing, covers, now, held, place: (ws, id) => store.thread(ws, id), said: (ws, id, part) => store.saidOf(ws, id, part), corrections };
-  const decision = blockersOf(facts, { workspace, thread, provider, model });
+  const facts: BlockersFacts = { standing: { ...standing, narrowedHolders: front.narrowedHolders ?? [] }, covers, now, held, place: (ws, id) => store.thread(ws, id), said: (ws, id, part) => store.saidOf(ws, id, part), corrections };
+  const heldEntry = front.held.find(({ after }) => after.workspace === workspace && after.thread === thread);
+  const decision = blockersOf(facts, { workspace, thread, provider, model, start: { isAutomation: isHeldAutomation(heldEntry) } });
   const measuredByPool = new Map(standing.measured.pools.map((pool) => [pool.id, pool]));
   const weekly = provider === null ? [] : drawnOn(standing, provider, model, corrections).filter(({ kind }) => kind === "weekly");
   const weeklyPools = weekly.flatMap(({ id }) => {
@@ -407,9 +411,9 @@ export function threadView({ caller, store, labels, standing, covers, correction
     return found === undefined ? [] : [found];
   });
 
-  const heldEntry = front.held.find(({ after }) => after.workspace === workspace && after.thread === thread);
   const continuedEntry = front.continued?.find((one) => one.workspace === workspace && one.thread === thread);
   const isThreadHeld = heldEntry !== undefined;
+  const isOnlyNarrowed = decision.reasons.every(({ kind }) => kind === "narrowed");
   const running = front.running.some((one) => one.workspace === workspace && one.thread === thread);
   const qView = decision.reasons.length === 0 ? { phase: "none" as const, need: null } : needOfThread(store, standing, front, weeklyPools, workspace, thread);
   const need = qView.need;
@@ -423,7 +427,8 @@ export function threadView({ caller, store, labels, standing, covers, correction
   );
   // Only a held thread can go on with `thread.move` or be asked without a draft `message-id`.
   const another = state === "held" ? anotherProviderView(store, front, facts, workspace, thread, provider) : null;
-  const ask = state === "held"
+  // The agent of a thread that only another run blocks is not asked, because no percentage frees that run's place.
+  const ask = state === "held" && !isOnlyNarrowed
     ? askOfferOf({
         weekly: weeklyPools,
         workOf: (charge) => standing.workOf(charge),

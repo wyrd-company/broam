@@ -594,6 +594,27 @@ test("Answering state keeps override amounts pressable with held-run and shows g
   assert.equal(env.root.querySelector('[data-focus^="details-override:"]'), null);
 });
 
+test("an automated thread that waits for another run says so, without a time that nobody knows", async (t) => {
+  const narrowed = { kind: "narrowed", text: "Another automated run holds Checkout's one place on Claude's week", pool: "claude/7d" };
+  const own = { kind: "provider-limit", text: "Claude's own limit is reached", pool: "claude/7d" };
+  const viewOf = (reasons, changes) => makeThreadView({ blocked: { ...makeThreadView().blocked, reasons, reopens: null, ask: null, ...changes } });
+  let view = viewOf([narrowed]);
+  const env = createDetailsEnv(async () => ({ result: { result: view } }));
+  t.after(() => env.cleanup());
+  await waitTick(40);
+  assert.match(env.text(), /Held until that run ends ?Another automated run holds Checkout's one place on Claude's week/u);
+  assert.match(env.text(), /Continue with Antigravity.*No limit/u, "a person can still let it go on");
+  const next = async (changed) => {
+    view = changed;
+    env.setVisibility("visible");
+    await waitTick(40);
+  };
+  await next(viewOf([...makeThreadView().blocked.reasons, narrowed]));
+  assert.match(env.text(), /Held, no known time/u);
+  await next(viewOf([own, narrowed], { override: null }));
+  assert.match(env.text(), /No known time\. No override\./u);
+});
+
 test("Another amount validates tenths [0.1, 100] and rejects 0, 101, and 0.15 without calling Broam", async (t) => {
   const calls = [];
   const env = createDetailsEnv(async ({ action, payload }) => {

@@ -136,6 +136,15 @@ export function formatReopens(reopening, { short = true, timeZone, nowMs } = {})
   return reopening.about ? `about ${formatted}` : formatted;
 }
 
+/** Whether only the run that holds a narrowed budget's one place blocks a thread. A person's message passes that. */
+export const isOnlyNarrowed = (reasons) => (reasons ?? []).length > 0 && reasons.every(({ kind }) => kind === "narrowed");
+
+/** Until when something waits, or `null` when nobody knows, because it waits for a run and for something else. */
+export function untilOf({ reasons, reopens }) {
+  if (reopens) return `until ${formatReopens(reopens)}`;
+  return isOnlyNarrowed(reasons) ? "until that run ends" : null;
+}
+
 export function sourceKey(source) {
   if (source.kind === "workspace") return `ws:${source.workspace}`;
   if (source.kind === "project") return `pr:${source.workspace}/${source.project}`;

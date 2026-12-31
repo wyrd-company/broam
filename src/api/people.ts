@@ -8,7 +8,7 @@ import { isUsedUp, NEARLY } from "../budgets/payments.ts";
 import { tenth } from "../budgets/tenths.ts";
 import type { Changes } from "../changes/changes.ts";
 import { blockersOf, roomOnOf } from "../decisions/blockers.ts";
-import { budgetName, capGateOf, drawnOn, gateOf } from "../decisions/decisions.ts";
+import { budgetName, capGateOf, drawnOn, gateOf, type NarrowedHolder } from "../decisions/decisions.ts";
 import type { Going, PoolNow, Standing, Standings } from "../decisions/standing.ts";
 import type { BudgetAdded, BudgetId, BudgetPreviewPayload, BudgetRef, BudgetRemoved, Changed as Made, CoverChange, Effect, GateChange, Label, NeedAskPayload, PoolId, ReadyAdded, ReadyOrdered, ReadyItemId, OverrideGrantPayload, OverrideGranted, OverrideWithdrawPayload, SignedCall, Source, ThreadLabelPayload, ThreadList, ThreadMovePayload } from "../interface/http-api.generated.ts";
 import { effectiveCover, sourceKey, sourceOf, type Covers, type History, type Labels } from "../labels/labels.ts";
@@ -23,7 +23,7 @@ import type { ContinuedThread, HeldThread } from "../turns/turns.ts";
 import type { Finishing } from "./finishing.ts";
 import type { Question } from "../turns/types.ts";
 import { divisionView, type Drawn } from "./division.ts";
-import { needOfThread, overrideView, presentOverrides, presentWaitRunOf, providerForInstance, questionOf, threadView, turnCheckView, waitRunOf } from "./overrides.ts";
+import { isHeldAutomation, needOfThread, overrideView, presentOverrides, presentWaitRunOf, providerForInstance, questionOf, threadView, turnCheckView, waitRunOf } from "./overrides.ts";
 import { overview, typesOf, type Known } from "./overview.ts";
 import { readyViews } from "./ready.ts";
 import type { Actions } from "./server.ts";
@@ -54,6 +54,8 @@ export interface Front {
   readonly questions?: readonly Question[];
   /** Waits whose dispatch is currently on its way (`state === "sent"`). */
   readonly sentWaits?: readonly { readonly workspace: string; readonly thread: string; readonly run: string }[];
+  /** The runs that hold a narrowed budget's one place. */
+  readonly narrowedHolders?: readonly NarrowedHolder[];
   /** What each item of ready work waits for that is not launched. */
   readonly waitsFor?: ReadonlyMap<ReadyItemId, WaitsFor>;
   /** That no event goes out. */
@@ -282,8 +284,8 @@ export function peopleActions({ store, budgets, labels, changes, standings, fini
       const held = f.held.find(({ after }) => after.workspace === workspace && after.thread === thread);
       const heldWorkspaces = new Set(joined.filter((one) => one.held).map(({ id }) => id));
       const decision = blockersOf(
-        { standing, covers, now: at, held: heldWorkspaces, place: (ws, id) => store.thread(ws, id), said: (ws, id, part) => store.saidOf(ws, id, part), corrections },
-        { workspace, thread, provider, model },
+        { standing: { ...standing, narrowedHolders: f.narrowedHolders ?? [] }, covers, now: at, held: heldWorkspaces, place: (ws, id) => store.thread(ws, id), said: (ws, id, part) => store.saidOf(ws, id, part), corrections },
+        { workspace, thread, provider, model, start: { isAutomation: isHeldAutomation(held) } },
       );
       const isHeldActive = held !== undefined && (decision.reasons.length > 0 || decision.overrides.length > 0);
       if (!mayGrantHeldRun(store.latestNeed(workspace, thread), questionOf(f, workspace, thread), presentWaitRunOf(f, workspace, thread, held), isHeldActive, expectedHeldRun, store.removals())) {

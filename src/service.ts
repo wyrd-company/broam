@@ -582,6 +582,7 @@ export class Service {
       continued: this.#turns.continued(),
       questions: this.#turns.questions(),
       sentWaits: this.#turns.sentWaits(),
+      narrowedHolders: [...this.#turns.narrowedHolders(), ...this.#starts.narrowedHolders()],
       waitsFor: this.#ready.waitsFor(),
       eventsStopped: this.#eventsStopped(),
       going: {

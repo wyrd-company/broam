@@ -221,6 +221,15 @@ function formatReopens(reopening, { short = true, timeZone, nowMs } = {}) {
   return reopening.about ? `about ${formatted}` : formatted;
 }
 
+/** Whether only the run that holds a narrowed budget's one place blocks a thread. A person's message passes that. */
+const isOnlyNarrowed = (reasons) => (reasons ?? []).length > 0 && reasons.every(({ kind }) => kind === "narrowed");
+
+/** Until when something waits, or `null` when nobody knows, because it waits for a run and for something else. */
+function untilOf({ reasons, reopens }) {
+  if (reopens) return `until ${formatReopens(reopens)}`;
+  return isOnlyNarrowed(reasons) ? "until that run ends" : null;
+}
+
 function sourceKey(source) {
   if (source.kind === "workspace") return `ws:${source.workspace}`;
   if (source.kind === "project") return `pr:${source.workspace}/${source.project}`;
@@ -640,9 +649,7 @@ function describeState(kind, item, mode, opts = {}) {
     const why = needsPerson ? "Waiting for a person to continue" : (held.reasons ?? []).map((r) => r.text).join(" · ");
     const badge = needsPerson
       ? { text: "Needs a person", tone: mode === "unknown" ? "muted" : "warning", icon: "hand" }
-      : held.reopens
-        ? { text: `Until ${formatReopens(held.reopens)}`, tone: mode === "unknown" ? "muted" : "warning", icon: "lock" }
-        : { text: (held.reasons ?? []).every(({ kind }) => kind === "narrowed") ? "Until that run ends" : "No known time", tone: mode === "unknown" ? "muted" : "warning", icon: "lock" };
+      : { text: untilOf(held)?.replace(/^u/u, "U") ?? "No known time", tone: mode === "unknown" ? "muted" : "warning", icon: "lock" };
     const title = held.title || "Thread";
     const needSpoken = held.need ? `needs ${round1(held.need.low)} to ${pct(held.need.high)}` : null;
     const detail = [why, needSpoken, badge?.text].filter(Boolean).join(", ");
@@ -9758,6 +9765,9 @@ function summarizeOpenOverrides(openOverrides) {
   return [...byPool.values()];
 }
 
+/** The provider's own limit has no override, and no known time when the thread also waits for a run. */
+const ownLimitLine = ({ reopens }) => `${reopens ? `Resets ${formatReopens(reopens)}` : "No known time"}. No override.`;
+
 function mountThreadDetails({ element, scope, host, signal, pollIdleMs = POLL_IDLE_MS, pollAnsweringMs = POLL_ANSWERING_MS }) {
   const doc = element.ownerDocument;
   const win = doc.defaultView;
@@ -10948,15 +10958,11 @@ function mountThreadDetails({ element, scope, host, signal, pollIdleMs = POLL_ID
         blocked.reasons?.length > 0 ? h("ul", { class: "w-why" }, blocked.reasons.map((r) => h("li", null, r.text))) : null,
       );
     } else if (blocked) {
-      const reopensText = formatReopens(blocked.reopens, { short: true });
+      const until = untilOf(blocked);
       const firstPoolName = drawn.used?.[0]?.pool?.name ?? "Provider";
       const headingText = providerLimit
         ? `${firstPoolName}’s limit is reached`
-        : drawn.state === "held"
-          ? `Held until ${reopensText}`
-          : drawn.running
-            ? `Next turn waits until ${reopensText}`
-            : `Next message waits until ${reopensText}`;
+        : `${drawn.state === "held" ? "Held" : drawn.running ? "Next turn waits" : "Next message waits"}${until === null ? ", no known time" : ` ${until}`}`;
       children.push(
         makeHead("details-head", "w-head b-warning", null, [createIcon(doc, "lock"), h("span", null, headingText)]),
         providerLimit && blocked.reasons.length === 1 ? null : h("ul", { class: "w-why" }, blocked.reasons.map((r) => h("li", null, r.text))),
@@ -11031,16 +11037,15 @@ function mountThreadDetails({ element, scope, host, signal, pollIdleMs = POLL_ID
     const offered = broamStore.hasComposerChoices(threadKeyOf(currentRef())) ? null : blocked;
     if (drawn.state === "answering" && offered) {
       if (blocked.override && !providerLimit) renderedPlaces.add("override");
-      children.push(providerLimit ? h("p", { class: "b-dim" }, `Resets ${formatReopens(blocked.reopens, { short: true })}. No override.`) : renderOverrideGroup(drawn, blocked, presses));
+      children.push(providerLimit ? h("p", { class: "b-dim" }, ownLimitLine(blocked)) : renderOverrideGroup(drawn, blocked, presses));
     } else if (offered) {
-      const reopensText = formatReopens(blocked.reopens, { short: true });
       if (blocked["another-provider"] && drawn.state === "held" && drawn["held-run"]) renderedPlaces.add("move");
       if (blocked.ask && drawn.state === "held" && drawn["held-run"]) renderedPlaces.add("ask");
       if (blocked.override && !providerLimit) renderedPlaces.add("override");
       children.push(
         renderMoveControl(drawn, blocked, presses),
         renderNeedAndAsk(drawn, blocked, presses),
-        providerLimit ? h("p", { class: "b-dim" }, `Resets ${reopensText}. No override.`) : renderOverrideGroup(drawn, blocked, presses),
+        providerLimit ? h("p", { class: "b-dim" }, ownLimitLine(blocked)) : renderOverrideGroup(drawn, blocked, presses),
       );
     }
 
@@ -11308,7 +11313,8 @@ function mountMessageChoices({ element, scope, host, signal, pollMs = WATCH_MS, 
       };
     }
     const view = state.threadView;
-    if (!view?.["held-run"] || !view.blocked) return null;
+    // Choices would say that a person's message waits too, and it passes a narrowed gate.
+    if (!view?.["held-run"] || !view.blocked || isOnlyNarrowed(view.blocked.reasons)) return null;
     return { ...view, readAt: oldestEstimatedReadAt(view.used), isEstimated: view.used.some((u) => u.estimated) };
   }
 
@@ -11674,7 +11680,8 @@ function mountMessageChoices({ element, scope, host, signal, pollMs = WATCH_MS, 
     const read = !drawn.isEstimated ? "" : drawn.readAt ? `. Estimated, last read ${formatClockTime(drawn.readAt)}` : ". Estimated";
     if (message?.delivery === "running-turn") return `Message is in the running turn. Next turn: ${at}${read}`;
     const kept = message === null ? "" : message.delivery === "queue" ? "Not queued. " : "Not sent. ";
-    return isOwnLimit ? `${kept}Resets ${at}. No override${read}` : `${kept}Reopens ${at}${read}`;
+    const when = at === "" ? "No known time" : `${isOwnLimit ? "Resets" : "Reopens"} ${at}`;
+    return `${kept}${when}${isOwnLimit ? ". No override" : ""}${read}`;
   }
 
   function setFolded(drawn, isFolded) {
@@ -11687,10 +11694,11 @@ function mountMessageChoices({ element, scope, host, signal, pollMs = WATCH_MS, 
 
   function renderFolded(drawn) {
     const need = drawn.blocked.need;
+    const until = untilOf(drawn.blocked);
     const text = reuseNode("p-fold-text", () => h("p", { class: "p-line" }));
     patchWhenChanged(text, JSON.stringify([drawn.blocked.reopens, need]), () => [
       createIcon(doc, "lock"),
-      h("span", null, `Waits until ${formatReopens(drawn.blocked.reopens)}`, need?.state === "given" ? h("span", { class: "b-dim" }, ` Needs ${round1(need.low)}–${pct(need.high)}`) : null),
+      h("span", null, `Waits${until === null ? ", no known time" : ` ${until}`}`, need?.state === "given" ? h("span", { class: "b-dim" }, ` Needs ${round1(need.low)}–${pct(need.high)}`) : null),
     ]);
     const options = reuseButton(doc, h, reuseNode, controlIdentityKey("composer-options", { run: drawn["held-run"] }), { text: "Options", onclick: () => setFolded(drawn, false) });
     const row = reuseNode("p-row", () => h("div", { class: "p-row" }));

@@ -4428,6 +4428,9 @@ components:
     Blocked:
       type: object
       description: What blocks a thread's next turn, and the ways on.
+      if: {properties: {reasons: {contains: {properties: {kind: {const: narrowed}}}}}}
+      then: {properties: {reopens: {type: 'null'}}}
+      else: {properties: {reopens: {type: object}}}
       required:
         - reasons
         - reopens
@@ -4440,11 +4443,14 @@ components:
         reasons:
           type: array
           minItems: 1
-          description: Every reason. A `provider-limit` among them is the provider's own, which only waiting or another provider gets past.
+          description: Every reason. A `provider-limit` among them is the provider's own, which only waiting or another provider gets past. A `narrowed` among them holds a thread whose last run automation began, and never a person's message, so `turn.check` does not give it.
           items:
             $ref: '#/components/schemas/Blocker'
         reopens:
-          $ref: '#/components/schemas/Reopening'
+          description: When nothing blocks it any more. `null` when that has no known time, because it waits, whatever else blocks it, for the run that holds a narrowed budget's one place.
+          anyOf:
+            - $ref: '#/components/schemas/Reopening'
+            - type: 'null'
         another-provider:
           description: The provider where the thread can go on without taking from the reserve, or `null`. A draft is sent with this model. A thread that is held goes on with `thread.move`. One that is blocked and has no draft has nothing to go on with there.
           anyOf:
@@ -4456,7 +4462,7 @@ components:
             - $ref: '#/components/schemas/OverrideOffer'
             - type: 'null'
         ask:
-          description: What `need.ask` would cost. `null` when it cannot be asked, because the thread is new or no percentage is known yet, when an override cannot help, and once it was asked. A question for a draft counts once the turn of its message begins.
+          description: What `need.ask` would cost. `null` when it cannot be asked, because the thread is new or no percentage is known yet, when an override cannot help, when only the run that holds a narrowed budget's one place blocks it, and once it was asked. A question for a draft counts once the turn of its message begins.
           anyOf:
             - $ref: '#/components/schemas/AskOffer'
             - type: 'null'

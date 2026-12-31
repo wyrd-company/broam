@@ -347,7 +347,7 @@ proposed-design:
     - **Ask what it needs.** The message goes, and the agent answers only what it will take. While it is not known whether Broam took the question, the message cannot go in another way, because its turn could be the answer: the person asks again, or goes back to the draft, whose next message has another ID.
     - **Send and wait.** The message goes into the thread, where its turn is refused and continues by itself when nothing blocks it.
 
-    A thread that is already held shows the same choices when a person opens it, in place of T3 Code's own banner, with **Wait** to fold them away. They change while the thread is open, as when the agent's answer comes in.
+    A thread that is already held shows the same choices when a person opens it, in place of T3 Code's own banner, with **Wait** to fold them away. One that only waits for the run that holds a narrowed budget's one place shows none, because a person's message passes that gate and choices would suggest that it does not. Its details say why it waits and until when. The choices change while the thread is open, as when the agent's answer comes in.
 
     A message put in the thread's queue begins a turn of its own, so its draft stays too. A message sent into a turn in progress belongs to that turn, so it goes at once. The check runs for it too, and the same reasons, reopening time and amounts stay beside the composer, because the turn after it would be held. When the turn ends before the message reaches it, or the coding agent does not take messages while it works, T3 Code begins or queues a new turn with it. The hook decides that turn, and the person already has the choices in front of them.
 
@@ -476,6 +476,7 @@ proposed-design:
     | Epic reported finished | The line at the top, with **Undo** and **Dismiss**. After a refused undo, the reason and **Add budget** | | |
     | Borrowing | What is borrowed and from whom, what can be borrowed now, and about how much by the reset | | |
     | Held | The gate as closed, with its reasons and reopening time. The held threads, with what each needs when it was asked | Every reason, the reopening time and the ways on | The draft, with every reason, the reopening time and the ways on. While a turn is in progress, the message goes, and the reasons and amounts stay |
+    | Held only by another automated run | The held thread, with the reason and "Until that run ends" | The reason, that it is held until that run ends, and the ways on, without asking its agent | Nothing, and a person's message goes |
     | Agent asked | | "Estimating" | The seconds, with the amounts, and then what it needs with the high number first, or that there is no estimate |
     | Moved | | The provider it came from, when and why, for a thread that Broam moved | |
     | An estimate over the epic's share | What the epic needs this week, used and still needed, how much more than its share that is, and where it is on course to be by the reset, so that it does not contradict a week that leaves something over. The whole estimate apart from that, when it is another figure | | |

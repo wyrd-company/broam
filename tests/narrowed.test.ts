@@ -292,6 +292,14 @@ suite("narrowed gates end to end", () => {
       const [listed] = (await srv.person("overview", {}))["held-threads"];
       assert.deepEqual([listed?.thread.thread, listed?.state, listed?.reasons[0]?.kind, listed?.reopens], ["sched-2", "waiting", "narrowed", null], "the page lists it, with no time");
 
+      // The thread itself says the same, and what a person can do about it. Its agent has nothing to be asked.
+      const ref = { workspace: srv.box.id, thread: "sched-2" };
+      const view = await srv.person("thread", { thread: ref });
+      assert.deepEqual([view.state, view["held-run"], view.blocked?.reasons, view.blocked?.reopens, view.blocked?.ask], ["held", "r-sched-2", listed!.reasons, null, null]);
+      assert.deepEqual(view.blocked?.override?.amounts, [1, 3, 5]);
+      const checked = await srv.person("turn.check", { thread: ref, project: "shop", "provider-instance": "claudeAgent", model: "claude-opus-5-6" });
+      assert.equal(checked.blocked, null, "a person's message to that thread goes");
+
       // 4. A person's turn passes freely without taking or being blocked by a narrowed place!
       const personTurn = await askTurn(srv, "person-2", "r-p2", { owner: "storefront", createdBy: "user" });
       assert.equal(personTurn.action, "begin");
@@ -321,6 +329,24 @@ suite("narrowed gates end to end", () => {
       await deleteStart(srv, s1Done.start);
       await until(() => dispatches.some((d) => d.threadId === "sched-2"));
       assert.ok(dispatches.some((d) => d.threadId === "sched-2"), "held automated thread continues once narrowed place is free");
+    } finally {
+      await srv.stop();
+    }
+  });
+
+  test("a person's override lets an automated thread go on while another run holds the place", async () => {
+    const srv = await Serving.start(false);
+    const dispatches: Dispatched[] = [];
+    srv.box.onDispatch = (sent) => (dispatches.push(sent), null);
+    try {
+      await setupNarrowed(srv, 15);
+      await askTurn(srv, "sched-1", "r-sched-1", { owner: "storefront", scheduledTaskId: "task-nightly" });
+      await askTurn(srv, "sched-2", "r-sched-2", { owner: "storefront", scheduledTaskId: "task-nightly-2" });
+      const t2 = srv.box.threads.get("sched-2")!;
+      srv.box.setThread({ ...t2, runs: [{ ...t2.runs![0]!, status: "failed", endedAt: srv.clock.now + 1, failure: { class: "usage_limit", message: "Held", resetsAt: MONDAY + WEEK } }] });
+      await srv.broam.look();
+      await srv.change("override.grant", { thread: { workspace: srv.box.id, thread: "sched-2" }, "provider-instance": "claudeAgent", model: "claude-opus-5-6", amount: 1, "held-run": "r-sched-2" });
+      await until(() => dispatches.some((d) => d.threadId === "sched-2"));
     } finally {
       await srv.stop();
     }

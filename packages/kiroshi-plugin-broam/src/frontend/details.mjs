@@ -49,6 +49,7 @@ import {
   reconcileChoiceField,
   round1,
   workTypeLabel,
+  untilOf,
 } from "./format.mjs";
 import { STYLES } from "./styles.mjs";
 
@@ -125,6 +126,9 @@ function summarizeOpenOverrides(openOverrides) {
   }
   return [...byPool.values()];
 }
+
+/** The provider's own limit has no override, and no known time when the thread also waits for a run. */
+const ownLimitLine = ({ reopens }) => `${reopens ? `Resets ${formatReopens(reopens)}` : "No known time"}. No override.`;
 
 export function mountThreadDetails({ element, scope, host, signal, pollIdleMs = POLL_IDLE_MS, pollAnsweringMs = POLL_ANSWERING_MS }) {
   const doc = element.ownerDocument;
@@ -1316,15 +1320,11 @@ export function mountThreadDetails({ element, scope, host, signal, pollIdleMs = 
         blocked.reasons?.length > 0 ? h("ul", { class: "w-why" }, blocked.reasons.map((r) => h("li", null, r.text))) : null,
       );
     } else if (blocked) {
-      const reopensText = formatReopens(blocked.reopens, { short: true });
+      const until = untilOf(blocked);
       const firstPoolName = drawn.used?.[0]?.pool?.name ?? "Provider";
       const headingText = providerLimit
         ? `${firstPoolName}’s limit is reached`
-        : drawn.state === "held"
-          ? `Held until ${reopensText}`
-          : drawn.running
-            ? `Next turn waits until ${reopensText}`
-            : `Next message waits until ${reopensText}`;
+        : `${drawn.state === "held" ? "Held" : drawn.running ? "Next turn waits" : "Next message waits"}${until === null ? ", no known time" : ` ${until}`}`;
       children.push(
         makeHead("details-head", "w-head b-warning", null, [createIcon(doc, "lock"), h("span", null, headingText)]),
         providerLimit && blocked.reasons.length === 1 ? null : h("ul", { class: "w-why" }, blocked.reasons.map((r) => h("li", null, r.text))),
@@ -1399,16 +1399,15 @@ export function mountThreadDetails({ element, scope, host, signal, pollIdleMs = 
     const offered = broamStore.hasComposerChoices(threadKeyOf(currentRef())) ? null : blocked;
     if (drawn.state === "answering" && offered) {
       if (blocked.override && !providerLimit) renderedPlaces.add("override");
-      children.push(providerLimit ? h("p", { class: "b-dim" }, `Resets ${formatReopens(blocked.reopens, { short: true })}. No override.`) : renderOverrideGroup(drawn, blocked, presses));
+      children.push(providerLimit ? h("p", { class: "b-dim" }, ownLimitLine(blocked)) : renderOverrideGroup(drawn, blocked, presses));
     } else if (offered) {
-      const reopensText = formatReopens(blocked.reopens, { short: true });
       if (blocked["another-provider"] && drawn.state === "held" && drawn["held-run"]) renderedPlaces.add("move");
       if (blocked.ask && drawn.state === "held" && drawn["held-run"]) renderedPlaces.add("ask");
       if (blocked.override && !providerLimit) renderedPlaces.add("override");
       children.push(
         renderMoveControl(drawn, blocked, presses),
         renderNeedAndAsk(drawn, blocked, presses),
-        providerLimit ? h("p", { class: "b-dim" }, `Resets ${reopensText}. No override.`) : renderOverrideGroup(drawn, blocked, presses),
+        providerLimit ? h("p", { class: "b-dim" }, ownLimitLine(blocked)) : renderOverrideGroup(drawn, blocked, presses),
       );
     }
 

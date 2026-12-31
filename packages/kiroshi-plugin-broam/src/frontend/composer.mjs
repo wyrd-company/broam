@@ -32,7 +32,7 @@ import {
   restoreFocus,
   reuseButton,
 } from "./dom.mjs";
-import { formatClockTime, formatElapsedSeconds, formatLasts, formatReopens, formatShortDay, pct, round1 } from "./format.mjs";
+import { formatClockTime, formatElapsedSeconds, formatLasts, formatReopens, formatShortDay, isOnlyNarrowed, pct, round1, untilOf } from "./format.mjs";
 import { STYLES } from "./styles.mjs";
 
 const WATCH_MS = 4_000;
@@ -123,7 +123,8 @@ export function mountMessageChoices({ element, scope, host, signal, pollMs = WAT
       };
     }
     const view = state.threadView;
-    if (!view?.["held-run"] || !view.blocked) return null;
+    // Choices would say that a person's message waits too, and it passes a narrowed gate.
+    if (!view?.["held-run"] || !view.blocked || isOnlyNarrowed(view.blocked.reasons)) return null;
     return { ...view, readAt: oldestEstimatedReadAt(view.used), isEstimated: view.used.some((u) => u.estimated) };
   }
 
@@ -489,7 +490,8 @@ export function mountMessageChoices({ element, scope, host, signal, pollMs = WAT
     const read = !drawn.isEstimated ? "" : drawn.readAt ? `. Estimated, last read ${formatClockTime(drawn.readAt)}` : ". Estimated";
     if (message?.delivery === "running-turn") return `Message is in the running turn. Next turn: ${at}${read}`;
     const kept = message === null ? "" : message.delivery === "queue" ? "Not queued. " : "Not sent. ";
-    return isOwnLimit ? `${kept}Resets ${at}. No override${read}` : `${kept}Reopens ${at}${read}`;
+    const when = at === "" ? "No known time" : `${isOwnLimit ? "Resets" : "Reopens"} ${at}`;
+    return `${kept}${when}${isOwnLimit ? ". No override" : ""}${read}`;
   }
 
   function setFolded(drawn, isFolded) {
@@ -502,10 +504,11 @@ export function mountMessageChoices({ element, scope, host, signal, pollMs = WAT
 
   function renderFolded(drawn) {
     const need = drawn.blocked.need;
+    const until = untilOf(drawn.blocked);
     const text = reuseNode("p-fold-text", () => h("p", { class: "p-line" }));
     patchWhenChanged(text, JSON.stringify([drawn.blocked.reopens, need]), () => [
       createIcon(doc, "lock"),
-      h("span", null, `Waits until ${formatReopens(drawn.blocked.reopens)}`, need?.state === "given" ? h("span", { class: "b-dim" }, ` Needs ${round1(need.low)}–${pct(need.high)}`) : null),
+      h("span", null, `Waits${until === null ? ", no known time" : ` ${until}`}`, need?.state === "given" ? h("span", { class: "b-dim" }, ` Needs ${round1(need.low)}–${pct(need.high)}`) : null),
     ]);
     const options = reuseButton(doc, h, reuseNode, controlIdentityKey("composer-options", { run: drawn["held-run"] }), { text: "Options", onclick: () => setFolded(drawn, false) });
     const row = reuseNode("p-row", () => h("div", { class: "p-row" }));
