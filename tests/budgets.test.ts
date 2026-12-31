@@ -6,6 +6,7 @@ import type { Division, GateList, Label, NewBudget, ShareTarget } from "../src/i
 import { DAY, HOUR, INTERVAL, MINUTE, WEEK } from "../src/pools/types.ts";
 import { sessionDigest } from "../src/sources/sessions.ts";
 import { Serving } from "./serving.ts";
+import { NatsStandIn } from "./stand-ins/nats.ts";
 import { MONDAY } from "./told.ts";
 
 const CLAUDE = "claude/7d";
@@ -448,6 +449,34 @@ suite("dividing the week, as a person and an agent do it", () => {
     await broam.automation<Label>("PUT", "/v1/threads/{thread}/label", { owner: "docs" }, { thread: "one" });
     broam.clock.now += INTERVAL;
     assert.ok(Math.abs((await division()).budgets[0]!.pools[0]!.own.forecast! - 42) < 3);
+  });
+
+  test("a few measured hours before a week say nothing of it, so its first day has no forecast, and nothing follows from one", async () => {
+    // At the first pace the new week would come to far more than all of it, and at the second most of it would be left over.
+    for (const pace of [3, 0.4]) {
+      const late = await Serving.start(false, (serving) => {
+        serving.clock.now = MONDAY + WEEK - 15 * HOUR;
+        serving.events = new NatsStandIn();
+      });
+      try {
+        await late.thread("one");
+        await late.change("budget.add", { budget: budget("Storefront", 45, { covers: [{ kind: "project", workspace: late.box.id, project: "shop" }] }) });
+        await late.change("ready.add", { item: { kind: "owner", owner: "storefront" } });
+        await late.work(MONDAY + WEEK - 2 * INTERVAL, { one: pace });
+        await late.work(MONDAY + WEEK, {});
+        late.reset();
+        await late.work(MONDAY + WEEK + 20 * HOUR, { one: 0.3 });
+        const { division: { pools: [claude], budgets: [storefront] }, ready: [item] } = await late.person("overview", {});
+        assert.equal(claude!.used, 6);
+        assert.deepEqual([claude!.forecast, claude!["above-reserve"], claude!["reaches-reserve-at"], storefront!.pools[0]!.own.forecast, storefront!.pools[0]!.own.lent], [null, null, null, null, 0]);
+        assert.deepEqual((await late.automation<GateList>("GET", "/v1/gates")).gates.map(({ state }) => state), ["open", "open"]);
+        assert.deepEqual([item!.state, item!.release], ["next", null]);
+        await late.work(MONDAY + WEEK + 25 * HOUR, { one: 0.3 });
+        near((await late.person("overview", {})).division.pools[0]!.forecast!, 50);
+      } finally {
+        await late.stop();
+      }
+    }
   });
 
   test("what does not fit the definition is refused in words, and an agent can change no budget", async () => {

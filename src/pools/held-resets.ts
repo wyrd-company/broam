@@ -9,8 +9,9 @@ type Known = Pick<PoolNow, "id" | "limit" | "kind" | "used" | "beganAt" | "reser
 
 /** When a weekly pool is down to what is left of its reserve, which is now when it is already, or `null` when that is not before its reset. */
 export function runsOutAt(pool: Pick<Known, "used" | "reserveLeft" | "forecast">, now: Seconds): Seconds | null {
+  if (isDownToReserve(pool)) return now;
   if (pool.forecast === null || pool.reserveLeft === null) return null;
-  const at = isDownToReserve(pool) ? now : poolReaches(pool.forecast, usableOf(pool.reserveLeft));
+  const at = poolReaches(pool.forecast, usableOf(pool.reserveLeft));
   return at === null ? null : Math.max(now, Math.floor(at));
 }
 

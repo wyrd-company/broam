@@ -63,29 +63,30 @@ const NO_USE: Sum = { used: 0, ordinary: 0, work: 0 };
 
 /**
  * Where every budget would come to at the reset if it went on as it does and nothing closed, by what each used so far.
- * `null` while nothing is known about how much one percent takes. In a period's first day the paces are those of the
- * period before it, by what `budgetOf` says of its charges now.
+ * Before a day of a period was measured the paces are those of `previous`, the last period that stands for a week, by
+ * what `budgetOf` says of its charges now. `null` while nothing is known about how much one percent takes, and while
+ * there is no pace to go by.
  */
 export function coursesOf(state: Pick<PoolState, "present" | "used">, sums: ReadonlyMap<string, Sum>, previous: MeasuredPeriod | null, budgetOf: BudgetOf, promotions: readonly Promotion[] = []): Courses | null {
   const period = state.present;
   const workPerPercent = period?.workPerPercent ?? null;
   if (period === null || workPerPercent === null) return null;
+  const paced = isFirstDay(period) ? previous : period;
   // Work of a period in which nothing had a price is in tokens, and gives no pace in dollars.
-  const isBefore = isFirstDay(period) && previous !== null && previous.to > previous.from && previous.workPerPercent !== null;
-  const paced = isBefore ? previous : period;
-  const paces = isBefore ? sumsOf(previous.charges, budgetOf) : sums;
+  if (paced === null || paced.workPerPercent === null) return null;
+  const paces = paced === period ? sums : sumsOf(paced.charges, budgetOf);
   const seconds = paced.to - paced.from;
 
   const promotion = promotions.find(({ until }) => until > period.to && until < period.resetsAt) ?? null;
   const left = Math.max(0, lasting({ promotion }, period.to, period.resetsAt));
   /** `work` is what the pace comes from. */
   const course = ({ used, ordinary }: Pick<Sum, "used" | "ordinary">, work: number): Omit<Course, "forecast"> => {
-    const pace = seconds <= 0 ? 0 : work / seconds / workPerPercent;
+    const pace = work / seconds / workPerPercent;
     return { used, ordinary, pace, heading: used + pace * left };
   };
   const budgets = new Map([...new Set([...sums.keys(), ...paces.keys()])].map((budget) => [budget, course(sums.get(budget) ?? NO_USE, (paces.get(budget) ?? NO_USE).work)] as const));
   const used = period.outside ?? 0;
-  const outside = course({ used, ordinary: used }, (paced.outside ?? 0) * (paced.workPerPercent ?? 0));
+  const outside = course({ used, ordinary: used }, (paced.outside ?? 0) * paced.workPerPercent);
   return { from: period.to, resetsAt: period.resetsAt, promotion, budgets, outside: { ...outside, forecast: outside.heading }, before: period.before, used: state.used ?? 0 };
 }
 
@@ -102,8 +103,11 @@ export function forecastOf({ budgets: courses, before, used, ...rest }: Courses,
   return { ...rest, budgets, pool: { used: total((one) => one.used), pace: all.reduce((sum, { pace }) => sum + pace, 0), forecast: Math.max(total(({ forecast }) => forecast), used) } };
 }
 
-/** Whether too little of a period has passed for its own pace to say anything. */
-export const isFirstDay = ({ start, to }: Pick<MeasuredPeriod, "start" | "to">): boolean => to - start < DAY;
+/** Whether less than a day of a period was measured, so that its own pace says nothing yet. */
+export const isFirstDay = ({ from, to }: Pick<MeasuredPeriod, "from" | "to">): boolean => to - from < DAY;
+
+/** How much of a period has to be measured for its pace to stand for a week. Any six days in a row have their nights and a day of the weekend, and five can be all work. */
+export const WEEK_MEASURED = 6 * DAY;
 
 /** When a course reaches a level, or `null` when that is not before the reset or has happened. */
 export function reaches({ used, pace }: Pick<Course, "used" | "pace">, level: number, { from, resetsAt, promotion }: Pick<Forecast, "from" | "resetsAt" | "promotion">): Seconds | null {

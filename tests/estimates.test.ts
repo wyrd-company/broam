@@ -43,6 +43,7 @@ suite("what planning and people say of the time to come", () => {
     const [one] = await planned();
     const [on] = one!.estimate.pools;
     near(on!.needs, 30);
+    assert.equal((await broam.person("overview", {})).division.pools[0]!.forecast, null, "it needs no forecast, which there is none of before a day was measured");
     assert.deepEqual([on!.pool, on!.estimated, on!["still-needs"], on!.short, on!.used, one!.estimate["offers-share"]], [CLAUDE, on!.needs, on!.needs, on!.needs, [], on!.needs]);
     // A product with 20% has only that for its epics.
     await broam.change("budget.add", { budget: { name: "Storefront", product: null, share: 20, covers: [] } });

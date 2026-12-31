@@ -28,7 +28,7 @@ Point at the bar to read the same as figures. The line below it says what follow
 | **73% would go unused** | So much would be left above the reserve at the reset. [Use what the week would leave over](leftover-usage.md) says what you can do with it. |
 | **Reaches reserve Fri 18:13** | At this pace only the reserve is left by then. Ordinary work stops there until the reset. |
 | **Forecast to run out** | The provider's own limit is reached before the reset. |
-| **Not enough data** | Broam does not know yet how much work one percent of this provider's week is. It learns that from about the first five percent that it measures. Until then there is no forecast, nothing is lent, and no ready work starts. |
+| **Not enough data** | Broam has not measured enough to say where the week will end. It needs about the first five percent, to learn how much work one percent of this provider's week is. And it needs a day of this week, or an earlier week of which it measured at least six days. So a new installation has no forecast on its first day, and often none on the first day of its second week. Until then nothing is lent, and no ready work starts. |
 | **Estimated, last read 06:17** | The provider could not be read for ten minutes or more. The figure goes on with what Broam measured since, and says "about". |
 | **Week not begun** | Nobody has used this provider since its last reset. Nothing is held on it. |
 | **Not read yet** | Broam has never read this provider's limits. What is used is unknown, which is not the same as nothing. Budgets do not hold its work until the first reading. [Set up Broam](setup.md#when-something-is-wrong) says what to check. |

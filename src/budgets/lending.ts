@@ -1,7 +1,7 @@
 import type { BudgetId, PoolId } from "../interface/http-api.generated.ts";
 import { coursesOf, elapsed, isFirstDay, lasting, stillTakes, sumsOf, type BudgetOf, type Course, type Courses } from "../pools/forecast.ts";
 import type { MeasuredPeriod, PoolState } from "../pools/measure.ts";
-import { DAY, type Promotion } from "../pools/types.ts";
+import type { Promotion } from "../pools/types.ts";
 import { inOrder, sliceOn, type Division } from "./division.ts";
 import { countsOf } from "./estimates.ts";
 import { isUsedUp, NEARLY } from "./payments.ts";
@@ -58,7 +58,7 @@ export function weigh(state: Pick<PoolState, "present" | "used"> | null, previou
   const sums = sumsOf(period?.charges ?? [], budgetOf);
   const byPace = state === null ? null : coursesOf(state, sums, previous, budgetOf, promotions);
   // A pace says nothing before a day of it was measured.
-  const isEarly = period === null || isFirstDay(period) || period.to - period.from < DAY;
+  const isEarly = period === null || isFirstDay(period);
   const passed = period === null ? 0 : elapsed(period, period.to);
   // An epic with an estimate goes on until that is done, and not at its pace.
   const shares = new Map(inOrder(division).map((id) => [id, sliceOn(division, id, pool)]));

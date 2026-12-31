@@ -14,7 +14,9 @@ const POOL = "claude/7d";
 const SHARES = { shop: 30, "shop/one": 30, docs: 40 };
 /** An epic that takes so much of the week in all. One percent takes one US dollar here. */
 const takes = (percent: number, finished = 0): Estimate => ({ of: "shop/one", name: null, tasks: null, finishedTasks: 0, work: [{ provider: "claude", model: null, type: "building", usd: percent, finished }] });
-const at = (hour: number, by: Record<string, number>, { keeps = [], ...around }: Around & { readonly keeps?: readonly string[] } = {}): Standing => standing(divided(SHARES, {}, keeps), [poolOf(CLAUDE, { by, resetsIn: WEEK - hour * HOUR })], { borrowers: { [POOL]: { budget: "docs", since: 0, usedAt: null, passed: [] } }, ...around });
+/** A whole week before in which nobody worked, for the paces of the first day. */
+const IDLE = poolOf(CLAUDE, { resetsIn: 0 }).state!.present!;
+const at = (hour: number, by: Record<string, number>, { keeps = [], ...around }: Around & { readonly keeps?: readonly string[] } = {}): Standing => standing(divided(SHARES, {}, keeps), [{ ...poolOf(CLAUDE, { by, resetsIn: WEEK - hour * HOUR }), previous: IDLE }], { borrowers: { [POOL]: { budget: "docs", since: 0, usedAt: null, passed: [] } }, ...around });
 const forecast = (stand: Standing) => stand.pools.get(POOL)!.forecast!;
 const lends = (stand: Standing): number => stand.pools.get(POOL)!.lending!.can;
 

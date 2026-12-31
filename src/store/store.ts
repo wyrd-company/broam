@@ -1102,9 +1102,9 @@ export class Store {
     });
   }
 
-  /** The settled periods of a pool, the latest first. */
-  periodsOf({ provider, account, window }: Pool, limit = -1): SettledPeriod[] {
-    return this.#all("SELECT start, end, resets_at AS resetsAt, measured_from AS \"from\", measured_to AS \"to\", used AS divided, before, outside, work_per_percent AS workPerPercent FROM period WHERE provider = ? AND account = ? AND window = ? ORDER BY end DESC LIMIT ?", provider, account, window, limit).map((row) => ({
+  /** The settled periods of a pool that were measured for so long at least, the latest first. */
+  periodsOf({ provider, account, window }: Pool, limit = -1, measured: Seconds = 0): SettledPeriod[] {
+    return this.#all("SELECT start, end, resets_at AS resetsAt, measured_from AS \"from\", measured_to AS \"to\", used AS divided, before, outside, work_per_percent AS workPerPercent FROM period WHERE provider = ? AND account = ? AND window = ? AND measured_to - measured_from >= ? ORDER BY end DESC LIMIT ?", provider, account, window, measured, limit).map((row) => ({
       ...(row as unknown as MeasuredPeriod),
       charges: this.#all('SELECT latest AS interval, workspace, client, session, model, owner, work_type AS "work-type", operator, work, percent, paid FROM period_charge WHERE provider = ? AND account = ? AND window = ? AND end = ? ORDER BY rowid', provider, account, window, row["end"]!) as unknown as SettledCharge[],
     }));

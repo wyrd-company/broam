@@ -33,6 +33,11 @@ suite("a held reset is due", () => {
     assert.equal(after(95)!.claimBy, MONDAY);
   });
 
+  test("when a pool is down to its reserve already, also while there is no forecast", () => {
+    const early = (used: number) => dueResets([{ provider: "claude", expiresAt: null, count: 1 }], standing(divided({ a: 90 }), [poolOf(CLAUDE, { by: { a: used }, resetsIn: 6.5 * DAY })]).pools.values(), MONDAY)[0]!.due;
+    assert.deepEqual([early(60), early(90)?.claimBy], [null, MONDAY]);
+  });
+
   test("one at a time: the first that expires is claimed for a pool that runs out", () => {
     assert.deepEqual(due(60, null, 9 * DAY, 23 * HOUR + 42 * HOUR), [["runs-out", 42], null, null]);
     assert.deepEqual(due(30, 5 * HOUR, 20 * HOUR), [["expires", 5], ["expires", 20]]);

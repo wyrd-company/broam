@@ -472,6 +472,44 @@ suite("a client key that changes hands", () => {
   });
 });
 
+suite("the week whose paces count on a week's first day", () => {
+  /** A Claude week that one session works in at half a percent an hour, from when Broam and Xolotl are there, with resets that many hours after its first Monday. */
+  const after = async (from: number, ...resets: readonly number[]) => {
+    const starts = [0, ...resets, resets.at(-1)! + 168].map((hour) => ({ start: MONDAY + hour * HOUR }));
+    const story = told({ from: MONDAY + from * HOUR, to: MONDAY + (resets.at(-1)! + 30) * HOUR, weeks: starts, work: () => [used("a", 5 / 12)] });
+    let now = MONDAY + from * HOUR + INTERVAL;
+    const broam = running(asXolotl(new Map([[CLAUDE, story]]), () => now), () => now);
+    await broam.look();
+    /** When the week before began and ended that counts so long after the last reset, in hours, and whether it is settled. */
+    const at = async (hours: number) => {
+      now = MONDAY + (resets.at(-1)! + hours) * HOUR;
+      await broam.look();
+      const { previous } = broam.pools.latest.pools[0]!;
+      return previous === null ? null : [(previous.from - MONDAY) / HOUR, (previous.end! - MONDAY) / HOUR].map(Math.round);
+    };
+    return { at, broam };
+  };
+
+  test("is the one before when six days of it were measured, and none otherwise", async () => {
+    assert.deepEqual(await (await after(0, 168)).at(10), [0, 168]);
+    assert.deepEqual(await (await after(23, 168)).at(10), [23, 168]);
+    for (const from of [25, 100, 153]) assert.equal(await (await after(from, 168)).at(10), null, `measured from hour ${from}`);
+  });
+
+  test("is an earlier one when a reset cut the one before short", async () => {
+    assert.deepEqual(await (await after(0, 168, 240)).at(10), [0, 168]);
+    assert.deepEqual(await (await after(0, 168, 240, 290)).at(10), [0, 168]);
+    assert.deepEqual(await (await after(0, 168, 168 + 150)).at(10), [168, 318], "that was measured for six days all the same");
+    assert.equal(await (await after(60, 168, 240)).at(10), null);
+  });
+
+  test("is the same before and after it is settled, and none once a day was measured", async () => {
+    const { at, broam } = await after(0, 168, 240);
+    assert.deepEqual([await at(0.5), await at(23), await at(24.5)], [[0, 168], [0, 168], null]);
+    assert.equal(broam.store.periodsOf(CLAUDE).length, 2);
+  });
+});
+
 test("a window without a length is no limit, also one that an earlier version kept", async () => {
   const { xolotl, clock, live } = await world();
   live(RESET + HOUR);

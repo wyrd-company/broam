@@ -24,19 +24,20 @@ export function estimateViews({ standing, corrections }: Drawn): ReadonlyMap<str
   if (estimates.length === 0) return new Map();
   const limits = measured.pools.map(({ limit }) => limit);
   const known = measured.pools.flatMap(({ id, limit, state }) => {
-    const [forecast, workPerPercent] = [pools.get(id)!.forecast, state?.present?.workPerPercent ?? null];
-    return forecast === null || workPerPercent === null ? [] : [{ id, limit, forecast, workPerPercent, owners: usedOn(standing, id) }];
+    const present = state?.present ?? null;
+    // What some work takes needs no pace, so it is known before there is a forecast.
+    return present === null || present.workPerPercent === null ? [] : [{ id, limit, rest: { from: present.to, resetsAt: present.resetsAt, promotion: pools.get(id)!.promotion }, workPerPercent: present.workPerPercent, owners: usedOn(standing, id) }];
   });
   return new Map(estimates.map((estimate) => {
     const { of: epic, tasks, finishedTasks } = estimate;
     const hasBudget = division.budgets.has(epic);
-    const on = known.flatMap(({ id: pool, limit, forecast, workPerPercent, owners }) => {
+    const on = known.flatMap(({ id: pool, limit, rest, workPerPercent, owners }) => {
       const work = workOn(estimate, limit, limits, corrections);
       if (work === null) return [];
       const types = [...(owners.get(epic) ?? new Map<WorkType | null, number>())].sort(([one], [other]) => (one === null ? 1 : other === null ? -1 : one < other ? -1 : 1));
       const used = tenth(types.reduce((sum, [, percent]) => sum + percent, 0));
       const parts = roundedParts(used, types.map(([, percent]) => percent));
-      const left = stillTakes(work.left, workPerPercent, forecast);
+      const left = stillTakes(work.left, workPerPercent, rest);
       const needs = tenth(used + tenth(left));
       return [{ pool, estimated: tenth((work.all - work.left) / workPerPercent + left), needs, "still-needs": tenth(left), short: tenth(Math.max(0, needs - (hasBudget ? shareOn(division, epic, pool) : 0))), used: types.map(([type], index) => ({ "work-type": type, used: parts[index]! })) }];
     });

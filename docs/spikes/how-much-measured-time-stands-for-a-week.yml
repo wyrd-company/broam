@@ -1,0 +1,49 @@
+$schema: https://refinery.systems/ontology/spike
+objective: >-
+  Find how much of a week has to be measured before its pace may forecast the next one, so that a few busy hours never say how a week goes, and a week that a reset cut short does not leave the next one without a forecast.
+background:
+  current-design: >-
+    In a week's first day the forecast goes by the pace of the week before, however little of that was measured.
+  problems:
+    - >-
+        On a new installation that can be one evening. A gate narrows, ready work starts and people are told to claim a reset by the same forecast.
+ideas:
+  - Any measured time counts
+  - A day of the week before
+  - Five, six or seven days of it
+  - Six sevenths of it, however short it was
+  - The last week of which six days were measured, also when that is not the one before
+  - The latest weeks together, until they have six days
+environment:
+  location: >-
+    A play of made-up weeks, hour by hour. Nobody's figures are in them. A third of them are of people who work office hours, a third of people who work in the evenings and at the weekend, and a third of agents that work around the clock and less at night. Each day is busier or quieter than usual by chance. 12,000 weeks were played for each case, and each rule's pace was compared with what the next week really used.
+  tools:
+    - Python 3
+findings:
+  six-days-of-the-last-such-week:
+    verdict: The rule to use
+    notes: |-
+      The figures say how many of the forecasts were off: more than one and a half times what the next week used, or less than two thirds of it. A whole week before is off in 12% of the cases too, because no two weeks are the same. In brackets is how often the rule gave a forecast, where that was not always.
+
+      | Rule | New installation, somewhere in the week | One evening from 18:00 | Cut short before six days | New, then cut short |
+      |---|---|---|---|---|
+      | Any measured time | 31% | 59% | 28% | 28% |
+      | A day | 26% (86%) | None | 28% | 28% |
+      | Five days | 14% (29%) | None | 16% (21%) | 16% (21%) |
+      | Six days | 13% (14%) | None | None | None |
+      | Seven days | None | None | None | None |
+      | Six sevenths, however short | 13% (14%) | None | 28% | 28% |
+      | The last week of six days | 13% (14%) | None | 12% | 14% (14%) |
+      | The latest weeks together, six days | 13% (14%) | None | 10% | 11% (64%) |
+
+      Six days in a row always have a day of the weekend in them, and five can be Monday to Friday. Seven would leave out a week whose measuring began an hour late. A short week is as bad a guide as any few days, also when all of it was measured. Going back to the last week that is long enough is as good as having a whole week before.
+  weeks-added-up-are-hardly-better:
+    verdict: Not worth it
+    notes: >-
+      Adding weeks up was off a little less often, and gave a forecast more often on a new installation whose first weeks are cut short. When the weeks also differed among themselves by about a third, it was off in 28% of the cases, going back in 33%, and a whole week before in 26%. The play leaves out what speaks against it: the days before a reset are not like others, because a reset is claimed after much was used, and before an announced one as much as possible is used.
+  hours-of-the-present-week-say-as-little:
+    verdict: A day is the least
+    notes: >-
+      A new installation can also begin in the middle of a week. After three hours the pace of the present week was off in 77% of the cases, after twelve in 63%, after a day in 46% and after two days in 36%. So a present week's own pace counts once a day of it was measured, and not once a day of it has passed. Lending begins at that time too.
+conclusion: >-
+  A week stands for a week when at least six days of it were measured. The first day of a week goes by the last one that does, and without one there is no forecast until a day of the present week was measured. That costs a new installation the forecast of its first day, and often that of the first day of its second week. Nothing is lent on that day anyway.

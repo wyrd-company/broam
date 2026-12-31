@@ -4,7 +4,7 @@ import type { KnownProvider, PoolId } from "../interface/http-api.generated.ts";
 import type { AccountsThere } from "../sources/t3code.ts";
 import type { AccountNow, AccountReadings, IntervalRead, Xolotl } from "../sources/xolotl.ts";
 import type { Account, Purpose, Store } from "../store/store.ts";
-import { isFirstDay } from "./forecast.ts";
+import { isFirstDay, WEEK_MEASURED } from "./forecast.ts";
 import { kindOf, type Corrections } from "./limits.ts";
 import { measure, summed, type Charge, type EndedPeriod, type MeasuredPeriod, type PoolState, type Recorded } from "./measure.ts";
 import { periodsOf } from "./periods.ts";
@@ -25,7 +25,7 @@ export interface Pool {
   /** `null` for a limit without a length, which has no periods. Its latest reading is all there is. The charges of its present period are added up for each session and model, apart where what they were for changed. */
   readonly state: PoolState | null;
   readonly latest: Reading | null;
-  /** The period before, whose paces count in the present one's first day. `null` after that. */
+  /** The last period before that stands for a week, whose paces count until a day of the present one was measured. `null` after that, and when there is none. */
   readonly previous: MeasuredPeriod | null;
   /** When its last period ended, while that is not settled yet. `null` otherwise. */
   readonly endedAt: Seconds | null;
@@ -337,7 +337,8 @@ export class Pools {
       const prevEnd = endedAt ?? beginning?.at ?? 0;
       const firstReadAt = beginning === null ? this.#store.firstReadingAt(own) : null;
       if (kindOf(limit) !== "weekly" || present === null || !isFirstDay(present)) return { id, limit, state, latest: null, previous: null, endedAt, prevEnd, firstReadAt, charges, noted, before };
-      const previous = last === undefined ? (this.#store.periodsOf(own, 1)[0] ?? null) : { ...last, charges: summed(withPaid(last.charges, this.#counting.noted(own, last).paid), apart) };
+      const open = found.ended.findLast(({ period: { from, to } }) => to - from >= WEEK_MEASURED)?.period;
+      const previous = open === undefined ? (this.#store.periodsOf(own, 1, WEEK_MEASURED)[0] ?? null) : { ...open, charges: summed(withPaid(open.charges, this.#counting.noted(own, open).paid), apart) };
       return { id, limit, state, latest: null, previous, endedAt, prevEnd, firstReadAt, charges, noted, before };
     });
 

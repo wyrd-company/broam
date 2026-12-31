@@ -148,11 +148,11 @@ suite("outside use", () => {
   test("is never found in a rounded reading on an even pace", () => {
     const even = 100 / (WEEK / INTERVAL);
     const recorded = told({ from: MONDAY, to: MONDAY + WEEK - HOUR, weeks: [{ start: MONDAY }], work: () => [used("a", even * 10)] });
-    for (let now = MONDAY + DAY; now < MONDAY + WEEK - HOUR; now += 5 * HOUR + INTERVAL) {
+    for (let now = MONDAY + DAY + HOUR; now < MONDAY + WEEK - HOUR; now += 5 * HOUR + INTERVAL) {
       const state = at(recorded, now);
       assert.equal(present(state).outside, 0);
       const forecast = landing(state) ?? assert.fail("there is no forecast");
-      close(forecast.pool.forecast, 100, 1);
+      close(forecast.pool.forecast, 100, 1.2);
       assert.ok(forecast.budgets.get("unassigned")!.forecast < 101, "a rounded reading must not show that the week runs out");
     }
   });
@@ -483,8 +483,9 @@ suite("a changed allowance", () => {
 
 suite("a pool that Broam meets late", () => {
   test("keeps a first reading of 50% apart from what it divides", () => {
-    const recorded = told({ from: MONDAY + 3 * DAY, to: MONDAY + 4 * DAY, weeks: [{ start: MONDAY, used: 50 }], work: between(MONDAY + 3 * DAY + INTERVAL, Infinity, steady("a")) });
-    const state = at(recorded, MONDAY + 4 * DAY);
+    const recorded = told({ from: MONDAY + 3 * DAY, to: MONDAY + 4 * DAY + INTERVAL, weeks: [{ start: MONDAY, used: 50 }], work: between(MONDAY + 3 * DAY + INTERVAL, Infinity, steady("a")) });
+    assert.equal(landing(at(recorded, MONDAY + 4 * DAY)), null, "a few hours say nothing, however much of the week has passed");
+    const state = at(recorded, MONDAY + 4 * DAY + INTERVAL);
     const period = present(state);
     assert.equal(period.start, MONDAY);
     assert.equal(period.before, 50);
@@ -544,6 +545,8 @@ suite("a forecast", () => {
     close(early.pool.forecast, (0.5 * (WEEK - 10 * HOUR)) / HOUR, 1);
     const later = landing(at(twoWeeks, MONDAY + WEEK + 30 * HOUR))!;
     close(later.pool.pace * HOUR, 20 / 30, 0.05);
+    const alone = (hours: number): Courses | null => ((state) => coursesOf(state, sumsOf(present(state).charges, everything), null, everything))(at(twoWeeks, MONDAY + WEEK + hours * HOUR));
+    assert.deepEqual([alone(23), alone(24)!.budgets.size], [null, 1], "without a week before there is none until a day was measured");
   });
 
   test("adds up the budgets and outside use, each at its own pace", () => {

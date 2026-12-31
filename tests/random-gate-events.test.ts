@@ -263,9 +263,10 @@ async function playCoreSequence(seed: number): Promise<void> {
         // Weekly reset without a pass (asTimePasses opens gates immediately!), then new week begins.
         now = claudeReset + 5;
         events.sync();
-        // Start next week cleanly.
+        // Start next week cleanly, and go on once a day of it was measured, because no gate narrows before that.
         claudeReset = now + WEEK;
         codexReset = now + WEEK;
+        now += DAY;
         claudeBy = { a: 5, b: 5, none: 2 };
         claudeOutside = 0;
         codexBy = { a: 5, b: 5, none: 2 };
