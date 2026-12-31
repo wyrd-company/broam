@@ -1,0 +1,4 @@
+$schema: https://refinery.systems/ontology/term
+title: Expected reset
+description: >-
+  A reset that a provider announced and a person entered, with its time, before a reading shows it. Everything that looks ahead goes by it. Only a reading ends the [period](period.yml).

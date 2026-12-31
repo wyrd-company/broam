@@ -26,9 +26,9 @@ features:
   show-the-week: >-
     Shows each pool's use, reset time and forecast, beside the pace that would use it exactly.
   divide-the-week: >-
-    Lets a person divide the week once between products and epics, for every provider together, and cap a type of work across all of them.
+    Lets a person divide the week once between products, epics and types of work, for every provider together.
   lend-what-is-left: >-
-    Lets a budget that has used its share go on with what the others are not on course to use, a little early in the week and nearly all at its end, unless a person set a budget to keep its share.
+    Lets a budget that has used its share go on with what the others are not on course to use, a little early in the week and nearly all at its end, unless a person set a budget to keep its share, or to never borrow.
   choose-the-provider: >-
     Starts the next task with the provider where its budget is furthest behind an even pace, and lets a held thread go on with another provider that has room.
   hold-automation: >-
@@ -41,6 +41,8 @@ features:
     Lets a person continue a thread at once and choose how much more it may use, from 1% of the week to no limit until the reset.
   follow-resets-and-promotions: >-
     Notices a reset or a changed allowance from the readings alone, and corrects every forecast.
+  plan-toward-an-announced-reset: >-
+    Lets a person enter a reset that a provider announced, and has the work use by then what would be lost, without touching the reserve.
   track-held-resets: >-
     Shows resets waiting to be claimed, when they expire and when claiming one gains the most.
   use-the-remainder: >-
@@ -51,6 +53,10 @@ features:
     Gives an epic's share back to its product by itself when the agent that runs the epic says that it is done, or when a person does, and lets a person put it back.
   tell-the-agents: >-
     Gives coding agents tools with which they ask before they hand work on, see what their budget has left, say what they work for, and report an epic's estimate and its end.
+  say-what-needs-a-person: >-
+    Lists what only a person can put right, each with its action, and shows a dot while there is something.
+  look-back: >-
+    Shows what finished weeks were used for, by budget, type of work and person, and what of them expired.
 exclusions:
   - >-
       Approval requests. People set budgets, and gates act on them.

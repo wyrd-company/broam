@@ -1,0 +1,28 @@
+$schema: https://refinery.systems/ontology/decision-record
+relationships:
+  contextualizes:
+    - budgets-by-type-of-work
+description: >-
+  Broam 0.1 has limits by type of work: a second limit on work that budgets already count, which sets nothing aside. Broam 0.2.0 has budgets for types of work instead. An installation that is updated can have such limits, and people rely on them while nobody watches. The update may change no share by itself, and no work may run without a limit that it had before a person knows.
+considered-options:
+  "1": >-
+    **Turn each limit into a budget.** Nothing is lost, and the share comes out of Unassigned without anybody having chosen that. Work inside epics leaves the limit, and a share that does not fit has to be cut.
+  "2": >-
+    **End every limit and say so.** The update is simple. Until somebody reads the notice, the work runs as far as its budgets let it.
+  "3": >-
+    **Let each limit hold until a person ends it.** Each one is a notification with two ways out, a budget for the type or no limit. No new one can be set.
+decision-outcome:
+  chosen-option: 3
+  justification: >-
+    It is the only one that changes neither a share nor what is held before a person has decided. What it keeps is one reason in the list of what blocks a turn, which is there and tested already.
+expected-outcomes:
+  positive:
+    - >-
+        An unattended update leaves everything held as it was, also overnight.
+    - >-
+        A person decides for each limit once, with its figures in the form.
+  negative:
+    - >-
+        The code that holds old limits stays until a later version drops it, which then has to say what becomes of those that are left.
+    - >-
+        The dot stays on until somebody has decided.

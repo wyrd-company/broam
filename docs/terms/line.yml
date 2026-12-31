@@ -1,4 +1,4 @@
 $schema: https://refinery.systems/ontology/term
 title: Line
 description: >-
-  Where a [budget](budget.yml)'s use of a [pool](pool.yml) would be by now at an even pace: its [share](share.yml) times the part of the [period](period.yml) that has passed. A budget below it is behind its line, and one above it is ahead.
+  Where a [budget](budget.yml)'s use of a [pool](pool.yml) would be by now at an even pace: its [share](share.yml) times the part of the [period](period.yml) that has passed, up to an [expected reset](expected-reset.yml) when there is one. A budget below it is behind its line, and one above it is ahead.

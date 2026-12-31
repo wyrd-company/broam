@@ -18,7 +18,8 @@ Broam budgets AI provider subscription usage for agent work in T3 Code. It is on
 
 ## Glossary
 
-- [Budget](docs/terms/budget.yml): what an owner may use of every weekly pool.
+- [Budget](docs/terms/budget.yml): what an owner or a type of work may use of every weekly pool.
+- [Expected reset](docs/terms/expected-reset.yml): a reset that a provider announced and a person entered.
 - [Finished epic](docs/terms/finished-epic.yml): an epic that somebody said is done, whose share is back with its product.
 - [Gate](docs/terms/gate.yml): the decision whether a budget's work may start or continue on a pool.
 - [Held reset](docs/terms/held-reset.yml): a granted reset that starts only when someone claims it.
@@ -26,6 +27,7 @@ Broam budgets AI provider subscription usage for agent work in T3 Code. It is on
 - [Interval](docs/terms/interval.yml): five minutes of measured usage, added up once they are over.
 - [Line](docs/terms/line.yml): where a budget's use would be by now at an even pace.
 - [Loan](docs/terms/loan.yml): what a budget uses beyond its share because others leave it.
+- [Old limit](docs/terms/old-limit.yml): a limit on one work type across every owner, from Broam 0.1.
 - [Operator](docs/terms/operator.yml): a person who works through agents and is accountable for them.
 - [Override](docs/terms/override.yml): a person's recorded act that lets one thread continue past a closed gate.
 - [Owner](docs/terms/owner.yml): the product or epic that a thread's usage is for.
@@ -34,10 +36,9 @@ Broam budgets AI provider subscription usage for agent work in T3 Code. It is on
 - [Ready work](docs/terms/ready-work.yml): work marked to start when usage would be left over.
 - [Reservation](docs/terms/reservation.yml): usage held for work from the moment it is admitted.
 - [Reserve](docs/terms/reserve.yml): the last part of a pool, kept back for overrides and for budgets that lent.
-- [Share](docs/terms/share.yml): a budget's or type cap's percentage of every weekly pool.
+- [Share](docs/terms/share.yml): a budget's percentage of every weekly pool.
 - [Thread](docs/terms/thread.yml): one conversation with a coding agent in T3 Code.
 - [Turn](docs/terms/turn.yml): what a coding agent does from one prompt until it stops.
-- [Type cap](docs/terms/type-cap.yml): a limit on one work type across every owner.
 - [Unassigned](docs/terms/unassigned.yml): the budget that holds whatever no other budget has a share of.
 - [Work](docs/terms/work.yml): a request's tokens at list price, used only to compare requests.
 - [Work type](docs/terms/work-type.yml): the kind of work a thread does, whatever its owner.
@@ -46,7 +47,7 @@ Broam budgets AI provider subscription usage for agent work in T3 Code. It is on
 ## Orient
 
 - Checks: `task check`. [CONTRIBUTING.md](CONTRIBUTING.md) has the rest.
-- `docs/technical-designs/architecture.yml` is the module map. Put code where it says.
+- `docs/technical-designs/architecture.yml` is the module map. Put code where it says. Beside it stand the designs for [budgets by type of work](docs/technical-designs/budgets-by-type-of-work.yml), [expected resets](docs/technical-designs/expected-resets.yml) and the [four pages](docs/technical-designs/four-pages.yml).
 - `packages/broam-hook` holds `@wyrd-company/broam-hook`, and `packages/kiroshi-plugin-broam` holds the Kiroshi plugin `@wyrd-company/kiroshi-plugin-broam` (`wyrd.broam`), whose actions and test stand-ins are checked against `docs/specifications/http-api.openapi.yml`.
 
 ## Thar be Dragons

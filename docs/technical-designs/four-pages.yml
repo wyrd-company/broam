@@ -1,0 +1,119 @@
+$schema: https://refinery.systems/ontology/technical-design
+relationships:
+  models:
+    - usage-budgeting
+objective: >-
+  Show a person what each provider's week is on course for, what needs them, whether each environment is held, and what finished weeks were used for, on four pages at the window's full width that each read only what they show.
+background:
+  current-design: >-
+    The plugin is a page behind an icon in T3 Code's sidebar, beside a thread's details, the thread list's fields and the composer's check, as `kiroshi-plugin` in the [architecture](architecture.yml) describes. It reads Broam through the actions of the [HTTP API](../specifications/http-api.yml).
+  problems:
+    - >-
+        One page for everything hides what needs a person among what does not.
+    - >-
+        One answer for everything grows with the threads, projects and environments of an installation, and Kiroshi passes on 256 KiB at most.
+design-challenges:
+  say-only-what-needs-a-person: >-
+    A dot that is on for something nobody can change is soon ignored. So an entry has a cause that Broam can see, an action that ends the cause, and is there for exactly as long as the cause is.
+  stay-within-one-answer: >-
+    Each page reads its own action, a row's lists are read when it is opened, and every list that grows with the installation comes in parts that Broam cuts at 200 KiB.
+  colour-that-means-trouble: >-
+    Use is grey, and the rule for amber is one for all pages, made of figures that Broam gives.
+proposed-design:
+  frame: |-
+    Four tabs stand at the top: **Budgets**, **Notifications** with its count, **Environments** and **Reporting**. The sidebar icon opens Notifications while the dot is on and Budgets otherwise. Each page uses the full width of the window from 390 pixels on, and works by keyboard alone. Everything opens in place, and there are no dialogs. A change shows at the bottom of the page with **Undo** for as long as it can be undone.
+
+    Two states stand in one line at the top of all four pages, because they are about every figure: that Broam cannot be reached, with the age of what is shown and every change turned off, and that Xolotl does not answer, so that budgets are not applied. Neither is a notification, because no action on the page ends it.
+
+    | Page | Reads | When |
+    |---|---|---|
+    | Budgets | `budgets`, and `budget` for each open row | When it opens, every 30 seconds, and after a change |
+    | A form on it | `choices`, and the previews | When the form opens, and as the person changes it |
+    | Notifications, its count and the dot | `notifications` | Every minute, also while no page is open, and after a change |
+    | Environments | `environments` | When it opens, every 30 seconds, and after a change |
+    | Reporting | `report` | When it opens, and when its view changes |
+
+    `api` in the service has one module for each of these reads. They share what the worker handed over after its last pass, so none of them works a week out.
+  budgets-page: |-
+    **The bar** divides the week, with an edge for each share and the reserve at its end. Each block has a line for each weekly pool, filled by what is used of the share there and marked at the even pace. With one provider chosen above the bar, the block itself is filled, with a line for each of the provider's pools, and a change of a share is for that provider alone: it is sent for each of its pools. **Same shares as every provider** takes back what differs there. When a provider's pools have different shares of a budget, the block is as wide as the share of the first, and each cell of the table names its own.
+
+    **The table** has a row for each budget with its share, for Unassigned, for the reserve and for what was used elsewhere, and one column for each provider. A cell has a line for each of the provider's pools that is `inside` no other. So Antigravity always shows its two allowances. What a cell says in words is what is out of the ordinary: closed until when, one at a time, borrowed how much, runs out when.
+
+    A pool that is `inside` another, such as Fable's, stands below that one when the column or the row is open, and when it stops work first. In a column it does when it reaches its reserve before the outer pool does. In a row it does when the budget is closed on it or runs out there earlier than on the outer one. Its bar is as long as `part` of the outer one's, or as long as that when `part` is not known. Its figures are percent of its own limit, as those of every pool, so that a share, an exception and an override are the same number everywhere.
+
+    **An open column** has the forecast, the reset, a line for an expected reset, one for a promotion, the shorter limits, what was lent, the held resets with their expiry, and what is unusual about the provider: a model without a limit or a price, other limits, accounts that are not measured. **Expect a reset** and **Add promotion** open a form there, and a press on an entry opens the same form with **Remove**. The pages say "expected" with the time, and show the week's own reset beside it.
+
+    One column can open by itself, where the window is at least 1,400 pixels wide: that of the provider with the amber budget whose share ends first, a closed one before any other. When no budget is amber, none does. What a person opens and closes stays so.
+
+    **An open row** has what the budget covers, its two switches, **Edit budget**, its loans, an epic's estimate and **Finish epic**, and three lists. **Held threads** has each thread with why it waits and until when, and a press opens the thread. One that Broam could not continue says that it waits for a person. **Extra usage** has each override with the person who gave it, the amount and what of it is used, and **Withdraw** while it is open. **Finished epics** has those whose share came back to this budget, with **Undo** and **Dismiss**. A closed row counts its held threads. Unassigned lists the projects that no budget covers, each with **Add budget**.
+
+    **The form** of a budget has its name, its share, the two switches and **Covers**, which offers **Projects and epics** or **Type of work**. The first lists environments with their projects, thread groups, and epics without a budget. A tick at such an epic makes the budget that epic's, inside its product's when that has one. **Part of** makes it an epic that Broam does not know yet. The second lists the work types, with what those that are ticked used in the last finished week. What another budget covers says so and moves when a person ticks it. One save sets everything in the form.
+
+    **Ready work** stands below the table: each item with its budget, its providers, what an epic's estimate still asks for, and where it stands, in the words of the [HTTP API](../specifications/http-api.yml)'s states. **Add work** offers the budgets, the epics without one and the workflows that have asked for a start. An item begins when its turn has come and a provider would leave something over, so it has no time of its own to show. That no event goes out stands here, because only this work waits for one.
+  colour: |-
+    | Amber | By |
+    |---|---|
+    | A budget that is closed | `state` |
+    | A share that is nearly used up: at least 90% of it, and it runs out before the end of the plan | `used`, `share`, `runs-out-at` |
+    | A provider's limit that stops work before the end of the plan | `reaches-reserve-at`, or a pool that is down to its reserve |
+    | An agent that is not held, and an environment that cannot be reached | The two entries of that kind |
+    | An expected reset that did not come | `state` |
+
+    Everything else is grey, use and forecast included. The end of the plan is `plan-until`, so a budget that would run out only after an expected reset is grey. Each amber thing has an icon and a word beside its colour.
+  notifications: |-
+    | Entry | From when | Until | What a person does there |
+    |---|---|---|---|
+    | A held reset is due | The rule for held resets says so | A reading no longer has it, or it is not due any more | **Open Claude** leads to the column. The claim itself is made with the provider |
+    | An agent is not held to budgets | It ran a turn without asking within the last day, or two or more since it last asked | Its hook asks, or its environment is only measured | **Copy repair command** |
+    | An environment cannot be reached | A day after it last answered | It answers or is disconnected | **Open environment**, where **Disconnect** is |
+    | An expected reset did not come | An hour after its time, by a reading | A new time, its removal, or a reset | **Set a new time**, **Remove** |
+    | An old limit by type of work holds | The update | The limit ends | **Add budget**, **Drop the limit** |
+    | A planned epic has no budget | It has an estimate | It has a budget, is finished, or its estimate is gone | **Add budget**, **Finish epic** |
+
+    They stand in this order and, within one kind, the oldest first. The agents of an environment that has an entry of its own have none, because they cannot be repaired until it is back. An agent that let a single turn go more than a day ago has none, and Environments shows it. Held threads, extra usage and finished epics have none, because nothing waits for a person there.
+
+    After an action that takes effect elsewhere, such as a claim or a copied command, the entry says what it waits for and goes by itself. Entries are the same for everybody and are worked out from the present state at each question, so there is nothing to mark as read, and a restart changes none.
+
+    **The dot.** The page's contribution observes `notifications` for as long as T3 Code runs, and sets the dot while there is an entry. Its words are the text of a single entry, and otherwise how many things need the person. When Broam or Kiroshi does not answer, the dot stays as it was. A Kiroshi that offers no dot never asks for it, and nothing else depends on it.
+  environments-page: >-
+    One line for each environment, those with a problem first: its name, the problem in words, the marks of its agents, and the switch **Held to budgets**. The switch is `workspace.hold`, and what only measuring means is unchanged. An open line has each agent with when it last asked, or with how many turns went ahead and **Copy repair command**, the address of its T3 Code server and the names of its keys in Xolotl. **Disconnect** stands apart at its end and asks once in place: its agents are no longer held, and what they use from then on counts in Unassigned. It is `workspace.remove`. Below the environments stand the keys that nobody has joined with, each with its use, and the command that joins an environment, which is alone on the page while there is none.
+  reporting-page: |-
+    Three views, **Budgets**, **Types of work** and **People**, each with a column for every weekly pool that is inside no other, and six finished weeks. A pool's weeks end at its own resets, so each column names its own dates, and a week that was reset early is shorter. The head of a column has what was used and what expired.
+
+    A budget's row has its share, what it used, borrowed and lent, and what expired. The rows of budgets, the reserve and what was used elsewhere make up the week. Types of work and people have what they used. **Scheduled** is what workflows and scheduled tasks began and nobody is registered for. Extra usage stands in the row of the budget and of the person whose threads used it. Who gave it stands in the budget's open row.
+
+    A week is what it was settled with. When a week is settled, Broam writes with it, in the same transaction, each budget with its name, its product, its share at the end of the week, what it was charged, what overrides paid of that, what it borrowed and what it lent, and the reserve with what was left of it. With each charge it writes whether it was scheduled and what an override paid. What expired is the share without what was used of it and what was lent. Nothing is worked out again for a view, so nobody's later change reaches a finished week.
+
+    A thread is scheduled when a workflow's start or a scheduled task of T3 Code began it, or the thread that started it. Broam keeps that with the thread when it first sees it.
+  where-everything-is: |-
+    | What a person looks for | Where it is |
+    |---|---|
+    | A planned epic, an agent that is not held, a held reset that is due | Notifications |
+    | A finished epic | The open row of the budget that its share went to |
+    | Held threads, overrides | The open row of their budget |
+    | Held resets, promotions, other limits, models with a word of their own, accounts that are not measured | The provider's open column |
+    | Old limits by type of work | Notifications |
+    | Use by person and by type of work | Reporting |
+    | Environments, keys without one, the command that joins one | Environments |
+  first-days: |-
+    | State | What the pages show |
+    |---|---|
+    | No environment has joined | Budgets has the providers that Xolotl reports and a way to Environments. Environments has the command alone |
+    | Nobody has set a share | Budgets has the week so far by project, each with **Add budget**, and the form also asks for the reserve |
+    | A provider was never read | "Not read yet" in the place of its pools, and since when |
+    | Not enough data | These words in the place of the forecast |
+    | A week that has not begun | "Week not begun", with nothing closed |
+    | No week is finished | Reporting says that the first one ends at the next reset, and when that is |
+  updating-from-0-1: |-
+    | | After the update |
+    |---|---|
+    | Shares, exceptions, the reserve, what budgets cover, which of them lend | As they were. Every budget can borrow |
+    | A limit by type of work | It holds, and is a notification until a person ends it |
+    | Held threads, overrides, ready work, promotions, finished epics | As they were |
+    | An environment that is only measured | Its switch **Held to budgets** is off |
+    | Finished weeks | Those that were settled before show what each budget, type and person used, without shares, loans and what was scheduled. A row is the owner that a charge was written with. From the week that is open at the update on, everything is there |
+    | The files in the state directory | The first start turns them into those of 0.2.0, all or none. Broam 0.1 then refuses them, so whoever wants a way back copies the directory before |
+
+    The service and the plugin are updated one after the other, in either order. Until both are, the page alone says which of the two to update: the old page shows the words of `page-outdated`, and the new one takes `invalid-call` for `budgets` as a service that is older. Holding, the thread's details, the thread list and the composer work all the time.
+  testing: >-
+    The pages are driven in a browser against a stand-in that takes its answers from the definition's examples, and against the real service, in each state of `first-days`, each situation of the accepted prototype, light and dark, at 390, 1280 and 1920 pixels, with the keyboard alone. Each notification is brought about, dealt with by its action and seen to go, also while no page is open and with a Kiroshi without the dot. An installation with 200 environments of 30 projects each, 500 held threads and 60 budgets is read page by page, every answer stays below 256 KiB, and the parts have everything once. The finished weeks of random weeks add up to the provider's figure in each view, before and after every budget in them is changed and removed. A store of 0.1 is opened, and shows what `updating-from-0-1` says.
