@@ -216,6 +216,12 @@ importers:
       '@types/ws':
         specifier: 8.18.2
         version: 8.18.2
+      '@wyrd-company/kiroshi-frontend-extensions':
+        specifier: github:wyrd-company/kiroshi#8916cafec5a9ea9c8aedd37b6da8d9a0c8532b68&path:/packages/frontend-extensions
+        version: https://codeload.github.com/wyrd-company/kiroshi/tar.gz/8916cafec5a9ea9c8aedd37b6da8d9a0c8532b68#path:/packages/frontend-extensions
+      '@wyrd-company/kiroshi-service-contract':
+        specifier: github:wyrd-company/kiroshi#8916cafec5a9ea9c8aedd37b6da8d9a0c8532b68&path:/packages/service-contract
+        version: https://codeload.github.com/wyrd-company/kiroshi/tar.gz/8916cafec5a9ea9c8aedd37b6da8d9a0c8532b68#path:/packages/service-contract
       ajv:
         specifier: 8.21.0
         version: 8.21.0
@@ -569,6 +575,16 @@ packages:
     cpu: [x64]
     os: [win32]
 
+  '@wyrd-company/kiroshi-frontend-extensions@https://codeload.github.com/wyrd-company/kiroshi/tar.gz/8916cafec5a9ea9c8aedd37b6da8d9a0c8532b68#path:/packages/frontend-extensions':
+    resolution: {gitHosted: true, integrity: sha512-ALpyL+L1S1tdgWmLZItDeG+q6Ickk7x37TAYTJdcMqq7oVzALZmL5NVpl2Kqto6WDjXh+XO53pEfRSLFIL11FQ==, path: /packages/frontend-extensions, tarball: https://codeload.github.com/wyrd-company/kiroshi/tar.gz/8916cafec5a9ea9c8aedd37b6da8d9a0c8532b68}
+    version: 0.0.0
+    engines: {node: '>=26'}
+
+  '@wyrd-company/kiroshi-service-contract@https://codeload.github.com/wyrd-company/kiroshi/tar.gz/8916cafec5a9ea9c8aedd37b6da8d9a0c8532b68#path:/packages/service-contract':
+    resolution: {gitHosted: true, integrity: sha512-ALpyL+L1S1tdgWmLZItDeG+q6Ickk7x37TAYTJdcMqq7oVzALZmL5NVpl2Kqto6WDjXh+XO53pEfRSLFIL11FQ==, path: /packages/service-contract, tarball: https://codeload.github.com/wyrd-company/kiroshi/tar.gz/8916cafec5a9ea9c8aedd37b6da8d9a0c8532b68}
+    version: 0.0.0
+    engines: {node: '>=26'}
+
   '@wyrd-company/t3code-lib@0.13.1':
     resolution: {integrity: sha512-gmaR3b+fgufQQMwT35t12MylDMnNjdFvppMDhsCINkllrjSh7+LI8oA6payn0S/qI587m0136wDRdIIPe2AdXw==}
     engines: {node: '>=22.16'}
@@ -870,6 +886,10 @@ snapshots:
 
   '@typescript/typescript-win32-x64@7.1.2':
     optional: true
+
+  '@wyrd-company/kiroshi-frontend-extensions@https://codeload.github.com/wyrd-company/kiroshi/tar.gz/8916cafec5a9ea9c8aedd37b6da8d9a0c8532b68#path:/packages/frontend-extensions': {}
+
+  '@wyrd-company/kiroshi-service-contract@https://codeload.github.com/wyrd-company/kiroshi/tar.gz/8916cafec5a9ea9c8aedd37b6da8d9a0c8532b68#path:/packages/service-contract': {}
 
   '@wyrd-company/t3code-lib@0.13.1(ws@8.23.4)':
     dependencies:
