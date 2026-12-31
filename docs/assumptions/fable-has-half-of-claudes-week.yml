@@ -1,0 +1,9 @@
+$schema: https://refinery.systems/ontology/assumption
+description: >-
+  Claude's weekly limit for its Fable models, the window `7d-fable`, is 50% of the weekly limit for all models, the window `7d`, and what Fable uses counts in both.
+end-descendant-type: technical-design
+evidence:
+  - >-
+      Claude's [help page on Fable](https://support.claude.com/en/articles/15424964-claude-fable-models-on-your-plan) says so for Max, Ultra and premium seats: "You can use up to 50% of your weekly usage limits on Fable models at no extra cost." It was read on 31 December 2026. On other plans it names, Fable runs on usage credits and does not count toward the weekly limit.
+  - >-
+      No reading names the half, so Broam cannot notice when Claude changes it. The Budgets page then shows Fable's figures and its bar in the wrong proportion to Claude's, until `part` in the configuration or a new version corrects it. Nothing is held or let go because of it, because every decision goes by Fable's own percent.

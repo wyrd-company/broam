@@ -305,6 +305,29 @@ components:
                 promotion: null
                 is-new: false
                 has-models: true
+              - id: claude/7d-fable
+                provider: claude
+                name: Claude Fable
+                window: 7d-fable
+                inside: {pool: claude/7d, part: 50}
+                used: 45.4
+                estimated: false
+                read-at: '2027-03-07T09:58:10Z'
+                began-at: '2027-03-03T09:00:00Z'
+                resets-at: '2027-03-10T09:00:00Z'
+                expected-reset: {at: '2027-03-08T16:00:00Z', state: expected, pool: claude/7d, by: Ana Lee}
+                plan-until: '2027-03-08T16:00:00Z'
+                even-pace: 68.7
+                forecast: 59.3
+                above-reserve: 30.7
+                reaches-reserve-at: null
+                outside: 1
+                before-measuring: 0
+                not-divided: 0.4
+                short: []
+                promotion: null
+                is-new: false
+                has-models: true
             other-windows: []
             reserve:
               share: 10
@@ -312,6 +335,7 @@ components:
               most: 35
               pools:
                 - {pool: claude/7d, share: 10, differs: false, least: 0, most: 35, left: 10}
+                - {pool: claude/7d-fable, share: 10, differs: false, least: 0, most: 35, left: 10}
             budgets:
               - id: storefront
                 name: Storefront
@@ -335,6 +359,14 @@ components:
                     used: 50.6
                     forecast: 66
                     own: {share: 15, used: 8.4, line: 11.5, forecast: 11, leaves: 4, state: open, reasons: [], reopens: null, runs-out-at: null, loan: null, lent: 0.5, back-from-reserve: 0.5}
+                  - pool: claude/7d-fable
+                    share: 55
+                    differs: false
+                    least: 40
+                    most: 80
+                    used: 32
+                    forecast: 41.9
+                    own: {share: 15, used: 2, line: 11.5, forecast: 2.6, leaves: 12.4, state: open, reasons: [], reopens: null, runs-out-at: null, loan: null, lent: 0, back-from-reserve: 0}
               - id: storefront/checkout-epic
                 name: Checkout
                 product: storefront
@@ -376,6 +408,14 @@ components:
                         by-the-reset: 12.8
                       lent: 0
                       back-from-reserve: 0
+                  - pool: claude/7d-fable
+                    share: 40
+                    differs: false
+                    least: 0
+                    most: 55
+                    used: 30
+                    forecast: 39.3
+                    own: {share: 40, used: 30, line: 30.6, forecast: 39.3, leaves: 0.7, state: open, reasons: [], reopens: null, runs-out-at: null, loan: null, lent: 0, back-from-reserve: 0}
               - id: dependency-updates
                 name: Dependency updates
                 product: null
@@ -398,6 +438,14 @@ components:
                     used: 2.1
                     forecast: 2.7
                     own: {share: 10, used: 2.1, line: 7.6, forecast: 2.7, leaves: 7.3, state: open, reasons: [], reopens: null, runs-out-at: null, loan: null, lent: 1, back-from-reserve: 1}
+                  - pool: claude/7d-fable
+                    share: 10
+                    differs: false
+                    least: 0
+                    most: 35
+                    used: 0
+                    forecast: 0
+                    own: {share: 10, used: 0, line: 7.6, forecast: 0, leaves: 10, state: open, reasons: [], reopens: null, runs-out-at: null, loan: null, lent: 0, back-from-reserve: 0}
               - id: unassigned
                 name: Unassigned
                 product: null
@@ -419,10 +467,18 @@ components:
                     used: 15.2
                     forecast: 19.9
                     own: {share: 25, used: 15.2, line: 19.1, forecast: 19.9, leaves: 5.1, state: open, reasons: [], reopens: null, runs-out-at: null, loan: null, lent: 0.7, back-from-reserve: 0.7}
+                  - pool: claude/7d-fable
+                    share: 25
+                    differs: false
+                    least: null
+                    most: null
+                    used: 12
+                    forecast: 15.7
+                    own: {share: 25, used: 12, line: 19.1, forecast: 15.7, leaves: 9.3, state: open, reasons: [], reopens: null, runs-out-at: null, loan: null, lent: 0, back-from-reserve: 0}
           providers:
             - id: claude
               name: Claude
-              pools: [claude/7d]
+              pools: [claude/7d, claude/7d-fable]
               unread-since: null
               accounts-left-out: 0
               resets:
@@ -577,9 +633,11 @@ components:
                 pool:
                   $ref: '#/components/schemas/PoolId'
                 part:
-                  description: How much of that pool the whole of this one takes, by what was measured of both. It says how long to draw this one's bar beside the other's. The figures of a pool are percent of itself all the same. `null` while one of the two has no learned figure.
+                  description: How much of that pool's week this limit is, in percent, such as 50 for Fable. It is a known fact or comes from Broam's configuration, because no reading names it. Every figure of a pool is percent of the pool itself, here too. The Budgets page multiplies them by `part` to show this one as a part of the other's week. `null` when it is not known. Then show the pool's own percent and say so.
                   anyOf:
-                    - $ref: '#/components/schemas/Percent'
+                    - type: number
+                      exclusiveMinimum: 0
+                      maximum: 100
                     - type: 'null'
             - type: 'null'
         resets-at:
