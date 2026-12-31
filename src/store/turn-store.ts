@@ -304,6 +304,11 @@ export class TurnStore {
     return this.#db.transaction(work);
   }
 
+  /** Is another number once something was written to one of these tables, so that what was read from them holds as long as it stays the same. */
+  writesTo(...tables: readonly ("turn" | "claim" | "pending_send" | "start" | "run_span" | "release")[]): number {
+    return this.#db.writesTo(tables);
+  }
+
   decided(workspace: string, run: string): Decided | null {
     const row = this.#db.get("SELECT * FROM turn WHERE workspace = ? AND run = ?", workspace, run);
     return row === undefined ? null : decidedOf(row);

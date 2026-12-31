@@ -1128,6 +1128,11 @@ export class Store {
     });
   }
 
+  /** Is another number once another connection has written something, for one that only reads. What it read before holds as long as the number stays the same. */
+  get othersWrote(): number {
+    return this.#db.othersWrote;
+  }
+
   // How far Xolotl's intervals were read, and since when it has been silent.
 
   state(name: "started-at" | "antigravity-started" | "intervals-from" | "intervals-to" | "xolotl-silent-since" | "filled-in"): Seconds | null {

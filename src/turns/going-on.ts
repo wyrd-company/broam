@@ -347,8 +347,10 @@ export class GoingOn {
     const server = this.#parts.server(workspace);
     // A server that is gone costs its round nothing. Its threads have their turn once it is back.
     if (!server?.isConnected) return undefined;
-    const known = this.#parts.blockers();
-    const autoPick = this.#parts.autoTarget?.();
+    // Mostly nothing waits here, and then nothing has to be worked out.
+    let blockers: Blockers | undefined;
+    const known: Blockers = (...asked) => (blockers ??= this.#parts.blockers())(...asked);
+    let autoTarget: AutoTargetPick | undefined;
     const removals = this.#parts.known?.removals?.() ?? [];
     for (const { id, seen, wait, question, hold } of this.#candidatesIn(workspace)) {
       const { latest, active, isQueueWaiting, model } = seen;
@@ -414,11 +416,12 @@ export class GoingOn {
       }
 
       // 5. Original provider is still blocked: check whether any start on the thread listed another open provider before reading its runs.
-      if (hold.canAuto && autoPick !== undefined) {
+      if (hold.canAuto && this.#parts.autoTarget !== undefined) {
         const workKey = `auto-plan ${hold.run}`;
         if (!tried.has(workKey)) {
           const currentProvider = currentAgent === null ? null : providerOf(currentAgent);
           const candidateSets = this.#multiProviderStarts(workspace, id, server);
+          const autoPick = (autoTarget ??= this.#parts.autoTarget());
           if (candidateSets.some((candidates) => autoPick(workspace, id, currentProvider, candidates, true) !== null)) {
             return { seen, workKey, action: "auto-plan", hold };
           }

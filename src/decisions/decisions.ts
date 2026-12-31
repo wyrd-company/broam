@@ -80,7 +80,10 @@ export interface Decision {
   readonly isNarrowed?: boolean;
 }
 
-/** What a decision reads of where everything stands. */
+/**
+ * What a decision reads of where everything stands. Many decisions can read one of these after another, and what is set
+ * aside is always that of the moment: what the one before it set aside is gone for the next.
+ */
 export type Stands = Omit<Standing, "workOf" | "measured" | "estimates"> & {
   /** Live holders of narrowed budgets' single places, read synchronously from `TurnStore`. */
   readonly narrowedHolders?: readonly NarrowedHolder[];
@@ -134,20 +137,22 @@ export function overridesFor(standing: Pick<Stands, "overrides">, weekly: readon
  * launch's. It lets the work past its budget and a narrowed gate, and never past the reserve, a type cap, a short pool
  * or the provider's own limit. What starts and runs have set aside of it is gone for every other.
  */
-export function releasesFor({ releases, claims, pools }: Pick<Stands, "releases" | "claims" | "pools">, { owner, thread, ancestors, readyPools, startId, run }: Partial<Pick<Asked, "owner" | "thread" | "ancestors" | "readyPools" | "startId" | "run">>): ReadonlyMap<PoolId, string> {
+export function releasesFor(standing: Pick<Stands, "releases" | "claims" | "pools">, { owner, thread, ancestors, readyPools, startId, run }: Partial<Pick<Asked, "owner" | "thread" | "ancestors" | "readyPools" | "startId" | "run">>): ReadonlyMap<PoolId, string> {
   const found = new Map(readyPools);
+  const { releases } = standing;
+  // Mostly none is open, and then nobody has to work out the claims.
   if (releases.length === 0) return found;
   const worker = { owner: owner ?? null, ...(thread === undefined ? {} : { workspace: thread.workspace, lineage: ancestors ?? [thread.thread] }) };
   const isOwn = (claim: Claim): boolean => (startId != null && claim.id === startId) || (claim.workspace === thread?.workspace && claim.thread === thread.thread && (claim.isReservation === true ? run != null && claim.run === run : claim.endedAt === null));
-  for (const [pool, id] of roomIn({ claims, pools }, releases.filter(({ to }) => isReleasedTo(to, worker)), isOwn)) if (!found.has(pool)) found.set(pool, id);
+  for (const [pool, id] of roomIn(standing, releases.filter(({ to }) => isReleasedTo(to, worker)), isOwn)) if (!found.has(pool)) found.set(pool, id);
   return found;
 }
 
 /** The first of some releases on each pool with something left beside what starts and runs have set aside of it. */
-export function roomIn({ claims, pools }: Pick<Stands, "claims" | "pools">, releases: readonly OpenRelease[], isOwn: (claim: Claim) => boolean = () => false): Map<PoolId, string> {
+export function roomIn(standing: Pick<Stands, "claims" | "pools">, releases: readonly OpenRelease[], isOwn: (claim: Claim) => boolean = () => false): Map<PoolId, string> {
   const found = new Map<PoolId, string>();
   for (const { id, pool, left } of releases) {
-    const reserved = claims.filter((claim) => claim.releases?.[pool] === id && !isOwn(claim)).reduce((sum, claim) => sum + setAsideOf(claim, pool, pools.get(pool)!.charged), 0);
+    const reserved = standing.claims.filter((claim) => claim.releases?.[pool] === id && !isOwn(claim)).reduce((sum, claim) => sum + setAsideOf(claim, pool, standing.pools.get(pool)!.charged), 0);
     if (!found.has(pool) && left - reserved > NEARLY) found.set(pool, id);
   }
   return found;
