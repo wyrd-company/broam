@@ -243,49 +243,108 @@ suite("ready work, from a person's mark to the work that a workspace begins", ()
     await until(() => box.isFollowed, 20_000);
   };
 
+  /** The same, and another workspace gets the work. Then it is back, and there is room for everything. */
+  const comesBack = async (broam: Holding): Promise<{ readonly first: AdmittedStart; readonly second: AdmittedStart; readonly other: Awaited<ReturnType<Holding["another"]>>; readonly again: ReadyEvent }> => {
+    const { first, other, again } = await leaves(broam);
+    const second = await start(broam, asks(again), 200, other.token);
+    assert.equal(second.status, "admitted");
+    await returns(broam);
+    await broam.open();
+    return { first, second, other, again };
+  };
+  const giveBack = ({ serving }: Holding, one: AdmittedStart, token: string): Promise<void> => serving.automation("DELETE", "/v1/starts/{start}", undefined, { start: one.start }, 204, token);
+  const sends = (desk: Desk, first: AdmittedStart, agent: Agent = "claude-code"): string => {
+    desk.open(first["thread-id"], agent);
+    return desk.send(first["thread-id"], { messageId: first["message-id"], requests: [20, 20] });
+  };
+
   for (const agent of ["claude-code", "codex", "antigravity"] as const satisfies readonly Agent[]) {
     test(`work whose workspace went away before it began goes to another a day later, and the thread that ${agent} begins late is refused`, withNats(async (broam, desk) => {
       const { serving } = broam;
-      const { first, other, again } = await leaves(broam);
-      const second = await start(broam, asks(again), 200, other.token);
-      assert.equal(second.status, "admitted");
+      const { first, second, other, again } = await comesBack(broam);
       assert.notEqual(second["message-id"], first["message-id"]);
-
-      // It is back, there is room for everything, and its caller sends what it had been given.
-      await returns(broam);
-      await broam.open();
       const thread = first["thread-id"];
-      desk.open(thread, agent);
       // Everything is looked at once more before its first request, and nothing blocks it by then but this.
       desk.onAfterHook = async (moment) => void (moment === "begin" && (await serving.broam.look()));
-      const late = await desk.over(thread, desk.send(thread, { messageId: first["message-id"], requests: [20, 20] }));
+      const late = await desk.over(thread, sends(desk, first, agent));
       assert.equal(late.failure?.class, "usage_limit");
       // Codex says no more than that a limit was hit.
       if (agent !== "codex") assert.match(late.failure.message + (desk.said.get(late.id) ?? ""), /This ready work went to the workspace docs-box/u);
       assert.equal((await start<ErrorAnswer>(broam, asks(again), 409)).error.code, "launch-taken");
 
-      // Broam does not go on with it, and the work begins once.
+      // Neither Broam nor T3 Code goes on with it, and the work begins once.
+      const canResume = agent !== "antigravity";
+      if (canResume) await desk.over(thread, desk.resumeItself(thread));
       await sleep(6000);
-      assert.deepEqual([desk.story(thread), await broam.heldNames()], [["refused"], []]);
+      assert.deepEqual([desk.story(thread), await broam.heldNames()], [canResume ? ["refused", "refused"] : ["refused"], []]);
       const run = await begin(other.desk, second, { requests: [20, 20] });
       assert.equal((await other.desk.over(second["thread-id"], run)).status, "completed");
       assert.equal((await start<ErrorAnswer>(broam, asks(again), 409)).error.code, "launch-over");
 
-      // What a person sends there is a turn like any other.
+      // What a person writes there is a turn like any other.
       assert.equal((await desk.over(thread, desk.send(thread, { requests: [20] }))).status, "completed");
     }));
   }
 
-  for (const hadIt of [false, true]) test(`a thread that begins late is the one that counts while no other workspace has its work${hadIt ? ", also after one gave it back" : ""}`, withNats(async (broam, desk) => {
+  test("a late thread is refused also when Broam starts again before its first request", withNats(async (broam, desk) => {
+    const { serving } = broam;
+    const { first } = await comesBack(broam);
+    desk.onAfterHook = async (moment) => {
+      if (moment !== "begin") return;
+      desk.onAfterHook = undefined;
+      await serving.restart();
+      await until(() => serving.box.isFollowed);
+      await serving.broam.look();
+    };
+    assert.equal((await desk.over(first["thread-id"], sends(desk, first))).failure?.class, "usage_limit");
+    await sleep(6000);
+    assert.deepEqual([desk.story(first["thread-id"]), await broam.heldNames()], [["refused"], []]);
+  }));
+
+  test("a late thread is refused also when Broam finds it under way as it connects to T3 Code, before its hook asks", withNats(async (broam, desk) => {
+    const { serving } = broam;
+    const { first } = await comesBack(broam);
+    desk.onBeforeHook = async (moment) => {
+      if (moment !== "begin") return;
+      desk.onBeforeHook = undefined;
+      await serving.restart();
+      await until(() => serving.box.isFollowed);
+      await serving.broam.look();
+      await sleep(200);
+    };
+    assert.equal((await desk.over(first["thread-id"], sends(desk, first))).failure?.class, "usage_limit");
+  }));
+
+  for (const isRefused of [true, false]) test(`work that the second workspace gives back is offered again, ${isRefused ? "also after the late thread was refused" : "and a thread that begins only then is refused all the same"}`, withNats(async (broam, desk) => {
+    const { serving } = broam;
+    const { first, second, other, again } = await comesBack(broam);
+    const isLate = async (): Promise<void> => void assert.equal((await desk.over(first["thread-id"], sends(desk, first))).failure?.class, "usage_limit");
+    if (isRefused) await isLate();
+    await giveBack(broam, second, other.token);
+    if (!isRefused) await isLate();
+    // T3 Code shows everything anew.
+    await serving.restart();
+    await until(() => serving.box.isFollowed && other.box.isFollowed);
+    await serving.broam.look();
+    await sleep(200);
+
+    // The one that lost it can have it again, with other IDs, because T3 Code would not run the old command twice.
+    await later(broam, HOUR + 10 * MINUTE + 5);
+    await until(() => events().length === 4);
+    assert.equal(events()[3]!["launch-id"], again["launch-id"]);
+    const third = await start(broam, asks(events()[3]!));
+    assert.deepEqual([third.status, third["request-id"], third["message-id"] === first["message-id"]], ["admitted", again["launch-id"], false]);
+    assert.deepEqual(await start(broam, asks(events()[3]!)), third);
+    const run = await begin(desk, third, { requests: [20, 20] });
+    assert.equal((await desk.over(third["thread-id"], run)).status, "completed");
+    assert.equal((await start<ErrorAnswer>(broam, asks(again), 409, other.token)).error.code, "launch-over");
+  }));
+
+  test("a thread that begins late is the one that counts while no other workspace has got its work", withNats(async (broam, desk) => {
     const { first, other, again } = await leaves(broam);
-    if (hadIt) {
-      const { start: id } = await start(broam, asks(again), 200, other.token);
-      await broam.serving.automation("DELETE", "/v1/starts/{start}", undefined, { start: id }, 204, other.token);
-    }
     await returns(broam);
-    const thread = first["thread-id"];
     const run = await begin(desk, first, { requests: [20, 20] });
-    assert.equal((await desk.over(thread, run)).status, "completed", "it may use what was released");
+    assert.equal((await desk.over(first["thread-id"], run)).status, "completed", "it may use what was released");
     assert.equal((await start<ErrorAnswer>(broam, asks(again), 409, other.token)).error.code, "launch-over");
   }));
 

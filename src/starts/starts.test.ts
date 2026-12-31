@@ -1051,4 +1051,17 @@ suite("starts pure helpers and store rules", () => {
       store.close();
     }
   });
+
+  test("that a start lost its ready work is kept for five weeks from then, however long it had been admitted, and its request ID is free at once", () => {
+    const store = new TurnStore(null);
+    const now = MONDAY + 10 * WEEK;
+    store.putStart(makeStart({ status: "admitted", admittedAt: MONDAY, createdAt: MONDAY, launchId: "launch-1", threadId: "late", messageId: "late-message", reserved: { [CLAUDE]: 1 } }));
+    store.takeStart("start-aaaa1111bbbb2222", now);
+    assert.equal(store.startByRequest("ws-1", "req-1"), null);
+    store.forget(now);
+    assert.deepEqual(store.takenStarts("ws-1", "late").map(({ status, messageId, reserved }) => [status, messageId, reserved]), [["taken", "late-message", {}]]);
+    store.forget(now + 1);
+    assert.deepEqual(store.takenStarts("ws-1", "late"), []);
+    store.close();
+  });
 });

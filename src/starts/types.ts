@@ -2,7 +2,8 @@ import type { ErrorAnswer, KnownProvider, Owner, PoolId, StartId, WorkType } fro
 import type { Seconds } from "../pools/types.ts";
 import type { Model } from "../turns/types.ts";
 
-export type StartStatus = "waiting" | "admitted" | "withdrawn";
+/** `taken` is for good: another start got the ready work that this one had been admitted for. Whatever its command still begins is refused, and never counts as the work. */
+export type StartStatus = "waiting" | "admitted" | "withdrawn" | "taken";
 
 /** One automated start request, its admission, its reservation, and evidence of its run. */
 export interface StoredStart {
