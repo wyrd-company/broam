@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, test } from "node:test";
 
+import { ToolListStandIn } from "../../tests/stand-ins/tool-list.ts";
 import {
   discoverClientKeys,
   discoverInstances,
@@ -273,6 +274,7 @@ describe("client key discovery, --key-file, and secret-safe helper execution", (
       // discoverInstances populates shadowHomeDir from T3 Code settings.json.
       const stateDir = join(home, ".t3", "userdata");
       mkdirSync(stateDir, { recursive: true });
+      writeFileSync(join(stateDir, "settings.json"), "{}");
       writeFileSync(join(stateDir, "settings.json"), JSON.stringify({ providerInstances: { codex: { driver: "codex", enabled: true, config: { shadowHomePath: shadowDir } } } }));
       const found = discoverInstances({ home, stateDir, env: { HOME: home }, hasCommand: () => true }).find((i) => i.id === "codex");
       assert.equal(found?.shadowHomeDir, shadowDir);
@@ -379,6 +381,7 @@ describe("client key discovery, --key-file, and secret-safe helper execution", (
       // In runSetup: offers --key-file and prompt instead of aborting with "does not go through Xolotl".
       const stateDir = join(home, ".t3", "userdata");
       mkdirSync(stateDir, { recursive: true });
+      writeFileSync(join(stateDir, "settings.json"), "{}");
       const mockFetch = (async (url: string | URL, init?: RequestInit) => {
         if (String(url).endsWith("/healthz")) return new Response("ok", { status: 200 });
         const body = JSON.parse(String(init?.body)) as { "client-keys": { sha256: string }[] };
@@ -406,7 +409,7 @@ describe("client key discovery, --key-file, and secret-safe helper execution", (
         discoverServer: async () => ({ baseDir: join(home, ".t3"), stateDir, origin: "http://127.0.0.1:3773", host: "127.0.0.1", port: 3773, id: "env-1", name: "build-box", serverVersion: "0.1.18" }),
         discoverInstancesFn: () => [makeClaude()],
         createPairingCode: () => "pair-code",
-        openToolList: async () => ({ read: async () => ({ hasList: false, entry: undefined }), write: async () => undefined, close: async () => undefined }),
+        openToolList: new ToolListStandIn(stateDir).open,
         runTrialCommand: async () => ({ ok: true, elapsedMs: 5 }),
       };
       assert.equal(await runSetup(["https://broam.example.com", "--user", "--no-color"], { ...base, stderr: (l) => errNoKey.push(l) }), 1);
@@ -467,6 +470,7 @@ describe("client key discovery, --key-file, and secret-safe helper execution", (
     test("runSetup continues for known instances when one is ambiguous, accepts private --key-file and hidden prompt, rejects 0644 --key-file, and names each instance's Xolotl client", async () => {
       const stateDir = join(home, ".t3", "userdata");
       mkdirSync(stateDir, { recursive: true });
+      writeFileSync(join(stateDir, "settings.json"), "{}");
       writeFileSync(join(claudeHome, "settings.json"), JSON.stringify({ env: { ANTHROPIC_BASE_URL: "https://xolotl.example.com/claude", ANTHROPIC_AUTH_TOKEN: "xol_claude_key" } }));
       // Codex is ambiguous (uses a profile)
       writeFileSync(join(codexHome, "config.toml"), 'profile = "work"\n[profiles.work]\nmodel_provider = "xolotl"\n');
@@ -503,7 +507,7 @@ describe("client key discovery, --key-file, and secret-safe helper execution", (
         discoverServer: async () => ({ baseDir: join(home, ".t3"), stateDir, origin: "http://127.0.0.1:3773", host: "127.0.0.1", port: 3773, id: "env-1", name: "build-box", serverVersion: "0.1.18" }),
         discoverInstancesFn: () => [makeClaude(), makeCodex()],
         createPairingCode: () => "pair-code",
-        openToolList: async () => ({ read: async () => ({ hasList: false, entry: undefined }), write: async () => undefined, close: async () => undefined }),
+        openToolList: new ToolListStandIn(stateDir).open,
         runTrialCommand: async () => ({ ok: true, elapsedMs: 5 }),
       });
 

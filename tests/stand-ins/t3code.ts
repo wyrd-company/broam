@@ -21,6 +21,8 @@ export interface StandInThread {
   readonly model?: { readonly instance: string; readonly model: string };
   /** Its runs, in the order in which they were asked for. With them, `ranAt` and `isRunning` say nothing. */
   readonly runs?: readonly StandInRun[];
+  /** The IDs of what its coding agent, or T3 Code for it, still does in the background. */
+  readonly background?: readonly string[];
   readonly isArchived?: boolean;
   readonly isDeleted?: boolean;
 }
@@ -332,6 +334,7 @@ export class T3CodeStandIn {
       this.#tickets.add(ticket);
       return send(200, { ticket, expiresAt: iso(Date.now() / 1000 + 300) });
     }
+    if (pathname === "/api/orchestration/shell") return send(200, this.#snapshot());
     const [, id, bounded] = /^\/api\/orchestration\/threads\/([^/]+)(\/bounded)?$/u.exec(pathname) ?? [];
     const asked = decodeURIComponent(id ?? "");
     const [before, after] = this.readTakes(asked);
@@ -444,7 +447,7 @@ export class T3CodeStandIn {
     return { id, title: this.projects.get(id), workspaceRoot: `/srv/${id}`, defaultModelSelection: null, scripts: [], createdAt: iso(0), updatedAt: iso(0) };
   }
 
-  #shell({ id, project = "project-1", title = id, parent, group, ranAt, isRunning = false, model = CLAUDE, runs, isArchived = false, isDeleted = false }: StandInThread): Record<string, unknown> {
+  #shell({ id, project = "project-1", title = id, parent, group, ranAt, isRunning = false, model = CLAUDE, runs, background = [], isArchived = false, isDeleted = false }: StandInThread): Record<string, unknown> {
     return {
       createdBy: "user", creationSource: "web", id, projectId: project, title, group: group ?? null,
       providerInstanceId: model.instance, modelSelection: { instanceId: model.instance, model: model.model },
@@ -453,6 +456,7 @@ export class T3CodeStandIn {
       forkedFrom: null, activeProviderThreadId: null,
       latestRunId: ranAt === undefined ? null : `run-${id}-${ranAt}`, latestRunRequestedAt: ranAt === undefined ? null : iso(ranAt),
       activeRunId: isRunning ? `run-${id}-${ranAt}` : null, status: ranAt === undefined ? "idle" : isRunning ? "running" : "completed",
+      pendingBackgroundTasks: background.map((taskId) => ({ taskId, kind: "command" })),
       pendingRuntimeRequest: null, latestVisibleMessage: null, latestUserMessageAt: null, hasActionableProposedPlan: false,
       itemCount: 0, visibleItemCount: 0, createdAt: iso(0), updatedAt: iso(ranAt ?? 0), archivedAt: isArchived ? iso(0) : null, settledOverride: null, settledAt: null, deletedAt: isDeleted ? iso(0) : null,
       ...(runs === undefined ? {} : this.#latest(runs)),

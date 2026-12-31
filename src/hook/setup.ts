@@ -43,6 +43,7 @@ import {
   hookDigestForBytes,
   hookFileMatchesName,
   hookFilenameForBytes,
+  isOwnedLauncher,
   isRecognizedSystemHookFile,
   mergeAntigravityHooks,
   mergeHookYaml,
@@ -55,6 +56,8 @@ import {
   serversIn,
   sha256Hex,
   shellCommand,
+  TOOLS_LAUNCHER,
+  toolsLauncher,
   withoutServer,
 } from "./files.ts";
 
@@ -69,6 +72,9 @@ export const SYSTEM_CODEX_FILE = "/etc/codex/hooks.json";
 const MAX_CONFLICT_RETRIES = 4;
 const CONFLICT_EXIT_CODE = 75;
 const UNSAFE_PATH_EXIT_CODE = 76;
+
+/** What `setup` and `remove` end with when all is done but T3 Code's list, so that a script knows to run them again. */
+export const DONE_IN_PART = 3;
 
 export const SETUP_HELP = `Usage: broam-hook setup [<Broam's address>] [options]
 
@@ -85,7 +91,11 @@ Example: npx @wyrd-company/broam-hook setup https://broam.example.com
   --no-color                  Do not colour output.
   -h, --help                  Show this.
 
-Exit codes: 0 when the workspace joined, 1 when it could not, 2 for a command that is none.`;
+Exit codes:
+  0  The workspace joined.
+  1  It could not finish.
+  2  The command is none.
+  3  The workspace joined, and T3 Code did not take the tools. Do what the output says and run this again.`;
 
 export const REMOVE_HELP = `Usage: broam-hook remove [options]
 
@@ -97,7 +107,11 @@ Example: npx @wyrd-company/broam-hook remove
   --no-color               Do not colour output.
   -h, --help               Show this.
 
-Exit codes: 0 when done, 1 when it could not finish, 2 for a command that is none.`;
+Exit codes:
+  0  Done.
+  1  It could not finish.
+  2  The command is none.
+  3  All but the tools is out, because T3 Code did not let go of them. Run this again.`;
 
 /**
  * Constant POSIX shell script for machine-wide creation/upgrade.
@@ -807,6 +821,9 @@ async function defaultRunTrialCommand(command: string, agent: CodingAgent, env: 
   });
 }
 
+/** What a person does about a thread whose messages T3 Code refuses since its list of servers has changed. */
+const WAIT_FOR_WORK = "T3 Code refuses the messages of such a thread until that work has ended. Let it end, then send the message again. Stop would end the work.";
+
 const instanceLabel = (list: readonly DiscoveredInstance[], instance: DiscoveredInstance): string =>
   list.length > 1 || instance.hasCustomHome ? `${AGENT_NAMES[instance.agent]} (${instance.name})` : AGENT_NAMES[instance.agent];
 
@@ -864,7 +881,7 @@ function defaultPromptForKey(label: string): Promise<string | null> {
   });
 }
 
-/** Runs `broam-hook setup`. Returns 0 on success, 1 on failure, 2 on bad CLI usage. */
+/** Runs `broam-hook setup`. Returns 0 on success, 1 on failure, 2 on bad CLI usage, and `DONE_IN_PART` when T3 Code did not take the tools. */
 export async function runSetup(args: readonly string[], deps: SetupDeps = {}): Promise<number> {
   let parsed: { readonly values: Record<string, string | boolean | string[] | undefined>; readonly positionals: string[] };
   try {
@@ -1396,30 +1413,40 @@ export async function runSetup(args: readonly string[], deps: SetupDeps = {}): P
   }
 
   // 10. Give the coding agents Broam's tools, through T3 Code's own list. The workspace has joined whatever comes of it.
-  const toolsLine = async (): Promise<string> => {
-    const line = (icon: string, text: string): string => `${icon} ${"Tools".padEnd(18)} ${text}`;
+  const addToolsHere = async (): Promise<{ readonly line: string; readonly isDone: boolean; readonly busy?: readonly string[] | null }> => {
+    const done = (icon: string, text: string) => ({ line: `${icon} ${"Tools".padEnd(18)} ${text}`, isDone: true });
+    const open = (text: string) => ({ line: `${icons.warn} ${"Tools".padEnd(18)} not added: ${text}`, isDone: false });
     let list: ToolList | undefined;
     try {
       list = await (deps.openToolList ?? openToolList)(server, env);
-      const outcome = await addTools(list, nodePath, hasMachineHook() ? sysHookFile : userHookFile, ownedHookDirs);
+      // It is moved into place as a whole, so whoever has the earlier one open reads that to its end. The hook file it named stays too.
+      const launcher = join(paths.dataDir, TOOLS_LAUNCHER);
+      const content = toolsLauncher(nodePath, hasMachineHook() ? sysHookFile : userHookFile);
+      commitUserEdit(launcher, (text) => {
+        if (text !== null && !isOwnedLauncher(text, ownedHookDirs)) throw new Error(`${launcher} was changed by somebody else. Move it away.`);
+        return { changed: text !== content, content };
+      }, editOpts);
+      const outcome = await addTools(list, launcher, ownedHookDirs);
       switch (outcome) {
         case "added":
+        case "changed":
+          return { ...done(icons.ok, "in T3 Code's list, for every coding agent"), busy: await list.busyThreads(new Set(installed.filter(({ agent }) => agent === "claude-code").map(({ id }) => id))).catch(() => null) };
         case "there":
-          return line(icons.ok, "in T3 Code's list, for every coding agent");
+          return done(icons.ok, "in T3 Code's list, for every coding agent");
         case "off":
-          return line(icons.dim, "switched off in T3 Code, and left off. Turn on puts them back, under Settings → Tools.");
+          return done(icons.dim, "switched off in T3 Code, and left off. Turn on puts them back, under Settings → Tools.");
         case "other":
-          return line(icons.warn, `not added: T3 Code has another server called "${TOOLS_ENTRY}". Give that one another name under Settings → Tools, and run this again.`);
+          return open(`T3 Code has another server called "${TOOLS_ENTRY}". Give that one another name under Settings → Tools, and run this again.`);
         case "no-list":
-          return line(icons.warn, "not added: this T3 Code has no list of servers for agents. Update it to 0.1.14 or later, and run this again.");
+          return open("this T3 Code has no list of servers for agents. Update it to 0.1.14 or later, and run this again.");
       }
     } catch (error) {
-      return line(icons.warn, `not added: ${(error as Error).message} Run this again to add them.`);
+      return open(`${(error as Error).message} Run this again to add them.`);
     } finally {
       await list?.close();
     }
   };
-  const tools = await toolsLine();
+  const tools = await addToolsHere();
 
   // 11. Report every provider instance and status (including which Xolotl client each instance uses).
   out(`${icons.ok} Broam ${joined["broam-version"]} at ${redactUrl(broamUrl)}`);
@@ -1443,7 +1470,9 @@ export async function runSetup(args: readonly string[], deps: SetupDeps = {}): P
   }
   out(`${icons.ok} Broam reaches this server at ${redactUrl(joined.address)}`);
   for (const line of hookLines) out(line);
-  out(tools);
+  out(tools.line);
+  if (tools.busy === null) out(`${icons.warn} T3 Code did not say which Claude threads have work in the background. ${WAIT_FOR_WORK}`);
+  else if (tools.busy !== undefined && tools.busy.length > 0) out(`${icons.warn} Claude has work in the background in ${tools.busy.length === 1 ? "this thread" : "these threads"}:\n${tools.busy.map((title) => `    ${title.replace(/\p{C}+/gu, " ")}`).join("\n")}\n  ${WAIT_FOR_WORK}`);
   for (const issue of skippedIssues) {
     const inst = installed.find((i) => i.id === issue.instanceId);
     const label = inst ? instanceLabel(installed.filter((x) => x.agent === inst.agent), inst) : issue.instanceName;
@@ -1453,7 +1482,7 @@ export async function runSetup(args: readonly string[], deps: SetupDeps = {}): P
   out(`${joined.workspace.name} has joined. The budget page shows each agent as "holds threads" once its hook has asked, at its next turn.`);
   if (!joined["limits-set"]) out("There are no budgets yet, so nothing waits now.");
   else if (!joined.held) out('This workspace is set to "Measured only" on the budget page.');
-  return 0;
+  return tools.isDone ? 0 : DONE_IN_PART;
 }
 
 /** Runs `broam-hook remove`. Removes only exact files/entries `setup` wrote, leaving and naming anything modified or custom. */
@@ -1485,6 +1514,7 @@ export async function runRemove(args: readonly string[], deps: SetupDeps = {}): 
   const removed: string[] = [];
   const kept: string[] = [];
   const keptEntries: { readonly file: string; readonly agent: CodingAgent; readonly event: string }[] = [];
+  let isDone = true;
 
   try {
     // 1. Collect every configuration location `setup` knows (including disabled/skipped instances and `/etc/` files).
@@ -1531,6 +1561,7 @@ export async function runRemove(args: readonly string[], deps: SetupDeps = {}): 
           list = await (deps.openToolList ?? openToolList)(running, env);
           if (await removeTools(list, ownedHookDirs)) removed.push("Broam's tools from T3 Code's list");
         } catch (error) {
+          isDone = false;
           kept.push(`Broam's tools in T3 Code: ${(error as Error).message} Take "${TOOLS_ENTRY}" out under Settings → Tools`);
         } finally {
           await list?.close();
@@ -1617,8 +1648,21 @@ export async function runRemove(args: readonly string[], deps: SetupDeps = {}): 
 
     const hasUnreadableRemaining = remainingConfigs.some((c) => c.text === null);
     const settingsTexts = settingsFiles.map((file) => tryReadFile(file)?.toString("utf8") ?? null);
+    // The launcher goes when no list names it any more. One that stays still names its hook file.
+    const launcher = join(paths.dataDir, TOOLS_LAUNCHER);
+    let launcherText = tryReadFile(launcher)?.toString("utf8") ?? null;
+    if (launcherText !== null) {
+      if (!isOwnedLauncher(launcherText, ownedHookDirs)) kept.push(`${shortPath(launcher, home)} (contains changes not written by broam-hook setup)`);
+      else if (settingsTexts.some((text) => text === null || text.includes(TOOLS_LAUNCHER))) kept.push(`${shortPath(launcher, home)} (still named in T3 Code's list)`);
+      else {
+        rmSync(launcher, { force: true });
+        launcherText = null;
+        removed.push(shortPath(launcher, home));
+        deps.onStep?.("user:tools-launcher-remove");
+      }
+    }
     const isStillReferenced = (hookName: string): boolean => {
-      if (hasUnreadableRemaining || settingsTexts.some((text) => text === null || text.includes(hookName))) return true;
+      if (hasUnreadableRemaining || launcherText?.includes(hookName) || settingsTexts.some((text) => text === null || text.includes(hookName))) return true;
       return remainingConfigs.some((c) => c.text !== null && c.text.includes(hookName));
     };
 
@@ -1692,7 +1736,7 @@ export async function runRemove(args: readonly string[], deps: SetupDeps = {}): 
       deps.onStep?.("system:remove");
     }
 
-    const userHookScan = scanHookDir(paths.dataDir, new Set([basename(paths.tokenDigestFile)]));
+    const userHookScan = scanHookDir(paths.dataDir, new Set([basename(paths.tokenDigestFile), TOOLS_LAUNCHER]));
     for (const other of userHookScan.other) kept.push(`${shortPath(other, home)} (contains changes not written by broam-hook setup)`);
     for (const m of userHookScan.matched) {
       if (isStillReferenced(m.name)) {
@@ -1720,9 +1764,9 @@ export async function runRemove(args: readonly string[], deps: SetupDeps = {}): 
   for (const entry of keptEntries) out(`${icons.warn} Kept entry: ${entry.file}, ${AGENT_NAMES[entry.agent]}, ${entry.event}`);
   if (removed.length === 0) {
     if (kept.length === 0 && keptEntries.length === 0) out("Nothing of Broam was installed here.");
-    return 0;
+    return isDone ? 0 : DONE_IN_PART;
   }
   for (const item of removed) out(`${icons.ok} Removed ${item}`);
   out("\nBroam's hook and settings have been removed. To remove this workspace from Broam itself, press Remove beside it on the budget page.");
-  return 0;
+  return isDone ? 0 : DONE_IN_PART;
 }

@@ -152,6 +152,18 @@ export function isOwnedHookCommand(
   return command === shellCommand([nodeWord, hookWord, moment, agent]);
 }
 
+/** The file that T3 Code's list names. Its path stays the same, so no update of the hook or of Node.js changes the entry there. */
+export const TOOLS_LAUNCHER = "broam-tools.sh";
+
+/** What that file holds: the command that serves the tools with the hook file of now. The shell gives its process over to it. */
+export const toolsLauncher = (nodePath: string, hookFile: string): string => `#!/bin/sh\nexec ${shellCommand([nodePath, hookFile, "mcp"])}\n`;
+
+/** Whether a launcher is what `setup` writes, and nothing more. */
+export function isOwnedLauncher(text: string, ownedHookDirs: ReadonlySet<string>): boolean {
+  const [exec, node, hookFile, ...rest] = splitShellWords(text.split("\n")[1] ?? "");
+  return exec === "exec" && node !== undefined && hookFile !== undefined && rest.length === 1 && isNodeBinary(node) && parseContentAddressedHookName(basename(hookFile)) !== null && ownedHookDirs.has(dirname(hookFile)) && text === toolsLauncher(node, hookFile);
+}
+
 /** Strips credentials, query strings, and fragments from a URL before printing it in messages. */
 export function redactUrl(raw: string): string {
   try {

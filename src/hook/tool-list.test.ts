@@ -9,18 +9,27 @@ import { addTools, foundIn, openToolList, removeTools } from "./tool-list.ts";
 
 const FOLDER = "/usr/local/lib/broam";
 const HOOK = `${FOLDER}/broam-hook-0123456789abcdef.mjs`;
+const LAUNCHER = `${FOLDER}/broam-tools.sh`;
 const OWN = new Set([FOLDER]);
 
 suite("T3 Code's own list of servers for agents", () => {
   test("an entry is ours only when it is what setup writes, in either form that T3 Code takes", () => {
+    const now = { type: "stdio", command: "/bin/sh", args: [LAUNCHER], env: [] };
+    assert.deepEqual(foundIn({ enabled: true, transport: now }, OWN), { kind: "ours", enabled: true, file: LAUNCHER });
+    assert.deepEqual(foundIn({ command: "/bin/sh", args: [LAUNCHER], enabled: false }, OWN), { kind: "ours", enabled: false, file: LAUNCHER });
+    // What 0.1.0 and 0.1.1 wrote.
     const stdio = { type: "stdio", command: "/usr/bin/node", args: [HOOK, "mcp"], env: [] };
-    const ours = { kind: "ours", enabled: true, command: "/usr/bin/node", hookFile: HOOK };
+    const ours = { kind: "ours", enabled: true, file: HOOK };
     assert.deepEqual(foundIn(undefined, OWN), { kind: "none" });
     assert.deepEqual(foundIn({ enabled: true, transport: stdio }, OWN), ours);
-    assert.deepEqual(foundIn({ transport: { ...stdio, command: "/opt/node/bin/node" } }, OWN), { ...ours, command: "/opt/node/bin/node" });
+    assert.deepEqual(foundIn({ transport: { ...stdio, command: "/opt/node/bin/node" } }, OWN), ours);
     assert.deepEqual(foundIn({ enabled: false, transport: stdio }, OWN), { ...ours, enabled: false });
     assert.deepEqual(foundIn({ command: "/usr/bin/node", args: [HOOK, "mcp"] }, OWN), ours);
     const others: unknown[] = [
+      { transport: { ...now, command: "/usr/bin/node" } },
+      { transport: { ...now, args: [LAUNCHER, "mcp"] } },
+      { transport: { ...now, args: ["/home/ana/broam-tools.sh"] } },
+      { transport: { ...now, args: [HOOK] } },
       "broam",
       { transport: { type: "http", url: "https://broam.example.com" } },
       { transport: { ...stdio, env: [{ name: "A", value: "b" }] } },
@@ -62,10 +71,10 @@ suite("the list of a T3 Code that runs", () => {
     const linear = { enabled: true, transport: { type: "http", url: "https://mcp.example.com", headers: [] } };
     box.settings = { mcpServers: { linear } };
     const list = await open();
-    assert.equal(await addTools(list, "/usr/bin/node", HOOK, OWN), "added");
-    const broam = { enabled: true, transport: { type: "stdio", command: "/usr/bin/node", args: [HOOK, "mcp"], env: [] } };
+    assert.equal(await addTools(list, LAUNCHER, OWN), "added");
+    const broam = { enabled: true, transport: { type: "stdio", command: "/bin/sh", args: [LAUNCHER], env: [] } };
     assert.deepEqual(box.settings, { mcpServers: { linear, broam } });
-    assert.equal(await addTools(list, "/usr/bin/node", HOOK, OWN), "there");
+    assert.equal(await addTools(list, LAUNCHER, OWN), "there");
     assert.equal(await removeTools(list, OWN), true);
     assert.equal(await removeTools(list, OWN), false);
     await list.close();
@@ -76,14 +85,38 @@ suite("the list of a T3 Code that runs", () => {
     ]);
   });
 
+  test("replaces the entry of an earlier version once, and leaves one that is switched off so", async () => {
+    const earlier = { enabled: true, transport: { type: "stdio", command: "/usr/bin/node", args: [HOOK, "mcp"], env: [] } };
+    for (const [enabled, outcomes] of [[true, ["changed", "there"]], [false, ["off", "off"]]] as const) {
+      box.settings = { mcpServers: { broam: { ...earlier, enabled } } };
+      box.patches.splice(0);
+      const list = await open();
+      assert.deepEqual([await addTools(list, LAUNCHER, OWN), await addTools(list, LAUNCHER, OWN)], outcomes);
+      await list.close();
+      const broam = { enabled, transport: { type: "stdio", command: "/bin/sh", args: [LAUNCHER], env: [] } };
+      assert.deepEqual([box.settings, box.patches], [{ mcpServers: { broam } }, [{ mcpServers: { broam } }]]);
+    }
+  });
+
+  test("names the threads whose coding agent has work in the background, and none for what T3 Code does itself", async () => {
+    const claude = { instance: "claudeAgent", model: "claude-opus-5" };
+    box.threads.set("thread-1", { id: "thread-1", title: "Fix checkout", model: claude, ranAt: 1, background: ["b1f2"] });
+    box.threads.set("thread-2", { id: "thread-2", title: "Idle", model: claude, ranAt: 1 });
+    box.threads.set("thread-3", { id: "thread-3", title: "Another agent's", model: { instance: "codex", model: "gpt-6" }, ranAt: 1, background: ["b1f3"] });
+    box.threads.set("thread-4", { id: "thread-4", title: "Waits for others", model: claude, ranAt: 1, background: ["pull-request-watch:github.com/a/b/1", "node:delegated-task:command:1"] });
+    const list = await open();
+    assert.deepEqual(await list.busyThreads(new Set(["claudeAgent"])), ["Fix checkout"]);
+    await list.close();
+  });
+
   test("says why T3 Code does not do it, without the session's token", async () => {
     const list = await open();
     box.refusesPatch = `Not allowed for ${TOKEN}`;
-    await assert.rejects(addTools(list, "/usr/bin/node", HOOK, OWN), (error: Error) => /Not allowed for …/u.test(error.message) && !error.message.includes(TOKEN));
+    await assert.rejects(addTools(list, LAUNCHER, OWN), (error: Error) => /Not allowed for …/u.test(error.message) && !error.message.includes(TOKEN));
     await list.close();
     box.settings = {};
     const older = await open();
-    assert.equal(await addTools(older, "/usr/bin/node", HOOK, OWN), "no-list");
+    assert.equal(await addTools(older, LAUNCHER, OWN), "no-list");
     await older.close();
     t3("exit 1");
     await assert.rejects(open(), { message: "`t3 auth session issue` failed." });

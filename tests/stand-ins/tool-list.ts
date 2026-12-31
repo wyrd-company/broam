@@ -12,6 +12,8 @@ export class ToolListStandIn {
   hasList = true;
   /** What it says when it is changed, in place of doing it. */
   refuses: string | null = null;
+  /** The threads that have work in the background, by the provider instance and the title, or `null` when it does not say. */
+  busy: readonly (readonly [instance: string, title: string])[] | null = [];
 
   constructor(stateDir: string) {
     this.#file = join(stateDir, "settings.json");
@@ -33,6 +35,10 @@ export class ToolListStandIn {
         this.done.push(entry === null ? "removed" : "written");
         const { broam: _, ...others } = this.servers;
         this.set(entry === null ? others : { ...others, broam: entry });
+      },
+      busyThreads: async (instances) => {
+        if (this.busy === null) throw new Error("T3 Code gives no threads.");
+        return this.busy.filter(([instance]) => instances.has(instance)).map(([, title]) => title);
       },
       close: async () => void this.done.push("closed"),
     };
