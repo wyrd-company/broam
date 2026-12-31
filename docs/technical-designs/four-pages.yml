@@ -1,7 +1,7 @@
 $schema: https://refinery.systems/ontology/technical-design
 relationships:
-  models:
-    - usage-budgeting
+  related-to:
+    - architecture
 objective: >-
   Show a person what each provider's week is on course for, what needs them, whether each environment is held, and what finished weeks were used for, on four pages at the window's full width that each read only what they show.
 background:
@@ -20,6 +20,8 @@ design-challenges:
   colour-that-means-trouble: >-
     Use is grey, and the rule for amber is one for all pages, made of figures that Broam gives.
 proposed-design:
+  high-level-overview: >-
+    The plugin has four pages behind one icon, and each reads an action of its own. Budgets shows the present week, Notifications what a person can put right, Environments whether agents are held, and Reporting the weeks that are settled. When a week is settled, Broam writes how each budget stood, so that Reporting shows it as it was.
   frame: |-
     Four tabs stand at the top: **Budgets**, **Notifications** with its count, **Environments** and **Reporting**. The sidebar icon opens Notifications while the dot is on and Budgets otherwise. Each page uses the full width of the window from 390 pixels on, and works by keyboard alone. Everything opens in place, and there are no dialogs. A change shows at the bottom of the page with **Undo** for as long as it can be undone.
 
