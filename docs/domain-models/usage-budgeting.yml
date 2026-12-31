@@ -160,7 +160,7 @@ aggregates:
       - name: Unmark Ready
         description: A person takes the work out of the order.
       - name: Launch Item
-        description: A workspace asks for a start with the item's launch ID and every model the item may use, and begins nothing until it is admitted. The first that may begin it has the launch until its work has begun, it withdraws the start or it is removed, and one that may not takes nothing. Only a model whose weekly pools all have an open allowance for the item can be chosen.
+        description: A workspace asks for a start with the item's launch ID and every model the item may use, and begins nothing until it is admitted. The first that may begin it has the launch until its work has begun, it withdraws the start or it is removed, or until it has not asked for a day and another may begin it. One that may not takes nothing. Only a model whose weekly pools all have an open allowance for the item can be chosen.
     events:
       - name: Ready Work Released
         description: A pool is forecast to end with more than its reserve unused, and this item is next. What the release has not yet spent counts in the forecast for the items after it.
