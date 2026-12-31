@@ -74,8 +74,27 @@ findings:
     verdict: Different for each
     notes: >-
       In a thread that asks for approval, Claude Code and Antigravity asked the person before every call. Codex asked only before a tool whose hints call it destructive. In a thread with full access nothing asked.
+  a-changed-entry-reaches-into-open-threads:
+    verdict: Confirmed, and different for each
+    measurements:
+      claude-messages-refused-while-a-command-ran-in-the-background: 2 of 2
+      claude-messages-taken-once-that-command-had-ended: 2 of 2
+      open-codex-threads-that-lost-the-tools: 3 of 3
+      open-antigravity-threads-that-lost-the-tools: 1 of 1
+    notes: >-
+      A real Broam and the packed hook were in the container, and the entry changed because it named the hook file by a hash. T3 Code refused every message to a Claude thread with a command in the background: "Claude has background or scheduled work that this model or setting change would cancel." The command went on, and a message after its end was taken. A Codex thread took its messages and kept its command, but its calls of Broam's tools failed with status 404, and an Antigravity thread did not have them any more. Both had them again after T3 Code had been started again, and a Codex thread also after it had been at rest for about three minutes.
+  a-launcher-keeps-the-entry-as-it-is:
+    verdict: Confirmed
+    measurements:
+      claude-messages-taken-while-a-command-ran-in-the-background: 3 of 3
+    notes: >-
+      The entry named a small shell script that starts the hook file. After `setup` ran again, after an update of the hook, and after a change of the path of Node.js, T3 Code's settings file was the same, byte for byte. The Claude thread took a message each time, its process and its command went on, and its next call of a tool was answered. A Codex thread with a command in the background and an Antigravity thread kept the tools.
+  t3-code-remembers-the-tools-of-a-command:
+    verdict: Confirmed
+    notes: >-
+      With the entry unchanged, a thread that began right after an update was still offered the tools from before it. T3 Code keeps them in its data folder by the command line, uses them for up to four hours and reads them again after 15 minutes, as its source says. With the time in that file set back by five hours, the next thread had the new tools.
 conclusion: >-
-  The hook's package brings the command, and `setup` has T3 Code put it into its own list. That is one entry for every coding agent, the thread is known without the agent's word, and the token stays where the hook has it. A tool waits for two minutes at most.
+  The hook's package brings the command, and `setup` has T3 Code put it into its own list. That is one entry for every coding agent, the thread is known without the agent's word, and the token stays where the hook has it. The entry names a launcher whose path never changes, so that an update leaves open threads alone. A tool waits for two minutes at most.
 next-steps:
   - >-
       See the switch for one project and one thread.

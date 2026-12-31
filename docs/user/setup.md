@@ -190,7 +190,7 @@ What `setup` does:
 5. Runs a live trial question through the exact hook command it wrote and prints the round-trip time.
 6. Adds [Broam's tools for coding agents](agent-tools.md) to T3 Code, where you find them as `broam` under **Settings → Tools**. If they are switched off there, `setup` leaves them off. The workspace joins and its budgets hold with or without them.
 
-Running `setup` a second time is safe and keeps all of the workspace's budget settings and existing hook entries intact. Each rejoin issues a fresh workspace token in `~/.config/broam/hook.yml` and a new T3 Code session (active as soon as the trial question uses the new token); if you do not want to wait for the older `client: Broam` session in `t3 auth session list` to expire, you can revoke the older one with `t3 auth session revoke <session-id>`.
+Running `setup` a second time is safe and keeps all of the workspace's budget settings and existing hook entries intact. It leaves the entry in T3 Code's list as it is, so open threads go on undisturbed. Each rejoin issues a fresh workspace token in `~/.config/broam/hook.yml` and a new T3 Code session (active as soon as the trial question uses the new token); if you do not want to wait for the older `client: Broam` session in `t3 auth session list` to expire, you can revoke the older one with `t3 auth session revoke <session-id>`.
 
 Expected output:
 
@@ -208,6 +208,31 @@ Expected output:
 my-workspace has joined. The budget page shows each agent as "holds threads" once its hook has asked, at its next turn.
 There are no budgets yet, so nothing waits now.
 ```
+
+### Threads that are open when you join
+
+T3 Code takes the new tools into open threads, and that has a price once, when you join or update from `0.1.0` or `0.1.1`. Later updates of the hook leave open threads alone.
+
+- **Claude threads with work in the background,** such as a command that runs on or a subagent, take no messages until that work has ended. T3 Code answers "Claude has background or scheduled work that this model or setting change would cancel." `setup` names these threads. It can't name one that is in the middle of a turn. Let the work end, then send the message again: T3 Code doesn't send a refused message by itself. That goes for messages from other threads too. **Stop** also frees the thread, but it ends the work, and with it the tasks that the thread has delegated.
+- **Codex and Antigravity threads** go on, but Broam's tools can fail in one that had them already. A Codex thread has them again after a few minutes at rest, and both have them after T3 Code is started again.
+
+If you can choose the moment, run `setup` when no Claude thread has work in the background. `remove` changes the list as well, so the same goes for it.
+
+### Set up many workspaces with a script
+
+`setup` asks nothing when it doesn't run in a terminal. For a script:
+
+- **One key for every agent:** `--key-file '*=<path>'` gives the key to every provider instance that Broam counts, so the script doesn't have to know which there are. Add `--key-file <instance>=<path>` for one that has a key of its own.
+- **The exit code** says what to do next:
+
+  | Exit code | `setup` | `remove` |
+  | --- | --- | --- |
+  | `0` | The workspace joined. | Everything of Broam's is out, apart from what the output names as kept. |
+  | `1` | It could not finish. The output says why. | It could not finish. The output says why. |
+  | `2` | The command is wrong. Nothing was changed. | The command is wrong. Nothing was changed. |
+  | `3` | The workspace joined and its budgets hold, but T3 Code did not take the tools. Do what the output says and run it again. | All but the tools is out, because T3 Code did not let go of them. Run it again. |
+
+- **Removing without the package:** `dist/cli.mjs` in the package runs by itself. Keep a copy of it, for example beside the settings in a home folder that outlives the machine, and run `node cli.mjs remove` with it when the package is gone. Replace the copy when you update the hook, because an earlier version doesn't recognize what a later one wrote.
 
 ### Approve the Broam hooks in Codex
 
@@ -269,6 +294,7 @@ Look up the message printed by Broam, `broam-hook`, or the Budget page below:
 | `No running T3 Code server was found here. Start it with t3 serve --lan or t3 up and run this again.` | No live T3 Code server was discovered in the workspace. Start T3 Code with `t3 serve --lan` or `t3 up` (or pass `--t3-base-dir <dir>` if you use a custom `T3CODE_HOME`) and run `setup` again. |
 | `Broam cannot reach this T3 Code server. It tried ...` | Broam could not connect back to the workspace's T3 Code server. Start T3 Code with `t3 serve --lan` so it listens beyond loopback, or pass `--t3-code-url <address>` with an address reachable from the Broam container. |
 | `<agent>: found no gateway in ...` | `setup` found no Xolotl gateway configuration in the instance's environment or global config files (project-level settings are not read). Supply the key with `--key-file <instance>=<path>` (or at the hidden prompt), or configure the agent for Xolotl first and re-run `setup`. |
+| `Claude has background or scheduled work that this model or setting change would cancel.` (T3 Code, in a Claude thread) | T3 Code's list of tools changed while Claude had work in the background, as when `setup` added Broam's tools. See [Threads that are open when you join](#threads-that-are-open-when-you-join). |
 | `Cannot install machine-wide: ... Run again with --user to install in each provider's home folder instead.` | A system destination such as `/usr/local` or `/etc` is not owned by the administrator (`uid 0`) or is writable by other users, so `broam-hook setup` refuses to write machine-wide hooks there. Re-run with `--user` (and approve `broam-hook` in Codex via `/hooks` if you use Codex). |
 | `The Xolotl key <client-id> already belongs to the server "<name>". If that one is gone, remove it on the budget page and run this again.` | Another joined workspace already owns that Xolotl client key. Either issue a separate Xolotl key for this workspace, or press **Remove** beside the old workspace on the **Budget** page and re-run `setup`. |
 | `<N> turns since <time> without asking` (on the Budget page under **Environments**) | A coding agent ran turns without calling `broam-hook`. Re-run `npx @wyrd-company/broam-hook setup <Broam's address>` in that workspace. For Codex, run `/hooks` and approve any Broam hooks that still need review. For Antigravity, make sure the `Broam` hook group is enabled in its `config/hooks.json`. |
@@ -340,7 +366,7 @@ Broam keeps an exclusive lock on its SQLite database in `/data` and refuses to s
    docker compose up -d broam
    ```
 
-3. Verify the new version in `docker compose logs broam` and check `curl -fsS http://127.0.0.1:8420/healthz`. Workspaces keep working automatically; if you also want the latest workspace hook bundle, re-run `npx @wyrd-company/broam-hook setup <Broam's address>` in each workspace.
+3. Verify the new version in `docker compose logs broam` and check `curl -fsS http://127.0.0.1:8420/healthz`. Workspaces keep working automatically; if you also want the latest workspace hook bundle, re-run `npx @wyrd-company/broam-hook@latest setup <Broam's address>` in each workspace. The first update from `0.1.0` or `0.1.1` reaches into open threads once: read [Threads that are open when you join](#threads-that-are-open-when-you-join) before it. If an update changes Broam's tools for agents, it can take up to four hours until new threads have the change.
 
 ## Taking a workspace out and removing Broam
 
@@ -352,7 +378,7 @@ Broam keeps an exclusive lock on its SQLite database in `/data` and refuses to s
    npx @wyrd-company/broam-hook remove
    ```
 
-   `remove` takes out only the exact files and entries that `setup` wrote. Any other hooks in your files stay untouched, and any file you edited by hand is kept and named in the output.
+   `remove` takes out only the exact files and entries that `setup` wrote. Any other hooks in your files stay untouched, and any file you edited by hand is kept and named in the output. A `ca-file` in `hook.yml` goes when `setup` wrote it, and stays when you did. If `remove` ends with exit code `3`, T3 Code did not let go of the tools: run it again.
 
 2. Open the **Budget** page in T3 Code Desktop, find the workspace under **Environments**, and press **Remove**. Broam stops following the workspace and deletes its bearer key.
 3. End Broam's old session in T3 Code. When you remove a workspace, Broam discards its own credential for it, but T3 Code continues accepting that credential until the session is revoked there or expires. Inside the workspace, list active sessions and revoke each entry whose `client:` line starts with `Broam`:
