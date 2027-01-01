@@ -594,7 +594,7 @@ input, select, textarea { font: inherit; color: inherit; }
 .broam :is(.b-est-bar,.b-key) .b-p2 { background: var(--foreground); }
 .broam :is(.b-est-bar,.b-key) .b-p3 { background: var(--muted-foreground); }
 .broam :is(.b-reading,.b-ready,.b-detail) :is(.b-state,.b-warning), .b-count { color: var(--muted-foreground); }
-.broam .b-hot :is(.b-figures strong, .b-note, .b-state) { color: var(--warning-foreground); }
+.broam .b-hot :is(.b-figures strong, .b-note:not(.b-expected), .b-state) { color: var(--warning-foreground); }
 .broam .b-hot :is(.b-used, .b-mini i:not(.b-mini-f)), .d-hot .d-track > i { background: var(--warning); }
 .b-reading .b-mini { margin-block: 5px 4px; }
 .b-pool .b-link { min-block-size: 24px; }

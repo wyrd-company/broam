@@ -16,6 +16,7 @@ const standaloneSvg = (inner) =>
 
 const ICONS = Object.freeze({
   "arrow-right": '<path d="M5 12h14"/><path d="m12 5 7 7-7 7"/>',
+  "calendar-clock": '<path d="M8 2v4m8-4v4M3 10h18m0 2V6a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2h6"/><circle cx="17" cy="17" r="5"/><path d="M17 14v3l2 1"/>',
   check: '<path d="M20 6 9 17l-5-5"/>',
   "chevron-down": '<path d="m6 9 6 6 6-6"/>',
   "chevron-right": '<path d="m9 18 6-6-6-6"/>',
@@ -2367,7 +2368,7 @@ input, select, textarea { font: inherit; color: inherit; }
 .broam :is(.b-est-bar,.b-key) .b-p2 { background: var(--foreground); }
 .broam :is(.b-est-bar,.b-key) .b-p3 { background: var(--muted-foreground); }
 .broam :is(.b-reading,.b-ready,.b-detail) :is(.b-state,.b-warning), .b-count { color: var(--muted-foreground); }
-.broam .b-hot :is(.b-figures strong, .b-note, .b-state) { color: var(--warning-foreground); }
+.broam .b-hot :is(.b-figures strong, .b-note:not(.b-expected), .b-state) { color: var(--warning-foreground); }
 .broam .b-hot :is(.b-used, .b-mini i:not(.b-mini-f)), .d-hot .d-track > i { background: var(--warning); }
 .b-reading .b-mini { margin-block: 5px 4px; }
 .b-pool .b-link { min-block-size: 24px; }
@@ -2808,6 +2809,15 @@ function providerPools(division, first) {
   if (first === null) return [null];
   const provider = division.pools.find((p) => p.id === first)?.provider;
   return division.pools.filter((p) => p.provider === provider).map((p) => p.id);
+}
+
+function expectsReset(pool) {
+  const state = pool["expected-reset"]?.state;
+  return state === "expected" || state === "due";
+}
+
+function forecastEnd(pool) {
+  return expectsReset(pool) ? " by expected reset" : " by reset";
 }
 
 function beforePlan(pool, at) {
@@ -6154,7 +6164,7 @@ function renderCourse(ctx, budget, division) {
         const { needs, short, estimated } = estPool;
         const says = [`Needs ${pct(needs)} this week${short > 0 ? `, ${pct(short)} more than its share` : ""}`];
         const course = slice.forecast === null ? null : Math.max(Math.round(slice.forecast), slice.used);
-        if (course !== null && course < needs) says.push(`On course for ${pct(course)} by ${pool["resets-at"] ? formatShortDay(pool["resets-at"]) : "the reset"}`);
+        if (course !== null && course < needs) says.push(`On course for ${pct(course)} by ${pool["plan-until"] ? formatShortDay(pool["plan-until"]) : "the reset"}`);
         if (estimated !== needs) says.push(`Estimate ${pct(estimated)}`);
         return says.join(". ");
       }
@@ -6176,7 +6186,7 @@ function renderCourse(ctx, budget, division) {
         }
       }
       if (slice.loan["open-now"] > 0 || slice.loan["by-the-reset"] > 0) {
-        const resetDay = pool["resets-at"] ? formatShortDay(pool["resets-at"]) : "reset";
+        const resetDay = pool["plan-until"] ? formatShortDay(pool["plan-until"]) : "reset";
         loanParts.push(`${pct(slice.loan["open-now"])} open now, about ${pct(slice.loan["by-the-reset"])} by ${resetDay}`);
       }
     }
@@ -6430,6 +6440,7 @@ function renderBudgetCell(ctx, budget, pool, column, open) {
   const share = partOfWeek(pool, bp.share);
   const used = partOfWeek(pool, bp.used);
   const forecast = partOfWeek(pool, bp.forecast);
+  const outlook = forecast == null ? "Not enough data" : pct(forecast) + forecastEnd(pool);
   const unit = pool.inside?.part ? " of " + column.name + "’s week" : pool.inside ? " of its own limit" : "";
   const cell = reuseNode("cell:" + budget.id + ":" + pool.id, () => h("div"));
   cell.className = "b-reading" + (hot ? " b-hot" : "");
@@ -6439,13 +6450,13 @@ function renderBudgetCell(ctx, budget, pool, column, open) {
   const summary = pool.name + ": " + pct(used) + " of " + pct(share) + unit + ", " + spokenSlice(slice, mode);
   bar.setAttribute("aria-label", summary);
   bar.title = summary;
-  patchWhenChanged(cell, JSON.stringify([label, bp, summary, expanded, pool["began-at"], pool.inside, column.pools.length]), () => [
+  patchWhenChanged(cell, JSON.stringify([label, bp, summary, outlook, expanded, pool["began-at"], pool.inside, column.pools.length]), () => [
     h("div", { class: "b-figures" },
       label ? h("span", { class: pool.inside ? "b-dim" : "b-small-name" }, label) : null,
       h("strong", null, pct(used)),
       bp.differs || pool.inside || column.pools.some((p) => budget.pools.find((b) => b.pool === p.id)?.share !== bp.share)
         ? h("span", { class: "b-dim" }, "of ", pct(share), pool.inside && pool.inside.part == null ? " of its own limit" : "") : null,
-      expanded ? h("span", { class: "b-end b-dim" }, forecast == null ? "Not enough data" : pct(forecast) + " by reset") : null),
+      expanded ? h("span", { class: "b-end b-dim" }, outlook) : null),
     bar,
     pool["began-at"] ? renderSliceStatus(ctx, expanded ? slice : { ...slice, lent: 0 }) : null,
 
@@ -6806,6 +6817,22 @@ function rebasePromotion(promo, pool) {
   Object.assign(promo, { recorded: next, base: fields, ...fields, error: wasChanged ? "The promotion changed since you saw it." : null });
 }
 
+function resetExpected(pool, now) {
+  const at = pool["plan-until"];
+  const today = dateValueOf(new Date(at)) === dateValueOf(new Date(now));
+  return "Reset expected " + (today ? "today " + formatClockTime(at) : formatShortTime(at, { nowMs: Date.parse(now) }));
+}
+
+function resetNote(ctx, pool, open) {
+  const entry = pool["expected-reset"];
+  if (!entry || (!open && !expectsReset(pool))) return null;
+  const missed = entry.state === "missed";
+  const text = missed ? "Expected reset did not come"
+    : entry.state === "unknown" ? "Expected reset not confirmed"
+    : resetExpected(pool, ctx.state.overview.at);
+  return ctx.h("span", { class: "b-note b-expected" + (missed ? " b-warning" : "") }, createIcon(ctx.doc, "calendar-clock"), text);
+}
+
 function renderWeekBar(ctx, pool, division) {
   const { h, reuseNode, state } = ctx;
   const reservePool = division.reserve.pools.find((rp) => rp.pool === pool.id);
@@ -6827,23 +6854,26 @@ function renderWeekBar(ctx, pool, division) {
           forecast === null ? "" : forecast >= 100 ? ", forecast to run out" : `, forecast ${percent(forecast)}`
         }`;
 
+  const end = pool["plan-until"];
+  const time = !end ? null : expectsReset(pool) ? resetExpected(pool, state.overview.at)
+    : "Resets in " + formatDurationUntil(end, Date.parse(state.overview.at));
   const tipItems = [
     h("strong", null, usedVal === null ? "No reading" : `${pool.estimated ? "About " : ""}${percent(usedVal)} used`),
     !notBegun && evenPace !== null ? h("span", null, `Even pace ${percent(evenPace)}`) : null,
     forecast !== null ? h("span", null, `Forecast ${percent(forecast)}`) : null,
     h("span", null, reserveShare ? `Reserve ${reserveLeft !== null ? `${percent(reserveLeft)} of ` : ""}${percent(reserveShare)}` : "No reserve"),
     pool["not-divided"] > 0 ? h("span", null, `${percent(pool["not-divided"])} not divided yet`) : null,
-    !notBegun && pool["resets-at"] ? h("span", null, `Resets in ${formatDurationUntil(pool["resets-at"], Date.parse(state.overview.at))}`) : null,
+    time ? h("span", null, time) : null,
   ];
 
-  const sig = `${pool.inside?.part}\0${summary}\0${reserveShare}\0${reserveLeft}\0${pool["not-divided"]}\0${pool["resets-at"]}\0${state.overview.at}`;
+  const sig = `${pool.inside?.part}\0${summary}\0${reserveShare}\0${reserveLeft}\0${pool["not-divided"]}\0${time}`;
   return reuseNode(
     `pool-week:${pool.id}`,
     () => h("div", { class: "b-week", role: "img", tabindex: "0" }),
     (el) => {
       const unit = pool.inside ? (pool.inside.part == null ? " of its own limit" : " of " + division.pools.find((p) => p.id === pool.inside.pool)?.name + "’s week") : "";
       el.style.inlineSize = (pool.inside?.part ?? 100) + "%";
-      const aria = `${pool.name}: ${summary}${unit}`;
+      const aria = `${pool.name}: ${summary}${unit}` + (expectsReset(pool) ? ", " + time : "");
       if (el.getAttribute("aria-label") !== aria) el.setAttribute("aria-label", aria);
       if (el._sig !== sig) {
         el._sig = sig;
@@ -7057,7 +7087,8 @@ function poolLane(ctx, pool, column, division) {
     : note("Lands at " + pct(Math.round(pool.forecast)), "circle-check");
   const part = pool.inside && (pool.inside.part == null ? "of its own limit" : "of " + percent(100));
   const week = renderWeekBar(ctx, pool, division);
-  patchWhenChanged(lane, JSON.stringify([pool, open, label, stop, outlook?.textContent, part]), () => [
+  const expected = resetNote(ctx, pool, open);
+  patchWhenChanged(lane, JSON.stringify([pool, open, label, stop, outlook?.textContent, expected?.textContent, part]), () => [
     h("div", { class: "b-figures" },
       label && h("span", { class: "b-pool-label" }, label),
       pool["began-at"] ? h("strong", null, reading, part || pool.used == null ? "" : " used") : "Week not begun",
@@ -7068,7 +7099,8 @@ function poolLane(ctx, pool, column, division) {
     open && pool["has-models"] === false ? note("No model used lately counts toward this limit.") : null,
     pool["began-at"] ? outlook : null,
     pool.estimated ? note("Estimated" + (pool["read-at"] ? ", last read " + formatClockTime(pool["read-at"]) : "")) : null,
-    open && pool.forecast != null && (warning || pool.inside || pool["above-reserve"] >= 0.5) ? h("span", { class: "b-sub" }, percent(pool.forecast) + " by reset") : null,
+    open && pool.forecast != null && (warning || pool.inside || pool["above-reserve"] >= 0.5) ? h("span", { class: "b-sub" }, percent(pool.forecast) + forecastEnd(pool)) : null,
+    expected,
     pool["resets-at"] && (!pool.inside || open) ? h("span", { class: "b-sub" }, "Resets " + formatShortTime(pool["resets-at"])) : null,
     open ? pool.short.map((limit) => h("span", { class: "b-sub" }, limit.name, " ", limit.used == null ? "No reading" : pct(limit.used) + " used",
       limit["resets-at"] && " · Resets " + formatShortTime(limit["resets-at"]))) : null,

@@ -71,15 +71,15 @@ suite("ready work, from a person's mark to the work that a workspace begins", ()
     const at = (hours: number) => new Date((serving.clock.now + hours * HOUR) * 1000).toISOString();
     // All the measured pace belongs to Unassigned. Storefront has no share and can start only on a release.
     await serving.change("budget.edit", { budget: "storefront", name: "Storefront", covers: [] });
-    await serving.change("promotion.save", { pool, promotion: { factor: 4, until: at(4) } });
+    await serving.change("promotion.save", { pools: [pool], promotion: { factor: 4, until: at(4) } });
     await serving.change("ready.add", { item: OWNER, providers: ["claude"] });
     await serving.broam.look();
-    const before = (await serving.person("overview", {})).division;
+    const before = (await serving.person("budgets", {})).division;
     assert.equal(before.pools[0]!["above-reserve"], 0);
     assert.deepEqual(events(), []);
     await serving.change("reset.expect", { resets: [{ pool, at: at(2) }] });
     await until(() => events().length === 1);
-    const after = (await serving.person("overview", {})).division;
+    const after = (await serving.person("budgets", {})).division;
     assert.deepEqual(after.reserve, before.reserve);
     assert.ok(after.pools[0]!["above-reserve"]! > 2);
     const answer = await start(broam, asks(events()[0]!));

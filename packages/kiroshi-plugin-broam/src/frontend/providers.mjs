@@ -12,6 +12,15 @@ export function providerPools(division, first) {
   return division.pools.filter((p) => p.provider === provider).map((p) => p.id);
 }
 
+export function expectsReset(pool) {
+  const state = pool["expected-reset"]?.state;
+  return state === "expected" || state === "due";
+}
+
+export function forecastEnd(pool) {
+  return expectsReset(pool) ? " by expected reset" : " by reset";
+}
+
 function beforePlan(pool, at) {
   return Date.parse(at) < Date.parse(pool["plan-until"] ?? pool["resets-at"]);
 }

@@ -1,4 +1,4 @@
-import { insideFirst, partOfWeek, shareWarning } from "./providers.mjs";
+import { forecastEnd, insideFirst, partOfWeek, shareWarning } from "./providers.mjs";
 // Table and phone cards of budgets, provider cells, mini bars, expanded budget details
 // (epic course, lending switch, loan breakdown, held list for budget), reserve, and used elsewhere.
 import { renderShareControl } from "./bar.mjs";
@@ -98,7 +98,7 @@ function renderCourse(ctx, budget, division) {
         const { needs, short, estimated } = estPool;
         const says = [`Needs ${pct(needs)} this week${short > 0 ? `, ${pct(short)} more than its share` : ""}`];
         const course = slice.forecast === null ? null : Math.max(Math.round(slice.forecast), slice.used);
-        if (course !== null && course < needs) says.push(`On course for ${pct(course)} by ${pool["resets-at"] ? formatShortDay(pool["resets-at"]) : "the reset"}`);
+        if (course !== null && course < needs) says.push(`On course for ${pct(course)} by ${pool["plan-until"] ? formatShortDay(pool["plan-until"]) : "the reset"}`);
         if (estimated !== needs) says.push(`Estimate ${pct(estimated)}`);
         return says.join(". ");
       }
@@ -120,7 +120,7 @@ function renderCourse(ctx, budget, division) {
         }
       }
       if (slice.loan["open-now"] > 0 || slice.loan["by-the-reset"] > 0) {
-        const resetDay = pool["resets-at"] ? formatShortDay(pool["resets-at"]) : "reset";
+        const resetDay = pool["plan-until"] ? formatShortDay(pool["plan-until"]) : "reset";
         loanParts.push(`${pct(slice.loan["open-now"])} open now, about ${pct(slice.loan["by-the-reset"])} by ${resetDay}`);
       }
     }
@@ -374,6 +374,7 @@ function renderBudgetCell(ctx, budget, pool, column, open) {
   const share = partOfWeek(pool, bp.share);
   const used = partOfWeek(pool, bp.used);
   const forecast = partOfWeek(pool, bp.forecast);
+  const outlook = forecast == null ? "Not enough data" : pct(forecast) + forecastEnd(pool);
   const unit = pool.inside?.part ? " of " + column.name + "’s week" : pool.inside ? " of its own limit" : "";
   const cell = reuseNode("cell:" + budget.id + ":" + pool.id, () => h("div"));
   cell.className = "b-reading" + (hot ? " b-hot" : "");
@@ -383,13 +384,13 @@ function renderBudgetCell(ctx, budget, pool, column, open) {
   const summary = pool.name + ": " + pct(used) + " of " + pct(share) + unit + ", " + spokenSlice(slice, mode);
   bar.setAttribute("aria-label", summary);
   bar.title = summary;
-  patchWhenChanged(cell, JSON.stringify([label, bp, summary, expanded, pool["began-at"], pool.inside, column.pools.length]), () => [
+  patchWhenChanged(cell, JSON.stringify([label, bp, summary, outlook, expanded, pool["began-at"], pool.inside, column.pools.length]), () => [
     h("div", { class: "b-figures" },
       label ? h("span", { class: pool.inside ? "b-dim" : "b-small-name" }, label) : null,
       h("strong", null, pct(used)),
       bp.differs || pool.inside || column.pools.some((p) => budget.pools.find((b) => b.pool === p.id)?.share !== bp.share)
         ? h("span", { class: "b-dim" }, "of ", pct(share), pool.inside && pool.inside.part == null ? " of its own limit" : "") : null,
-      expanded ? h("span", { class: "b-end b-dim" }, forecast == null ? "Not enough data" : pct(forecast) + " by reset") : null),
+      expanded ? h("span", { class: "b-end b-dim" }, outlook) : null),
     bar,
     pool["began-at"] ? renderSliceStatus(ctx, expanded ? slice : { ...slice, lent: 0 }) : null,
 

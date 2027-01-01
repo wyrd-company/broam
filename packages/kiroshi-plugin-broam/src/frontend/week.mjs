@@ -1,4 +1,4 @@
-import { insideFirst, partOfWeek, stopTime } from "./providers.mjs";
+import { expectsReset, forecastEnd, insideFirst, partOfWeek, stopTime } from "./providers.mjs";
 // Providers' week headers (progress, forecast, reserve, short windows, promotions) and first-run view.
 import { controlIdentityKey, createIcon, createProviderMark, patchChildren, patchWhenChanged, reuseButton, syncInputValue, syncSelectOptions } from "./dom.mjs";
 import { dateValueOf, endOfDateValue, formatClockTime, formatDate, formatDurationUntil, formatShortTime, pct, resetName, describeClaim } from "./format.mjs";
@@ -16,6 +16,22 @@ function rebasePromotion(promo, pool) {
   const fields = promotionFields(pool.promotion);
   const wasChanged = promo.factor !== promo.base.factor || promo.untilDate !== promo.base.untilDate;
   Object.assign(promo, { recorded: next, base: fields, ...fields, error: wasChanged ? "The promotion changed since you saw it." : null });
+}
+
+function resetExpected(pool, now) {
+  const at = pool["plan-until"];
+  const today = dateValueOf(new Date(at)) === dateValueOf(new Date(now));
+  return "Reset expected " + (today ? "today " + formatClockTime(at) : formatShortTime(at, { nowMs: Date.parse(now) }));
+}
+
+function resetNote(ctx, pool, open) {
+  const entry = pool["expected-reset"];
+  if (!entry || (!open && !expectsReset(pool))) return null;
+  const missed = entry.state === "missed";
+  const text = missed ? "Expected reset did not come"
+    : entry.state === "unknown" ? "Expected reset not confirmed"
+    : resetExpected(pool, ctx.state.overview.at);
+  return ctx.h("span", { class: "b-note b-expected" + (missed ? " b-warning" : "") }, createIcon(ctx.doc, "calendar-clock"), text);
 }
 
 export function renderWeekBar(ctx, pool, division) {
@@ -39,23 +55,26 @@ export function renderWeekBar(ctx, pool, division) {
           forecast === null ? "" : forecast >= 100 ? ", forecast to run out" : `, forecast ${percent(forecast)}`
         }`;
 
+  const end = pool["plan-until"];
+  const time = !end ? null : expectsReset(pool) ? resetExpected(pool, state.overview.at)
+    : "Resets in " + formatDurationUntil(end, Date.parse(state.overview.at));
   const tipItems = [
     h("strong", null, usedVal === null ? "No reading" : `${pool.estimated ? "About " : ""}${percent(usedVal)} used`),
     !notBegun && evenPace !== null ? h("span", null, `Even pace ${percent(evenPace)}`) : null,
     forecast !== null ? h("span", null, `Forecast ${percent(forecast)}`) : null,
     h("span", null, reserveShare ? `Reserve ${reserveLeft !== null ? `${percent(reserveLeft)} of ` : ""}${percent(reserveShare)}` : "No reserve"),
     pool["not-divided"] > 0 ? h("span", null, `${percent(pool["not-divided"])} not divided yet`) : null,
-    !notBegun && pool["resets-at"] ? h("span", null, `Resets in ${formatDurationUntil(pool["resets-at"], Date.parse(state.overview.at))}`) : null,
+    time ? h("span", null, time) : null,
   ];
 
-  const sig = `${pool.inside?.part}\0${summary}\0${reserveShare}\0${reserveLeft}\0${pool["not-divided"]}\0${pool["resets-at"]}\0${state.overview.at}`;
+  const sig = `${pool.inside?.part}\0${summary}\0${reserveShare}\0${reserveLeft}\0${pool["not-divided"]}\0${time}`;
   return reuseNode(
     `pool-week:${pool.id}`,
     () => h("div", { class: "b-week", role: "img", tabindex: "0" }),
     (el) => {
       const unit = pool.inside ? (pool.inside.part == null ? " of its own limit" : " of " + division.pools.find((p) => p.id === pool.inside.pool)?.name + "’s week") : "";
       el.style.inlineSize = (pool.inside?.part ?? 100) + "%";
-      const aria = `${pool.name}: ${summary}${unit}`;
+      const aria = `${pool.name}: ${summary}${unit}` + (expectsReset(pool) ? ", " + time : "");
       if (el.getAttribute("aria-label") !== aria) el.setAttribute("aria-label", aria);
       if (el._sig !== sig) {
         el._sig = sig;
@@ -269,7 +288,8 @@ function poolLane(ctx, pool, column, division) {
     : note("Lands at " + pct(Math.round(pool.forecast)), "circle-check");
   const part = pool.inside && (pool.inside.part == null ? "of its own limit" : "of " + percent(100));
   const week = renderWeekBar(ctx, pool, division);
-  patchWhenChanged(lane, JSON.stringify([pool, open, label, stop, outlook?.textContent, part]), () => [
+  const expected = resetNote(ctx, pool, open);
+  patchWhenChanged(lane, JSON.stringify([pool, open, label, stop, outlook?.textContent, expected?.textContent, part]), () => [
     h("div", { class: "b-figures" },
       label && h("span", { class: "b-pool-label" }, label),
       pool["began-at"] ? h("strong", null, reading, part || pool.used == null ? "" : " used") : "Week not begun",
@@ -280,7 +300,8 @@ function poolLane(ctx, pool, column, division) {
     open && pool["has-models"] === false ? note("No model used lately counts toward this limit.") : null,
     pool["began-at"] ? outlook : null,
     pool.estimated ? note("Estimated" + (pool["read-at"] ? ", last read " + formatClockTime(pool["read-at"]) : "")) : null,
-    open && pool.forecast != null && (warning || pool.inside || pool["above-reserve"] >= 0.5) ? h("span", { class: "b-sub" }, percent(pool.forecast) + " by reset") : null,
+    open && pool.forecast != null && (warning || pool.inside || pool["above-reserve"] >= 0.5) ? h("span", { class: "b-sub" }, percent(pool.forecast) + forecastEnd(pool)) : null,
+    expected,
     pool["resets-at"] && (!pool.inside || open) ? h("span", { class: "b-sub" }, "Resets " + formatShortTime(pool["resets-at"])) : null,
     open ? pool.short.map((limit) => h("span", { class: "b-sub" }, limit.name, " ", limit.used == null ? "No reading" : pct(limit.used) + " used",
       limit["resets-at"] && " · Resets " + formatShortTime(limit["resets-at"]))) : null,

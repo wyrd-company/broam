@@ -12,6 +12,7 @@ const standaloneSvg = (inner) =>
 
 export const ICONS = Object.freeze({
   "arrow-right": '<path d="M5 12h14"/><path d="m12 5 7 7-7 7"/>',
+  "calendar-clock": '<path d="M8 2v4m8-4v4M3 10h18m0 2V6a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2h6"/><circle cx="17" cy="17" r="5"/><path d="M17 14v3l2 1"/>',
   check: '<path d="M20 6 9 17l-5-5"/>',
   "chevron-down": '<path d="m6 9 6 6 6-6"/>',
   "chevron-right": '<path d="m9 18 6-6-6-6"/>',

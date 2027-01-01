@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { Window } from "happy-dom";
 import { createBackendCallOperation } from "./fixtures.mjs";
+import { formatClockTime, formatShortTime } from "../src/frontend/format.mjs";
 import { SPEC_API } from "./openapi.mjs";
 
 const tick = () => new Promise((resolve) => setTimeout(resolve, 25));
@@ -89,6 +90,42 @@ test("only an open row reads the held threads and extra usage, all parts or a re
   find("twist-" + checkout).click();
   assert.doesNotMatch(root.textContent, /Held threads|Extra usage/u);
 });
+
+for (const state of ["expected", "due", "unknown", "missed"]) {
+  test("the provider shows the plan and the week's own reset when the entry is " + state, async (t) => {
+    const page = example("BudgetsPage");
+    const pool = page.division.pools[0];
+    const entry = pool["expected-reset"];
+    const live = state === "expected" || state === "due";
+    entry.state = state;
+    if (state !== "expected") page.at = new Date(Date.parse(entry.at) + (state === "due" ? 1 : 3) * 3600000).toISOString();
+    if (!live) pool["plan-until"] = pool["resets-at"];
+    const { root, find } = await mount(t, { respond(action) {
+      if (action === "budgets") return { result: { result: page } };
+    } });
+    const lane = root.querySelector(".b-lane");
+    assert.equal(!!lane.querySelector(".b-expected"), live);
+    find("provider-open-claude").click();
+    const notice = lane.querySelector(".b-expected");
+    assert.equal(notice.classList.contains("b-warning"), state === "missed");
+    assert.ok(lane.textContent.includes("Resets " + formatShortTime(pool["resets-at"])));
+    const tip = lane.querySelector(".b-tip").textContent;
+    assert.ok(tip.includes("Even pace " + pool["even-pace"] + "%"));
+    assert.ok(tip.includes("Forecast " + pool.forecast + "%"));
+    const row = root.querySelector(".b-reading .b-end");
+    if (live) {
+      assert.match(notice.textContent, /^Reset expected /u);
+      assert.ok(notice.textContent.endsWith(formatClockTime(pool["plan-until"])));
+      assert.ok(tip.includes(notice.textContent));
+      assert.doesNotMatch(tip, /Resets in/u);
+      assert.match(row.textContent, /by expected reset/u);
+    } else {
+      assert.equal(notice.textContent, state === "missed" ? "Expected reset did not come" : "Expected reset not confirmed");
+      assert.match(tip, /Resets in/u);
+      assert.match(row.textContent, /by reset/u);
+    }
+  });
+}
 
 function checkBar(root, fable) {
   const blocks = [...root.querySelectorAll(".d-lanes")].filter((el) => el.childElementCount);
