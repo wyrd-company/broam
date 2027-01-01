@@ -187,3 +187,32 @@ test("Workspaces picture follows only shell synced signals and ignores follow er
     await workspaces.stop();
   }
 });
+
+test("what began a thread is kept once, also when a later look at it finds nothing any more", async () => {
+  const store = new Store(null);
+  const now = (): number => MONDAY;
+  store.join({ workspace: "box", name: "box", address: "http://box", clients: ["agents/box"], token: "t", session: "{}" }, now());
+  const ran = (run: string): void => void store.saveThreads([{ workspace: "box", id: "nightly", project: "docs", title: "", parent: null, group: null, latestRun: run, latestRunAt: now() }]);
+  const works = (session: string): void => void store.recordInterval({ start: now() - (session === "first" ? 600 : 300), usage: [{ client: "agents/box", session, provider: "claude", account: "a", model: null, requests: 1, tokens: 1, price: 1, unpricedTokens: 0 }] });
+  const looks: string[] = [];
+  let beganWith: { readonly message: string; readonly scheduledTaskId: string | null } | null = { message: "m-1", scheduledTaskId: "every-night" };
+  const connect = (): T3Code => ({ follow: async () => undefined, close: async () => undefined, check: async () => "there", refreshLimits: async () => undefined, lookInto: async (thread: string) => (looks.push(thread), { sessions: [], beganWith }) }) as unknown as T3Code;
+  const silent = { good: () => undefined, bad: (_: string, text: string) => assert.fail(text), plain: () => undefined };
+  const writer = { saveProjects: () => undefined, saveThreads: () => undefined, takeLimits: () => undefined, join: () => undefined, workspaceOf: () => null, renewSession: () => false, setSilent: () => undefined, saveSessions: (...given: [string, string, string, readonly string[]]) => store.saveSessions(...given, now()), saveScheduled: (...given: Parameters<Store["saveScheduled"]>) => store.saveScheduled(...given) };
+  const workspaces = new Workspaces(store, writer as Writer, {} as Xolotl, { heard: () => undefined, isLimited: () => false }, silent, now, connect);
+  workspaces.start();
+  ran("run-1");
+  works("first");
+  await workspaces.look();
+  assert.deepEqual([...store.scheduledThreads()], [JSON.stringify(["box", "nightly"])]);
+  // It runs again in a conversation that nobody knows, and cannot be read any more, or its start is gone.
+  for (const found of [null, { message: "m-1", scheduledTaskId: null }]) {
+    beganWith = found;
+    ran(`run ${String(found)}`);
+    works("second");
+    await workspaces.look();
+    assert.equal(store.scheduledThreads().size, 1);
+  }
+  assert.equal(looks.length, 3, "it was looked at each time");
+  await workspaces.stop();
+});

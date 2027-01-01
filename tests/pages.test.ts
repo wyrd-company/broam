@@ -171,6 +171,23 @@ suite("what the other three pages read", () => {
     assert.equal(JSON.stringify([(await weekBy("budgets"))[0], (await weekBy("work-types"))[0], (await weekBy("people"))[0]]), before);
   });
 
+  test("what an epic lent that ended before the week did is in the budget that has its share", async () => {
+    await broam.thread("one");
+    await broam.change("budget.add", { budget: budget("Storefront", 10, { covers: [project("shop")] }) });
+    await broam.change("budget.add", { budget: budget("Site", 80, { owner: "docs/site-epic" }) });
+    await broam.change("lending.save", { budget: "unassigned", lends: false });
+    await broam.work(MONDAY + 2 * DAY + 12 * HOUR, { one: 0.3 });
+    const lent = (await broam.person("budgets", {})).division.budgets.find(({ id }) => id === "docs/site-epic")!.pools[0]!.own.lent;
+    assert.ok(lent > 3, `${lent}`);
+    await broam.change("epic.finish", { epic: "docs/site-epic" });
+    broam.reset();
+    broam.clock.now = MONDAY + WEEK;
+    await broam.work(MONDAY + WEEK + HOUR, { one: 1 });
+    const { rows } = (await broam.person("report", { by: "budgets" })).pools[0]!.weeks[0]!;
+    assert.deepEqual(rows.map(({ id, borrowed, lent: gave }) => [id, borrowed, gave]), [["storefront", lent, 0], ["unassigned", 0, lent]]);
+    assert.equal(rows[1]!.expired, Math.round((80 - lent) * 10) / 10);
+  });
+
   test("an environment that does not answer is first on its page, a notification after a day, and both go once it does", async () => {
     const other = await new T3CodeStandIn("a-box").start();
     try {
@@ -194,6 +211,11 @@ suite("what the other three pages read", () => {
       assert.deepEqual(list.notifications.map(({ text, since: from, environment }) => [text, from, environment!.id]), [["build-box can’t be reached", since, broam.box.id]]);
       await broam.change("workspace.remove", { workspace: broam.box.id, revision: list.revision });
       assert.deepEqual([await names(), await kinds()], [[["a-box", null]], []]);
+
+      // It is back, and joining again has reached it. Nothing has looked at it since.
+      await broam.box.start();
+      await broam.join();
+      assert.deepEqual([await names(), await kinds()], [[["a-box", null], ["build-box", null]], []]);
     } finally {
       await other.stop();
     }

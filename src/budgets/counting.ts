@@ -128,7 +128,9 @@ export class Counting {
   stood(limit: Limit, period: MeasuredPeriod & { readonly charges: readonly SettledCharge[] }): StoodAll {
     const { budgets } = this.#known;
     const { division } = budgets.now();
-    return stoodAt(period, this.noted(limit, period), division, poolId(limit), (charge) => budgetFor(division, charge.owner), budgets.limitedSince() !== null);
+    const { parts, drawn } = this.noted(limit, period);
+    // A budget can have gone since it lent. What it lent is that of the one that has its share.
+    return stoodAt(period, { parts: byBudget(division, parts), drawn }, division, poolId(limit), (charge) => budgetFor(division, charge.owner), budgets.limitedSince() !== null);
   }
 
   /** Reads what is the same for each interval of a pool, and gives what counts them. `null` while nobody has set a limit or granted an override, and then nothing stays written down. */
