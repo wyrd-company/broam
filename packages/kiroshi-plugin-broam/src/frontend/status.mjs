@@ -1,5 +1,5 @@
 // Single source of truth for enforcement mode and both visible and spoken states of
-// budgets, type-of-work limits, coding agents, and held threads.
+// budgets, type-of-work limits, and held threads.
 import { formatReopens, formatShortTime, pct, round1, untilOf } from "./format.mjs";
 
 /**
@@ -16,7 +16,7 @@ export function enforcementMode(state) {
 
 /**
  * Computes both the visible badge/text and the screen-reader spoken text for a budget slice,
- * a type-of-work limit cell, a coding agent, or a held thread from one rule.
+ * a type-of-work limit cell, or a held thread from one rule.
  */
 export function describeState(kind, item, mode, opts = {}) {
   if (kind === "budget") {
@@ -78,46 +78,6 @@ export function describeState(kind, item, mode, opts = {}) {
       };
     }
     return { badge: null, spoken: parts.join(", ") };
-  }
-
-  if (kind === "agent") {
-    const agent = item;
-    const firstRun = Boolean(opts.firstRun);
-    if (mode === "not-applied") {
-      return { text: "Not applied", spoken: `${agent.name}: not applied`, tone: "muted", icon: "lock-open", showRepair: false };
-    }
-    if (agent.state === "not-asking") {
-      const turns = agent["turns-without-asking"];
-      const since = agent.since ? ` since ${formatShortTime(agent.since)}` : "";
-      const text = `${turns} ${turns === 1 ? "turn" : "turns"}${since} without asking`;
-      return {
-        text,
-        spoken: mode === "unknown" ? `${agent.name}: last known ${text}, may not be applied` : `${agent.name}: ${text}`,
-        tone: mode === "unknown" ? "muted" : "warning",
-        icon: "triangle-alert",
-        showRepair: mode === "confirmed",
-      };
-    }
-    if (agent.state === "waiting") {
-      const text = "No message yet";
-      return {
-        text,
-        spoken: mode === "unknown" ? `${agent.name}: last known ${text.toLowerCase()}, may not be applied` : `${agent.name}: ${text.toLowerCase()}`,
-        tone: "muted",
-        icon: "clock",
-        showRepair: false,
-      };
-    }
-    // Broam knows no week of its provider, so there is nothing to hold it to.
-    if (opts.isUnread && !firstRun) return { text: "Not applied", spoken: `${agent.name}: not applied`, tone: "muted", icon: "lock-open", showRepair: false };
-    const text = firstRun ? "Asks before each turn" : "Held to budgets";
-    return {
-      text,
-      spoken: mode === "unknown" ? `${agent.name}: last known ${text.toLowerCase()}, may not be applied` : `${agent.name}: ${text.toLowerCase()}`,
-      tone: mode === "unknown" ? "muted" : "success",
-      icon: "circle-check",
-      showRepair: false,
-    };
   }
 
   if (kind === "held") {
