@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Regenerates the three screenshots embedded in docs/user/setup.md:
+// Regenerates the four screenshots embedded in docs/user/setup.md:
 //
 //   node scripts/capture-docs.mjs \
 //     --kiroshi-url https://172.17.0.1:3784 \
@@ -11,13 +11,17 @@
 // Produces:
 //   - docs/user/assets/plugin-connection.png (Kiroshi Controller -> Plugins -> Broam -> Settings -> Connections)
 //   - docs/user/assets/first-budget.png (T3 Code Desktop -> Budget -> Add budget form filled for storefront)
-//   - docs/user/assets/held-thread.png (T3 Code Desktop -> held storefront thread with Budget details panel open)
+//   - docs/user/assets/message-waits.png (T3 Code Desktop -> a message that waits in the message box of a storefront thread)
+//   - docs/user/assets/held-thread.png (T3 Code Desktop -> the same thread after Send and wait, with its details open)
+//
+// The last two need --thread-hash '#/<environment>/<thread>': a thread that has had one turn, whose budget has a share of 0%.
 //
 // Prerequisites:
 //   - Running Broam service, Xolotl (0.9.4+), Kiroshi Controller (0.6.0+) with @wyrd-company/kiroshi-plugin-broam
 //     installed, and a joined T3 Code workspace with a synthetic project (e.g. storefront) using synthetic data only.
 //   - Released T3 Code Desktop (0.1.18+) launched against that Kiroshi Controller with --remote-debugging-port=9222,
-//     signed in as a synthetic operator (e.g. Alex Rivera) and paired to the workspace's T3 Code server.
+//     with a window of 1440 by 900, signed in as a synthetic operator (e.g. Alex Rivera) with both of Broam's permissions, and paired to the
+//     workspace's T3 Code server.
 //   - Playwright installed in a scratch directory passed via --playwright-pkg (default: /tmp/pw/package.json).
 import { mkdirSync } from "node:fs";
 import { createRequire } from "node:module";
@@ -32,6 +36,7 @@ const { values } = parseArgs({
     "cdp-url": { type: "string", default: "http://127.0.0.1:9222" },
     project: { type: "string", default: "storefront" },
     "thread-hash": { type: "string" },
+    message: { type: "string", default: "Now add a test with three currencies" },
     only: { type: "string", default: "all" },
     "playwright-pkg": { type: "string", default: "/tmp/pw/package.json" },
     out: { type: "string", default: "docs/user/assets" },
@@ -83,7 +88,8 @@ async function captureFirstBudget(page) {
     location.hash = "#/kiroshi/wyrd.broam/budget";
   });
   const host = page.locator('[data-kiroshi-contribution="wyrd.broam/budget"]');
-  await host.getByRole("button", { name: "Add budget" }).first().waitFor({ state: "visible" });
+  // An open page sees within half a minute that the environment has joined.
+  await host.getByRole("button", { name: "Add budget" }).first().waitFor({ state: "visible", timeout: 45_000 });
   await host.getByRole("button", { name: "Add budget" }).last().click();
 
   const form = host.locator("form");
@@ -98,30 +104,36 @@ async function captureFirstBudget(page) {
   console.log(`Wrote ${join(outDir, "first-budget.png")}`);
 }
 
-// 3. Capture T3 Code Desktop -> Held thread + Budget thread details panel (held-thread.png)
+// 3. Capture T3 Code Desktop -> a message that waits (message-waits.png), and after Send and wait the held thread (held-thread.png)
 async function captureHeldThread(page) {
   if (!values["thread-hash"]) {
-    console.log("Skipping held-thread.png (pass --thread-hash #/<env>/<thread> once a held thread exists).");
+    console.log("Skipping message-waits.png and held-thread.png (pass --thread-hash #/<env>/<thread> once its budget has a share of 0%).");
     return;
   }
-  const hash = values["thread-hash"];
   await page.evaluate((h) => {
     location.hash = h;
-  }, hash);
+  }, values["thread-hash"]);
   await page.waitForTimeout(1_500);
 
-  const dismiss = page.locator('button[aria-label="Dismiss Claude provider warning"]');
-  if (await dismiss.isVisible().catch(() => false)) await dismiss.click();
-
-  if ((await page.locator('[data-kiroshi-contribution="wyrd.broam/thread-details"]').count()) === 0) {
-    await page.locator('button[aria-label="Toggle thread details panel"]').click();
-    await page.waitForTimeout(800);
-  }
-  const card = page.locator('[data-kiroshi-contribution="wyrd.broam/thread-details"] .broam.w');
-  await card.waitFor({ state: "visible" });
-  await card.scrollIntoViewIfNeeded();
+  await page.getByTestId("composer-editor").click();
+  await page.keyboard.insertText(values.message);
+  await page.keyboard.press("Enter");
+  const choices = page.locator("[data-kiroshi-message-check]");
+  const wait = choices.getByRole("button", { name: "Send and wait" });
+  await wait.waitFor({ state: "visible" });
   await page.mouse.move(700, 10);
-  await page.waitForTimeout(300);
+  await page.waitForTimeout(500);
+  await page.screenshot({ path: join(outDir, "message-waits.png") });
+  console.log(`Wrote ${join(outDir, "message-waits.png")}`);
+
+  await wait.click();
+  await page.getByText("Limited", { exact: true }).first().waitFor({ state: "visible" });
+  const details = page.locator('[data-kiroshi-contribution="wyrd.broam/thread-details"]');
+  if ((await details.count()) === 0) await page.locator('button[aria-label="Toggle thread details panel"]').click();
+  await details.getByText(/^Held until/u).waitFor({ state: "visible" });
+  await choices.getByRole("button", { name: "Wait", exact: true }).waitFor({ state: "visible" });
+  await page.mouse.move(700, 10);
+  await page.waitForTimeout(1_000);
   await page.screenshot({ path: join(outDir, "held-thread.png") });
   console.log(`Wrote ${join(outDir, "held-thread.png")}`);
 }
