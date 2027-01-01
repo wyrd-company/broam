@@ -3,7 +3,7 @@
   "applications": [
     {
       "answers": {
-        "after_apply": "",
+        "after_apply": "node scripts/version-in-guides.mjs",
         "announce": false,
         "approval": true,
         "approval_environment": "production",
@@ -373,7 +373,7 @@
           "origin": "toha"
         },
         ".github/workflows/version.yml": {
-          "blob": "753c20d1d9958f7b3ff47fcb28153db3be9723b2",
+          "blob": "804dc6f80f2fc54ac1e1a2d4203fd9c326f2198d",
           "mode": "100644",
           "origin": "toha"
         }
@@ -395,8 +395,8 @@
             "ghcr_smoke_recipe": "./.github/actions/smoke-image",
             "ghcr_unit": "broam",
             "hooks": [
-              "product-page publish-docs.yml broam follows=npm,ghcr tag-input=ref permissions=contents:write secrets=WYRD_TOOLS_DOCS_PUBLISHER_APP_ID,WYRD_TOOLS_DOCS_PUBLISHER_PRIVATE_KEY",
-              "docs publish-docs.yml broam-docs follows=npm,ghcr tag-input=ref permissions=contents:write secrets=WYRD_TOOLS_DOCS_PUBLISHER_APP_ID,WYRD_TOOLS_DOCS_PUBLISHER_PRIVATE_KEY"
+              "product-page github-release.yml broam follows=npm,ghcr tag-input=tag permissions=contents:write secrets=WYRD_TOOLS_DOCS_PUBLISHER_APP_ID,WYRD_TOOLS_DOCS_PUBLISHER_PRIVATE_KEY",
+              "docs publish-docs.yml broam-docs follows=npm,ghcr tag-input=ref permissions=contents:read secrets=WYRD_TOOLS_DOCS_PUBLISHER_APP_ID,WYRD_TOOLS_DOCS_PUBLISHER_PRIVATE_KEY"
             ],
             "keep_staged_files": false,
             "npm_build_recipe": "./.github/actions/build-npm",

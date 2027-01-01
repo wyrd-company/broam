@@ -3,6 +3,7 @@
 // - each page's front matter has only the fields that the contract allows
 // - every relative link and heading fragment in docs/user/*.md resolves cleanly
 // - no published page links into design folders (docs/specifications, docs/technical-designs, etc.)
+// - the image and the expected output in the guides name the version of this release
 // - docs/user/examples/compose.yml is valid YAML matching Broam's container contract
 import assert from "node:assert/strict";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
@@ -10,6 +11,7 @@ import { dirname, join, normalize, relative, resolve } from "node:path";
 import { parse } from "yaml";
 
 import { ROOT } from "./specifications.mjs";
+import { guidesWith } from "./version-in-guides.mjs";
 
 const DOCS_DIR = join(ROOT, "docs", "user");
 /** The front matter that wyrd.foo takes. It refuses a page with any other field. */
@@ -92,6 +94,7 @@ export function checkUserDocs() {
   assert.ok(docsYml.products?.broam, "docs/user/docs.yml must define products.broam.");
 
   const product = docsYml.products.broam;
+  checkGuideVersions(product.version);
   const navSlugs = [];
   for (const section of product.nav ?? []) {
     for (const group of section.groups ?? []) {
@@ -182,6 +185,13 @@ export function checkUserDocs() {
   const compose = parse(readFileSync(composePath, "utf8"));
   const minimalConfig = parse(readFileSync(join(DOCS_DIR, "examples", "config-minimal.yml"), "utf8"));
   checkComposeExample(compose, minimalConfig);
+}
+
+/** The guides install the image that they are published with. `read` gives a guide's text in a test. */
+export function checkGuideVersions(version, read = (file) => readFileSync(join(ROOT, file), "utf8")) {
+  for (const [file, expected] of Object.entries(guidesWith(version, read))) {
+    assert.ok(read(file) === expected, `${file} names another version of Broam than ${version}. Run: node scripts/version-in-guides.mjs`);
+  }
 }
 
 /** Resolve container paths mounted by a Compose service's `volumes` and `secrets` entries. */

@@ -6,13 +6,28 @@ import { parse } from "yaml";
 
 import { settingsOf } from "../src/configuration/settings.ts";
 import { assertGateEvent, assertRequest } from "../tests/definition.ts";
-import { checkComposeExample, checkUserDocs } from "./check-docs.mjs";
+import { checkComposeExample, checkGuideVersions, checkUserDocs } from "./check-docs.mjs";
 import { generate } from "./generate-docs.mjs";
 import { hookConfiguration, ROOT, serviceConfiguration } from "./specifications.mjs";
+import { guidesWith, releaseVersion } from "./version-in-guides.mjs";
 
 suite("user documentation", () => {
   test("passes published link, nav, asset, and example checks", () => {
     checkUserDocs();
+  });
+
+  test("fails when a guide names another version than the release, and the release writes it before its commit", () => {
+    const next = guidesWith("7.8.9");
+    for (const file of ["docs/user/docs.yml", "docs/user/examples/compose.yml", "docs/user/setup.md"]) {
+      const oneBehind = (name) => (name === file ? readFileSync(join(ROOT, name), "utf8") : next[name]);
+      assert.throws(() => checkGuideVersions("7.8.9", oneBehind), new RegExp(`${file} names another version of Broam than 7\\.8\\.9`, "u"));
+    }
+    checkGuideVersions("7.8.9", (name) => next[name]);
+    assert.throws(() => guidesWith("7.8.9", () => "nothing"), /has 0 lines/u);
+    checkGuideVersions(releaseVersion());
+
+    const { jobs } = parse(readFileSync(join(ROOT, ".github/workflows/version.yml"), "utf8"));
+    assert.equal(jobs.cut.steps.find(({ id }) => id === "cut").with["after-apply"], "node scripts/version-in-guides.mjs");
   });
 
   test("rejects compose.yml when required service mounts or secret grants are removed", () => {

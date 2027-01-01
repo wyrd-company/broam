@@ -94,7 +94,7 @@ Create `compose.yml` from [compose.yml](examples/compose.yml):
 ```yaml
 services:
   broam:
-    image: ghcr.io/wyrd-company/broam:0.1.0
+    image: ghcr.io/wyrd-company/broam:0.1.1
     restart: unless-stopped
     ports:
       - "8420:8420"
@@ -124,7 +124,7 @@ docker compose logs broam
 You should see Broam start listening and confirm Kiroshi, Xolotl, and your provider limits:
 
 ```text
-broam 0.1.0
+broam 0.1.1
 - Workspaces  none has joined. In each one, run:
               npx @wyrd-company/broam-hook setup <Broam's address>
 - Events      off, because nats is not set
@@ -195,7 +195,7 @@ Running `setup` a second time is safe and keeps all of the workspace's budget se
 Expected output:
 
 ```text
-✓ Broam 0.1.0 at https://broam.example.com
+✓ Broam 0.1.1 at https://broam.example.com
 ✓ T3 Code 0.1.18, server "my-workspace"
 ✓ Xolotl key of Claude Code and Codex: devcontainer/my-workspace
 ✓ Broam reaches this server at http://192.0.2.10:3773

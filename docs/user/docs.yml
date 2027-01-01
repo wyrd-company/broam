@@ -49,7 +49,7 @@ products:
         install:
           - method: docker
             default: true
-            command: docker pull ghcr.io/wyrd-company/broam:0.1.0
+            command: docker pull ghcr.io/wyrd-company/broam:0.1.1
           - method: npm
             os:
               - macos
