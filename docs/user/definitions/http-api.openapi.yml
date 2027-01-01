@@ -1066,7 +1066,7 @@ paths:
             {
               "name": "service",
               "title": "Broam",
-              "actions": ["budgets", "budget", "choices", "environments", "notifications", "report", "thread", "threads", "turn.check", "shares.preview", "shares.save", "budget.preview", "budget.add", "budget.edit", "budget.remove", "epic.finish", "epic.dismiss", "lending.save", "thread.label", "override.grant", "override.withdraw", "need.ask", "thread.move", "ready.add", "ready.order", "ready.remove", "reset.expect", "promotion.save", "promotion.remove", "workspace.hold", "workspace.remove", "limit.end", "change.undo"],
+              "actions": ["budgets", "budget", "choices", "environments", "notifications", "report", "thread", "threads", "turn.check", "shares.preview", "shares.save", "budget.preview", "budget.add", "budget.edit", "budget.remove", "epic.finish", "epic.dismiss", "lending.save", "label.preview", "thread.label", "override.grant", "override.withdraw", "need.ask", "thread.move", "ready.add", "ready.order", "ready.remove", "reset.expect", "promotion.save", "promotion.remove", "workspace.hold", "workspace.remove", "limit.end", "change.undo"],
               "credential": false,
               "signed": true,
               "personOnly": true,
@@ -1095,6 +1095,7 @@ paths:
         | `budget.add`, `budget.edit`, `budget.remove` | Give an owner a budget with what it covers, change everything in its form, and take it away |
         | `epic.finish`, `epic.dismiss` | Finish an epic, and take the line about a finished one off the page |
         | `lending.save` | Has a budget lend what it is not on course to use or keep its share, and borrow or never borrow |
+        | `label.preview` | Says in which budget a thread would count with another budget or work type. It changes nothing |
         | `thread.label` | Says which budget and work type a thread counts in |
         | `override.grant`, `override.withdraw` | Give a thread more than its limits allow, and end that |
         | `need.ask` | Has the agent say what a message will take |
@@ -2524,6 +2525,7 @@ components:
         - {title: epic.finish, required: [action, payload], properties: {action: {const: epic.finish}, payload: {$ref: '#/components/schemas/EpicFinishPayload'}}, x-result: {$ref: '#/components/schemas/BudgetRemoved'}}
         - {title: epic.dismiss, required: [action, payload], properties: {action: {const: epic.dismiss}, payload: {$ref: '#/components/schemas/EpicDismissPayload'}}, x-result: {$ref: '#/components/schemas/Changed'}}
         - {title: lending.save, required: [action, payload], properties: {action: {const: lending.save}, payload: {$ref: '#/components/schemas/LendingSavePayload'}}, x-result: {$ref: '#/components/schemas/Changed'}}
+        - {title: label.preview, required: [action, payload], properties: {action: {const: label.preview}, payload: {$ref: '#/components/schemas/LabelPreviewPayload'}}, x-result: {$ref: '#/components/schemas/LabelPreview'}}
         - {title: thread.label, required: [action, payload], properties: {action: {const: thread.label}, payload: {$ref: '#/components/schemas/ThreadLabelPayload'}}, x-result: {$ref: '#/components/schemas/Changed'}}
         - {title: override.grant, required: [action, payload], properties: {action: {const: override.grant}, payload: {$ref: '#/components/schemas/OverrideGrantPayload'}}, x-result: {$ref: '#/components/schemas/OverrideGranted'}}
         - {title: override.withdraw, required: [action, payload], properties: {action: {const: override.withdraw}, payload: {$ref: '#/components/schemas/OverrideWithdrawPayload'}}, x-result: {$ref: '#/components/schemas/Changed'}}
@@ -5473,6 +5475,42 @@ components:
             small-threads: null
           estimated: false
           read-at: '2027-03-07T09:58:10Z'
+    LabelPreviewPayload:
+      type: object
+      description: What a person would change with `thread.label`. A member that is left out stays as it is.
+      required:
+        - thread
+      properties:
+        thread:
+          $ref: '#/components/schemas/ThreadRef'
+        owner:
+          description: As in `thread.label`. `null` takes away what the thread itself has.
+          anyOf:
+            - $ref: '#/components/schemas/OwnerLabel'
+            - type: 'null'
+        work-type:
+          description: '`null` takes away what the thread itself has.'
+          anyOf:
+            - $ref: '#/components/schemas/WorkType'
+            - type: 'null'
+      examples:
+        - thread: {workspace: 3e1f0a52-7c4b-4d19-8a26-5b9d0c7e4f11, thread: thread-8b71}
+          owner: null
+          work-type: dependency-updates
+    LabelPreview:
+      type: object
+      description: What the thread would be for, and the budget in which its next use would count.
+      required:
+        - label
+        - budget
+      properties:
+        label:
+          $ref: '#/components/schemas/Label'
+        budget:
+          $ref: '#/components/schemas/BudgetRef'
+      examples:
+        - label: {owner: {value: dependency-updates, from: work-type}, work-type: {value: dependency-updates, from: thread}, operator: {value: ana, from: thread}}
+          budget: {id: dependency-updates, name: Dependency updates}
     ThreadLabelPayload:
       type: object
       description: Changes what a thread itself says it is for. Send only what the person changed. A member that is left out stays as it is, so what the thread has from its project goes on coming from there.

@@ -73,6 +73,7 @@ suite("what is reserved for people", () => {
       "budget.preview": () => ({ budget: budget("Search", SEARCH, 5) }),
       "need.ask": async () => ({ ...press(), thread: ref(ASKS), ...OPUS, "held-run": await heldRun(ASKS) }),
       "thread.move": async () => ({ ...press(), thread: ref(MOVES), "provider-instance": "codex", model: "gpt-6.2-sol", "held-run": await heldRun(MOVES) }),
+      "label.preview": () => ({ thread: ref(GOES), owner: null }),
       "thread.label": async () => ({ ...press(), thread: ref(GOES), "work-type": "review", "whole-period": false, saw: (await view(GOES)).label }),
       "override.grant": async () => ({ ...press(), thread: ref(GOES), ...OPUS, amount: 1, "held-run": await heldRun(GOES) }),
       "override.withdraw": () => ({ ...press(), override }),

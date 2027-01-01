@@ -24,6 +24,7 @@ export const ACTIONS = Object.freeze([
   "epic.finish",
   "epic.dismiss",
   "lending.save",
+  "label.preview",
   "thread.label",
   "override.grant",
   "override.withdraw",

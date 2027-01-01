@@ -367,6 +367,17 @@ export function peopleActions({ store, budgets, labels, changes, standings, fini
         if (!active.length) throw new Refused("not-found", "These limits have no promotion any more.");
         return { settings: new Map(active.map((pool) => [PROMOTION(pool.id), null])) };
       }),
+    "label.preview": ({ thread: { workspace, thread }, ...parts }) => {
+      if (!store.isJoined(workspace)) throw new Refused("not-found", "This environment has not joined Broam.");
+      // As in a save, so that it cannot say something else than what the save then does.
+      const label = store.tried(() => {
+        labels.say(workspace, thread, parts, { issuer: "", subject: "", name: null });
+        return labels.labelOf(workspace, thread);
+      });
+      const { division } = standings.now;
+      const id = budgetFor(division, purposeBy(label));
+      return { label, budget: { id, name: budgetName(division, id) } };
+    },
     "thread.label": (payload, call) => make<Made>(payload["change-id"], "thread.label", call, () => label(payload, by(call))),
     "override.grant": (payload, call) => make<OverrideGranted>(payload["change-id"], "override.grant", call, () => grantOverride(payload, by(call))),
     "override.withdraw": (payload, call) => make<Made>(payload["change-id"], "override.withdraw", call, () => withdrawOverride(payload)),

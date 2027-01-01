@@ -81,6 +81,37 @@ suite("budgets by type of work", () => {
     assert.equal((await broam.automation<StartAnswer>("GET", "/v1/starts/{start}", undefined, { start: waits.start })).status, "admitted");
   }));
 
+  test("a person sees to which budget another type of work moves a thread before saving, and can have the type say it again", withProjects(async (broam) => {
+    await broam.change("budget.add", { budget: updates() });
+    await broam.thread("one");
+    const thread = { workspace: broam.box.id, thread: "one" };
+    const view = async (): Promise<unknown[]> => {
+      const { label, budget } = await broam.person("thread", { thread });
+      return [budget.id, label.owner.from, label["work-type"].value];
+    };
+    const preview = async (parts: object): Promise<unknown[]> => {
+      const { label, budget } = await broam.person("label.preview", { thread, ...parts });
+      return [budget.id, label.owner.from, label["work-type"].value];
+    };
+    assert.deepEqual(await preview({}), ["storefront", "project", null], "what it is for now");
+    assert.deepEqual(await preview({ "work-type": "dependency-updates" }), ["dependency-updates", "work-type", "dependency-updates"]);
+    assert.deepEqual(await view(), ["storefront", "project", null], "nothing was kept");
+
+    // What a person gives the thread itself comes before its type, None too.
+    await broam.change("thread.label", { thread, owner: "unassigned", "work-type": "dependency-updates", "whole-period": false });
+    assert.deepEqual(await view(), ["unassigned", "thread", "dependency-updates"]);
+    assert.deepEqual(await preview({ "work-type": "review" }), ["unassigned", "thread", "review"]);
+    for (const type of ["dependency-updates", "building"]) {
+      const parts = { owner: null, "work-type": type };
+      const said = await preview(parts);
+      assert.deepEqual(said, type === "building" ? ["storefront", "project", type] : [type, "work-type", type]);
+      await broam.change("thread.label", { thread, ...parts, "whole-period": false });
+      assert.deepEqual(await view(), said, "a save does what the preview says");
+      await broam.change("thread.label", { thread, owner: "unassigned", "work-type": "dependency-updates", "whole-period": false });
+    }
+    assert.equal((await broam.asked("label.preview", { thread: { ...thread, workspace: "2f9d1c52-0b1f-4a37-9f1d-8b7a6c5d4e3f" } })).refused?.code, "not-found");
+  }));
+
   test("the first thing that says something pays: the thread, the one that started it, its type of work, its place, and then nobody", withProjects(async (broam) => {
     await broam.change("budget.add", { budget: updates({ covers: [UPDATES, { kind: "work-type", "work-type": "review" }] }) });
     await broam.thread("in-shop");

@@ -557,6 +557,9 @@ export type PeopleCall = SignedCall & ({
   readonly action: "lending.save";
   readonly payload: LendingSavePayload;
 } | {
+  readonly action: "label.preview";
+  readonly payload: LabelPreviewPayload;
+} | {
   readonly action: "thread.label";
   readonly payload: ThreadLabelPayload;
 } | {
@@ -1630,6 +1633,21 @@ export interface TurnCheck {
   readonly "read-at": Time | null;
 }
 
+/** What a person would change with `thread.label`. A member that is left out stays as it is. */
+export interface LabelPreviewPayload {
+  readonly thread: ThreadRef;
+  /** As in `thread.label`. `null` takes away what the thread itself has. */
+  readonly owner?: OwnerLabel | null;
+  /** `null` takes away what the thread itself has. */
+  readonly "work-type"?: WorkType | null;
+}
+
+/** What the thread would be for, and the budget in which its next use would count. */
+export interface LabelPreview {
+  readonly label: Label;
+  readonly budget: BudgetRef;
+}
+
 /** Changes what a thread itself says it is for. Send only what the person changed. A member that is left out stays as it is, so what the thread has from its project goes on coming from there. */
 export interface ThreadLabelPayload {
   readonly "change-id": ChangeId;
@@ -2005,6 +2023,7 @@ export interface PeopleActions {
   readonly "epic.finish": { readonly payload: EpicFinishPayload; readonly result: BudgetRemoved };
   readonly "epic.dismiss": { readonly payload: EpicDismissPayload; readonly result: Changed };
   readonly "lending.save": { readonly payload: LendingSavePayload; readonly result: Changed };
+  readonly "label.preview": { readonly payload: LabelPreviewPayload; readonly result: LabelPreview };
   readonly "thread.label": { readonly payload: ThreadLabelPayload; readonly result: Changed };
   readonly "override.grant": { readonly payload: OverrideGrantPayload; readonly result: OverrideGranted };
   readonly "override.withdraw": { readonly payload: OverrideWithdrawPayload; readonly result: Changed };
