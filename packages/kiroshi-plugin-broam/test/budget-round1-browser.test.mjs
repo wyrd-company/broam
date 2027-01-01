@@ -1015,7 +1015,7 @@ test("Chromium Rule 3 (r5091613717): renderFirstRun repro + full state-walk DOM-
     ];
     ov.unjoined = [{ "client-id": "cli-unjoined-1", used: [{ pool: "claude/7d", used: 1.4 }] }];
     ov.division["other-windows"] = [{ id: "claude/30d", name: "Monthly token window", used: 12, "resets-at": "2027-04-01T00:00:00Z" }];
-    ov.resets = [{ count: 1, provider: { id: "codex", name: "Codex" }, "expires-at": "2027-03-14T00:00:00Z", "claim-by": "2027-03-08T14:00:00Z", because: "runs-out", pool: "codex/7d" }];
+    ov.resets = [{ count: 1, provider: { id: "codex", name: "Codex" }, name: "Codex reset", refills: ["codex/5h", "codex/7d"], "expires-at": "2027-03-14T00:00:00Z", "claim-by": "2027-03-07T09:00:00Z", because: "runs-out", pool: "codex/7d" }];
     ov.overrides = [
       {
         id: "ov-1",

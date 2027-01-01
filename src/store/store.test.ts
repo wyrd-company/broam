@@ -727,3 +727,28 @@ suite("workspaces", () => {
     assert.deepEqual(store.needs(), []);
   });
 });
+
+test("what held resets refill stays with each, also of those that expire together, and is not taken for what an older Broam wrote since with another expiry", () => {
+  const folder = mkdtempSync(join(tmpdir(), "broam-resets-"));
+  try {
+    const store = new Store(folder);
+    const held = (refills: string[] | null, expiresAt: number | null, count = 1) => ({ expiresAt, count, refills });
+    store.setHeldResets("claude", [held(["7d-fable"], 900, 2), held(["5h", "7d"], 900), held(null, 900), held(["7d-fable"], null)]);
+    store.setHeldResets("codex", [held(["7d"], 900)]);
+    store.setHeldResets("claude", [held(["7d-fable"], 900), held(["5h", "7d"], 900), held(null, 900)]);
+    const claude = [held(null, 900), held(["5h", "7d"], 900), held(["7d-fable"], 900)].map((one) => ({ provider: "claude", ...one }));
+    assert.deepEqual(store.heldResets(), [...claude, { provider: "codex", ...held(["7d"], 900) }]);
+    store.close();
+
+    const older = new DatabaseSync(join(folder, "broam.db"));
+    older.exec("DELETE FROM held_reset; INSERT INTO held_reset VALUES ('claude', 901, 3)");
+    older.close();
+    const again = new Store(folder);
+    assert.deepEqual(again.heldResets(), [{ provider: "claude", ...held(null, 901, 3) }]);
+    again.setHeldResets("claude", []);
+    assert.deepEqual(again.heldResets(), []);
+    again.close();
+  } finally {
+    rmSync(folder, { recursive: true, force: true });
+  }
+});

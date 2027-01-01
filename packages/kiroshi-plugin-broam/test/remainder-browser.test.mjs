@@ -403,22 +403,23 @@ describe("the time to come, on the budget page", () => {
     assert.equal(saved.promotion.factor, 1.5, "what it says is what it sends");
   });
 
-  test("a held reset says at the top by when a person has to claim it, and why", async (t) => {
+  test("a held reset says what it is for and how many there are, and at the top when to claim one and why", async (t) => {
     const overview = makeOverview({
       resets: [
-        { provider: { id: "claude", name: "Claude" }, count: 1, "expires-at": "2027-03-19T00:00:00Z", "claim-by": "2027-03-09T12:00:00Z", because: "runs-out", pool: "claude/7d" },
-        { provider: { id: "codex", name: "Codex" }, count: 2, "expires-at": "2027-03-19T12:00:00Z", "claim-by": null, because: null, pool: null },
+        { provider: { id: "claude", name: "Claude" }, name: "Fable reset", refills: ["claude/7d-fable"], count: 2, "expires-at": "2027-03-19T12:00:00Z", "claim-by": null, because: null, pool: null },
+        { provider: { id: "claude", name: "Claude" }, name: "Claude reset", refills: null, count: 1, "expires-at": null, "claim-by": null, because: null, pool: null },
       ],
     });
+    overview.division.pools.push({ ...overview.division.pools[0], id: "claude/7d-fable", window: "7d-fable", name: "Claude Fable" });
     const s = await open(t, overview);
-    assert.match(await s.text(".b-alert"), /Claim a Claude reset by Tue \d\d:00\. Claude is down to its reserve then\.\s*$/u);
-    assert.ok(!(await s.text(".b-alert")).includes("Codex"), "one that is not due stands in its list alone");
-    assert.match(await s.text("#resets li:nth-child(2)"), /^2 Codex resetsExpires 19 March$/u);
-    overview.resets[0]["claim-by"] = overview.at;
+    assert.ok(!(await s.text("*")).includes("Claim "), "one that is not due stands in its list alone");
+    assert.equal(await s.text("#resets li"), "2 Fable resetsExpires 19 March | 1 Claude resetDoes not expire. Limit unknown");
+    Object.assign(overview.resets[0], { "claim-by": overview.at, because: "runs-out", pool: "claude/7d-fable" });
     Object.assign(overview.resets[1], { "claim-by": "2027-03-08T12:00:00Z", because: "expires", "expires-at": "2027-03-08T12:00:00Z" });
     await s.renew();
-    assert.match(await s.text(".b-alert"), /Claim a Claude reset now\. Claude is down to its reserve\. \|/u);
-    assert.match(await s.text(".b-alert"), /Claim a Codex reset by Mon \d\d:00\. It expires then\./u);
+    assert.match(await s.text(".b-alert"), /Claim a Fable reset now\. Claude Fable is down to its reserve\. \|/u);
+    assert.match(await s.text(".b-alert"), /Claim a Claude reset by Mon \d\d:00\. It expires then\./u);
+    assert.match(await s.text("#resets li:nth-child(1)"), /Claim now\. Claude Fable is down to its reserve$/u);
     overview.resets = [];
     await s.renew();
     assert.ok(!(await s.text("*")).includes("Claim"));
@@ -426,7 +427,7 @@ describe("the time to come, on the budget page", () => {
   });
 
   test("a page that is not current tells nobody to claim a reset, and still shows it", async (t) => {
-    const overview = makeOverview({ resets: [{ provider: { id: "claude", name: "Claude" }, count: 1, "expires-at": "2027-03-19T12:00:00Z", "claim-by": "2027-03-07T09:00:00Z", because: "runs-out", pool: "claude/7d" }] });
+    const overview = makeOverview({ resets: [{ provider: { id: "claude", name: "Claude" }, name: "Claude reset", refills: ["claude/5h", "claude/7d"], count: 1, "expires-at": "2027-03-19T12:00:00Z", "claim-by": "2027-03-07T09:00:00Z", because: "runs-out", pool: "claude/7d" }] });
     let isGone = false;
     const s = await open(t, overview, {
       read: (one) => {
@@ -443,7 +444,7 @@ describe("the time to come, on the budget page", () => {
     assert.equal(await s.text("#resets li"), "1 Claude resetExpires 19 March");
     assert.ok(!(await s.text("*")).includes("Claim "), "neither at the top nor in the list");
     isGone = false;
-    overview.resets = [{ provider: { id: "claude", name: "Claude" }, count: 1, "expires-at": "2027-03-19T12:00:00Z", "claim-by": "2027-03-07T09:00:00Z", because: "runs-out", pool: "claude/7d" }];
+    overview.resets = [{ provider: { id: "claude", name: "Claude" }, name: "Claude reset", refills: ["claude/5h", "claude/7d"], count: 1, "expires-at": "2027-03-19T12:00:00Z", "claim-by": "2027-03-07T09:00:00Z", because: "runs-out", pool: "claude/7d" }];
     await s.press("Retry");
     await s.sees("Claim a Claude reset now");
 
@@ -504,7 +505,7 @@ describe("the time to come, on the budget page", () => {
   test("all of it fits a phone without sideways scrolling", async (t) => {
     const overview = makeOverview({
       ready: [owner("a", "PaymentReconciliationWithExternalStatementValidation", { state: "not-picked-up", release: { pool: GEMINI, amount: 2, used: 0, at: "2027-03-07T09:05:00Z" }, "next-try-at": "2027-03-07T10:05:00Z" }), { ...owner("b", "accessibility-pass", { id: "w" }), item: { kind: "workflow", workspace: WS_DOCS, workflow: "accessibility-pass" }, providers: [{ id: "claude", name: "Claude" }] }],
-      resets: [{ provider: { id: "claude", name: "Claude" }, count: 1, "expires-at": "2027-03-19T00:00:00Z", "claim-by": "2027-03-09T12:00:00Z", because: "runs-out", pool: "claude/7d" }],
+      resets: [{ provider: { id: "claude", name: "Claude" }, name: "Claude reset", refills: null, count: 1, "expires-at": "2027-03-07T20:00:00Z", "claim-by": "2027-03-07T20:00:00Z", because: "expires", pool: null }],
     });
     const s = await open(t, overview, { width: 320 });
     await s.press("Checkout");

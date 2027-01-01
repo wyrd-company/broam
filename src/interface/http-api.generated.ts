@@ -1141,13 +1141,17 @@ export interface Release {
 
 export interface HeldReset {
   readonly provider: ProviderRef;
-  /** How many resets expire at that time. */
+  /** What a page calls one of them by what it refills, such as "Fable reset", or "Claude reset" for the whole week. It has the provider's name alone when Broam does not know. */
+  readonly name: string;
+  /** The pools that one refills. `null` when Broam does not know, as with a Xolotl before 0.9.6 or a kind that Xolotl does not know. Do not take that for a reset of the whole week. */
+  readonly refills: readonly PoolId[] | null;
+  /** How many resets refill the same and expire at that time. */
   readonly count: number;
   /** `null` when they do not expire. */
   readonly "expires-at": Time | null;
-  /** When to claim one, once Broam knows. `null` before. */
+  /** Until when to claim one, as long as it is due. With `runs-out`, that is now. `null` while it is not due. */
   readonly "claim-by": Time | null;
-  /** Why then: `runs-out`, the pool will be down to its reserve, or `expires`, the reset itself will be gone. `null` together with `claim-by`. */
+  /** Why it is due: `runs-out`, a weekly pool that it refills is down to its reserve, or `expires`, the reset itself will be gone within a day. `null` together with `claim-by`. One of which Broam does not know what it refills is due only before it expires. */
   readonly because: "runs-out" | "expires" | null;
   /** With `runs-out`, which pool. `null` otherwise. */
   readonly pool: PoolId | null;

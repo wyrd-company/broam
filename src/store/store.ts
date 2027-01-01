@@ -223,10 +223,15 @@ export const TABLES: Tables = { name: "broam.db", mark: 0x42726d53, schema: SCHE
 /** The state that has the time of a pool's first reading. */
 const firstReadingOf = ({ provider, account, window }: Pool): `first-reading ${string}` => `first-reading ${provider}/${account}/${window}`;
 
+/** The state that has the row of a held reset of which Broam knows what it refills. The windows follow as JSON. */
+const REFILLS = "reset-refills";
+
 export interface HeldReset {
   readonly provider: Limit["provider"];
   readonly expiresAt: Seconds | null;
   readonly count: number;
+  /** The names of the usage windows that one refills, or `null` when nobody knows. */
+  readonly refills: readonly string[] | null;
 }
 
 /** A limit with what the provider said about it. */
@@ -766,7 +771,7 @@ export class Store {
         const before = Math.min(at, Number.MAX_SAFE_INTEGER);
         this.#run(`DELETE FROM usage WHERE provider = ?1 AND start < ?3 AND (account IN (?2, '') OR ${NAMED_AT} >= ?3)`, provider, id, before);
       }
-      this.#run("DELETE FROM held_reset WHERE provider = ?", provider);
+      this.#clearHeldResets(provider);
       this.#run("DELETE FROM account WHERE provider = ?", provider);
     });
   }
@@ -875,16 +880,30 @@ export class Store {
     if (noted === null || at < noted) this.setState(firstReadingOf(pool), Math.min(at, this.firstReadingAt(pool) ?? at));
   }
 
-  /** Puts these in the place of all that a provider had. */
+  #clearHeldResets(provider: Limit["provider"]): void {
+    this.#run("DELETE FROM held_reset WHERE provider = ?", provider);
+    this.#run("DELETE FROM state WHERE substr(name, 1, length(?1)) = ?1", `${REFILLS} ${provider} `);
+  }
+
+  /** Puts these in the place of all that a provider had. What each refills is in the state, so that an older Broam can still use the file. Until the provider's list is read again, it can stay beside another reset with the same expiry that an older one wrote. Nothing is due before that. */
   setHeldResets(provider: Limit["provider"], resets: readonly Omit<HeldReset, "provider">[]): void {
     this.transaction(() => {
-      this.#run("DELETE FROM held_reset WHERE provider = ?", provider);
-      for (const { expiresAt, count } of resets) this.#run("INSERT INTO held_reset VALUES (?, ?, ?)", provider, expiresAt, count);
+      this.#clearHeldResets(provider);
+      for (const { expiresAt, count, refills } of resets) {
+        this.#run("INSERT INTO held_reset VALUES (?, ?, ?)", provider, expiresAt, count);
+        if (refills !== null) this.setState(`${REFILLS} ${provider} ${expiresAt ?? "never"} ${JSON.stringify(refills)}`, this.#get("SELECT last_insert_rowid() AS id")!["id"] as number);
+      }
     });
   }
 
   heldResets(): HeldReset[] {
-    return this.#all("SELECT provider, expires_at AS expiresAt, count FROM held_reset ORDER BY provider, expires_at IS NULL, expires_at") as unknown as HeldReset[];
+    return this.#all(
+      `SELECT provider, expires_at AS expiresAt, count, substr(name, length(wanted) + 1) AS refills
+       FROM (SELECT rowid AS id, *, ? || ' ' || provider || ' ' || coalesce(expires_at, 'never') || ' ' AS wanted FROM held_reset)
+       LEFT JOIN state ON value = id AND substr(name, 1, length(wanted)) = wanted
+       ORDER BY provider, expires_at IS NULL, expires_at, refills`,
+      REFILLS,
+    ).map((row) => ({ ...(row as unknown as HeldReset), refills: row["refills"] === null ? null : (JSON.parse(row["refills"] as string) as string[]) }));
   }
 
   /** Where the last settled period of a pool left off. */
@@ -1155,7 +1174,7 @@ export class Store {
 
   // How far Xolotl's intervals were read, and since when it has been silent.
 
-  state(name: `first-reading ${string}` | "started-at" | "antigravity-started" | "intervals-from" | "intervals-to" | "xolotl-silent-since" | "filled-in"): Seconds | null {
+  state(name: `first-reading ${string}` | `${typeof REFILLS} ${string}` | "started-at" | "antigravity-started" | "intervals-from" | "intervals-to" | "xolotl-silent-since" | "filled-in"): Seconds | null {
     return (this.#get("SELECT value FROM state WHERE name = ?", name)?.["value"] as number | undefined) ?? null;
   }
 

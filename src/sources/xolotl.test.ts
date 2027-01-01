@@ -144,3 +144,24 @@ test("retries Xolotl reads once on a lost connection, stops after two, and never
     await gateway.stop();
   }
 });
+
+test("held resets that refill the same and expire together are one entry, and what an older Xolotl or an unknown kind leaves open stays so", async () => {
+  const gateway = await XolotlStandIn.start(() => 100);
+  const xolotl = new Xolotl(gateway.url, async () => gateway.key);
+  const held = async (heldResets: NonNullable<(typeof gateway.reads)[number]["heldResets"]>) => {
+    gateway.reads.push({ at: 50, provider: "claude", windows: [], heldResets });
+    return (await xolotl.accounts())[0]!.heldResets;
+  };
+  try {
+    const fable = { expiresAt: 900, count: 1, refills: ["7d-fable"], givesBackWeekly: true };
+    assert.deepEqual(await held([fable, fable, { ...fable, expiresAt: 901 }, { expiresAt: 900, count: 2, refills: ["7d", "5h"] }, { expiresAt: 900, count: 1, refills: ["5h", "7d"] }, { expiresAt: 900, count: 1, refills: null }]), [
+      { expiresAt: 900, count: 2, refills: ["7d-fable"] },
+      { expiresAt: 901, count: 1, refills: ["7d-fable"] },
+      { expiresAt: 900, count: 3, refills: ["5h", "7d"] },
+      { expiresAt: 900, count: 1, refills: null },
+    ]);
+    assert.deepEqual(await held([{ expiresAt: 900, count: 1 }, { expiresAt: 900, count: 1 }]), [{ expiresAt: 900, count: 2, refills: null }]);
+  } finally {
+    await gateway.stop();
+  }
+});

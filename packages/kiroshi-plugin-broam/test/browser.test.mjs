@@ -1599,7 +1599,7 @@ test("Chromium: an epic is finished from its row and has one line for it, whoeve
   await has("Checkout is finished.");
 
   // What has a deadline stands first, and what can wait comes last.
-  opened.overview.resets = [{ provider: { id: "claude", name: "Claude" }, count: 1, "expires-at": "2027-03-14T00:00:00Z", "claim-by": "2027-03-09T20:00:00Z", because: "expires", pool: null }];
+  opened.overview.resets = [{ provider: { id: "claude", name: "Claude" }, name: "Claude reset", refills: ["claude/5h", "claude/7d"], count: 1, "expires-at": "2027-03-14T00:00:00Z", "claim-by": "2027-03-09T20:00:00Z", because: "expires", pool: null }];
   opened.overview.planned = [{ owner: "storefront/search-epic", name: "Search", estimate: { tasks: null, "finished-tasks": 0, "offers-share": null, pools: [] } }];
   await page.evaluate('document.dispatchEvent(new Event("visibilitychange"))');
   await has("Search: planned, no budget.");

@@ -117,7 +117,7 @@ export function overview(known: Known): Overview {
       const found = workspaces.find((one) => one.id === id);
       return found === undefined ? [] : [{ workspace: { id: found.id, name: found.name }, workflow, owner }];
     }),
-    resets: known.heldResets.map(({ provider, expiresAt, count, due }) => ({ provider: { id: provider, name: providerName(provider) }, count, "expires-at": timeOrNull(expiresAt), "claim-by": timeOrNull(due?.claimBy ?? null), because: due?.because ?? null, pool: due?.because === "runs-out" ? due.pool : null })),
+    resets: known.heldResets.map(({ provider, expiresAt, count, name, pools, due }) => ({ provider: { id: provider, name: providerName(provider) }, name, refills: pools, count, "expires-at": timeOrNull(expiresAt), "claim-by": timeOrNull(due?.claimBy ?? null), because: due?.because ?? null, pool: due?.because === "runs-out" ? due.pool : null })),
     overrides: known.overrides,
     "unread-providers": unreadView(measured.unread),
     "accounts-left-out": measured.accountsLeftOut.map(({ provider, accounts }) => ({ provider: { id: provider, name: providerName(provider) }, accounts })),

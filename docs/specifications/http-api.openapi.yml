@@ -3124,8 +3124,8 @@ components:
           workflows:
             - {workspace: {id: 3e1f0a52-7c4b-4d19-8a26-5b9d0c7e4f11, name: build-box}, workflow: accessibility-pass, owner: storefront}
           resets:
-            - {provider: {id: codex, name: Codex}, count: 1, expires-at: '2027-03-19T00:00:00Z', claim-by: null, because: null, pool: null}
-            - {provider: {id: claude, name: Claude}, count: 1, expires-at: '2027-03-12T00:00:00Z', claim-by: '2027-03-09T16:00:00Z', because: runs-out, pool: claude/7d}
+            - {provider: {id: codex, name: Codex}, name: Codex reset, refills: [codex/5h, codex/7d], count: 1, expires-at: '2027-03-19T00:00:00Z', claim-by: null, because: null, pool: null}
+            - {provider: {id: claude, name: Claude}, name: Fable reset, refills: [claude/7d-fable], count: 2, expires-at: '2027-03-12T00:00:00Z', claim-by: '2027-03-07T10:00:00Z', because: runs-out, pool: claude/7d-fable}
           overrides:
             - id: override-31
               thread: {workspace: 3e1f0a52-7c4b-4d19-8a26-5b9d0c7e4f11, thread: thread-4c02}
@@ -4121,6 +4121,8 @@ components:
         else: {properties: {claim-by: {type: 'null'}, pool: {type: 'null'}}}
       required:
         - provider
+        - name
+        - refills
         - count
         - expires-at
         - claim-by
@@ -4129,22 +4131,34 @@ components:
       properties:
         provider:
           $ref: '#/components/schemas/ProviderRef'
+        name:
+          type: string
+          minLength: 1
+          description: What a page calls one of them by what it refills, such as "Fable reset", or "Claude reset" for the whole week. It has the provider's name alone when Broam does not know.
+        refills:
+          description: The pools that one refills. `null` when Broam does not know, as with a Xolotl before 0.9.6 or a kind that Xolotl does not know. Do not take that for a reset of the whole week.
+          anyOf:
+            - type: array
+              minItems: 1
+              items:
+                $ref: '#/components/schemas/PoolId'
+            - type: 'null'
         count:
           type: integer
           minimum: 1
-          description: How many resets expire at that time.
+          description: How many resets refill the same and expire at that time.
         expires-at:
           description: '`null` when they do not expire.'
           anyOf:
             - $ref: '#/components/schemas/Time'
             - type: 'null'
         claim-by:
-          description: When to claim one, once Broam knows. `null` before.
+          description: Until when to claim one, as long as it is due. With `runs-out`, that is now. `null` while it is not due.
           anyOf:
             - $ref: '#/components/schemas/Time'
             - type: 'null'
         because:
-          description: 'Why then: `runs-out`, the pool will be down to its reserve, or `expires`, the reset itself will be gone. `null` together with `claim-by`.'
+          description: 'Why it is due: `runs-out`, a weekly pool that it refills is down to its reserve, or `expires`, the reset itself will be gone within a day. `null` together with `claim-by`. One of which Broam does not know what it refills is due only before it expires.'
           enum:
             - runs-out
             - expires

@@ -125,9 +125,8 @@ suite("Broam with stand-ins for Xolotl, Kiroshi and T3 Code", () => {
     assert.deepEqual(page.unjoined.map((one) => one["client-id"]), ["agents/laptop"]);
     assert.ok(Math.abs(usedBy(page.unjoined[0]!.used) - 5.3) < 0.6);
     assert.deepEqual(page["thread-groups"], [{ id: "g-checkout", name: "Checkout", "covered-by": null }]);
-    const [held, ...others] = page.resets;
-    assert.deepEqual([{ ...held, "claim-by": null }, others], [{ provider: { id: "claude", name: "Claude" }, count: 1, "expires-at": "2027-03-15T09:00:00Z", "claim-by": null, because: "runs-out", pool: "claude/7d" }, []]);
-    assert.ok(Math.abs(Date.parse(held!["claim-by"]!) - Date.parse(claude!["reaches-reserve-at"]!)) < 1000, "it is worth claiming when the pool is down to its reserve");
+    assert.deepEqual(page.resets, [{ provider: { id: "claude", name: "Claude" }, name: "Claude reset", refills: null, count: 1, "expires-at": "2027-03-15T09:00:00Z", "claim-by": null, because: null, pool: null }]);
+    assert.ok(claude!["reaches-reserve-at"] !== null, "a forecast alone asks for no claim");
     assert.equal(page["join-command"], `npx @wyrd-company/broam-hook setup ${broam.url}`);
   });
 

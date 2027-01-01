@@ -57,6 +57,15 @@ export function nameOf(limit: Limit): string {
   return limit.provider === "antigravity" ? capitalized(family) : `${PROVIDERS[limit.provider]} ${capitalized(family)}`;
 }
 
+/** What a page calls a reset by what it refills, such as "Claude reset" for the whole week, "Fable reset" or "Claude 5-hour reset". One of which nobody knows that has the provider's name alone. */
+export function resetNameOf({ provider, refills }: { readonly provider: KnownProvider; readonly refills: readonly string[] | null }, limits: readonly Limit[]): string {
+  const whole = `${PROVIDERS[provider]} reset`;
+  const own = (refills ?? []).map((window) => limits.find((one) => one.provider === provider && one.window === window) ?? { provider, account: "", window, length: null });
+  const families = new Set(own.map(familyOf));
+  if (!families.has(null)) return own.length === 0 ? whole : `${[...families].map((family) => capitalized(family!)).join(" and ")} reset`;
+  return own.every((one) => kindOf(one) === "short") ? `${PROVIDERS[provider]} ${own.map((one) => windowNameOf(one).replace(/ limit$/u, "")).join(" and ")} reset` : whole;
+}
+
 /** What a page calls a limit beside others of its kind by its real length, such as "15-minute limit" or "5-hour limit". */
 export function windowNameOf({ window, length }: Limit): string {
   if (length === null) return `${window} limit`;

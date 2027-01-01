@@ -2,7 +2,7 @@
 // Resets to claim (shown only when present), Overrides this week (shown only when present),
 // By person, and Models.
 import { controlIdentityKey, createIcon, createProviderMark, patchChildren, patchWhenChanged, renderSection, reuseButton, showEnvironment, syncSelectOptions } from "./dom.mjs";
-import { andList, describeClaim, formatClockTime, formatDate, formatShortTime, pct, poolNameById, reconcileChoiceField, round1 } from "./format.mjs";
+import { andList, describeClaim, formatClockTime, formatDate, formatShortTime, pct, poolNameById, reconcileChoiceField, resetName, round1 } from "./format.mjs";
 import { describeState } from "./status.mjs";
 
 export function renderHeldList(ctx, heldThreads, listKey = "page") {
@@ -314,8 +314,8 @@ export function renderResets(ctx) {
   const list = reuseNode("resets-list", () => h("ul", { class: "b-list" }));
   patchWhenChanged(list, JSON.stringify(resets.map((r) => [r, claimOf(r)])), () =>
     resets.map((reset) => {
-      const label = `${reset.count} ${reset.provider.name} ${reset.count === 1 ? "reset" : "resets"}`;
-      const expiry = reset["expires-at"] ? `Expires ${formatDate(reset["expires-at"])}` : "Does not expire";
+      const label = `${reset.count} ${resetName(reset)}${reset.count === 1 ? "" : "s"}`;
+      const expiry = `${reset["expires-at"] ? `Expires ${formatDate(reset["expires-at"])}` : "Does not expire"}${reset.refills ? "" : ". Limit unknown"}`;
       const claim = claimOf(reset);
       return h(
         "li",

@@ -34,7 +34,9 @@ const IntervalPage = z.object({
     }),
   ),
 });
-const Accounts = z.array(Account.extend({ held_resets: z.array(z.object({ expires_at: z.int().nullable(), count: z.int() })).nullable() }));
+/** `refills` is not there before Xolotl 0.9.6, and `null` for a kind that Xolotl does not know. */
+const HeldResetThere = z.object({ expires_at: z.int().nullable(), count: z.int(), refills: z.array(z.string()).nullish() });
+const Accounts = z.array(Account.extend({ held_resets: z.array(HeldResetThere).nullable() }));
 const HoldsAnswer = z.object({ holds: z.array(z.object({ id: z.string(), status: z.enum(["held", "busy", "late"]) })), now_ms: z.int().optional() });
 /** Xolotl also lists the requests that it refused after one of them. Broam does not need them, and none comes after this one. */
 const NO_REFUSALS = Number.MAX_SAFE_INTEGER;
@@ -166,7 +168,7 @@ export class Xolotl {
   /** The latest readings of each account, with the resets that it holds. */
   async accounts(): Promise<readonly AccountNow[]> {
     const accounts = await this.#read("/admin/usage/accounts", Accounts);
-    return accounts.flatMap((account) => accountOf(account).map((own) => ({ ...own, heldResets: account.held_resets?.map(({ expires_at: expiresAt, count }) => ({ expiresAt, count })) ?? null })));
+    return accounts.flatMap((account) => accountOf(account).map((own) => ({ ...own, heldResets: account.held_resets === null ? null : heldIn(account.held_resets) })));
   }
 
   /** Puts exactly these conversations on hold and ends every other hold. Gives what became of each, by its ID. */
@@ -254,6 +256,17 @@ export class Xolotl {
       throw new XolotlError("silent", whyNoAnswer(this.url, error), error);
     }
   }
+}
+
+/** The held resets of an account, with those added up that refill the same and expire at the same time. */
+function heldIn(resets: readonly z.infer<typeof HeldResetThere>[]): Omit<HeldReset, "provider">[] {
+  const sums = new Map<string, Omit<HeldReset, "provider">>();
+  for (const { expires_at: expiresAt, count, refills: windows } of resets) {
+    const refills = windows == null || windows.length === 0 ? null : [...new Set(windows)].sort();
+    const key = JSON.stringify([expiresAt, refills]);
+    sums.set(key, { expiresAt, count: (sums.get(key)?.count ?? 0) + count, refills });
+  }
+  return [...sums.values()];
 }
 
 /** An account of a provider whose limits Broam reads from Xolotl. */

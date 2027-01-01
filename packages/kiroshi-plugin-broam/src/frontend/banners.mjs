@@ -1,7 +1,7 @@
 // Top status banners (connectivity, Xolotl, unmeasured accounts, coding agents not asking, resets to claim, finished and planned epics),
 // loading skeleton, and Undo toast for the Broam budget page.
 import { controlIdentityKey, createIcon, dismissPressIdentityKey, focusByKey, patchChildren, retryPressIdentityKey, reuseButton, showEnvironment } from "./dom.mjs";
-import { andList, describeClaim, formatAge, formatClockTime, formatShortTime, pct, poolNameById } from "./format.mjs";
+import { andList, describeClaim, formatAge, formatClockTime, formatShortTime, pct, poolNameById, resetName } from "./format.mjs";
 import { renderFinishButton, renderFinished } from "./finished.mjs";
 
 export function formatAccountsLeftOut(entries) {
@@ -200,9 +200,9 @@ export function renderBanners(ctx) {
     const claim = isCurrent() ? describeClaim(reset, overview.division, overview.at) : null;
     if (claim === null) continue;
     out.push(
-      makeAlert(`banner-claim:${reset.provider.id}:${reset["expires-at"]}`, {
+      makeAlert(`banner-claim:${reset.provider.id}:${resetName(reset)}:${reset.refills}:${reset["expires-at"]}`, {
         iconName: "ticket",
-        lead: `Claim a ${reset.provider.name} reset ${claim.when}. `,
+        lead: `Claim a ${resetName(reset)} ${claim.when}. `,
         body: `${claim.why}.`,
       }),
     );
