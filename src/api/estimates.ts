@@ -26,7 +26,7 @@ export function estimateViews({ standing, corrections }: Drawn): ReadonlyMap<str
   const known = measured.pools.flatMap(({ id, limit, state }) => {
     const present = state?.present ?? null;
     // What some work takes needs no pace, so it is known before there is a forecast.
-    return present === null || present.workPerPercent === null ? [] : [{ id, limit, rest: { from: present.to, resetsAt: present.resetsAt, promotion: pools.get(id)!.promotion }, workPerPercent: present.workPerPercent, owners: usedOn(standing, id) }];
+    return present === null || present.workPerPercent === null ? [] : [{ id, limit, rest: { from: present.to, resetsAt: pools.get(id)!.planUntil!, promotion: pools.get(id)!.promotion }, workPerPercent: present.workPerPercent, owners: usedOn(standing, id) }];
   });
   return new Map(estimates.map((estimate) => {
     const { of: epic, tasks, finishedTasks } = estimate;

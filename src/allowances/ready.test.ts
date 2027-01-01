@@ -25,17 +25,20 @@ suite("ready work", () => {
   let used: { claude: Used; codex: Used };
   let spent: Map<string, number>;
   let canLaunch: boolean;
+  let announced: number | null;
   let eventsStopped: EventsStopped | null;
   let isLimited: boolean;
   let isPresent: boolean;
   beforeEach(() => {
     [store, now, items, working, spent, canLaunch, isLimited, isPresent] = [new TurnStore(null), MONDAY, [owner("a"), owner("b"), owner("c")], [], new Map(), true, true, true];
+    announced = null;
     eventsStopped = null;
     used = { claude: { by: { a: 40 } }, codex: { by: { a: 45 } } };
   });
   const make = (): Ready & { readonly stands: () => Stands } => {
     const stands = (): Stands => {
-      const at = standing(divided({ a: 40, b: 5, c: 5 }), [poolOf(CLAUDE, { resetsIn: 3.5 * DAY, ...used.claude }), poolOf(CODEX, { resetsIn: 3.5 * DAY, ...used.codex })], { limitedSince: isLimited ? 0 : null });
+      const announcements = new Map(announced === null ? [] : [["claude/7d", { account: CLAUDE.account, week: MONDAY - 3.5 * DAY, expectedAt: announced, by: "Ana", missedAt: null }]]);
+      const at = standing(divided({ a: 40, b: 5, c: 5 }), [poolOf(CLAUDE, { resetsIn: 3.5 * DAY, ...used.claude }), poolOf(CODEX, { resetsIn: 3.5 * DAY, ...used.codex })], { announcements, limitedSince: isLimited ? 0 : null });
       return { ...at, released: spent, get releases() { return ready.open({ ...at, released: spent }); } };
     };
     const ready: Ready = new Ready({ store, items: () => items, working: () => working, isCurrent: () => true, isPresent: () => isPresent, canLaunch: () => canLaunch, eventsStopped: () => eventsStopped, now: () => now, standing: stands });
@@ -57,6 +60,15 @@ suite("ready work", () => {
     store.putStart({ id, workspace: "box", requestId: launch, owner: "a", isNamed: true, project: null, workType: "building", models: [], requestedThread: null, forThread: null, delegated: false, launchId: launch, workflow: null, status: "admitted", createdAt: now, lastAskedAt: now, admittedAt: now, chosen: null, threadId: thread, commandId: null, messageId: null, reserved: {}, releases: {}, runId: `run-${launch}`, runBeganAt: now, runEndedAt: null, labelledAt: null, withdrawnAt: null } satisfies StoredStart);
     return thread;
   };
+
+  test("a due reset lets ready work take the last point above the reserve and no more", () => {
+    used.claude = { by: { none: 89 } };
+    assert.deepEqual(look(), []);
+    announced = MONDAY;
+    assert.deepEqual(look(), [["a", "claude", 1]]);
+    assert.deepEqual(look(), [["a", "claude", 1]]);
+    assert.deepEqual(launches(), ["launch-ready-a-1"]);
+  });
 
   test("is released in its order, two points at a time, until the forecast with that lands on the reserve", () => {
     used.claude = { by: { none: 42.5 } };

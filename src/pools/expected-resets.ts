@@ -1,5 +1,6 @@
 import type { PoolId } from "../interface/http-api.generated.ts";
-import { HOUR, type Reading, type Seconds } from "./types.ts";
+import { outerOf } from "./limits.ts";
+import { HOUR, poolId, type Limit, type Reading, type Seconds } from "./types.ts";
 
 /** What a person entered for one pool of the measured account, in the week beginning at `week`. */
 export interface Announcement {
@@ -32,4 +33,17 @@ export interface Expected {
 
 export function expectation(pool: PoolId, { expectedAt: at, by, missedAt }: Announcement, now: Seconds): Expected {
   return { pool, at, by, state: missedAt !== null ? "missed" : now < at ? "expected" : now < at + GRACE ? "due" : "unknown" };
+}
+
+export const live = (entry: Expected | null): boolean => entry?.state === "expected" || entry?.state === "due";
+
+/** The earliest live entry wins, with the pool's own first on a tie. An old warning never hides a live entry. */
+export function expectedFor(entries: ReadonlyMap<PoolId, Announcement>, limit: Limit, limits: readonly Limit[], now: Seconds): Expected | null {
+  const outer = outerOf(limit, limits);
+  const all = (outer === null ? [limit] : [limit, outer]).flatMap((one) => {
+    const id = poolId(one);
+    const entry = entries.get(id);
+    return entry?.account === one.account ? [expectation(id, entry, now)] : [];
+  });
+  return all.filter(live).sort((a, b) => a.at - b.at)[0] ?? all[0] ?? null;
 }

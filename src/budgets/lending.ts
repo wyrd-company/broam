@@ -1,7 +1,7 @@
 import type { BudgetId, PoolId } from "../interface/http-api.generated.ts";
 import { coursesOf, elapsed, isFirstDay, lasting, stillTakes, sumsOf, type BudgetOf, type Course, type Courses } from "../pools/forecast.ts";
 import type { MeasuredPeriod, PoolState } from "../pools/measure.ts";
-import type { Promotion } from "../pools/types.ts";
+import type { Promotion, Seconds } from "../pools/types.ts";
 import { inOrder, sliceOn, type Division } from "./division.ts";
 import { countsOf } from "./estimates.ts";
 import { isUsedUp, NEARLY } from "./payments.ts";
@@ -47,26 +47,27 @@ export const borrowedOf = ({ share, ordinary }: Pick<Own, "share" | "ordinary">)
 
 /** What was said of the time to come on a weekly pool. */
 export interface Ahead {
+  readonly planUntil?: Seconds;
   readonly promotions?: readonly Promotion[];
   /** The work that is left of each budget's estimate, where it has one for the pool. */
   readonly left?: ReadonlyMap<BudgetId, number>;
 }
 
 /** Works out where each budget stands on a weekly pool, and what it can lend. `waiting` is what the work that waits in it is expected to use. */
-export function weigh(state: Pick<PoolState, "present" | "used"> | null, previous: MeasuredPeriod | null, budgetOf: BudgetOf, division: Division, pool: PoolId, waiting: Percents = new Map(), { promotions, left = new Map() }: Ahead = {}): Weighed {
+export function weigh(state: Pick<PoolState, "present" | "used"> | null, previous: MeasuredPeriod | null, budgetOf: BudgetOf, division: Division, pool: PoolId, waiting: Percents = new Map(), { promotions, planUntil, left = new Map() }: Ahead = {}): Weighed {
   const period = state?.present ?? null;
   const sums = sumsOf(period?.charges ?? [], budgetOf);
-  const byPace = state === null ? null : coursesOf(state, sums, previous, budgetOf, promotions);
+  const byPace = state === null ? null : coursesOf(state, sums, previous, budgetOf, promotions, planUntil);
   // A pace says nothing before a day of it was measured.
   const isEarly = period === null || isFirstDay(period);
-  const passed = period === null ? 0 : elapsed(period, period.to);
+  const passed = period === null ? 0 : elapsed({ start: period.start, resetsAt: planUntil ?? period.resetsAt }, period.to);
   // An epic with an estimate goes on until that is done, and not at its pace.
   const shares = new Map(inOrder(division).map((id) => [id, sliceOn(division, id, pool)]));
   const budgets = new Map(byPace?.budgets);
   for (const [id, work] of byPace === null ? [] : left) {
     const { used, ordinary, heading } = budgets.get(id) ?? { used: 0, ordinary: 0, heading: 0 };
     const takes = stillTakes(work, period!.workPerPercent!, byPace!);
-    const adds = isEarly ? takes : countsOf({ takes, byPace: heading - used, shareLeft: shares.get(id)! - ordinary, weekLeft: 1 - passed });
+    const adds = planUntil !== undefined && passed === 1 ? 0 : isEarly ? takes : countsOf({ takes, byPace: heading - used, shareLeft: shares.get(id)! - ordinary, weekLeft: 1 - passed });
     const seconds = lasting(byPace!, byPace!.from, byPace!.resetsAt);
     budgets.set(id, { used, ordinary, pace: seconds > 0 ? adds / seconds : 0, heading: used + adds });
   }

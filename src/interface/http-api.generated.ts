@@ -74,6 +74,8 @@ export interface Reopening {
   readonly at: Time;
   /** Whether the time is an estimate. Whatever shows it then says "about". */
   readonly about: boolean;
+  /** Whether the time is that of a reset that a person expects. `about` is then true, and the text of the reason says that a reset is expected. */
+  readonly expected?: boolean;
 }
 
 /** Whether one budget's work may start or continue on one weekly pool. */

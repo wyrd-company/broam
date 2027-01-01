@@ -10,6 +10,7 @@ import { roundedParts, tenth } from "../budgets/tenths.ts";
 import { expectedIn, waitingOn, type Expected, type Held, type HeldFor } from "../budgets/waiting.ts";
 import type { BudgetId, Percent, PoolId, Share, WorkType } from "../interface/http-api.generated.ts";
 import type { History, Labels, There } from "../labels/labels.ts";
+import { expectedFor, GRACE, live, type Announcement, type Expected as ExpectedReset } from "../pools/expected-resets.ts";
 import { elapsed, forecastOf, lasting, type Forecast } from "../pools/forecast.ts";
 import { kindOf, type Corrections, type LimitKind } from "../pools/limits.ts";
 import type { Charge, MeasuredPeriod } from "../pools/measure.ts";
@@ -70,6 +71,9 @@ export interface PoolNow {
   readonly beganAt: Seconds | null;
   /** `null` for a pool whose period has not begun, or that has none. It blocks nothing. */
   readonly resetsAt: Seconds | null;
+  /** The entry covering this pool. Only a live one before the provider's reset shortens the plan. */
+  readonly expectedReset: ExpectedReset | null;
+  readonly planUntil: Seconds | null;
   readonly reserve: Share;
   /** What is really left of the reserve, or `null` while the pool's use is not known. */
   readonly reserveLeft: number | null;
@@ -161,6 +165,8 @@ export interface Known {
   readonly paidOf?: PaidOf;
   readonly removals?: readonly WorkspaceRemoval[];
   readonly corrections: Corrections;
+  readonly planAt?: Seconds;
+  readonly announcements?: ReadonlyMap<PoolId, Announcement>;
   readonly promotions?: readonly RecordedPromotion[];
   readonly estimates?: readonly Estimate[];
   /** The workspaces that are currently joined. Claims and grace periods of removed workspaces count for nothing. */
@@ -168,12 +174,13 @@ export interface Known {
 }
 
 /** What is the same for every pool while one standing is worked out. */
-interface Around extends Pick<Known, "division" | "expected" | "corrections" | "limitedSince" | "whoseOf"> {
+interface Around extends Pick<Known, "planAt" | "division" | "expected" | "corrections" | "limitedSince" | "whoseOf"> {
   readonly at: Seconds;
   readonly isLimited: boolean;
   readonly workOf: Standing["workOf"];
   readonly claims: readonly GoingClaim[];
   readonly limits: readonly Limit[];
+  readonly announcements: ReadonlyMap<PoolId, Announcement>;
   readonly promotions: readonly RecordedPromotion[];
   readonly estimates: readonly Estimate[];
   /** The held threads, each with what it is for. */
@@ -187,7 +194,7 @@ interface Divided {
 }
 
 /** Divides what every pool measured between the budgets, by what the work was for, and works out what they lend each other. */
-export function standingOf({ measured, history, purposeOf, going, borrowers, narrowed = new Map(), joined, promotions = [], estimates = [], ...known }: Known): Standing {
+export function standingOf({ measured, history, purposeOf, going, borrowers, narrowed = new Map(), joined, announcements = new Map(), promotions = [], estimates = [], ...known }: Known): Standing {
   const { at, through } = measured;
   const { division, limitedSince, whoseOf, corrections } = known;
   const isLimited = limitedSince !== null;
@@ -199,7 +206,7 @@ export function standingOf({ measured, history, purposeOf, going, borrowers, nar
   const goingHeld = joined === undefined ? going.held : going.held.filter(({ workspace }) => joined.has(workspace));
   const claims = liveClaims(goingClaims, through, at);
   const held = goingHeld.map((one) => ({ ...one, label: one.label ?? history.present(one) }));
-  const divided = measured.pools.map((pool) => dividedOf(pool, { ...known, at, isLimited, workOf, claims, held, narrowed, promotions, estimates, limits: measured.pools.map(({ limit }) => limit) }));
+  const divided = measured.pools.map((pool) => dividedOf(pool, { ...known, at, isLimited, workOf, claims, held, narrowed, announcements, promotions, estimates, limits: measured.pools.map(({ limit }) => limit) }));
 
   const paidOf: PaidOf = known.paidOf ?? ((limit) => measured.pools.find((p) => p.limit.provider === limit.provider && p.limit.account === limit.account && p.limit.window === limit.window)?.noted.paid ?? []);
   const released = new Map<string, number>();
@@ -240,12 +247,15 @@ export function standingOf({ measured, history, purposeOf, going, borrowers, nar
 }
 
 /** Divides one pool between the budgets, with what they have lent and where they land. */
-function dividedOf(pool: Pool, { at, division, expected, corrections, limitedSince, whoseOf, isLimited, workOf, claims, limits, held, narrowed: previousNarrowed, promotions, estimates }: Around): Divided {
+function dividedOf(pool: Pool, { at, division, expected, corrections, limitedSince, whoseOf, isLimited, workOf, claims, limits, held, narrowed: previousNarrowed, announcements, planAt = at, promotions, estimates }: Around): Divided {
   const { id, limit, state, latest, previous, firstReadAt, charges, noted } = pool;
   const kind = kindOf(limit);
   const present = state?.present ?? null;
   const used = state === null ? (latest?.used ?? null) : state.used;
-  const plain = { id, limit, kind, used, beganAt: present?.start ?? null, resetsAt: present?.resetsAt ?? null, promotion: promotionNow(promotions, limit, at), isNew: limitedSince !== null && firstReadAt !== null && firstReadAt > limitedSince };
+  const resetsAt = present?.resetsAt ?? null;
+  const expectedReset = kind === "weekly" && resetsAt !== null ? expectedFor(announcements, limit, limits, planAt) : null;
+  const planUntil = resetsAt !== null && expectedReset !== null && live(expectedReset) ? Math.min(resetsAt, expectedReset.at) : resetsAt;
+  const plain = { id, limit, kind, used, beganAt: present?.start ?? null, resetsAt, expectedReset, planUntil, promotion: promotionNow(promotions, limit, at), isNew: limitedSince !== null && firstReadAt !== null && firstReadAt > limitedSince };
   if (kind !== "weekly") return { pool: { ...plain, reserve: 0, reserveLeft: null, slices: new Map(), types: new Map(), forecast: null, narrowed: new Set(), expected: new Map(), charged: new Map(), shown: { outside: 0, before: 0, notDivided: 0 } }, toLend: null };
 
   const purposes = new Map<Work, Purpose>();
@@ -258,7 +268,9 @@ function dividedOf(pool: Pool, { at, division, expected, corrections, limitedSin
   }
 
   const expects = expected(pool);
-  const { own, courses, spareAt } = weigh(state, previous, budgetOf, division, id, waitingOn(limit, expects, held, division, limits, corrections), { promotions: promotionsOf(promotions, limit), left: leftOn(estimates, limit, limits, corrections, division) });
+  // Once due, there is no time left to forecast, even if the latest complete interval predates the announcement.
+  const horizon = planUntil === null || planUntil === resetsAt ? undefined : planUntil > planAt ? planUntil : Math.min(planUntil, present!.to);
+  const { own, courses, spareAt } = weigh(state, previous, budgetOf, division, id, waitingOn(limit, expects, held, division, limits, corrections), { ...(horizon === undefined ? {} : { planUntil: horizon }), promotions: promotionsOf(promotions, limit), left: leftOn(estimates, limit, limits, corrections, division) });
 
   // Until somebody has set a limit, nothing stops at a share, and so nothing is borrowed.
   const lenders = isLimited ? lendersOf(loansOf(own), byBudget(division, noted.parts)) : new Map<BudgetId, Percents>();
@@ -342,7 +354,7 @@ function narrowedOf({
   for (const budget of kept) remaining -= growthOf(budget);
 
   if (withoutLoans > ceiling + 2 + NEARLY && remaining > ceiling + NEARLY) {
-    const passed = elapsed(present, at);
+    const passed = elapsed({ start: present.start, resetsAt: forecast.resetsAt }, at);
     const claimedFor = (budget: BudgetId): number =>
       claims
         .filter((claim) => isOfPeriod(claim, present.start) && budgetFor(division, claim.budget) === budget)
@@ -375,10 +387,11 @@ function narrowedOf({
 function opensAt({ own, spareAt, present, above, forecast, claimed, now }: NonNullable<Divided["toLend"]> & { readonly forecast: Forecast | null; readonly claimed: number; readonly now: Seconds }): Seconds | null {
   if (forecast === null) return null;
   const needed = totalOf(loansOf(own)) + claimed + STEP;
-  const isEnough = (at: Seconds): boolean => spareAt(elapsed(present, at)) * elapsed(present, at) ** 2 >= needed - NEARLY;
+  const plan = { start: present.start, resetsAt: forecast.resetsAt };
+  const isEnough = (at: Seconds): boolean => spareAt(elapsed(plan, at)) * elapsed(plan, at) ** 2 >= needed - NEARLY;
   // What is lent changes only with an interval, so nothing opens before the one in progress is counted.
   const first = endOf({ start: intervalAt(now) });
-  let [from, to] = [0, Math.ceil((present.resetsAt - first) / INTERVAL) - 1];
+  let [from, to] = [0, Math.ceil((plan.resetsAt - first) / INTERVAL) - 1];
   if (to < 0 || !isEnough(first + to * INTERVAL)) return null;
   // It never gets less, so half of what is left can be passed over each time.
   while (from < to) {
@@ -443,7 +456,7 @@ interface Parts {
   readonly pools: Pick<Pools, "latest">;
   readonly budgets: Budgets;
   readonly labels: Labels;
-  readonly store: Pick<Store, "borrowers" | "keepBorrower" | "narrowed" | "keepNarrowed" | "overrides" | "paidBack" | "removals" | "workspaces" | "promotions" | "estimates">;
+  readonly store: Pick<Store, "borrowers" | "keepBorrower" | "narrowed" | "keepNarrowed" | "overrides" | "paidBack" | "removals" | "workspaces" | "expectedResets" | "promotions" | "estimates">;
   readonly purposes?: Purposes;
   readonly whoseOf?: () => WhoseOf;
   /** What is known now where turns are decided. */
@@ -463,8 +476,9 @@ interface Parts {
 export function asTimePasses<Stands extends Pick<Standing, "pools" | "overrides" | "releases"> & Partial<Pick<Standing, "measured">>>(standing: Stands, now: Seconds): Stands {
   const isPast = ({ resetsAt }: PoolNow): boolean => resetsAt !== null && resetsAt <= now;
   const isLate = ({ lending }: PoolNow): boolean => lending !== null && lending.next !== null && lending.next.at <= now;
+  const isDue = ({ expectedReset }: PoolNow): boolean => expectedReset?.state === "expected" && expectedReset.at <= now;
   const overrides = activeOverridesAfter(standing.overrides, now);
-  if (![...standing.pools.values()].some((pool) => isPast(pool) || isLate(pool)) && overrides.length === standing.overrides.length && overrides.every((one, index) => one === standing.overrides[index])) return standing;
+  if (![...standing.pools.values()].some((pool) => isPast(pool) || isLate(pool) || isDue(pool)) && overrides.length === standing.overrides.length && overrides.every((one, index) => one === standing.overrides[index])) return standing;
   const measured = standing.measured && { ...standing.measured, pools: standing.measured.pools.map((pool): Pool => {
     const { state } = pool;
     if (state === null || state.present === null || state.present.resetsAt > now) return pool;
@@ -473,11 +487,13 @@ export function asTimePasses<Stands extends Pick<Standing, "pools" | "overrides"
   const pools = new Map([...standing.pools].map(([id, pool]): [PoolId, PoolNow] => {
     if (!isPast(pool)) {
       const opens = endOf({ start: intervalAt(now) });
-      return [id, isLate(pool) ? { ...pool, lending: { ...pool.lending!, next: opens < pool.resetsAt! ? { ...pool.lending!.next!, at: opens } : null } } : pool];
+      // A copy sent to the turn worker must never promise a reopening in the past.
+      const current = isDue(pool) ? { ...pool, expectedReset: { ...pool.expectedReset!, state: "due" as const } } : pool;
+      return [id, isLate(pool) ? { ...current, lending: { ...pool.lending!, next: opens < pool.planUntil! ? { ...pool.lending!.next!, at: opens } : null } } : current];
     }
     const slices = new Map([...pool.slices].map(([budget, { share }]) => [budget, { share, used: 0, ordinary: 0, back: 0, byReset: 0, shown: { used: 0, borrowed: 0, from: [], lent: 0 } }] as const));
     const types = new Map([...pool.types].map(([type, { cap }]) => [type, { cap, used: 0 }] as const));
-    return [id, { ...pool, used: 0, beganAt: null, resetsAt: null, reserveLeft: pool.reserveLeft === null ? null : reserveLeft({ reserve: pool.reserve, drawn: 0, used: 0 }), slices, types, forecast: null, lending: null, narrowed: new Set(), charged: new Map(), shown: { outside: 0, before: 0, notDivided: 0 } }];
+    return [id, { ...pool, used: 0, beganAt: null, resetsAt: null, expectedReset: null, planUntil: null, reserveLeft: pool.reserveLeft === null ? null : reserveLeft({ reserve: pool.reserve, drawn: 0, used: 0 }), slices, types, forecast: null, lending: null, narrowed: new Set(), charged: new Map(), shown: { outside: 0, before: 0, notDivided: 0 } }];
   }));
   return { ...standing, pools, overrides, releases: standing.releases.filter(({ pool }) => pools.get(pool)!.resetsAt !== null), ...(measured && { measured }) };
 }
@@ -499,7 +515,12 @@ export class Standings {
 
   /** Where everything stands at this moment. */
   get now(): Standing {
-    return (this.#now = asTimePasses(this.#now, this.#parts.clock()));
+    const now = this.#parts.clock();
+    for (const { expectedReset: entry } of this.#now.pools.values()) {
+      if (entry === null) continue;
+      if ((entry.state === "expected" && entry.at <= now) || (entry.state === "due" && entry.at + GRACE <= now)) return (this.#now = this.work());
+    }
+    return (this.#now = asTimePasses(this.#now, now));
   }
 
   /** Works it out again, after a pass or a change, and keeps whose turn it is to borrow and which gates are narrowed. */
@@ -530,7 +551,7 @@ export class Standings {
     const { pools, budgets, labels, store, purposes, whoseOf, going, corrections, clock } = this.#parts;
     const joined = new Set(store.workspaces().map(({ id }) => id));
     const current = purposes?.()(Infinity);
-    const known = { measured: pools.latest, limitedSince: budgets.limitedSince(), division: budgets.now().division, history: labels.history(), whoseOf: current?.whoseOf ?? whoseOf!(), ...(current === undefined ? {} : { purposeOf: current.purposeOf }), going: going(), borrowers: this.#borrowers, narrowed: this.#narrowed, overrides: store.overrides(), paidOf: (limit: Pick<Limit, "provider" | "account" | "window">) => store.paidBack(limit), removals: store.removals(), promotions: store.promotions(), estimates: estimatesBy(store.estimates()), corrections, joined };
+    const known = { measured: pools.latest, limitedSince: budgets.limitedSince(), division: budgets.now().division, history: labels.history(), whoseOf: current?.whoseOf ?? whoseOf!(), ...(current === undefined ? {} : { purposeOf: current.purposeOf }), going: going(), borrowers: this.#borrowers, narrowed: this.#narrowed, overrides: store.overrides(), paidOf: (limit: Pick<Limit, "provider" | "account" | "window">) => store.paidBack(limit), removals: store.removals(), planAt: clock(), announcements: store.expectedResets(), promotions: store.promotions(), estimates: estimatesBy(store.estimates()), corrections, joined };
     return asTimePasses(standingOf({ ...known, expected: (pool) => this.#expectedOf(pool, known) }), clock());
   }
 

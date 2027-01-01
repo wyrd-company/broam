@@ -261,7 +261,7 @@ const canBlock = (pool: PoolNow): pool is On => pool.kind !== "other" && pool.re
 
 /** When all of some reasons are over: at the latest of their times, and at no known one when a reason has none. Whatever says a time for several reasons takes it from here. */
 export const whenAllAreOver = (times: readonly (Reopening | null)[]): Reopening | null =>
-  times.reduce((last, one) => (last === null || one === null ? null : Date.parse(one.at) > Date.parse(last.at) ? one : last));
+  times.reduce((last, one) => (last === null || one === null ? null : Date.parse(one.at) > Date.parse(last.at) || (one.at === last.at && one.expected) ? one : last));
 
 /**
  * Each blocker clears when its pool resets, and that of the budget that borrows next by when enough is lent. A narrowed
@@ -273,9 +273,12 @@ function decided(reasons: readonly Blocker[], { pools }: Stands, budget: BudgetI
   const resets = reasons.map(({ pool: id }) => written(pools.get(id)!.resetsAt!, false));
   const clears = reasons.map(({ kind, pool: id }, index) => {
     if (kind === "narrowed") return null;
-    const { lending } = pools.get(id)!;
-    return kind === "budget" && lending !== null && lending.next !== null && lending.next.budget === budget ? written(lending.next.at, true) : resets[index]!;
+    const { lending, expectedReset, planUntil, resetsAt } = pools.get(id)!;
+    if (kind === "budget" && lending?.next && lending.next.budget === budget) return written(lending.next.at, true);
+    if (expectedReset?.state === "expected" && planUntil !== resetsAt) return { ...written(expectedReset.at, true), expected: true };
+    return resets[index]!;
   });
+  reasons = reasons.map((reason, index) => clears[index]?.expected ? { ...reason, text: `${reason.text}, and a reset is expected before its own` } : reason);
   const reopens = whenAllAreOver(clears);
   return reopens === null ? { reasons, reopens, atLatest: whenAllAreOver(resets)!.at } : { reasons, reopens };
 }
@@ -359,7 +362,7 @@ export function loansFor(standing: Stands, { owner, "work-type": type, provider,
  */
 export function behindLine(standing: Stands, budget: BudgetId, provider: KnownProvider | null, model: string | null, corrections: Corrections): number {
   if (provider === null) return 0;
-  const distances = drawnOn(standing, provider, model, corrections).filter(({ kind }) => kind === "weekly").map(({ id, slices, beganAt, resetsAt, charged }) => {
+  const distances = drawnOn(standing, provider, model, corrections).filter(({ kind }) => kind === "weekly").map(({ id, slices, beganAt, planUntil: resetsAt, charged }) => {
     const { share, ordinary } = slices.get(budget)!;
     const claimed = standing.claims.filter((claim) => isOfPeriod(claim, beganAt) && budgetFor(standing.division, claim.budget) === budget).reduce((sum, claim) => sum + remainsOf(claim, id, charged), 0);
     return share * (beganAt === null || resetsAt === null ? 0 : elapsed({ start: beganAt, resetsAt }, standing.at)) - ordinary - claimed;

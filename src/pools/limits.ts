@@ -41,6 +41,10 @@ export function drawsOn(limit: Limit, model: string | null, limits: readonly Lim
   return !limits.some((other) => other.provider === limit.provider && words.includes(familyOf(other) ?? ""));
 }
 
+/** A family's weekly limit also draws on the whole account's week, when there is one. */
+export const outerOf = (limit: Limit, limits: readonly Limit[]): Limit | null =>
+  kindOf(limit) !== "weekly" || familyOf(limit) === null ? null : limits.find((other) => other.provider === limit.provider && other.account === limit.account && kindOf(other) === "weekly" && familyOf(other) === null) ?? null;
+
 /** Whether a short limit is for the same models as a weekly one, or for all of its provider's. */
 export const isShortOf = (short: Limit, weekly: Limit): boolean => short.provider === weekly.provider && [null, familyOf(weekly)].includes(familyOf(short));
 

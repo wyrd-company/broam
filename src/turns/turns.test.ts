@@ -2032,7 +2032,7 @@ suite("a turn", () => {
       workspace: "box", id: tId, project: "shop", title: tId, parent: null, group: null,
       model: startModels[0]!, active: null, latest: rAsk, isQueueWaiting: false, isGone: false,
     });
-    const codexPool = { id: "codex/7d", limit: { provider: "codex", account: "codex-1", window: "7d", length: 604_800 }, kind: "weekly", used: 10, beganAt: 1, resetsAt: 604_801, reserve: 10, reserveLeft: 10, narrowed: new Set<string>(), slices: new Map(), types: new Map(), forecast: null, lending: null, expected: new Map(), charged: new Map(), shown: { outside: 0, before: 0, notDivided: 0 }, promotion: null, isNew: false } as const;
+    const codexPool = { id: "codex/7d", limit: { provider: "codex", account: "codex-1", window: "7d", length: 604_800 }, kind: "weekly", used: 10, beganAt: 1, resetsAt: 604_801, expectedReset: null, planUntil: 604_801, reserve: 10, reserveLeft: 10, narrowed: new Set<string>(), slices: new Map(), types: new Map(), forecast: null, lending: null, expected: new Map(), charged: new Map(), shown: { outside: 0, before: 0, notDivided: 0 }, promotion: null, isNew: false } as const;
     const turns = new Turns({
       store,
       known: {

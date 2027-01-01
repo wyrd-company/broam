@@ -46,7 +46,8 @@ export function divisionView(drawn: Drawn, estimates = estimateViews(drawn)): Vi
   const views = weekly.map((pool) => {
     const stands = standing.pools.get(pool.id)!;
     const present = pool.state?.present ?? null;
-    const slices = new Map(ids.map((id) => [id, sliceView(standing, stands, id, present === null ? null : elapsed(present, now))]));
+    const passed = present === null ? null : elapsed({ start: present.start, resetsAt: stands.planUntil! }, now);
+    const slices = new Map(ids.map((id) => [id, sliceView(standing, stands, id, passed)]));
     const { forecast, reserve } = stands;
     const providerModels = models.filter(({ provider }) => provider === pool.limit.provider);
     const view: PoolView = {
@@ -59,7 +60,7 @@ export function divisionView(drawn: Drawn, estimates = estimateViews(drawn)): Vi
       "read-at": timeOrNull(pool.state?.readAt ?? null),
       "began-at": timeOrNull(present?.start ?? null),
       "resets-at": timeOrNull(present?.resetsAt ?? null),
-      "even-pace": present === null ? null : tenth((100 - reserve) * elapsed(present, now)),
+      "even-pace": passed === null ? null : tenth((100 - reserve) * passed),
       forecast: tenthOrNull(forecast?.pool.forecast ?? null),
       "above-reserve": tenthOrNull(leavesUnused(stands)),
       "reaches-reserve-at": timeOrNull(reachesReserveAt(stands, now)),

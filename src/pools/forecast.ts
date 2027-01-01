@@ -67,7 +67,7 @@ const NO_USE: Sum = { used: 0, ordinary: 0, work: 0 };
  * what `budgetOf` says of its charges now. `null` while nothing is known about how much one percent takes, and while
  * there is no pace to go by.
  */
-export function coursesOf(state: Pick<PoolState, "present" | "used">, sums: ReadonlyMap<string, Sum>, previous: MeasuredPeriod | null, budgetOf: BudgetOf, promotions: readonly Promotion[] = []): Courses | null {
+export function coursesOf(state: Pick<PoolState, "present" | "used">, sums: ReadonlyMap<string, Sum>, previous: MeasuredPeriod | null, budgetOf: BudgetOf, promotions: readonly Promotion[] = [], planUntil?: Seconds): Courses | null {
   const period = state.present;
   const workPerPercent = period?.workPerPercent ?? null;
   if (period === null || workPerPercent === null) return null;
@@ -77,8 +77,9 @@ export function coursesOf(state: Pick<PoolState, "present" | "used">, sums: Read
   const paces = paced === period ? sums : sumsOf(paced.charges, budgetOf);
   const seconds = paced.to - paced.from;
 
-  const promotion = promotions.find(({ until }) => until > period.to && until < period.resetsAt) ?? null;
-  const left = Math.max(0, lasting({ promotion }, period.to, period.resetsAt));
+  const resetsAt = planUntil ?? period.resetsAt;
+  const promotion = promotions.find(({ until }) => until > period.to && until < resetsAt) ?? null;
+  const left = Math.max(0, lasting({ promotion }, period.to, resetsAt));
   /** `work` is what the pace comes from. */
   const course = ({ used, ordinary }: Pick<Sum, "used" | "ordinary">, work: number): Omit<Course, "forecast"> => {
     const pace = work / seconds / workPerPercent;
@@ -87,7 +88,7 @@ export function coursesOf(state: Pick<PoolState, "present" | "used">, sums: Read
   const budgets = new Map([...new Set([...sums.keys(), ...paces.keys()])].map((budget) => [budget, course(sums.get(budget) ?? NO_USE, (paces.get(budget) ?? NO_USE).work)] as const));
   const used = period.outside ?? 0;
   const outside = course({ used, ordinary: used }, (paced.outside ?? 0) * paced.workPerPercent);
-  return { from: period.to, resetsAt: period.resetsAt, promotion, budgets, outside: { ...outside, forecast: outside.heading }, before: period.before, used: state.used ?? 0 };
+  return { from: period.to, resetsAt, promotion, budgets, outside: { ...outside, forecast: outside.heading }, before: period.before, used: state.used ?? 0 };
 }
 
 /** What some work takes of a pool when it is spread evenly until the reset, in percent. What is done after the end of a promotion takes more. */
@@ -143,4 +144,4 @@ export function poolReaches(forecast: Forecast, level: number): Seconds | null {
 export const lasting = ({ promotion }: Pick<Forecast, "promotion">, from: Seconds, to: Seconds): number => to - from + (promotion === null ? 0 : Math.max(0, to - Math.max(from, promotion.until)) * (promotion.factor - 1));
 
 /** The part of a period that has passed, from 0 to 1. */
-export const elapsed = ({ start, resetsAt }: Pick<MeasuredPeriod, "start" | "resetsAt">, now: Seconds): number => Math.min(1, Math.max(0, (now - start) / (resetsAt - start)));
+export const elapsed = ({ start, resetsAt }: Pick<MeasuredPeriod, "start" | "resetsAt">, now: Seconds): number => now >= resetsAt ? 1 : Math.max(0, (now - start) / (resetsAt - start));
