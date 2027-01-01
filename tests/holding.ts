@@ -51,7 +51,7 @@ export class Holding {
     mkdirSync(join(home, ".config/broam"), { recursive: true });
     writeFileSync(join(home, ".config/broam/hook.yml"), `broam-url: ${serving.broam.url}\ntoken: {value: ${serving.token}}\n`);
     // What T3 Code says of Antigravity comes after the first look.
-    await until(async () => (await serving.broam.look(), (await serving.person("overview", {})).division.pools.length === 3));
+    await until(async () => (await serving.broam.look(), (await serving.person("budgets", {})).division.pools.length === 3));
     await serving.change("budget.add", { budget: { name: "Storefront", product: null, share: 10, covers: [{ kind: "workspace", workspace: serving.box.id }] } });
     // A turn that began before Broam followed it would go ahead.
     await until(() => serving.box.isFollowed);
@@ -116,7 +116,7 @@ export class Holding {
 
   /** The threads that a person sees as held. */
   async held(): Promise<readonly HeldThread[]> {
-    return (await this.serving.person("overview", {}))["held-threads"];
+    return (await this.serving.overview())["held-threads"];
   }
   async heldNames(): Promise<string[]> {
     return (await this.held()).map(({ thread }) => thread.thread);

@@ -28,9 +28,9 @@ suite("what planning and people say of the time to come", () => {
     return broam.automation("PUT", "/v1/owners/{product}/{epic}/estimate", request, { product: product!, epic: epic! }, status);
   };
   const line = (type: string, usd: number, finished = 0) => ({ provider: "claude", "work-type": type, usd, "finished-usd": finished }) as const;
-  const planned = async (): Promise<readonly (PlannedEpic & { readonly estimate: Estimate })[]> => (await broam.person("overview", {})).planned as never;
-  const estimate = async (): Promise<Estimate | null> => (await broam.person("overview", {})).division.budgets.find(({ id }) => id === CHECKOUT)!.estimate;
-  const claude = async () => (await broam.person("overview", {})).division.pools[0]!;
+  const planned = async (): Promise<readonly (PlannedEpic & { readonly estimate: Estimate })[]> => (await broam.overview()).planned as never;
+  const estimate = async (): Promise<Estimate | null> => (await broam.person("budgets", {})).division.budgets.find(({ id }) => id === CHECKOUT)!.estimate;
+  const claude = async () => (await broam.person("budgets", {})).division.pools[0]!;
   const near = (actual: number | null | undefined, expected: number, within = 1): void => assert.ok(typeof actual === "number" && Math.abs(actual - expected) <= within, `${actual} is not about ${expected}`);
 
   test("an epic is planned, gets the share that it needs, and is followed until its tasks are done", async () => {
@@ -43,7 +43,7 @@ suite("what planning and people say of the time to come", () => {
     const [one] = await planned();
     const [on] = one!.estimate.pools;
     near(on!.needs, 30);
-    assert.equal((await broam.person("overview", {})).division.pools[0]!.forecast, null, "it needs no forecast, which there is none of before a day was measured");
+    assert.equal((await broam.person("budgets", {})).division.pools[0]!.forecast, null, "it needs no forecast, which there is none of before a day was measured");
     assert.deepEqual([on!.pool, on!.estimated, on!["still-needs"], on!.short, on!.used, one!.estimate["offers-share"]], [CLAUDE, on!.needs, on!.needs, on!.needs, [], on!.needs]);
     // A product with 20% has only that for its epics.
     await broam.change("budget.add", { budget: { name: "Storefront", product: null, share: 20, covers: [] } });
@@ -60,7 +60,7 @@ suite("what planning and people say of the time to come", () => {
     assert.deepEqual([now.tasks, now["finished-tasks"], half!.used.map((part) => part["work-type"])], [24, 12, ["building", "review", null]]);
     near(half!["still-needs"], 9);
     const used = half!.used.reduce((sum, part) => sum + part.used, 0);
-    const own = (await broam.person("overview", {})).division.budgets.find(({ id }) => id === CHECKOUT)!.pools[0]!.own;
+    const own = (await broam.person("budgets", {})).division.budgets.find(({ id }) => id === CHECKOUT)!.pools[0]!.own;
     near(used, own.used, 0.05);
     near(half!.needs, used + half!["still-needs"], 0.05);
     near(half!.short, Math.max(0, half!.needs - 20), 0.05);

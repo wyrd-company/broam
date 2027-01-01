@@ -25,7 +25,7 @@ test("a held reset is on the page with when to claim it, and is announced once f
       reads(used);
       await broam.broam.look();
     };
-    const held = async () => (await broam.person("overview", {})).resets;
+    const held = async () => (await broam.overview()).resets;
     await broam.thread("one");
     await broam.work(MONDAY + DAY, { one: 0.25 });
     await look(6);
@@ -35,7 +35,7 @@ test("a held reset is on the page with when to claim it, and is announced once f
     // One percent an hour comes to its reserve before the week and the held reset end, and until then a claim would throw away what is left.
     await broam.work(MONDAY + 2.5 * DAY, { one: 1.2 });
     await look(49);
-    assert.ok((await broam.person("overview", {})).division.pools[0]!["reaches-reserve-at"] !== null);
+    assert.ok((await broam.person("budgets", {})).division.pools[0]!["reaches-reserve-at"] !== null);
     assert.deepEqual([(await held())[0]!["claim-by"], said()], [null, []]);
     nats.loseAck = 1;
     await look(90);
@@ -69,7 +69,7 @@ test("after a start nothing is said to be claimed before the provider's present 
   try {
     const { xolotl, clock } = broam;
     const reads = (heldResets: { readonly expiresAt: number; readonly count: number }[]): void => void xolotl.reads.push({ at: clock.now - MINUTE, provider: "claude", heldResets, windows: [{ name: "7d", used: 3, resetsAt: MONDAY + WEEK, length: WEEK }] });
-    const resets = async () => (await broam.person("overview", {})).resets.map(({ because }) => because);
+    const resets = async () => (await broam.overview()).resets.map(({ because }) => because);
     const said = (): number => nats.attempts.filter(({ event }) => event.type === "broam.reset.due").length;
     nats.isSilent = true;
     clock.now = MONDAY + HOUR;
@@ -123,7 +123,7 @@ for (const [name, isPlaced] of [["Xolotl 0.9.6", true], ["an older Xolotl", fals
         broam.xolotl.reads.push({ at: broam.clock.now - MINUTE, provider: "claude", heldResets: held, windows: [{ name: "7d", used: claude, resetsAt: MONDAY + WEEK, length: WEEK }, { name: "7d-fable", used: fable, resetsAt: fableResets, length: WEEK }] });
         await broam.broam.look();
       };
-      const resets = async () => (await broam.person("overview", {})).resets.map(({ name: called, refills, count, "expires-at": expiry, because, pool }) => ({ called, refills, count, expiry, because, pool }));
+      const resets = async () => (await broam.overview()).resets.map(({ name: called, refills, count, "expires-at": expiry, because, pool }) => ({ called, refills, count, expiry, because, pool }));
       const said = (): ResetEvent[] => nats.stream.flatMap(({ event }) => (event.type === "broam.reset.due" ? [event as ResetEvent] : []));
       const listed = { called: isPlaced ? "Fable reset" : "Claude reset", refills: isPlaced ? ["claude/7d-fable"] : null, count: 2, expiry: iso, because: null, pool: null };
 

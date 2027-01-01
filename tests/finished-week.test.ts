@@ -34,7 +34,7 @@ suite("a week in which an epic ends", () => {
   test("its agent finishes it just before a reset, while its threads run, are held and wait, and a person undoes that the next morning", Holding.with(async (broam, desk) => {
     const { serving } = broam;
     const tool = Promise.withResolvers<void>();
-    const [storefront, checkout] = ["storefront", CHECKOUT].map((id) => async (): Promise<Budget | undefined> => (await serving.person("overview", {})).division.budgets.find((one) => one.id === id)) as [() => Promise<Budget | undefined>, () => Promise<Budget | undefined>];
+    const [storefront, checkout] = ["storefront", CHECKOUT].map((id) => async (): Promise<Budget | undefined> => (await serving.person("budgets", {})).division.budgets.find((one) => one.id === id)) as [() => Promise<Budget | undefined>, () => Promise<Budget | undefined>];
     const claudeOf = (budget: Budget | undefined) => budget!.pools.find(({ pool }) => pool === "claude/7d")!.own;
     /** Lets time pass, in which threads use something of Claude's week. */
     const later = async (seconds: Seconds, uses: Record<string, number> = {}): Promise<void> => {
@@ -88,7 +88,7 @@ suite("a week in which an epic ends", () => {
     assert.deepEqual([admitted.status, waits.status, launched.status], ["admitted", "waiting", "waiting"]);
     const [goesOn, isOver] = [poll(waits), poll<ErrorAnswer>(launched, 409)];
 
-    const before = await serving.person("overview", {});
+    const before = await serving.overview();
     const answer = await serving.automation<EpicFinished>("POST", "/v1/owners/{product}/{epic}/finish", { "report-id": "checkout-done", thread: "steer" }, { product: "storefront", epic: "checkout-epic" });
     assert.deepEqual([answer.returned!.share, answer.returned!.exceptions.map(({ pool, share }) => [pool.id, share]), answer["counts-in"].name, answer.running, answer.waiting], [10, [["claude/7d", 4], ["codex/7d", 0]], "Storefront", 1, 2]);
 
@@ -97,7 +97,7 @@ suite("a week in which an epic ends", () => {
     await until(() => desk.story("review").at(-1) === "completed");
     assert.equal(desk.run("build", run).status, "running");
     assert.deepEqual(await start("task-23", { models: [CLAUDE] }), { ...admitted, budget: { id: "storefront", name: "Storefront" } }, "the same start, which counts in the product's budget now");
-    const [after, own] = [await serving.person("overview", {}), claudeOf(await storefront())];
+    const [after, own] = [await serving.overview(), claudeOf(await storefront())];
     assert.deepEqual([after.ready, after.planned, after.finished.length, await checkout()], [[], [], 1, undefined]);
     const [had, epic] = ["storefront", CHECKOUT].map((id) => claudeOf(before.division.budgets.find((one) => one.id === id)).used) as [number, number];
     assert.ok(epic > 5 && Math.abs(own.used - had - epic) < 0.2 && own.share === 30, JSON.stringify([own, had, epic]));
@@ -119,9 +119,9 @@ suite("a week in which an epic ends", () => {
     assert.deepEqual([...new Set(settled[0]!.charges.map(({ owner }) => owner))].sort(), ["storefront", CHECKOUT], "a week that is over says whose it was");
     assert.ok(claudeOf(await storefront()).used > 1.8);
 
-    const [{ change }] = (await serving.person("overview", {})).finished as unknown as [{ readonly change: string }];
+    const [{ change }] = (await serving.overview()).finished as unknown as [{ readonly change: string }];
     await serving.change("change.undo", { undo: change });
-    const [again, morning] = [await checkout(), await serving.person("overview", {})];
+    const [again, morning] = [await checkout(), await serving.overview()];
     const sharesOf = (budget: Budget | undefined): unknown => [budget!.name, budget!.share, budget!.pools.map(({ pool, share }) => [pool, share]), budget!.estimate!.tasks];
     assert.deepEqual(sharesOf(again), sharesOf(before.division.budgets.find(({ id }) => id === CHECKOUT)));
     assert.ok(claudeOf(again).used > 1.8 && claudeOf(await storefront()).used < 0.2, "in the new week its use is its own again");

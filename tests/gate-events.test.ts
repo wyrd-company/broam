@@ -65,7 +65,7 @@ async function setupBase(srv: Serving, before = 0): Promise<void> {
   }
   srv.clock.now = half;
   await srv.broam.look();
-  await until(async () => (await srv.broam.look(), (await srv.person("overview", {})).workspaces[0]!["without-thread"].length === 0));
+  await until(async () => (await srv.broam.look(), (await srv.overview()).workspaces[0]!["without-thread"].length === 0));
 }
 
 suite("gate events end to end", () => {
@@ -151,7 +151,7 @@ suite("gate events end to end", () => {
       }
       srv.clock.now = half;
       await srv.broam.look();
-      await until(async () => (await srv.broam.look(), (await srv.person("overview", {})).workspaces[0]!["without-thread"].length === 0));
+      await until(async () => (await srv.broam.look(), (await srv.overview()).workspaces[0]!["without-thread"].length === 0));
 
       // Take first 1.0% of the 1.2% loan room via two starts (0.5% each), leaving ~0.2% open.
       const s1 = (await askStart(srv, { "request-id": "loan-1", owner: "storefront", "work-type": "building", models: [CLAUDE_MODEL] })) as AdmittedStart;

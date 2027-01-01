@@ -20,7 +20,7 @@ suite("budgets that lend each other, as people and agents meet it", () => {
     }
   };
   const own = ({ budgets }: Division, id: string): Slice => budgets.find((budget) => budget.id === id)!.pools[0]!.own;
-  const division = async (broam: Serving): Promise<Division> => (await broam.person("overview", {})).division;
+  const division = async (broam: Serving): Promise<Division> => (await broam.person("budgets", {})).division;
   /** Two budgets that cover a project each. Storefront passes its 20% in the middle of the week. */
   const twoBudgets = async (broam: Serving): Promise<void> => {
     await broam.thread("one");
@@ -85,7 +85,7 @@ suite("budgets that lend each other, as people and agents meet it", () => {
     await broam.change("change.undo", { undo: first });
     assert.deepEqual(await division(broam), { ...before, revision: before.revision + 4 });
 
-    const { refused } = await broam.asked("lending.save", { "change-id": randomUUID(), revision: (await broam.person("overview", {})).division.revision, budget: "gone", lends: false });
+    const { refused } = await broam.asked("lending.save", { "change-id": randomUUID(), revision: (await broam.person("budgets", {})).division.revision, budget: "gone", lends: false });
     assert.equal(refused!.code, "not-found");
     // Whoever saved it last has it so, also when it was so already.
     const cannotUndo = { code: "cannot-undo", message: "Something newer changed the same." };
@@ -155,7 +155,7 @@ suite("budgets that lend each other, as people and agents meet it", () => {
 
   test("a turn on a loan begins and sets its room aside, one that finds none is held, and goes on when enough is lent again", Holding.with(async (broam, desk) => {
     const { serving } = broam;
-    const storefront = async (): Promise<Slice> => own((await serving.person("overview", {})).division, "storefront");
+    const storefront = async (): Promise<Slice> => own((await serving.person("budgets", {})).division, "storefront");
     await until(async () => (await serving.broam.look(), (await storefront()).used > 28));
     // It has used 5 points more than its share, and Unassigned lends a third of its 65.
     await serving.change("shares.save", { changes: [{ target: { kind: "budget", budget: "storefront" }, pool: null, share: 25 }] });

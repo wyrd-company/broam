@@ -83,7 +83,7 @@ async function workOn(
   }
   srv.clock.now = to;
   await srv.broam.look();
-  await until(async () => (await srv.broam.look(), (await srv.person("overview", {})).workspaces[0]!["without-thread"].length === 0));
+  await until(async () => (await srv.broam.look(), (await srv.overview()).workspaces[0]!["without-thread"].length === 0));
 }
 
 const askStart = (srv: Serving, body: StartRequest, token = srv.token): Promise<StartAnswer> =>
@@ -572,7 +572,7 @@ suite("automated work asks before it starts (/v1/starts)", () => {
       // Waiting start in Beta (listing TWO Claude models) reduces Beta's lendable spare ONCE (by 2.0% median for review, not 4.0%)!
       await srv.change("shares.save", { changes: [{ target: { kind: "budget", budget: "alpha" }, pool: null, share: 9.5 }] });
       await srv.change("lending.save", { budget: "beta", lends: true });
-      const loanBefore = (await srv.person("overview", {})).division.budgets.find((b) => b.id === "alpha")!.pools[0]!.own.loan!;
+      const loanBefore = (await srv.person("budgets", {})).division.budgets.find((b) => b.id === "alpha")!.pools[0]!.own.loan!;
       // Block Beta's review start by type cap on review (9% < ~9.6% used -> waits on review) so Beta's review start counts in waitingOn!
       await srv.change("shares.save", { changes: [{ target: { kind: "type-cap", "work-type": "review" }, pool: null, share: 9 }] });
       const betaWait = (await askStart(srv, {
@@ -583,7 +583,7 @@ suite("automated work asks before it starts (/v1/starts)", () => {
       })) as WaitingStart;
       assert.equal(betaWait.status, "waiting");
       await until(async () => {
-        const loanAfter = (await srv.person("overview", {})).division.budgets.find((b) => b.id === "alpha")!.pools[0]!.own.loan!;
+        const loanAfter = (await srv.person("budgets", {})).division.budgets.find((b) => b.id === "alpha")!.pools[0]!.own.loan!;
         // At 3.5d (passed^2 = 0.25), deducting 2.0% once from Beta's spare drops open-now by ~0.5% (not ~1.0% for two models) and by-the-reset by ~2.0%!
         const openDrop = loanBefore["open-now"] - loanAfter["open-now"];
         const resetDrop = loanBefore["by-the-reset"] - loanAfter["by-the-reset"];
@@ -986,7 +986,7 @@ suite("automated work asks before it starts (/v1/starts)", () => {
     assert.equal((await desk.over(lyingResChild, lyingResRun)).failure?.class, "usage_limit", "delegate whose real parent mismatches for-thread gets no reservation");
 
     // 6. Delegate started with multi-provider models auto-moves to Codex if a wake continuing its run is held on Claude after override withdrawal!
-    await srv.change("override.withdraw", { override: (await srv.person("overview", {})).overrides[0]!.id });
+    await srv.change("override.withdraw", { override: (await srv.overview()).overrides[0]!.id });
     await broam.shareOn("codex/7d", 10);
     const heldChildWake = await desk.wake(childId);
     assert.equal((await desk.over(childId, heldChildWake)).failure?.class, "usage_limit");
@@ -1010,7 +1010,7 @@ suite("automated work asks before it starts (/v1/starts)", () => {
     assert.equal(wfStart.status, "admitted");
 
     // Overview lists the workflow with the workspace and owner of its last start.
-    const ov1 = await srv.person("overview", {});
+    const ov1 = await srv.overview();
     assert.deepEqual(ov1.workflows, [{ workspace: { id: srv.box.id, name: srv.box.name }, workflow: "nightly-build", owner: "storefront/checkout" }]);
 
     // Before the run begins, the thread is NOT labelled yet, so a cover change on the workspace can still be undone!
@@ -1064,9 +1064,9 @@ suite("automated work asks before it starts (/v1/starts)", () => {
     // Removing the workspace hides its workflows; undoing restores them!
     const remId = randomUUID();
     await srv.change("workspace.remove", { workspace: srv.box.id }, remId);
-    assert.deepEqual((await srv.person("overview", {})).workflows, []);
+    assert.deepEqual((await srv.overview()).workflows, []);
     await srv.change("change.undo", { undo: remId });
-    assert.equal((await srv.person("overview", {})).workflows.length, 1);
+    assert.equal((await srv.overview()).workflows.length, 1);
     assert.deepEqual(srv.said, []);
   }));
 
@@ -1227,7 +1227,7 @@ suite("automated work asks before it starts (/v1/starts)", () => {
       const taken = await askStart(srv, { "request-id": "launch-1", "launch-id": "launch-1", ...nobody }, token);
       assert.equal(taken.status, "admitted", "nobody has the launch");
       await srv.change("change.undo", { undo: removal });
-      assert.equal((await srv.person("overview", {})).workflows.length, 0);
+      assert.equal((await srv.overview()).workflows.length, 0);
     } finally {
       await other.stop();
     }
@@ -1265,7 +1265,7 @@ suite("automated work asks before it starts (/v1/starts)", () => {
     const letIn = await poll;
     assert.deepEqual([letIn.status, ...whom(letIn)], ["admitted", "docs", "docs", "Docs"]);
     // The ready list goes by the last start of a workflow, also when what that is for changes while it waits, and never by one before it.
-    const owner = async (): Promise<unknown> => (await srv.person("overview", {})).workflows.find(({ workflow }) => workflow === "sweep")?.owner;
+    const owner = async (): Promise<unknown> => (await srv.overview()).workflows.find(({ workflow }) => workflow === "sweep")?.owner;
     await cover("docs", "*");
     await cover("storefront", "shop");
     const sweeps = await askStart(srv, { "request-id": "two", ...nobody, project: "shop", workflow: "sweep" });
@@ -1297,8 +1297,8 @@ suite("automated work asks before it starts (/v1/starts)", () => {
     assert.deepEqual(await labelOf(alone["thread-id"]), [{ value: "docs", from: "thread" }, "thread", "docs"]);
     // A workflow that nobody named an owner for can be marked as ready work, also one that counts for none.
     await askStart(srv, { "request-id": "plain", ...nobody, owner: "unassigned", workflow: "sweep" });
-    await until(async () => (await srv.person("overview", {})).workflows.length === 2);
-    assert.deepEqual((await srv.person("overview", {})).workflows.map(({ workflow, owner }) => [workflow, owner]).sort(), [["sweep", "unassigned"], ["tidy", "docs"]]);
+    await until(async () => (await srv.overview()).workflows.length === 2);
+    assert.deepEqual((await srv.overview()).workflows.map(({ workflow, owner }) => [workflow, owner]).sort(), [["sweep", "unassigned"], ["tidy", "docs"]]);
   }));
 
   test("ready-work launch-id: first workspace without the workflow takes nothing, second takes launch, another gets launch-taken, and command refusal gets new IDs keeping launch", async () => {
@@ -1837,7 +1837,7 @@ suite("automated work asks before it starts (/v1/starts)", () => {
       // Part B: On a loan, neither `turn.check`/`roomOn` nor another run on the SAME thread can bypass an unbegun or begun start reservation in openNow!
       await srv.change("shares.save", { changes: [{ target: { kind: "budget", budget: "alpha" }, pool: "claude/7d", share: 10 }] });
       await srv.change("lending.save", { budget: "beta", lends: true });
-      const ovLoan = await srv.person("overview", {});
+      const ovLoan = await srv.overview();
       const openLoan = ovLoan.division.budgets.find((b) => b.id === "alpha")!.pools.find((p) => p.pool === "claude/7d")!.own.loan?.["open-now"] ?? 0;
       assert.ok(openLoan >= 1.5, `Alpha can borrow at least 1.5% (got ${openLoan})`);
       // Leave between 1.05% and 1.45% open before admitting `loanStart` on `reused`:
@@ -2023,7 +2023,7 @@ suite("automated work asks before it starts (/v1/starts)", () => {
       // 1. Create a workflow start and an orphaned running start (whose run never ends before weekly reset).
       const wf1 = (await askStart(srv, { "request-id": "det-wf-1", owner: "alpha", "work-type": "building", workflow: "nightly-5w", models: [CLAUDE_MODEL] })) as AdmittedStart;
       assert.equal(wf1.status, "admitted");
-      await until(async () => (await srv.person("overview", {})).workflows.some((w) => w.workflow === "nightly-5w"));
+      await until(async () => (await srv.overview()).workflows.some((w) => w.workflow === "nightly-5w"));
 
       const orphan = (await askStart(srv, { "request-id": "orphan-1", owner: "alpha", "work-type": "building", models: [CLAUDE_MODEL] })) as AdmittedStart;
       assert.equal(orphan.status, "admitted");
@@ -2050,11 +2050,11 @@ suite("automated work asks before it starts (/v1/starts)", () => {
       srv.xolotl.availableFrom = after5w - HOUR;
       srv.xolotl.reads.push({ at: after5w - 60, provider: "claude", windows: [{ name: "7d", used: 0, resetsAt: after5w + WEEK, length: WEEK }] });
       srv.xolotl.reads.push({ at: after5w - 60, provider: "codex", windows: [{ name: "7d", used: 0, resetsAt: after5w + WEEK, length: WEEK }] });
-      assert.equal((await srv.person("overview", {})).workflows.some((w) => w.workflow === "nightly-5w"), false, "workflow older than 5 weeks disappears from overview even before next pass");
+      assert.equal((await srv.overview()).workflows.some((w) => w.workflow === "nightly-5w"), false, "workflow older than 5 weeks disappears from overview even before next pass");
       await srv.broam.look();
       assert.equal(await inspectTurnStart(wf1.start), null, "5-week forget deletes old start row from turns.db");
       assert.equal(await inspectTurnStart(orphan.start), null, "5-week forget deletes settled orphaned start row from turns.db");
-      assert.equal((await srv.person("overview", {})).workflows.some((w) => w.workflow === "nightly-5w"), false, "restart syncPending does not resurrect workflow older than 5 weeks");
+      assert.equal((await srv.overview()).workflows.some((w) => w.workflow === "nightly-5w"), false, "restart syncPending does not resurrect workflow older than 5 weeks");
 
       // 4. Replay det-wf-1 AFTER 5-week cleanup -> exact same start ID, thread-id, command-id, and message-id!
       const afterCleanup = (await askStart(srv, { "request-id": "det-wf-1", owner: "alpha", "work-type": "building", models: [CLAUDE_MODEL] })) as AdmittedStart;
