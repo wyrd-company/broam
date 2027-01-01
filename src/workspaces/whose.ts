@@ -136,7 +136,7 @@ export const purposesOf = (store: Pick<Store, "threadSessions" | "removals" | "r
         const baseApart = between(changesBy(knownSessions, byWorkspace, time, history, ends));
         const apart: KnownBy["apart"] = (charge) => {
           const fixed = settledOf(charge);
-          return fixed === null ? baseApart(charge) : `r:${fixed.change}\n${fixed.workspace}\n${fixed.thread ?? ""}\n${fixed.purpose.owner ?? ""}\n${fixed.purpose["work-type"] ?? ""}\n${fixed.purpose.operator ?? ""}`;
+          return fixed === null ? baseApart(charge) : `r:${ends.findLast((end) => end <= charge.interval) ?? ""}\n${fixed.change}\n${fixed.workspace}\n${fixed.thread ?? ""}\n${fixed.purpose.owner ?? ""}\n${fixed.purpose["work-type"] ?? ""}\n${fixed.purpose.operator ?? ""}`;
         };
         const purposeOf: KnownBy["purposeOf"] = (charge) => {
           const fixed = settledOf(charge);
