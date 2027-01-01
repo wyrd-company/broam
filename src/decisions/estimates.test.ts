@@ -51,6 +51,12 @@ suite("an epic with an estimate", () => {
     assert.equal(given(withReset(0)), 10);
   });
 
+  test("on the first day with a measured previous week a due reset leaves no growth even for an estimate", () => {
+    const due = at(12, { "shop/one": 0.5 }, { estimates: [takes(500)], announcements: new Map([[POOL, { account: CLAUDE.account, week: MONDAY - 12 * HOUR, expectedAt: MONDAY, by: "Ana", missedAt: null }]]) });
+    assert.equal(forecast(due).budgets.get("shop/one")!.forecast, 0.5);
+    assert.equal(lends(due), 0);
+  });
+
   test("goes faster after a promotion ends, because the same work takes more", () => {
     const promotions = [{ of: POOL, account: "claude-1", at: MONDAY - DAY, goneAt: null, factor: 2, until: MONDAY + 42 * HOUR }];
     // For half of the time that is left, a percent takes half the work.

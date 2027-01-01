@@ -23,7 +23,7 @@ proposed-design:
   an-entry: |-
     An entry belongs to one weekly pool of the measured account and holds a time and the person who entered it. The time is later than now and before the pool's own reset. A week that has not begun takes none, because nothing of it would be lost. A person changes and removes it, and each of these can be undone like a promotion, as long as the entry that would come back has its time to come and has not ended. So the removal of a `missed` entry cannot be undone.
 
-    A pool for one family of models, such as Fable's, is inside the pool of the whole account. A reset of the whole account refills both, so an entry for the outer pool covers the pool inside as well. The form for Claude enters **The whole week** for `claude/7d` and **Fable** for `claude/7d-fable`. That for Antigravity enters one of its two allowances or both, in one change.
+    A pool for one family of models, such as Fable's, is inside the pool of the whole account. A reset of the whole account refills both. The outer entry covers an inner week only if its time is earlier than that week's own reset. A later time or a tie leaves the inner entry and advice to claim a reset alone. The form for Claude enters **The whole week** for `claude/7d` and **Fable** for `claude/7d-fable`. That for Antigravity enters one of its two allowances or both, in one change.
   what-goes-by-it: |-
     Each pool has one time that everything which looks ahead goes by, `plan-until`. It is the earliest of the pool's own reset and of each live entry that covers the pool. An entry is live while its time is to come and for two hours after it, which are the states `expected` and `due`. One that is `missed` or `unknown` takes no part, so it never hides a live one. A page shows the entry that `plan-until` goes by, and without a live one the pool's own that is left, or else the outer pool's. Broam works it out when it decides what may run. Counting an interval never consults an entry, even to divide a loan among its lenders. What was written down as lent determines what a lender may take back from the reserve, so that division must be the same with or without the entry.
 
@@ -79,7 +79,7 @@ proposed-design:
     | Reason | Beside a live entry |
     |---|---|
     | A weekly pool that it refills is down to its reserve | A pool that a live entry covers is no reason |
-    | It expires within a day | No reason while live entries cover every weekly pool that it refills. For one of which Broam does not know what it refills, these are all weekly pools of its provider. One that refills no weekly pool is due as ever |
+    | It expires within a day | No reason while live entries cover every weekly pool that it refills. For one of which Broam does not know what it refills, these are all weekly pools of its provider that have begun. A week that has not begun gives no reason for a claim. One that refills no weekly pool is due as ever |
 
     So beside an entry for Fable alone, a held reset for Claude's whole week is due when that week is down to its reserve or the held reset is about to expire, and not because Fable's is down.
 
