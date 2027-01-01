@@ -132,7 +132,7 @@ suite("asking a held thread what it needs (need.ask)", () => {
         assert.match(afterView.blocked!.need.how, /4–8 requests/u);
         assert.ok(afterView.blocked!.need.high >= afterView.blocked!.need.low && afterView.blocked!.need.low > 0);
         assert.equal(afterView.blocked!.override!.amounts[0], afterView.blocked!.need.high, "high estimate is offered first");
-        const ovHeld = (await srv.person("overview", {}))["held-threads"].find(({ thread }) => thread.thread === "ask-1");
+        const ovHeld = (await srv.overview())["held-threads"].find(({ thread }) => thread.thread === "ask-1");
         assert.deepEqual(ovHeld?.need, { low: afterView.blocked!.need.low, high: afterView.blocked!.need.high });
       }
       const afterCheck = await srv.person("turn.check", { thread: { workspace: srv.box.id, thread: "ask-1" }, project: "shop", "provider-instance": instance, model });
@@ -153,7 +153,7 @@ suite("asking a held thread what it needs (need.ask)", () => {
       assert.match(desk.notes.get(carryRun.id) ?? "", new RegExp(`1% of ${week}`, "u"));
 
       // Once admitted, `need` disappears from views (even if the thread is later blocked again after override withdrawal).
-      await srv.change("override.withdraw", { override: (await srv.person("overview", {})).overrides[0]!.id });
+      await srv.change("override.withdraw", { override: (await srv.overview()).overrides[0]!.id });
       const clearedView = await srv.person("thread", { thread: { workspace: srv.box.id, thread: "ask-1" } });
       assert.equal(clearedView.blocked!.need, null);
       assert.deepEqual(srv.said, []);
@@ -567,7 +567,7 @@ suite("asking a held thread what it needs (need.ask)", () => {
 
     // 1. `caller` is identical across overview, thread, threads, and turn.check, stays the same across restarts, and differs for another person.
     const [ov1, th1, list1, chk1] = await Promise.all([
-      srv.person("overview", {}),
+      srv.overview(),
       srv.person("thread", { thread: ref }),
       srv.person("threads", { threads: [ref] }),
       srv.person("turn.check", { thread: ref, project: "shop", "provider-instance": "claudeAgent", model: "claude-opus-5-6" }),
@@ -619,7 +619,7 @@ suite("asking a held thread what it needs (need.ask)", () => {
 
     // Fresh Broam always lists the usual work types in both overview and threads even before any label or cap exists.
     assert.deepEqual(
-      (await srv.person("overview", {}))["work-types"].map((one) => one["work-type"]),
+      (await srv.overview())["work-types"].map((one) => one["work-type"]),
       ["building", "dependency-updates", "orchestration", "review"],
     );
     assert.deepEqual(
@@ -692,7 +692,7 @@ suite("asking a held thread what it needs (need.ask)", () => {
     // Second person's grant naming the old held-run is refused with not-held.
     const secondGrant = await srv.asked("override.grant", { "change-id": randomUUID(), thread: ref, "provider-instance": "claudeAgent", model: "claude-opus-5-6", amount: 2, "held-run": heldRun }, otherUser);
     assert.deepEqual(secondGrant.refused, { code: "not-held", message: "The thread changed since you saw it." });
-    assert.equal((await srv.person("overview", {})).overrides.length, 1, "refused second grant wrote nothing");
+    assert.equal((await srv.overview()).overrides.length, 1, "refused second grant wrote nothing");
 
     // Retrying the known grant press or ask press with its original change-id returns its first answer before checking held-run!
     assert.deepEqual((await srv.asked("override.grant", { "change-id": grantPress, thread: ref, "provider-instance": "claudeAgent", model: "claude-opus-5-6", amount: 2, "held-run": heldRun })).result, granted);
@@ -961,7 +961,7 @@ suite("asking a held thread what it needs (need.ask)", () => {
       srv.asked("override.grant", { "change-id": randomUUID(), thread: { workspace: srv.box.id, thread: "r5-conc" }, "provider-instance": "claudeAgent", model: "claude-opus-5-6", amount: 2, "held-run": h5 }, userB),
     ]);
     assert.ok(gA.result !== undefined && gB.result !== undefined, "both concurrent grants while answering must succeed");
-    const r5Ovs = (await srv.person("overview", {})).overrides.filter((o) => o.thread.thread === "r5-conc");
+    const r5Ovs = (await srv.overview()).overrides.filter((o) => o.thread.thread === "r5-conc");
     assert.equal(r5Ovs.length, 2);
     assert.equal(r5Ovs.reduce((sum, o) => sum + (typeof o.amount === "number" ? o.amount : 0), 0), 3, "amounts add up to 3%");
 
@@ -1287,7 +1287,7 @@ suite("asking a held thread what it needs (need.ask)", () => {
     // While qB2 is actively running in between (before carry-on has begun), row is still `owed` so a second grant naming hB2 counts and adds up!
     const g2DuringQ = await srv.asked("override.grant", { "change-id": randomUUID(), thread: { workspace: srv.box.id, thread: "r2-grant-q2" }, "provider-instance": "claudeAgent", model: "claude-opus-5-6", amount: 2, "held-run": hB2 }, userB);
     assert.ok(g2DuringQ.result !== undefined, "grant naming held-run MUST count while pre-existing queued run is running before carry-on");
-    const ovsB2 = (await srv.person("overview", {})).overrides.filter((o) => o.thread.thread === "r2-grant-q2");
+    const ovsB2 = (await srv.overview()).overrides.filter((o) => o.thread.thread === "r2-grant-q2");
     assert.equal(ovsB2.reduce((sum, o) => sum + (typeof o.amount === "number" ? o.amount : 0), 0), 3);
     releaseQ.resolve();
     await until(() => desk.runs("r2-grant-q2").some((r) => /^broam:asked:\d+:message$/u.test(r.message) && r.status === "completed"));
@@ -1757,7 +1757,7 @@ suite("asking a held thread what it needs (need.ask)", () => {
       assert.equal(carryA.text, OVERRIDE_AFTER_ASK_CARRY_ON);
       await until(() => desk.runs("r4-cancel-grant").every((r) => r.endedAt !== null));
       // Withdraw the override on Case A before starting Case B.
-      for (const ov of (await srv.person("overview", {})).overrides.filter((o) => o.thread.thread === "r4-cancel-grant" && o.state === "open")) {
+      for (const ov of (await srv.overview()).overrides.filter((o) => o.thread.thread === "r4-cancel-grant" && o.state === "open")) {
         await srv.change("override.withdraw", { override: ov.id });
       }
       desk.archive("r4-cancel-grant");
@@ -1794,7 +1794,7 @@ suite("asking a held thread what it needs (need.ask)", () => {
       srv.box.onRead = () => undefined;
 
       // Withdraw grant so thread stays blocked when `qOldB` finishes, take `qNewB` out of the queue, let `qOldB` finish, THEN restart Broam!
-      for (const ov of (await srv.person("overview", {})).overrides.filter((o) => o.thread.thread === "r4-cancel-restart" && o.state === "open")) {
+      for (const ov of (await srv.overview()).overrides.filter((o) => o.thread.thread === "r4-cancel-restart" && o.state === "open")) {
         await srv.change("override.withdraw", { override: ov.id });
       }
       desk.cancelQueued("r4-cancel-restart", qNewB);
@@ -1927,7 +1927,7 @@ suite("asking a held thread what it needs (need.ask)", () => {
       assert.equal(beforeRestartView.state, "held");
       assert.equal(beforeRestartView["held-run"], hB);
       assert.equal(beforeRestartView.blocked?.need?.state, "given");
-      assert.ok((await srv.person("overview", {}))["held-threads"].some((t) => t.thread.thread === "r5-restart"));
+      assert.ok((await srv.overview())["held-threads"].some((t) => t.thread.thread === "r5-restart"));
 
       // Halt Broam and prove directly from TurnStore that wait is null while question is owed!
       await srv.halt();
@@ -1947,7 +1947,7 @@ suite("asking a held thread what it needs (need.ask)", () => {
       assert.equal(afterRestartView.state, "held");
       assert.equal(afterRestartView["held-run"], hB);
       assert.equal(afterRestartView.blocked?.need?.state, "given");
-      assert.ok((await srv.person("overview", {}))["held-threads"].some((t) => t.thread.thread === "r5-restart"));
+      assert.ok((await srv.overview())["held-threads"].some((t) => t.thread.thread === "r5-restart"));
 
       const dispBeforeOpenB = desk.dispatched.length;
       await broam.open();

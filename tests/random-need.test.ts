@@ -98,7 +98,7 @@ suite("random sequences of need.ask against an independent oracle", () => {
         }
         return true;
       });
-      const poolByProvider = new Map((await srv.person("overview", {})).division.pools.map((p) => [p.provider, p.id]));
+      const poolByProvider = new Map((await srv.person("budgets", {})).division.pools.map((p) => [p.provider, p.id]));
 
       const replies = [
         "2-5 requests: finish the patch",
@@ -174,7 +174,7 @@ suite("random sequences of need.ask against an independent oracle", () => {
               if (desk.dispatched.slice(g.atDisp).some((d) => d.threadId === threadId)) return true;
               if (desk.runs(threadId).slice(g.atRuns).some((r) => r.status !== "queued")) return true;
               if (archived || removedUndoId !== null || !srv.box.isFollowed) return true;
-              const ovs = (await srv.person("overview", {})).overrides;
+              const ovs = (await srv.overview()).overrides;
               if (!ovs.some((o) => o.id === g.overrideId && o.state === "open")) return true;
               const v = await srv.person("thread", { thread: { workspace: srv.box.id, thread: threadId } });
               if (v.state === "answering" || v.running || v.state !== "held") return true;
@@ -499,7 +499,7 @@ suite("random sequences of need.ask against an independent oracle", () => {
               acceptedGrants.push({ overrideId: granted.override.id, atDisp, atRuns });
               hasOverride = true;
             } else {
-              const openOvs = (await srv.person("overview", {})).overrides.filter((o) => o.thread.thread === threadId && o.state === "open");
+              const openOvs = (await srv.overview()).overrides.filter((o) => o.thread.thread === threadId && o.state === "open");
               for (const ov of openOvs) await srv.change("override.withdraw", { override: ov.id });
               hasOverride = false;
             }
@@ -605,7 +605,7 @@ suite("random sequences of need.ask against an independent oracle", () => {
           return runs.every((r) => r.endedAt !== null) && !held.includes(threadId);
         }, 12_000);
 
-        for (const ov of (await srv.person("overview", {})).overrides.filter((o) => o.thread.thread === threadId && o.state === "open")) {
+        for (const ov of (await srv.overview()).overrides.filter((o) => o.thread.thread === threadId && o.state === "open")) {
           await srv.change("override.withdraw", { override: ov.id });
         }
 

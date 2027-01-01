@@ -36,7 +36,7 @@ suite("ready work, from a person's mark to the work that a workspace begins", ()
   const withNats = (work: (broam: Holding, desk: Desk) => Promise<void>, there: "there" | "away" | "not set" = "there"): (() => Promise<void>) =>
     Holding.with(async (broam, desk) => {
       const { serving } = broam;
-      await until(async () => (await serving.broam.look(), (await serving.person("overview", {})).division.pools[0]!.forecast !== null));
+      await until(async () => (await serving.broam.look(), (await serving.person("budgets", {})).division.pools[0]!.forecast !== null));
       // Its budget is used up, so that nothing of it may begin.
       await broam.close();
       await work(broam, desk);
@@ -48,7 +48,7 @@ suite("ready work, from a person's mark to the work that a workspace begins", ()
       fourDays(serving);
     });
   const events = (): ReadyEvent[] => nats.stream.flatMap(({ event }) => (event.type === "broam.ready.released" ? [event as ReadyEvent] : []));
-  const items = async ({ serving }: Holding): Promise<readonly ReadyItem[]> => (await serving.person("overview", {})).ready;
+  const items = async ({ serving }: Holding): Promise<readonly ReadyItem[]> => (await serving.person("budgets", {})).ready;
   const later = async ({ serving }: Holding, seconds: Seconds): Promise<void> => {
     serving.clockOffset += seconds;
     // What the provider was read as is as old as before.
@@ -139,7 +139,7 @@ suite("ready work, from a person's mark to the work that a workspace begins", ()
     const named = await start<StartAnswer>(broam, { "request-id": "first", owner: "storefront", "work-type": "building", workflow: "accessibility-pass", models: [CLAUDE] }, 200, other.token);
     assert.equal(named.status, "waiting");
     await serving.automation("DELETE", "/v1/starts/{start}", undefined, { start: named.start }, 204, other.token);
-    await until(async () => (await serving.person("overview", {})).workflows.length === 1);
+    await until(async () => (await serving.overview()).workflows.length === 1);
     assert.equal((await serving.asked("ready.add", { "change-id": randomUUID(), item: { kind: "workflow", workspace: serving.box.id, workflow: "accessibility-pass" } })).refused!.code, "not-found");
     await serving.change("ready.add", { item: { kind: "workflow", workspace: other.box.id, workflow: "accessibility-pass" }, providers: ["claude"] });
     await until(() => events().length === 1);
@@ -371,7 +371,7 @@ suite("ready work, from a person's mark to the work that a workspace begins", ()
     assert.equal((await start<ErrorAnswer>(broam, asks(again), 409, other.token)).error.code, "launch-over");
   }));
 
-  const says = async (broam: Holding): Promise<unknown[]> => [(await broam.serving.person("overview", {}))["events-stopped"], ...(await items(broam)).map((one) => [one.state, one["waits-for"]])];
+  const says = async (broam: Holding): Promise<unknown[]> => [(await broam.serving.person("budgets", {}))["events-stopped"], ...(await items(broam)).map((one) => [one.state, one["waits-for"]])];
   test("without NATS work that is held goes on, and it says that nothing can be launched once none is", withNats(async (broam, desk) => {
     desk.open("held", "claude-code");
     assert.equal((await desk.over("held", desk.send("held"))).failure?.class, "usage_limit");

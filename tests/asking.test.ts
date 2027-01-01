@@ -16,13 +16,13 @@ const aMinuteLater = (): void => void (passed += 61_000);
 
 test("a provider instance shows whether its hook asks", Holding.with(async (broam, desk) => {
   const { serving } = broam;
-  const states = async (): Promise<string[]> => (await serving.person("overview", {})).workspaces[0]!["coding-agents"].map((one) => [one.state, ...(one.since === null ? [] : [one["turns-without-asking"]])].join(" "));
+  const states = async (): Promise<string[]> => (await serving.overview()).workspaces[0]!["coding-agents"].map((one) => [one.state, ...(one.since === null ? [] : [one["turns-without-asking"]])].join(" "));
   const are = async (...expected: string[]): Promise<void> => {
     await until(async () => (await states()).join() === expected.join()).catch(async () => assert.deepEqual(await states(), expected));
   };
   const turn = async (agent: Agent, text?: string): Promise<void> => void (await desk.over(agent, desk.send(agent, {}, text)));
   await are("waiting", "waiting", "waiting");
-  assert.deepEqual((await serving.person("overview", {})).workspaces[0]!["coding-agents"].map(({ "provider-instance": instance, name, provider }) => [instance, name, provider]), [["claudeAgent", "Claude", "claude"], ["codex", "Codex", "codex"], ["antigravity", "Antigravity", "antigravity"]]);
+  assert.deepEqual((await serving.overview()).workspaces[0]!["coding-agents"].map(({ "provider-instance": instance, name, provider }) => [instance, name, provider]), [["claudeAgent", "Claude", "claude"], ["codex", "Codex", "codex"], ["antigravity", "Antigravity", "antigravity"]]);
 
   // One points at another address from the start.
   aMinuteLater();
@@ -56,7 +56,7 @@ test("a provider instance shows whether its hook asks", Holding.with(async (broa
   await desk.over("claude-code", await desk.wake("claude-code", { tool: 500 }));
   await turn("claude-code");
   await are("not-asking 2", "holding", "holding");
-  const [claude] = (await serving.person("overview", {})).workspaces[0]!["coding-agents"];
+  const [claude] = (await serving.overview()).workspaces[0]!["coding-agents"];
   assert.ok(Math.abs(Date.parse(claude!.since!) - startedAt!) <= 2000);
 
   // T3 Code can prepare a folder for longer than a minute, also with a message behind it, and nothing asks until it is ready.
@@ -116,7 +116,7 @@ test("a provider instance shows whether its hook asks", Holding.with(async (broa
 for (const [clock, ahead] of [["ahead", 3_600_000], ["behind", -3_600_000], ["right", 0]] as const) {
   test(`a provider instance shows as not asking when that is so and not before, with a list that is late and a server whose clock is ${clock}`, Holding.with(async (broam, desk) => {
     const { serving } = broam;
-    const state = async (): Promise<string> => (await serving.person("overview", {})).workspaces[0]!["coding-agents"].map((one) => `${one.state} ${one["turns-without-asking"]}`)[0]!;
+    const state = async (): Promise<string> => (await serving.overview()).workspaces[0]!["coding-agents"].map((one) => `${one.state} ${one["turns-without-asking"]}`)[0]!;
     const turn = async (thread: string, asks: boolean): Promise<void> => {
       if (asks) desk.asksElsewhere.delete("claude-code");
       else desk.asksElsewhere.set("claude-code", null);

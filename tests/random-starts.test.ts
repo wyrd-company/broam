@@ -201,7 +201,7 @@ async function playManual(seed: number, random: Random): Promise<void> {
       { provider: "codex", session: "beta-seed-codex", percent: 11.0 },
       { provider: "codex", session: "gamma-seed-codex", percent: 9.6 },
     ]);
-    await until(async () => (await srv.broam.look(), (await srv.person("overview", {})).workspaces[0]!["without-thread"].length === 0));
+    await until(async () => (await srv.broam.look(), (await srv.overview()).workspaces[0]!["without-thread"].length === 0));
 
     const starts = new Map<string, ManualStart>();
     const activeRuns = new Map<string, { readonly start: ManualStart; readonly provider: "claude" | "codex" }>();
@@ -215,7 +215,7 @@ async function playManual(seed: number, random: Random): Promise<void> {
     const story: string[] = [];
 
     const readBudgetState = async (owner: "alpha" | "beta" | "gamma", pool: "claude/7d" | "codex/7d"): Promise<{ readonly share: number; readonly used: number; readonly state: string; readonly openNow: number }> => {
-      const ov = await srv.person("overview", {});
+      const ov = await srv.overview();
       const entry = ov.division.budgets.find((b) => b.id === owner)!.pools.find((p) => p.pool === pool)!.own;
       return { share: entry.share, used: entry.used, state: entry.state, openNow: entry.loan?.["open-now"] ?? 0 };
     };
@@ -810,7 +810,7 @@ async function playManual(seed: number, random: Random): Promise<void> {
     story.push(`cleanup@${srv.clock.now - startAt}: purged=${preCleanupSnapshot.length}`);
 
     // Verify workflows from before the 5-week jump are gone, and old start rows were forgotten in turns.db.
-    if ((await srv.person("overview", {})).workflows.length > 0) {
+    if ((await srv.overview()).workflows.length > 0) {
       wrong.push("workflows from >5 weeks ago survived mid-play cleanup");
     }
     {
@@ -989,7 +989,7 @@ async function playLive(seed: number, random: Random, broam: Holding, desk: Desk
   };
 
   const syncClosed = async (agent: Agent): Promise<void> => {
-    const ov = await serving.person("overview", {});
+    const ov = await serving.overview();
     for (const owner of ["storefront", "storefront/checkout"] as const) {
       const ownShare = ov.division.budgets.find((b) => b.id === owner)!.pools.find((p) => p.pool === POOL_OF[agent])!.own.share;
       if (ownShare > 0) closedAt[owner][agent] = null;
@@ -1001,11 +1001,11 @@ async function playLive(seed: number, random: Random, broam: Holding, desk: Desk
     if (open) closedAt[owner][agent] = null;
     if (owner === "storefront") {
       // Setting storefront's own slice requires keeping checkout <= storefront.
-      const ov = await serving.person("overview", {});
+      const ov = await serving.overview();
       const ck = ov.division.budgets.find((b) => b.id === "storefront/checkout")!.pools.find((p) => p.pool === POOL_OF[agent])!.share;
       await serving.change("shares.save", { changes: [{ target: { kind: "budget", budget: "storefront" }, pool: POOL_OF[agent], share: open ? ck + 10 : ck }] });
     } else {
-      const ov = await serving.person("overview", {});
+      const ov = await serving.overview();
       const sf = ov.division.budgets.find((b) => b.id === "storefront")!.pools.find((p) => p.pool === POOL_OF[agent])!.share;
       const sfOwn = ov.division.budgets.find((b) => b.id === "storefront")!.pools.find((p) => p.pool === POOL_OF[agent])!.own.share;
       const desired = open ? 10 : 0;
@@ -1233,7 +1233,7 @@ async function playLive(seed: number, random: Random, broam: Holding, desk: Desk
     } else if (step === "remove-undo") {
       if (removedChangeId === null) {
         const remId = randomUUID();
-        const ans = await serving.asked("workspace.remove", { "change-id": remId, revision: (await serving.person("overview", {})).division.revision, workspace: box.id });
+        const ans = await serving.asked("workspace.remove", { "change-id": remId, revision: (await serving.person("budgets", {})).division.revision, workspace: box.id });
         if (ans.result !== undefined) {
           removedChangeId = remId;
           for (const s of starts.values()) if (s.admitted === null) s.withdrawn = true;
@@ -1479,7 +1479,7 @@ async function playCombined(
   };
 
   const syncClosed = async (agent: Agent): Promise<void> => {
-    const ov = await serving.person("overview", {});
+    const ov = await serving.overview();
     for (const owner of ["storefront", "storefront/checkout"] as const) {
       const ownShare = ov.division.budgets.find((b) => b.id === owner)!.pools.find((p) => p.pool === POOL_OF[agent])!.own.share;
       if (ownShare > 0) closedAt[owner][agent] = null;
@@ -1489,7 +1489,7 @@ async function playCombined(
 
   const setShare = async (owner: "storefront" | "storefront/checkout", agent: Agent, open: boolean): Promise<void> => {
     if (open) closedAt[owner][agent] = null;
-    const ov = await serving.person("overview", {});
+    const ov = await serving.overview();
     if (owner === "storefront") {
       const ck = ov.division.budgets.find((b) => b.id === "storefront/checkout")!.pools.find((p) => p.pool === POOL_OF[agent])!.share;
       await serving.change("shares.save", { changes: [{ target: { kind: "budget", budget: "storefront" }, pool: POOL_OF[agent], share: open ? ck + 15 : ck }] });
@@ -2157,7 +2157,7 @@ async function playCombined(
     } else if (step === "remove-undo") {
       if (removedChangeId === null) {
         const remId = randomUUID();
-        const ans = await serving.asked("workspace.remove", { "change-id": remId, revision: (await serving.person("overview", {})).division.revision, workspace: box.id });
+        const ans = await serving.asked("workspace.remove", { "change-id": remId, revision: (await serving.person("budgets", {})).division.revision, workspace: box.id });
         if (ans.result !== undefined) {
           removedChangeId = remId;
           for (const s of starts.values()) if (s.admitted === null) s.withdrawn = true;

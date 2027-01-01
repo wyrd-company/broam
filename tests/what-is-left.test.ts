@@ -23,7 +23,7 @@ suite("what a budget has left, as a workspace asks it", () => {
   };
   /** Checks each figure against the budget page's own, and gives what each budget has left of Claude's week. */
   const asOnThePage = async (): Promise<Record<string, number | null>> => {
-    const [{ budgets, at }, { division }] = [await list(), await broam.person("overview", {})];
+    const [{ budgets, at }, { division }] = [await list(), await broam.overview()];
     assert.equal(at, new Date(broam.clock.now * 1000).toISOString().replace(".000Z", "Z"));
     assert.deepEqual(budgets.map(({ id, name, product }) => [id, name, product]), division.budgets.map(({ id, name, product }) => [id, name, product]));
     for (const { id, pools } of budgets) {
@@ -86,7 +86,7 @@ suite("what a budget has left, as a workspace asks it", () => {
     broam.read(92, broam.clock.now + 60);
     broam.clock.now += 300;
     await broam.broam.look();
-    const { division } = await broam.person("overview", {});
+    const { division } = await broam.overview();
     for (const { id, pools } of (await list()).budgets) {
       const { state, "back-from-reserve": back } = division.budgets.find((one) => one.id === id)!.pools[0]!.own;
       assert.deepEqual([id, pools[0]!.state, pools[0]!.left], [id, state, state === "closed" ? 0 : back]);
@@ -141,7 +141,7 @@ suite("what a budget has left, as a workspace asks it", () => {
     await broam.automation("POST", "/v1/owners/{product}/{epic}/finish", { "report-id": "done", thread: "one" }, { product: "storefront", epic: "checkout-epic" });
     const ended = { epic: "storefront/checkout-epic", name: "Checkout", finished: { at: "2027-03-02T09:00:00Z", by: "agent" }, "kept-open": false, "counts-in": { id: "storefront", name: "Storefront" }, estimate: null };
     assert.deepEqual([await epic("storefront/checkout-epic"), (await list("one")).thread!.budget.id], [ended, "storefront"]);
-    await broam.change("change.undo", { undo: (await broam.person("overview", {})).finished[0]!.change });
+    await broam.change("change.undo", { undo: (await broam.overview()).finished[0]!.change });
     assert.deepEqual(await epic("storefront/checkout-epic"), { ...ended, finished: null, "kept-open": true, "counts-in": { id: "storefront/checkout-epic", name: "Checkout" } });
   });
 

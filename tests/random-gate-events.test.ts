@@ -350,7 +350,7 @@ async function playLiveSequence(seed: number): Promise<void> {
     }
     srv.clock.now = half;
     await srv.broam.look();
-    await until(async () => (await srv.broam.look(), (await srv.person("overview", {})).workspaces[0]!["without-thread"].length === 0));
+    await until(async () => (await srv.broam.look(), (await srv.overview()).workspaces[0]!["without-thread"].length === 0));
 
     let sfShare = 40;
     let currentUsed = 53;

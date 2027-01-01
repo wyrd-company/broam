@@ -81,7 +81,7 @@ async function setupNarrowed(srv: Serving, before = 15): Promise<void> {
   }
   srv.clock.now = half;
   await srv.broam.look();
-  await until(async () => (await srv.broam.look(), (await srv.person("overview", {})).workspaces[0]!["without-thread"].length === 0));
+  await until(async () => (await srv.broam.look(), (await srv.overview()).workspaces[0]!["without-thread"].length === 0));
 }
 
 /** Sets a Claude run in T3 Code and asks Broam's turn hook for it. */
@@ -289,7 +289,7 @@ suite("narrowed gates end to end", () => {
       });
       await srv.broam.look();
       assert.equal(srv.xolotl.holds.held.length, 1, "review must keep narrowed automation hold up while sched-1 runs");
-      const [listed] = (await srv.person("overview", {}))["held-threads"];
+      const [listed] = (await srv.overview())["held-threads"];
       assert.deepEqual([listed?.thread.thread, listed?.state, listed?.reasons[0]?.kind, listed?.reopens], ["sched-2", "waiting", "narrowed", null], "the page lists it, with no time");
 
       // The thread itself says the same, and what a person can do about it. Its agent has nothing to be asked.
@@ -1145,7 +1145,7 @@ suite("narrowed gates end to end", () => {
       }
       srv.clock.now = week2Half;
       await srv.broam.look();
-      await until(async () => (await srv.broam.look(), (await srv.person("overview", {})).workspaces[0]!["without-thread"].length === 0));
+      await until(async () => (await srv.broam.look(), (await srv.overview()).workspaces[0]!["without-thread"].length === 0));
       assert.equal((await gatesOf(srv)).gates.find((g) => g.budget === "storefront" && g.pool === "claude/7d")!.state, "narrowed");
 
       // Second start in Week 2 MUST wait while r-cross-reset (begun in Week 1) is still running!
