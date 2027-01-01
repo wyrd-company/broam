@@ -6,7 +6,7 @@ import { createServer } from "node:http";
 import { test } from "node:test";
 
 import { launchBrowser } from "./cdp.mjs";
-import { createBackendCallOperation, makeOverview, makeThreadView, WS_BUILD, WS_DOCS } from "./fixtures.mjs";
+import { createPageCallOperation, makeOverview, makeThreadView, WS_BUILD, WS_DOCS } from "./fixtures.mjs";
 
 const FRONTEND_SOURCE = readFileSync(new URL("../src/frontend.mjs", import.meta.url), "utf8");
 const CARD_SOURCE = readFileSync(new URL("./details-card.mjs", import.meta.url), "utf8");
@@ -43,7 +43,7 @@ const HOST_HTML = `<!doctype html>
     import plugin from "/frontend.mjs";
     import { cardIn, createParts } from "/details-card.mjs";
     const settings = Object.freeze({ effective: {}, revisions: { baseRevision: 1, personalRevision: 1 } });
-    const settled = { overview: 0 };
+    const settled = { budgets: 0 };
     const host = {
       parts: createParts(document),
       getSettings: () => settings,
@@ -54,7 +54,7 @@ const HOST_HTML = `<!doctype html>
       navigate: () => {},
       reportError: () => {},
       async callOperation(operation, options) {
-        const actionName = options?.input?.action;
+        const actionName = options?.input?.action === "environments" ? "budgets" : options?.input?.action;
         try {
           const res = await fetch("/api/call", {
             method: "POST",
@@ -115,7 +115,7 @@ const HOST_HTML = `<!doctype html>
 </html>`;
 
 async function startHarness(onAction) {
-  const callOperation = createBackendCallOperation(onAction);
+  const callOperation = createPageCallOperation(onAction);
   const server = createServer(async (req, res) => {
     if (req.url === "/details-card.mjs") {
       res.writeHead(200, { "content-type": "text/javascript; charset=utf-8" }).end(CARD_SOURCE);
@@ -194,7 +194,7 @@ function makeRichOverview() {
       amount: 5,
       state: "open",
       title: "Beta override thread",
-      budget: { id: "storefront", name: "Storefront" },
+      budget: { id: "billing", name: "Billing" },
       at: "2027-03-07T09:20:00Z",
       pools: [{ pool: { id: "claude/7d", provider: "claude", name: "Claude" }, used: 0, until: "2027-03-10T09:00:00Z" }],
     },
@@ -212,7 +212,7 @@ test("Chromium Rule 2 & 3: split press (same meaning sends, changed meaning send
 
   const harness = await startHarness(async ({ action, payload }) => {
     recorded.push({ action, payload: structuredClone(payload) });
-    if (action === "overview") {
+    if (action === "budgets") {
       overviewCount += 1;
       return { result: { result: structuredClone(serverOverview) } };
     }
@@ -265,12 +265,12 @@ test("Chromium Rule 2 & 3: split press (same meaning sends, changed meaning send
   });
 
   const waitForOverviewAfter = async (beforeCount) => {
-    await waitFor(page, `window.__broamTest.settled.overview > ${beforeCount}`);
+    await waitFor(page, `window.__broamTest.settled.budgets > ${beforeCount}`);
     await page.evaluate("new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))");
   };
 
   const renewAndWait = async () => {
-    const before = await page.evaluate("window.__broamTest.settled.overview");
+    const before = await page.evaluate("window.__broamTest.settled.budgets");
     await page.evaluate("window.__broamTest.triggerRenewal()");
     await waitForOverviewAfter(before);
   };
@@ -318,6 +318,8 @@ test("Chromium Rule 2 & 3: split press (same meaning sends, changed meaning send
   assert.equal(recorded.filter((r) => r.action === "lending.save").length, 1, "split press across changed revision must not send lending.save");
 
   // --- 2. workspace.hold ---
+  await page.evaluate(`window.__broamTest.getRoot().querySelector('[data-focus="tab-environments"]').click()`);
+  await waitFor(page, `window.__broamTest.getRoot().querySelector('[data-action=ws-hold]') !== null`);
   const holdSel = `[data-action="ws-hold"][data-workspace-id="${WS_BUILD}"]`;
   pos = await centerOf(page, holdSel);
   await page.evaluate(`window.__savedEl = window.__broamTest.getRoot().querySelector(${JSON.stringify(holdSel)})`);
@@ -371,7 +373,11 @@ test("Chromium Rule 2 & 3: split press (same meaning sends, changed meaning send
 
   // --- 4. override.withdraw ---
   // 4a. Changed meaning: ov-alpha removed while mouse held on first Withdraw -> ov-beta slides into same slot -> nothing sent!
-  const firstWithdrawSel = '#overrides [data-action="withdraw-override"]';
+  await page.evaluate(`window.__broamTest.getRoot().querySelector('[data-focus="tab-budgets"]').click()`);
+  await waitFor(page, `window.__broamTest.getRoot().querySelector('[data-focus=twist-billing]') !== null`);
+  await page.evaluate(`window.__broamTest.getRoot().querySelector('[data-focus="twist-billing"]').click()`);
+  await waitFor(page, 'window.__broamTest.getRoot().querySelector("[data-action=withdraw-override]") !== null');
+  const firstWithdrawSel = '[data-action="withdraw-override"]';
   pos = await centerOf(page, firstWithdrawSel);
   await page.evaluate(`window.__savedEl = window.__broamTest.getRoot().querySelector(${JSON.stringify(firstWithdrawSel)})`);
   assert.equal(await page.evaluate('window.__savedEl.dataset.overrideId'), "ov-alpha");
@@ -379,6 +385,7 @@ test("Chromium Rule 2 & 3: split press (same meaning sends, changed meaning send
   await page.mouse("mousePressed", pos.x, pos.y, { buttons: 1 });
   serverOverview.overrides = [serverOverview.overrides[1]]; // ov-alpha gone; ov-beta now in row 1!
   await renewAndWait();
+  await waitFor(page, 'window.__broamTest.getRoot().querySelector("[data-override-id=ov-beta]") !== null && !window.__savedEl.isConnected');
   assert.equal(
     await page.evaluate(`window.__savedEl === window.__broamTest.getRoot().querySelector(${JSON.stringify(firstWithdrawSel)})`),
     false,
@@ -454,6 +461,8 @@ test("Chromium Rule 2 & 3: split press (same meaning sends, changed meaning send
   };
 
   holdTimeoutsLeft = 2;
+  await pageRetry.evaluate('window.__broamTest.getRoot().querySelector("[data-focus=tab-environments]").click()');
+  await waitFor(pageRetry, 'window.__broamTest.getRoot().querySelector("[data-action=ws-hold]") !== null');
   await pageRetry.evaluate(`window.__broamTest.getRoot().querySelector(${JSON.stringify(holdSel)}).click()`);
   await waitFor(pageRetry, 'window.__broamTest.getRoot().querySelector(\'[data-action="retry-press"]\') !== null');
   const firstPressId = recorded.filter((r) => r.action === "workspace.hold").at(-1).payload["change-id"];
@@ -520,7 +529,7 @@ test("Chromium Issue #33: thread details Try again control key includes press.id
 
   const harness = await startHarness(async ({ action, payload }) => {
     recorded.push({ action, payload: structuredClone(payload) });
-    if (action === "overview") return { result: { result: makeOverview() } };
+    if (action === "budgets") return { result: { result: makeOverview() } };
     if (action === "thread") return { result: { result: structuredClone(threadView) } };
     if (action === "override.grant") {
       if (overrideFails > 0) {
@@ -588,7 +597,7 @@ test("Chromium Issue #33: thread details Try again control key includes press.id
   assert.equal(retryCall.payload["change-id"], id2);
 });
 
-test("Chromium Rule 2 & 3: split press (same meaning & changed meaning) for form controls: save-shares, add-budget, edit-budget save & remove, and cap-save", async (t) => {
+test("Chromium Rule 2 & 3: split press (same meaning & changed meaning) for form controls: save-shares, add-budget, edit-budget save & remove", async (t) => {
   const serverOverview = makeOverview();
   serverOverview.division.revision = 4;
   const recorded = [];
@@ -596,7 +605,7 @@ test("Chromium Rule 2 & 3: split press (same meaning & changed meaning) for form
 
   const harness = await startHarness(async ({ action, payload }) => {
     recorded.push({ action, payload: structuredClone(payload) });
-    if (action === "overview") {
+    if (action === "budgets") {
       overviewCount += 1;
       return { result: { result: structuredClone(serverOverview) } };
     }
@@ -672,12 +681,12 @@ test("Chromium Rule 2 & 3: split press (same meaning & changed meaning) for form
   });
 
   const waitForOverviewAfter = async (beforeCount) => {
-    await waitFor(page, `window.__broamTest.settled.overview > ${beforeCount}`);
+    await waitFor(page, `window.__broamTest.settled.budgets > ${beforeCount}`);
     await page.evaluate("new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))");
   };
 
   const renewAndWait = async () => {
-    const before = await page.evaluate("window.__broamTest.settled.overview");
+    const before = await page.evaluate("window.__broamTest.settled.budgets");
     await page.evaluate("window.__broamTest.triggerRenewal()");
     await waitForOverviewAfter(before);
   };
@@ -845,43 +854,6 @@ test("Chromium Rule 2 & 3: split press (same meaning & changed meaning) for form
   await waitForOverviewAfter(ovBeforeRemove);
   assert.equal(recorded.filter((r) => r.action === "budget.remove").length, 1);
 
-  // --- 4. Work-type limit Save (cap-save) ---
-  await page.evaluate('window.__broamTest.getRoot().querySelector(\'[data-focus="cap-share-dependency-updates"]\').click()');
-  await waitFor(page, 'window.__broamTest.getRoot().querySelector(\'[data-focus="cap-input-dependency-updates-all"]\') !== null');
-  await page.evaluate(`(() => {
-    const inp = window.__broamTest.getRoot().querySelector('[data-focus="cap-input-dependency-updates-all"]');
-    inp.value = "7";
-    inp.dispatchEvent(new Event("input", { bubbles: true }));
-  })()`);
-  await waitFor(page, 'window.__broamTest.getRoot().querySelector(\'[data-action="cap-save"]\')?.disabled === false');
-
-  // 4a. Changed meaning (limit changes 7 -> 9 while mouse held) -> sends nothing!
-  const capSavesBefore = recorded.filter((r) => r.action === "shares.save").length;
-  pos = await centerOf(page, '[data-action="cap-save"]');
-  await page.evaluate('window.__savedEl = window.__broamTest.getRoot().querySelector(\'[data-action="cap-save"]\')');
-  await page.mouse("mouseMoved", pos.x, pos.y, { buttons: 0 });
-  await page.mouse("mousePressed", pos.x, pos.y, { buttons: 1 });
-  await page.evaluate(`(() => {
-    const inp = window.__broamTest.getRoot().querySelector('[data-focus="cap-input-dependency-updates-all"]');
-    inp.value = "9";
-    inp.dispatchEvent(new Event("input", { bubbles: true }));
-  })()`);
-  await waitFor(page, 'window.__broamTest.getRoot().querySelector(\'[data-action="cap-save"]\')?.disabled === false && window.__broamTest.getRoot().querySelector(\'[data-action="cap-save"]\') !== window.__savedEl');
-  await page.mouse("mouseReleased", pos.x, pos.y, { buttons: 0 });
-  await new Promise((r) => setTimeout(r, 100));
-  assert.equal(recorded.filter((r) => r.action === "shares.save").length, capSavesBefore);
-
-  // 4b. Same meaning across renewal -> stays same element & sends!
-  pos = await centerOf(page, '[data-action="cap-save"]');
-  await page.evaluate('window.__savedEl = window.__broamTest.getRoot().querySelector(\'[data-action="cap-save"]\')');
-  await page.mouse("mouseMoved", pos.x, pos.y, { buttons: 0 });
-  await page.mouse("mousePressed", pos.x, pos.y, { buttons: 1 });
-  serverOverview.at = "2027-03-07T10:00:00Z";
-  await renewAndWait();
-  assert.equal(await page.evaluate('window.__savedEl === window.__broamTest.getRoot().querySelector(\'[data-action="cap-save"]\')'), true);
-  await page.mouse("mouseReleased", pos.x, pos.y, { buttons: 0 });
-  await waitFor(page, 'window.__broamTest.getRoot().querySelector(\'[data-action="cap-save"]\') === null');
-  assert.equal(recorded.filter((r) => r.action === "shares.save").length, capSavesBefore + 1);
 });
 
 test("Chromium Rule 3: renewal during share drag, during typing in fields, and during Covers scroll + search preserves elements, drag, caret, and scrollTop", async (t) => {
@@ -900,7 +872,7 @@ test("Chromium Rule 3: renewal during share drag, during typing in fields, and d
 
   const harness = await startHarness(async ({ action, payload }) => {
     recorded.push({ action, payload: structuredClone(payload) });
-    if (action === "overview") {
+    if (action === "budgets") {
       overviewCount += 1;
       return { result: { result: structuredClone(serverOverview) } };
     }
@@ -948,9 +920,9 @@ test("Chromium Rule 3: renewal during share drag, during typing in fields, and d
   });
 
   const renewAndWait = async () => {
-    const before = await page.evaluate("window.__broamTest.settled.overview");
+    const before = await page.evaluate("window.__broamTest.settled.budgets");
     await page.evaluate("window.__broamTest.triggerRenewal()");
-    await waitFor(page, `window.__broamTest.settled.overview > ${before}`);
+    await waitFor(page, `window.__broamTest.settled.budgets > ${before}`);
     await page.evaluate("new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))");
   };
 
@@ -1031,12 +1003,12 @@ test("Chromium Rule 3: renewal during share drag, during typing in fields, and d
   await checkTypingAcrossRenewal('[data-focus="row-share-budget:billing"]', '[data-focus="row-share-budget:billing-input"]', "19", "19.");
   await page.evaluate('window.__broamTest.getRoot().querySelector(\'[data-focus="cancel-shares-btn"]\').click()');
 
-  await checkTypingAcrossRenewal('[data-focus="cell-budget:billing-claude/7d"]', '[data-focus="cell-share-budget:billing-claude/7d-input"]', "14", "14.");
+  await page.evaluate(`window.__broamTest.getRoot().querySelector('[data-focus="pool-tab-claude/7d"]').click()`);
+  await checkTypingAcrossRenewal('[data-focus="bar-share-budget:billing"]', '[data-focus="bar-share-budget:billing-input"]', "14", "14.");
   await page.evaluate('window.__broamTest.getRoot().querySelector(\'[data-focus="cancel-shares-btn"]\').click()');
 
-  await checkTypingAcrossRenewal('[data-focus="cap-share-dependency-updates"]', '[data-focus="cap-input-dependency-updates-all"]', "8", "8.");
-  await page.evaluate('window.__broamTest.getRoot().querySelector("#limits .b-acts button.b-ghost").click()');
 
+  await page.evaluate(`window.__broamTest.getRoot().querySelector('[data-focus="pool-tab-all"]').click()`);
   // 3. Renewal WHILE Covers list is scrolled AND searched in Add budget!
   await page.evaluate('window.__broamTest.getRoot().querySelector(\'[data-focus="add-budget-btn"]\').click()');
   await waitFor(page, 'window.__broamTest.getRoot().querySelector(\'[data-focus="add-cov-search"]\') !== null');

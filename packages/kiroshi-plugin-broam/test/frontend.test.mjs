@@ -3,7 +3,7 @@ import { test } from "node:test";
 
 import { Window } from "happy-dom";
 
-import { createBackendCallOperation, makeOverview, neverRead, WS_BUILD, WS_DOCS } from "./fixtures.mjs";
+import { createPageCallOperation, makeOverview, neverRead, WS_BUILD, WS_DOCS } from "./fixtures.mjs";
 
 const settle = async (ms = 20) => {
   for (let i = 0; i < 40; i += 1) await Promise.resolve();
@@ -37,7 +37,7 @@ async function mountPage(t, handler, { width = 1280 } = {}) {
   const openedThreads = [];
   let openedSettings = 0;
   const settings = Object.freeze({});
-  const callOperation = createBackendCallOperation(handler);
+  const callOperation = createPageCallOperation(handler);
   const pageContrib = definition.contributions.find((c) => c.point === "sidebar-page");
   const instance = pageContrib.mount({
     element,
@@ -73,7 +73,7 @@ test("loading skeleton, active week overview, accounts-left-out, and held thread
   });
 
   const view = await mountPage(t, async ({ action }) => {
-    assert.equal(action, "overview");
+    assert.equal(action, "budgets");
     await waitOverview;
     return { result: { result: overview } };
   });
@@ -83,16 +83,17 @@ test("loading skeleton, active week overview, accounts-left-out, and held thread
   resolveOverview();
   await settle();
 
+  view.root.querySelector('[data-focus="provider-open-codex"][aria-expanded=false]')?.click();
+  for (const name of ["storefront", "storefront/checkout-epic", "unassigned"]) view.root.querySelector('[data-focus="twist-' + name + '"]').click();
+  await settle();
   const content = view.text();
-  assert.match(content, /Other accounts not measured/u);
-  assert.match(content, /1 more Codex account was used this week and is not in these figures\./u);
+  assert.match(content, /1 other account not measured/u);
   assert.match(content, /Add promotion/u);
   assert.match(content, /Add work/u);
   assert.match(content, /Storefront/u);
   assert.match(content, /Checkout/u);
   assert.match(content, /Everything else/u);
   assert.match(content, /Dependency updates/u);
-  assert.match(content, /Address form validation/u);
   assert.match(content, /Needs 1–2%/u);
   assert.match(content, /Until about/u);
   assert.match(content, /Waiting for a person to continue/u);
@@ -111,7 +112,7 @@ test("typing a share previews via Broam, recovers from refusal with limit, and r
 
   const view = await mountPage(t, async ({ action, payload }) => {
     calls.push({ action, payload });
-    if (action === "overview") return { result: { result: overview } };
+    if (action === "budgets") return { result: { result: overview } };
     if (action === "shares.preview") {
       const [ch] = payload.changes;
       if (ch.share > 55) {
@@ -227,7 +228,7 @@ test("Covers list, AddBudget, lending switch, loan without parts, and workspace 
   const calls = [];
   const view = await mountPage(t, async ({ action, payload }) => {
     calls.push({ action, payload });
-    if (action === "overview") return { result: { result: overview } };
+    if (action === "budgets") return { result: { result: overview } };
     if (action === "budget.preview") {
       const covers = (payload.budget.covers ?? []).map((source) => {
         if (source.kind === "project" && source.project === "project-store") {
@@ -274,9 +275,6 @@ test("Covers list, AddBudget, lending switch, loan without parts, and workspace 
 
   await settle();
 
-  // Not-asking banner + Codex /hooks reminder in Environments.
-  assert.match(view.text(), /Codex on docs-box isn’t held/u);
-  assert.match(view.text(), /In Codex, approve the hook with \/hooks/u);
 
   // Open Checkout detail: verify loan without parts has no colon/from, and switch calls lending.save.
   view.root.querySelector('[data-focus="twist-storefront/checkout-epic"]').click();
@@ -290,6 +288,9 @@ test("Covers list, AddBudget, lending switch, loan without parts, and workspace 
   assert.equal(calls.find((c) => c.action === "lending.save").payload.lends, false);
 
   // Workspace hold & remove.
+  view.root.querySelector('[data-focus="tab-environments"]').click();
+  await settle(40);
+  assert.match(view.text(), /In Codex, approve the hook with \/hooks/u);
   view.root.querySelector(`[data-action="ws-hold"][data-workspace-id="${WS_BUILD}"]`).click();
   await settle();
   assert.deepEqual(
@@ -302,6 +303,8 @@ test("Covers list, AddBudget, lending switch, loan without parts, and workspace 
   assert.equal(calls.find((c) => c.action === "workspace.remove").payload.workspace, WS_DOCS);
 
   // Open Add budget form: no explanatory copy before anything is ticked.
+  view.root.querySelector('[data-focus="tab-budgets"]').click();
+  await settle(40);
   view.root.querySelector('[data-focus="add-budget-btn"]').click();
   await settle();
   assert.doesNotMatch(view.text(), /This week’s use moves with it\./u);
@@ -347,7 +350,7 @@ test("unreachable state keeps last figures with age and disables changes; denied
   const overview = makeOverview();
   const view = await mountPage(t, async ({ action }) => {
     if (down) return { error: { code: "backend_failed", message: "Connection refused." } };
-    if (action === "overview") return { result: { result: overview } };
+    if (action === "budgets") return { result: { result: overview } };
     throw new Error(`Unexpected ${action}`);
   });
   await settle();
@@ -363,8 +366,6 @@ test("unreachable state keeps last figures with age and disables changes; denied
   assert.doesNotMatch(view.text(), /15 seconds/u);
   assert.equal((view.text().match(/Figures from/gu) ?? []).length, 1, "age is shown once");
   assert.equal(view.root.querySelectorAll(".b-alert").length, 1, "single alert box when unreachable");
-  assert.equal(view.root.querySelector("#environments").querySelectorAll(".b-success").length, 0, "coding agents are muted when Broam is unreachable");
-  assert.ok(view.root.querySelector("#environments").querySelector(".b-muted"), "last known agent states show muted");
   assert.equal(view.root.querySelector('[data-focus="add-budget-btn"]').disabled, true);
 
   // Xolotl silent also never claims a hold on coding agents.
@@ -402,7 +403,8 @@ test("first run without workspaces shows pools and join command; with workspaces
   const v1 = await mountPage(t, async () => ({ result: { result: noWs } }));
   await settle();
   assert.match(v1.text(), /No budgets/u);
-  assert.match(v1.text(), /No environment has joined/u);
+  v1.findButton("Join an environment").click();
+  await settle();
   assert.match(v1.text(), /npx @wyrd-company\/broam-hook setup/u);
 
   const withWs = makeOverview({
@@ -434,7 +436,7 @@ test("slow budget.preview keeps bar and table on base division until preview arr
   });
 
   const view = await mountPage(t, async ({ action, payload }) => {
-    if (action === "overview") return { result: { result: overview } };
+    if (action === "budgets") return { result: { result: overview } };
     if (action === "budget.preview") {
       await previewGate;
       const next = structuredClone(overview.division);
@@ -540,8 +542,8 @@ test("resets and overrides hide when empty, and ready work and promotions can al
   win.document.body.append(element);
   const ac = new AbortController();
   t.after(() => ac.abort());
-  const callOperation = createBackendCallOperation(async ({ action }) => {
-    if (action === "overview") return { result: { result: overview } };
+  const callOperation = createPageCallOperation(async ({ action }) => {
+    if (action === "budgets") return { result: { result: overview } };
     return { result: { result: { "undo-until": "2099-03-07T10:10:00Z" } } };
   });
   const host = { getSettings: () => ({}), openThread: () => {}, openSettings: () => {}, openPage: () => {}, navigate: () => {}, reportError: () => {}, callOperation };
@@ -549,6 +551,7 @@ test("resets and overrides hide when empty, and ready work and promotions can al
   mountBudgetPage({ element, host, signal: ac.signal });
   await settle();
 
+  element.shadowRoot.querySelector('[data-focus="provider-open-claude"][aria-expanded=false]')?.click();
   const text = element.shadowRoot.textContent;
   assert.match(text, /Ready work/u);
   assert.match(text, /Add work/u);
@@ -562,6 +565,7 @@ test("a provider in its first week is new and can have a promotion", async (t) =
   overview.division.pools[1]["is-new"] = true;
   const view = await mountPage(t, async () => ({ result: { result: overview } }));
   await settle();
+  for (const btn of view.root.querySelectorAll(".b-pool-top[aria-expanded=false]")) btn.click();
   const heads = [...view.root.querySelectorAll(".b-pool")].map((head) => [/New/u.test(head.textContent), /Add promotion/u.test(head.textContent)]);
   assert.deepEqual(heads, [[false, true], [true, true], [false, true]]);
 });
@@ -622,8 +626,8 @@ test("page words avoid internal window IDs, raw thread IDs, and raw pool IDs", a
   win.document.body.append(element);
   const ac = new AbortController();
   t.after(() => ac.abort());
-  const callOperation = createBackendCallOperation(async ({ action }) => {
-    if (action === "overview") return { result: { result: overview } };
+  const callOperation = createPageCallOperation(async ({ action }) => {
+    if (action === "budgets") return { result: { result: overview } };
     return { result: { refused: { code: "x", message: "x" } } };
   });
   const host = { getSettings: () => ({}), openThread: () => {}, openSettings: () => {}, openPage: () => {}, navigate: () => {}, reportError: () => {}, callOperation };
@@ -631,13 +635,16 @@ test("page words avoid internal window IDs, raw thread IDs, and raw pool IDs", a
   mountBudgetPage({ element, host, signal: ac.signal });
   await settle();
 
+  element.shadowRoot.querySelector('[data-focus="provider-open-claude"][aria-expanded=false]')?.click();
+  element.shadowRoot.querySelector('[data-focus="twist-storefront/checkout-epic"]').click();
+  await settle();
   const text = element.shadowRoot.textContent;
   assert.match(text, /No model used lately counts toward this limit\./u);
   assert.doesNotMatch(text, /None of your models use this limit/u);
   assert.doesNotMatch(text, /No models match/u);
   assert.doesNotMatch(text, /\b7d\b/u);
   assert.doesNotMatch(text, /thread-uuid-internal-999/u);
-  const heldBtn = element.shadowRoot.querySelector("#held .b-line-btn");
+  const heldBtn = element.shadowRoot.querySelector(".b-detail .b-line-btn");
   assert.ok(heldBtn);
   assert.match(heldBtn.textContent, /Thread/u);
   assert.doesNotMatch(heldBtn.getAttribute("aria-label") ?? "", /thread-uuid-internal-999/u);
@@ -650,14 +657,16 @@ test("a provider that was never read stands in its place without a figure, and n
   const { root, text } = await mountPage(t, async () => ({ result: { result: overview } }), { width: 1200 });
   await settle();
   const heads = [...root.querySelectorAll("thead .b-pool")];
-  assert.deepEqual(heads.map((head) => head.querySelector("b").textContent), ["Claude", "Codex", "Gemini"]);
-  assert.match(heads[0].textContent, /^ClaudeNot read yetBudgets not appliedSince .*\d\d:\d\d$/u);
+  assert.deepEqual(heads.map((head) => head.querySelector(".b-pool-top").textContent), ["Claude", "Codex", "Antigravity"]);
+  assert.match(heads[0].textContent, /^ClaudeNot read yet · Since .*\d\d:\d\d$/u);
   assert.equal(heads[0].querySelector(".b-week"), null, "an empty bar would say that nothing is used");
   for (const row of root.querySelectorAll(".b-table > tbody > tr:not(.b-under, .b-divider)")) {
-    assert.equal(row.children.length, 5);
     assert.equal(row.children[2].textContent, "");
   }
-  assert.match(text(), /claude-opus-5-6Not read yet41 requests.*glm-5\.2-airNo weekly limit212 requests/u);
+  root.querySelector('[data-focus="provider-open-claude"][aria-expanded=false]')?.click();
+  assert.match(text(), /claude-opus-5-6.*41 requests.*glm-5\.2-air.*212 requests/u);
+  root.querySelector('[data-focus="tab-environments"]').click();
+  await settle();
   const agents = [...root.querySelectorAll(".b-agents")][0];
   assert.deepEqual([...agents.children].map((li) => li.textContent.trim()), ["Claude CodeNot applied", "CodexHeld to budgets", "AntigravityHeld to budgets"]);
 });
@@ -667,7 +676,7 @@ test("before anyone has set a budget, a provider that was never read says only t
   overview.division.budgets = overview.division.budgets.filter(({ id }) => id === "unassigned");
   const { root, text } = await mountPage(t, async () => ({ result: { result: overview } }));
   await settle();
-  assert.match(root.querySelector(".b-pools .b-pool").textContent, /^ClaudeNot read yetSince /u);
+  assert.match(root.querySelector(".b-pools .b-pool").textContent, /^ClaudeNot read yet · Since /u);
   assert.doesNotMatch(text(), /not applied/iu, "there is nothing to apply");
 });
 
@@ -676,7 +685,9 @@ test("a planned epic's form says what is free in its project, and in Unassigned 
     const overview = makeOverview({ planned: [{ owner, name: "Search", estimate: { tasks: 12, "finished-tasks": 0, "offers-share": null, pools: [] } }] });
     const { root } = await mountPage(t, async () => ({ result: { result: overview } }));
     await settle();
-    [...root.querySelectorAll(".b-alert")].find((one) => one.textContent.includes("Search: planned")).querySelector("button").click();
+    root.querySelector('[data-focus="tab-notifications"]').click();
+    await settle();
+    [...root.querySelectorAll(".b-alert")].find((one) => one.textContent.includes("Search")).querySelector("button:last-child").click();
     await settle();
     assert.equal(root.querySelector("#af-says").textContent.trim(), `${isFree(overview.division)}% free`);
   }

@@ -1,3 +1,4 @@
+import { insideFirst, partOfWeek, shareWarning } from "./providers.mjs";
 // The week division bar: drag edges within Broam's [least, most] bounds, or press any number to type.
 // Never computes budget rules; reads all shares, bounds and usage from Broam's Division.
 import { pct, poolNameById, startingShareOf, targetKey } from "./format.mjs";
@@ -152,6 +153,7 @@ export function renderBar({
   baseDivision,
   division,
   poolId,
+  columns,
   vertical,
   typing,
   texts,
@@ -170,11 +172,19 @@ export function renderBar({
   onSave,
   onCancel,
 }) {
-  const poolName = poolId ? poolNameById(division, poolId) : null;
+  const selected = columns.find((column) => column.pools[0]?.id === poolId);
+  const poolName = selected?.name;
+  const lanes = selected?.pools ?? columns.flatMap((column) => column.pools.filter((p) => insideFirst(p, division)));
   const barEl = reuseNode("bar-root", () => h("div", { class: "d-bar", role: "group" }));
 
   const displayedShare = (target) => {
     const info = readShareInfo(division, target, poolId);
+    if (selected) {
+      const bounds = selected.pools.map((p) => readShareInfo(division, target, p.id));
+      info.least = Math.max(...bounds.map((v) => v.least));
+      info.most = Math.min(...bounds.map((v) => v.most));
+      info.differs = bounds.some((v) => v.differs);
+    }
     const key = targetKey(target);
     if (dragState && dragState.key === key) {
       return { ...info, share: dragState.value };
@@ -382,11 +392,23 @@ export function renderBar({
     );
   };
 
-  const makeLeaf = ({ leafKey, target, name, value, cls = "", editable = true, differs = false, used }) => {
+  const makeLeaf = ({ leafKey, target, name, value, cls = "", editable = true, differs = false, budget }) => {
     const key = target ? targetKey(target) : leafKey ?? name;
     const isTyping = Boolean(target && typing?.at === "bar" && typing.key === key);
-    const tiny = isTyping ? "" : value < 3 ? " d-none" : value < 6 ? " d-tiny" : "";
-    const fillPct = poolId && used !== undefined && value > 0 ? Math.min(100, (100 * used) / value) : null;
+    const tiny = isTyping ? " d-typing" : "";
+    const readings = budget && lanes.map((pool) => {
+      const own = budget.pools.find((bp) => bp.pool === pool.id)?.own;
+      const used = partOfWeek(pool, own?.used);
+      const share = partOfWeek(pool, own?.share);
+      const label = pool.name + ": " + pct(used) + " of " + pct(share) + (pool.inside?.part ? " of " + poolNameById(division, pool.inside.pool) + "’s week" : "");
+      const hot = shareWarning(pool, own);
+      return h("span", { class: "d-lane" + (hot ? " d-hot" : ""), role: "img", title: label, "aria-label": label },
+        vertical && !selected ? createProviderMark(doc, pool.provider, 11) : null,
+        h("span", { class: "d-track", style: "inline-size:" + (pool.inside?.part ?? 100) + "%" },
+          used != null && share > 0 ? h("i", { style: "inline-size:" + Math.min(100, 100 * used / share) + "%" }) : null,
+          own?.line != null && own.share > 0 ? h("b", { style: "inset-inline-start:" + Math.min(100, 100 * own.line / own.share) + "%" }) : null),
+        selected ? h("em", null, pct(used) + " used") : null);
+    });
 
     const controlNode =
       editable && target
@@ -419,7 +441,7 @@ export function renderBar({
     return reuseNode(
       `bar-leaf:${key}`,
       () => {
-        const fillEl = h("i", { class: "d-fill" });
+        const fillEl = h("div", { class: "d-lanes" });
         const nameEl = h("span", { class: "d-name" });
         const textWrap = h("span", { class: "d-text" }, nameEl);
         const leaf = h("div", null, textWrap);
@@ -432,12 +454,8 @@ export function renderBar({
         if (nameEl.textContent !== name) nameEl.textContent = name;
         if (nameEl.getAttribute("title") !== name) nameEl.setAttribute("title", name);
         patchChildren(textWrap, [nameEl, controlNode]);
-        if (fillPct !== null) {
-          fillEl.setAttribute("style", `${vertical ? "block" : "inline"}-size:${fillPct}%`);
-          patchChildren(leaf, [fillEl, textWrap]);
-        } else {
-          patchChildren(leaf, [textWrap]);
-        }
+        if (readings) patchWhenChanged(fillEl, JSON.stringify([lanes, budget.pools, vertical, !!selected]), () => readings);
+        patchChildren(leaf, [readings ? fillEl : null, textWrap]);
       },
     );
   };
@@ -467,7 +485,7 @@ export function renderBar({
           },
         );
         patchChildren(ePart, [
-          makeLeaf({ target: eTarget, name: e.name, value: eInfo.share, cls: "d-epic", editable: !eFresh, differs: eInfo.differs, used: eInfo.used }),
+          makeLeaf({ target: eTarget, name: e.name, value: eInfo.share, cls: "d-epic", editable: !eFresh, differs: eInfo.differs, budget: e }),
           !eFresh ? makeEdge({ target: eTarget, name: e.name }) : null,
         ]);
         return ePart;
@@ -478,7 +496,7 @@ export function renderBar({
         () => h("div", { class: "d-part" }),
         (el) => el.setAttribute("style", grow(restVal)),
       );
-      patchChildren(restPart, [makeLeaf({ leafKey: `${b.id}:rest`, target: null, name: "Everything else", value: restVal, editable: false, used: bInfo.ownUsed })]);
+      patchChildren(restPart, [makeLeaf({ leafKey: `${b.id}:rest`, target: null, name: "Everything else", value: restVal, editable: false, budget: b })]);
       innerNodes.push(restPart);
 
       const innerWrap = reuseNode(`bar-inner:${b.id}`, () => h("div", { class: "d-inner" }));
@@ -508,7 +526,7 @@ export function renderBar({
         },
       );
       patchChildren(bPart, [
-        makeLeaf({ target: bTarget, name: b.name, value: bInfo.share, editable: !isFresh, differs: bInfo.differs, used: bInfo.used }),
+        makeLeaf({ target: bTarget, name: b.name, value: bInfo.share, editable: !isFresh, differs: bInfo.differs, budget: b }),
         hasEdge ? makeEdge({ target: bTarget, name: b.name }) : null,
       ]);
       parts.push(bPart);
@@ -520,7 +538,7 @@ export function renderBar({
     () => h("div", { class: "d-part" }),
     (el) => el.setAttribute("style", grow(unassignedShare)),
   );
-  patchChildren(unPart, [makeLeaf({ leafKey: "unassigned", target: null, name: "Unassigned", value: unassignedShare, cls: "d-un", editable: false, used: unassignedInfo.used })]);
+  patchChildren(unPart, [makeLeaf({ leafKey: "unassigned", target: null, name: "Unassigned", value: unassignedShare, cls: "d-un", editable: false, budget: division.budgets.find((b) => b.id === "unassigned") })]);
   parts.push(unPart);
 
   const reserveTarget = { kind: "reserve" };
@@ -540,20 +558,17 @@ export function renderBar({
   barEl.className = `d-bar${vertical ? " d-tall" : ""}${unassignedShare < 3 ? " d-shut" : ""}`;
   barEl.setAttribute("aria-label", poolName ? `${poolName}’s week, divided` : "The week, divided");
   patchChildren(barEl, parts);
-  return barEl;
+  const wrap = reuseNode("bar-layout", () => h("div"));
+  wrap.className = "d-layout" + (vertical ? " d-phone" : "") + (selected ? " d-one" : "");
+  wrap.style.setProperty("--lanes", String(lanes.length));
+  wrap.style.setProperty("--parts", String(division.budgets.length + 1));
+  const labels = vertical ? null : patchWhenChanged(reuseNode("bar-labels", () => h("div", { class: "d-gut", "aria-hidden": "true" })), JSON.stringify(lanes.map((p) => [p.provider, p.name])), () =>
+    lanes.map((p) => h("span", null, createProviderMark(doc, p.provider, 12), p.name)));
+  patchChildren(wrap, [labels, barEl]);
+  return wrap;
 }
 
-/** Provider switcher tabs over the division bar. */
-export function renderProviderTabs({ doc, h, reuseNode, division, selectedPoolId, onSelect }) {
-  const pools = division.pools ?? [];
-  const countsByProvider = new Map();
-  for (const pool of pools) countsByProvider.set(pool.provider, (countsByProvider.get(pool.provider) ?? 0) + 1);
-
-  const hasDiffers = (poolId) => {
-    if (division.reserve.pools.some((rp) => rp.pool === poolId && rp.differs)) return true;
-    return division.budgets.some((b) => b.pools.some((bp) => bp.pool === poolId && bp.differs));
-  };
-
+export function renderProviderTabs({ doc, h, reuseNode, division, columns, selectedPoolId, onSelect }) {
   const allTab = reuseButton(doc, h, reuseNode, "pool-tab-all", {
     className: "",
     ariaPressed: String(selectedPoolId === null),
@@ -561,26 +576,19 @@ export function renderProviderTabs({ doc, h, reuseNode, division, selectedPoolId
     onclick: () => onSelect(null),
   });
 
-  const poolTabs = pools.map((pool) => {
-    const differs = hasDiffers(pool.id);
-    const multi = (countsByProvider.get(pool.provider) ?? 0) > 1;
-    const label = `${pool.name} only${differs ? ", differs" : ""}`;
-    return reuseButton(doc, h, reuseNode, `pool-tab-${pool.id}`, {
+  const poolTabs = columns.map(({ id, name, pools }) => {
+    const first = pools[0]?.id;
+    const differs = [division.reserve, ...division.budgets].some((b) =>
+      b.pools.some((bp) => bp.differs && pools.some((p) => p.id === bp.pool)));
+    return reuseButton(doc, h, reuseNode, "pool-tab-" + (first ?? id), {
       className: "",
-      ariaPressed: String(selectedPoolId === pool.id),
-      title: label,
-      ariaLabel: label,
-      createChildren: (btn) => {
-        const mark = createProviderMark(doc, pool.provider, 15);
-        btn._els = { mark, nameSpan: h("span"), dotEl: h("i", { class: "d-dot", "aria-hidden": "true" }) };
-        return mark;
-      },
-      onclick: () => onSelect(pool.id),
-      update: (btn) => {
-        const { mark, nameSpan, dotEl } = btn._els;
-        if (multi && nameSpan.textContent !== pool.name) nameSpan.textContent = pool.name;
-        patchChildren(btn, [mark, multi ? nameSpan : null, differs ? dotEl : null]);
-      },
+      disabled: !first,
+      ariaPressed: String(selectedPoolId === first),
+      ariaLabel: name + (differs ? ", differs" : ""),
+      onclick: () => onSelect(first),
+      update: (btn) => patchWhenChanged(btn, JSON.stringify([name, differs]), () => [
+        createProviderMark(doc, id, 15), doc.createTextNode(name), differs && h("i", { class: "d-dot", "aria-hidden": "true" }),
+      ]),
     });
   });
 

@@ -1,11 +1,12 @@
+import { insideFirst, partOfWeek, shareWarning } from "./providers.mjs";
 // Table and phone cards of budgets, provider cells, mini bars, expanded budget details
 // (epic course, lending switch, loan breakdown, held list for budget), reserve, and used elsewhere.
 import { renderShareControl } from "./bar.mjs";
 import { controlIdentityKey, createIcon, createProviderMark, patchChildren, patchWhenChanged, reuseButton } from "./dom.mjs";
 import { andList, describeCovers, formatReopens, formatShortDay, formatShortTime, pct, poolNameById, round1, targetKey, weekColumns, workTypeLabel } from "./format.mjs";
-import { renderFinishButton } from "./finished.mjs";
+import { renderFinishButton, renderFinished } from "./finished.mjs";
 import { renderAddBudget, renderEditBudget, renderSays } from "./forms.mjs";
-import { renderHeldList } from "./lists.mjs";
+import { renderHeldList, renderOverrides } from "./lists.mjs";
 import { describeState } from "./status.mjs";
 
 /** What a part of an epic's use is called: its type of work, or "None" as in the thread's details. */
@@ -44,8 +45,10 @@ function renderCourse(ctx, budget, division) {
   const estimate = budget.estimate;
   const entries = pools.map((pool) => {
     const bp = budget.pools.find((x) => x.pool === pool.id);
-    const estPool = estimate?.pools.find((ep) => ep.pool === pool.id) ?? null;
-    return { pool, bp, slice: bp?.own, estPool };
+    const estimatePool = estimate?.pools.find((ep) => ep.pool === pool.id);
+    const estPool = estimatePool && { ...displayAmounts(pool, estimatePool, ["needs", "estimated", "short", "still-needs"]),
+      used: estimatePool.used.map((part) => displayAmounts(pool, part, ["used"])) };
+    return { pool, slice: bp && displaySlice(pool, bp.own), estPool };
   });
 
   const maxScale =
@@ -217,16 +220,19 @@ function renderDetail(ctx, budget, division) {
 
   const mode = getEnforcementMode();
   const parent = budget.product ? division.budgets.find((b) => b.id === budget.product) : null;
-  const coversWords = describeCovers(budget.covers, overview);
+  const row = state.rows.get(budget.id);
+  const data = row?.data;
+  const loose = budget.id === "unassigned";
+  const coversWords = loose ? "" : andList((data?.covers ?? []).map((c) => c.name + (c.environment ? " on " + c.environment : "")));
   const narrowedPools =
     mode === "confirmed"
       ? division.pools.filter((p) => budget.pools.find((bp) => bp.pool === p.id)?.own?.state === "narrowed")
       : [];
   const hasEpics = division.budgets.some((b) => b.product === budget.id);
-  const held = mode === "not-applied" ? [] : (overview["held-threads"] ?? []).filter((t) => t.budget === budget.id);
+  const held = mode === "not-applied" ? [] : data?.["held-threads"] ?? [];
 
-  const editBtn = reuseButton(doc, h, reuseNode, `edit-btn-${budget.id}`, {
-    disabled: mutationsDisabled(),
+  const editBtn = loose ? null : reuseButton(doc, h, reuseNode, `edit-btn-${budget.id}`, {
+    disabled: mutationsDisabled() || !data || !!row.error,
     iconName: "pencil",
     text: "Edit budget",
     onclick: () => openEditForm(budget),
@@ -251,7 +257,7 @@ function renderDetail(ctx, budget, division) {
   if (dimP.textContent !== descText) dimP.textContent = descText;
   patchChildren(top, [dimP, acts]);
 
-  const heldWrap = held.length > 0 ? reuseNode(`detail-held:${budget.id}`, () => h("div", null, h("h3", null, "Held"))) : null;
+  const heldWrap = held.length > 0 ? reuseNode(`detail-held:${budget.id}`, () => h("div", null, h("h3", null, "Held threads"))) : null;
   if (heldWrap) patchChildren(heldWrap, [heldWrap.firstChild, renderHeldList(ctx, held, `budget:${budget.id}`)]);
 
   const narrowedEl =
@@ -268,7 +274,17 @@ function renderDetail(ctx, budget, division) {
         })
       : null;
   const detail = reuseNode(`detail:${budget.id}`, () => h("div", { class: "b-detail" }));
-  patchChildren(detail, [top, narrowedEl, errEl, !hasEpics ? renderCourse(ctx, budget, division) : null, heldWrap]);
+  const finished = renderFinished(ctx, (key, { lead, body, actions }) => {
+    const line = reuseNode(key, () => h("div", { class: "b-inline b-finished" }));
+    patchChildren(line, [h("p", null, lead, body), ...actions]);
+    return line;
+  }, data?.finished ?? []);
+  patchChildren(detail, [top, narrowedEl, errEl,
+    loose ? renderProjects(ctx, row, false) : rowStatus(ctx, budget.id, row),
+    hasEpics ? reuseNode("else:" + budget.id, () => h("h3"), (el) => { el.textContent = "Everything else in " + budget.name; }) : null,
+    hasEpics || budget.estimate || budget.pools.some((bp) => bp.own.loan || bp.own.lent) ? renderCourse(ctx, budget, division) : null,
+    heldWrap, renderOverrides(ctx, data?.["extra-usage"] ?? [], budget.id),
+    finished.length ? h("h3", null, "Finished epics") : null, ...finished]);
   return detail;
 }
 
@@ -295,7 +311,7 @@ export function renderProjectRow(ctx, ws, project, firstRun) {
       el._sig = usesSig;
       patchChildren(
         el,
-        pools.map((pool) => h("span", null, createProviderMark(doc, pool.provider, 14), usedOn(pool.id) > 0 ? pct(usedOn(pool.id)) : "–")),
+        pools.map((pool) => h("span", null, createProviderMark(doc, pool.provider, 14), usedOn(pool.id) > 0 ? pct(partOfWeek(pool, usedOn(pool.id))) : "–")),
       );
     }
   });
@@ -315,125 +331,100 @@ export function renderProjectRow(ctx, ws, project, firstRun) {
   return li;
 }
 
-function renderLoose(ctx, unassignedBudget) {
-  const { h, reuseNode, state } = ctx;
-  const workspaces = state.overview?.workspaces ?? [];
-  const looseProjects = [];
-  for (const ws of workspaces) {
-    if (ws["covered-by"]) continue;
-    for (const proj of ws.projects ?? []) {
-      if (!proj["covered-by"]) looseProjects.push({ ws, proj });
-    }
-  }
-  const top = reuseNode("detail-top:unassigned", () => h("div", { class: "b-detail-top" }, h("span")));
-  patchChildren(top, [top.firstChild, renderLendsSwitch(ctx, unassignedBudget)]);
-  const errEl =
-    state.detailError?.budgetId === unassignedBudget.id
-      ? reuseNode("detail-err:unassigned", () => h("p", { class: "b-error", role: "alert" }), (el) => {
-          if (el.textContent !== state.detailError.message) el.textContent = state.detailError.message;
-        })
-      : null;
-  const box = reuseNode("detail:unassigned", () => h("div", { class: "b-detail b-loose" }));
-  patchChildren(box, [top, errEl]);
-  let listNode;
-  if (looseProjects.length > 0) {
-    listNode = reuseNode("loose-projects", () => h("ul", { class: "b-list b-projects b-nest" }));
-    patchChildren(listNode, looseProjects.map(({ ws, proj }) => renderProjectRow(ctx, ws, proj, false)));
-  } else {
-    listNode = reuseNode("loose-projects-empty", () => h("p", { class: "b-empty b-nest" }, "No uncovered projects"));
-  }
-  return [box, listNode];
+function rowStatus(ctx, id, row) {
+  const { h, doc, reuseNode } = ctx;
+  if (row?.error) return h("div", { role: "alert" }, row.error, " ",
+    reuseButton(doc, h, reuseNode, "retry-row:" + id, { text: "Retry", onclick: () => ctx.loadRow(id) }));
+  return row?.data ? null : h("span", { role: "status" }, "Loading budget…");
 }
 
-function renderBudgetCell(ctx, { budget, pool, bp, slice, editable, wholeRow = false }) {
-  const { doc, h, root, reuseNode, state, getEnforcementMode, mutationsDisabled, startTypingShare, setDraftEntry, saveDraft, clearDraft } = ctx;
+export function renderProjects(ctx, row, first) {
+  const { h, reuseNode } = ctx;
+  const list = reuseNode("loose-projects", () => h("ul", { class: "b-list b-projects" }));
+  const projects = (row?.data?.covers ?? []).filter(({ source }) => source.kind === "project");
+  patchChildren(list, projects.map(({ source, name, environment, used }) =>
+    renderProjectRow(ctx, { id: source.workspace, name: environment }, { id: source.project, name, used }, first)));
+  return [rowStatus(ctx, "unassigned", row), list];
+}
+
+function displayAmounts(pool, record, names) {
+  const result = { ...record };
+  for (const key of names) result[key] = partOfWeek(pool, record[key]);
+  return result;
+}
+
+function displaySlice(pool, own) {
+  const slice = displayAmounts(pool, own, ["used", "share", "line", "forecast", "lent", "leaves", "back-from-reserve"]);
+  if (own.loan) {
+    slice.loan = displayAmounts(pool, own.loan, ["borrowed", "open-now", "by-the-reset"]);
+    slice.loan.from = own.loan.from?.map((item) => displayAmounts(pool, item, ["lent"]));
+  }
+  return slice;
+}
+
+function renderBudgetCell(ctx, budget, pool, column, open) {
+  const { h, reuseNode, getEnforcementMode } = ctx;
+  const bp = budget.pools.find((one) => one.pool === pool.id);
+  if (!bp) return null;
   const mode = getEnforcementMode();
-  const target = { kind: "budget", budget: budget.id };
-  const key = targetKey(target);
-  const isTyping = state.draft?.typing?.at === "row" && state.draft.typing.key === key && state.draft.typing.poolId === pool.id;
-  const rowShare = budget.share;
-  const cellShare = wholeRow ? bp.share : slice.share;
-  const cellUsed = wholeRow ? bp.used : slice.used;
-  const differs = editable && bp.differs;
-  const showOf = cellShare !== rowShare || isTyping;
+  const expanded = column.open || open;
+  const hot = mode === "confirmed" && shareWarning(pool, bp.own);
+  const slice = displaySlice(pool, bp.own);
+  const label = pool.inside ? pool.name.replace(column.name + " ", "") : column.groups.length > 1 ? pool.name : null;
+  const share = partOfWeek(pool, bp.share);
+  const used = partOfWeek(pool, bp.used);
+  const forecast = partOfWeek(pool, bp.forecast);
+  const unit = pool.inside?.part ? " of " + column.name + "’s week" : pool.inside ? " of its own limit" : "";
+  const cell = reuseNode("cell:" + budget.id + ":" + pool.id, () => h("div"));
+  cell.className = "b-reading" + (hot ? " b-hot" : "");
+  const bar = renderMini(h, { used: bp.used, share: bp.share, line: bp.own.line != null && bp.own.share ? bp.share * bp.own.line / bp.own.share : null, forecast: expanded ? bp.forecast : null });
+  bar.style.inlineSize = (pool.inside?.part ?? 100) + "%";
+  bar.setAttribute("role", "img");
+  const summary = pool.name + ": " + pct(used) + " of " + pct(share) + unit + ", " + spokenSlice(slice, mode);
+  bar.setAttribute("aria-label", summary);
+  bar.title = summary;
+  patchWhenChanged(cell, JSON.stringify([label, bp, summary, expanded, pool["began-at"], pool.inside, column.pools.length]), () => [
+    h("div", { class: "b-figures" },
+      label ? h("span", { class: pool.inside ? "b-dim" : "b-small-name" }, label) : null,
+      h("strong", null, pct(used)),
+      bp.differs || pool.inside || column.pools.some((p) => budget.pools.find((b) => b.pool === p.id)?.share !== bp.share)
+        ? h("span", { class: "b-dim" }, "of ", pct(share), pool.inside && pool.inside.part == null ? " of its own limit" : "") : null,
+      expanded ? h("span", { class: "b-end b-dim" }, forecast == null ? "Not enough data" : pct(forecast) + " by reset") : null),
+    bar,
+    pool["began-at"] ? renderSliceStatus(ctx, expanded ? slice : { ...slice, lent: 0 }) : null,
 
-  const cellSig = JSON.stringify([cellUsed, cellShare, showOf, isTyping, wholeRow ? bp.forecast : slice.forecast, wholeRow ? null : slice.line, wholeRow ? 0 : slice.loan?.borrowed ?? 0, wholeRow ? null : slice.state, wholeRow ? null : slice["reopens-at"], mode, differs]);
-  const buildVisuals = () => [
-    renderMini(h, {
-      used: cellUsed,
-      share: cellShare,
-      forecast: wholeRow ? bp.forecast : slice.forecast,
-      line: wholeRow ? null : slice.line,
-      borrowed: wholeRow ? 0 : slice.loan?.borrowed ?? 0,
-    }),
-    wholeRow ? null : renderSliceStatus(ctx, slice),
-    differs ? h("span", { class: "b-state b-info" }, createIcon(doc, "unlink"), "Differs here") : null,
-  ];
-  const buildNumberLine = () =>
-    h("span", { class: "b-num" }, pct(cellUsed), showOf ? h("span", { class: "b-dim" }, ` of ${isTyping ? "" : pct(cellShare)}`) : null);
-
-  if (isTyping) {
-    const numEl = patchWhenChanged(reuseNode(`cell-typing-num:${key}:${pool.id}`, () => h("span", { class: "b-num" })), `${cellUsed}\0${showOf}`, () => [
-      doc.createTextNode(pct(cellUsed)),
-      showOf ? h("span", { class: "b-dim" }, " of ") : null,
-    ]);
-    const inlineWrap = reuseNode(`cell-inline:${key}:${pool.id}`, () => h("span", { class: "b-inline" }));
-    patchChildren(inlineWrap, [
-      numEl,
-      renderShareControl({
-        doc,
-        h,
-        root,
-        reuseNode,
-        focusId: `cell-share-${key}-${pool.id}`,
-        name: budget.name,
-        label: `${budget.name}’s share of ${pool.name}, in percent`,
-        value: cellShare,
-        text: state.draft.typing?.key === key && state.draft.typing.text !== undefined ? state.draft.typing.text : state.draft.entries.get(key)?.text,
-        typing: true,
-        bad: state.draft.parseErrors.has(key) || (state.draft.refusal?.limit?.target && targetKey(state.draft.refusal.limit.target) === key),
-        onText: (t) => setDraftEntry(target, t, pool.id),
-        onSave: () => void saveDraft(),
-        onCancel: clearDraft,
-      }),
-    ]);
-    const cellEl = reuseNode(`cell-typing:${key}:${pool.id}`, () => h("div", { class: "b-cell b-still b-typing" }));
-    if (cellEl._metaSig !== cellSig) {
-      cellEl._metaSig = cellSig;
-      cellEl._metaNodes = buildVisuals();
-    }
-    patchChildren(cellEl, [inlineWrap, ...cellEl._metaNodes]);
-    return cellEl;
-  }
-
-  if (!editable) {
-    return patchWhenChanged(reuseNode(`cell-still:${budget.id}:${pool.id}`, () => h("div", { class: "b-cell b-still" })), cellSig, () => [buildNumberLine(), ...buildVisuals()]);
-  }
-
-  const cellKey = `cell-${key}-${pool.id}`;
-  return reuseButton(doc, h, reuseNode, cellKey, {
-    className: "b-cell",
-    disabled: mutationsDisabled(),
-    ariaLabel: `${budget.name} on ${pool.name}: ${spokenSlice(slice, mode)}. Change for ${pool.name} only`,
-    onclick: () => startTypingShare(target, "row", pool.id),
-    update: (btn) => patchWhenChanged(btn, cellSig, () => [buildNumberLine(), ...buildVisuals(), createIcon(doc, "pencil", "b-pen")]),
-  });
+  ]);
+  return cell;
 }
 
-export function renderRows(ctx, { baseDivision, displayDivision }) {
+export function renderRows(ctx, { baseDivision, displayDivision, columns }) {
   const { doc, h, root, reuseNode, state, getEnforcementMode, mutationsDisabled, startTypingShare, setDraftEntry, saveDraft, clearDraft, closeEditForm, render } = ctx;
   const pools = displayDivision.pools ?? [];
-  const columns = weekColumns(displayDivision, state.overview);
+
   const cols = columns.length + 2;
   const mode = getEnforcementMode();
   const countCls = mode === "unknown" ? "b-count b-muted" : "b-count";
-  const heldCount = (id) => (state.loading || mode === "not-applied" ? 0 : (state.overview["held-threads"] ?? []).filter((t) => t.budget === id).length);
+  const heldCount = (id) => mode === "not-applied" ? 0 : baseDivision.budgets.find((b) => b.id === id)?.held ?? 0;
   const out = [];
 
   const emitRow = ({ id, name, target = null, sub = false, dim = false, shareValue = null, twist = false, keeps = false, count = 0, title = null, renderCell, detailNode = null }) => {
     const key = target ? targetKey(target) : null;
     const typing = key && state.draft?.typing?.at === "row" && state.draft.typing.key === key ? state.draft.typing : null;
-    const open = state.openedBudgetId === id;
+    const open = state.rows.has(id);
+    const budget = displayDivision.budgets.find((b) => b.id === id);
+    const readings = (column) => {
+      const lanes = reuseNode("cell-group:" + id + ":" + column.id, () => h("div", { class: "b-lanes" }));
+      patchChildren(lanes, column.groups.map((group) => {
+        const block = reuseNode("cell-block:" + id + ":" + group[0].id, () => h("div"));
+        const visible = group.filter((p) => open || column.open || insideFirst(p, displayDivision, budget));
+        patchChildren(block, visible.map((p) => renderCell(p, column, open)));
+        return block;
+      }));
+      return lanes;
+    };
+    const pressRow = (event) => {
+      if (twist && !event.target.closest("button,input,select,form,.b-detail,.d-says")) ctx.toggleRow(id);
+    };
 
     const labelNode = twist
       ? reuseButton(doc, h, reuseNode, `twist-${id}`, {
@@ -441,12 +432,7 @@ export function renderRows(ctx, { baseDivision, displayDivision }) {
           ariaExpanded: String(open),
           iconName: open ? "chevron-down" : "chevron-right",
           text: name,
-          onclick: () => {
-            state.openedBudgetId = open ? null : id;
-            state.detailError = null;
-            if (state.editForm) closeEditForm();
-            else render();
-          },
+          onclick: () => ctx.toggleRow(id),
         })
       : reuseNode(`row-plain:${id}`, () => h("span", { class: "b-plain" }), (el) => {
           if (el.textContent !== name) el.textContent = name;
@@ -473,7 +459,7 @@ export function renderRows(ctx, { baseDivision, displayDivision }) {
                 value: shareValue,
                 text: state.draft?.typing?.key === key && state.draft.typing.text !== undefined ? state.draft.typing.text : state.draft?.entries.get(key)?.text,
                 typing: Boolean(typing && typing.poolId === null),
-                disabled: mutationsDisabled(),
+                disabled: mutationsDisabled() || !!state.selectedPoolId,
                 bad: Boolean(state.draft?.parseErrors.has(key) || (state.draft?.refusal?.limit?.target && targetKey(state.draft.refusal.limit.target) === key)),
                 onType: () => startTypingShare(target, "row", null),
                 onText: (t) => setDraftEntry(target, t, null),
@@ -519,11 +505,13 @@ export function renderRows(ctx, { baseDivision, displayDivision }) {
 
       const usesEl = reuseNode(`c-uses:${id}`, () => h("div", { class: "c-uses" }));
       const useChildren = [];
-      for (const pool of pools) {
-        const useRow = reuseNode(`c-use:${id}:${pool.id}`, () => h("div", { class: "c-use" }, createProviderMark(doc, pool.provider, 14)));
-        patchChildren(useRow, [useRow.firstChild, renderCell(pool)]);
+      for (const column of columns) {
+        if (!column.pools.length) continue;
+        const useRow = reuseNode("c-use:" + id + ":" + column.id, () => h("div", { class: "c-use" }));
+        const label = reuseNode("phone-label:" + id + ":" + column.id, () => h("span", { class: "b-provider-label" }));
+        patchWhenChanged(label, column.name, () => [createProviderMark(doc, column.id, 14), doc.createTextNode(column.name)]);
+        patchChildren(useRow, [label, readings(column)]);
         useChildren.push(useRow);
-        if (typing?.poolId === pool.id && saysNode) useChildren.push(saysNode);
       }
       patchChildren(usesEl, useChildren);
 
@@ -534,6 +522,7 @@ export function renderRows(ctx, { baseDivision, displayDivision }) {
           el.className = `c-row ${cls}`.trim();
         },
       );
+      li.onclick = pressRow;
       patchChildren(li, [topEl, typing && !typing.poolId ? saysNode : null, usesEl, detailNode]);
       out.push(li);
     } else {
@@ -552,7 +541,7 @@ export function renderRows(ctx, { baseDivision, displayDivision }) {
 
       const poolTds = columns.map((pool) => {
         const td = reuseNode(`row-pool-td:${id}:${pool.id}`, () => h("td"));
-        if (!pool.isUnread) patchChildren(td, [renderCell(pool)]);
+        patchChildren(td, [readings(pool)]);
         return td;
       });
 
@@ -564,6 +553,7 @@ export function renderRows(ctx, { baseDivision, displayDivision }) {
           else el.removeAttribute("class");
         },
       );
+      tr.onclick = pressRow;
       patchChildren(tr, [thEl, shareTd, ...poolTds]);
       out.push(tr);
 
@@ -592,157 +582,38 @@ export function renderRows(ctx, { baseDivision, displayDivision }) {
     }
   };
 
-  const budgets = displayDivision.budgets;
-  for (const b of budgets) {
-    if (b.id === "unassigned" || b.product !== null) continue;
-    const epics = budgets.filter((e) => e.product === b.id);
-    const hasEpics = epics.length > 0;
+  const { budgets, reserve } = displayDivision;
+  const ordered = budgets.filter((b) => !b.product && b.id !== "unassigned")
+    .flatMap((b) => [b, ...budgets.filter((epic) => epic.product === b.id)]);
+  for (const budget of [...ordered, ...budgets.filter((b) => b.id === "unassigned")]) {
+    const { id, name, share } = budget;
+    const fresh = !baseDivision.budgets.some((b) => b.id === id);
     emitRow({
-      id: b.id,
-      name: b.name,
-      target: { kind: "budget", budget: b.id },
-      shareValue: b.share,
-      twist: true,
-      keeps: !b.lends,
-      count: hasEpics ? 0 : heldCount(b.id),
-      renderCell: (pool) => {
-        const bp = b.pools.find((x) => x.pool === pool.id);
-        return bp ? renderBudgetCell(ctx, { budget: b, pool, bp, slice: bp.own, editable: true, wholeRow: hasEpics }) : null;
-      },
-      detailNode: state.openedBudgetId === b.id ? renderDetail(ctx, b, displayDivision) : null,
-    });
-
-    for (const epic of epics) {
-      emitRow({
-        id: epic.id,
-        name: epic.name,
-        target: { kind: "budget", budget: epic.id },
-        sub: true,
-        shareValue: epic.share,
-        twist: true,
-        keeps: !epic.lends,
-        count: heldCount(epic.id),
-        renderCell: (pool) => {
-          const bp = epic.pools.find((x) => x.pool === pool.id);
-          return bp ? renderBudgetCell(ctx, { budget: epic, pool, bp, slice: bp.own, editable: true }) : null;
-        },
-        detailNode: state.openedBudgetId === epic.id ? renderDetail(ctx, epic, displayDivision) : null,
-      });
-    }
-
-    if (hasEpics) {
-      emitRow({
-        id: `${b.id}-rest`,
-        name: "Everything else",
-        sub: true,
-        dim: true,
-        shareValue: b["share-beside-epics"],
-        count: heldCount(b.id),
-        renderCell: (pool) => {
-          const bp = b.pools.find((x) => x.pool === pool.id);
-          return bp
-            ? renderBudgetCell(ctx, {
-                budget: { ...b, share: b["share-beside-epics"] },
-                pool,
-                bp: { ...bp, share: bp.own.share, differs: false },
-                slice: bp.own,
-                editable: false,
-              })
-            : null;
-        },
-      });
-    }
-  }
-
-  const unassigned = budgets.find((b) => b.id === "unassigned");
-  if (unassigned) {
-    emitRow({
-      id: "unassigned",
-      name: unassigned.name,
-      shareValue: unassigned.share,
-      twist: true,
-      keeps: !unassigned.lends,
-      count: heldCount("unassigned"),
-      renderCell: (pool) => {
-        const bp = unassigned.pools.find((x) => x.pool === pool.id);
-        return bp ? renderBudgetCell(ctx, { budget: unassigned, pool, bp, slice: bp.own, editable: false }) : null;
-      },
-      detailNode: state.openedBudgetId === "unassigned" ? renderLoose(ctx, unassigned) : null,
+      id, name, shareValue: share, sub: !!budget.product, twist: !fresh,
+      target: id === "unassigned" || fresh ? null : { kind: "budget", budget: id },
+      count: heldCount(id),
+      renderCell: (pool, column, open) => renderBudgetCell(ctx, budget, pool, column, open),
+      detailNode: state.rows.has(id) && baseDivision["revision"] != null && state.overview["limits-set"] ? renderDetail(ctx, budget, displayDivision) : null,
     });
   }
-
-  // Reserve row
-  const reserve = displayDivision.reserve;
+  const quiet = (id, pool, column, text) => patchWhenChanged(reuseNode("quiet:" + id + ":" + pool.id, () => h("div")), JSON.stringify([text, pool.name, column.groups.length]), () => [h("div", { class: "b-figures b-dim" },
+    pool.inside || column.groups.length > 1 ? h("span", { class: pool.inside ? "" : "b-small-name" }, pool.name) : null, text)]);
   emitRow({
-    id: "reserve",
-    name: "Reserve",
-    target: { kind: "reserve" },
-    shareValue: reserve.share,
-    renderCell: (pool) => {
+    id: "reserve", name: "Reserve", target: { kind: "reserve" }, shareValue: reserve.share, dim: true,
+    renderCell: (pool, column) => {
       const rp = reserve.pools.find((x) => x.pool === pool.id);
       if (!rp) return null;
-      const isTyping = state.draft?.typing?.at === "row" && state.draft.typing.key === "reserve" && state.draft.typing.poolId === pool.id;
-      if (isTyping) {
-        const cellEl = reuseNode(`cell-typing:reserve:${pool.id}`, () => h("div", { class: "b-cell b-still b-typing" }));
-        patchChildren(cellEl, [
-          renderShareControl({
-            doc,
-            h,
-            root,
-            reuseNode,
-            focusId: `cell-share-reserve-${pool.id}`,
-            name: "Reserve",
-            label: `Reserve on ${pool.name}, in percent`,
-            value: rp.share,
-            text: state.draft.typing?.key === "reserve" && state.draft.typing.text !== undefined ? state.draft.typing.text : state.draft.entries.get("reserve")?.text,
-            typing: true,
-            bad: state.draft.parseErrors.has("reserve") || state.draft.refusal?.limit?.target?.kind === "reserve",
-            onText: (t) => setDraftEntry({ kind: "reserve" }, t, pool.id),
-            onSave: () => void saveDraft(),
-            onCancel: clearDraft,
-          }),
-        ]);
-        return cellEl;
-      }
-      const cellKey = `cell-reserve-${pool.id}`;
-      const resSig = JSON.stringify([rp.left, rp.share, rp.differs]);
-      return reuseButton(doc, h, reuseNode, cellKey, {
-        className: "b-cell",
-        disabled: mutationsDisabled(),
-        ariaLabel: `Reserve on ${pool.name}: ${rp.left !== null ? `${pct(rp.left)} left of ${pct(rp.share)}` : pct(rp.share)}. Change for ${pool.name} only`,
-        onclick: () => startTypingShare({ kind: "reserve" }, "row", pool.id),
-        update: (btn) =>
-          patchWhenChanged(btn, resSig, () => [
-            h("span", { class: "b-num" }, rp.left !== null ? [pct(rp.left), " ", h("span", { class: "b-dim" }, "left")] : pct(rp.share)),
-            rp.differs ? h("span", { class: "b-state b-info" }, createIcon(doc, "unlink"), "Differs here") : null,
-            createIcon(doc, "pencil", "b-pen"),
-          ]),
-      });
+      return quiet("reserve", pool, column, rp.left == null ? "–" : pct(partOfWeek(pool, rp.left)) + " left" + (rp.differs ? " of " + pct(partOfWeek(pool, rp.share)) : ""));
     },
   });
-
-  // Used elsewhere / before measuring / not divided (emitRow already adds the provider mark on phone)
-  const hasOutsideRow =
-    !state.narrow ||
-    pools.some((p) => (p.outside ?? 0) > 0 || (p["before-measuring"] ?? 0) > 0 || (p["not-divided"] ?? 0) > 0);
-  if (hasOutsideRow) {
-    emitRow({
-      id: "outside",
-      name: "Used elsewhere",
-      dim: true,
-      title: "Outside your environments",
-      renderCell: (pool) =>
-        patchWhenChanged(
-          reuseNode(`cell-outside:${pool.id}`, () => h("div", { class: "b-cell b-still" })),
-          JSON.stringify([pool.outside, pool["before-measuring"], pool["not-divided"]]),
-          () => [
-            h("span", { class: "b-num b-dim" }, pool.outside === null ? "Not known yet" : pct(pool.outside)),
-            pool["before-measuring"] > 0 ? h("span", { class: "b-sub" }, `Before measuring ${pct(pool["before-measuring"])}`) : null,
-            pool["not-divided"] > 0 ? h("span", { class: "b-sub" }, `Not divided yet ${pct(pool["not-divided"])}`) : null,
-          ],
-        ),
-    });
-  }
+  emitRow({
+    id: "outside", name: "Used elsewhere", dim: true,
+    renderCell: (pool, column) => quiet("outside", pool, column, [
+      pool.outside === null ? "Not known yet" : pct(partOfWeek(pool, pool.outside)),
+      pool["before-measuring"] > 0 ? "Before measuring " + pct(partOfWeek(pool, pool["before-measuring"])) : null,
+      pool["not-divided"] > 0 ? "Not divided yet " + pct(partOfWeek(pool, pool["not-divided"])) : null,
+    ].filter(Boolean).join(" · ")),
+  });
 
   return out;
 }

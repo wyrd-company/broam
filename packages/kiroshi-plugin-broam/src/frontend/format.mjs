@@ -157,13 +157,11 @@ export function sameSource(a, b) {
 
 export function targetKey(target) {
   if (target.kind === "reserve") return "reserve";
-  if (target.kind === "type-cap") return `cap:${target["work-type"]}`;
   return `budget:${target.budget}`;
 }
 
 export function targetName(division, target) {
   if (target.kind === "reserve") return "Reserve";
-  if (target.kind === "type-cap") return workTypeLabel(target["work-type"]);
   return division.budgets.find((b) => b.id === target.budget)?.name ?? target.budget;
 }
 
@@ -175,13 +173,6 @@ export function startingShareOf(division, target, poolId) {
     if (!reserve) return { exists: false, share: null, differs: false };
     if (poolId === null) return { exists: true, share: reserve.share, differs: false };
     const pool = (reserve.pools ?? []).find((p) => p.pool === poolId);
-    return pool ? { exists: true, share: pool.share, differs: Boolean(pool.differs) } : { exists: false, share: null, differs: false };
-  }
-  if (target.kind === "type-cap") {
-    const cap = (division.caps ?? []).find((c) => c["work-type"] === target["work-type"]);
-    if (!cap) return { exists: false, share: null, differs: false };
-    if (poolId === null) return { exists: true, share: cap.share, differs: false };
-    const pool = (cap.pools ?? []).find((p) => p.pool === poolId);
     return pool ? { exists: true, share: pool.share, differs: Boolean(pool.differs) } : { exists: false, share: null, differs: false };
   }
   const budget = (division.budgets ?? []).find((b) => b.id === target.budget);

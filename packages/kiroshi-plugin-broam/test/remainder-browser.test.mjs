@@ -6,7 +6,7 @@ import { createServer } from "node:http";
 import { after, before, describe, test } from "node:test";
 
 import { launchBrowser } from "./cdp.mjs";
-import { createBackendCallOperation, makeOverview, WS_BUILD, WS_DOCS } from "./fixtures.mjs";
+import { createPageCallOperation, makeOverview, WS_BUILD, WS_DOCS } from "./fixtures.mjs";
 
 const FRONTEND_SOURCE = readFileSync(new URL("../src/frontend.mjs", import.meta.url), "utf8");
 const SHELL = `<!doctype html><html lang="en"><meta charset="utf-8" /><meta name="viewport" content="width=device-width, initial-scale=1" /><title>The budget page</title>
@@ -55,8 +55,8 @@ describe("the time to come, on the budget page", () => {
   /** Opens the page on `overview`, which a test changes as others or Broam would. What a person changes, `apply` puts into it. `read` can hold back an answer with it, or fail. */
   async function open(t, overview, { width = 1185, apply = () => undefined, read = (one) => one } = {}) {
     const calls = [];
-    const callOperation = createBackendCallOperation(async ({ action, payload }) => {
-      if (action === "overview") {
+    const callOperation = createPageCallOperation(async ({ action, payload }) => {
+      if (action === "budgets") {
         reads += 1;
         return { result: { result: await read(structuredClone(overview)) } };
       }
@@ -110,7 +110,7 @@ describe("the time to come, on the budget page", () => {
         await page.send("Input.dispatchKeyEvent", { type: text ? "keyDown" : "rawKeyDown", key, code: key, windowsVirtualKeyCode: { Enter: 13, Escape: 27 }[key], ...(text ? { text } : {}) });
         await page.send("Input.dispatchKeyEvent", { type: "keyUp", key, code: key });
       },
-      choose: (name, value) => page.evaluate(`(() => { const el = page.control(${JSON.stringify(name)}); el.value = ${JSON.stringify(value)}; el.dispatchEvent(new Event(el.localName === "select" ? "change" : "input", { bubbles: true })); })()`),
+      choose: async (name, value) => { await place(name); return page.evaluate(`(() => { const el = page.control(${JSON.stringify(name)}); el.value = ${JSON.stringify(value)}; el.dispatchEvent(new Event(el.localName === "select" ? "change" : "input", { bubbles: true })); })()`); },
       /** Reads the page's figures again, and waits until they are drawn. */
       renew: async () => {
         const before = reads;
@@ -161,7 +161,7 @@ describe("the time to come, on the budget page", () => {
       await s.until(`page.root.querySelectorAll(".b-ready > li").length === ${count + 1}`);
     }
     assert.deepEqual(s.of("ready.add"), [{ item: { kind: "owner", owner: "billing" } }, { item: { kind: "workflow", workspace: WS_BUILD, workflow: "accessibility-pass" } }, { item: { kind: "owner", owner: "storefront/search-epic" } }]);
-    assert.match(await s.text(".b-ready > li:nth-child(2)"), /^2accessibility-passbuild-box/u, "a workflow says where it runs");
+    assert.match(await s.text(".b-ready > li:nth-child(2)"), /^2accessibility-passUnassignedEvery provider/u, "a workflow says where it runs");
     await s.press("Move Search up");
     await s.until("page.text('.b-ready b').startsWith('Billing | Search')");
     // The focus stays with the item, so the same key moves it on.
@@ -178,7 +178,7 @@ describe("the time to come, on the budget page", () => {
     assert.equal(await s.page.evaluate("page.root.querySelectorAll('dialog, [role=dialog]').length"), 0);
   });
 
-  test("each state of ready work says what it does, and what nobody began shows under its provider too", async (t) => {
+  test("each state of ready work says what it does, including what nobody began", async (t) => {
     const overview = makeOverview();
     const at = (time) => `2027-03-07T${time}:00Z`;
     const release = { pool: GEMINI, amount: 2, used: 0, at: at("09:05") };
@@ -190,19 +190,18 @@ describe("the time to come, on the budget page", () => {
     ];
     const s = await open(t, overview);
     const row = (n) => s.text(`.b-ready > li:nth-child(${n}) .b-grow`);
-    assert.match(await row(1), /^FirstRunning\. Given 2% of Gemini at \d\d:05, 0\.8% used$/u);
-    assert.match(await row(2), /^SecondGiven 2% of Gemini at \d\d:05$/u);
-    assert.equal(await row(3), "ThirdNext");
-    assert.equal(await row(4), "Fourth");
+    assert.match(await row(1), /^FirstaEvery providerRunning\. Given 2% of Gemini at \d\d:05, 0\.8% used$/u);
+    assert.match(await row(2), /^SecondbEvery providerGiven 2% of Gemini at \d\d:05$/u);
+    assert.equal(await row(3), "ThirdcEvery providerNext");
+    assert.equal(await row(4), "FourthdEvery providerWaiting");
     assert.ok(!(await s.text(".b-pool")).includes("not begun"));
 
     overview.ready[1] = owner("b", "Second", { state: "not-picked-up", release, "next-try-at": at("10:05") });
     for (const pool of overview.division.pools) pool["above-reserve"] = -1;
     await s.renew();
-    assert.match(await row(2), /^SecondNo environment began it at \d\d:05\. Next try after \d\d:05$/u);
-    assert.equal(await row(3), "ThirdNext", "Broam alone says what is next");
-    await s.press("Ready work not begun");
-    await s.until("page.focused() === 'Ready work'");
+    assert.match(await row(2), /^SecondbEvery providerNo environment began it at \d\d:05\. Next try after \d\d:05$/u);
+    assert.equal(await row(3), "ThirdcEvery providerNext", "Broam alone says what is next");
+
     assert.deepEqual(s.calls, []);
   });
 
@@ -211,13 +210,14 @@ describe("the time to come, on the budget page", () => {
     overview.ready = [owner("a", "First", { state: "next", "waits-for": { kind: "workspace", id: WS_DOCS, name: "docs-box" } }), owner("b", "Second", { state: "waiting" })];
     overview.workspaces[1]["unreachable-since"] = "2027-03-07T09:00:00Z";
     const s = await open(t, overview);
-    assert.equal(await s.text(".b-ready > li:nth-child(1) .b-grow"), "FirstLast seen on docs-box, which can’t be reached, so it starts nowhere else");
+    assert.equal(await s.text(".b-ready > li:nth-child(1) .b-grow"), "FirstaEvery providerLast seen on docs-box, which can’t be reached, so it starts nowhere else");
     await s.press("Show docs-box");
     await s.until("page.root.activeElement?.closest('[id]')?.id.includes('" + WS_DOCS + "')");
     assert.equal(await s.page.evaluate("page.root.activeElement.dataset.action"), "ws-rm");
     overview.ready[0]["waits-for"] = null;
+    await s.press("Budgets");
     await s.renew();
-    assert.equal(await s.text(".b-ready > li:nth-child(1) .b-grow"), "FirstNext");
+    assert.equal(await s.text(".b-ready > li:nth-child(1) .b-grow"), "FirstaEvery providerNext");
     assert.equal(await s.page.evaluate("page.control('Show docs-box')"), null);
     assert.deepEqual(s.calls, []);
   });
@@ -226,13 +226,13 @@ describe("the time to come, on the budget page", () => {
     const since = "2027-03-07T09:05:00Z";
     const overview = makeOverview({ "events-stopped": { since }, ready: [owner("a", "First", { state: "next", "waits-for": { kind: "events", since } }), owner("b", "Second", { state: "not-picked-up", release: { pool: GEMINI, amount: 2, used: 0, at: since }, "next-try-at": "2027-03-07T10:05:00Z", "waits-for": { kind: "events", since: null } })] });
     const s = await open(t, overview);
-    assert.match(await s.text(".b-ready > li:nth-child(1) .b-grow"), /^FirstWaits for NATS since Sun (?:\d+ \w+ )?\d\d:05$/u);
-    assert.equal(await s.text(".b-ready > li:nth-child(2) .b-grow"), "SecondWaits for NATS, which is not set up");
+    assert.match(await s.text(".b-ready > li:nth-child(1) .b-grow"), /^FirstaEvery providerWaits for NATS since Sun (?:\d+ \w+ )?\d\d:05$/u);
+    assert.equal(await s.text(".b-ready > li:nth-child(2) .b-grow"), "SecondbEvery providerWaits for NATS, which is not set up");
     assert.equal(await s.page.evaluate("[...page.root.querySelectorAll('.b-ready button')].some((el) => el.textContent === 'Show')"), false);
     // Broam can still call it running for a while after its work ended.
     overview.ready[1] = owner("b", "Second", { state: "running", release: { pool: GEMINI, amount: 2, used: 0.8, at: since }, "waits-for": { kind: "events", since } });
     await s.renew();
-    assert.match(await s.text(".b-ready > li:nth-child(2) .b-grow"), /^SecondWaits for NATS since Sun (?:\d+ \w+ )?\d\d:05$/u);
+    assert.match(await s.text(".b-ready > li:nth-child(2) .b-grow"), /^SecondbEvery providerWaits for NATS since Sun (?:\d+ \w+ )?\d\d:05$/u);
   });
 
   test("the bar holds back what is left of the reserve, and less than half a percent is nothing that would go unused", async (t) => {
@@ -364,6 +364,7 @@ describe("the time to come, on the budget page", () => {
         claude.promotion = action === "promotion.save" ? payload.promotion : null;
       },
     });
+    await s.page.evaluate('page.root.querySelector("[data-focus=provider-open-claude][aria-expanded=false]")?.click()');
     await s.press("Add promotion");
     await s.choose("Claude’s limit multiplier", "3");
     await s.choose("Last day", "2027-03-20");
@@ -371,12 +372,12 @@ describe("the time to come, on the budget page", () => {
     await s.sees("3× until 20 March");
     const [saved] = s.of("promotion.save");
     const lastMinute = await s.page.evaluate("new Date(2027, 2, 20, 23, 59).toISOString()");
-    assert.deepEqual(saved, { pool: "claude/7d", promotion: { factor: 3, until: lastMinute.replace(".000Z", "Z") } });
+    assert.deepEqual(saved, { pools: ["claude/7d"], promotion: { factor: 3, until: lastMinute.replace(".000Z", "Z") } });
     await s.press("3× until 20 March");
     assert.equal(await s.page.evaluate("page.control('Last day').value"), "2027-03-20");
     await s.press("Remove");
     await s.until("page.text('.b-pool').indexOf('until') === -1");
-    assert.deepEqual(s.of("promotion.remove"), [{ pool: "claude/7d" }]);
+    assert.deepEqual(s.of("promotion.remove"), [{ pools: ["claude/7d"] }]);
     await s.until("page.focused().startsWith('Undo Claude: promotion removed') || page.focused() === 'Add promotion'");
   });
 
@@ -385,6 +386,7 @@ describe("the time to come, on the budget page", () => {
     const [claude] = overview.division.pools;
     claude.promotion = { factor: 2, until: "2027-03-20T20:00:00Z" };
     const s = await open(t, overview);
+    await s.page.evaluate('page.root.querySelector("[data-focus=provider-open-claude][aria-expanded=false]")?.click()');
     await s.press("2× until 20 March");
     claude.promotion = { factor: 2.5, until: "2027-03-22T20:00:00Z" };
     await s.renew();
@@ -392,10 +394,11 @@ describe("the time to come, on the budget page", () => {
     assert.ok(!(await s.text(".b-promo")).includes("changed"));
     await s.choose("Claude’s limit multiplier", "3");
     const removed = await s.split("Remove", "promotion.remove", () => void (claude.promotion = { factor: 1.5, until: "2027-03-25T20:00:00Z" }));
-    assert.deepEqual(removed, { pool: "claude/7d" });
+    assert.deepEqual(removed, { pools: ["claude/7d"] });
 
     claude.promotion = { factor: 2, until: "2027-03-20T20:00:00Z" };
     const other = await open(t, overview);
+    await other.page.evaluate('page.root.querySelector("[data-focus=provider-open-claude][aria-expanded=false]")?.click()');
     await other.press("2× until 20 March");
     await other.choose("Claude’s limit multiplier", "3");
     const saved = await other.split("Save", "promotion.save", () => void (claude.promotion = { factor: 1.5, until: "2027-03-25T20:00:00Z" }));
@@ -412,14 +415,15 @@ describe("the time to come, on the budget page", () => {
     });
     overview.division.pools.push({ ...overview.division.pools[0], id: "claude/7d-fable", window: "7d-fable", name: "Claude Fable" });
     const s = await open(t, overview);
+    await s.page.evaluate('page.root.querySelector("[data-focus=provider-open-claude][aria-expanded=false]")?.click()');
     assert.ok(!(await s.text("*")).includes("Claim "), "one that is not due stands in its list alone");
-    assert.equal(await s.text("#resets li"), "2 Fable resetsExpires 19 March | 1 Claude resetDoes not expire. Limit unknown");
+    assert.match(await s.text(".b-reset"), /^2 Fable resets · Expires Fri 19 March \d\d:00 \| 1 Claude reset · Limit unknown · Does not expire$/u);
     Object.assign(overview.resets[0], { "claim-by": overview.at, because: "runs-out", pool: "claude/7d-fable" });
     Object.assign(overview.resets[1], { "claim-by": "2027-03-08T12:00:00Z", because: "expires", "expires-at": "2027-03-08T12:00:00Z" });
     await s.renew();
-    assert.match(await s.text(".b-alert"), /Claim a Fable reset now\. Claude Fable is down to its reserve\. \|/u);
-    assert.match(await s.text(".b-alert"), /Claim a Claude reset by Mon \d\d:00\. It expires then\./u);
-    assert.match(await s.text("#resets li:nth-child(1)"), /Claim now\. Claude Fable is down to its reserve$/u);
+    assert.match(await s.text(".b-reset"), /Claim now\. Claude Fable is down to its reserve \|/u);
+    assert.match(await s.text(".b-reset"), /Claim by Mon \d\d:00\. It expires then/u);
+    assert.match(await s.text(".b-reset:first-child"), /Claim now\. Claude Fable is down to its reserve$/u);
     overview.resets = [];
     await s.renew();
     assert.ok(!(await s.text("*")).includes("Claim"));
@@ -435,29 +439,32 @@ describe("the time to come, on the budget page", () => {
         return one;
       },
     });
-    await s.sees("Claim a Claude reset now");
+    await s.page.evaluate('page.root.querySelector("[data-focus=provider-open-claude][aria-expanded=false]")?.click()');
+    await s.sees("Claim now");
     overview.resets = [];
     isGone = true;
     await s.page.evaluate("document.dispatchEvent(new Event('visibilitychange'))");
     await s.sees("Broam can’t be reached");
     assert.match(await s.text(".b-alert"), /Figures from \d\d:/u);
-    assert.equal(await s.text("#resets li"), "1 Claude resetExpires 19 March");
+    assert.match(await s.text(".b-reset"), /^1 Claude reset · Expires Fri 19 March \d\d:00$/u);
+
     assert.ok(!(await s.text("*")).includes("Claim "), "neither at the top nor in the list");
     isGone = false;
     overview.resets = [{ provider: { id: "claude", name: "Claude" }, name: "Claude reset", refills: ["claude/5h", "claude/7d"], count: 1, "expires-at": "2027-03-19T12:00:00Z", "claim-by": "2027-03-07T09:00:00Z", because: "runs-out", pool: "claude/7d" }];
     await s.press("Retry");
-    await s.sees("Claim a Claude reset now");
+    await s.sees("Claim now");
 
     // A page that nobody looked at for minutes has only what was last seen, until its next answer.
     const answer = Promise.withResolvers();
     let isHeld = false;
     const other = await open(t, overview, { read: async (one) => (isHeld ? (await answer.promise, one) : one) });
-    await other.sees("Claim a Claude reset now");
+    await other.page.evaluate('page.root.querySelector("[data-focus=provider-open-claude][aria-expanded=false]")?.click()');
+    await other.sees("Claim now");
     isHeld = true;
     await other.page.evaluate("(() => { const now = Date.now(); Date.now = () => now + 5 * 60_000; document.dispatchEvent(new Event('visibilitychange')); })()");
     await other.until("!page.text('*').includes('Claim ')");
     answer.resolve();
-    await other.sees("Claim a Claude reset now");
+    await other.sees("Claim now");
   });
 
   test("an epic says what it needs this week and where it gets to, beside a week that leaves some over", async (t) => {
@@ -509,6 +516,7 @@ describe("the time to come, on the budget page", () => {
     });
     const s = await open(t, overview, { width: 320 });
     await s.press("Checkout");
+    await s.page.evaluate('page.root.querySelector("[data-focus=provider-open-claude][aria-expanded=false]")?.click()');
     await s.press("Add promotion");
     await s.press("Add work");
     const over = await s.page.evaluate("[...page.root.querySelectorAll('*')].filter((el) => el.getBoundingClientRect().right > 321).map((el) => el.className?.baseVal ?? (el.className || el.localName))");

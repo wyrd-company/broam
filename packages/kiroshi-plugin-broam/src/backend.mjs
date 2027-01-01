@@ -12,7 +12,6 @@ export const ACTIONS = Object.freeze([
   "environments",
   "notifications",
   "report",
-  "overview",
   "thread",
   "threads",
   "turn.check",

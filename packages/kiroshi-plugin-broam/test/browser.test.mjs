@@ -8,7 +8,7 @@ import { createServer } from "node:http";
 import { test } from "node:test";
 
 import { launchBrowser } from "./cdp.mjs";
-import { createBackendCallOperation, makeOverview } from "./fixtures.mjs";
+import { createPageCallOperation, makeOverview } from "./fixtures.mjs";
 
 const FRONTEND_SOURCE = readFileSync(new URL("../src/frontend.mjs", import.meta.url), "utf8");
 
@@ -141,7 +141,7 @@ const HOST_HTML = `<!doctype html>
 </html>`;
 
 async function startHarness(onAction) {
-  const callOperation = createBackendCallOperation(onAction);
+  const callOperation = createPageCallOperation(onAction);
   const server = createServer(async (req, res) => {
     if (req.url === "/frontend.mjs") {
       res.writeHead(200, { "content-type": "text/javascript; charset=utf-8" }).end(FRONTEND_SOURCE);
@@ -192,7 +192,7 @@ test("Chromium browser test: drag share, refused share with limit recovery, lost
 
   const harness = await startHarness(async ({ action, payload }) => {
     recorded.push({ action, payload });
-    if (action === "overview") return { result: { result: overview } };
+    if (action === "budgets") return { result: { result: overview } };
 
     if (action === "shares.preview") {
       const [ch] = payload.changes;
@@ -373,7 +373,7 @@ test("Chromium browser test: rules A (remount retry), C (status + unreachable), 
 
   const harness = await startHarness(async ({ action, payload }) => {
     recorded.push({ action, payload });
-    if (action === "overview") {
+    if (action === "budgets") {
       if (overviewUnreachable) return { error: { code: "unavailable", message: "Connection refused." } };
       return { result: { result: overview } };
     }
@@ -499,7 +499,7 @@ test("Chromium browser test: rules A (remount retry), C (status + unreachable), 
   overview["xolotl-silent-since"] = "2027-03-07T09:42:00Z";
   await page.evaluate(`window.__broamTest.remount()`);
   await waitFor(page, 'window.__broamTest.getRoot().textContent.includes("Xolotl isn’t answering.")');
-  const silentAria = await page.evaluate('window.__broamTest.getRoot().querySelector("[data-focus=\\"cell-budget:storefront/checkout-epic-claude/7d\\"]").getAttribute("aria-label")');
+  const silentAria = await page.evaluate(`window.__broamTest.getRoot().querySelector('[id="row-storefront/checkout-epic"] .b-mini').getAttribute("aria-label")`);
   assert.match(silentAria, /not applied/i);
   assert.doesNotMatch(silentAria, /closed until/i);
 
@@ -522,7 +522,7 @@ test("Chromium browser test: round 2 rules (settings refresh, unreachable guard 
 
   const harness = await startHarness(async ({ action, payload }) => {
     recorded.push({ action, payload: structuredClone(payload) });
-    if (action === "overview") {
+    if (action === "budgets") {
       if (overviewDown) return { error: { code: "unavailable", message: "Unreachable." } };
       return { result: { result: overview } };
     }
@@ -588,6 +588,8 @@ test("Chromium browser test: round 2 rules (settings refresh, unreachable guard 
 
   // 1. Rule 1 in real Chromium: settings snapshot replacement keeps open press and same change-id.
   holdFails = 2;
+  await page.evaluate(`window.__broamTest.getRoot().querySelector('[data-focus="tab-environments"]').click()`);
+  await waitFor(page, `window.__broamTest.getRoot().querySelector('[data-action=ws-hold]') !== null`);
   await page.evaluate(`window.__broamTest.getRoot().querySelector('[data-action="ws-hold"][data-workspace-id="${ws1}"]').click()`);
   await waitFor(page, `window.__broamTest.getRoot().querySelector('[data-action="retry-press"][data-scope-key="ws-hold-${ws1}"]') !== null`);
   const holdCalls1 = recorded.filter((r) => r.action === "workspace.hold");
@@ -616,6 +618,8 @@ test("Chromium browser test: round 2 rules (settings refresh, unreachable guard 
   const firstUndoSurvived = await page.evaluate('window.__broamTest.getRoot().querySelector("[data-action=\\"toast-undo\\"]") !== null');
   assert.equal(firstUndoSurvived, true, "first Undo survives refusal of a second action");
 
+  await page.evaluate(`window.__broamTest.getRoot().querySelector('[data-focus="tab-budgets"]').click()`);
+  await waitFor(page, `window.__broamTest.getRoot().querySelector('[data-focus=twist-billing]') !== null`);
   await page.evaluate(`window.__broamTest.getRoot().querySelector('[data-focus="twist-billing"]').click()`);
   await waitFor(page, 'window.__broamTest.getRoot().querySelector("[data-action=\\"lends\\"][data-budget-id=\\"billing\\"]") !== null');
   await page.evaluate(`window.__broamTest.getRoot().querySelector('[data-action="lends"][data-budget-id="billing"]').click()`);
@@ -689,7 +693,7 @@ test("Chromium browser test: round 3 (confirmed save settles immediately before 
 
   const harness = await startHarness(async ({ action, payload }) => {
     recorded.push({ action, payload: structuredClone(payload) });
-    if (action === "overview") {
+    if (action === "budgets") {
       if (holdNextOverview) {
         holdNextOverview = false;
         await new Promise((resolve) => {
@@ -776,7 +780,7 @@ test("Chromium browser test: round 3 (confirmed save settles immediately before 
   // Use a second harness page where workspace.hold is held on the first attempt and succeeds on auto-recheck.
   const harness2 = await startHarness(async ({ action, payload }) => {
     recorded.push({ action, payload: structuredClone(payload) });
-    if (action === "overview") return { result: { result: overview } };
+    if (action === "budgets") return { result: { result: overview } };
     if (action === "workspace.hold") {
       if (holdSaveOnce) {
         holdSaveOnce = false;
@@ -796,6 +800,8 @@ test("Chromium browser test: round 3 (confirmed save settles immediately before 
   });
   await page2.goto(harness2.url);
   await waitFor(page2, 'window.__broamTest.getRoot().textContent.includes("Storefront")');
+  await page2.evaluate(`window.__broamTest.getRoot().querySelector('[data-focus="tab-environments"]').click()`);
+  await waitFor(page2, `window.__broamTest.getRoot().querySelector('[data-action=ws-hold]') !== null`);
   await page2.evaluate(`window.__broamTest.getRoot().querySelector('[data-action="ws-hold"][data-workspace-id="${wsId}"]').click()`);
   await new Promise((r) => setTimeout(r, 80));
   const wsCallsBeforeLeave = recorded.filter((r) => r.action === "workspace.hold");
@@ -835,7 +841,7 @@ test("Chromium browser test: edit preview with environment fallback, stale-revis
 
   const harness = await startHarness(async ({ action, payload }) => {
     recorded.push({ action, payload: structuredClone(payload), caller: activeCaller });
-    if (action === "overview") {
+    if (action === "budgets") {
       const ov = structuredClone(serverOverview);
       ov.caller = activeCaller;
       return { result: { result: ov } };
@@ -943,7 +949,7 @@ test("Chromium browser test (#65): unauthenticated transport error during overvi
   const overview = makeOverview();
 
   const harness = await startHarness(async ({ action }) => {
-    if (action === "overview") {
+    if (action === "budgets") {
       if (mode === "unauthenticated") {
         return { error: { code: "unauthenticated", message: "Session expired. Please sign in again." } };
       }
@@ -994,7 +1000,7 @@ test("Chromium browser test (#83): Undo notice stays below Desktop title bar, cl
   let saveCalls = 0;
 
   const harness = await startHarness(async ({ action, payload }) => {
-    if (action === "overview") {
+    if (action === "budgets") {
       const ov = structuredClone(overview);
       if (minimalBottom) {
         ov["held-threads"] = [];
@@ -1156,8 +1162,8 @@ test("Chromium browser test (#83): Undo notice stays below Desktop title bar, cl
       const shell = r.querySelector(".broam");
       const lastFlowChild = [...shell.children].filter((el) => !el.classList.contains("b-toasts")).at(-1);
       const lastRect = lastFlowChild.getBoundingClientRect();
-      const lastEnvRow = [...r.querySelectorAll(".b-envs li")].at(-1);
-      const envButtons = [...lastEnvRow.querySelectorAll('[data-action="ws-hold"], [data-action="ws-rm"]')].map((btn) => {
+      const lastSection = lastFlowChild;
+      const endButtons = [...lastSection.querySelectorAll('button')].map((btn) => {
         const rect = btn.getBoundingClientRect();
         const cx = rect.left + rect.width / 2;
         const cy = rect.top + rect.height / 2;
@@ -1175,15 +1181,15 @@ test("Chromium browser test (#83): Undo notice stays below Desktop title bar, cl
         toastsTop: toasts.top,
         toastsHeight: toasts.height,
         clearanceVar: shell.style.getPropertyValue("--b-toast-clearance"),
-        envButtons,
+        endButtons,
       };
     })()`);
     assert.ok(
       endCheck.lastBottom <= endCheck.toastsTop,
       `${label} scrolled-end: last section bottom (${endCheck.lastBottom}) must sit above .b-toasts top (${endCheck.toastsTop}); clearance=${endCheck.clearanceVar}`,
     );
-    assert.equal(endCheck.envButtons.length, 2, `${label} scrolled-end: expected Hold to budgets and Remove buttons on last environment row`);
-    for (const btn of endCheck.envButtons) {
+    assert.ok(endCheck.endButtons.length > 0, `${label} scrolled-end: expected controls in Ready work`);
+    for (const btn of endCheck.endButtons) {
       assert.ok(
         btn.bottom <= endCheck.toastsTop,
         `${label} scrolled-end: "${btn.text}" bottom (${btn.bottom}) must sit above .b-toasts top (${endCheck.toastsTop})`,
@@ -1265,7 +1271,7 @@ test("Chromium browser test: server-returned committed division powers back-to-b
 
   const harness = await startHarness(async ({ action, payload }) => {
     recorded.push({ action, payload: structuredClone(payload) });
-    if (action === "overview") {
+    if (action === "budgets") {
       if (holdNextOverview) {
         holdNextOverview = false;
         await new Promise((resolve) => {
@@ -1485,7 +1491,7 @@ async function openFinishing(t, width = 1280) {
   };
   const harness = await startHarness(async ({ action, payload }) => {
     recorded.push({ action, payload: structuredClone(payload) });
-    if (action === "overview") return answered(overview);
+    if (action === "budgets") return answered(overview);
     if (action === "epic.finish") {
       await answers;
       const division = revised(() => {
@@ -1569,7 +1575,7 @@ test("Chromium: an epic is finished from its row and has one line for it, whoeve
   await click('[data-action="finish-epic"]');
   await has("Its 40%, and 20% on Codex, are back in Storefront.");
   assert.deepEqual([last("epic.finish").epic, last("epic.finish").revision], [CHECKOUT, revision]);
-  const words = await page.evaluate(`[...${root}.querySelectorAll(".b-alert p")].map((one) => one.textContent).find((text) => text.startsWith("Checkout is finished."))`);
+  const words = await page.evaluate(`[...${root}.querySelectorAll(".b-finished p")].map((one) => one.textContent).find((text) => text.startsWith("Checkout is finished."))`);
   assert.match(words, /^Checkout is finished\. Its 40%, and 20% on Codex, are back in Storefront\. Finished by Ana Lee, (Sat|Sun) \d\d:\d\d\.$/u);
   assert.equal(await count(".b-toasts > *"), 0, "its line says it, and has the only Undo");
   assert.equal(await count(`[data-focus="twist-${CHECKOUT}"]`), 0);
@@ -1585,11 +1591,15 @@ test("Chromium: an epic is finished from its row and has one line for it, whoeve
   opened.overview.finished = [finishedBy(null, { id: opened.overview.workspaces[0].id, name: "build-box" }, "finish-7")];
   takeShare();
   await page.evaluate("window.__broamTest.remount()");
+  await waitFor(page, `${root}.querySelector('[aria-current="page"]') !== null`);
+  await page.evaluate(`${root}.querySelector('[data-focus="tab-budgets"]:not([aria-current])')?.click()`);
+  await waitFor(page, `${root}.querySelector('[data-focus="twist-storefront"]') !== null`);
+  await page.evaluate(`${root}.querySelector('[data-focus="twist-storefront"]').click()`);
   await has("Reported by an agent on build-box, ");
   await click('[data-action="finished-undo"]');
   await has("Checkout is finished. It had 40%, and 20% on Codex. Something newer has taken that. Reported by an agent on build-box, ");
   assert.equal(await count('[data-action="finished-undo"]'), 0, "Add budget takes its place");
-  await page.evaluate(`[...${root}.querySelectorAll(".b-alert")].find((one) => one.textContent.includes("Checkout is finished.")).querySelector("button").click()`);
+  await page.evaluate(`[...${root}.querySelectorAll(".b-finished")].find((one) => one.textContent.includes("Checkout is finished.")).querySelector("button").click()`);
   await waitFor(page, `${root}.querySelector("#af-share")?.value === "40"`);
   const wanted = () => recorded.findLast((one) => one.action === "budget.preview")?.payload.budget;
   for (let left = 50; wanted()?.owner !== CHECKOUT && left > 0; left--) await new Promise((resolve) => setTimeout(resolve, 40));
@@ -1598,12 +1608,10 @@ test("Chromium: an epic is finished from its row and has one line for it, whoeve
   await button("Cancel");
   await has("Checkout is finished.");
 
-  // What has a deadline stands first, and what can wait comes last.
-  opened.overview.resets = [{ provider: { id: "claude", name: "Claude" }, name: "Claude reset", refills: ["claude/5h", "claude/7d"], count: 1, "expires-at": "2027-03-14T00:00:00Z", "claim-by": "2027-03-09T20:00:00Z", because: "expires", pool: null }];
+  // The planned epic appears under Notifications. Its deadline belongs to its provider.
   opened.overview.planned = [{ owner: "storefront/search-epic", name: "Search", estimate: { tasks: null, "finished-tasks": 0, "offers-share": null, pools: [] } }];
   await page.evaluate('document.dispatchEvent(new Event("visibilitychange"))');
-  await has("Search: planned, no budget.");
-  assert.deepEqual(await page.evaluate(`[...${root}.querySelectorAll(".b-alert b, .b-alert strong")].map((one) => one.textContent.trim().split(" ").slice(0, 3).join(" "))`), ["Claim a Claude", "Checkout is finished.", "Search: planned, no"]);
+  await has("Checkout is finished.");
 
   // In its product's form, what it covers is its own, also under a workspace that the product covers.
   opened.overview.workspaces[0]["covered-by"] = "storefront";
@@ -1611,8 +1619,12 @@ test("Chromium: an epic is finished from its row and has one line for it, whoeve
   opened.overview.division.budgets.find(({ id }) => id === "billing").covers = [];
   opened.overview.division.budgets.find(({ id }) => id === "storefront").covers = [{ kind: "workspace", workspace: opened.overview.workspaces[0].id }];
   await page.evaluate("window.__broamTest.remount()");
+  await waitFor(page, `${root}.querySelector('[aria-current="page"]') !== null`);
+  await page.evaluate(`${root}.querySelector('[data-focus="tab-budgets"]:not([aria-current])')?.click()`);
+  await waitFor(page, `${root}.querySelector('[data-focus="twist-storefront"]') !== null`);
+  await page.evaluate(`${root}.querySelector('[data-focus="twist-storefront"]').click()`);
   await has("Checkout is finished.");
-  await click('[data-focus="twist-storefront"]');
+
   await waitFor(page, `${root}.querySelector('[data-focus="edit-btn-storefront"]') !== null`);
   await click('[data-focus="edit-btn-storefront"]');
   await has("Stays in Checkout, finished");
@@ -1677,6 +1689,10 @@ test("Chromium: Finish epic counts for the division that it was pressed in, and 
     // What an undo said of another epic is still so.
     opened.overview.finished = [{ ...finishedBy(null, { id: opened.overview.workspaces[0].id, name: "build-box" }, "finish-8"), epic: "storefront/search-epic", name: "Search" }];
     await page.evaluate("window.__broamTest.remount()");
+  await waitFor(page, `${root}.querySelector('[aria-current="page"]') !== null`);
+  await page.evaluate(`${root}.querySelector('[data-focus="tab-budgets"]:not([aria-current])')?.click()`);
+  await waitFor(page, `${root}.querySelector('[data-focus="twist-storefront"]') !== null`);
+  await page.evaluate(`${root}.querySelector('[data-focus="twist-storefront"]').click()`);
     await has("Search is finished.");
     await page.evaluate(`${root}.querySelector('[data-action="finished-undo"]').click()`);
     await has("Search goes on.");
@@ -1689,8 +1705,12 @@ test("Chromium: Finish epic counts for the division that it was pressed in, and 
     opened.overview.finished = [finishedBy(null, { id: opened.overview.workspaces[0].id, name: "build-box" }, "finish-7")];
     takeShare();
     await page.evaluate("window.__broamTest.remount()");
+  await waitFor(page, `${root}.querySelector('[aria-current="page"]') !== null`);
+  await page.evaluate(`${root}.querySelector('[data-focus="tab-budgets"]:not([aria-current])')?.click()`);
+  await waitFor(page, `${root}.querySelector('[data-focus="twist-storefront"]') !== null`);
+  await page.evaluate(`${root}.querySelector('[data-focus="twist-storefront"]').click()`);
     await has("Reported by an agent on build-box, ");
     await enter('[data-action="finished-undo"]');
-    await waitFor(page, `${root}.activeElement?.textContent === "Add budget" && ${root}.activeElement.closest(".b-alert") !== null`);
+    await waitFor(page, `${root}.activeElement?.textContent === "Add budget" && ${root}.activeElement.closest(".b-finished") !== null`);
   }
 });

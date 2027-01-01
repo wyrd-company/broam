@@ -4,12 +4,6 @@ import { controlIdentityKey, createIcon, dismissPressIdentityKey, focusByKey, pa
 import { andList, describeClaim, formatAge, formatClockTime, formatShortTime, pct, poolNameById, resetName } from "./format.mjs";
 import { renderFinishButton, renderFinished } from "./finished.mjs";
 
-export function formatAccountsLeftOut(entries) {
-  const parts = entries.map((entry) => `${entry.accounts} more ${entry.provider.name} ${entry.accounts === 1 ? "account" : "accounts"}`);
-  const singular = entries.length === 1 && entries[0].accounts === 1;
-  return `${andList(parts)} ${singular ? "was" : "were"} used this week and ${singular ? "is" : "are"} not in these figures.`;
-}
-
 export function renderBanners(ctx) {
   const { doc, h, root, reuseNode, host, state, mutationsDisabled, isCurrent, getPresses, retryPress, dismissPress, loadOverview, openAddForm } = ctx;
   const out = [];
@@ -153,92 +147,6 @@ export function renderBanners(ctx) {
         iconName: "wifi-off",
         lead: "Xolotl isn’t answering. ",
         body: `No reading since ${formatShortTime(overview["xolotl-silent-since"])}. Budgets not applied.`,
-      }),
-    );
-  }
-
-  if (overview["accounts-left-out"]?.length > 0) {
-    out.push(
-      makeAlert("banner-accounts-left-out", {
-        cls: "b-alert b-plan",
-        iconName: "info",
-        lead: "Other accounts not measured. ",
-        body: formatAccountsLeftOut(overview["accounts-left-out"]),
-      }),
-    );
-  }
-
-  for (const ws of overview.workspaces ?? []) {
-    if (!ws.held) continue;
-    for (const agent of ws["coding-agents"] ?? []) {
-      if (agent.state !== "not-asking") continue;
-      const turns = agent["turns-without-asking"];
-      const since = agent.since ? ` since ${formatShortTime(agent.since)}` : "";
-      const key = `${ws.id}:${agent["provider-instance"]}`;
-      out.push(
-        makeAlert(`banner-not-asking:${key}`, {
-          iconName: "triangle-alert",
-          lead: `${agent.name} on ${ws.name} isn’t held. `,
-          body: `${turns} ${turns === 1 ? "turn" : "turns"}${since} without asking.`,
-          actions: [
-            reuseButton(doc, h, reuseNode, `not-asking-show:${key}`, {
-              focusId: null,
-              text: "Show",
-              onclick: () => {
-                showEnvironment(root, ws.id, '[data-action="ws-hold"]');
-                focusByKey(root, `copy-agent-${ws.id}-${agent["provider-instance"]}`);
-              },
-            }),
-          ],
-        }),
-      );
-    }
-  }
-
-  // A reset has to be claimed by a time, so it stands before what can wait.
-  for (const reset of overview.resets) {
-    const claim = isCurrent() ? describeClaim(reset, overview.division, overview.at) : null;
-    if (claim === null) continue;
-    out.push(
-      makeAlert(`banner-claim:${reset.provider.id}:${resetName(reset)}:${reset.refills}:${reset["expires-at"]}`, {
-        iconName: "ticket",
-        lead: `Claim a ${resetName(reset)} ${claim.when}. `,
-        body: `${claim.why}.`,
-      }),
-    );
-  }
-
-  out.push(...renderFinished(ctx, makeAlert));
-
-  for (const plan of overview.planned ?? []) {
-    if (state.addForm?.key === `plan:${plan.owner}`) continue;
-    const acts = reuseNode(`plan-acts:${plan.owner}`, () => h("span", { class: "b-acts" }));
-    patchChildren(acts, [
-      reuseButton(doc, h, reuseNode, `plan-add:${plan.owner}`, {
-        focusId: null,
-        text: "Add budget",
-        disabled: mutationsDisabled(),
-        onclick: () =>
-          openAddForm({
-            key: `plan:${plan.owner}`,
-            name: plan.name,
-            owner: plan.owner,
-            shareText: plan.estimate?.["offers-share"] ?? "",
-            plan,
-            first: !overview["limits-set"] && overview.division.budgets.every((b) => b.id === "unassigned"),
-          }),
-      }),
-      renderFinishButton(ctx, { epic: plan.owner, name: plan.name }),
-    ]);
-    const estList = andList((plan.estimate?.pools ?? []).map((ep) => `${pct(ep.estimated)} of ${poolNameById(overview.division, ep.pool)}`));
-    out.push(
-      makeAlert(`banner-plan:${plan.owner}`, {
-        cls: "b-alert b-plan",
-        role: null,
-        iconName: "target",
-        lead: `${plan.name}: planned, no budget. `,
-        body: estList ? `Estimate ${estList}.` : "Not enough data for its estimate.",
-        actions: [acts],
       }),
     );
   }

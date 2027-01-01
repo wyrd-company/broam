@@ -12,7 +12,7 @@ import { test } from "node:test";
 import { createNodeCache } from "../src/frontend/dom.mjs";
 import { reconcileChoiceField } from "../src/frontend/format.mjs";
 import { launchBrowser } from "./cdp.mjs";
-import { createBackendCallOperation, makeOverview, makeThreadView, WS_BUILD, WS_DOCS } from "./fixtures.mjs";
+import { createPageCallOperation, makeOverview, makeThreadView, WS_BUILD, WS_DOCS } from "./fixtures.mjs";
 
 function makeFirstRunOverview({ joined = true } = {}) {
   const ov = makeOverview();
@@ -70,7 +70,7 @@ function makeHostHtml() {
     import plugin from "/frontend.mjs";
     import { cardIn, createParts } from "/details-card.mjs";
     const settings = Object.freeze({ effective: {}, revisions: { baseRevision: 1, personalRevision: 1 } });
-    const settled = { overview: 0, threads: 0, thread: 0, "lending.save": 0 };
+    const settled = { budgets: 0, threads: 0, thread: 0, "lending.save": 0 };
     const host = {
       parts: createParts(document),
       getSettings: () => settings,
@@ -81,7 +81,7 @@ function makeHostHtml() {
       navigate: () => {},
       reportError: () => {},
       async callOperation(operation, options) {
-        const actionName = options?.input?.action;
+        const actionName = options?.input?.action === "environments" ? "budgets" : options?.input?.action;
         try {
           const res = await fetch("/api/call", {
             method: "POST",
@@ -118,7 +118,7 @@ function makeHostHtml() {
       pageAc = new AbortController();
       pageInst = pageContrib.mount({
         element: fresh,
-        scope: { location: { path: "", search: {} } },
+        scope: { location: { path: "budgets", search: {} } },
         signal: pageAc.signal,
         host,
       });
@@ -160,7 +160,7 @@ function makeHostHtml() {
 }
 
 async function startHarness(onAction) {
-  const callOperation = createBackendCallOperation(onAction);
+  const callOperation = createPageCallOperation(onAction);
   const html = makeHostHtml();
   const server = createServer(async (req, res) => {
     if (req.url === "/details-card.mjs") {
@@ -202,7 +202,7 @@ async function waitFor(page, expr, timeoutMs = 4000) {
   throw new Error(`Timed out waiting for: ${expr}`);
 }
 
-async function renewAndWaitOn(page, { action = "overview", domReadyExpr = null } = {}) {
+async function renewAndWaitOn(page, { action = "budgets", domReadyExpr = null } = {}) {
   const before = await page.evaluate(`window.__broamTest.settled[${JSON.stringify(action)}]`);
   await page.evaluate("window.__broamTest.triggerRenewal()");
   await waitFor(page, `window.__broamTest.settled[${JSON.stringify(action)}] > ${before}`);
@@ -280,7 +280,7 @@ test("Chromium Rule 1 (r5091613234): focused <select> aligns value after option 
 
   const harness = await startHarness(async ({ action, payload }) => {
     recorded.push({ action, payload: structuredClone(payload) });
-    if (action === "overview") {
+    if (action === "budgets") {
       overviewCount += 1;
       return { result: { result: structuredClone(serverOverview) } };
     }
@@ -350,91 +350,12 @@ test("Chromium Rule 1 (r5091613234): focused <select> aligns value after option 
     await harness.close();
   });
 
-  const renewAndWait = (domReadyExpr = null) => renewAndWaitOn(page, { action: "overview", domReadyExpr });
+  const renewAndWait = (domReadyExpr = null) => renewAndWaitOn(page, { action: "budgets", domReadyExpr });
 
   const renewDetailsChoicesAndWait = (domReadyExpr = null) => renewAndWaitOn(page, { action: "threads", domReadyExpr });
 
   await page.goto(harness.url);
-  await waitFor(page, 'window.__broamTest.getRoot().querySelector(\'[data-focus="add-limit-btn"]\') !== null');
-
-  // 1a. Exact Add limit reproduction: select Review, type 19, focus back on select, renew with Auditing prepended.
-  await page.evaluate('window.__broamTest.getRoot().querySelector(\'[data-focus="add-limit-btn"]\').click()');
-  await waitFor(page, 'window.__broamTest.getRoot().querySelector(\'[data-focus="cap-type-select"]\') !== null');
-  await page.evaluate(`(() => {
-    const root = window.__broamTest.getRoot();
-    const sel = root.querySelector('[data-focus="cap-type-select"]');
-    sel.value = "review";
-    sel.dispatchEvent(new Event("change", { bubbles: true }));
-    const inp = root.querySelector('[data-focus="cap-input-new"]');
-    inp.value = "19";
-    inp.dispatchEvent(new Event("input", { bubbles: true }));
-    sel.focus();
-  })()`);
-  await waitFor(page, 'window.__broamTest.getRoot().querySelector(\'[data-action="cap-save"]\')?.disabled === false');
-
-  serverOverview["work-types"] = [
-    { "work-type": "auditing", used: [] },
-    ...serverOverview["work-types"],
-  ];
-  await renewAndWait('[...window.__broamTest.getRoot().querySelector(\'[data-focus="cap-type-select"]\').options].some((o) => o.value === "auditing")');
-
-  const afterPrepend = await page.evaluate(`(() => {
-    const root = window.__broamTest.getRoot();
-    const sel = root.querySelector('[data-focus="cap-type-select"]');
-    const inp = root.querySelector('[data-focus="cap-input-new"]');
-    return {
-      focused: root.activeElement === sel,
-      value: sel.value,
-      displayedText: sel.selectedOptions[0]?.textContent ?? null,
-      inputLabel: inp.getAttribute("aria-label"),
-    };
-  })()`);
-  assert.deepEqual(afterPrepend, {
-    focused: true,
-    value: "review",
-    displayedText: "Review",
-    inputLabel: "Limit for Review, in percent",
-  });
-
-  // Saving now sends `review`, matching what the select displays.
-  await page.evaluate('window.__broamTest.getRoot().querySelector(\'[data-action="cap-save"]\').click()');
-  await waitFor(page, 'window.__broamTest.getRoot().querySelector(\'[data-focus="cap-type-select"]\') === null');
-  const capSave = recorded.find((r) => r.action === "shares.save");
-  assert.equal(capSave.payload.changes[0].target["work-type"], "review");
-
-  // 1b. Gone choice in Add limit: select Review, then peer adds a cap for Review -> Review disappears with conflict sentence.
-  await page.evaluate('window.__broamTest.getRoot().querySelector(\'[data-focus="add-limit-btn"]\').click()');
-  await waitFor(page, 'window.__broamTest.getRoot().querySelector(\'[data-focus="cap-type-select"]\') !== null');
-  await page.evaluate(`(() => {
-    const root = window.__broamTest.getRoot();
-    const sel = root.querySelector('[data-focus="cap-type-select"]');
-    sel.value = "review";
-    sel.dispatchEvent(new Event("change", { bubbles: true }));
-    sel.focus();
-  })()`);
-  serverOverview.division.revision += 1;
-  serverOverview.division.caps.push({
-    "work-type": "review",
-    share: 15,
-    least: 0,
-    most: 100,
-    pools: serverOverview.division.pools.map((p) => ({ pool: p.id, share: 15, used: 0, differs: false, least: 0, most: 100, state: "open", reopens: null })),
-  });
-  await renewAndWait('![...window.__broamTest.getRoot().querySelector(\'[data-focus="cap-type-select"]\').options].some((o) => o.value === "review")');
-  const afterGoneCap = await page.evaluate(`(() => {
-    const root = window.__broamTest.getRoot();
-    const sel = root.querySelector('[data-focus="cap-type-select"]');
-    return {
-      value: sel.value,
-      hasReviewOption: [...sel.options].some((o) => o.value === "review"),
-      hasConflict: root.querySelector(".b-new-limit").textContent.includes("The division of the week changed since you saw it."),
-    };
-  })()`);
-  assert.equal(afterGoneCap.hasReviewOption, false);
-  assert.notEqual(afterGoneCap.value, "review");
-  assert.equal(afterGoneCap.hasConflict, true);
-  await page.evaluate('window.__broamTest.getRoot().querySelector(".b-new-limit .b-ghost").click()');
-
+  await waitFor(page, 'window.__broamTest.getRoot().querySelector(\'[data-focus="add-budget-btn"]\') !== null');
   // 1c. Add budget Part of (<select id="af-in">): prepend product while focused, then remove chosen product.
   await page.evaluate('window.__broamTest.getRoot().querySelector(\'[data-focus="add-budget-btn"]\').click()');
   await waitFor(page, 'window.__broamTest.getRoot().querySelector(\'[data-focus="af-in"]\') !== null');
@@ -662,7 +583,7 @@ test("Chromium Rule 2 (r5091613391, r5091613534): pointer drag & keyboard move v
 
   const harness = await startHarness(async ({ action, payload }) => {
     recorded.push({ action, payload: structuredClone(payload) });
-    if (action === "overview") {
+    if (action === "budgets") {
       overviewCount += 1;
       return { result: { result: structuredClone(serverOverview) } };
     }
@@ -711,7 +632,7 @@ test("Chromium Rule 2 (r5091613391, r5091613534): pointer drag & keyboard move v
     await harness.close();
   });
 
-  const renewAndWait = (domReadyExpr = null) => renewAndWaitOn(page, { action: "overview", domReadyExpr });
+  const renewAndWait = (domReadyExpr = null) => renewAndWaitOn(page, { action: "budgets", domReadyExpr });
 
   await page.goto(harness.url);
   await waitFor(page, 'window.__broamTest.getRoot().querySelector(\'[data-focus="edge-budget:billing"]\') !== null');
@@ -1051,7 +972,7 @@ test("Chromium Rule 3 (r5091613717): renderFirstRun repro + full state-walk DOM-
   const harness = await startHarness(
     async ({ action, payload }) => {
       recorded.push({ action, payload: structuredClone(payload) });
-      if (action === "overview") {
+      if (action === "budgets") {
         overviewCount += 1;
         if (mode === "denied") throw Object.assign(new Error("Broam is not connected."), { code: "denied" });
         if (mode === "unauthenticated") throw Object.assign(new Error("Sign in again."), { code: "unauthenticated" });
@@ -1118,7 +1039,7 @@ test("Chromium Rule 3 (r5091613717): renderFirstRun repro + full state-walk DOM-
     await harness.close();
   });
 
-  const renewAndWait = (domReadyExpr = null) => renewAndWaitOn(page, { action: "overview", domReadyExpr });
+  const renewAndWait = (domReadyExpr = null) => renewAndWaitOn(page, { action: "budgets", domReadyExpr });
 
   const assertAllElementsStableAcrossTwoRenewals = async (stateLabel) => {
     await page.evaluate("window.__domSnap = [...window.__broamTest.getRoot().querySelectorAll('*')]");
@@ -1160,6 +1081,8 @@ test("Chromium Rule 3 (r5091613717): renderFirstRun repro + full state-walk DOM-
   // State 2: first-run joined + exact PR #34 reproduction (split press on Hold to budgets + zero blur in first-budget form!)
   mode = "first-joined";
   await renewAndWait();
+  await page.evaluate(`window.__broamTest.getRoot().querySelector('[data-focus="tab-environments"]').click()`);
+  await waitFor(page, `window.__broamTest.getRoot().querySelector('[data-action=ws-hold]') !== null`);
   await waitFor(page, 'window.__broamTest.getRoot().querySelector(\'[data-action="ws-hold"]\') !== null');
   await assertAllElementsStableAcrossTwoRenewals("first-run-joined");
 
@@ -1167,7 +1090,7 @@ test("Chromium Rule 3 (r5091613717): renderFirstRun repro + full state-walk DOM-
   const holdPos = await centerOf(page, '[data-action="ws-hold"]');
   await page.evaluate(`(() => {
     const r = window.__broamTest.getRoot();
-    window.__firstWrap = r.querySelector(".b-first");
+    window.__firstWrap = r.querySelector("#environments");
     window.__holdBtn = r.querySelector('[data-action="ws-hold"]');
   })()`);
   await page.mouse("mouseMoved", holdPos.x, holdPos.y, { buttons: 0 });
@@ -1175,13 +1098,15 @@ test("Chromium Rule 3 (r5091613717): renderFirstRun repro + full state-walk DOM-
   await renewAndWait();
   const sameFirstRun = await page.evaluate(`(() => {
     const r = window.__broamTest.getRoot();
-    return r.querySelector(".b-first") === window.__firstWrap && r.querySelector('[data-action="ws-hold"]') === window.__holdBtn;
+    return r.querySelector("#environments") === window.__firstWrap && r.querySelector('[data-action="ws-hold"]') === window.__holdBtn;
   })()`);
   assert.equal(sameFirstRun, true, ".b-first wrapper and Hold to budgets button must stay identical across renewal");
   await page.mouse("mouseReleased", holdPos.x, holdPos.y, { buttons: 0 });
   await waitFor(page, 'window.__broamTest.getRoot().querySelector(\'[data-action="ws-hold"]\')?.textContent === "Only measure"');
   assert.equal(recorded.filter((r) => r.action === "workspace.hold").length, 1);
 
+  await page.evaluate(`window.__broamTest.getRoot().querySelector('[data-focus="tab-budgets"]').click()`);
+  await waitFor(page, 'window.__broamTest.getRoot().querySelector("[data-focus=add-budget-btn]") !== null');
   // Exact first-budget form blur check in renderFirstRun!
   await page.evaluate('window.__broamTest.getRoot().querySelector(\'[data-focus="add-budget-btn"]\').click()');
   await waitFor(page, 'window.__broamTest.getRoot().querySelector(\'[data-focus="af-name"]\') !== null');
@@ -1214,7 +1139,7 @@ test("Chromium Rule 3 (r5091613717): renderFirstRun repro + full state-walk DOM-
 
   // State 6: expanded unassigned loose projects
   await page.evaluate('window.__broamTest.getRoot().querySelector(\'[data-focus="twist-unassigned"]\').click()');
-  await waitFor(page, 'window.__broamTest.getRoot().querySelector(".b-loose") !== null');
+  await waitFor(page, 'window.__broamTest.getRoot().querySelector(".b-projects") !== null');
   await assertAllElementsStableAcrossTwoRenewals("expanded-unassigned");
   await page.evaluate('window.__broamTest.getRoot().querySelector(\'[data-focus="twist-unassigned"]\').click()');
 
@@ -1262,26 +1187,18 @@ test("Chromium Rule 3 (r5091613717): renderFirstRun repro + full state-walk DOM-
   await assertAllElementsStableAcrossTwoRenewals("bar-share-typing");
   await page.evaluate('window.__broamTest.getRoot().querySelector(\'[data-focus="cancel-shares-btn"]\').click()');
 
-  await page.evaluate('window.__broamTest.getRoot().querySelector(\'[data-focus="cell-budget:billing-claude/7d"]\').click()');
-  await waitFor(page, 'window.__broamTest.getRoot().querySelector(\'[data-focus="cell-share-budget:billing-claude/7d-input"]\') !== null');
-  await assertAllElementsStableAcrossTwoRenewals("cell-share-typing");
+  await page.evaluate(`window.__broamTest.getRoot().querySelector('[data-focus="pool-tab-claude/7d"]').click()`);
+  await page.evaluate('window.__broamTest.getRoot().querySelector(\'[data-focus="bar-share-budget:billing"]\').click()');
+  await waitFor(page, 'window.__broamTest.getRoot().querySelector(\'[data-focus="bar-share-budget:billing-input"]\') !== null');
+  await assertAllElementsStableAcrossTwoRenewals("provider-share-typing");
   await page.evaluate('window.__broamTest.getRoot().querySelector(\'[data-focus="cancel-shares-btn"]\').click()');
 
-  // State 9: Limits add form & edit form
-  await page.evaluate('window.__broamTest.getRoot().querySelector(\'[data-focus="add-limit-btn"]\').click()');
-  await waitFor(page, 'window.__broamTest.getRoot().querySelector(\'[data-focus="cap-type-select"]\') !== null');
-  await assertAllElementsStableAcrossTwoRenewals("limits-add-form");
-  await page.evaluate('window.__broamTest.getRoot().querySelector(".b-new-limit .b-ghost").click()');
-
-  await page.evaluate('window.__broamTest.getRoot().querySelector(\'[data-focus="cap-cell-dependency-updates-claude/7d"]\').click()');
-  await waitFor(page, 'window.__broamTest.getRoot().querySelector(\'[data-focus="cap-input-dependency-updates-claude/7d"]\') !== null');
-  await assertAllElementsStableAcrossTwoRenewals("limits-edit-cell");
-  await page.evaluate('window.__broamTest.getRoot().querySelector("#limits .b-ghost").click()');
-
+  await page.evaluate(`window.__broamTest.getRoot().querySelector('[data-focus="pool-tab-all"]').click()`);
   // State 10: Ready work form + Promotion form
   await page.evaluate('window.__broamTest.getRoot().querySelector(\'[data-focus="add-ready-btn"]\').click()');
   await waitFor(page, 'window.__broamTest.getRoot().querySelector(\'[data-focus="ready-select"]\') !== null');
   await assertAllElementsStableAcrossTwoRenewals("ready-form");
+  await page.evaluate('window.__broamTest.getRoot().querySelector("[data-focus=provider-open-claude][aria-expanded=false]")?.click()');
   await page.evaluate('window.__broamTest.getRoot().querySelector(\'[data-focus="promo-btn-claude/7d"]\').click()');
   await waitFor(page, 'window.__broamTest.getRoot().querySelector(\'[data-focus="promo-factor-claude/7d"]\') !== null');
   await assertAllElementsStableAcrossTwoRenewals("promo-form");
@@ -1292,20 +1209,20 @@ test("Chromium Rule 3 (r5091613717): renderFirstRun repro + full state-walk DOM-
   await page.evaluate('window.__broamTest.getRoot().querySelector(\'[data-focus="twist-billing"]\').click()');
   await waitFor(page, 'window.__broamTest.getRoot().querySelector(\'[data-action="lends"]\') !== null');
   const lendsCountBefore1 = await page.evaluate('window.__broamTest.settled["lending.save"]');
-  const ovBefore1 = await page.evaluate("window.__broamTest.settled.overview");
+  const ovBefore1 = await page.evaluate("window.__broamTest.settled.budgets");
   await page.evaluate('window.__broamTest.getRoot().querySelector(\'[data-action="lends"]\').click()');
   await waitFor(
     page,
-    `window.__broamTest.settled["lending.save"] > ${lendsCountBefore1} && window.__broamTest.settled.overview > ${ovBefore1} && window.__broamTest.getRoot().querySelector('[data-focus="toast-undo-more"]')?.textContent === "+1 more"`,
+    `window.__broamTest.settled["lending.save"] > ${lendsCountBefore1} && window.__broamTest.settled.budgets > ${ovBefore1} && window.__broamTest.getRoot().querySelector('[data-focus="toast-undo-more"]')?.textContent === "+1 more"`,
   );
   await page.evaluate('window.__broamTest.getRoot().querySelector(\'[data-focus="twist-storefront"]\').click()');
   await waitFor(page, 'window.__broamTest.getRoot().querySelector(\'[data-action="lends"][data-budget-id="storefront"]\') !== null');
   const lendsCountBefore2 = await page.evaluate('window.__broamTest.settled["lending.save"]');
-  const ovBefore2 = await page.evaluate("window.__broamTest.settled.overview");
+  const ovBefore2 = await page.evaluate("window.__broamTest.settled.budgets");
   await page.evaluate('window.__broamTest.getRoot().querySelector(\'[data-action="lends"][data-budget-id="storefront"]\').click()');
   await waitFor(
     page,
-    `window.__broamTest.settled["lending.save"] > ${lendsCountBefore2} && window.__broamTest.settled.overview > ${ovBefore2} && window.__broamTest.getRoot().querySelector('[data-focus="toast-undo-more"]')?.textContent === "+2 more"`,
+    `window.__broamTest.settled["lending.save"] > ${lendsCountBefore2} && window.__broamTest.settled.budgets > ${ovBefore2} && window.__broamTest.getRoot().querySelector('[data-focus="toast-undo-more"]')?.textContent === "+2 more"`,
   );
   await page.evaluate('window.__broamTest.getRoot().querySelector(\'[data-focus="toast-undo-more"]\').click()');
   await waitFor(page, 'window.__broamTest.getRoot().querySelectorAll("#b-undo-more li").length === 2');
@@ -1350,7 +1267,7 @@ test("Chromium Rule 4 (r5091613882): moveBefore keeps focus and a held Space pre
 
   const harness = await startHarness(async ({ action, payload }) => {
     recorded.push({ action, payload: structuredClone(payload) });
-    if (action === "overview") {
+    if (action === "budgets") {
       overviewCount += 1;
       return { result: { result: structuredClone(serverOverview) } };
     }
@@ -1370,11 +1287,14 @@ test("Chromium Rule 4 (r5091613882): moveBefore keeps focus and a held Space pre
     await harness.close();
   });
 
-  const renewAndWait = (domReadyExpr = null) => renewAndWaitOn(page, { action: "overview", domReadyExpr });
+  const renewAndWait = (domReadyExpr = null) => renewAndWaitOn(page, { action: "budgets", domReadyExpr });
 
   const renewDetailsChoicesAndWait = (domReadyExpr = null) => renewAndWaitOn(page, { action: "threads", domReadyExpr });
 
   await page.goto(harness.url);
+  await waitFor(page, 'window.__broamTest.getRoot().querySelector("[data-focus=tab-environments]") !== null');
+  await page.evaluate(`window.__broamTest.getRoot().querySelector('[data-focus="tab-environments"]').click()`);
+  await waitFor(page, `window.__broamTest.getRoot().querySelector('[data-action=ws-hold]') !== null`);
   const docsBtnSel = `[data-action="ws-hold"][data-workspace-id="${WS_DOCS}"]`;
   await waitFor(page, `window.__broamTest.getRoot().querySelector(${JSON.stringify(docsBtnSel)}) !== null`);
   assert.equal(await page.evaluate('typeof Element.prototype.moveBefore === "function"'), true, "Chromium test browser must support moveBefore");
@@ -1432,7 +1352,7 @@ test("Chromium Rule 5 (r5091614047): adjacent Ready work arrows get distinct ele
   const harness = await startHarness(
     async ({ action, payload }) => {
       recorded.push({ action, payload: structuredClone(payload) });
-      if (action === "overview") {
+      if (action === "budgets") {
         overviewCount += 1;
         return { result: { result: structuredClone(serverOverview) } };
       }
@@ -1454,7 +1374,7 @@ test("Chromium Rule 5 (r5091614047): adjacent Ready work arrows get distinct ele
     await harness.close();
   });
 
-  const renewAndWait = (domReadyExpr = null) => renewAndWaitOn(page, { action: "overview", domReadyExpr });
+  const renewAndWait = (domReadyExpr = null) => renewAndWaitOn(page, { action: "budgets", domReadyExpr });
 
   const renewDetailsChoicesAndWait = (domReadyExpr = null) => renewAndWaitOn(page, { action: "threads", domReadyExpr });
 

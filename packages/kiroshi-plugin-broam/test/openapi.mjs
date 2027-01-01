@@ -4,9 +4,21 @@
 import Ajv2020 from "ajv/dist/2020.js";
 import addFormats from "ajv-formats";
 
-import { httpApi, isOpen, peopleActions } from "../../../scripts/specifications.mjs";
+import { httpApi, isOpen, peopleActions, readYaml } from "../../../scripts/specifications.mjs";
 
-const api = httpApi();
+/** A JSON merge patch, as RFC 7386 defines it. */
+function merged(target, patch) {
+  if (typeof patch !== "object" || patch === null || Array.isArray(patch)) return patch;
+  const result = typeof target === "object" && target !== null && !Array.isArray(target) ? { ...target } : {};
+  for (const [name, value] of Object.entries(patch)) {
+    if (value === null) delete result[name];
+    else result[name] = merged(result[name], value);
+  }
+  return result;
+}
+
+const api = merged(httpApi(), readYaml("docs/specifications/http-api.next.yml"));
+
 
 function closed(schema) {
   if (Array.isArray(schema)) return schema.map(closed);

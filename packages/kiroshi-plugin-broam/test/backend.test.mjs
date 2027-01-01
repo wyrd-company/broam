@@ -49,10 +49,10 @@ test("invoke passes each declared action through connection.call unchanged", () 
 });
 
 test("invoke rejects unknown operations, unknown actions, and non-object payloads", () => {
-  assert.equal(invoke({ operation: "wyrd.broam/v1/other", input: { action: "overview", payload: {} } })[0], 2);
+  assert.equal(invoke({ operation: "wyrd.broam/v1/other", input: { action: "budgets", payload: {} } })[0], 2);
   assert.equal(invoke({ operation: "wyrd.broam/v1/call", input: { action: "not.real", payload: {} } })[0], 2);
-  assert.equal(invoke({ operation: "wyrd.broam/v1/call", input: { action: "overview", payload: [] } })[0], 2);
-  assert.equal(invoke({ operation: "wyrd.broam/v1/call", input: { action: "overview", payload: null } })[0], 2);
+  assert.equal(invoke({ operation: "wyrd.broam/v1/call", input: { action: "budgets", payload: [] } })[0], 2);
+  assert.equal(invoke({ operation: "wyrd.broam/v1/call", input: { action: "budgets", payload: null } })[0], 2);
 });
 
 test("resume returns Broam result and refused bodies untouched, and maps host errors", () => {

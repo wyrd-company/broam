@@ -1,25 +1,23 @@
 // Budget page controller (`sidebar-page` contribution for `wyrd.broam`).
-// Holds top-level overview, share-draft, action, and undo state, and composes the focused section modules:
-// banners.mjs, week.mjs, forms.mjs, budgets.mjs, limits.mjs, lists.mjs, and environments.mjs.
 import { broamStore, callBroam } from "./api.mjs";
 import { renderBanners, renderLoadingSkeleton, renderToasts } from "./banners.mjs";
 import { checkActiveDrag } from "./bar.mjs";
-import { renderProjectRow, renderRows } from "./budgets.mjs";
+import { renderProjects, renderRows } from "./budgets.mjs";
 import { captureFocus, controlIdentityKey, createElements, createNodeCache, createRoot, focusByKey, patchChildren, renderSection, restoreFocus, reuseButton } from "./dom.mjs";
-import { renderEnvironments } from "./environments.mjs";
-import { andList, DIVISION_CHANGED_MESSAGE, formatLongTime, isUnchangedShare, parsePercentInput, payloadSignature, pct, poolNameById, rebaseField, sameShareState, shareFieldState, startingShareOf, targetKey, targetName, weekColumns } from "./format.mjs";
+import { PAGES, readParts, pageData, renderNavigation, renderOtherPage, withChoices } from "./pages.mjs";
+import { providerColumns, providerPools } from "./providers.mjs";
+import { andList, coveredByEpic, DIVISION_CHANGED_MESSAGE, formatLongTime, isUnchangedShare, parsePercentInput, payloadSignature, pct, poolNameById, rebaseField, sameShareState, shareFieldState, startingShareOf, targetKey, targetName } from "./format.mjs";
 import { createFormsController, MAX_REVISION_SYNC, renderAddBudget, renderDivided } from "./forms.mjs";
-import { createLimitsController, renderLimits } from "./limits.mjs";
-import { renderHeldNow, renderModels, renderOverrides, renderPeople, renderReady, renderResets } from "./lists.mjs";
+import { renderReady } from "./lists.mjs";
 import { enforcementMode } from "./status.mjs";
 import { STYLES } from "./styles.mjs";
-import { renderFirstRun, renderOtherWindows, renderPoolHead } from "./week.mjs";
+import { renderProviderHead } from "./week.mjs";
 
 const NARROW_BREAKPOINT = 720;
 const REFRESH_INTERVAL_MS = 30_000;
 const NOTICE_MS = 8_000;
 
-export function mountBudgetPage({ element, host, signal }) {
+export function mountBudgetPage({ element, host, signal, scope }) {
   const doc = element.ownerDocument;
   const win = doc.defaultView;
   const root = createRoot(element, STYLES);
@@ -51,12 +49,17 @@ export function mountBudgetPage({ element, host, signal }) {
     keyDrag: null,
     barConflictMessage: null,
     draft: null,
-    openedBudgetId: null,
+    page: "budgets",
+    notificationCount: null,
+    wide: measureWidth() >= 1400,
+    columns: new Map(),
+    rows: new Map(),
+    choices: null,
+    choosing: null,
     detailError: null,
     envError: null,
     editForm: null,
     addForm: null,
-    capEdit: null,
     promoForm: null,
     readyForm: null,
     moves: Promise.resolve(),
@@ -207,6 +210,112 @@ export function mountBudgetPage({ element, host, signal }) {
     render();
   }
 
+  let currentLocation = scope?.location ?? { path: "" };
+  let countController;
+
+  async function readCount(landing = false) {
+    countController?.abort();
+    const controller = countController = new AbortController();
+    const answer = await callBroam(host, "notifications", {}, { signal: controller.signal, viewSignal: signal });
+    if (controller.signal.aborted || signal.aborted) return;
+    if (answer.ok) {
+      if (broamStore.syncCaller(answer.result.caller, answer.sessionId).changed) return;
+      state.notificationCount = answer.result.notifications.length + answer.result.more;
+    }
+    if (landing && !currentLocation.path && state.notificationCount) {
+      navigate("notifications", {}, true);
+    } else if (landing && !currentLocation.path) {
+      navigate("budgets", {}, true);
+    } else render();
+  }
+
+  function navigate(path, search = {}, replace = false) {
+    host.navigate({ path, search }, { replace });
+    changePage({ path, search });
+  }
+
+  function changePage(location) {
+    if (location.path === currentLocation.path && JSON.stringify(location.search) === JSON.stringify(currentLocation.search)) return;
+    currentLocation = location;
+    if (!location.path) return void readCount(true);
+    const path = Object.hasOwn(PAGES, location.path) ? location.path : "budgets";
+    if (location.search?.open) state.columns.set(location.search.open, true);
+    if (state.page !== path) {
+      clearReads();
+      forms.dispose();
+      cancelActiveDrag();
+      previewController?.abort();
+      previewTimer = clearTimer(previewTimer);
+      Object.assign(state, { overview: null, callerVerified: false, transport: null, loading: true, page: path,
+        drag: null, keyDrag: null, draft: null, addForm: null, editForm: null, readyForm: null, promoForm: null });
+      setPendingFocus("tab-" + path);
+    }
+    void loadOverview();
+  }
+
+  function clearReads() {
+    for (const row of state.rows.values()) row.controller.abort();
+    state.rows.clear();
+    state.choosing?.controller.abort();
+    state.choosing = null;
+    state.choices = null;
+  }
+
+  async function loadRow(id) {
+    const old = state.rows.get(id);
+    old?.controller.abort();
+    const controller = new AbortController();
+    const row = { controller, data: old?.data };
+    state.rows.set(id, row);
+    const answer = await readParts(host, "budget", { budget: id }, { signal: controller.signal, viewSignal: signal });
+    if (signal.aborted || controller.signal.aborted) return;
+    if (answer.ok) row.data = answer.result;
+    else row.error = answer.refused?.message ?? answer.message;
+    render();
+  }
+
+  function toggleRow(id) {
+    if (state.rows.has(id)) {
+      state.rows.get(id).controller.abort();
+      state.rows.delete(id);
+      if (state.editForm?.budgetId === id) forms.closeEditForm(id);
+      if (state.addForm?.key.startsWith("project:") && id === "unassigned") forms.closeAddForm();
+    } else void loadRow(id);
+    render();
+  }
+
+  async function choose(open) {
+    state.choosing?.controller.abort();
+    const controller = new AbortController();
+    state.choosing = { controller, open };
+    if (open) render();
+    const answer = await readParts(host, "choices", {}, { signal: controller.signal, viewSignal: signal });
+    if (signal.aborted || controller.signal.aborted) return;
+    if (!answer.ok) {
+      state.choosing.error = answer.refused?.message ?? answer.message;
+      render();
+      return;
+    }
+    state.choosing = null;
+    state.choices = answer.result;
+    const finished = [...state.rows.values()].flatMap((row) => row.data?.finished ?? []);
+    state.overview = withChoices({ ...state.overview, finished }, state.choices);
+    if (open) open();
+    else reconcileForms();
+    render();
+  }
+
+  function reconcileForms() {
+    if (state.addForm?.rebasePending) {
+      state.addForm.rebasePending = false;
+      forms.scheduleAddPreview(true, { keepConflict: true, resetSync: false });
+    } else if (state.addForm) forms.reconcileAddSelectOnOverview(state.overview);
+    if (state.editForm?.rebasePending) {
+      state.editForm.rebasePending = false;
+      forms.scheduleEditPreview(true, { keepConflict: true, resetSync: false });
+    }
+  }
+
   async function loadOverview({ silent = false } = {}) {
     if (signal?.aborted) return;
     broamStore.syncSession(host, signal);
@@ -219,56 +328,65 @@ export function mountBudgetPage({ element, host, signal }) {
       render();
     }
     const answerGeneration = broamStore.answerGeneration;
-    const answer = await callBroam(host, "overview", {}, { signal: combined, viewSignal: signal });
+    const path = state.page;
+    const wasFirstRun = state.overview?.["limits-set"] === false;
+    const reporting = path === "reporting";
+    const answer = await readParts(host, reporting ? "report" : path, reporting ? { by: "people" } : {}, { signal: combined, viewSignal: signal });
     if (signal?.aborted || answer.kind === "session_changed" || (controller.signal.aborted && answer.kind !== "unauthenticated")) return;
 
     state.loading = false;
     if (answer.ok) {
       const callerSync = broamStore.syncCaller(answer.result.caller, answer.sessionId);
       if (callerSync.changed) return;
-      if (!broamStore.setOverview(answer.result, callerSync.sessionId, { answerGeneration })) return;
+      answer.result = pageData(path, answer.result);
+      if (path === "budgets" && !broamStore.setOverview(answer.result, callerSync.sessionId, { answerGeneration })) return;
       state.callerVerified = true;
       state.overview = answer.result;
       overviewReadAt = Date.now();
       state.transport = null;
+      if (path === "notifications") state.notificationCount = answer.result.notifications.length + answer.result.more;
+      if (path !== "budgets") {
+        render();
+        const env = currentLocation.search?.environment;
+        if (env) root.getElementById("env-" + env)?.querySelector('[data-action="ws-rm"]')?.focus();
+        return;
+      }
+      if (state.choices) state.overview = withChoices(state.overview, state.choices);
       validateActiveGestures();
-      if (state.envError && !answer.result.workspaces.some((w) => w.id === state.envError.workspaceId)) {
+      if (state.envError && !answer.result.workspaces?.some((w) => w.id === state.envError.workspaceId)) {
         state.envError = null;
       }
       if (state.selectedPoolId && !answer.result.division.pools.some((p) => p.id === state.selectedPoolId)) {
         state.selectedPoolId = null;
       }
-      if (state.openedBudgetId && !state.editForm && !answer.result.division.budgets.some((b) => b.id === state.openedBudgetId)) {
-        state.openedBudgetId = null;
+      const budgets = state.overview.division.budgets;
+      if (wasFirstRun && state.overview["limits-set"]) {
+        state.rows.get("unassigned")?.controller.abort();
+        state.rows.delete("unassigned");
+      }
+      if (!state.overview["limits-set"] && state.overview.environments && !state.rows.has("unassigned")) void loadRow("unassigned");
+      else for (const [id, row] of state.rows) {
+        if (budgets.some((b) => b.id === id)) void loadRow(id);
+        else {
+          row.controller.abort();
+          state.rows.delete(id);
+        }
       }
       if (state.editForm && !answer.result.division.budgets.some((b) => b.id === state.editForm.budgetId)) {
         const msg = state.editForm.conflictMessage || "This budget was removed.";
         forms.closeEditForm();
-        state.openedBudgetId = null;
+
         showNotice({ text: msg, isError: true, renderNow: false });
       }
       if (state.draft?.rebasePending) {
         state.draft.rebasePending = false;
         scheduleDraftPreview(true, { keepConflict: true, resetSync: false });
       }
-      if (state.addForm?.rebasePending) {
-        state.addForm.rebasePending = false;
-        forms.scheduleAddPreview(true, { keepConflict: true, resetSync: false });
-      } else if (state.addForm) {
-        forms.reconcileAddSelectOnOverview(answer.result);
-      }
-      if (state.editForm?.rebasePending) {
-        state.editForm.rebasePending = false;
-        forms.scheduleEditPreview(true, { keepConflict: true, resetSync: false });
-      }
-      if (state.capEdit?.poolId && !answer.result.division.pools.some((p) => p.id === state.capEdit.poolId)) {
-        state.capEdit = null;
-      }
-      if (state.capEdit?.rebasePending) {
-        state.capEdit.rebasePending = false;
-        limits.scheduleCapPreview(true, { keepConflict: true, resetSync: false });
-      } else if (state.capEdit) {
-        limits.reconcileCapSelectOnOverview(answer.result);
+      if (state.addForm || state.editForm || state.readyForm) void choose();
+      if (state.plan) {
+        const plan = state.plan;
+        state.plan = null;
+        ctx.openAddForm({ key: "plan:" + plan.owner, name: plan.name, owner: plan.owner, shareText: plan.estimate?.["offers-share"] ?? "", plan, first: !state.overview["limits-set"] });
       }
     } else if (answer.kind === "unauthenticated") {
       state.transport = { kind: "unauthenticated", code: answer.code, message: answer.message };
@@ -276,7 +394,7 @@ export function mountBudgetPage({ element, host, signal }) {
       state.overview = null;
       clearPendingRebases(answer.message);
     } else if (answer.kind === "refused") {
-      state.transport = { kind: "refused", code: answer.refused.code, message: answer.refused.message };
+      state.transport = { kind: "refused", code: answer.refused.code, message: state.page === "budgets" && answer.refused.code === "invalid-call" ? "Update the Broam service to use this page." : answer.refused.message };
       clearPendingRebases(answer.refused.message);
     } else if (answer.kind !== "cancelled") {
       state.transport = { kind: answer.kind, code: answer.code, message: answer.message };
@@ -286,7 +404,7 @@ export function mountBudgetPage({ element, host, signal }) {
   }
 
   function clearPendingRebases(message) {
-    for (const item of [state.draft, state.addForm, state.editForm, state.capEdit]) {
+    for (const item of [state.draft, state.addForm, state.editForm]) {
       if (item?.rebasePending) {
         item.rebasePending = false;
         item.previewing = false;
@@ -321,25 +439,26 @@ export function mountBudgetPage({ element, host, signal }) {
     }
 
     for (const [k, target] of touched.entries()) {
-      const prevBase = startingShareOf(prevOverview?.division, target, draft.poolId);
-      const nextBase = startingShareOf(nextOverview?.division, target, draft.poolId);
+      // A provider edit is one intention. A concurrent edit on any of its
+      // allowances invalidates that intention, even if the first is unchanged.
+      const pools = providerPools(prevOverview.division, draft.poolId);
+      const nextPools = providerPools(nextOverview.division, draft.poolId);
+      let moved = JSON.stringify(pools) !== JSON.stringify(nextPools);
+      let changed = false;
       const entry = draft.entries.get(k);
-      const typingText = draft.typing?.key === k ? draft.typing.text : undefined;
-      const rawDraft = entry
-        ? { text: entry.text, clear: entry.clear }
-        : typingText !== undefined
-          ? { text: typingText, clear: false }
-          : null;
-      const current = rawDraft ? shareFieldState(prevBase, rawDraft, draft.poolId) : prevBase;
-      const res = rebaseField({ prevBase, nextBase, current, same: sameShareState });
-      if (!sameShareState(prevBase, nextBase)) {
-        draft.entries.delete(k);
-        if (draft.typing?.key === k) {
-          draft.typing.text = nextBase.exists && nextBase.share !== null ? String(nextBase.share) : "";
-        }
-        if (res.conflict) hadConflict = true;
-      } else if (!res.changed) {
-        draft.entries.delete(k);
+      const raw = entry ?? (draft.typing?.key === k ? draft.typing : null);
+      for (const id of pools) {
+        const prevBase = startingShareOf(prevOverview.division, target, id);
+        const nextBase = startingShareOf(nextOverview.division, target, id);
+        const current = raw ? shareFieldState(prevBase, raw, id) : prevBase;
+        const res = rebaseField({ prevBase, nextBase, current, same: sameShareState });
+        moved ||= !sameShareState(prevBase, nextBase);
+        changed ||= res.changed;
+      }
+      if (moved || !changed) draft.entries.delete(k);
+      if (moved) {
+        if (draft.typing?.key === k) draft.typing.text = String(startingShareOf(nextOverview.division, target, draft.poolId).share ?? "");
+        if (entry) hadConflict = true;
       }
     }
 
@@ -399,13 +518,11 @@ export function mountBudgetPage({ element, host, signal }) {
     const changes = [];
     const parseErrors = new Map();
     for (const [key, entry] of draft.entries.entries()) {
-      if (entry.clear) {
-        changes.push({ target: entry.target, pool: draft.poolId, share: null });
-        continue;
-      }
-      const parsed = parsePercentInput(entry.text);
+      const parsed = entry.clear ? { ok: true, value: null } : parsePercentInput(entry.text);
       if (!parsed.ok) parseErrors.set(key, parsed.message);
-      else changes.push({ target: entry.target, pool: draft.poolId, share: parsed.value });
+      else for (const pool of providerPools(draft.rowsOverview.division, draft.poolId)) {
+        changes.push({ target: entry.target, pool, share: parsed.value });
+      }
     }
     return { changes, parseErrors };
   }
@@ -526,8 +643,7 @@ export function mountBudgetPage({ element, host, signal }) {
     const draft = ensureDraft(poolId);
     const baseDivision = (draft.rowsOverview ?? state.overview)?.division;
     for (const target of targets) {
-      const starting = startingShareOf(baseDivision, target, poolId);
-      if (!isUnchangedShare(starting, { clear: true }, poolId)) {
+      if (providerPools(baseDivision, poolId).some((id) => startingShareOf(baseDivision, target, id).differs)) {
         draft.entries.set(targetKey(target), { target, text: "", clear: true });
       }
     }
@@ -546,7 +662,7 @@ export function mountBudgetPage({ element, host, signal }) {
       else draft.entries.set(key, { target, text, clear: true });
     } else {
       const parsed = parsePercentInput(text);
-      if (parsed.ok && isUnchangedShare(starting, { share: parsed.value, clear: false }, poolId)) {
+      if (parsed.ok && providerPools(baseDivision, poolId).every((id) => isUnchangedShare(startingShareOf(baseDivision, target, id), { share: parsed.value }, id))) {
         draft.entries.delete(key);
       } else {
         draft.entries.set(key, { target, text, clear: false });
@@ -612,11 +728,6 @@ export function mountBudgetPage({ element, host, signal }) {
       }
       return;
     }
-    if (press.scopeKey.startsWith("cap:") && state.capEdit) {
-      const wt = press.scopeKey.slice("cap:".length);
-      if (limits.resolvedCapWorkType(state.capEdit) === wt) state.capEdit = null;
-      return;
-    }
     if (press.scopeKey.startsWith("promo:")) {
       const poolId = press.scopeKey.slice("promo:".length);
       if (state.promoForm?.poolId === poolId) state.promoForm = null;
@@ -649,8 +760,9 @@ export function mountBudgetPage({ element, host, signal }) {
     if (answer.ok) {
       const focusStillHere = isFocusStillAtPress(press.scopeKey);
       // The end of an epic has a line at the top that says it, and that line has its Undo.
-      const hasOwnLine = press.action === "epic.finish";
-      if (broamStore.overview) state.overview = broamStore.overview;
+      const hasOwnLine = press.action === "epic.finish" && state.page === "budgets";
+      const parent = hasOwnLine && (state.overview.division.budgets.find((b) => b.id === press.payload.epic)?.product ?? "unassigned");
+      if (state.page === "budgets" && broamStore.overview) state.overview = state.choices ? withChoices(broamStore.overview, state.choices) : broamStore.overview;
       applyPressCleanup(press);
       onOk?.(answer.result, press);
 
@@ -660,6 +772,7 @@ export function mountBudgetPage({ element, host, signal }) {
       } else if (hasOwnLine) {
         // That this epic goes on, as an undo said before, is not so any more.
         if (state.notice?.epic === press.payload.epic) clearNotice();
+        if (!state.rows.has(parent)) void loadRow(parent);
       } else if (!answer.addedUndo) {
         showNotice({ text: answer.summaryText, isError: false, renderNow: false });
       }
@@ -675,6 +788,7 @@ export function mountBudgetPage({ element, host, signal }) {
       }
       render();
       if (focusStillHere && hasOwnLine) awaitedFocus = { key: controlIdentityKey("finished-undo", { undo: press.id }), from: captureFocus(root)?.key ?? null };
+      if (state.page !== "notifications") void readCount();
       void loadOverview({ silent: true });
       return answer;
     }
@@ -780,16 +894,6 @@ export function mountBudgetPage({ element, host, signal }) {
               } else {
                 state.editForm.refusal = refused;
                 state.editForm.error = null;
-              }
-            } else if (press.scopeKey.startsWith("cap:") && state.capEdit) {
-              state.capEdit.effect = null;
-              state.capEdit.previewedKey = null;
-              if (isConflict) {
-                state.capEdit.conflictMessage = refused.message;
-                state.capEdit.refusal = null;
-                state.capEdit.rebasePending = true;
-              } else {
-                state.capEdit.refusal = refused;
               }
             } else if (press.scopeKey.startsWith("lends-")) {
               state.detailError = { budgetId: press.scopeKey.slice("lends-".length), message: refused.message };
@@ -901,8 +1005,6 @@ export function mountBudgetPage({ element, host, signal }) {
   };
 
   const forms = createFormsController({ host, signal, win, state, clearDraft, canSendChange, getPress, hasOpenPress, startPress, revisionForPress, setPendingFocus, loadOverview, render });
-  const limits = createLimitsController({ host, signal, win, state, canSendChange, getPress, hasOpenPress, startPress, revisionForPress, setPendingFocus, loadOverview, render });
-
   const ctx = {
     doc,
     win,
@@ -982,7 +1084,18 @@ export function mountBudgetPage({ element, host, signal }) {
     saveDraft,
     clearDraft,
     ...forms,
-    ...limits,
+    navigate,
+    toggleRow,
+    loadRow,
+    choose,
+    openAddForm: (options) => choose(() => forms.openAddForm({
+      ...options,
+      ...(options.key.startsWith("finished:") ? { covers: coveredByEpic(state.overview, options.owner) } : {}),
+    })),
+    openEditForm: ({ id }) => choose(() => {
+      const budget = state.overview.division.budgets.find((b) => b.id === id);
+      if (budget && state.rows.has(id)) forms.openEditForm(budget);
+    }),
     startPress,
     revisionForPress,
     retryPress,
@@ -1007,29 +1120,42 @@ export function mountBudgetPage({ element, host, signal }) {
     pendingAllowFocusEntry = false;
 
     const overview = state.overview;
-    const children = [...renderBanners(ctx)];
+    const children = [renderNavigation(ctx), ...renderBanners(ctx)];
+    if (state.choosing) {
+      const { error, open } = state.choosing;
+      children.push(h("div", { class: "b-line", role: error ? "alert" : "status" }, error || "Loading choices…",
+        error ? reuseButton(doc, h, nodeCache.reuseNode, "retry-choices", { text: "Retry", onclick: () => choose(open) }) : null,
+        reuseButton(doc, h, nodeCache.reuseNode, "cancel-choices", { text: "Cancel", onclick: () => {
+          state.choosing.controller.abort();
+          state.choosing = null;
+          render();
+        } })));
+    }
 
     if (state.loading && !overview) {
       state.drawnOverviewRevision = null;
       state.drawnDivisionRevision = null;
       children.push(...renderLoadingSkeleton(h));
+    } else if (overview && state.page !== "budgets") {
+      state.drawnOverviewRevision = overview.revision;
+      children.push(renderOtherPage(ctx));
     } else if (overview) {
       const baseDivision = overview.division;
       const displayDivision = state.addForm?.effect?.division ?? state.editForm?.effect?.division ?? state.draft?.effect?.division ?? baseDivision;
       state.drawnOverviewRevision = baseDivision.revision;
       state.drawnDivisionRevision = displayDivision.revision;
-      const columns = weekColumns(displayDivision, overview);
+      const columns = providerColumns(overview, displayDivision, state);
       const firstRun = !overview["limits-set"] && baseDivision.budgets.every((b) => b.id === "unassigned");
-
-      if (firstRun) {
-        children.push(renderFirstRun(ctx, { renderDivided, renderAddBudget, renderProjectRow, renderEnvironments }));
+      const showRows = !firstRun || state.addForm?.effect;
+      if (overview.environments === 0) {
+        children.push(reuseButton(doc, h, nodeCache.reuseNode, "join", { text: "Join an environment", onclick: () => navigate("environments") }));
       } else {
         const addBtn = reuseButton(doc, h, nodeCache.reuseNode, "add-budget-btn", {
-          className: "b-btn b-primary b-end",
+          className: "b-btn b-end",
           iconName: "plus",
           text: "Add budget",
           disabled: mutationsDisabled() || state.addForm?.key === "new",
-          onclick: () => forms.openAddForm({ key: "new", first: false }),
+          onclick: () => ctx.openAddForm({ key: "new", first: firstRun }),
         });
 
         children.push(
@@ -1038,17 +1164,30 @@ export function mountBudgetPage({ element, host, signal }) {
             displayDivision,
             freshBudgetId: state.addForm?.effect?.budget ?? null,
             action: addBtn,
+            columns,
+            disableEditing: firstRun,
           }),
         );
         if (state.addForm && !state.addForm.key.startsWith("project:")) {
           children.push(renderAddBudget(ctx));
         }
 
-        const timeLabel = formatLongTime(overview.at);
+      }
+
+      const timeLabel = formatLongTime(overview.at);
+      const heads = columns.map((column) => renderProviderHead(ctx, column, displayDivision));
+      if (!showRows) {
+        const pools = nodeCache.reuseNode("first-pools", () => h("div", { class: "b-pools" }));
+        pools.style.setProperty("--cols", columns.length);
+        patchChildren(pools, heads);
+        const first = nodeCache.reuseNode("first", () => h("section", { class: "b-first" }, h("h2", null, "No budgets"), h("h3", null, "This week so far")));
+        patchChildren(first, [first.children[0], first.children[1], pools]);
+        children.push(first);
+      } else {
 
         if (state.narrow) {
           const narrowRows = nodeCache.reuseNode("page-narrow-rows", () => h("ul", { class: "c-rows" }));
-          patchChildren(narrowRows, renderRows(ctx, { baseDivision, displayDivision }));
+          patchChildren(narrowRows, renderRows(ctx, { baseDivision, displayDivision, columns }));
           const narrowPools =
             columns.length > 0
               ? nodeCache.reuseNode(
@@ -1056,7 +1195,7 @@ export function mountBudgetPage({ element, host, signal }) {
                   () => h("div", { class: "b-pools" }),
                   (el) => {
                     el.setAttribute("style", `--cols:${columns.length}`);
-                    patchChildren(el, columns.map((p) => renderPoolHead(ctx, p, displayDivision, false)));
+                    patchChildren(el, heads);
                   },
                 )
               : null;
@@ -1071,14 +1210,16 @@ export function mountBudgetPage({ element, host, signal }) {
               }),
               children: narrowRows,
             }),
-            renderLimits(ctx, displayDivision),
+
           );
         } else {
           const colgroup = nodeCache.reuseNode("page-colgroup", () => h("colgroup"));
-          const colSig = String(columns.length);
+          const colSig = columns.map((c) => c.weight).join("/");
           if (colgroup._sig !== colSig) {
             colgroup._sig = colSig;
-            patchChildren(colgroup, [h("col", { style: "inline-size:21%" }), h("col", { style: "inline-size:88px" }), ...columns.map(() => h("col"))]);
+            const total = columns.reduce((sum, c) => sum + c.weight, 0);
+            patchChildren(colgroup, [h("col", { style: "inline-size:clamp(140px, 16%, 245px)" }), h("col", { style: "inline-size:78px" }),
+              ...columns.map((c) => h("col", { style: `inline-size:calc((100% - clamp(140px, 16%, 245px) - 78px) * ${c.weight / total})` }))]);
           }
           const cornerSpan = nodeCache.reuseNode(
             "section-head:budgets-desktop",
@@ -1090,9 +1231,9 @@ export function mountBudgetPage({ element, host, signal }) {
           const cornerTd = nodeCache.reuseNode("page-corner-td", () => h("td", { class: "b-corner" }));
           patchChildren(cornerTd, [cornerSpan]);
           const shareHeadTh = nodeCache.reuseNode("page-share-head", () => h("th", { scope: "col", class: "b-share-head" }, "Share"));
-          const poolHeadThs = columns.map((p) => {
+          const poolHeadThs = columns.map((p, index) => {
             const th = nodeCache.reuseNode(`page-pool-head:${p.id}`, () => h("th", { scope: "col" }));
-            patchChildren(th, [renderPoolHead(ctx, p, displayDivision, false)]);
+            patchChildren(th, [heads[index]]);
             return th;
           });
           const headTr = nodeCache.reuseNode("page-head-tr", () => h("tr"));
@@ -1101,24 +1242,19 @@ export function mountBudgetPage({ element, host, signal }) {
           patchChildren(thead, [headTr]);
 
           const tbody = nodeCache.reuseNode("page-tbody", () => h("tbody"));
-          patchChildren(tbody, renderRows(ctx, { baseDivision, displayDivision }));
+          patchChildren(tbody, renderRows(ctx, { baseDivision, displayDivision, columns }));
 
           const table = nodeCache.reuseNode("page-table", () => h("table", { class: "b-table" }));
-          patchChildren(table, [colgroup, thead, tbody, renderLimits(ctx, displayDivision)]);
+          patchChildren(table, [colgroup, thead, tbody]);
           children.push(table);
         }
 
-        children.push(renderOtherWindows(h, displayDivision, nodeCache.reuseNode));
-        const leftCol = [renderHeldNow(ctx), renderReady(ctx)].filter(Boolean);
-        const rightCol = [renderResets(ctx), renderOverrides(ctx), renderPeople(ctx), renderEnvironments(ctx, false), renderModels(ctx)].filter(Boolean);
-        const leftDiv = leftCol.length > 0 ? nodeCache.reuseNode("page-more-left", () => h("div")) : null;
-        if (leftDiv) patchChildren(leftDiv, leftCol);
-        const rightDiv = rightCol.length > 0 ? nodeCache.reuseNode("page-more-right", () => h("div")) : null;
-        if (rightDiv) patchChildren(rightDiv, rightCol);
-        const moreDiv = nodeCache.reuseNode("page-more", () => h("div", { class: "b-more" }));
-        patchChildren(moreDiv, [leftDiv, rightDiv]);
-        children.push(moreDiv);
       }
+      if (firstRun && overview.environments) {
+        const row = state.rows.get("unassigned");
+        children.push(renderProjects(ctx, row, true));
+      }
+      if (!firstRun) children.push(renderReady(ctx));
     }
 
     const toastsNode = renderToasts(ctx);
@@ -1174,7 +1310,8 @@ export function mountBudgetPage({ element, host, signal }) {
       const width = entries[0]?.contentRect?.width;
       if (!width) return;
       const nextNarrow = width <= NARROW_BREAKPOINT;
-      if (nextNarrow !== state.narrow) {
+      if (nextNarrow !== state.narrow || state.wide !== (width >= 1400)) {
+        state.wide = width >= 1400;
         state.narrow = nextNarrow;
         render();
       } else {
@@ -1212,7 +1349,10 @@ export function mountBudgetPage({ element, host, signal }) {
       overviewController?.abort();
       previewController?.abort();
       forms.dispose();
-      limits.dispose();
+      clearReads();
+      state.notificationCount = null;
+      state.columns.clear();
+      state.plan = null;
       previewTimer = clearTimer(previewTimer);
       clearNotice();
       activePressFocus.clear();
@@ -1228,7 +1368,7 @@ export function mountBudgetPage({ element, host, signal }) {
       state.envError = null;
       state.addForm = null;
       state.editForm = null;
-      state.capEdit = null;
+
       state.promoForm = null;
       state.readyForm = null;
       state.undoExpanded = false;
@@ -1240,7 +1380,7 @@ export function mountBudgetPage({ element, host, signal }) {
       }
     }
     if (reason === "press" || reason === "undo" || reason === "session") {
-      if (state.callerVerified && broamStore.overview && state.overview !== broamStore.overview) state.overview = broamStore.overview;
+      if (state.page === "budgets" && state.callerVerified && broamStore.overview) state.overview = state.choices ? withChoices(broamStore.overview, state.choices) : broamStore.overview;
       render();
     }
   });
@@ -1252,9 +1392,11 @@ export function mountBudgetPage({ element, host, signal }) {
   };
   doc.addEventListener("visibilitychange", onVisibilityChange);
 
+  let ticks = 0;
   refreshInterval = setInterval(() => {
     if (signal?.aborted || !isPageVisible()) return;
-    void loadOverview({ silent: true });
+    if (++ticks % 2 === 0 && state.page !== "notifications") void readCount();
+    if (state.page === "budgets" || state.page === "environments" || (state.page === "notifications" && ticks % 2 === 0)) void loadOverview({ silent: true });
   }, REFRESH_INTERVAL_MS);
 
   const dispose = () => {
@@ -1265,7 +1407,8 @@ export function mountBudgetPage({ element, host, signal }) {
     overviewController?.abort();
     previewController?.abort();
     forms.dispose();
-    limits.dispose();
+    clearReads();
+    countController?.abort();
     previewTimer = clearTimer(previewTimer);
     noticeTimer = clearTimer(noticeTimer);
     copyTimer = clearTimer(copyTimer);
@@ -1282,12 +1425,18 @@ export function mountBudgetPage({ element, host, signal }) {
   };
   signal?.addEventListener("abort", dispose, { once: true });
 
+  state.page = Object.hasOwn(PAGES, currentLocation.path) ? currentLocation.path : "budgets";
+  if (currentLocation.search?.open) state.columns.set(currentLocation.search.open, true);
   render();
-  if (isPageVisible()) void loadOverview();
+  if (isPageVisible()) {
+    if (currentLocation.path) void loadOverview();
+    if (state.page !== "notifications") void readCount(!currentLocation.path);
+  }
 
   return {
-    update: () => {
-      if (state.transport) void loadOverview();
+    update: (next) => {
+      if (next?.location) changePage(next.location);
+      else if (state.transport) void loadOverview();
     },
     focus: () => {
       if (!focusByKey(root, "add-budget-btn", "open-settings-btn", "retry-overview-btn")) {

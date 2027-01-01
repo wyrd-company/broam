@@ -40,13 +40,6 @@ export function renderHeldList(ctx, heldThreads, listKey = "page") {
   return list;
 }
 
-export function renderHeldNow(ctx) {
-  const { h, reuseNode, state, getEnforcementMode } = ctx;
-  const held = state.overview["held-threads"] ?? [];
-  if (held.length === 0 || getEnforcementMode() === "not-applied") return null;
-  return renderSection(h, { id: "held", title: `Held threads, ${held.length}`, children: renderHeldList(ctx, held, "page"), reuseNode });
-}
-
 export function renderReady(ctx) {
   const { doc, h, root, reuseNode, state, canSendChange, mutationsDisabled, getPress, setPendingFocus, render, runAction } = ctx;
   const ready = state.overview.ready ?? [];
@@ -60,7 +53,7 @@ export function renderReady(ctx) {
     ...division.budgets
       .filter((b) => b.id !== "unassigned" && !existingOwnerIds.has(b.id))
       .map((b) => ({ key: `owner:${b.id}`, label: b.name, item: { kind: "owner", owner: b.id } })),
-    ...state.overview.planned
+    ...(state.overview.planned ?? [])
       .filter((plan) => !existingOwnerIds.has(plan.owner))
       .map((plan) => ({ key: `owner:${plan.owner}`, label: plan.name, item: { kind: "owner", owner: plan.owner } })),
     ...(state.overview.workflows ?? [])
@@ -133,24 +126,23 @@ export function renderReady(ctx) {
       return h("span", { class: "b-state b-info" }, createIcon(doc, "hourglass"), given);
     }
     if (entry.state === "next") return h("span", { class: "b-dim" }, "Next");
-    return null;
+    return h("span", { class: "b-dim" }, "Waiting");
   };
-  const environmentOf = ({ item }) => (item.kind === "workflow" ? (state.overview.workspaces.find((one) => one.id === item.workspace)?.name ?? null) : null);
-
   const addWorkBtn = reuseButton(doc, h, reuseNode, "add-ready-btn", {
-    disabled: mutationsDisabled() || candidates.length === 0,
+    disabled: mutationsDisabled(),
     iconName: "plus",
     text: "Add work",
-    onclick: () => {
-      const initialKey = candidates[0]?.key ?? "";
+    onclick: () => ctx.choose(() => {
+      const initialKey = "";
       state.readyForm = { baseChoiceKey: initialKey, choiceKey: initialKey, label: "", error: null };
       setPendingFocus("ready-select");
       render();
-    },
+    }),
   });
 
   let formNode = null;
   if (readyForm) {
+    if (!readyForm.choiceKey && !readyForm.label) readyForm.choiceKey = readyForm.baseChoiceKey = candidates[0]?.key ?? "";
     const readyRes = reconcileChoiceField({
       current: readyForm.choiceKey,
       saved: readyForm.baseChoiceKey,
@@ -270,7 +262,7 @@ export function renderReady(ctx) {
         ? reuseButton(doc, h, reuseNode, `ready-place:${entry.id}:${lastPlace.id}`, {
             text: "Show",
             ariaLabel: `Show ${lastPlace.name}`,
-            onclick: () => showEnvironment(root, lastPlace.id, '[data-action="ws-rm"]'),
+            onclick: () => ctx.navigate("environments", { environment: lastPlace.id }),
           })
         : null;
 
@@ -281,11 +273,14 @@ export function renderReady(ctx) {
       const orderSpan = li.children[0];
       const growSpan = li.children[1];
       if (orderSpan.textContent !== String(idx + 1)) orderSpan.textContent = String(idx + 1);
-      const where = [environmentOf(entry), entry.providers?.map((one) => one.name).join(", ")].filter(Boolean).join(" · ");
-      const growSig = JSON.stringify([entry.name, where, entry.state, entry.release, entry["next-try-at"], entry["waits-for"]]);
+      const where = entry.providers?.map((one) => one.name).join(", ") || "Every provider";
+      const needs = entry.needs?.map(({ pool, used }) => poolNameById(division, pool) + " " + pct(used)).join(", ");
+      const growSig = JSON.stringify([entry.name, entry.budget, needs, where, entry.state, entry.release, entry["next-try-at"], entry["waits-for"]]);
       patchWhenChanged(growSpan, growSig, () => [
         h("b", null, entry.name),
-        where ? h("span", { class: "b-dim" }, where) : null,
+        h("span", { class: "b-dim" }, entry.budget.name),
+        h("span", null, where),
+        h("span", { class: "b-dim" }, needs ? "Needs about " + needs : ""),
         describeReadyState(entry),
       ]);
       patchChildren(li, [orderSpan, growSpan, tools]);
@@ -300,50 +295,16 @@ export function renderReady(ctx) {
     id: "ready",
     title: "Ready work",
     action: addWorkBtn,
-    children: [formNode, listNode],
+    children: [state.overview["events-stopped"] ? h("p", { class: "b-note" }, "No events go out. ",
+      state.overview["events-stopped"].since ? "NATS has not answered since " + formatShortTime(state.overview["events-stopped"].since) : "NATS is not set up") : null, formNode, listNode],
     reuseNode,
   });
 }
 
-export function renderResets(ctx) {
-  const { doc, h, reuseNode, state, isCurrent } = ctx;
-  const resets = state.overview.resets ?? [];
-  if (resets.length === 0) return null;
-  // A claim cannot be taken back, so what was last seen asks for none.
-  const claimOf = (reset) => (isCurrent() ? describeClaim(reset, state.overview.division, state.overview.at) : null);
-  const list = reuseNode("resets-list", () => h("ul", { class: "b-list" }));
-  patchWhenChanged(list, JSON.stringify(resets.map((r) => [r, claimOf(r)])), () =>
-    resets.map((reset) => {
-      const label = `${reset.count} ${resetName(reset)}${reset.count === 1 ? "" : "s"}`;
-      const expiry = `${reset["expires-at"] ? `Expires ${formatDate(reset["expires-at"])}` : "Does not expire"}${reset.refills ? "" : ". Limit unknown"}`;
-      const claim = claimOf(reset);
-      return h(
-        "li",
-        null,
-        createProviderMark(doc, reset.provider.id, 16),
-        h(
-          "span",
-          { class: "b-grow" },
-          h("b", null, label),
-          h("span", { class: "b-dim" }, expiry),
-          claim ? h("span", { class: "b-state b-warning" }, createIcon(doc, "ticket"), `Claim ${claim.when}. ${claim.why}`) : null,
-        ),
-      );
-    }),
-  );
-  return renderSection(h, {
-    id: "resets",
-    title: "Resets to claim",
-    reuseNode,
-    children: list,
-  });
-}
-
-export function renderOverrides(ctx) {
+export function renderOverrides(ctx, overrides, budgetId) {
   const { doc, h, reuseNode, state, mutationsDisabled, runAction } = ctx;
-  const overrides = state.overview.overrides ?? [];
   if (overrides.length === 0) return null;
-  const list = reuseNode("overrides-list", () => h("ul", { class: "b-list" }));
+  const list = reuseNode("overrides-list:" + budgetId, () => h("ul", { class: "b-list" }));
   const rows = overrides.map((ov) => {
     const poolNames = andList(ov.pools.map((p) => p.pool.name));
     const amountLabel = ov.amount === "no-limit" ? `No limit on ${poolNames}` : `${pct(ov.amount)} of ${poolNames}`;
@@ -397,8 +358,8 @@ export function renderOverrides(ctx) {
   });
   patchChildren(list, rows);
   return renderSection(h, {
-    id: "overrides",
-    title: "Overrides this week",
+    id: "overrides-" + budgetId,
+    title: "Extra usage",
     children: list,
     reuseNode,
   });
@@ -447,34 +408,5 @@ export function renderPeople(ctx) {
     title: "By person",
     reuseNode,
     children: body,
-  });
-}
-
-export function renderModels(ctx) {
-  const { h, reuseNode, state } = ctx;
-  const models = state.overview.models ?? [];
-  if (models.length === 0) return null;
-  const list = patchWhenChanged(
-    reuseNode("models-list", () => h("ul", { class: "b-list" })),
-    JSON.stringify(models),
-    () =>
-      models.map((m) => {
-        const notes = [];
-        if (m["draws-on-a-pool"] === null) notes.push("Not read yet");
-        else if (!m["draws-on-a-pool"]) notes.push("No weekly limit");
-        if (!m["has-a-price"]) notes.push("Unpriced");
-        return h(
-          "li",
-          null,
-          h("span", { class: "b-grow" }, h("b", null, m.model), h("span", { class: "b-dim" }, notes.join(" · "))),
-          h("span", { class: "b-dim b-num" }, `${m.requests} requests`),
-        );
-      }),
-  );
-  return renderSection(h, {
-    id: "models",
-    title: "Models",
-    reuseNode,
-    children: list,
   });
 }

@@ -1,12 +1,12 @@
 // Verifies that the Kiroshi plugin's declared actions, manifest, frontend call sites,
-// refusal codes, answer state enums, and test fixtures match docs/specifications/http-api.openapi.yml.
+// refusal codes, answer state enums, and test fixtures match the 0.2 HTTP API.
 import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 
 import { ACTIONS, invoke, resume } from "../src/backend.mjs";
-import { makeOverview, makeThreadView } from "./fixtures.mjs";
+import { makeThreadView } from "./fixtures.mjs";
 import { serviceContract } from "./kiroshi-contracts.mjs";
 import { getSpecEnums, getSpecPluginDeclaration, SPEC_ACTIONS, SPEC_API, validatePeopleAnswer, validatePeoplePayload } from "./openapi.mjs";
 
@@ -18,11 +18,11 @@ const frontendFiles = readdirSync(frontendDir)
   .sort()
   .map((name) => ({ name, source: readFileSync(new URL(name, frontendDir), "utf8") }));
 
-test("backend ACTIONS and package.json manifest match docs/specifications/http-api.openapi.yml", () => {
+test("backend ACTIONS and package.json manifest match the 0.2 HTTP API", () => {
   const declared = getSpecPluginDeclaration();
   const { connection, caller } = SPEC_API.components.schemas.SignedCall.properties;
 
-  assert.deepEqual([...ACTIONS], [...SPEC_ACTIONS], "src/backend.mjs ACTIONS drifted from http-api.openapi.yml PeopleCall");
+  assert.deepEqual([...ACTIONS], [...SPEC_ACTIONS], "src/backend.mjs ACTIONS drifted from the 0.2 HTTP API PeopleCall");
   assert.equal(pkg.kiroshi.pluginId, declared.pluginId);
   assert.equal(pkg.kiroshi.pluginId, caller.properties.pluginId.const);
   assert.deepEqual(serviceContract.validatePluginManifest(pkg).issues ?? [], []);
@@ -43,7 +43,7 @@ test("backend ACTIONS and package.json manifest match docs/specifications/http-a
   assert.deepEqual(pkg.kiroshi.backend.operations[0].input.properties.action.enum, [...SPEC_ACTIONS]);
 });
 
-test("every action called by src/frontend/*.mjs is defined in http-api.openapi.yml", () => {
+test("every action called by src/frontend/*.mjs is defined in the 0.2 HTTP API", () => {
   const specSet = new Set(SPEC_ACTIONS);
   const called = new Set();
   for (const { name, source } of frontendFiles) {
@@ -61,25 +61,25 @@ test("every action called by src/frontend/*.mjs is defined in http-api.openapi.y
   assert.ok(called.size >= 15, `Expected at least 15 frontend action call sites, found ${called.size}`);
 });
 
-test("every refusal code checked by src/frontend/*.mjs is defined in Refusal in http-api.openapi.yml", () => {
+test("every refusal code checked by src/frontend/*.mjs is defined in Refusal in the 0.2 HTTP API", () => {
   const { refusalCodes } = getSpecEnums();
   const checked = new Set();
   for (const { name, source } of frontendFiles) {
     for (const match of source.matchAll(/\brefused(?:\?)?\.code\s*[!=]==\s*"([^"]+)"/gu)) {
       checked.add(match[1]);
-      assert.ok(refusalCodes.has(match[1]), `${name}: refusal code ${JSON.stringify(match[1])} is not in http-api.openapi.yml Refusal`);
+      assert.ok(refusalCodes.has(match[1]), `${name}: refusal code ${JSON.stringify(match[1])} is not in the 0.2 HTTP API Refusal`);
     }
   }
   assert.ok(checked.size >= 3, `Expected at least 3 refusal code checks in frontend, found ${checked.size}: ${[...checked].join(", ")}`);
 });
 
-test("answer state and discriminator values checked by the plugin match http-api.openapi.yml", () => {
+test("answer state and discriminator values checked by the plugin match the 0.2 HTTP API", () => {
   const enums = getSpecEnums();
   const allFrontend = frontendFiles.map((f) => f.source).join("\n");
 
   const checkIn = (label, set, values) => {
     for (const value of values) {
-      assert.ok(set.has(value), `${label}: ${JSON.stringify(value)} is not in http-api.openapi.yml`);
+      assert.ok(set.has(value), `${label}: ${JSON.stringify(value)} is not in the 0.2 HTTP API`);
     }
   };
 
@@ -129,18 +129,17 @@ test("every OpenAPI PeopleCall and PeopleAnswer example passes backend invoke/re
   assert.deepEqual(resume({ result: refusedExample }), [0, refusedExample]);
 });
 
-test("base test fixtures makeOverview and makeThreadView satisfy http-api.openapi.yml", () => {
-  validatePeopleAnswer("overview", { result: makeOverview() });
+test("the thread fixture satisfies the 0.2 HTTP API", () => {
   validatePeopleAnswer("thread", { result: makeThreadView() });
 });
 
-test("validator fails when an action, payload, result, or refusal diverges from http-api.openapi.yml", () => {
+test("validator fails when an action, payload, result, or refusal diverges from the 0.2 HTTP API", () => {
   assert.throws(() => validatePeoplePayload("not.an.action", {}), /no \/v1\/people action/u);
   assert.throws(() => validatePeoplePayload("shares.save", { revision: 1, changes: [] }), /change-id/u);
-  assert.throws(() => validatePeopleAnswer("overview", { result: { ...makeOverview(), bogusField: 1 } }), /additionalProperties|additional/u);
-  const brokenOverview = makeOverview();
+  assert.throws(() => validatePeopleAnswer("budgets", { result: { ...SPEC_API.components.schemas.BudgetsPage.examples[0], bogusField: 1 } }), /additionalProperties|additional/u);
+  const brokenOverview = structuredClone(SPEC_API.components.schemas.BudgetsPage.examples[0]);
   delete brokenOverview.division.revision;
-  assert.throws(() => validatePeopleAnswer("overview", { result: brokenOverview }), /revision/u);
+  assert.throws(() => validatePeopleAnswer("budgets", { result: brokenOverview }), /revision/u);
   assert.throws(() => validatePeopleAnswer("shares.save", { refused: { code: "not-a-real-code", message: "No." } }), /Refusal/u);
   assert.throws(() => validatePeopleAnswer("shares.save", { refused: { code: "share-too-large", message: "Too big." } }), /limit/u);
 });

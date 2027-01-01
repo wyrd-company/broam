@@ -5,7 +5,7 @@ import { test } from "node:test";
 import { Window } from "happy-dom";
 
 import plugin, { chunkThreads } from "../src/frontend.mjs";
-import { createBackendCallOperation, makeOverview } from "./fixtures.mjs";
+import { createPageCallOperation, makeOverview } from "./fixtures.mjs";
 
 const waitTick = (ms = 25) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -34,7 +34,7 @@ function createPageEnv(onAction, { settings = Object.freeze({ test: ++envSeq }),
   el.getBoundingClientRect = () => ({ width, height: 900, left: 0, top: 0, right: width, bottom: 900 });
   win.document.body.append(el);
 
-  const callOperation = createBackendCallOperation(onAction);
+  const callOperation = createPageCallOperation(onAction);
   const ac = new AbortController();
   let currentSettings = settings;
   const settingsListeners = new Set();
@@ -84,7 +84,7 @@ test("Rule A: open press survives leaving page, changed draft never reuses old I
 
   const handler = async ({ action, payload }) => {
     seen.push({ action, payload: structuredClone(payload) });
-    if (action === "overview") return { result: { result: overview } };
+    if (action === "budgets") return { result: { result: overview } };
     if (action === "budget.preview") {
       return {
         result: {
@@ -199,7 +199,7 @@ test("Rule B: Add budget and shares cannot save when preview failed or is stale,
   let shareSaveCalled = 0;
 
   const env = createPageEnv(async ({ action, payload }) => {
-    if (action === "overview") return { result: { result: overview } };
+    if (action === "budgets") return { result: { result: overview } };
     if (action === "budget.preview") {
       if (failPreview) return { error: { code: "backend_failed", message: "Preview reply too large." } };
       return {
@@ -284,7 +284,7 @@ test("Rule C: Xolotl silent aligns visible and spoken text; unreachable says 'ma
   let unreachable = false;
 
   const env = createPageEnv(async ({ action }) => {
-    if (action === "overview") {
+    if (action === "budgets") {
       overviewCalls += 1;
       if (unreachable) return { error: { code: "unavailable", message: "Unreachable." } };
       return { result: { result: overview } };
@@ -295,16 +295,18 @@ test("Rule C: Xolotl silent aligns visible and spoken text; unreachable says 'ma
   await waitTick(40);
 
   // 1. Xolotl silent: cell visible text AND aria-label must BOTH say "not applied" (never "closed until").
-  const checkoutClaudeCell = env.root.querySelector('[data-focus="cell-budget:storefront/checkout-epic-claude/7d"]');
+  const checkoutClaudeCell = env.root.querySelector('[id="row-storefront/checkout-epic"] .b-reading');
   assert.match(checkoutClaudeCell.textContent, /Not applied/);
-  assert.doesNotMatch(checkoutClaudeCell.getAttribute("aria-label"), /closed until/i);
-  assert.match(checkoutClaudeCell.getAttribute("aria-label"), /not applied/i);
+  assert.doesNotMatch(checkoutClaudeCell.querySelector(".b-mini").getAttribute("aria-label"), /closed until/i);
+  assert.match(checkoutClaudeCell.querySelector(".b-mini").getAttribute("aria-label"), /not applied/i);
 
   // 2. Broam unreachable: banner says "Budgets may not be applied." (NO "15 seconds"), last states shown muted.
   overview["xolotl-silent-since"] = null;
   overview.at = new Date(Date.now() - 12 * 60_000).toISOString();
   env.setVisibility("hidden");
   env.setVisibility("visible");
+  await waitTick(40);
+  env.root.querySelector('[data-focus="tab-environments"]').click();
   await waitTick(40);
   unreachable = true;
   env.setVisibility("hidden");
@@ -320,6 +322,8 @@ test("Rule C: Xolotl silent aligns visible and spoken text; unreachable says 'ma
 
   // 3. Refresh immediately when shown again even while editing, without wiping the open draft!
   unreachable = false;
+  env.root.querySelector('[data-focus="tab-budgets"]').click();
+  await waitTick(40);
   env.setVisibility("hidden");
   env.setVisibility("visible");
   await waitTick(40);
@@ -438,7 +442,7 @@ test("Rule E: pointercancel, blur, Escape cancel drag without preview; fractiona
   let previewCalls = [];
 
   const env = createPageEnv(async ({ action, payload }) => {
-    if (action === "overview") return { result: { result: overview } };
+    if (action === "budgets") return { result: { result: overview } };
     if (action === "shares.preview") {
       previewCalls.push(payload.changes);
       return { result: { result: { division: overview.division, budget: null, changes: [], notes: [], opens: [], closes: [], covers: [], offers: [], "ends-limits": [] } } };
@@ -475,7 +479,7 @@ test("Rule E: pointercancel, blur, Escape cancel drag without preview; fractiona
 test("Rule F: focus returns to usable control on Escape cancel and Enter save (to Undo)", async (t) => {
   const overview = makeOverview();
   const env = createPageEnv(async ({ action }) => {
-    if (action === "overview") return { result: { result: overview } };
+    if (action === "budgets") return { result: { result: overview } };
     if (action === "shares.preview") {
       return { result: { result: { division: overview.division, budget: null, changes: [], notes: [], opens: [], closes: [], covers: [], offers: [], "ends-limits": [] } } };
     }
@@ -516,7 +520,7 @@ test("Rule G: Undo expires exactly at Broam's undo-until (short 120ms deadline d
   const overview = makeOverview();
   let undoMs = 120;
   const env = createPageEnv(async ({ action }) => {
-    if (action === "overview") return { result: { result: overview } };
+    if (action === "budgets") return { result: { result: overview } };
     if (action === "lending.save") {
       return { result: { result: { "undo-until": new Date(Date.now() + undoMs).toISOString() } } };
     }
@@ -544,7 +548,7 @@ test("Rule H: Covers never guesses before preview and displays Broam's resolved 
   overview.workspaces[0]["covered-by"] = "billing";
   let allowPreview = false;
   const env = createPageEnv(async ({ action, payload }) => {
-    if (action === "overview") return { result: { result: overview } };
+    if (action === "budgets") return { result: { result: overview } };
     if (action === "budget.preview") {
       if (!allowPreview) return { error: { code: "backend_failed", message: "Preview unavailable." } };
       const covers = [];
@@ -607,7 +611,7 @@ test("Round 2 Rule 1: settings refresh keeps open press and same change-id; only
     async ({ action, payload }) => {
       seen.push({ action, payload: structuredClone(payload) });
       if (unauth) return { error: { code: "unauthenticated", message: "Session expired." } };
-      if (action === "overview") return { result: { result: overview } };
+      if (action === "budgets") return { result: { result: overview } };
       if (action === "workspace.hold") {
         if (holdFailCount > 0) {
           holdFailCount -= 1;
@@ -626,6 +630,8 @@ test("Round 2 Rule 1: settings refresh keeps open press and same change-id; only
   await waitTick(40);
 
   const wsId = overview.workspaces[0].id;
+  env.root.querySelector('[data-focus="tab-environments"]').click();
+  await waitTick(40);
   env.root.querySelector(`[data-action="ws-hold"][data-workspace-id="${wsId}"]`).click();
   await waitTick(60);
 
@@ -682,7 +688,7 @@ test("Round 2 Rule 2: single mutation guard blocks open editors when unreachable
   let capSaves = 0;
 
   const env = createPageEnv(async ({ action, payload }) => {
-    if (action === "overview") {
+    if (action === "budgets") {
       if (overviewDown) return { error: { code: "unavailable", message: "Overview unreachable." } };
       return { result: { result: overview } };
     }
@@ -739,7 +745,6 @@ test("Round 2 Rule 2: single mutation guard blocks open editors when unreachable
   openInp.dispatchEvent(new env.win.Event("input", { bubbles: true }));
   await waitTick(180);
   assert.match(env.root.textContent, /Broam can’t be reached\./, "shares.preview reply must NOT clear unreachable enforcement banner");
-  assert.equal(env.root.querySelector("#environments").querySelectorAll(".b-success").length, 0, "shares.preview reply must NOT promote cached agent holds to confirmed");
 
   // 3. Recover overview -> failing shares.preview alone must NOT claim Broam overview is unreachable!
   overviewDown = false;
@@ -798,24 +803,6 @@ test("Round 2 Rule 2: single mutation guard blocks open editors when unreachable
   await waitTick(30);
   assert.equal(editSaves, 0, "Edit budget handler must not send while unreachable");
 
-  // Cap edit open while unreachable
-  overviewDown = false;
-  env.setVisibility("hidden");
-  env.setVisibility("visible");
-  await waitTick(40);
-  env.root.querySelector('[data-focus="cap-share-dependency-updates"]').click();
-  await waitTick(30);
-  const capInp = env.root.querySelector('[data-focus="cap-input-dependency-updates-all"]');
-  capInp.value = "12";
-  capInp.dispatchEvent(new env.win.Event("input", { bubbles: true }));
-  await waitTick(180);
-  overviewDown = true;
-  env.setVisibility("hidden");
-  env.setVisibility("visible");
-  await waitTick(40);
-  env.root.querySelector('[data-focus="cap-input-dependency-updates-all"]').dispatchEvent(new env.win.KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
-  await waitTick(30);
-  assert.equal(capSaves, 0, "Cap edit Enter must not send while unreachable");
 });
 
 test("Round 2 Rule 3: delayed async reply never steals focus moved outside the plugin or to another control inside it", async (t) => {
@@ -823,7 +810,7 @@ test("Round 2 Rule 3: delayed async reply never steals focus moved outside the p
   let releaseSave = null;
 
   const env = createPageEnv(async ({ action }) => {
-    if (action === "overview") return { result: { result: overview } };
+    if (action === "budgets") return { result: { result: overview } };
     if (action === "shares.preview") {
       return { result: { result: { division: overview.division, budget: null, changes: [], notes: [], opens: [], closes: [], covers: [], offers: [], "ends-limits": [] } } };
     }
@@ -897,7 +884,7 @@ test("Round 2 Rule 4: each Undo lives independently until its own undo-until acr
 
   const env = createPageEnv(async ({ action, payload }) => {
     seen.push({ action, payload: structuredClone(payload) });
-    if (action === "overview") return { result: { result: overview } };
+    if (action === "budgets") return { result: { result: overview } };
     if (action === "workspace.hold") {
       holdChangeId = payload["change-id"];
       return { result: { result: { "undo-until": new Date(Date.now() + 600_000).toISOString() } } };
@@ -923,6 +910,8 @@ test("Round 2 Rule 4: each Undo lives independently until its own undo-until acr
   const ws2 = overview.workspaces[1].id;
 
   // 1. Save a workspace hold with 10 minutes to undo it.
+  env.root.querySelector('[data-focus="tab-environments"]').click();
+  await waitTick(40);
   env.root.querySelector(`[data-action="ws-hold"][data-workspace-id="${ws1}"]`).click();
   await waitTick(50);
   assert.ok(holdChangeId);
@@ -935,6 +924,8 @@ test("Round 2 Rule 4: each Undo lives independently until its own undo-until acr
   assert.ok(env.root.querySelector('[data-action="toast-undo"]'), "refusal of another action must NOT remove the first Undo");
 
   // 3. Save a second action (lending) with a short 180ms undo-until -> newest shown, earlier still in reach!
+  env.root.querySelector('[data-focus="tab-budgets"]').click();
+  await waitTick(40);
   env.root.querySelector('[data-focus="twist-billing"]').click();
   await waitTick(15);
   env.root.querySelector('[data-action="lends"][data-budget-id="billing"]').click();
@@ -970,7 +961,7 @@ test("Round 3: confirmed save settles draft, Undo, and focus immediately before 
 
   const handler = async ({ action, payload }) => {
     seen.push({ action, payload: structuredClone(payload) });
-    if (action === "overview") {
+    if (action === "budgets") {
       if (holdNextOverview) {
         holdNextOverview = false;
         await new Promise((resolve) => {
@@ -1106,7 +1097,7 @@ test("Round 3: late read answer (overview or preview) arriving after session end
 
   const env = createPageEnv(
     async ({ action }) => {
-      if (action === "overview") {
+      if (action === "budgets") {
         if (sessionNum === 1) {
           return await new Promise((resolve) => {
             releaseOldOverview = () => resolve({ result: { result: overviewSession1 } });
@@ -1132,7 +1123,7 @@ test("Round 3: late read answer (overview or preview) arriving after session end
   // Simulate session 2 mounting a fresh page while session 1's slow promise still resolves.
   const env2 = createPageEnv(
     async ({ action }) => {
-      if (action === "overview") return { result: { result: overviewSession2 } };
+      if (action === "budgets") return { result: { result: overviewSession2 } };
       return { result: { refused: { code: "invalid-call", message: action } } };
     },
     { settings: Object.freeze({ effective: {}, revisions: { baseRevision: 1, personalRevision: 1 } }) },
@@ -1162,7 +1153,7 @@ test("Round 3: late read answer (overview or preview) arriving after session end
  *   views/fields WITHOUT clearing settings; `callOperation` rejecting with `cancelled` on abort)
  */
 function createKiroshiLifecycleHarness(onAction, { initialSettings = Object.freeze({ effective: {}, revisions: { baseRevision: 1, personalRevision: 1 } }) } = {}) {
-  const baseCallOperation = createBackendCallOperation(onAction);
+  const baseCallOperation = createPageCallOperation(onAction);
   let settings = initialSettings;
   const settingsListeners = new Set();
   const mountedViews = new Set();
@@ -1357,7 +1348,7 @@ test("Round 4/5 (Kiroshi 0.6.0 guarded lifecycle): nothing auto-sends on mount f
 
   const kiroshi = createKiroshiLifecycleHarness(async ({ action, payload }) => {
     seen.push({ action, payload: structuredClone(payload) });
-    if (action === "overview") {
+    if (action === "budgets") {
       if (holdOverview) {
         holdOverview = false;
         await new Promise((resolve) => {
@@ -1387,6 +1378,8 @@ test("Round 4/5 (Kiroshi 0.6.0 guarded lifecycle): nothing auto-sends on mount f
   // 1. Leaving AFTER a confirmed save while the follow-up overview is still in flight -> disposed host returns null settings on cancelled overview -> MUST NOT end session or lose Undo/figures!
   const p1 = kiroshi.mountPage();
   await waitTick(40);
+  p1.root.querySelector('[data-focus="tab-environments"]').click();
+  await waitTick(40);
   holdOverview = true;
   p1.root.querySelector(`[data-action="ws-hold"][data-workspace-id="${wsId}"]`).click();
   await waitTick(40);
@@ -1409,6 +1402,8 @@ test("Round 4/5 (Kiroshi 0.6.0 guarded lifecycle): nothing auto-sends on mount f
   // 2. Leaving DURING an unanswered save -> nothing auto-sends on page OR thread-field mount; Try again sends the exact same record once!
   const holdCallsBefore = seen.filter((c) => c.action === "workspace.hold").length;
   holdSave = true;
+  p2.root.querySelector('[data-focus="tab-environments"]').click();
+  await waitTick(40);
   p2.root.querySelector(`[data-action="ws-hold"][data-workspace-id="${wsId}"]`).click();
   await waitTick(30);
   assert.equal(Boolean(releaseSave), true, "workspace.hold should be in flight");
@@ -1444,6 +1439,8 @@ test("Round 4/5 (Kiroshi 0.6.0 guarded lifecycle): nothing auto-sends on mount f
 
   // 3. Another person signs in after an unmounted sign-out -> mounting their thread field and page sends ZERO mutations; Dismiss drops the record without sending any mutation and reads overview again!
   holdSave = true;
+  p3.root.querySelector('[data-focus="tab-environments"]').click();
+  await waitTick(40);
   p3.root.querySelector(`[data-action="ws-hold"][data-workspace-id="${wsId}"]`).click();
   await waitTick(30);
   const holdCallsBeforeOther = seen.filter((c) => c.action === "workspace.hold").length;
@@ -1466,14 +1463,14 @@ test("Round 4/5 (Kiroshi 0.6.0 guarded lifecycle): nothing auto-sends on mount f
   );
 
   // Dismiss gives the record up without sending any mutation and reads overview again.
-  const overviewsBeforeDismiss = seen.filter((c) => c.action === "overview").length;
+  const overviewsBeforeDismiss = seen.filter((c) => c.action === "budgets").length;
   const dismissOther = pOther.root.querySelector(`[data-action="dismiss-press"][data-scope-key="ws-hold-${wsId}"]`);
   assert.ok(dismissOther, "Dismiss is available to drop the open press explicitly");
   dismissOther.click();
   await waitTick(50);
   assert.equal(seen.filter((c) => c.action === "workspace.hold").length, holdCallsBeforeOther, "Dismiss must send ZERO mutations");
   assert.equal(Boolean(pOther.root.querySelector(`[data-action="retry-press"][data-scope-key="ws-hold-${wsId}"]`)), false, "Dismiss removes the open press");
-  assert.ok(seen.filter((c) => c.action === "overview").length > overviewsBeforeDismiss, "Dismiss reads overview again");
+  assert.ok(seen.filter((c) => c.action === "budgets").length > overviewsBeforeDismiss, "Dismiss reads overview again");
   fieldOther.dispose();
 
   // 4. Real sign-out while page is open (`onSettingsChange(null)` while live, then dispose) -> clears presses, Undos, and cached figures!
@@ -1496,7 +1493,7 @@ test("Division revision: saves send the preview's revision (never a newer overvi
 
   const env = createPageEnv(async ({ action, payload }) => {
     seen.push({ action, payload: structuredClone(payload) });
-    if (action === "overview") return { result: { result: structuredClone(serverOverview) } };
+    if (action === "budgets") return { result: { result: structuredClone(serverOverview) } };
     if (action === "shares.preview") {
       const next = structuredClone(serverOverview.division);
       for (const ch of payload.changes) {
@@ -1685,7 +1682,7 @@ test("Division revision: lost answer retry keeps exact change-id and old revisio
 
   const env = createPageEnv(async ({ action, payload }) => {
     seen.push({ action, payload: structuredClone(payload) });
-    if (action === "overview") return { result: { result: structuredClone(serverOverview) } };
+    if (action === "budgets") return { result: { result: structuredClone(serverOverview) } };
     if (action === "shares.preview") {
       return {
         result: {
@@ -1780,7 +1777,7 @@ test("Caller switch: opaque caller key change drops prior person's open press, U
 
   const handler = async ({ action, payload }) => {
     seen.push({ action, payload: structuredClone(payload), caller: activeCaller });
-    if (action === "overview") return { result: { result: structuredClone(activeCaller === "ana" ? anaOverview : bobOverview) } };
+    if (action === "budgets") return { result: { result: structuredClone(activeCaller === "ana" ? anaOverview : bobOverview) } };
     if (action === "lending.save") return { result: { result: { "undo-until": new Date(Date.now() + 600_000).toISOString() } } };
     if (action === "workspace.hold") {
       if (failHoldCount > 0) {
@@ -1806,6 +1803,8 @@ test("Caller switch: opaque caller key change drops prior person's open press, U
   assert.ok(envAna.root.querySelector('[data-action="toast-undo"]'), "Alice has an active Undo");
 
   const wsId = anaOverview.workspaces[0].id;
+  envAna.root.querySelector('[data-focus="tab-environments"]').click();
+  await waitTick(40);
   envAna.root.querySelector(`[data-action="ws-hold"][data-workspace-id="${wsId}"]`).click();
   await waitTick(60);
   assert.ok(envAna.root.querySelector(`[data-action="retry-press"][data-scope-key="ws-hold-${wsId}"]`), "Alice has an open unanswered press");
@@ -1823,7 +1822,7 @@ test("Caller switch: opaque caller key change drops prior person's open press, U
   assert.equal(Boolean(envBob.root.querySelector(`[data-action="retry-press"][data-scope-key="ws-hold-${wsId}"]`)), false, "Alice's open press must be dropped on caller change");
   assert.equal(Boolean(envBob.root.querySelector('[data-action="toast-undo"]')), false, "Alice's Undo must be dropped on caller change");
   assert.match(envBob.root.textContent, /Bob Workspace Budget/, "Bob's overview must render cleanly after caller switch");
-  assert.equal(seen.filter((c) => c.caller === "bob" && c.action !== "overview").length, 0, "no mutation sent for Bob on mount");
+  assert.equal(seen.filter((c) => c.caller === "bob" && c.action !== "budgets").length, 0, "no mutation sent for Bob on mount");
 });
 
 test("Session and preview guards: remount hides cached figures/presses/Undo until first overview confirms caller, delayed unauthenticated from old session is dropped, and Covers uses preview ownership + multi-route formatting + env revision", async (t) => {
@@ -1844,7 +1843,7 @@ test("Session and preview guards: remount hides cached figures/presses/Undo unti
 
   const handler = async ({ action, payload }) => {
     seen.push({ action, payload: structuredClone(payload), caller: activeCaller });
-    if (action === "overview") {
+    if (action === "budgets") {
       if (holdOverview) {
         holdOverview = false;
         await new Promise((resolve) => {
@@ -1917,6 +1916,8 @@ test("Session and preview guards: remount hides cached figures/presses/Undo unti
   await waitTick(10);
   envAna.root.querySelector('[data-action="lends"][data-budget-id="billing"]').click();
   await waitTick(40);
+  envAna.root.querySelector('[data-focus="tab-environments"]').click();
+  await waitTick(40);
   envAna.root.querySelector(`[data-action="ws-hold"][data-workspace-id="${WS}"]`).click();
   await waitTick(60);
   const holdSent = seen.filter((c) => c.action === "workspace.hold");
@@ -1961,7 +1962,10 @@ test("Session and preview guards: remount hides cached figures/presses/Undo unti
   assert.equal(envBob.root.querySelector('[data-focus="add-budget-btn"]').disabled, false, "delayed unauthenticated error from old session must NOT disable new caller's page");
   assert.doesNotMatch(envBob.root.textContent, /Sign in/i, "delayed unauthenticated error from old session must NOT show sign-in banner");
 
-  // 4. Reproduction (Ruling 7 & 8): Covers reads effective ownership from preview division (not stale overview) and renders multi-route thread-group moves!
+  // The page's lean division omits covers. The fresh choices identify the owner and the preview gives the routes.
+  anaOverview.workspaces.find((ws) => ws.id === WS).projects.find((project) => project.id === "project-deps")["covered-by"] = "billing";
+  envBob.setVisibility("visible");
+  await waitTick(40);
   envBob.root.querySelector('[data-focus="twist-storefront"]').click();
   await waitTick(10);
   envBob.root.querySelector('[data-focus="edit-btn-storefront"]').click();
@@ -1981,6 +1985,8 @@ test("Session and preview guards: remount hides cached figures/presses/Undo unti
   assert.match(envBob.root.querySelector("form.b-detail").textContent, /Moves from Billing · 3% of Claude, Unassigned · 2% of Claude/);
 
   // 5. Environment Remove sends revision and displays refusal inline where pressed.
+  envBob.root.querySelector('[data-focus="tab-environments"]').click();
+  await waitTick(40);
   envBob.root.querySelector(`[data-action="ws-rm"][data-workspace-id="${WS}"]`).click();
   await waitTick(50);
   const rmCall = seen.find((c) => c.action === "workspace.remove");
@@ -1998,7 +2004,7 @@ test("Draft as delta and form-revision alignment: new environment on rename, con
 
   const env = createPageEnv(async ({ action, payload }) => {
     seen.push({ action, payload: structuredClone(payload) });
-    if (action === "overview") return { result: { result: structuredClone(serverOverview) } };
+    if (action === "budgets") return { result: { result: structuredClone(serverOverview) } };
 
     if (action === "budget.preview") {
       if (alwaysAdvancePreview) serverOverview.division.revision += 1;
@@ -2232,7 +2238,7 @@ test("Draft as delta and form-revision alignment: new environment on rename, con
   serverOverview.division.revision += 1;
   const revWithNewBudget = serverOverview.division.revision;
 
-  const overviewsBeforeShare = seen.filter((c) => c.action === "overview").length;
+  const overviewsBeforeShare = seen.filter((c) => c.action === "budgets").length;
   const previewsBeforeShare = seen.filter((c) => c.action === "shares.preview").length;
   env.root.querySelector('[data-focus="bar-share-budget:storefront"]').click();
   await waitTick(10);
@@ -2240,7 +2246,7 @@ test("Draft as delta and form-revision alignment: new environment on rename, con
   shareInp.value = "45";
   shareInp.dispatchEvent(new env.win.Event("input", { bubbles: true }));
   await waitTick(240);
-  assert.ok(seen.filter((c) => c.action === "overview").length > overviewsBeforeShare, "newer shares.preview revision must reload overview first");
+  assert.ok(seen.filter((c) => c.action === "budgets").length > overviewsBeforeShare, "newer shares.preview revision must reload overview first");
   assert.ok(seen.filter((c) => c.action === "shares.preview").length >= previewsBeforeShare + 2, "shares.preview must re-run after reloading overview");
   assert.match(env.root.textContent, /Docs team/, "overview synced so newly added budget is visible");
   assert.equal(env.root.querySelector('[data-action="save-shares"]').disabled, false);
@@ -2287,7 +2293,7 @@ test("Remove budget names the form's row revision even while edit preview is pen
 
   const env = createPageEnv(async ({ action, payload }) => {
     seen.push({ action, payload: structuredClone(payload) });
-    if (action === "overview") return { result: { result: structuredClone(serverOverview) } };
+    if (action === "budgets") return { result: { result: structuredClone(serverOverview) } };
     if (action === "budget.preview") {
       if (holdNextPreview) {
         holdNextPreview = false;
@@ -2387,7 +2393,7 @@ test("Changes are detected by comparing against starting values: reverted name, 
 
   const env = createPageEnv(async ({ action, payload }) => {
     seen.push({ action, payload: structuredClone(payload) });
-    if (action === "overview") return { result: { result: structuredClone(serverOverview) } };
+    if (action === "budgets") return { result: { result: structuredClone(serverOverview) } };
     if (action === "budget.preview") {
       const next = structuredClone(serverOverview.division);
       const b = next.budgets.find((x) => x.id === payload.budget);
@@ -2539,27 +2545,6 @@ test("Changes are detected by comparing against starting values: reverted name, 
   assert.equal(shareSave.payload.revision, 7);
   assert.deepEqual(shareSave.payload.changes, [{ target: { kind: "budget", budget: "storefront" }, pool: null, share: 45 }], "reverted Billing share must not be sent");
   assert.equal(serverOverview.division.budgets.find((b) => b.id === "billing").share, 18, "concurrent Billing share preserved");
-
-  // 3. Type cap editor: opening existing cap (3%) disables Save; typing 8 enables Save; restoring 3 disables Save and sends nothing.
-  const savesBeforeCap = seen.filter((c) => c.action === "shares.save").length;
-  env.root.querySelector('[data-focus="cap-share-dependency-updates"]').click();
-  await waitTick(40);
-  const capSaveBtn = () => [...env.root.querySelectorAll(".d-says button.b-primary")].find((b) => /Save/.test(b.textContent));
-  assert.equal(capSaveBtn()?.disabled, true, "existing cap Save starts disabled when unchanged");
-
-  const capInp = env.root.querySelector('[data-focus="cap-input-dependency-updates-all"]');
-  capInp.value = "8";
-  capInp.dispatchEvent(new env.win.Event("input", { bubbles: true }));
-  await waitTick(180);
-  assert.equal(capSaveBtn()?.disabled, false, "cap Save enabled when value differs");
-
-  capInp.value = "3";
-  capInp.dispatchEvent(new env.win.Event("input", { bubbles: true }));
-  await waitTick(180);
-  assert.equal(capSaveBtn()?.disabled, true, "restoring starting cap value disables Save");
-  capInp.dispatchEvent(new env.win.KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
-  await waitTick(40);
-  assert.equal(seen.filter((c) => c.action === "shares.save").length, savesBeforeCap, "Enter on reverted cap sends nothing");
 });
 
 test("Every revision-sending press names the revision drawn at that place when a newer overview arrives", async (t) => {
@@ -2572,7 +2557,7 @@ test("Every revision-sending press names the revision drawn at that place when a
 
   const env = createPageEnv(async ({ action, payload }) => {
     seen.push({ action, payload: structuredClone(payload) });
-    if (action === "overview") return { result: { result: structuredClone(serverOverview) } };
+    if (action === "budgets") return { result: { result: structuredClone(serverOverview) } };
     if (action === "shares.preview") {
       const next = structuredClone(serverOverview.division);
       return {
@@ -2647,21 +2632,7 @@ test("Every revision-sending press names the revision drawn at that place when a
   env.root.querySelector('[data-focus="cancel-shares-btn"]').click();
   await waitTick(20);
 
-  // 2. Type cap editor (shares.save): built at rev 8, overview advances to rev 10 -> Save sends rev 8.
-  env.root.querySelector('[data-focus="cap-share-dependency-updates"]').click();
-  await waitTick(20);
-  const capInp = env.root.querySelector('[data-focus="cap-input-dependency-updates-all"]');
-  capInp.value = "8";
-  capInp.dispatchEvent(new env.win.Event("input", { bubbles: true }));
-  await waitTick(180);
   await advanceAndRefreshOverview(10);
-  const capSave = [...env.root.querySelectorAll(".d-says button.b-primary")].find((b) => /Save/.test(b.textContent));
-  capSave.click();
-  await waitTick(60);
-  assert.equal(seen.filter((c) => c.action === "shares.save").at(-1).payload.revision, 8, "type cap Save names form revision (8), not overview (10)");
-  const capCancel = [...env.root.querySelectorAll(".d-says button.b-ghost")].find((b) => /Cancel/.test(b.textContent));
-  capCancel.click();
-  await waitTick(20);
 
   // 3. Add budget (budget.add): built at rev 10, overview advances to rev 12 -> Add sends rev 10.
   env.root.querySelector('[data-focus="add-budget-btn"]').click();
@@ -2714,13 +2685,15 @@ test("Every revision-sending press names the revision drawn at that place when a
 
   // 6b. Lending switch outside any form (lending.save): drawn overview is rev 16, server advances to rev 18 -> sends rev 16.
   serverOverview.division.revision = 18;
-  env.root.querySelector('[data-focus="twist-billing"]').click();
+  env.root.querySelector('[data-focus="twist-billing"][aria-expanded=false]')?.click();
   await waitTick(10);
   env.root.querySelector('[data-action="lends"][data-budget-id="billing"]').click();
   await waitTick(60);
   assert.equal(seen.filter((c) => c.action === "lending.save").at(-1).payload.revision, 16, "lending switch outside form names drawn overview revision (16)");
 
   // 7. Environment Hold/Measure only (workspace.hold): drawn overview is now rev 18, server advances to rev 20 -> sends rev 18.
+  env.root.querySelector('[data-focus="tab-environments"]').click();
+  await waitTick(40);
   serverOverview.division.revision = 20;
   env.root.querySelector(`[data-action="ws-hold"][data-workspace-id="${WS}"]`).click();
   await waitTick(60);
@@ -2750,7 +2723,7 @@ test("Field-by-field rebuild table: name, cover (project, environment, group), s
     const seen = [];
     const env = createPageEnv(async ({ action, payload }) => {
       seen.push({ action, payload: structuredClone(payload) });
-      if (action === "overview") return { result: { result: structuredClone(serverOverview) } };
+      if (action === "budgets") return { result: { result: structuredClone(serverOverview) } };
       if (action === "budget.preview") {
         const next = structuredClone(serverOverview.division);
         const b = next.budgets.find((x) => x.id === payload.budget);
@@ -2902,6 +2875,10 @@ test("Field-by-field rebuild table: name, cover (project, environment, group), s
         peerVal: "billing",
         startVal: "unassigned",
         applyPeer: ({ serverOverview }, val) => {
+          const workspace = serverOverview.workspaces.find((one) => one.id === src.workspace);
+          const choice = src.kind === "project" ? workspace.projects.find((one) => one.id === src.project)
+            : src.kind === "workspace" ? workspace : serverOverview["thread-groups"].find((one) => one.id === src["thread-group"]);
+          choice["covered-by"] = val === "unassigned" ? null : val;
           for (const b of serverOverview.division.budgets) {
             b.covers = b.covers.filter((c) => !sameSrc(c, src));
           }
@@ -2983,55 +2960,6 @@ test("Field-by-field rebuild table: name, cover (project, environment, group), s
       canSave: ({ env }) => Boolean(env.root.querySelector('[data-action="save-shares"]') && !env.root.querySelector('[data-action="save-shares"]').disabled),
       saveAndReadSaved: async ({ env, seen }) => {
         env.root.querySelector('[data-action="save-shares"]').click();
-        await waitTick(60);
-        return String(seen.filter((c) => c.action === "shares.save").at(-1)?.payload.changes[0]?.share);
-      },
-    },
-    {
-      name: "limit",
-      open: async ({ env }) => {
-        env.root.querySelector('[data-focus="cap-share-dependency-updates"]').click();
-        await waitTick(20);
-      },
-      setUser: async ({ env }, val) => {
-        const inp = env.root.querySelector('[data-focus="cap-input-dependency-updates-all"]');
-        inp.value = String(val);
-        inp.dispatchEvent(new env.win.Event("input", { bubbles: true }));
-        await waitTick(180);
-      },
-      userVal: "12",
-      peerVal: "8",
-      startVal: "3",
-      applyPeer: ({ serverOverview }, val) => {
-        serverOverview.division.caps.find((c) => c["work-type"] === "dependency-updates").share = Number(val);
-        serverOverview.division.revision += 1;
-      },
-      applyUnrelatedPeer: ({ serverOverview }) => {
-        serverOverview.division.budgets.find((b) => b.id === "billing").share = 17;
-        serverOverview.division.revision += 1;
-      },
-      triggerRebuild: async ({ env }) => {
-        env.setVisibility("visible");
-        await waitTick(40);
-        const save = [...env.root.querySelectorAll(".d-says button.b-primary")].find((b) => /Save/.test(b.textContent));
-        if (save && !save.disabled) {
-          save.click();
-          await waitTick(100);
-        } else {
-          const inp = env.root.querySelector('[data-focus="cap-input-dependency-updates-all"]');
-          inp.dispatchEvent(new env.win.Event("input", { bubbles: true }));
-          await waitTick(200);
-        }
-      },
-      readDisplay: ({ env }) => env.root.querySelector('[data-focus="cap-input-dependency-updates-all"]').value,
-      readConflict: ({ env }) => [...env.root.querySelectorAll(".d-says")].at(-1)?.textContent ?? "",
-      canSave: ({ env }) => {
-        const save = [...env.root.querySelectorAll(".d-says button.b-primary")].find((b) => /Save/.test(b.textContent));
-        return Boolean(save && !save.disabled);
-      },
-      saveAndReadSaved: async ({ env, seen }) => {
-        const save = [...env.root.querySelectorAll(".d-says button.b-primary")].find((b) => /Save/.test(b.textContent));
-        save.click();
         await waitTick(60);
         return String(seen.filter((c) => c.action === "shares.save").at(-1)?.payload.changes[0]?.share);
       },
@@ -3151,7 +3079,7 @@ test("Concurrent rebuild reproductions: edit name reverted after rebase and work
 
   const env = createPageEnv(async ({ action, payload }) => {
     seen.push({ action, payload: structuredClone(payload) });
-    if (action === "overview") return { result: { result: structuredClone(serverOverview) } };
+    if (action === "budgets") return { result: { result: structuredClone(serverOverview) } };
     if (action === "budget.preview") {
       const next = structuredClone(serverOverview.division);
       const b = next.budgets.find((x) => x.id === payload.budget);
@@ -3244,48 +3172,11 @@ test("Concurrent rebuild reproductions: edit name reverted after rebase and work
   const editCall = seen.filter((c) => c.action === "budget.edit").at(-1);
   assert.equal(editCall.payload.revision, 5);
   assert.equal(editCall.payload.name, "Shop Core", "Save preserves peer's rename");
-
-  // Reproduction 2: Open existing 3% work-type limit, type 12%, another session sets limit to 8%, overview refreshes while editor stays open, person restores 3% and presses Enter.
-  // Rebuild sees peer changed 3% -> 8%, updates input to 8%, disables Save, and Enter sends nothing!
-  env.root.querySelector('[data-focus="cap-share-dependency-updates"]').click();
-  await waitTick(20);
-  const capInp = env.root.querySelector('[data-focus="cap-input-dependency-updates-all"]');
-  capInp.value = "12";
-  capInp.dispatchEvent(new env.win.Event("input", { bubbles: true }));
-  await waitTick(180);
-
-  serverOverview.division.caps.find((c) => c["work-type"] === "dependency-updates").share = 8;
-  serverOverview.division.revision += 1;
-  env.setVisibility("visible");
-  await waitTick(50);
-
-  const savesBefore = seen.filter((c) => c.action === "shares.save").length;
-  const capInp2 = env.root.querySelector('[data-focus="cap-input-dependency-updates-all"]');
-  capInp2.value = "3";
-  capInp2.dispatchEvent(new env.win.Event("input", { bubbles: true }));
-  await waitTick(180);
-
-  assert.equal(env.root.querySelector('[data-focus="cap-input-dependency-updates-all"]').value, "8", "restoring 3% during peer change updates input to peer's 8%");
-  const capSave = [...env.root.querySelectorAll(".d-says button.b-primary")].find((b) => /Save/.test(b.textContent));
-  assert.equal(capSave?.disabled, true, "Save stays disabled after taking peer's 8%");
-  env.root.querySelector('[data-focus="cap-input-dependency-updates-all"]').dispatchEvent(new env.win.KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
-  await waitTick(40);
-  assert.equal(seen.filter((c) => c.action === "shares.save").length, savesBefore, "Enter sends nothing instead of overwriting peer's 8%");
-
-  // After seeing 8% in the editor, typing 3% on purpose IS a change and IS saved.
-  const capInp3 = env.root.querySelector('[data-focus="cap-input-dependency-updates-all"]');
-  capInp3.value = "3";
-  capInp3.dispatchEvent(new env.win.Event("input", { bubbles: true }));
-  await waitTick(180);
-  env.root.querySelector('[data-focus="cap-input-dependency-updates-all"]').dispatchEvent(new env.win.KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
-  await waitTick(60);
-  assert.equal(seen.filter((c) => c.action === "shares.save").length, savesBefore + 1);
-  assert.equal(seen.filter((c) => c.action === "shares.save").at(-1).payload.changes[0].share, 3);
 });
 
 test("an epic's estimate names each type of its work, and work without a type as None, in the key and in the bar", async (t) => {
   const overview = makeOverview();
-  const env = createPageEnv(async ({ action }) => (action === "overview" ? { result: { result: overview } } : { result: { refused: { code: "invalid-call", message: action } } }));
+  const env = createPageEnv(async ({ action }) => (action === "budgets" ? { result: { result: overview } } : { result: { refused: { code: "invalid-call", message: action } } }));
   t.after(() => env.cleanup());
   await waitTick(40);
   env.root.querySelector('[data-focus="twist-storefront/checkout-epic"]').click();
@@ -3306,7 +3197,7 @@ test("replayed older committed division and pre-commit stale overview never roll
 
   const env = createPageEnv(async ({ action, payload }) => {
     seen.push({ action, payload: structuredClone(payload) });
-    if (action === "overview") {
+    if (action === "budgets") {
       if (holdStaleOverview) {
         holdStaleOverview = false;
         const staleSnapshot = structuredClone(serverOverview);

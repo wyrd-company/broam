@@ -1,3 +1,4 @@
+import { providerPools } from "./providers.mjs";
 // Forms and inline share-change controls: Says bar, Divided bar section, AddBudget, and EditBudget,
 // along with the add/edit form preview and save controller.
 import { callBroam } from "./api.mjs";
@@ -852,7 +853,7 @@ export function renderSays(ctx, { baseDivision, hint = null, target = null, extr
       ? reuseButton(doc, h, reuseNode, `says-reset-one:${saysScope}`, {
           focusId: null,
           iconName: "undo-2",
-          text: "Same as everywhere",
+          text: "Same shares as every provider",
           disabled: mutationsDisabled() || Boolean(sharePress),
           onclick: resetOne,
         })
@@ -864,14 +865,15 @@ export function renderSays(ctx, { baseDivision, hint = null, target = null, extr
   return saysEl;
 }
 
-export function renderDivided(ctx, { baseDivision, displayDivision, freshBudgetId = null, action = null, disableEditing = false }) {
+export function renderDivided(ctx, { baseDivision, displayDivision, columns, freshBudgetId = null, action = null, disableEditing = false }) {
   const { doc, h, root, reuseNode, shell, signal, state, getSessionId, registerActiveDrag, onDragStart, onKeyMove, isUnreachable, mutationsDisabled, setPendingFocus, setDraftEntry, startTypingShare, previewShareResets, saveDraft, clearDraft, render } = ctx;
   const poolId = state.draft ? state.draft.poolId : state.selectedPoolId;
   const hasNamedBudgets = baseDivision.budgets.some((b) => b.id !== "unassigned");
+  const ids = providerPools(baseDivision, poolId);
   const differingTargets = poolId
     ? [
-        ...(baseDivision.reserve.pools.find((rp) => rp.pool === poolId)?.differs ? [{ kind: "reserve" }] : []),
-        ...baseDivision.budgets.filter((b) => b.pools.find((bp) => bp.pool === poolId)?.differs).map((b) => ({ kind: "budget", budget: b.id })),
+        ...(baseDivision.reserve.pools.some((rp) => ids.includes(rp.pool) && rp.differs) ? [{ kind: "reserve" }] : []),
+        ...baseDivision.budgets.filter((b) => b.id !== "unassigned" && b.pools.some((bp) => ids.includes(bp.pool) && bp.differs)).map((b) => ({ kind: "budget", budget: b.id })),
       ]
     : [];
 
@@ -899,6 +901,7 @@ export function renderDivided(ctx, { baseDivision, displayDivision, freshBudgetI
           h,
           reuseNode,
           division: baseDivision,
+          columns,
           selectedPoolId: poolId,
           onSelect: (nextPoolId) => {
             state.selectedPoolId = nextPoolId;
@@ -922,6 +925,7 @@ export function renderDivided(ctx, { baseDivision, displayDivision, freshBudgetI
         baseDivision,
         division: displayDivision,
         poolId,
+        columns,
         vertical: state.narrow,
         typing: state.draft?.typing ?? null,
         texts,
@@ -959,13 +963,13 @@ export function renderDivided(ctx, { baseDivision, displayDivision, freshBudgetI
             ? null
             : differingTargets.length > 0
               ? `Differs: ${andList(differingTargets.map((t) => targetName(baseDivision, t)))}`
-              : "Same as everywhere",
+              : null,
           extra:
             poolId && differingTargets.length > 0
               ? reuseButton(doc, h, reuseNode, `says-reset-pool:${poolId}`, {
                   focusId: null,
                   iconName: "undo-2",
-                  text: "Same as everywhere",
+                  text: "Same shares as every provider",
                   disabled: mutationsDisabled(),
                   onclick: resetPool,
                 })
@@ -1102,7 +1106,7 @@ export function renderAddBudget(ctx) {
       const exBtn = reuseButton(doc, h, reuseNode, `add-ex-btn:${fk}:${ex.pool}`, {
         className: "b-link b-strong",
         focusId: null,
-        text: "Same as everywhere",
+        text: "Same shares as every provider",
         onclick: () => {
           form.exceptions = form.exceptions.filter((item) => item.pool !== ex.pool);
           scheduleAddPreview(true);
@@ -1508,7 +1512,7 @@ export function renderEditBudget(ctx, budget) {
         label: `Remove ${formBudget.name}`,
         summary: (res) => `${formBudget.name} removed. Its use counts in ${res["counts-in"]?.name ?? "Unassigned"}`,
         onOk: () => {
-          state.openedBudgetId = null;
+          state.rows.delete(budget.id);
           state.editForm = null;
         },
         onRefused: (refused) => {

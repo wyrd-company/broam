@@ -77,9 +77,9 @@ function verifyUnpackedPackage(pkgRoot) {
     if (typeof backend.invoke !== "function" || typeof backend.resume !== "function" || !Array.isArray(backend.ACTIONS)) {
       throw new Error("Packed backend.mjs is missing invoke, resume, or ACTIONS.");
     }
-    const step = backend.invoke({ operation: "wyrd.broam/v1/call", input: { action: "overview", payload: {} } });
+    const step = backend.invoke({ operation: "wyrd.broam/v1/call", input: { action: "budgets", payload: {} } });
     if (step[0] !== 1 || step[1]?.operation !== "connection.call") {
-      throw new Error("Packed backend.mjs did not route overview through connection.call.");
+      throw new Error("Packed backend.mjs did not route budgets through connection.call.");
     }
     const plugin = frontend.default;
     if (!plugin || typeof plugin.contractVersion !== "string" || !Array.isArray(plugin.contributions) || plugin.contributions.length === 0) {

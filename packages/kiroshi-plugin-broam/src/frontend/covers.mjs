@@ -1,7 +1,6 @@
 // Approved Covers checklist: environments with nested projects, and thread groups.
 // Never guesses where any ticked or unticked item goes: shows Broam's previewed cover routes
-// (`routes`: `{ from, to, used }[]`) and effective ownership from the same preview division,
-// falling back to overview ownership only when no preview is present.
+// (`routes`: `{ from, to, used }[]`) and direct ownership from the choices read.
 import { createIcon, patchChildren, syncInputValue } from "./dom.mjs";
 import { andList, epicName, pct, poolNameById, round1, sameSource, sourceKey } from "./format.mjs";
 
@@ -58,19 +57,8 @@ export function renderCovers({
   const division = effectDivision ?? overview?.division;
   const budgets = division?.budgets ?? [];
   const budgetName = (id) => budgets.find((b) => b.id === id)?.name ?? `${epicName(overview, id)}, finished`;
-  const previewDirectOwner = effectDivision
-    ? new Map(
-        (effectDivision.budgets ?? []).flatMap((b) =>
-          (b.covers ?? []).map((src) => [sourceKey(src), b.id]),
-        ),
-      )
-    : null;
-  // A finished epic has no budget, so no division names it. It keeps what it covers until a person ticks that.
-  const finishedOwner = (id) => (id && !(overview?.division?.budgets ?? []).some((b) => b.id === id) ? id : null);
-  const otherOwner = (source, fallbackId) => {
-    const ownerId = previewDirectOwner ? (previewDirectOwner.get(sourceKey(source)) ?? finishedOwner(fallbackId)) : (fallbackId ?? null);
-    return ownerId && ownerId !== selfId ? budgetName(ownerId) : null;
-  };
+  // Choices carries ownership. Division omits the sources, including in a preview.
+  const otherOwner = (_source, ownerId) => ownerId && ownerId !== selfId ? budgetName(ownerId) : null;
 
   const needle = query.trim().toLowerCase();
   const match = (text) => !needle || String(text).toLowerCase().includes(needle);

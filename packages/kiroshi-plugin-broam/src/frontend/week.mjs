@@ -1,6 +1,7 @@
+import { insideFirst, partOfWeek, stopTime } from "./providers.mjs";
 // Providers' week headers (progress, forecast, reserve, short windows, promotions) and first-run view.
 import { controlIdentityKey, createIcon, createProviderMark, focusByKey, patchChildren, patchWhenChanged, renderCopyCommand, renderSection, reuseButton, syncInputValue, syncSelectOptions } from "./dom.mjs";
-import { dateValueOf, endOfDateValue, formatClockTime, formatDate, formatDurationUntil, formatLongTime, formatShortTime, pct, round1, weekColumns } from "./format.mjs";
+import { dateValueOf, endOfDateValue, formatClockTime, formatDate, formatDurationUntil, formatLongTime, formatShortTime, pct, resetName, describeClaim } from "./format.mjs";
 
 /** What the promotion's form starts from, and follows while the person has not changed it. */
 const promotionFields = (promotion) => ({
@@ -17,24 +18,6 @@ function rebasePromotion(promo, pool) {
   Object.assign(promo, { recorded: next, base: fields, ...fields, error: wasChanged ? "The promotion changed since you saw it." : null });
 }
 
-export function poolOutlook(pool) {
-  if (pool["began-at"] === null) return { tone: "muted", icon: "circle-dashed", text: "Week not begun" };
-  if (pool.estimated) {
-    const readText = pool["read-at"] ? `, last read ${formatClockTime(pool["read-at"])}` : "";
-    return { tone: "muted", icon: "clock", text: `Estimated${readText}` };
-  }
-  if (pool.forecast === null) return { tone: "muted", icon: "clock", text: "Not enough data" };
-  if (pool["reaches-reserve-at"]) {
-    return { tone: "warning", icon: "triangle-alert", text: `Reaches reserve ${formatShortTime(pool["reaches-reserve-at"])}` };
-  }
-  const unused = Math.round(pool["above-reserve"] ?? 0);
-  if (unused > 0) {
-    return { tone: "info", icon: "hourglass", text: `${pct(unused)} would go unused` };
-  }
-  if (pool.forecast >= 100) return { tone: "warning", icon: "triangle-alert", text: "Forecast to run out" };
-  return { tone: "success", icon: "circle-check", text: `Lands at ${pct(Math.round(pool.forecast))}` };
-}
-
 export function renderWeekBar(ctx, pool, division) {
   const { h, reuseNode, state } = ctx;
   const reservePool = division.reserve.pools.find((rp) => rp.pool === pool.id);
@@ -47,20 +30,21 @@ export function renderWeekBar(ctx, pool, division) {
   const evenPace = pool["even-pace"];
   const forecast = pool.forecast;
 
+  const percent = (value) => pct(partOfWeek(pool, value));
   const summary = notBegun
     ? "week not begun"
     : usedVal === null
       ? "no reading"
-      : `${pool.estimated ? "about " : ""}${pct(usedVal)} used${evenPace !== null ? `, even pace ${pct(evenPace)}` : ""}${
-          forecast === null ? "" : forecast >= 100 ? ", forecast to run out" : `, forecast ${pct(Math.round(forecast))}`
+      : `${pool.estimated ? "about " : ""}${percent(usedVal)} used${evenPace !== null ? `, even pace ${percent(evenPace)}` : ""}${
+          forecast === null ? "" : forecast >= 100 ? ", forecast to run out" : `, forecast ${percent(forecast)}`
         }`;
 
   const tipItems = [
-    h("strong", null, usedVal === null ? "No reading" : `${pool.estimated ? "About " : ""}${pct(usedVal)} used`),
-    !notBegun && evenPace !== null ? h("span", null, `Even pace ${pct(evenPace)}`) : null,
-    forecast !== null ? h("span", null, `Forecast ${forecast >= 100 ? "100%" : pct(Math.round(forecast))}`) : null,
-    h("span", null, reserveShare ? `Reserve ${reserveLeft !== null ? `${pct(reserveLeft)} of ` : ""}${pct(reserveShare)}` : "No reserve"),
-    pool["not-divided"] > 0 ? h("span", null, `${pct(pool["not-divided"])} not divided yet`) : null,
+    h("strong", null, usedVal === null ? "No reading" : `${pool.estimated ? "About " : ""}${percent(usedVal)} used`),
+    !notBegun && evenPace !== null ? h("span", null, `Even pace ${percent(evenPace)}`) : null,
+    forecast !== null ? h("span", null, `Forecast ${percent(forecast)}`) : null,
+    h("span", null, reserveShare ? `Reserve ${reserveLeft !== null ? `${percent(reserveLeft)} of ` : ""}${percent(reserveShare)}` : "No reserve"),
+    pool["not-divided"] > 0 ? h("span", null, `${percent(pool["not-divided"])} not divided yet`) : null,
     !notBegun && pool["resets-at"] ? h("span", null, `Resets in ${formatDurationUntil(pool["resets-at"], Date.parse(state.overview.at))}`) : null,
   ];
 
@@ -69,7 +53,9 @@ export function renderWeekBar(ctx, pool, division) {
     `pool-week:${pool.id}`,
     () => h("div", { class: "b-week", role: "img", tabindex: "0" }),
     (el) => {
-      const aria = `${pool.name}: ${summary}`;
+      const unit = pool.inside ? (pool.inside.part == null ? " of its own limit" : " of " + division.pools.find((p) => p.id === pool.inside.pool)?.name + "’s week") : "";
+      el.style.inlineSize = (pool.inside?.part ?? 100) + "%";
+      const aria = `${pool.name}: ${summary}${unit}`;
       if (el.getAttribute("aria-label") !== aria) el.setAttribute("aria-label", aria);
       if (el._sig !== sig) {
         el._sig = sig;
@@ -93,7 +79,7 @@ export function renderWeekBar(ctx, pool, division) {
   );
 }
 
-export function renderPromotion(ctx, pool) {
+export function renderPromotion(ctx, pool, pools) {
   const { doc, h, root, reuseNode, state, canSendChange, getPress, hasOpenPress, startPress, mutationsDisabled, setPendingFocus, render, runAction } = ctx;
   const promo = state.promoForm?.poolId === pool.id ? state.promoForm : null;
   if (promo) rebasePromotion(promo, pool);
@@ -119,14 +105,14 @@ export function renderPromotion(ctx, pool) {
   const promoValid = untilIso !== null;
   const savePayload =
     promoValid && canSendChange() && !promoPress
-      ? { pool: pool.id, promotion: { factor: factorNum, until: untilIso } }
+      ? { pools, promotion: { factor: factorNum, until: untilIso } }
       : { disabled: true, pool: pool.id, factor: promo.factor, until: promo.untilDate };
   const saveKey = controlIdentityKey("promo-save", savePayload);
 
   const savePromo = async (event) => {
     event.preventDefault();
     if (!canSendChange() || hasOpenPress(promoScope)) return;
-    const submitPayload = event.submitter?._payload ?? (promoValid ? { pool: pool.id, promotion: { factor: factorNum, until: untilIso } } : null);
+    const submitPayload = event.submitter?._payload ?? (promoValid ? { pools, promotion: { factor: factorNum, until: untilIso } } : null);
     if (!submitPayload) {
       promo.error = "Choose the last day.";
       render();
@@ -192,7 +178,7 @@ export function renderPromotion(ctx, pool) {
     className: "b-btn b-primary",
     attrs: { "data-action": "promo-save" },
     disabled: !canSendChange() || Boolean(promoPress),
-    payload: promoValid ? { pool: pool.id, promotion: { factor: factorNum, until: untilIso } } : null,
+    payload: promoValid ? { pools, promotion: { factor: factorNum, until: untilIso } } : null,
     iconName: promoBusy ? "loader-circle" : null,
     iconCls: promoBusy ? "spin" : "",
     text: promoPress?.stage === "checking" ? "Checking…" : promoPress?.stage === "saving" ? "Saving…" : "Save",
@@ -212,7 +198,7 @@ export function renderPromotion(ctx, pool) {
 
   let removeBtn = null;
   if (pool.promotion) {
-    const rmPayload = { pool: pool.id };
+    const rmPayload = { pools };
     removeBtn = reuseButton(doc, h, reuseNode, controlIdentityKey("promo-remove", { ...rmPayload, removes: pool.promotion }), {
       className: "b-btn b-ghost b-danger",
       attrs: { "data-action": "promo-remove" },
@@ -264,248 +250,95 @@ export function renderPromotion(ctx, pool) {
 }
 
 /** Beside what would go unused: ready work was offered a part of it, and no environment began it. */
-function renderNotBegun(ctx, pool) {
-  const { doc, h, root, reuseNode, state } = ctx;
-  if (!state.overview.ready.some((entry) => entry.state === "not-picked-up" && entry.release.pool === pool.id)) return null;
-  return reuseButton(doc, h, reuseNode, `pool-not-begun:${pool.id}`, {
-    className: "b-link b-state b-warning",
-    iconName: "triangle-alert",
-    text: "Ready work not begun",
-    onclick: () => {
-      root.querySelector("#ready")?.scrollIntoView?.({ block: "center" });
-      focusByKey(root, "section-ready-head");
-    },
-  });
-}
-
-/** The head of a provider that was never read. It has no bar, because an empty one would say that nothing is used. */
-function renderUnreadHead({ doc, h, reuseNode }, { id, provider, name, since }, firstRun) {
-  return patchWhenChanged(reuseNode(`pool-head:${id}`, () => h("div", { class: "b-pool" })), `${name}\0${since}\0${firstRun}`, () => [
-    h("div", { class: "b-pool-top" }, createProviderMark(doc, provider, 16), h("b", null, name), h("span", { class: "b-num b-dim" }, "Not read yet")),
-    firstRun ? null : h("span", { class: "b-note b-muted" }, createIcon(doc, "lock-open"), "Budgets not applied"),
-    h("span", { class: "b-sub" }, `Since ${formatShortTime(since)}`),
-  ]);
-}
-
-export function renderPoolHead(ctx, pool, division, firstRun) {
-  if (pool.isUnread) return renderUnreadHead(ctx, pool, firstRun);
+function poolLane(ctx, pool, column, division) {
   const { doc, h, reuseNode } = ctx;
-  const topRightText = pool.used === null ? "No reading" : `${pool.estimated ? "about " : ""}${pct(pool.used)} used`;
-  const outlook = poolOutlook(pool);
-  const shortLines = (pool.short ?? []).map((w) => `${w.name} ${w.used === null ? "–" : `${pct(w.used)} used`}`);
-
-  const poolTop = reuseNode(
-    `pool-top:${pool.id}`,
-    () => {
-      const mark = createProviderMark(doc, pool.provider, 16);
-      const nameEl = h("b");
-      const rightEl = h("span");
-      const el = h("div", { class: "b-pool-top" }, mark, nameEl, rightEl);
-      el._els = { mark, nameEl, rightEl };
-      return el;
-    },
-    (el) => {
-      const { nameEl, rightEl } = el._els;
-      if (nameEl.textContent !== pool.name) nameEl.textContent = pool.name;
-      const rightCls = pool.used === null ? "b-num b-dim" : "b-num";
-      if (rightEl.className !== rightCls) rightEl.className = rightCls;
-      if (rightEl.textContent !== topRightText) rightEl.textContent = topRightText;
-    },
-  );
-
-  const noteEl = reuseNode(
-    `pool-note:${pool.id}`,
-    () => h("span"),
-    (el) => {
-      const sig = `${outlook.tone}\0${outlook.icon}\0${outlook.text}`;
-      if (el._sig !== sig) {
-        el._sig = sig;
-        el.className = `b-note b-${outlook.tone}`;
-        patchChildren(el, [createIcon(doc, outlook.icon), doc.createTextNode(outlook.text)]);
-      }
-    },
-  );
-
-  let subEl = null;
-  if (pool["began-at"] !== null || shortLines.length > 0) {
-    const subSig = `${pool["began-at"]}\0${pool["resets-at"]}\0${shortLines.join("\n")}`;
-    subEl = reuseNode(
-      `pool-sub:${pool.id}`,
-      () => h("span", { class: "b-sub" }),
-      (el) => {
-        if (el._sig !== subSig) {
-          el._sig = subSig;
-          patchChildren(el, [
-            pool["began-at"] !== null && pool["resets-at"] ? doc.createTextNode(`Resets ${formatLongTime(pool["resets-at"])}`) : null,
-            ...shortLines.flatMap((line, i) => [pool["began-at"] !== null || i > 0 ? h("br") : null, doc.createTextNode(line)]),
-          ]);
-        }
-      },
-    );
-  }
-
-  const noModelsEl =
-    pool["has-models"] === false
-      ? reuseNode(`pool-nomodels:${pool.id}`, () => h("span", { class: "b-sub b-warning" }, "No model used lately counts toward this limit."))
-      : null;
-
-  const newEl = pool["is-new"] ? reuseNode(`pool-new:${pool.id}`, () => h("span", { class: "b-sub b-info" }, "New")) : null;
-  const promotionEl = firstRun ? null : renderPromotion(ctx, pool);
-
-  const head = reuseNode(`pool-head:${pool.id}`, () => h("div", { class: "b-pool" }));
-  patchChildren(head, [poolTop, renderWeekBar(ctx, pool, division), noteEl, renderNotBegun(ctx, pool), subEl, noModelsEl, newEl, promotionEl]);
-  return head;
+  const { open } = column;
+  const percent = (n) => pct(partOfWeek(pool, n));
+  const stop = stopTime(pool, division);
+  const warning = stop !== Infinity;
+  const reading = pool.used == null ? "No reading" : (pool.estimated ? "About " : "") + percent(pool.used);
+  const lane = reuseNode("week-lane:" + pool.id, () => h("div"));
+  lane.className = "b-lane" + (warning ? " b-hot" : "") + (pool.inside ? " b-inner" : "");
+  const label = pool.inside ? pool.name.replace(column.name + " ", "") : column.groups.length > 1 ? pool.name : null;
+  const note = (text, icon = "clock") => h("span", { class: "b-note b-dim" }, createIcon(doc, icon), text);
+  const outlook = warning
+    ? note(stop === -Infinity ? "Down to the reserve" : "Reaches reserve " + formatShortTime(pool["reaches-reserve-at"]), "triangle-alert")
+    : pool.forecast == null ? note("Not enough data")
+    : pool["above-reserve"] >= 0.5 ? note(pct(Math.round(partOfWeek(pool, pool["above-reserve"]))) + " would go unused", "hourglass")
+    : null;
+  const part = pool.inside && (pool.inside.part == null ? "of its own limit" : "of " + percent(100));
+  const week = renderWeekBar(ctx, pool, division);
+  patchWhenChanged(lane, JSON.stringify([pool, open, label, stop, outlook?.textContent, part]), () => [
+    h("div", { class: "b-figures" },
+      label && h("span", { class: "b-pool-label" }, label),
+      pool["began-at"] ? h("strong", null, reading, part || pool.used == null ? "" : " used") : "Week not begun",
+      pool["began-at"] && part ? h("span", { class: "b-dim" }, part) : null,
+      pool["is-new"] ? h("span", { class: "b-dim" }, "New") : null),
+    week,
+    !ctx.state.overview["limits-set"] && pool["before-measuring"] > 0 ? note("Before measuring " + percent(pool["before-measuring"])) : null,
+    open && pool["has-models"] === false ? note("No model used lately counts toward this limit.") : null,
+    pool["began-at"] ? outlook : null,
+    pool.estimated ? note("Estimated" + (pool["read-at"] ? ", last read " + formatClockTime(pool["read-at"]) : "")) : null,
+    open && pool.forecast != null ? h("span", { class: "b-sub" }, percent(pool.forecast) + " by reset") : null,
+    pool["resets-at"] && (!pool.inside || open) ? h("span", { class: "b-sub" }, "Resets " + formatShortTime(pool["resets-at"])) : null,
+    open ? pool.short.map((limit) => h("span", { class: "b-sub" }, limit.name, " ", limit.used == null ? "No reading" : pct(limit.used) + " used",
+      limit["resets-at"] && " · Resets " + formatShortTime(limit["resets-at"]))) : null,
+  ]);
+  return lane;
 }
 
-export function renderOtherWindows(h, division, reuseNode) {
-  const windows = division["other-windows"] ?? [];
-  if (windows.length === 0) return null;
-  const list = patchWhenChanged(
-    reuseNode("other-windows-list", () => h("ul", { class: "b-list" })),
-    JSON.stringify(windows),
-    () =>
-      windows.map((w) =>
-        h(
-          "li",
-          null,
-          h("span", { class: "b-grow" }, h("b", null, w.name), w["resets-at"] ? h("span", { class: "b-dim" }, `Resets ${formatLongTime(w["resets-at"])}`) : null),
-          h("span", { class: "b-num" }, w.used === null ? "No reading" : `${pct(w.used)} used`),
-        ),
-      ),
-  );
-  return renderSection(h, {
-    id: "other-windows",
-    title: "Other limits",
-    reuseNode,
-    children: list,
+export function renderProviderHead(ctx, column, division) {
+  const { h, doc, reuseNode, state, render, isCurrent } = ctx;
+  const { id, name, open, pools } = column;
+  const head = reuseNode("provider:" + id, () => h("div", { class: "b-pool" }));
+  const button = reuseButton(doc, h, reuseNode, "provider-open-" + id, {
+    className: "b-pool-top",
+    ariaExpanded: String(open),
+    onclick: () => {
+      state.columns.set(id, !open);
+      render();
+    },
+    update: (el) => patchWhenChanged(el, JSON.stringify([name, open]), () => [
+      createProviderMark(doc, id), doc.createTextNode(name), createIcon(doc, open ? "chevron-down" : "chevron-right"),
+    ]),
   });
-}
-
-export function renderFirstRun(ctx, { renderDivided, renderAddBudget, renderProjectRow, renderEnvironments }) {
-  const { doc, h, reuseNode, state, mutationsDisabled, openAddForm, copyCommand } = ctx;
-  const overview = state.overview;
-  const division = overview.division;
-  const pools = division.pools ?? [];
-  const workspaces = overview.workspaces ?? [];
-  const joined = workspaces.length > 0;
-  const hasBefore = pools.some((p) => p["before-measuring"] > 0);
-  const hasOutside =
-    pools.some((p) => (p.outside ?? 0) > 0) ||
-    (overview.unjoined?.length ?? 0) > 0 ||
-    workspaces.some((ws) => (ws["without-thread"]?.length ?? 0) > 0);
-  const hasNotDivided = pools.some((p) => p["not-divided"] > 0);
-
-  const projectRows = [];
-  for (const ws of workspaces) {
-    for (const proj of ws.projects ?? []) {
-      projectRows.push(renderProjectRow(ctx, ws, proj, true));
+  const groups = column.groups.map((group) => {
+    const block = reuseNode("pool-group:" + group[0].id, () => h("div"));
+    patchChildren(block, group.filter((p) => open || insideFirst(p, division)).map((p) => poolLane(ctx, p, column, division)));
+    return block;
+  });
+  const lanes = reuseNode("pool-lanes:" + id, () => h("div", { class: "b-lanes" }));
+  patchChildren(lanes, groups);
+  const details = [];
+  let promo;
+  if (open) {
+    for (const reset of column.resets) {
+      const claim = isCurrent() && describeClaim(reset, division, state.overview.at);
+      details.push(h("span", { class: "b-sub b-reset" }, reset.count, " ", resetName(reset), reset.count === 1 ? "" : "s",
+        reset.refills?.length ? "" : " · Limit unknown", reset["expires-at"] ? " · Expires " + formatShortTime(reset["expires-at"]) : " · Does not expire",
+        claim ? " · Claim " + claim.when + ". " + claim.why : ""));
+    }
+    for (const item of column.models) {
+      details.push(h("span", { class: "b-sub" }, item.model, " · ", item.requests, item.requests === 1 ? " request" : " requests",
+        item["draws-on-a-pool"] === null ? " · Limit unknown" : !item["draws-on-a-pool"] ? " · No limit" : "",
+        !item["has-a-price"] ? " · No price" : ""));
+    }
+    for (const item of division["other-windows"].filter((one) => one.id.startsWith(id + "/"))) {
+      details.push(h("span", { class: "b-sub" }, item.name, " · ", item.used == null ? "No reading" : pct(item.used) + " used",
+        item["resets-at"] ? " · Resets " + formatShortTime(item["resets-at"]) : ""));
+    }
+    const count = column["accounts-left-out"];
+    if (count) details.push(h("span", { class: "b-sub" }, count, count === 1 ? " other account" : " other accounts", " not measured"));
+    if (pools.length) {
+      const promotion = pools.find((p) => p.promotion)?.promotion ?? null;
+      promo = renderPromotion(ctx, { id: pools[0].id, name, promotion }, pools.map((p) => p.id));
     }
   }
-
-  const extraLine = (key, label, valueOf, tooltip = null) =>
-    reuseNode(`first-extra:${key}`, () => h("li"), (el) => {
-      const vals = pools.map((pool) => {
-        const val = valueOf(pool);
-        return [pool.id, pool.provider, val !== null && val > 0 ? pct(val) : "–"];
-      });
-      const sig = `${label}\0${tooltip ?? ""}\0${JSON.stringify(vals)}`;
-      if (el._sig !== sig) {
-        el._sig = sig;
-        patchChildren(el, [
-          h("span", { class: "b-grow" }, h("b", { title: tooltip }, label)),
-          h(
-            "span",
-            { class: "b-uses" },
-            vals.map(([, provider, text]) => h("span", null, createProviderMark(doc, provider, 14), text)),
-          ),
-          h("span", { class: "b-gap" }),
-        ]);
-      }
-    });
-
-  const lead = reuseNode("first-run-lead", () => h("p", { class: "b-lead" }, "No budgets"));
-  const columns = weekColumns(division, overview);
-  const poolsWrap =
-    columns.length > 0
-      ? reuseNode(
-          "first-run-pools",
-          () => h("div", { class: "b-pools" }),
-          (el) => {
-            el.setAttribute("style", `--cols:${columns.length}`);
-            patchChildren(el, columns.map((p) => renderPoolHead(ctx, p, division, true)));
-          },
-        )
-      : null;
-
-  let bodyNodes;
-  if (joined) {
-    const projectsUl = reuseNode("first-run-projects", () => h("ul", { class: "b-list b-projects" }));
-    patchChildren(projectsUl, [
-      ...projectRows,
-      hasBefore ? extraLine("before", "Before measuring", (p) => p["before-measuring"]) : null,
-      hasOutside
-        ? extraLine(
-            "outside",
-            "Used elsewhere",
-            (p) => {
-              const unjoinedSum = (overview.unjoined ?? []).reduce((n, u) => n + (u.used.find((x) => x.pool === p.id)?.used ?? 0), 0);
-              const terminalSum = workspaces.reduce((n, ws) => n + (ws["without-thread"]?.find((x) => x.pool === p.id)?.used ?? 0), 0);
-              return round1((p.outside ?? 0) + unjoinedSum + terminalSum);
-            },
-            "Outside your environments",
-          )
-        : null,
-      hasNotDivided ? extraLine("not-divided", "Not divided yet", (p) => p["not-divided"]) : null,
-    ]);
-    const addBtn = reuseButton(doc, h, reuseNode, "add-budget-btn", {
-      className: "b-btn b-primary",
-      iconName: "plus",
-      text: "Add budget",
-      disabled: mutationsDisabled() || state.addForm?.key === "new",
-      onclick: () => openAddForm({ key: "new", first: true }),
-    });
-    bodyNodes = [
-      renderSection(h, {
-        id: "sofar",
-        title: "This week so far",
-        reuseNode,
-        action: addBtn,
-        children: projectsUl,
-      }),
-      renderEnvironments(ctx, true),
-    ];
-  } else {
-    const joinBox = reuseNode("first-run-join", () => h("div", { class: "b-join" }, h("p", null, "Run in each environment:")));
-    patchChildren(joinBox, [
-      joinBox.firstChild,
-      renderCopyCommand(doc, h, {
-        text: overview["join-command"],
-        copyId: "join-cmd",
-        copied: state.copiedKey === "join-cmd",
-        onCopy: copyCommand,
-        reuseNode,
-      }),
-    ]);
-    bodyNodes = [
-      renderSection(h, {
-        id: "join",
-        title: "No environment has joined",
-        reuseNode,
-        children: joinBox,
-      }),
-    ];
-  }
-
-  const wrap = reuseNode("first-run", () => h("div", { class: "b-first" }));
-  patchChildren(wrap, [
-    lead,
-    joined && state.addForm?.effect
-      ? renderDivided(ctx, { baseDivision: division, displayDivision: state.addForm.effect.division, freshBudgetId: state.addForm.effect.budget, disableEditing: true })
-      : null,
-    state.addForm && !state.addForm.key.startsWith("project:") ? renderAddBudget(ctx) : null,
-    poolsWrap,
-    renderOtherWindows(h, division, reuseNode),
-    ...bodyNodes,
-  ]);
-  return wrap;
+  const facts = reuseNode("provider-details:" + id, () => h("div"));
+  patchWhenChanged(facts, JSON.stringify(details.map((el) => el.textContent)), () => details);
+  const unread = column["unread-since"] && reuseNode("unread:" + id, () => h("span", { class: "b-sub" }), (el) => {
+    el.textContent = "Not read yet · Since " + formatShortTime(column["unread-since"]);
+  });
+  patchChildren(head, [button, unread || lanes, details.length ? facts : null, promo]);
+  return head;
 }

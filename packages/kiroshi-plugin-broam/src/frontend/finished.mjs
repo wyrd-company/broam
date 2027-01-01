@@ -52,10 +52,10 @@ function describe(one, now, refusal) {
   return `${becameOf(one, refusal)}${who}, ${finishedAt(one.at, now)}.`;
 }
 
-export function renderFinished(ctx, makeAlert) {
+export function renderFinished(ctx, makeAlert, finished) {
   const { doc, h, reuseNode, state, hasOpenPress, mutationsDisabled, startPress, openAddForm } = ctx;
   const out = [];
-  for (const one of state.overview?.finished ?? []) {
+  for (const one of finished) {
     const formKey = `finished:${one.epic}`;
     if (state.addForm?.key === formKey) continue;
     const refusal = state.undoRefusals?.get(one.change) ?? null;
@@ -72,7 +72,6 @@ export function renderFinished(ctx, makeAlert) {
               owner: one.epic,
               shareText: one.returned?.share ?? "",
               exceptions: (one.returned?.exceptions ?? []).map(({ pool, share }) => ({ pool: pool.id, share })),
-              covers: coveredByEpic(state.overview, one.epic),
             }),
         })
       : reuseButton(doc, h, reuseNode, controlIdentityKey("finished-undo", { undo: one.change }), {

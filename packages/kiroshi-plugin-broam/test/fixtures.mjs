@@ -1,3 +1,4 @@
+import { installationCalls } from "./page-fixture.mjs";
 // Product-general made-up fixtures matching Broam's OpenAPI schemas, plus a test host
 // that exercises the real `src/backend.mjs` invoke/resume contract and validates stand-in
 // payloads and answers against `docs/specifications/http-api.openapi.yml`.
@@ -774,3 +775,5 @@ export function neverRead(overview, id, name, since) {
   overview.models = [{ model: "claude-opus-5-6", requests: 41, "draws-on-a-pool": null, "has-a-price": true }, { model: "glm-5.2-air", requests: 212, "draws-on-a-pool": false, "has-a-price": true }];
   return overview;
 }
+
+export const createPageCallOperation = (handler, options) => createBackendCallOperation(installationCalls(handler), options);
