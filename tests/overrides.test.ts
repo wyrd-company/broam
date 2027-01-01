@@ -14,7 +14,7 @@ import { MONDAY } from "./told.ts";
 import { until } from "./until.ts";
 
 const AGENTS = ["claude-code", "codex", "antigravity"] as const;
-const INSTANCE = { "claude-code": { instance: "claudeAgent", model: "claude-opus-5-6", week: "Claude's week" }, codex: { instance: "codex", model: "gpt-6.2-sol", week: "Codex's week" }, antigravity: { instance: "antigravity", model: "gemini-3.8-flash", week: "Gemini's week" } } as const;
+const INSTANCE = { "claude-code": { instance: "claudeAgent", model: "claude-opus-5-6", week: "Claude's week" }, codex: { instance: "codex", model: "gpt-6.2-sol", week: "Codex's week" }, antigravity: { instance: "antigravity", model: "gemini-3.8-flash", week: "the week for Antigravity's Gemini models" } } as const;
 
 suite("overrides, as people and coding agents meet them", () => {
   const serving = (work: (broam: Serving) => Promise<void>) => async (): Promise<void> => {

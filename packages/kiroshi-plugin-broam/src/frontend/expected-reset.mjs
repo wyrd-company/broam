@@ -1,7 +1,7 @@
 // A reset that a person expects because the provider announced it: its line in the provider's column, and the
 // form there that enters, changes and removes it. Broam says what follows from it.
 import { controlIdentityKey, createIcon, patchChildren, patchWhenChanged, reuseButton, syncInputValue, syncSelectOptions } from "./dom.mjs";
-import { dateValueOf, formatClockTime, formatShortTime } from "./format.mjs";
+import { dateValueOf, formatClockTime, formatShortTime, fullName } from "./format.mjs";
 import { expectsReset } from "./providers.mjs";
 
 const DAY = 86_400_000;
@@ -12,6 +12,10 @@ function soon(iso, now) {
   return dateValueOf(new Date(iso)) === dateValueOf(new Date(now)) ? "today " + formatClockTime(iso) : formatShortTime(iso, { nowMs: now });
 }
 export const resetExpected = (pool, now) => "Reset expected " + soon(pool["plan-until"], now);
+
+const isPlain = (pool) => fullName(pool) === pool.name;
+const resetOf = (pool) => (isPlain(pool) ? `${pool.name} reset` : `Reset for ${fullName(pool)}`);
+export const expectedResetRemoved = (pool) => (isPlain(pool) ? `Expected ${pool.name} reset removed` : `Expected reset for ${fullName(pool)} removed`);
 
 /** The entry that was made for this very limit. A limit that is a part of a week can go by that week's. */
 const ownEntry = (pool) => (pool["expected-reset"]?.pool === pool.id ? pool["expected-reset"] : null);
@@ -155,8 +159,7 @@ export function renderResetForm(ctx, column) {
       return render();
     }
     const moved = form.pool && !goal.pools.some(({ id }) => id === form.pool) ? [{ pool: form.pool, at: null }] : [];
-    const name = goal.pools.length > 1 ? column.name : goal.pools[0].name;
-    void send([...moved, ...goal.pools.map(({ id }) => ({ pool: id, at }))], `${name} reset expected ${soon(at, now)}`, [`reset-line-${goal.pools[0].id}`]);
+    void send([...moved, ...goal.pools.map(({ id }) => ({ pool: id, at }))], `${goal.pools.length > 1 ? `${column.name} reset` : resetOf(goal.pools[0])} expected ${soon(at, now)}`, [`reset-line-${goal.pools[0].id}`]);
   };
 
   const select = (name, label, options, value) => {
@@ -209,7 +212,7 @@ export function renderResetForm(ctx, column) {
           disabled: !canSendChange() || Boolean(press),
           iconName: "trash-2",
           text: "Remove",
-          onclick: () => void send([{ pool: form.pool, at: null }], `Expected ${column.pools.find(({ id }) => id === form.pool).name} reset removed`, [key("add")]),
+          onclick: () => void send([{ pool: form.pool, at: null }], expectedResetRemoved(column.pools.find(({ id }) => id === form.pool)), [key("add")]),
         })
       : null,
   ]);

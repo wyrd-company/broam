@@ -132,7 +132,7 @@ suite("what blocks a start or a turn", () => {
 
   test("a limit for one family of models is named with the models", () => {
     const stands = standing(week, [poolOf(OTHERS, { by: { billing: 15 }, used: 90 })]);
-    assert.deepEqual(says(stands, asked("billing", { provider: "antigravity", model: "gpt-6.2-sol" })), [["reserve", "Antigravity for other models is down to its reserve, 10%"], ["budget", "Billing has used its 15% of Antigravity's week for other models"]]);
+    assert.deepEqual(says(stands, asked("billing", { provider: "antigravity", model: "gpt-6.2-sol" })), [["reserve", "The week for Antigravity's Claude and GPT models is down to its reserve, 10%"], ["budget", "Billing has used its 15% of the week for Antigravity's Claude and GPT models"]]);
   });
 
   test("an override passes short-pool, reserve, budget and type-cap, never provider-limit, takes no loan, covers descendants and ends at reset", () => {

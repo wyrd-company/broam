@@ -1,7 +1,7 @@
 import { insideFirst, partOfWeek, shareWarning } from "./providers.mjs";
 // The week division bar: drag edges within Broam's [least, most] bounds, or press any number to type.
 // Never computes budget rules; reads all shares, bounds and usage from Broam's Division.
-import { andList, pct, poolNameById, startingShareOf, targetKey } from "./format.mjs";
+import { andList, fullName, pct, poolNameById, startingShareOf, targetKey } from "./format.mjs";
 import { createProviderMark, patchChildren, patchWhenChanged, reuseButton, syncInputValue } from "./dom.mjs";
 
 /** Single validator for an active pointer drag or keyboard share move across renewals and session changes. */
@@ -426,7 +426,7 @@ export function renderBar({
       const used = partOfWeek(pool, own?.used);
       const share = partOfWeek(pool, own?.share);
       const unit = pool.inside?.part ? " of " + poolNameById(division, pool.inside.pool) + "’s week" : pool.inside ? " of its own limit" : "";
-      const label = name + " · " + pool.name + ": " + (used == null ? "No reading" : pct(used) + " of " + pct(share) + unit);
+      const label = name + " · " + fullName(pool) + ": " + (used == null ? "No reading" : pct(used) + " of " + pct(share) + unit);
       const hot = shareWarning(pool, own);
       return h("span", { class: "d-lane" + (hot ? " d-hot" : ""), role: "img", title: label, "aria-label": label },
         vertical && !selected ? createProviderMark(doc, pool.provider, 11) : null,
@@ -441,7 +441,7 @@ export function renderBar({
         ? reuseButton(doc, h, reuseNode, `bar-separate-${key}`, {
             className: "d-num d-both",
             disabled,
-            ariaLabel: `${name}’s shares: ${andList(allowances.map((pool, at) => `${pct(sharesOn(allowances, target)[at])} of ${pool.name}`))}. Change`,
+            ariaLabel: `${name}’s shares: ${andList(allowances.map((pool, at) => `${pct(sharesOn(allowances, target)[at])} of ${fullName(pool)}`))}. Change`,
             text: both,
             onclick: () => onSeparate(target, selected),
           })

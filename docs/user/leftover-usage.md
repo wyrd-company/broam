@@ -35,8 +35,8 @@ The line below the work says where it stands. Without a line, it waits because n
 | Text | What to do |
 | --- | --- |
 | **Next** | Nothing. It gets the next part. |
-| **Given 2% of Gemini at 09:07** | Nothing. It may begin, and has not yet. |
-| **Running. Given 2% of Gemini at 09:07, 0% used** | Nothing. |
+| **Given 2% of Antigravity's Gemini models at 09:07** | Nothing. It may begin, and has not yet. |
+| **Running. Given 2% of Antigravity's Gemini models at 09:07, 0% used** | Nothing. |
 | **No environment began it at 09:07. Next try after 10:07** | Look at the workflow that should have begun it. Under the provider the page says **Ready work not begun**. |
 | **Waits for NATS, which is not set up** | Set `nats` in Broam's configuration. |
 | **Waits for NATS since Mon 05:00** | Check that Broam can reach the NATS server. |

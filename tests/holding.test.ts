@@ -6,7 +6,7 @@ import { Holding } from "./holding.ts";
 import { until } from "./until.ts";
 
 const AGENTS = ["claude-code", "codex", "antigravity"] as const;
-const REASON = { "claude-code": "Storefront has no share of Claude's week", codex: "Storefront has no share of Codex's week", antigravity: "Storefront has no share of Gemini's week" } as const;
+const REASON = { "claude-code": "Storefront has no share of Claude's week", codex: "Storefront has no share of Codex's week", antigravity: "Storefront has no share of the week for Antigravity's Gemini models" } as const;
 
 suite("a thread whose budget is used", { concurrency: 6 }, () => {
   for (const agent of AGENTS) {
@@ -171,7 +171,7 @@ suite("a thread whose budget is used", { concurrency: 6 }, () => {
 
     const wake = await desk.wake("wakes");
     assert.equal((await desk.over("wakes", wake)).status, "completed");
-    assert.match(desk.notes.get(wake)!, /^This thread has to wait until \d{4}-\d\d-\d\d \d\d:\d\d UTC: Storefront has no share of Gemini's week\. Start nothing and use no tools now\./u);
+    assert.match(desk.notes.get(wake)!, /^This thread has to wait until \d{4}-\d\d-\d\d \d\d:\d\d UTC: Storefront has no share of the week for Antigravity's Gemini models\. Start nothing and use no tools now\./u);
     assert.equal(desk.hooks.filter((one) => one === "begin wakes").length, 2, "ending a wake would begin it again");
     await broam.isHeld("wakes");
     await broam.open();

@@ -44,11 +44,13 @@ import {
   formatReopens,
   formatShortDay,
   formatShortTime,
+  fullName,
   isOnlyNarrowed,
   pct,
   rebaseField,
   reconcileChoiceField,
   round1,
+  weekOf,
   workTypeLabel,
 } from "./format.mjs";
 import { STYLES } from "./styles.mjs";
@@ -1103,7 +1105,7 @@ export function mountThreadDetails({ element, scope, host, signal, pollIdleMs = 
           drawn,
           offer,
           ctx,
-          label: `Percent of ${andList((drawn.used ?? []).map((u) => u.pool.name)) || "provider"}’s week`,
+          label: `Percent of ${andList((drawn.used ?? []).map((u) => weekOf(u.pool))) || "provider’s week"}`,
           isBusy: busyKey === "other",
           canSend: canSendChange,
           onInput: (text) => {
@@ -1272,7 +1274,7 @@ export function mountThreadDetails({ element, scope, host, signal, pollIdleMs = 
     if (!hasBudget) return { label: hasOverride ? "Override" : "No budget", canOpen: true };
     const use = fullestOf(drawn.used);
     const used = use && `${round1(use.budget.used)} of ${pct(use.budget.share)}`;
-    return { label: drawn.budget.name, title: used ? `${name}${used} of ${use.pool.name}’s week used${use.estimated ? ", estimated" : ""}.` : `Budget ${drawn.budget.name}`, value: used ? `${use.estimated ? "~" : ""}${used}` : undefined, canOpen: true };
+    return { label: drawn.budget.name, title: used ? `${name}${used} of ${weekOf(use.pool)} used${use.estimated ? ", estimated" : ""}.` : `Budget ${drawn.budget.name}`, value: used ? `${use.estimated ? "~" : ""}${used}` : undefined, canOpen: true };
   }
 
   /** Draws the row, but only when it says something else than before, so that a press on it is not lost. */
@@ -1402,8 +1404,8 @@ export function mountThreadDetails({ element, scope, host, signal, pollIdleMs = 
         summaries.map((s) => {
           const until = formatReopens({ at: s.until, about: false });
           const main = s.noLimit
-            ? `No limit on ${s.pool.name} until ${until}`
-            : `${round1(s.used)} of ${pct(s.amount)} of ${s.pool.name} used, until ${until}`;
+            ? `No limit on ${fullName(s.pool)} until ${until}`
+            : `${round1(s.used)} of ${pct(s.amount)} of ${fullName(s.pool)} used, until ${until}`;
           const who = s.people.length > 0 ? `. ${andList(s.people)}` : "";
           return h("p", { class: "b-dim" }, `${main}${who}`);
         }),
@@ -1423,8 +1425,8 @@ export function mountThreadDetails({ element, scope, host, signal, pollIdleMs = 
     if (drawn.moved) {
       children.push(
         hasTopHeading
-          ? h("p", { class: "w-head b-info" }, createIcon(doc, "arrow-right"), h("span", null, `Moved from ${drawn.moved.from.name} to ${drawn.moved.to.name}`))
-          : makeHead("details-head", "w-head b-info", null, [createIcon(doc, "arrow-right"), h("span", null, `Moved from ${drawn.moved.from.name} to ${drawn.moved.to.name}`)]),
+          ? h("p", { class: "w-head b-info" }, createIcon(doc, "arrow-right"), h("span", null, `Moved from ${fullName(drawn.moved.from)} to ${fullName(drawn.moved.to)}`))
+          : makeHead("details-head", "w-head b-info", null, [createIcon(doc, "arrow-right"), h("span", null, `Moved from ${fullName(drawn.moved.from)} to ${fullName(drawn.moved.to)}`)]),
         h("p", { class: "b-dim" }, `${drawn.moved.text}, ${formatShortTime(drawn.moved.at)}`),
       );
     }

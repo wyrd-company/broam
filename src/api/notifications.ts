@@ -89,7 +89,7 @@ const environmentsAway = ({ workspaces, now }: Known): Entry[] =>
   workspaces.filter((workspace) => isAway(workspace, now)).map(({ id, name, unreachableSince }) => ({ id: `environment-away:${id}`, kind: "environment-away", text: `${name} can’t be reached`, since: unreachableSince!, environment: { id, name } }));
 
 const resetsMissed = ({ missedResets }: Known): Entry[] =>
-  missedResets.map(({ pool, expectedAt, resetsAt, since }) => ({ id: `reset-missed:${pool.id}`, kind: "reset-missed", text: `The ${pool.name} reset did not come`, since, pool, "expected-at": time(expectedAt), "resets-at": time(resetsAt) }));
+  missedResets.map(({ pool, expectedAt, resetsAt, since }) => ({ id: `reset-missed:${pool.id}`, kind: "reset-missed", text: `The ${pool.name === pool["full-name"] ? `${pool.name} reset` : `reset for ${pool["full-name"]}`} did not come`, since, pool, "expected-at": time(expectedAt), "resets-at": time(resetsAt) }));
 
 const limitsLeft = ({ oldLimits }: Known): Entry[] =>
   oldLimits.map(({ limit, since }) => ({ id: `old-limit:${limit["work-type"]}`, kind: "old-limit", text: `${limit.name} is still limited ${limit.share === null ? "on some providers" : `to ${limit.share}%`}`, since, limit }));

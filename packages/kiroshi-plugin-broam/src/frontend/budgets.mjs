@@ -3,7 +3,7 @@ import { forecastEnd, insideFirst, partOfWeek, shareWarning } from "./providers.
 // (epic course, lending switch, loan breakdown, held list for budget), reserve, and used elsewhere.
 import { renderShareControl } from "./bar.mjs";
 import { controlIdentityKey, createIcon, createProviderMark, patchChildren, patchWhenChanged, reuseButton } from "./dom.mjs";
-import { andList, formatShortDay, formatShortTime, pct, poolNameById, round1, targetKey, workTypeLabel } from "./format.mjs";
+import { andList, formatShortDay, formatShortTime, fullName, pct, poolNameById, round1, targetKey, workTypeLabel } from "./format.mjs";
 import { renderFinishButton, renderFinished } from "./finished.mjs";
 import { renderAddBudget, renderSays } from "./forms.mjs";
 import { renderHeldList, renderOverrides } from "./lists.mjs";
@@ -149,7 +149,7 @@ function renderCourse(ctx, budget, division) {
           {
             class: "b-est-bar",
             role: "img",
-            "aria-label": `${pool.name}: ${spokenSlice(slice, mode)}`,
+            "aria-label": `${fullName(pool)}: ${spokenSlice(slice, mode)}`,
             title: slice.line !== null ? `Even pace ${pct(slice.line)}` : null,
           },
           h("i", { class: "b-est-track", style: `inline-size:${widthOf(slice.share)}` }),
@@ -384,7 +384,7 @@ function renderBudgetCell(ctx, budget, pool, column, open) {
   bar.style.inlineSize = (pool.inside?.part ?? 100) + "%";
   bar.setAttribute("role", "img");
   const total = bp.used === bp.own.used && bp.share === bp.own.share ? "" : pct(used) + " of " + pct(share) + unit + ", own ";
-  const summary = pool.name + ": " + total + spokenSlice(slice, mode, total ? "" : unit);
+  const summary = fullName(pool) + ": " + total + spokenSlice(slice, mode, total ? "" : unit);
   bar.setAttribute("aria-label", summary);
   bar.title = summary;
   patchWhenChanged(cell, JSON.stringify([label, bp, summary, outlook, expanded, pool["began-at"], pool.inside, column.pools.length]), () => [

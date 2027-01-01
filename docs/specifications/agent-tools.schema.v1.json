@@ -40,7 +40,7 @@
         {
           "when": "The budget borrows, and one provider was not read",
           "arguments": {},
-          "text": "This thread counts for Storefront (storefront).\nClaude: open, 3.4% of the week left to borrow for a new start. It has used 22.1% and its share is 20%. Resets Wed 10 Mar 09:00 UTC.\nCodex: open. What is left is not known, because its week has not been read yet."
+          "text": "This thread counts for Storefront (storefront).\nClaude: open, 3.4% of the week left to borrow for a new start. It has used 22.1% and its share is 20%. Resets Wed 10 Mar 09:00 UTC.\nAntigravity's Gemini models: open. What is left is not known, because its week has not been read yet."
         },
         {
           "when": "A provider was never read",

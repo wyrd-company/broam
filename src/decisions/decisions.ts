@@ -7,7 +7,7 @@ import { expectedOf } from "../budgets/waiting.ts";
 import type { Blocker, BudgetId, Gate, KnownProvider, PoolId, Reopening, StartId, Time, WorkType } from "../interface/http-api.generated.ts";
 import { elapsed } from "../pools/forecast.ts";
 import { typeName } from "../labels/labels.ts";
-import { drawsOn, isShortOf, nameOf, windowNameOf, type Corrections } from "../pools/limits.ts";
+import { drawsOn, fullNameOf, isShortOf, itsOf, nameOf, startsWithItsOf, windowNameOf, type Corrections } from "../pools/limits.ts";
 import type { Limit, Seconds } from "../pools/types.ts";
 import type { Claim } from "../turns/types.ts";
 import { budgetOfClaim, isOfPeriod, remainsOf, setAsideOf } from "./claims.ts";
@@ -94,11 +94,8 @@ export type Stands = Omit<Standing, "workOf" | "measured" | "estimates"> & {
 const NEARLY_FULL = 95;
 
 const tenth = (percent: number): string => `${Math.round(percent * 10) / 10}%`;
-/** A pool as a sentence names it, or something of it, such as "Claude", "Claude's week" or "Antigravity's week for other models". */
-function its(limit: Limit, what = ""): string {
-  const [name, rest] = nameOf(limit).split(", ");
-  return `${name}${what === "" ? "" : `'s ${what}`}${rest === undefined ? "" : ` for ${rest}`}`;
-}
+/** The provider's own limit, at the beginning of a sentence. */
+const ownLimit = (limit: Limit, what: string): string => (nameOf(limit) === fullNameOf(limit) ? startsWithItsOf(limit, `own ${what}`) : `The provider's own ${what} for ${fullNameOf(limit)}`);
 export const budgetName = ({ budgets }: Standing["division"], budget: BudgetId): string => (budget === UNASSIGNED ? "Unassigned" : (budgets.get(budget)?.name ?? budget));
 
 /** What a sentence says that somebody reads at a thread, where "Unassigned" means nothing. */
@@ -106,7 +103,7 @@ const workFor = (division: Standing["division"], budget: BudgetId): string => (b
 /** Says that a gate opened or closed, for the work of a budget. */
 export const gateMoved = (division: Standing["division"], budget: BudgetId, what: "opened" | "closed", where: string): string => (budget === UNASSIGNED ? `${where} ${what} for work without a budget` : `${budgetName(division, budget)} ${what} on ${where}`);
 
-const usedAll = (who: string, share: number, limit: Limit, more = ""): string => (share === 0 ? `${who} has no share of ${its(limit, "week")}${more}` : `${who} has used its ${tenth(share)} of ${its(limit, "week")}${more}`);
+const usedAll = (who: string, share: number, limit: Limit, more = ""): string => (share === 0 ? `${who} has no share of ${itsOf(limit, "week")}${more}` : `${who} has used its ${tenth(share)} of ${itsOf(limit, "week")}${more}`);
 
 /** What a budget can borrow of a pool at this moment. Only the one whose turn it is can, and what runs have claimed is gone. */
 export function openNow(
@@ -213,14 +210,14 @@ function blockersOn(
   const add = (blocker: Blocker["kind"], text: string): void => void found.push({ kind: blocker, text, pool: id });
   const isFull = used !== null && used >= 100;
   if (kind === "short") {
-    if (isFull) add("provider-limit", `${its(limit, `own ${windowNameOf(limit)}`)} is reached`);
-    if (!isOverridden && used !== null && used >= NEARLY_FULL) add("short-pool", `${its(limit, windowNameOf(limit))} is ${isFull ? "full" : `nearly full, at ${tenth(used)}`}`);
+    if (isFull) add("provider-limit", `${ownLimit(limit, windowNameOf(limit))} is reached`);
+    if (!isOverridden && used !== null && used >= NEARLY_FULL) add("short-pool", `${startsWithItsOf(limit, windowNameOf(limit))} is ${isFull ? "full" : `nearly full, at ${tenth(used)}`}`);
     return found;
   }
-  if (isFull) add("provider-limit", `${its(limit, "own limit")} is reached`);
+  if (isFull) add("provider-limit", `${ownLimit(limit, "limit")} is reached`);
   const slice = pool.slices.get(budget)!;
   // Without a reserve, only the provider's own limit is left to stop anything. A budget that lent has a part of it, and an override passes it.
-  if (!isOverridden && reserve > 0 && isDownToReserve(pool) && slice.back <= NEARLY) add("reserve", left === 0 ? `${its(limit, `reserve of ${tenth(reserve)}`)} is used up` : `${its(limit)} is down to its reserve, ${tenth(reserve)}`);
+  if (!isOverridden && reserve > 0 && isDownToReserve(pool) && slice.back <= NEARLY) add("reserve", left === 0 ? `${startsWithItsOf(limit, `reserve of ${tenth(reserve)}`)} is used up` : `${nameOf(limit) === fullNameOf(limit) ? nameOf(limit) : startsWithItsOf(limit, "week")} is down to its reserve, ${tenth(reserve)}`);
   const poolReserved = isReserved || (reservedPools?.has(id) ?? false);
   const isReady = readyPools?.has(id) ?? false;
   const reserved = isStart ? reservedOn(pool, standing, budget) : 0;
@@ -249,7 +246,7 @@ function blockersOn(
         budgetFor(division, { owner: holder.budget }) === budget &&
         !isOwnHolder(holder),
     );
-    if (heldByOther) add("narrowed", `Another automated run holds ${budget === UNASSIGNED ? "the one place for work without a budget" : `${budgetName(division, budget)}'s one place`} on ${its(limit, "week")}`);
+    if (heldByOther) add("narrowed", `Another automated run holds ${budget === UNASSIGNED ? "the one place for work without a budget" : `${budgetName(division, budget)}'s one place`} on ${itsOf(limit, "week")}`);
   }
   return found;
 }
@@ -439,7 +436,7 @@ export function gateOf(standing: Stands, budget: BudgetId, id: PoolId): Gate {
       budget,
       pool: id,
       state: "narrowed",
-      reasons: [{ kind: "narrowed", text: `${workFor(standing.division, budget)} is narrowed to one automated run at a time on ${its(pool.limit, "week")}`, pool: id }],
+      reasons: [{ kind: "narrowed", text: `${workFor(standing.division, budget)} is narrowed to one automated run at a time on ${itsOf(pool.limit, "week")}`, pool: id }],
       reopens: null,
     };
   }

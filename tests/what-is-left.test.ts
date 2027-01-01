@@ -28,7 +28,7 @@ suite("what a budget has left, as a workspace asks it", () => {
     assert.deepEqual(budgets.map(({ id, name, product }) => [id, name, product]), division.budgets.map(({ id, name, product }) => [id, name, product]));
     for (const { id, pools } of budgets) {
       const page = division.budgets.find((one) => one.id === id)!.pools;
-      assert.deepEqual(pools.map(({ pool }) => pool), division.pools.map(({ id: pool, provider, name }) => ({ id: pool, provider, name })));
+      assert.deepEqual(pools.map(({ pool }) => pool), division.pools.map(({ id: pool, provider, name, "full-name": full }) => ({ id: pool, provider, name, "full-name": full })));
       for (const [index, room] of pools.entries()) {
         const { share, used, state, reasons, reopens, loan } = page[index]!.own;
         assert.deepEqual([room.share, room.used, room.state, room.reasons, room.reopens, room["resets-at"]], [share, used, state, reasons, reopens, division.pools[index]!["resets-at"]]);

@@ -1480,7 +1480,7 @@ async function openFinishing(t, width = 1280) {
     at: "2027-03-07T02:10:00Z",
     by,
     workspace,
-    returned: { share: 40, exceptions: [{ pool: { id: "codex/7d", provider: "codex", name: "Codex" }, share: 20 }] },
+    returned: { share: 40, exceptions: [{ pool: { id: "codex/7d", provider: "codex", name: "Codex", "full-name": "Codex" }, share: 20 }] },
     "counts-in": { id: "storefront", name: "Storefront" },
     "undo-until": "2099-03-17T09:00:00Z",
   });

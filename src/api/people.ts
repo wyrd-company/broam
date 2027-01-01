@@ -14,7 +14,7 @@ import type { BudgetAdded, BudgetId, BudgetPreviewPayload, BudgetRef, BudgetRemo
 import { effectiveCover, purposeBy, sourceKey, sourceOf, type Covers, type History, type Labels } from "../labels/labels.ts";
 import type { Announcement } from "../pools/expected-resets.ts";
 import { dueResets } from "../pools/held-resets.ts";
-import { kindOf, nameOf } from "../pools/limits.ts";
+import { fullNameOf, kindOf } from "../pools/limits.ts";
 import type { PromotionOf } from "../pools/promotions.ts";
 import { WEEK } from "../pools/types.ts";
 import { EXPECTED_RESET, PROMOTION, READY, READY_ORDER, WORKSPACE_HELD, WORKSPACE_REMOVED, type Person, type Store } from "../store/store.ts";
@@ -89,7 +89,7 @@ export function peopleActions({ store, budgets, labels, changes, standings, fini
   const drawnFrom = (standing: Standing, covers: Covers, revision: number): Drawn => ({ ...drawn(), standing, covers, revision, held: heldCounts(held(), standing) });
   const now = (): Drawn => drawnFrom(current(), budgets.now().covers, store.divisionRevision());
   const there = (): There => ({
-    pools: new Map([...standings.now.pools.values()].filter(({ kind }) => kind === "weekly").map(({ id, limit }) => [id, nameOf(limit)])),
+    pools: new Map([...standings.now.pools.values()].filter(({ kind }) => kind === "weekly").map(({ id, limit }) => [id, fullNameOf(limit)])),
     sources: new Set([
       ...store.workspaces().map(({ id }) => sourceKey({ kind: "workspace", workspace: id })),
       ...store.projects().map(({ workspace, id }) => sourceKey({ kind: "project", workspace, project: id })),
@@ -491,7 +491,7 @@ export function peopleActions({ store, budgets, labels, changes, standings, fini
         from: { provider: fromProvider, account: fromPool?.limit.account ?? "", window: fromPool?.limit.window ?? "", periodStart: fromPool?.beganAt ?? null, until: fromPool?.resetsAt ?? null },
         to: { provider: room.pool.limit.provider, account: room.pool.limit.account, window: room.pool.limit.window, instance, model },
         at,
-        text: `Moved to ${nameOf(room.pool.limit)}`,
+        text: `Moved to ${fullNameOf(room.pool.limit)}`,
         by: person,
       },
       held.hold.endedMove > 0 ? held.hold.endedMove : undefined,

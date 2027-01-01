@@ -66,7 +66,7 @@ suite("the end of an epic", () => {
     const answer = await report("steer");
     assert.deepEqual(answer, {
       epic: CHECKOUT, name: "Checkout", finished: { at: at(MONDAY + 2 * DAY), by: "agent" }, already: false, "put-back-at": null,
-      returned: { share: 30, exceptions: [{ pool: { id: CLAUDE, provider: "claude", name: "Claude" }, share: 20 }] },
+      returned: { share: 30, exceptions: [{ pool: { id: CLAUDE, provider: "claude", name: "Claude", "full-name": "Claude" }, share: 20 }] },
       "counts-in": { id: "storefront", name: "Storefront" }, running: 0, waiting: 0,
     });
     const after = await page();

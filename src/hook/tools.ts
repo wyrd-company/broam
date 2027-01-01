@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 
 import definition from "../../docs/specifications/agent-tools.schema.v1.json" with { type: "json" };
 import type { ToolInputs } from "../interface/agent-tools.generated.ts";
-import type { BudgetList, BudgetRef, BudgetRoom, Epic, EpicFinished, ErrorAnswer, EstimateRequest, FinishRequest, Label, ModelChoice, StartAnswer, StartRequest, Time } from "../interface/http-api.generated.ts";
+import type { BudgetList, BudgetRef, BudgetRoom, Epic, EpicFinished, ErrorAnswer, EstimateRequest, FinishRequest, Label, ModelChoice, PoolRef, StartAnswer, StartRequest, Time } from "../interface/http-api.generated.ts";
 import { validator, type JsonSchema } from "../interface/definitions.ts";
 
 /** What Broam said to a question. */
@@ -66,15 +66,18 @@ const opens = ({ at, about }: { readonly at: Time; readonly about: boolean }): s
 const sentences = (reasons: readonly { readonly text: string }[]): string => reasons.map(({ text }) => `${text}.`).join(" ");
 
 const NOT_READ = "What is left is not known, because its week has not been read yet.";
+/** What a line calls a pool. A Broam from before this hook gives one name alone. */
+const calledOf = (pool: Omit<PoolRef, "full-name"> & Partial<PoolRef>): string => pool["full-name"] ?? pool.name;
+
 /** How a budget stands with one provider. */
 function room({ pool, state, reasons, reopens, left, borrows, used, share, "resets-at": resetsAt }: BudgetRoom): string {
-  if (state === "closed") return `${pool.name}: closed. ${sentences(reasons)}${reopens === null ? "" : ` ${opens(reopens)}`}`;
+  if (state === "closed") return `${calledOf(pool)}: closed. ${sentences(reasons)}${reopens === null ? "" : ` ${opens(reopens)}`}`;
   const open = state === "narrowed" ? "open for one piece of automated work at a time" : "open";
   const what =
     left === null ? `. ${NOT_READ}`
     : borrows ? `, ${left}% of the week left to borrow for a new start. It has used ${used}% and its share is ${share}%.`
     : `, ${left}% of the week left for a new start. It has used ${used}% of its ${share}%.`;
-  return `${pool.name}: ${open}${what}${resetsAt === null ? "" : ` Resets ${when(resetsAt)}.`}`;
+  return `${calledOf(pool)}: ${open}${what}${resetsAt === null ? "" : ` Resets ${when(resetsAt)}.`}`;
 }
 
 /** How a budget stands with every provider. A Broam from before this hook does not name those that were never read. */
@@ -252,7 +255,7 @@ const TOOLS: Tools = {
     if (putBack !== null) return say(`${name} was finished, and a person has put it back on ${when(putBack)}. It is open again until a person finishes it. Do not report it again.`);
     if (already) return say(`${name} was finished already, by ${finished.by === "agent" ? "an agent" : "a person"} on ${when(finished.at)}. Nothing has changed.`);
     const seen = "and people see that on the Budget page.";
-    const share = returned === null ? null : [`${returned.share}%`, ...(returned.exceptions.length === 0 ? [] : [`and ${listed(returned.exceptions.map(({ pool, share: there }) => `${there}% on ${pool.name}`))},`])].join(", ");
+    const share = returned === null ? null : [`${returned.share}%`, ...(returned.exceptions.length === 0 ? [] : [`and ${listed(returned.exceptions.map(({ pool, share: there }) => `${there}% on ${calledOf(pool)}`))},`])].join(", ");
     const goOn = running + waiting === 0 ? `This thread goes on, and counts ${countedAfter(into)}.` : `${others(name, running, waiting)} They and this thread go on, and count ${countedAfter(into, " now")}.`;
     return say(`${share === null ? `${name} is finished, ${seen}` : `${name} is finished. Its share of ${share} is back in ${into.name}, ${seen}`} ${goOn}`);
   },

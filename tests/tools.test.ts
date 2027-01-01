@@ -139,8 +139,9 @@ suite("the tools of a coding agent", { concurrency: false }, () => {
     return { use, end };
   };
 
-  const CLAUDE = { id: "claude/7d", provider: "claude", name: "Claude" };
-  const CODEX = { id: "codex/7d", provider: "codex", name: "Codex" };
+  const CLAUDE = { id: "claude/7d", provider: "claude", name: "Claude", "full-name": "Claude" };
+  const CODEX = { id: "codex/7d", provider: "codex", name: "Codex", "full-name": "Codex" };
+  const GEMINI = { id: "antigravity/gemini-weekly", provider: "antigravity", name: "Gemini models", "full-name": "Antigravity's Gemini models" };
   const ONE_PLACE = { kind: "narrowed", text: "Another automated run holds Checkout's one place on Claude's week", pool: "claude/7d" };
   const NEARLY_FULL = { kind: "short-pool", text: "Claude's 5-hour limit is nearly full, at 97%", pool: "claude/5h" };
   const USED_UP = { kind: "budget", text: "Checkout has used its 40% of Claude's week and 2.2% borrowed", pool: "claude/7d" };
@@ -177,7 +178,7 @@ suite("the tools of a coding agent", { concurrency: false }, () => {
           ? budgets({ storefront: [room(CLAUDE, 50, 44, 6, { state: "narrowed", reasons: [{ kind: "narrowed", text: "Storefront is narrowed", pool: "claude/7d" }] })] }, { ...forEpic, in: "storefront" })
           : epic({ name: "checkout-epic", "counts-in": ref("storefront") }),
       "The budget borrows, and one provider was not read": () =>
-        budgets({ storefront: [room(CLAUDE, 20, 22.1, 3.4, { borrows: true }), room(CODEX, 20, 0, null, { "resets-at": null })] }, { label: label("storefront"), in: "storefront" }),
+        budgets({ storefront: [room(CLAUDE, 20, 22.1, 3.4, { borrows: true }), room(GEMINI, 20, 0, null, { "resets-at": null })] }, { label: label("storefront"), in: "storefront" }),
       "A provider was never read": () => {
         const known = budgets({ storefront: [room(CLAUDE, 50, 4)] }, { label: label("storefront"), in: "storefront" });
         return { ...known, body: { ...(known.body as object), "unread-providers": [{ provider: { id: "codex", name: "Codex" }, since: "2027-03-06T18:00:00Z" }] } };

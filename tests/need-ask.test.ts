@@ -17,7 +17,7 @@ const AGENTS: readonly Agent[] = ["claude-code", "codex", "antigravity"];
 const INSTANCE = {
   "claude-code": { instance: "claudeAgent", model: "claude-opus-5-6", provider: "claude" as const, xolotlProvider: "claude", week: "Claude's week", pool: "claude/7d" },
   codex: { instance: "codex", model: "gpt-6.2-sol", provider: "codex" as const, xolotlProvider: "codex", week: "Codex's week", pool: "codex/7d" },
-  antigravity: { instance: "antigravity", model: "gemini-3.8-flash", provider: "antigravity" as const, xolotlProvider: "cloudcode-pa.googleapis.com", week: "Gemini's week", pool: "antigravity/gemini-weekly" },
+  antigravity: { instance: "antigravity", model: "gemini-3.8-flash", provider: "antigravity" as const, xolotlProvider: "cloudcode-pa.googleapis.com", week: "the week for Antigravity's Gemini models", pool: "antigravity/gemini-weekly" },
 } as const;
 
 /** Prepares Xolotl intervals before Broam starts so a conversation has known prior requests and a measured per-request price. */

@@ -6,7 +6,7 @@ import type { AccountNow, AccountReadings, IntervalRead, Xolotl } from "../sourc
 import type { Account, Purpose, Store } from "../store/store.ts";
 import { afterReadings } from "./expected-resets.ts";
 import { isFirstDay, WEEK_MEASURED } from "./forecast.ts";
-import { drawsOn, kindOf, type Corrections } from "./limits.ts";
+import { drawsOn, kindOf, rankOf, type Corrections } from "./limits.ts";
 import { firstWorkOf, measure, summed, type Charge, type EndedPeriod, type MeasuredPeriod, type PoolState, type Recorded } from "./measure.ts";
 import { periodsOf } from "./periods.ts";
 import { promotionsOf } from "./promotions.ts";
@@ -311,7 +311,7 @@ export class Pools {
     const now = this.#now();
     const through = this.#store.state("intervals-to") ?? 0;
     this.#settleRemovals(through);
-    const limits = this.#store.limits().toSorted((one, other) => ORDER.indexOf(one.provider) - ORDER.indexOf(other.provider));
+    const limits = this.#store.limits().toSorted((one, other) => ORDER.indexOf(one.provider) - ORDER.indexOf(other.provider) || rankOf(one) - rankOf(other));
     const usages = new Map<KnownProvider, readonly UsageIn[]>();
     const usageOf = (limit: Limit): readonly UsageIn[] => (isDivided(limit) ? usages.getOrInsertComputed(limit.provider, () => this.#openUsage(limits.filter(({ provider }) => provider === limit.provider), through)) : []);
 

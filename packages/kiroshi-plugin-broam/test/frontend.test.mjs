@@ -328,7 +328,7 @@ test("Covers list, AddBudget, lending switch, loan without parts, and workspace 
   await settle(200);
 
   // Offer link from budget.preview appears.
-  const offerBtn = view.findButton("35% on Gemini");
+  const offerBtn = view.findButton("35% on Antigravity's Gemini models");
   assert.ok(offerBtn);
   offerBtn.click();
   await settle(60);

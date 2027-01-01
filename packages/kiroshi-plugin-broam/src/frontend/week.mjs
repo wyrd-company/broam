@@ -3,7 +3,7 @@ import { canSeparate, renderSplitForm, renderSplitLines, separateSharesKey } fro
 import { expectsReset, forecastEnd, insideFirst, partOfWeek, stopTime } from "./providers.mjs";
 // Providers' week headers (progress, forecast, reserve, short windows, promotions) and first-run view.
 import { controlIdentityKey, createIcon, createProviderMark, patchChildren, patchWhenChanged, reuseButton, syncInputValue, syncSelectOptions } from "./dom.mjs";
-import { dateValueOf, endOfDateValue, formatClockTime, formatDate, formatDurationUntil, formatShortTime, pct, resetName, describeClaim } from "./format.mjs";
+import { dateValueOf, endOfDateValue, formatClockTime, formatDate, formatDurationUntil, formatShortTime, fullName, pct, resetName, describeClaim } from "./format.mjs";
 
 /** What the promotion's form starts from, and follows while the person has not changed it. */
 const promotionFields = (promotion) => ({
@@ -60,7 +60,7 @@ export function renderWeekBar(ctx, pool, division) {
     (el) => {
       const unit = pool.inside ? (pool.inside.part == null ? " of its own limit" : " of " + division.pools.find((p) => p.id === pool.inside.pool)?.name + "’s week") : "";
       el.style.inlineSize = (pool.inside?.part ?? 100) + "%";
-      const aria = `${pool.name}: ${summary}${unit}` + (expectsReset(pool) ? ", " + time : "");
+      const aria = `${fullName(pool)}: ${summary}${unit}` + (expectsReset(pool) ? ", " + time : "");
       if (el.getAttribute("aria-label") !== aria) el.setAttribute("aria-label", aria);
       if (el._sig !== sig) {
         el._sig = sig;

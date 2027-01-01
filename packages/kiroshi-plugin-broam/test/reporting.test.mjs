@@ -17,7 +17,7 @@ const person = (id, used, rest = {}) => ({ kind: "operator", id, name: id, produ
 const week = (back, rows, rest = {}) => ({ "began-at": at(END - (back + 1) * 7 * DAY), "ended-at": at(END - back * 7 * DAY), used: 60, expired: 40, elsewhere: 0, "before-measuring": 0, reserve: { share: 10, left: 10 }, rows, ...rest });
 /** A week that was settled before 0.2.0. */
 const old = (back, rows, rest = {}) => week(back, rows.map((row) => ({ ...row, extra: null, ...NONE })), { reserve: null, ...rest });
-const pool = (id, weeks, rest = {}) => ({ pool: { id: `${id}/7d`, provider: id, name: id[0].toUpperCase() + id.slice(1) }, "resets-at": at(END + 7 * DAY), weeks, ...rest });
+const pool = (id, weeks, rest = {}) => ({ pool: { id: `${id}/7d`, provider: id, name: id[0].toUpperCase() + id.slice(1), "full-name": id[0].toUpperCase() + id.slice(1) }, "resets-at": at(END + 7 * DAY), weeks, ...rest });
 const report = (...pools) => ({ at: at(END + DAY), caller: SPEC_API.components.schemas.Report.examples[0].caller, "xolotl-silent-since": null, pools, next: null });
 
 async function mount(t, respond) {

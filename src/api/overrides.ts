@@ -9,7 +9,7 @@ import { budgetName, drawnOn, gateMoved, type Decision } from "../decisions/deci
 import type { PoolNow, Standing } from "../decisions/standing.ts";
 import type { AnotherProvider, AskOffer, Blocked, KnownProvider, Need, Override, OverrideOffer, PoolRef, ThreadView, TurnCheck } from "../interface/http-api.generated.ts";
 import { ancestorsFrom, purposeBy, typeName, type Covers, type Labels } from "../labels/labels.ts";
-import { kindOf, nameOf, providerName, windowNameOf, type Corrections } from "../pools/limits.ts";
+import { fullNameOf, itsOf, kindOf, nameOf, providerName, startsWithItsOf, windowNameOf, type Corrections } from "../pools/limits.ts";
 import type { Pool } from "../pools/pools.ts";
 import { DAY, INTERVAL, poolId, WEEK, type Limit, type Seconds } from "../pools/types.ts";
 import { DRIVERS } from "../sources/sessions.ts";
@@ -30,6 +30,7 @@ export const poolRefOf = (limit: Pick<Limit, "provider" | "account" | "window" |
   id: poolId(limit),
   provider: limit.provider,
   name: nameOf(limit),
+  "full-name": fullNameOf(limit),
 });
 
 /** Resolves a T3 Code provider instance ID to the provider that Broam measures, or `null` for an unknown one. */
@@ -264,11 +265,6 @@ export function needOfThread(
   });
 }
 
-const itsPool = (limit: Limit, what: string): string => {
-  const [name, rest] = nameOf(limit).split(", ");
-  return `${name}'s ${what}${rest === undefined ? "" : ` for ${rest}`}`;
-};
-
 /** Describes why Broam continued a previously held thread while that run is still in progress. */
 function continuedView(
   entry: ContinuedThread | undefined,
@@ -285,20 +281,20 @@ function continuedView(
   const first = entry.after.reasons[0];
   const poolIdOfReason = first?.pool ?? entry.after.pool;
   const pool = standing.pools.get(poolIdOfReason);
-  const poolLabel = pool !== undefined ? nameOf(pool.limit) : providerName(poolIdOfReason.split("/")[0] as KnownProvider);
+  const poolLabel = pool !== undefined ? fullNameOf(pool.limit) : providerName(poolIdOfReason.split("/")[0] as KnownProvider);
   // `releases` are those for the thread.
-  if (pool !== undefined && releases.some(({ limit, at, endedAt }) => poolId(limit) === pool.id && at <= entry.at && (endedAt === null || endedAt > entry.at))) return { at: time(entry.at), text: `It is ready work, and some of ${itsPool(pool.limit, "week")} would be left over` };
+  if (pool !== undefined && releases.some(({ limit, at, endedAt }) => poolId(limit) === pool.id && at <= entry.at && (endedAt === null || endedAt > entry.at))) return { at: time(entry.at), text: `It is ready work, and some of ${itsOf(pool.limit, "week")} would be left over` };
   const resetAt = entry.after.reopens !== null && !entry.after.reopens.about ? Math.floor(Date.parse(entry.after.reopens.at) / 1000) : null;
   const didReset = (pool?.beganAt != null && entry.after.since < pool.beganAt) || (resetAt !== null && entry.at >= resetAt);
   if (didReset || first?.kind === "provider-limit") {
     if (pool !== undefined) {
       const unit = kindOf(pool.limit) === "weekly" ? "week" : windowNameOf(pool.limit);
-      return { at: time(entry.at), text: `${itsPool(pool.limit, unit)} reset` };
+      return { at: time(entry.at), text: `${startsWithItsOf(pool.limit, unit)} reset` };
     }
     return { at: time(entry.at), text: `${poolLabel}'s week reset` };
   }
-  if (first?.kind === "short-limit" && pool !== undefined) return { at: time(entry.at), text: `${itsPool(pool.limit, windowNameOf(pool.limit))} opened` };
-  if (first?.kind === "reserve") return { at: time(entry.at), text: pool !== undefined ? `${itsPool(pool.limit, "reserve")} opened` : `${poolLabel}'s reserve opened` };
+  if (first?.kind === "short-limit" && pool !== undefined) return { at: time(entry.at), text: `${startsWithItsOf(pool.limit, windowNameOf(pool.limit))} opened` };
+  if (first?.kind === "reserve") return { at: time(entry.at), text: pool !== undefined ? `${startsWithItsOf(pool.limit, "reserve")} opened` : `${poolLabel}'s reserve opened` };
   if (first?.kind === "type-cap") {
     const label = workType !== null ? typeName(workType) : first.text.split(" has ")[0]!;
     return { at: time(entry.at), text: `${label} opened on ${poolLabel}` };

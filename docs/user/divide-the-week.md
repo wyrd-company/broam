@@ -43,7 +43,7 @@ A share counts for every provider until you say otherwise. To change it for one 
 
 A dot beside the provider's name says that something differs there. **Same shares as every provider** takes back what differs. When you change the share for every provider later, a provider with a share of its own keeps it. The preview says so, for example **Claude: keeps 2%**.
 
-Antigravity has two allowances, each with a week of its own. To give a budget another share of each:
+Antigravity has two allowances, **Gemini models** and **Claude and GPT models**, each with a week of its own. To give a budget another share of each:
 
 1. Press **Antigravity** in the heading of its column to open it, and press **Separate shares**.
 2. Choose the **Budget** and enter both shares.

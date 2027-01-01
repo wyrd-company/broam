@@ -203,8 +203,8 @@ describe("the time to come, on the budget page", () => {
     ];
     const s = await open(t, overview);
     const row = (n) => s.text(`.b-ready > li:nth-child(${n}) .b-grow`);
-    assert.match(await row(1), /^FirstaEvery providerRunning\. Given 2% of Gemini at \d\d:05, 0\.8% used$/u);
-    assert.match(await row(2), /^SecondbEvery providerGiven 2% of Gemini at \d\d:05$/u);
+    assert.match(await row(1), /^FirstaEvery providerRunning\. Given 2% of Antigravity's Gemini models at \d\d:05, 0\.8% used$/u);
+    assert.match(await row(2), /^SecondbEvery providerGiven 2% of Antigravity's Gemini models at \d\d:05$/u);
     assert.equal(await row(3), "ThirdcEvery providerNext");
     assert.equal(await row(4), "FourthdEvery providerWaiting");
     assert.ok(!(await s.text(".b-pool")).includes("not begun"));
@@ -426,7 +426,7 @@ describe("the time to come, on the budget page", () => {
         { provider: { id: "claude", name: "Claude" }, name: "Claude reset", refills: null, count: 1, "expires-at": null, "claim-by": null, because: null, pool: null },
       ],
     });
-    overview.division.pools.push({ ...overview.division.pools[0], id: "claude/7d-fable", window: "7d-fable", name: "Claude Fable" });
+    overview.division.pools.push({ ...overview.division.pools[0], id: "claude/7d-fable", window: "7d-fable", name: "Claude Fable", "full-name": "Claude Fable" });
     const s = await open(t, overview);
     await s.page.evaluate('page.root.querySelector("[data-focus=provider-open-claude][aria-expanded=false]")?.click()');
     assert.ok(!(await s.text("*")).includes("Claim "), "one that is not due stands in its list alone");
@@ -490,7 +490,7 @@ describe("the time to come, on the budget page", () => {
     await s.press("Checkout");
     // The day has its date beside it as long as it is a week or more away from when this runs.
     const est = async (n) => (await s.text(`.b-est:nth-of-type(${n}) .b-est-top`)).replaceAll("Mon 8 March", "Mon");
-    assert.match(await est(3), /^Gemini3 of 18%Needs 30% this week, 12% more than its share\. On course for 12% by Mon$/u);
+    assert.match(await est(3), /^Gemini models3 of 18%Needs 30% this week, 12% more than its share\. On course for 12% by Mon$/u);
     assert.ok((await s.text(".b-pool")).includes("33% would go unused"));
     assert.match(await est(2), /Needs 46% this week, 6% more than its share\. On course for 41% by Mon\. Estimate 34%/u);
     // Before the work begins and after, with work in weeks before and without, short of its share and not.
@@ -507,7 +507,7 @@ describe("the time to come, on the budget page", () => {
       Object.assign(own, { used, forecast });
       Object.assign(gemini, { estimated, needs, short, "still-needs": Math.round((needs - used) * 10) / 10, used: used === 0 ? [] : [{ "work-type": "building", used }] });
       await s.renew();
-      assert.equal(await est(3), `Gemini${says}`);
+      assert.equal(await est(3), `Gemini models${says}`);
     }
 
     // Raising the share is for what Broam offers now.

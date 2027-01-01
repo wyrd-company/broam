@@ -185,7 +185,7 @@ function makeRichOverview() {
       title: "Alpha override thread",
       budget: { id: "billing", name: "Billing" },
       at: "2027-03-07T09:10:00Z",
-      pools: [{ pool: { id: "claude/7d", provider: "claude", name: "Claude" }, used: 0.4, until: "2027-03-10T09:00:00Z" }],
+      pools: [{ pool: { id: "claude/7d", provider: "claude", name: "Claude", "full-name": "Claude" }, used: 0.4, until: "2027-03-10T09:00:00Z" }],
     },
     {
       id: "ov-beta",
@@ -196,7 +196,7 @@ function makeRichOverview() {
       title: "Beta override thread",
       budget: { id: "billing", name: "Billing" },
       at: "2027-03-07T09:20:00Z",
-      pools: [{ pool: { id: "claude/7d", provider: "claude", name: "Claude" }, used: 0, until: "2027-03-10T09:00:00Z" }],
+      pools: [{ pool: { id: "claude/7d", provider: "claude", name: "Claude", "full-name": "Claude" }, used: 0, until: "2027-03-10T09:00:00Z" }],
     },
   ];
   return ov;
@@ -550,7 +550,7 @@ test("Chromium Issue #33: thread details Try again control key includes press.id
               amount: 3,
               state: "open",
               at: "2027-03-07T09:56:00Z",
-              pools: [{ pool: { id: "claude/7d", provider: "claude", name: "Claude" }, used: 0, until: "2027-03-10T09:00:00Z" }],
+              pools: [{ pool: { id: "claude/7d", provider: "claude", name: "Claude", "full-name": "Claude" }, used: 0, until: "2027-03-10T09:00:00Z" }],
             },
           },
         },

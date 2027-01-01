@@ -28,7 +28,7 @@ import type { Secret } from "./interface/configuration.generated.ts";
 import type { PeopleAnswer } from "./interface/http-api.generated.ts";
 import { consoleLog, onChange, type Log } from "./log.ts";
 import { ancestorsFrom, labelNow, labelThere, purposeBy, type Facts } from "./labels/labels.ts";
-import { kindOf, nameOf, partsInVain, providerName, windowNameOf } from "./pools/limits.ts";
+import { familyNameOf, fullNameOf, kindOf, partsInVain, providerName, windowNameOf } from "./pools/limits.ts";
 import { poolId, type Seconds } from "./pools/types.ts";
 import { NEARLY } from "./budgets/payments.ts";
 import { NatsSink, type EventSink } from "./sources/nats.ts";
@@ -175,9 +175,9 @@ export class Service {
       const stands = standing();
       const fromPool = fromPoolId === null ? undefined : stands.pools.get(fromPoolId);
       const first = reasons[0];
-      const where = fromPool === undefined ? (first?.pool ?? "") : nameOf(fromPool.limit);
+      const where = fromPool === undefined ? (first?.pool ?? "") : fullNameOf(fromPool.limit);
       const text = first === undefined
-        ? `Moved to ${nameOf(toPool.limit)}`
+        ? `Moved to ${fullNameOf(toPool.limit)}`
         : first.kind === "budget" && budget !== null
           ? gateMoved(stands.division, budget, "closed", where)
           : first.kind === "type-cap"
@@ -719,8 +719,8 @@ function limitsOf(accounts: readonly AccountNow[]): string {
   const lines = accounts.map(({ provider, readings }) => {
     const name = providerName(provider);
     const read = readings.map((limit) => {
-      const family = nameOf(limit).slice(name.length).trim();
-      return `${family === "" ? "" : `${family} `}${kindOf(limit) === "weekly" ? "week" : windowNameOf(limit)} ${Math.round(limit.used)}%`;
+      const family = familyNameOf(limit);
+      return `${family === null ? "" : `${family} `}${kindOf(limit) === "weekly" ? "week" : windowNameOf(limit)} ${Math.round(limit.used)}%`;
     });
     return `${name}: ${read.length === 0 ? "not read yet" : read.join(", ")}`;
   });

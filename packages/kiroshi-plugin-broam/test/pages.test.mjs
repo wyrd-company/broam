@@ -236,7 +236,7 @@ test("a saved Antigravity difference is visible before a reset, in its preview a
   const data = makeOverview();
   const { pools, budgets, reserve } = data.division;
   const other = "antigravity/3p-weekly";
-  pools.splice(2, 0, { ...pools[2], id: other, window: "3p-weekly", name: "Antigravity, other models" });
+  pools.splice(2, 0, { ...pools[2], id: other, window: "3p-weekly", name: "Claude and GPT models", "full-name": "Antigravity's Claude and GPT models" });
   reserve.pools.splice(2, 0, { ...reserve.pools[2], pool: other });
   for (const budget of budgets) budget.pools.splice(2, 0, { ...structuredClone(budget.pools[2]), pool: other });
   const billing = budgets.find((b) => b.id === "billing");
@@ -260,7 +260,7 @@ test("a saved Antigravity difference is visible before a reset, in its preview a
       return { result: { result: { "undo-until": new Date(Date.now() + 600_000).toISOString(), division: page.division } } };
     }
   } });
-  assert.match(root.getElementById("row-billing").textContent, /Antigravity, other models.*of 25%.*Gemini.*of 15%/u);
+  assert.match(root.getElementById("row-billing").textContent, /Claude and GPT models.*of 25%.*Gemini models.*of 15%/u);
   find("pool-tab-" + other).click();
   // Two shares are changed where each stands by itself.
   find("bar-separate-budget:billing").click();

@@ -33,7 +33,7 @@ suite("the hook of a coding agent", () => {
   });
 
   test("prints each answer as its coding agent wants it", () => {
-    const refusal = "Error 429, Message: Checkout has used its 40% of Gemini's week. Resets in 4h10m0s, Status: RESOURCE_EXHAUSTED";
+    const refusal = "Error 429, Message: Checkout has used its 40% of the week for Antigravity's Gemini models. Resets in 4h10m0s, Status: RESOURCE_EXHAUSTED";
     const ends = { terminationBehavior: "terminate", injectSteps: [{ errorMessage: { userMessage: refusal } }] };
     const read = (text: string): unknown => (text === "" ? null : JSON.parse(text));
     for (const agent of ["claude-code", "codex"] as const) {

@@ -956,7 +956,7 @@ test("Chromium Rule 3 (r5091613717): renderFirstRun repro + full state-walk DOM-
         amount: 5,
         state: "open",
         at: "2027-03-07T09:00:00Z",
-        pools: [{ pool: { id: "claude/7d", provider: "claude", name: "Claude" }, used: 1.2, until: "2027-03-10T09:00:00Z" }],
+        pools: [{ pool: { id: "claude/7d", provider: "claude", name: "Claude", "full-name": "Claude" }, used: 1.2, until: "2027-03-10T09:00:00Z" }],
       },
     ];
     ov.ready = [

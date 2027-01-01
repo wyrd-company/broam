@@ -233,7 +233,7 @@ function makeGrantedOverride(payload, budget) {
     at: "2027-03-07T10:00:00Z",
     amount: payload.amount ?? null,
     state: "open",
-    pools: [{ pool: { id: "claude/7d", provider: "claude", name: "Claude" }, used: 0, until: "2027-03-10T09:00:00Z" }],
+    pools: [{ pool: { id: "claude/7d", provider: "claude", name: "Claude", "full-name": "Claude" }, used: 0, until: "2027-03-10T09:00:00Z" }],
   };
 }
 
@@ -309,7 +309,7 @@ test("Chromium details: override, refused override, lost-answer override (same c
           at: "2027-03-07T10:00:01Z",
           amount: payload.amount,
           state: "open",
-          pools: [{ pool: { id: "claude/7d", provider: "claude", name: "Claude" }, used: 0, until: "2027-03-10T09:00:00Z" }],
+          pools: [{ pool: { id: "claude/7d", provider: "claude", name: "Claude", "full-name": "Claude" }, used: 0, until: "2027-03-10T09:00:00Z" }],
         });
         currentView = makeThreadView({ state: "free", "held-run": null, running: true, blocked: null, overrides: [appliedGrants.get(id)] });
       }
@@ -405,10 +405,10 @@ test("Chromium details: move (visible model name), refused move, lost-answer mov
         running: true,
         blocked: null,
         moved: {
-          from: { id: "claude/7d", provider: "claude", name: "Claude" },
-          to: { id: "antigravity/gemini-weekly", provider: "antigravity", name: "Gemini" },
+          from: { id: "claude/7d", provider: "claude", name: "Claude", "full-name": "Claude" },
+          to: { id: "antigravity/gemini-weekly", provider: "antigravity", name: "Gemini models", "full-name": "Antigravity's Gemini models" },
           at: "2027-03-07T10:02:00Z",
-          text: "Moved to Gemini",
+          text: "Moved to Antigravity's Gemini models",
         },
       });
       return { result: { result: { "undo-until": null } } };
@@ -502,7 +502,7 @@ test("Chromium details: move (visible model name), refused move, lost-answer mov
   moveMode = "lost-once";
   const moveBefore = recorded.filter((r) => r.action === "thread.move").length;
   await page.evaluate(`window.__detailsTest.getRoot().querySelector('[data-focus^="details-move:"]').click()`);
-  await waitFor(page, 'window.__detailsTest.text().includes("Moved from Claude to Gemini")');
+  await waitFor(page, 'window.__detailsTest.text().includes("Moved from Claude to Antigravity\'s Gemini models")');
   const moveRetryCalls = recorded.filter((r) => r.action === "thread.move").slice(moveBefore);
   assert.equal(moveRetryCalls.length, 2);
   assert.equal(moveRetryCalls[0].payload["change-id"], moveRetryCalls[1].payload["change-id"]);
@@ -539,7 +539,7 @@ test("Chromium details: thread goes on by itself, concurrent overrides (refusal 
               at: "2027-03-07T10:00:00Z",
               amount: 3,
               state: "open",
-              pools: [{ pool: { id: "claude/7d", provider: "claude", name: "Claude" }, used: 0, until: "2027-03-10T09:00:00Z" }],
+              pools: [{ pool: { id: "claude/7d", provider: "claude", name: "Claude", "full-name": "Claude" }, used: 0, until: "2027-03-10T09:00:00Z" }],
             },
           ],
         });
@@ -561,7 +561,7 @@ test("Chromium details: thread goes on by itself, concurrent overrides (refusal 
             at: "2027-03-07T10:00:01Z",
             amount: 3,
             state: "open",
-            pools: [{ pool: { id: "claude/7d", provider: "claude", name: "Claude" }, used: 0, until: "2027-03-10T09:00:00Z" }],
+            pools: [{ pool: { id: "claude/7d", provider: "claude", name: "Claude", "full-name": "Claude" }, used: 0, until: "2027-03-10T09:00:00Z" }],
           },
           {
             id: "ov-peer",
@@ -572,7 +572,7 @@ test("Chromium details: thread goes on by itself, concurrent overrides (refusal 
             at: "2027-03-07T10:00:00Z",
             amount: 3,
             state: "open",
-            pools: [{ pool: { id: "claude/7d", provider: "claude", name: "Claude" }, used: 0, until: "2027-03-10T09:00:00Z" }],
+            pools: [{ pool: { id: "claude/7d", provider: "claude", name: "Claude", "full-name": "Claude" }, used: 0, until: "2027-03-10T09:00:00Z" }],
           },
         ],
       });
@@ -1134,16 +1134,16 @@ test("Chromium review repros 4 & 6 (r5090318115, r5090323158): open override and
     at: "2027-03-07T09:50:00Z",
     amount: 3,
     state: "open",
-    pools: [{ pool: { id: "codex/7d", provider: "codex", name: "Codex" }, used: 0.4, until: "2027-03-10T09:00:00Z" }],
+    pools: [{ pool: { id: "codex/7d", provider: "codex", name: "Codex", "full-name": "Codex" }, used: 0.4, until: "2027-03-10T09:00:00Z" }],
   };
   let currentView = makeThreadView({
     state: "held",
     "held-run": "run-plim-1",
-    used: [{ pool: { id: "codex/7d", provider: "codex", name: "Codex" }, thread: 1.1, budget: { used: 22, share: 40 }, cap: null, estimated: false, "read-at": "2027-03-07T09:58:00Z" }],
+    used: [{ pool: { id: "codex/7d", provider: "codex", name: "Codex", "full-name": "Codex" }, thread: 1.1, budget: { used: 22, share: 40 }, cap: null, estimated: false, "read-at": "2027-03-07T09:58:00Z" }],
     overrides: [openOv],
     moved: {
-      from: { id: "claude/7d", provider: "claude", name: "Claude" },
-      to: { id: "codex/7d", provider: "codex", name: "Codex" },
+      from: { id: "claude/7d", provider: "claude", name: "Claude", "full-name": "Claude" },
+      to: { id: "codex/7d", provider: "codex", name: "Codex", "full-name": "Codex" },
       at: "2027-03-06T15:10:00Z",
       text: "Checkout closed on Claude",
     },
@@ -1230,7 +1230,7 @@ test("Chromium review round 2 repro 1 (r5090615211): control identity includes p
     state: "blocked",
     "held-run": null,
     model: { "provider-instance": "claudeAgent", model: "claude-opus-5-6" },
-    used: [{ pool: { id: "claude/7d", provider: "claude", name: "Claude" }, thread: 1.4, budget: { used: 42.2, share: 40 }, cap: null, estimated: false, "read-at": "2027-03-07T09:58:00Z" }],
+    used: [{ pool: { id: "claude/7d", provider: "claude", name: "Claude", "full-name": "Claude" }, thread: 1.4, budget: { used: 42.2, share: 40 }, cap: null, estimated: false, "read-at": "2027-03-07T09:58:00Z" }],
     blocked: { ...makeThreadView().blocked, "another-provider": null, ask: null, override: { ...makeThreadView().blocked.override, amounts: [1, 3, 5] } },
   });
   const recorded = [];
@@ -1265,7 +1265,7 @@ test("Chromium review round 2 repro 1 (r5090615211): control identity includes p
     state: "blocked",
     "held-run": null,
     model: { "provider-instance": "codexAgent", model: "gpt-6.2" },
-    used: [{ pool: { id: "codex/7d", provider: "codex", name: "Codex" }, thread: 1.4, budget: { used: 42.2, share: 40 }, cap: null, estimated: false, "read-at": "2027-03-07T09:58:00Z" }],
+    used: [{ pool: { id: "codex/7d", provider: "codex", name: "Codex", "full-name": "Codex" }, thread: 1.4, budget: { used: 42.2, share: 40 }, cap: null, estimated: false, "read-at": "2027-03-07T09:58:00Z" }],
     blocked: { ...makeThreadView().blocked, "another-provider": null, ask: null, override: { ...makeThreadView().blocked.override, amounts: [1, 3, 5] } },
   });
   await page.evaluate(`window.__detailsTest.refresh()`);
@@ -1294,7 +1294,7 @@ test("Chromium review round 2 repro 1 (r5090615211): control identity includes p
     state: "blocked",
     "held-run": null,
     model: { "provider-instance": "codexAgent", model: "gpt-6.2" },
-    used: [{ pool: { id: "codex/5h", provider: "codex", name: "Codex 5h" }, thread: 1.4, budget: { used: 42.2, share: 40 }, cap: null, estimated: false, "read-at": "2027-03-07T09:58:00Z" }],
+    used: [{ pool: { id: "codex/5h", provider: "codex", name: "Codex 5h", "full-name": "Codex 5h" }, thread: 1.4, budget: { used: 42.2, share: 40 }, cap: null, estimated: false, "read-at": "2027-03-07T09:58:00Z" }],
     blocked: {
       ...makeThreadView().blocked,
       reasons: [{ kind: "budget", text: "Checkout has used its 40% of Codex 5h", pool: "codex/5h" }],
@@ -1336,7 +1336,7 @@ test("Chromium review round 3 repros (r5090880791, r5090880933, issue #30): no d
     state: "held",
     "held-run": "run-r3-nogate",
     model: { "provider-instance": "claudeAgent", model: "claude-opus-5-6" },
-    used: [{ pool: { id: "claude/7d", provider: "claude", name: "Claude" }, thread: 1.4, budget: { used: 42.2, share: 40 }, cap: null, estimated: false, "read-at": "2027-03-07T09:58:00Z" }],
+    used: [{ pool: { id: "claude/7d", provider: "claude", name: "Claude", "full-name": "Claude" }, thread: 1.4, budget: { used: 42.2, share: 40 }, cap: null, estimated: false, "read-at": "2027-03-07T09:58:00Z" }],
   });
   const harness = await startDetailsHarness(async ({ action, payload }) => {
     if (action === "thread") return { result: { result: currentView } };
@@ -1370,7 +1370,7 @@ test("Chromium review round 3 repros (r5090880791, r5090880933, issue #30): no d
   for (const nextUsed of [38.1, 36.4]) {
     currentView = makeThreadView({
       ...currentView,
-      used: [{ pool: { id: "claude/7d", provider: "claude", name: "Claude" }, thread: 1.5, budget: { used: nextUsed, share: 40 }, cap: null, estimated: false, "read-at": "2027-03-07T09:59:00Z" }],
+      used: [{ pool: { id: "claude/7d", provider: "claude", name: "Claude", "full-name": "Claude" }, thread: 1.5, budget: { used: nextUsed, share: 40 }, cap: null, estimated: false, "read-at": "2027-03-07T09:59:00Z" }],
     });
     await page.evaluate(`window.__detailsTest.refresh()`);
     await waitFor(page, `window.__detailsTest.text().includes(${JSON.stringify(`${nextUsed} of 40%`)})`);
@@ -1388,7 +1388,7 @@ test("Chromium review round 3 repros (r5090880791, r5090880933, issue #30): no d
   for (const nextUsed of [34.2, 32.8]) {
     currentView = makeThreadView({
       ...currentView,
-      used: [{ pool: { id: "claude/7d", provider: "claude", name: "Claude" }, thread: 1.6, budget: { used: nextUsed, share: 40 }, cap: null, estimated: false, "read-at": "2027-03-07T09:59:10Z" }],
+      used: [{ pool: { id: "claude/7d", provider: "claude", name: "Claude", "full-name": "Claude" }, thread: 1.6, budget: { used: nextUsed, share: 40 }, cap: null, estimated: false, "read-at": "2027-03-07T09:59:10Z" }],
     });
     await page.evaluate(`window.__detailsTest.refresh()`);
     await waitFor(page, `window.__detailsTest.text().includes(${JSON.stringify(`${nextUsed} of 40%`)})`);
@@ -1400,7 +1400,7 @@ test("Chromium review round 3 repros (r5090880791, r5090880933, issue #30): no d
   await page.send("Input.dispatchKeyEvent", { type: "keyDown", key: "ArrowRight", code: "ArrowRight", windowsVirtualKeyCode: 39 });
   currentView = makeThreadView({
     ...currentView,
-    used: [{ pool: { id: "claude/7d", provider: "claude", name: "Claude" }, thread: 2.2, budget: { used: 31.0, share: 40 }, cap: null, estimated: false, "read-at": "2027-03-07T09:59:20Z" }],
+    used: [{ pool: { id: "claude/7d", provider: "claude", name: "Claude", "full-name": "Claude" }, thread: 2.2, budget: { used: 31.0, share: 40 }, cap: null, estimated: false, "read-at": "2027-03-07T09:59:20Z" }],
   });
   await page.evaluate(`window.__detailsTest.refresh()`);
   await waitFor(page, 'window.__detailsTest.text().includes("2.2%")');
@@ -1409,7 +1409,7 @@ test("Chromium review round 3 repros (r5090880791, r5090880933, issue #30): no d
   await page.send("Input.dispatchKeyEvent", { type: "keyUp", key: "ArrowRight", code: "ArrowRight", windowsVirtualKeyCode: 39 });
   currentView = makeThreadView({
     ...currentView,
-    used: [{ pool: { id: "claude/7d", provider: "claude", name: "Claude" }, thread: 4.4, budget: { used: 31.0, share: 40 }, cap: null, estimated: false, "read-at": "2027-03-07T09:59:30Z" }],
+    used: [{ pool: { id: "claude/7d", provider: "claude", name: "Claude", "full-name": "Claude" }, thread: 4.4, budget: { used: 31.0, share: 40 }, cap: null, estimated: false, "read-at": "2027-03-07T09:59:30Z" }],
   });
   await page.evaluate(`window.__detailsTest.refresh()`);
   await waitFor(page, 'window.__detailsTest.text().includes("4.4%")');
@@ -1431,7 +1431,7 @@ test("Chromium review round 3 repros (r5090880791, r5090880933, issue #30): no d
   })()`);
   currentView = makeThreadView({
     ...currentView,
-    used: [{ pool: { id: "claude/7d", provider: "claude", name: "Claude" }, thread: 4.9, budget: { used: 28.5, share: 40 }, cap: null, estimated: false, "read-at": "2027-03-07T09:59:40Z" }],
+    used: [{ pool: { id: "claude/7d", provider: "claude", name: "Claude", "full-name": "Claude" }, thread: 4.9, budget: { used: 28.5, share: 40 }, cap: null, estimated: false, "read-at": "2027-03-07T09:59:40Z" }],
   });
   await page.evaluate(`window.__detailsTest.refresh()`);
   await waitFor(page, 'window.__detailsTest.text().includes("28.5 of 40%")');
@@ -1508,7 +1508,7 @@ test("Chromium split-press contract: every control kind with renewal between dow
         state: kind === "withdraw" || kind === "label" ? "free" : "held",
         "held-run": kind === "withdraw" || kind === "label" ? null : runId,
         model: { "provider-instance": "claudeAgent", model: "claude-opus-5-6" },
-        used: [{ pool: { id: "claude/7d", provider: "claude", name: "Claude" }, thread: 1.4, budget: { used: 42.2, share: 40 }, cap: null, estimated: false, "read-at": "2027-03-07T09:58:00Z" }],
+        used: [{ pool: { id: "claude/7d", provider: "claude", name: "Claude", "full-name": "Claude" }, thread: 1.4, budget: { used: 42.2, share: 40 }, cap: null, estimated: false, "read-at": "2027-03-07T09:58:00Z" }],
         blocked:
           kind === "withdraw" || kind === "label"
             ? null
@@ -1519,7 +1519,7 @@ test("Chromium split-press contract: every control kind with renewal between dow
               },
         overrides:
           kind === "withdraw"
-            ? [{ id: ovId, thread: { workspace: WS_BUILD, thread: threadId }, title: "Address", budget: { id: "storefront/checkout-epic", name: "Checkout" }, by: "Ana Lee", at: "2027-03-07T09:50:00Z", amount: 3, state: "open", pools: [{ pool: { id: "claude/7d", provider: "claude", name: "Claude" }, used: 0, until: "2027-03-10T09:00:00Z" }] }]
+            ? [{ id: ovId, thread: { workspace: WS_BUILD, thread: threadId }, title: "Address", budget: { id: "storefront/checkout-epic", name: "Checkout" }, by: "Ana Lee", at: "2027-03-07T09:50:00Z", amount: 3, state: "open", pools: [{ pool: { id: "claude/7d", provider: "claude", name: "Claude", "full-name": "Claude" }, used: 0, until: "2027-03-10T09:00:00Z" }] }]
             : [],
       });
 
@@ -1575,7 +1575,7 @@ test("Chromium split-press contract: every control kind with renewal between dow
       if (mode === "same-meaning") {
         currentView = {
           ...currentView,
-          used: [{ pool: { id: "claude/7d", provider: "claude", name: "Claude" }, thread: 1.9, budget: { used: updatedUsed, share: 40 }, cap: null, estimated: false, "read-at": "2027-03-07T09:59:00Z" }],
+          used: [{ pool: { id: "claude/7d", provider: "claude", name: "Claude", "full-name": "Claude" }, thread: 1.9, budget: { used: updatedUsed, share: 40 }, cap: null, estimated: false, "read-at": "2027-03-07T09:59:00Z" }],
           blocked: currentView.blocked
             ? {
                 ...currentView.blocked,
@@ -1590,14 +1590,14 @@ test("Chromium split-press contract: every control kind with renewal between dow
           ...currentView,
           "held-run": nextRunId,
           model: { "provider-instance": "codexAgent", model: "gpt-6.2" },
-          used: [{ pool: { id: "codex/7d", provider: "codex", name: "Codex" }, thread: 1.9, budget: { used: updatedUsed, share: 40 }, cap: null, estimated: false, "read-at": "2027-03-07T09:59:00Z" }],
+          used: [{ pool: { id: "codex/7d", provider: "codex", name: "Codex", "full-name": "Codex" }, thread: 1.9, budget: { used: updatedUsed, share: 40 }, cap: null, estimated: false, "read-at": "2027-03-07T09:59:00Z" }],
           blocked: { ...currentView.blocked, override: { ...currentView.blocked.override, amounts: [1, 3, 5] } },
         };
       } else if (kind === "move") {
         // Different meaning: Continue with target switches to moveModelB!
         currentView = {
           ...currentView,
-          used: [{ pool: { id: "claude/7d", provider: "claude", name: "Claude" }, thread: 1.9, budget: { used: updatedUsed, share: 40 }, cap: null, estimated: false, "read-at": "2027-03-07T09:59:00Z" }],
+          used: [{ pool: { id: "claude/7d", provider: "claude", name: "Claude", "full-name": "Claude" }, thread: 1.9, budget: { used: updatedUsed, share: 40 }, cap: null, estimated: false, "read-at": "2027-03-07T09:59:00Z" }],
           blocked: {
             ...currentView.blocked,
             "another-provider": { ...currentView.blocked["another-provider"], "provider-instance": "codex/alt", model: moveModelB, "model-name": "Replacement Model" },
@@ -1607,7 +1607,7 @@ test("Chromium split-press contract: every control kind with renewal between dow
         // Different meaning: override replaced by a different override ID!
         currentView = {
           ...currentView,
-          used: [{ pool: { id: "claude/7d", provider: "claude", name: "Claude" }, thread: 1.9, budget: { used: updatedUsed, share: 40 }, cap: null, estimated: false, "read-at": "2027-03-07T09:59:00Z" }],
+          used: [{ pool: { id: "claude/7d", provider: "claude", name: "Claude", "full-name": "Claude" }, thread: 1.9, budget: { used: updatedUsed, share: 40 }, cap: null, estimated: false, "read-at": "2027-03-07T09:59:00Z" }],
           overrides: [{ ...currentView.overrides[0], id: nextOvId }],
         };
       } else if (kind === "label") {
@@ -1616,7 +1616,7 @@ test("Chromium split-press contract: every control kind with renewal between dow
           ...currentView,
           label: { ...currentView.label, owner: { value: "peer-budget", from: "thread" } },
           budget: { id: "peer-budget", name: "Peer Budget" },
-          used: [{ pool: { id: "claude/7d", provider: "claude", name: "Claude" }, thread: 1.9, budget: { used: updatedUsed, share: 40 }, cap: null, estimated: false, "read-at": "2027-03-07T09:59:00Z" }],
+          used: [{ pool: { id: "claude/7d", provider: "claude", name: "Claude", "full-name": "Claude" }, thread: 1.9, budget: { used: updatedUsed, share: 40 }, cap: null, estimated: false, "read-at": "2027-03-07T09:59:00Z" }],
         };
       }
 
@@ -1849,7 +1849,7 @@ test("Chromium review round 4 (r5091120612, issue #31): Save is keyed by its exa
         operator: { value: "ana", from: "thread" },
       },
       budget: { id: "storefront/checkout-epic", name: "Checkout" },
-      used: [{ pool: { id: "claude/7d", provider: "claude", name: "Claude" }, thread: 1.4, budget: { used: 42.2, share: 40 }, cap: null, estimated: false, "read-at": "2027-03-07T09:58:00Z" }],
+      used: [{ pool: { id: "claude/7d", provider: "claude", name: "Claude", "full-name": "Claude" }, thread: 1.4, budget: { used: 42.2, share: 40 }, cap: null, estimated: false, "read-at": "2027-03-07T09:58:00Z" }],
     });
     await page.evaluate(`window.__detailsTest.updateThread(${JSON.stringify(threadId)})`);
     await waitFor(page, 'window.__detailsTest.getRoot().querySelector("[data-focus=\\"details-label-btn\\"]") !== null && window.__detailsTest.text().includes("42.2 of 40%")');
@@ -1882,7 +1882,7 @@ test("Chromium review round 4 (r5091120612, issue #31): Save is keyed by its exa
     ...currentView,
     // Same label.owner ("storefront/checkout-epic") now resolves to parent Storefront!
     budget: { id: "storefront", name: "Storefront" },
-    used: [{ pool: { id: "claude/7d", provider: "claude", name: "Claude" }, thread: 1.5, budget: { used: 41.1, share: 40 }, cap: null, estimated: false, "read-at": "2027-03-07T09:59:00Z" }],
+    used: [{ pool: { id: "claude/7d", provider: "claude", name: "Claude", "full-name": "Claude" }, thread: 1.5, budget: { used: 41.1, share: 40 }, cap: null, estimated: false, "read-at": "2027-03-07T09:59:00Z" }],
   };
   await page.evaluate(`window.__detailsTest.refresh()`);
   await waitFor(page, 'window.__detailsTest.getRoot().querySelector("[data-focus=\\"details-label-budget\\"]")?.value === "storefront"');
@@ -2003,7 +2003,7 @@ test("Chromium review round 4 (r5091120612, issue #31): Save is keyed by its exa
     state: "free",
     "held-run": null,
     blocked: null,
-    used: [{ pool: { id: "claude/7d", provider: "claude", name: "Claude" }, thread: 1.4, budget: { used: 42.2, share: 40 }, cap: null, estimated: false, "read-at": "2027-03-07T09:58:00Z" }],
+    used: [{ pool: { id: "claude/7d", provider: "claude", name: "Claude", "full-name": "Claude" }, thread: 1.4, budget: { used: 42.2, share: 40 }, cap: null, estimated: false, "read-at": "2027-03-07T09:58:00Z" }],
   });
   await page.evaluate(`window.__detailsTest.updateThread(${JSON.stringify(`thread-r4-moveuse-${seq}`)})`);
   await waitFor(page, 'window.__detailsTest.getRoot().querySelector("[data-focus=\\"details-label-btn\\"]") !== null');
@@ -2105,7 +2105,7 @@ test("Chromium fuzz: renewing details (including provider/model and held-run cha
         state: kind === "withdraw" || kind === "label" ? "free" : "held",
         "held-run": kind === "withdraw" || kind === "label" ? null : runId,
         model: { "provider-instance": "claudeAgent", model: "claude-opus-5-6" },
-        used: [{ pool: { id: "claude/7d", provider: "claude", name: "Claude" }, thread: 1.4, budget: { used: 42.2, share: 40 }, cap: null, estimated: false, "read-at": "2027-03-07T09:58:00Z" }],
+        used: [{ pool: { id: "claude/7d", provider: "claude", name: "Claude", "full-name": "Claude" }, thread: 1.4, budget: { used: 42.2, share: 40 }, cap: null, estimated: false, "read-at": "2027-03-07T09:58:00Z" }],
         blocked:
           kind === "withdraw" || kind === "label"
             ? null
@@ -2116,7 +2116,7 @@ test("Chromium fuzz: renewing details (including provider/model and held-run cha
               },
         overrides:
           kind === "withdraw"
-            ? [{ id: ovId, thread: { workspace: WS_BUILD, thread: threadId }, title: "Address", budget: { id: "storefront/checkout-epic", name: "Checkout" }, by: "Ana Lee", at: "2027-03-07T09:50:00Z", amount: 3, state: "open", pools: [{ pool: { id: "claude/7d", provider: "claude", name: "Claude" }, used: 0, until: "2027-03-10T09:00:00Z" }] }]
+            ? [{ id: ovId, thread: { workspace: WS_BUILD, thread: threadId }, title: "Address", budget: { id: "storefront/checkout-epic", name: "Checkout" }, by: "Ana Lee", at: "2027-03-07T09:50:00Z", amount: 3, state: "open", pools: [{ pool: { id: "claude/7d", provider: "claude", name: "Claude", "full-name": "Claude" }, used: 0, until: "2027-03-10T09:00:00Z" }] }]
             : [],
       });
 
@@ -2172,7 +2172,7 @@ test("Chromium fuzz: renewing details (including provider/model and held-run cha
         currentView = {
           ...currentView,
           model: { "provider-instance": "codexAgent", model: "gpt-6.2" },
-          used: [{ pool: { id: "codex/7d", provider: "codex", name: "Codex" }, thread: 1.4, budget: { used: renewedUsed, share: 40 }, cap: null, estimated: false, "read-at": "2027-03-07T09:59:00Z" }],
+          used: [{ pool: { id: "codex/7d", provider: "codex", name: "Codex", "full-name": "Codex" }, thread: 1.4, budget: { used: renewedUsed, share: 40 }, cap: null, estimated: false, "read-at": "2027-03-07T09:59:00Z" }],
           blocked: currentView.blocked
             ? {
                 ...currentView.blocked,
@@ -2185,7 +2185,7 @@ test("Chromium fuzz: renewing details (including provider/model and held-run cha
         currentView = {
           ...currentView,
           "held-run": currentView["held-run"] ? nextRunId : null,
-          used: [{ pool: { id: "claude/7d", provider: "claude", name: "Claude" }, thread: 1.6, budget: { used: renewedUsed, share: 40 }, cap: null, estimated: false, "read-at": "2027-03-07T09:59:00Z" }],
+          used: [{ pool: { id: "claude/7d", provider: "claude", name: "Claude", "full-name": "Claude" }, thread: 1.6, budget: { used: renewedUsed, share: 40 }, cap: null, estimated: false, "read-at": "2027-03-07T09:59:00Z" }],
           blocked: currentView.blocked
             ? {
                 ...currentView.blocked,
@@ -2196,7 +2196,7 @@ test("Chromium fuzz: renewing details (including provider/model and held-run cha
       } else {
         currentView = {
           ...currentView,
-          used: [{ pool: { id: "claude/7d", provider: "claude", name: "Claude" }, thread: 1.5, budget: { used: renewedUsed, share: 40 }, cap: null, estimated: false, "read-at": "2027-03-07T09:59:00Z" }],
+          used: [{ pool: { id: "claude/7d", provider: "claude", name: "Claude", "full-name": "Claude" }, thread: 1.5, budget: { used: renewedUsed, share: 40 }, cap: null, estimated: false, "read-at": "2027-03-07T09:59:00Z" }],
           blocked: currentView.blocked
             ? {
                 ...currentView.blocked,

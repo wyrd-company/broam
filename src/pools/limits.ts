@@ -67,14 +67,39 @@ const PROVIDERS: Record<KnownProvider, string> = { claude: "Claude", codex: "Cod
 export const providerName = (provider: KnownProvider): string => PROVIDERS[provider];
 const capitalized = (word: string): string => word.charAt(0).toUpperCase() + word.slice(1);
 
-/** What a page calls the limits of one family, such as "Claude", "Claude Fable" or "Gemini". */
+/** What people call Antigravity's allowance for some models. One for a family that Broam does not know is told apart by its word. */
+const modelsOf = (family: string): string => `${family === OTHERS ? "Claude and GPT" : capitalized(family)} models`;
+/** The models that one of Antigravity's allowances is for, or `null` for any other limit, which has its provider's own name in it. */
+const allowanceOf = (limit: Limit): string | null => {
+  const family = familyOf(limit);
+  return limit.provider !== "antigravity" || family === null ? null : modelsOf(family);
+};
+
+/** What a limit is for beside its provider's name, such as "Fable" or "Gemini models", or `null` for all of its models. */
+export const familyNameOf = (limit: Limit): string | null => {
+  const family = familyOf(limit);
+  return family === null ? null : (allowanceOf(limit) ?? capitalized(family));
+};
+
+/** What a page calls a limit beside its provider, such as "Claude", "Claude Fable" or "Gemini models". */
 export function nameOf(limit: Limit): string {
   const family = familyOf(limit);
-  if (family === null) return PROVIDERS[limit.provider];
-  if (family === OTHERS) return `${PROVIDERS[limit.provider]}, other models`;
-  // Antigravity is known by the models that it runs, and Claude by its own name.
-  return limit.provider === "antigravity" ? capitalized(family) : `${PROVIDERS[limit.provider]} ${capitalized(family)}`;
+  return allowanceOf(limit) ?? (family === null ? PROVIDERS[limit.provider] : `${PROVIDERS[limit.provider]} ${capitalized(family)}`);
 }
+
+/** What a sentence calls it, which does not show the provider: "Claude", "Claude Fable" or "Antigravity's Gemini models". */
+export function fullNameOf(limit: Limit): string {
+  const models = allowanceOf(limit);
+  return models === null ? nameOf(limit) : `${PROVIDERS[limit.provider]}'s ${models}`;
+}
+
+/** Something of a limit in a sentence, such as "Claude's week" or "the week for Antigravity's Gemini models". */
+export const itsOf = (limit: Limit, what: string): string => (allowanceOf(limit) === null ? `${nameOf(limit)}'s ${what}` : `the ${what} for ${fullNameOf(limit)}`);
+/** The same at the beginning of a sentence. */
+export const startsWithItsOf = (limit: Limit, what: string): string => capitalized(itsOf(limit, what));
+
+/** The order in which people read a provider's limits: Antigravity's Gemini models before those that have no group of their own. */
+export const rankOf = (limit: Limit): number => (familyOf(limit) === OTHERS ? 1 : 0);
 
 /** What a page calls a reset by what it refills, such as "Claude reset" for the whole week, "Fable reset" or "Claude 5-hour reset". One of which nobody knows that has the provider's name alone. */
 export function resetNameOf({ provider, refills }: { readonly provider: KnownProvider; readonly refills: readonly string[] | null }, limits: readonly Limit[]): string {

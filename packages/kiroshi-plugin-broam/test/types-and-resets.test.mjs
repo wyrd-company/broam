@@ -19,7 +19,7 @@ function makeWeek(overrides) {
     for (const one of [...division.budgets, division.reserve]) one.pools.splice(one.pools.findIndex((on) => on.pool === from) + 1, 0, { ...structuredClone(one.pools.find((on) => on.pool === from)), pool: pool.id });
   };
   add(CLAUDE, { id: FABLE, name: "Claude Fable", window: "7d-fable", inside: { pool: CLAUDE, part: 50 } });
-  add(GEMINI, { id: OTHER, name: "Antigravity, other models", window: "3p-weekly" });
+  add(GEMINI, { id: OTHER, name: "Claude and GPT models", "full-name": "Antigravity's Claude and GPT models", window: "3p-weekly" });
   return data;
 }
 
@@ -81,7 +81,7 @@ test("a new budget covers types of work or places, never both, and is called by 
   find("add-cov-chk-wt:dependency-updates").click();
   await tick();
   assert.equal(find("af-name").placeholder, "Dependency updates");
-  assert.deepEqual([...root.querySelectorAll(".f-seen dl > div")].map((row) => row.textContent), ["Claude5.6%", "Codex10%", "Gemini0%", "Antigravity, other models0%"], "no line for what is a part of Claude's week");
+  assert.deepEqual([...root.querySelectorAll(".f-seen dl > div")].map((row) => row.textContent), ["Claude5.6%", "Codex10%", "Gemini models0%", "Claude and GPT models0%"], "no line for what is a part of Claude's week");
   await press("Never borrows");
   await fill(find("af-share"), "10");
   await press("Add budget");
@@ -203,7 +203,7 @@ test("one entry can be for both allowances of Antigravity", async (t) => {
   const { find, press, fill, sent } = await mount(t, makeWeek());
   find("provider-open-antigravity").click();
   await press("Expect a reset");
-  assert.deepEqual([...find("reset-target-antigravity").options].map((one) => one.textContent), ["Gemini", "Antigravity, other models", "Both"]);
+  assert.deepEqual([...find("reset-target-antigravity").options].map((one) => one.textContent), ["Gemini models", "Claude and GPT models", "Both"]);
   await fill(find("reset-target-antigravity"), "all", "change");
   await fill(find("reset-day-antigravity"), find("reset-day-antigravity").options[1].value, "change");
   await fill(find("reset-time-antigravity"), "1");
@@ -234,7 +234,7 @@ test("each of Antigravity's allowances can have another share, and nothing shows
   root.ownerDocument.dispatchEvent(new (root.ownerDocument.defaultView.Event)("visibilitychange"));
   await tick(60);
   const line = find("split-line-antigravity-budget:billing");
-  assert.equal(line.textContent, `Billing: ${now + 5}% of Gemini and ${now}% of Antigravity, other models`);
+  assert.equal(line.textContent, `Billing: ${now + 5}% of Gemini models, ${now}% of Claude and GPT models`);
   line.click();
   await tick();
   await press("Same shares as every provider");
@@ -276,7 +276,7 @@ test("with Antigravity chosen, an edge moves only between budgets with one share
   assert.equal(find("bar-share-budget:billing"), null);
   const both = find("bar-separate-budget:billing");
   assert.equal(both.textContent, `${first}% / 3%`);
-  assert.equal(both.getAttribute("aria-label"), `Billing’s shares: ${first}% of Gemini and 3% of Antigravity, other models. Change`);
+  assert.equal(both.getAttribute("aria-label"), `Billing’s shares: ${first}% of Antigravity's Gemini models and 3% of Antigravity's Claude and GPT models. Change`);
   both.click();
   await tick();
   assert.equal(find("split-target-antigravity").value, "budget:billing");

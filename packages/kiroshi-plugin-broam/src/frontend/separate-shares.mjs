@@ -3,7 +3,7 @@
 // part of another's week, such as Fable's, has no share of its own here.
 import { callBroam } from "./api.mjs";
 import { controlIdentityKey, createIcon, patchChildren, patchWhenChanged, reuseButton, syncInputValue, syncSelectOptions } from "./dom.mjs";
-import { andList, DIVISION_CHANGED_MESSAGE, parsePercentInput, pct, renderEffectLines, startingShareOf, targetKey, targetName } from "./format.mjs";
+import { andList, DIVISION_CHANGED_MESSAGE, fullName, parsePercentInput, pct, renderEffectLines, startingShareOf, targetKey, targetName } from "./format.mjs";
 
 const RESERVE = { kind: "reserve" };
 const targetsIn = (division) => [...division.budgets.filter(({ id }) => id !== "unassigned").map(({ id }) => ({ kind: "budget", budget: id })), RESERVE];
@@ -98,7 +98,7 @@ export function renderSplitLines(ctx, column) {
   return targetsIn(division).flatMap((target) => {
     const shares = sharesOf(column, division, target);
     if (!isSplit(shares)) return [];
-    const text = `${targetName(division, target)}: ${andList(shares.map(({ share }, at) => `${pct(share)} of ${column.groups[at][0].name}`))}`;
+    const text = `${targetName(division, target)}: ${shares.map(({ share }, at) => `${pct(share)} of ${column.groups[at][0].name}`).join(", ")}`;
     return [reuseButton(doc, h, reuseNode, `split-line-${column.id}-${targetKey(target)}`, {
       className: "b-note b-expected",
       disabled: mutationsDisabled(),
@@ -127,7 +127,7 @@ export function renderSplitForm(ctx, column) {
   const send = () => {
     const { changes } = separateShares.changesOf(form, column);
     if (!canSendChange() || press || !changes?.length || !form.effect || form.effect.division.revision !== division.revision) return;
-    const label = form.isReset ? `${name} same as everywhere on ${column.name}` : `${name} ${andList(column.groups.filter(([pool]) => changes.some((one) => one.pool === pool.id)).map(([pool]) => `${pct(changes.find((one) => one.pool === pool.id).share)} of ${pool.name}`))}`;
+    const label = form.isReset ? `${name} same as everywhere on ${column.name}` : `${name} ${andList(column.groups.filter(([pool]) => changes.some((one) => one.pool === pool.id)).map(([pool]) => `${pct(changes.find((one) => one.pool === pool.id).share)} of ${fullName(pool)}`))}`;
     const fails = (found) => {
       if (state.splitForm === form) Object.assign(form, { effect: null, ...found });
     };
@@ -191,7 +191,7 @@ export function renderSplitForm(ctx, column) {
     const change = form.effect.changes.at(-1);
     const effects = renderEffectLines({ h, division: form.effect.division, effect: form.effect, primaryTargetKey: targetKey(form.target) });
     const left = form.effect.changes.filter(({ left: of }) => of).map(({ pool, left: of }) => `${pct(of.share)} of ${column.pools.find(({ id }) => id === pool)?.name}`);
-    if (change.left) effects.push(h("span", null, `${change.left.budget.name} has ${andList(left)} left.`));
+    if (change.left) effects.push(h("span", null, `${change.left.budget.name} has ${left.join(", ")} left.`));
     lines.push(h("p", null, effects));
   } else if (form.isPreviewing) lines.push(h("p", { class: "b-dim b-line" }, createIcon(doc, "loader-circle", "spin"), "Checking…"));
   const says = patchWhenChanged(reuseNode(key("says"), () => h("div", { id: key("says"), class: "b-says", role: "status" })), JSON.stringify([form.notice, wrong.error, form.refusal, form.error, form.effect, form.isPreviewing]), () => lines);

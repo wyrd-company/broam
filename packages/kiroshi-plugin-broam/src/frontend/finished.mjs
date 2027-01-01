@@ -1,7 +1,7 @@
 // The end of an epic: the button that finishes one, and the line in the receiving budget for each that is finished,
 // by an agent or a person, with Undo and Dismiss.
 import { controlIdentityKey, patchChildren, reuseButton } from "./dom.mjs";
-import { andList, formatClockTime, formatDate, formatShortTime, pct } from "./format.mjs";
+import { andList, formatClockTime, formatDate, formatShortTime, fullName, pct } from "./format.mjs";
 
 export function renderFinishButton(ctx, { epic, name, onRefused = null }) {
   const { doc, h, reuseNode, state, hasOpenPress, mutationsDisabled, startPress } = ctx;
@@ -30,7 +30,7 @@ export function renderFinishButton(ctx, { epic, name, onRefused = null }) {
 
 /** The share that an epic had, such as "40%, and 20% on Codex". */
 export function returnedWords({ share, exceptions }) {
-  const others = exceptions.map((one) => `${pct(one.share)} on ${one.pool.name}`);
+  const others = exceptions.map((one) => `${pct(one.share)} on ${fullName(one.pool)}`);
   return others.length > 0 ? `${pct(share)}, and ${andList(others)}` : pct(share);
 }
 

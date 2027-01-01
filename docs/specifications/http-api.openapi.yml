@@ -139,7 +139,7 @@ paths:
                   summary: Antigravity ends the turn
                   value:
                     action: refuse
-                    refusal: "Error 429, Message: Checkout has used its 40% of Gemini's week. Resets in 4h10m0s, Status: RESOURCE_EXHAUSTED"
+                    refusal: "Error 429, Message: Checkout has used its 40% of the week for Antigravity's Gemini models. Resets in 4h10m0s, Status: RESOURCE_EXHAUSTED"
         '400':
           $ref: '#/components/responses/InvalidRequest'
         '401':
@@ -196,7 +196,7 @@ paths:
                   summary: Antigravity has answered a question
                   value:
                     action: refuse
-                    refusal: "Error 429, Message: Checkout has used its 40% of Gemini's week. Resets in 4h6m0s, Status: RESOURCE_EXHAUSTED"
+                    refusal: "Error 429, Message: Checkout has used its 40% of the week for Antigravity's Gemini models. Resets in 4h6m0s, Status: RESOURCE_EXHAUSTED"
         '400':
           $ref: '#/components/responses/InvalidRequest'
         '401':
@@ -478,7 +478,7 @@ paths:
                     name: Storefront
                     product: null
                     pools:
-                      - pool: {id: claude/7d, provider: claude, name: Claude}
+                      - pool: {id: claude/7d, provider: claude, name: Claude, full-name: Claude}
                         resets-at: '2027-03-10T09:00:00Z'
                         share: 10
                         used: 4
@@ -491,7 +491,7 @@ paths:
                     name: Checkout
                     product: storefront
                     pools:
-                      - pool: {id: claude/7d, provider: claude, name: Claude}
+                      - pool: {id: claude/7d, provider: claude, name: Claude, full-name: Claude}
                         resets-at: '2027-03-10T09:00:00Z'
                         share: 40
                         used: 42.2
@@ -505,7 +505,7 @@ paths:
                     name: Unassigned
                     product: null
                     pools:
-                      - pool: {id: claude/7d, provider: claude, name: Claude}
+                      - pool: {id: claude/7d, provider: claude, name: Claude, full-name: Claude}
                         resets-at: '2027-03-10T09:00:00Z'
                         share: 40
                         used: 12
@@ -821,7 +821,7 @@ paths:
                     finished: {at: '2027-03-07T02:10:00Z', by: agent}
                     already: false
                     put-back-at: null
-                    returned: {share: 40, exceptions: [{pool: {id: codex/7d, provider: codex, name: Codex}, share: 20}]}
+                    returned: {share: 40, exceptions: [{pool: {id: codex/7d, provider: codex, name: Codex, full-name: Codex}, share: 20}]}
                     counts-in: {id: storefront, name: Storefront}
                     running: 2
                     waiting: 0
@@ -2694,6 +2694,7 @@ components:
         - id
         - provider
         - name
+        - full-name
       properties:
         id:
           $ref: '#/components/schemas/PoolId'
@@ -2701,7 +2702,10 @@ components:
           $ref: '#/components/schemas/Provider'
         name:
           type: string
-          description: What a page calls it, such as "Claude" or "Gemini". A provider with several weekly pools has a name for each.
+          description: What a page calls it beside its provider, such as "Claude" or "Gemini models". A provider with several weekly pools has a name for each.
+        full-name:
+          type: string
+          description: What a sentence calls it that does not show its provider, such as "Claude" or "Antigravity's Gemini models". The reasons have this one.
     BudgetRef:
       type: object
       required:
@@ -2793,6 +2797,7 @@ components:
               - id: claude/7d
                 provider: claude
                 name: Claude
+                full-name: Claude
                 window: 7d
                 inside: null
                 used: 69.1
@@ -2817,6 +2822,7 @@ components:
               - id: claude/7d-fable
                 provider: claude
                 name: Claude Fable
+                full-name: Claude Fable
                 window: 7d-fable
                 inside: {pool: claude/7d, part: 50}
                 used: 45.4
@@ -3157,7 +3163,7 @@ components:
               title: Address form validation
               budget: storefront/checkout-epic
               work-type: review
-              pool: {id: claude/7d, provider: claude, name: Claude}
+              pool: {id: claude/7d, provider: claude, name: Claude, full-name: Claude}
               since: '2027-03-07T09:12:44Z'
               state: waiting
               reasons:
@@ -3174,7 +3180,7 @@ components:
               amount: 1
               state: used
               pools:
-                - {pool: {id: claude/7d, provider: claude, name: Claude}, used: 1, until: '2027-03-10T09:00:00Z'}
+                - {pool: {id: claude/7d, provider: claude, name: Claude, full-name: Claude}, used: 1, until: '2027-03-10T09:00:00Z'}
           next: null
     ChoicesPayload:
       type: object
@@ -3392,7 +3398,7 @@ components:
           unread-providers:
             - {provider: {id: codex, name: Codex}, since: '2027-03-06T18:00:00Z'}
           pools:
-            - {id: claude/7d, provider: claude, name: Claude}
+            - {id: claude/7d, provider: claude, name: Claude, full-name: Claude}
           environments:
             - id: 3e1f0a52-7c4b-4d19-8a26-5b9d0c7e4f11
               name: build-box
@@ -3454,9 +3460,9 @@ components:
           revision: 4
           xolotl-silent-since: null
           pools:
-            - {id: claude/7d, provider: claude, name: Claude}
-            - {id: claude/7d-fable, provider: claude, name: Fable}
-            - {id: codex/7d, provider: codex, name: Codex}
+            - {id: claude/7d, provider: claude, name: Claude, full-name: Claude}
+            - {id: claude/7d-fable, provider: claude, name: Fable, full-name: Fable}
+            - {id: codex/7d, provider: codex, name: Codex, full-name: Codex}
           notifications:
             - id: reset-due:claude:7d-fable:2027-03-08T09:40:00Z
               kind: reset-due
@@ -3479,7 +3485,7 @@ components:
               kind: reset-missed
               text: The Codex reset did not come
               since: '2027-03-07T09:03:00Z'
-              pool: {id: codex/7d, provider: codex, name: Codex}
+              pool: {id: codex/7d, provider: codex, name: Codex, full-name: Codex}
               expected-at: '2027-03-07T07:00:00Z'
               resets-at: '2027-03-08T12:30:00Z'
             - id: old-limit:dependency-updates
@@ -3677,7 +3683,7 @@ components:
           caller: 4f8k2mQ9xL7pN1vR3sT6uW8yZ0aB2cD4eF6gH8iJ0kL
           xolotl-silent-since: null
           pools:
-            - pool: {id: claude/7d, provider: claude, name: Claude}
+            - pool: {id: claude/7d, provider: claude, name: Claude, full-name: Claude}
               resets-at: '2027-03-17T09:00:00Z'
               weeks:
                 - began-at: '2027-03-03T09:00:00Z'
@@ -3692,7 +3698,7 @@ components:
                     - {kind: budget, id: storefront/checkout-epic, name: Checkout, product: storefront, used: 44, extra: 0, share: 40, borrowed: 4, lent: 0, expired: 0}
                     - {kind: budget, id: dependency-updates, name: Dependency updates, product: null, used: 6, extra: 0, share: 10, borrowed: 0, lent: 0.9, expired: 3.1}
                     - {kind: budget, id: unassigned, name: Unassigned, product: null, used: 17, extra: 0, share: 25, borrowed: 0, lent: 1.8, expired: 6.2}
-            - pool: {id: codex/7d, provider: codex, name: Codex}
+            - pool: {id: codex/7d, provider: codex, name: Codex, full-name: Codex}
               resets-at: '2027-03-15T12:30:00Z'
               weeks: []
           next: null
@@ -3700,7 +3706,7 @@ components:
           caller: 4f8k2mQ9xL7pN1vR3sT6uW8yZ0aB2cD4eF6gH8iJ0kL
           xolotl-silent-since: null
           pools:
-            - pool: {id: claude/7d, provider: claude, name: Claude}
+            - pool: {id: claude/7d, provider: claude, name: Claude, full-name: Claude}
               resets-at: '2027-03-17T09:00:00Z'
               weeks:
                 - began-at: '2027-03-03T09:00:00Z'
@@ -3892,6 +3898,7 @@ components:
         - id
         - provider
         - name
+        - full-name
         - window
         - used
         - estimated
@@ -3918,7 +3925,10 @@ components:
           $ref: '#/components/schemas/Provider'
         name:
           type: string
-          description: What a page calls it, such as "Claude" or "Gemini".
+          description: What a page calls it beside its provider, such as "Claude" or "Gemini models".
+        full-name:
+          type: string
+          description: What a sentence calls it that does not show its provider, such as "Claude" or "Antigravity's Gemini models".
         window:
           type: string
           description: What the provider's usage window is called, for `pools` in Broam's configuration.
@@ -5110,13 +5120,13 @@ components:
             reasons:
               - {kind: budget, text: "Checkout has used its 40% of Claude's week and 2.2% borrowed", pool: claude/7d}
             reopens: {at: '2027-03-10T09:00:00Z', about: false}
-            another-provider: {pool: {id: antigravity/gemini-weekly, provider: antigravity, name: Gemini}, provider-instance: antigravity, provider-name: Antigravity, model: gemini-3.8-flash, model-name: Gemini 3.8 Flash, left: 25}
+            another-provider: {pool: {id: antigravity/gemini-weekly, provider: antigravity, name: Gemini models, full-name: "Antigravity's Gemini models"}, provider-instance: antigravity, provider-name: Antigravity, model: gemini-3.8-flash, model-name: Gemini 3.8 Flash, left: 25}
             override: {amounts: [2, 1, 3], reserve-left: 10, minutes-for-each-percent: 70, until: '2027-03-10T09:00:00Z'}
             ask: null
             need: {state: given, low: 1, high: 2, what: 'the error text, a check at phone width', how: 6–9 requests at 0.2%}
             small-threads: null
           used:
-            - pool: {id: claude/7d, provider: claude, name: Claude}
+            - pool: {id: claude/7d, provider: claude, name: Claude, full-name: Claude}
               thread: 1.3
               budget: {used: 42.2, share: 40}
               cap: null
@@ -5136,14 +5146,14 @@ components:
           running: true
           blocked: null
           used:
-            - pool: {id: codex/7d, provider: codex, name: Codex}
+            - pool: {id: codex/7d, provider: codex, name: Codex, full-name: Codex}
               thread: 0.6
               budget: {used: 6.2, share: 20}
               cap: null
               estimated: false
               read-at: '2027-03-07T09:58:12Z'
           overrides: []
-          moved: {from: {id: claude/7d, provider: claude, name: Claude}, to: {id: codex/7d, provider: codex, name: Codex}, at: '2027-03-06T15:10:00Z', text: Claude closed for work without a budget}
+          moved: {from: {id: claude/7d, provider: claude, name: Claude, full-name: Claude}, to: {id: codex/7d, provider: codex, name: Codex, full-name: Codex}, at: '2027-03-06T15:10:00Z', text: Claude closed for work without a budget}
           continued: null
           release: null
     UsedOf:
@@ -5617,7 +5627,7 @@ components:
             amount: 3
             state: open
             pools:
-              - {pool: {id: claude/7d, provider: claude, name: Claude}, used: 0, until: '2027-03-10T09:00:00Z'}
+              - {pool: {id: claude/7d, provider: claude, name: Claude, full-name: Claude}, used: 0, until: '2027-03-10T09:00:00Z'}
     OverrideWithdrawPayload:
       type: object
       description: Ends an override before it is used up. A turn that it let begin runs to its end.

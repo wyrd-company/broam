@@ -2,7 +2,7 @@ import type { ActiveOverride } from "../allowances/overrides.ts";
 import { tenth } from "../budgets/tenths.ts";
 import type { Decision } from "../decisions/decisions.ts";
 import type { Amount, Blocker, Reopening } from "../interface/http-api.generated.ts";
-import { nameOf } from "../pools/limits.ts";
+import { itsOf } from "../pools/limits.ts";
 import { type Limit, type Seconds } from "../pools/types.ts";
 
 /** Everything that blocks a turn, as one text. Each reason can hold a comma. */
@@ -42,10 +42,7 @@ export const OVERRIDE_CARRY_ON = "This thread had to wait for its budget, and a 
 export const RESUME = "Continue where you left off.";
 
 const list = new Intl.ListFormat("en-GB", { type: "conjunction" });
-const weekOf = (limit: Limit): string => {
-  const [name, rest] = nameOf(limit).split(", ");
-  return `${name}'s week${rest === undefined ? "" : ` for ${rest}`}`;
-};
+const weekOf = (limit: Limit): string => itsOf(limit, "week");
 const formatAmount = (amount: number): string => `${tenth(amount)}%`;
 
 /** Adds up what all overrides in force allow and leave on each weekly pool (`no-limit` wins on that pool). */

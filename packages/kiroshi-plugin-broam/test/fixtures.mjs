@@ -32,7 +32,7 @@ export function makeOverview(overrides = {}) {
         {
           id: "claude/7d",
           provider: "claude",
-          name: "Claude",
+          name: "Claude", "full-name": "Claude",
           window: "7d",
           used: 72,
           estimated: false,
@@ -56,7 +56,7 @@ export function makeOverview(overrides = {}) {
         {
           id: "codex/7d",
           provider: "codex",
-          name: "Codex",
+          name: "Codex", "full-name": "Codex",
           window: "7d",
           used: 83,
           estimated: false,
@@ -80,7 +80,7 @@ export function makeOverview(overrides = {}) {
         {
           id: "antigravity/gemini-weekly",
           provider: "antigravity",
-          name: "Gemini",
+          name: "Gemini models", "full-name": "Antigravity's Gemini models",
           window: "gemini-weekly",
           used: 45,
           estimated: false,
@@ -566,7 +566,7 @@ export function makeOverview(overrides = {}) {
         title: "Address form validation",
         budget: "storefront/checkout-epic",
         "work-type": "review",
-        pool: { id: "claude/7d", provider: "claude", name: "Claude" },
+        pool: { id: "claude/7d", provider: "claude", name: "Claude", "full-name": "Claude" },
         since: "2027-03-07T09:12:44Z",
         state: "waiting",
         reasons: [{ kind: "budget", text: "Checkout has used its 40% of Claude's week and 2.2% borrowed", pool: "claude/7d" }],
@@ -578,7 +578,7 @@ export function makeOverview(overrides = {}) {
         title: "Update the date library",
         budget: "unassigned",
         "work-type": "dependency-updates",
-        pool: { id: "codex/7d", provider: "codex", name: "Codex" },
+        pool: { id: "codex/7d", provider: "codex", name: "Codex", "full-name": "Codex" },
         since: "2027-03-07T08:40:10Z",
         state: "waiting",
         reasons: [{ kind: "type-cap", text: "Dependency updates have used their 3% of Codex's week", pool: "codex/7d" }],
@@ -590,7 +590,7 @@ export function makeOverview(overrides = {}) {
         title: "Tax rounding edge case",
         budget: "storefront/checkout-epic",
         "work-type": "building",
-        pool: { id: "claude/7d", provider: "claude", name: "Claude" },
+        pool: { id: "claude/7d", provider: "claude", name: "Claude", "full-name": "Claude" },
         since: "2027-03-07T08:30:00Z",
         state: "needs-person",
         reasons: [],
@@ -637,7 +637,7 @@ export function makeOverview(overrides = {}) {
         at: "2027-03-06T18:12:00Z",
         amount: 1,
         state: "used",
-        pools: [{ pool: { id: "codex/7d", provider: "codex", name: "Codex" }, used: 1, until: "2027-03-08T12:30:00Z" }],
+        pools: [{ pool: { id: "codex/7d", provider: "codex", name: "Codex", "full-name": "Codex" }, used: 1, until: "2027-03-08T12:30:00Z" }],
       },
     ],
     operators: [
@@ -670,7 +670,7 @@ export function makeThreadView(overrides = {}) {
       ],
       reopens: { at: "2027-03-10T09:00:00Z", about: false },
       "another-provider": {
-        pool: { id: "antigravity/gemini-weekly", provider: "antigravity", name: "Gemini" },
+        pool: { id: "antigravity/gemini-weekly", provider: "antigravity", name: "Gemini models", "full-name": "Antigravity's Gemini models" },
         "provider-instance": "antigravity",
         "provider-name": "Antigravity",
         model: "gemini-3.8-flash",
@@ -694,7 +694,7 @@ export function makeThreadView(overrides = {}) {
     },
     used: [
       {
-        pool: { id: "claude/7d", provider: "claude", name: "Claude" },
+        pool: { id: "claude/7d", provider: "claude", name: "Claude", "full-name": "Claude" },
         thread: 1.3,
         budget: { used: 42.2, share: 40 },
         cap: null,

@@ -165,7 +165,7 @@ test("Press on held thread names drawn held-run and drawn model (never newer pol
               at: "2027-03-07T10:00:01Z",
               amount: payload.amount,
               state: "open",
-              pools: [{ pool: { id: "claude/7d", provider: "claude", name: "Claude" }, used: 0, until: "2027-03-10T09:00:00Z" }],
+              pools: [{ pool: { id: "claude/7d", provider: "claude", name: "Claude", "full-name": "Claude" }, used: 0, until: "2027-03-10T09:00:00Z" }],
             },
           },
         },
@@ -267,7 +267,7 @@ test("Two people overriding at the same time: both refused not-held case and sta
         at: "2027-03-07T10:00:00Z",
         amount: 3,
         state: "open",
-        pools: [{ pool: { id: "claude/7d", provider: "claude", name: "Claude" }, used: 0, until: "2027-03-10T09:00:00Z" }],
+        pools: [{ pool: { id: "claude/7d", provider: "claude", name: "Claude", "full-name": "Claude" }, used: 0, until: "2027-03-10T09:00:00Z" }],
       },
     ],
   });
@@ -305,7 +305,7 @@ test("Two people overriding at the same time: both refused not-held case and sta
         at: "2027-03-07T10:00:01Z",
         amount: 3,
         state: "open",
-        pools: [{ pool: { id: "claude/7d", provider: "claude", name: "Claude" }, used: 0.4, until: "2027-03-10T09:00:00Z" }],
+        pools: [{ pool: { id: "claude/7d", provider: "claude", name: "Claude", "full-name": "Claude" }, used: 0.4, until: "2027-03-10T09:00:00Z" }],
       },
       {
         id: "ov-ben",
@@ -316,7 +316,7 @@ test("Two people overriding at the same time: both refused not-held case and sta
         at: "2027-03-07T10:00:00Z",
         amount: 3,
         state: "open",
-        pools: [{ pool: { id: "claude/7d", provider: "claude", name: "Claude" }, used: 0.2, until: "2027-03-10T09:00:00Z" }],
+        pools: [{ pool: { id: "claude/7d", provider: "claude", name: "Claude", "full-name": "Claude" }, used: 0.2, until: "2027-03-10T09:00:00Z" }],
       },
     ],
   });
@@ -877,8 +877,8 @@ test("Screen states: draft, unlabelled, estimated reading, unlearned, moved, rel
     "held-run": null,
     blocked: null,
     label: { owner: { value: null, from: null }, "work-type": { value: null, from: null }, operator: { value: null, from: null } },
-    used: [{ pool: { id: "claude/7d", provider: "claude", name: "Claude" }, thread: 0.4, budget: { used: 10.1, share: 20 }, cap: null, estimated: true, "read-at": "2027-03-07T08:55:00Z" }],
-    moved: { from: { id: "claude/7d", provider: "claude", name: "Claude" }, to: { id: "codex/7d", provider: "codex", name: "Codex" }, at: "2027-03-06T15:10:00Z", text: "Checkout closed on Claude" },
+    used: [{ pool: { id: "claude/7d", provider: "claude", name: "Claude", "full-name": "Claude" }, thread: 0.4, budget: { used: 10.1, share: 20 }, cap: null, estimated: true, "read-at": "2027-03-07T08:55:00Z" }],
+    moved: { from: { id: "claude/7d", provider: "claude", name: "Claude", "full-name": "Claude" }, to: { id: "codex/7d", provider: "codex", name: "Codex", "full-name": "Codex" }, at: "2027-03-06T15:10:00Z", text: "Checkout closed on Claude" },
   });
 
   // 1. Draft thread (isServerThread: false) makes no Broam calls.
@@ -974,7 +974,7 @@ test("details words avoid interface jargon ('label', 'Type limit') and Save stay
     },
     used: [
       {
-        pool: { id: "claude/7d", provider: "claude", name: "Claude" },
+        pool: { id: "claude/7d", provider: "claude", name: "Claude", "full-name": "Claude" },
         thread: 1.2,
         budget: { used: 10, share: 40 },
         cap: { used: 2, share: 10 },
@@ -1097,7 +1097,7 @@ test("the row says the budget and one thing about it, and says nothing where the
 
   // Of two weeks the row has the one with the least room.
   const [use] = makeThreadView().used;
-  const sonnet = { ...use, pool: { id: "claude/sonnet", provider: "claude", name: "Claude Sonnet" }, budget: { used: 9, share: 40 } };
+  const sonnet = { ...use, pool: { id: "claude/sonnet", provider: "claude", name: "Claude Sonnet", "full-name": "Claude Sonnet" }, budget: { used: 9, share: 40 } };
   assert.equal((await says({ ...free, used: [sonnet, use] }))[0], "Checkout | 42.2 of 40%");
   assert.equal((await says({ ...free, used: [] }))[0], "Checkout");
 

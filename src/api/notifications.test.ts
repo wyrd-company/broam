@@ -52,7 +52,7 @@ test("they stand by kind and then the oldest first, what is left out is counted,
   const known: Partial<Known> = {
     planned: [epic("a/new", NOW - 1), epic("a/old", NOW - 2)],
     oldLimits: [{ limit: { ...limit, share: 3 }, since: NOW }, { limit: { ...limit, "work-type": "building", name: "Building" }, since: NOW }],
-    missedResets: [{ pool: { id: "codex/7d", provider: "codex", name: "Codex" }, expectedAt: NOW - 3 * HOUR, resetsAt: NOW + DAY, since: NOW - HOUR }],
+    missedResets: [{ pool: { id: "codex/7d", provider: "codex", name: "Codex", "full-name": "Codex" }, expectedAt: NOW - 3 * HOUR, resetsAt: NOW + DAY, since: NOW - HOUR }],
   };
   const list = notificationList({ ...NOTHING, ...known });
   assert.deepEqual(list.notifications.map(({ id, text }) => [id, text]), [["reset-missed:codex/7d", "The Codex reset did not come"], ["old-limit:building", "Building is still limited on some providers"], ["old-limit:review", "Review is still limited to 3%"], ["epic-planned:a/old", "a/old is planned and has no budget"], ["epic-planned:a/new", "a/new is planned and has no budget"]]);

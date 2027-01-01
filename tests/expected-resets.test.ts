@@ -162,11 +162,11 @@ suite("what a person can say of a reset", () => {
     limits(true);
     await until(async () => (await broam.broam.look(), (await division()).pools.every((p) => p["began-at"] !== null)));
     await broam.change("reset.expect", { resets: [expect(DAY, gemini)] });
-    assert.deepEqual(await plans(), [null, at(DAY)]);
+    assert.deepEqual(await plans(), [at(DAY), null]);
     const id = randomUUID();
     await broam.change("reset.expect", { resets: [expect(2 * DAY, gemini), expect(DAY, other)] }, id);
-    assert.deepEqual(await plans(), [at(DAY), at(2 * DAY)]);
+    assert.deepEqual(await plans(), [at(2 * DAY), at(DAY)]);
     await broam.change("change.undo", { undo: id });
-    assert.deepEqual(await plans(), [null, at(DAY)]);
+    assert.deepEqual(await plans(), [at(DAY), null]);
   });
 });

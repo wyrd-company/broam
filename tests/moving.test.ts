@@ -75,7 +75,7 @@ suite("going on with another provider", () => {
       assert.equal(view.state, "held");
       assert.equal(view.moved, null);
       assert.deepEqual(view.blocked!["another-provider"], {
-        pool: { id: POOL_OF[target], provider: target === "claude-code" ? "claude" : target, name: target === "antigravity" ? "Gemini" : to.providerName },
+        pool: { id: POOL_OF[target], provider: target === "claude-code" ? "claude" : target, name: target === "antigravity" ? "Gemini models" : to.providerName, "full-name": target === "antigravity" ? "Antigravity's Gemini models" : to.providerName },
         "provider-instance": to.instance,
         "provider-name": to.providerName,
         model: to.model,

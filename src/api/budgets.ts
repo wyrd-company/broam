@@ -4,7 +4,7 @@ import { tenth } from "../budgets/tenths.ts";
 import { budgetName, gateOf, leftForStart, type Stands } from "../decisions/decisions.ts";
 import type { BudgetId, BudgetList, BudgetRef, BudgetRoom, Epic, Label, ThreadId } from "../interface/http-api.generated.ts";
 import { purposeBy } from "../labels/labels.ts";
-import { nameOf } from "../pools/limits.ts";
+import { poolRefOf } from "./overrides.ts";
 import type { Seconds } from "../pools/types.ts";
 import type { StoredFinish } from "../store/store.ts";
 import { endView } from "./finishing.ts";
@@ -27,7 +27,7 @@ export function budgetList(standing: Stands, now: Seconds, thread: { readonly th
         const { state, reasons, reopens } = gateOf(standing, id, pool.id);
         const { left, borrows } = leftForStart(pool, standing, id);
         return {
-          pool: { id: pool.id, provider: pool.limit.provider, name: nameOf(pool.limit) },
+          pool: poolRefOf(pool.limit),
           "resets-at": timeOrNull(pool.resetsAt),
           share,
           used: shown.used,

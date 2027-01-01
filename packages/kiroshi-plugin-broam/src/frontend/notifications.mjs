@@ -1,8 +1,9 @@
 // The Notifications page: a line for each thing that needs a person, with what to do about it. An entry goes with its
 // cause, so nothing here dismisses one.
 import { controlIdentityKey, createIcon, createProviderMark, patchChildren, patchWhenChanged, reuseButton } from "./dom.mjs";
+import { expectedResetRemoved } from "./expected-reset.mjs";
 import { renderFinishButton } from "./finished.mjs";
-import { andList, formatWhen, pct } from "./format.mjs";
+import { andList, formatWhen, fullName, pct } from "./format.mjs";
 
 const turnsOf = (count) => `${count} ${count === 1 ? "turn" : "turns"}`;
 
@@ -11,7 +12,10 @@ export const unaskedWords = (agent, now) => `${turnsOf(agent["turns-without-aski
 
 /** What the entry is about in figures and times. Its title is the service's own text. */
 function factsOf(entry, { at: now, pools }) {
-  const nameOf = (id) => pools.find((pool) => pool.id === id)?.name ?? id;
+  const nameOf = (id) => {
+    const found = pools.find((pool) => pool.id === id);
+    return found ? fullName(found) : id;
+  };
   if (entry.reset) {
     const { because, count, pool, "expires-at": expires } = entry.reset;
     return [
@@ -89,7 +93,7 @@ function actionsOf(ctx, entry, repair) {
     case "reset-missed":
       return [
         go("Set a new time", "budgets", { open: entry.pool.provider, from: entry.id }, "calendar-clock"),
-        change({ text: "Remove", iconName: "x", action: "reset.expect", payload: { resets: [{ pool: entry.pool.id, at: null }] }, summary: `Expected ${entry.pool.name} reset removed` }),
+        change({ text: "Remove", iconName: "x", action: "reset.expect", payload: { resets: [{ pool: entry.pool.id, at: null }] }, summary: expectedResetRemoved(entry.pool) }),
       ];
     case "old-limit":
       return [

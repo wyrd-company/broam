@@ -12,7 +12,7 @@ export function pageFixture(data, action, payload = {}) {
   const { at, caller, division, "xolotl-silent-since": silent } = data;
   const common = { at, caller, "xolotl-silent-since": silent };
   const held = data["held-threads"];
-  const pools = division.pools.map(({ id, provider, name }) => ({ id, provider, name }));
+  const pools = division.pools.map(({ id, provider, name, "full-name": full }) => ({ id, provider, name, "full-name": full }));
   const ref = (id) => {
     const b = division.budgets.find((one) => one.id === id);
     return { id, name: b?.name ?? id };

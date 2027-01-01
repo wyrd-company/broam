@@ -385,8 +385,15 @@ function reconcileChoiceField({ current, saved, validValues, allowEmpty = false,
   return { value: fallback, conflict: true };
 }
 
+/**
+ * What a sentence calls a pool, such as "Antigravity's Gemini models". Beside its provider's mark or in its column,
+ * `name` is enough. A Broam before 0.2.0 gives that alone.
+ */
+const fullName = (pool) => pool?.["full-name"] ?? pool?.name ?? "provider";
+const weekOf = (pool) => (fullName(pool) === pool.name ? `${pool.name}’s week` : `the week for ${fullName(pool)}`);
+
 function poolNameById(division, poolId) {
-  return division?.pools?.find((p) => p.id === poolId)?.name ?? "provider";
+  return fullName(division?.pools?.find((p) => p.id === poolId));
 }
 
 /** What a held reset is called. A Broam before 0.1.2 says only whose it is. */
@@ -3547,7 +3554,7 @@ function renderBar({
       const used = partOfWeek(pool, own?.used);
       const share = partOfWeek(pool, own?.share);
       const unit = pool.inside?.part ? " of " + poolNameById(division, pool.inside.pool) + "’s week" : pool.inside ? " of its own limit" : "";
-      const label = name + " · " + pool.name + ": " + (used == null ? "No reading" : pct(used) + " of " + pct(share) + unit);
+      const label = name + " · " + fullName(pool) + ": " + (used == null ? "No reading" : pct(used) + " of " + pct(share) + unit);
       const hot = shareWarning(pool, own);
       return h("span", { class: "d-lane" + (hot ? " d-hot" : ""), role: "img", title: label, "aria-label": label },
         vertical && !selected ? createProviderMark(doc, pool.provider, 11) : null,
@@ -3562,7 +3569,7 @@ function renderBar({
         ? reuseButton(doc, h, reuseNode, `bar-separate-${key}`, {
             className: "d-num d-both",
             disabled,
-            ariaLabel: `${name}’s shares: ${andList(allowances.map((pool, at) => `${pct(sharesOn(allowances, target)[at])} of ${pool.name}`))}. Change`,
+            ariaLabel: `${name}’s shares: ${andList(allowances.map((pool, at) => `${pct(sharesOn(allowances, target)[at])} of ${fullName(pool)}`))}. Change`,
             text: both,
             onclick: () => onSeparate(target, selected),
           })
@@ -3786,7 +3793,7 @@ function renderFinishButton(ctx, { epic, name, onRefused = null }) {
 
 /** The share that an epic had, such as "40%, and 20% on Codex". */
 function returnedWords({ share, exceptions }) {
-  const others = exceptions.map((one) => `${pct(one.share)} on ${one.pool.name}`);
+  const others = exceptions.map((one) => `${pct(one.share)} on ${fullName(one.pool)}`);
   return others.length > 0 ? `${pct(share)}, and ${andList(others)}` : pct(share);
 }
 
@@ -4483,7 +4490,7 @@ function renderOverrides(ctx, overrides, budgetId) {
   if (overrides.length === 0) return null;
   const list = reuseNode("overrides-list:" + budgetId, () => h("ul", { class: "b-list" }));
   const rows = overrides.map((ov) => {
-    const poolNames = andList(ov.pools.map((p) => p.pool.name));
+    const poolNames = andList(ov.pools.map((p) => fullName(p.pool)));
     const amountLabel = ov.amount === "no-limit" ? `No limit on ${poolNames}` : `${pct(ov.amount)} of ${poolNames}`;
     const usedSummary =
       ov.state === "used"
@@ -6335,7 +6342,7 @@ function renderCourse(ctx, budget, division) {
           {
             class: "b-est-bar",
             role: "img",
-            "aria-label": `${pool.name}: ${spokenSlice(slice, mode)}`,
+            "aria-label": `${fullName(pool)}: ${spokenSlice(slice, mode)}`,
             title: slice.line !== null ? `Even pace ${pct(slice.line)}` : null,
           },
           h("i", { class: "b-est-track", style: `inline-size:${widthOf(slice.share)}` }),
@@ -6570,7 +6577,7 @@ function renderBudgetCell(ctx, budget, pool, column, open) {
   bar.style.inlineSize = (pool.inside?.part ?? 100) + "%";
   bar.setAttribute("role", "img");
   const total = bp.used === bp.own.used && bp.share === bp.own.share ? "" : pct(used) + " of " + pct(share) + unit + ", own ";
-  const summary = pool.name + ": " + total + spokenSlice(slice, mode, total ? "" : unit);
+  const summary = fullName(pool) + ": " + total + spokenSlice(slice, mode, total ? "" : unit);
   bar.setAttribute("aria-label", summary);
   bar.title = summary;
   patchWhenChanged(cell, JSON.stringify([label, bp, summary, outlook, expanded, pool["began-at"], pool.inside, column.pools.length]), () => [
@@ -6907,7 +6914,10 @@ const unaskedWords = (agent, now) => `${turnsOf(agent["turns-without-asking"])} 
 
 /** What the entry is about in figures and times. Its title is the service's own text. */
 function factsOf(entry, { at: now, pools }) {
-  const nameOf = (id) => pools.find((pool) => pool.id === id)?.name ?? id;
+  const nameOf = (id) => {
+    const found = pools.find((pool) => pool.id === id);
+    return found ? fullName(found) : id;
+  };
   if (entry.reset) {
     const { because, count, pool, "expires-at": expires } = entry.reset;
     return [
@@ -6985,7 +6995,7 @@ function actionsOf(ctx, entry, repair) {
     case "reset-missed":
       return [
         go("Set a new time", "budgets", { open: entry.pool.provider, from: entry.id }, "calendar-clock"),
-        change({ text: "Remove", iconName: "x", action: "reset.expect", payload: { resets: [{ pool: entry.pool.id, at: null }] }, summary: `Expected ${entry.pool.name} reset removed` }),
+        change({ text: "Remove", iconName: "x", action: "reset.expect", payload: { resets: [{ pool: entry.pool.id, at: null }] }, summary: expectedResetRemoved(entry.pool) }),
       ];
     case "old-limit":
       return [
@@ -7641,6 +7651,10 @@ function soon(iso, now) {
 }
 const resetExpected = (pool, now) => "Reset expected " + soon(pool["plan-until"], now);
 
+const isPlain = (pool) => fullName(pool) === pool.name;
+const resetOf = (pool) => (isPlain(pool) ? `${pool.name} reset` : `Reset for ${fullName(pool)}`);
+const expectedResetRemoved = (pool) => (isPlain(pool) ? `Expected ${pool.name} reset removed` : `Expected reset for ${fullName(pool)} removed`);
+
 /** The entry that was made for this very limit. A limit that is a part of a week can go by that week's. */
 const ownEntry = (pool) => (pool["expected-reset"]?.pool === pool.id ? pool["expected-reset"] : null);
 
@@ -7783,8 +7797,7 @@ function renderResetForm(ctx, column) {
       return render();
     }
     const moved = form.pool && !goal.pools.some(({ id }) => id === form.pool) ? [{ pool: form.pool, at: null }] : [];
-    const name = goal.pools.length > 1 ? column.name : goal.pools[0].name;
-    void send([...moved, ...goal.pools.map(({ id }) => ({ pool: id, at }))], `${name} reset expected ${soon(at, now)}`, [`reset-line-${goal.pools[0].id}`]);
+    void send([...moved, ...goal.pools.map(({ id }) => ({ pool: id, at }))], `${goal.pools.length > 1 ? `${column.name} reset` : resetOf(goal.pools[0])} expected ${soon(at, now)}`, [`reset-line-${goal.pools[0].id}`]);
   };
 
   const select = (name, label, options, value) => {
@@ -7837,7 +7850,7 @@ function renderResetForm(ctx, column) {
           disabled: !canSendChange() || Boolean(press),
           iconName: "trash-2",
           text: "Remove",
-          onclick: () => void send([{ pool: form.pool, at: null }], `Expected ${column.pools.find(({ id }) => id === form.pool).name} reset removed`, [key("add")]),
+          onclick: () => void send([{ pool: form.pool, at: null }], expectedResetRemoved(column.pools.find(({ id }) => id === form.pool)), [key("add")]),
         })
       : null,
   ]);
@@ -7957,7 +7970,7 @@ function renderSplitLines(ctx, column) {
   return targetsIn(division).flatMap((target) => {
     const shares = sharesOf(column, division, target);
     if (!isSplit(shares)) return [];
-    const text = `${targetName(division, target)}: ${andList(shares.map(({ share }, at) => `${pct(share)} of ${column.groups[at][0].name}`))}`;
+    const text = `${targetName(division, target)}: ${shares.map(({ share }, at) => `${pct(share)} of ${column.groups[at][0].name}`).join(", ")}`;
     return [reuseButton(doc, h, reuseNode, `split-line-${column.id}-${targetKey(target)}`, {
       className: "b-note b-expected",
       disabled: mutationsDisabled(),
@@ -7986,7 +7999,7 @@ function renderSplitForm(ctx, column) {
   const send = () => {
     const { changes } = separateShares.changesOf(form, column);
     if (!canSendChange() || press || !changes?.length || !form.effect || form.effect.division.revision !== division.revision) return;
-    const label = form.isReset ? `${name} same as everywhere on ${column.name}` : `${name} ${andList(column.groups.filter(([pool]) => changes.some((one) => one.pool === pool.id)).map(([pool]) => `${pct(changes.find((one) => one.pool === pool.id).share)} of ${pool.name}`))}`;
+    const label = form.isReset ? `${name} same as everywhere on ${column.name}` : `${name} ${andList(column.groups.filter(([pool]) => changes.some((one) => one.pool === pool.id)).map(([pool]) => `${pct(changes.find((one) => one.pool === pool.id).share)} of ${fullName(pool)}`))}`;
     const fails = (found) => {
       if (state.splitForm === form) Object.assign(form, { effect: null, ...found });
     };
@@ -8050,7 +8063,7 @@ function renderSplitForm(ctx, column) {
     const change = form.effect.changes.at(-1);
     const effects = renderEffectLines({ h, division: form.effect.division, effect: form.effect, primaryTargetKey: targetKey(form.target) });
     const left = form.effect.changes.filter(({ left: of }) => of).map(({ pool, left: of }) => `${pct(of.share)} of ${column.pools.find(({ id }) => id === pool)?.name}`);
-    if (change.left) effects.push(h("span", null, `${change.left.budget.name} has ${andList(left)} left.`));
+    if (change.left) effects.push(h("span", null, `${change.left.budget.name} has ${left.join(", ")} left.`));
     lines.push(h("p", null, effects));
   } else if (form.isPreviewing) lines.push(h("p", { class: "b-dim b-line" }, createIcon(doc, "loader-circle", "spin"), "Checking…"));
   const says = patchWhenChanged(reuseNode(key("says"), () => h("div", { id: key("says"), class: "b-says", role: "status" })), JSON.stringify([form.notice, wrong.error, form.refusal, form.error, form.effect, form.isPreviewing]), () => lines);
@@ -8161,7 +8174,7 @@ function renderWeekBar(ctx, pool, division) {
     (el) => {
       const unit = pool.inside ? (pool.inside.part == null ? " of its own limit" : " of " + division.pools.find((p) => p.id === pool.inside.pool)?.name + "’s week") : "";
       el.style.inlineSize = (pool.inside?.part ?? 100) + "%";
-      const aria = `${pool.name}: ${summary}${unit}` + (expectsReset(pool) ? ", " + time : "");
+      const aria = `${fullName(pool)}: ${summary}${unit}` + (expectsReset(pool) ? ", " + time : "");
       if (el.getAttribute("aria-label") !== aria) el.setAttribute("aria-label", aria);
       if (el._sig !== sig) {
         el._sig = sig;
@@ -11379,7 +11392,7 @@ function mountThreadDetails({ element, scope, host, signal, pollIdleMs = POLL_ID
           drawn,
           offer,
           ctx,
-          label: `Percent of ${andList((drawn.used ?? []).map((u) => u.pool.name)) || "provider"}’s week`,
+          label: `Percent of ${andList((drawn.used ?? []).map((u) => weekOf(u.pool))) || "provider’s week"}`,
           isBusy: busyKey === "other",
           canSend: canSendChange,
           onInput: (text) => {
@@ -11548,7 +11561,7 @@ function mountThreadDetails({ element, scope, host, signal, pollIdleMs = POLL_ID
     if (!hasBudget) return { label: hasOverride ? "Override" : "No budget", canOpen: true };
     const use = fullestOf(drawn.used);
     const used = use && `${round1(use.budget.used)} of ${pct(use.budget.share)}`;
-    return { label: drawn.budget.name, title: used ? `${name}${used} of ${use.pool.name}’s week used${use.estimated ? ", estimated" : ""}.` : `Budget ${drawn.budget.name}`, value: used ? `${use.estimated ? "~" : ""}${used}` : undefined, canOpen: true };
+    return { label: drawn.budget.name, title: used ? `${name}${used} of ${weekOf(use.pool)} used${use.estimated ? ", estimated" : ""}.` : `Budget ${drawn.budget.name}`, value: used ? `${use.estimated ? "~" : ""}${used}` : undefined, canOpen: true };
   }
 
   /** Draws the row, but only when it says something else than before, so that a press on it is not lost. */
@@ -11678,8 +11691,8 @@ function mountThreadDetails({ element, scope, host, signal, pollIdleMs = POLL_ID
         summaries.map((s) => {
           const until = formatReopens({ at: s.until, about: false });
           const main = s.noLimit
-            ? `No limit on ${s.pool.name} until ${until}`
-            : `${round1(s.used)} of ${pct(s.amount)} of ${s.pool.name} used, until ${until}`;
+            ? `No limit on ${fullName(s.pool)} until ${until}`
+            : `${round1(s.used)} of ${pct(s.amount)} of ${fullName(s.pool)} used, until ${until}`;
           const who = s.people.length > 0 ? `. ${andList(s.people)}` : "";
           return h("p", { class: "b-dim" }, `${main}${who}`);
         }),
@@ -11699,8 +11712,8 @@ function mountThreadDetails({ element, scope, host, signal, pollIdleMs = POLL_ID
     if (drawn.moved) {
       children.push(
         hasTopHeading
-          ? h("p", { class: "w-head b-info" }, createIcon(doc, "arrow-right"), h("span", null, `Moved from ${drawn.moved.from.name} to ${drawn.moved.to.name}`))
-          : makeHead("details-head", "w-head b-info", null, [createIcon(doc, "arrow-right"), h("span", null, `Moved from ${drawn.moved.from.name} to ${drawn.moved.to.name}`)]),
+          ? h("p", { class: "w-head b-info" }, createIcon(doc, "arrow-right"), h("span", null, `Moved from ${fullName(drawn.moved.from)} to ${fullName(drawn.moved.to)}`))
+          : makeHead("details-head", "w-head b-info", null, [createIcon(doc, "arrow-right"), h("span", null, `Moved from ${fullName(drawn.moved.from)} to ${fullName(drawn.moved.to)}`)]),
         h("p", { class: "b-dim" }, `${drawn.moved.text}, ${formatShortTime(drawn.moved.at)}`),
       );
     }

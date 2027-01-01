@@ -33,7 +33,7 @@ const granted = (payload) => ({
       at: "2027-03-07T10:00:01Z",
       amount: payload.amount,
       state: "open",
-      pools: [{ pool: { id: "claude/7d", provider: "claude", name: "Claude" }, used: 0, until: "2027-03-10T09:00:00Z" }],
+      pools: [{ pool: { id: "claude/7d", provider: "claude", name: "Claude", "full-name": "Claude" }, used: 0, until: "2027-03-10T09:00:00Z" }],
     },
   },
 });
@@ -604,7 +604,7 @@ describe("the check before a message is sent", () => {
     const other = await open(t, async ({ action }) => (action === "turn.check" ? checked(blocked) : { result: free }));
     await other.write("Go on");
     const move = await other.down("Continue with Antigravity");
-    blocked = blockedBy({ "another-provider": { ...held.blocked["another-provider"], "provider-instance": "codex", "provider-name": "Codex", model: "gpt-6.2-sol", "model-name": "GPT-6.2 Sol", pool: { id: "codex/7d", provider: "codex", name: "Codex" } } });
+    blocked = blockedBy({ "another-provider": { ...held.blocked["another-provider"], "provider-instance": "codex", "provider-name": "Codex", model: "gpt-6.2-sol", "model-name": "GPT-6.2 Sol", pool: { id: "codex/7d", provider: "codex", name: "Codex", "full-name": "Codex" } } });
     await other.renew();
     await other.sees("Continue with Codex");
     await other.page.mouse("mouseReleased", move.x, move.y);

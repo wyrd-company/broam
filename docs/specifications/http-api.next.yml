@@ -17,6 +17,7 @@ components:
         - id
         - provider
         - name
+        - full-name
         - window
         - inside
         - used
@@ -83,6 +84,7 @@ components:
               - id: claude/7d
                 provider: claude
                 name: Claude
+                full-name: Claude
                 window: 7d
                 inside: null
                 used: 69.1
@@ -107,6 +109,7 @@ components:
               - id: claude/7d-fable
                 provider: claude
                 name: Claude Fable
+                full-name: Claude Fable
                 window: 7d-fable
                 inside: {pool: claude/7d, part: 50}
                 used: 45.4

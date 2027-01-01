@@ -294,8 +294,15 @@ export function reconcileChoiceField({ current, saved, validValues, allowEmpty =
   return { value: fallback, conflict: true };
 }
 
+/**
+ * What a sentence calls a pool, such as "Antigravity's Gemini models". Beside its provider's mark or in its column,
+ * `name` is enough. A Broam before 0.2.0 gives that alone.
+ */
+export const fullName = (pool) => pool?.["full-name"] ?? pool?.name ?? "provider";
+export const weekOf = (pool) => (fullName(pool) === pool.name ? `${pool.name}’s week` : `the week for ${fullName(pool)}`);
+
 export function poolNameById(division, poolId) {
-  return division?.pools?.find((p) => p.id === poolId)?.name ?? "provider";
+  return fullName(division?.pools?.find((p) => p.id === poolId));
 }
 
 /** What a held reset is called. A Broam before 0.1.2 says only whose it is. */

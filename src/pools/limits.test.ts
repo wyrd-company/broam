@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { drawsOn, insideOf, isLimit, isShortOf, kindOf, nameOf, partsInVain, windowNameOf } from "./limits.ts";
+import { drawsOn, fullNameOf, insideOf, isLimit, isShortOf, itsOf, kindOf, nameOf, partsInVain, rankOf, windowNameOf } from "./limits.ts";
 import { DAY, HOUR, MINUTE, WEEK, type Limit } from "./types.ts";
 
 const limit = (provider: Limit["provider"], window: string, length: number | null = WEEK): Limit => ({ provider, account: "one", window, length });
@@ -52,7 +52,11 @@ test("a short window belongs to the weekly ones of the same models", () => {
 });
 
 test("each weekly pool has a name of its own", () => {
-  assert.deepEqual(ALL.filter((one) => kindOf(one) === "weekly").map(nameOf), ["Claude", "Claude Fable", "Codex", "Gemini", "Antigravity, other models"]);
+  assert.deepEqual(ALL.filter((one) => kindOf(one) === "weekly").map(nameOf), ["Claude", "Claude Fable", "Codex", "Gemini models", "Claude and GPT models"]);
+  assert.deepEqual(ALL.filter((one) => kindOf(one) === "weekly").map(fullNameOf), ["Claude", "Claude Fable", "Codex", "Antigravity's Gemini models", "Antigravity's Claude and GPT models"]);
+  // One that Broam does not know is told apart by its own word, and comes before what has no group.
+  const unknown = limit("antigravity", "imagen-weekly");
+  assert.deepEqual([nameOf(unknown), fullNameOf(unknown), itsOf(unknown, "week"), rankOf(unknown)], ["Imagen models", "Antigravity's Imagen models", "the week for Antigravity's Imagen models", 0]);
   assert.deepEqual([windowNameOf(CLAUDE[0]!), windowNameOf(limit("codex", "monthly", 30 * DAY)), windowNameOf(limit("codex", "tertiary", null))], ["5-hour limit", "30-day limit", "tertiary limit"]);
 });
 

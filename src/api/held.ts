@@ -2,7 +2,8 @@ import { budgetFor } from "../budgets/division.ts";
 import type { Standing } from "../decisions/standing.ts";
 import type { BudgetId, HeldThread as View, KnownProvider, Label, Need } from "../interface/http-api.generated.ts";
 import { purposeBy } from "../labels/labels.ts";
-import { nameOf, providerName } from "../pools/limits.ts";
+import { providerName } from "../pools/limits.ts";
+import { poolRefOf } from "./overrides.ts";
 import type { HeldThread } from "../turns/turns.ts";
 import { time } from "./words.ts";
 
@@ -34,7 +35,7 @@ export function heldViews(held: readonly Held[], standing: Pick<Standing, "divis
       budget: budgetOf(standing, one),
       "work-type": label["work-type"].value,
       // The pool and the provider come from the record of its hold.
-      pool: { id, provider, name: found === undefined ? providerName(provider) : nameOf(found.limit) },
+      pool: found === undefined ? { id, provider, name: providerName(provider), "full-name": providerName(provider) } : poolRefOf(found.limit),
       since: time(since),
       need: need?.state === "given" ? { low: need.low, high: need.high } : null,
       ...(isLeft(hold) ? { state: "needs-person", reasons: [], reopens: null } : { state: "waiting", reasons, reopens }),

@@ -338,9 +338,9 @@ suite("Broam with stand-ins for Xolotl, Kiroshi and T3 Code", () => {
     box.limits = { readAt: MONDAY, windows: [{ id: "gemini-weekly", minutes: 7 * 24 * 60, used: 15, resetsAt: MONDAY + 3 * DAY }, { id: "3p-weekly", minutes: 7 * 24 * 60, used: 0 }] };
     await join_(box);
     await until(async () => (await broam.look(), (await read()).division.pools.length === 2));
-    const [others, gemini] = (await read()).division.pools;
-    assert.deepEqual([gemini!.name, gemini!.used, gemini!["before-measuring"], gemini!["resets-at"]], ["Gemini", 15, 15, "2027-03-04T09:00:00Z"]);
-    assert.deepEqual([others!.name, others!.used, others!["began-at"], others!["even-pace"], others!.forecast], ["Antigravity, other models", 0, null, null, null]);
+    const [gemini, others] = (await read()).division.pools;
+    assert.deepEqual([gemini!.name, gemini!.used, gemini!["before-measuring"], gemini!["resets-at"]], ["Gemini models", 15, 15, "2027-03-04T09:00:00Z"]);
+    assert.deepEqual([others!.name, others!.used, others!["began-at"], others!["even-pace"], others!.forecast], ["Claude and GPT models", 0, null, null, null]);
     const asked = box.limitsAsked;
     await broam.look();
     assert.equal(box.limitsAsked, asked + 1);

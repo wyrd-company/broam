@@ -7,7 +7,7 @@ import type { PoolNow, Standing } from "../decisions/standing.ts";
 import type { Budget, BudgetId, BudgetOnPool, Loan, Percent, Pool as PoolView, OldLimit, PoolId, Slice, Division as View, Window } from "../interface/http-api.generated.ts";
 import { typeName, type Covers } from "../labels/labels.ts";
 import { elapsed, poolReaches, reaches, type Course } from "../pools/forecast.ts";
-import { drawsOn, insideOf, isShortOf, kindOf, nameOf, providerName, windowNameOf, type Corrections } from "../pools/limits.ts";
+import { drawsOn, fullNameOf, insideOf, isShortOf, kindOf, nameOf, providerName, windowNameOf, type Corrections } from "../pools/limits.ts";
 import type { Pool } from "../pools/pools.ts";
 import type { Seconds } from "../pools/types.ts";
 import { estimateViews } from "./estimates.ts";
@@ -56,6 +56,7 @@ export function divisionView(drawn: Drawn, estimates = estimateViews(drawn)): Vi
       id: pool.id,
       provider: pool.limit.provider,
       name: nameOf(pool.limit),
+      "full-name": fullNameOf(pool.limit),
       window: pool.limit.window,
       inside: insideOf(pool.limit, limits, corrections),
       used: tenthOrNull(stands.used),

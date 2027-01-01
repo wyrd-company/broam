@@ -678,8 +678,10 @@ export interface ThreadRef {
 export interface PoolRef {
   readonly id: PoolId;
   readonly provider: Provider;
-  /** What a page calls it, such as "Claude" or "Gemini". A provider with several weekly pools has a name for each. */
+  /** What a page calls it beside its provider, such as "Claude" or "Gemini models". A provider with several weekly pools has a name for each. */
   readonly name: string;
+  /** What a sentence calls it that does not show its provider, such as "Claude" or "Antigravity's Gemini models". The reasons have this one. */
+  readonly "full-name": string;
 }
 
 export interface BudgetRef {
@@ -1010,8 +1012,10 @@ export interface Division {
 export interface Pool {
   readonly id: PoolId;
   readonly provider: Provider;
-  /** What a page calls it, such as "Claude" or "Gemini". */
+  /** What a page calls it beside its provider, such as "Claude" or "Gemini models". */
   readonly name: string;
+  /** What a sentence calls it that does not show its provider, such as "Claude" or "Antigravity's Gemini models". */
+  readonly "full-name": string;
   /** What the provider's usage window is called, for `pools` in Broam's configuration. */
   readonly window: string;
   /** For a limit of one family of models beside a limit of the whole account, such as Fable's, the pool that all of its use counts in as well. `null` for any other. */

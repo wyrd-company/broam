@@ -1,6 +1,6 @@
 // Held threads, Ready work and Extra usage.
 import { controlIdentityKey, createIcon, createProviderMark, patchChildren, patchWhenChanged, renderSection, reuseButton, syncSelectOptions } from "./dom.mjs";
-import { andList, formatClockTime, formatShortTime, pct, poolNameById, reconcileChoiceField, round1 } from "./format.mjs";
+import { andList, formatClockTime, formatShortTime, fullName, pct, poolNameById, reconcileChoiceField, round1 } from "./format.mjs";
 import { partOfWeek } from "./providers.mjs";
 import { describeState } from "./status.mjs";
 
@@ -308,7 +308,7 @@ export function renderOverrides(ctx, overrides, budgetId) {
   if (overrides.length === 0) return null;
   const list = reuseNode("overrides-list:" + budgetId, () => h("ul", { class: "b-list" }));
   const rows = overrides.map((ov) => {
-    const poolNames = andList(ov.pools.map((p) => p.pool.name));
+    const poolNames = andList(ov.pools.map((p) => fullName(p.pool)));
     const amountLabel = ov.amount === "no-limit" ? `No limit on ${poolNames}` : `${pct(ov.amount)} of ${poolNames}`;
     const usedSummary =
       ov.state === "used"
