@@ -6,7 +6,7 @@ import { MONDAY } from "../../tests/told.ts";
 import { resetEvents } from "../events/resets.ts";
 import { DAY, HOUR, WEEK } from "../pools/types.ts";
 import { behindLine, decide, gateOf } from "./decisions.ts";
-import { asTimePasses } from "./standing.ts";
+import { asTimePasses, nextPlanChange, nextReset } from "./standing.ts";
 
 const main = "claude/7d";
 const inner = "claude/7d-fable";
@@ -27,6 +27,14 @@ test("more can be borrowed, a narrowed gate widens and the line moves without mo
   assert.ok(b.forecast!.pool.forecast < a.forecast!.pool.forecast);
   const gap = (s: typeof before) => behindLine(s, "a", "claude", null, []);
   assert.ok(gap(after) > gap(before));
+});
+
+test("only the plan wakes at the announced time and two hours later", () => {
+  for (const [offset, wake] of [[HOUR, HOUR], [0, 2 * HOUR], [-2 * HOUR, Infinity]] as const) {
+    const now = standing(week, [poolOf(CLAUDE, {})], { announcements: announced(offset) });
+    assert.equal(nextPlanChange(now), MONDAY + wake);
+    assert.equal(nextReset(now), MONDAY + 3 * DAY);
+  }
 });
 
 test("the reserve still holds, and an expected reopening never goes into the past", () => {

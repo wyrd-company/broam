@@ -21,7 +21,7 @@ import { readSecret, SecretError } from "./configuration/secrets.ts";
 import type { Configuration } from "./configuration/service.ts";
 import { blockersOf, isCurrentStanding, otherProviderOf, roomOnOf, type BlockersFacts } from "./decisions/blockers.ts";
 import { budgetName, drawnOn, gateOf } from "./decisions/decisions.ts";
-import { asTimePasses, nextReset, type Going } from "./decisions/standing.ts";
+import { asTimePasses, nextPlanChange, nextReset, type Going } from "./decisions/standing.ts";
 import { GateEvents } from "./events/gates.ts";
 import { resetEvents } from "./events/resets.ts";
 import type { Secret } from "./interface/configuration.generated.ts";
@@ -613,19 +613,21 @@ export class Service {
     wake?.();
   }
 
-  /** Wakes right when the next weekly pool passes its advertised reset so gates open and publish without waiting for a pass. */
+  /** Rechecks gates at a weekly reset and refreshes the plan at an announced time and two hours after it. */
   async #watchResets(): Promise<void> {
     const MAX_SLEEP_MS = 2_000_000_000;
     while (!this.#stop.signal.aborted) {
-      const resetAt = nextReset(this.#standing());
-      if (resetAt === null) {
+      const resetAt = nextReset(this.#standing()) ?? Infinity;
+      const planAt = nextPlanChange(this.#background.stands);
+      const wakeAt = Math.min(resetAt, planAt);
+      if (wakeAt === Infinity) {
         await new Promise<void>((resolve) => {
           if (this.#stop.signal.aborted) return resolve();
           this.#resetWake = resolve;
         });
         continue;
       }
-      const waitMs = Math.max(0, Math.min(MAX_SLEEP_MS, (resetAt - this.#now()) * 1000 + 25));
+      const waitMs = Math.max(0, Math.min(MAX_SLEEP_MS, (wakeAt - this.#now()) * 1000 + 25));
       if (waitMs > 0) {
         const controller = new AbortController();
         this.#resetWake = () => controller.abort();
@@ -634,6 +636,12 @@ export class Service {
       }
       if (this.#stop.signal.aborted) return;
       if (this.#now() >= resetAt) this.checkGates();
+      if (this.#now() >= planAt) {
+        this.#scheduleRefresh();
+        await this.#refreshing;
+        // A failed refresh leaves the old deadline in place.
+        if (nextPlanChange(this.#background.stands) <= this.#now()) await this.#sleep(AGAIN);
+      }
     }
   }
 
