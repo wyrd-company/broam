@@ -294,7 +294,7 @@ function divide(period: Period, work: readonly Work[], rates: readonly Rate[], l
 }
 
 /** Works out a pool from where its last settled period left off, as it stands at a time: the periods that ended since, and its state. The same record gives the same answer, however it came in. */
-export function measure(limit: Limit & { readonly length: Seconds }, limits: readonly Limit[], corrections: Corrections, recorded: Recorded, now: Seconds): { readonly ended: readonly EndedPeriod[]; readonly state: PoolState } {
+export function measure(limit: Limit & { readonly length: Seconds }, limits: readonly Limit[], corrections: Corrections, recorded: Recorded, now: Seconds): { readonly ended: readonly EndedPeriod[]; readonly state: PoolState; readonly accepted?: readonly Reading[] } {
   const { usage, through, promotions = [], isOver = false } = recorded;
   const known = new Map<string | null, boolean>();
   const draws = ({ model }: UsageIn): boolean => known.getOrInsertComputed(model, () => drawsOn(limit, model, limits, corrections));
@@ -332,7 +332,7 @@ export function measure(limit: Limit & { readonly length: Seconds }, limits: rea
     // The reset has passed, no reading has named the next, and nothing was used since.
     if (measured.charges.length === 0) return { ended, state: { status: "not-begun", ...rest, readAt, notDivided: 0, present: null } };
   }
-  return { ended, state: { status: "begun", ...rest, readAt, present: measured } };
+  return { ended, accepted: last.readings, state: { status: "begun", ...rest, readAt, present: measured } };
 }
 
 const learnedOf = (rate: Rate | undefined): Learned | null => (rate === undefined ? null : { since: rate.since, stretches: rate.stretches.slice(-LEARNED_FROM), low: [...rate.low] });

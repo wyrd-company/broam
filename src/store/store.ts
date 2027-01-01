@@ -13,6 +13,7 @@ import { DRIVERS } from "../sources/sessions.ts";
 import { parseStoredNeedAnswer, type ParsedNeed, type RequestSample } from "../turns/need.ts";
 import { Database, type Access, type Row, type Tables } from "./database.ts";
 import type { Estimate } from "../budgets/estimates.ts";
+import type { Announcement } from "../pools/expected-resets.ts";
 import type { RecordedPromotion } from "../pools/promotions.ts";
 
 const SCHEMA = `
@@ -263,7 +264,8 @@ export interface Project {
 export const WORKSPACE_HELD = (workspace: string): string => `workspace:${workspace}:held`;
 export const WORKSPACE_REMOVED = (workspace: string): string => `workspace:${workspace}:removed`;
 
-/** The setting that holds a pool's promotion. */
+/** The settings that hold a pool's expected reset and promotion. */
+export const EXPECTED_RESET = (pool: PoolId): string => `expected-reset:${pool}`;
 export const PROMOTION = (pool: PoolId): string => `promotion:${pool}`;
 /** The setting that marks work as ready, and the one that holds the order of all of it. */
 export const READY = (item: ReadyItemId): string => `ready:${item}`;
@@ -770,6 +772,9 @@ export class Store {
       } else {
         const before = Math.min(at, Number.MAX_SAFE_INTEGER);
         this.#run(`DELETE FROM usage WHERE provider = ?1 AND start < ?3 AND (account IN (?2, '') OR ${NAMED_AT} >= ?3)`, provider, id, before);
+      }
+      for (const [pool, entry] of this.expectedResets()) {
+        if (pool.startsWith(`${provider}/`) && entry.account === id) this.#set(EXPECTED_RESET(pool), null, "account-ended", Math.min(at, Number.MAX_SAFE_INTEGER));
       }
       this.#clearHeldResets(provider);
       this.#run("DELETE FROM account WHERE provider = ?", provider);
@@ -1622,12 +1627,18 @@ export class Store {
     this.#recordSetting(name, value, at);
   }
 
-  /** Keeps since when a promotion or an estimate is so. */
+  /** Keeps the history of promotions, expected resets and estimates. */
   #recordSetting(name: string, value: unknown, at: Seconds): void {
-    if ([PROMOTION(""), ESTIMATE("")].some((kind) => name.startsWith(kind))) this.#run("INSERT INTO recorded (name, value, at) VALUES (?, ?, ?)", name, value === null ? null : JSON.stringify(value), at);
+    if ([PROMOTION(""), EXPECTED_RESET(""), ESTIMATE("")].some((kind) => name.startsWith(kind))) this.#run("INSERT INTO recorded (name, value, at) VALUES (?, ?, ?)", name, value === null ? null : JSON.stringify(value), at);
   }
   #recorded<Value>(kind: string): (Value & Since & { readonly of: string })[] {
     return this.#all("SELECT * FROM (SELECT number, name, value, at, lead(at) OVER (PARTITION BY name ORDER BY number) AS goneAt FROM recorded WHERE substr(name, 1, ?1) = ?2) WHERE value IS NOT NULL ORDER BY number", kind.length, kind).map(({ name, value, at, goneAt }) => ({ ...(JSON.parse(value as string) as Value), of: (name as string).slice(kind.length), at: at as Seconds, goneAt: goneAt as Seconds | null }));
+  }
+
+  /** The entries that still belong to an open week, including those that were missed. */
+  expectedResets(): Map<PoolId, Announcement> {
+    const prefix = EXPECTED_RESET("");
+    return new Map(this.#all("SELECT name, value FROM setting WHERE substr(name, 1, ?1) = ?2 AND value IS NOT NULL", prefix.length, prefix).map(({ name, value }) => [(name as string).slice(prefix.length), JSON.parse(value as string) as Announcement]));
   }
 
   /** Every promotion that was ever recorded, with since when and until when it was. */
