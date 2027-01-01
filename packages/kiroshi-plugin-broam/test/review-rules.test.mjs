@@ -338,7 +338,7 @@ test("Rule C: Xolotl silent aligns visible and spoken text; unreachable says 'ma
   assert.equal(env.root.querySelector("#af-name").value, "Unsaved draft", "refresh must not touch the active draft");
 });
 
-test("Rule D: oversized payload is refused before calling host; threads splits in half at most twice and fails fields instead of keeping stale labels", async () => {
+test("Rule D: oversized payload is refused before calling host; threads splits in half at most twice, and a field keeps its values and asks again", async () => {
   let hostCalls = 0;
   const host = {
     async callOperation() {
@@ -418,13 +418,14 @@ test("Rule D: oversized payload is refused before calling host; threads splits i
   assert.equal(fails2.length, 0);
   assert.equal(sets2.at(-1).length, 8);
 
-  // Now fail even after 2 splits (maxAcceptable = 0) -> must fail field instead of leaving old labels!
+  // Now fail even after 2 splits (maxAcceptable = 0). Broam that starts again looks the same, so the field goes on.
   sizes.length = 0;
   maxAcceptable = 0;
   obs.update(threads8);
   await waitTick(60);
   assert.deepEqual(sizes, [8, 4, 2], "must split at most twice (8 -> 4 -> 2) and stop");
-  assert.equal(fails2.length, 1, "must report field failure when split still fails");
+  assert.equal(fails2.length, 0, "a field that says it failed would stop until a person starts it again");
+  assert.equal(sets2.length, 1, "what the list showed stays");
   ac2.abort();
 });
 

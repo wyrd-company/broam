@@ -13,6 +13,8 @@ import { createBackendCallOperation, makeOverview, makeThreadView, WS_BUILD } fr
 
 const FRONTEND_SOURCE = readFileSync(new URL("../src/frontend.mjs", import.meta.url), "utf8");
 
+const CARD_SOURCE = readFileSync(new URL("./details-card.mjs", import.meta.url), "utf8");
+
 const DETAILS_HOST_HTML = `<!doctype html>
 <html lang="en">
 <head>
@@ -54,9 +56,11 @@ const DETAILS_HOST_HTML = `<!doctype html>
   </main>
   <script type="module">
     import plugin from "/frontend.mjs";
+    import { cardIn, createParts } from "/details-card.mjs";
     let currentSettings = Object.freeze({ effective: {}, revisions: { baseRevision: 1, personalRevision: 1 } });
     const settingsListeners = new Set();
     const baseHost = {
+      parts: createParts(document),
       getSettings: () => currentSettings,
       onSettingsChange: (fn) => {
         settingsListeners.add(fn);
@@ -142,12 +146,12 @@ const DETAILS_HOST_HTML = `<!doctype html>
     const mount = (scope = defaultScope) => {
       const ac = new AbortController();
       let live = true;
-      const card = document.querySelector(".card");
+      const aside = document.querySelector(".card");
       let el = document.getElementById("mount");
       if (el) el.remove();
       el = document.createElement("div");
       el.id = "mount";
-      card.append(el);
+      aside.append(el);
       const guardedHost = Object.freeze({
         ...baseHost,
         getSettings: () => (live ? baseHost.getSettings() : null),
@@ -164,11 +168,15 @@ const DETAILS_HOST_HTML = `<!doctype html>
         },
       });
       const instance = contrib.mount({ element: el, scope, signal: ac.signal, host: guardedHost, pollIdleMs: 60000, pollAnsweringMs: 60000 });
+      const card = cardIn(el);
+      card.keepOpen(MutationObserver);
       window.__detailsTest = {
         el,
         instance,
         ac,
-        getRoot: () => el.shadowRoot,
+        getRoot: () => card.root,
+        text: () => card.text,
+        card,
         refresh: () => document.dispatchEvent(new Event("visibilitychange")),
         updateThread: (threadId) => {
           instance.update({
@@ -235,6 +243,10 @@ async function startDetailsHarness(onAction) {
       res.writeHead(200, { "content-type": "text/javascript; charset=utf-8" }).end(FRONTEND_SOURCE);
       return;
     }
+    if (req.url === "/details-card.mjs") {
+      res.writeHead(200, { "content-type": "text/javascript; charset=utf-8" }).end(CARD_SOURCE);
+      return;
+    }
     if (req.url === "/api/call" && req.method === "POST") {
       const chunks = [];
       for await (const chunk of req) chunks.push(chunk);
@@ -268,7 +280,7 @@ const waitFor = async (page, fnExpr, timeoutMs = 5000) => {
     if (ok) return ok;
     await new Promise((r) => setTimeout(r, 35));
   }
-  const text = await page.evaluate("window.__detailsTest.getRoot().textContent");
+  const text = await page.evaluate("window.__detailsTest.text()");
   throw new Error(`Timed out waiting for: ${fnExpr}\nText was: ${text.slice(0, 400)}`);
 };
 
@@ -330,11 +342,11 @@ test("Chromium details: override, refused override, lost-answer override (same c
   browser = await launchBrowser();
   page = await browser.newPage({ width: 1280, height: 900 });
   await page.goto(harness.url);
-  await waitFor(page, 'window.__detailsTest.getRoot().textContent.includes("Held until")');
+  await waitFor(page, 'window.__detailsTest.text().includes("Held until")');
 
   // 1. Refused override shows Broam's exact refusal inline inside the override group.
   await page.evaluate(`window.__detailsTest.getRoot().querySelector('[data-focus^="details-override:"][data-amount="3"]').click()`);
-  await waitFor(page, 'window.__detailsTest.getRoot().textContent.includes("The provider\'s own limit is reached")');
+  await waitFor(page, 'window.__detailsTest.text().includes("The provider\'s own limit is reached")');
   const firstGrant = recorded.find((r) => r.action === "override.grant");
   assert.equal(firstGrant.payload["held-run"], "run-ov-1");
   assert.equal(firstGrant.payload.amount, 3);
@@ -366,7 +378,7 @@ test("Chromium details: override, refused override, lost-answer override (same c
 
   // 3. Withdraw override.
   await page.evaluate(`window.__detailsTest.getRoot().querySelector('[data-focus^="details-withdraw:"][data-override-id="ov-granted-1"]').click()`);
-  await waitFor(page, 'window.__detailsTest.getRoot().textContent.includes("Override withdrawn. This turn runs to its end.")');
+  await waitFor(page, 'window.__detailsTest.text().includes("Override withdrawn. This turn runs to its end.")');
 });
 
 test("Chromium details: move (visible model name), refused move, lost-answer move, and need.ask (refused, lost-answer, estimating, given)", async (t) => {
@@ -444,13 +456,13 @@ test("Chromium details: move (visible model name), refused move, lost-answer mov
 
   // 1. Refused need.ask -> shows Broam's refusal inline.
   await page.evaluate(`window.__detailsTest.getRoot().querySelector('[data-focus^="details-ask:"]').click()`);
-  await waitFor(page, 'window.__detailsTest.getRoot().textContent.includes("The thread has no requests yet")');
+  await waitFor(page, 'window.__detailsTest.text().includes("The thread has no requests yet")');
 
   // 2. Lost answer on need.ask -> retries with exact same change-id -> enters Estimating with ticking seconds and pressable overrides!
   askMode = "lost-once";
   const askBefore = recorded.filter((r) => r.action === "need.ask").length;
   await page.evaluate(`window.__detailsTest.getRoot().querySelector('[data-focus^="details-ask:"]').click()`);
-  await waitFor(page, 'window.__detailsTest.getRoot().textContent.includes("Estimating")');
+  await waitFor(page, 'window.__detailsTest.text().includes("Estimating")');
   const askRetryCalls = recorded.filter((r) => r.action === "need.ask").slice(askBefore);
   assert.equal(askRetryCalls.length, 2);
   assert.equal(askRetryCalls[0].payload["change-id"], askRetryCalls[1].payload["change-id"]);
@@ -478,18 +490,18 @@ test("Chromium details: move (visible model name), refused move, lost-answer mov
     },
   });
   await page.evaluate(`window.__detailsTest.refresh()`);
-  await waitFor(page, 'window.__detailsTest.getRoot().textContent.includes("Needs 1–2%: the error text")');
+  await waitFor(page, 'window.__detailsTest.text().includes("Needs 1–2%: the error text")');
   assert.equal(await page.evaluate("document.activeElement?.id"), "outside-host-input", "background poll must never steal focus");
 
   // 3. Refused move -> shows refusal inline.
   await page.evaluate(`window.__detailsTest.getRoot().querySelector('[data-focus^="details-move:"]').click()`);
-  await waitFor(page, 'window.__detailsTest.getRoot().textContent.includes("Something blocks the thread on the other provider too")');
+  await waitFor(page, 'window.__detailsTest.text().includes("Something blocks the thread on the other provider too")');
 
   // 4. Lost answer on move -> retries with exact same change-id and held-run -> settles to Moved state.
   moveMode = "lost-once";
   const moveBefore = recorded.filter((r) => r.action === "thread.move").length;
   await page.evaluate(`window.__detailsTest.getRoot().querySelector('[data-focus^="details-move:"]').click()`);
-  await waitFor(page, 'window.__detailsTest.getRoot().textContent.includes("Moved from Claude to Gemini")');
+  await waitFor(page, 'window.__detailsTest.text().includes("Moved from Claude to Gemini")');
   const moveRetryCalls = recorded.filter((r) => r.action === "thread.move").slice(moveBefore);
   assert.equal(moveRetryCalls.length, 2);
   assert.equal(moveRetryCalls[0].payload["change-id"], moveRetryCalls[1].payload["change-id"]);
@@ -579,7 +591,7 @@ test("Chromium details: thread goes on by itself, concurrent overrides (refusal 
   browser = await launchBrowser();
   page = await browser.newPage({ width: 1280, height: 900 });
   await page.goto(harness.url);
-  await waitFor(page, 'window.__detailsTest.getRoot().textContent.includes("Held until")');
+  await waitFor(page, 'window.__detailsTest.text().includes("Held until")');
 
   // Keyboard check: open Another amount -> Escape returns focus to trigger button -> no dialogs anywhere.
   await page.evaluate(`window.__detailsTest.getRoot().querySelector('[data-focus^="details-another-btn:"]').click()`);
@@ -590,8 +602,8 @@ test("Chromium details: thread goes on by itself, concurrent overrides (refusal 
 
   // 1. Thread goes on by itself while details are open.
   await page.evaluate(`window.__detailsTest.getRoot().querySelector('[data-focus^="details-override:"][data-amount="3"]').click()`);
-  await waitFor(page, 'window.__detailsTest.getRoot().textContent.includes("Continued")');
-  assert.match(await page.evaluate("window.__detailsTest.getRoot().textContent"), /The thread changed since you saw it\./u);
+  await waitFor(page, 'window.__detailsTest.text().includes("Continued")');
+  assert.match(await page.evaluate("window.__detailsTest.text()"), /The thread changed since you saw it\./u);
 
   // 2. Second person overrides at the same time -> Case A: refused with not-held, shows first person's override.
   scenario = "race-refused";
@@ -599,8 +611,8 @@ test("Chromium details: thread goes on by itself, concurrent overrides (refusal 
   await page.evaluate(`window.__detailsTest.remount()`);
   await waitFor(page, 'window.__detailsTest.getRoot().querySelector("[data-focus^=\\"details-override:\\"][data-amount=\\"3\\"]") !== null');
   await page.evaluate(`window.__detailsTest.getRoot().querySelector('[data-focus^="details-override:"][data-amount="3"]').click()`);
-  await waitFor(page, 'window.__detailsTest.getRoot().textContent.includes("0 of 3% of Claude used")');
-  const raceAText = await page.evaluate("window.__detailsTest.getRoot().textContent");
+  await waitFor(page, 'window.__detailsTest.text().includes("0 of 3% of Claude used")');
+  const raceAText = await page.evaluate("window.__detailsTest.text()");
   assert.match(raceAText, /The thread changed since you saw it\./u);
   assert.match(raceAText, /Ben Ito/u);
 
@@ -610,7 +622,7 @@ test("Chromium details: thread goes on by itself, concurrent overrides (refusal 
   await page.evaluate(`window.__detailsTest.remount()`);
   await waitFor(page, 'window.__detailsTest.getRoot().querySelector("[data-focus^=\\"details-override:\\"][data-amount=\\"3\\"]") !== null');
   await page.evaluate(`window.__detailsTest.getRoot().querySelector('[data-focus^="details-override:"][data-amount="3"]').click()`);
-  await waitFor(page, 'window.__detailsTest.getRoot().textContent.includes("0 of 6% of Claude used")');
+  await waitFor(page, 'window.__detailsTest.text().includes("0 of 6% of Claude used")');
 
   // 4. Phone width & dark mode check: zero horizontal overflow, touch targets >= 40px on .w-amount.
   currentView = makeThreadView({ "held-run": "run-phone" });
@@ -731,7 +743,7 @@ test("Chromium details: label editing with saw, label-changed peer reconciliatio
   })()`);
   await waitFor(page, 'window.__detailsTest.getRoot().querySelector("[data-focus=\\"details-label-budget\\"]")?.value === "billing"');
   assert.equal(await page.evaluate('window.__detailsTest.getRoot().querySelector("[data-focus=\\"details-label-type\\"]").value'), "building");
-  assert.match(await page.evaluate("window.__detailsTest.getRoot().textContent"), /The thread's budget changed since you saw it\./u);
+  assert.match(await page.evaluate("window.__detailsTest.text()"), /The thread's budget changed since you saw it\./u);
   assert.equal(recorded.filter((r) => r.action === "thread.label").length, 1, "must not auto-resend on label-changed");
 
   // Deliberate Save now sends updated saw and only work-type: "building" (omits owner).
@@ -910,7 +922,7 @@ test("Chromium review repro 1 (r5090317430): control identity by action, stable 
     },
   });
   await page.evaluate(`window.__detailsTest.refresh()`);
-  await waitFor(page, 'window.__detailsTest.getRoot().textContent.includes("Continue with Codex")');
+  await waitFor(page, 'window.__detailsTest.text().includes("Continue with Codex")');
   assert.equal(await page.evaluate('window.__detailsTest.getRoot().activeElement?.dataset?.focus'), "details-head");
   await page.send("Input.dispatchKeyEvent", { type: "keyDown", key: "Enter", code: "Enter", text: "\r", windowsVirtualKeyCode: 13 });
   await page.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13 });
@@ -1006,7 +1018,7 @@ test("Chromium review repros 2 & 5 (r5090317640, r5090318313): split caller mism
   browser = await launchBrowser();
   page = await browser.newPage({ width: 1280, height: 900 });
   await page.goto(harness.url);
-  await waitFor(page, 'window.__detailsTest.getRoot().textContent.includes("Ana Budget")');
+  await waitFor(page, 'window.__detailsTest.text().includes("Ana Budget")');
 
   // Mount Budget page AND thread fields alongside details (all sharing broamStore).
   await page.evaluate(`window.__detailsTest.mountPage()`);
@@ -1016,7 +1028,7 @@ test("Chromium review repros 2 & 5 (r5090317640, r5090318313): split caller mism
   await page.evaluate(`window.__detailsTest.mountFields(["thread-a", "thread-b"])`);
 
   // All three mounted contributions (details, page, fields) must automatically clear Ana and refresh to Ben!
-  await waitFor(page, 'window.__detailsTest.getRoot().textContent.includes("Ben Budget")');
+  await waitFor(page, 'window.__detailsTest.text().includes("Ben Budget")');
   await waitFor(page, 'window.__pageTest.getRoot().textContent.includes("Ben Budget")');
   await waitFor(page, 'window.__fieldsTest.published.some((batch) => batch.length === 2 && batch.every((e) => e.value === "billing"))');
 
@@ -1092,7 +1104,7 @@ test("Chromium review repro 3 (r5090317896): delayed refusal/open press stays bo
   // Release Thread A's refusal -> Thread B must show ZERO refusal words and keep its focus!
   releaseThreadARefusal();
   await new Promise((r) => setTimeout(r, 120));
-  const textB = await page.evaluate("window.__detailsTest.getRoot().textContent");
+  const textB = await page.evaluate("window.__detailsTest.text()");
   assert.doesNotMatch(textB, /The thread changed since you saw it\./u, "Thread A refusal must never appear on Thread B");
   assert.ok((await page.evaluate('window.__detailsTest.getRoot().activeElement?.dataset?.focus ?? ""')).includes("run-B"));
 
@@ -1183,8 +1195,8 @@ test("Chromium review repros 4 & 6 (r5090318115, r5090323158): open override and
   await page.goto(harness.url);
   await waitFor(page, 'window.__detailsTest.getRoot().querySelector("[data-focus^=\\"details-withdraw:\\"][data-override-id=\\"ov-weekly-1\\"]") !== null');
 
-  const cardText = await page.evaluate("window.__detailsTest.getRoot().textContent");
-  assert.match(cardText, /Codex’s limit is reached/u);
+  const cardText = await page.evaluate("window.__detailsTest.text()");
+  assert.match(cardText, /Codex's 5-hour limit is reached/u);
   assert.match(cardText, /0\.4 of 3% of Codex used/u, "active weekly override summary stays visible while held on provider limit");
   assert.match(cardText, /Moved from Claude to Codex/u, "moved notice stays visible while held");
   assert.match(cardText, /Withdraw override/u, "Withdraw button stays visible while held on provider limit");
@@ -1256,7 +1268,7 @@ test("Chromium review round 2 repro 1 (r5090615211): control identity includes p
     blocked: { ...makeThreadView().blocked, "another-provider": null, ask: null, override: { ...makeThreadView().blocked.override, amounts: [1, 3, 5] } },
   });
   await page.evaluate(`window.__detailsTest.refresh()`);
-  await waitFor(page, 'window.__detailsTest.getRoot().textContent.includes("Checkout, Codex")');
+  await waitFor(page, 'window.__detailsTest.text().includes("Codex42.2 of 40%")');
   const afterModelChange = await page.evaluate(`(() => {
     const r = window.__detailsTest.getRoot();
     return {
@@ -1291,7 +1303,7 @@ test("Chromium review round 2 repro 1 (r5090615211): control identity includes p
     },
   });
   await page.evaluate(`window.__detailsTest.refresh()`);
-  await waitFor(page, 'window.__detailsTest.getRoot().textContent.includes("Codex 5h")');
+  await waitFor(page, 'window.__detailsTest.text().includes("Codex 5h")');
   const afterPoolChange = await page.evaluate(`(() => {
     const r = window.__detailsTest.getRoot();
     return {
@@ -1344,7 +1356,7 @@ test("Chromium review round 3 repros (r5090880791, r5090880933, issue #30): no d
   browser = await launchBrowser();
   page = await browser.newPage({ width: 1280, height: 900 });
   await page.goto(harness.url);
-  await waitFor(page, 'window.__detailsTest.getRoot().textContent.includes("42.2 of 40%")');
+  await waitFor(page, 'window.__detailsTest.text().includes("42.2 of 40%")');
 
   // 1. r5090880791: focus a preset override, hold A and S, release both rapidly -> subsequent polls draw immediately!
   await page.evaluate(`window.__detailsTest.getRoot().querySelector('[data-focus^="details-override:"][data-amount="3"]').focus()`);
@@ -1360,7 +1372,7 @@ test("Chromium review round 3 repros (r5090880791, r5090880933, issue #30): no d
       used: [{ pool: { id: "claude/7d", provider: "claude", name: "Claude" }, thread: 1.5, budget: { used: nextUsed, share: 40 }, cap: null, estimated: false, "read-at": "2027-03-07T09:59:00Z" }],
     });
     await page.evaluate(`window.__detailsTest.refresh()`);
-    await waitFor(page, `window.__detailsTest.getRoot().textContent.includes(${JSON.stringify(`${nextUsed} of 40%`)})`);
+    await waitFor(page, `window.__detailsTest.text().includes(${JSON.stringify(`${nextUsed} of 40%`)})`);
   }
 
   // 2. r5090880933: press a preset override, lose pointer capture without pointerup/pointercancel, leave pointer in card -> polls draw immediately!
@@ -1378,7 +1390,7 @@ test("Chromium review round 3 repros (r5090880791, r5090880933, issue #30): no d
       used: [{ pool: { id: "claude/7d", provider: "claude", name: "Claude" }, thread: 1.6, budget: { used: nextUsed, share: 40 }, cap: null, estimated: false, "read-at": "2027-03-07T09:59:10Z" }],
     });
     await page.evaluate(`window.__detailsTest.refresh()`);
-    await waitFor(page, `window.__detailsTest.getRoot().textContent.includes(${JSON.stringify(`${nextUsed} of 40%`)})`);
+    await waitFor(page, `window.__detailsTest.text().includes(${JSON.stringify(`${nextUsed} of 40%`)})`);
   }
   await page.mouse("mouseReleased", 2, 2, { buttons: 0 });
 
@@ -1390,7 +1402,7 @@ test("Chromium review round 3 repros (r5090880791, r5090880933, issue #30): no d
     used: [{ pool: { id: "claude/7d", provider: "claude", name: "Claude" }, thread: 2.2, budget: { used: 31.0, share: 40 }, cap: null, estimated: false, "read-at": "2027-03-07T09:59:20Z" }],
   });
   await page.evaluate(`window.__detailsTest.refresh()`);
-  await waitFor(page, 'window.__detailsTest.getRoot().textContent.includes("2.2%")');
+  await waitFor(page, 'window.__detailsTest.text().includes("2.2%")');
   await page.send("Input.dispatchKeyEvent", { type: "keyDown", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
   await page.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
   await page.send("Input.dispatchKeyEvent", { type: "keyUp", key: "ArrowRight", code: "ArrowRight", windowsVirtualKeyCode: 39 });
@@ -1399,10 +1411,10 @@ test("Chromium review round 3 repros (r5090880791, r5090880933, issue #30): no d
     used: [{ pool: { id: "claude/7d", provider: "claude", name: "Claude" }, thread: 4.4, budget: { used: 31.0, share: 40 }, cap: null, estimated: false, "read-at": "2027-03-07T09:59:30Z" }],
   });
   await page.evaluate(`window.__detailsTest.refresh()`);
-  await waitFor(page, 'window.__detailsTest.getRoot().textContent.includes("4.4%")');
+  await waitFor(page, 'window.__detailsTest.text().includes("4.4%")');
   await page.send("Input.dispatchKeyEvent", { type: "keyDown", key: "ArrowRight", code: "ArrowRight", windowsVirtualKeyCode: 39 });
   await page.send("Input.dispatchKeyEvent", { type: "keyUp", key: "ArrowRight", code: "ArrowRight", windowsVirtualKeyCode: 39 });
-  assert.match(await page.evaluate("window.__detailsTest.getRoot().textContent"), /4\.4%/u, "must never rewind to older 2.2% figure");
+  assert.match(await page.evaluate("window.__detailsTest.text()"), /4\.4%/u, "must never rewind to older 2.2% figure");
 
   // 4. Text field while composing / typing: renewals draw immediately without replacing or overwriting the focused input!
   await page.evaluate(`window.__detailsTest.getRoot().querySelector('[data-focus^="details-another-btn:"]').click()`);
@@ -1421,7 +1433,7 @@ test("Chromium review round 3 repros (r5090880791, r5090880933, issue #30): no d
     used: [{ pool: { id: "claude/7d", provider: "claude", name: "Claude" }, thread: 4.9, budget: { used: 28.5, share: 40 }, cap: null, estimated: false, "read-at": "2027-03-07T09:59:40Z" }],
   });
   await page.evaluate(`window.__detailsTest.refresh()`);
-  await waitFor(page, 'window.__detailsTest.getRoot().textContent.includes("28.5 of 40%")');
+  await waitFor(page, 'window.__detailsTest.text().includes("28.5 of 40%")');
   const imeCheck = await page.evaluate(`(() => {
     const r = window.__detailsTest.getRoot();
     const inp = r.querySelector('[data-focus^="details-another-input:"]');
@@ -1523,7 +1535,7 @@ test("Chromium split-press contract: every control kind with renewal between dow
                 : kind === "withdraw"
                   ? `[data-focus^="details-withdraw:"][data-override-id="${ovId}"]`
                   : `[data-focus="details-label-btn"]`;
-      await waitFor(page, `window.__detailsTest.getRoot().querySelector(${JSON.stringify(selector)}) !== null && window.__detailsTest.getRoot().textContent.includes("42.2 of 40%")`);
+      await waitFor(page, `window.__detailsTest.getRoot().querySelector(${JSON.stringify(selector)}) !== null && window.__detailsTest.text().includes("42.2 of 40%")`);
 
       if (kind === "label") {
         await page.evaluate(`window.__detailsTest.getRoot().querySelector('[data-focus="details-label-btn"]').click()`);
@@ -1610,7 +1622,7 @@ test("Chromium split-press contract: every control kind with renewal between dow
       const countBefore = recorded.length;
       await page.evaluate(`window.__detailsTest.refresh()`);
       // Wait for the renewal to actually draw in the DOM while mouse is STILL held down!
-      await waitFor(page, `window.__detailsTest.getRoot().textContent.includes(${JSON.stringify(`${updatedUsed} of 40%`)})`);
+      await waitFor(page, `window.__detailsTest.text().includes(${JSON.stringify(`${updatedUsed} of 40%`)})`);
 
       const stillSameEl = await page.evaluate(`window.__detailsTest.getRoot().querySelector(${JSON.stringify(targetSelector)}) === window.__pressedEl`);
       if (mode === "same-meaning") {
@@ -1727,7 +1739,7 @@ test("Chromium review round 2 repro 3 (r5090615825): caller change immediately c
   browser = await launchBrowser();
   page = await browser.newPage({ width: 1280, height: 900 });
   await page.goto(harness.url);
-  await waitFor(page, 'window.__detailsTest.getRoot().textContent.includes("Ana Secret Budget")');
+  await waitFor(page, 'window.__detailsTest.text().includes("Ana Secret Budget")');
 
   await page.evaluate(`window.__detailsTest.mountFields(["thread-x"])`);
   await waitFor(page, 'window.__fieldsTest.choices.at(-1)?.some((c) => c.value === "ana-secret")');
@@ -1737,7 +1749,7 @@ test("Chromium review round 2 repro 3 (r5090615825): caller change immediately c
   caller = "caller-ben-r2-fields";
   holdCallerBThreads = true;
   await page.evaluate(`window.__detailsTest.refresh()`);
-  await waitFor(page, 'window.__detailsTest.getRoot().textContent.includes("Ben Team Budget")');
+  await waitFor(page, 'window.__detailsTest.text().includes("Ben Team Budget")');
 
   // Wait until Caller B's threads fetch is actually held in flight.
   for (let i = 0; i < 40 && !releaseCallerBThreads; i += 1) await new Promise((r) => setTimeout(r, 20));
@@ -1762,7 +1774,7 @@ test("Chromium review round 2 repro 3 (r5090615825): caller change immediately c
   );
   assert.deepEqual(
     midSwitch.budgetChoices,
-    [{ value: "unassigned", label: "Unassigned" }],
+    [{ value: "unassigned", label: "None" }],
     "budget choices reset immediately to session-independent default",
   );
   assert.equal(
@@ -1839,7 +1851,7 @@ test("Chromium review round 4 (r5091120612, issue #31): Save is keyed by its exa
       used: [{ pool: { id: "claude/7d", provider: "claude", name: "Claude" }, thread: 1.4, budget: { used: 42.2, share: 40 }, cap: null, estimated: false, "read-at": "2027-03-07T09:58:00Z" }],
     });
     await page.evaluate(`window.__detailsTest.updateThread(${JSON.stringify(threadId)})`);
-    await waitFor(page, 'window.__detailsTest.getRoot().querySelector("[data-focus=\\"details-label-btn\\"]") !== null && window.__detailsTest.getRoot().textContent.includes("42.2 of 40%")');
+    await waitFor(page, 'window.__detailsTest.getRoot().querySelector("[data-focus=\\"details-label-btn\\"]") !== null && window.__detailsTest.text().includes("42.2 of 40%")');
     await page.evaluate(`window.__detailsTest.getRoot().querySelector('[data-focus="details-label-btn"]').click()`);
     await waitFor(page, 'window.__detailsTest.getRoot().querySelector("#broam-lf-budget option[value=\\"billing\\"]") !== null');
     await page.evaluate(`(() => {
@@ -1960,7 +1972,7 @@ test("Chromium review round 4 (r5091120612, issue #31): Save is keyed by its exa
     const nextUsed = 30 + seq;
     currentView = c.mutate(currentView, nextUsed);
     await page.evaluate(`window.__detailsTest.refresh()`);
-    await waitFor(page, `window.__detailsTest.getRoot().textContent.includes(${JSON.stringify(`${nextUsed} of 40%`)})`);
+    await waitFor(page, `window.__detailsTest.text().includes(${JSON.stringify(`${nextUsed} of 40%`)})`);
 
     const stillSameSave = await page.evaluate(`window.__detailsTest.getRoot().querySelector('[data-action="label-save"]') === window.__pressedSave`);
     assert.equal(stillSameSave, c.expectSend, `${c.name}: Save element reuse must match whether outgoing payload stayed identical`);
@@ -2120,7 +2132,7 @@ test("Chromium fuzz: renewing details (including provider/model and held-run cha
                 : kind === "withdraw"
                   ? `[data-focus^="details-withdraw:"][data-override-id="${ovId}"]`
                   : `[data-focus="details-label-btn"]`;
-      await waitFor(page, `window.__detailsTest.getRoot().querySelector(${JSON.stringify(selector)}) !== null && window.__detailsTest.getRoot().textContent.includes("42.2 of 40%")`);
+      await waitFor(page, `window.__detailsTest.getRoot().querySelector(${JSON.stringify(selector)}) !== null && window.__detailsTest.text().includes("42.2 of 40%")`);
 
       if (kind === "label") {
         await page.evaluate(`window.__detailsTest.getRoot().querySelector('[data-focus="details-label-btn"]').click()`);
@@ -2199,7 +2211,7 @@ test("Chromium fuzz: renewing details (including provider/model and held-run cha
       if (deterministicSplit) {
         await page.mouse("mousePressed", rect.x, rect.y, { buttons: 1 });
         await page.evaluate(`window.__detailsTest.refresh()`);
-        await waitFor(page, `window.__detailsTest.getRoot().textContent.includes(${JSON.stringify(`${renewedUsed} of 40%`)})`);
+        await waitFor(page, `window.__detailsTest.text().includes(${JSON.stringify(`${renewedUsed} of 40%`)})`);
         await page.mouse("mouseReleased", rect.x, rect.y, { buttons: 0 });
       } else {
         const delayBeforeRenew = Math.floor(rand() * 15);
@@ -2211,7 +2223,7 @@ test("Chromium fuzz: renewing details (including provider/model and held-run cha
         await new Promise((r) => setTimeout(r, Math.floor(rand() * 15)));
         await page.mouse("mouseReleased", rect.x, rect.y, { buttons: 0 });
         await renewPromise;
-        await waitFor(page, `window.__detailsTest.getRoot().textContent.includes(${JSON.stringify(`${renewedUsed} of 40%`)})`);
+        await waitFor(page, `window.__detailsTest.text().includes(${JSON.stringify(`${renewedUsed} of 40%`)})`);
       }
 
       // Wait on actual events rather than fixed wall-clock sleeps:
@@ -2276,6 +2288,6 @@ test("Chromium details: a long word in what the agent or Broam says stays inside
     await harness.close();
   });
   await page.goto(harness.url);
-  await waitFor(page, `window.__detailsTest.getRoot().textContent.includes("Needs 1–2%")`);
+  await waitFor(page, `window.__detailsTest.text().includes("Needs 1–2%")`);
   assert.equal(await page.evaluate("document.documentElement.scrollWidth"), 320);
 });

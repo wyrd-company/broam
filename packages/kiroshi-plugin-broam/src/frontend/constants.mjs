@@ -6,7 +6,7 @@ export const MAX_PAYLOAD_BYTES = 60_000;
 export const MAX_THREADS_PER_CALL = 100;
 export const MAX_FIELD_CHOICES = 50;
 
-// Standalone SVGs for Kiroshi contract 1.3 contributions (drawn in one color by the host).
+// Standalone SVGs for Kiroshi (drawn in one color by the host).
 const standaloneSvg = (inner) =>
   `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${inner}</svg>`;
 
@@ -53,6 +53,7 @@ const BROAM_ICON =
 
 export const SIDEBAR_PAGE_ICON = BROAM_ICON;
 export const BUDGET_FIELD_ICON = BROAM_ICON;
+export const RETRY_ICON = standaloneSvg('<path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/>');
 export const WORK_TYPE_FIELD_ICON = standaloneSvg(ICONS.tag);
 
 // Provider marks as T3 Code draws them (with their brand colours).

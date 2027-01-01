@@ -1,4 +1,4 @@
-// Kiroshi backend contract 1.5, on the Controller. Passes each action to Broam through the
+// Kiroshi backend contract 1.6, on the Controller. Passes each action to Broam through the
 // declared signed connection `wyrd.broam.service` and holds no budget rule of its own.
 
 const PLUGIN_ID = "wyrd.broam";

@@ -12,8 +12,8 @@ test("manifest declares the signed controller-only connection and matches backen
   assert.ok(pkg.keywords.includes("kiroshi-plugin"));
   assert.equal(manifest.pluginId, "wyrd.broam");
   assert.deepEqual(manifest.places, ["controller"]);
-  assert.deepEqual(manifest.access.required, ["connection.call:wyrd.broam.service"]);
-  assert.equal(manifest.backend.backendContract, "1.5");
+  assert.deepEqual(manifest.uses, ["connection.call:wyrd.broam.service", "message.check"]);
+  assert.equal(manifest.backend.backendContract, "1.6");
   assert.equal(manifest.backend.operations.length, 1);
   assert.equal(manifest.backend.operations[0].tool, undefined);
 

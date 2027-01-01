@@ -9,6 +9,7 @@ import { launchBrowser } from "./cdp.mjs";
 import { createBackendCallOperation, makeOverview, makeThreadView, WS_BUILD, WS_DOCS } from "./fixtures.mjs";
 
 const FRONTEND_SOURCE = readFileSync(new URL("../src/frontend.mjs", import.meta.url), "utf8");
+const CARD_SOURCE = readFileSync(new URL("./details-card.mjs", import.meta.url), "utf8");
 
 const HOST_HTML = `<!doctype html>
 <html lang="en">
@@ -40,9 +41,11 @@ const HOST_HTML = `<!doctype html>
   </main>
   <script type="module">
     import plugin from "/frontend.mjs";
+    import { cardIn, createParts } from "/details-card.mjs";
     const settings = Object.freeze({ effective: {}, revisions: { baseRevision: 1, personalRevision: 1 } });
     const settled = { overview: 0 };
     const host = {
+      parts: createParts(document),
       getSettings: () => settings,
       onSettingsChange: () => () => {},
       openThread: () => {},
@@ -81,7 +84,7 @@ const HOST_HTML = `<!doctype html>
     window.__broamTest = {
       settled,
       getRoot: () => mountEl.shadowRoot,
-      getDetailsRoot: () => document.getElementById("details-mount").shadowRoot,
+      getDetailsRoot: () => cardIn(document.getElementById("details-mount")).root,
       triggerRenewal: () => document.dispatchEvent(new Event("visibilitychange")),
       mountDetails: (environmentId, threadId) => {
         detailsAc?.abort();
@@ -114,6 +117,10 @@ const HOST_HTML = `<!doctype html>
 async function startHarness(onAction) {
   const callOperation = createBackendCallOperation(onAction);
   const server = createServer(async (req, res) => {
+    if (req.url === "/details-card.mjs") {
+      res.writeHead(200, { "content-type": "text/javascript; charset=utf-8" }).end(CARD_SOURCE);
+      return;
+    }
     if (req.url === "/frontend.mjs") {
       res.writeHead(200, { "content-type": "text/javascript; charset=utf-8" }).end(FRONTEND_SOURCE);
       return;

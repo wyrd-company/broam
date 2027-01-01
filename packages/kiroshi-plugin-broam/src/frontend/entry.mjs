@@ -1,15 +1,15 @@
-// Kiroshi frontend plugin entry for Broam (contract 1.3).
+// Kiroshi frontend plugin entry for Broam (contract 1.4).
 import { checkMessage, mountMessageChoices } from "./composer.mjs";
 import { PLUGIN_ID, SIDEBAR_PAGE_ICON } from "./constants.mjs";
 import { mountThreadDetails } from "./details.mjs";
-import { createThreadFieldContributions } from "./fields.mjs";
+import { budgetMenuItems, createThreadFieldContributions } from "./fields.mjs";
 import { mountBudgetPage } from "./page.mjs";
 
 export { chunkThreads, buildBudgetChoices, buildWorkTypeChoices };
 
 export default {
   pluginId: PLUGIN_ID,
-  contractVersion: "1.3",
+  contractVersion: "1.4",
   contributions: [
     {
       point: "sidebar-page",
@@ -21,8 +21,14 @@ export default {
     {
       point: "thread-details-widget",
       id: "thread-details",
-      title: "Budget",
+      title: "Thread details",
       mount: mountThreadDetails,
+    },
+    {
+      point: "thread-menu",
+      id: "set-budget",
+      title: "Menu of a thread in the sidebar",
+      items: budgetMenuItems,
     },
     ...createThreadFieldContributions(),
     {

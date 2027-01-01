@@ -7,6 +7,7 @@ import { Window } from "happy-dom";
 import { broamStore } from "../src/frontend/api.mjs";
 import { describeState } from "../src/frontend/status.mjs";
 import plugin from "../src/frontend.mjs";
+import { cardIn, createParts } from "./details-card.mjs";
 import { createBackendCallOperation, makeThreadView, WS_BUILD } from "./fixtures.mjs";
 
 const waitTick = (ms = 25) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -56,6 +57,7 @@ function createDetailsEnv(onAction, {
 
   // Matches Kiroshi 0.6.0 lifecycle.ts guardedHost: disposed views return null settings and reject with cancelled.
   const host = Object.freeze({
+    parts: createParts(win.document),
     getSettings: () => (live ? currentSettings : null),
     onSettingsChange: (fn) => {
       if (!live) return () => {};
@@ -81,8 +83,8 @@ function createDetailsEnv(onAction, {
   const contrib = plugin.contributions.find((c) => c.point === "thread-details-widget");
   assert.ok(contrib, "thread-details-widget contribution must be registered");
   const instance = contrib.mount({ element: el, scope, signal: ac.signal, host, pollIdleMs, pollAnsweringMs });
-  const root = el.shadowRoot;
-  const text = () => root.textContent.replaceAll(/\s+/gu, " ").trim();
+  const card = cardIn(el);
+  const text = () => card.text;
   const setVisibility = (next) => {
     currentVisibility = next;
     win.document.dispatchEvent(new win.Event("visibilitychange"));
@@ -100,7 +102,7 @@ function createDetailsEnv(onAction, {
     instance.dispose();
     win.close();
   };
-  return { win, el, root, outsideInput, host, instance, text, setVisibility, setSettings, signOut, getOpenedSettings: () => openedSettings, cleanup };
+  return { win, el, card, get root() { return card.root; }, outsideInput, host, instance, text, setVisibility, setSettings, signOut, getOpenedSettings: () => openedSettings, cleanup };
 }
 
 test("Held thread renders reasons, reopens, model name on Continue with, Ask what it needs, and override amounts without auto-asking", async (t) => {
@@ -129,7 +131,7 @@ test("Held thread renders reasons, reopens, model name on Continue with, Ask wha
   assert.match(content, /reserve 9%/u);
   assert.match(content, /~1 h/u);
   assert.match(content, /No limit until/u);
-  assert.match(content, /Checkout · Review/u);
+  assert.match(content, /Type of work ?Review/u);
 
   const askBtn = env.root.querySelector('[data-focus^="details-ask:"]');
   assert.equal(askBtn.className, "b-btn", "worth-it=true renders Ask what it needs as prominent button");
@@ -401,9 +403,7 @@ test("Before first thread answer verifies caller, no cached figures or buttons f
   });
   t.after(() => env.cleanup());
 
-  assert.ok(env.root.querySelector('[aria-busy="true"]'), "shows loading skeleton before caller is verified");
-  assert.equal(env.root.querySelectorAll("button").length, 0, "no buttons before caller is verified");
-  assert.doesNotMatch(env.text(), /Checkout|Override|Continue with/u);
+  assert.equal(env.el.childElementCount, 0, "nothing stands there before there is something to say");
 
   resolveThread();
   await waitTick(40);
@@ -588,7 +588,7 @@ test("Answering state keeps override amounts pressable with held-run and shows g
   });
   env.setVisibility("visible");
   await waitTick(40);
-  assert.match(env.text(), /Claude’s limit is reached/u);
+  assert.match(env.text(), /Claude's own limit is reached/u);
   assert.match(env.text(), /No override\./u);
   assert.ok(env.root.querySelector('[data-focus^="details-move:"]'), "Continue with stays available on provider limit");
   assert.equal(env.root.querySelector('[data-focus^="details-override:"]'), null);
@@ -602,7 +602,7 @@ test("an automated thread that waits for another run says so, without a time tha
   const env = createDetailsEnv(async () => ({ result: { result: view } }));
   t.after(() => env.cleanup());
   await waitTick(40);
-  assert.match(env.text(), /Held until that run ends ?Another automated run holds Checkout's one place on Claude's week/u);
+  assert.match(env.text(), /Checkout Held for another run Budget Checkout\. Held until that run ends\. Another automated run holds Checkout's one place on Claude's week/u);
   assert.match(env.text(), /Continue with Antigravity.*No limit/u, "a person can still let it go on");
   const next = async (changed) => {
     view = changed;
@@ -876,7 +876,6 @@ test("Screen states: draft, unlabelled, estimated reading, unlearned, moved, rel
     "held-run": null,
     blocked: null,
     label: { owner: { value: null, from: null }, "work-type": { value: null, from: null }, operator: { value: null, from: null } },
-    budget: { id: "unassigned", name: "Unassigned" },
     used: [{ pool: { id: "claude/7d", provider: "claude", name: "Claude" }, thread: 0.4, budget: { used: 10.1, share: 20 }, cap: null, estimated: true, "read-at": "2027-03-07T08:55:00Z" }],
     moved: { from: { id: "claude/7d", provider: "claude", name: "Claude" }, to: { id: "codex/7d", provider: "codex", name: "Codex" }, at: "2027-03-06T15:10:00Z", text: "Checkout closed on Claude" },
   });
@@ -897,7 +896,7 @@ test("Screen states: draft, unlabelled, estimated reading, unlearned, moved, rel
   t.after(() => env.cleanup());
   await waitTick(30);
   assert.equal(calls.length, 0);
-  assert.match(env.text(), /Not started yet/u);
+  assert.equal(env.el.childElementCount, 0);
 
   // Empty work-types from Broam shows only the present type (never invents fallback types).
   currentView = {
@@ -909,8 +908,8 @@ test("Screen states: draft, unlabelled, estimated reading, unlearned, moved, rel
   assert.match(env.text(), /Moved from Claude to Codex/u);
   assert.match(env.text(), /Checkout closed on Claude/u);
   assert.match(env.text(), /Estimated, last read/u);
-  assert.match(env.text(), /Unassigned/u);
-  assert.match(env.text(), /Set budget/u);
+  assert.match(env.text(), /~10\.1 of 20%/u, "the row says that its figure is an estimate");
+  assert.match(env.text(), /week used, estimated\./u);
   env.root.querySelector('[data-focus="details-label-btn"]').click();
   await waitTick(40);
   const typeOpts = [...env.root.querySelectorAll('#broam-lf-type option')].map((o) => o.value);
@@ -930,7 +929,7 @@ test("Screen states: draft, unlabelled, estimated reading, unlearned, moved, rel
   assert.doesNotMatch(env.text(), /~\d+ (min|h)/u, "unlearned omits duration hints");
   assert.match(env.text(), /reserve 9%/u);
 
-  // 4. Unreachable after loaded -> shows "Budgets may not be applied." (no 15s), keeps usage rows, disables label button, hides override buttons.
+  // 4. Unreachable after loaded -> shows "Budgets may not be applied." (no 15s), keeps the last figures, and has no button for a change.
   mode = "unreachable";
   env.setVisibility("visible");
   await waitTick(40);
@@ -939,7 +938,8 @@ test("Screen states: draft, unlabelled, estimated reading, unlearned, moved, rel
   assert.doesNotMatch(env.text(), /15 seconds/u);
   assert.match(env.text(), /42\.2 of 40%/u);
   assert.equal(env.root.querySelector('[data-focus^="details-override:"]'), null);
-  assert.equal(env.root.querySelector('[data-focus="details-label-btn"]').disabled, true);
+  assert.equal(env.root.querySelectorAll("button").length, 0);
+  assert.equal(env.card.row().dataset.row, "warning");
 
   // 5. Denied -> Open settings calls host.openSettings().
   mode = "denied";
@@ -948,7 +948,7 @@ test("Screen states: draft, unlabelled, estimated reading, unlearned, moved, rel
   env.instance.update({ thread: { environmentId: WS_BUILD, threadId: "thread-denied" }, project: null, isServerThread: true });
   await waitTick(40);
   assert.match(env.text(), /Broam is not connected/u);
-  env.root.querySelector('[data-focus="details-settings-btn"]').click();
+  env.card.main().click();
   assert.equal(env.getOpenedSettings(), 1);
 
   // 6. Unauthenticated -> Sign-in ended, zero cached figures.
@@ -1048,4 +1048,123 @@ test("details words avoid interface jargon ('label', 'Type limit') and Save stay
   await waitTick(60);
   assert.match(env.text(), /Outcome unknown: Change budget, type of work, and move this week’s use\./u);
   assert.doesNotMatch(env.text(), /\blabel\b/iu);
+});
+
+/** A thread of its own, because a press that nobody answered stays with its thread in this window. */
+const threadScope = (threadId) => ({ thread: { environmentId: WS_BUILD, threadId }, project: null, isServerThread: true });
+
+test("the row says the budget and one thing about it, and says nothing where there is no budget", async (t) => {
+  const free = { state: "free", "held-run": null, blocked: null };
+  const none = { budget: { id: "unassigned", name: "Unassigned" }, label: { owner: { value: null, from: null }, "work-type": { value: null, from: null }, operator: { value: null, from: null } } };
+  let view = makeThreadView(free);
+  const env = createDetailsEnv(async () => ({ result: { result: structuredClone(view) } }), { scope: threadScope("thread-row-1") });
+  t.after(() => env.cleanup());
+  const says = async (next) => {
+    view = makeThreadView(next);
+    env.setVisibility("visible");
+    await waitTick();
+    const row = env.card.row();
+    return row ? [[...env.card.main().children].map((span) => span.textContent).join(" | "), row.dataset.row, env.card.main().getAttribute("aria-description")] : null;
+  };
+  const [text, tone, title] = await says(free);
+  assert.deepEqual([text, tone, title], ["Checkout | 42.2 of 40%", "", "Budget Checkout. 42.2 of 40% of Claude’s week used."]);
+
+  const held = await says({});
+  assert.match(held[0], /^Checkout \| Held until 10 March$/u);
+  assert.equal(held[1], "warning");
+  assert.match((await says({ state: "blocked", "held-run": null }))[2], /Next message waits until/u);
+  assert.match((await says({ state: "blocked", "held-run": null, running: true }))[2], /Next turn waits until/u);
+  assert.equal((await says({ state: "answering", blocked: { ...makeThreadView().blocked, ask: null, need: { state: "asking", since: "2027-03-07T10:00:00Z" } } }))[0], "Checkout | Estimating");
+
+  // A value has half of a row, so it says no more of the time than a person needs. The rest stands below and in the tooltip.
+  const soon = new Date(Date.now() + 2 * 86_400_000);
+  const day = soon.toLocaleDateString("en-GB", { weekday: "short" });
+  const opens = async (at, about, state = "held") => {
+    const [short] = await says({ state, blocked: { ...makeThreadView().blocked, reopens: { at: at.toISOString().replace(/\.\d+/u, ""), about } } });
+    return [short.split(" | ")[1], env.root.querySelector(".w-why + p")?.textContent ?? null];
+  };
+  const now = new Date();
+  const time = now.toTimeString().slice(0, 5);
+  assert.deepEqual(await opens(now, false), [`Held until ${time}`, null]);
+  assert.deepEqual(await opens(now, true), [`Held until about ${time}`, null]);
+  assert.deepEqual(await opens(now, false, "blocked"), [`Waits until ${time}`, `Next message waits until ${time}`]);
+  const later = new Date(Date.now() + 23 * 3_600_000);
+  const hour = later.toTimeString().slice(0, 5);
+  if (later.getDate() !== now.getDate()) assert.deepEqual(await opens(later, false), [`Held until ${hour}`, `Held until ${later.toLocaleDateString("en-GB", { weekday: "short" })} ${hour}`]);
+  assert.deepEqual(await opens(soon, true), [`Held until about ${day}`, `Held until about ${day} ${time}`]);
+  assert.deepEqual(await opens(soon, false), [`Held until ${day}`, `Held until ${day} ${time}`]);
+
+  // Of two weeks the row has the one with the least room.
+  const [use] = makeThreadView().used;
+  const sonnet = { ...use, pool: { id: "claude/sonnet", provider: "claude", name: "Claude Sonnet" }, budget: { used: 9, share: 40 } };
+  assert.equal((await says({ ...free, used: [sonnet, use] }))[0], "Checkout | 42.2 of 40%");
+  assert.equal((await says({ ...free, used: [] }))[0], "Checkout");
+
+  assert.equal(await says({ ...free, ...none }), null);
+  assert.equal(env.el.childElementCount, 0, "an empty card leaves no divider and no gap");
+  // It is news that a thread waits, also when it has no budget.
+  assert.match((await says(none))[0], /^Held until 10 March$/u);
+  assert.doesNotMatch(env.text(), /Unassigned/u);
+});
+
+test("the row opens on a press, stays as it is while figures change, and closes for another thread", async (t) => {
+  let view = makeThreadView({ state: "free", "held-run": null, blocked: null });
+  const env = createDetailsEnv(async () => ({ result: { result: structuredClone(view) } }), { scope: threadScope("thread-row-2") });
+  t.after(() => env.cleanup());
+  await waitTick();
+  const more = () => env.el.lastElementChild;
+  assert.equal(more().hidden, true);
+  env.card.main().focus();
+  env.card.main().click();
+  assert.equal(env.card.isOpen, true);
+  assert.equal(more().hidden, false);
+  assert.ok(env.win.document.activeElement === env.card.main(), "the focus stays on the row");
+
+  const row = env.card.row();
+  env.setVisibility("visible");
+  await waitTick();
+  assert.ok(env.card.row() === row, "a row that says the same is not drawn again, so a press on it is not lost");
+  const shown = more();
+  view = makeThreadView({ ...view, used: [{ ...view.used[0], budget: { used: 12, share: 40 } }] });
+  env.setVisibility("visible");
+  await waitTick();
+  assert.match(env.card.row().textContent, /12 of 40%/u);
+  assert.equal(env.card.isOpen, true);
+  assert.ok(more() === shown, "what the row opened to stays, with what is typed in it");
+
+  env.instance.update({ thread: { environmentId: WS_BUILD, threadId: "thread-other" }, project: null, isServerThread: true });
+  assert.equal(env.el.childElementCount, 0, "nothing of the thread before");
+  await waitTick();
+  assert.equal(env.card.isOpen, false);
+});
+
+test("a failure says what failed in the row and tries again there, and a thread that Broam does not know yet has none", async (t) => {
+  let answer = { error: { code: "backend_failed", message: "External connection failed to answer." } };
+  const env = createDetailsEnv(async () => answer, { scope: threadScope("thread-row-3") });
+  t.after(() => env.cleanup());
+  await waitTick();
+  assert.match(env.text(), /^Broam can’t be reached Budgets may not be applied\.$/u);
+  answer = { result: { result: makeThreadView() } };
+  env.card.row().querySelector('[aria-label="Try again"]').click();
+  await waitTick();
+  assert.match(env.text(), /^Checkout Held until/u);
+
+  answer = { result: { refused: { code: "not-found", message: "Broam does not know this thread." } } };
+  env.instance.update({ thread: { environmentId: WS_BUILD, threadId: "thread-new" }, project: null, isServerThread: true });
+  await waitTick();
+  assert.equal(env.el.childElementCount, 0);
+});
+
+test("a press that Broam has not answered opens the row", async (t) => {
+  const env = createDetailsEnv(async ({ action }) => (action === "thread" ? { result: { result: makeThreadView() } } : { error: { code: "timeout", message: "Timed out." } }), { scope: threadScope("thread-row-4") });
+  t.after(() => env.cleanup());
+  await waitTick();
+  assert.equal(env.card.isOpen, false);
+  env.root.querySelector('[data-amount="3"]').click();
+  await waitTick(60);
+  assert.match(env.text(), /Outcome unknown: 3% override/u);
+  assert.equal(env.card.isOpen, true);
+  env.card.main().click();
+  await waitTick();
+  assert.equal(env.card.isOpen, false, "a person can close it all the same");
 });

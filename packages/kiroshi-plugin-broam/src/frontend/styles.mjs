@@ -513,27 +513,23 @@ input, select, textarea { font: inherit; color: inherit; }
   .b-line-btn > .b-state { grid-column: 2; grid-row: 2; justify-self: start; }
   .b-line-btn > .b-needs { grid-column: 3; grid-row: 2; }
 }
-/* Thread details card */
-.w { display: grid; gap: 7px; font-size: 13px; line-height: 18px; padding: 6px 10px 2px; max-inline-size: 100%; }
+/* What the row in the thread details opens to. Kiroshi gives it the card's edges, and 26px are the row's icon and gap. */
+.w { display: grid; gap: 7px; font-size: 12px; line-height: 17px; padding: 4px 0 8px 26px; max-inline-size: 100%; }
 .w-head { display: flex; gap: 7px; align-items: flex-start; font-weight: 600; }
-.w-head .i { inline-size: 15px; block-size: 15px; margin-block-start: 1.5px; }
+.w-head .i { inline-size: 14px; block-size: 14px; margin-block-start: 1.5px; }
 .w-head .b-num { margin-inline-start: auto; font-weight: 500; color: var(--muted-foreground, #71717a); }
-.w > .b-dim { font-size: 12px; line-height: 17px; }
 .w-why { display: grid; gap: 3px; }
-.w-uses { display: grid; gap: 1px; padding-block: 2px; }
-.w-use { display: grid; grid-template-columns: minmax(0, auto) minmax(24px, 1fr) auto; gap: 10px; align-items: center; min-block-size: 22px; font-size: 12px; }
-.w-use > span { color: var(--muted-foreground, #71717a); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.w-use strong { font-weight: 500; font-variant-numeric: tabular-nums; white-space: nowrap; }
-.w-use > i { block-size: 3px; border-radius: 99px; background: color-mix(in srgb, var(--muted-foreground, #71717a) 30%, transparent); }
-.w-use > i b { display: block; block-size: 100%; border-radius: 99px; background: color-mix(in srgb, var(--foreground, #18181b) 80%, transparent); }
-.w-use .b-tone { background: var(--warning, #d97706); }
-.w-plain { grid-template-columns: 1fr auto; }
-.w-over { display: grid; margin-inline: -8px; }
-.w-over > p { display: flex; align-items: baseline; gap: 6px; padding: 2px 8px 4px; }
+.w .b-line { font-size: 12px; line-height: 17px; }
+.w-uses { display: grid; gap: 4px; margin: 0; }
+.w-uses > div { display: flex; justify-content: space-between; gap: 10px; }
+.w-uses dt { color: var(--muted-foreground, #71717a); min-inline-size: 0; overflow-wrap: anywhere; }
+.w-uses dd { margin: 0; text-align: end; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.w-uses .w-figure { flex: none; }
+.w-over { display: grid; }
+.w-over > p { display: flex; align-items: baseline; gap: 6px; padding-block: 2px 4px; }
 .w-over > p b { font-weight: 600; }
-.w-over > p .b-dim { font-size: 12px; }
-.w-over > .b-line { justify-content: flex-start; padding: 4px 8px 8px; }
-.w-over > .w-press-box { padding: 4px 8px 8px; display: grid; gap: 6px; }
+.w-over > .b-line { justify-content: flex-start; padding-block: 4px 8px; }
+.w-over > .w-press-box { padding-block: 4px 8px; display: grid; gap: 6px; }
 .w-amount {
   display: flex; align-items: center; justify-content: space-between; gap: 10px;
   inline-size: 100%; min-block-size: 32px; padding: 4px 8px; border-radius: 8px;
@@ -554,19 +550,16 @@ input, select, textarea { font: inherit; color: inherit; }
 .w-go-text { display: grid; gap: 1px; min-inline-size: 0; }
 .w-go-model { font-size: 12px; line-height: 16px; color: var(--muted-foreground, #71717a); font-weight: 400; overflow-wrap: anywhere; }
 .b-another { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 13px; }
-.w-over .b-another { padding-inline: 8px; }
 .w-ask { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; padding-block: 2px; }
-.w-need { display: grid; gap: 2px; font-size: 12px; line-height: 17px; padding-block: 2px; }
+.w-need { display: grid; gap: 2px; padding-block: 2px; }
 .w-need b { font-weight: 600; color: var(--foreground, #18181b); }
 .w-pad { display: flex; flex-wrap: wrap; gap: 6px; padding-block-start: 2px; }
 .w-label {
-  display: flex; align-items: center; gap: 7px; min-block-size: 28px;
-  margin-inline: -4px; padding: 3px 4px; border-radius: 8px; cursor: pointer; text-align: start;
+  display: flex; align-items: center; gap: 6px; justify-self: start; min-block-size: 26px;
+  margin-inline: -6px; padding: 3px 6px; border-radius: 6px; cursor: pointer; color: var(--muted-foreground, #71717a);
 }
-.w-label:hover:not(:disabled) { background: color-mix(in srgb, var(--foreground, #18181b) 5%, transparent); }
-.w-label .i { inline-size: 14px; block-size: 14px; color: var(--muted-foreground, #71717a); }
-.w-label span { flex: 1; min-inline-size: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.w-label em { font-style: normal; font-size: 12px; color: var(--muted-foreground, #71717a); text-decoration: underline; text-underline-offset: 3px; flex: none; }
+.w-label:hover:not(:disabled) { background: color-mix(in srgb, var(--foreground, #18181b) 5%, transparent); color: var(--foreground, #18181b); }
+.w-label .i { inline-size: 13px; block-size: 13px; }
 .w-label:disabled { opacity: .6; cursor: default; }
 .w-form { display: grid; gap: 10px; padding-block: 4px 6px; }
 .w-form .b-f > label { font-size: 12px; margin: 0; }

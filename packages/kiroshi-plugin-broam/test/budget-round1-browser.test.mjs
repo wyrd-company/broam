@@ -35,6 +35,7 @@ function makeFirstRunOverview({ joined = true } = {}) {
 }
 
 const FRONTEND_SOURCE = readFileSync(new URL("../src/frontend.mjs", import.meta.url), "utf8");
+const CARD_SOURCE = readFileSync(new URL("./details-card.mjs", import.meta.url), "utf8");
 
 function makeHostHtml() {
   return `<!doctype html>
@@ -67,9 +68,11 @@ function makeHostHtml() {
   </main>
   <script type="module">
     import plugin from "/frontend.mjs";
+    import { cardIn, createParts } from "/details-card.mjs";
     const settings = Object.freeze({ effective: {}, revisions: { baseRevision: 1, personalRevision: 1 } });
     const settled = { overview: 0, threads: 0, thread: 0, "lending.save": 0 };
     const host = {
+      parts: createParts(document),
       getSettings: () => settings,
       onSettingsChange: () => () => {},
       openThread: () => {},
@@ -124,7 +127,7 @@ function makeHostHtml() {
     window.__broamTest = {
       settled,
       getRoot: () => document.getElementById("mount").shadowRoot,
-      getDetailsRoot: () => document.getElementById("details-mount").shadowRoot,
+      getDetailsRoot: () => cardIn(document.getElementById("details-mount")).root,
       triggerRenewal: () => document.dispatchEvent(new Event("visibilitychange")),
       remountPage: () => mountPage(),
       mountDetails: (environmentId, threadId) => {
@@ -160,6 +163,10 @@ async function startHarness(onAction) {
   const callOperation = createBackendCallOperation(onAction);
   const html = makeHostHtml();
   const server = createServer(async (req, res) => {
+    if (req.url === "/details-card.mjs") {
+      res.writeHead(200, { "content-type": "text/javascript; charset=utf-8" }).end(CARD_SOURCE);
+      return;
+    }
     if (req.url === "/frontend.mjs") {
       res.writeHead(200, { "content-type": "text/javascript; charset=utf-8" }).end(FRONTEND_SOURCE);
       return;

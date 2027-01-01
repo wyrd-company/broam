@@ -1,7 +1,7 @@
 // Thread details widget (`thread-details-widget` contribution for `wyrd.broam`).
-// Shows a thread's budget usage, label (with in-place editing and conflict reconciliation),
-// what blocks it, when it reopens, and the ways on: continue with another provider (naming the model),
-// ask what it needs, grant an override, or withdraw an active override.
+// One row made of Kiroshi's parts: the budget, and what it has used or until when the thread waits. It opens to
+// what blocks the thread, what it used, and the ways on: continue with another provider (naming the model),
+// ask what it needs, grant or withdraw an override, or change what the thread is for.
 import { broamStore, callBroam } from "./api.mjs";
 import {
   buildAskPayload,
@@ -20,6 +20,7 @@ import {
   threadKeyOf,
   threadPoolIds,
 } from "./choices.mjs";
+import { BUDGET_FIELD_ICON, RETRY_ICON } from "./constants.mjs";
 import {
   captureFocus,
   controlIdentityKey,
@@ -28,7 +29,6 @@ import {
   createNodeCache,
   createProviderMark,
   createRoot,
-  focusByKey,
   patchChildren,
   restoreFocus,
   reuseButton,
@@ -44,12 +44,12 @@ import {
   formatReopens,
   formatShortDay,
   formatShortTime,
+  isOnlyNarrowed,
   pct,
   rebaseField,
   reconcileChoiceField,
   round1,
   workTypeLabel,
-  untilOf,
 } from "./format.mjs";
 import { STYLES } from "./styles.mjs";
 
@@ -100,10 +100,6 @@ function sameWorkTypeState(a, b) {
   return a?.value === b?.value && a?.from === b?.from;
 }
 
-function hasThreadUsage(view) {
-  return (view?.used ?? []).some((u) => typeof u.thread === "number" && u.thread > 0);
-}
-
 function summarizeOpenOverrides(openOverrides) {
   const byPool = new Map();
   for (const ov of openOverrides) {
@@ -127,13 +123,37 @@ function summarizeOpenOverrides(openOverrides) {
   return [...byPool.values()];
 }
 
+const isUnassigned = (view) => view.budget.id === "unassigned";
+
+const fillOf = ({ budget: { used, share } }) => (share > 0 ? used / share : used > 0 ? Infinity : 0);
+/** What has the least room, of the weeks that the thread's model draws on. */
+const fullestOf = (used) => used.reduce((fullest, one) => (fullest && fillOf(fullest) >= fillOf(one) ? fullest : one), null);
+
+/**
+ * What the thread waits for, in the few words that leave room for the budget's name, and in the whole sentence.
+ * Within a day the row has the time, then the weekday, and from a week on the date.
+ */
+function waitOf(view) {
+  const { reasons, reopens } = view.blocked;
+  const [verb, whole] = view.state === "held" ? ["Held", "Held"] : ["Waits", view.running ? "Next turn waits" : "Next message waits"];
+  if (!reopens) return isOnlyNarrowed(reasons) ? { short: `${verb} for another run`, full: `${whole} until that run ends` } : { short: verb, full: `${whole}, no known time` };
+  const about = reopens.about ? "about " : "";
+  const [weekday, ...date] = formatShortDay(reopens.at).split(" ");
+  const isSoon = Date.parse(reopens.at) - Date.now() < 86_400_000;
+  const isToday = isSoon && formatShortDay(new Date().toISOString()) === weekday;
+  const time = isSoon ? formatClockTime(reopens.at) : date.length > 0 ? date.join(" ") : weekday;
+  return { short: `${verb} until ${about}${time}`, full: `${whole} until ${isToday ? `${about}${time}` : formatReopens(reopens)}` };
+}
+
 /** The provider's own limit has no override, and no known time when the thread also waits for a run. */
 const ownLimitLine = ({ reopens }) => `${reopens ? `Resets ${formatReopens(reopens)}` : "No known time"}. No override.`;
 
 export function mountThreadDetails({ element, scope, host, signal, pollIdleMs = POLL_IDLE_MS, pollAnsweringMs = POLL_ANSWERING_MS }) {
   const doc = element.ownerDocument;
   const win = doc.defaultView;
-  const root = createRoot(element, STYLES);
+  // The row is drawn anew whenever it says something else, so what it opens to stands beside it and keeps its state.
+  const more = doc.createElement("div");
+  const root = createRoot(more, STYLES);
   const h = createElements(doc);
   const shell = h("div", { class: "broam w" });
   root.append(shell);
@@ -153,8 +173,11 @@ export function mountThreadDetails({ element, scope, host, signal, pollIdleMs = 
     labelForm: null, // { baseLabel, baseOwnerState, baseTypeState, owner, workType, wholePeriod, conflictMessage, refusal, choicesLoading }
     choices: null, // { budgets: BudgetRef[], workTypes: string[] }
     lastWithdrawn: false,
+    isOpen: false,
   };
 
+  let row = null; // { element, shown }
+  let hadOpenPress = false;
   let threadController = null;
   let choicesController = null;
   let pollTimer = null;
@@ -386,6 +409,7 @@ export function mountThreadDetails({ element, scope, host, signal, pollIdleMs = 
       state.callerVerified = true;
       state.threadView = answer.result;
       state.fetchedAt = new Date().toISOString();
+      broamStore.notify("thread-read", answer.result);
       state.transport = null;
       if (state.labelForm) {
         reconcileLabelForm(answer.result);
@@ -690,46 +714,21 @@ export function mountThreadDetails({ element, scope, host, signal, pollIdleMs = 
   }
 
   function renderUsageRows(drawn) {
-    const used = drawn.used ?? [];
-    if (used.length === 0) return null;
     const reasons = drawn.blocked?.reasons ?? [];
-    const rows = [];
-    for (const u of used) {
-      const budgetTone = reasons.some((r) => r.pool === u.pool.id && r.kind === "budget");
-      const budgetBarWidth = u.budget.share > 0 ? Math.min(100, (100 * u.budget.used) / u.budget.share) : u.budget.used > 0 ? 100 : 0;
-      rows.push(
-        h(
-          "div",
-          { class: "w-use" },
-          h("span", null, `${drawn.budget.name}, ${u.pool.name}`),
-          h("i", { "aria-hidden": "true" }, h("b", { class: budgetTone ? "b-tone" : null, style: `inline-size:${budgetBarWidth > 0 ? `max(${budgetBarWidth}%, 6px)` : "0"}` })),
-          h("strong", { class: budgetTone ? "b-warning" : null }, `${round1(u.budget.used)} of ${pct(u.budget.share)}`),
-        ),
-      );
-      if (u.cap) {
-        const capTone = reasons.some((r) => r.pool === u.pool.id && r.kind === "type-cap");
-        const capBarWidth = u.cap.share > 0 ? Math.min(100, (100 * u.cap.used) / u.cap.share) : u.cap.used > 0 ? 100 : 0;
-        const capLabel = workTypeLabel(drawn.label?.["work-type"]?.value) || "Type of work limit";
-        rows.push(
-          h(
-            "div",
-            { class: "w-use" },
-            h("span", null, capLabel),
-            h("i", { "aria-hidden": "true" }, h("b", { class: capTone ? "b-tone" : null, style: `inline-size:${capBarWidth > 0 ? `max(${capBarWidth}%, 6px)` : "0"}` })),
-            h("strong", { class: capTone ? "b-warning" : null }, `${round1(u.cap.used)} of ${pct(u.cap.share)}`),
-          ),
-        );
-      }
-      rows.push(
-        h(
-          "div",
-          { class: "w-use w-plain" },
-          h("span", null, used.length === 1 ? "This thread" : `This thread, ${u.pool.name}`),
-          h("strong", null, pct(u.thread)),
-        ),
-      );
-    }
-    return h("div", { class: "w-uses" }, rows);
+    const type = workTypeLabel(drawn.label?.["work-type"]?.value);
+    const line = (name, value, isOver = false) => h("div", null, h("dt", null, name), h("dd", { class: `w-figure${isOver ? " b-warning" : ""}` }, value));
+    const usedOf = ({ used, share }) => `${round1(used)} of ${pct(share)}`;
+    const lines = drawn.used.flatMap(({ pool, budget, cap, thread }) => {
+      const isOver = (kind) => reasons.some((r) => r.pool === pool.id && r.kind === kind);
+      const ofPool = drawn.used.length === 1 ? "" : `, ${pool.name}`;
+      return [
+        isUnassigned(drawn) ? null : line(pool.name, usedOf(budget), isOver("budget")),
+        cap ? line(`${type || "Type of work"} limit${ofPool}`, usedOf(cap), isOver("type-cap")) : null,
+        line(`This thread${ofPool}`, pct(thread)),
+      ];
+    });
+    if (type && !drawn.used.some(({ cap }) => cap)) lines.push(h("div", null, h("dt", null, "Type of work"), h("dd", null, type)));
+    return lines.length > 0 ? h("dl", { class: "w-uses" }, lines) : null;
   }
 
   function renderEstimatedLine(drawn) {
@@ -755,7 +754,7 @@ export function mountThreadDetails({ element, scope, host, signal, pollIdleMs = 
         budgetChoices.push(drawn.budget);
       }
       if (!budgetChoices.some((b) => b.id === "unassigned")) {
-        budgetChoices.push({ id: "unassigned", name: "Unassigned" });
+        budgetChoices.push({ id: "unassigned", name: "" });
       }
       const typeSlugs = [...(state.choices?.workTypes ?? [])];
       if (form.workType && !typeSlugs.includes(form.workType)) {
@@ -777,7 +776,7 @@ export function mountThreadDetails({ element, scope, host, signal, pollIdleMs = 
           syncSelectOptions(
             h,
             sel,
-            budgetChoices.map((b) => [b.id, b.name]),
+            budgetChoices.map((b) => [b.id, b.id === "unassigned" ? "None" : b.name]),
             form.owner,
           );
           sel._onChange = (e) => {
@@ -929,18 +928,12 @@ export function mountThreadDetails({ element, scope, host, signal, pollIdleMs = 
       return formEl;
     }
 
-    const typeText = drawn.label?.["work-type"]?.value ? workTypeLabel(drawn.label["work-type"].value) : null;
-    const labelSummary = typeText ? `${drawn.budget.name} · ${typeText}` : drawn.budget.name;
-    const actionWord = drawn.budget.id === "unassigned" && !drawn.label?.owner?.value ? "Set budget" : "Change";
     const labelBtn = reuseButton(doc, h, reuseNode, "details-label-btn", {
       className: "w-label",
       disabled: !canSendChange(),
-      createChildren: () => [createIcon(doc, "tag"), h("span"), h("em")],
+      iconName: "pencil",
+      text: "Change budget",
       onclick: () => openLabelForm(drawn),
-      update: (btn) => {
-        if (btn.children[1].textContent !== labelSummary) btn.children[1].textContent = labelSummary;
-        if (btn.children[2].textContent !== actionWord) btn.children[2].textContent = actionWord;
-      },
     });
     return [renderPressFeedback("label", presses), labelBtn];
   }
@@ -1096,16 +1089,16 @@ export function mountThreadDetails({ element, scope, host, signal, pollIdleMs = 
         const rightSmall = btn.children[1];
         const providerLabel = `Continue with ${ap["provider-name"]}`;
         if (providerBold.textContent !== providerLabel) providerBold.textContent = providerLabel;
-        if (modelSpan.textContent !== ap["model-name"]) modelSpan.textContent = ap["model-name"];
-        const leftText = `${pct(ap.left)} left`;
+        const modelText = `${ap["model-name"]} · ${pct(ap.left)} left`;
+        if (modelSpan.textContent !== modelText) modelSpan.textContent = modelText;
         if (isBusyMove) {
           if (!btn._busySpin) {
             btn._busySpin = true;
             rightSmall.replaceChildren(createIcon(doc, "loader-circle", "spin"));
           }
-        } else if (btn._busySpin || rightSmall.textContent !== leftText) {
+        } else if (btn._busySpin) {
           btn._busySpin = false;
-          rightSmall.textContent = leftText;
+          rightSmall.replaceChildren();
         }
       },
     });
@@ -1161,6 +1154,70 @@ export function mountThreadDetails({ element, scope, host, signal, pollIdleMs = 
     return nodes.length > 0 ? nodes : null;
   }
 
+  const tryAgain = () => host.parts.iconButton("Try again", RETRY_ICON, () => void loadThread());
+  const toggle = () => {
+    state.isOpen = !state.isOpen;
+    render();
+  };
+
+  /** What the row says, or `null` when there is nothing to say. */
+  function rowSaying(drawn) {
+    const { transport } = state;
+    if (!drawn) {
+      // Broam does not know a thread that has only just begun.
+      if (state.loading || !transport || transport.code === "not-found") return null;
+      if (transport.kind === "denied") {
+        return { label: "Broam is not connected", title: transport.message, tone: "warning", ...(typeof host.openSettings === "function" ? { activate: () => host.openSettings() } : {}) };
+      }
+      const [label, title] =
+        transport.kind === "unreachable" ? ["Broam can’t be reached", "Budgets may not be applied."] : transport.kind === "unauthenticated" ? ["Sign-in ended", transport.message] : ["Budget not loaded", transport.message];
+      return { label, title, tone: "warning", canRetry: true };
+    }
+    const hasBudget = !isUnassigned(drawn);
+    const hasOverride = drawn.overrides.some((ov) => ov.state === "open");
+    if (!hasBudget && !drawn.blocked && !hasOverride && !state.labelForm && !state.placeError && getThreadPresses().length === 0) return null;
+    if (transport?.kind === "unreachable") {
+      const age = state.fetchedAt ? ` Figures from ${formatClockTime(state.fetchedAt)} (${formatAge(state.fetchedAt)}).` : "";
+      return { label: "Broam can’t be reached", title: `Budgets may not be applied.${age}`, tone: "warning", canRetry: true, canOpen: true };
+    }
+    const name = hasBudget ? `Budget ${drawn.budget.name}. ` : "";
+    const wait = drawn.state === "answering" ? { short: "Estimating", full: "Its agent says what it needs" } : drawn.blocked ? waitOf(drawn) : null;
+    if (wait) {
+      return { ...(hasBudget ? { label: drawn.budget.name, value: wait.short } : { label: wait.short }), title: `${name}${wait.full}.`, tone: drawn.state === "answering" ? undefined : "warning", canOpen: true };
+    }
+    if (!hasBudget) return { label: hasOverride ? "Override" : "No budget", canOpen: true };
+    const use = fullestOf(drawn.used);
+    const used = use && `${round1(use.budget.used)} of ${pct(use.budget.share)}`;
+    return { label: drawn.budget.name, title: used ? `${name}${used} of ${use.pool.name}’s week used${use.estimated ? ", estimated" : ""}.` : `Budget ${drawn.budget.name}`, value: used ? `${use.estimated ? "~" : ""}${used}` : undefined, canOpen: true };
+  }
+
+  /** Draws the row, but only when it says something else than before, so that a press on it is not lost. */
+  function renderRow(saying) {
+    if (!saying) {
+      row = null;
+      element.replaceChildren();
+      return;
+    }
+    const isOpen = Boolean(saying.canOpen) && state.isOpen;
+    more.hidden = !isOpen;
+    const shown = JSON.stringify([saying, isOpen]);
+    if (row?.shown === shown) return;
+    const focused = row?.element.contains(doc.activeElement) ? doc.activeElement.getAttribute("aria-label") : undefined;
+    const { canRetry, canOpen, ...options } = saying;
+    const next = host.parts.row({
+      icon: BUDGET_FIELD_ICON,
+      ...options,
+      ...(canOpen ? { activate: toggle, expanded: isOpen } : {}),
+      ...(canRetry ? { action: tryAgain() } : {}),
+    });
+    if (row) row.element.replaceWith(next);
+    else element.replaceChildren(next, more);
+    row = { element: next, shown };
+    if (focused === undefined) return;
+    const buttons = [...next.querySelectorAll("button")];
+    (buttons.find((button) => focused && button.getAttribute("aria-label") === focused) ?? next.querySelector("button") ?? (next.matches("button") ? next : null))?.focus();
+  }
+
   function render() {
     nodeCache.beginDraw();
     const savedFocus = captureFocus(root);
@@ -1171,113 +1228,33 @@ export function mountThreadDetails({ element, scope, host, signal, pollIdleMs = 
     pendingAllowFocusEntry = false;
     pendingSelectInput = false;
 
-    const children = [];
-
-    if (!state.scope?.isServerThread || !currentRef()) {
-      state.drawnThread = null;
-      children.push(h("p", { class: "b-dim" }, "Not started yet"));
-      shell.replaceChildren(...children);
-      pruneNodeCache();
-      elapsed.stop();
-      return;
-    }
-
-    if (state.loading && (!state.callerVerified || !state.threadView)) {
-      state.drawnThread = null;
-      shell.setAttribute("aria-busy", "true");
-      children.push(
-        h("i", { class: "b-skel", style: "inline-size:70%" }),
-        h("i", { class: "b-skel", style: "inline-size:90%" }),
-        h("i", { class: "b-skel", style: "inline-size:50%" }),
-      );
-      shell.replaceChildren(...children);
-      pruneNodeCache();
-      elapsed.stop();
-      return;
-    }
-    shell.removeAttribute("aria-busy");
-
     // Before Broam has verified who asks, never render figures or buttons from an earlier session.
-    if (!state.callerVerified) {
-      state.drawnThread = null;
-      const retryBtn = (ghost = false) =>
-        reuseButton(doc, h, reuseNode, "details-retry-btn", {
-          className: ghost ? "b-btn b-ghost" : "b-btn",
-          iconName: "refresh-cw",
-          text: "Retry",
-          onclick: () => void loadThread(),
-        });
-      if (state.transport?.kind === "denied") {
-        children.push(
-          h("p", { class: "w-head b-warning" }, createIcon(doc, "plug-zap"), h("span", null, "Broam is not connected")),
-          h("p", { class: "b-dim" }, state.transport.message || "Set Broam’s address in Settings → Plugins."),
-          h(
-            "div",
-            { class: "w-pad" },
-            typeof host.openSettings === "function"
-              ? reuseButton(doc, h, reuseNode, "details-settings-btn", { text: "Open settings", onclick: () => host.openSettings() })
-              : null,
-            retryBtn(true),
-          ),
-        );
-      } else if (state.transport?.kind === "unauthenticated") {
-        children.push(
-          h("p", { class: "w-head b-error", role: "alert" }, createIcon(doc, "circle-alert"), h("span", null, "Sign-in ended")),
-          h("p", { class: "b-dim" }, state.transport.message),
-          h("div", { class: "w-pad" }, retryBtn()),
-        );
-      } else if (state.transport?.kind === "refused") {
-        children.push(
-          h("p", { class: "b-dim" }, state.transport.message),
-          h("div", { class: "w-pad" }, retryBtn(true)),
-        );
-      } else if (state.transport?.kind === "unreachable") {
-        children.push(
-          h("p", { class: "w-head b-warning" }, createIcon(doc, "wifi-off"), h("span", null, "Broam can’t be reached")),
-          h("p", { class: "b-dim" }, "Budgets may not be applied."),
-          h("div", { class: "w-pad" }, retryBtn()),
-        );
-      }
-      shell.replaceChildren(...children.flat().filter(Boolean));
+    const hasThread = Boolean(state.scope?.isServerThread && currentRef());
+    const drawn = hasThread && state.callerVerified ? state.threadView : null;
+    state.drawnThread = drawn;
+    // A press that nobody answered waits for the person, also after the card was gone.
+    const hasOpenPress = Boolean(drawn) && anyOpenPress();
+    if (hasOpenPress && !hadOpenPress) state.isOpen = true;
+    hadOpenPress = hasOpenPress;
+    const saying = hasThread ? rowSaying(drawn) : null;
+    renderRow(saying);
+
+    if (!saying?.canOpen) {
+      patchChildren(shell, []);
       pruneNodeCache();
-      restoreFocus(root, savedFocus, explicitFocus, { allowFocusEntry });
       elapsed.stop();
       return;
     }
 
-    const drawn = state.threadView;
-    state.drawnThread = drawn;
+    const children = [];
     const presses = getThreadPresses();
 
-    // Unreachable after figures were loaded: show last-known figures with age, no buttons (except Retry / open presses).
+    // Unreachable after figures were loaded: the last known ones, and no buttons except for open presses.
     if (state.transport?.kind === "unreachable") {
-      const ageText = state.fetchedAt ? ` Figures from ${formatClockTime(state.fetchedAt)} (${formatAge(state.fetchedAt)}).` : "";
-      const openPresses = presses.filter((p) => p.stage === "open");
-      const retryUnreachableBtn = reuseButton(doc, h, reuseNode, "details-retry-btn", {
-        className: "b-btn b-ghost",
-        iconName: "refresh-cw",
-        text: "Retry",
-        onclick: () => void loadThread(),
-      });
-      children.push(
-        h("p", { class: "w-head b-warning", tabindex: "-1", "data-focus": "details-head" }, createIcon(doc, "wifi-off"), h("span", null, "Broam can’t be reached")),
-        h("p", { class: "b-dim" }, `Budgets may not be applied.${ageText}`),
-        openPresses.length > 0
-          ? openPresses.map(openPressBox)
-          : h("div", { class: "w-pad" }, retryUnreachableBtn),
-        drawn ? renderUsageRows(drawn) : null,
-        drawn ? renderLabelControl(drawn, presses) : null,
-      );
+      children.push(presses.filter((p) => p.stage === "open").map(openPressBox), renderUsageRows(drawn), state.labelForm ? renderLabelControl(drawn, presses) : null);
       patchChildren(shell, children);
       pruneNodeCache();
       restoreFocus(root, savedFocus, explicitFocus, { allowFocusEntry });
-      elapsed.stop();
-      return;
-    }
-
-    if (!drawn) {
-      patchChildren(shell, []);
-      pruneNodeCache();
       elapsed.stop();
       return;
     }
@@ -1320,15 +1297,10 @@ export function mountThreadDetails({ element, scope, host, signal, pollIdleMs = 
         blocked.reasons?.length > 0 ? h("ul", { class: "w-why" }, blocked.reasons.map((r) => h("li", null, r.text))) : null,
       );
     } else if (blocked) {
-      const until = untilOf(blocked);
-      const firstPoolName = drawn.used?.[0]?.pool?.name ?? "Provider";
-      const headingText = providerLimit
-        ? `${firstPoolName}’s limit is reached`
-        : `${drawn.state === "held" ? "Held" : drawn.running ? "Next turn waits" : "Next message waits"}${until === null ? ", no known time" : ` ${until}`}`;
-      children.push(
-        makeHead("details-head", "w-head b-warning", null, [createIcon(doc, "lock"), h("span", null, headingText)]),
-        providerLimit && blocked.reasons.length === 1 ? null : h("ul", { class: "w-why" }, blocked.reasons.map((r) => h("li", null, r.text))),
-      );
+      const { short, full } = waitOf(drawn);
+      hasTopHeading = true;
+      children.push(reuseNode("details-why", () => h("ul", { class: "w-why", tabindex: "-1", "data-focus": "details-head" }), (el) => patchChildren(el, blocked.reasons.map((r) => h("li", null, r.text)))));
+      if (full !== short) children.push(h("p", { class: "b-dim" }, full));
     } else if (drawn.continued) {
       children.push(
         makeHead("details-head", "w-head b-success", null, [createIcon(doc, "circle-check"), h("span", null, `Continued ${formatClockTime(drawn.continued.at)}`)]),
@@ -1567,6 +1539,8 @@ export function mountThreadDetails({ element, scope, host, signal, pollIdleMs = 
       state.otherForm = null;
       state.labelForm = null;
       state.lastWithdrawn = false;
+      state.isOpen = false;
+      hadOpenPress = false;
       amountOrder.reset();
       render();
       if (state.scope.isServerThread && nextRef && isVisible()) {
@@ -1574,9 +1548,7 @@ export function mountThreadDetails({ element, scope, host, signal, pollIdleMs = 
       }
     },
     focus() {
-      const target = shell.querySelector(
-        '[data-focus^="details-move:"], [data-focus^="details-override:"], [data-focus^="details-withdraw:"], [data-focus="details-label-btn"], [data-focus="details-retry-btn"], button, input, select, [tabindex="0"]',
-      );
+      const target = element.querySelector("button");
       target?.focus();
     },
     dispose,

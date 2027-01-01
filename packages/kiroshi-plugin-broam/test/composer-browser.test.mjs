@@ -11,6 +11,7 @@ import { launchBrowser } from "./cdp.mjs";
 import { createBackendCallOperation, makeThreadView, WS_BUILD } from "./fixtures.mjs";
 
 const FRONTEND_SOURCE = readFileSync(new URL("../src/frontend.mjs", import.meta.url), "utf8");
+const CARD_SOURCE = readFileSync(new URL("./details-card.mjs", import.meta.url), "utf8");
 const SHELL = readFileSync(new URL("./composer-shell.html", import.meta.url), "utf8").replaceAll("%WORKSPACE%", WS_BUILD);
 
 const CALLER = "caller-ana-opaque-key-0001";
@@ -55,6 +56,7 @@ async function open(t, broam, { width = 900, height = 700, query = "" } = {}) {
     return { result: answer };
   });
   const server = createServer(async (req, res) => {
+    if (req.url === "/details-card.mjs") return res.writeHead(200, { "content-type": "text/javascript; charset=utf-8" }).end(CARD_SOURCE);
     if (req.url === "/frontend.mjs") return res.writeHead(200, { "content-type": "text/javascript; charset=utf-8" }).end(FRONTEND_SOURCE);
     if (req.url !== "/api/call") return res.writeHead(200, { "content-type": "text/html; charset=utf-8" }).end(SHELL);
     const chunks = [];
