@@ -140,7 +140,7 @@ proposed-design:
     | Held threads, overrides, ready work, promotions, finished epics | As they were |
     | An environment that is only measured | Its switch **Held to budgets** is off |
     | Finished weeks | Those that were settled before show what each budget, type and person used, without shares, loans, extra usage and what was scheduled. A row is the owner that a charge was written with, by the last part of its path, and an epic's stands inside its product's as in every later week. From the week that is open at the update on, everything is there |
-    | The files in the state directory | The first start turns them into those of 0.2.0, all or none. Broam 0.1 then refuses them, so whoever wants a way back copies the directory before |
+    | The files in the state directory | The first start turns each file into that of 0.2.0, all of it or nothing, and a start that was stopped between the two goes on with the other. Broam 0.1 then refuses them, so whoever wants a way back copies the directory before |
 
     The service and the plugin are updated one after the other, in either order. Until both are, the page alone says which of the two to update: the old page shows the words of `page-outdated`, and the new one takes `invalid-call` for `budgets` as a service that is older. Holding, the thread's details, the thread list and the composer work all the time.
   testing: >-
