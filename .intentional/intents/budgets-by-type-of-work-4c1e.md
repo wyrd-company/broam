@@ -1,5 +1,5 @@
 ---
-broam: minor
+broam: major
 ---
 
 **A budget can cover types of work.** Give dependency updates 10% of every week, and every dependency update counts there, in whatever project it is done. What a thread was given itself, or has from the thread that started it, still comes first, so an update inside an epic stays the epic's.
