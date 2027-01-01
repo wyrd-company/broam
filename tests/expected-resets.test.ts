@@ -124,6 +124,32 @@ suite("what a person can say of a reset", () => {
     assert.equal((await claude())["expected-reset"], null);
   });
 
+  test("catching up past the first use still sees that nothing was used at the deadline", async () => {
+    broam.read(0, MONDAY);
+    await advance(MINUTE);
+    await set(HOUR);
+    broam.read(0, MONDAY + 3 * HOUR);
+    const first = MONDAY + 4 * HOUR;
+    broam.xolotl.reads.push({ provider: "claude", at: first, windows: [{ name: "7d", used: 1, resetsAt: first + WEEK, length: WEEK }] });
+    await advance(4 * HOUR);
+    const one = await claude();
+    assert.deepEqual([one["began-at"], one.used, one["expected-reset"]], [at(4 * HOUR), 1, null]);
+  });
+
+  test("a stale reading cannot prove a miss, and a Fable claim that lowers both weeks ends both entries", async () => {
+    const family = "claude/7d-fable";
+    const read = (offset: number, used: number, resetsAt: number) => broam.xolotl.reads.push({ provider: "claude", at: MONDAY + offset, windows: ["7d", "7d-fable"].map((name) => ({ name, used, resetsAt: MONDAY + resetsAt, length: WEEK })) });
+    read(0, 20, WEEK);
+    await advance(MINUTE);
+    await broam.change("reset.expect", { resets: [expect(HOUR), expect(2 * HOUR, family)] });
+    read(4 * HOUR, 20, WEEK - DAY);
+    await advance(4 * HOUR);
+    assert.deepEqual((await division()).pools.map((one) => one["expected-reset"]?.state), ["unknown", "unknown"]);
+    read(5 * HOUR, 0, WEEK);
+    await advance(5 * HOUR);
+    assert.deepEqual((await division()).pools.map((one) => [one.used, one["expected-reset"]]), [[0, null], [0, null]]);
+  });
+
   test("both Antigravity allowances can change at once and come back with one undo", async () => {
     const [other, gemini] = ["antigravity/3p-weekly", "antigravity/gemini-weekly"] as const;
     const limits = (begun: boolean) => broam.box.setLimits({ readAt: broam.clock.now, windows: [{ id: "gemini-weekly", minutes: WEEK / MINUTE, used: 10, resetsAt: MONDAY + WEEK }, { id: "3p-weekly", minutes: WEEK / MINUTE, used: 0, ...(begun && { resetsAt: MONDAY + WEEK }) }] });

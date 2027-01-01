@@ -27,6 +27,8 @@ export interface Period {
   readonly from: Pick<Reading, "at" | "used">;
   /** The readings that were accepted in it, in their order. */
   readonly readings: readonly Reading[];
+  /** Last accepted zero before an unused week moved forward. It proves the pool was read, but is outside the measured period. */
+  readonly lastUnused?: Reading;
 }
 
 type Open = { -readonly [Key in keyof Period]: Period[Key] } & { readings: Reading[] };
@@ -120,6 +122,8 @@ function accept(open: Open, reading: Reading, length: Seconds, firstWork: FirstW
       const near = Math.max(open.from.at, intervalAt(start) - INTERVAL);
       open.start = start;
       open.from = { at: Math.max(open.from.at, Math.min(intervalAt(start), firstWork(near) ?? Infinity)), used: 0 };
+      const earlier = open.readings.findLast(({ at }) => at < start);
+      if (earlier !== undefined) open.lastUnused = earlier;
       open.readings = open.readings.filter(({ at }) => at >= start);
     }
     open.resetsAt = reading.resetsAt;

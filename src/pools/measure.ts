@@ -332,7 +332,8 @@ export function measure(limit: Limit & { readonly length: Seconds }, limits: rea
     // The reset has passed, no reading has named the next, and nothing was used since.
     if (measured.charges.length === 0) return { ended, state: { status: "not-begun", ...rest, readAt, notDivided: 0, present: null } };
   }
-  return { ended, accepted: last.readings, state: { status: "begun", ...rest, readAt, present: measured } };
+  const accepted = last.lastUnused === undefined ? last.readings : [last.lastUnused, ...last.readings];
+  return { ended, accepted, state: { status: "begun", ...rest, readAt, present: measured } };
 }
 
 const learnedOf = (rate: Rate | undefined): Learned | null => (rate === undefined ? null : { since: rate.since, stretches: rate.stretches.slice(-LEARNED_FROM), low: [...rate.low] });
