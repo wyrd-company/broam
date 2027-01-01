@@ -25,7 +25,7 @@ aggregates:
       - name: Period Started
         description: The pool reset, on its date or early. Every budget, old limit and override counts from zero. A reset that was expected in the period before is over with it.
       - name: Expected Reset Missed
-        description: A reading from an hour after the expected time or later still belongs to the period before it. What looks ahead goes by the period's own reset again, and people are told.
+        description: A reading from two hours after the expected time or later still belongs to the period before it. What looks ahead goes by the period's own reset again, and people are told.
       - name: Reading Lost
         description: No reading has succeeded for ten minutes. Used is carried forward from measured work and marked as estimated.
       - name: Allowance Changed

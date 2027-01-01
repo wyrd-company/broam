@@ -6,7 +6,7 @@ objective: >-
   Plan each provider's week toward a reset that a person knows of from the provider's announcement, so that what would be left at that time is used before it, while only a reading ends a week and the reserve stays whole.
 background:
   current-design: >-
-    The [architecture](architecture.yml) finds the periods of a pool in its readings, also one that ends early, and paces, forecasts, lends and releases ready work toward the reset that the provider names.
+    The [architecture](architecture.yml) finds the periods of a pool in its readings, also one that ends early, and paces, forecasts, lends and releases ready work toward the reset that the provider names. Broam 0.1.3 has two rules that this builds on: how much measured time [stands for a week](architecture.yml), and what a held reset refills and when it is due.
   problems:
     - >-
         A provider can announce a reset for everybody days ahead. No reading shows it before it happens, so budgets are held back for a week that ends sooner, and what is left at that time is lost.
@@ -19,13 +19,13 @@ design-challenges:
     An expected reset is about the week that is open when a person enters it. That week can have begun a moment before, and its beginning is no sign of the reset. So the entry belongs to that week, and is over with it, whatever ended it.
 proposed-design:
   high-level-overview: >-
-    A person enters the time of an announced reset for a weekly pool. Until an hour after it, everything that looks ahead goes by that time, so that budgets lend more and ready work starts before it. Charges, shares, the reserve and the week itself go by readings alone. The entry ends with the week in which it was entered, and people are told when a reading shows that it did not come.
+    A person enters the time of an announced reset for a weekly pool. Until two hours after it, everything that looks ahead goes by that time, so that budgets lend more and ready work starts before it. Charges, shares, the reserve and the week itself go by readings alone. The entry ends with the week in which it was entered, and people are told when a reading shows that it did not come.
   an-entry: |-
     An entry belongs to one weekly pool of the measured account and holds a time and the person who entered it. The time is later than now and before the pool's own reset. A week that has not begun takes none, because nothing of it would be lost. A person changes and removes it, and each of these can be undone like a promotion, as long as the entry that would come back has its time to come and has not ended. So the removal of a `missed` entry cannot be undone.
 
     A pool for one family of models, such as Fable's, is inside the pool of the whole account. A reset of the whole account refills both, so an entry for the outer pool covers the pool inside as well. The form for Claude enters **The whole week** for `claude/7d` and **Fable** for `claude/7d-fable`. That for Antigravity enters one of its two allowances or both, in one change.
   what-goes-by-it: |-
-    Each pool has one time that everything which looks ahead goes by, `plan-until`. It is the earliest of the pool's own reset and of each live entry that covers the pool. An entry is live while its time is to come and for an hour after it, which are the states `expected` and `due`. One that is `missed` or `unknown` takes no part, so it never hides a live one. A page shows the entry that `plan-until` goes by, and without a live one the pool's own that is left, or else the outer pool's. `pools` works it out once for each interval, from the entries and readings that were known when the interval ended, so what is written for an interval stays the same whenever it is counted.
+    Each pool has one time that everything which looks ahead goes by, `plan-until`. It is the earliest of the pool's own reset and of each live entry that covers the pool. An entry is live while its time is to come and for two hours after it, which are the states `expected` and `due`. One that is `missed` or `unknown` takes no part, so it never hides a live one. A page shows the entry that `plan-until` goes by, and without a live one the pool's own that is left, or else the outer pool's. `pools` works it out once for each interval, from the entries and readings that were known when the interval ended, so what is written for an interval stays the same whenever it is counted.
 
     | Goes by `plan-until` | What that changes |
     |---|---|
@@ -35,8 +35,8 @@ proposed-design:
     | What budgets lend | The part of the week that has passed is larger and fewer hours are left, so they lend more. In a week's first day they lend nothing all the same |
     | How much of an epic's estimate counts | It falls to the epic's own pace by that time |
     | Ready work | More would go unused, so it is released before that time |
-    | When a closed budget and a held thread go on | At that time, with "about" and marked as expected |
-    | Which held resets are due | As `beside-a-held-reset` says |
+    | When a closed budget and a held thread go on | At that time, with "about" and marked as expected. What waits for the run that holds a narrowed budget's one place still has no time |
+    | Which held resets are due | Only by whether an entry is live, as `beside-a-held-reset` says |
 
     | Stays as it is | |
     |---|---|
@@ -48,7 +48,7 @@ proposed-design:
 
     A forecast that there is not enough data for stays unknown, and then the entry moves the even pace and the lines alone.
 
-    **In the hour after the time** nothing is left of the plan: no hours are left and all of the week has passed. So budgets lend all that they have not used, ready work is released as long as anything would be left over, and both stop at the reserve. No reopening time is ever in the past, so a held thread shows the week's own reset again, and goes on before that when the reset comes.
+    **In the two hours after the time** nothing is left of the plan: no hours are left and all of the week has passed. So budgets lend all that they have not used, ready work is released as long as anything would be left over, and both stop at the reserve. No reopening time is ever in the past, so a held thread shows the week's own reset again, and goes on before that when the reset comes.
 
     **What a person reads.** A reason that waits for the expected time ends in words with "and a reset is expected before its own", which the thread's details, the composer, the tools and the gateway show as they show any reason. The time beside it is an estimate, so each of them says "about".
   how-an-entry-ends: |-
@@ -56,22 +56,37 @@ proposed-design:
 
     | What is known | What becomes of the entry |
     |---|---|
-    | That week is over: by the announced reset, early or late, by a claimed one, or by its own | It goes. The new week begins as after any reset, also when Broam finds that only later because nobody could read the provider |
-    | The first reading that was taken an hour after the time or later belongs to that week, and something of the week was used by then | It is `missed`, and a person is told |
+    | That week is over: by the announced reset, early or late, by a claimed one, or by its own | It goes, also when it was `missed`. The new week begins as after any reset, also when Broam finds that only later because nobody could read the provider |
+    | The first reading that was taken two hours after the time or later belongs to that week, and something of the week was used by then | It is `missed`, and a person is told |
     | The same, and nothing of the week was used by then | It goes, because a reset would show nothing |
-    | An hour has passed, and no reading was taken since that hour was over | It is `unknown`, and nobody is told that it did not come. The next reading settles it by the lines above |
+    | Two hours have passed, and no reading was taken since they were over | It is `unknown`, and nobody is told that it did not come. The next reading settles it by the lines above |
     | The account is measured no more | It goes |
 
-    With `missed` and `unknown` everything goes by the week's own reset again. A `missed` entry stays as a [notification](four-pages.yml) until its week is over, or a person enters a new time or removes it.
+    With `missed` and `unknown` everything goes by the week's own reset again. A `missed` entry stays as a [notification](four-pages.yml) until its week is over, or a person enters a new time or removes it. So when the announced reset comes after all, the entry and the notification go.
+
+    An hour would be too short: a reset that OpenAI announced for 31 December 2026 came 70 minutes after its time.
 
     An entry ends once. Broam writes that it was missed, or that it is gone, as the entry's next value, so nothing that is read or used later brings it back. A week whose start moves because nothing of it was used yet is still the same week.
 
+    A claimed Fable reset ends Claude's week too, because Broam takes the fall of that week for an early reset, as [`claiming-held-resets`](architecture.yml) says. An entry for Claude's whole week then goes, although the provider's own week goes on. Whoever still expects the announced reset enters it again. That changes when [Broam keeps such a week going](https://github.com/wyrd-company/broam/issues/160).
+
     An entry of the outer pool holds for a pool inside it, with its state. Once it is gone, the pool inside goes by its own reset or its own entry, whatever its readings show.
-  beside-a-held-reset: >-
-    A held reset is not due, and no `broam.reset.due` is published for it, while every weekly pool that it refills is covered by a live entry. One of which Broam does not know what it refills counts as one for all weekly pools of its provider. The provider's column lists it with its expiry all the same. When the entry is over, the rule for held resets applies again at the next pass. A held reset for the whole week stays due beside an entry for Fable alone, because it refills more.
+  the-week-after: >-
+    A week that the announced reset ended stands for a week when at least six days of it were measured, like any other. When it was cut shorter, it is passed over, and the first day of the next week goes by the last one before it that stands for a week. When there is none, there is no forecast on that day, nothing is lent and no ready work is released.
+  beside-a-held-reset: |-
+    The rule for held resets in [`claiming-held-resets`](architecture.yml) has two reasons. A live entry takes its pool out of both, because the expected reset refills that pool without a claim:
+
+    | Reason | Beside a live entry |
+    |---|---|
+    | A weekly pool that it refills is down to its reserve | A pool that a live entry covers is no reason |
+    | It expires within a day | No reason while live entries cover every weekly pool that it refills. For one of which Broam does not know what it refills, these are all weekly pools of its provider. One that refills no weekly pool is due as ever |
+
+    So beside an entry for Fable alone, a held reset for Claude's whole week is due when that week is down to its reserve or the held reset is about to expire, and not because Fable's is down.
+
+    One that is not due has no `broam.reset.due` and no notification. The provider's column lists it with its expiry all the same. When the entry is over, the rule applies again at the next pass.
   beside-a-promotion: >-
     A promotion counts as always. One that ends after `plan-until` divides nothing, because the plan does not reach it.
   storage: >-
-    An entry is one value like a promotion. Every value that it had is kept with since when it was so. A value has the time, the person, the start of the week in which it was entered, and whether it was missed. `due` and `unknown` follow from it, the readings and the time.
+    An entry is one value like a promotion, in the table `recorded`. Every value that it had is kept with since when it was so. A value has the time, the person, the start of the week in which it was entered, and whether it was missed. `due` and `unknown` follow from it, the readings and the time.
   testing: >-
-    Recorded weeks with an entry are played with a reset at its time, five hours early, two days early, forty minutes late and three hours late, one that never comes, one that comes while nobody can read the provider, one that comes at the week's own reset, a claimed reset three days before it, an entry in a week's first hour for the same evening, a week of which nothing is used until after the hour, a missed entry for Claude's whole week beside a live one for Fable and the other way round, an entry for the whole week that is later than Fable's own reset, one beside a promotion that ends before it and after it, one for Fable alone, one for Claude's whole week, and one for each and both of Antigravity's. After each step the test compares the parts that `what-goes-by-it` lists, and that nothing ordinary was admitted with the pool down to its reserve, with the same weeks without the entry. The random weeks enter, change, remove and undo entries, are counted interval by interval and all together, and come out the same.
+    Recorded weeks with an entry are played with a reset at its time, five hours early, two days early, forty minutes late, seventy minutes late and, after the entry was missed, three hours late, one that never comes, one that comes while nobody can read the provider, one that comes at the week's own reset, a claimed reset three days before it, a claimed Fable reset beside an entry for Claude's whole week, the first day after a reset that came on the fourth day and on the seventh, a held reset of each kind and of an unknown one beside each entry, an entry in a week's first hour for the same evening, a week of which nothing is used until after the two hours, a missed entry for Claude's whole week beside a live one for Fable and the other way round, an entry for the whole week that is later than Fable's own reset, one beside a promotion that ends before it and after it, one for Fable alone, one for Claude's whole week, and one for each and both of Antigravity's. After each step the test compares the parts that `what-goes-by-it` lists, and that nothing ordinary was admitted with the pool down to its reserve, with the same weeks without the entry. The random weeks enter, change, remove and undo entries, are counted interval by interval and all together, and come out the same.

@@ -27,7 +27,7 @@ proposed-design:
 
     A budget covers work types, or places, which are workspaces, projects and thread groups. A list that mixes the two is refused as `cannot-cover`. A person can change a budget from one to the other, and its list is then a new one.
 
-    In everything else a budget for types of work is a budget like a product's: it has an ID made from its name, a share of every pool with exceptions, a gate with its events, a line, a forecast and loans, and it can be marked as ready work. It stands beside the products. No epic is inside it and it is inside no product, so work types are refused for an epic's budget and for that of a product whose epics have budgets, and so is an epic's budget inside one for types of work, all as `cannot-cover`. **Part of** in the form offers no such budget.
+    In everything else a budget for types of work is a budget like a product's: it has an ID made from its name, a share of every pool with exceptions, a gate with its events, a line, a forecast and loans, and it can be marked as ready work, which another workspace gets after a day when the first is gone, like any owner's. It stands beside the products. No epic is inside it and it is inside no product, so work types are refused for an epic's budget and for that of a product whose epics have budgets, and so is an epic's budget inside one for types of work, all as `cannot-cover`. **Part of** in the form offers no such budget.
   which-budget-pays: |-
     The first of these that says something gives a thread its owner:
 
