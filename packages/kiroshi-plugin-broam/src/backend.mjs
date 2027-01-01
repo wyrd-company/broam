@@ -27,6 +27,7 @@ export const ACTIONS = Object.freeze([
   "ready.add",
   "ready.order",
   "ready.remove",
+  "reset.expect",
   "promotion.save",
   "promotion.remove",
   "workspace.hold",

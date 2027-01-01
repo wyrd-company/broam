@@ -661,8 +661,6 @@ components:
         caps: null
     TypeCap: null
     Pool:
-      then: {properties: {resets-at: {type: 'null'}, expected-reset: {type: 'null'}, plan-until: {type: 'null'}, even-pace: {type: 'null'}, forecast: {type: 'null'}}}
-      else: {properties: {resets-at: {type: string}, plan-until: {type: string}, even-pace: {type: number}}}
       required:
         - id
         - provider
@@ -706,48 +704,6 @@ components:
                       maximum: 100
                     - type: 'null'
             - type: 'null'
-        resets-at:
-          description: The week's own reset, as the provider named it. `null` together with `began-at`.
-        expected-reset:
-          description: The reset that a person expects, or `null`. It is the entry that `plan-until` goes by, and without one the pool's own that is `missed` or `unknown`, or else that of the pool that it is `inside`.
-          anyOf:
-            - $ref: '#/components/schemas/ExpectedReset'
-            - type: 'null'
-        plan-until:
-          description: The time that everything which looks ahead goes by, here and in the budgets. It is the earliest of `resets-at` and each entry that is `expected` or `due`, of this pool or of the one that it is `inside`. `null` together with `began-at`.
-          anyOf:
-            - $ref: '#/components/schemas/Time'
-            - type: 'null'
-        even-pace:
-          description: Where its use would be by now at the even pace that lands on the reserve at `plan-until`. `null` when the week has not begun.
-        forecast:
-          description: What will be used at `plan-until`. From 100 on, the pool runs out before. `null` while there is not enough data, and when the week has not begun.
-        reaches-reserve-at:
-          description: When the pool will be down to what is left of its reserve at this pace, or `null` when that is not before `plan-until`.
-    ExpectedReset:
-      type: object
-      description: A reset that a person expects because the provider announced it. It is no reading, so say "expected" beside its time.
-      required:
-        - at
-        - state
-        - pool
-        - by
-      properties:
-        at:
-          $ref: '#/components/schemas/Time'
-        state:
-          enum:
-            - expected
-            - due
-            - unknown
-            - missed
-          description: '`expected`: its time is to come. `due`: it has come, less than two hours ago, and no reading shows the reset yet. `unknown`: two hours have passed, and no reading was taken since they were over. `missed`: a reading from then or later still shows the old week. With the last two, everything goes by `resets-at` again. It is gone once the week in which it was entered is over, also when the reset comes after it was `missed`.'
-        pool:
-          description: The pool that it was entered for. Name it in `reset.expect`.
-          $ref: '#/components/schemas/PoolId'
-        by:
-          type: string
-          description: The name of the person who entered it.
     Budget:
       required:
         - id
@@ -771,23 +727,14 @@ components:
           minimum: 0
           description: How many of its threads are held. `budget` lists them, with what the budget covers.
         covers: null
-    BudgetForecast:
-      description: What will be charged to it at the pool's `plan-until`. `null` while the pool has no forecast.
     Slice:
       description: What a budget has of one pool beside its epics, and how it stands there. The row of a product shows the totals beside `own`, and its state, its words and its colour go by this. The open row names this part, and the share bar has a block for it. It has no row of its own.
-      properties:
-        leaves:
-          description: What it will leave of its share at the pool's `plan-until`. `null` without a forecast.
-        runs-out-at:
-          description: When it will have used its share at its own pace, or `null` when that is not before the pool's `plan-until` or has happened.
     Loan:
       properties:
         borrowed:
           description: What it has used beyond its share. 0 before it has borrowed anything. A budget that never borrows can have a little, from the last turn of its share.
         open-now:
           description: What it can borrow now. 0 when it is not its turn, nothing is lent or it never borrows.
-        by-the-reset:
-          description: About how much more it can borrow until the pool's `plan-until`, `open-now` included.
     PlannedEpic:
       description: An epic without a budget that is not finished.
       properties:
@@ -1884,39 +1831,7 @@ components:
         - {change-id: 4b5c6d7e-8f90-4a1b-8c2d-3e4f5a6b7c8d, revision: 4, budget: unassigned, lends: false}
         - {change-id: 4b5c6d7e-8f90-4a1b-8c2d-3e4f5a6b7c8e, revision: 4, budget: dependency-updates, never-borrows: true}
 
-    # ---- People: expected resets and promotions ----
-    ResetExpectPayload:
-      type: object
-      description: Enters, changes and removes resets that a person expects, all in one change that one undo puts back. To move an entry to another pool, send the old one with `null` and the new one. A pool that is `inside` another goes by that one's entry too, so an entry for Claude's whole week is one for `claude/7d` alone.
-      required:
-        - change-id
-        - resets
-      properties:
-        change-id:
-          $ref: '#/components/schemas/ChangeId'
-        resets:
-          type: array
-          minItems: 1
-          description: Each pool at most once.
-          items:
-            type: object
-            required:
-              - pool
-              - at
-            properties:
-              pool:
-                $ref: '#/components/schemas/PoolId'
-              at:
-                description: When it is expected, later than now and before the pool's `resets-at`. `null` removes the entry, also one that is `missed`.
-                anyOf:
-                  - $ref: '#/components/schemas/Time'
-                  - type: 'null'
-      examples:
-        - change-id: 6e7f8091-a2b3-4c4d-9e5f-60718293a4b5
-          resets:
-            - {pool: antigravity/gemini-weekly, at: '2027-03-08T16:00:00Z'}
-            - {pool: antigravity/other-weekly, at: '2027-03-08T16:00:00Z'}
-        - {change-id: 6e7f8091-a2b3-4c4d-9e5f-60718293a4b6, resets: [{pool: codex/7d, at: null}]}
+    # ---- People: promotions ----
     PromotionSavePayload:
       description: Records a promotion for some pools of one provider, in place of the ones that they have. The column of a provider names all of its pools.
       required:

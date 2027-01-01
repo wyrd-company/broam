@@ -565,6 +565,9 @@ export type PeopleCall = SignedCall & ({
   readonly action: "ready.remove";
   readonly payload: ReadyRemovePayload;
 } | {
+  readonly action: "reset.expect";
+  readonly payload: ResetExpectPayload;
+} | {
   readonly action: "promotion.save";
   readonly payload: PromotionSavePayload;
 } | {
@@ -605,12 +608,13 @@ export interface Refusal {
    * | `not-held` | The thread is not held, or changed since the person saw it |
    * | `no-room` | Something blocks the thread on the other provider too, by now |
    * | `no-price` | The thread has no requests yet, so an answer could not be turned into a percentage |
+   * | `time-not-possible` | An expected reset is not later than now, or not before the week's own reset, or the week has not begun |
    * | `cannot-undo` | The time or a week in which it was made is over, something newer changed the same thing or took what it would need, a thread that it covers was labelled or moved since, or it is a kind of change that cannot be put back |
    * | `division-changed` | Somebody else or another window changed the division of the week since the person saw it |
    * | `label-changed` | Somebody else or another window changed the thread's budget or work type since the person saw it |
    * | `ready-already` | The work is in the order of ready work already |
    */
-  readonly code: "unknown-kiroshi" | "cannot-check" | "other-caller" | "not-a-person" | "wrong-time" | "invalid-call" | "share-too-large" | "share-too-small" | "budget-exists" | "not-found" | "provider-limit" | "no-weekly-pool" | "not-held" | "no-room" | "no-price" | "cannot-undo" | "division-changed" | "label-changed" | "ready-already" | (string & {});
+  readonly code: "unknown-kiroshi" | "cannot-check" | "other-caller" | "not-a-person" | "wrong-time" | "invalid-call" | "share-too-large" | "share-too-small" | "budget-exists" | "not-found" | "provider-limit" | "no-weekly-pool" | "not-held" | "no-room" | "no-price" | "time-not-possible" | "cannot-undo" | "division-changed" | "label-changed" | "ready-already" | (string & {});
   /** The same in words for a person. */
   readonly message: string;
   /** Comes with `share-too-large` and `share-too-small`, and with nothing else. */
@@ -779,15 +783,19 @@ export interface Pool {
   readonly "read-at": Time | null;
   /** `null` when the week has not begun, because nobody has used it since the last one ended. It then blocks nothing. */
   readonly "began-at": Time | null;
-  /** `null` together with `began-at`. */
+  /** The week's own reset, as the provider named it. `null` together with `began-at`. */
   readonly "resets-at": Time | null;
-  /** Where its use would be by now at the even pace that lands on the reserve at the reset. `null` when the week has not begun. */
+  /** The reset that a person expects, or `null`. It is the entry that `plan-until` goes by, and without one the pool's own that is `missed` or `unknown`, or else that of the pool that it is `inside`. */
+  readonly "expected-reset": ExpectedReset | null;
+  /** The time that everything which looks ahead goes by, here and in the budgets. It is the earliest of `resets-at` and each entry that is `expected` or `due`, of this pool or of the one that it is `inside`. `null` together with `began-at`. */
+  readonly "plan-until": Time | null;
+  /** Where its use would be by now at the even pace that lands on the reserve at `plan-until`. `null` when the week has not begun. */
   readonly "even-pace": Percent | null;
-  /** What will be used at the reset. From 100 on, the pool runs out before. `null` while there is not enough data, and when the week has not begun. */
+  /** What will be used at `plan-until`. From 100 on, the pool runs out before. `null` while there is not enough data, and when the week has not begun. */
   readonly forecast: Percent | null;
   /** What the forecast leaves unused above what is left of the reserve, and what ready work is released from. Below zero, it is how far the forecast goes into that. `null` without a forecast. */
   readonly "above-reserve": number | null;
-  /** When the pool will be down to what is left of its reserve at this pace, or `null` when that is not before the reset. */
+  /** When the pool will be down to what is left of its reserve at this pace, or `null` when that is not before `plan-until`. */
   readonly "reaches-reserve-at": Time | null;
   /** What was used and never passed through a workspace. `null` while it is not known yet. */
   readonly outside: Percent | null;
@@ -811,6 +819,17 @@ export interface Window {
   readonly name: string;
   readonly used: Percent | null;
   readonly "resets-at": Time | null;
+}
+
+/** A reset that a person expects because the provider announced it. It is no reading, so say "expected" beside its time. */
+export interface ExpectedReset {
+  readonly at: Time;
+  /** `expected`: its time is to come. `due`: it has come, less than two hours ago, and no reading shows the reset yet. `unknown`: two hours have passed, and no reading was taken since they were over. `missed`: a reading from then or later still shows the old week. With the last two, everything goes by `resets-at` again. It is gone once the week in which it was entered is over, also when the reset comes after it was `missed`. */
+  readonly state: "expected" | "due" | "unknown" | "missed";
+  /** The pool that it was entered for. Name it in `reset.expect`. */
+  readonly pool: PoolId;
+  /** The name of the person who entered it. */
+  readonly by: string;
 }
 
 /** The provider multiplies the limit by `factor` until a time. */
@@ -895,7 +914,7 @@ export interface BudgetOnPool {
   readonly own: Slice;
 }
 
-/** What will be charged to it at the reset. `null` while the pool has no forecast. */
+/** What will be charged to it at the pool's `plan-until`. `null` while the pool has no forecast. */
 export type BudgetForecast = Percent | null;
 
 /** What a budget has of one pool beside its epics, and how it stands there. A page shows that of a product with epics as a row of its own, "Everything else". */
@@ -905,14 +924,14 @@ export interface Slice {
   /** Where its use would be by now at an even pace. `null` when the week has not begun. */
   readonly line: Percent | null;
   readonly forecast: BudgetForecast;
-  /** What it will leave of its share at the reset. `null` without a forecast. */
+  /** What it will leave of its share at the pool's `plan-until`. `null` without a forecast. */
   readonly leaves: Percent | null;
   readonly state: GateState;
   /** Why it is closed or narrowed. Empty when it is open. */
   readonly reasons: readonly Blocker[];
   /** `null` when it is not closed. */
   readonly reopens: Reopening | null;
-  /** When it will have used its share at its own pace, or `null` when that is not before the reset or has happened. */
+  /** When it will have used its share at its own pace, or `null` when that is not before the pool's `plan-until` or has happened. */
   readonly "runs-out-at": Time | null;
   /** What it borrows. `null` when it has not used its share. */
   readonly loan: Loan | null;
@@ -932,7 +951,7 @@ export interface Loan {
   }[];
   /** What it can borrow now. 0 when it is not its turn or nothing is lent. */
   readonly "open-now": Percent;
-  /** About how much more it can borrow until the reset, `open-now` included. */
+  /** About how much more it can borrow until the pool's `plan-until`, `open-now` included. */
   readonly "by-the-reset": Percent;
 }
 
@@ -1667,6 +1686,17 @@ export interface ReadyRemovePayload {
   readonly item: ReadyItemId;
 }
 
+/** Enters, changes and removes resets that a person expects, all in one change that one undo puts back. To move an entry to another pool, send the old one with `null` and the new one. A pool that is `inside` another goes by that one's entry too, so an entry for Claude's whole week is one for `claude/7d` alone. */
+export interface ResetExpectPayload {
+  readonly "change-id": ChangeId;
+  /** Each pool at most once. */
+  readonly resets: readonly ({
+    readonly pool: PoolId;
+    /** When it is expected, later than now and before the pool's `resets-at`. `null` removes the entry, also one that is `missed`. */
+    readonly at: Time | null;
+  })[];
+}
+
 /** Records a promotion, in place of the one that the pool has. */
 export interface PromotionSavePayload {
   readonly "change-id": ChangeId;
@@ -1724,6 +1754,7 @@ export interface PeopleActions {
   readonly "ready.add": { readonly payload: ReadyAddPayload; readonly result: ReadyAdded };
   readonly "ready.order": { readonly payload: ReadyOrderPayload; readonly result: ReadyOrdered };
   readonly "ready.remove": { readonly payload: ReadyRemovePayload; readonly result: Changed };
+  readonly "reset.expect": { readonly payload: ResetExpectPayload; readonly result: Changed };
   readonly "promotion.save": { readonly payload: PromotionSavePayload; readonly result: Changed };
   readonly "promotion.remove": { readonly payload: PromotionRemovePayload; readonly result: Changed };
   readonly "workspace.hold": { readonly payload: WorkspaceHoldPayload; readonly result: Changed };
