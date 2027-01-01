@@ -25,7 +25,7 @@ proposed-design:
 
     A pool for one family of models, such as Fable's, is inside the pool of the whole account. A reset of the whole account refills both, so an entry for the outer pool covers the pool inside as well. The form for Claude enters **The whole week** for `claude/7d` and **Fable** for `claude/7d-fable`. That for Antigravity enters one of its two allowances or both, in one change.
   what-goes-by-it: |-
-    Each pool has one time that everything which looks ahead goes by, `plan-until`. It is the earliest of the pool's own reset and of each live entry that covers the pool. An entry is live while its time is to come and for two hours after it, which are the states `expected` and `due`. One that is `missed` or `unknown` takes no part, so it never hides a live one. A page shows the entry that `plan-until` goes by, and without a live one the pool's own that is left, or else the outer pool's. `pools` works it out once for each interval, from the entries and readings that were known when the interval ended, so what is written for an interval stays the same whenever it is counted.
+    Each pool has one time that everything which looks ahead goes by, `plan-until`. It is the earliest of the pool's own reset and of each live entry that covers the pool. An entry is live while its time is to come and for two hours after it, which are the states `expected` and `due`. One that is `missed` or `unknown` takes no part, so it never hides a live one. A page shows the entry that `plan-until` goes by, and without a live one the pool's own that is left, or else the outer pool's. Broam works it out when it decides what may run. Counting an interval never consults an entry, even to divide a loan among its lenders. What was written down as lent determines what a lender may take back from the reserve, so that division must be the same with or without the entry.
 
     | Goes by `plan-until` | What that changes |
     |---|---|
@@ -52,7 +52,7 @@ proposed-design:
 
     **What a person reads.** A reason that waits for the expected time ends in words with "and a reset is expected before its own", which the thread's details, the composer, the tools and the gateway show as they show any reason. The time beside it is an estimate, so each of them says "about".
   how-an-entry-ends: |-
-    An entry belongs to the week of its pool that was open when it was entered. Each is looked at with every interval that is counted:
+    An entry belongs to the week of its pool that was open when it was entered. On every pass Broam checks the accepted readings of that week, including the last zero before an unused week's start moved forward:
 
     | What is known | What becomes of the entry |
     |---|---|
