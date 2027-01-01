@@ -3,6 +3,8 @@
 import { broamStore, callBroam } from "./api.mjs";
 
 const NOTICES_INTERVAL_MS = 60_000;
+/** How often it looks whether the answer is that old. The page reads too, so a timer of a minute would miss its turn. */
+const NOTICES_CHECK_MS = 5_000;
 
 /** The latest answer of this session, when it came, and how many dots are watching. Of two reads, the one that began later counts. */
 const notices = { result: null, readAt: 0, session: -1, asked: 0, answered: 0, watchers: 0 };
@@ -57,7 +59,7 @@ export function observeDot(context) {
     if (answer.kind === "denied" || answer.kind === "unauthenticated") setDot(false);
   };
   const readWhenDue = () => {
-    if (isSeen() && !reading && Date.now() - notices.readAt >= NOTICES_INTERVAL_MS - 1000) void read();
+    if (isSeen() && !reading && Date.now() - notices.readAt >= NOTICES_INTERVAL_MS) void read();
   };
 
   const show = (result) => (noticeCount(result) > 0 ? setDot(true, noticeWords(result)) : setDot(false));
@@ -73,7 +75,7 @@ export function observeDot(context) {
   });
   context.onDataChange?.({ owner: "team" }, () => void (isSeen() && read()));
   doc?.addEventListener("visibilitychange", readWhenDue, { signal });
-  const timer = setInterval(readWhenDue, NOTICES_INTERVAL_MS);
+  const timer = setInterval(readWhenDue, NOTICES_CHECK_MS);
   signal.addEventListener("abort", () => {
     notices.watchers -= 1;
     clearInterval(timer);
