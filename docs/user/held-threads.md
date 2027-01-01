@@ -62,7 +62,7 @@ Broam moves an automated thread by itself when the workflow that started it name
 
 An override lets one thread, and the threads that it starts, go past its budget, a limit by type of work and the reserve. It is kept with your name, and is listed under **Overrides this week**.
 
-1. Choose an amount: **1%**, **3%** or **5%** of the provider's week. When the thread has run in the last day, the button says about how long that lasts. For any other amount from 0.1% to 100%, use **Other**.
+1. Choose an amount: **1%**, **3%** or **5%** of the provider's week. When the thread has run in the last day, the button says about how long that lasts. For any other amount from 0.1% to 100%, use **Other**, or **Another amount** in the thread's details.
 2. Or choose **No limit**. It ends at the provider's reset, whose day stands on the button.
 
 The thread continues at once, so do not send the message again. Its agent is told how much it may use.
