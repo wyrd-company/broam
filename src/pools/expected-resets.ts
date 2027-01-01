@@ -37,13 +37,19 @@ export function expectation(pool: PoolId, { expectedAt: at, by, missedAt }: Anno
 
 export const live = (entry: Expected | null): boolean => entry?.state === "expected" || entry?.state === "due";
 
+/** Once due, there is no time left to forecast, even when the last measured interval ended earlier. */
+export function horizonOf(entry: Expected | null, measuredTo: Seconds): Seconds | undefined {
+  if (entry?.state === "expected") return entry.at;
+  return entry?.state === "due" ? Math.min(entry.at, measuredTo) : undefined;
+}
+
 /** The earliest live entry wins, with the pool's own first on a tie. An old warning never hides a live entry. */
-export function expectedFor(entries: ReadonlyMap<PoolId, Announcement>, limit: Limit, limits: readonly Limit[], now: Seconds, resetsAt: Seconds): Expected | null {
+export function expectedFor(entries: ReadonlyMap<PoolId, Announcement>, limit: Limit, limits: readonly Limit[], now: Seconds, resetsAt: Seconds, prevEnd?: (one: Limit) => Seconds): Expected | null {
   const outer = outerOf(limit, limits);
   const all = (outer === null ? [limit] : [limit, outer]).flatMap((one) => {
     const id = poolId(one);
     const entry = entries.get(id);
-    return entry?.account === one.account && entry.expectedAt < resetsAt ? [expectation(id, entry, now)] : [];
+    return entry?.account === one.account && entry.expectedAt < resetsAt && (prevEnd === undefined || entry.week >= prevEnd(one)) ? [expectation(id, entry, now)] : [];
   });
   return all.filter(live).sort((a, b) => a.at - b.at)[0] ?? all[0] ?? null;
 }

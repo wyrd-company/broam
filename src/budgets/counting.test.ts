@@ -12,7 +12,7 @@ import { History } from "../labels/labels.ts";
 import type { Charge, MeasuredPeriod } from "../pools/measure.ts";
 import type { KnownAt } from "../pools/pools.ts";
 import { HOUR, INTERVAL, MINUTE, WEEK, type Seconds } from "../pools/types.ts";
-import { Store } from "../store/store.ts";
+import { EXPECTED_RESET, Store } from "../store/store.ts";
 import type { StoredRunSpan } from "../turns/types.ts";
 import { Budgets, withLending, withNewBudget, withoutOne, withShares, type Budgeting, type There } from "./budgets.ts";
 import { Counting, withPaid, type OpenWeek } from "./counting.ts";
@@ -77,7 +77,7 @@ suite("each interval of a week is counted once", () => {
     const outside = Math.max(0, ...used.filter(({ interval }) => interval >= start && interval < to).map((one) => one.outside ?? 0));
     return { start, end: null, resetsAt: start + WEEK, from: start, to, divided: charges.reduce((sum, { percent }) => sum + percent, outside), before: 0, outside, charges, workPerPercent: 1 };
   };
-  const week = (start = MONDAY, end: Seconds | null = null, prevEnd: Seconds = 0): OpenWeek => ({ start, from: start, end, prevEnd, resetsAt: start + WEEK, asOf: (to) => ({ period: period(to, start), used: period(to, start).divided, limits: [CLAUDE] }), before: () => [] });
+  const week = (start = MONDAY, end: Seconds | null = null, prevEnd: Seconds = 0): OpenWeek => ({ start, from: start, end, prevEnd, resetsAt: start + WEEK, asOf: (to) => ({ period: period(to, start), used: period(to, start).divided, limits: [CLAUDE] }), outerEndAt: () => 0, before: () => [] });
   /** Threads of a budget that are held. Each is expected to use half a percent. */
   const waits = (owner: string, count: number): HeldFor[] => Array.from({ length: count }, (_, index) => ({ workspace: "box", thread: `${owner}-${index}`, provider: "claude", model: null, goesOn: true, label: { owner: { value: owner, from: "thread" }, "work-type": { value: null, from: null }, operator: { value: null, from: null } } }));
   /** Has everything counted until a time. */
@@ -93,10 +93,76 @@ suite("each interval of a week is counted once", () => {
     const noted = counting.noted(CLAUDE, present);
     const charges = withPaid(present.charges, noted.paid);
     const pool = { id: POOL, limit: CLAUDE, latest: null, previous: null, endedAt: null, prevEnd: 0, firstReadAt: null, charges, noted, before: () => [], state: { status: "begun", used: present.divided, estimated: false, readAt: to, notDivided: 0, present: { ...present, charges } } } as const;
-    return standingOf({ measured: { at: to, through: to, pools: [pool], models: [], accountsLeftOut: [], unread: [] }, limitedSince: budgets.limitedSince(), division: budgets.now().division, history: new History([...new Set(used.map(({ owner }) => owner))].map((owner) => ({ kind: "said", workspace: "box", thread: owner, part: "owner", value: owner, at: 0 }))), whoseOf: ({ session }) => ({ workspace: "box", thread: session }), going: { held: [], claims: [] }, expected: () => new Map(), borrowers: new Map(), overrides: store.overrides(), corrections: [] });
+    return standingOf({ measured: { at: to, through: to, pools: [pool], models: [], accountsLeftOut: [], unread: [] }, limitedSince: budgets.limitedSince(), division: budgets.now().division, history: new History([...new Set(used.map(({ owner }) => owner))].map((owner) => ({ kind: "said", workspace: "box", thread: owner, part: "owner", value: owner, at: 0 }))), whoseOf: ({ session }) => ({ workspace: "box", thread: session }), going: { held: [], claims: [] }, expected: () => new Map(), borrowers: new Map(), announcements: store.expectedResets(), overrides: store.overrides(), corrections: [] });
   };
   const lends = (stand: Standing): number => stand.pools.get(POOL)!.lending!.can;
   const slice = (stand: Standing, id: string) => stand.pools.get(POOL)!.slices.get(id)!;
+
+  test("a lender can reclaim its remaining share after an announced reset never comes", () => {
+    budget("a", 40);
+    budget("b", 30);
+    now = MONDAY + 96 * HOUR;
+    use(now, { a: 40, b: 19, [UNASSIGNED]: 13 });
+    count(now);
+    assert.equal(lends(stands(now)), 0);
+    const entry = { account: CLAUDE.account, week: MONDAY, expectedAt: now + HOUR, by: "Ana", missedAt: null };
+    store.changeSettings(new Map([[EXPECTED_RESET(POOL), entry]]), "enter", now);
+    close(lends(stands(now)), 17.3, 0.05);
+    assert.deepEqual(decide(stands(now), asked("a"), []).loans, { [POOL]: 0.5 });
+    now += INTERVAL;
+    use(now, { a: 50 });
+    count(now);
+    const lent = parts();
+    assert.deepEqual(lent, { b: 6.11, [UNASSIGNED]: 3.89 });
+    assert.equal(stands(now).pools.get(POOL)!.reserveLeft, 10);
+
+    // The announcement is removed at the boundary, then restored, then missed. A delayed count must agree.
+    store.changeSettings(new Map([[EXPECTED_RESET(POOL), null]]), "remove", now);
+    store.changeSettings(new Map([[EXPECTED_RESET(POOL), entry]]), "restore", now + INTERVAL);
+    now = entry.expectedAt + 2 * HOUR;
+    store.resolveExpectedReset(POOL, { ...entry, missedAt: now });
+    use(now, { b: 27 });
+    count(now);
+    assert.deepEqual(parts(), lent);
+    const reached = stands(now);
+    assert.equal(reached.pools.get(POOL)!.reserveLeft, 10);
+    assert.equal(slice(reached, "b").back, 3);
+    assert.deepEqual(decide(reached, asked("b"), []).reasons, []);
+    now += INTERVAL;
+    use(now, { b: 30 });
+    count(now);
+    assert.equal(counting.noted(CLAUDE, period(now)).back.get("b"), 3);
+    assert.equal(stands(now).pools.get(POOL)!.reserveLeft, 7);
+    assert.equal(slice(stands(now), "b").back, 0);
+    const paid = store.paidBack(CLAUDE);
+    store.uncountFrom(CLAUDE, entry.expectedAt - HOUR);
+    counting = new Counting(store, { budgets, held: () => [] });
+    count(now);
+    assert.deepEqual(parts(), lent);
+    assert.deepEqual(store.paidBack(CLAUDE), paid);
+  });
+
+  test("a late count uses only the entry in force in that week before each interval ended", () => {
+    budget("a", 40);
+    budget("b", 30);
+    const start = MONDAY + HOUR;
+    const first = start + 96 * HOUR;
+    const entry = { account: CLAUDE.account, week: start, expectedAt: first + HOUR, by: "Ana", missedAt: null };
+    const record = (at: Seconds, value: typeof entry | null) => store.changeSettings(new Map([[EXPECTED_RESET(POOL), value]]), "edit", at);
+    record(MONDAY, { ...entry, week: MONDAY });
+    use(first, { a: 41, b: 19, [UNASSIGNED]: 13 });
+    record(first, entry);
+    use(first + INTERVAL, { a: 42 });
+    record(first + INTERVAL, null);
+    use(first + 2 * INTERVAL, { a: 43 });
+    record(first + 2 * INTERVAL, entry);
+    use(entry.expectedAt, { a: 44 });
+    use(entry.expectedAt + 2 * HOUR, { a: 45 });
+    now = entry.expectedAt + 3 * HOUR;
+    count(now, [week(start, null, start)]);
+    const loans = store.counted(CLAUDE).filter(({ interval }) => used.some((one) => one.interval === interval));
+    assert.deepEqual(loans.map(({ loans, lent }) => [loans, lent.has("b")]), [[1, false], [2, true], [3, false], [4, true], [5, false]]);
+  });
 
   test("the worked week of the design, step by step", () => {
     change((before) => withNewBudget(before, { name: "Storefront", owner: "storefront", product: null, share: 50, covers: [] }, THERE));

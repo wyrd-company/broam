@@ -44,7 +44,7 @@ The line below the work says where it stands. Without a line, it waits because n
 
 ## When a provider announces an early reset
 
-An expected reset tells Broam how much time is left to use the week. Budgets may lend more and ready work may start sooner. A held thread can show the expected time as an estimate. The reserve stays in place, and the announcement alone never starts a new week.
+An expected reset tells Broam how much time is left to use the week. Budgets may lend more and ready work may start sooner. A held thread can show the expected time as an estimate. The announcement alone never starts a new week. Lending leaves the reserve in place. If the reset never comes, a budget that lent can still draw on the reserve for the part of its share it needs back.
 
 If the reset is late, Broam allows two hours for it to come. During that time the forecast allows for no further growth. After two hours Broam plans toward the provider's usual reset again. A reading must show that the same week is still in use before Broam calls the reset missed. If Broam cannot read the provider, the outcome is unknown. Whenever a reading shows the new week, even days late, the entry goes.
 
