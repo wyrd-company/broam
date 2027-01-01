@@ -118,7 +118,9 @@ export class Database {
         // Not in a "-wal", so that the file itself has the new version as soon as it holds, for `check` to read.
         this.exec("PRAGMA journal_mode = DELETE");
         this.transaction(() => {
-          for (const sql of found === 0 ? [schema] : migrations.slice(found - 1)) this.exec(sql);
+          // Another connection can have done it since.
+          const from = this.get("PRAGMA user_version")!["user_version"] as number;
+          for (const sql of from === 0 ? [schema] : migrations.slice(from - 1)) this.exec(sql);
           this.exec(`PRAGMA application_id = ${mark}; PRAGMA user_version = ${version}`);
         });
       }
