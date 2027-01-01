@@ -14,6 +14,7 @@ import {
   hookFilenameForBytes,
   isBroamHookCommand,
   isOwnedHookCommand,
+  isOwnedLauncher,
   isRecognizedSystemHookFile,
   mergeAntigravityHooks,
   mergeHookYaml,
@@ -26,6 +27,7 @@ import {
   sha256Hex,
   shellCommand,
   splitShellWords,
+  toolsLauncher,
 } from "./files.ts";
 
 const USER_DIR = "/home/user/.local/share/broam";
@@ -55,6 +57,34 @@ describe("content-addressed hook filenames (Round 3 Ruling 1)", () => {
     assert.equal(hookFileMatchesName(`${SYS_DIR}/${filename}`, bytes), true);
     assert.equal(hookFileMatchesName(`${SYS_DIR}/${filename}`, Buffer.from(`${bytes.toString("utf8")}// edited\n`, "utf8")), false);
     assert.equal(hookFileMatchesName(`${SYS_DIR}/broam-hook.mjs`, bytes), false);
+  });
+});
+
+describe("the launcher of the tools", () => {
+  test("is ours only when it is what setup writes, and nothing more", () => {
+    const quoted = "/home/jane's doe/.local/share/broam";
+    const ours: readonly (readonly [node: string, hookFile: string])[] = [["/usr/bin/node", USER_HOOK_A], ["node", SYS_HOOK_A], ["/opt/my node's/bin/node", `${quoted}/broam-hook-0123456789abcdef.mjs`]];
+    const dirs = new Set([...OWNED_DIRS, quoted]);
+    for (const [node, hookFile] of ours) assert.equal(isOwnedLauncher(toolsLauncher(node, hookFile), dirs), true, hookFile);
+
+    const text = toolsLauncher("/usr/bin/node", USER_HOOK_A);
+    const others = {
+      "nothing": "",
+      "no Node.js": toolsLauncher("/usr/bin/python3", USER_HOOK_A),
+      "another folder": toolsLauncher("/usr/bin/node", "/opt/other/broam-hook-0123456789abcdef.mjs"),
+      "a name without the hash": toolsLauncher("/usr/bin/node", USER_HOOK_A.replace(/-[0-9a-f]{16}/u, "")),
+      "one more line": `${text}echo done\n`,
+      "one line before": text.replace("\n", "\nexport A=b\n"),
+      "one more command": text.replace(" mcp", " mcp && echo done"),
+      "one more argument": text.replace(" mcp", " mcp --verbose"),
+      "another argument": text.replace(" mcp", " begin"),
+      "another shell": text.replace("/bin/sh", "/bin/bash"),
+      "no exec": text.replace("exec ", ""),
+      "quotes that setup does not write": text.replace("/usr/bin/node", "'/usr/bin/node'"),
+      "no last line end": text.trimEnd(),
+    };
+    for (const [what, other] of Object.entries(others)) assert.equal(isOwnedLauncher(other, dirs), false, what);
+    assert.equal(isOwnedLauncher(text, new Set()), false);
   });
 });
 
