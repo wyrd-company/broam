@@ -418,7 +418,7 @@ Broam keeps an exclusive lock on its SQLite database in `/data` and refuses to s
    docker compose down -v
    ```
 
-   Confirm `docker volume ls` no longer lists `broam-data`.
+   Confirm `docker volume ls` no longer lists `broam-data`. After an update from Broam 0.1, the state is in a volume that Compose does not remove: delete it with `docker volume rm broam-data-0.2`.
 
 4. Delete the local Xolotl budget key file and revoke Broam's key in Xolotl (or remove Broam's OpenBao AppRole and policy if you configured `xolotl.key.vault`):
 

@@ -7,30 +7,76 @@ product: broam
 
 This takes an installation of Broam 0.1 to 0.2. If you have never run 0.1, you need nothing here.
 
-Shares, budgets, the reserve, held threads, overrides, ready work and promotions stay as they are, and work goes on meanwhile. Two things need you: a copy of Broam's state before the update, and a decision about each limit by type of work after it.
+Shares, budgets, the reserve, held threads, overrides, ready work and promotions stay as they are, and work goes on meanwhile. Two things need you: Broam 0.2 gets a copy of the state before it starts, and after the update you decide about each limit by type of work.
 
-## 1. Copy the state first
+## 1. Give Broam 0.2 a copy of the state
 
-The first start of Broam 0.2 converts Broam's files. Broam 0.1 refuses them from then on, so without a copy there is no way back.
+The first start of Broam 0.2 converts Broam's files, and Broam 0.1 refuses them from then on. So Broam 0.2 works on a copy, and the state of 0.1 stays as it is, in case you want to go back.
 
-On the machine that runs Broam, in the folder with your `compose.yml`, stop Broam and copy its state directory:
+These commands are for the `compose.yml` of the [setup guide](setup.md#2-start-broam), where the state is in the volume `broam-data`. Run them in its folder, on the machine that runs Broam. If you gave Broam a folder of your own for its state, see [the state is in a folder](#the-state-is-in-a-folder) instead.
 
-```sh
-docker compose stop broam
-(umask 077 && docker compose run --rm -T --no-deps --entrypoint tar broam -C /data -cf - . > broam-state-0.1.tar)
-tar -tf broam-state-0.1.tar
+1. Stop Broam, and copy its state into a new volume:
+
+   ```sh
+   docker compose stop broam &&
+   docker volume create broam-data-0.2 &&
+   docker compose run --rm -T --no-deps --user root -v broam-data-0.2:/new --entrypoint sh broam -ec '
+     test -z "$(ls -A /new)" || { echo "There is a copy already. Nothing was copied."; exit 1; }
+     cp -a /data/. /new/
+     diff -r /data /new
+     echo "The copy is complete."'
+   ```
+
+2. Have SQLite check the copy:
+
+   ```sh
+   docker compose run --rm -T --no-deps -v broam-data-0.2:/new --entrypoint node broam -e '
+     const { DatabaseSync } = require("node:sqlite");
+     for (const file of ["broam.db", "turns.db"]) {
+       const db = new DatabaseSync("/new/" + file, { readOnly: true });
+       if (db.prepare("SELECT count(*) AS tables FROM sqlite_schema").get().tables === 0) throw new Error(file + " is empty");
+       console.log(file, db.prepare("PRAGMA integrity_check").get().integrity_check);
+     }'
+   ```
+
+Go on only when the first command ends with `The copy is complete.` and the second prints this:
+
+```text
+broam.db ok
+turns.db ok
 ```
 
-The last command lists `broam.db` and `turns.db`. If it does not, do not go on. Keep the file private: it holds the sessions of your environments. While Broam is stopped, nothing is held and every turn goes ahead.
+While Broam is stopped, nothing is held and every turn goes ahead. Neither command changes the state of 0.1, so when one fails you can start Broam again with `docker compose up -d broam`, and try again later:
 
-If `state-dir` in your configuration is a folder of your own, stop Broam and copy that folder in the place of this.
+- **`No space left on device`** means that the disk is full. Free some space, remove the unfinished copy with `docker volume rm broam-data-0.2`, and run both again.
+- **`There is a copy already`** means that an earlier run made one. When it is an unfinished one, remove it as above. When Broam 0.2 has run with it, take another name here and in the next step, such as `broam-data-0.2-again`.
+
+### The state is in a folder
+
+When your `compose.yml` mounts a folder at `/data`, such as `./state:/data`, use the same two commands with two changes: leave out the line `docker volume create broam-data-0.2 &&`, and write `-v "$PWD/state-0.2:/new"` in the place of `-v broam-data-0.2:/new` in both. Docker makes the folder `state-0.2`, and the first command copies nothing into one that is not empty. An unfinished copy goes with `sudo rm -r state-0.2`.
 
 ## 2. Update the service and the plugin together
 
 Broam's pages and its service belong to one version. Until both are updated, the pages say which of the two is left. Threads are held and go on all the time.
 
 1. Check that your Kiroshi Controller is `0.7.0` or later. If it is older, [update Kiroshi](https://wyrd.foo/docs/kiroshi/upgrade-and-rollback) first.
-2. In `compose.yml`, change the version at the end of `image:` to the release of 0.2 that you move to. Then start it:
+2. In `compose.yml`, change two things for `broam`: the version at the end of `image:`, to the release of 0.2 that you move to, and the volume at `/data`, to the copy. Name the copy at the end of the file too, and leave `broam-data` there:
+
+   ```yaml
+       volumes:
+         - ./config.yml:/etc/broam/config.yml:ro
+         - broam-data-0.2:/data
+   ```
+
+   ```yaml
+   volumes:
+     broam-data:
+     broam-data-0.2:
+       external: true
+   ```
+
+   With a folder, the line is `- ./state-0.2:/data`, and nothing changes at the end of the file.
+3. Start Broam, and read its log:
 
    ```sh
    docker compose pull broam
@@ -39,8 +85,8 @@ Broam's pages and its service belong to one version. Until both are updated, the
    ```
 
    The log begins with the new version and has `✓ Kiroshi` and `✓ Xolotl`.
-3. In your Kiroshi Controller's web interface, open **Plugins**, choose **Update to** with the version beside **Broam**, and choose it again on the page that says what is new.
-4. Press Broam's icon in T3 Code. It opens four pages: **Budgets**, **Notifications**, **Environments** and **Reporting**.
+4. In your Kiroshi Controller's web interface, open **Plugins**, choose **Update to** with the version beside **Broam**, and choose it again on the page that says what is new. If you added the plugin from a folder or another registry, open **Broam**, choose **Versions** and **Install from a folder or registry**, and give the folder or the version there.
+5. Press Broam's icon in T3 Code. It opens four pages: **Budgets**, **Notifications**, **Environments** and **Reporting**.
 
 ## 3. Update the hook in each environment
 
@@ -87,17 +133,32 @@ Weeks that ended before the update show what each budget, type of work and perso
 
 ## Go back to 0.1
 
-You need the copy from step 1. What changed after it is lost: shares, budgets, overrides and the weeks that ended since.
+The state of 0.1 is still where it was, as it was when you copied it. What changed after that is in the copy alone: shares, budgets, overrides and the weeks that ended since. Going back deletes neither.
 
-1. Put the copy back in the place of the converted files. This deletes the state that Broam has now:
+1. Check the state of 0.1 as you checked the copy. Broam's `compose.yml` names the volume, so Docker knows it as `<folder>_broam-data`, with the name of the folder in which `compose.yml` is. `docker volume ls` lists it. Run the second command of step 1 with `-v <folder>_broam-data:/new`, or with `-v "$PWD/state:/new"` for a folder, and go on only when it prints `ok` twice.
+2. In `compose.yml`, set `image:` back to the version that you had, and the volume at `/data` back to `broam-data`, or to your folder. Then run `docker compose up -d broam`.
+3. In each environment, run `setup` again with that version of the hook, as in step 3 above.
+4. Decide about the plugin. That of 0.2 goes on showing budgets in threads and above the message box with Broam 0.1. Only its pages need the service of 0.2. To have the page of 0.1, [put the earlier plugin back](#put-the-earlier-plugin-back).
 
-   ```sh
-   docker compose stop broam
-   docker compose run --rm -T --no-deps --entrypoint sh broam -c 'find /data -mindepth 1 -delete && tar -C /data -xf -' < broam-state-0.1.tar
-   ```
+When Broam 0.1 says that a file **was made by a newer version of Broam**, `compose.yml` still names the copy.
 
-2. In `compose.yml`, set `image:` back to the version that you had, and run `docker compose up -d broam`.
-3. In each environment, run `setup` again with that version of the hook, as in step 3.
-4. The plugin of 0.2 goes on showing budgets in threads and above the message box, but its pages need the service of 0.2. To have the page of 0.1 back, open **Broam** under **Plugins** in Kiroshi, choose **Versions** and **Remove Broam**. Then choose **Add from a folder or registry** and add `@wyrd-company/kiroshi-plugin-broam` from `https://registry.npmjs.org` in the version that you had. Before you update the next time, remove it and add it again from the list.
+### Put the earlier plugin back
 
-When Broam 0.1 says that a file **was made by a newer version of Broam**, the copy is not back yet.
+Kiroshi has no way back from an update of a plugin, so you remove it and add the earlier version. It then forgets some of what you chose.
+
+1. Open **Broam** under **Plugins** in Kiroshi, and write down:
+   - who uses it: required, on by default or optional, and the people or groups when it is not for everyone;
+   - where it runs, as **Change where it runs** shows it;
+   - under **Settings**, every value, which of them are the **same for all**, and what stands under **Only for owners**;
+   - under **Connections**, the **Address** of Broam.
+2. Choose **Versions**, and then **Remove Broam**.
+3. Under **Plugins**, choose **Add plugin**, and at the end of the list **Add from a folder or registry**. When the plugin came from npm, enter `https://registry.npmjs.org`, `@wyrd-company/kiroshi-plugin-broam` and the version that you had. When it came from a folder or another registry, enter that one, with the earlier version.
+4. Choose again who uses it and where it runs, as you wrote it down.
+5. Compare **Settings** and **Connections** with what you wrote down, and set what is missing.
+6. Press Broam's icon in T3 Code. The page shows your budgets.
+
+A plugin gets its updates from where it came from. So before you update to 0.2 again, remove it once more and add it from the list, with the same notes.
+
+## Delete the state of 0.1
+
+Once you are sure that you stay with 0.2, and not before, you can delete what is left of 0.1. There is no way back after that. Delete the volume with `docker volume rm <folder>_broam-data` and take `broam-data` out of the end of `compose.yml`. Docker refuses to delete a volume that a container still uses. With a folder, delete that.
