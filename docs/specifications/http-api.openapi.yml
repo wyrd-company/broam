@@ -3610,8 +3610,8 @@ components:
               since: '2027-03-07T09:12:44Z'
               state: waiting
               reasons:
-                - {kind: budget, text: "Checkout has used its 40% of Claude's week", pool: claude/7d}
-              reopens: {at: '2027-03-10T09:00:00Z', about: false}
+                - {kind: budget, text: "Checkout has used its 40% of Claude's week, and a reset is expected before its own", pool: claude/7d}
+              reopens: {at: '2027-03-08T16:00:00Z', about: true, expected: true}
               need: {low: 1, high: 2}
           extra-usage:
             - id: override-31

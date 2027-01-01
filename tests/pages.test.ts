@@ -188,6 +188,44 @@ suite("what the other three pages read", () => {
     assert.equal(rows[1]!.expired, Math.round((80 - lent) * 10) / 10);
   });
 
+  test("an expected reset moves the plan of its week, and is there from the reading that shows it did not come until a person settles it", async () => {
+    const at = (time: number): string => new Date(time * 1000).toISOString().replace(".000", "");
+    await broam.thread("one");
+    await broam.work(MONDAY + 2 * DAY, { one: 0.25 });
+    broam.xolotl.reads.push({ at: broam.clock.now - MINUTE, provider: "claude", windows: [{ name: "7d", used: 12, resetsAt: MONDAY + WEEK, length: WEEK }], heldResets: [{ expiresAt: broam.clock.now + 12 * HOUR, count: 1, refills: ["7d"] }] });
+    await broam.broam.look();
+    assert.deepEqual(await kinds(), ["reset-due"]);
+    const expectedAt = MONDAY + 2 * DAY + HOUR;
+    await broam.change("reset.expect", { resets: [{ pool: CLAUDE, at: at(expectedAt) }] });
+    const claude = async () => (await broam.person("budgets", {})).division.pools[0]!;
+    assert.deepEqual([(await claude())["expected-reset"], (await claude())["plan-until"]], [{ at: at(expectedAt), state: "expected", pool: CLAUDE, by: "Ana Lee" }, at(expectedAt)]);
+    assert.deepEqual([await kinds(), (await broam.person("budgets", {})).providers[0]!.resets.map(({ because }) => because)], [[], [null]], "nobody has to claim what the reset gives");
+
+    // Two hours later there is an entry only once a reading still shows the old week.
+    broam.clock.now = expectedAt + 2 * HOUR + MINUTE;
+    await broam.broam.look();
+    assert.deepEqual(await kinds(), ["reset-due"]);
+    const read = broam.clock.now + MINUTE;
+    broam.xolotl.reads.push({ at: read, provider: "claude", windows: [{ name: "7d", used: 12, resetsAt: MONDAY + WEEK, length: WEEK }], heldResets: [] });
+    broam.clock.now += 10 * MINUTE;
+    await broam.broam.look();
+    const missed = async () => (await broam.person("notifications", {})).notifications.filter(({ kind }) => kind === "reset-missed").map(({ id, text, since, pool, "expected-at": was, "resets-at": own }) => [id, text, since, pool!.name, was, own]);
+    const entry = [[`reset-missed:${CLAUDE}`, "The Claude reset did not come", at(read), "Claude", at(expectedAt), at(MONDAY + WEEK)]];
+    assert.deepEqual([await missed(), (await claude())["expected-reset"]!.state, (await claude())["plan-until"]], [entry, "missed", at(MONDAY + WEEK)]);
+    await broam.restart();
+    assert.deepEqual(await missed(), entry);
+    await broam.change("reset.expect", { resets: [{ pool: CLAUDE, at: at(MONDAY + 4 * DAY) }] });
+    assert.deepEqual([await missed(), (await claude())["plan-until"]], [[], at(MONDAY + 4 * DAY)]);
+
+    // One that did not come goes with its week.
+    broam.clock.now = MONDAY + 4 * DAY + 3 * HOUR;
+    broam.xolotl.reads.push({ at: broam.clock.now - MINUTE, provider: "claude", windows: [{ name: "7d", used: 13, resetsAt: MONDAY + WEEK, length: WEEK }], heldResets: [] });
+    await broam.broam.look();
+    assert.equal((await missed()).length, 1);
+    broam.clock.now = MONDAY + WEEK + 1;
+    assert.deepEqual(await missed(), []);
+  });
+
   test("an environment that does not answer is first on its page, a notification after a day, and both go once it does", async () => {
     const other = await new T3CodeStandIn("a-box").start();
     try {

@@ -24,8 +24,8 @@ import type { ContinuedThread, HeldThread } from "../turns/turns.ts";
 import type { Finishing } from "./finishing.ts";
 import type { Question } from "../turns/types.ts";
 import { divisionView, type Drawn } from "./division.ts";
-import { isHeldAutomation, needOfThread, overrideView, presentOverrides, presentWaitRunOf, providerForInstance, questionOf, threadView, turnCheckView, waitRunOf } from "./overrides.ts";
-import { budgetsPage, type Known as KnownPage } from "./budgets-page.ts";
+import { isHeldAutomation, needOfThread, overrideView, poolRefOf, presentOverrides, presentWaitRunOf, providerForInstance, questionOf, threadView, turnCheckView, waitRunOf } from "./overrides.ts";
+import { budgetsPage, type HeldResets, type Known as KnownPage } from "./budgets-page.ts";
 import { choices, typesOf, type Known as KnownChoices } from "./choices.ts";
 import { environmentsPage, type KnownWorkspace } from "./environments.ts";
 import { estimateViews, openEpics, plannedEpics, saidSince } from "./estimates.ts";
@@ -168,6 +168,7 @@ export function peopleActions({ store, budgets, labels, changes, standings, fini
       return needOfThread(store, state.standing, f, weeklyPools, seen.workspace, seen.id).need;
     };
   };
+  const resetsNow = ({ standing, now: at }: Drawn): HeldResets => dueResets(store.heldResets(), standing.pools.values(), at);
   const overridesNow = (state: Drawn): Override[] => presentOverrides(store.overrides(), state.standing, labels, store.threads(), (limit) => store.paidBack(limit), store.removals());
   /** What the Budgets page shows, and what its forms offer, as they are now. */
   const pageNow = (state: Drawn, call: SignedCall): KnownPage => {
@@ -179,7 +180,7 @@ export function peopleActions({ store, budgets, labels, changes, standings, fini
       xolotlSilentSince: store.state("xolotl-silent-since"),
       eventsStopped: f.eventsStopped ?? null,
       environments: f.workspaces.length,
-      heldResets: dueResets(store.heldResets(), state.standing.pools.values(), state.now).map((one) => (isPresent() ? one : { ...one, due: null })),
+      heldResets: resetsNow(state).map((one) => (isPresent() ? one : { ...one, due: null })),
       estimates,
       ready: readyViews(readyItems(store), f.going.releases ?? [], state.standing, estimates, state.now, f.waitsFor, f.workspaces),
       readyRevision: store.readyRevision(),
@@ -236,14 +237,18 @@ export function peopleActions({ store, budgets, labels, changes, standings, fini
         revision: state.revision,
         xolotlSilentSince: store.state("xolotl-silent-since"),
         address,
-        heldResets: dueResets(store.heldResets(), standing.pools.values(), state.now),
+        heldResets: resetsNow(state),
         downSince: ({ pool: id }) => {
           const pool = standing.pools.get(id)!;
           return downSinceOf(pool, standing.measured.pools.find((one) => one.id === id)!.noted.drawn, store.readingsOf(pool.limit, pool.beganAt ?? 0), standing.at);
         },
         workspaces: front().workspaces,
-        // Both come with what they are about: an expected reset, and the limits by type of work from before 0.2.0.
-        missedResets: [],
+        // One that came for its pool after all, or whose week is over by now, is none.
+        missedResets: [...store.expectedResets()].flatMap(([id, { account, expectedAt, missedAt }]) => {
+          const pool = standing.pools.get(id);
+          return missedAt === null || pool?.limit.account !== account || pool.resetsAt === null ? [] : [{ pool: poolRefOf(pool.limit), expectedAt, resetsAt: pool.resetsAt, since: missedAt }];
+        }),
+        // These come with the limits by type of work from before 0.2.0.
         oldLimits: [],
         planned: plannedEpics(standing.division, standing.estimates, estimateViews(state)).map((epic) => ({ epic, since: saidSince(estimates.filter(({ of }) => of === epic.owner)) })),
       });
