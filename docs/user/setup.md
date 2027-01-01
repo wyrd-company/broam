@@ -332,15 +332,31 @@ docker compose up -d broam
 Broam keeps an exclusive lock on its SQLite database in `/data` and refuses to start a second container on the same state folder (`state-dir: another Broam uses /data.`).
 
 1. In `compose.yml`, update the `image:` tag to the release you want to move to (for example, change `ghcr.io/wyrd-company/broam:0.1.0` to `ghcr.io/wyrd-company/broam:0.2.0`), keeping the same Compose project directory and `broam-data` volume so your database stays intact.
-2. Pull the new image, stop the running container, and then start the new one:
+2. Pull the new image, stop the running container, and copy its state into a volume of its own, so that you can go back:
 
    ```sh
    docker compose pull broam
    docker compose stop broam
+   docker compose run --rm --no-deps --user 0 --entrypoint sh -v broam-before-0.1.2:/copy broam -c 'cp -a /data/. /copy/'
+   ```
+
+   A new release can change the files in `/data`, and an older one refuses them from then on. Broam 0.1.1 can't open them once 0.1.2 has run, so you need this copy to go back.
+
+3. Start the new one:
+
+   ```sh
    docker compose up -d broam
    ```
 
-3. Verify the new version in `docker compose logs broam` and check `curl -fsS http://127.0.0.1:8420/healthz`. Workspaces keep working automatically; if you also want the latest workspace hook bundle, re-run `npx @wyrd-company/broam-hook setup <Broam's address>` in each workspace.
+4. Verify the new version in `docker compose logs broam` and check `curl -fsS http://127.0.0.1:8420/healthz`. Workspaces keep working automatically; if you also want the latest workspace hook bundle, re-run `npx @wyrd-company/broam-hook setup <Broam's address>` in each workspace.
+
+To go back to the release before, stop Broam, set its tag in `compose.yml` again, put the copy back, and start it. What Broam measured and what people changed since the update is lost:
+
+```sh
+docker compose stop broam
+docker compose run --rm --no-deps --user 0 --entrypoint sh -v broam-before-0.1.2:/copy broam -c 'find /data -mindepth 1 -delete && cp -a /copy/. /data/'
+docker compose up -d broam
+```
 
 ## Taking a workspace out and removing Broam
 
