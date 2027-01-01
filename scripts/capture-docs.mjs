@@ -12,15 +12,15 @@
 //   - docs/user/assets/plugin-connection.png (Kiroshi Controller -> Plugins -> Broam -> Settings -> Connections)
 //   - docs/user/assets/first-budget.png (T3 Code Desktop -> Budget -> Add budget form filled for storefront)
 //   - docs/user/assets/message-waits.png (T3 Code Desktop -> a message that waits in the message box of a storefront thread)
-//   - docs/user/assets/held-thread.png (T3 Code Desktop -> the same thread after Send and wait, with its details open)
+//   - docs/user/assets/held-thread.png (T3 Code Desktop -> the same thread after Send and wait, with its details beside it)
 //
 // The last two need --thread-hash '#/<environment>/<thread>': a thread that has had one turn, whose budget has a share of 0%.
 //
 // Prerequisites:
-//   - Running Broam service, Xolotl (0.9.4+), Kiroshi Controller (0.6.0+) with @wyrd-company/kiroshi-plugin-broam
+//   - Running Broam service, Xolotl (0.9.4+), Kiroshi Controller (0.7.0+) with @wyrd-company/kiroshi-plugin-broam
 //     installed, and a joined T3 Code workspace with a synthetic project (e.g. storefront) using synthetic data only.
 //   - Released T3 Code Desktop (0.1.18+) launched against that Kiroshi Controller with --remote-debugging-port=9222,
-//     with a window of 1440 by 900, signed in as a synthetic operator (e.g. Alex Rivera) with both of Broam's permissions, and paired to the
+//     with a window of 1440 by 900, signed in as a synthetic operator (e.g. Alex Rivera), and paired to the
 //     workspace's T3 Code server.
 //   - Playwright installed in a scratch directory passed via --playwright-pkg (default: /tmp/pw/package.json).
 import { mkdirSync } from "node:fs";
@@ -130,7 +130,7 @@ async function captureHeldThread(page) {
   await page.getByText("Limited", { exact: true }).first().waitFor({ state: "visible" });
   const details = page.locator('[data-kiroshi-contribution="wyrd.broam/thread-details"]');
   if ((await details.count()) === 0) await page.locator('button[aria-label="Toggle thread details panel"]').click();
-  await details.getByText(/^Held until/u).waitFor({ state: "visible" });
+  await details.getByRole("button", { name: /Held until/u }).waitFor({ state: "visible" });
   await choices.getByRole("button", { name: "Wait", exact: true }).waitFor({ state: "visible" });
   await page.mouse.move(700, 10);
   await page.waitForTimeout(1_000);
