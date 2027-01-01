@@ -452,6 +452,16 @@ export function nextReset({ pools }: Pick<Standing, "pools">): Seconds | null {
   return resets.length === 0 ? null : Math.min(...resets);
 }
 
+/** When a plan changes by the clock alone. A pass still has to see a reading to end the entry or mark it missed. */
+export function nextPlanChange({ pools }: Pick<Standing, "pools">): Seconds {
+  let next = Infinity;
+  for (const { expectedReset: entry } of pools.values()) {
+    if (entry?.state === "expected") next = Math.min(next, entry.at);
+    if (entry?.state === "due") next = Math.min(next, entry.at + GRACE);
+  }
+  return next;
+}
+
 interface Parts {
   readonly pools: Pick<Pools, "latest">;
   readonly budgets: Budgets;
@@ -516,11 +526,7 @@ export class Standings {
   /** Where everything stands at this moment. */
   get now(): Standing {
     const now = this.#parts.clock();
-    for (const { expectedReset: entry } of this.#now.pools.values()) {
-      if (entry === null) continue;
-      if ((entry.state === "expected" && entry.at <= now) || (entry.state === "due" && entry.at + GRACE <= now)) return (this.#now = this.work());
-    }
-    return (this.#now = asTimePasses(this.#now, now));
+    return (this.#now = nextPlanChange(this.#now) <= now ? this.work() : asTimePasses(this.#now, now));
   }
 
   /** Works it out again, after a pass or a change, and keeps whose turn it is to borrow and which gates are narrowed. */
