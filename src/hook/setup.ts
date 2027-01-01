@@ -1114,8 +1114,8 @@ export async function runSetup(args: readonly string[], deps: SetupDeps = {}): P
     }
   }
 
-  /** Whether there is a hook file of this version for the whole machine. Without one the tools run from the one in the user's folder. */
-  const hasMachineHook = (): boolean => tryReadFile(sysHookFile)?.equals(hookBytes) ?? false;
+  /** Whether the tools run from a hook file of this version for the whole machine, which nobody but the administrator can write. Otherwise they run from the one in the user's folder. */
+  const hasMachineHook = (): boolean => !userOnly && checkAdminPath(sysHookFile, adminUid, systemRoot) === null && (tryReadFile(sysHookFile)?.equals(hookBytes) ?? false);
 
   // 4. Preflight ALL user files (hook.yml ownership, JSON/YAML syntax, create-only user hook, atomic replaceability, disk space).
   const preflightUserFiles = (claudeInHomes: boolean, codexInHomes: boolean): void => {
@@ -1426,7 +1426,7 @@ export async function runSetup(args: readonly string[], deps: SetupDeps = {}): P
       commitUserEdit(launcher, (text) => {
         if (text !== null && !isOwnedLauncher(text, ownedHookDirs)) throw new Error(`${launcher} was changed by somebody else. Move it away.`);
         return { changed: text !== content, content };
-      }, editOpts);
+      }, { forceMode: 0o644, ...editOpts });
       const outcome = await addTools(list, launcher, ownedHookDirs);
       switch (outcome) {
         case "added":

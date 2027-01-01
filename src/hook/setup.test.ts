@@ -977,6 +977,45 @@ describe("broam-hook setup and remove", () => {
       assert.equal(about((await run(runSetup, [broam.url, "--user"], list)).said), undefined);
     });
 
+    test("the launcher runs the hook file of the user's folder with --user, also when there is one for the machine", async () => {
+      setupWorkspaceFixtures();
+      const list = new ToolListStandIn(stateDir);
+      assert.equal((await run(runSetup, [broam.url], list)).code, 0);
+      assert.equal(launched(), toolsLauncher(process.execPath, join(systemRoot, "usr/local/lib/broam", fakeHookName)));
+      assert.equal((await run(runSetup, [broam.url, "--user"], list)).code, 0);
+      assert.equal(launched(), toolsLauncher(process.execPath, inHome(fakeHookName)));
+      assert.ok(readFileSync(inHome(fakeHookName)).equals(fakeHookBytes));
+    });
+
+    test("the launcher never runs a machine's hook file that somebody besides the administrator can write", async () => {
+      setupWorkspaceFixtures();
+      const list = new ToolListStandIn(stateDir);
+      const claudeAlone = { discoverInstancesFn: (opts: Parameters<typeof discoverInstances>[0]) => discoverInstances({ ...opts, hasCommand: () => true }).filter(({ agent }) => agent === "claude-code") };
+      const folder = join(systemRoot, "usr/local/lib/broam");
+      const inMachine = toolsLauncher(process.execPath, join(folder, fakeHookName));
+      for (const [path, open, closed] of [[folder, 0o777, 0o755], [join(folder, fakeHookName), 0o666, 0o755]] as const) {
+        await run(runSetup, [broam.url], list, claudeAlone);
+        assert.equal(launched(), inMachine);
+        rmSync(inHome(fakeHookName), { force: true });
+        chmodSync(path, open);
+        const { code, said } = await run(runSetup, [broam.url], list, claudeAlone);
+        assert.equal(code, 0, said.join("\n"));
+        assert.equal(launched(), toolsLauncher(process.execPath, inHome(fakeHookName)), path);
+        assert.ok(readFileSync(inHome(fakeHookName)).equals(fakeHookBytes));
+        chmodSync(path, closed);
+      }
+    });
+
+    test("nobody else can write the launcher, also when the one that was there was open to all", async () => {
+      setupWorkspaceFixtures();
+      const list = new ToolListStandIn(stateDir);
+      for (const source of [fakeHookSrc, fakeHookSrc, upgraded().file]) {
+        await run(runSetup, [broam.url, "--user"], list, { hookSourceFile: source });
+        assert.equal(statSync(inHome(TOOLS_LAUNCHER)).mode & 0o777, 0o644);
+        chmodSync(inHome(TOOLS_LAUNCHER), 0o666);
+      }
+    });
+
     test("a launcher that somebody changed is left alone by both commands, with the hook file that it names", async () => {
       setupWorkspaceFixtures();
       const list = new ToolListStandIn(stateDir);
