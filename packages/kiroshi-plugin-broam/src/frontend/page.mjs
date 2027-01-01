@@ -222,7 +222,7 @@ export function mountBudgetPage({ element, host, signal, scope }) {
       if (broamStore.syncCaller(answer.result.caller, answer.sessionId).changed) return;
       state.notificationCount = answer.result.notifications.length + answer.result.more;
     }
-    if (landing && !currentLocation.path && state.notificationCount) {
+    if (landing && !currentLocation.path && answer.ok && state.notificationCount) {
       navigate("notifications", {}, true);
     } else if (landing && !currentLocation.path) {
       navigate("budgets", {}, true);
@@ -238,6 +238,7 @@ export function mountBudgetPage({ element, host, signal, scope }) {
     if (location.path === currentLocation.path && JSON.stringify(location.search) === JSON.stringify(currentLocation.search)) return;
     currentLocation = location;
     if (!location.path) return void readCount(true);
+    if (location.path === "notifications") countController?.abort();
     const path = Object.hasOwn(PAGES, location.path) ? location.path : "budgets";
     if (location.search?.open) state.columns.set(location.search.open, true);
     if (state.page !== path) {
@@ -267,6 +268,7 @@ export function mountBudgetPage({ element, host, signal, scope }) {
     const controller = new AbortController();
     const row = { controller, data: old?.data };
     state.rows.set(id, row);
+    if (old?.error) render();
     const answer = await readParts(host, "budget", { budget: id }, { signal: controller.signal, viewSignal: signal });
     if (signal.aborted || controller.signal.aborted) return;
     if (answer.ok) row.data = answer.result;
@@ -298,8 +300,7 @@ export function mountBudgetPage({ element, host, signal, scope }) {
     }
     state.choosing = null;
     state.choices = answer.result;
-    const finished = [...state.rows.values()].flatMap((row) => row.data?.finished ?? []);
-    state.overview = withChoices({ ...state.overview, finished }, state.choices);
+    state.overview = withChoices(state.overview, state);
     if (open) open();
     else reconcileForms();
     render();
@@ -351,7 +352,7 @@ export function mountBudgetPage({ element, host, signal, scope }) {
         if (env) root.getElementById("env-" + env)?.querySelector('[data-action="ws-rm"]')?.focus();
         return;
       }
-      if (state.choices) state.overview = withChoices(state.overview, state.choices);
+      state.overview = withChoices(state.overview, state);
       validateActiveGestures();
       if (state.envError && !answer.result.workspaces?.some((w) => w.id === state.envError.workspaceId)) {
         state.envError = null;
@@ -382,7 +383,7 @@ export function mountBudgetPage({ element, host, signal, scope }) {
         state.draft.rebasePending = false;
         scheduleDraftPreview(true, { keepConflict: true, resetSync: false });
       }
-      if (state.addForm || state.editForm || state.readyForm) void choose();
+      if (!state.choosing && (state.addForm || state.editForm || state.readyForm)) void choose();
       if (state.plan) {
         const plan = state.plan;
         state.plan = null;
@@ -493,10 +494,9 @@ export function mountBudgetPage({ element, host, signal, scope }) {
     return state.draft;
   }
 
-  function shareControlFocusKey(target, at, poolId) {
+  function shareControlFocusKey(target, at) {
     const key = targetKey(target);
     if (at === "bar") return `bar-share-${key}`;
-    if (poolId) return target.kind === "reserve" ? `cell-reserve-${poolId}` : `cell-${key}-${poolId}`;
     return `row-share-${key}`;
   }
 
@@ -688,7 +688,7 @@ export function mountBudgetPage({ element, host, signal, scope }) {
             ? String(starting.share)
             : "";
     draft.typing = { key, target, at, poolId, text: seedText };
-    lastShareReturnFocus = shareControlFocusKey(target, at, poolId);
+    lastShareReturnFocus = shareControlFocusKey(target, at);
     if (initialText !== undefined) {
       const parsed = parsePercentInput(String(initialText));
       if (!parsed.ok || !isUnchangedShare(starting, { share: parsed.value, clear: false }, poolId)) {
@@ -701,7 +701,7 @@ export function mountBudgetPage({ element, host, signal, scope }) {
     } else {
       render();
     }
-    const focusPrefix = at === "bar" ? `bar-share-${key}` : poolId ? `cell-share-${key}-${poolId}` : `row-share-${key}`;
+    const focusPrefix = at === "bar" ? `bar-share-${key}` : `row-share-${key}`;
     setPendingFocus(`${focusPrefix}-input`);
     render();
   }
@@ -759,10 +759,10 @@ export function mountBudgetPage({ element, host, signal, scope }) {
 
     if (answer.ok) {
       const focusStillHere = isFocusStillAtPress(press.scopeKey);
-      // The end of an epic has a line at the top that says it, and that line has its Undo.
+      // The receiving budget keeps the finished epic and its Undo together.
       const hasOwnLine = press.action === "epic.finish" && state.page === "budgets";
       const parent = hasOwnLine && (state.overview.division.budgets.find((b) => b.id === press.payload.epic)?.product ?? "unassigned");
-      if (state.page === "budgets" && broamStore.overview) state.overview = state.choices ? withChoices(broamStore.overview, state.choices) : broamStore.overview;
+      if (state.page === "budgets" && broamStore.overview) state.overview = withChoices(broamStore.overview, state);
       applyPressCleanup(press);
       onOk?.(answer.result, press);
 
@@ -1171,7 +1171,6 @@ export function mountBudgetPage({ element, host, signal, scope }) {
         if (state.addForm && !state.addForm.key.startsWith("project:")) {
           children.push(renderAddBudget(ctx));
         }
-
       }
 
       const timeLabel = formatLongTime(overview.at);
@@ -1184,7 +1183,6 @@ export function mountBudgetPage({ element, host, signal, scope }) {
         patchChildren(first, [first.children[0], first.children[1], pools]);
         children.push(first);
       } else {
-
         if (state.narrow) {
           const narrowRows = nodeCache.reuseNode("page-narrow-rows", () => h("ul", { class: "c-rows" }));
           patchChildren(narrowRows, renderRows(ctx, { baseDivision, displayDivision, columns }));
@@ -1210,16 +1208,18 @@ export function mountBudgetPage({ element, host, signal, scope }) {
               }),
               children: narrowRows,
             }),
-
           );
         } else {
           const colgroup = nodeCache.reuseNode("page-colgroup", () => h("colgroup"));
-          const colSig = columns.map((c) => c.weight).join("/");
+          const colSig = [state.wide, ...columns.map((c) => c.weight)].join("/");
           if (colgroup._sig !== colSig) {
             colgroup._sig = colSig;
             const total = columns.reduce((sum, c) => sum + c.weight, 0);
-            patchChildren(colgroup, [h("col", { style: "inline-size:clamp(140px, 16%, 245px)" }), h("col", { style: "inline-size:78px" }),
-              ...columns.map((c) => h("col", { style: `inline-size:calc((100% - clamp(140px, 16%, 245px) - 78px) * ${c.weight / total})` }))]);
+            // A fixed-layout table distributes mixed length/percentage calculations equally.
+            const name = state.wide ? 15 : 18;
+            const share = state.wide ? 5 : 8;
+            const widths = [name, share, ...columns.map((c) => (100 - name - share) * c.weight / total)];
+            patchChildren(colgroup, widths.map((width) => h("col", { style: `width:${width}%` })));
           }
           const cornerSpan = nodeCache.reuseNode(
             "section-head:budgets-desktop",
@@ -1380,7 +1380,7 @@ export function mountBudgetPage({ element, host, signal, scope }) {
       }
     }
     if (reason === "press" || reason === "undo" || reason === "session") {
-      if (state.page === "budgets" && state.callerVerified && broamStore.overview) state.overview = state.choices ? withChoices(broamStore.overview, state.choices) : broamStore.overview;
+      if (state.page === "budgets" && state.callerVerified && broamStore.overview) state.overview = withChoices(broamStore.overview, state);
       render();
     }
   });
@@ -1388,7 +1388,8 @@ export function mountBudgetPage({ element, host, signal, scope }) {
   const onVisibilityChange = () => {
     if (signal?.aborted || !isPageVisible()) return;
     render();
-    void loadOverview({ silent: true });
+    if (!currentLocation.path) void readCount(true);
+    else void loadOverview({ silent: true });
   };
   doc.addEventListener("visibilitychange", onVisibilityChange);
 

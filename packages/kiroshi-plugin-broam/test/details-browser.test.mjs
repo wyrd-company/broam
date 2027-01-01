@@ -9,6 +9,7 @@ import { createServer } from "node:http";
 import { test } from "node:test";
 
 import { launchBrowser } from "./cdp.mjs";
+import { pageFixture } from "./page-fixture.mjs";
 import { createBackendCallOperation, makeOverview, makeThreadView, WS_BUILD } from "./fixtures.mjs";
 
 const FRONTEND_SOURCE = readFileSync(new URL("../src/frontend.mjs", import.meta.url), "utf8");
@@ -948,10 +949,10 @@ test("Chromium review repros 2 & 5 (r5090317640, r5090318313): split caller mism
         },
       };
     }
-    if (action === "overview") {
+    if (action === "budgets" || action === "notifications") {
       const ov = makeOverview({ caller });
       ov.division.budgets.find((b) => b.id === "storefront").name = caller === "caller-ana-shared" ? "Ana Budget" : "Ben Budget";
-      return { result: { result: ov } };
+      return { result: { result: pageFixture(ov, action) } };
     }
     if (action === "threads") {
       if (splitMismatchOnce && payload.threads.length === 2) {

@@ -1,8 +1,6 @@
-// Top status banners (connectivity, Xolotl, unmeasured accounts, coding agents not asking, resets to claim, finished and planned epics),
-// loading skeleton, and Undo toast for the Broam budget page.
-import { controlIdentityKey, createIcon, dismissPressIdentityKey, focusByKey, patchChildren, retryPressIdentityKey, reuseButton, showEnvironment } from "./dom.mjs";
-import { andList, describeClaim, formatAge, formatClockTime, formatShortTime, pct, poolNameById, resetName } from "./format.mjs";
-import { renderFinishButton, renderFinished } from "./finished.mjs";
+// Connectivity, Xolotl, changes still in flight, the loading state and Undo across the four pages.
+import { controlIdentityKey, createIcon, dismissPressIdentityKey, patchChildren, retryPressIdentityKey, reuseButton } from "./dom.mjs";
+import { formatAge, formatClockTime, formatShortTime } from "./format.mjs";
 
 export function renderBanners(ctx) {
   const { doc, h, root, reuseNode, host, state, mutationsDisabled, isCurrent, getPresses, retryPress, dismissPress, loadOverview, openAddForm } = ctx;

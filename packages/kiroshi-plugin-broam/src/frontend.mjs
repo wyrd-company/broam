@@ -284,7 +284,6 @@ const DIVISION_CHANGED_MESSAGE = "The division of the week changed since you saw
 
 const sameTrimmed = (a, b) => String(a ?? "").trim() === String(b ?? "").trim();
 
-/** Returns the budget id that directly lists `key` in its covers in `division`, or `null`. */
 /** What a page calls an epic that is finished and has no budget. */
 function epicName(overview, epic) {
   return (overview?.finished ?? []).find((one) => one.epic === epic)?.name ?? epic.split("/").at(-1);
@@ -301,6 +300,7 @@ function coveredByEpic(overview, epic) {
   return covers;
 }
 
+/** Returns the budget id that directly lists `key` in its covers in `division`, or `null`. */
 function directCoverOwner(division, key) {
   for (const b of division?.budgets ?? []) {
     if ((b.covers ?? []).some((s) => sourceKey(s) === key)) return b.id;
@@ -374,13 +374,6 @@ function reconcileChoiceField({ current, saved, validValues, allowEmpty = false,
   return { value: fallback, conflict: true };
 }
 
-const PROVIDER_ORDER = ["claude", "codex", "antigravity"];
-/** What stands beside each other as a week: every weekly pool, and in its provider's place each provider that was never read, which has no figure and no share to show. */
-function weekColumns(division, overview) {
-  const unread = (overview?.["unread-providers"] ?? []).map(({ provider, since }) => ({ isUnread: true, id: `${provider.id}/unread`, provider: provider.id, name: provider.name, since }));
-  return [...(division.pools ?? []), ...unread].sort((one, other) => PROVIDER_ORDER.indexOf(one.provider) - PROVIDER_ORDER.indexOf(other.provider));
-}
-
 function poolNameById(division, poolId) {
   return division?.pools?.find((p) => p.id === poolId)?.name ?? "provider";
 }
@@ -395,33 +388,6 @@ function describeClaim(reset, division, nowIso) {
   // A Broam before 0.1.2 does not say what the reset refills, and takes each for one of the whole week.
   if (!reset.refills) return null;
   return { when: "now", why: `${poolNameById(division, reset.pool)} is down to its reserve` };
-}
-
-/** Summarizes a budget's `covers` array in words using the workspaces and thread groups from `overview`. */
-function describeCovers(covers, overview) {
-  const workspaces = overview?.workspaces ?? [];
-  const groups = overview?.["thread-groups"] ?? [];
-  const envNames = [];
-  const projectNames = [];
-  const groupNames = [];
-  for (const source of covers ?? []) {
-    if (source.kind === "workspace") {
-      const ws = workspaces.find((w) => w.id === source.workspace);
-      envNames.push(ws?.name ?? source.workspace);
-    } else if (source.kind === "project") {
-      const ws = workspaces.find((w) => w.id === source.workspace);
-      const proj = ws?.projects.find((p) => p.id === source.project);
-      projectNames.push(proj?.name ?? source.project);
-    } else if (source.kind === "thread-group") {
-      const grp = groups.find((g) => g.id === source["thread-group"]);
-      groupNames.push(grp?.name ?? source["thread-group"]);
-    }
-  }
-  const parts = [];
-  if (envNames.length) parts.push(andList(envNames));
-  if (projectNames.length) parts.push(`${projectNames.length > 1 ? "projects" : "project"} ${andList(projectNames)}`);
-  if (groupNames.length) parts.push(`thread ${groupNames.length > 1 ? "groups" : "group"} ${andList(groupNames)}`);
-  return andList(parts);
 }
 
 /** Parses a percentage input (tenths supported) within [0, 100]. */
@@ -2049,7 +2015,14 @@ input, select, textarea { font: inherit; color: inherit; }
 .d-bar:not(.d-tall) .d-text { position: relative; inset: auto; margin: 7px 10px 0 11px; }
 .d-bar:not(.d-tall) .d-top .d-text { margin-block-start: 0; }
 .d-bar:not(.d-tall) .d-leaf:not(.d-top) { block-size: auto; min-block-size: calc(75px + var(--lanes) * var(--pitch)); padding-block-end: calc(10px + var(--lanes) * var(--pitch)); }
-.d-one .d-bar:not(.d-tall) .d-leaf:not(.d-top) { min-block-size: max(143px, calc(72px * var(--lanes))); padding-block-end: 30px; }
+.d-one .d-bar:not(.d-tall) .d-leaf:not(.d-top) { display: grid; grid-template-rows: repeat(var(--lanes), 1fr); min-block-size: max(143px, calc(72px * var(--lanes))); padding-block-end: 0; }
+.d-one .d-bar:not(.d-tall) .d-lanes { display: contents; }
+.d-one .d-bar:not(.d-tall) .d-lane { block-size: auto; grid-column: 1; }
+.d-one .d-bar:not(.d-tall) .d-lane:first-child { grid-row: 1; }
+.d-one .d-bar:not(.d-tall) .d-leaf:not(.d-top) .d-text { grid-area: 1 / 1; align-self: start; padding-block-end: 30px; }
+.d-one .d-bar:not(.d-tall) .d-res .d-text { grid-row: 1 / -1; }
+.d-inner { flex: 1; }
+.d-tall .d-inner { flex-basis: auto; }
 .d-top { block-size: auto; min-block-size: 25px; margin-block-end: 3px; }
 .d-un { background: color-mix(in srgb, var(--foreground) 4%, var(--background)); box-shadow: inset 0 0 0 1px var(--border); }
 .d-res { background: var(--b-hatch), var(--b-block); }
@@ -2057,13 +2030,13 @@ input, select, textarea { font: inherit; color: inherit; }
 .d-new > .d-leaf, .d-own { box-shadow: inset 0 0 0 1.5px var(--b-ink); }
 .d-text { position: absolute; inset: 7px 10px auto 11px; display: flex; flex-direction: column; align-items: start; font-size: 13px; line-height: 18px; }
 .d-top .d-text { position: relative; inset: auto; margin-inline: 11px; flex-direction: row; align-items: center; gap: 9px; }
-.d-name { font-weight: 500; max-inline-size: 100%; }
+.d-name { font-weight: 500; hyphens: auto; max-inline-size: 100%; }
 .d-lanes { position: absolute; inset: auto 9px 9px 11px; }
 .d-lane { display: flex; align-items: center; gap: 4px; block-size: var(--pitch); }
 .d-track { position: relative; block-size: 5px; border-radius: 3px; background: var(--b-track); }
 .d-track > i { position: absolute; inset: 0 auto 0 0; background: var(--b-ink); border-radius: 3px; }
 .d-track > b { position: absolute; inset-block: -3px; inline-size: 2px; translate: -1px 0; background: var(--foreground); box-shadow: 0 0 0 1px var(--b-block); }
-.d-one .d-leaf:not(.d-top) { block-size: max(143px, calc(72px * var(--lanes))); }
+
 .d-one .d-gut { padding: 28px 0 0; }
 .d-one .d-gut span { flex: 1; }
 .d-one .d-lanes { inset: 0; display: flex; flex-direction: column; border-radius: inherit; overflow: clip; }
@@ -2099,6 +2072,7 @@ input, select, textarea { font: inherit; color: inherit; }
 .d-edge:is(:hover, :focus-visible, :active)::after { opacity: 1; inset-block: 8%; }
 .d-edge:disabled { cursor: default; }
 .d-edge:disabled::after { opacity: 0; }
+.d-part:has(> .d-edge:focus-visible) { z-index: 4; }
 .d-has > .d-edge::after { inset-block: 4px auto; block-size: 20px; }
 .d-has > .d-edge { inset-block: 0 auto; block-size: 28px; }
 .d-back { inset-inline: -14px auto; }
@@ -2124,6 +2098,12 @@ input, select, textarea { font: inherit; color: inherit; }
 .d-tall .d-edge::after, .d-tall .d-edge:is(:hover,:focus-visible,:active)::after { inset: 10px 16px auto; block-size: 5px; inline-size: auto; }
 .d-tall .d-has > .d-edge { inset-inline-start: 85%; }
 .d-tall .d-back { inset-block: -13px auto; }
+.d-strip { display: none; gap: 2px; block-size: 18px; }
+.d-strip i { flex: 1 1 0; min-inline-size: 0; border-radius: 3px; background: var(--b-soft); }
+.d-strip .d-epic { background: var(--b-ink); }
+.d-strip .d-un { background: var(--b-track); }
+.d-strip .d-res { background: var(--b-hatch); }
+.d-strip .d-new { background: var(--foreground); }
 .d-says { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 8px 20px; min-block-size: 28px; margin-block-start: 9px; font-size: 13px; line-height: 19px; }
 .d-lines { flex: 1 1 340px; display: grid; gap: 3px; max-inline-size: 92ch; }
 .d-lines b { font-weight: 600; }
@@ -2391,9 +2371,13 @@ input, select, textarea { font: inherit; color: inherit; }
 .broam .b-hot :is(.b-used, .b-mini i:not(.b-mini-f)), .d-hot .d-track > i { background: var(--warning); }
 .b-reading .b-mini { margin-block: 5px 4px; }
 .b-pool .b-link { min-block-size: 24px; }
+.b-pool > div:not(.b-lanes) > .b-sub { display: block; }
+.b-table th:last-child .b-tip { inset-inline: auto 0; }
+.b-est-bar > .b-p4 { box-shadow: none; }
+.b-table th:last-child, .b-table tbody tr:not(.b-under) td:last-child { padding-inline-end: 0; }
 .b-promo, .b-promo :is(.b-acts,.b-inline) { max-inline-size: 100%; flex-wrap: wrap; }
 .b-promo .b-input { max-inline-size: 100%; }
-.b-ready .b-grow { grid-template-columns: 2fr 1fr 1.3fr 1.3fr 1.3fr; align-items: center; gap: 14px; }
+.b-ready .b-grow { display: grid; grid-template-columns: 2fr 1fr 1.3fr 1.3fr 1.3fr; align-items: center; gap: 14px; }
 .b-ready .b-grow b { font-weight: 500; }
 .b-ready .b-order { display: none; }
 .b-ready .b-tools { flex-wrap: wrap; }
@@ -2401,7 +2385,7 @@ input, select, textarea { font: inherit; color: inherit; }
 .broam .b-detail { grid-template-columns: minmax(0, 1fr); }
 .broam .v-name { white-space: normal; overflow-wrap: anywhere; }
 .b-list .b-grow { min-inline-size: 0; }
-@container page (width < 960px) {
+@container page (width < 900px) {
   .b-lanes { grid-auto-flow: row; }
   .b-small-name { display: inline; }
   .b-ready .b-grow { grid-template-columns: minmax(0,1fr); gap: 2px; }
@@ -2827,7 +2811,7 @@ function providerPools(division, first) {
 }
 
 function beforePlan(pool, at) {
-  return Date.parse(at) < Date.parse(pool["plan-until"]);
+  return Date.parse(at) < Date.parse(pool["plan-until"] ?? pool["resets-at"]);
 }
 
 function shareWarning(pool, own) {
@@ -3059,7 +3043,7 @@ function renderBar({
 }) {
   const selected = columns.find((column) => column.pools[0]?.id === poolId);
   const poolName = selected?.name;
-  const lanes = selected?.pools ?? columns.flatMap((column) => column.pools.filter((p) => insideFirst(p, division)));
+  const lanes = selected?.pools ?? columns.flatMap((column) => column.pools);
   const barEl = reuseNode("bar-root", () => h("div", { class: "d-bar", role: "group" }));
 
   const displayedShare = (target) => {
@@ -3258,6 +3242,11 @@ function renderBar({
         el._onPointerDown = onPointerDown;
         el._onKeyDown = (event) => {
           if (disabled) return;
+          if (event.key === "Enter") {
+            event.preventDefault();
+            onType(target, "bar", poolId);
+            return;
+          }
           let next = null;
           if (event.key in keyStep) next = clamp(now + keyStep[event.key]);
           else if (event.key === "Home") next = min;
@@ -3285,14 +3274,15 @@ function renderBar({
       const own = budget.pools.find((bp) => bp.pool === pool.id)?.own;
       const used = partOfWeek(pool, own?.used);
       const share = partOfWeek(pool, own?.share);
-      const label = pool.name + ": " + pct(used) + " of " + pct(share) + (pool.inside?.part ? " of " + poolNameById(division, pool.inside.pool) + "’s week" : "");
+      const unit = pool.inside?.part ? " of " + poolNameById(division, pool.inside.pool) + "’s week" : pool.inside ? " of its own limit" : "";
+      const label = name + " · " + pool.name + ": " + (used == null ? "No reading" : pct(used) + " of " + pct(share) + unit);
       const hot = shareWarning(pool, own);
       return h("span", { class: "d-lane" + (hot ? " d-hot" : ""), role: "img", title: label, "aria-label": label },
         vertical && !selected ? createProviderMark(doc, pool.provider, 11) : null,
         h("span", { class: "d-track", style: "inline-size:" + (pool.inside?.part ?? 100) + "%" },
           used != null && share > 0 ? h("i", { style: "inline-size:" + Math.min(100, 100 * used / share) + "%" }) : null,
           own?.line != null && own.share > 0 ? h("b", { style: "inset-inline-start:" + Math.min(100, 100 * own.line / own.share) + "%" }) : null),
-        selected ? h("em", null, pct(used) + " used") : null);
+        selected ? h("em", null, used == null ? "No reading" : pct(used) + " used") : null);
     });
 
     const controlNode =
@@ -3339,7 +3329,7 @@ function renderBar({
         if (nameEl.textContent !== name) nameEl.textContent = name;
         if (nameEl.getAttribute("title") !== name) nameEl.setAttribute("title", name);
         patchChildren(textWrap, [nameEl, controlNode]);
-        if (readings) patchWhenChanged(fillEl, JSON.stringify([lanes, budget.pools, vertical, !!selected]), () => readings);
+        if (readings) patchWhenChanged(fillEl, JSON.stringify([name, lanes, budget.pools, vertical, !!selected]), () => readings);
         patchChildren(leaf, [readings ? fillEl : null, textWrap]);
       },
     );
@@ -3483,7 +3473,7 @@ function renderProviderTabs({ doc, h, reuseNode, division, columns, selectedPool
 }
 
 // === finished.mjs ===
-// The end of an epic: the button that finishes one, and the line at the top of the page for each that is finished,
+// The end of an epic: the button that finishes one, and the line in the receiving budget for each that is finished,
 // by an agent or a person, with Undo and Dismiss.
 function renderFinishButton(ctx, { epic, name, onRefused = null }) {
   const { doc, h, reuseNode, state, hasOpenPress, mutationsDisabled, startPress } = ctx;
@@ -3612,8 +3602,7 @@ function renderFinished(ctx, makeAlert, finished) {
 }
 
 // === banners.mjs ===
-// Top status banners (connectivity, Xolotl, unmeasured accounts, coding agents not asking, resets to claim, finished and planned epics),
-// loading skeleton, and Undo toast for the Broam budget page.
+// Connectivity, Xolotl, changes still in flight, the loading state and Undo across the four pages.
 function renderBanners(ctx) {
   const { doc, h, root, reuseNode, host, state, mutationsDisabled, isCurrent, getPresses, retryPress, dismissPress, loadOverview, openAddForm } = ctx;
   const out = [];
@@ -3905,9 +3894,7 @@ function renderToasts(ctx) {
 }
 
 // === lists.mjs ===
-// Lower lists on the budget page: Held threads, Ready work,
-// Resets to claim (shown only when present), Overrides this week (shown only when present),
-// By person, and Models.
+// Held threads, Ready work, Extra usage and the table by person.
 function renderHeldList(ctx, heldThreads, listKey = "page") {
   const { doc, h, host, reuseNode, getEnforcementMode } = ctx;
   const mode = getEnforcementMode();
@@ -4177,7 +4164,10 @@ function renderReady(ctx) {
       const growSpan = li.children[1];
       if (orderSpan.textContent !== String(idx + 1)) orderSpan.textContent = String(idx + 1);
       const where = entry.providers?.map((one) => one.name).join(", ") || "Every provider";
-      const needs = entry.needs?.map(({ pool, used }) => poolNameById(division, pool) + " " + pct(used)).join(", ");
+      const needs = entry.needs?.map(({ pool, used }) => {
+        const limit = division.pools.find((one) => one.id === pool);
+        return pct(limit ? partOfWeek(limit, used) : used) + " on " + poolNameById(division, pool);
+      }).join(", ");
       const growSig = JSON.stringify([entry.name, entry.budget, needs, where, entry.state, entry.release, entry["next-try-at"], entry["waits-for"]]);
       patchWhenChanged(growSpan, growSig, () => [
         h("b", null, entry.name),
@@ -6712,7 +6702,10 @@ async function readParts(host, action, payload, options) {
   const answer = await callBroam(host, action, payload, options);
   if (!answer.ok || !answer.result.next) return answer;
   const result = structuredClone(answer.result);
+  const seen = new Set();
   while (result.next) {
+    if (seen.has(result.next)) return { ok: false, kind: "refused", refused: { message: "The list did not finish. Try again." } };
+    seen.add(result.next);
     const part = await callBroam(host, action, { ...payload, after: result.next }, options);
     if (!part.ok) return part;
     if (part.result.caller !== result.caller || part.result.revision !== result.revision) {
@@ -6727,8 +6720,10 @@ async function readParts(host, action, payload, options) {
 }
 
 // The form's starting values come from choices. The closed rows have no covers.
-function withChoices(page, choices) {
-  const data = { ...page, workspaces: choices.environments, "thread-groups": choices["thread-groups"],
+function withChoices(page, { choices, rows }) {
+  if (!choices) return page;
+  const finished = [...rows.values()].flatMap((row) => row.data?.finished ?? []);
+  const data = { ...page, finished, workspaces: choices.environments, "thread-groups": choices["thread-groups"],
     "work-types": choices["work-types"], planned: choices.epics, workflows: choices.workflows };
   const budgets = page.division.budgets.map((budget) => ({ ...budget, covers: coveredByEpic(data, budget.id) }));
   return { ...data, division: { ...page.division, budgets } };
@@ -6764,7 +6759,7 @@ function renderOtherPage(ctx) {
   const { h, doc, reuseNode, state, navigate, copyCommand } = ctx;
   const page = state.overview;
   if (state.page === "environments") {
-    return [renderEnvironments(ctx), renderCopyCommand(doc, h, { text: page["join-command"], copyId: "join", copied: state.copiedKey === "join", onCopy: copyCommand, reuseNode })];
+    return [page.environments.length ? renderEnvironments(ctx) : null, renderCopyCommand(doc, h, { text: page["join-command"], copyId: "join", copied: state.copiedKey === "join", onCopy: copyCommand, reuseNode })];
   }
   if (state.page === "reporting") return renderPeople(ctx);
   if (!page.notifications.length) return h("p", { class: "b-empty" }, "Nothing needs you");
@@ -6842,7 +6837,7 @@ function renderWeekBar(ctx, pool, division) {
     !notBegun && pool["resets-at"] ? h("span", null, `Resets in ${formatDurationUntil(pool["resets-at"], Date.parse(state.overview.at))}`) : null,
   ];
 
-  const sig = `${summary}\0${reserveShare}\0${reserveLeft}\0${pool["not-divided"]}\0${pool["resets-at"]}\0${state.overview.at}`;
+  const sig = `${pool.inside?.part}\0${summary}\0${reserveShare}\0${reserveLeft}\0${pool["not-divided"]}\0${pool["resets-at"]}\0${state.overview.at}`;
   return reuseNode(
     `pool-week:${pool.id}`,
     () => h("div", { class: "b-week", role: "img", tabindex: "0" }),
@@ -7056,10 +7051,11 @@ function poolLane(ctx, pool, column, division) {
   const label = pool.inside ? pool.name.replace(column.name + " ", "") : column.groups.length > 1 ? pool.name : null;
   const note = (text, icon = "clock") => h("span", { class: "b-note b-dim" }, createIcon(doc, icon), text);
   const outlook = warning
-    ? note(stop === -Infinity ? "Down to the reserve" : "Reaches reserve " + formatShortTime(pool["reaches-reserve-at"]), "triangle-alert")
+    ? note(stop === -Infinity ? "Down to the reserve" : "Reaches reserve " + formatShortTime(pool["reaches-reserve-at"]), "clock")
     : pool.forecast == null ? note("Not enough data")
-    : pool["above-reserve"] >= 0.5 ? note(pct(Math.round(partOfWeek(pool, pool["above-reserve"]))) + " would go unused", "hourglass")
-    : null;
+    : pool.inside ? null
+    : pool["above-reserve"] >= 0.5 ? note(pct(Math.round(pool["above-reserve"])) + " would go unused", "hourglass")
+    : note("Lands at " + pct(Math.round(pool.forecast)), "circle-check");
   const part = pool.inside && (pool.inside.part == null ? "of its own limit" : "of " + percent(100));
   const week = renderWeekBar(ctx, pool, division);
   patchWhenChanged(lane, JSON.stringify([pool, open, label, stop, outlook?.textContent, part]), () => [
@@ -7073,7 +7069,7 @@ function poolLane(ctx, pool, column, division) {
     open && pool["has-models"] === false ? note("No model used lately counts toward this limit.") : null,
     pool["began-at"] ? outlook : null,
     pool.estimated ? note("Estimated" + (pool["read-at"] ? ", last read " + formatClockTime(pool["read-at"]) : "")) : null,
-    open && pool.forecast != null ? h("span", { class: "b-sub" }, percent(pool.forecast) + " by reset") : null,
+    open && pool.forecast != null && (warning || pool.inside || pool["above-reserve"] >= 0.5) ? h("span", { class: "b-sub" }, percent(pool.forecast) + " by reset") : null,
     pool["resets-at"] && (!pool.inside || open) ? h("span", { class: "b-sub" }, "Resets " + formatShortTime(pool["resets-at"])) : null,
     open ? pool.short.map((limit) => h("span", { class: "b-sub" }, limit.name, " ", limit.used == null ? "No reading" : pct(limit.used) + " used",
       limit["resets-at"] && " · Resets " + formatShortTime(limit["resets-at"]))) : null,
@@ -7348,7 +7344,7 @@ function mountBudgetPage({ element, host, signal, scope }) {
       if (broamStore.syncCaller(answer.result.caller, answer.sessionId).changed) return;
       state.notificationCount = answer.result.notifications.length + answer.result.more;
     }
-    if (landing && !currentLocation.path && state.notificationCount) {
+    if (landing && !currentLocation.path && answer.ok && state.notificationCount) {
       navigate("notifications", {}, true);
     } else if (landing && !currentLocation.path) {
       navigate("budgets", {}, true);
@@ -7364,6 +7360,7 @@ function mountBudgetPage({ element, host, signal, scope }) {
     if (location.path === currentLocation.path && JSON.stringify(location.search) === JSON.stringify(currentLocation.search)) return;
     currentLocation = location;
     if (!location.path) return void readCount(true);
+    if (location.path === "notifications") countController?.abort();
     const path = Object.hasOwn(PAGES, location.path) ? location.path : "budgets";
     if (location.search?.open) state.columns.set(location.search.open, true);
     if (state.page !== path) {
@@ -7393,6 +7390,7 @@ function mountBudgetPage({ element, host, signal, scope }) {
     const controller = new AbortController();
     const row = { controller, data: old?.data };
     state.rows.set(id, row);
+    if (old?.error) render();
     const answer = await readParts(host, "budget", { budget: id }, { signal: controller.signal, viewSignal: signal });
     if (signal.aborted || controller.signal.aborted) return;
     if (answer.ok) row.data = answer.result;
@@ -7424,8 +7422,7 @@ function mountBudgetPage({ element, host, signal, scope }) {
     }
     state.choosing = null;
     state.choices = answer.result;
-    const finished = [...state.rows.values()].flatMap((row) => row.data?.finished ?? []);
-    state.overview = withChoices({ ...state.overview, finished }, state.choices);
+    state.overview = withChoices(state.overview, state);
     if (open) open();
     else reconcileForms();
     render();
@@ -7477,7 +7474,7 @@ function mountBudgetPage({ element, host, signal, scope }) {
         if (env) root.getElementById("env-" + env)?.querySelector('[data-action="ws-rm"]')?.focus();
         return;
       }
-      if (state.choices) state.overview = withChoices(state.overview, state.choices);
+      state.overview = withChoices(state.overview, state);
       validateActiveGestures();
       if (state.envError && !answer.result.workspaces?.some((w) => w.id === state.envError.workspaceId)) {
         state.envError = null;
@@ -7508,7 +7505,7 @@ function mountBudgetPage({ element, host, signal, scope }) {
         state.draft.rebasePending = false;
         scheduleDraftPreview(true, { keepConflict: true, resetSync: false });
       }
-      if (state.addForm || state.editForm || state.readyForm) void choose();
+      if (!state.choosing && (state.addForm || state.editForm || state.readyForm)) void choose();
       if (state.plan) {
         const plan = state.plan;
         state.plan = null;
@@ -7619,10 +7616,9 @@ function mountBudgetPage({ element, host, signal, scope }) {
     return state.draft;
   }
 
-  function shareControlFocusKey(target, at, poolId) {
+  function shareControlFocusKey(target, at) {
     const key = targetKey(target);
     if (at === "bar") return `bar-share-${key}`;
-    if (poolId) return target.kind === "reserve" ? `cell-reserve-${poolId}` : `cell-${key}-${poolId}`;
     return `row-share-${key}`;
   }
 
@@ -7814,7 +7810,7 @@ function mountBudgetPage({ element, host, signal, scope }) {
             ? String(starting.share)
             : "";
     draft.typing = { key, target, at, poolId, text: seedText };
-    lastShareReturnFocus = shareControlFocusKey(target, at, poolId);
+    lastShareReturnFocus = shareControlFocusKey(target, at);
     if (initialText !== undefined) {
       const parsed = parsePercentInput(String(initialText));
       if (!parsed.ok || !isUnchangedShare(starting, { share: parsed.value, clear: false }, poolId)) {
@@ -7827,7 +7823,7 @@ function mountBudgetPage({ element, host, signal, scope }) {
     } else {
       render();
     }
-    const focusPrefix = at === "bar" ? `bar-share-${key}` : poolId ? `cell-share-${key}-${poolId}` : `row-share-${key}`;
+    const focusPrefix = at === "bar" ? `bar-share-${key}` : `row-share-${key}`;
     setPendingFocus(`${focusPrefix}-input`);
     render();
   }
@@ -7885,10 +7881,10 @@ function mountBudgetPage({ element, host, signal, scope }) {
 
     if (answer.ok) {
       const focusStillHere = isFocusStillAtPress(press.scopeKey);
-      // The end of an epic has a line at the top that says it, and that line has its Undo.
+      // The receiving budget keeps the finished epic and its Undo together.
       const hasOwnLine = press.action === "epic.finish" && state.page === "budgets";
       const parent = hasOwnLine && (state.overview.division.budgets.find((b) => b.id === press.payload.epic)?.product ?? "unassigned");
-      if (state.page === "budgets" && broamStore.overview) state.overview = state.choices ? withChoices(broamStore.overview, state.choices) : broamStore.overview;
+      if (state.page === "budgets" && broamStore.overview) state.overview = withChoices(broamStore.overview, state);
       applyPressCleanup(press);
       onOk?.(answer.result, press);
 
@@ -8297,7 +8293,6 @@ function mountBudgetPage({ element, host, signal, scope }) {
         if (state.addForm && !state.addForm.key.startsWith("project:")) {
           children.push(renderAddBudget(ctx));
         }
-
       }
 
       const timeLabel = formatLongTime(overview.at);
@@ -8310,7 +8305,6 @@ function mountBudgetPage({ element, host, signal, scope }) {
         patchChildren(first, [first.children[0], first.children[1], pools]);
         children.push(first);
       } else {
-
         if (state.narrow) {
           const narrowRows = nodeCache.reuseNode("page-narrow-rows", () => h("ul", { class: "c-rows" }));
           patchChildren(narrowRows, renderRows(ctx, { baseDivision, displayDivision, columns }));
@@ -8336,16 +8330,18 @@ function mountBudgetPage({ element, host, signal, scope }) {
               }),
               children: narrowRows,
             }),
-
           );
         } else {
           const colgroup = nodeCache.reuseNode("page-colgroup", () => h("colgroup"));
-          const colSig = columns.map((c) => c.weight).join("/");
+          const colSig = [state.wide, ...columns.map((c) => c.weight)].join("/");
           if (colgroup._sig !== colSig) {
             colgroup._sig = colSig;
             const total = columns.reduce((sum, c) => sum + c.weight, 0);
-            patchChildren(colgroup, [h("col", { style: "inline-size:clamp(140px, 16%, 245px)" }), h("col", { style: "inline-size:78px" }),
-              ...columns.map((c) => h("col", { style: `inline-size:calc((100% - clamp(140px, 16%, 245px) - 78px) * ${c.weight / total})` }))]);
+            // A fixed-layout table distributes mixed length/percentage calculations equally.
+            const name = state.wide ? 15 : 18;
+            const share = state.wide ? 5 : 8;
+            const widths = [name, share, ...columns.map((c) => (100 - name - share) * c.weight / total)];
+            patchChildren(colgroup, widths.map((width) => h("col", { style: `width:${width}%` })));
           }
           const cornerSpan = nodeCache.reuseNode(
             "section-head:budgets-desktop",
@@ -8506,7 +8502,7 @@ function mountBudgetPage({ element, host, signal, scope }) {
       }
     }
     if (reason === "press" || reason === "undo" || reason === "session") {
-      if (state.page === "budgets" && state.callerVerified && broamStore.overview) state.overview = state.choices ? withChoices(broamStore.overview, state.choices) : broamStore.overview;
+      if (state.page === "budgets" && state.callerVerified && broamStore.overview) state.overview = withChoices(broamStore.overview, state);
       render();
     }
   });
@@ -8514,7 +8510,8 @@ function mountBudgetPage({ element, host, signal, scope }) {
   const onVisibilityChange = () => {
     if (signal?.aborted || !isPageVisible()) return;
     render();
-    void loadOverview({ silent: true });
+    if (!currentLocation.path) void readCount(true);
+    else void loadOverview({ silent: true });
   };
   doc.addEventListener("visibilitychange", onVisibilityChange);
 

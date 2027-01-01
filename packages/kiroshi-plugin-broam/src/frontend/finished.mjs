@@ -1,7 +1,7 @@
-// The end of an epic: the button that finishes one, and the line at the top of the page for each that is finished,
+// The end of an epic: the button that finishes one, and the line in the receiving budget for each that is finished,
 // by an agent or a person, with Undo and Dismiss.
 import { controlIdentityKey, patchChildren, reuseButton } from "./dom.mjs";
-import { andList, coveredByEpic, formatClockTime, formatDate, formatShortTime, pct } from "./format.mjs";
+import { andList, formatClockTime, formatDate, formatShortTime, pct } from "./format.mjs";
 
 export function renderFinishButton(ctx, { epic, name, onRefused = null }) {
   const { doc, h, reuseNode, state, hasOpenPress, mutationsDisabled, startPress } = ctx;

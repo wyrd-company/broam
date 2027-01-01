@@ -1,4 +1,4 @@
-import { insideFirst, partOfWeek, shareWarning } from "./providers.mjs";
+import { partOfWeek, shareWarning } from "./providers.mjs";
 // The week division bar: drag edges within Broam's [least, most] bounds, or press any number to type.
 // Never computes budget rules; reads all shares, bounds and usage from Broam's Division.
 import { pct, poolNameById, startingShareOf, targetKey } from "./format.mjs";
@@ -174,7 +174,7 @@ export function renderBar({
 }) {
   const selected = columns.find((column) => column.pools[0]?.id === poolId);
   const poolName = selected?.name;
-  const lanes = selected?.pools ?? columns.flatMap((column) => column.pools.filter((p) => insideFirst(p, division)));
+  const lanes = selected?.pools ?? columns.flatMap((column) => column.pools);
   const barEl = reuseNode("bar-root", () => h("div", { class: "d-bar", role: "group" }));
 
   const displayedShare = (target) => {
@@ -373,6 +373,11 @@ export function renderBar({
         el._onPointerDown = onPointerDown;
         el._onKeyDown = (event) => {
           if (disabled) return;
+          if (event.key === "Enter") {
+            event.preventDefault();
+            onType(target, "bar", poolId);
+            return;
+          }
           let next = null;
           if (event.key in keyStep) next = clamp(now + keyStep[event.key]);
           else if (event.key === "Home") next = min;
@@ -400,14 +405,15 @@ export function renderBar({
       const own = budget.pools.find((bp) => bp.pool === pool.id)?.own;
       const used = partOfWeek(pool, own?.used);
       const share = partOfWeek(pool, own?.share);
-      const label = pool.name + ": " + pct(used) + " of " + pct(share) + (pool.inside?.part ? " of " + poolNameById(division, pool.inside.pool) + "’s week" : "");
+      const unit = pool.inside?.part ? " of " + poolNameById(division, pool.inside.pool) + "’s week" : pool.inside ? " of its own limit" : "";
+      const label = name + " · " + pool.name + ": " + (used == null ? "No reading" : pct(used) + " of " + pct(share) + unit);
       const hot = shareWarning(pool, own);
       return h("span", { class: "d-lane" + (hot ? " d-hot" : ""), role: "img", title: label, "aria-label": label },
         vertical && !selected ? createProviderMark(doc, pool.provider, 11) : null,
         h("span", { class: "d-track", style: "inline-size:" + (pool.inside?.part ?? 100) + "%" },
           used != null && share > 0 ? h("i", { style: "inline-size:" + Math.min(100, 100 * used / share) + "%" }) : null,
           own?.line != null && own.share > 0 ? h("b", { style: "inset-inline-start:" + Math.min(100, 100 * own.line / own.share) + "%" }) : null),
-        selected ? h("em", null, pct(used) + " used") : null);
+        selected ? h("em", null, used == null ? "No reading" : pct(used) + " used") : null);
     });
 
     const controlNode =
@@ -454,7 +460,7 @@ export function renderBar({
         if (nameEl.textContent !== name) nameEl.textContent = name;
         if (nameEl.getAttribute("title") !== name) nameEl.setAttribute("title", name);
         patchChildren(textWrap, [nameEl, controlNode]);
-        if (readings) patchWhenChanged(fillEl, JSON.stringify([lanes, budget.pools, vertical, !!selected]), () => readings);
+        if (readings) patchWhenChanged(fillEl, JSON.stringify([name, lanes, budget.pools, vertical, !!selected]), () => readings);
         patchChildren(leaf, [readings ? fillEl : null, textWrap]);
       },
     );

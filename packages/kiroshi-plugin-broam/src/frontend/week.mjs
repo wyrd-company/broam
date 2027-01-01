@@ -1,7 +1,7 @@
 import { insideFirst, partOfWeek, stopTime } from "./providers.mjs";
 // Providers' week headers (progress, forecast, reserve, short windows, promotions) and first-run view.
-import { controlIdentityKey, createIcon, createProviderMark, focusByKey, patchChildren, patchWhenChanged, renderCopyCommand, renderSection, reuseButton, syncInputValue, syncSelectOptions } from "./dom.mjs";
-import { dateValueOf, endOfDateValue, formatClockTime, formatDate, formatDurationUntil, formatLongTime, formatShortTime, pct, resetName, describeClaim } from "./format.mjs";
+import { controlIdentityKey, createIcon, createProviderMark, patchChildren, patchWhenChanged, reuseButton, syncInputValue, syncSelectOptions } from "./dom.mjs";
+import { dateValueOf, endOfDateValue, formatClockTime, formatDate, formatDurationUntil, formatShortTime, pct, resetName, describeClaim } from "./format.mjs";
 
 /** What the promotion's form starts from, and follows while the person has not changed it. */
 const promotionFields = (promotion) => ({
@@ -48,7 +48,7 @@ export function renderWeekBar(ctx, pool, division) {
     !notBegun && pool["resets-at"] ? h("span", null, `Resets in ${formatDurationUntil(pool["resets-at"], Date.parse(state.overview.at))}`) : null,
   ];
 
-  const sig = `${summary}\0${reserveShare}\0${reserveLeft}\0${pool["not-divided"]}\0${pool["resets-at"]}\0${state.overview.at}`;
+  const sig = `${pool.inside?.part}\0${summary}\0${reserveShare}\0${reserveLeft}\0${pool["not-divided"]}\0${pool["resets-at"]}\0${state.overview.at}`;
   return reuseNode(
     `pool-week:${pool.id}`,
     () => h("div", { class: "b-week", role: "img", tabindex: "0" }),
@@ -262,10 +262,11 @@ function poolLane(ctx, pool, column, division) {
   const label = pool.inside ? pool.name.replace(column.name + " ", "") : column.groups.length > 1 ? pool.name : null;
   const note = (text, icon = "clock") => h("span", { class: "b-note b-dim" }, createIcon(doc, icon), text);
   const outlook = warning
-    ? note(stop === -Infinity ? "Down to the reserve" : "Reaches reserve " + formatShortTime(pool["reaches-reserve-at"]), "triangle-alert")
+    ? note(stop === -Infinity ? "Down to the reserve" : "Reaches reserve " + formatShortTime(pool["reaches-reserve-at"]), "clock")
     : pool.forecast == null ? note("Not enough data")
-    : pool["above-reserve"] >= 0.5 ? note(pct(Math.round(partOfWeek(pool, pool["above-reserve"]))) + " would go unused", "hourglass")
-    : null;
+    : pool.inside ? null
+    : pool["above-reserve"] >= 0.5 ? note(pct(Math.round(pool["above-reserve"])) + " would go unused", "hourglass")
+    : note("Lands at " + pct(Math.round(pool.forecast)), "circle-check");
   const part = pool.inside && (pool.inside.part == null ? "of its own limit" : "of " + percent(100));
   const week = renderWeekBar(ctx, pool, division);
   patchWhenChanged(lane, JSON.stringify([pool, open, label, stop, outlook?.textContent, part]), () => [
@@ -279,7 +280,7 @@ function poolLane(ctx, pool, column, division) {
     open && pool["has-models"] === false ? note("No model used lately counts toward this limit.") : null,
     pool["began-at"] ? outlook : null,
     pool.estimated ? note("Estimated" + (pool["read-at"] ? ", last read " + formatClockTime(pool["read-at"]) : "")) : null,
-    open && pool.forecast != null ? h("span", { class: "b-sub" }, percent(pool.forecast) + " by reset") : null,
+    open && pool.forecast != null && (warning || pool.inside || pool["above-reserve"] >= 0.5) ? h("span", { class: "b-sub" }, percent(pool.forecast) + " by reset") : null,
     pool["resets-at"] && (!pool.inside || open) ? h("span", { class: "b-sub" }, "Resets " + formatShortTime(pool["resets-at"])) : null,
     open ? pool.short.map((limit) => h("span", { class: "b-sub" }, limit.name, " ", limit.used == null ? "No reading" : pct(limit.used) + " used",
       limit["resets-at"] && " · Resets " + formatShortTime(limit["resets-at"]))) : null,

@@ -13,7 +13,7 @@ export function providerPools(division, first) {
 }
 
 function beforePlan(pool, at) {
-  return Date.parse(at) < Date.parse(pool["plan-until"]);
+  return Date.parse(at) < Date.parse(pool["plan-until"] ?? pool["resets-at"]);
 }
 
 export function shareWarning(pool, own) {

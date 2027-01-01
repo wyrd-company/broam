@@ -3,7 +3,7 @@ import { insideFirst, partOfWeek, shareWarning } from "./providers.mjs";
 // (epic course, lending switch, loan breakdown, held list for budget), reserve, and used elsewhere.
 import { renderShareControl } from "./bar.mjs";
 import { controlIdentityKey, createIcon, createProviderMark, patchChildren, patchWhenChanged, reuseButton } from "./dom.mjs";
-import { andList, describeCovers, formatReopens, formatShortDay, formatShortTime, pct, poolNameById, round1, targetKey, weekColumns, workTypeLabel } from "./format.mjs";
+import { andList, formatShortDay, formatShortTime, pct, poolNameById, round1, targetKey, workTypeLabel } from "./format.mjs";
 import { renderFinishButton, renderFinished } from "./finished.mjs";
 import { renderAddBudget, renderEditBudget, renderSays } from "./forms.mjs";
 import { renderHeldList, renderOverrides } from "./lists.mjs";

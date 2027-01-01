@@ -31,7 +31,10 @@ export async function readParts(host, action, payload, options) {
   const answer = await callBroam(host, action, payload, options);
   if (!answer.ok || !answer.result.next) return answer;
   const result = structuredClone(answer.result);
+  const seen = new Set();
   while (result.next) {
+    if (seen.has(result.next)) return { ok: false, kind: "refused", refused: { message: "The list did not finish. Try again." } };
+    seen.add(result.next);
     const part = await callBroam(host, action, { ...payload, after: result.next }, options);
     if (!part.ok) return part;
     if (part.result.caller !== result.caller || part.result.revision !== result.revision) {
@@ -46,8 +49,10 @@ export async function readParts(host, action, payload, options) {
 }
 
 // The form's starting values come from choices. The closed rows have no covers.
-export function withChoices(page, choices) {
-  const data = { ...page, workspaces: choices.environments, "thread-groups": choices["thread-groups"],
+export function withChoices(page, { choices, rows }) {
+  if (!choices) return page;
+  const finished = [...rows.values()].flatMap((row) => row.data?.finished ?? []);
+  const data = { ...page, finished, workspaces: choices.environments, "thread-groups": choices["thread-groups"],
     "work-types": choices["work-types"], planned: choices.epics, workflows: choices.workflows };
   const budgets = page.division.budgets.map((budget) => ({ ...budget, covers: coveredByEpic(data, budget.id) }));
   return { ...data, division: { ...page.division, budgets } };
@@ -83,7 +88,7 @@ export function renderOtherPage(ctx) {
   const { h, doc, reuseNode, state, navigate, copyCommand } = ctx;
   const page = state.overview;
   if (state.page === "environments") {
-    return [renderEnvironments(ctx), renderCopyCommand(doc, h, { text: page["join-command"], copyId: "join", copied: state.copiedKey === "join", onCopy: copyCommand, reuseNode })];
+    return [page.environments.length ? renderEnvironments(ctx) : null, renderCopyCommand(doc, h, { text: page["join-command"], copyId: "join", copied: state.copiedKey === "join", onCopy: copyCommand, reuseNode })];
   }
   if (state.page === "reporting") return renderPeople(ctx);
   if (!page.notifications.length) return h("p", { class: "b-empty" }, "Nothing needs you");

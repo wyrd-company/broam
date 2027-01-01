@@ -1,8 +1,7 @@
-// Lower lists on the budget page: Held threads, Ready work,
-// Resets to claim (shown only when present), Overrides this week (shown only when present),
-// By person, and Models.
-import { controlIdentityKey, createIcon, createProviderMark, patchChildren, patchWhenChanged, renderSection, reuseButton, showEnvironment, syncSelectOptions } from "./dom.mjs";
-import { andList, describeClaim, formatClockTime, formatDate, formatShortTime, pct, poolNameById, reconcileChoiceField, resetName, round1 } from "./format.mjs";
+// Held threads, Ready work, Extra usage and the table by person.
+import { controlIdentityKey, createIcon, createProviderMark, patchChildren, patchWhenChanged, renderSection, reuseButton, syncSelectOptions } from "./dom.mjs";
+import { andList, formatClockTime, formatShortTime, pct, poolNameById, reconcileChoiceField, round1 } from "./format.mjs";
+import { partOfWeek } from "./providers.mjs";
 import { describeState } from "./status.mjs";
 
 export function renderHeldList(ctx, heldThreads, listKey = "page") {
@@ -274,7 +273,10 @@ export function renderReady(ctx) {
       const growSpan = li.children[1];
       if (orderSpan.textContent !== String(idx + 1)) orderSpan.textContent = String(idx + 1);
       const where = entry.providers?.map((one) => one.name).join(", ") || "Every provider";
-      const needs = entry.needs?.map(({ pool, used }) => poolNameById(division, pool) + " " + pct(used)).join(", ");
+      const needs = entry.needs?.map(({ pool, used }) => {
+        const limit = division.pools.find((one) => one.id === pool);
+        return pct(limit ? partOfWeek(limit, used) : used) + " on " + poolNameById(division, pool);
+      }).join(", ");
       const growSig = JSON.stringify([entry.name, entry.budget, needs, where, entry.state, entry.release, entry["next-try-at"], entry["waits-for"]]);
       patchWhenChanged(growSpan, growSig, () => [
         h("b", null, entry.name),

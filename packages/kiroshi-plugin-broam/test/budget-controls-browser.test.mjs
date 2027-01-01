@@ -615,9 +615,6 @@ test("Chromium Rule 2 & 3: split press (same meaning & changed meaning) for form
         if (ch.target.kind === "budget") {
           const b = next.budgets.find((x) => x.id === ch.target.budget);
           if (b && ch.share !== null) b.share = ch.share;
-        } else if (ch.target.kind === "type-cap") {
-          const c = next.caps.find((x) => x["work-type"] === ch.target["work-type"]);
-          if (c && ch.share !== null) c.share = ch.share;
         }
       }
       return {

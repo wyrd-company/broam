@@ -1,10 +1,11 @@
 // OpenAPI contract validator shared by the plugin's interface tests and browser/unit test stand-ins.
 // Reads docs/specifications/http-api.openapi.yml directly so any drift between the plugin,
 // its test stand-ins, and Broam's HTTP API fails immediately.
+import { existsSync } from "node:fs";
 import Ajv2020 from "ajv/dist/2020.js";
 import addFormats from "ajv-formats";
 
-import { httpApi, isOpen, peopleActions, readYaml } from "../../../scripts/specifications.mjs";
+import { httpApi, isOpen, peopleActions, readYaml, ROOT } from "../../../scripts/specifications.mjs";
 
 /** A JSON merge patch, as RFC 7386 defines it. */
 function merged(target, patch) {
@@ -17,8 +18,8 @@ function merged(target, patch) {
   return result;
 }
 
-const api = merged(httpApi(), readYaml("docs/specifications/http-api.next.yml"));
-
+const next = "docs/specifications/http-api.next.yml";
+const api = existsSync(ROOT + next) ? merged(httpApi(), readYaml(next)) : httpApi();
 
 function closed(schema) {
   if (Array.isArray(schema)) return schema.map(closed);

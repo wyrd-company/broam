@@ -685,7 +685,6 @@ test("Round 2 Rule 2: single mutation guard blocks open editors when unreachable
   let shareSaves = 0;
   let addSaves = 0;
   let editSaves = 0;
-  let capSaves = 0;
 
   const env = createPageEnv(async ({ action, payload }) => {
     if (action === "budgets") {
@@ -700,8 +699,7 @@ test("Round 2 Rule 2: single mutation guard blocks open editors when unreachable
       return { result: { result: { division: overview.division, budget: "docs", changes: [], notes: [], opens: [], closes: [], covers: [], offers: [], "ends-limits": [] } } };
     }
     if (action === "shares.save") {
-      if (payload.changes?.[0]?.target?.kind === "type-cap") capSaves += 1;
-      else shareSaves += 1;
+      shareSaves += 1;
       return { result: { result: { "undo-until": new Date(Date.now() + 60_000).toISOString() } } };
     }
     if (action === "budget.add") {
@@ -761,7 +759,7 @@ test("Round 2 Rule 2: single mutation guard blocks open editors when unreachable
   assert.doesNotMatch(env.root.textContent, /Broam can’t be reached\./, "failed preview must not change enforcement state");
   assert.ok(env.root.querySelector('[data-focus="retry-shares-preview-btn"]'));
 
-  // 4. Open Add budget, Edit budget, and Cap edit while reachable, then make overview fail -> none can submit!
+  // 4. Open Add budget and Edit budget while reachable, then make overview fail -> none can submit!
   previewDown = false;
   env.root.querySelector('[data-focus="cancel-shares-btn"]').click();
   await waitTick(20);
@@ -1825,7 +1823,7 @@ test("Caller switch: opaque caller key change drops prior person's open press, U
   assert.equal(seen.filter((c) => c.caller === "bob" && c.action !== "budgets").length, 0, "no mutation sent for Bob on mount");
 });
 
-test("Session and preview guards: remount hides cached figures/presses/Undo until first overview confirms caller, delayed unauthenticated from old session is dropped, and Covers uses preview ownership + multi-route formatting + env revision", async (t) => {
+test("Session and preview guards: remount hides cached figures/presses/Undo until first overview confirms caller, delayed unauthenticated from old session is dropped, and Covers uses choices for ownership + multi-route formatting + env revision", async (t) => {
   const WS = "3e1f0a52-7c4b-4d19-8a26-5b9d0c7e4f11";
   const anaOverview = makeOverview({ caller: "caller-ana-round1" });
   anaOverview.division.revision = 4;
@@ -1970,12 +1968,12 @@ test("Session and preview guards: remount hides cached figures/presses/Undo unti
   await waitTick(10);
   envBob.root.querySelector('[data-focus="edit-btn-storefront"]').click();
   await waitTick(40);
-  // Tick build-box environment; preview division says Billing owns project-deps (even though old overview said project-deps was uncovered).
+  // Tick build-box environment; the choices say Billing owns project-deps.
   envBob.root.querySelector(`[data-focus="edit-storefront-chk-ws:${WS}"]`).click();
   await waitTick(50);
   const depsChk = envBob.root.querySelector(`[data-focus="edit-storefront-chk-pr:${WS}/project-deps"]`);
-  assert.equal(depsChk.checked, false, "project owned by Billing in preview division must NOT appear checked as inherited");
-  assert.equal(depsChk.disabled, false, "project owned by Billing in preview division must NOT appear disabled as inherited");
+  assert.equal(depsChk.checked, false, "project owned by Billing in choices must NOT appear checked as inherited");
+  assert.equal(depsChk.disabled, false, "project owned by Billing in choices must NOT appear disabled as inherited");
   assert.match(envBob.root.querySelector("form.b-detail").textContent, /Stays in Billing/);
   // Unticked multi-route thread group renders each resolved route cleanly.
   assert.match(envBob.root.querySelector("form.b-detail").textContent, /Moves to Billing · 3% of Claude, Storefront · 2% of Claude/);
@@ -2385,7 +2383,7 @@ test("Remove budget names the form's row revision even while edit preview is pen
   assert.equal(serverOverview.division.budgets.some((b) => b.id === "storefront"), false);
 });
 
-test("Changes are detected by comparing against starting values: reverted name, share, and limit count as no change", async (t) => {
+test("Changes are detected by comparing against starting values: reverted name and share count as no change", async (t) => {
   const WS = "3e1f0a52-7c4b-4d19-8a26-5b9d0c7e4f11";
   const serverOverview = makeOverview({ caller: "caller-compare-1" });
   serverOverview.division.revision = 4;
@@ -2425,9 +2423,6 @@ test("Changes are detected by comparing against starting values: reverted name, 
         if (ch.target.kind === "budget") {
           const b = next.budgets.find((x) => x.id === ch.target.budget);
           if (b) b.share = ch.share;
-        } else if (ch.target.kind === "type-cap") {
-          const c = next.caps.find((x) => x["work-type"] === ch.target["work-type"]);
-          if (c && ch.share !== null) c.share = ch.share;
         }
       }
       return {
@@ -2454,16 +2449,12 @@ test("Changes are detected by comparing against starting values: reverted name, 
         if (ch.target.kind === "budget") {
           const b = serverOverview.division.budgets.find((x) => x.id === ch.target.budget);
           if (b) b.share = ch.share;
-        } else if (ch.target.kind === "type-cap") {
-          const c = nextCap(serverOverview.division, ch.target["work-type"]);
-          if (c && ch.share !== null) c.share = ch.share;
         }
       }
       return { result: { result: { "undo-until": new Date(Date.now() + 600_000).toISOString() } } };
     }
     return { result: { refused: { code: "invalid-call", message: action } } };
   });
-  const nextCap = (div, wt) => div.caps.find((x) => x["work-type"] === wt);
   t.after(() => env.cleanup());
   await waitTick(40);
 
@@ -2757,9 +2748,6 @@ test("Field-by-field rebuild table: name, cover (project, environment, group), s
             if (b) b.share = ch.share;
           } else if (ch.target.kind === "reserve") {
             next.reserve.share = ch.share;
-          } else if (ch.target.kind === "type-cap") {
-            const c = next.caps.find((x) => x["work-type"] === ch.target["work-type"]);
-            if (c && ch.share !== null) c.share = ch.share;
           }
         }
         return {
@@ -2788,9 +2776,6 @@ test("Field-by-field rebuild table: name, cover (project, environment, group), s
             if (b) b.share = ch.share;
           } else if (ch.target.kind === "reserve") {
             serverOverview.division.reserve.share = ch.share;
-          } else if (ch.target.kind === "type-cap") {
-            const c = serverOverview.division.caps.find((x) => x["work-type"] === ch.target["work-type"]);
-            if (c && ch.share !== null) c.share = ch.share;
           }
         }
         return { result: { result: { "undo-until": new Date(Date.now() + 600_000).toISOString() } } };
@@ -3107,12 +3092,6 @@ test("Concurrent rebuild reproductions: edit name reverted after rebase and work
     }
     if (action === "shares.preview") {
       const next = structuredClone(serverOverview.division);
-      for (const ch of payload.changes) {
-        if (ch.target.kind === "type-cap") {
-          const c = next.caps.find((x) => x["work-type"] === ch.target["work-type"]);
-          if (c && ch.share !== null) c.share = ch.share;
-        }
-      }
       return {
         result: {
           result: {
@@ -3133,12 +3112,6 @@ test("Concurrent rebuild reproductions: edit name reverted after rebase and work
         return { result: { refused: { code: "division-changed", message: "The division of the week changed since you saw it." } } };
       }
       serverOverview.division.revision += 1;
-      for (const ch of payload.changes) {
-        if (ch.target.kind === "type-cap") {
-          const c = serverOverview.division.caps.find((x) => x["work-type"] === ch.target["work-type"]);
-          if (c && ch.share !== null) c.share = ch.share;
-        }
-      }
       return { result: { result: { "undo-until": new Date(Date.now() + 600_000).toISOString() } } };
     }
     return { result: { refused: { code: "invalid-call", message: action } } };

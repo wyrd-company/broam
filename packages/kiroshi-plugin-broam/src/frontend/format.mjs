@@ -194,7 +194,6 @@ export const DIVISION_CHANGED_MESSAGE = "The division of the week changed since 
 
 export const sameTrimmed = (a, b) => String(a ?? "").trim() === String(b ?? "").trim();
 
-/** Returns the budget id that directly lists `key` in its covers in `division`, or `null`. */
 /** What a page calls an epic that is finished and has no budget. */
 export function epicName(overview, epic) {
   return (overview?.finished ?? []).find((one) => one.epic === epic)?.name ?? epic.split("/").at(-1);
@@ -211,6 +210,7 @@ export function coveredByEpic(overview, epic) {
   return covers;
 }
 
+/** Returns the budget id that directly lists `key` in its covers in `division`, or `null`. */
 export function directCoverOwner(division, key) {
   for (const b of division?.budgets ?? []) {
     if ((b.covers ?? []).some((s) => sourceKey(s) === key)) return b.id;
@@ -284,13 +284,6 @@ export function reconcileChoiceField({ current, saved, validValues, allowEmpty =
   return { value: fallback, conflict: true };
 }
 
-const PROVIDER_ORDER = ["claude", "codex", "antigravity"];
-/** What stands beside each other as a week: every weekly pool, and in its provider's place each provider that was never read, which has no figure and no share to show. */
-export function weekColumns(division, overview) {
-  const unread = (overview?.["unread-providers"] ?? []).map(({ provider, since }) => ({ isUnread: true, id: `${provider.id}/unread`, provider: provider.id, name: provider.name, since }));
-  return [...(division.pools ?? []), ...unread].sort((one, other) => PROVIDER_ORDER.indexOf(one.provider) - PROVIDER_ORDER.indexOf(other.provider));
-}
-
 export function poolNameById(division, poolId) {
   return division?.pools?.find((p) => p.id === poolId)?.name ?? "provider";
 }
@@ -305,33 +298,6 @@ export function describeClaim(reset, division, nowIso) {
   // A Broam before 0.1.2 does not say what the reset refills, and takes each for one of the whole week.
   if (!reset.refills) return null;
   return { when: "now", why: `${poolNameById(division, reset.pool)} is down to its reserve` };
-}
-
-/** Summarizes a budget's `covers` array in words using the workspaces and thread groups from `overview`. */
-export function describeCovers(covers, overview) {
-  const workspaces = overview?.workspaces ?? [];
-  const groups = overview?.["thread-groups"] ?? [];
-  const envNames = [];
-  const projectNames = [];
-  const groupNames = [];
-  for (const source of covers ?? []) {
-    if (source.kind === "workspace") {
-      const ws = workspaces.find((w) => w.id === source.workspace);
-      envNames.push(ws?.name ?? source.workspace);
-    } else if (source.kind === "project") {
-      const ws = workspaces.find((w) => w.id === source.workspace);
-      const proj = ws?.projects.find((p) => p.id === source.project);
-      projectNames.push(proj?.name ?? source.project);
-    } else if (source.kind === "thread-group") {
-      const grp = groups.find((g) => g.id === source["thread-group"]);
-      groupNames.push(grp?.name ?? source["thread-group"]);
-    }
-  }
-  const parts = [];
-  if (envNames.length) parts.push(andList(envNames));
-  if (projectNames.length) parts.push(`${projectNames.length > 1 ? "projects" : "project"} ${andList(projectNames)}`);
-  if (groupNames.length) parts.push(`thread ${groupNames.length > 1 ? "groups" : "group"} ${andList(groupNames)}`);
-  return andList(parts);
 }
 
 /** Parses a percentage input (tenths supported) within [0, 100]. */
