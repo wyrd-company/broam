@@ -63,17 +63,20 @@ Broam's pages and its service belong to one version. Until both are updated, the
 2. In `compose.yml`, change two things for `broam`: the version at the end of `image:`, to the release of 0.2 that you move to, and the volume at `/data`, to the copy. Name the copy at the end of the file too, and leave `broam-data` there:
 
    ```yaml
+   services:
+     broam:
+       image: ghcr.io/wyrd-company/broam:<version>
        volumes:
          - ./config.yml:/etc/broam/config.yml:ro
          - broam-data-0.2:/data
-   ```
 
-   ```yaml
    volumes:
      broam-data:
      broam-data-0.2:
        external: true
    ```
+
+   The rest of the file stays as it is.
 
    With a folder, the line is `- ./state-0.2:/data`, and nothing changes at the end of the file.
 3. Start Broam, and read its log:
