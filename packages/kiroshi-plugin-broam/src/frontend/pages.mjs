@@ -1,10 +1,10 @@
 // Kiroshi owns the URL. The empty path comes from the sidebar. An explicit
 // path (including Back and Forward) always wins over the notification count.
 import { callBroam } from "./api.mjs";
-import { controlIdentityKey, patchChildren, patchWhenChanged, renderCopyCommand, reuseButton } from "./dom.mjs";
+import { patchChildren, patchWhenChanged, reuseButton } from "./dom.mjs";
 import { coveredByEpic } from "./format.mjs";
 import { renderEnvironments } from "./environments.mjs";
-import { renderFinishButton } from "./finished.mjs";
+import { renderNotifications } from "./notifications.mjs";
 
 export const PAGES = { budgets: "Budgets", notifications: "Notifications", environments: "Environments", reporting: "Reporting" };
 
@@ -57,50 +57,18 @@ export function withChoices(page, { choices, rows }) {
   return { ...data, division: { ...page.division, budgets } };
 }
 
-// Keep the existing environment controls while the other views have their own
-// renderers.
+// The controls of every page find the revision in the division.
 export function pageData(path, result) {
   if (path === "budgets") return result;
   const division = { revision: result.revision, budgets: [], pools: [] };
   if (path === "environments") {
-    const ids = new Set([...result.unjoined, ...result.environments.map((ws) => ({ used: ws["without-thread"] }))]
-      .flatMap((entry) => entry.used.map(({ pool }) => pool)));
-    division.pools = [...ids].map((id) => ({ id, provider: id.split("/")[0] }));
+    division.pools = result.pools;
     return { ...result, division, workspaces: result.environments };
   }
   return { ...result, division };
 }
 
 export function renderOtherPage(ctx) {
-  const { h, doc, reuseNode, state, navigate, copyCommand } = ctx;
-  const page = state.overview;
-  if (state.page === "environments") {
-    return [page.environments.length ? renderEnvironments(ctx) : null, renderCopyCommand(doc, h, { text: page["join-command"], copyId: "join", copied: state.copiedKey === "join", onCopy: copyCommand, reuseNode })];
-  }
-  if (!page.notifications.length) return h("p", { class: "b-empty" }, "Nothing needs you");
-  return page.notifications.map((entry) => {
-    const { epic, reset, environment } = entry;
-    const actions = [];
-    if (entry.limit) {
-      const payload = { revision: page.revision, "work-type": entry.limit["work-type"] };
-      const name = entry.limit.name;
-      actions.push(reuseButton(doc, h, reuseNode, controlIdentityKey("end-limit", payload), {
-        text: "End limit",
-        disabled: ctx.mutationsDisabled(),
-        onclick: () => ctx.runAction({ key: entry.id, action: "limit.end", payload, summary: name + ": limit ended" }),
-      }));
-    }
-    if (entry["join-command"]) actions.push(renderCopyCommand(doc, h, { text: entry["join-command"], copyId: entry.id, copied: state.copiedKey === entry.id, onCopy: copyCommand, reuseNode }));
-    if (epic) actions.push(renderFinishButton(ctx, { epic: epic.owner, name: epic.name }));
-    if (reset || environment || epic) actions.push(reuseButton(doc, h, reuseNode, "go-" + entry.id, {
-      text: reset ? "Open " + reset.provider.name : epic ? "Add budget" : "Show",
-      onclick: () => {
-        if (epic) state.plan = epic;
-        navigate(environment ? "environments" : "budgets", reset ? { open: reset.provider.id } : environment ? { environment: environment.id } : {});
-      },
-    }));
-    const row = reuseNode("notice-" + entry.id, () => h("div", { class: "b-alert" }));
-    patchChildren(row, [h("span", { class: "b-grow" }, entry.text), ...actions]);
-    return row;
-  });
+  if (ctx.state.page === "environments") return renderEnvironments(ctx);
+  return renderNotifications(ctx);
 }

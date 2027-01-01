@@ -3,7 +3,7 @@ import { test } from "node:test";
 
 import { Window } from "happy-dom";
 
-import { createPageCallOperation, makeOverview, neverRead, WS_BUILD, WS_DOCS } from "./fixtures.mjs";
+import { disconnect, createPageCallOperation, makeOverview, neverRead, WS_BUILD, WS_DOCS } from "./fixtures.mjs";
 
 const settle = async (ms = 20) => {
   for (let i = 0; i < 40; i += 1) await Promise.resolve();
@@ -290,7 +290,6 @@ test("Covers list, AddBudget, lending switch, loan without parts, and workspace 
   // Workspace hold & remove.
   view.root.querySelector('[data-focus="tab-environments"]').click();
   await settle(40);
-  assert.match(view.text(), /In Codex, approve the hook with \/hooks/u);
   view.root.querySelector(`[data-action="ws-hold"][data-workspace-id="${WS_BUILD}"]`).click();
   await settle();
   assert.deepEqual(
@@ -298,7 +297,7 @@ test("Covers list, AddBudget, lending switch, loan without parts, and workspace 
     { workspace: WS_BUILD, held: false },
   );
 
-  view.root.querySelector(`[data-action="ws-rm"][data-workspace-id="${WS_DOCS}"]`).click();
+  disconnect(view.root, WS_DOCS);
   await settle();
   assert.equal(calls.find((c) => c.action === "workspace.remove").payload.workspace, WS_DOCS);
 
@@ -667,8 +666,9 @@ test("a provider that was never read stands in its place without a figure, and n
   assert.match(text(), /claude-opus-5-6.*41 requests.*glm-5\.2-air.*212 requests/u);
   root.querySelector('[data-focus="tab-environments"]').click();
   await settle();
-  const agents = [...root.querySelectorAll(".b-agents")][0];
-  assert.deepEqual([...agents.children].map((li) => li.textContent.trim()), ["Claude CodeNot applied", "CodexHeld to budgets", "AntigravityHeld to budgets"]);
+  root.querySelector('[data-action="ws-open"]').click();
+  const agents = root.querySelector(".e-more dl");
+  assert.deepEqual([...agents.children].map((row) => row.textContent), ["Claude CodeNot held until its provider is read", "CodexHas not asked yet", "AntigravityHas not asked yet"]);
 });
 
 test("before anyone has set a budget, a provider that was never read says only that", async (t) => {
@@ -687,7 +687,7 @@ test("a planned epic's form says what is free in its project, and in Unassigned 
     await settle();
     root.querySelector('[data-focus="tab-notifications"]').click();
     await settle();
-    [...root.querySelectorAll(".b-alert")].find((one) => one.textContent.includes("Search")).querySelector("button:last-child").click();
+    [...root.querySelectorAll(".n-list > li")].find((one) => one.textContent.includes("Search")).querySelector("button").click();
     await settle();
     assert.equal(root.querySelector("#af-says").textContent.trim(), `${isFree(overview.division)}% free`);
   }

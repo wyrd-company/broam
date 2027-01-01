@@ -5,7 +5,7 @@ import { test } from "node:test";
 import { Window } from "happy-dom";
 
 import plugin, { chunkThreads } from "../src/frontend.mjs";
-import { createPageCallOperation, makeOverview } from "./fixtures.mjs";
+import { disconnect, createPageCallOperation, makeOverview } from "./fixtures.mjs";
 
 const waitTick = (ms = 25) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -317,8 +317,7 @@ test("Rule C: Xolotl silent aligns visible and spoken text; unreachable says 'ma
   assert.match(env.root.textContent, /Budgets may not be applied\./);
   assert.doesNotMatch(env.root.textContent, /15 seconds/);
   const envsSection = env.root.querySelector("#environments");
-  assert.equal(envsSection.querySelectorAll(".b-success").length, 0, "unreachable must show agent states muted, not green");
-  assert.ok(envsSection.querySelector(".b-muted"), "unreachable must show last states muted");
+  assert.equal(envsSection.querySelectorAll(".b-warning").length, 0, "nobody knows whether a problem is still so");
 
   // 3. Refresh immediately when shown again even while editing, without wiping the open draft!
   unreachable = false;
@@ -916,7 +915,7 @@ test("Round 2 Rule 4: each Undo lives independently until its own undo-until acr
   assert.ok(env.root.querySelector('[data-action="toast-undo"]'), "first Undo must appear");
 
   // 2. Try removing another workspace -> refused! First Undo MUST remain available!
-  env.root.querySelector(`[data-action="ws-rm"][data-workspace-id="${ws2}"]`).click();
+  disconnect(env.root, ws2);
   await waitTick(50);
   assert.match(env.root.textContent, /Workspace has active threads\./, "refusal notice must show");
   assert.ok(env.root.querySelector('[data-action="toast-undo"]'), "refusal of another action must NOT remove the first Undo");
@@ -1985,7 +1984,7 @@ test("Session and preview guards: remount hides cached figures/presses/Undo unti
   // 5. Environment Remove sends revision and displays refusal inline where pressed.
   envBob.root.querySelector('[data-focus="tab-environments"]').click();
   await waitTick(40);
-  envBob.root.querySelector(`[data-action="ws-rm"][data-workspace-id="${WS}"]`).click();
+  disconnect(envBob.root, WS);
   await waitTick(50);
   const rmCall = seen.find((c) => c.action === "workspace.remove");
   assert.equal(rmCall?.payload.revision, 4, "workspace.remove must send division revision");
@@ -2692,7 +2691,7 @@ test("Every revision-sending press names the revision drawn at that place when a
 
   // 8. Environment Remove (workspace.remove): drawn overview is now rev 20, server advances to rev 22 -> sends rev 20.
   serverOverview.division.revision = 22;
-  env.root.querySelector(`[data-action="ws-rm"][data-workspace-id="${WS}"]`).click();
+  disconnect(env.root, WS);
   await waitTick(60);
   assert.equal(seen.filter((c) => c.action === "workspace.remove").at(-1).payload.revision, 20, "workspace.remove names drawn overview revision (20)");
 });

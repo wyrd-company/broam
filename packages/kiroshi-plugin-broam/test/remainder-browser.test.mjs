@@ -226,7 +226,7 @@ describe("the time to come, on the budget page", () => {
     assert.equal(await s.text(".b-ready > li:nth-child(1) .b-grow"), "FirstaEvery providerLast seen on docs-box, which can’t be reached, so it starts nowhere else");
     await s.press("Show docs-box");
     await s.until("page.root.activeElement?.closest('[id]')?.id.includes('" + WS_DOCS + "')");
-    assert.equal(await s.page.evaluate("page.root.activeElement.dataset.action"), "ws-rm");
+    assert.equal(await s.page.evaluate("page.root.activeElement.dataset.action"), "ws-open");
     overview.ready[0]["waits-for"] = null;
     await s.press("Budgets");
     await s.renew();

@@ -394,13 +394,6 @@ export function focusByKey(root, ...keys) {
   return false;
 }
 
-/** Brings an environment of the page's list into view, with the focus on one of its controls. */
-export function showEnvironment(root, workspaceId, control) {
-  const row = [...root.querySelectorAll("[id]")].find((node) => node.id === `env-${workspaceId}`) ?? root.querySelector("#environments");
-  row?.scrollIntoView?.({ block: "center" });
-  row?.querySelector(control)?.focus?.();
-}
-
 const FOCUSABLE_SELECTOR = 'button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex="0"]';
 
 function isUsableFocusable(node) {
@@ -429,7 +422,6 @@ function replacementFocusKeys(key) {
   if (key.startsWith("edit-budget-submit:") || key.startsWith("edit-budget-remove:") || key.startsWith("finish-epic:")) return ["section-budgets-head", "section-shares-head"];
   if (key.startsWith("cap-save:")) return ["section-limits-head", "add-limit-btn"];
   if (key.startsWith("lends:")) return ["section-budgets-head", "section-shares-head"];
-  if (key.startsWith("ws-hold:") || key.startsWith("ws-rm:")) return ["section-environments-head", "section-shares-head"];
   if (key.startsWith("withdraw-override:")) return ["section-overrides-head", "section-shares-head"];
   // At an end of the order, an item can only move the other way.
   if (key.startsWith("ready-up:")) return [key.replace("up", "down"), "section-ready-head"];

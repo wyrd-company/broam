@@ -777,3 +777,11 @@ export function neverRead(overview, id, name, since) {
 }
 
 export const createPageCallOperation = (handler, options) => createBackendCallOperation(installationCalls(handler), options);
+
+/** Opens an environment's line, asks to disconnect it, and, unless told otherwise, confirms. */
+export function disconnect(root, id, { confirm = true } = {}) {
+  const button = (action) => root.querySelector(`[data-action="${action}"][data-workspace-id="${id}"]`);
+  if (!button("ws-leave")) button("ws-open").click();
+  button("ws-leave").click();
+  if (confirm) button("ws-rm").click();
+}

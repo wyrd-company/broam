@@ -78,6 +78,14 @@ export function formatClockTime(iso, { timeZone } = {}) {
   return new Intl.DateTimeFormat("en-GB", { hour: "2-digit", minute: "2-digit", hour12: false, ...(timeZone ? { timeZone } : {}) }).format(date);
 }
 
+/** A time beside `now`: "09:48" today, "Thu 14:00" within a week, and for one that is longer ago its day alone, "12 January". */
+export function formatWhen(iso, now) {
+  const [date, today] = [safeDate(iso), new Date(now)];
+  if (!date) return "";
+  if (dateValueOf(date) === dateValueOf(today)) return formatClockTime(iso);
+  return today - date >= 6 * 86_400_000 ? formatDate(iso) : formatShortTime(iso, { nowMs: today.getTime() });
+}
+
 /** Formats a UTC timestamp as "12 January". */
 export function formatDate(iso, { timeZone } = {}) {
   const date = safeDate(iso);

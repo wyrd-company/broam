@@ -348,6 +348,7 @@ test("Chromium Rule 2 & 3: split press (same meaning sends, changed meaning send
 
   // --- 3. workspace.remove ---
   const rmSel = `[data-action="ws-rm"][data-workspace-id="${WS_DOCS}"]`;
+  for (const action of ["ws-open", "ws-leave"]) await page.evaluate(`window.__broamTest.getRoot().querySelector('[data-action="${action}"][data-workspace-id="${WS_DOCS}"]').click()`);
   pos = await centerOf(page, rmSel);
   await page.evaluate(`window.__savedEl = window.__broamTest.getRoot().querySelector(${JSON.stringify(rmSel)})`);
   await page.mouse("mouseMoved", pos.x, pos.y, { buttons: 0 });
@@ -368,7 +369,7 @@ test("Chromium Rule 2 & 3: split press (same meaning sends, changed meaning send
   await renewAndWait();
   assert.equal(await page.evaluate(`window.__savedEl === window.__broamTest.getRoot().querySelector(${JSON.stringify(rmSel)})`), true);
   await page.mouse("mouseReleased", pos.x, pos.y, { buttons: 0 });
-  await waitFor(page, 'window.__broamTest.getRoot().textContent.includes("docs-box removed")');
+  await waitFor(page, 'window.__broamTest.getRoot().textContent.includes("docs-box disconnected")');
   assert.equal(recorded.filter((r) => r.action === "workspace.remove").length, 1);
 
   // --- 4. override.withdraw ---

@@ -7,10 +7,14 @@ import { captureFocus, controlIdentityKey, createElements, createNodeCache, crea
 import { PAGES, readParts, pageData, renderNavigation, renderOtherPage, withChoices } from "./pages.mjs";
 import { providerColumns, providerPools } from "./providers.mjs";
 import { andList, coveredByEpic, DIVISION_CHANGED_MESSAGE, formatLongTime, isUnchangedShare, parsePercentInput, payloadSignature, pct, rebaseField, sameShareState, shareFieldState, startingShareOf, targetKey, targetName } from "./format.mjs";
+import { openFromNotice } from "./from-notice.mjs";
 import { createFormsController, MAX_REVISION_SYNC, renderAddBudget, renderDivided } from "./forms.mjs";
 import { renderReady } from "./lists.mjs";
 import { renderReporting, REPORT_STYLES, startReport } from "./reporting.mjs";
+import { beginNotices, isWatchingNotices, knownNotices, noticeCount, readNotices } from "./notices.mjs";
+import { openEnvironment } from "./environments.mjs";
 import { enforcementMode } from "./status.mjs";
+import { LIST_STYLES } from "./list-styles.mjs";
 import { STYLES } from "./styles.mjs";
 import { renderProviderHead } from "./week.mjs";
 
@@ -21,7 +25,7 @@ const NOTICE_MS = 8_000;
 export function mountBudgetPage({ element, host, signal, scope }) {
   const doc = element.ownerDocument;
   const win = doc.defaultView;
-  const root = createRoot(element, STYLES + REPORT_STYLES);
+  const root = createRoot(element, STYLES + LIST_STYLES + REPORT_STYLES);
   const h = createElements(doc);
   const shell = h("div", { class: "broam" });
   root.append(shell);
@@ -60,6 +64,8 @@ export function mountBudgetPage({ element, host, signal, scope }) {
     choosing: null,
     detailError: null,
     envError: null,
+    openEnvironments: new Set(),
+    leaving: null,
     editForm: null,
     addForm: null,
     promoForm: null,
@@ -214,21 +220,34 @@ export function mountBudgetPage({ element, host, signal, scope }) {
 
   let currentLocation = scope?.location ?? { path: "" };
   let countController;
+  /** The address whose environment or form is open already. Reading the page again does not open it again. */
+  let openedAt = null;
+
+  /** Whether the count is at hand. While the icon has its dot, whatever keeps that reads for the page too. */
+  const takeCount = () => {
+    const known = knownNotices();
+    state.notificationCount = known && noticeCount(known);
+    return known !== null && isWatchingNotices();
+  };
 
   async function readCount(landing = false) {
     countController?.abort();
-    const controller = countController = new AbortController();
-    const answer = await callBroam(host, "notifications", {}, { signal: controller.signal, viewSignal: signal });
-    if (controller.signal.aborted || signal.aborted) return;
-    if (answer.ok) {
-      if (broamStore.syncCaller(answer.result.caller, answer.sessionId).changed) return;
-      state.notificationCount = answer.result.notifications.length + answer.result.more;
+    if (!takeCount()) {
+      const controller = countController = new AbortController();
+      const answer = await readNotices(host, { signal: controller.signal, viewSignal: signal });
+      if (controller.signal.aborted || signal.aborted || answer.kind === "session_changed") return;
     }
-    if (landing && !currentLocation.path && answer.ok && state.notificationCount) {
-      navigate("notifications", {}, true);
-    } else if (landing && !currentLocation.path) {
-      navigate("budgets", {}, true);
-    } else render();
+    if (landing && !currentLocation.path) navigate(state.notificationCount ? "notifications" : "budgets", {}, true);
+    else render();
+  }
+
+  /** Opens what a notification leads to on Budgets. */
+  async function openNotice(id) {
+    const find = () => knownNotices()?.notifications.find((one) => one.id === id);
+    const at = openedAt = currentLocation;
+    if (!find()) await readNotices(host, { signal, viewSignal: signal });
+    const entry = find();
+    if (entry && !signal.aborted && at === currentLocation) openFromNotice(ctx, entry);
   }
 
   function navigate(path, search = {}, replace = false) {
@@ -241,6 +260,7 @@ export function mountBudgetPage({ element, host, signal, scope }) {
     currentLocation = location;
     if (!location.path) return void readCount(true);
     if (location.path === "notifications") countController?.abort();
+    state.leaving = null;
     const path = Object.hasOwn(PAGES, location.path) ? location.path : "budgets";
     if (location.search?.open) state.columns.set(location.search.open, true);
     if (state.page !== path) {
@@ -334,6 +354,7 @@ export function mountBudgetPage({ element, host, signal, scope }) {
     const path = state.page;
     const wasFirstRun = state.overview?.["limits-set"] === false;
     const by = path === "reporting" ? state.report.view : null;
+    const takeNotices = path === "notifications" ? beginNotices() : null;
     const answer = await readParts(host, by ? "report" : path, by ? { by } : {}, { signal: combined, viewSignal: signal });
     if (signal?.aborted || answer.kind === "session_changed" || (controller.signal.aborted && answer.kind !== "unauthenticated")) return;
 
@@ -341,6 +362,7 @@ export function mountBudgetPage({ element, host, signal, scope }) {
     if (answer.ok) {
       const callerSync = broamStore.syncCaller(answer.result.caller, answer.sessionId);
       if (callerSync.changed) return;
+      takeNotices?.(answer.result, answer.sessionId);
       answer.result = pageData(path, answer.result);
       if (path === "budgets" && !broamStore.setOverview(answer.result, callerSync.sessionId, { answerGeneration })) return;
       state.callerVerified = true;
@@ -348,11 +370,12 @@ export function mountBudgetPage({ element, host, signal, scope }) {
       if (by) state.report.seen[by] = answer.result;
       overviewReadAt = Date.now();
       state.transport = null;
-      if (path === "notifications") state.notificationCount = answer.result.notifications.length + answer.result.more;
       if (path !== "budgets") {
+        const named = path === "environments" && openedAt !== currentLocation ? currentLocation.search?.environment : null;
+        if (named) setPendingFocus(openEnvironment(state, named));
+        openedAt = currentLocation;
         render();
-        const env = currentLocation.search?.environment;
-        if (env) root.getElementById("env-" + env)?.querySelector('[data-action="ws-rm"]')?.focus();
+        if (named) root.getElementById("env-" + named)?.scrollIntoView?.({ block: "nearest" });
         return;
       }
       state.overview = withChoices(state.overview, state);
@@ -387,11 +410,7 @@ export function mountBudgetPage({ element, host, signal, scope }) {
         scheduleDraftPreview(true, { keepConflict: true, resetSync: false });
       }
       if (!state.choosing && (state.addForm || state.editForm || state.readyForm)) void choose();
-      if (state.plan) {
-        const plan = state.plan;
-        state.plan = null;
-        ctx.openAddForm({ key: "plan:" + plan.owner, name: plan.name, owner: plan.owner, shareText: plan.estimate?.["offers-share"] ?? "", plan, first: !state.overview["limits-set"] });
-      }
+      if (currentLocation.search?.from && openedAt !== currentLocation) void openNotice(currentLocation.search.from);
     } else if (answer.kind === "unauthenticated") {
       state.transport = { kind: "unauthenticated", code: answer.code, message: answer.message };
       state.callerVerified = false;
@@ -791,7 +810,7 @@ export function mountBudgetPage({ element, host, signal, scope }) {
       }
       render();
       if (focusStillHere && hasOwnLine) awaitedFocus = { key: controlIdentityKey("finished-undo", { undo: press.id }), from: captureFocus(root)?.key ?? null };
-      if (state.page !== "notifications") void readCount();
+      if (state.page !== "notifications" && !isWatchingNotices()) void readCount();
       void loadOverview({ silent: true });
       return answer;
     }
@@ -1349,6 +1368,12 @@ export function mountBudgetPage({ element, host, signal, scope }) {
       if (state.callerVerified || detail.kind === "unauthenticated") settlePressOutcome(detail);
       return;
     }
+    if (reason === "notices") {
+      const before = state.notificationCount;
+      takeCount();
+      if (state.notificationCount !== before && currentLocation.path) render();
+      return;
+    }
     if (reason === "session") {
       cancelActiveDrag();
       if (state.overview !== null || state.callerVerified || state.transport?.kind !== "unauthenticated") {
@@ -1361,7 +1386,9 @@ export function mountBudgetPage({ element, host, signal, scope }) {
       state.notificationCount = null;
       state.report = startReport();
       state.columns.clear();
-      state.plan = null;
+      state.openEnvironments.clear();
+      state.leaving = null;
+      state.repairs = null;
       previewTimer = clearTimer(previewTimer);
       clearNotice();
       activePressFocus.clear();
@@ -1405,7 +1432,7 @@ export function mountBudgetPage({ element, host, signal, scope }) {
   let ticks = 0;
   refreshInterval = setInterval(() => {
     if (signal?.aborted || !isPageVisible()) return;
-    if (++ticks % 2 === 0 && state.page !== "notifications") void readCount();
+    if (++ticks % 2 === 0 && state.page !== "notifications" && !isWatchingNotices()) void readCount();
     if (state.page === "budgets" || state.page === "environments" || (state.page === "notifications" && ticks % 2 === 0)) void loadOverview({ silent: true });
   }, REFRESH_INTERVAL_MS);
 

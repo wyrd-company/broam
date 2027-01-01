@@ -3,6 +3,7 @@ import { checkMessage, mountMessageChoices } from "./composer.mjs";
 import { PLUGIN_ID, SIDEBAR_PAGE_ICON } from "./constants.mjs";
 import { mountThreadDetails } from "./details.mjs";
 import { budgetMenuItems, createThreadFieldContributions } from "./fields.mjs";
+import { observeDot } from "./notices.mjs";
 import { mountBudgetPage } from "./page.mjs";
 
 export { chunkThreads, buildBudgetChoices, buildWorkTypeChoices };
@@ -17,6 +18,7 @@ export default {
       title: "Budget",
       icon: SIDEBAR_PAGE_ICON,
       mount: mountBudgetPage,
+      observeDot,
     },
     {
       point: "thread-details-widget",

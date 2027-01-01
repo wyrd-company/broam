@@ -169,6 +169,14 @@ function formatClockTime(iso, { timeZone } = {}) {
   return new Intl.DateTimeFormat("en-GB", { hour: "2-digit", minute: "2-digit", hour12: false, ...(timeZone ? { timeZone } : {}) }).format(date);
 }
 
+/** A time beside `now`: "09:48" today, "Thu 14:00" within a week, and for one that is longer ago its day alone, "12 January". */
+function formatWhen(iso, now) {
+  const [date, today] = [safeDate(iso), new Date(now)];
+  if (!date) return "";
+  if (dateValueOf(date) === dateValueOf(today)) return formatClockTime(iso);
+  return today - date >= 6 * 86_400_000 ? formatDate(iso) : formatShortTime(iso, { nowMs: today.getTime() });
+}
+
 /** Formats a UTC timestamp as "12 January". */
 function formatDate(iso, { timeZone } = {}) {
   const date = safeDate(iso);
@@ -1555,13 +1563,6 @@ function focusByKey(root, ...keys) {
   return false;
 }
 
-/** Brings an environment of the page's list into view, with the focus on one of its controls. */
-function showEnvironment(root, workspaceId, control) {
-  const row = [...root.querySelectorAll("[id]")].find((node) => node.id === `env-${workspaceId}`) ?? root.querySelector("#environments");
-  row?.scrollIntoView?.({ block: "center" });
-  row?.querySelector(control)?.focus?.();
-}
-
 const FOCUSABLE_SELECTOR = 'button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex="0"]';
 
 function isUsableFocusable(node) {
@@ -1590,7 +1591,6 @@ function replacementFocusKeys(key) {
   if (key.startsWith("edit-budget-submit:") || key.startsWith("edit-budget-remove:") || key.startsWith("finish-epic:")) return ["section-budgets-head", "section-shares-head"];
   if (key.startsWith("cap-save:")) return ["section-limits-head", "add-limit-btn"];
   if (key.startsWith("lends:")) return ["section-budgets-head", "section-shares-head"];
-  if (key.startsWith("ws-hold:") || key.startsWith("ws-rm:")) return ["section-environments-head", "section-shares-head"];
   if (key.startsWith("withdraw-override:")) return ["section-overrides-head", "section-shares-head"];
   // At an end of the order, an item can only move the other way.
   if (key.startsWith("ready-up:")) return [key.replace("up", "down"), "section-ready-head"];
@@ -2524,6 +2524,58 @@ input, select, textarea { font: inherit; color: inherit; }
   .v-list label { min-block-size: 38px; }
   .w-amount { min-block-size: 40px; }
   .w-label { min-block-size: 36px; }
+}
+`;
+
+// === list-styles.mjs ===
+// Styles of the Notifications and Environments pages.
+const LIST_STYLES = `
+.n-list > li { display: grid; grid-template-columns: 22px minmax(260px, 340px) minmax(200px, 1fr) auto; gap: 4px 20px; align-items: center; min-block-size: 56px; padding-block: 8px; }
+.n-list > li + li { border-block-start: 1px solid var(--border); }
+.n-list b { font-weight: 500; }
+.n-mark { display: grid; place-items: center; }
+.n-mark .i { inline-size: 18px; block-size: 18px; color: var(--muted-foreground); }
+.n-facts { display: grid; gap: 2px; color: var(--muted-foreground); }
+.n-list .b-acts { justify-content: flex-end; }
+.n-note:empty { display: none; }
+.n-note { font-size: 13px; line-height: 18px; color: var(--muted-foreground); }
+.n-note code { font: 12px/18px ui-monospace, Menlo, Consolas, monospace; color: var(--foreground); user-select: all; }
+.n-none { padding-block: 10px; }
+
+.e-top { display: flex; justify-content: flex-end; padding-block-end: 6px; font-size: 13px; color: var(--muted-foreground); }
+.e-item { border-block-start: 1px solid var(--border); }
+.e-line { display: grid; grid-template-columns: minmax(150px, 220px) minmax(200px, 1fr) 92px 98px; gap: 4px 20px; align-items: center; min-block-size: 48px; cursor: pointer; }
+.e-line:hover { background: color-mix(in srgb, var(--foreground) 3%, transparent); }
+.e-name { display: inline-flex; align-items: center; gap: 6px; justify-self: start; max-inline-size: 100%; min-block-size: 28px; font-weight: 500; text-align: start; border-radius: 6px; cursor: pointer; }
+.e-name .i { inline-size: 14px; block-size: 14px; color: var(--muted-foreground); }
+.e-marks { display: flex; flex-wrap: wrap; gap: 4px 10px; }
+.e-marks > span { display: inline-flex; }
+.e-line > .b-switch { justify-self: end; padding-inline: 4px 0; }
+.e-more { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 4px 60px; padding: 4px 0 14px 20px; }
+.e-more dl { margin: 0; }
+.e-more dl > div { display: grid; grid-template-columns: 150px minmax(0, 1fr); gap: 12px; align-items: center; min-block-size: 34px; }
+.e-more dt { display: flex; gap: 8px; align-items: center; }
+.e-more dd { display: flex; flex-wrap: wrap; gap: 4px 12px; align-items: center; margin: 0; padding-block: 3px; font-size: 13px; }
+.e-value { user-select: all; }
+.e-leave { grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-block-start: 8px; padding-block-start: 10px; border-block-start: 1px solid var(--border); }
+.e-leave > .b-ghost { margin-inline-start: -10px; }
+.e-leave > span { max-inline-size: 75ch; margin-inline-end: 6px; }
+.e-error { padding: 0 0 10px 20px; }
+.e-list + .b-section, .e-list { margin-block-end: 0; }
+.e-keys > li { flex-wrap: wrap; gap: 2px 20px; }
+.e-keys b { font-weight: 500; min-inline-size: 200px; }
+
+@container page (max-width: 860px) {
+  .n-list > li { grid-template-columns: 22px minmax(0, 1fr); }
+  .n-list > li > :is(.n-facts, .b-acts) { grid-column: 2; }
+  .n-list .b-acts { justify-content: flex-start; margin-block-start: 4px; }
+  .e-more { grid-template-columns: minmax(0, 1fr); }
+}
+@container page (max-width: 720px) {
+  .e-line { grid-template-columns: minmax(0, 1fr) auto auto; padding-block: 8px; }
+  .e-problem:empty { display: none; }
+  .e-problem { grid-column: 1 / -1; grid-row: 2; padding-inline-start: 20px; }
+  .e-more dl > div { grid-template-columns: 116px minmax(0, 1fr); }
 }
 `;
 
@@ -4264,205 +4316,6 @@ function renderOverrides(ctx, overrides, budgetId) {
   const wrapper = reuseNode("detail-overrides:" + budgetId, () => h("div", { id: "overrides-" + budgetId }, h("h3", null, "Extra usage")));
   patchChildren(wrapper, [wrapper.firstChild, list]);
   return wrapper;
-}
-
-// === environments.mjs ===
-// Environments section: joined workspaces, coding-agent hold states, join/repair commands,
-// hold/measure toggle (`workspace.hold`), removal (`workspace.remove`), and unjoined keys.
-function renderAgentState(ctx, agent, ws, firstRun) {
-  const { doc, h, reuseNode, state, getEnforcementMode, copyCommand } = ctx;
-  const info = describeState("agent", agent, getEnforcementMode(), { firstRun, isUnread: state.overview["unread-providers"].some(({ provider }) => provider.id === agent.provider) });
-  const key = `${ws.id}:${agent["provider-instance"]}`;
-  const copyId = `agent-${ws.id}-${agent["provider-instance"]}`;
-  const li = reuseNode(
-    `env-agent:${key}`,
-    () => {
-      const mark = createProviderMark(doc, agent.provider, 14);
-      const nameEl = h("span");
-      const stateEl = h("span");
-      const el = h("li", null, mark, nameEl, stateEl);
-      el._els = { mark, nameEl, stateEl };
-      return el;
-    },
-    (el) => {
-      if (el.getAttribute("aria-label") !== info.spoken) el.setAttribute("aria-label", info.spoken);
-      const { nameEl, stateEl } = el._els;
-      if (nameEl.textContent !== agent.name) nameEl.textContent = agent.name;
-      const stateSig = `${info.tone}\0${info.icon}\0${info.text}`;
-      if (stateEl._sig !== stateSig) {
-        stateEl._sig = stateSig;
-        stateEl.className = `b-state b-${info.tone}`;
-        patchChildren(stateEl, [createIcon(doc, info.icon), doc.createTextNode(info.text)]);
-      }
-    },
-  );
-  let todoNode = null;
-  if (info.showRepair) {
-    todoNode = reuseNode(`env-agent-todo:${key}`, () => {
-      const leadText = doc.createTextNode("");
-      const codexNote = agent.provider === "codex" ? h("span", null, "In Codex, approve the hook with /hooks if prompted.") : null;
-      const div = h("div", { class: "b-todo" }, leadText);
-      div._els = { leadText, codexNote };
-      return div;
-    });
-    const leadStr = `Run again on ${ws.name}:`;
-    if (todoNode._els.leadText.nodeValue !== leadStr) todoNode._els.leadText.nodeValue = leadStr;
-    patchChildren(todoNode, [
-      todoNode._els.leadText,
-      renderCopyCommand(doc, h, { text: state.overview["join-command"], copyId, copied: state.copiedKey === copyId, onCopy: copyCommand, reuseNode }),
-      todoNode._els.codexNote,
-    ]);
-  }
-  patchChildren(li, [li._els.mark, li._els.nameEl, li._els.stateEl, todoNode]);
-  return li;
-}
-
-function renderEnvironments(ctx, firstRun = false) {
-  const { doc, h, reuseNode, state, getEnforcementMode, mutationsDisabled, startPress, revisionForPress } = ctx;
-  const workspaces = state.overview.workspaces ?? [];
-  const unjoined = state.overview.unjoined ?? [];
-  const pools = state.overview.division.pools ?? [];
-  const mode = getEnforcementMode();
-
-  const wsListNode =
-    workspaces.length > 0
-      ? (() => {
-          const ul = reuseNode("env-list", () => h("ul", { class: "b-list b-envs" }));
-          const rows = workspaces.map((ws) => {
-            const keysText = ws["client-ids"]?.length ? `, Xolotl key ${ws["client-ids"].join(", ")}` : "";
-            const holdPayload = { revision: revisionForPress(), workspace: ws.id, held: !ws.held };
-            const holdBtn = reuseButton(doc, h, reuseNode, controlIdentityKey("ws-hold", holdPayload), {
-              className: "b-link",
-              attrs: { "data-action": "ws-hold", "data-workspace-id": ws.id },
-              disabled: mutationsDisabled(),
-              ariaLabel: ws.held ? `Only measure ${ws.name}` : `Hold ${ws.name} to budgets`,
-              text: ws.held ? "Only measure" : "Hold to budgets",
-              onclick: () => {
-                state.envError = null;
-                void startPress({
-                  scopeKey: `ws-hold-${ws.id}`,
-                  action: "workspace.hold",
-                  payload: holdPayload,
-                  label: `${ws.name}: ${!ws.held ? "held to budgets" : "measured only"}`,
-                  summary: `${ws.name}: ${!ws.held ? "held to budgets" : "measured only"}`,
-                  onRefused: (refused) => {
-                    state.envError = { workspaceId: ws.id, message: refused.message };
-                  },
-                  onLocalError: (message) => {
-                    state.envError = { workspaceId: ws.id, message };
-                  },
-                });
-              },
-            });
-
-            const rmPayload = { revision: revisionForPress(), workspace: ws.id };
-            const rmBtn = reuseButton(doc, h, reuseNode, controlIdentityKey("ws-rm", rmPayload), {
-              className: "b-link",
-              attrs: { "data-action": "ws-rm", "data-workspace-id": ws.id },
-              disabled: mutationsDisabled(),
-              ariaLabel: `Remove ${ws.name}`,
-              text: "Remove",
-              onclick: () => {
-                state.envError = null;
-                void startPress({
-                  scopeKey: `ws-rm-${ws.id}`,
-                  action: "workspace.remove",
-                  payload: rmPayload,
-                  label: `${ws.name} removed`,
-                  summary: `${ws.name} removed`,
-                  onRefused: (refused) => {
-                    state.envError = { workspaceId: ws.id, message: refused.message };
-                  },
-                  onLocalError: (message) => {
-                    state.envError = { workspaceId: ws.id, message };
-                  },
-                });
-              },
-            });
-
-            const linksSpan = reuseNode(`env-links:${ws.id}`, () => h("span", { class: "b-links" }));
-            patchChildren(linksSpan, [holdBtn, rmBtn]);
-
-            let agentsNode;
-            if (ws.held) {
-              if (ws["coding-agents"]?.length) {
-                agentsNode = reuseNode(`env-agents:${ws.id}`, () => h("ul", { class: "b-agents" }), (el) => {
-                  const aria = `Coding agents on ${ws.name}`;
-                  if (el.getAttribute("aria-label") !== aria) el.setAttribute("aria-label", aria);
-                });
-                patchChildren(agentsNode, ws["coding-agents"].map((a) => renderAgentState(ctx, a, ws, firstRun)));
-              } else if (mode === "not-applied") {
-                agentsNode = reuseNode(`env-not-applied:${ws.id}`, () => h("span", { class: "b-state b-muted" }, createIcon(doc, "lock-open"), "Not applied"));
-              } else {
-                agentsNode = reuseNode(`env-held-note:${ws.id}`, () => h("span", null, "Held to budgets"), (el) => {
-                  el.className = mode === "unknown" ? "b-state b-muted" : "b-dim";
-                });
-              }
-            } else {
-              agentsNode = reuseNode(`env-measured-note:${ws.id}`, () => h("span", { class: "b-dim" }, createIcon(doc, "gauge"), "Measured only"));
-            }
-
-            const nameEl = reuseNode(`env-name:${ws.id}`, () => h("b"), (el) => {
-              if (el.textContent !== ws.name) el.textContent = ws.name;
-            });
-            const addrEl = reuseNode(`env-addr:${ws.id}`, () => h("span", { class: "b-dim" }), (el) => {
-              const text = `T3 Code ${ws.address}${keysText}`;
-              if (el.textContent !== text) el.textContent = text;
-            });
-            const unreachEl = ws["unreachable-since"]
-              ? reuseNode(`env-unreach:${ws.id}`, () => h("span", { class: "b-state b-warning" }, createIcon(doc, "wifi-off"), doc.createTextNode("")), (el) => {
-                  const text = `Unreachable since ${formatShortTime(ws["unreachable-since"])}, new turns go ahead`;
-                  if (el.lastChild.nodeValue !== text) el.lastChild.nodeValue = text;
-                })
-              : null;
-            const errEl = state.envError?.workspaceId === ws.id
-              ? reuseNode(`env-err:${ws.id}`, () => h("p", { class: "b-error", role: "alert" }), (el) => {
-                  if (el.textContent !== state.envError.message) el.textContent = state.envError.message;
-                })
-              : null;
-
-            const growDiv = reuseNode(`env-grow:${ws.id}`, () => h("div", { class: "b-grow" }));
-            patchChildren(growDiv, [nameEl, addrEl, unreachEl, agentsNode, linksSpan, errEl]);
-
-            const li = reuseNode(`env-row:${ws.id}`, () => h("li", { id: `env-${ws.id}` }, createIcon(doc, "server", "b-dim"), growDiv));
-            patchChildren(li, [li.firstChild, growDiv]);
-            return li;
-          });
-          patchChildren(ul, rows);
-          return ul;
-        })()
-      : reuseNode("env-empty", () => h("p", { class: "b-empty" }, "None"));
-
-  const unjoinedNode =
-    unjoined.length > 0
-      ? patchWhenChanged(
-          reuseNode("env-unjoined", () => h("ul", { class: "b-list" })),
-          JSON.stringify([pools.map((p) => [p.id, p.provider]), unjoined]),
-          () =>
-            unjoined.map((item) =>
-              h(
-                "li",
-                null,
-                h("span", { class: "b-grow" }, h("b", null, item["client-id"]), h("span", { class: "b-dim" }, "Not joined, counted in Unassigned")),
-                h(
-                  "span",
-                  { class: "b-uses" },
-                  pools.map((pool) => {
-                    const u = item.used.find((x) => x.pool === pool.id)?.used ?? 0;
-                    return h("span", null, createProviderMark(doc, pool.provider, 14), u > 0 ? pct(u) : "–");
-                  }),
-                ),
-              ),
-            ),
-        )
-      : null;
-
-  return renderSection(h, {
-    id: "environments",
-    title: "Environments",
-    reuseNode,
-    children: [wsListNode, unjoinedNode],
-  });
 }
 
 // === forms.mjs ===
@@ -6632,6 +6485,447 @@ function renderRows(ctx, { baseDivision, displayDivision, columns }) {
   return out;
 }
 
+// === notices.mjs ===
+// What needs a person: the one reading of `notifications` that the icon's dot, the tab's count and the page share,
+// and the dot itself, which Kiroshi runs for as long as T3 Code is open, also while the page is closed.
+const NOTICES_INTERVAL_MS = 60_000;
+
+/** The latest answer of this session, when it came, and how many dots are watching. Of two reads, the one that began later counts. */
+const notices = { result: null, readAt: 0, session: -1, asked: 0, answered: 0, watchers: 0 };
+
+const knownNotices = () => (notices.session === broamStore.sessionId ? notices.result : null);
+const noticeCount = ({ notifications, more }) => notifications.length + more;
+const isWatchingNotices = () => notices.watchers > 0;
+
+/** Begins a read. What it gives takes the answer, unless a later read was faster. */
+function beginNotices() {
+  const turn = (notices.asked += 1);
+  return (result, sessionId) => {
+    if (turn < notices.answered || sessionId !== broamStore.sessionId) return;
+    Object.assign(notices, { result, readAt: Date.now(), session: sessionId, answered: turn });
+    broamStore.notify("notices");
+  };
+}
+
+async function readNotices(host, options) {
+  const take = beginNotices();
+  const answer = await callBroam(host, "notifications", {}, options);
+  if (!answer.ok) return answer;
+  if (broamStore.syncCaller(answer.result.caller, answer.sessionId).changed) return { ok: false, kind: "session_changed" };
+  take(answer.result, answer.sessionId);
+  return answer;
+}
+
+/** What the icon says: the one thing, or how many there are. */
+function noticeWords(result) {
+  const count = noticeCount(result);
+  return count === 1 && result.notifications.length === 1 ? result.notifications[0].text : `${count} things need you`;
+}
+
+/**
+ * Keeps the dot as the latest answer has it. It asks once a minute while the window can be seen, when the window is
+ * seen again, when Kiroshi's connection is back and after a change that was made in this window. An answer that
+ * does not come says nothing, so the dot stays as it was.
+ */
+function observeDot(context) {
+  const { setDot, signal } = context;
+  const doc = globalThis.document;
+  const isSeen = () => doc?.visibilityState !== "hidden";
+  let reading = null;
+
+  const read = async () => {
+    reading?.abort();
+    const own = (reading = new AbortController());
+    const answer = await readNotices(context, { signal: own.signal, viewSignal: signal });
+    if (own.signal.aborted || signal.aborted) return;
+    reading = null;
+    // Broam is not connected here any more, or nobody is signed in. Nothing else that goes wrong says anything of the entries.
+    if (answer.kind === "denied" || answer.kind === "unauthenticated") setDot(false);
+  };
+  const readWhenDue = () => {
+    if (isSeen() && !reading && Date.now() - notices.readAt >= NOTICES_INTERVAL_MS - 1000) void read();
+  };
+
+  const show = (result) => (noticeCount(result) > 0 ? setDot(true, noticeWords(result)) : setDot(false));
+
+  notices.watchers += 1;
+  broamStore.subscribeHost(context, signal);
+  broamStore.subscribe(signal, (reason, detail) => {
+    if (reason === "notices") show(notices.result);
+    else if (reason === "session") {
+      setDot(false);
+      if (detail?.callerChanged) void read();
+    } else if (reason === "change" && !detail?.scopeKey?.startsWith("thread:")) void read();
+  });
+  context.onDataChange?.({ owner: "team" }, () => void (isSeen() && read()));
+  doc?.addEventListener("visibilitychange", readWhenDue, { signal });
+  const timer = setInterval(readWhenDue, NOTICES_INTERVAL_MS);
+  signal.addEventListener("abort", () => {
+    notices.watchers -= 1;
+    clearInterval(timer);
+    reading?.abort();
+  }, { once: true });
+  // Not awaited: Kiroshi gives up a dot whose first answer takes long.
+  if (knownNotices()) show(knownNotices());
+  readWhenDue();
+}
+
+// === notifications.mjs ===
+// The Notifications page: a line for each thing that needs a person, with what to do about it. An entry goes with its
+// cause, so nothing here dismisses one.
+const turnsOf = (count) => `${count} ${count === 1 ? "turn" : "turns"}`;
+
+/** How many turns an agent let go, such as "6 turns since Thu 07:05 started without asking". */
+const unaskedWords = (agent, now) => `${turnsOf(agent["turns-without-asking"])} since ${formatWhen(agent.since, now)} started without asking`;
+
+/** What the entry is about in figures and times. Its title is the service's own text. */
+function factsOf(entry, { at: now, pools }) {
+  const nameOf = (id) => pools.find((pool) => pool.id === id)?.name ?? id;
+  if (entry.reset) {
+    const { because, count, pool, "expires-at": expires } = entry.reset;
+    return [
+      because === "runs-out" ? `${nameOf(pool)} is down to its reserve.` : null,
+      expires ? `${count > 1 ? `${count} expire` : "It expires"} ${formatWhen(expires, now)}.` : count > 1 ? `There are ${count}.` : null,
+    ];
+  }
+  if (entry.agent) return [`${unaskedWords(entry.agent, now)}.`];
+  if (entry["expected-at"]) return [`Expected ${formatWhen(entry["expected-at"], now)}.`, `The week resets ${formatWhen(entry["resets-at"], now)}.`];
+  if (entry.limit) return ["Set before the update.", entry.limit.exceptions.length ? `${andList(entry.limit.exceptions.map(({ pool, share }) => `${pct(share)} on ${nameOf(pool)}`))}.` : null];
+  if (entry.epic) {
+    const needs = (entry.epic.estimate?.pools ?? []).filter((one) => one.needs > 0);
+    return [needs.length ? `Estimate ${andList(needs.map(({ pool, needs: share }) => `${pct(share)} of ${nameOf(pool)}`))}.` : null];
+  }
+  return entry.environment ? [`No answer since ${formatWhen(entry.since, now)}.`] : [];
+}
+
+const MARKS = { "environment-away": "wifi-off", "old-limit": "tag", "epic-planned": "target" };
+
+/** Copies the command that repairs an agent. When the browser does not let it, the command shows, to be copied by hand. */
+function copyRepair(ctx, key, command) {
+  const { win, state, render } = ctx;
+  const say = (outcome) => {
+    (state.repairs ??= new Map()).set(key, outcome);
+    render();
+  };
+  Promise.resolve(win?.navigator?.clipboard?.writeText(command) ?? Promise.reject(new Error("no clipboard"))).then(() => say("copied"), () => say("failed"));
+}
+
+/** The button that copies the command, and what follows it. The same on both pages, so that an entry and its agent say one thing. */
+function renderRepair(ctx, { environment, agent, command }) {
+  const { doc, h, reuseNode, state } = ctx;
+  const key = `${environment.id}:${agent["provider-instance"]}`;
+  const outcome = state.repairs?.get(key);
+  const button = reuseButton(doc, h, reuseNode, `repair:${key}`, {
+    attrs: { "data-action": "copy-repair" },
+    ariaLabel: `Copy repair command for ${agent.name} on ${environment.name}`,
+    iconName: outcome === "copied" ? "check" : "copy",
+    text: "Copy repair command",
+    onclick: () => copyRepair(ctx, key, command),
+  });
+  const note = reuseNode(`repair-note:${key}`, () => h("span", { class: "n-note", role: "status" }));
+  patchWhenChanged(note, JSON.stringify([outcome ?? null, command, environment.name]), () =>
+    outcome === "copied"
+      ? [`Run it on ${environment.name}. Waiting for the next turn of ${agent.name}.`, agent.provider === "codex" ? " Codex may ask to approve the hook in /hooks." : ""].map((text) => doc.createTextNode(text))
+      : outcome === "failed" ? [doc.createTextNode(`Run on ${environment.name}: `), h("code", null, command)] : []);
+  return { button, note };
+}
+
+function actionsOf(ctx, entry, repair) {
+  const { doc, h, reuseNode, state, navigate, mutationsDisabled, hasOpenPress, runAction } = ctx;
+  const page = state.overview;
+  const go = (text, path, search, iconName = "arrow-right") =>
+    reuseButton(doc, h, reuseNode, `go:${entry.id}`, { attrs: { "data-action": "go" }, iconName, text, onclick: () => navigate(path, search) });
+  const change = ({ text, iconName, action, payload, summary }) => {
+    const isOpen = hasOpenPress(entry.id);
+    return reuseButton(doc, h, reuseNode, controlIdentityKey(`note:${action}`, payload), {
+      attrs: { "data-action": action },
+      iconName: isOpen ? "loader-circle" : iconName,
+      iconCls: isOpen ? "spin" : "",
+      text,
+      disabled: mutationsDisabled() || isOpen,
+      onclick: () => runAction({ key: entry.id, action, payload, summary, okFocus: () => ["tab-notifications"] }),
+    });
+  };
+  switch (entry.kind) {
+    case "reset-due":
+      return [go(`Open ${entry.reset.provider.name}`, "budgets", { open: entry.reset.provider.id })];
+    case "agent-not-asking":
+      return [repair.button];
+    case "environment-away":
+      return [go("Open environment", "environments", { environment: entry.environment.id })];
+    case "reset-missed":
+      return [
+        go("Set a new time", "budgets", { open: entry.pool.provider, from: entry.id }, "calendar-clock"),
+        change({ text: "Remove", iconName: "x", action: "reset.expect", payload: { resets: [{ pool: entry.pool.id, at: null }] }, summary: `Expected ${entry.pool.name} reset removed` }),
+      ];
+    case "old-limit":
+      return [
+        go("Add budget", "budgets", { from: entry.id }, "plus"),
+        change({ text: "Drop the limit", iconName: "x", action: "limit.end", payload: { revision: page.revision, "work-type": entry.limit["work-type"] }, summary: `${entry.limit.name} is not limited any more` }),
+      ];
+    case "epic-planned":
+      return [go("Add budget", "budgets", { from: entry.id }, "plus"), renderFinishButton(ctx, { epic: entry.epic.owner, name: entry.epic.name })];
+    default:
+      return [];
+  }
+}
+
+function renderNotifications(ctx) {
+  const { doc, h, reuseNode, state } = ctx;
+  const page = state.overview;
+  if (!page.notifications.length && !page.more) return reuseNode("notes-none", () => h("p", { class: "b-empty n-none", role: "status" }, "Nothing needs you."));
+  const present = new Set(page.notifications.filter(({ agent }) => agent).map(({ environment, agent }) => `${environment.id}:${agent["provider-instance"]}`));
+  for (const key of state.repairs?.keys() ?? []) if (!present.has(key)) state.repairs.delete(key);
+  const list = reuseNode("notes", () => h("ul", { class: "n-list", "aria-label": "Notifications" }));
+  patchChildren(list, page.notifications.map((entry) => {
+    const provider = entry.reset?.provider.id ?? entry.agent?.provider ?? entry.pool?.provider;
+    const row = reuseNode(`note:${entry.id}`, () => {
+      const mark = h("span", { class: "n-mark" }, provider ? createProviderMark(doc, provider, 18) : createIcon(doc, MARKS[entry.kind] ?? "info"));
+      const [title, facts, acts] = [h("b"), h("span", { class: "n-facts" }, h("span")), h("span", { class: "b-acts" })];
+      const li = h("li", { id: `note-${entry.id}`, "data-kind": entry.kind }, mark, title, facts, acts);
+      li._els = { title, facts, text: facts.firstChild, acts };
+      return li;
+    });
+    const { title, facts, text, acts } = row._els;
+    const words = factsOf(entry, page).filter(Boolean).join(" ");
+    if (title.textContent !== entry.text) title.textContent = entry.text;
+    if (text.textContent !== words) text.textContent = words;
+    const repair = entry.agent ? renderRepair(ctx, { environment: entry.environment, agent: entry.agent, command: entry["join-command"] }) : null;
+    patchChildren(facts, [text, repair?.note]);
+    patchChildren(acts, actionsOf(ctx, entry, repair));
+    return row;
+  }));
+  return [list, page.more ? reuseNode("notes-more", () => h("p", { class: "b-dim" }), (el) => { el.textContent = `${page.more} more`; }) : null];
+}
+
+// === environments.mjs ===
+// The Environments page: a line for each environment, with its problem and whether it is held to budgets. An open line
+// has its agents, its addresses and the way to disconnect it. Keys that nobody has joined with and the command that
+// joins an environment stand below.
+const DAY_MS = 86_400_000;
+
+/** A single turn that an agent let go says nothing about the next one. `notifications` has an entry from the second on. */
+const isLoose = (agent) => agent["turns-without-asking"] > 1;
+
+/** What is wrong with an environment, in words. It is amber when Notifications has it too. */
+function problemOf(ws, now) {
+  const since = ws["unreachable-since"];
+  if (since) return { icon: "wifi-off", text: `Not reached since ${formatWhen(since, now)}`, isHot: Date.parse(now) - Date.parse(since) >= DAY_MS };
+  const loose = ws.held ? ws["coding-agents"].filter(isLoose) : [];
+  return loose.length ? { icon: "triangle-alert", text: `${andList(loose.map(({ name }) => name))} ${loose.length > 1 ? "aren’t" : "isn’t"} held`, isHot: true } : null;
+}
+
+function renderAgent(ctx, ws, agent) {
+  const { doc, h, reuseNode, state } = ctx;
+  const { at: now, "join-command": command, "unread-providers": unread } = state.overview;
+  const key = `${ws.id}:${agent["provider-instance"]}`;
+  const row = reuseNode(`env-agent:${key}`, () => {
+    const [name, words] = [h("span"), h("span")];
+    const dd = h("dd");
+    const el = h("div", null, h("dt", null, createProviderMark(doc, agent.provider, 16), name), dd);
+    el._els = { name, words, dd };
+    return el;
+  });
+  const { name, words, dd } = row._els;
+  if (name.textContent !== agent.name) name.textContent = agent.name;
+  const isSilent = ws.held && agent.state === "not-asking";
+  const needsRepair = isSilent && isLoose(agent) && !ws["unreachable-since"];
+  const asked = agent["last-asked-at"];
+  const text = isSilent ? unaskedWords(agent, now)
+    : ws.held && unread.some(({ provider }) => provider.id === agent.provider) ? "Not held until its provider is read"
+    : asked ? `Last asked ${formatWhen(asked, now)}` : "Has not asked yet";
+  if (words.textContent !== text) words.textContent = text;
+  words.className = needsRepair ? "b-warning" : "b-dim";
+  if (!needsRepair) state.repairs?.delete(key);
+  const repair = needsRepair ? renderRepair(ctx, { environment: ws, agent, command }) : null;
+  patchChildren(dd, [words, repair?.button, repair?.note]);
+  return row;
+}
+
+function usedWords(used, pools) {
+  return used.filter((one) => one.used > 0).map(({ pool, used: share }) => `${pools.find(({ id }) => id === pool)?.name ?? pool} ${pct(share)}`).join(", ");
+}
+
+/** What an open line has besides the agents: each a name and a value that can be selected. */
+function placesOf(ws, pools) {
+  const keys = ws["client-ids"];
+  const outside = usedWords(ws["without-thread"], pools);
+  return [
+    ["T3 Code", ws.address],
+    keys.length ? [keys.length > 1 ? "Xolotl keys" : "Xolotl key", keys.join(", ")] : null,
+    outside ? ["Used outside threads", outside] : null,
+  ].filter(Boolean);
+}
+
+/** Asks once in place, because what an environment uses afterwards is held by nobody. */
+function renderLeave(ctx, ws) {
+  const { doc, h, reuseNode, state, render, setPendingFocus, mutationsDisabled, hasOpenPress, revisionForPress } = ctx;
+  const box = reuseNode(`env-leave:${ws.id}`, () => {
+    const el = h("div", { class: "e-leave" });
+    el.addEventListener("keydown", (event) => event.key === "Escape" && el._onEscape?.());
+    return el;
+  });
+  const keep = () => {
+    state.leaving = null;
+    setPendingFocus(`ws-leave:${ws.id}`);
+    render();
+  };
+  box._onEscape = state.leaving === ws.id ? keep : null;
+  if (state.leaving !== ws.id) {
+    patchChildren(box, [reuseButton(doc, h, reuseNode, `ws-leave:${ws.id}`, {
+      className: "b-btn b-ghost",
+      attrs: { "data-action": "ws-leave", "data-workspace-id": ws.id },
+      ariaLabel: `Disconnect ${ws.name}`,
+      iconName: "unlink",
+      text: "Disconnect",
+      disabled: mutationsDisabled(),
+      onclick: () => {
+        state.leaving = ws.id;
+        setPendingFocus(`ws-keep:${ws.id}`);
+        render();
+      },
+    })]);
+    return box;
+  }
+  const count = ws["coding-agents"].length;
+  const question = reuseNode(`env-leave-q:${ws.id}`, () => h("span"));
+  const text = `Disconnect ${ws.name}? ${count === 1 ? "Its agent is" : count ? `Its ${count} agents are` : "It is"} not held any more, and what ${count === 1 ? "it uses" : count ? "they use" : "it uses"} counts in Unassigned.`;
+  if (question.textContent !== text) question.textContent = text;
+  const payload = { revision: revisionForPress(), workspace: ws.id };
+  patchChildren(box, [
+    question,
+    reuseButton(doc, h, reuseNode, controlIdentityKey("ws-rm", payload), {
+      className: "b-btn b-danger",
+      attrs: { "data-action": "ws-rm", "data-workspace-id": ws.id },
+      text: "Disconnect",
+      disabled: mutationsDisabled() || hasOpenPress(`ws-rm-${ws.id}`),
+      onclick: () => changeEnvironment(ctx, ws, { scope: "ws-rm", action: "workspace.remove", payload, label: `${ws.name} disconnected`, onOk: () => { state.leaving = null; } }),
+    }),
+    reuseButton(doc, h, reuseNode, `ws-keep:${ws.id}`, { attrs: { "data-action": "ws-keep" }, text: "Keep", onclick: keep }),
+  ]);
+  return box;
+}
+
+function changeEnvironment(ctx, ws, { scope, action, payload, label, ...rest }) {
+  const { state, startPress } = ctx;
+  const say = (message) => {
+    state.envError = { workspaceId: ws.id, message };
+  };
+  state.envError = null;
+  void startPress({ scopeKey: `${scope}-${ws.id}`, action, payload, label, summary: label, ...rest, onRefused: (refused) => say(refused.message), onLocalError: say });
+}
+
+function renderEnvironment(ctx, ws) {
+  const { doc, h, reuseNode, state, render, getEnforcementMode, mutationsDisabled, hasOpenPress, revisionForPress } = ctx;
+  const { at: now, pools } = state.overview;
+  const isOpen = state.openEnvironments.has(ws.id);
+  const toggle = () => {
+    if (isOpen) state.openEnvironments.delete(ws.id);
+    else state.openEnvironments.add(ws.id);
+    if (state.leaving === ws.id) state.leaving = null;
+    render();
+  };
+  const name = reuseButton(doc, h, reuseNode, `env-open:${ws.id}`, {
+    className: "e-name",
+    attrs: { "data-action": "ws-open", "data-workspace-id": ws.id },
+    ariaExpanded: String(isOpen),
+    ariaControls: isOpen ? `env-more-${ws.id}` : null,
+    iconName: isOpen ? "chevron-down" : "chevron-right",
+    text: ws.name,
+    onclick: toggle,
+  });
+  const problem = problemOf(ws, now);
+  const problemEl = reuseNode(`env-problem:${ws.id}`, () => h("span", { class: "e-problem" }));
+  // Nobody knows whether that is still so while Broam does not answer.
+  const isHot = problem?.isHot && getEnforcementMode() !== "unknown";
+  patchWhenChanged(problemEl, JSON.stringify([problem, isHot]), () => (problem ? [h("span", { class: `b-note ${isHot ? "b-warning" : "b-dim"}` }, createIcon(doc, problem.icon), h("span", null, problem.text))] : []));
+  const agents = ws["coding-agents"];
+  const marks = reuseNode(`env-marks:${ws.id}`, () => h("span", { class: "e-marks" }));
+  patchWhenChanged(marks, JSON.stringify(agents.map(({ name: of, provider }) => [of, provider])), () => agents.map((agent) => h("span", { role: "img", "aria-label": agent.name, title: agent.name }, createProviderMark(doc, agent.provider, 16))));
+
+  const payload = { revision: revisionForPress(), workspace: ws.id, held: !ws.held };
+  const hold = reuseButton(doc, h, reuseNode, controlIdentityKey("ws-hold", payload), {
+    className: "b-switch",
+    focusId: `ws-hold:${ws.id}`,
+    role: "switch",
+    attrs: { "data-action": "ws-hold", "data-workspace-id": ws.id },
+    ariaLabel: `Hold ${ws.name} to budgets`,
+    ariaChecked: String(ws.held),
+    disabled: mutationsDisabled() || hasOpenPress(`ws-hold-${ws.id}`),
+    createChildren: () => h("i"),
+    onclick: () => changeEnvironment(ctx, ws, { scope: "ws-hold", action: "workspace.hold", payload, label: `${ws.name}: ${ws.held ? "measured only" : "held to budgets"}`, okFocus: () => [`ws-hold:${ws.id}`], staysPut: true }),
+  });
+  const line = reuseNode(`env-line:${ws.id}`, () => {
+    const el = h("div", { class: "e-line" });
+    el.addEventListener("click", (event) => {
+      if (!event.target.closest("button")) el._onPress();
+    });
+    return el;
+  });
+  line._onPress = toggle;
+  patchChildren(line, [name, problemEl, marks, hold]);
+
+  const error = state.envError?.workspaceId === ws.id
+    ? reuseNode(`env-error:${ws.id}`, () => h("p", { class: "b-error e-error", role: "alert" }), (el) => {
+        if (el.textContent !== state.envError.message) el.textContent = state.envError.message;
+      })
+    : null;
+  let more = null;
+  if (isOpen) {
+    more = reuseNode(`env-more:${ws.id}`, () => h("div", { class: "e-more", id: `env-more-${ws.id}` }));
+    const agentsEl = agents.length ? reuseNode(`env-agents:${ws.id}`, () => h("dl")) : null;
+    if (agentsEl) patchChildren(agentsEl, agents.map((agent) => renderAgent(ctx, ws, agent)));
+    const facts = placesOf(ws, pools);
+    const factsEl = reuseNode(`env-facts:${ws.id}`, () => h("dl"));
+    patchWhenChanged(factsEl, JSON.stringify(facts), () => facts.map(([what, value]) => h("div", null, h("dt", null, what), h("dd", null, h("span", { class: "e-value" }, value)))));
+    patchChildren(more, [agentsEl, factsEl, renderLeave(ctx, ws)]);
+  }
+  const item = reuseNode(`env-row:${ws.id}`, () => h("li", { class: "e-item", id: `env-${ws.id}` }));
+  patchChildren(item, [line, error, more]);
+  return item;
+}
+
+function renderEnvironments(ctx) {
+  const { doc, h, reuseNode, state, copyCommand } = ctx;
+  const { workspaces, unjoined, pools, "join-command": command } = state.overview;
+  const join = renderSection(h, {
+    id: "join",
+    title: "Join an environment",
+    reuseNode,
+    children: renderCopyCommand(doc, h, { text: command, copyId: "join", copied: state.copiedKey === "join", onCopy: copyCommand, reuseNode }),
+  });
+  let list = null;
+  if (workspaces.length) {
+    list = reuseNode("environments", () => h("section", { id: "environments", class: "e-list", "aria-label": "Environments" }, h("div", { class: "e-top", "aria-hidden": "true" }, "Held to budgets"), h("ul")));
+    patchChildren(list.lastChild, workspaces.map((ws) => renderEnvironment(ctx, ws)));
+  }
+  let keys = null;
+  if (unjoined.length) {
+    const rows = reuseNode("env-unjoined", () => h("ul", { class: "b-list e-keys" }));
+    patchWhenChanged(rows, JSON.stringify([unjoined, pools]), () => unjoined.map((one) => h("li", null, h("b", null, one["client-id"]), h("span", { class: "b-dim" }, usedWords(one.used, pools) || "Nothing used"))));
+    keys = renderSection(h, { id: "keys", title: "Xolotl keys without an environment", reuseNode, children: rows });
+  }
+  return [list, keys, join];
+}
+
+/** Opens the line that an address names, once, and puts the focus there. */
+function openEnvironment(state, id) {
+  state.openEnvironments.add(id);
+  return `env-open:${id}`;
+}
+
+// === from-notice.mjs ===
+// What a notification opens on Budgets. Its address has the notification's ID in `from`, and the entry has everything that
+// the form begins with. An entry that is gone opens nothing.
+function openFromNotice(ctx, entry) {
+  if (entry.kind === "epic-planned") {
+    const { epic } = entry;
+    ctx.openAddForm({ key: `plan:${epic.owner}`, name: epic.name, owner: epic.owner, shareText: epic.estimate?.["offers-share"] ?? "", plan: epic, first: !ctx.state.overview["limits-set"] });
+  }
+  if (entry.kind === "old-limit") ctx.openTypeForm?.(entry.limit);
+  if (entry.kind === "reset-missed") ctx.openResetForm?.({ pool: entry.pool.id, at: null });
+}
+
 // === reporting.mjs ===
 // Finished weeks, as each was settled. The head of a column answers for the provider, the rows for budgets, types of work or people.
 const WEEKS = 6;
@@ -6985,52 +7279,20 @@ function withChoices(page, { choices, rows }) {
   return { ...data, division: { ...page.division, budgets } };
 }
 
-// Keep the existing environment controls while the other views have their own
-// renderers.
+// The controls of every page find the revision in the division.
 function pageData(path, result) {
   if (path === "budgets") return result;
   const division = { revision: result.revision, budgets: [], pools: [] };
   if (path === "environments") {
-    const ids = new Set([...result.unjoined, ...result.environments.map((ws) => ({ used: ws["without-thread"] }))]
-      .flatMap((entry) => entry.used.map(({ pool }) => pool)));
-    division.pools = [...ids].map((id) => ({ id, provider: id.split("/")[0] }));
+    division.pools = result.pools;
     return { ...result, division, workspaces: result.environments };
   }
   return { ...result, division };
 }
 
 function renderOtherPage(ctx) {
-  const { h, doc, reuseNode, state, navigate, copyCommand } = ctx;
-  const page = state.overview;
-  if (state.page === "environments") {
-    return [page.environments.length ? renderEnvironments(ctx) : null, renderCopyCommand(doc, h, { text: page["join-command"], copyId: "join", copied: state.copiedKey === "join", onCopy: copyCommand, reuseNode })];
-  }
-  if (!page.notifications.length) return h("p", { class: "b-empty" }, "Nothing needs you");
-  return page.notifications.map((entry) => {
-    const { epic, reset, environment } = entry;
-    const actions = [];
-    if (entry.limit) {
-      const payload = { revision: page.revision, "work-type": entry.limit["work-type"] };
-      const name = entry.limit.name;
-      actions.push(reuseButton(doc, h, reuseNode, controlIdentityKey("end-limit", payload), {
-        text: "End limit",
-        disabled: ctx.mutationsDisabled(),
-        onclick: () => ctx.runAction({ key: entry.id, action: "limit.end", payload, summary: name + ": limit ended" }),
-      }));
-    }
-    if (entry["join-command"]) actions.push(renderCopyCommand(doc, h, { text: entry["join-command"], copyId: entry.id, copied: state.copiedKey === entry.id, onCopy: copyCommand, reuseNode }));
-    if (epic) actions.push(renderFinishButton(ctx, { epic: epic.owner, name: epic.name }));
-    if (reset || environment || epic) actions.push(reuseButton(doc, h, reuseNode, "go-" + entry.id, {
-      text: reset ? "Open " + reset.provider.name : epic ? "Add budget" : "Show",
-      onclick: () => {
-        if (epic) state.plan = epic;
-        navigate(environment ? "environments" : "budgets", reset ? { open: reset.provider.id } : environment ? { environment: environment.id } : {});
-      },
-    }));
-    const row = reuseNode("notice-" + entry.id, () => h("div", { class: "b-alert" }));
-    patchChildren(row, [h("span", { class: "b-grow" }, entry.text), ...actions]);
-    return row;
-  });
+  if (ctx.state.page === "environments") return renderEnvironments(ctx);
+  return renderNotifications(ctx);
 }
 
 // === week.mjs ===
@@ -7406,7 +7668,7 @@ const NOTICE_MS = 8_000;
 function mountBudgetPage({ element, host, signal, scope }) {
   const doc = element.ownerDocument;
   const win = doc.defaultView;
-  const root = createRoot(element, STYLES + REPORT_STYLES);
+  const root = createRoot(element, STYLES + LIST_STYLES + REPORT_STYLES);
   const h = createElements(doc);
   const shell = h("div", { class: "broam" });
   root.append(shell);
@@ -7445,6 +7707,8 @@ function mountBudgetPage({ element, host, signal, scope }) {
     choosing: null,
     detailError: null,
     envError: null,
+    openEnvironments: new Set(),
+    leaving: null,
     editForm: null,
     addForm: null,
     promoForm: null,
@@ -7599,21 +7863,34 @@ function mountBudgetPage({ element, host, signal, scope }) {
 
   let currentLocation = scope?.location ?? { path: "" };
   let countController;
+  /** The address whose environment or form is open already. Reading the page again does not open it again. */
+  let openedAt = null;
+
+  /** Whether the count is at hand. While the icon has its dot, whatever keeps that reads for the page too. */
+  const takeCount = () => {
+    const known = knownNotices();
+    state.notificationCount = known && noticeCount(known);
+    return known !== null && isWatchingNotices();
+  };
 
   async function readCount(landing = false) {
     countController?.abort();
-    const controller = countController = new AbortController();
-    const answer = await callBroam(host, "notifications", {}, { signal: controller.signal, viewSignal: signal });
-    if (controller.signal.aborted || signal.aborted) return;
-    if (answer.ok) {
-      if (broamStore.syncCaller(answer.result.caller, answer.sessionId).changed) return;
-      state.notificationCount = answer.result.notifications.length + answer.result.more;
+    if (!takeCount()) {
+      const controller = countController = new AbortController();
+      const answer = await readNotices(host, { signal: controller.signal, viewSignal: signal });
+      if (controller.signal.aborted || signal.aborted || answer.kind === "session_changed") return;
     }
-    if (landing && !currentLocation.path && answer.ok && state.notificationCount) {
-      navigate("notifications", {}, true);
-    } else if (landing && !currentLocation.path) {
-      navigate("budgets", {}, true);
-    } else render();
+    if (landing && !currentLocation.path) navigate(state.notificationCount ? "notifications" : "budgets", {}, true);
+    else render();
+  }
+
+  /** Opens what a notification leads to on Budgets. */
+  async function openNotice(id) {
+    const find = () => knownNotices()?.notifications.find((one) => one.id === id);
+    const at = openedAt = currentLocation;
+    if (!find()) await readNotices(host, { signal, viewSignal: signal });
+    const entry = find();
+    if (entry && !signal.aborted && at === currentLocation) openFromNotice(ctx, entry);
   }
 
   function navigate(path, search = {}, replace = false) {
@@ -7626,6 +7903,7 @@ function mountBudgetPage({ element, host, signal, scope }) {
     currentLocation = location;
     if (!location.path) return void readCount(true);
     if (location.path === "notifications") countController?.abort();
+    state.leaving = null;
     const path = Object.hasOwn(PAGES, location.path) ? location.path : "budgets";
     if (location.search?.open) state.columns.set(location.search.open, true);
     if (state.page !== path) {
@@ -7719,6 +7997,7 @@ function mountBudgetPage({ element, host, signal, scope }) {
     const path = state.page;
     const wasFirstRun = state.overview?.["limits-set"] === false;
     const by = path === "reporting" ? state.report.view : null;
+    const takeNotices = path === "notifications" ? beginNotices() : null;
     const answer = await readParts(host, by ? "report" : path, by ? { by } : {}, { signal: combined, viewSignal: signal });
     if (signal?.aborted || answer.kind === "session_changed" || (controller.signal.aborted && answer.kind !== "unauthenticated")) return;
 
@@ -7726,6 +8005,7 @@ function mountBudgetPage({ element, host, signal, scope }) {
     if (answer.ok) {
       const callerSync = broamStore.syncCaller(answer.result.caller, answer.sessionId);
       if (callerSync.changed) return;
+      takeNotices?.(answer.result, answer.sessionId);
       answer.result = pageData(path, answer.result);
       if (path === "budgets" && !broamStore.setOverview(answer.result, callerSync.sessionId, { answerGeneration })) return;
       state.callerVerified = true;
@@ -7733,11 +8013,12 @@ function mountBudgetPage({ element, host, signal, scope }) {
       if (by) state.report.seen[by] = answer.result;
       overviewReadAt = Date.now();
       state.transport = null;
-      if (path === "notifications") state.notificationCount = answer.result.notifications.length + answer.result.more;
       if (path !== "budgets") {
+        const named = path === "environments" && openedAt !== currentLocation ? currentLocation.search?.environment : null;
+        if (named) setPendingFocus(openEnvironment(state, named));
+        openedAt = currentLocation;
         render();
-        const env = currentLocation.search?.environment;
-        if (env) root.getElementById("env-" + env)?.querySelector('[data-action="ws-rm"]')?.focus();
+        if (named) root.getElementById("env-" + named)?.scrollIntoView?.({ block: "nearest" });
         return;
       }
       state.overview = withChoices(state.overview, state);
@@ -7772,11 +8053,7 @@ function mountBudgetPage({ element, host, signal, scope }) {
         scheduleDraftPreview(true, { keepConflict: true, resetSync: false });
       }
       if (!state.choosing && (state.addForm || state.editForm || state.readyForm)) void choose();
-      if (state.plan) {
-        const plan = state.plan;
-        state.plan = null;
-        ctx.openAddForm({ key: "plan:" + plan.owner, name: plan.name, owner: plan.owner, shareText: plan.estimate?.["offers-share"] ?? "", plan, first: !state.overview["limits-set"] });
-      }
+      if (currentLocation.search?.from && openedAt !== currentLocation) void openNotice(currentLocation.search.from);
     } else if (answer.kind === "unauthenticated") {
       state.transport = { kind: "unauthenticated", code: answer.code, message: answer.message };
       state.callerVerified = false;
@@ -8176,7 +8453,7 @@ function mountBudgetPage({ element, host, signal, scope }) {
       }
       render();
       if (focusStillHere && hasOwnLine) awaitedFocus = { key: controlIdentityKey("finished-undo", { undo: press.id }), from: captureFocus(root)?.key ?? null };
-      if (state.page !== "notifications") void readCount();
+      if (state.page !== "notifications" && !isWatchingNotices()) void readCount();
       void loadOverview({ silent: true });
       return answer;
     }
@@ -8734,6 +9011,12 @@ function mountBudgetPage({ element, host, signal, scope }) {
       if (state.callerVerified || detail.kind === "unauthenticated") settlePressOutcome(detail);
       return;
     }
+    if (reason === "notices") {
+      const before = state.notificationCount;
+      takeCount();
+      if (state.notificationCount !== before && currentLocation.path) render();
+      return;
+    }
     if (reason === "session") {
       cancelActiveDrag();
       if (state.overview !== null || state.callerVerified || state.transport?.kind !== "unauthenticated") {
@@ -8746,7 +9029,9 @@ function mountBudgetPage({ element, host, signal, scope }) {
       state.notificationCount = null;
       state.report = startReport();
       state.columns.clear();
-      state.plan = null;
+      state.openEnvironments.clear();
+      state.leaving = null;
+      state.repairs = null;
       previewTimer = clearTimer(previewTimer);
       clearNotice();
       activePressFocus.clear();
@@ -8790,7 +9075,7 @@ function mountBudgetPage({ element, host, signal, scope }) {
   let ticks = 0;
   refreshInterval = setInterval(() => {
     if (signal?.aborted || !isPageVisible()) return;
-    if (++ticks % 2 === 0 && state.page !== "notifications") void readCount();
+    if (++ticks % 2 === 0 && state.page !== "notifications" && !isWatchingNotices()) void readCount();
     if (state.page === "budgets" || state.page === "environments" || (state.page === "notifications" && ticks % 2 === 0)) void loadOverview({ silent: true });
   }, REFRESH_INTERVAL_MS);
 
@@ -11588,6 +11873,7 @@ export default {
       title: "Budget",
       icon: SIDEBAR_PAGE_ICON,
       mount: mountBudgetPage,
+      observeDot,
     },
     {
       point: "thread-details-widget",

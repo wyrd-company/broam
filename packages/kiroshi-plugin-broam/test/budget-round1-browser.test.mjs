@@ -1102,7 +1102,7 @@ test("Chromium Rule 3 (r5091613717): renderFirstRun repro + full state-walk DOM-
   })()`);
   assert.equal(sameFirstRun, true, ".b-first wrapper and Hold to budgets button must stay identical across renewal");
   await page.mouse("mouseReleased", holdPos.x, holdPos.y, { buttons: 0 });
-  await waitFor(page, 'window.__broamTest.getRoot().querySelector(\'[data-action="ws-hold"]\')?.textContent === "Only measure"');
+  await waitFor(page, 'window.__broamTest.getRoot().querySelector(\'[data-action="ws-hold"]\')?.ariaChecked === "true"');
   assert.equal(recorded.filter((r) => r.action === "workspace.hold").length, 1);
 
   await page.evaluate(`window.__broamTest.getRoot().querySelector('[data-focus="tab-budgets"]').click()`);
@@ -1318,7 +1318,7 @@ test("Chromium Rule 4 (r5091613882): moveBefore keeps focus and a held Space pre
 
   const midCheck = await page.evaluate(`(() => {
     const root = window.__broamTest.getRoot();
-    const firstRowId = root.querySelector(".b-envs > li")?.id ?? null;
+    const firstRowId = root.querySelector(".e-item")?.id ?? null;
     const btn = root.querySelector(${JSON.stringify(docsBtnSel)});
     return {
       firstRowId,
@@ -1336,7 +1336,7 @@ test("Chromium Rule 4 (r5091613882): moveBefore keeps focus and a held Space pre
 
   // Release Space -> must fire workspace.hold for Docs!
   await page.send("Input.dispatchKeyEvent", { type: "keyUp", key: " ", code: "Space", windowsVirtualKeyCode: 32, nativeVirtualKeyCode: 32 });
-  await waitFor(page, `window.__broamTest.getRoot().querySelector(${JSON.stringify(docsBtnSel)})?.textContent === "Only measure"`);
+  await waitFor(page, `window.__broamTest.getRoot().querySelector(${JSON.stringify(docsBtnSel)})?.ariaChecked === "true"`);
   const holdCalls = recorded.filter((r) => r.action === "workspace.hold");
   assert.equal(holdCalls.length, 1);
   assert.equal(holdCalls[0].payload.workspace, WS_DOCS);

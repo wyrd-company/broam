@@ -12,11 +12,12 @@ export function pageFixture(data, action, payload = {}) {
   const { at, caller, division, "xolotl-silent-since": silent } = data;
   const common = { at, caller, "xolotl-silent-since": silent };
   const held = data["held-threads"];
+  const pools = division.pools.map(({ id, provider, name }) => ({ id, provider, name }));
   const ref = (id) => {
     const b = division.budgets.find((one) => one.id === id);
     return { id, name: b?.name ?? id };
   };
-  if (action === "notifications") return { ...common, revision: division.revision, notifications: data.notifications ?? data.planned.map((epic) => ({ id: "epic-planned:" + epic.owner, kind: "epic-planned", since: at, text: epic.name + " is planned and has no budget", epic })), more: 0 };
+  if (action === "notifications") return { ...common, revision: division.revision, pools, notifications: data.notifications ?? data.planned.map((epic) => ({ id: "epic-planned:" + epic.owner, kind: "epic-planned", since: at, text: epic.name + " is planned and has no budget", epic })), more: 0 };
   if (action === "budget") {
     const id = payload.budget;
     const covers = [];
@@ -40,7 +41,7 @@ export function pageFixture(data, action, payload = {}) {
       environments: data.workspaces.map(({ id, name, projects, "covered-by": owner }) => ({ id, name, projects, "covered-by": owner })), next: null };
   }
   if (action === "environments") {
-    return { ...common, revision: division.revision, "join-command": data["join-command"], unjoined: data.unjoined, "unread-providers": data["unread-providers"],
+    return { ...common, revision: division.revision, "join-command": data["join-command"], pools, unjoined: data.unjoined, "unread-providers": data["unread-providers"],
       environments: data.workspaces.map(({ projects, "covered-by": owner, "coding-agents": agents, ...ws }) =>
         ({ ...ws, "coding-agents": agents.map((a) => ({ ...a, "last-asked-at": null, "last-without-asking-at": a.since })) })), next: null };
   }

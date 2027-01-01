@@ -613,7 +613,7 @@ test("Chromium browser test: round 2 rules (settings refresh, unreachable guard 
   assert.equal(holdChangeId, firstHoldId);
 
   // 2. Rule 4 in real Chromium: refusal of another action keeps workspace hold Undo, and a second Undo stacks with +1 more.
-  await page.evaluate(`window.__broamTest.getRoot().querySelector('[data-action="ws-rm"][data-workspace-id="${ws2}"]').click()`);
+  for (const action of ["ws-open", "ws-leave", "ws-rm"]) await page.evaluate(`window.__broamTest.getRoot().querySelector('[data-action="${action}"][data-workspace-id="${ws2}"]').click()`);
   await waitFor(page, 'window.__broamTest.getRoot().textContent.includes("Workspace has active threads.")');
   const firstUndoSurvived = await page.evaluate('window.__broamTest.getRoot().querySelector("[data-action=\\"toast-undo\\"]") !== null');
   assert.equal(firstUndoSurvived, true, "first Undo survives refusal of a second action");
