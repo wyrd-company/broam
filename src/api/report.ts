@@ -43,7 +43,9 @@ function weekView(store: Weeks, week: FinishedPeriod, by: By): FinishedWeek {
   // All of it is rounded together, so that it adds up to what the provider said.
   const rounded = roundedParts(used, [...parts.map((part) => part.used), outside ?? 0, before]);
   const [elsewhere, earlier] = rounded.slice(parts.length);
-  const own = parts.map((part, index) => ({ ...part, used: rounded[index]! }));
+  // What is a part of its use is never shown as more than that, which can have been rounded down.
+  const partOf = (used: number, part: number | null): number | null => (part === null ? null : Math.min(used, tenth(part)));
+  const own = parts.map((part, index) => ({ ...part, used: rounded[index]!, extra: partOf(rounded[index]!, part.extra), borrowed: partOf(rounded[index]!, part.borrowed) }));
   const rows = own.map((part): ReportRow => {
     const all = [part, ...own.filter(({ inside }) => inside === part.id && inside !== null)];
     const sumOf = (name: "extra" | "share" | "borrowed" | "lent" | "expired"): number | null => (all.some((one) => one[name] === null) ? null : tenth(all.reduce((sum, one) => sum + one[name]!, 0)));
@@ -72,11 +74,18 @@ function ownersOf(store: Weeks, week: FinishedPeriod): Part[] {
     const product = owner.split("/")[0]!;
     if (!used.has(product)) used.set(product, 0);
   }
-  const placeOf = (owner: string): string => (owner === UNASSIGNED ? "1" : `0${owner}`);
-  return [...used].sort(([one], [other]) => (placeOf(one) < placeOf(other) ? -1 : 1)).map(([owner, percent]) => {
+  // By their parts, because a hyphen comes before the slash and would put another product between one and its epics.
+  const placeOf = (owner: string): readonly string[] => [owner === UNASSIGNED ? "1" : "0", ...owner.split("/")];
+  return [...used].sort(([one], [other]) => compared(placeOf(one), placeOf(other))).map(([owner, percent]) => {
     const [product, epic] = owner.split("/") as [string, string?];
     return { kind: "budget", id: owner, name: owner === UNASSIGNED ? "Unassigned" : (epic ?? product), inside: epic === undefined ? null : product, used: percent, extra: null, ...NO_SHARE };
   });
+}
+
+/** Puts paths in order part by part, and one before those inside it. */
+function compared(one: readonly string[], other: readonly string[]): number {
+  const at = one.findIndex((part, index) => part !== other[index]);
+  return at === -1 ? one.length - other.length : at >= other.length || one[at]! > other[at]! ? 1 : -1;
 }
 
 const byUse = (one: Part, other: Part): number => other.used - one.used || (one.name < other.name ? -1 : 1);
