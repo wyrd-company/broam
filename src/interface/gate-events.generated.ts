@@ -68,7 +68,7 @@ export interface ResetEvent {
   readonly refills: readonly PoolId[] | null;
   /** `runs-out`: `pool` is down to its reserve. `expires`: the held reset is gone within a day. */
   readonly because: "runs-out" | "expires";
-  /** When the held reset expires, with `expires`. With `runs-out` it is the time of this event, because a claim is worth most from now on. */
+  /** When the held reset expires, with `expires`. With `runs-out` it has passed when the event comes, because a claim is worth most from now on. */
   readonly "claim-by": Time;
   /** When the held reset expires, or `null` when it does not. */
   readonly "expires-at": Time | null;

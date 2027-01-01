@@ -359,7 +359,7 @@
           "description": "`runs-out`: `pool` is down to its reserve. `expires`: the held reset is gone within a day."
         },
         "claim-by": {
-          "description": "When the held reset expires, with `expires`. With `runs-out` it is the time of this event, because a claim is worth most from now on.",
+          "description": "When the held reset expires, with `expires`. With `runs-out` it has passed when the event comes, because a claim is worth most from now on.",
           "$ref": "#/$defs/Time"
         },
         "expires-at": {
