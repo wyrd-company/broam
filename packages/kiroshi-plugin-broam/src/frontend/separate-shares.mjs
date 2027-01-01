@@ -102,7 +102,7 @@ export function renderSplitLines(ctx, column) {
     return [reuseButton(doc, h, reuseNode, `split-line-${column.id}-${targetKey(target)}`, {
       className: "b-note b-expected",
       disabled: mutationsDisabled(),
-      update: (el) => patchWhenChanged(el, text, () => h("span", null, text)),
+      update: (el) => patchWhenChanged(el, text, () => [h("span", null, text)]),
       onclick: () => {
         separateShares.open(column, target);
         setPendingFocus(`split-${column.groups[0][0].id}`);

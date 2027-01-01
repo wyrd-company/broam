@@ -204,7 +204,7 @@ export function createFormsController({ host, signal, state, clearDraft, canSend
     const shareParsed = parsePercentInput(form.shareText);
     if (!shareParsed.ok) return { ok: false, shareError: shareParsed.message };
     const payload = {
-      name: nameOf(form, state.overview) || "This budget",
+      name: nameOf(form, state.overview) || "New budget",
       product: form.owner ? null : form.product || null,
       ...(form.owner ? { owner: form.owner } : {}),
       share: shareParsed.value,
@@ -1123,7 +1123,7 @@ export function renderAddBudget(ctx) {
   } else if (form.effect) {
     const lowered = loweredLines(form, displayDivision);
     if (lowered.length > 0) {
-      saysNodes.push(patchWhenChanged(reuseNode(`add-lowered-p:${fk}`, () => h("p")), lowered.join("\0"), () => `${lowered.join(". ")}.`));
+      saysNodes.push(patchWhenChanged(reuseNode(`add-lowered-p:${fk}`, () => h("p")), lowered.join("\0"), () => [doc.createTextNode(`${lowered.join(". ")}.`)]));
     }
     // What the form lowered for a limit is said there already.
     const saidOf = new Set(lowered.length > 0 ? form.lowered.map(({ pool }) => pool) : []);

@@ -16,7 +16,7 @@ export const FORM_STYLES = `
 .f-seen dl { display: grid; gap: 4px; margin: 0; }
 .f-seen dl > div { display: flex; justify-content: space-between; gap: 12px; }
 .f-seen dt { display: flex; align-items: center; gap: 7px; }
-.f-seen dd { margin: 0; font-variant-numeric: tabular-nums; }
+.f-seen dd { margin: 0; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .f-switches .b-switch { padding-inline: 0; }
 .b-place > footer { display: flex; flex-wrap: wrap; gap: 8px; margin-block-start: 16px; }
 .d-new > .d-leaf, .d-has.d-new > .d-leaf { box-shadow: 0 0 0 2px var(--primary, #2563eb); z-index: 1; }

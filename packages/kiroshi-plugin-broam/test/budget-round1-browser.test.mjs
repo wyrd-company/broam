@@ -487,7 +487,8 @@ test("Chromium Rule 1 (r5091613234): focused <select> aligns value after option 
     const chk = dr.querySelector('[data-focus="details-label-whole"]');
     if (chk.checked) chk.click();
   })()`);
-  assert.equal(await page.evaluate('window.__broamTest.getDetailsRoot().querySelector(\'[data-action="label-save"]\').disabled'), false);
+  // Save waits until Broam has said where that type moves the thread.
+  await waitFor(page, 'window.__broamTest.getDetailsRoot().querySelector(\'[data-action="label-save"]\').disabled === false');
   serverOverview["work-types"] = [];
   await renewDetailsChoicesAndWait('![...window.__broamTest.getDetailsRoot().querySelector(\'[data-focus="details-label-type"]\').options].some((o) => o.value === "release-prep")');
   const emptyWithSaved = await page.evaluate(`(() => {
@@ -521,7 +522,8 @@ test("Chromium Rule 1 (r5091613234): focused <select> aligns value after option 
     const chk = dr.querySelector('[data-focus="details-label-whole"]');
     if (chk.checked) chk.click();
   })()`);
-  assert.equal(await page.evaluate('window.__broamTest.getDetailsRoot().querySelector(\'[data-action="label-save"]\').disabled'), false);
+  // Save waits until Broam has said where that type moves the thread.
+  await waitFor(page, 'window.__broamTest.getDetailsRoot().querySelector(\'[data-action="label-save"]\').disabled === false');
   serverOverview["work-types"] = [];
   await renewDetailsChoicesAndWait('![...window.__broamTest.getDetailsRoot().querySelector(\'[data-focus="details-label-type"]\').options].some((o) => o.value === "release-prep")');
   const emptyWithoutSaved = await page.evaluate(`(() => {
@@ -1174,7 +1176,7 @@ test("Chromium Rule 3 (r5091613717): renderFirstRun repro + full state-walk DOM-
   await waitFor(page, 'window.__broamTest.getRoot().querySelector(\'[data-focus="retry-add-preview-btn"]\') !== null');
   await assertAllElementsStableAcrossTwoRenewals("add-budget-preview-error");
   previewMode = "ok";
-  await page.evaluate('window.__broamTest.getRoot().querySelector("form.b-place footer .b-ghost").click()');
+  await page.evaluate('window.__broamTest.getRoot().querySelector("form.b-place [data-action=cancel-form]").click()');
 
   // State 8: Bar share typing + says, row/cell share typing + says
   await page.evaluate('window.__broamTest.getRoot().querySelector(\'[data-focus="bar-share-budget:billing"]\').click()');

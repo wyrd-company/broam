@@ -30,8 +30,9 @@ function daysUntil(end, now) {
 /** What the reset can refill: each limit of the provider without an entry, and `pool`, whose entry is being changed. */
 function refillsOf(column, pool = null) {
   const began = column.pools.filter((one) => one["began-at"] && one["resets-at"]);
-  const outerOf = (one) => column.pools.find(({ id }) => id === one.inside?.pool);
-  const free = began.filter((one) => one.id === pool || (!ownEntry(one) && !(one.inside && outerOf(one) && ownEntry(outerOf(one)))));
+  // A reset of the whole week refills what is a part of it, so that is not asked for beside one.
+  const hasEntry = (id) => id !== pool && column.pools.some((one) => one.id === id && ownEntry(one));
+  const free = began.filter((one) => one.id === pool || (!ownEntry(one) && !hasEntry(one.inside?.pool)));
   const nameIn = (one) => (one.inside ? one.name.replace(column.name + " ", "") : column.groups.length > 1 ? one.name : "The whole week");
   const choices = free.map((one) => ({ id: one.id, name: nameIn(one), pools: [one] }));
   const outer = free.filter((one) => !one.inside);

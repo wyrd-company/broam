@@ -20,6 +20,7 @@ function createDetailsEnv(onAction, {
   visibilityState = "visible",
   pollIdleMs = 60_000,
   pollAnsweringMs = 60_000,
+  labelPreview = undefined,
 } = {}) {
   const win = new Window({ width, height: 800 });
   const activeDesc = Object.getOwnPropertyDescriptor(win.ShadowRoot.prototype, "activeElement");
@@ -48,7 +49,7 @@ function createDetailsEnv(onAction, {
   el.getBoundingClientRect = () => ({ width, height: 600, left: 0, top: 0, right: width, bottom: 600 });
   win.document.body.append(el);
 
-  const rawCallOperation = createBackendCallOperation(onAction);
+  const rawCallOperation = createBackendCallOperation(onAction, { labelPreview });
   const ac = new AbortController();
   let live = true;
   let currentSettings = settings;
@@ -1207,4 +1208,63 @@ test("the end of a session leaves no row behind, and the next person begins with
   await waitTick(60);
   assert.match(env.text(), /^Checkout/u);
   assert.equal(env.card.isOpen, false);
+});
+
+test("before Save the form says to which budget another type of work moves the thread, and a thread with a budget of its own can go by its type again", async (t) => {
+  const from = { dependency: { budget: { id: "dependency-updates", name: "Dependency updates" }, from: "work-type" }, shop: { budget: { id: "storefront", name: "Storefront" }, from: "project" } };
+  // As Broam decides: what the thread has of its own comes first, then its type, then its project.
+  const decide = ({ owner, type }) => {
+    if (owner === "unassigned") return { budget: { id: "unassigned", name: "Unassigned" }, from: "thread" };
+    return type === "dependency-updates" ? from.dependency : from.shop;
+  };
+  for (const own of [null, "unassigned"]) {
+    const now = { owner: own, type: own ? "dependency-updates" : "building" };
+    const labelOf = (state) => {
+      const { budget, from: source } = decide(state);
+      return { owner: { value: budget.id, from: source }, "work-type": { value: state.type, from: "thread" }, operator: { value: null, from: null } };
+    };
+    const view = makeThreadView({ label: labelOf(now), budget: decide(now).budget, state: "free", blocked: null, "held-run": null });
+    const saved = [];
+    const env = createDetailsEnv(async ({ action, payload }) => {
+      if (action === "thread") return { result: { result: view } };
+      if (action === "threads") return { result: { result: { caller: view.caller, threads: [], budgets: [from.shop.budget, from.dependency.budget, { id: "unassigned", name: "Unassigned" }], "work-types": ["building", "dependency-updates"] } } };
+      saved.push(payload);
+      return { result: { result: { "undo-until": null } } };
+    }, {
+      labelPreview: ({ owner = now.owner, "work-type": type = now.type }) => ({ result: { label: labelOf({ owner, type }), budget: decide({ owner, type }).budget } }),
+    });
+    t.after(() => env.cleanup());
+    const find = (key) => env.root.querySelector(`[data-focus="${key}"]`);
+    const choose = async (key, value) => {
+      const select = find(key);
+      select.value = value;
+      select.dispatchEvent(new env.win.Event("change", { bubbles: true }));
+      await waitTick();
+    };
+    const moves = () => [...env.root.querySelectorAll(".w-form [role=status]:not([hidden])")].map((el) => el.textContent).join("");
+    const save = () => env.root.querySelector('[data-action="label-save"]');
+    await waitTick();
+    find("details-label-btn").click();
+    await waitTick();
+    const options = () => [...find("details-label-budget").options].map((option) => option.textContent);
+    if (own === null) {
+      assert.deepEqual(options(), ["Storefront", "Dependency updates", "None"], "it goes by its project already");
+      await choose("details-label-type", "dependency-updates");
+      assert.equal(moves(), "Moves to Dependency updates");
+      save().click();
+      await waitTick();
+      assert.deepEqual([saved[0]["work-type"], "owner" in saved[0]], ["dependency-updates", false], "the type moves it, so it gets no budget of its own");
+    } else {
+      assert.equal(options()[0], "By type of work");
+      assert.equal(moves(), "", "nothing was changed yet");
+      await choose("details-label-budget", find("details-label-budget").options[0].value);
+      assert.equal(moves(), "Moves to Dependency updates");
+      await choose("details-label-type", "building");
+      assert.equal(options()[0], "By project");
+      assert.equal(moves(), "Moves to Storefront");
+      save().click();
+      await waitTick();
+      assert.deepEqual([saved[0].owner, saved[0]["work-type"]], [null, "building"]);
+    }
+  }
 });

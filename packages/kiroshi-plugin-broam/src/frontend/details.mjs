@@ -385,6 +385,7 @@ export function mountThreadDetails({ element, scope, host, signal, pollIdleMs = 
         }
         if (form.conflictOwner || form.conflictType) {
           form.conflictMessage = labelConflictMessage({ owner: form.conflictOwner, workType: form.conflictType });
+          void loadMoves();
         }
       }
       render();
@@ -1256,7 +1257,9 @@ export function mountThreadDetails({ element, scope, host, signal, pollIdleMs = 
     }
     const hasBudget = !isUnassigned(drawn);
     const hasOverride = drawn.overrides.some((ov) => ov.state === "open");
-    if (!hasBudget && !drawn.blocked && !hasOverride && !state.labelForm && !state.placeError && getThreadPresses().length === 0) return null;
+    // Somebody took this thread out of its budget, so the way back stands where that was done.
+    const isTakenOut = !hasBudget && drawn.label?.owner?.from === "thread";
+    if (!hasBudget && !isTakenOut && !drawn.blocked && !hasOverride && !state.labelForm && !state.placeError && getThreadPresses().length === 0) return null;
     if (transport?.kind === "unreachable") {
       const age = state.fetchedAt ? ` Figures from ${formatClockTime(state.fetchedAt)} (${formatAge(state.fetchedAt)}).` : "";
       return { label: "Broam can’t be reached", title: `Budgets may not be applied.${age}`, tone: "warning", canRetry: true, canOpen: true };

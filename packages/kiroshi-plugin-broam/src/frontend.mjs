@@ -2554,7 +2554,7 @@ const FORM_STYLES = `
 .f-seen dl { display: grid; gap: 4px; margin: 0; }
 .f-seen dl > div { display: flex; justify-content: space-between; gap: 12px; }
 .f-seen dt { display: flex; align-items: center; gap: 7px; }
-.f-seen dd { margin: 0; font-variant-numeric: tabular-nums; }
+.f-seen dd { margin: 0; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .f-switches .b-switch { padding-inline: 0; }
 .b-place > footer { display: flex; flex-wrap: wrap; gap: 8px; margin-block-start: 16px; }
 .d-new > .d-leaf, .d-has.d-new > .d-leaf { box-shadow: 0 0 0 2px var(--primary, #2563eb); z-index: 1; }
@@ -4708,7 +4708,7 @@ function createFormsController({ host, signal, state, clearDraft, canSendChange,
     const shareParsed = parsePercentInput(form.shareText);
     if (!shareParsed.ok) return { ok: false, shareError: shareParsed.message };
     const payload = {
-      name: nameOf(form, state.overview) || "This budget",
+      name: nameOf(form, state.overview) || "New budget",
       product: form.owner ? null : form.product || null,
       ...(form.owner ? { owner: form.owner } : {}),
       share: shareParsed.value,
@@ -5627,7 +5627,7 @@ function renderAddBudget(ctx) {
   } else if (form.effect) {
     const lowered = loweredLines(form, displayDivision);
     if (lowered.length > 0) {
-      saysNodes.push(patchWhenChanged(reuseNode(`add-lowered-p:${fk}`, () => h("p")), lowered.join("\0"), () => `${lowered.join(". ")}.`));
+      saysNodes.push(patchWhenChanged(reuseNode(`add-lowered-p:${fk}`, () => h("p")), lowered.join("\0"), () => [doc.createTextNode(`${lowered.join(". ")}.`)]));
     }
     // What the form lowered for a limit is said there already.
     const saidOf = new Set(lowered.length > 0 ? form.lowered.map(({ pool }) => pool) : []);
@@ -7623,8 +7623,9 @@ function daysUntil(end, now) {
 /** What the reset can refill: each limit of the provider without an entry, and `pool`, whose entry is being changed. */
 function refillsOf(column, pool = null) {
   const began = column.pools.filter((one) => one["began-at"] && one["resets-at"]);
-  const outerOf = (one) => column.pools.find(({ id }) => id === one.inside?.pool);
-  const free = began.filter((one) => one.id === pool || (!ownEntry(one) && !(one.inside && outerOf(one) && ownEntry(outerOf(one)))));
+  // A reset of the whole week refills what is a part of it, so that is not asked for beside one.
+  const hasEntry = (id) => id !== pool && column.pools.some((one) => one.id === id && ownEntry(one));
+  const free = began.filter((one) => one.id === pool || (!ownEntry(one) && !hasEntry(one.inside?.pool)));
   const nameIn = (one) => (one.inside ? one.name.replace(column.name + " ", "") : column.groups.length > 1 ? one.name : "The whole week");
   const choices = free.map((one) => ({ id: one.id, name: nameIn(one), pools: [one] }));
   const outer = free.filter((one) => !one.inside);
@@ -7923,7 +7924,7 @@ function renderSplitLines(ctx, column) {
     return [reuseButton(doc, h, reuseNode, `split-line-${column.id}-${targetKey(target)}`, {
       className: "b-note b-expected",
       disabled: mutationsDisabled(),
-      update: (el) => patchWhenChanged(el, text, () => h("span", null, text)),
+      update: (el) => patchWhenChanged(el, text, () => [h("span", null, text)]),
       onclick: () => {
         separateShares.open(column, target);
         setPendingFocus(`split-${column.groups[0][0].id}`);
@@ -10621,6 +10622,7 @@ function mountThreadDetails({ element, scope, host, signal, pollIdleMs = POLL_ID
         }
         if (form.conflictOwner || form.conflictType) {
           form.conflictMessage = labelConflictMessage({ owner: form.conflictOwner, workType: form.conflictType });
+          void loadMoves();
         }
       }
       render();
@@ -11492,7 +11494,9 @@ function mountThreadDetails({ element, scope, host, signal, pollIdleMs = POLL_ID
     }
     const hasBudget = !isUnassigned(drawn);
     const hasOverride = drawn.overrides.some((ov) => ov.state === "open");
-    if (!hasBudget && !drawn.blocked && !hasOverride && !state.labelForm && !state.placeError && getThreadPresses().length === 0) return null;
+    // Somebody took this thread out of its budget, so the way back stands where that was done.
+    const isTakenOut = !hasBudget && drawn.label?.owner?.from === "thread";
+    if (!hasBudget && !isTakenOut && !drawn.blocked && !hasOverride && !state.labelForm && !state.placeError && getThreadPresses().length === 0) return null;
     if (transport?.kind === "unreachable") {
       const age = state.fetchedAt ? ` Figures from ${formatClockTime(state.fetchedAt)} (${formatAge(state.fetchedAt)}).` : "";
       return { label: "Broam can’t be reached", title: `Budgets may not be applied.${age}`, tone: "warning", canRetry: true, canOpen: true };
