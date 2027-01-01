@@ -18,13 +18,14 @@ suite("user documentation", () => {
 
   test("fails when a guide names another version than the release, and the release writes it before its commit", () => {
     const next = guidesWith("7.8.9");
-    for (const file of ["docs/user/docs.yml", "docs/user/examples/compose.yml", "docs/user/setup.md"]) {
+    for (const file of ["docs/user/examples/compose.yml", "docs/user/setup.md"]) {
       const oneBehind = (name) => (name === file ? readFileSync(join(ROOT, name), "utf8") : next[name]);
       assert.throws(() => checkGuideVersions("7.8.9", oneBehind), new RegExp(`${file} names another version of Broam than 7\\.8\\.9`, "u"));
     }
     const written = (name) => next[name] ?? readFileSync(join(ROOT, name), "utf8");
     checkGuideVersions("7.8.9", written);
     assert.throws(() => checkGuideVersions("7.8.9", (name) => (name === "docs/user/held-threads.md" ? "`ghcr.io/wyrd-company/broam:0.1.0`" : written(name))), /held-threads\.md names the image/u);
+    assert.throws(() => checkGuideVersions("7.8.9", (name) => (name === "docs/user/docs.yml" ? "docker pull ghcr.io/wyrd-company/broam:7.8.9" : written(name))), /docs\.yml names the image by a version/u);
     assert.throws(() => guidesWith("7.8.9", () => "nothing"), /has 0 lines/u);
     checkGuideVersions(releaseVersion());
 

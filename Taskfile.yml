@@ -107,7 +107,7 @@ tasks:
       - build-and-licenses
 
   check:core:
-    desc: Run everything but the plugin's tests, as one of CI's two jobs
+    desc: Run everything but the plugin's tests, as one of CI's three jobs
     cmds:
       - task: install
       - task: check:fast
@@ -119,11 +119,23 @@ tasks:
       - task: install
       - task: test:plugin
 
+  rehearse:release:
+    internal: true
+    cmds:
+      - node scripts/rehearse-release.mjs
+
+  check:release:
+    desc: Go through a release on a copy of the last commit, as the third one
+    cmds:
+      - task: install
+      - task: rehearse:release
+
   check:
     desc: Run everything CI runs, before pushing
     cmds:
       - task: install
       - task: check:fast
+      - task: rehearse:release
       - task: test:parallel
 
 includes:

@@ -37,4 +37,4 @@ node src/main.ts serve --config ./config.yml
 task check
 ```
 
-This runs what CI runs on every pull request, there as two jobs: `task check:core` and `task check:plugin`. `task lint` checks formatting alone. To run one test file, pass it to `node --import ./tests/guard.ts --test`. The guard fails a test that looks at the settings of the machine it runs on, such as `/etc/broam/hook.yml`.
+This runs what CI runs on every pull request, there as three jobs: `task check:core`, `task check:plugin` and `task check:release`. The last one goes through a release on a copy of your last commit, and needs `intentional` and `yq`. Without them it is skipped. `task lint` checks formatting alone. To run one test file, pass it to `node --import ./tests/guard.ts --test`. The guard fails a test that looks at the settings of the machine it runs on, such as `/etc/broam/hook.yml`.

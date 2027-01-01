@@ -2,6 +2,9 @@
 // to expect. The image, the hook and the plugin have to be of one version, so the guides name the one they are
 // published with. version.yml runs this between `intentional apply` and the release's commit, and check-docs.mjs
 // fails when a guide names another version. It uses Node.js alone, because nothing is installed at that step.
+//
+// It must not write a file that Intentional writes, such as docs/user/docs.yml, package.json or a changelog:
+// `intentional verify` then refuses the release, after its tags are pushed. rehearse-release.mjs tries that.
 import { readFileSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
@@ -10,7 +13,6 @@ const VERSION = String.raw`\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?`;
 
 /** Each place in the guides that names the version: the file, and the text before and after it. */
 const PLACES = [
-  ["docs/user/docs.yml", "command: docker pull ghcr.io/wyrd-company/broam:", ""],
   ["docs/user/examples/compose.yml", "image: ghcr.io/wyrd-company/broam:", ""],
   ["docs/user/setup.md", "image: ghcr.io/wyrd-company/broam:", ""],
   ["docs/user/setup.md", "broam ", ""],
