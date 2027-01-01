@@ -31,7 +31,6 @@ import { environmentsPage, type KnownWorkspace } from "./environments.ts";
 import { estimateViews, openEpics, plannedEpics, saidSince } from "./estimates.ts";
 import { heldCounts, heldViews, type Held } from "./held.ts";
 import { openBudget } from "./open-budget.ts";
-import { overview } from "./overview.ts";
 import { readyViews } from "./ready.ts";
 import { downSinceOf, notificationList } from "./notifications.ts";
 import { lastWeekByType, report } from "./report.ts";
@@ -103,6 +102,12 @@ export function peopleActions({ store, budgets, labels, changes, standings, fini
     const found = standings.now.pools.get(id);
     if (found?.kind !== "weekly") throw new Refused("not-found", `There is no weekly limit ${id}.`);
     return found;
+  };
+  /** Check every limit before changing any of them. A promotion is for one provider. */
+  const promotionPools = (ids: readonly PoolId[]): PoolNow[] => {
+    const pools = ids.map(weekly);
+    if (new Set(pools.map((pool) => pool.limit.provider)).size !== 1) throw new Refused("invalid-call", "Choose limits of one provider.");
+    return pools;
   };
   /** Builds the committed division right after a division-revising change, using the same view function as `budgets`. */
   const afterDivision = (revises: boolean): { readonly division: ReturnType<typeof divisionView> } | undefined =>
@@ -254,10 +259,6 @@ export function peopleActions({ store, budgets, labels, changes, standings, fini
       });
     },
     report: ({ by: rows, after }, call) => report({ now: drawn().now, caller: store.callerKey(by(call)), xolotlSilentSince: store.state("xolotl-silent-since"), pools: standings.now.measured.pools, corrections: drawn().corrections, store }, rows, after),
-    overview: (_payload, call, address) => {
-      const state = now();
-      return overview({ ...pageNow(state, call), ...choicesNow(state), workspaces: front().workspaces, heldThreads: heldViews(held(), state.standing, needOf(state)), overrides: overridesNow(state), finished: finishing.views(), address });
-    },
     thread: ({ thread }, call) => {
       const found = threadView(checkContext(call), thread);
       if (found === null) throw new Refused("not-found", "Broam does not know this thread yet.");
@@ -352,16 +353,17 @@ export function peopleActions({ store, budgets, labels, changes, standings, fini
         }
         return { settings, undoBefore };
       }),
-    "promotion.save": ({ "change-id": id, pool, promotion: { factor, until: end } }, call) =>
+    "promotion.save": ({ "change-id": id, pools, promotion: { factor, until: end } }, call) =>
       make<Made>(id, "promotion.save", call, () => {
         const until = Math.floor(Date.parse(end) / 1000);
         if (until <= drawn().now) throw new Refused("invalid-call", "The promotion has to end later than now.");
-        return { settings: new Map([[PROMOTION(pool), { factor, until, account: weekly(pool).limit.account } satisfies PromotionOf]]) };
+        return { settings: new Map(promotionPools(pools).map((pool) => [PROMOTION(pool.id), { factor, until, account: pool.limit.account } satisfies PromotionOf])) };
       }),
-    "promotion.remove": ({ "change-id": id, pool }, call) =>
+    "promotion.remove": ({ "change-id": id, pools }, call) =>
       make<Made>(id, "promotion.remove", call, () => {
-        if (weekly(pool).promotion === null) throw new Refused("not-found", "This limit has no promotion any more.");
-        return { settings: new Map([[PROMOTION(pool), null]]) };
+        const active = promotionPools(pools).filter((pool) => pool.promotion !== null);
+        if (!active.length) throw new Refused("not-found", "These limits have no promotion any more.");
+        return { settings: new Map(active.map((pool) => [PROMOTION(pool.id), null])) };
       }),
     "thread.label": (payload, call) => make<Made>(payload["change-id"], "thread.label", call, () => label(payload, by(call))),
     "override.grant": (payload, call) => make<OverrideGranted>(payload["change-id"], "override.grant", call, () => grantOverride(payload, by(call))),

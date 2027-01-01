@@ -2,7 +2,7 @@ import { boundsOf, epicsOf, inOrder, productOf, RESERVE, shareOn, sharesOf, slic
 import { isDownToReserve, isUsedUp, leavesUnused, usableOf } from "../budgets/payments.ts";
 import { tenth } from "../budgets/tenths.ts";
 import { remainsOf } from "../decisions/claims.ts";
-import { capGateOf, gateOf, openNow } from "../decisions/decisions.ts";
+import { gateOf, openNow } from "../decisions/decisions.ts";
 import type { PoolNow, Standing } from "../decisions/standing.ts";
 import type { Budget, BudgetId, BudgetOnPool, Loan, Percent, Pool as PoolView, OldLimit, PoolId, Slice, Division as View, Window } from "../interface/http-api.generated.ts";
 import { typeName, type Covers } from "../labels/labels.ts";
@@ -123,15 +123,6 @@ export function divisionView(drawn: Drawn, estimates = estimateViews(drawn)): Vi
         return { pool, share: reserve, differs: differs(RESERVE, pool), ...bounds(RESERVE, pool), left: tenthOrNull(reserveLeft) };
       }),
     },
-    caps: [...division.caps].map(([type, { share, only }]) => {
-      const bounds = { least: 0, most: 100 };
-      return {
-        "work-type": type,
-        share,
-        ...bounds,
-        pools: views.map(({ id: pool }) => ({ pool, share: only.get(pool) ?? share, differs: only.has(pool), ...bounds, used: tenth(standing.pools.get(pool)!.types.get(type)?.used ?? 0), ...capGateOf(standing, type, pool) })),
-      };
-    }),
   };
 }
 

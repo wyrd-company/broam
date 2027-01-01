@@ -104,11 +104,13 @@ suite("dividing the week, as a person and an agent do it", () => {
     for (const thread of ["one", "two"]) await broam.automation<Label>("PUT", "/v1/threads/{thread}/label", { "work-type": "dependency-updates" }, { thread });
     await broam.oldLimit("dependency-updates", 3);
     const page = await broam.overview();
-    assert.deepEqual([page["limits-set"], page.division.caps.map(({ share, pools: [claude] }) => [share, claude!.state])], [true, [[3, "closed"]]]);
+    assert.ok(!("caps" in page.division));
+    const { blocked, used: [claude] } = await broam.person("thread", { thread: { workspace: broam.box.id, thread: "one" } });
+    assert.deepEqual([page["limits-set"], claude!.cap!.share, blocked?.reasons.map(({ kind }) => kind)], [true, 3, ["type-cap"]]);
     near(page["work-types"].find((type) => type["work-type"] === "dependency-updates")!.used[0]!.used, 12);
     assert.equal(page.division.budgets[0]!.pools[0]!.own.state, "open", "a gate says nothing about old limits");
     const cap = { kind: "type-cap", "work-type": "dependency-updates" } as const;
-    for (const share of [50, null]) assert.equal((await broam.asked("shares.preview", { changes: [{ target: cap, pool: null, share }] })).refused!.code, "invalid-call");
+    for (const share of [50, null]) assert.equal((await broam.asked("shares.preview", { changes: [{ target: cap as never, pool: null, share }] })).refused!.code, "invalid-call");
   });
 
   test("an agent says what its thread is for, and a person moves the week to it", async () => {

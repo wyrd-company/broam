@@ -48,25 +48,24 @@ const nameIn = ({ budgets }: Division, id: BudgetId): string => (id === UNASSIGN
 function outOfBounds(division: Division, { pools }: There, { code, limit }: OutOfBounds): Refused {
   const { target, pool, share } = limit;
   const [on, there] = pool === null ? ["", ""] : [` on ${pools.get(pool)}`, " there"];
-  const from = takenFrom(division, target as Target);
+  const from = takenFrom(division, target);
   return new Refused(code, code === "share-too-small" ? `At least ${share}%${on}: its epics have that${there}` : `At most ${share}%${on}: all ${nameIn(division, from)} has${there}`, limit);
 }
 
 /** Sets some shares, in their order, or none of them. */
 export function withShares(before: Budgeting, wanted: readonly ShareChange[], there: There): Changed {
   let { division } = before;
-  const made: { readonly change: ShareChange & { readonly target: Target }; readonly from: Share | null; readonly to: Share | null }[] = [];
+  const made: { readonly change: ShareChange; readonly from: Share | null; readonly to: Share | null }[] = [];
   const notes = new Map<string, Note>();
   for (const change of wanted) {
     const { target, pool, share } = change;
     if (pool !== null && !there.pools.has(pool)) throw new Refused("not-found", `There is no weekly limit ${pool}.`);
-    if (target.kind === "type-cap") throw new Refused("invalid-call", "Limits by type of work are not set any more. Give the type a budget, or end the limit that it has.");
     if (target.kind === "budget" && target.budget === UNASSIGNED) throw new Refused("invalid-call", "Unassigned has what is left. Change what it is taken from.");
     if (target.kind === "budget" && !division.budgets.has(target.budget)) throw new Refused("not-found", "There is no such budget any more.");
     if (share === null && pool === null) throw new Refused("invalid-call", "A share for every provider has to be a number.");
     const outcome = withShare(division, target, pool, share);
     if ("code" in outcome) throw outOfBounds(division, there, outcome);
-    made.push({ change: { ...change, target }, from: shareOf(division, target, pool), to: shareOf(outcome.division, target, pool) });
+    made.push({ change, from: shareOf(division, target, pool), to: shareOf(outcome.division, target, pool) });
     division = outcome.division;
     if (pool !== null) notes.delete(noteKey(target, pool));
     for (const note of outcome.notes) notes.set(noteKey(note.target, note.pool), note);

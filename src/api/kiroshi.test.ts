@@ -22,31 +22,31 @@ suite("a call of a person", () => {
   const caller = (changed: Record<string, unknown>): Record<string, unknown> => ({ caller: { ...(JSON.parse(ours.signed("x").body) as { caller: object }).caller, ...changed } });
 
   test("is taken when the Kiroshi that Broam knows signed it, also with a member that Broam does not know", async () => {
-    assert.equal(await checked(ours.signed("overview")), "overview");
-    assert.equal(await checked(ours.signed("overview", {}, { later: 1 })), "overview");
+    assert.equal(await checked(ours.signed("budgets")), "budgets");
+    assert.equal(await checked(ours.signed("budgets", {}, { later: 1 })), "budgets");
     assert.equal(ours.keysAsked, 1);
   });
 
   test("is refused when anything in it is not as it has to be", async () => {
-    const signed = ours.signed("overview");
+    const signed = ours.signed("budgets");
     assert.equal(await checked({ ...signed, body: signed.body.replace("Ana", "Bob") }), "unknown-kiroshi");
     assert.equal(await checked({ ...signed, headers: {} }), "unknown-kiroshi");
-    assert.equal(await checked(other.signed("overview")), "unknown-kiroshi");
-    assert.equal(await checked(ours.signed("overview", {}, { connection: "example.other" })), "other-caller");
-    assert.equal(await checked(ours.signed("overview", {}, caller({ pluginId: "example.other" }))), "other-caller");
-    for (const origin of ["agent", "job", "trigger"]) assert.equal(await checked(ours.signed("overview", {}, caller({ origin }))), "not-a-person");
-    assert.equal(await checked(ours.signed("overview", {}, caller({ place: "server" }))), "not-a-person");
-    assert.equal(await checked(ours.signed("overview", {}, { sentAt: new Date(Date.now() - 61_000).toISOString() })), "wrong-time");
-    assert.equal(await checked(ours.signed("overview", {}, { sentAt: "soon" })), "wrong-time");
-    assert.equal(await checked(ours.signed("overview", null)), "invalid-call");
+    assert.equal(await checked(other.signed("budgets")), "unknown-kiroshi");
+    assert.equal(await checked(ours.signed("budgets", {}, { connection: "example.other" })), "other-caller");
+    assert.equal(await checked(ours.signed("budgets", {}, caller({ pluginId: "example.other" }))), "other-caller");
+    for (const origin of ["agent", "job", "trigger"]) assert.equal(await checked(ours.signed("budgets", {}, caller({ origin }))), "not-a-person");
+    assert.equal(await checked(ours.signed("budgets", {}, caller({ place: "server" }))), "not-a-person");
+    assert.equal(await checked(ours.signed("budgets", {}, { sentAt: new Date(Date.now() - 61_000).toISOString() })), "wrong-time");
+    assert.equal(await checked(ours.signed("budgets", {}, { sentAt: "soon" })), "wrong-time");
+    assert.equal(await checked(ours.signed("budgets", null)), "invalid-call");
   });
 
   test("asks Kiroshi for a key that it does not have once a minute at most", async () => {
     const before = ours.keysAsked;
-    for (let call = 0; call < 5; call++) await checked(other.signed("overview"));
+    for (let call = 0; call < 5; call++) await checked(other.signed("budgets"));
     assert.equal(ours.keysAsked, before);
     ahead = 61_000;
-    for (let call = 0; call < 5; call++) await checked(other.signed("overview"));
+    for (let call = 0; call < 5; call++) await checked(other.signed("budgets"));
     assert.equal(ours.keysAsked, before + 1);
     ahead = 0;
   });
@@ -54,11 +54,11 @@ suite("a call of a person", () => {
   test("cannot be checked while Kiroshi does not give its key", async () => {
     other.isSilent = true;
     const later = new Kiroshi(other.url);
-    assert.equal(await checked(other.signed("overview"), later), "cannot-check");
+    assert.equal(await checked(other.signed("budgets"), later), "cannot-check");
     await assert.rejects(later.readKey(), /does not answer\.$/u);
     other.isSilent = false;
     await later.readKey();
-    assert.equal(await checked(other.signed("overview"), later), "overview");
+    assert.equal(await checked(other.signed("budgets"), later), "budgets");
   });
 
   test("retries signing-key reads once on a lost connection and stops after two", async () => {

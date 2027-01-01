@@ -445,10 +445,3 @@ export function gateOf(standing: Stands, budget: BudgetId, id: PoolId): Gate {
   }
   return { budget, pool: id, state: "open", reasons: [], reopens: null };
 }
-
-/** Whether an old limit blocks the work of its type on a weekly pool, and until when. */
-export function capGateOf(standing: Stands, type: WorkType, id: PoolId): { readonly state: "open" | "closed"; readonly reopens: Reopening | null } {
-  const pool = standing.pools.get(id)!;
-  const { reasons, reopens } = decided(standing.isLimited && canBlock(pool) ? typeBlocker(pool, type) : [], standing, null);
-  return { state: reasons.length === 0 ? "open" : "closed", reopens };
-}

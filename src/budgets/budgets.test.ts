@@ -109,7 +109,7 @@ suite("what a person changes about budgets", () => {
     assert.deepEqual(left(withNewBudget(limited, budget("Docs", 10, { covers: [SHOP] }), there)), ["review", "building"]);
     assert.deepEqual(left(withoutLimit(limited, "review")), ["building"]);
     assert.deepEqual(why(() => withoutLimit(limited, "orchestration")), ["not-found", "This limit has ended already."]);
-    assert.equal((why(() => withShares(limited, [{ target: { kind: "type-cap", "work-type": "review" }, pool: null, share: 5 }], there)) as string[])[0], "invalid-call");
+    assert.deepEqual(withShares(limited, [share("billing", 5)], there).division.caps, limited.division.caps);
   });
 
   test("what a budget was charged stays with its share in Unassigned, until its owner has one again", () => {

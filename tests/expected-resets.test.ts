@@ -18,7 +18,7 @@ suite("what a person can say of a reset", () => {
     broam = await Serving.start();
   });
   afterEach(() => broam.stop());
-  const division = async () => (await broam.person("overview", {})).division;
+  const division = async () => (await broam.person("budgets", {})).division;
   const claude = async () => (await division()).pools.find(({ id }) => id === pool)!;
   const refused = async (...resets: ReturnType<typeof expect>[]) => (await broam.asked("reset.expect", { "change-id": randomUUID(), resets })).refused?.code;
   const undoRefused = async (undo: string) => (await broam.asked("change.undo", { "change-id": randomUUID(), undo })).refused?.code;

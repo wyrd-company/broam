@@ -349,7 +349,7 @@ suite("the limits by type of work of an installation that is updated from 0.1.3"
     orchestration: { "work-type": "orchestration", name: "Orchestration", share: 0, exceptions: [] },
     review: { "work-type": "review", name: "Review", share: null, exceptions: [{ pool: CLAUDE, share: 15 }] },
   };
-  const limits = async (broam: Serving): Promise<string[]> => (await division(broam)).caps.map((cap) => cap["work-type"]).sort();
+  const limits = async (broam: Serving): Promise<string[]> => (await broam.person("notifications", {})).notifications.filter(({ kind }) => kind === "old-limit").map(({ limit }) => limit!["work-type"]).sort();
 
   test("each goes on holding what it held, in every budget, and nobody can set one", updated(async (broam) => {
     assert.deepEqual((await division(broam)).budgets.map(({ id, share, "never-borrows": never }) => [id, share, never]), [["storefront", 50, false], ["unassigned", 40, false]], "no share has changed");
@@ -372,7 +372,7 @@ suite("the limits by type of work of an installation that is updated from 0.1.3"
     await broam.broam.look();
     assert.deepEqual(await heldBy(broam, "review"), ["Review has used its 15% of Claude's week"]);
 
-    const { refused } = await broam.asked("shares.save", { "change-id": "11111111-2222-4333-8444-555555555556", revision: (await division(broam)).revision, changes: [{ target: { kind: "type-cap", "work-type": "review" }, pool: null, share: 50 }] });
+    const { refused } = await broam.asked("shares.save", { "change-id": "11111111-2222-4333-8444-555555555556", revision: (await division(broam)).revision, changes: [{ target: { kind: "type-cap", "work-type": "review" } as never, pool: null, share: 50 }] });
     assert.equal(refused!.code, "invalid-call");
     await broam.restart();
     await broam.broam.look();

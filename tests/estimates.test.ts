@@ -91,25 +91,25 @@ suite("what planning and people say of the time to come", () => {
     const before = await claude();
     near(before.forecast, 42);
     const [id, promotion] = [randomUUID(), { factor: 2, until: at(MONDAY + 4 * DAY) }];
-    await broam.change("promotion.save", { pool: CLAUDE, promotion }, id);
+    await broam.change("promotion.save", { pools: [CLAUDE], promotion }, id);
     const after = await claude();
     assert.deepEqual(after.promotion, promotion);
     // Three days at twice the pace come to 18 more.
     near(after.forecast! - before.forecast!, 18);
-    await broam.change("promotion.save", { pool: CLAUDE, promotion: { ...promotion, factor: 3 } });
-    await broam.change("promotion.save", { pool: CLAUDE, promotion }, id);
+    await broam.change("promotion.save", { pools: [CLAUDE], promotion: { ...promotion, factor: 3 } });
+    await broam.change("promotion.save", { pools: [CLAUDE], promotion }, id);
     assert.equal((await claude()).promotion!.factor, 3, "the first press again changes nothing");
     assert.match((await broam.asked("change.undo", { "change-id": randomUUID(), undo: id })).refused!.message, /Something newer/u);
 
     await broam.restart();
     const removal = randomUUID();
-    await broam.change("promotion.remove", { pool: CLAUDE }, removal);
+    await broam.change("promotion.remove", { pools: [CLAUDE] }, removal);
     assert.deepEqual([(await claude()).promotion, (await claude()).forecast], [null, before.forecast]);
-    assert.equal((await broam.asked("promotion.remove", { "change-id": randomUUID(), pool: CLAUDE })).refused!.code, "not-found");
+    assert.equal((await broam.asked("promotion.remove", { "change-id": randomUUID(), pools: [CLAUDE] })).refused!.code, "not-found");
     await broam.change("change.undo", { undo: removal });
     assert.equal((await claude()).promotion!.factor, 3);
 
-    const code = async (pool: string, until: number): Promise<string | undefined> => (await broam.asked("promotion.save", { "change-id": randomUUID(), pool, promotion: { factor: 2, until: at(until) } })).refused?.code;
+    const code = async (pool: string, until: number): Promise<string | undefined> => (await broam.asked("promotion.save", { "change-id": randomUUID(), pools: [pool], promotion: { factor: 2, until: at(until) } })).refused?.code;
     assert.deepEqual([await code("claude/5h", MONDAY + 4 * DAY), await code(CLAUDE, MONDAY + DAY)], ["not-found", "invalid-call"]);
     broam.clock.now = MONDAY + 4 * DAY;
     await broam.broam.look();

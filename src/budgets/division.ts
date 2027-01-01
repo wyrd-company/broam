@@ -30,7 +30,7 @@ export interface Division {
 }
 
 /** What a share can be set for. */
-export type Target = Exclude<ShareTarget, { readonly kind: "type-cap" }>;
+export type Target = ShareTarget;
 
 export type Note = Omit<Effect["notes"][number], "target"> & { readonly target: Target };
 export interface Divided {

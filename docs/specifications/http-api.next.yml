@@ -104,18 +104,6 @@ components:
       description: One limit of one provider, as the provider and the name of its usage window, such as `claude/7d`, `claude/7d-fable` or `antigravity/gemini-weekly`. `GET /v1/gates` and `budgets` list those there are.
 
     # ---- People: the Budgets page ----
-    OverviewPayload: null
-    Overview: null
-    Division:
-      required:
-        - revision
-        - pools
-        - other-windows
-        - budgets
-        - reserve
-      properties:
-        caps: null
-    TypeCap: null
     Pool:
       required:
         - id
@@ -493,35 +481,6 @@ components:
             | `ready-already` | The work is in the order of ready work already |
     Changed:
       description: The change is made. Actions that revise the division include `division` as it is after the change, with its new `revision`. Read the page or `thread` again to see what else follows from it.
-    ShareTarget:
-      oneOf:
-        - type: object
-          required:
-            - kind
-            - budget
-          properties:
-            kind:
-              const: budget
-            budget:
-              description: Which budget. A share can be set for any but `unassigned`, which has what is left.
-              $ref: '#/components/schemas/BudgetId'
-        - type: object
-          required:
-            - kind
-          properties:
-            kind:
-              const: reserve
-    ShareChange:
-      properties:
-        share:
-          description: The new share. With a pool, `null` gives the common share back there. Without one, `null` is not allowed.
-    SharesSavePayload:
-      examples:
-        - change-id: 2a9b6c1e-0f0f-4f7f-8e0a-5a4d3c2b1a00
-          revision: 4
-          changes:
-            - {target: {kind: budget, budget: billing}, pool: codex/7d, share: 30}
-            - {target: {kind: reserve}, pool: null, share: 12}
     Effect:
       examples:
         - division: {revision: 4, pools: [], other-windows: [], budgets: [], reserve: {share: 10, least: 0, most: 35, pools: []}}
@@ -566,38 +525,6 @@ components:
             - {work-type: dependency-updates, name: Dependency updates, share: 3, exceptions: []}
     EpicFinishPayload:
       description: The epic's share goes back to where it was taken from, and its estimate, its ready mark and what is left of its releases end. It works for an epic without a share too. One that has none of these, or that is finished already, is refused as `not-found`. `undo-until` of the answer is later than after other changes, and until then the epic is in `finished` of the budget that it counts in.
-
-    # ---- People: promotions ----
-    PromotionSavePayload:
-      description: Records a promotion for some pools of one provider, in place of the ones that they have. The column of a provider names all of its pools.
-      required:
-        - change-id
-        - pools
-        - promotion
-      properties:
-        pool: null
-        pools:
-          type: array
-          minItems: 1
-          items:
-            $ref: '#/components/schemas/PoolId'
-      examples:
-        - change-id: 8f901234-5678-4e9f-8a01-9c0d1e2f3a4b
-          pools: [antigravity/gemini-weekly, antigravity/other-weekly]
-          promotion: {factor: 2, until: '2027-03-20T00:00:00Z'}
-    PromotionRemovePayload:
-      required:
-        - change-id
-        - pools
-      properties:
-        pool: null
-        pools:
-          type: array
-          minItems: 1
-          items:
-            $ref: '#/components/schemas/PoolId'
-      examples:
-        - {change-id: 90123456-789a-4fab-9b12-0d1e2f3a4b5c, pools: [codex/7d]}
 
     # ---- Every action ----
     PeopleCall:

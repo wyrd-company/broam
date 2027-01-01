@@ -206,7 +206,7 @@ export function api({ workspaces, kiroshi, turns, starts, actions, act: perform,
 
   async function act(call: SignedCall, address: string): Promise<PeopleAnswer> {
     // The plugin of Broam 0.1 shows these words on its page.
-    if (call.action === "overview" && !actions.has(call.action)) return { refused: { code: "page-outdated", message: "Update the Broam plugin in Kiroshi. This page is of an earlier version." } };
+    if (call.action === "overview") return { refused: { code: "page-outdated", message: "Update the Broam plugin in Kiroshi. This page is of an earlier version." } };
     if (!actions.has(call.action)) return { refused: { code: "invalid-call", message: `This Broam has no action ${call.action}.` } };
     const payload = payloads.get(call.action)!.safeParse(call.payload);
     if (!payload.success) return { refused: { code: "invalid-call", message: firstProblem(payload.error) } };

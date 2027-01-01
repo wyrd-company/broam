@@ -26,6 +26,32 @@ suite("what the Budgets page reads", () => {
   const project = (id: string) => ({ kind: "project", workspace: broam.box.id, project: id }) as const;
   const budget = (name: string, share: number, rest: Partial<NewBudget> = {}): NewBudget => ({ name, product: null, share, covers: [], ...rest });
 
+  test("the old page is told to update the plugin", async () => {
+    const answer = await fetch(broam.broam.url + "/v1/people", broam.kiroshi.signed("overview"));
+    assert.equal(answer.status, 200);
+    assert.deepEqual(await answer.json(), { refused: { code: "page-outdated", message: "Update the Broam plugin in Kiroshi. This page is of an earlier version." } });
+  });
+
+  test("a promotion changes one provider’s weekly pools together, including on undo", async () => {
+    const windows = ["7d", "7d-fable"].map((name) => ({ name, used: 12, resetsAt: MONDAY + WEEK, length: WEEK }));
+    broam.xolotl.reads.push({ at: MONDAY, provider: "claude", windows }, { at: MONDAY, provider: "codex", windows: windows.slice(0, 1) });
+    await until(async () => (await broam.broam.look(), (await broam.person("budgets", {})).division.pools.length === 3));
+    const promotion = { factor: 2, until: "2027-03-05T16:00:00Z" };
+    const current = async () => (await broam.person("budgets", {})).division.pools.map((pool) => pool.promotion);
+    const pools = [CLAUDE, FABLE];
+    const refused = async (ids: string[]) => (await broam.asked("promotion.save", { "change-id": randomUUID(), pools: ids, promotion })).refused?.code;
+    assert.equal(await refused([CLAUDE, "codex/7d"]), "invalid-call");
+    assert.equal(await refused([CLAUDE, "claude/unknown"]), "not-found");
+    assert.deepEqual(await current(), [null, null, null]);
+    await broam.change("promotion.save", { pools, promotion });
+    assert.deepEqual(await current(), [promotion, promotion, null]);
+    const removal = randomUUID();
+    await broam.change("promotion.remove", { pools }, removal);
+    assert.deepEqual(await current(), [null, null, null]);
+    await broam.change("change.undo", { undo: removal });
+    assert.deepEqual(await current(), [promotion, promotion, null]);
+  });
+
   test("one column for each provider, with the limits that are inside another after that one, and one that was never read", async () => {
     await broam.thread("one");
     for (let at = MONDAY; at < MONDAY + DAY; at += HOUR) broam.xolotl.log.push({ at, client: "agents/build-box", provider: "codex", model: "gpt-6.2-sol", session: sessionDigest("codex", "two"), price: 1 });

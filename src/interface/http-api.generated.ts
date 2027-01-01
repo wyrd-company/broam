@@ -40,7 +40,7 @@ export interface ProviderRef {
 /** The coding agent that runs the hook. */
 export type CodingAgent = "claude-code" | "codex" | "antigravity";
 
-/** One limit of one provider, as the provider and the name of its usage window, such as `claude/7d`, `claude/7d-fable` or `antigravity/gemini-weekly`. `GET /v1/gates` and `overview` list those there are. */
+/** One limit of one provider, as the provider and the name of its usage window, such as `claude/7d`, `claude/7d-fable` or `antigravity/gemini-weekly`. `GET /v1/gates` and `budgets` list those there are. */
 export type PoolId = string;
 
 /** A thread's ID in T3 Code. */
@@ -521,9 +521,6 @@ export type PeopleCall = SignedCall & ({
   readonly action: "report";
   readonly payload: ReportPayload;
 } | {
-  readonly action: "overview";
-  readonly payload: OverviewPayload;
-} | {
   readonly action: "thread";
   readonly payload: ThreadPayload;
 } | {
@@ -658,7 +655,7 @@ export interface ShareLimit {
 /** The plugin's ID for this press, such as a UUID. The ID alone says that it is the same change. */
 export type ChangeId = string;
 
-/** The change is made. Actions that revise the division include `division` as it is after the change, with its new `revision`. Read `overview` or `thread` again to see what else follows from it. */
+/** The change is made. Actions that revise the division include `division` as it is after the change, with its new `revision`. Read the page or `thread` again to see what else follows from it. */
 export interface Changed {
   readonly "undo-until": UndoUntil;
   /** The division of the week as it is after the change, with its new `revision`. Present when the action revised the division (including `change.undo` of one). */
@@ -688,89 +685,8 @@ export interface BudgetRef {
   readonly name: string;
 }
 
-/** Nothing. Send `{}`. */
-export type OverviewPayload = Readonly<Record<string, unknown>>;
-
 /** The revision of the whole division. Every change to the division (and every undo of one) raises it by one. In a preview, it is the revision the preview was computed on; send it back when saving that preview. */
 export type DivisionRevision = number;
-
-/** Everything on the budget page. The plugin keeps the last one with its `at`, to show it while Broam cannot be reached. */
-export interface Overview {
-  /** The time of these figures. */
-  readonly at: Time;
-  /** An opaque key for the signed-in person. It stays the same for one person across restarts, differs between two people, and reveals nothing about who they are. When it changes, drop everything held for the person before. */
-  readonly caller: string;
-  /** Whether a person has set a share or the reserve yet, or had set a limit by type of work in Broam 0.1. Until then nothing is blocked, and the page shows the week so far by project. */
-  readonly "limits-set": boolean;
-  /** Since when Xolotl has not answered, or `null`. Until it does, budgets are not applied and no conversation is held. */
-  readonly "xolotl-silent-since": Time | null;
-  /** That no event goes out, so that nothing that waits for one begins, or `null` while they do. Ready work that has to be launched says so itself in `waits-for`. */
-  readonly "events-stopped": EventsStopped | null;
-  /** The command that makes a workspace join or its hook work again, with the address that this call came to. */
-  readonly "join-command": string;
-  readonly division: Division;
-  /** The epics that have an estimate and no budget. */
-  readonly planned: readonly PlannedEpic[];
-  /** The epics that were finished, by an agent or a person, the newest first. Each is here until a person dismisses it or opens the epic again, or until its end can no longer be undone. */
-  readonly finished: readonly FinishedEpic[];
-  /** The usual work types (`building`, `review`, `orchestration`, `dependency-updates`) together with every other work type that Broam has seen or that has a cap, with each type's use in every budget together. */
-  readonly "work-types": readonly {
-    readonly "work-type": WorkType;
-    readonly used: UsedByPool;
-  }[];
-  /** The workspaces that have joined. */
-  readonly workspaces: readonly Workspace[];
-  /** The thread groups of T3 Code, which can reach over several workspaces. */
-  readonly "thread-groups": readonly {
-    readonly id: ThreadGroupId;
-    readonly name: string;
-    readonly "covered-by": CoveredBy;
-  }[];
-  /** The client keys that were used and whose workspace has not joined, each with its use as one figure. It counts in Unassigned and is never blocked. */
-  readonly unjoined: readonly {
-    /** What Xolotl calls the key. */
-    readonly "client-id": string;
-    readonly used: UsedByPool;
-  }[];
-  /** The threads that are held now, in the order in which they go on. */
-  readonly "held-threads": readonly HeldThread[];
-  /** The ready work, in the order in which it is released. */
-  readonly ready: readonly ReadyItem[];
-  readonly "ready-revision": ReadyRevision;
-  /** The workflows that have named themselves in a start, to offer as ready work. */
-  readonly workflows: readonly {
-    readonly workspace: WorkspaceRef;
-    readonly workflow: string;
-    /** What its last start was for. */
-    readonly owner: OwnerLabel;
-  }[];
-  /** The resets that a provider holds until someone claims them. */
-  readonly resets: readonly HeldReset[];
-  /** The overrides of the present periods, the newest first. */
-  readonly overrides: readonly Override[];
-  readonly "unread-providers": UnreadProviders;
-  /** The providers with more accounts than the one that Broam measures, with how many of the others were used in the present week. What went through those counts in no figure here. Empty when there are none. */
-  readonly "accounts-left-out": readonly {
-    readonly provider: ProviderRef;
-    readonly accounts: number;
-  }[];
-  /** The use of each person's threads. */
-  readonly operators: readonly ({
-    /** `null` for the threads that nobody is registered for. */
-    readonly operator: Operator | null;
-    readonly used: UsedByPool;
-  })[];
-  /** The models in use that need a word of their own. The others are left out. */
-  readonly models: readonly ({
-    readonly model: string;
-    /** Its requests in the last seven days. */
-    readonly requests: number;
-    /** `false` when no limit covers it, and `null` while nobody knows, because its provider is one of `unread-providers`. In both cases it is measured and not blocked. */
-    readonly "draws-on-a-pool": boolean | null;
-    /** `false` when Xolotl has no price for it. It counts at the average price of its provider's other requests. */
-    readonly "has-a-price": boolean;
-  })[];
-}
 
 /** An opaque key for the signed-in person. It stays the same for one person across restarts, differs between two people, and reveals nothing about who they are. When it changes, drop everything held for the person before. */
 export type Caller = string;
@@ -1081,7 +997,6 @@ export interface Division {
   /** Each product with its epics after it, then the epics whose product has no budget, and Unassigned last. */
   readonly budgets: readonly Budget[];
   readonly reserve: Reserve;
-  readonly caps: readonly TypeCap[];
 }
 
 /** One weekly limit of one provider, in its present period. */
@@ -1179,24 +1094,6 @@ export interface Reserve {
 /** Whether a person set this share for this pool alone. Setting it to `null` there gives the common share back. */
 export type Differs = boolean;
 
-export interface TypeCap {
-  readonly "work-type": WorkType;
-  readonly share: Share;
-  readonly least: Share;
-  readonly most: Share;
-  readonly pools: readonly ({
-    readonly pool: PoolId;
-    readonly share: Share;
-    readonly differs: Differs;
-    readonly least: Share;
-    readonly most: Share;
-    readonly used: Percent;
-    readonly state: "open" | "closed";
-    /** `null` when it is open. */
-    readonly reopens: Reopening | null;
-  })[];
-}
-
 /** Ends an old limit. What it held goes on where its budget has room. */
 export interface LimitEndPayload {
   readonly "change-id": ChangeId;
@@ -1221,8 +1118,6 @@ export interface Budget {
   readonly "never-borrows": boolean;
   /** How many of its threads are held. `budget` lists them, with what the budget covers. */
   readonly held?: number;
-  /** What a person gave it. Unassigned has whatever nothing else covers, and lists nothing. Only `overview` has it. */
-  readonly covers?: readonly Source[];
   /** `null` for a budget whose owner has sent none. */
   readonly estimate: Estimate | null;
   /** One entry for each weekly pool, in the order of `pools`. */
@@ -1389,17 +1284,8 @@ export interface Workspace {
   readonly held: boolean;
   /** Since when its T3 Code server has not answered, or `null`. New turns there go ahead meanwhile. After a day it is a notification. */
   readonly "unreachable-since": Time | null;
-  /** Only `overview` has it, as `projects`. */
-  readonly "covered-by"?: CoveredBy;
   /** Each provider instance of its T3 Code server that Broam can hold. */
   readonly "coding-agents": readonly CodingAgentState[];
-  readonly projects?: readonly {
-    readonly id: ProjectId;
-    readonly name: string;
-    readonly "covered-by": CoveredBy;
-    /** What its threads used, whichever budget it counts in. */
-    readonly used: UsedByPool;
-  }[];
   /** What was used there outside of any thread, such as by a coding agent in a terminal. It counts in the workspace's budget. */
   readonly "without-thread": UsedByPool;
 }
@@ -1815,17 +1701,13 @@ export type ShareTarget = {
   readonly budget: BudgetId;
 } | {
   readonly kind: "reserve";
-} | {
-  readonly kind: "type-cap";
-  /** Any work type. One without a cap gets one. */
-  readonly "work-type": WorkType;
 };
 
 export interface ShareChange {
   readonly target: ShareTarget;
   /** The one pool that it is for, or `null` for every weekly pool. */
   readonly pool: PoolId | null;
-  /** The new share. With a pool, `null` gives the common share back there. Without one, `null` takes a type cap away, and is not allowed for a budget or the reserve. */
+  /** The new share. With a pool, `null` gives the common share back there. Without one, `null` is not allowed. */
   readonly share: Share | null;
 }
 
@@ -2064,16 +1946,17 @@ export interface ResetExpectPayload {
   })[];
 }
 
-/** Records a promotion, in place of the one that the pool has. */
+/** Records a promotion for some pools of one provider, in place of the ones that they have. The column of a provider names all of its pools. */
 export interface PromotionSavePayload {
   readonly "change-id": ChangeId;
-  readonly pool: PoolId;
+  readonly pools: readonly PoolId[];
   readonly promotion: Promotion;
 }
 
+/** Removes the promotions on the named weekly pools of one provider. If none has one, Broam refuses with `not-found`. */
 export interface PromotionRemovePayload {
   readonly "change-id": ChangeId;
-  readonly pool: PoolId;
+  readonly pools: readonly PoolId[];
 }
 
 export interface WorkspaceHoldPayload {
@@ -2106,7 +1989,6 @@ export interface PeopleActions {
   readonly "environments": { readonly payload: EnvironmentsPayload; readonly result: EnvironmentsPage };
   readonly "notifications": { readonly payload: NotificationsPayload; readonly result: NotificationList };
   readonly "report": { readonly payload: ReportPayload; readonly result: Report };
-  readonly "overview": { readonly payload: OverviewPayload; readonly result: Overview };
   readonly "thread": { readonly payload: ThreadPayload; readonly result: ThreadView };
   readonly "threads": { readonly payload: ThreadsPayload; readonly result: ThreadList };
   readonly "turn.check": { readonly payload: TurnCheckPayload; readonly result: TurnCheck };

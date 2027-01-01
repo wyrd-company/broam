@@ -544,7 +544,7 @@
     "PoolId": {
       "type": "string",
       "pattern": "^[a-z]+/\\S+$",
-      "description": "One limit of one provider, as the provider and the name of its usage window, such as `claude/7d`, `claude/7d-fable` or `antigravity/gemini-weekly`. `GET /v1/gates` and `overview` list those there are."
+      "description": "One limit of one provider, as the provider and the name of its usage window, such as `claude/7d`, `claude/7d-fable` or `antigravity/gemini-weekly`. `GET /v1/gates` and `budgets` list those there are."
     },
     "BudgetId": {
       "type": "string",

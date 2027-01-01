@@ -141,7 +141,7 @@ suite("the HTTP API", () => {
   });
 
   test("takes a change ID with every change, and none with a read", () => {
-    const reads = ["budgets", "budget", "choices", "environments", "notifications", "report", "overview", "thread", "threads", "turn.check", "shares.preview", "budget.preview"];
+    const reads = ["budgets", "budget", "choices", "environments", "notifications", "report", "thread", "threads", "turn.check", "shares.preview", "budget.preview"];
     for (const { action, payload, result } of actions) {
       assert.equal((resolve(payload).required ?? []).includes("change-id"), !reads.includes(action), action);
       assert.equal((resolve(result).required ?? []).includes("undo-until"), !reads.includes(action), action);
@@ -282,12 +282,14 @@ test("a delegated start names the thread that it is for", () => {
 test("an answer has what its state needs, and nothing that contradicts it", () => {
   const example = (name, index = 0) => structuredClone(api.components.schemas[name].examples[index]);
   const answer = (part, name) => structuredClone(api.components.responses[part].content["application/json"].examples[name].value);
-  const overview = example("Overview");
-  const [pool] = overview.division.pools;
-  const slice = overview.division.budgets[1].pools[0].own;
-  const [holding, silent] = overview.workspaces[0]["coding-agents"];
-  const [waitingThread, leftThread] = overview["held-threads"];
-  const [running, next] = overview.ready;
+  const page = example("BudgetsPage");
+  const [pool] = page.division.pools;
+  const [holding, silent] = example("EnvironmentsPage").environments[0]["coding-agents"];
+  const [waitingThread] = example("OpenBudget")["held-threads"];
+  const leftThread = { ...waitingThread, state: "needs-person", reasons: [], reopens: null, need: null };
+  const slice = { ...page.division.budgets[1].pools[0].own, state: "closed", reasons: waitingThread.reasons, reopens: waitingThread.reopens };
+  const [running, next] = page.ready;
+  const due = { ...page.providers[0].resets[0], pool: pool.id, "claim-by": page.at, because: "runs-out" };
   const gate = { budget: "storefront", pool: "claude/7d", state: "closed", reasons: slice.reasons, reopens: slice.reopens };
   const error = { code: "server-unreachable", message: "No", tried: [{ address: "http://a:3773", result: "No answer" }] };
   const without = (value, ...names) => Object.fromEntries(Object.entries(value).filter(([name]) => !names.includes(name)));
@@ -309,7 +311,7 @@ test("an answer has what its state needs, and nothing that contradicts it", () =
     ["HeldThread", leftThread, (it) => [{ ...it, reopens: waitingThread.reopens }, { ...it, reasons: waitingThread.reasons }, { ...it, state: "waiting" }]],
     ["ReadyItem", running, (it) => [{ ...it, release: null }, { ...it, state: "not-picked-up" }]],
     ["ReadyItem", next, (it) => [{ ...it, state: "released" }]],
-    ["HeldReset", overview.resets[1], (it) => [{ ...it, pool: null }, { ...it, "claim-by": null }, { ...it, because: null }]],
+    ["HeldReset", due, (it) => [{ ...it, pool: null }, { ...it, "claim-by": null }, { ...it, because: null }]],
     ["Pool", pool, (it) => [{ ...it, "began-at": null }, { ...it, "resets-at": null }]],
   ];
   for (const [name, right, wrong] of cases) {
@@ -367,13 +369,17 @@ suite("what can come later", () => {
   test("fits the definition that a reader has today", () => {
     const later = (name, value, change) => fits(asRead(name), change(structuredClone(value)), name);
     const { errorAnswer, refused } = { errorAnswer: api.components.responses.UnknownToken.content["application/json"].example, refused: api.components.responses.PeopleAnswer.content["application/json"].examples["other-kiroshi"].value };
-    const [overview] = api.components.schemas.Overview.examples;
+    const [page] = api.components.schemas.BudgetsPage.examples;
     later("ErrorAnswer", errorAnswer, (it) => { it.error.code = "too-early"; return it; });
     later("PeopleAnswer", refused, (it) => { it.refused.code = "not-today"; return it; });
-    later("Overview", overview, (it) => {
+    later("BudgetsPage", page, (it) => {
       it.division.pools[0].provider = "cursor";
-      it.division.budgets[1].pools[0].own.reasons[0].kind = "weather";
-      it.resets[0].provider = { id: "cursor", name: "Cursor" };
+      it.providers[0].resets[0].provider = { id: "cursor", name: "Cursor" };
+      it.weather = "fine";
+      return it;
+    });
+    later("OpenBudget", api.components.schemas.OpenBudget.examples[0], (it) => {
+      it["held-threads"][0].reasons[0].kind = "weather";
       it["held-threads"][0].pool.provider = "cursor";
       it.weather = "fine";
       return it;
