@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
+import { reserveLeft } from "../budgets/payments.ts";
 import { DAY, HOUR, WEEK, type Seconds } from "../pools/types.ts";
 import { saidSince } from "./estimates.ts";
 import type { KnownWorkspace } from "./environments.ts";
@@ -25,9 +26,11 @@ test("a held reset that is due is one entry for all that refill the same and exp
 
 test("a pool is down to its reserve since the first of its latest readings that all show it", () => {
   const readings = [80, 91, 89, 90, 92].map((used, index) => ({ at: NOW - (5 - index) * HOUR, used, resetsAt: NOW + DAY }));
-  assert.equal(downSinceOf({ used: 92, reserveLeft: 10 }, readings, NOW), NOW - 2 * HOUR);
-  assert.equal(downSinceOf({ used: 92, reserveLeft: 8 }, readings, NOW), NOW - HOUR);
-  assert.equal(downSinceOf({ used: 93, reserveLeft: 7 }, readings, NOW), NOW, "only measured work shows it");
+  assert.equal(reserveLeft({ reserve: 10, drawn: 0, used: 92 }), 8, "what is left gets less as the pool is used further");
+  assert.equal(downSinceOf({ reserve: 10 }, 0, readings, NOW), NOW - 2 * HOUR);
+  assert.equal(downSinceOf({ reserve: 10 }, 0, [...readings, { at: NOW, used: 97, resetsAt: NOW + DAY }], NOW), NOW - 2 * HOUR, "and since when it is so stays");
+  assert.equal(downSinceOf({ reserve: 10 }, 2, readings, NOW), NOW - HOUR, "2 points were drawn");
+  assert.equal(downSinceOf({ reserve: 7 }, 0, readings, NOW), NOW, "only measured work shows it");
 });
 
 test("an agent that let a turn go is an entry within a day or from the second turn on, where budgets hold and somebody can repair it", () => {

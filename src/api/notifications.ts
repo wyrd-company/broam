@@ -1,4 +1,4 @@
-import { isDownToReserve, NEARLY, usableOf } from "../budgets/payments.ts";
+import { NEARLY, usableOf } from "../budgets/payments.ts";
 import type { PoolNow } from "../decisions/standing.ts";
 import type { Notification, NotificationList, OldLimit, PlannedEpic, PoolRef } from "../interface/http-api.generated.ts";
 import { DAY, type Reading, type Seconds } from "../pools/types.ts";
@@ -98,8 +98,10 @@ const limitsLeft = ({ oldLimits }: Known): Entry[] =>
 const epicsPlanned = ({ planned }: Known): Entry[] =>
   planned.map(({ epic, since }) => ({ id: `epic-planned:${epic.owner}`, kind: "epic-planned", text: `${epic.name} is planned and has no budget`, since, epic }));
 
-/** Since when a pool is down to what is left of its reserve: the first of its latest readings that all show it, or `now` when only measured work does. */
-export function downSinceOf(pool: Pick<PoolNow, "used" | "reserveLeft">, readings: readonly Reading[], now: Seconds): Seconds {
-  if (!isDownToReserve(pool)) return now;
-  return readings[readings.findLastIndex(({ used }) => used < usableOf(pool.reserveLeft!) - NEARLY) + 1]?.at ?? now;
-}
+/**
+ * Since when a pool is down to its reserve, of which overrides and lenders have drawn a part: the first of its latest
+ * readings that all show it, or `now` when only measured work does. What is left of the reserve says nothing of that,
+ * because it gets less with what the pool uses.
+ */
+export const downSinceOf = ({ reserve }: Pick<PoolNow, "reserve">, drawn: number, readings: readonly Reading[], now: Seconds): Seconds =>
+  readings[readings.findLastIndex(({ used }) => used < usableOf(Math.max(0, reserve - drawn)) - NEARLY) + 1]?.at ?? now;
