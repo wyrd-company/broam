@@ -539,9 +539,9 @@ paths:
       description: |-
         Sets the owner, the work type or the operator of one thread of the workspace. An agent may label its own threads. A workspace sets the operator when one is registered for the thread.
 
-        A member that is left out stays as it is. `null` takes away what the thread itself has, and the thread that started it, its thread group, its T3 Code project or its workspace gives it again. `unassigned` as the owner sets that the thread belongs to none. Broam keeps a label for a thread that it has not seen yet.
+        A member that is left out stays as it is. `null` takes away what the thread itself has, and the thread that started it, a budget that covers its work type, its thread group, its T3 Code project or its workspace gives it again. `unassigned` as the owner sets that the thread belongs to none. Broam keeps a label for a thread that it has not seen yet.
 
-        A label counts from the interval in progress on. The first label of a thread that no budget covered counts for everything the thread has used in the present weeks. Only a person can move what was used before.
+        A label counts from the interval in progress on. Two come with everything the thread has used in the present weeks: the first owner of a thread that no budget covered, and the first work type of any thread. So when a budget covers that type and nothing closer says whom the thread is for, the budget gets all of it, also what had counted in the budget of its project. Only a person can move anything else that was used before.
       parameters:
         - name: thread
           in: path
@@ -775,7 +775,7 @@ paths:
       description: |-
         The agent that runs an epic says this once, when all of its work is done. In the same step the epic's share goes back to its product's budget, or to Unassigned when the product has none, and its estimate, its mark as ready work and what is left of its releases end. What the epic used stays on record. A person sees it on the budget page and can put it back.
 
-        Nothing is stopped. The epic stays the owner of its threads, the one that reports this included, and what they use counts in `counts-in` from now on, with what they used in the present weeks. A held one is decided again there at once. New work in the epic's name counts there too, and does not open the epic again.
+        Nothing is stopped. The epic stays the owner of its threads, the one that reports this included, and what they used in the present weeks goes with the share, to `counts-in`. What they use from now on counts there too. Only when that is `unassigned`, work of a type that a budget covers counts in that budget from now on. A held one is decided again at once. New work in the epic's name counts in the same way, and does not open the epic again.
 
         **This is all that a workspace can change about the division of the week.** The report names no share and no budget to give it to. There is no such call for a product, and none that takes a report back.
 
@@ -2155,7 +2155,7 @@ components:
           type: boolean
           description: Whether a person has put it back after an agent had finished it. An agent's report is refused then.
         counts-in:
-          description: The budget that its work counts in. It is its own when it has one.
+          description: The budget that its work counts in. It is its own when it has one. With `unassigned`, work of a type that a budget covers counts in that budget.
           $ref: '#/components/schemas/BudgetRef'
         estimate:
           description: '`null` without one.'
@@ -2236,7 +2236,7 @@ components:
             - $ref: '#/components/schemas/ReturnedShare'
             - type: 'null'
         counts-in:
-          description: The budget that the epic's work counts in from now on.
+          description: Where the share went, with what the epic was charged in the present week until now. Later work counts there too, but for `unassigned`, where work of a type that a budget covers counts in that budget.
           $ref: '#/components/schemas/BudgetRef'
         running:
           type: integer

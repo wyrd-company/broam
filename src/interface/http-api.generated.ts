@@ -343,7 +343,7 @@ export interface Epic {
   readonly finished: EpicEnd | null;
   /** Whether a person has put it back after an agent had finished it. An agent's report is refused then. */
   readonly "kept-open": boolean;
-  /** The budget that its work counts in. It is its own when it has one. */
+  /** The budget that its work counts in. It is its own when it has one. With `unassigned`, work of a type that a budget covers counts in that budget. */
   readonly "counts-in": BudgetRef;
   /** `null` without one. */
   readonly estimate: {
@@ -378,7 +378,7 @@ export interface EpicFinished {
   readonly "put-back-at": Time | null;
   /** What this report gave back. `null` when the epic had no share, and with `already`. */
   readonly returned: ReturnedShare | null;
-  /** The budget that the epic's work counts in from now on. */
+  /** Where the share went, with what the epic was charged in the present week until now. Later work counts there too, but for `unassigned`, where work of a type that a budget covers counts in that budget. */
   readonly "counts-in": BudgetRef;
   /** How many other threads of the epic have a turn in progress. They go on. */
   readonly running: number;

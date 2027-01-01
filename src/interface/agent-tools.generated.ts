@@ -21,7 +21,7 @@ export interface RequestStart {
     /** The model, such as `gpt-6.2-sol`. */
     readonly model: string;
   }[];
-  /** The project or epic that the work is for, such as `storefront` or `storefront/checkout-epic`. Leave it out for what this thread works for, also when that has no name. `unassigned` is for none. */
+  /** The project or epic that the work is for, such as `storefront` or `storefront/checkout-epic`. Leave it out for what this thread works for. When that is nothing, the work counts in the budget for its kind of work, or in none. `unassigned` is for none, whatever its kind. */
   readonly owner?: string;
 }
 
@@ -39,7 +39,7 @@ export interface WithdrawStart {
   readonly start: string;
 }
 
-/** Says which project or epic this thread works for, and which kind of work it does. Say it once, when `show_budget` names another one or none. Threads that this one starts count for the same. Give at least one of the two. */
+/** Says which project or epic this thread works for, and which kind of work it does. Say it once, when `show_budget` names another one, or none although the work is for one. A project or epic comes before a budget for the kind of work. Threads that this one starts count for the same. Give at least one of the two. */
 export interface LabelThread {
   /** The project or epic, such as `storefront` or `storefront/checkout-epic`, or `unassigned` for none. */
   readonly owner?: string;

@@ -89,6 +89,9 @@ function endOf({ finished, estimate }: Epic, called: string): string {
 /** What work counts for, in a sentence about a thread, where "Unassigned" means nothing. */
 const counted = ({ id, name }: BudgetRef): string => (id === "unassigned" ? "as work without a budget" : `for ${name}`);
 
+/** The same of what an epic's threads use after its end. Where its share is nobody's, a budget can cover their types of work. */
+const countedAfter = (into: BudgetRef, now = ""): string => `${counted(into)}${now}${into.id === "unassigned" ? ", or in the budget for its type where there is one" : ""}`;
+
 const begin = (request: string, { "provider-instance": instance, model }: ModelChoice): string => `call delegate_task with clientRequestId ${request}, provider instance ${instance} and model ${model}`;
 const ASKS_ITSELF = "The new thread asks Broam itself before its first turn.";
 /** What a start's state asks of the agent. */
@@ -124,7 +127,7 @@ async function showEpic(epic: string, caller: Caller): Promise<Said> {
   if (found.status !== 200) return found.status === 0 ? refused(found) : fail(NO_BUDGETS);
   if (budgets.status !== 200) return budgets.status === 0 ? refused(budgets) : fail(NO_BUDGETS);
   const { name, finished, "counts-in": countsIn } = found.body;
-  const where = finished !== null ? ` Its work counts ${counted(countsIn)} now.` : countsIn.id === epic ? "" : ` It has no budget of its own, so its work counts ${counted(countsIn)}.`;
+  const where = finished !== null ? ` Its work counts ${countedAfter(countsIn, " now")}.` : countsIn.id === epic ? "" : ` It has no budget of its own, so its work counts ${countedAfter(countsIn)}.`;
   const rooms = budgets.body.budgets.find(({ id }) => id === countsIn.id)?.pools ?? [];
   return say([`${endOf(found.body, `${name} (${epic})`)}${where}`, ...(budgets.body["limits-set"] ? roomsOf(rooms, budgets.body) : [NO_BUDGETS])].join("\n"));
 }
@@ -152,6 +155,7 @@ const TOOLS: Tools = {
     const type = label["work-type"].value === null ? "" : `, as ${label["work-type"].value}`;
     const head =
       owner === null ? `This thread works for no project or epic, so it counts ${counted(budget)}${type}.`
+      : label.owner.from === "work-type" ? `This thread counts for ${budget.name} (${owner}), the budget for its type of work.`
       : owner === budget.id ? `This thread counts for ${budget.name} (${owner})${type}.`
       : `This thread works for ${owner}, which has no budget of its own and counts ${counted(budget)}${type}.`;
     const found = isEpic(owner) ? await askEpic(owner, caller) : null;
@@ -215,7 +219,7 @@ const TOOLS: Tools = {
     if (answer === null) return UNCONFIRMED;
     if (answer.status !== 200) return answer.status === 0 ? refused(answer) : fail("Broam kept no label.");
     const { owner: { value: of }, "work-type": { value: as } } = answer.body;
-    return say(`This thread counts for ${of === null || of === "unassigned" ? "no project or epic" : of}${as === null ? "" : `, as ${as}`}, from now on.`);
+    return say(`This thread counts for ${of === null || of === "unassigned" ? "no project or epic" : of}${as === null ? "" : `, as ${as}`}: from now on, and for all that it used this week where nothing had said it before.`);
   },
 
   async send_estimate({ epic, name, tasks, finished_tasks: finished, work }, { tell }) {
@@ -249,7 +253,7 @@ const TOOLS: Tools = {
     if (already) return say(`${name} was finished already, by ${finished.by === "agent" ? "an agent" : "a person"} on ${when(finished.at)}. Nothing has changed.`);
     const seen = "and people see that on the Budget page.";
     const share = returned === null ? null : [`${returned.share}%`, ...(returned.exceptions.length === 0 ? [] : [`and ${listed(returned.exceptions.map(({ pool, share: there }) => `${there}% on ${pool.name}`))},`])].join(", ");
-    const goOn = running + waiting === 0 ? `This thread goes on, and counts ${counted(into)}.` : `${others(name, running, waiting)} They and this thread go on, and count ${counted(into)} now.`;
+    const goOn = running + waiting === 0 ? `This thread goes on, and counts ${countedAfter(into)}.` : `${others(name, running, waiting)} They and this thread go on, and count ${countedAfter(into, " now")}.`;
     return say(`${share === null ? `${name} is finished, ${seen}` : `${name} is finished. Its share of ${share} is back in ${into.name}, ${seen}`} ${goOn}`);
   },
 };

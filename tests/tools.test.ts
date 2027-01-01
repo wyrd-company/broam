@@ -147,7 +147,7 @@ suite("the tools of a coding agent", { concurrency: false }, () => {
   const room = (pool: typeof CLAUDE, share: number, used: number, left: number | null = share - used, more: object = {}) => ({ pool, "resets-at": pool === CLAUDE ? "2027-03-10T09:00:00Z" : "2027-03-11T07:00:00Z", share, used, left, borrows: false, state: "open", reasons: [], reopens: null, ...more });
   const closed = (reopens: object = { at: "2027-03-10T09:00:00Z", about: false }) => room(CLAUDE, 40, 42.2, 0, { state: "closed", reasons: [USED_UP], reopens });
   const label = (owner: string | null, type: string | null = null): Label => ({ owner: { value: owner, from: owner === null ? null : "thread" }, "work-type": { value: type, from: type === null ? null : "thread" }, operator: { value: null, from: null } });
-  const NAMES: Record<string, string> = { storefront: "Storefront", "storefront/checkout-epic": "Checkout", unassigned: "Unassigned" };
+  const NAMES: Record<string, string> = { storefront: "Storefront", "storefront/checkout-epic": "Checkout", "dependency-updates": "Dependency updates", unassigned: "Unassigned" };
   const ref = (id: string) => ({ id, name: NAMES[id]! });
   /** Every budget with what it has, and what the thread is for that asks. */
   const budgets = (rooms: Record<string, readonly object[]>, about: { readonly label: Label; readonly in: string } | null = null): Answer => ({
@@ -183,6 +183,8 @@ suite("the tools of a coding agent", { concurrency: false }, () => {
         return { ...known, body: { ...(known.body as object), "unread-providers": [{ provider: { id: "codex", name: "Codex" }, since: "2027-03-06T18:00:00Z" }] } };
       },
       "The thread works for nothing that has a name": () => budgets({ unassigned: [room(CLAUDE, 40, 12)] }, { label: label(null), in: "unassigned" }),
+      "A budget covers its type of work": () => budgets({ "dependency-updates": [room(CLAUDE, 10, 4)] }, { label: { ...label("dependency-updates", "dependency-updates"), owner: { value: "dependency-updates", from: "work-type" } }, in: "dependency-updates" }),
+      "A finished epic whose project has no budget": ({ path }) => (path === "/v1/budgets" ? budgets({ unassigned: [room(CLAUDE, 50, 4)] }) : epic({ finished: { at: "2027-03-07T02:10:00Z", by: "agent" }, "counts-in": ref("unassigned") })),
       "A finished epic": ({ path }) => (path === "/v1/budgets" ? budgets({ storefront: [room(CLAUDE, 50, 4)] }) : epic({ finished: { at: "2027-03-07T02:10:00Z", by: "agent" }, "counts-in": ref("storefront") })),
       "Every budget": () => budgets({ storefront: [room(CLAUDE, 10, 4)], "storefront/checkout-epic": [closed({ at: "2027-03-08T11:20:00Z", about: true })], unassigned: [room(CLAUDE, 40, 12)] }),
       "Nobody has set a budget yet": () => ({ status: 200, body: { ...(budgets({ unassigned: [room(CLAUDE, 90, 60)] }, { label: label(null), in: "unassigned" }).body as object), "limits-set": false } }),
@@ -198,7 +200,7 @@ suite("the tools of a coding agent", { concurrency: false }, () => {
       "It waits for that and for a second reason": () => ({ status: 200, body: { ...waiting(null), reasons: [ONE_PLACE, NEARLY_FULL] } as unknown as StartAnswer }),
       "Broam does not answer": () => null,
       "T3 Code has no such model here": () => refusal(422, "unknown-model", 'claudeAgent has no model "opus-5.6". It has claude-opus-5-6 and claude-fable-5-2. Correct it and ask again with the same request ID.'),
-      "The thread works for nothing that has a name, so the work counts in Unassigned": () => admitted({ start: "start-91d4", "request-id": "tidy-up-1", owner: "unassigned", budget: ref("unassigned"), model: { "provider-instance": "codex", model: "gpt-6.2-sol" } }),
+      "The thread works for nothing that has a name, so it is work without a budget": () => admitted({ start: "start-91d4", "request-id": "tidy-up-1", owner: "unassigned", budget: ref("unassigned"), model: { "provider-instance": "codex", model: "gpt-6.2-sol" } }),
       "The session is no thread": () => null,
     },
     wait_for_start: {
@@ -230,6 +232,7 @@ suite("the tools of a coding agent", { concurrency: false }, () => {
     finish_epic: {
       "It is finished now": () => ended({ returned: { share: 40, exceptions: [{ pool: CODEX, share: 20 }] }, running: 2, waiting: 1 }),
       "It had no budget": () => ended({}),
+      "Its project has no budget": () => ended({ returned: { share: 40, exceptions: [] }, "counts-in": ref("unassigned") }),
       "It was finished before": () => ended({ already: true, finished: { at: "2027-03-06T18:30:00Z", by: "person" } }),
       "A person has put it back": () => refusal(409, "epic-kept-open", "A person put Checkout back after an agent had finished it. It stays open until a person finishes it. Do not report it again."),
       "A person has put it back while the answer was on its way": () => ended({ returned: { share: 40, exceptions: [] }, "put-back-at": "2027-03-07T08:05:00Z" }),
