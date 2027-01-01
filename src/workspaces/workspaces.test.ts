@@ -27,7 +27,7 @@ test("a session that takes long to end does not put an older address in the plac
     return { address, follow: async () => undefined, close } as unknown as T3Code;
   };
   const silent = { good: () => undefined, bad: () => undefined, plain: () => undefined };
-  const unused = { saveProjects: () => undefined, saveThreads: () => undefined, saveSessions: () => undefined, takeLimits: () => undefined, join: () => undefined, renewSession: () => false };
+  const unused = { saveProjects: () => undefined, saveThreads: () => undefined, saveSessions: () => undefined, takeLimits: () => undefined, join: () => undefined, renewSession: () => false, saveScheduled: () => undefined, setSilent: () => undefined };
   const workspaces = new Workspaces(store, { ...unused, workspaceOf: (name) => store.workspaceOf(name, now()) }, {} as Xolotl, { heard: () => undefined, isLimited: () => false }, silent, now, connect);
   workspaces.start();
   assert.deepEqual(open(), ["http://one:3773"]);
@@ -163,7 +163,7 @@ test("Workspaces picture follows only shell synced signals and ignores follow er
       close: async () => undefined,
     }) as unknown as T3Code;
   const log = { good: () => undefined, bad: (_where: string, text: string) => logged.push(text), plain: () => undefined };
-  const unused = { saveProjects: () => undefined, saveThreads: () => undefined, saveSessions: () => undefined, takeLimits: () => undefined, join: () => undefined, workspaceOf: () => null, renewSession: () => false };
+  const unused = { saveProjects: () => undefined, saveThreads: () => undefined, saveSessions: () => undefined, takeLimits: () => undefined, join: () => undefined, workspaceOf: () => null, renewSession: () => false, saveScheduled: () => undefined, setSilent: () => undefined };
   const workspaces = new Workspaces(store, unused, {} as Xolotl, { heard: () => undefined, isLimited: () => false, pictureChanged: (id, state) => changes.push([id, state]) }, log, now, connect);
   workspaces.start();
   try {

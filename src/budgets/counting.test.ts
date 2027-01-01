@@ -633,6 +633,6 @@ test("what was written down for the intervals of a week goes when the week is se
   const store = new Store(null);
   const paid = { client: null, session: "s", model: null, budget: "a", kind: "returning" as const, allowance: null, percent: 1 };
   for (const [interval, start] of [[MONDAY - HOUR, MONDAY - WEEK], [MONDAY, MONDAY]] as const) store.keepCounted(CLAUDE, { interval, start, from: start, used: 1, loans: 1, lent: new Map([["a", 1]]) }, [{ interval, ...paid }]);
-  store.settle(CLAUDE, { isConfirmed: true, next: null, learned: null, period: { start: MONDAY - WEEK, end: MONDAY, resetsAt: MONDAY, from: MONDAY - WEEK, to: MONDAY, divided: 5, before: 0, outside: 0, workPerPercent: 1, charges: [] } }, () => ({ owner: null, "work-type": null, operator: null }));
+  store.settle(CLAUDE, { isConfirmed: true, next: null, learned: null, period: { start: MONDAY - WEEK, end: MONDAY, resetsAt: MONDAY, from: MONDAY - WEEK, to: MONDAY, divided: 5, before: 0, outside: 0, workPerPercent: 1, charges: [] } }, null);
   assert.deepEqual([store.counted(CLAUDE), store.paidBack(CLAUDE)], [[{ interval: MONDAY, start: MONDAY, from: MONDAY, used: 1, loans: 1, lent: new Map([["a", 1]]) }], [{ interval: MONDAY, ...paid }]]);
 });

@@ -75,6 +75,8 @@ export interface KnownBy {
   readonly ancestorsOf: (workspace: string, thread: string) => readonly string[];
   /** What was written down for a charge of a removed workspace, or `null` when none was. */
   readonly settledOf?: (charge: Pick<Charge, "workspace" | "session" | "interval"> & { readonly client?: string | null }) => { readonly change: string; readonly workspace: string; readonly thread: string | null; readonly purpose: Purpose } | null;
+  /** Whether a workflow or a scheduled task had begun the thread of a charge, or the one that started it. */
+  readonly isScheduled?: (charge: Pick<Charge, "workspace" | "session" | "interval"> & { readonly client?: string | null }) => boolean;
 }
 /** Gives what was known before a time. `said` is until when what was said of a thread counts, where that is earlier. */
 export type KnownAt = (time: Seconds, said?: Seconds) => KnownBy;
@@ -91,7 +93,7 @@ export class Pools {
   readonly #xolotl: Pick<Xolotl, "accounts" | "intervals">;
   readonly #corrections: Corrections;
   readonly #purposes: Purposes;
-  readonly #counting: Pick<Counting, "counter" | "noted">;
+  readonly #counting: Pick<Counting, "counter" | "noted" | "stood">;
   readonly #now: () => Seconds;
   readonly #settleRemovals: (until: Seconds, onlyFrom?: Seconds) => void;
   #isPresent = false;
@@ -101,7 +103,7 @@ export class Pools {
   /** What the last pass read of each provider's open periods, from what was committed, so that the next one reads only what came since. */
   readonly #open = new Map<KnownProvider, { readonly from: Seconds; readonly through: Seconds; readonly state: string; readonly usage: UsageIn[] }>();
 
-  constructor(store: Store, xolotl: Pick<Xolotl, "accounts" | "intervals">, corrections: Corrections, purposes: Purposes, counting: Pick<Counting, "counter" | "noted">, now: () => Seconds, settleRemovals: (until: Seconds, onlyFrom?: Seconds) => void = () => undefined) {
+  constructor(store: Store, xolotl: Pick<Xolotl, "accounts" | "intervals">, corrections: Corrections, purposes: Purposes, counting: Pick<Counting, "counter" | "noted" | "stood">, now: () => Seconds, settleRemovals: (until: Seconds, onlyFrom?: Seconds) => void = () => undefined) {
     this.#store = store;
     this.#xolotl = xolotl;
     this.#corrections = corrections;
@@ -487,10 +489,11 @@ export class Pools {
     });
   }
 
-  /** Writes a period for good, with what its work was for as it was known when it ended, and what paid for it. */
-  #settle(limit: Limit, ended: EndedPeriod, { purposeOf, settledOf }: KnownBy): void {
-    const period = { ...ended.period, charges: withPaid(ended.period.charges, this.#counting.noted(limit, ended.period).paid) };
-    this.#store.settle(limit, { ...ended, period }, purposeOf, settledOf);
+  /** Writes a period for good, with what its work was for as it was known when it ended, and what paid for it. Of a week it also writes how every budget stood. */
+  #settle(limit: Limit, ended: EndedPeriod, { purposeOf, settledOf, isScheduled }: KnownBy): void {
+    const paid = { ...ended.period, charges: withPaid(ended.period.charges, this.#counting.noted(limit, ended.period).paid) };
+    const period = { ...paid, charges: this.#store.chargesOf(paid, purposeOf, settledOf).map((charge) => ({ ...charge, scheduled: isScheduled?.(charge) ?? false })) };
+    this.#store.settle(limit, { ...ended, period }, kindOf(limit) === "weekly" ? this.#counting.stood(limit, period) : null);
   }
 }
 

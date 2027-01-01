@@ -189,9 +189,9 @@ CREATE TABLE IF NOT EXISTS pending_send (
   workspace TEXT NOT NULL, thread TEXT NOT NULL, message_id TEXT NOT NULL, at INTEGER NOT NULL, budget TEXT NOT NULL, pools TEXT NOT NULL,
   PRIMARY KEY (workspace, thread, message_id)
 ) STRICT, WITHOUT ROWID;
--- When a hook of a provider instance asked last, in milliseconds, how many turns went ahead without asking since, and when the first of them began. The row without an instance has when the setup command ran.
+-- When a hook of a provider instance asked last, in milliseconds, how many turns went ahead without asking since, and when the first and the last of them began. The row without an instance has when the setup command ran.
 CREATE TABLE IF NOT EXISTS asking (
-  workspace TEXT NOT NULL, instance TEXT NOT NULL, at INTEGER NOT NULL, unasked INTEGER NOT NULL, since INTEGER,
+  workspace TEXT NOT NULL, instance TEXT NOT NULL, at INTEGER NOT NULL, unasked INTEGER NOT NULL, since INTEGER, latest INTEGER,
   PRIMARY KEY (workspace, instance)
 ) STRICT, WITHOUT ROWID;
 -- Automated starts: waiting, admitted, withdrawn or taken. One record holds its models, IDs, reservation and run evidence.
@@ -282,7 +282,10 @@ CREATE INDEX IF NOT EXISTS release_of_item ON release (item, number);
 CREATE TABLE IF NOT EXISTS notice (id TEXT PRIMARY KEY, at INTEGER NOT NULL, event TEXT NOT NULL, published INTEGER NOT NULL DEFAULT 0) STRICT, WITHOUT ROWID;
 `;
 /** A change of a table above also needs a migration here, as `Tables` says. */
-export const TABLES: Tables = { name: "turns.db", mark: 0x42726d54, schema: SCHEMA, migrations: [] };
+export const TABLES: Tables = { name: "turns.db", mark: 0x42726d54, schema: SCHEMA, migrations: [
+  // 0.2.0: when the last turn began that did not ask. Before, only the first was kept.
+  "ALTER TABLE asking ADD COLUMN latest INTEGER; UPDATE asking SET latest = since;",
+] };
 
 /**
  * What was decided about turns, and what is on hold because of it. It is in a file of its own, so that a hook waits for
@@ -453,20 +456,20 @@ export class TurnStore {
   // Whether the hooks of each provider instance ask.
 
   hookAsked(workspace: string, instance: string, at: Milliseconds): void {
-    this.#db.run("INSERT INTO asking VALUES (?, ?, ?, 0, NULL) ON CONFLICT DO UPDATE SET at = excluded.at, unasked = 0, since = NULL", workspace, instance, at);
+    this.#db.run("INSERT INTO asking VALUES (?, ?, ?, 0, NULL, NULL) ON CONFLICT DO UPDATE SET at = excluded.at, unasked = 0, since = NULL, latest = NULL", workspace, instance, at);
   }
 
   /** Forgets what is known of a workspace's provider instances, and keeps when that was. */
   setupRan(workspace: string, at: Milliseconds): void {
     this.#db.transaction(() => {
       this.#db.run("DELETE FROM asking WHERE workspace = ?", workspace);
-      this.#db.run("INSERT INTO asking VALUES (?, '', ?, 0, NULL)", workspace, at);
+      this.#db.run("INSERT INTO asking VALUES (?, '', ?, 0, NULL, NULL)", workspace, at);
     });
   }
 
   /** Counts a turn that did not ask, by when it began. */
   wentAhead(workspace: string, instance: string, began: Seconds): void {
-    this.#db.run("INSERT INTO asking VALUES (?, ?, 0, 1, ?) ON CONFLICT DO UPDATE SET unasked = unasked + 1, since = min(coalesce(since, excluded.since), excluded.since)", workspace, instance, began);
+    this.#db.run("INSERT INTO asking VALUES (?, ?, 0, 1, ?, ?) ON CONFLICT DO UPDATE SET unasked = unasked + 1, since = min(coalesce(since, excluded.since), excluded.since), latest = max(coalesce(latest, excluded.latest), excluded.latest)", workspace, instance, began, began);
   }
 
   /** When a hook of a provider instance asked last, or the setup command ran since. */
@@ -474,8 +477,9 @@ export class TurnStore {
     return this.#db.get("SELECT coalesce(max(at), 0) AS at FROM asking WHERE workspace = ? AND instance IN (?, '')", workspace, instance)!["at"] as Milliseconds;
   }
 
-  asking(workspace: string): { readonly instance: string; readonly unasked: number; readonly since: Seconds | null }[] {
-    return this.#db.all("SELECT instance, unasked, since FROM asking WHERE workspace = ?", workspace) as unknown as { instance: string; unasked: number; since: Seconds | null }[];
+  /** What is known of each provider instance: when its hook asked last, or 0, how many turns went ahead since, and when the first and the last of them began. */
+  asking(workspace: string): { readonly instance: string; readonly at: Milliseconds; readonly unasked: number; readonly since: Seconds | null; readonly latest: Seconds | null }[] {
+    return this.#db.all("SELECT instance, at, unasked, since, latest FROM asking WHERE workspace = ?", workspace) as unknown as { instance: string; at: Milliseconds; unasked: number; since: Seconds | null; latest: Seconds | null }[];
   }
 
   // Starts (unified single record for start requests, admissions, reservations, run evidence, and thread models).

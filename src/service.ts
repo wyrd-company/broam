@@ -318,6 +318,8 @@ export class Service {
       join: (...given) => background.ask("join", ...given),
       workspaceOf: (...given) => background.ask("workspaceOf", ...given),
       renewSession: (...given) => background.ask("renewSession", ...given),
+      saveScheduled: (...given) => background.ask("saveScheduled", ...given),
+      setSilent: (...given) => background.ask("setSilent", ...given),
     };
     this.#workspaces = new Workspaces(store, writer, this.#xolotl, {
       heard: (...said) => {
@@ -326,6 +328,7 @@ export class Service {
       },
       isLimited: () => background.stands.isLimited,
       rejoined: (id) => this.#turns.forgetWorkspace(id),
+      isWorkflows: (workspace, message) => turnStore.startByMessage(workspace, message)?.workflow != null,
       providers: (id) => {
         this.#starts.providersChanged(id);
         this.#reviewSoon();

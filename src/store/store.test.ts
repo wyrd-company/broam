@@ -8,8 +8,8 @@ import { DatabaseSync } from "node:sqlite";
 import { suite, test } from "node:test";
 
 import { NOTHING } from "../../tests/running.ts";
+import type { StoodAll } from "../budgets/settling.ts";
 import { MONDAY, used } from "../../tests/told.ts";
-import type { EndedPeriod } from "../pools/measure.ts";
 import { DAY, INTERVAL, WEEK, type Interval, type Seconds } from "../pools/types.ts";
 import { OtherVersionError } from "./database.ts";
 import { TurnStore } from "./turn-store.ts";
@@ -143,12 +143,16 @@ suite("what was measured", () => {
     record(store, interval(0), [reading(START + 100, 1)]);
     const charge = { workspace: null, client: "agents/box", session: "a", model: "claude-opus-5-6", work: 1, percent: 2 };
     const period = { start: START, end: START + WEEK, resetsAt: START + WEEK, from: START, to: START + WEEK, divided: 5, before: 1, outside: null, workPerPercent: null };
-    const ended: EndedPeriod = { period: { ...period, charges: [{ ...charge, interval: START }, { ...charge, interval: START + INTERVAL }] }, isConfirmed: true, next: { at: START + WEEK, readFrom: START + WEEK, ended: { resetsAt: START + WEEK, used: 5 } }, learned: { since: START, stretches: [10], low: [] } };
     const purpose = { owner: "storefront", "work-type": "review", operator: null };
-    store.settle(CLAUDE, ended, () => purpose);
+    const stood: StoodAll = { reserve: 10, reserveLeft: 8, budgets: [{ budget: "storefront", name: "Storefront", product: null, share: 90, used: 4, extra: 0.5, borrowed: 0, lent: 0, expired: 86.5 }] };
+    const ended = { period: { ...period, charges: [{ ...charge, ...purpose, interval: START, extra: 0.5 }, { ...charge, ...purpose, interval: START + INTERVAL }] }, isConfirmed: true, next: { at: START + WEEK, readFrom: START + WEEK, ended: { resetsAt: START + WEEK, used: 5 } }, learned: { since: START, stretches: [10], low: [] } };
+    store.settle(CLAUDE, ended, stood);
     assert.deepEqual(store.periodsOf(CLAUDE), [{ ...period, charges: [{ ...charge, ...purpose, interval: START + INTERVAL, work: 2, percent: 4, paid: 0 }] }]);
     assert.deepEqual(store.settledUntil(CLAUDE), { beginning: ended.next, learned: ended.learned });
-    assert.throws(() => store.settle(CLAUDE, ended, () => purpose), /UNIQUE/u);
+    assert.throws(() => store.settle(CLAUDE, ended, null), /UNIQUE/u);
+    const [week] = store.lastPeriods(CLAUDE, 6);
+    assert.deepEqual([week!.reserve, week!.reserveLeft, store.stoodIn(week!)], [10, 8, stood.budgets]);
+    assert.deepEqual(store.chargedIn(week!, "owner"), [{ name: "storefront", scheduled: false, percent: 4, extra: 0.5 }]);
     assert.equal(store.periodsOf(CLAUDE)[0]!.charges.length, 1);
   });
 
@@ -160,7 +164,7 @@ suite("what was measured", () => {
     store.recordInterval({ start: START + 3 * INTERVAL, usage: [used("c", 1, { provider: "codex", account: "codex-1" })] });
     store.recordReadings([reading(old, 9), reading(old, 9, short)], true, 0);
     const period = { start: START, end: START + INTERVAL, resetsAt: START + INTERVAL, from: START, to: START + INTERVAL, divided: 0, before: 0, outside: 0, workPerPercent: null, charges: [] };
-    for (const limit of [CLAUDE, SHORT]) store.settle(limit, { period, isConfirmed: true, next: { at: START + INTERVAL, readFrom: START + INTERVAL, ended: { resetsAt: START + INTERVAL, used: 0 } }, learned: null }, () => NOTHING);
+    for (const limit of [CLAUDE, SHORT]) store.settle(limit, { period, isConfirmed: true, next: { at: START + INTERVAL, readFrom: START + INTERVAL, ended: { resetsAt: START + INTERVAL, used: 0 } }, learned: null }, null);
     store.deleteBefore(old);
     assert.deepEqual(kept(store), [1, 2], "both pools are open since the second interval");
     assert.deepEqual(store.readingsOf(CLAUDE).map((one) => one.used), [1, 2, 9]);
@@ -301,7 +305,7 @@ suite("workspaces", () => {
     const charge = { interval: START, workspace: null, client: "agents/box", session: "a", model: null, work: 1, percent: 1 };
     const charges = [charge, { ...charge, interval: START + INTERVAL }, { ...charge, interval: START + 2 * INTERVAL }];
     const period = { start: START, end: START + WEEK, resetsAt: START + WEEK, from: START, to: START + WEEK, divided: 3, before: 0, outside: 0, workPerPercent: null, charges };
-    store.settle(CLAUDE, { period, isConfirmed: true, next: null, learned: null }, ({ interval }) => ({ ...NOTHING, owner: interval < START + 2 * INTERVAL ? "storefront" : "billing" }));
+    store.settle(CLAUDE, { period: { ...period, charges: charges.map((one) => ({ ...one, ...NOTHING, owner: one.interval < START + 2 * INTERVAL ? "storefront" : "billing" })) }, isConfirmed: true, next: null, learned: null }, null);
     const settled = store.periodsOf(CLAUDE);
     assert.deepEqual(settled[0]!.charges.map(({ owner, percent, workspace }) => [owner, percent, workspace]), [["storefront", 2, null], ["billing", 1, null]]);
     store.join(joining("one"), START + WEEK);
@@ -312,8 +316,8 @@ suite("workspaces", () => {
     const store = new Store(null);
     assert.equal(store.lastWeekEnd(), null);
     const period = { start: START, end: START + DAY, resetsAt: START + WEEK, from: START, to: START + DAY, divided: 1, before: 0, outside: 0, workPerPercent: null, charges: [] };
-    store.settle(CLAUDE, { period, isConfirmed: true, next: null, learned: null }, () => NOTHING);
-    store.settle(SHORT, { period: { ...period, start: START + 2 * DAY, end: START + 2 * DAY + 5 * 3600, resetsAt: START + 2 * DAY + 5 * 3600 }, isConfirmed: true, next: null, learned: null }, () => NOTHING);
+    store.settle(CLAUDE, { period, isConfirmed: true, next: null, learned: null }, null);
+    store.settle(SHORT, { period: { ...period, start: START + 2 * DAY, end: START + 2 * DAY + 5 * 3600, resetsAt: START + 2 * DAY + 5 * 3600 }, isConfirmed: true, next: null, learned: null }, null);
     store.endAccount({ provider: "claude", id: CLAUDE.account, since: START });
     assert.equal(store.lastWeekEnd(), START + DAY);
   });
@@ -399,7 +403,7 @@ suite("workspaces", () => {
       { interval: START + WEEK + INTERVAL, client: "agents/box", session: "s1", model: "claude-opus-5-6", budget: "shop", kind: "override", allowance: second.id, percent: 1.5 },
     ]);
     const period = { start: START, end: START + WEEK, resetsAt: START + WEEK, from: START, to: START + WEEK, divided: 10, before: 0, outside: 0, workPerPercent: 1, charges: [] };
-    store.settle(CLAUDE, { period, isConfirmed: true, next: null, learned: null }, () => NOTHING);
+    store.settle(CLAUDE, { period, isConfirmed: true, next: null, learned: null }, null);
     assert.equal(store.override(first.id)!.pools[0]!.settledUsed, 2.5);
     assert.equal(store.override(second.id)!.pools[0]!.settledUsed, null, "the next period's override is still open");
     assert.equal(store.withdrawOverride(second.id, START + WEEK + 2 * INTERVAL), true);

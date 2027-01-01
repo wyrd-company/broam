@@ -15,6 +15,8 @@ import { VERSION } from "../version.ts";
 const LOOK_BACK = 5 * WEEK;
 /** How many threads of one server are read at once. */
 const READERS = 3;
+/** How many threads a look asks at most what began them. After an update there are those of a whole week. */
+const TRACED = 60;
 /** How long a workspace may stay catching up on the monotonic clock before it is out of reach. */
 export const CATCH_UP_MS = 60_000;
 
@@ -144,7 +146,7 @@ const digestOf = (token: string): string => createHash("sha256").update(token).d
 
 /** What is written about workspaces. It can be done by another thread, and is done in the order in which it is asked for. */
 type Later<Methods> = { readonly [Name in keyof Methods]: Methods[Name] extends (...given: infer Given) => infer Result ? (...given: Given) => Result | Promise<Result> : never };
-export interface Writer extends Later<Pick<Tasks, "saveProjects" | "saveThreads" | "saveSessions" | "takeLimits" | "join" | "workspaceOf" | "renewSession">> {}
+export interface Writer extends Later<Pick<Tasks, "saveProjects" | "saveThreads" | "saveSessions" | "takeLimits" | "join" | "workspaceOf" | "renewSession" | "saveScheduled" | "setSilent">> {}
 
 /** What the rest of Broam does with what a workspace has, and knows. */
 export interface Others {
@@ -158,6 +160,8 @@ export interface Others {
   readonly providers?: (workspace: string) => void;
   /** Called whenever a workspace's shell picture changes between `catching-up`, `current`, and `out-of-reach`. */
   readonly pictureChanged?: (workspace: string, state: WorkspacePicture) => void;
+  /** Whether a message is the one that a workflow's start sent. */
+  readonly isWorkflows?: (workspace: string, message: string) => boolean;
 }
 
 /** The workspaces that have joined: whose they are, and what their T3 Code servers have. */
@@ -219,7 +223,8 @@ export class Workspaces {
   }
 
   all(): (Workspace & { readonly unreachableSince: Seconds | null })[] {
-    return this.#store.workspaces().map((workspace) => ({ ...workspace, unreachableSince: this.#unreachableSince.get(workspace.id) ?? null }));
+    const silentSince = this.#store.silentSince();
+    return this.#store.workspaces().map((workspace) => ({ ...workspace, unreachableSince: this.#unreachableSince.get(workspace.id) ?? silentSince.get(workspace.id) ?? null }));
   }
 
   /** The T3 Code server that Broam follows for a workspace. */
@@ -389,11 +394,16 @@ export class Workspaces {
     if (state === "there") {
       if (since !== undefined) this.#log.good("Workspaces", `${workspace.name} answers again`);
       this.#unreachableSince.delete(workspace.id);
+      if (this.#store.silentSince().has(workspace.id)) await this.#writer.setSilent(workspace.id, null);
       // One server's failure keeps nothing from the others, and is tried again a minute later.
       await server.refreshLimits().catch((error: unknown) => this.#failed(workspace.id, error));
       await this.#findSessions(workspace, server).catch((error: unknown) => this.#failed(workspace.id, error));
+      await this.#traceThreads(workspace, server).catch((error: unknown) => this.#failed(workspace.id, error));
     } else if (since === undefined) {
-      this.#unreachableSince.set(workspace.id, this.#now());
+      // It can have been silent before this Broam started.
+      const silentSince = this.#store.silentSince().get(workspace.id);
+      this.#unreachableSince.set(workspace.id, silentSince ?? this.#now());
+      if (silentSince === undefined) await this.#writer.setSilent(workspace.id, this.#now());
       this.#log.bad("Workspaces", state === "silent" ? `${workspace.name} at ${workspace.address} does not answer. New turns there go ahead. Trying again every minute` : `${workspace.name} at ${workspace.address} does not accept Broam's session any more. Run the setup command there again`);
     }
   }
@@ -404,9 +414,26 @@ export class Workspaces {
     if (!this.#store.hasUnknownSession(id, from)) return;
     const threads = this.#store.threadsToRead(id, Math.max(from, (this.#store.oldestInterval() ?? 0) - INTERVAL));
     const read = async (): Promise<void> => {
-      for (let thread = threads.shift(); thread !== undefined; thread = threads.shift()) await this.#writer.saveSessions(id, thread.id, thread.run, await server.sessionsOf(thread.id));
+      for (let thread = threads.shift(); thread !== undefined; thread = threads.shift()) {
+        const { sessions, beganWith } = await server.lookInto(thread.id);
+        await this.#writer.saveSessions(id, thread.id, thread.run, sessions);
+        await this.#keepBeginning(id, thread.id, beganWith);
+      }
     };
     await Promise.all(Array.from({ length: READERS }, read));
+  }
+
+  async #keepBeginning(id: string, thread: string, beganWith: Awaited<ReturnType<T3Code["lookInto"]>>["beganWith"]): Promise<void> {
+    await this.#writer.saveScheduled(id, thread, beganWith !== null && (beganWith.scheduledTaskId !== null || this.#others.isWorkflows?.(id, beganWith.message) === true));
+  }
+
+  /** Looks once what began each thread that ran lately and that no other thread started. */
+  async #traceThreads({ id }: Workspace, server: T3Code): Promise<void> {
+    const threads = this.#store.threadsToTrace(id, this.#now() - WEEK, TRACED);
+    const trace = async (): Promise<void> => {
+      for (let thread = threads.shift(); thread !== undefined; thread = threads.shift()) await this.#keepBeginning(id, thread, (await server.lookInto(thread)).beganWith);
+    };
+    await Promise.all(Array.from({ length: READERS }, trace));
   }
 }
 
