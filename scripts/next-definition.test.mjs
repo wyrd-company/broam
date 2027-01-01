@@ -67,7 +67,7 @@ suite("the HTTP API of 0.2.0", () => {
   });
 
   test("takes a change ID with every change, and none with a read", () => {
-    const reads = ["budgets", "budget", "choices", "environments", "notifications", "report", "thread", "threads", "turn.check", "shares.preview", "budget.preview"];
+    const reads = ["budgets", "budget", "choices", "environments", "notifications", "report", "thread", "threads", "turn.check", "shares.preview", "budget.preview", "label.preview"];
     for (const { action, payload, result } of actions) {
       assert.equal((schemas[nameOf(payload)].required ?? []).includes("change-id"), !reads.includes(action), action);
       assert.equal((schemas[nameOf(result)].required ?? []).includes("undo-until"), !reads.includes(action), action);

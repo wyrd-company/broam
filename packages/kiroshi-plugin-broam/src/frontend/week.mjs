@@ -1,3 +1,5 @@
+import { canExpectReset, openResetForm, renderResetForm, renderResetLine, resetExpected } from "./expected-reset.mjs";
+import { canSeparate, renderSplitForm, renderSplitLines, separateSharesKey } from "./separate-shares.mjs";
 import { expectsReset, forecastEnd, insideFirst, partOfWeek, stopTime } from "./providers.mjs";
 // Providers' week headers (progress, forecast, reserve, short windows, promotions) and first-run view.
 import { controlIdentityKey, createIcon, createProviderMark, patchChildren, patchWhenChanged, reuseButton, syncInputValue, syncSelectOptions } from "./dom.mjs";
@@ -16,22 +18,6 @@ function rebasePromotion(promo, pool) {
   const fields = promotionFields(pool.promotion);
   const wasChanged = promo.factor !== promo.base.factor || promo.untilDate !== promo.base.untilDate;
   Object.assign(promo, { recorded: next, base: fields, ...fields, error: wasChanged ? "The promotion changed since you saw it." : null });
-}
-
-function resetExpected(pool, now) {
-  const at = pool["plan-until"];
-  const today = dateValueOf(new Date(at)) === dateValueOf(new Date(now));
-  return "Reset expected " + (today ? "today " + formatClockTime(at) : formatShortTime(at, { nowMs: Date.parse(now) }));
-}
-
-function resetNote(ctx, pool, open) {
-  const entry = pool["expected-reset"];
-  if (!entry || (!open && !expectsReset(pool))) return null;
-  const missed = entry.state === "missed";
-  const text = missed ? "Expected reset did not come"
-    : entry.state === "unknown" ? "Expected reset not confirmed"
-    : resetExpected(pool, ctx.state.overview.at);
-  return ctx.h("span", { class: "b-note b-expected" + (missed ? " b-warning" : "") }, createIcon(ctx.doc, "calendar-clock"), text);
 }
 
 export function renderWeekBar(ctx, pool, division) {
@@ -56,7 +42,7 @@ export function renderWeekBar(ctx, pool, division) {
         }`;
 
   const end = pool["plan-until"];
-  const time = !end ? null : expectsReset(pool) ? resetExpected(pool, state.overview.at)
+  const time = !end ? null : expectsReset(pool) ? resetExpected(pool, Date.parse(state.overview.at))
     : "Resets in " + formatDurationUntil(end, Date.parse(state.overview.at));
   const tipItems = [
     h("strong", null, usedVal === null ? "No reading" : `${pool.estimated ? "About " : ""}${percent(usedVal)} used`),
@@ -112,6 +98,7 @@ export function renderPromotion(ctx, pool, pools) {
       text: pool.promotion ? `${pool.promotion.factor}× until ${formatDate(pool.promotion.until)}` : "Add promotion",
       onclick: () => {
         const fields = promotionFields(pool.promotion);
+        Object.assign(state, { resetForm: null, splitForm: null });
         state.promoForm = { poolId: pool.id, recorded: JSON.stringify(pool.promotion), base: fields, ...fields, error: null };
         setPendingFocus(`promo-factor-${pool.id}`);
         render();
@@ -288,7 +275,7 @@ function poolLane(ctx, pool, column, division) {
     : note("Lands at " + pct(Math.round(pool.forecast)), "circle-check");
   const part = pool.inside && (pool.inside.part == null ? "of its own limit" : "of " + percent(100));
   const week = renderWeekBar(ctx, pool, division);
-  const expected = resetNote(ctx, pool, open);
+  const expected = renderResetLine(ctx, column, pool);
   patchWhenChanged(lane, JSON.stringify([pool, open, label, stop, outlook?.textContent, expected?.textContent, part]), () => [
     h("div", { class: "b-figures" },
       label && h("span", { class: "b-pool-label" }, label),
@@ -318,6 +305,8 @@ export function renderProviderHead(ctx, column, division) {
     ariaExpanded: String(open),
     onclick: () => {
       state.columns.set(id, !open);
+      if (open && state.resetForm?.provider === id) state.resetForm = null;
+      if (open && state.splitForm?.provider === id) state.splitForm = null;
       render();
     },
     update: (el) => patchWhenChanged(el, JSON.stringify([name, open]), () => [
@@ -332,7 +321,7 @@ export function renderProviderHead(ctx, column, division) {
   const lanes = reuseNode("pool-lanes:" + id, () => h("div", { class: "b-lanes" }));
   patchChildren(lanes, groups);
   const details = [];
-  let promo;
+  let form;
   if (open) {
     for (const reset of column.resets) {
       const claim = isCurrent() && describeClaim(reset, division, state.overview.at);
@@ -353,7 +342,23 @@ export function renderProviderHead(ctx, column, division) {
     if (count) details.push(h("span", { class: "b-sub" }, count, count === 1 ? " other account" : " other accounts", " not measured"));
     if (pools.length) {
       const promotion = pools.find((p) => p.promotion)?.promotion ?? null;
-      promo = renderPromotion(ctx, { id: pools[0].id, name, promotion }, pools.map((p) => p.id));
+      const ofPromotion = () => renderPromotion(ctx, { id: pools[0].id, name, promotion }, pools.map((p) => p.id));
+      if (state.resetForm?.provider === id) form = renderResetForm(ctx, column);
+      else if (state.splitForm?.provider === id) form = renderSplitForm(ctx, column);
+      else if (state.promoForm?.poolId === pools[0].id) form = ofPromotion();
+      if (!form) {
+        form = reuseNode("provider-links:" + id, () => h("div", { class: "x-links" }));
+        const link = (key, text, onclick) => reuseButton(doc, h, reuseNode, key, { className: "b-link", disabled: ctx.mutationsDisabled(), text, onclick });
+        patchChildren(form, [
+          canExpectReset(column) ? link("reset-add-" + id, "Expect a reset", () => openResetForm(ctx, column)) : null,
+          ofPromotion(),
+          canSeparate(column, state.overview) && !state.addForm && !state.editForm ? link(separateSharesKey(column), "Separate shares", () => {
+            ctx.separateShares.open(column);
+            ctx.setPendingFocus("split-target-" + id);
+            render();
+          }) : null,
+        ]);
+      }
     }
   }
   const facts = reuseNode("provider-details:" + id, () => h("div"));
@@ -361,6 +366,6 @@ export function renderProviderHead(ctx, column, division) {
   const unread = column["unread-since"] && reuseNode("unread:" + id, () => h("span", { class: "b-sub" }), (el) => {
     el.textContent = "Not read yet · Since " + formatShortTime(column["unread-since"]);
   });
-  patchChildren(head, [button, unread || lanes, details.length ? facts : null, promo]);
+  patchChildren(head, [button, unread || lanes, details.length ? facts : null, ...(open ? renderSplitLines(ctx, column) : []), form]);
   return head;
 }

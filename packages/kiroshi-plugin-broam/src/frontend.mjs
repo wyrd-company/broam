@@ -247,6 +247,7 @@ function untilOf({ reasons, reopens }) {
 function sourceKey(source) {
   if (source.kind === "workspace") return `ws:${source.workspace}`;
   if (source.kind === "project") return `pr:${source.workspace}/${source.project}`;
+  if (source.kind === "work-type") return `wt:${source["work-type"]}`;
   return `tg:${source["thread-group"]}`;
 }
 
@@ -298,7 +299,7 @@ function epicName(overview, epic) {
   return (overview?.finished ?? []).find((one) => one.epic === epic)?.name ?? epic.split("/").at(-1);
 }
 
-/** What a finished epic still covers. */
+/** What a budget covers, or what a finished epic still does. */
 function coveredByEpic(overview, epic) {
   const covers = [];
   for (const ws of overview?.workspaces ?? []) {
@@ -306,6 +307,7 @@ function coveredByEpic(overview, epic) {
     for (const proj of ws.projects ?? []) if (proj["covered-by"] === epic) covers.push({ kind: "project", workspace: ws.id, project: proj.id });
   }
   for (const tg of overview?.["thread-groups"] ?? []) if (tg["covered-by"] === epic) covers.push({ kind: "thread-group", "thread-group": tg.id });
+  for (const type of overview?.["work-types"] ?? []) if (type["covered-by"] === epic) covers.push({ kind: "work-type", "work-type": type["work-type"] });
   return covers;
 }
 
@@ -465,6 +467,9 @@ function renderEffectLines({ h, division, effect, primaryTargetKey = null }) {
   const nodes = [];
   for (const note of effect.notes ?? []) {
     nodes.push(h("span", { class: "b-dim" }, `${noteText(division, note)}. `));
+  }
+  for (const limit of effect["ends-limits"] ?? []) {
+    nodes.push(h("span", null, `Ends the ${limit.share === null ? "" : `${pct(limit.share)} `}limit on ${limit.name.charAt(0).toLowerCase()}${limit.name.slice(1)}. `));
   }
   const groupGates = (items) => {
     const byTarget = new Map();
@@ -2530,8 +2535,179 @@ const LIST_STYLES = `
 }
 `;
 
+// === form-styles.mjs ===
+// Styles of the forms on Budgets: a budget's, an expected reset's and that of separate shares.
+
+const FORM_STYLES = `
+.broam .b-place { padding: 16px; background: none; }
+.broam .b-place-grid { grid-template-columns: minmax(260px, 340px) minmax(300px, 520px) minmax(200px, 300px); gap: 18px 40px; }
+.b-place .b-field { min-block-size: 32px; inline-size: 66px; }
+.b-place .b-field input { font-weight: 600; }
+.f-share { display: flex; align-items: center; gap: 12px; font-size: 13px; white-space: nowrap; }
+.f-share .b-field { flex: none; }
+.f-share [type="range"] { flex: 1; min-inline-size: 60px; min-block-size: 24px; margin: 0; accent-color: var(--primary, #2563eb); }
+.f-share [type="range"]:focus-visible { outline: 2px solid var(--ring, #2563eb); outline-offset: 2px; border-radius: 6px; }
+.f-switches { display: grid; gap: 6px; justify-items: start; }
+.f-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 10px; min-block-size: 30px; }
+.f-head > span:first-child { font-weight: 500; }
+.f-seen h3 { font-size: inherit; font-weight: 500; line-height: inherit; }
+.f-seen dl { display: grid; gap: 4px; margin: 0; }
+.f-seen dl > div { display: flex; justify-content: space-between; gap: 12px; }
+.f-seen dt { display: flex; align-items: center; gap: 7px; }
+.f-seen dd { margin: 0; font-variant-numeric: tabular-nums; }
+.f-switches .b-switch { padding-inline: 0; }
+.b-place > footer { display: flex; flex-wrap: wrap; gap: 8px; margin-block-start: 16px; }
+.d-new > .d-leaf, .d-has.d-new > .d-leaf { box-shadow: 0 0 0 2px var(--primary, #2563eb); z-index: 1; }
+.b-place .v-note.b-warning { color: var(--foreground, #18181b); }
+.b-place .v-list { padding: 4px !important; }
+.b-place .b-says:empty { display: none; }
+
+.x-links { display: flex; flex-wrap: wrap; gap: 0 16px; margin-block-start: 3px; }
+.b-pool .b-expected { text-align: start; }
+.b-expected > span { text-wrap: pretty; }
+button.b-expected { inline-size: fit-content; max-inline-size: 100%; min-block-size: 24px; align-items: center; border-radius: 4px; cursor: pointer; }
+button.b-expected .i { margin-block-start: 0; }
+button.b-expected > span { text-decoration: underline dotted color-mix(in srgb, currentColor 45%, transparent); text-underline-offset: 3px; }
+button.b-expected:hover:not(:disabled) > span { text-decoration-style: solid; }
+button.b-expected:disabled { cursor: default; }
+button.b-expected:focus-visible { outline: 2px solid var(--ring, #2563eb); outline-offset: 1px; }
+.x-form { display: grid; gap: 10px; margin-block: 8px 4px; font-size: 13px; line-height: 18px; }
+.x-fields { display: flex; flex-wrap: wrap; gap: 8px 10px; }
+.x-fields label { display: grid; gap: 3px; align-content: start; font-size: 12px; min-inline-size: 0; max-inline-size: 100%; }
+.x-fields .b-input { inline-size: auto; max-inline-size: 100%; min-block-size: 30px; font-size: 13px; padding-block: 3px; }
+.x-fields .x-time { inline-size: 74px; }
+.x-fields .b-field { inline-size: 74px; font-size: 13px; }
+.x-form .b-error:empty { display: none; }
+.x-form .b-acts .b-ghost:last-child { margin-inline-start: 0; }
+
+@container page (max-width: 1400px) {
+  .broam .b-place-grid { grid-template-columns: minmax(230px, 280px) minmax(300px, 1fr) minmax(180px, 220px); gap: 18px 28px; }
+}
+@container page (max-width: 860px) {
+  .broam .b-place-grid { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 640px) {
+  .x-fields .b-input, .x-fields .b-field, .x-fields .b-field input { font-size: 16px; }
+  .x-fields .x-time, .x-fields .b-field { inline-size: 84px; }
+}
+`;
+
+// === form-fields.mjs ===
+// The fields that the forms to add and to edit a budget share: its share with a slider, its two switches,
+// what kind of thing it covers, and what the chosen types of work used last week.
+const PLACES = "places";
+const WORK_TYPES = "work-types";
+
+/** Whether a list of sources is one of work types. A budget covers these or places, never both. */
+const kindOfCovers = (covers) => (covers?.some(({ kind }) => kind === "work-type") ? WORK_TYPES : PLACES);
+
+/** Turns a form to the other kind. Each kind keeps its list, and an epic belongs to the places. */
+function turnCovers(form, by) {
+  if (form.by === by) return;
+  form.kept ??= {};
+  form.kept[form.by] = { covers: form.covers, owner: form.owner, product: form.product, plan: form.plan };
+  const { covers = [], owner = null, product = null, plan = null } = form.kept[by] ?? {};
+  form.by = by;
+  form.covers = covers;
+  if ("owner" in form) Object.assign(form, { owner, product, plan });
+}
+
+/** What a new budget is called while its name is empty: the epic that it is for, or the first thing that it covers. */
+function suggestedName(form, overview) {
+  if (form.owner) return (overview?.planned ?? []).find((epic) => epic.owner === form.owner)?.name ?? "";
+  const [first] = form.covers;
+  if (!first) return "";
+  if (first.kind === "work-type") return workTypeLabel(first["work-type"]);
+  if (first.kind === "thread-group") return overview?.["thread-groups"]?.find(({ id }) => id === first["thread-group"])?.name ?? "";
+  const workspace = overview?.workspaces?.find(({ id }) => id === first.workspace);
+  return (first.kind === "workspace" ? workspace?.name : workspace?.projects.find(({ id }) => id === first.project)?.name) ?? "";
+}
+const nameOf = (form, overview) => form.name.trim() || suggestedName(form, overview);
+
+/** A share as a number and a slider, with the most that it can be. */
+function renderShareField(ctx, { id, focusId, fk, text, least, most, invalid, saysId, onText, onSlide }) {
+  const { h, root, reuseNode } = ctx;
+  const input = reuseNode(
+    focusId,
+    () => {
+      const el = h("input", { id, "data-focus": focusId, type: "text", inputmode: "decimal", autocomplete: "off", "aria-describedby": `${id}-most ${saysId}` });
+      el.addEventListener("input", (event) => el._onInput?.(event.currentTarget.value));
+      return el;
+    },
+    (el) => {
+      syncInputValue(root, el, text);
+      if (invalid) el.setAttribute("aria-invalid", "true");
+      else el.removeAttribute("aria-invalid");
+      el._onInput = onText;
+    },
+  );
+  const slider = reuseNode(
+    `${focusId}-slider`,
+    () => {
+      const el = h("input", { type: "range", step: "1", "aria-label": "Share", "data-focus": `${focusId}-slider` });
+      el.addEventListener("input", (event) => el._onInput?.(event.currentTarget.value));
+      return el;
+    },
+    (el) => {
+      el.min = String(Math.ceil(least));
+      el.max = String(Math.max(Math.ceil(least), Math.floor(most)));
+      const typed = parsePercentInput(text);
+      const value = typed.ok ? typed.value : least;
+      // The handle stands at the nearest full percent. The number says the tenths.
+      if (Number(el.value) !== Math.round(value)) el.value = String(Math.round(value));
+      el.setAttribute("aria-valuetext", pct(value));
+      el.disabled = el.min === el.max;
+      el._onInput = onSlide;
+    },
+  );
+  const box = reuseNode(`share-box:${fk}`, () => h("span", { class: "b-field" }, input, h("span", { "aria-hidden": "true" }, "%")));
+  patchChildren(box, [input, box.lastChild]);
+  const free = reuseNode(`share-most:${fk}`, () => h("span", { id: `${id}-most`, class: "b-dim" }), (el) => {
+    const words = `of ${pct(round1(most))} free`;
+    if (el.textContent !== words) el.textContent = words;
+  });
+  const line = reuseNode(`share-line:${fk}`, () => h("div", { class: "f-share" }));
+  patchChildren(line, [box, slider, free]);
+  return line;
+}
+
+/** **Lends unused share** and **Never borrows**, saved with the rest of the form. */
+function renderFormSwitches(ctx, form, { fk, onChange }) {
+  const { h, doc, reuseNode } = ctx;
+  const one = (key, text) => reuseButton(doc, h, reuseNode, `form-${key}:${fk}`, {
+    className: "b-switch",
+    role: "switch",
+    ariaChecked: String(form[key]),
+    createChildren: () => h("i"),
+    text,
+    onclick: () => {
+      form[key] = !form[key];
+      onChange();
+    },
+  });
+  const group = reuseNode(`form-switches:${fk}`, () => h("div", { class: "f-switches" }));
+  patchChildren(group, [one("lends", "Lends unused share"), one("neverBorrows", "Never borrows")]);
+  return group;
+}
+
+/** What the chosen types used in the last finished week, or nothing while no week is finished. */
+function renderLastWeek(ctx, form, { fk }) {
+  const { h, reuseNode, state } = ctx;
+  const all = state.overview?.["work-types"] ?? [];
+  if (form.by !== WORK_TYPES || form.covers.length === 0 || !all.some((type) => type["last-week"].length > 0)) return null;
+  const chosen = new Set(form.covers.map((source) => source["work-type"]));
+  const used = new Map();
+  for (const type of all) if (chosen.has(type["work-type"])) for (const { pool, used: part } of type["last-week"]) used.set(pool, (used.get(pool) ?? 0) + part);
+  const pools = state.overview.division.pools.filter(({ inside }) => !inside);
+  const rows = pools.map((pool) => [pool, pct(used.get(pool.id) ?? 0)]);
+  return patchWhenChanged(reuseNode(`last-week:${fk}`, () => h("div", { class: "b-f f-seen" })), JSON.stringify(rows.map(([pool, value]) => [pool.id, pool.name, value])), () => [
+    h("h3", null, "Used last week"),
+    h("dl", null, rows.map(([pool, value]) => h("div", null, h("dt", null, createProviderMark(ctx.doc, pool.provider, 14), pool.name), h("dd", null, value)))),
+  ]);
+}
+
 // === covers.mjs ===
-// Approved Covers checklist: environments with nested projects, and thread groups.
+// What a budget covers: types of work, or environments with their projects, thread groups and epics, never both.
 // Never guesses where any ticked or unticked item goes: shows Broam's previewed cover routes
 // (`routes`: `{ from, to, used }[]`) and direct ownership from the choices read.
 function formatUsedList(used, division) {
@@ -2583,6 +2759,12 @@ function renderCovers({
   query = "",
   onQueryChange,
   idPrefix = "cov",
+  by = PLACES,
+  /** Turns to the other kind, or nothing for a budget that can cover no types of work. */
+  onBy = null,
+  /** The epic that a new budget is for, and what a tick at one does. Without it, no epics are offered. */
+  epicOwner = null,
+  onEpic = null,
 }) {
   const division = effectDivision ?? overview?.division;
   const budgets = division?.budgets ?? [];
@@ -2601,6 +2783,14 @@ function renderCovers({
   const changesByKey = Array.isArray(effectCovers)
     ? new Map(effectCovers.map((entry) => [sourceKey(entry.source), entry]))
     : null;
+
+  const describeType = ({ source, ticked, staticOther }) => {
+    const routes = changesByKey?.get(sourceKey(source))?.routes ?? [];
+    const names = (side) => andList(routes.map((route) => route[side]).filter(({ id }) => id !== "unassigned").map(({ name }) => name));
+    if (ticked) return names("from") ? { moves: true, note: `Moves from ${names("from")}` } : { moves: false, note: "In every project" };
+    if (routes.length > 0) return { moves: true, note: `Moves to ${andList(routes.map(({ to }) => to.name))}` };
+    return { moves: false, note: staticOther ? `In ${staticOther}` : null };
+  };
 
   const describeRow = ({ source, ticked, inherited = false, staticOther = null, wsTicked = false, sub = false, isWorkspace = false }) => {
     const change = changesByKey?.get(sourceKey(source)) ?? null;
@@ -2640,8 +2830,7 @@ function renderCovers({
     return { moves: false, note: null };
   };
 
-  const makeRow = ({ source, text, iconName, note, sub = false, inherited = false, moves = false }) => {
-    const key = sourceKey(source);
+  const makeRow = ({ source = null, key = sourceKey(source), text, iconName, note, sub = false, inherited = false, moves = false, checked = has(source) || inherited, onFlip = () => flip(source) }) => {
     const input = reuseNode(
       `${idPrefix}-chk-${key}`,
       () => {
@@ -2650,9 +2839,9 @@ function renderCovers({
         return inp;
       },
       (inp) => {
-        inp.checked = has(source) || inherited;
+        inp.checked = checked;
         inp.disabled = Boolean(inherited);
-        inp._onChange = () => flip(source);
+        inp._onChange = onFlip;
       },
     );
     return reuseNode(
@@ -2689,9 +2878,16 @@ function renderCovers({
     .filter(({ ws, shown }) => shown.length > 0 || match(ws.name));
 
   const groups = (overview?.["thread-groups"] ?? []).filter((tg) => match(tg.name));
+  const epics = onEpic ? (overview?.planned ?? []).filter((one) => match(one.name)) : [];
 
   const items = [];
-  for (const { ws, shown } of envs) {
+  if (by === WORK_TYPES) {
+    for (const type of overview?.["work-types"] ?? []) {
+      const source = { kind: "work-type", "work-type": type["work-type"] };
+      const { note, moves } = describeType({ source, ticked: has(source), staticOther: otherOwner(source, type["covered-by"]) });
+      items.push(makeRow({ source, text: workTypeLabel(type["work-type"]), note, moves }));
+    }
+  } else for (const { ws, shown } of envs) {
     const wsSource = { kind: "workspace", workspace: ws.id };
     const wsTicked = has(wsSource);
     const wsOther = otherOwner(wsSource, ws["covered-by"]);
@@ -2708,7 +2904,16 @@ function renderCovers({
     }
   }
 
-  if (groups.length > 0) {
+  if (by === PLACES && epics.length > 0) {
+    items.push(reuseNode(`${idPrefix}-epics-head`, () => h("li", { class: "v-head" }, "Epics without a budget")));
+    for (const { owner, name } of epics) {
+      const product = budgets.find(({ id }) => id === owner.split("/")[0]);
+      const checked = owner === epicOwner;
+      items.push(makeRow({ key: `ep:${owner}`, text: name, iconName: "target", note: product ? `In ${product.name}` : null, checked, onFlip: () => onEpic(checked ? null : owner) }));
+    }
+  }
+
+  if (by === PLACES && groups.length > 0) {
     items.push(reuseNode(`${idPrefix}-groups-head`, () => h("li", { class: "v-head" }, "Thread groups")));
     for (const tg of groups) {
       const tgSource = { kind: "thread-group", "thread-group": tg.id };
@@ -2728,7 +2933,7 @@ function renderCovers({
     () => {
       const inp = h("input", {
         type: "search",
-        "aria-label": "Search environments, projects and thread groups",
+        "aria-label": "Search environments, projects, epics and thread groups",
         placeholder: "Search",
         "data-focus": `${idPrefix}-search`,
       });
@@ -2763,19 +2968,15 @@ function renderCovers({
       el.className = `v-box${wrong ? " v-wrong" : ""}`;
     },
   );
-  patchChildren(boxEl, [findRow, listEl]);
+  patchChildren(boxEl, [by === PLACES ? findRow : null, listEl]);
 
-  const legendEl = reuseNode(
-    `${idPrefix}-legend`,
-    () => h("legend", null, "Covers"),
-    (el) => {
-      const wantEpic = Boolean(epic);
-      if (el._epic !== wantEpic) {
-        el._epic = wantEpic;
-        patchChildren(el, [doc.createTextNode("Covers"), wantEpic ? h("span", { class: "b-dim" }, " (optional)") : null]);
-      }
-    },
-  );
+  const legendEl = reuseNode(`${idPrefix}-legend`, () => h("legend", { class: "b-sr" }, "Covers"));
+  const headEl = reuseNode(`${idPrefix}-head`, () => h("div", { class: "f-head" }, h("span", { "aria-hidden": "true" }, "Covers")));
+  const turn = (to, text) => reuseButton(doc, h, reuseNode, `${idPrefix}-by-${to}`, { className: "", ariaPressed: String(by === to), text, onclick: () => onBy(to) });
+  const turns = onBy ? reuseNode(`${idPrefix}-by`, () => h("div", { class: "d-where", role: "group", "aria-label": "Covers" })) : null;
+  if (turns) patchChildren(turns, [turn(PLACES, "Projects and epics"), turn(WORK_TYPES, "Type of work")]);
+  const optionalEl = epic ? reuseNode(`${idPrefix}-optional`, () => h("span", { class: "b-dim" }, "Optional")) : null;
+  patchChildren(headEl, [headEl.firstChild, turns ?? optionalEl]);
 
   const moveConsequence = summarizeMovedUse(effectCovers, division);
   const moveHintEl = moveConsequence
@@ -2789,11 +2990,11 @@ function renderCovers({
     : null;
 
   const wrongEl = wrong
-    ? reuseNode(`${idPrefix}-wrong`, () => h("span", { class: "b-error b-line", role: "alert" }, createIcon(doc, "circle-alert"), "Nothing covered"))
+    ? reuseNode(`${idPrefix}-wrong`, () => h("span", { class: "b-error b-line", role: "alert" }, createIcon(doc, "circle-alert"), "Choose what this budget covers."))
     : null;
 
   const fieldsetEl = reuseNode(`${idPrefix}-fieldset`, () => h("fieldset", { class: "b-f v-wrap" }));
-  patchChildren(fieldsetEl, [legendEl, boxEl, moveHintEl, wrongEl]);
+  patchChildren(fieldsetEl, [legendEl, headEl, boxEl, moveHintEl, wrongEl]);
   return fieldsetEl;
 }
 
@@ -2877,6 +3078,45 @@ function providerColumns(page, division, state) {
     const groups = pools.filter((p) => !p.inside).map((p) => [p, ...pools.filter((child) => child.inside?.pool === p.id)]);
     return { ...provider, pools, groups, open, weight: Math.max(1, groups.length) * (open ? 1.5 : 1) };
   });
+}
+
+// === old-limit.mjs ===
+// The form that takes the place of a limit by type of work from Broam 0.1. It begins with what the limit was,
+// lowered to what Unassigned has, because a budget sets its share aside and a limit did not.
+/** What the form begins with: no more than Unassigned has on each provider, and what had to be lowered for that. */
+function formForLimit(limit, division) {
+  const unassigned = division.budgets.find(({ id }) => id === "unassigned");
+  const freeOn = (pool) => unassigned.pools.find((one) => one.pool === pool)?.share ?? unassigned.share;
+  const only = new Map(limit.exceptions.map(({ pool, share }) => [pool, share]));
+  // A limit on some providers alone has no general share, and a budget needs one.
+  const general = limit.share ?? Math.max(...only.values());
+  const share = Math.min(general, unassigned.share);
+  const exceptions = [];
+  const lowered = share < general && limit.share !== null ? [{ pool: null, share, was: general }] : [];
+  for (const { id: pool } of division.pools) {
+    const was = only.get(pool) ?? limit.share;
+    if (was === null) continue;
+    const here = round1(Math.min(was, freeOn(pool)));
+    // What the general share comes to there by itself needs no share of its own.
+    if (here !== Math.min(share, freeOn(pool))) exceptions.push({ pool, share: here });
+    if (here < was && !(was === general && here === share)) lowered.push({ pool, share: here, was });
+  }
+  return {
+    name: limit.name ?? workTypeLabel(limit["work-type"]),
+    shareText: String(share),
+    exceptions,
+    covers: [{ kind: "work-type", "work-type": limit["work-type"] }],
+    neverBorrows: true,
+    lowered,
+  };
+}
+
+/** Such as "Codex 4%, the limit was 5%", for as long as the person has left the shares as the form began. */
+function loweredLines(form, division) {
+  const key = JSON.stringify([form.shareText, form.exceptions]);
+  form.begunWith ??= key;
+  if (form.begunWith !== key) return [];
+  return (form.lowered ?? []).map(({ pool, share, was }) => `${pool === null ? "" : `${poolNameById(division, pool)} `}${pct(share)}, the limit was ${pct(was)}`);
 }
 
 // === bar.mjs ===
@@ -3038,6 +3278,7 @@ function renderBar({
   badKeys,
   disabled,
   freshBudgetId,
+  formBudgetId = freshBudgetId,
   dragState,
   registerActiveDrag,
   onDragStart,
@@ -3369,7 +3610,7 @@ function renderBar({
           `bar-part:${e.id}`,
           () => h("div", { class: "d-part" }),
           (el) => {
-            el.className = `d-part${eFresh ? " d-new" : ""}`;
+            el.className = `d-part${e.id === formBudgetId ? " d-new" : ""}`;
             el.setAttribute("style", grow(eInfo.share));
           },
         );
@@ -3395,7 +3636,7 @@ function renderBar({
         `bar-part:${b.id}`,
         () => h("div", { class: "d-part d-has" }),
         (el) => {
-          el.className = `d-part d-has${isFresh ? " d-new" : ""}`;
+          el.className = `d-part d-has${b.id === formBudgetId ? " d-new" : ""}`;
           el.setAttribute("style", grow(bInfo.share));
         },
       );
@@ -3410,7 +3651,7 @@ function renderBar({
         `bar-part:${b.id}`,
         () => h("div", { class: "d-part" }),
         (el) => {
-          el.className = `d-part${isFresh ? " d-new" : ""}`;
+          el.className = `d-part${b.id === formBudgetId ? " d-new" : ""}`;
           el.setAttribute("style", grow(bInfo.share));
         },
       );
@@ -4288,8 +4529,32 @@ function availableSourcesMap(overview) {
     const tgSrc = { kind: "thread-group", "thread-group": tg.id };
     byKey.set(sourceKey(tgSrc), tgSrc);
   }
+  for (const { "work-type": type } of overview?.["work-types"] ?? []) {
+    const source = { kind: "work-type", "work-type": type };
+    byKey.set(sourceKey(source), source);
+  }
   return byKey;
 }
+
+/** What a new budget's share can be at most: what its product has beside its epics, or what Unassigned has. */
+function roomFor(form, division) {
+  // A planned epic has only its owner, which begins with its project. Without a budget there, its share comes from Unassigned.
+  const productId = form.product || (form.owner?.includes("/") ? form.owner.split("/")[0] : null);
+  const product = division.budgets.find((b) => b.id === productId);
+  const unassigned = division.budgets.find((b) => b.id === "unassigned");
+  return product ? product["share-beside-epics"] : unassigned?.share ?? 0;
+}
+
+/** What an epic can be a part of. A budget for types of work has no epics. */
+const productsIn = (overview) => (overview?.division?.budgets ?? []).filter((b) => b.product === null && b.id !== "unassigned" && kindOfCovers(b.covers) === PLACES);
+
+/** A new budget starts with this share, or with what is left when that is less. */
+const FIRST_SHARE = 5;
+
+/** Where a person goes on when nothing is covered yet: the search, or the first type of work. */
+const coversFocus = (prefix, form) => (form.by === WORK_TYPES ? [`${prefix}-by-${WORK_TYPES}`] : [`${prefix}-search`]);
+
+const isEpicForm = (form) => form.by === PLACES && Boolean(form.product || form.owner?.includes("/"));
 
 function createFormsController({ host, signal, state, clearDraft, canSendChange, hasOpenPress, startPress, revisionForPress, setPendingFocus, loadOverview, render }) {
   let addPreviewController = null;
@@ -4307,13 +4572,18 @@ function createFormsController({ host, signal, state, clearDraft, canSendChange,
     editPreviewTimer = null;
   };
 
-  function openAddForm({ key, name = "", product = null, owner = null, shareText = "", covers = [], exceptions = [], first = false, plan = null }) {
+  /** Everything that a form opens beside goes: the other form, a share that was being changed, and the one provider. */
+  function beginForm() {
     addPreviewController?.abort();
     clearAddTimer();
     editPreviewController?.abort();
     clearEditTimer();
-    state.editForm = null;
+    Object.assign(state, { addForm: null, editForm: null, splitForm: null, selectedPoolId: null });
     clearDraft({ restoreReturnFocus: false });
+  }
+
+  function openAddForm({ key, name = "", product = null, owner = null, shareText = "", covers = [], exceptions = [], neverBorrows = false, lowered = [], first = false, plan = null }) {
+    beginForm();
     const returnFocusKey = key.startsWith("project:") ? `add-proj-${key.slice("project:".length).replace("/", "-")}` : "add-budget-btn";
     state.addForm = {
       key,
@@ -4323,6 +4593,10 @@ function createFormsController({ host, signal, state, clearDraft, canSendChange,
       product,
       owner,
       shareText: String(shareText ?? ""),
+      by: kindOfCovers(covers),
+      lends: true,
+      neverBorrows,
+      lowered,
       reserveText: String(state.overview?.division?.reserve?.share ?? 10),
       exceptions: [...exceptions],
       covers: [...covers],
@@ -4342,6 +4616,8 @@ function createFormsController({ host, signal, state, clearDraft, canSendChange,
       rebasePending: false,
       error: null,
     };
+    const form = state.addForm;
+    if (form.shareText === "") form.shareText = String(Math.min(FIRST_SHARE, roomFor(form, state.overview.division)));
     setPendingFocus(owner || key.startsWith("project:") ? "af-share" : "af-name");
     scheduleAddPreview(true);
     render();
@@ -4371,7 +4647,7 @@ function createFormsController({ host, signal, state, clearDraft, canSendChange,
     form.exceptions = form.exceptions.filter((ex) => validPools.has(ex.pool));
 
     if (!form.owner) {
-      const productIds = (nextOverview?.division?.budgets ?? []).filter((b) => b.product === null && b.id !== "unassigned").map((b) => b.id);
+      const productIds = productsIn(nextOverview).map((b) => b.id);
       const prodRes = reconcileChoiceField({
         current: form.product ?? "",
         saved: form.baseProduct ?? "",
@@ -4403,7 +4679,7 @@ function createFormsController({ host, signal, state, clearDraft, canSendChange,
   function reconcileAddSelectOnOverview(nextOverview) {
     const form = state.addForm;
     if (!form || form.owner) return false;
-    const productIds = (nextOverview?.division?.budgets ?? []).filter((b) => b.product === null && b.id !== "unassigned").map((b) => b.id);
+    const productIds = productsIn(nextOverview).map((b) => b.id);
     const prodRes = reconcileChoiceField({
       current: form.product ?? "",
       saved: form.baseProduct ?? "",
@@ -4432,12 +4708,14 @@ function createFormsController({ host, signal, state, clearDraft, canSendChange,
     const shareParsed = parsePercentInput(form.shareText);
     if (!shareParsed.ok) return { ok: false, shareError: shareParsed.message };
     const payload = {
-      name: form.name.trim() || "This budget",
+      name: nameOf(form, state.overview) || "This budget",
       product: form.owner ? null : form.product || null,
       ...(form.owner ? { owner: form.owner } : {}),
       share: shareParsed.value,
       ...(form.exceptions.length ? { exceptions: form.exceptions } : {}),
       covers: form.covers,
+      ...(form.lends ? {} : { lends: false }),
+      ...(form.neverBorrows ? { "never-borrows": true } : {}),
     };
     if (form.first) {
       const reserveParsed = parsePercentInput(form.reserveText);
@@ -4447,9 +4725,11 @@ function createFormsController({ host, signal, state, clearDraft, canSendChange,
     return { ok: true, budget: payload };
   }
 
-  function scheduleAddPreview(immediate = false, { keepConflict = false, resetSync = true } = {}) {
+  function scheduleAddPreview(immediate = false, { keepConflict = false, resetSync = true, keepShown = false } = {}) {
     const form = state.addForm;
     if (!form) return;
+    // While the slider moves, the bar and the table stay with the last preview, all of it, until the next one is there.
+    form.shown = keepShown ? form.effect ?? form.shown : null;
     addPreviewController?.abort();
     clearAddTimer();
     if (resetSync) form.syncAttempts = 0;
@@ -4547,9 +4827,8 @@ function createFormsController({ host, signal, state, clearDraft, canSendChange,
   function canSubmitAddForm(form = state.addForm) {
     if (!canSendChange() || !form || hasOpenPress("budget.add") || form.previewing || form.refusal || !form.effect) return false;
     if (form.rowsRevision === null || form.effect.division.revision !== form.rowsRevision) return false;
-    const isEpic = Boolean(form.product || (form.owner && form.owner.includes("/")));
-    if (!form.name.trim()) return false;
-    if (!isEpic && form.covers.length === 0) return false;
+    if (!nameOf(form, state.overview)) return false;
+    if (!isEpicForm(form) && form.covers.length === 0) return false;
     const built = buildNewBudgetPayload(form);
     if (!built.ok) return false;
     return form.previewedKey === payloadSignature({ budget: built.budget });
@@ -4566,20 +4845,19 @@ function createFormsController({ host, signal, state, clearDraft, canSendChange,
     const form = state.addForm;
     if (!canSendChange() || !form || hasOpenPress("budget.add")) return;
     form.tried = true;
-    const isEpic = Boolean(form.product || (form.owner && form.owner.includes("/")));
     const built = buildNewBudgetPayload(form);
-    if (!form.name.trim()) {
-      setPendingFocus("af-name");
-      render();
-      return;
-    }
     if (!built.ok || form.refusal) {
       setPendingFocus(built.reserveError ? "af-res" : "af-share");
       render();
       return;
     }
-    if (!isEpic && form.covers.length === 0) {
-      setPendingFocus("add-cov-search");
+    if (!isEpicForm(form) && form.covers.length === 0) {
+      setPendingFocus(...coversFocus("add-cov", form));
+      render();
+      return;
+    }
+    if (!nameOf(form, state.overview)) {
+      setPendingFocus("af-name");
       render();
       return;
     }
@@ -4629,7 +4907,17 @@ function createFormsController({ host, signal, state, clearDraft, canSendChange,
     const nextKeys = new Set((form.covers ?? []).map(sourceKey));
     if (baseKeys.size !== nextKeys.size) return true;
     for (const k of baseKeys) if (!nextKeys.has(k)) return true;
-    return false;
+    return Object.keys(changedFields(form, budget)).length > 0;
+  }
+
+  /** The share and the switches that the person changed. What stays as it is, is not sent, so that somebody else's change of it holds. */
+  function changedFields(form, budget) {
+    const share = parsePercentInput(form.shareText);
+    return {
+      ...(share.ok && share.value !== budget.share ? { share: share.value } : {}),
+      ...(form.lends === budget.lends ? {} : { lends: form.lends }),
+      ...(form.neverBorrows === budget["never-borrows"] ? {} : { "never-borrows": form.neverBorrows }),
+    };
   }
 
   function rebaseEditForm(form, nextOverview) {
@@ -4651,6 +4939,11 @@ function createFormsController({ host, signal, state, clearDraft, canSendChange,
     });
     form.name = nameRes.value;
     if (nameRes.conflict) hadConflict = true;
+    for (const [field, key, show] of [["shareText", "share", String], ["lends", "lends", Boolean], ["neverBorrows", "never-borrows", Boolean]]) {
+      const res = rebaseField({ prevBase: show((prevBudget ?? nextBudget)[key]), nextBase: show(nextBudget[key]), current: form[field] });
+      form[field] = res.value;
+      if (res.conflict) hadConflict = true;
+    }
 
     const sourcesByKey = availableSourcesMap(nextOverview);
     for (const src of nextBudget.covers ?? []) {
@@ -4672,7 +4965,7 @@ function createFormsController({ host, signal, state, clearDraft, canSendChange,
           : prevOwner;
       const res = rebaseField({ prevBase: prevOwner, nextBase: nextOwner, current: currentOwner });
       if (res.conflict) hadConflict = true;
-      if (res.value === form.budgetId) nextCovers.push(src);
+      if (res.value === form.budgetId && (src.kind === "work-type") === (form.by === WORK_TYPES)) nextCovers.push(src);
     }
     form.covers = nextCovers;
 
@@ -4687,6 +4980,7 @@ function createFormsController({ host, signal, state, clearDraft, canSendChange,
       budget: form.budgetId,
       name: form.name.trim() || budget?.name || "",
       covers: form.covers,
+      ...(budget ? changedFields(form, budget) : {}),
     };
   }
 
@@ -4703,13 +4997,15 @@ function createFormsController({ host, signal, state, clearDraft, canSendChange,
   }
 
   function openEditForm(budget) {
-    editPreviewController?.abort();
-    clearEditTimer();
-    clearDraft({ restoreReturnFocus: false });
+    beginForm();
     state.editForm = {
       budgetId: budget.id,
       name: budget.name,
       covers: [...(budget.covers ?? [])],
+      by: kindOfCovers(budget.covers),
+      shareText: String(budget.share),
+      lends: budget.lends,
+      neverBorrows: budget["never-borrows"],
       rowsOverview: state.overview,
       rowsRevision: state.overview?.division?.revision ?? null,
       syncAttempts: 0,
@@ -4738,9 +5034,10 @@ function createFormsController({ host, signal, state, clearDraft, canSendChange,
     render();
   }
 
-  function scheduleEditPreview(immediate = false, { keepConflict = false, resetSync = true } = {}) {
+  function scheduleEditPreview(immediate = false, { keepConflict = false, resetSync = true, keepShown = false } = {}) {
     const form = state.editForm;
     if (!form) return;
+    form.shown = keepShown ? form.effect ?? form.shown : null;
     editPreviewController?.abort();
     clearEditTimer();
     if (resetSync) form.syncAttempts = 0;
@@ -4763,7 +5060,7 @@ function createFormsController({ host, signal, state, clearDraft, canSendChange,
     }
 
     const built = buildEditBudgetPayload(form, baseOverview);
-    if (!built.name) {
+    if (!built.name || !parsePercentInput(form.shareText).ok) {
       form.previewing = false;
       form.refusal = null;
       render();
@@ -4844,7 +5141,7 @@ function createFormsController({ host, signal, state, clearDraft, canSendChange,
     const budget = baseOverview?.division?.budgets.find((b) => b.id === form.budgetId);
     if (!budget || hasOpenPress(`budget.edit:${budget.id}`)) return false;
     const isEpic = Boolean(budget.product || budget.id.includes("/"));
-    if (!form.name.trim()) return false;
+    if (!form.name.trim() || !parsePercentInput(form.shareText).ok) return false;
     const covers = form.covers;
     if (!isEpic && covers.length === 0) return false;
     if (!hasEditChanges(form, baseOverview)) return false;
@@ -4857,7 +5154,7 @@ function createFormsController({ host, signal, state, clearDraft, canSendChange,
     const baseOverview = form.rowsOverview ?? state.overview;
     const budget = baseOverview?.division?.budgets.find((b) => b.id === form.budgetId);
     if (!budget) return null;
-    return { revision: revisionForPress(form), budget: budget.id, name: form.name.trim(), covers: form.covers };
+    return { revision: revisionForPress(form), ...buildEditBudgetPayload(form, baseOverview), name: form.name.trim() };
   }
 
   async function submitEditForm(expectedPayload = null) {
@@ -4873,9 +5170,13 @@ function createFormsController({ host, signal, state, clearDraft, canSendChange,
       render();
       return;
     }
-    const covers = form.covers;
-    if (!isEpic && covers.length === 0) {
-      setPendingFocus(`edit-${budget.id}-search`);
+    if (!parsePercentInput(form.shareText).ok || form.refusal?.limit) {
+      setPendingFocus(`ef-share-${budget.id}`);
+      render();
+      return;
+    }
+    if (!isEpic && form.covers.length === 0) {
+      setPendingFocus(...coversFocus(`edit-${budget.id}`, form));
       render();
       return;
     }
@@ -4887,7 +5188,7 @@ function createFormsController({ host, signal, state, clearDraft, canSendChange,
 
     form.error = null;
     form.conflictMessage = null;
-    const payload = expectedPayload ?? { revision: revisionForPress(form), budget: budget.id, name: form.name.trim(), covers };
+    const payload = expectedPayload ?? buildEditSubmitPayload(form);
     const savedName = payload.name;
     await startPress({
       scopeKey,
@@ -5154,7 +5455,7 @@ function renderDivided(ctx, { baseDivision, displayDivision, columns, freshBudge
   const header = reuseNode("section-header:shares", () => h("header"));
   patchChildren(header, [
     head,
-    hasNamedBudgets && !state.loading && !state.addForm
+    hasNamedBudgets && !state.loading
       ? renderProviderTabs({
           doc,
           h,
@@ -5189,8 +5490,9 @@ function renderDivided(ctx, { baseDivision, displayDivision, columns, freshBudge
         typing: state.draft?.typing ?? null,
         texts,
         badKeys,
-        disabled: mutationsDisabled() || disableEditing || Boolean(state.addForm),
+        disabled: mutationsDisabled() || disableEditing || Boolean(state.addForm || state.editForm),
         freshBudgetId,
+        formBudgetId: state.editForm?.budgetId ?? freshBudgetId,
         dragState: state.drag,
         registerActiveDrag,
         onDragStart,
@@ -5214,7 +5516,7 @@ function renderDivided(ctx, { baseDivision, displayDivision, columns, freshBudge
       });
 
   const saysNode =
-    !state.loading && (!isUnreachable() || Boolean(state.draft)) && !state.addForm && hasNamedBudgets && state.draft?.typing?.at !== "row"
+    !state.loading && (!isUnreachable() || Boolean(state.draft)) && !state.addForm && !state.editForm && hasNamedBudgets && state.draft?.typing?.at !== "row"
       ? renderSays(ctx, {
           baseDivision,
           target: state.draft?.typing?.target ?? null,
@@ -5242,7 +5544,7 @@ function renderDivided(ctx, { baseDivision, displayDivision, columns, freshBudge
 }
 
 function renderAddBudget(ctx) {
-  const { doc, h, root, reuseNode, state, getPress, scheduleAddPreview, buildAddSubmitPayload, canSubmitAddForm, submitAddForm, closeAddForm, revisionForPress, render } = ctx;
+  const { doc, h, root, reuseNode, state, getPress, scheduleAddPreview, buildAddSubmitPayload, canSubmitAddForm, submitAddForm, closeAddForm, canSendChange, revisionForPress, render } = ctx;
   const form = state.addForm;
   const overview = state.overview;
   if (!form || !overview) return null;
@@ -5251,17 +5553,16 @@ function renderAddBudget(ctx) {
   const addBusy = addPress?.stage === "saving" || addPress?.stage === "checking";
   const baseDivision = rowsOverview.division;
   const displayDivision = form.effect?.division ?? baseDivision;
-  const products = overview.division.budgets.filter((b) => b.product === null && b.id !== "unassigned");
-  const isEpic = Boolean(form.product || (form.owner && form.owner.includes("/")));
+  const products = productsIn(overview);
+  const isEpic = isEpicForm(form);
   const shareParsed = form.shareText.trim() === "" ? null : parsePercentInput(form.shareText);
   const shareInvalid = Boolean((form.tried && form.shareText.trim() === "") || (shareParsed && !shareParsed.ok) || form.refusal);
   const coversWrong = form.tried && !isEpic && form.covers.length === 0;
 
-  // A planned epic has only its owner, which begins with its project. Without a budget there, its share comes from Unassigned.
-  const productId = form.product || (form.owner?.includes("/") ? form.owner.split("/")[0] : null);
-  const product = baseDivision.budgets.find((b) => b.id === productId);
-  const roomBudget = product ?? baseDivision.budgets.find((b) => b.id === "unassigned");
-  const roomValue = product ? product["share-beside-epics"] : roomBudget?.share ?? 0;
+  // The first budget's form sets the reserve too, and what that gives back is free.
+  const reserve = form.first ? parsePercentInput(form.reserveText) : null;
+  const roomValue = Math.max(0, roomFor(form, baseDivision) + (reserve?.ok ? baseDivision.reserve.share - reserve.value : 0));
+  const name = nameOf(form, overview);
 
   const fk = form.key;
   const saysNodes = [];
@@ -5288,21 +5589,15 @@ function renderAddBudget(ctx) {
     );
   }
 
-  if (form.shareText.trim() === "" && !form.tried) {
-    const text = `${pct(roomValue)} free`;
-    saysNodes.push(
-      reuseNode(`add-share-msg:${fk}`, () => h("p"), (el) => {
-        el.className = "b-dim";
-        if (el.textContent !== text) el.textContent = text;
-      }),
-    );
-  } else if (form.shareText.trim() === "" && form.tried) {
-    saysNodes.push(
-      reuseNode(`add-share-msg:${fk}`, () => h("p"), (el) => {
-        el.className = "b-error";
-        if (el.textContent !== "Enter a share.") el.textContent = "Enter a share.";
-      }),
-    );
+  if (form.shareText.trim() === "") {
+    if (form.tried) {
+      saysNodes.push(
+        reuseNode(`add-share-msg:${fk}`, () => h("p"), (el) => {
+          el.className = "b-error";
+          if (el.textContent !== "Enter a share.") el.textContent = "Enter a share.";
+        }),
+      );
+    }
   } else if (shareParsed && !shareParsed.ok) {
     saysNodes.push(
       reuseNode(`add-share-msg:${fk}`, () => h("p"), (el) => {
@@ -5330,12 +5625,19 @@ function renderAddBudget(ctx) {
     patchChildren(p, [msgNode, limitBtn]);
     saysNodes.push(p);
   } else if (form.effect) {
-    const ch = form.effect.changes?.[0];
+    const lowered = loweredLines(form, displayDivision);
+    if (lowered.length > 0) {
+      saysNodes.push(patchWhenChanged(reuseNode(`add-lowered-p:${fk}`, () => h("p")), lowered.join("\0"), () => `${lowered.join(". ")}.`));
+    }
+    // What the form lowered for a limit is said there already.
+    const saidOf = new Set(lowered.length > 0 ? form.lowered.map(({ pool }) => pool) : []);
+    const effect = { ...form.effect, notes: form.effect.notes.filter((note) => !saidOf.has(note.pool)) };
+    const ch = form.effect.changes?.find(({ target, pool }) => target.kind === "budget" && pool === null);
     const leftText = ch?.left ? `${pct(ch.left.share)} left in ${ch.left.budget.name}.` : null;
     const effSig = JSON.stringify([form.effect, leftText]);
     saysNodes.push(
       patchWhenChanged(reuseNode(`add-effect-p:${fk}`, () => h("p")), effSig, () => [
-        renderEffectLines({ h, division: displayDivision, effect: form.effect, primaryTargetKey: form.effect.budget ? `budget:${form.effect.budget}` : null }),
+        renderEffectLines({ h, division: displayDivision, effect, primaryTargetKey: form.effect.budget ? `budget:${form.effect.budget}` : null }),
         leftText ? doc.createTextNode(leftText) : null,
       ]),
     );
@@ -5408,7 +5710,8 @@ function renderAddBudget(ctx) {
     },
     (el) => {
       syncInputValue(root, el, form.name);
-      if (form.tried && !form.name.trim()) el.setAttribute("aria-invalid", "true");
+      el.placeholder = suggestedName(form, overview);
+      if (form.tried && !name && !coversWrong) el.setAttribute("aria-invalid", "true");
       else el.removeAttribute("aria-invalid");
       el._onInput = (e) => {
         form.name = e.currentTarget.value;
@@ -5420,13 +5723,13 @@ function renderAddBudget(ctx) {
   patchChildren(nameField, [
     nameField.firstChild,
     nameInput,
-    form.tried && !form.name.trim()
+    form.tried && !name && !coversWrong
       ? reuseNode(`add-name-err:${fk}`, () => h("span", { class: "b-error b-line", role: "alert" }, createIcon(doc, "circle-alert"), "Name missing"))
       : null,
   ]);
 
   let partOfField = null;
-  if (!form.first && !form.owner) {
+  if (!form.first && !form.owner && form.by === PLACES) {
     const prodSelect = reuseNode(
       "af-in",
       () => {
@@ -5451,38 +5754,16 @@ function renderAddBudget(ctx) {
     patchChildren(partOfField, [partOfField.firstChild, prodSelect]);
   }
 
-  const shareInput = reuseNode(
-    "af-share",
-    () => {
-      const el = h("input", {
-        id: "af-share",
-        "data-focus": "af-share",
-        type: "text",
-        inputmode: "decimal",
-        autocomplete: "off",
-        "aria-describedby": "af-says",
-      });
-      el.addEventListener("input", (e) => el._onInput?.(e));
-      return el;
-    },
-    (el) => {
-      syncInputValue(root, el, form.shareText);
-      if (shareInvalid) el.setAttribute("aria-invalid", "true");
-      else el.removeAttribute("aria-invalid");
-      el._onInput = (e) => {
-        form.shareText = e.currentTarget.value;
-        scheduleAddPreview(false);
-      };
-    },
-  );
-  const shareBox = reuseNode(`add-share-box:${fk}`, () => h("span", { class: "b-field" }, shareInput, h("span", null, "%")));
-  patchChildren(shareBox, [shareInput, shareBox.lastChild]);
-  const shareLine = reuseNode(`add-share-line:${fk}`, () => h("div", { class: "b-share-line" }, shareBox, h("span", { class: "b-dim" }, "of every provider’s week")));
-  patchChildren(shareLine, [shareBox, shareLine.lastChild]);
+  const onShare = (keepShown) => (text) => {
+    form.shareText = text;
+    scheduleAddPreview(false, { keepShown });
+  };
+  const shareLine = renderShareField(ctx, { id: "af-share", focusId: "af-share", fk: `add:${fk}`, text: form.shareText, least: 0, most: roomValue, invalid: shareInvalid, saysId: "af-says", onText: onShare(false), onSlide: onShare(true) });
   const afSays = reuseNode(`add-says:${fk}`, () => h("div", { id: "af-says", role: "status", "aria-live": "polite", class: "b-says" }));
   patchChildren(afSays, saysNodes);
   const shareField = reuseNode(`add-f-share:${fk}`, () => h("div", { class: "b-f" }, h("label", { for: "af-share" }, "Share")));
   patchChildren(shareField, [shareField.firstChild, shareLine, renderStrip({ h, reuseNode, stripKey: `add-strip:${fk}`, division: displayDivision, freshBudgetId: form.effect?.budget ?? null }), afSays]);
+  const switches = renderFormSwitches(ctx, form, { fk: `add:${fk}`, onChange: () => scheduleAddPreview(true) });
 
   let reserveField = null;
   if (form.first) {
@@ -5510,7 +5791,7 @@ function renderAddBudget(ctx) {
   }
 
   const fieldsCol = reuseNode(`add-fields:${fk}`, () => h("div", { class: "b-fields" }));
-  patchChildren(fieldsCol, [nameField, partOfField, shareField, reserveField]);
+  patchChildren(fieldsCol, [nameField, partOfField, shareField, reserveField, switches]);
 
   const coversNode = renderCovers({
     doc,
@@ -5534,10 +5815,23 @@ function renderAddBudget(ctx) {
       render();
     },
     idPrefix: "add-cov",
+    by: form.by,
+    onBy: (by) => {
+      turnCovers(form, by);
+      scheduleAddPreview(true);
+    },
+    epicOwner: form.owner,
+    onEpic: form.first ? null : (owner) => {
+      const epic = overview.planned.find((one) => one.owner === owner) ?? null;
+      Object.assign(form, { owner, product: null, plan: epic?.estimate ? epic : null });
+      const offer = epic?.estimate?.["offers-share"];
+      if (offer) form.shareText = String(offer);
+      scheduleAddPreview(true);
+    },
   });
 
   const grid = reuseNode(`add-grid:${fk}`, () => h("div", { class: "b-place-grid" }));
-  patchChildren(grid, [fieldsCol, coversNode]);
+  patchChildren(grid, [fieldsCol, coversNode, renderLastWeek(ctx, form, { fk: `add:${fk}` })]);
 
   const addCanSend = canSubmitAddForm(form);
   const addPayload = buildAddSubmitPayload(form);
@@ -5547,7 +5841,7 @@ function renderAddBudget(ctx) {
       : {
           disabled: true,
           revision: revisionForPress(form),
-          name: form.name.trim(),
+          name,
           share: form.shareText,
           covers: form.covers,
           product: form.product,
@@ -5559,7 +5853,8 @@ function renderAddBudget(ctx) {
     type: "submit",
     className: "b-btn b-primary",
     attrs: { "data-action": "add-budget-submit" },
-    disabled: !addCanSend,
+    // What is missing is said after a press.
+    disabled: !addCanSend && !(canSendChange() && !addBusy && !addPress && (!name || (!isEpic && form.covers.length === 0) || !shareParsed)),
     payload: addCanSend ? addPayload : null,
     iconName: addBusy ? "loader-circle" : null,
     iconCls: addBusy ? "spin" : "",
@@ -5567,7 +5862,8 @@ function renderAddBudget(ctx) {
   });
 
   const cancelBtn = reuseButton(doc, h, reuseNode, `add-cancel:${fk}`, {
-    className: "b-btn b-ghost",
+    className: "b-btn",
+    attrs: { "data-action": "cancel-form" },
     focusId: null,
     disabled: addBusy,
     text: "Cancel",
@@ -5602,19 +5898,22 @@ function renderAddBudget(ctx) {
   return formEl;
 }
 
-function renderEditBudget(ctx, budget) {
+function renderEditBudget(ctx) {
   const { doc, h, root, reuseNode, state, canSendChange, getPress, mutationsDisabled, closeEditForm, toggleEditCover, scheduleEditPreview, buildEditSubmitPayload, canSubmitEditForm, submitEditForm, startPress, revisionForPress, render } = ctx;
   const overview = state.overview;
   const editing = state.editForm;
   const rowsOverview = editing.rowsOverview ?? overview;
-  const formBudget = rowsOverview.division.budgets.find((b) => b.id === editing.budgetId) ?? budget;
+  const formBudget = rowsOverview.division.budgets.find((b) => b.id === editing.budgetId);
+  if (!formBudget) return null;
+  const budget = formBudget;
   const currentCovers = editing.covers;
   const editPress = getPress(`budget.edit:${formBudget.id}`);
   const removePress = getPress(`rm-budget-${formBudget.id}`);
   const editBusy = editPress?.stage === "saving" || editPress?.stage === "checking";
   const removeBusy = removePress?.stage === "saving" || removePress?.stage === "checking";
   const isEpic = Boolean(formBudget.product || formBudget.id.includes("/"));
-  const coversWrong = editing.tried && !isEpic && currentCovers.length === 0;
+  const coversMissing = !isEpic && currentCovers.length === 0;
+  const coversWrong = editing.tried && coversMissing;
   const displayDivision = editing.effect?.division ?? rowsOverview.division;
 
   const bid = formBudget.id;
@@ -5626,14 +5925,34 @@ function renderEditBudget(ctx, budget) {
       }),
     );
   }
-  if (editing.refusal) {
+  const shareParsed = parsePercentInput(editing.shareText);
+  if (!shareParsed.ok) {
     saysNodes.push(
-      reuseNode(`edit-refusal-p:${bid}`, () => h("p", { class: "b-error", role: "alert" }), (el) => {
-        if (el.textContent !== editing.refusal.message) el.textContent = editing.refusal.message;
+      reuseNode(`edit-share-p:${bid}`, () => h("p", { class: "b-error" }), (el) => {
+        if (el.textContent !== shareParsed.message) el.textContent = shareParsed.message;
       }),
     );
+  } else if (editing.refusal) {
+    const { message, limit } = editing.refusal;
+    const p = reuseNode(`edit-refusal-p:${bid}`, () => h("p", { class: "b-error", role: "alert" }, doc.createTextNode("")));
+    const lead = limit ? `${message} ` : message;
+    if (p.firstChild.nodeValue !== lead) p.firstChild.nodeValue = lead;
+    patchChildren(p, [p.firstChild, limit
+      ? reuseButton(doc, h, reuseNode, `edit-use-limit:${bid}`, {
+          className: "b-link b-strong",
+          focusId: null,
+          text: `Use ${pct(limit.share)}`,
+          onclick: () => {
+            editing.shareText = String(limit.share);
+            scheduleEditPreview(true);
+          },
+        })
+      : null]);
+    saysNodes.push(p);
   } else if (editing.effect) {
     const lines = renderEffectLines({ h, division: displayDivision, effect: editing.effect, primaryTargetKey: `budget:${budget.id}` });
+    const left = editing.effect.changes?.[0]?.left;
+    if (left) lines.push(doc.createTextNode(`${pct(left.share)} left in ${left.budget.name}.`));
     if (lines.length > 0) {
       saysNodes.push(
         patchWhenChanged(reuseNode(`edit-effect-p:${bid}`, () => h("p")), JSON.stringify(editing.effect), () => lines),
@@ -5690,14 +6009,22 @@ function renderEditBudget(ctx, budget) {
       : null,
   ]);
 
-  let saysEl = null;
-  if (saysNodes.length > 0) {
-    saysEl = reuseNode(`edit-says:${bid}`, () => h("div", { class: "b-says", role: "status", "aria-live": "polite" }));
-    patchChildren(saysEl, saysNodes);
-  }
+  const saysEl = reuseNode(`edit-says:${bid}`, () => h("div", { id: `ef-says-${bid}`, class: "b-says", role: "status", "aria-live": "polite" }));
+  patchChildren(saysEl, saysNodes);
+  const onShare = (keepShown) => (text) => {
+    editing.shareText = text;
+    scheduleEditPreview(false, { keepShown });
+  };
+  const shareField = reuseNode(`edit-f-share:${bid}`, () => h("div", { class: "b-f" }, h("label", { for: `ef-share-${bid}` }, "Share")));
+  patchChildren(shareField, [shareField.firstChild, renderShareField(ctx, {
+    id: `ef-share-${bid}`, focusId: `ef-share-${bid}`, fk: `edit:${bid}`, text: editing.shareText,
+    least: formBudget.least, most: formBudget.most, invalid: !shareParsed.ok || Boolean(editing.refusal?.limit), saysId: `ef-says-${bid}`,
+    onText: onShare(false), onSlide: onShare(true),
+  }), saysEl]);
+  const switches = renderFormSwitches(ctx, editing, { fk: `edit:${bid}`, onChange: () => scheduleEditPreview(true) });
 
   const fieldsCol = reuseNode(`edit-fields:${bid}`, () => h("div", { class: "b-fields" }));
-  patchChildren(fieldsCol, [nameField, saysEl]);
+  patchChildren(fieldsCol, [nameField, shareField, switches]);
 
   const coversNode = renderCovers({
     doc,
@@ -5720,24 +6047,30 @@ function renderEditBudget(ctx, budget) {
       render();
     },
     idPrefix: `edit-${budget.id}`,
+    by: editing.by,
+    // An epic's budget covers no types of work, and nor does one with epics inside.
+    onBy: isEpic || rowsOverview.division.budgets.some((b) => b.product === bid) ? null : (by) => {
+      turnCovers(editing, by);
+      scheduleEditPreview(true);
+    },
   });
 
   const grid = reuseNode(`edit-grid:${bid}`, () => h("div", { class: "b-place-grid" }));
-  patchChildren(grid, [fieldsCol, coversNode]);
+  patchChildren(grid, [fieldsCol, coversNode, renderLastWeek(ctx, editing, { fk: `edit:${bid}` })]);
 
   const editCanSend = canSubmitEditForm(editing);
   const editPayload = buildEditSubmitPayload(editing);
   const editKeyPayload =
     editCanSend && editPayload
       ? editPayload
-      : { disabled: true, revision: revisionForPress(editing), budget: bid, name: editing.name.trim(), covers: currentCovers };
+      : { disabled: true, ...editPayload, revision: revisionForPress(editing) };
   const editKey = controlIdentityKey("edit-budget-submit", editKeyPayload);
 
   const saveBtn = reuseButton(doc, h, reuseNode, editKey, {
     type: "submit",
     className: "b-btn b-primary",
     attrs: { "data-action": "edit-budget-submit", "data-budget-id": bid },
-    disabled: !editCanSend,
+    disabled: !editCanSend && !(canSendChange() && !editPress && (!editing.name.trim() || coversMissing)),
     payload: editCanSend ? editPayload : null,
     iconName: editBusy ? "loader-circle" : null,
     iconCls: editBusy ? "spin" : "",
@@ -5745,7 +6078,8 @@ function renderEditBudget(ctx, budget) {
   });
 
   const cancelBtn = reuseButton(doc, h, reuseNode, `edit-cancel:${bid}`, {
-    className: "b-btn b-ghost",
+    className: "b-btn",
+    attrs: { "data-action": "cancel-form" },
     focusId: null,
     disabled: editBusy || removeBusy,
     text: "Cancel",
@@ -5754,7 +6088,7 @@ function renderEditBudget(ctx, budget) {
 
   const removePayload = { revision: revisionForPress(editing), budget: bid };
   const removeBtn = reuseButton(doc, h, reuseNode, controlIdentityKey("edit-budget-remove", removePayload), {
-    className: "b-btn b-ghost b-danger b-end",
+    className: "b-btn b-ghost b-end",
     attrs: { "data-action": "edit-budget-remove", "data-budget-id": bid },
     disabled: Boolean(editPress) || Boolean(removePress) || mutationsDisabled(),
     iconName: removeBusy ? "loader-circle" : "trash-2",
@@ -5799,7 +6133,7 @@ function renderEditBudget(ctx, budget) {
   const formEl = reuseNode(
     `edit-form:${bid}`,
     () => {
-      const el = h("form", { class: "b-detail", novalidate: true });
+      const el = h("form", { class: "b-place", novalidate: true });
       el.addEventListener("keydown", (e) => {
         if (e.key === "Escape") {
           e.preventDefault();
@@ -5996,33 +6330,39 @@ function renderCourse(ctx, budget, division) {
   return courseEl;
 }
 
-function renderLendsSwitch(ctx, budget) {
+/** The two switches of a budget. Each is saved by itself. */
+const SWITCHES = [
+  { field: "lends", key: "lends", text: "Lends unused share", on: "lends unused share", off: "keeps its share" },
+  { field: "never-borrows", key: "borrows", text: "Never borrows", on: "never borrows", off: "can borrow" },
+];
+
+function renderSwitch(ctx, budget, { field, key, text, on, off }) {
   const { doc, h, reuseNode, state, hasOpenPress, mutationsDisabled, startPress, revisionForPress } = ctx;
-  const busy = hasOpenPress(`lends-${budget.id}`);
-  const next = !budget.lends;
-  const payload = { revision: revisionForPress({ scope: "division" }), budget: budget.id, lends: next };
-  return reuseButton(doc, h, reuseNode, controlIdentityKey("lends", payload), {
+  const busy = hasOpenPress(`${key}-${budget.id}`);
+  const next = !budget[field];
+  const payload = { revision: revisionForPress({ scope: "division" }), budget: budget.id, [field]: next };
+  const label = `${budget.name}: ${next ? on : off}`;
+  return reuseButton(doc, h, reuseNode, controlIdentityKey(key, payload), {
     className: "b-switch",
     role: "switch",
-    attrs: { "data-action": "lends", "data-budget-id": budget.id },
-    ariaChecked: String(Boolean(budget.lends)),
-    disabled: mutationsDisabled() || busy,
+    attrs: { "data-action": key, "data-budget-id": budget.id },
+    ariaChecked: String(Boolean(budget[field])),
+    disabled: mutationsDisabled() || busy || Boolean(state.editForm || state.addForm),
     createChildren: () => h("i"),
-    text: "Lends unused share",
+    text,
     onclick: () => {
       state.detailError = null;
+      const fails = (message) => {
+        state.detailError = { budgetId: budget.id, message };
+      };
       void startPress({
-        scopeKey: `lends-${budget.id}`,
+        scopeKey: `${key}-${budget.id}`,
         action: "lending.save",
         payload,
-        label: `${budget.name}: ${next ? "lends unused share" : "keeps its share"}`,
-        summary: `${budget.name}: ${next ? "lends unused share" : "keeps its share"}`,
-        onRefused: (refused) => {
-          state.detailError = { budgetId: budget.id, message: refused.message };
-        },
-        onLocalError: (message) => {
-          state.detailError = { budgetId: budget.id, message };
-        },
+        label,
+        summary: label,
+        onRefused: (refused) => fails(refused.message),
+        onLocalError: fails,
       });
     },
   });
@@ -6031,10 +6371,6 @@ function renderLendsSwitch(ctx, budget) {
 function renderDetail(ctx, budget, division) {
   const { doc, h, reuseNode, state, getEnforcementMode, mutationsDisabled, openEditForm } = ctx;
   const overview = state.overview;
-  if (state.editForm?.budgetId === budget.id) {
-    return renderEditBudget(ctx, budget, division);
-  }
-
   const mode = getEnforcementMode();
   const parent = budget.product ? division.budgets.find((b) => b.id === budget.product) : null;
   const row = state.rows.get(budget.id);
@@ -6048,7 +6384,7 @@ function renderDetail(ctx, budget, division) {
   const hasEpics = division.budgets.some((b) => b.product === budget.id);
   const held = mode === "not-applied" ? [] : data?.["held-threads"] ?? [];
 
-  const editBtn = loose ? null : reuseButton(doc, h, reuseNode, `edit-btn-${budget.id}`, {
+  const editBtn = loose || state.editForm || state.addForm ? null : reuseButton(doc, h, reuseNode, `edit-btn-${budget.id}`, {
     disabled: mutationsDisabled() || !data || !!row.error,
     iconName: "pencil",
     text: "Edit budget",
@@ -6066,7 +6402,7 @@ function renderDetail(ctx, budget, division) {
     : null;
 
   const acts = reuseNode(`detail-acts:${budget.id}`, () => h("div", { class: "b-acts" }));
-  patchChildren(acts, [renderLendsSwitch(ctx, budget), finishBtn, editBtn]);
+  patchChildren(acts, [...SWITCHES.map((one) => renderSwitch(ctx, budget, one)), finishBtn, editBtn]);
 
   const top = reuseNode(`detail-top:${budget.id}`, () => h("div", { class: "b-detail-top" }, h("p", { class: "b-dim" })));
   const dimP = top.firstChild;
@@ -6278,7 +6614,7 @@ function renderRows(ctx, { baseDivision, displayDivision, columns }) {
                 value: shareValue,
                 text: state.draft?.typing?.key === key && state.draft.typing.text !== undefined ? state.draft.typing.text : state.draft?.entries.get(key)?.text,
                 typing: Boolean(typing && typing.poolId === null),
-                disabled: mutationsDisabled() || !!state.selectedPoolId,
+                disabled: mutationsDisabled() || !!(state.selectedPoolId || state.addForm || state.editForm),
                 bad: Boolean(state.draft?.parseErrors.has(key) || (state.draft?.refusal?.limit?.target && targetKey(state.draft.refusal.limit.target) === key)),
                 onType: () => startTypingShare(target, "row", null),
                 onText: (t) => setDraftEntry(target, t, null),
@@ -7258,6 +7594,482 @@ function renderOtherPage(ctx) {
   return renderNotifications(ctx);
 }
 
+// === expected-reset.mjs ===
+// A reset that a person expects because the provider announced it: its line in the provider's column, and the
+// form there that enters, changes and removes it. Broam says what follows from it.
+const DAY = 86_400_000;
+const nowOf = (ctx) => Date.parse(ctx.state.overview.at);
+
+/** "today 18:00", or "Sat 18:00" on another day. */
+function soon(iso, now) {
+  return dateValueOf(new Date(iso)) === dateValueOf(new Date(now)) ? "today " + formatClockTime(iso) : formatShortTime(iso, { nowMs: now });
+}
+const resetExpected = (pool, now) => "Reset expected " + soon(pool["plan-until"], now);
+
+/** The entry that was made for this very limit. A limit that is a part of a week can go by that week's. */
+const ownEntry = (pool) => (pool["expected-reset"]?.pool === pool.id ? pool["expected-reset"] : null);
+
+/** The days from today to the last on which a reset can come, as the values of a date field with their names. */
+function daysUntil(end, now) {
+  const days = [];
+  const last = dateValueOf(new Date(end));
+  for (let at = new Date(now); ; at = new Date(at.getFullYear(), at.getMonth(), at.getDate() + 1, 12)) {
+    const value = dateValueOf(at);
+    days.push([value, days.length === 0 ? "Today" : new Intl.DateTimeFormat("en-GB", { weekday: "short", day: "numeric", month: "long" }).format(at)]);
+    if (value >= last || days.length > 8) return days;
+  }
+}
+
+/** What the reset can refill: each limit of the provider without an entry, and `pool`, whose entry is being changed. */
+function refillsOf(column, pool = null) {
+  const began = column.pools.filter((one) => one["began-at"] && one["resets-at"]);
+  const outerOf = (one) => column.pools.find(({ id }) => id === one.inside?.pool);
+  const free = began.filter((one) => one.id === pool || (!ownEntry(one) && !(one.inside && outerOf(one) && ownEntry(outerOf(one)))));
+  const nameIn = (one) => (one.inside ? one.name.replace(column.name + " ", "") : column.groups.length > 1 ? one.name : "The whole week");
+  const choices = free.map((one) => ({ id: one.id, name: nameIn(one), pools: [one] }));
+  const outer = free.filter((one) => !one.inside);
+  return pool === null && outer.length > 1 ? [...choices, { id: "all", name: outer.length === 2 ? "Both" : "All", pools: outer }] : choices;
+}
+
+const canExpectReset = (column) => refillsOf(column).length > 0;
+
+/** Opens the form, for a new entry or for the one of a limit. */
+function openResetForm(ctx, column, pool = null) {
+  const { state, setPendingFocus, render } = ctx;
+  const now = nowOf(ctx);
+  const [first] = refillsOf(column, pool);
+  if (!first) return;
+  const entry = pool && ownEntry(column.pools.find(({ id }) => id === pool));
+  const isAhead = entry && Date.parse(entry.at) > now;
+  Object.assign(state, {
+    promoForm: null,
+    splitForm: null,
+    resetForm: {
+      provider: column.id,
+      pool,
+      target: pool ?? first.id,
+      day: dateValueOf(new Date(isAhead ? entry.at : now)),
+      time: isAhead ? formatClockTime(entry.at) : "",
+      error: null,
+    },
+  });
+  setPendingFocus(`reset-time-${column.id}`);
+  render();
+}
+
+/** What the column of a provider says of an expected reset. In an open column a press changes it. */
+function renderResetLine(ctx, column, pool) {
+  const { h, doc, reuseNode, state, mutationsDisabled } = ctx;
+  const { open } = column;
+  const entry = pool["expected-reset"];
+  if (!entry || (!open && !expectsReset(pool))) return null;
+  // The line of the whole week stands right above that of a part of it.
+  if (entry.pool !== pool.id && open) return null;
+  if (state.resetForm?.provider === column.id && state.resetForm.pool === pool.id) return null;
+  const missed = entry.state === "missed";
+  const text = missed ? "Expected reset did not come"
+    : entry.state === "unknown" ? "Expected reset not confirmed"
+    : resetExpected(pool, nowOf(ctx));
+  const className = "b-note b-expected" + (missed ? " b-warning" : "");
+  const children = () => [createIcon(doc, "calendar-clock"), h("span", null, text)];
+  if (!open) return h("span", { class: className }, children());
+  return reuseButton(doc, h, reuseNode, `reset-line-${pool.id}`, {
+    className,
+    disabled: mutationsDisabled(),
+    title: entry.by,
+    update: (el) => patchWhenChanged(el, text, children),
+    onclick: () => openResetForm(ctx, column, pool.id),
+  });
+}
+
+/** The time that the form says, or why it cannot be. */
+function timeOf(form, end, now) {
+  const typed = /^([01]?\d|2[0-3])(?:[:.]?([0-5]\d))?$/u.exec(form.time.trim());
+  if (!typed) return { error: "A time, such as 18:00" };
+  const at = new Date(`${form.day}T${typed[1].padStart(2, "0")}:${typed[2] ?? "00"}:00`).getTime();
+  if (!(at > now)) return { error: `Later than today ${formatClockTime(new Date(now).toISOString())}` };
+  if (at >= end) return { error: `Before ${formatShortTime(new Date(end).toISOString(), { nowMs: now })}, when the week resets` };
+  return { at: new Date(at).toISOString().replace(".000Z", "Z") };
+}
+
+function renderResetForm(ctx, column) {
+  const { h, doc, root, reuseNode, state, getPress, canSendChange, startPress, setPendingFocus, render } = ctx;
+  const form = state.resetForm;
+  const now = nowOf(ctx);
+  // The entry or the last limit without one can go while the form is open, when a reset came.
+  if (form.pool && !column.pools.some((one) => one.id === form.pool && ownEntry(one))) form.pool = null;
+  const refills = refillsOf(column, form.pool);
+  const goal = refills.find(({ id }) => id === form.target) ?? refills[0];
+  if (!goal) {
+    state.resetForm = null;
+    return null;
+  }
+  form.target = goal.id;
+  const end = Math.min(...goal.pools.map((pool) => Date.parse(pool["resets-at"])));
+  const days = daysUntil(end, now);
+  if (!days.some(([value]) => value === form.day)) form.day = days[0][0];
+  const scopeKey = `reset:${column.id}`;
+  const press = getPress(scopeKey);
+  const isBusy = press?.stage === "saving" || press?.stage === "checking";
+  const key = (name) => `reset-${name}-${column.id}`;
+  const close = () => {
+    state.resetForm = null;
+    setPendingFocus(form.pool ? `reset-line-${form.pool}` : key("add"), key("add"));
+    render();
+  };
+  const change = (name) => (event) => {
+    form[name] = event.currentTarget.value;
+    form.error = null;
+    render();
+  };
+  const send = (resets, label, focus) => startPress({
+    scopeKey,
+    action: "reset.expect",
+    payload: { resets },
+    label,
+    summary: label,
+    okFocus: () => focus,
+    onRefused: ({ message }) => {
+      if (state.resetForm === form) form.error = message;
+    },
+    onLocalError: (message) => {
+      if (state.resetForm === form) form.error = message;
+    },
+  });
+  const submit = () => {
+    if (!canSendChange() || press) return;
+    const { at, error } = timeOf(form, end, now);
+    if (error) {
+      form.error = error;
+      setPendingFocus(key("time"));
+      return render();
+    }
+    const moved = form.pool && !goal.pools.some(({ id }) => id === form.pool) ? [{ pool: form.pool, at: null }] : [];
+    const name = goal.pools.length > 1 ? column.name : goal.pools[0].name;
+    void send([...moved, ...goal.pools.map(({ id }) => ({ pool: id, at }))], `${name} reset expected ${soon(at, now)}`, [`reset-line-${goal.pools[0].id}`]);
+  };
+
+  const select = (name, label, options, value) => {
+    const el = reuseNode(key(name), () => {
+      const sel = h("select", { class: "b-input", id: key(name), "data-focus": key(name) });
+      sel.addEventListener("change", (event) => sel._onChange?.(event));
+      return sel;
+    });
+    syncSelectOptions(h, el, options, value);
+    el._onChange = change(name);
+    const field = reuseNode(key(name) + ":field", () => h("label", { for: key(name) }, h("span", null, label)));
+    patchChildren(field, [field.firstChild, el]);
+    return field;
+  };
+  const time = reuseNode(key("time"), () => {
+    const el = h("input", { class: "b-input x-time", id: key("time"), "data-focus": key("time"), inputmode: "numeric", autocomplete: "off", placeholder: "18:00", "aria-describedby": key("error") });
+    el.addEventListener("input", (event) => el._onInput?.(event));
+    return el;
+  }, (el) => {
+    syncInputValue(root, el, form.time);
+    if (form.error) el.setAttribute("aria-invalid", "true");
+    else el.removeAttribute("aria-invalid");
+    el._onInput = change("time");
+  });
+  const timeField = reuseNode(key("time") + ":field", () => h("label", { for: key("time") }, h("span", null, "Time")));
+  patchChildren(timeField, [timeField.firstChild, time]);
+  const fields = reuseNode(key("fields"), () => h("div", { class: "x-fields" }));
+  patchChildren(fields, [
+    select("day", "Reset expected", days, form.day),
+    timeField,
+    column.pools.length > 1 ? select("target", "Refills", refills.map(({ id, name }) => [id, name]), form.target) : null,
+  ]);
+  const error = reuseNode(key("error"), () => h("p", { class: "b-error b-line", id: key("error"), role: "alert" }));
+  patchWhenChanged(error, form.error ?? "", () => (form.error ? [createIcon(doc, "circle-alert"), h("span", null, form.error)] : []));
+
+  const acts = reuseNode(key("acts"), () => h("div", { class: "b-acts" }));
+  patchChildren(acts, [
+    reuseButton(doc, h, reuseNode, key("save"), {
+      type: "submit",
+      className: "b-btn b-primary",
+      disabled: !canSendChange() || Boolean(press),
+      iconName: isBusy ? "loader-circle" : null,
+      iconCls: isBusy ? "spin" : "",
+      text: press?.stage === "checking" ? "Checking…" : isBusy ? "Saving…" : "Save",
+    }),
+    reuseButton(doc, h, reuseNode, key("cancel"), { className: "b-btn", disabled: isBusy, text: "Cancel", onclick: close }),
+    form.pool
+      ? reuseButton(doc, h, reuseNode, controlIdentityKey("reset-remove", { pool: form.pool }), {
+          className: "b-btn b-ghost",
+          disabled: !canSendChange() || Boolean(press),
+          iconName: "trash-2",
+          text: "Remove",
+          onclick: () => void send([{ pool: form.pool, at: null }], `Expected ${column.pools.find(({ id }) => id === form.pool).name} reset removed`, [key("add")]),
+        })
+      : null,
+  ]);
+  const el = reuseNode(key("form"), () => {
+    const made = h("form", { class: "x-form", "aria-label": "Expected reset", novalidate: true });
+    made.addEventListener("submit", (event) => {
+      event.preventDefault();
+      made._onSubmit?.();
+    });
+    made.addEventListener("keydown", (event) => {
+      if (event.key !== "Escape") return;
+      event.preventDefault();
+      made._onEscape?.();
+    });
+    return made;
+  });
+  el._onSubmit = submit;
+  el._onEscape = close;
+  patchChildren(el, [fields, error, acts]);
+  return el;
+}
+
+// === separate-shares.mjs ===
+// Another share of a budget for each allowance of one provider, such as Antigravity's two. They are weeks of their own,
+// so a person can divide them differently. Nothing of it shows while the shares are the same. A limit that is only a
+// part of another's week, such as Fable's, has no share of its own here.
+const RESERVE = { kind: "reserve" };
+const targetsIn = (division) => [...division.budgets.filter(({ id }) => id !== "unassigned").map(({ id }) => ({ kind: "budget", budget: id })), RESERVE];
+
+/** What a target has of each allowance. */
+const sharesOf = (column, division, target) => column.groups.map(([pool]) => startingShareOf(division, target, pool.id));
+const isSplit = (shares) => shares.some(({ differs }) => differs) && new Set(shares.map(({ share }) => share)).size > 1;
+
+const canSeparate = (column, overview) => column.groups.length > 1 && overview["limits-set"] && overview.division.budgets.length > 1;
+
+function createSeparateShares({ host, signal, state, render }) {
+  let controller = null;
+  let timer = null;
+  const stop = () => {
+    controller?.abort();
+    clearTimeout(timer);
+  };
+
+  /** The shares that the person changed, or why one of them is none. */
+  function changesOf(form, column) {
+    const changes = [];
+    for (const group of column.groups) {
+      const typed = parsePercentInput(form.texts[group[0].id]);
+      if (!typed.ok) return { error: typed.message, pool: group[0].id };
+      if (!form.isReset && typed.value === form.base[group[0].id]) continue;
+      for (const { id } of group) changes.push({ target: form.target, pool: id, share: form.isReset ? null : typed.value });
+    }
+    return { changes };
+  }
+
+  /** Begins anew with what the target has now. */
+  function fill(form, column) {
+    const shares = sharesOf(column, state.overview.division, form.target);
+    form.base = Object.fromEntries(column.groups.map(([pool], at) => [pool.id, shares[at].share]));
+    form.texts = Object.fromEntries(Object.entries(form.base).map(([pool, share]) => [pool, String(share)]));
+    Object.assign(form, { isReset: false, effect: null, refusal: null, error: null, notice: null, revision: state.overview.division.revision });
+  }
+
+  function open(column, target) {
+    stop();
+    const form = { provider: column.id, target: target ?? targetsIn(state.overview.division)[0] };
+    Object.assign(state, { splitForm: form, resetForm: null, promoForm: null });
+    fill(form, column);
+  }
+
+  function preview(form, column, wait = 150) {
+    stop();
+    form.refusal = form.error = null;
+    form.isPreviewing = false;
+    const { changes, error } = changesOf(form, column);
+    if (error || changes.length === 0) {
+      form.effect = null;
+      return render();
+    }
+    form.isPreviewing = true;
+    controller = new AbortController();
+    const { signal: own } = controller;
+    timer = setTimeout(async () => {
+      const answer = await callBroam(host, "shares.preview", { changes }, { signal: signal ? AbortSignal.any([signal, own]) : own, viewSignal: signal });
+      if (own.aborted || signal?.aborted || state.splitForm !== form || answer.kind === "session_changed") return;
+      Object.assign(form, { isPreviewing: false, effect: answer.ok ? answer.result : null, refusal: answer.refused ?? null, error: answer.ok || answer.refused ? null : answer.message });
+      render();
+    }, wait);
+    render();
+  }
+
+  /** Takes over what somebody else divided meanwhile. */
+  function follow(form, column) {
+    const { division } = state.overview;
+    if (form.revision === division.revision) return;
+    if (!targetsIn(division).some((one) => targetKey(one) === targetKey(form.target))) {
+      fill(Object.assign(form, { target: targetsIn(division)[0] }), column);
+      form.notice = DIVISION_CHANGED_MESSAGE;
+      return;
+    }
+    const shares = sharesOf(column, division, form.target);
+    const isSame = column.groups.every(([pool], at) => form.base[pool.id] === shares[at].share);
+    form.revision = division.revision;
+    if (!isSame) {
+      fill(form, column);
+      form.notice = DIVISION_CHANGED_MESSAGE;
+    } else if (form.effect) queueMicrotask(() => state.splitForm === form && preview(form, column, 0));
+  }
+  return { open, fill, preview, follow, changesOf, stop };
+}
+
+/** In an open column, each budget whose shares differ there. A press changes or ends that. */
+function renderSplitLines(ctx, column) {
+  const { h, doc, reuseNode, state, mutationsDisabled, separateShares, setPendingFocus, render } = ctx;
+  if (!canSeparate(column, state.overview) || state.splitForm?.provider === column.id) return [];
+  const { division } = state.overview;
+  return targetsIn(division).flatMap((target) => {
+    const shares = sharesOf(column, division, target);
+    if (!isSplit(shares)) return [];
+    const text = `${targetName(division, target)}: ${andList(shares.map(({ share }, at) => `${pct(share)} of ${column.groups[at][0].name}`))}`;
+    return [reuseButton(doc, h, reuseNode, `split-line-${column.id}-${targetKey(target)}`, {
+      className: "b-note b-expected",
+      disabled: mutationsDisabled(),
+      update: (el) => patchWhenChanged(el, text, () => h("span", null, text)),
+      onclick: () => {
+        separateShares.open(column, target);
+        setPendingFocus(`split-${column.groups[0][0].id}`);
+        render();
+      },
+    })];
+  });
+}
+
+function renderSplitForm(ctx, column) {
+  const { h, doc, root, reuseNode, state, getPress, canSendChange, startPress, setPendingFocus, render, separateShares } = ctx;
+  const form = state.splitForm;
+  separateShares.follow(form, column);
+  const { division } = state.overview;
+  const key = (name) => `split-${name}-${column.id}`;
+  const press = getPress("shares");
+  const isBusy = press?.stage === "saving" || press?.stage === "checking";
+  const wrong = separateShares.changesOf(form, column);
+  const name = targetName(division, form.target);
+  const close = () => {
+    separateShares.stop();
+    state.splitForm = null;
+    setPendingFocus(key("add"));
+    render();
+  };
+  const send = () => {
+    const { changes } = separateShares.changesOf(form, column);
+    if (!canSendChange() || press || !changes?.length || !form.effect || form.effect.division.revision !== division.revision) return;
+    const label = form.isReset ? `${name} same as everywhere on ${column.name}` : `${name} ${andList(column.groups.filter(([pool]) => changes.some((one) => one.pool === pool.id)).map(([pool]) => `${pct(changes.find((one) => one.pool === pool.id).share)} of ${pool.name}`))}`;
+    const fails = (found) => {
+      if (state.splitForm === form) Object.assign(form, { effect: null, ...found });
+    };
+    void startPress({
+      scopeKey: "shares",
+      action: "shares.save",
+      payload: { revision: division.revision, changes },
+      label,
+      summary: label,
+      okFocus: () => [key("add")],
+      onRefused: (refused) => fails(refused.code === "division-changed" ? { notice: refused.message } : { refusal: refused }),
+      onLocalError: (message) => fails({ error: message }),
+    });
+  };
+
+  const targetSelect = reuseNode(key("target"), () => {
+    const sel = h("select", { class: "b-input", id: key("target"), "data-focus": key("target") });
+    sel.addEventListener("change", (event) => sel._onChange?.(event));
+    return sel;
+  });
+  const targets = targetsIn(division);
+  syncSelectOptions(h, targetSelect, targets.map((target) => [targetKey(target), targetName(division, target)]), targetKey(form.target));
+  targetSelect._onChange = (event) => {
+    separateShares.stop();
+    form.target = targets.find((target) => targetKey(target) === event.currentTarget.value);
+    separateShares.fill(form, column);
+    render();
+  };
+  const targetField = reuseNode(key("target") + ":field", () => h("label", { for: key("target") }, h("span", null, "Budget")));
+  patchChildren(targetField, [targetField.firstChild, targetSelect]);
+
+  const shareFields = column.groups.map(([pool]) => {
+    const id = `split-${pool.id}`;
+    const input = reuseNode(id, () => {
+      const el = h("input", { id, "data-focus": id, type: "text", inputmode: "decimal", autocomplete: "off", "aria-describedby": key("says") });
+      el.addEventListener("input", (event) => el._onInput?.(event.currentTarget.value));
+      return el;
+    });
+    syncInputValue(root, input, form.texts[pool.id]);
+    if (wrong.pool === pool.id || form.refusal?.limit?.pool === pool.id) input.setAttribute("aria-invalid", "true");
+    else input.removeAttribute("aria-invalid");
+    input._onInput = (text) => {
+      form.texts[pool.id] = text;
+      form.isReset = false;
+      form.notice = null;
+      separateShares.preview(form, column);
+    };
+    const field = reuseNode(id + ":field", () => h("label", { for: id }, h("span"), h("span", { class: "b-field" }, input, h("span", { "aria-hidden": "true" }, "%"))));
+    if (field.firstChild.textContent !== pool.name) field.firstChild.textContent = pool.name;
+    return field;
+  });
+  const fields = reuseNode(key("fields"), () => h("div", { class: "x-fields" }));
+  patchChildren(fields, [targetField, ...shareFields]);
+
+  const limit = form.refusal?.limit;
+  const lines = [];
+  if (form.notice) lines.push(h("p", { class: "b-warning" }, form.notice));
+  if (wrong.error) lines.push(h("p", { class: "b-error" }, wrong.error));
+  else if (form.refusal ?? form.error) lines.push(h("p", { class: "b-error" }, form.refusal?.message ?? form.error));
+  else if (form.effect) {
+    const change = form.effect.changes.at(-1);
+    const effects = renderEffectLines({ h, division: form.effect.division, effect: form.effect, primaryTargetKey: targetKey(form.target) });
+    const left = form.effect.changes.filter(({ left: of }) => of).map(({ pool, left: of }) => `${pct(of.share)} of ${column.pools.find(({ id }) => id === pool)?.name}`);
+    if (change.left) effects.push(h("span", null, `${change.left.budget.name} has ${andList(left)} left.`));
+    lines.push(h("p", null, effects));
+  } else if (form.isPreviewing) lines.push(h("p", { class: "b-dim b-line" }, createIcon(doc, "loader-circle", "spin"), "Checking…"));
+  const says = patchWhenChanged(reuseNode(key("says"), () => h("div", { id: key("says"), class: "b-says", role: "status" })), JSON.stringify([form.notice, wrong.error, form.refusal, form.error, form.effect, form.isPreviewing]), () => lines);
+
+  const shares = sharesOf(column, division, form.target);
+  const canSave = canSendChange() && !press && !wrong.error && wrong.changes.length > 0 && form.effect?.division.revision === division.revision;
+  const acts = reuseNode(key("acts"), () => h("div", { class: "b-acts" }));
+  patchChildren(acts, [
+    reuseButton(doc, h, reuseNode, key("save"), { type: "submit", className: "b-btn b-primary", disabled: !canSave, iconName: isBusy ? "loader-circle" : null, iconCls: isBusy ? "spin" : "", text: isBusy ? "Saving…" : "Save" }),
+    limit ? reuseButton(doc, h, reuseNode, key("limit"), {
+      text: `Use ${pct(limit.share)}`,
+      onclick: () => {
+        form.texts[limit.pool] = String(limit.share);
+        separateShares.preview(form, column, 0);
+      },
+    }) : null,
+    reuseButton(doc, h, reuseNode, key("cancel"), { disabled: isBusy, text: "Cancel", onclick: close }),
+    shares.some(({ differs }) => differs) && !form.isReset
+      ? reuseButton(doc, h, reuseNode, controlIdentityKey("split-same", { target: form.target }), {
+          className: "b-btn b-ghost",
+          iconName: "undo-2",
+          disabled: !canSendChange() || Boolean(press),
+          text: "Same shares as every provider",
+          onclick: () => {
+            const common = startingShareOf(division, form.target, null).share;
+            form.isReset = true;
+            form.texts = Object.fromEntries(column.groups.map(([pool]) => [pool.id, String(common)]));
+            separateShares.preview(form, column, 0);
+          },
+        })
+      : null,
+  ]);
+  const el = reuseNode(key("form"), () => {
+    const made = h("form", { class: "x-form", "aria-label": `Separate shares of ${column.name}`, novalidate: true });
+    made.addEventListener("submit", (event) => {
+      event.preventDefault();
+      made._onSubmit?.();
+    });
+    made.addEventListener("keydown", (event) => {
+      if (event.key !== "Escape") return;
+      event.preventDefault();
+      made._onEscape?.();
+    });
+    return made;
+  });
+  el._onSubmit = send;
+  el._onEscape = close;
+  patchChildren(el, [fields, says, acts]);
+  return el;
+}
+
+const separateSharesKey = (column) => `split-add-${column.id}`;
+
 // === week.mjs ===
 // Providers' week headers (progress, forecast, reserve, short windows, promotions) and first-run view.
 /** What the promotion's form starts from, and follows while the person has not changed it. */
@@ -7273,22 +8085,6 @@ function rebasePromotion(promo, pool) {
   const fields = promotionFields(pool.promotion);
   const wasChanged = promo.factor !== promo.base.factor || promo.untilDate !== promo.base.untilDate;
   Object.assign(promo, { recorded: next, base: fields, ...fields, error: wasChanged ? "The promotion changed since you saw it." : null });
-}
-
-function resetExpected(pool, now) {
-  const at = pool["plan-until"];
-  const today = dateValueOf(new Date(at)) === dateValueOf(new Date(now));
-  return "Reset expected " + (today ? "today " + formatClockTime(at) : formatShortTime(at, { nowMs: Date.parse(now) }));
-}
-
-function resetNote(ctx, pool, open) {
-  const entry = pool["expected-reset"];
-  if (!entry || (!open && !expectsReset(pool))) return null;
-  const missed = entry.state === "missed";
-  const text = missed ? "Expected reset did not come"
-    : entry.state === "unknown" ? "Expected reset not confirmed"
-    : resetExpected(pool, ctx.state.overview.at);
-  return ctx.h("span", { class: "b-note b-expected" + (missed ? " b-warning" : "") }, createIcon(ctx.doc, "calendar-clock"), text);
 }
 
 function renderWeekBar(ctx, pool, division) {
@@ -7313,7 +8109,7 @@ function renderWeekBar(ctx, pool, division) {
         }`;
 
   const end = pool["plan-until"];
-  const time = !end ? null : expectsReset(pool) ? resetExpected(pool, state.overview.at)
+  const time = !end ? null : expectsReset(pool) ? resetExpected(pool, Date.parse(state.overview.at))
     : "Resets in " + formatDurationUntil(end, Date.parse(state.overview.at));
   const tipItems = [
     h("strong", null, usedVal === null ? "No reading" : `${pool.estimated ? "About " : ""}${percent(usedVal)} used`),
@@ -7369,6 +8165,7 @@ function renderPromotion(ctx, pool, pools) {
       text: pool.promotion ? `${pool.promotion.factor}× until ${formatDate(pool.promotion.until)}` : "Add promotion",
       onclick: () => {
         const fields = promotionFields(pool.promotion);
+        Object.assign(state, { resetForm: null, splitForm: null });
         state.promoForm = { poolId: pool.id, recorded: JSON.stringify(pool.promotion), base: fields, ...fields, error: null };
         setPendingFocus(`promo-factor-${pool.id}`);
         render();
@@ -7545,7 +8342,7 @@ function poolLane(ctx, pool, column, division) {
     : note("Lands at " + pct(Math.round(pool.forecast)), "circle-check");
   const part = pool.inside && (pool.inside.part == null ? "of its own limit" : "of " + percent(100));
   const week = renderWeekBar(ctx, pool, division);
-  const expected = resetNote(ctx, pool, open);
+  const expected = renderResetLine(ctx, column, pool);
   patchWhenChanged(lane, JSON.stringify([pool, open, label, stop, outlook?.textContent, expected?.textContent, part]), () => [
     h("div", { class: "b-figures" },
       label && h("span", { class: "b-pool-label" }, label),
@@ -7575,6 +8372,8 @@ function renderProviderHead(ctx, column, division) {
     ariaExpanded: String(open),
     onclick: () => {
       state.columns.set(id, !open);
+      if (open && state.resetForm?.provider === id) state.resetForm = null;
+      if (open && state.splitForm?.provider === id) state.splitForm = null;
       render();
     },
     update: (el) => patchWhenChanged(el, JSON.stringify([name, open]), () => [
@@ -7589,7 +8388,7 @@ function renderProviderHead(ctx, column, division) {
   const lanes = reuseNode("pool-lanes:" + id, () => h("div", { class: "b-lanes" }));
   patchChildren(lanes, groups);
   const details = [];
-  let promo;
+  let form;
   if (open) {
     for (const reset of column.resets) {
       const claim = isCurrent() && describeClaim(reset, division, state.overview.at);
@@ -7610,7 +8409,23 @@ function renderProviderHead(ctx, column, division) {
     if (count) details.push(h("span", { class: "b-sub" }, count, count === 1 ? " other account" : " other accounts", " not measured"));
     if (pools.length) {
       const promotion = pools.find((p) => p.promotion)?.promotion ?? null;
-      promo = renderPromotion(ctx, { id: pools[0].id, name, promotion }, pools.map((p) => p.id));
+      const ofPromotion = () => renderPromotion(ctx, { id: pools[0].id, name, promotion }, pools.map((p) => p.id));
+      if (state.resetForm?.provider === id) form = renderResetForm(ctx, column);
+      else if (state.splitForm?.provider === id) form = renderSplitForm(ctx, column);
+      else if (state.promoForm?.poolId === pools[0].id) form = ofPromotion();
+      if (!form) {
+        form = reuseNode("provider-links:" + id, () => h("div", { class: "x-links" }));
+        const link = (key, text, onclick) => reuseButton(doc, h, reuseNode, key, { className: "b-link", disabled: ctx.mutationsDisabled(), text, onclick });
+        patchChildren(form, [
+          canExpectReset(column) ? link("reset-add-" + id, "Expect a reset", () => openResetForm(ctx, column)) : null,
+          ofPromotion(),
+          canSeparate(column, state.overview) && !state.addForm && !state.editForm ? link(separateSharesKey(column), "Separate shares", () => {
+            ctx.separateShares.open(column);
+            ctx.setPendingFocus("split-target-" + id);
+            render();
+          }) : null,
+        ]);
+      }
     }
   }
   const facts = reuseNode("provider-details:" + id, () => h("div"));
@@ -7618,7 +8433,7 @@ function renderProviderHead(ctx, column, division) {
   const unread = column["unread-since"] && reuseNode("unread:" + id, () => h("span", { class: "b-sub" }), (el) => {
     el.textContent = "Not read yet · Since " + formatShortTime(column["unread-since"]);
   });
-  patchChildren(head, [button, unread || lanes, details.length ? facts : null, promo]);
+  patchChildren(head, [button, unread || lanes, details.length ? facts : null, ...(open ? renderSplitLines(ctx, column) : []), form]);
   return head;
 }
 
@@ -7631,7 +8446,7 @@ const NOTICE_MS = 8_000;
 function mountBudgetPage({ element, host, signal, scope }) {
   const doc = element.ownerDocument;
   const win = doc.defaultView;
-  const root = createRoot(element, STYLES + LIST_STYLES + REPORT_STYLES);
+  const root = createRoot(element, STYLES + LIST_STYLES + REPORT_STYLES + FORM_STYLES);
   const h = createElements(doc);
   const shell = h("div", { class: "broam" });
   root.append(shell);
@@ -7675,6 +8490,8 @@ function mountBudgetPage({ element, host, signal, scope }) {
     editForm: null,
     addForm: null,
     promoForm: null,
+    resetForm: null,
+    splitForm: null,
     readyForm: null,
     moves: Promise.resolve(),
     notice: null,
@@ -7888,11 +8705,12 @@ function mountBudgetPage({ element, host, signal, scope }) {
     if (state.page !== path) {
       clearReads();
       forms.dispose();
+      separateShares.stop();
       cancelActiveDrag();
       previewController?.abort();
       previewTimer = clearTimer(previewTimer);
       Object.assign(state, { overview: null, callerVerified: false, transport: null, loading: true, page: path,
-        drag: null, keyDrag: null, draft: null, addForm: null, editForm: null, readyForm: null, promoForm: null });
+        drag: null, keyDrag: null, draft: null, addForm: null, editForm: null, readyForm: null, promoForm: null, resetForm: null, splitForm: null });
       setPendingFocus("tab-" + path);
     }
     void loadOverview();
@@ -7924,7 +8742,6 @@ function mountBudgetPage({ element, host, signal, scope }) {
     if (state.rows.has(id)) {
       state.rows.get(id).controller.abort();
       state.rows.delete(id);
-      if (state.editForm?.budgetId === id) forms.closeEditForm(id);
       if (state.addForm?.key.startsWith("project:") && id === "unassigned") forms.closeAddForm();
     } else void loadRow(id);
     render();
@@ -8124,6 +8941,8 @@ function mountBudgetPage({ element, host, signal, scope }) {
     if (!state.draft || state.draft.poolId !== poolId) {
       previewController?.abort();
       previewTimer = clearTimer(previewTimer);
+      state.splitForm = null;
+      separateShares.stop();
       state.draft = {
         poolId,
         entries: new Map(),
@@ -8359,6 +9178,7 @@ function mountBudgetPage({ element, host, signal, scope }) {
 
   function applyPressCleanup(press) {
     if (press.scopeKey === "shares") {
+      state.splitForm = null;
       state.draft = null;
       state.keyDrag = null;
       state.barConflictMessage = null;
@@ -8377,6 +9197,10 @@ function mountBudgetPage({ element, host, signal, scope }) {
       ) {
         state.editForm = null;
       }
+      return;
+    }
+    if (press.scopeKey.startsWith("reset:")) {
+      state.resetForm = null;
       return;
     }
     if (press.scopeKey.startsWith("promo:")) {
@@ -8546,8 +9370,8 @@ function mountBudgetPage({ element, host, signal, scope }) {
                 state.editForm.refusal = refused;
                 state.editForm.error = null;
               }
-            } else if (press.scopeKey.startsWith("lends-")) {
-              state.detailError = { budgetId: press.scopeKey.slice("lends-".length), message: refused.message };
+            } else if (/^(?:lends|borrows)-/u.test(press.scopeKey)) {
+              state.detailError = { budgetId: press.scopeKey.slice(press.scopeKey.indexOf("-") + 1), message: refused.message };
             } else if (press.scopeKey.startsWith("ws-hold-") || press.scopeKey.startsWith("ws-rm-")) {
               const workspaceId = press.scopeKey.startsWith("ws-hold-")
                 ? press.scopeKey.slice("ws-hold-".length)
@@ -8657,6 +9481,7 @@ function mountBudgetPage({ element, host, signal, scope }) {
     pendingAllowFocusEntry = false;
   };
 
+  const separateShares = createSeparateShares({ host, signal, state, render });
   const forms = createFormsController({ host, signal, win, state, clearDraft, canSendChange, getPress, hasOpenPress, startPress, revisionForPress, setPendingFocus, loadOverview, render });
   const ctx = {
     doc,
@@ -8737,6 +9562,7 @@ function mountBudgetPage({ element, host, signal, scope }) {
     saveDraft,
     clearDraft,
     ...forms,
+    separateShares,
     navigate,
     toggleRow,
     loadRow,
@@ -8745,6 +9571,18 @@ function mountBudgetPage({ element, host, signal, scope }) {
       ...options,
       ...(options.key.startsWith("finished:") ? { covers: coveredByEpic(state.overview, options.owner) } : {}),
     })),
+    /** The form of a budget in the place of a limit by type of work, as the entry of `notifications` gives it. */
+    openTypeForm: (limit) => choose(() => {
+      const { division } = state.overview;
+      forms.openAddForm({ key: `limit:${limit["work-type"]}`, ...formForLimit(limit, division), first: !state.overview["limits-set"] });
+    }),
+    /** The form for the expected reset of a limit, in the open column of its provider. */
+    openResetForm: ({ pool }) => {
+      const provider = state.overview.providers.find(({ pools }) => pools.includes(pool));
+      if (!provider) return;
+      state.columns.set(provider.id, true);
+      openResetForm(ctx, providerColumns(state.overview, state.overview.division, state).find(({ id }) => id === provider.id), pool);
+    },
     openEditForm: ({ id }) => choose(() => {
       const budget = state.overview.division.budgets.find((b) => b.id === id);
       if (budget && state.rows.has(id)) forms.openEditForm(budget);
@@ -8797,20 +9635,22 @@ function mountBudgetPage({ element, host, signal, scope }) {
       children.push(renderOtherPage(ctx));
     } else if (overview) {
       const baseDivision = overview.division;
-      const displayDivision = state.addForm?.effect?.division ?? state.editForm?.effect?.division ?? state.draft?.effect?.division ?? baseDivision;
+      const form = state.addForm ?? state.editForm;
+      const shownEffect = form ? form.effect ?? form.shown : state.splitForm?.effect ?? state.draft?.effect;
+      const displayDivision = shownEffect?.division ?? baseDivision;
       state.drawnOverviewRevision = baseDivision.revision;
       state.drawnDivisionRevision = displayDivision.revision;
       const columns = providerColumns(overview, displayDivision, state);
       const firstRun = !overview["limits-set"] && baseDivision.budgets.every((b) => b.id === "unassigned");
-      const showRows = !firstRun || state.addForm?.effect;
+      const showRows = !firstRun || (state.addForm && shownEffect);
       if (overview.environments === 0) {
         children.push(reuseButton(doc, h, nodeCache.reuseNode, "join", { text: "Join an environment", onclick: () => navigate("environments") }));
       } else {
-        const addBtn = reuseButton(doc, h, nodeCache.reuseNode, "add-budget-btn", {
+        const addBtn = form ? null : reuseButton(doc, h, nodeCache.reuseNode, "add-budget-btn", {
           className: "b-btn b-end",
           iconName: "plus",
           text: "Add budget",
-          disabled: mutationsDisabled() || state.addForm?.key === "new",
+          disabled: mutationsDisabled(),
           onclick: () => ctx.openAddForm({ key: "new", first: firstRun }),
         });
 
@@ -8818,7 +9658,7 @@ function mountBudgetPage({ element, host, signal, scope }) {
           renderDivided(ctx, {
             baseDivision,
             displayDivision,
-            freshBudgetId: state.addForm?.effect?.budget ?? null,
+            freshBudgetId: state.addForm ? shownEffect?.budget ?? null : null,
             action: addBtn,
             columns,
             disableEditing: firstRun,
@@ -8827,6 +9667,7 @@ function mountBudgetPage({ element, host, signal, scope }) {
         if (state.addForm && !state.addForm.key.startsWith("project:")) {
           children.push(renderAddBudget(ctx));
         }
+        if (state.editForm) children.push(renderEditBudget(ctx));
       }
 
       const timeLabel = formatLongTime(overview.at);
@@ -9012,6 +9853,7 @@ function mountBudgetPage({ element, host, signal, scope }) {
       overviewController?.abort();
       previewController?.abort();
       forms.dispose();
+      separateShares.stop();
       clearReads();
       state.notificationCount = null;
       state.report = startReport();
@@ -9036,6 +9878,9 @@ function mountBudgetPage({ element, host, signal, scope }) {
       state.editForm = null;
 
       state.promoForm = null;
+      state.resetForm = null;
+      state.splitForm = null;
+      separateShares.stop();
       state.readyForm = null;
       state.undoExpanded = false;
       if (detail?.callerChanged) {
@@ -9074,6 +9919,7 @@ function mountBudgetPage({ element, host, signal, scope }) {
     overviewController?.abort();
     previewController?.abort();
     forms.dispose();
+      separateShares.stop();
     clearReads();
     countController?.abort();
     previewTimer = clearTimer(previewTimer);
@@ -9459,10 +10305,22 @@ function buildLabelPayload(drawn, form) {
     thread: drawn.thread,
     saw: structuredClone(form.baseLabel),
     "whole-period": Boolean(form.wholePeriod),
-    ...(ownerChanged ? { owner: form.owner } : {}),
+    ...(ownerChanged ? { owner: form.owner === NO_OWN ? null : form.owner } : {}),
     ...(typeChanged ? { "work-type": form.workType || null } : {}),
   };
 }
+
+/** In the place of a budget: what a thread has of its own is taken away, so that its type of work or its place says it again. */
+const NO_OWN = ":by-itself";
+
+/** What the choice to have no budget of its own is called, by what then says it. Without any, there is nothing to choose. */
+const BY_ITSELF = {
+  "parent-thread": "As the thread that started it",
+  "work-type": "By type of work",
+  "thread-group": "By thread group",
+  project: "By project",
+  workspace: "By environment",
+};
 
 const labelSaveFocusKey = (drawn, form) => {
   const payload = buildLabelPayload(drawn, form);
@@ -9570,6 +10428,7 @@ function mountThreadDetails({ element, scope, host, signal, pollIdleMs = POLL_ID
   let hadOpenPress = false;
   let threadController = null;
   let choicesController = null;
+  let movesController = null;
   let pollTimer = null;
   let pendingFocusKeys = [];
   let pendingAllowFocusEntry = false;
@@ -9642,6 +10501,7 @@ function mountThreadDetails({ element, scope, host, signal, pollIdleMs = POLL_ID
   function clearThread() {
     threadController?.abort();
     choicesController?.abort();
+    movesController?.abort();
     pollTimer = clearTimer(pollTimer);
     elapsed.stop();
     activePressFocus.clear();
@@ -9740,7 +10600,7 @@ function mountThreadDetails({ element, scope, host, signal, pollIdleMs = POLL_ID
         const ownerRes = reconcileChoiceField({
           current: form.owner,
           saved: form.baseOwnerState.value,
-          validValues: [...state.choices.budgets.map((b) => b.id), "unassigned"],
+          validValues: [...state.choices.budgets.map((b) => b.id), "unassigned", NO_OWN],
           allowEmpty: false,
           savedAlwaysValid: true,
         });
@@ -9768,6 +10628,38 @@ function mountThreadDetails({ element, scope, host, signal, pollIdleMs = POLL_ID
       state.labelForm.choicesLoading = false;
       render();
     }
+  }
+
+  /** What the answers of `loadMoves` follow from. */
+  const movesKeyOf = (form) => JSON.stringify([form.owner, form.workType, form.baseLabel, state.threadView?.budget.id]);
+
+  /**
+   * Asks where the thread would count with the form as it is, and where without a budget of its own. Broam alone knows
+   * what covers a type of work, and what comes before that.
+   */
+  async function loadMoves() {
+    const form = state.labelForm;
+    const drawn = state.threadView;
+    if (!form || !drawn || signal?.aborted) return;
+    const reqThreadKey = threadKeyOf(currentRef());
+    movesController?.abort();
+    const controller = new AbortController();
+    movesController = controller;
+    const combined = signal ? AbortSignal.any([signal, controller.signal]) : controller.signal;
+    form.askedFor = movesKeyOf(form);
+    const isTypeChanged = form.workType !== form.baseTypeState.value;
+    const type = isTypeChanged ? { "work-type": form.workType || null } : {};
+    const ask = (owner) => callBroam(host, "label.preview", { thread: drawn.thread, ...owner, ...type }, { signal: combined, viewSignal: signal });
+    const needsItself = form.baseOwnerState.from === "thread";
+    const needsChosen = isTypeChanged && form.owner === form.baseOwnerState.value;
+    form.isAsking = needsChosen || form.owner === NO_OWN;
+    if (!needsItself && !needsChosen) return;
+    const [chosen, byItself] = await Promise.all([needsChosen ? ask({}) : null, needsItself ? ask({ owner: null }) : null]);
+    if (controller.signal.aborted || signal?.aborted || state.labelForm !== form || threadKeyOf(currentRef()) !== reqThreadKey) return;
+    form.isAsking = false;
+    if (needsItself) form.byItself = byItself.ok ? { from: byItself.result.label.owner.from, budget: byItself.result.budget } : null;
+    form.goesTo = form.owner === NO_OWN ? form.byItself?.budget ?? null : chosen?.ok ? chosen.result.budget : null;
+    render();
   }
 
   async function loadThread({ silent = false } = {}) {
@@ -9812,6 +10704,7 @@ function mountThreadDetails({ element, scope, host, signal, pollIdleMs = POLL_ID
       if (state.labelForm) {
         reconcileLabelForm(answer.result);
         void loadChoices();
+        if (state.labelForm.askedFor !== movesKeyOf(state.labelForm)) void loadMoves();
       }
       if (answer.result.state === "free") {
         state.otherForm = null;
@@ -10050,10 +10943,15 @@ function mountThreadDetails({ element, scope, host, signal, pollIdleMs = POLL_ID
       conflictMessage: null,
       refusal: null,
       choicesLoading: !state.choices,
+      byItself: null, // { from, budget }: what the thread is for without a budget of its own
+      goesTo: null, // the budget that the form moves it to without naming one
+      isAsking: false,
+      askedFor: null,
     };
     setPendingFocus("details-label-budget", { allowFocusEntry: true });
     render();
     void loadChoices();
+    void loadMoves();
   }
 
   function submitLabelForm(drawn, payload = buildLabelPayload(drawn, state.labelForm)) {
@@ -10174,17 +11072,22 @@ function mountThreadDetails({ element, scope, host, signal, pollIdleMs = POLL_ID
           syncSelectOptions(
             h,
             sel,
-            budgetChoices.map((b) => [b.id, b.id === "unassigned" ? "None" : b.name]),
+            [
+              ...(BY_ITSELF[form.byItself?.from] || form.owner === NO_OWN ? [[NO_OWN, BY_ITSELF[form.byItself?.from] ?? BY_ITSELF["work-type"]]] : []),
+              ...budgetChoices.map((b) => [b.id, b.id === "unassigned" ? "None" : b.name]),
+            ],
             form.owner,
           );
           sel._onChange = (e) => {
             const f = state.labelForm;
             if (!f) return;
             f.owner = e.currentTarget.value;
+            f.goesTo = null;
             f.conflictOwner = false;
             f.conflictType = false;
             f.conflictMessage = null;
             f.refusal = null;
+            void loadMoves();
             render();
           };
         },
@@ -10214,10 +11117,12 @@ function mountThreadDetails({ element, scope, host, signal, pollIdleMs = POLL_ID
             const f = state.labelForm;
             if (!f) return;
             f.workType = e.currentTarget.value;
+            f.goesTo = null;
             f.conflictOwner = false;
             f.conflictType = false;
             f.conflictMessage = null;
             f.refusal = null;
+            void loadMoves();
             render();
           };
         },
@@ -10257,12 +11162,26 @@ function mountThreadDetails({ element, scope, host, signal, pollIdleMs = POLL_ID
       );
       patchChildren(wholeWrap, [wholeInput, wholeWrap.lastChild]);
 
+      // Another type of work can move the thread to another budget, which the choice above does not show.
+      const goesTo = form.goesTo && form.goesTo.id !== drawn.budget.id ? form.goesTo : null;
+      const movesText = goesTo ? (goesTo.id === "unassigned" ? "Moves to no budget" : `Moves to ${goesTo.name}`) : "";
+      const movesNode = reuseNode(
+        "w-label-moves",
+        () => h("p", { class: "b-line", role: "status" }),
+        (el) => {
+          el.hidden = !movesText;
+          if (el._moves === movesText) return;
+          el._moves = movesText;
+          patchChildren(el, movesText ? [createIcon(doc, "arrow-right"), h("span", null, movesText)] : []);
+        },
+      );
+
       const savePayload = buildLabelPayload(drawn, form);
       const saveBtn = reuseButton(doc, h, reuseNode, labelSaveFocusKey(drawn, form), {
         type: "submit",
         className: "b-btn b-primary",
         attrs: { "data-action": "label-save" },
-        disabled: !canSendChange() || !savePayload,
+        disabled: !canSendChange() || !savePayload || form.isAsking,
         ariaBusy: Boolean(labelBusy),
         iconName: labelBusy ? "loader-circle" : null,
         iconCls: labelBusy ? "spin" : "",
@@ -10322,7 +11241,7 @@ function mountThreadDetails({ element, scope, host, signal, pollIdleMs = POLL_ID
         },
       );
 
-      patchChildren(formEl, [noticeNode, ...renderPressFeedback("label", presses), budgetField, typeField, wholeWrap, actsRow]);
+      patchChildren(formEl, [noticeNode, ...renderPressFeedback("label", presses), budgetField, typeField, movesNode, wholeWrap, actsRow]);
       return formEl;
     }
 

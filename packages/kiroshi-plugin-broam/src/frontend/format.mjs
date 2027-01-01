@@ -156,6 +156,7 @@ export function untilOf({ reasons, reopens }) {
 export function sourceKey(source) {
   if (source.kind === "workspace") return `ws:${source.workspace}`;
   if (source.kind === "project") return `pr:${source.workspace}/${source.project}`;
+  if (source.kind === "work-type") return `wt:${source["work-type"]}`;
   return `tg:${source["thread-group"]}`;
 }
 
@@ -207,7 +208,7 @@ export function epicName(overview, epic) {
   return (overview?.finished ?? []).find((one) => one.epic === epic)?.name ?? epic.split("/").at(-1);
 }
 
-/** What a finished epic still covers. */
+/** What a budget covers, or what a finished epic still does. */
 export function coveredByEpic(overview, epic) {
   const covers = [];
   for (const ws of overview?.workspaces ?? []) {
@@ -215,6 +216,7 @@ export function coveredByEpic(overview, epic) {
     for (const proj of ws.projects ?? []) if (proj["covered-by"] === epic) covers.push({ kind: "project", workspace: ws.id, project: proj.id });
   }
   for (const tg of overview?.["thread-groups"] ?? []) if (tg["covered-by"] === epic) covers.push({ kind: "thread-group", "thread-group": tg.id });
+  for (const type of overview?.["work-types"] ?? []) if (type["covered-by"] === epic) covers.push({ kind: "work-type", "work-type": type["work-type"] });
   return covers;
 }
 
@@ -374,6 +376,9 @@ export function renderEffectLines({ h, division, effect, primaryTargetKey = null
   const nodes = [];
   for (const note of effect.notes ?? []) {
     nodes.push(h("span", { class: "b-dim" }, `${noteText(division, note)}. `));
+  }
+  for (const limit of effect["ends-limits"] ?? []) {
+    nodes.push(h("span", null, `Ends the ${limit.share === null ? "" : `${pct(limit.share)} `}limit on ${limit.name.charAt(0).toLowerCase()}${limit.name.slice(1)}. `));
   }
   const groupGates = (items) => {
     const byTarget = new Map();

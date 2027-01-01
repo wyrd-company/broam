@@ -69,10 +69,22 @@ function buildLabelPayload(drawn, form) {
     thread: drawn.thread,
     saw: structuredClone(form.baseLabel),
     "whole-period": Boolean(form.wholePeriod),
-    ...(ownerChanged ? { owner: form.owner } : {}),
+    ...(ownerChanged ? { owner: form.owner === NO_OWN ? null : form.owner } : {}),
     ...(typeChanged ? { "work-type": form.workType || null } : {}),
   };
 }
+
+/** In the place of a budget: what a thread has of its own is taken away, so that its type of work or its place says it again. */
+const NO_OWN = ":by-itself";
+
+/** What the choice to have no budget of its own is called, by what then says it. Without any, there is nothing to choose. */
+const BY_ITSELF = {
+  "parent-thread": "As the thread that started it",
+  "work-type": "By type of work",
+  "thread-group": "By thread group",
+  project: "By project",
+  workspace: "By environment",
+};
 
 const labelSaveFocusKey = (drawn, form) => {
   const payload = buildLabelPayload(drawn, form);
@@ -180,6 +192,7 @@ export function mountThreadDetails({ element, scope, host, signal, pollIdleMs = 
   let hadOpenPress = false;
   let threadController = null;
   let choicesController = null;
+  let movesController = null;
   let pollTimer = null;
   let pendingFocusKeys = [];
   let pendingAllowFocusEntry = false;
@@ -252,6 +265,7 @@ export function mountThreadDetails({ element, scope, host, signal, pollIdleMs = 
   function clearThread() {
     threadController?.abort();
     choicesController?.abort();
+    movesController?.abort();
     pollTimer = clearTimer(pollTimer);
     elapsed.stop();
     activePressFocus.clear();
@@ -350,7 +364,7 @@ export function mountThreadDetails({ element, scope, host, signal, pollIdleMs = 
         const ownerRes = reconcileChoiceField({
           current: form.owner,
           saved: form.baseOwnerState.value,
-          validValues: [...state.choices.budgets.map((b) => b.id), "unassigned"],
+          validValues: [...state.choices.budgets.map((b) => b.id), "unassigned", NO_OWN],
           allowEmpty: false,
           savedAlwaysValid: true,
         });
@@ -378,6 +392,38 @@ export function mountThreadDetails({ element, scope, host, signal, pollIdleMs = 
       state.labelForm.choicesLoading = false;
       render();
     }
+  }
+
+  /** What the answers of `loadMoves` follow from. */
+  const movesKeyOf = (form) => JSON.stringify([form.owner, form.workType, form.baseLabel, state.threadView?.budget.id]);
+
+  /**
+   * Asks where the thread would count with the form as it is, and where without a budget of its own. Broam alone knows
+   * what covers a type of work, and what comes before that.
+   */
+  async function loadMoves() {
+    const form = state.labelForm;
+    const drawn = state.threadView;
+    if (!form || !drawn || signal?.aborted) return;
+    const reqThreadKey = threadKeyOf(currentRef());
+    movesController?.abort();
+    const controller = new AbortController();
+    movesController = controller;
+    const combined = signal ? AbortSignal.any([signal, controller.signal]) : controller.signal;
+    form.askedFor = movesKeyOf(form);
+    const isTypeChanged = form.workType !== form.baseTypeState.value;
+    const type = isTypeChanged ? { "work-type": form.workType || null } : {};
+    const ask = (owner) => callBroam(host, "label.preview", { thread: drawn.thread, ...owner, ...type }, { signal: combined, viewSignal: signal });
+    const needsItself = form.baseOwnerState.from === "thread";
+    const needsChosen = isTypeChanged && form.owner === form.baseOwnerState.value;
+    form.isAsking = needsChosen || form.owner === NO_OWN;
+    if (!needsItself && !needsChosen) return;
+    const [chosen, byItself] = await Promise.all([needsChosen ? ask({}) : null, needsItself ? ask({ owner: null }) : null]);
+    if (controller.signal.aborted || signal?.aborted || state.labelForm !== form || threadKeyOf(currentRef()) !== reqThreadKey) return;
+    form.isAsking = false;
+    if (needsItself) form.byItself = byItself.ok ? { from: byItself.result.label.owner.from, budget: byItself.result.budget } : null;
+    form.goesTo = form.owner === NO_OWN ? form.byItself?.budget ?? null : chosen?.ok ? chosen.result.budget : null;
+    render();
   }
 
   async function loadThread({ silent = false } = {}) {
@@ -422,6 +468,7 @@ export function mountThreadDetails({ element, scope, host, signal, pollIdleMs = 
       if (state.labelForm) {
         reconcileLabelForm(answer.result);
         void loadChoices();
+        if (state.labelForm.askedFor !== movesKeyOf(state.labelForm)) void loadMoves();
       }
       if (answer.result.state === "free") {
         state.otherForm = null;
@@ -660,10 +707,15 @@ export function mountThreadDetails({ element, scope, host, signal, pollIdleMs = 
       conflictMessage: null,
       refusal: null,
       choicesLoading: !state.choices,
+      byItself: null, // { from, budget }: what the thread is for without a budget of its own
+      goesTo: null, // the budget that the form moves it to without naming one
+      isAsking: false,
+      askedFor: null,
     };
     setPendingFocus("details-label-budget", { allowFocusEntry: true });
     render();
     void loadChoices();
+    void loadMoves();
   }
 
   function submitLabelForm(drawn, payload = buildLabelPayload(drawn, state.labelForm)) {
@@ -784,17 +836,22 @@ export function mountThreadDetails({ element, scope, host, signal, pollIdleMs = 
           syncSelectOptions(
             h,
             sel,
-            budgetChoices.map((b) => [b.id, b.id === "unassigned" ? "None" : b.name]),
+            [
+              ...(BY_ITSELF[form.byItself?.from] || form.owner === NO_OWN ? [[NO_OWN, BY_ITSELF[form.byItself?.from] ?? BY_ITSELF["work-type"]]] : []),
+              ...budgetChoices.map((b) => [b.id, b.id === "unassigned" ? "None" : b.name]),
+            ],
             form.owner,
           );
           sel._onChange = (e) => {
             const f = state.labelForm;
             if (!f) return;
             f.owner = e.currentTarget.value;
+            f.goesTo = null;
             f.conflictOwner = false;
             f.conflictType = false;
             f.conflictMessage = null;
             f.refusal = null;
+            void loadMoves();
             render();
           };
         },
@@ -824,10 +881,12 @@ export function mountThreadDetails({ element, scope, host, signal, pollIdleMs = 
             const f = state.labelForm;
             if (!f) return;
             f.workType = e.currentTarget.value;
+            f.goesTo = null;
             f.conflictOwner = false;
             f.conflictType = false;
             f.conflictMessage = null;
             f.refusal = null;
+            void loadMoves();
             render();
           };
         },
@@ -867,12 +926,26 @@ export function mountThreadDetails({ element, scope, host, signal, pollIdleMs = 
       );
       patchChildren(wholeWrap, [wholeInput, wholeWrap.lastChild]);
 
+      // Another type of work can move the thread to another budget, which the choice above does not show.
+      const goesTo = form.goesTo && form.goesTo.id !== drawn.budget.id ? form.goesTo : null;
+      const movesText = goesTo ? (goesTo.id === "unassigned" ? "Moves to no budget" : `Moves to ${goesTo.name}`) : "";
+      const movesNode = reuseNode(
+        "w-label-moves",
+        () => h("p", { class: "b-line", role: "status" }),
+        (el) => {
+          el.hidden = !movesText;
+          if (el._moves === movesText) return;
+          el._moves = movesText;
+          patchChildren(el, movesText ? [createIcon(doc, "arrow-right"), h("span", null, movesText)] : []);
+        },
+      );
+
       const savePayload = buildLabelPayload(drawn, form);
       const saveBtn = reuseButton(doc, h, reuseNode, labelSaveFocusKey(drawn, form), {
         type: "submit",
         className: "b-btn b-primary",
         attrs: { "data-action": "label-save" },
-        disabled: !canSendChange() || !savePayload,
+        disabled: !canSendChange() || !savePayload || form.isAsking,
         ariaBusy: Boolean(labelBusy),
         iconName: labelBusy ? "loader-circle" : null,
         iconCls: labelBusy ? "spin" : "",
@@ -932,7 +1005,7 @@ export function mountThreadDetails({ element, scope, host, signal, pollIdleMs = 
         },
       );
 
-      patchChildren(formEl, [noticeNode, ...renderPressFeedback("label", presses), budgetField, typeField, wholeWrap, actsRow]);
+      patchChildren(formEl, [noticeNode, ...renderPressFeedback("label", presses), budgetField, typeField, movesNode, wholeWrap, actsRow]);
       return formEl;
     }
 

@@ -160,6 +160,7 @@ export function renderBar({
   badKeys,
   disabled,
   freshBudgetId,
+  formBudgetId = freshBudgetId,
   dragState,
   registerActiveDrag,
   onDragStart,
@@ -491,7 +492,7 @@ export function renderBar({
           `bar-part:${e.id}`,
           () => h("div", { class: "d-part" }),
           (el) => {
-            el.className = `d-part${eFresh ? " d-new" : ""}`;
+            el.className = `d-part${e.id === formBudgetId ? " d-new" : ""}`;
             el.setAttribute("style", grow(eInfo.share));
           },
         );
@@ -517,7 +518,7 @@ export function renderBar({
         `bar-part:${b.id}`,
         () => h("div", { class: "d-part d-has" }),
         (el) => {
-          el.className = `d-part d-has${isFresh ? " d-new" : ""}`;
+          el.className = `d-part d-has${b.id === formBudgetId ? " d-new" : ""}`;
           el.setAttribute("style", grow(bInfo.share));
         },
       );
@@ -532,7 +533,7 @@ export function renderBar({
         `bar-part:${b.id}`,
         () => h("div", { class: "d-part" }),
         (el) => {
-          el.className = `d-part${isFresh ? " d-new" : ""}`;
+          el.className = `d-part${b.id === formBudgetId ? " d-new" : ""}`;
           el.setAttribute("style", grow(bInfo.share));
         },
       );

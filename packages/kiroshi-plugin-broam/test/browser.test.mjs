@@ -902,21 +902,21 @@ test("Chromium browser test: edit preview with environment fallback, stale-revis
   await page.evaluate(`window.__broamTest.getRoot().querySelector('[data-focus="edit-storefront-chk-pr:${WS}/project-deps"]').click()`);
   await waitFor(page, 'window.__broamTest.getRoot().textContent.includes("Moves to Billing")');
 
-  const coverText = await page.evaluate('window.__broamTest.getRoot().querySelector("form.b-detail").textContent');
+  const coverText = await page.evaluate('window.__broamTest.getRoot().querySelector("form.b-place").textContent');
   assert.match(coverText, /Moves to Billing · 8\.4% of Claude/);
   assert.match(coverText, /Moves 8\.4% of Claude this week\./);
 
   // Another person advances revision to 5 before Ana presses Save.
   serverOverview.division.revision = 5;
-  await page.evaluate('window.__broamTest.getRoot().querySelector("form.b-detail button[type=\\"submit\\"]").click()');
-  await waitFor(page, 'window.__broamTest.getRoot().querySelector("form.b-detail")?.textContent.includes("The division of the week changed since you saw it.")');
-  await waitFor(page, 'window.__broamTest.getRoot().querySelector("form.b-detail button[type=\\"submit\\"]")?.disabled === false');
+  await page.evaluate('window.__broamTest.getRoot().querySelector("form.b-place button[type=\\"submit\\"]").click()');
+  await waitFor(page, 'window.__broamTest.getRoot().querySelector("form.b-place")?.textContent.includes("The division of the week changed since you saw it.")');
+  await waitFor(page, 'window.__broamTest.getRoot().querySelector("form.b-place button[type=\\"submit\\"]")?.disabled === false');
 
   assert.equal(recorded.filter((r) => r.action === "budget.edit").length, 1, "must not auto-resend budget.edit after refusal");
   assert.equal(recorded.filter((r) => r.action === "budget.edit")[0].payload.revision, 4);
 
   // Second explicit press saves with revision 5 and produces Undo.
-  await page.evaluate('window.__broamTest.getRoot().querySelector("form.b-detail button[type=\\"submit\\"]").click()');
+  await page.evaluate('window.__broamTest.getRoot().querySelector("form.b-place button[type=\\"submit\\"]").click()');
   await waitFor(page, 'window.__broamTest.getRoot().querySelector("[data-action=\\"toast-undo\\"]") !== null');
   assert.equal(recorded.filter((r) => r.action === "budget.edit").length, 2);
   assert.equal(recorded.filter((r) => r.action === "budget.edit")[1].payload.revision, 5);

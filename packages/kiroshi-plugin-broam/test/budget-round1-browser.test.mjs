@@ -1120,6 +1120,7 @@ test("Chromium Rule 3 (r5091613717): renderFirstRun repro + full state-walk DOM-
   assert.equal(await page.evaluate("window.__blurCount"), 0, "focused first-budget Name input must never blur across renewals");
 
   // State 3: active desktop (with held, resets, overrides, people, environments + not-asking repair + unjoined, models, other-windows, accounts-left-out, xolotl-silent, planned, ready-work, promotions)
+  await page.evaluate('window.__broamTest.getRoot().querySelector("form.b-place [data-action=cancel-form]").click()');
   mode = "active";
   await renewAndWait();
   await waitFor(page, 'window.__broamTest.getRoot().querySelector("#budgets-list, .b-table") !== null');
@@ -1132,10 +1133,10 @@ test("Chromium Rule 3 (r5091613717): renderFirstRun repro + full state-walk DOM-
 
   // State 5: edit budget form
   await page.evaluate('window.__broamTest.getRoot().querySelector(\'[data-focus="edit-btn-storefront/checkout-epic"]\').click()');
-  await waitFor(page, 'window.__broamTest.getRoot().querySelector("form.b-detail") !== null');
-  await waitFor(page, '!window.__broamTest.getRoot().querySelector("form.b-detail").textContent.includes("Checking…")');
+  await waitFor(page, 'window.__broamTest.getRoot().querySelector("form.b-place") !== null');
+  await waitFor(page, '!window.__broamTest.getRoot().querySelector("form.b-place").textContent.includes("Checking…")');
   await assertAllElementsStableAcrossTwoRenewals("edit-budget-form");
-  await page.evaluate('window.__broamTest.getRoot().querySelector("form.b-detail .b-ghost").click()');
+  await page.evaluate('window.__broamTest.getRoot().querySelector("form.b-place [data-action=cancel-form]").click()');
 
   // State 6: expanded unassigned loose projects
   await page.evaluate('window.__broamTest.getRoot().querySelector(\'[data-focus="twist-unassigned"]\').click()');

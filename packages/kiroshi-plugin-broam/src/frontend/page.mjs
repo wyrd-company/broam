@@ -8,13 +8,17 @@ import { PAGES, readParts, pageData, renderListSkeleton, renderNavigation, rende
 import { providerColumns, providerPools } from "./providers.mjs";
 import { andList, coveredByEpic, DIVISION_CHANGED_MESSAGE, formatLongTime, isUnchangedShare, parsePercentInput, payloadSignature, pct, rebaseField, sameShareState, shareFieldState, startingShareOf, targetKey, targetName } from "./format.mjs";
 import { openFromNotice } from "./from-notice.mjs";
-import { createFormsController, MAX_REVISION_SYNC, renderAddBudget, renderDivided } from "./forms.mjs";
+import { createFormsController, MAX_REVISION_SYNC, renderAddBudget, renderDivided, renderEditBudget } from "./forms.mjs";
+import { openResetForm } from "./expected-reset.mjs";
+import { createSeparateShares } from "./separate-shares.mjs";
+import { formForLimit } from "./old-limit.mjs";
 import { renderReady } from "./lists.mjs";
 import { renderReporting, REPORT_STYLES, startReport } from "./reporting.mjs";
 import { isWatchingNotices, knownNotices, noticeCount, readNotices } from "./notices.mjs";
 import { openEnvironment } from "./environments.mjs";
 import { enforcementMode } from "./status.mjs";
 import { LIST_STYLES } from "./list-styles.mjs";
+import { FORM_STYLES } from "./form-styles.mjs";
 import { STYLES } from "./styles.mjs";
 import { renderProviderHead } from "./week.mjs";
 
@@ -25,7 +29,7 @@ const NOTICE_MS = 8_000;
 export function mountBudgetPage({ element, host, signal, scope }) {
   const doc = element.ownerDocument;
   const win = doc.defaultView;
-  const root = createRoot(element, STYLES + LIST_STYLES + REPORT_STYLES);
+  const root = createRoot(element, STYLES + LIST_STYLES + REPORT_STYLES + FORM_STYLES);
   const h = createElements(doc);
   const shell = h("div", { class: "broam" });
   root.append(shell);
@@ -69,6 +73,8 @@ export function mountBudgetPage({ element, host, signal, scope }) {
     editForm: null,
     addForm: null,
     promoForm: null,
+    resetForm: null,
+    splitForm: null,
     readyForm: null,
     moves: Promise.resolve(),
     notice: null,
@@ -282,11 +288,12 @@ export function mountBudgetPage({ element, host, signal, scope }) {
     if (state.page !== path) {
       clearReads();
       forms.dispose();
+      separateShares.stop();
       cancelActiveDrag();
       previewController?.abort();
       previewTimer = clearTimer(previewTimer);
       Object.assign(state, { overview: null, callerVerified: false, transport: null, loading: true, page: path,
-        drag: null, keyDrag: null, draft: null, addForm: null, editForm: null, readyForm: null, promoForm: null });
+        drag: null, keyDrag: null, draft: null, addForm: null, editForm: null, readyForm: null, promoForm: null, resetForm: null, splitForm: null });
       setPendingFocus("tab-" + path);
     }
     void loadOverview();
@@ -318,7 +325,6 @@ export function mountBudgetPage({ element, host, signal, scope }) {
     if (state.rows.has(id)) {
       state.rows.get(id).controller.abort();
       state.rows.delete(id);
-      if (state.editForm?.budgetId === id) forms.closeEditForm(id);
       if (state.addForm?.key.startsWith("project:") && id === "unassigned") forms.closeAddForm();
     } else void loadRow(id);
     render();
@@ -518,6 +524,8 @@ export function mountBudgetPage({ element, host, signal, scope }) {
     if (!state.draft || state.draft.poolId !== poolId) {
       previewController?.abort();
       previewTimer = clearTimer(previewTimer);
+      state.splitForm = null;
+      separateShares.stop();
       state.draft = {
         poolId,
         entries: new Map(),
@@ -753,6 +761,7 @@ export function mountBudgetPage({ element, host, signal, scope }) {
 
   function applyPressCleanup(press) {
     if (press.scopeKey === "shares") {
+      state.splitForm = null;
       state.draft = null;
       state.keyDrag = null;
       state.barConflictMessage = null;
@@ -771,6 +780,10 @@ export function mountBudgetPage({ element, host, signal, scope }) {
       ) {
         state.editForm = null;
       }
+      return;
+    }
+    if (press.scopeKey.startsWith("reset:")) {
+      state.resetForm = null;
       return;
     }
     if (press.scopeKey.startsWith("promo:")) {
@@ -940,8 +953,8 @@ export function mountBudgetPage({ element, host, signal, scope }) {
                 state.editForm.refusal = refused;
                 state.editForm.error = null;
               }
-            } else if (press.scopeKey.startsWith("lends-")) {
-              state.detailError = { budgetId: press.scopeKey.slice("lends-".length), message: refused.message };
+            } else if (/^(?:lends|borrows)-/u.test(press.scopeKey)) {
+              state.detailError = { budgetId: press.scopeKey.slice(press.scopeKey.indexOf("-") + 1), message: refused.message };
             } else if (press.scopeKey.startsWith("ws-hold-") || press.scopeKey.startsWith("ws-rm-")) {
               const workspaceId = press.scopeKey.startsWith("ws-hold-")
                 ? press.scopeKey.slice("ws-hold-".length)
@@ -1051,6 +1064,7 @@ export function mountBudgetPage({ element, host, signal, scope }) {
     pendingAllowFocusEntry = false;
   };
 
+  const separateShares = createSeparateShares({ host, signal, state, render });
   const forms = createFormsController({ host, signal, win, state, clearDraft, canSendChange, getPress, hasOpenPress, startPress, revisionForPress, setPendingFocus, loadOverview, render });
   const ctx = {
     doc,
@@ -1131,6 +1145,7 @@ export function mountBudgetPage({ element, host, signal, scope }) {
     saveDraft,
     clearDraft,
     ...forms,
+    separateShares,
     navigate,
     toggleRow,
     loadRow,
@@ -1139,6 +1154,18 @@ export function mountBudgetPage({ element, host, signal, scope }) {
       ...options,
       ...(options.key.startsWith("finished:") ? { covers: coveredByEpic(state.overview, options.owner) } : {}),
     })),
+    /** The form of a budget in the place of a limit by type of work, as the entry of `notifications` gives it. */
+    openTypeForm: (limit) => choose(() => {
+      const { division } = state.overview;
+      forms.openAddForm({ key: `limit:${limit["work-type"]}`, ...formForLimit(limit, division), first: !state.overview["limits-set"] });
+    }),
+    /** The form for the expected reset of a limit, in the open column of its provider. */
+    openResetForm: ({ pool }) => {
+      const provider = state.overview.providers.find(({ pools }) => pools.includes(pool));
+      if (!provider) return;
+      state.columns.set(provider.id, true);
+      openResetForm(ctx, providerColumns(state.overview, state.overview.division, state).find(({ id }) => id === provider.id), pool);
+    },
     openEditForm: ({ id }) => choose(() => {
       const budget = state.overview.division.budgets.find((b) => b.id === id);
       if (budget && state.rows.has(id)) forms.openEditForm(budget);
@@ -1191,20 +1218,22 @@ export function mountBudgetPage({ element, host, signal, scope }) {
       children.push(renderOtherPage(ctx));
     } else if (overview) {
       const baseDivision = overview.division;
-      const displayDivision = state.addForm?.effect?.division ?? state.editForm?.effect?.division ?? state.draft?.effect?.division ?? baseDivision;
+      const form = state.addForm ?? state.editForm;
+      const shownEffect = form ? form.effect ?? form.shown : state.splitForm?.effect ?? state.draft?.effect;
+      const displayDivision = shownEffect?.division ?? baseDivision;
       state.drawnOverviewRevision = baseDivision.revision;
       state.drawnDivisionRevision = displayDivision.revision;
       const columns = providerColumns(overview, displayDivision, state);
       const firstRun = !overview["limits-set"] && baseDivision.budgets.every((b) => b.id === "unassigned");
-      const showRows = !firstRun || state.addForm?.effect;
+      const showRows = !firstRun || (state.addForm && shownEffect);
       if (overview.environments === 0) {
         children.push(reuseButton(doc, h, nodeCache.reuseNode, "join", { text: "Join an environment", onclick: () => navigate("environments") }));
       } else {
-        const addBtn = reuseButton(doc, h, nodeCache.reuseNode, "add-budget-btn", {
+        const addBtn = form ? null : reuseButton(doc, h, nodeCache.reuseNode, "add-budget-btn", {
           className: "b-btn b-end",
           iconName: "plus",
           text: "Add budget",
-          disabled: mutationsDisabled() || state.addForm?.key === "new",
+          disabled: mutationsDisabled(),
           onclick: () => ctx.openAddForm({ key: "new", first: firstRun }),
         });
 
@@ -1212,7 +1241,7 @@ export function mountBudgetPage({ element, host, signal, scope }) {
           renderDivided(ctx, {
             baseDivision,
             displayDivision,
-            freshBudgetId: state.addForm?.effect?.budget ?? null,
+            freshBudgetId: state.addForm ? shownEffect?.budget ?? null : null,
             action: addBtn,
             columns,
             disableEditing: firstRun,
@@ -1221,6 +1250,7 @@ export function mountBudgetPage({ element, host, signal, scope }) {
         if (state.addForm && !state.addForm.key.startsWith("project:")) {
           children.push(renderAddBudget(ctx));
         }
+        if (state.editForm) children.push(renderEditBudget(ctx));
       }
 
       const timeLabel = formatLongTime(overview.at);
@@ -1406,6 +1436,7 @@ export function mountBudgetPage({ element, host, signal, scope }) {
       overviewController?.abort();
       previewController?.abort();
       forms.dispose();
+      separateShares.stop();
       clearReads();
       state.notificationCount = null;
       state.report = startReport();
@@ -1430,6 +1461,9 @@ export function mountBudgetPage({ element, host, signal, scope }) {
       state.editForm = null;
 
       state.promoForm = null;
+      state.resetForm = null;
+      state.splitForm = null;
+      separateShares.stop();
       state.readyForm = null;
       state.undoExpanded = false;
       if (detail?.callerChanged) {
@@ -1468,6 +1502,7 @@ export function mountBudgetPage({ element, host, signal, scope }) {
     overviewController?.abort();
     previewController?.abort();
     forms.dispose();
+      separateShares.stop();
     clearReads();
     countController?.abort();
     previewTimer = clearTimer(previewTimer);

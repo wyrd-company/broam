@@ -710,13 +710,16 @@ export function makeThreadView(overrides = {}) {
   return Object.assign(structuredClone(base), overrides);
 }
 
+/** Most tests of a thread's label are not about where it moves, and hear of no preview. */
+const notPreviewed = () => ({ refused: { code: "invalid-call", message: "Broam has no such action." } });
+
 /**
  * Runs a frontend `callOperation` through the real `src/backend.mjs` `invoke` and `resume`
  * functions, handing each `connection.call` to `onConnectionCall({ connection, action, payload })`.
  * By default validates outgoing payloads and stand-in Broam answers against
  * `docs/specifications/http-api.openapi.yml`.
  */
-export function createBackendCallOperation(onConnectionCall, { validateSpec = true, allowOpenRefusalCode = false } = {}) {
+export function createBackendCallOperation(onConnectionCall, { validateSpec = true, allowOpenRefusalCode = false, labelPreview = notPreviewed } = {}) {
   return async function callOperation(operation, { target, input, signal }) {
     if (signal?.aborted) {
       throw Object.assign(new Error("Cancelled."), { code: "cancelled" });
@@ -740,7 +743,7 @@ export function createBackendCallOperation(onConnectionCall, { validateSpec = tr
     }
     let outcome;
     try {
-      outcome = await onConnectionCall(hostReq.input, { signal });
+      outcome = hostReq.input.action === "label.preview" ? { result: await labelPreview(hostReq.input.payload) } : await onConnectionCall(hostReq.input, { signal });
     } catch (error) {
       outcome = { error: { code: error.code ?? "backend_failed", message: error.message } };
     }

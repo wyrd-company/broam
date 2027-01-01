@@ -1,8 +1,9 @@
-// Approved Covers checklist: environments with nested projects, and thread groups.
+// What a budget covers: types of work, or environments with their projects, thread groups and epics, never both.
 // Never guesses where any ticked or unticked item goes: shows Broam's previewed cover routes
 // (`routes`: `{ from, to, used }[]`) and direct ownership from the choices read.
-import { createIcon, patchChildren, syncInputValue } from "./dom.mjs";
-import { andList, epicName, pct, poolNameById, round1, sameSource, sourceKey } from "./format.mjs";
+import { createIcon, patchChildren, reuseButton, syncInputValue } from "./dom.mjs";
+import { PLACES, WORK_TYPES } from "./form-fields.mjs";
+import { andList, epicName, pct, poolNameById, round1, sameSource, sourceKey, workTypeLabel } from "./format.mjs";
 
 function formatUsedList(used, division) {
   if (!used?.length || !division) return null;
@@ -53,6 +54,12 @@ export function renderCovers({
   query = "",
   onQueryChange,
   idPrefix = "cov",
+  by = PLACES,
+  /** Turns to the other kind, or nothing for a budget that can cover no types of work. */
+  onBy = null,
+  /** The epic that a new budget is for, and what a tick at one does. Without it, no epics are offered. */
+  epicOwner = null,
+  onEpic = null,
 }) {
   const division = effectDivision ?? overview?.division;
   const budgets = division?.budgets ?? [];
@@ -71,6 +78,14 @@ export function renderCovers({
   const changesByKey = Array.isArray(effectCovers)
     ? new Map(effectCovers.map((entry) => [sourceKey(entry.source), entry]))
     : null;
+
+  const describeType = ({ source, ticked, staticOther }) => {
+    const routes = changesByKey?.get(sourceKey(source))?.routes ?? [];
+    const names = (side) => andList(routes.map((route) => route[side]).filter(({ id }) => id !== "unassigned").map(({ name }) => name));
+    if (ticked) return names("from") ? { moves: true, note: `Moves from ${names("from")}` } : { moves: false, note: "In every project" };
+    if (routes.length > 0) return { moves: true, note: `Moves to ${andList(routes.map(({ to }) => to.name))}` };
+    return { moves: false, note: staticOther ? `In ${staticOther}` : null };
+  };
 
   const describeRow = ({ source, ticked, inherited = false, staticOther = null, wsTicked = false, sub = false, isWorkspace = false }) => {
     const change = changesByKey?.get(sourceKey(source)) ?? null;
@@ -110,8 +125,7 @@ export function renderCovers({
     return { moves: false, note: null };
   };
 
-  const makeRow = ({ source, text, iconName, note, sub = false, inherited = false, moves = false }) => {
-    const key = sourceKey(source);
+  const makeRow = ({ source = null, key = sourceKey(source), text, iconName, note, sub = false, inherited = false, moves = false, checked = has(source) || inherited, onFlip = () => flip(source) }) => {
     const input = reuseNode(
       `${idPrefix}-chk-${key}`,
       () => {
@@ -120,9 +134,9 @@ export function renderCovers({
         return inp;
       },
       (inp) => {
-        inp.checked = has(source) || inherited;
+        inp.checked = checked;
         inp.disabled = Boolean(inherited);
-        inp._onChange = () => flip(source);
+        inp._onChange = onFlip;
       },
     );
     return reuseNode(
@@ -159,9 +173,16 @@ export function renderCovers({
     .filter(({ ws, shown }) => shown.length > 0 || match(ws.name));
 
   const groups = (overview?.["thread-groups"] ?? []).filter((tg) => match(tg.name));
+  const epics = onEpic ? (overview?.planned ?? []).filter((one) => match(one.name)) : [];
 
   const items = [];
-  for (const { ws, shown } of envs) {
+  if (by === WORK_TYPES) {
+    for (const type of overview?.["work-types"] ?? []) {
+      const source = { kind: "work-type", "work-type": type["work-type"] };
+      const { note, moves } = describeType({ source, ticked: has(source), staticOther: otherOwner(source, type["covered-by"]) });
+      items.push(makeRow({ source, text: workTypeLabel(type["work-type"]), note, moves }));
+    }
+  } else for (const { ws, shown } of envs) {
     const wsSource = { kind: "workspace", workspace: ws.id };
     const wsTicked = has(wsSource);
     const wsOther = otherOwner(wsSource, ws["covered-by"]);
@@ -178,7 +199,16 @@ export function renderCovers({
     }
   }
 
-  if (groups.length > 0) {
+  if (by === PLACES && epics.length > 0) {
+    items.push(reuseNode(`${idPrefix}-epics-head`, () => h("li", { class: "v-head" }, "Epics without a budget")));
+    for (const { owner, name } of epics) {
+      const product = budgets.find(({ id }) => id === owner.split("/")[0]);
+      const checked = owner === epicOwner;
+      items.push(makeRow({ key: `ep:${owner}`, text: name, iconName: "target", note: product ? `In ${product.name}` : null, checked, onFlip: () => onEpic(checked ? null : owner) }));
+    }
+  }
+
+  if (by === PLACES && groups.length > 0) {
     items.push(reuseNode(`${idPrefix}-groups-head`, () => h("li", { class: "v-head" }, "Thread groups")));
     for (const tg of groups) {
       const tgSource = { kind: "thread-group", "thread-group": tg.id };
@@ -198,7 +228,7 @@ export function renderCovers({
     () => {
       const inp = h("input", {
         type: "search",
-        "aria-label": "Search environments, projects and thread groups",
+        "aria-label": "Search environments, projects, epics and thread groups",
         placeholder: "Search",
         "data-focus": `${idPrefix}-search`,
       });
@@ -233,19 +263,15 @@ export function renderCovers({
       el.className = `v-box${wrong ? " v-wrong" : ""}`;
     },
   );
-  patchChildren(boxEl, [findRow, listEl]);
+  patchChildren(boxEl, [by === PLACES ? findRow : null, listEl]);
 
-  const legendEl = reuseNode(
-    `${idPrefix}-legend`,
-    () => h("legend", null, "Covers"),
-    (el) => {
-      const wantEpic = Boolean(epic);
-      if (el._epic !== wantEpic) {
-        el._epic = wantEpic;
-        patchChildren(el, [doc.createTextNode("Covers"), wantEpic ? h("span", { class: "b-dim" }, " (optional)") : null]);
-      }
-    },
-  );
+  const legendEl = reuseNode(`${idPrefix}-legend`, () => h("legend", { class: "b-sr" }, "Covers"));
+  const headEl = reuseNode(`${idPrefix}-head`, () => h("div", { class: "f-head" }, h("span", { "aria-hidden": "true" }, "Covers")));
+  const turn = (to, text) => reuseButton(doc, h, reuseNode, `${idPrefix}-by-${to}`, { className: "", ariaPressed: String(by === to), text, onclick: () => onBy(to) });
+  const turns = onBy ? reuseNode(`${idPrefix}-by`, () => h("div", { class: "d-where", role: "group", "aria-label": "Covers" })) : null;
+  if (turns) patchChildren(turns, [turn(PLACES, "Projects and epics"), turn(WORK_TYPES, "Type of work")]);
+  const optionalEl = epic ? reuseNode(`${idPrefix}-optional`, () => h("span", { class: "b-dim" }, "Optional")) : null;
+  patchChildren(headEl, [headEl.firstChild, turns ?? optionalEl]);
 
   const moveConsequence = summarizeMovedUse(effectCovers, division);
   const moveHintEl = moveConsequence
@@ -259,10 +285,10 @@ export function renderCovers({
     : null;
 
   const wrongEl = wrong
-    ? reuseNode(`${idPrefix}-wrong`, () => h("span", { class: "b-error b-line", role: "alert" }, createIcon(doc, "circle-alert"), "Nothing covered"))
+    ? reuseNode(`${idPrefix}-wrong`, () => h("span", { class: "b-error b-line", role: "alert" }, createIcon(doc, "circle-alert"), "Choose what this budget covers."))
     : null;
 
   const fieldsetEl = reuseNode(`${idPrefix}-fieldset`, () => h("fieldset", { class: "b-f v-wrap" }));
-  patchChildren(fieldsetEl, [legendEl, boxEl, moveHintEl, wrongEl]);
+  patchChildren(fieldsetEl, [legendEl, headEl, boxEl, moveHintEl, wrongEl]);
   return fieldsetEl;
 }

@@ -5,7 +5,7 @@ import { renderShareControl } from "./bar.mjs";
 import { controlIdentityKey, createIcon, createProviderMark, patchChildren, patchWhenChanged, reuseButton } from "./dom.mjs";
 import { andList, formatShortDay, formatShortTime, pct, poolNameById, round1, targetKey, workTypeLabel } from "./format.mjs";
 import { renderFinishButton, renderFinished } from "./finished.mjs";
-import { renderAddBudget, renderEditBudget, renderSays } from "./forms.mjs";
+import { renderAddBudget, renderSays } from "./forms.mjs";
 import { renderHeldList, renderOverrides } from "./lists.mjs";
 import { describeState } from "./status.mjs";
 
@@ -179,33 +179,39 @@ function renderCourse(ctx, budget, division) {
   return courseEl;
 }
 
-function renderLendsSwitch(ctx, budget) {
+/** The two switches of a budget. Each is saved by itself. */
+const SWITCHES = [
+  { field: "lends", key: "lends", text: "Lends unused share", on: "lends unused share", off: "keeps its share" },
+  { field: "never-borrows", key: "borrows", text: "Never borrows", on: "never borrows", off: "can borrow" },
+];
+
+function renderSwitch(ctx, budget, { field, key, text, on, off }) {
   const { doc, h, reuseNode, state, hasOpenPress, mutationsDisabled, startPress, revisionForPress } = ctx;
-  const busy = hasOpenPress(`lends-${budget.id}`);
-  const next = !budget.lends;
-  const payload = { revision: revisionForPress({ scope: "division" }), budget: budget.id, lends: next };
-  return reuseButton(doc, h, reuseNode, controlIdentityKey("lends", payload), {
+  const busy = hasOpenPress(`${key}-${budget.id}`);
+  const next = !budget[field];
+  const payload = { revision: revisionForPress({ scope: "division" }), budget: budget.id, [field]: next };
+  const label = `${budget.name}: ${next ? on : off}`;
+  return reuseButton(doc, h, reuseNode, controlIdentityKey(key, payload), {
     className: "b-switch",
     role: "switch",
-    attrs: { "data-action": "lends", "data-budget-id": budget.id },
-    ariaChecked: String(Boolean(budget.lends)),
-    disabled: mutationsDisabled() || busy,
+    attrs: { "data-action": key, "data-budget-id": budget.id },
+    ariaChecked: String(Boolean(budget[field])),
+    disabled: mutationsDisabled() || busy || Boolean(state.editForm || state.addForm),
     createChildren: () => h("i"),
-    text: "Lends unused share",
+    text,
     onclick: () => {
       state.detailError = null;
+      const fails = (message) => {
+        state.detailError = { budgetId: budget.id, message };
+      };
       void startPress({
-        scopeKey: `lends-${budget.id}`,
+        scopeKey: `${key}-${budget.id}`,
         action: "lending.save",
         payload,
-        label: `${budget.name}: ${next ? "lends unused share" : "keeps its share"}`,
-        summary: `${budget.name}: ${next ? "lends unused share" : "keeps its share"}`,
-        onRefused: (refused) => {
-          state.detailError = { budgetId: budget.id, message: refused.message };
-        },
-        onLocalError: (message) => {
-          state.detailError = { budgetId: budget.id, message };
-        },
+        label,
+        summary: label,
+        onRefused: (refused) => fails(refused.message),
+        onLocalError: fails,
       });
     },
   });
@@ -214,10 +220,6 @@ function renderLendsSwitch(ctx, budget) {
 function renderDetail(ctx, budget, division) {
   const { doc, h, reuseNode, state, getEnforcementMode, mutationsDisabled, openEditForm } = ctx;
   const overview = state.overview;
-  if (state.editForm?.budgetId === budget.id) {
-    return renderEditBudget(ctx, budget, division);
-  }
-
   const mode = getEnforcementMode();
   const parent = budget.product ? division.budgets.find((b) => b.id === budget.product) : null;
   const row = state.rows.get(budget.id);
@@ -231,7 +233,7 @@ function renderDetail(ctx, budget, division) {
   const hasEpics = division.budgets.some((b) => b.product === budget.id);
   const held = mode === "not-applied" ? [] : data?.["held-threads"] ?? [];
 
-  const editBtn = loose ? null : reuseButton(doc, h, reuseNode, `edit-btn-${budget.id}`, {
+  const editBtn = loose || state.editForm || state.addForm ? null : reuseButton(doc, h, reuseNode, `edit-btn-${budget.id}`, {
     disabled: mutationsDisabled() || !data || !!row.error,
     iconName: "pencil",
     text: "Edit budget",
@@ -249,7 +251,7 @@ function renderDetail(ctx, budget, division) {
     : null;
 
   const acts = reuseNode(`detail-acts:${budget.id}`, () => h("div", { class: "b-acts" }));
-  patchChildren(acts, [renderLendsSwitch(ctx, budget), finishBtn, editBtn]);
+  patchChildren(acts, [...SWITCHES.map((one) => renderSwitch(ctx, budget, one)), finishBtn, editBtn]);
 
   const top = reuseNode(`detail-top:${budget.id}`, () => h("div", { class: "b-detail-top" }, h("p", { class: "b-dim" })));
   const dimP = top.firstChild;
@@ -461,7 +463,7 @@ export function renderRows(ctx, { baseDivision, displayDivision, columns }) {
                 value: shareValue,
                 text: state.draft?.typing?.key === key && state.draft.typing.text !== undefined ? state.draft.typing.text : state.draft?.entries.get(key)?.text,
                 typing: Boolean(typing && typing.poolId === null),
-                disabled: mutationsDisabled() || !!state.selectedPoolId,
+                disabled: mutationsDisabled() || !!(state.selectedPoolId || state.addForm || state.editForm),
                 bad: Boolean(state.draft?.parseErrors.has(key) || (state.draft?.refusal?.limit?.target && targetKey(state.draft.refusal.limit.target) === key)),
                 onType: () => startTypingShare(target, "row", null),
                 onText: (t) => setDraftEntry(target, t, null),

@@ -831,14 +831,14 @@ test("Chromium Rule 2 & 3: split press (same meaning & changed meaning) for form
   assert.equal(await page.evaluate('window.__savedEl === window.__broamTest.getRoot().querySelector(\'[data-action="edit-budget-submit"]\')'), true);
   const ovBeforeEdit = overviewCount;
   await page.mouse("mouseReleased", pos.x, pos.y, { buttons: 0 });
-  await waitFor(page, 'window.__broamTest.getRoot().querySelector("form.b-detail") === null');
+  await waitFor(page, 'window.__broamTest.getRoot().querySelector("form.b-place") === null');
   await waitForOverviewAfter(ovBeforeEdit);
   assert.equal(recorded.filter((r) => r.action === "budget.edit").length, 1);
 
   // 3d. Edit Remove same meaning across renewal -> stays same element & sends!
   await page.evaluate('window.__broamTest.getRoot().querySelector(\'[data-focus="edit-btn-billing"]\').click()');
   await waitFor(page, 'window.__broamTest.getRoot().querySelector(\'[data-action="edit-budget-remove"]\') !== null');
-  await waitFor(page, '!window.__broamTest.getRoot().querySelector("form.b-detail")?.textContent.includes("Checking…")');
+  await waitFor(page, '!window.__broamTest.getRoot().querySelector("form.b-place")?.textContent.includes("Checking…")');
   pos = await centerOf(page, '[data-action="edit-budget-remove"]');
   await page.evaluate('window.__savedEl = window.__broamTest.getRoot().querySelector(\'[data-action="edit-budget-remove"]\')');
   await page.mouse("mouseMoved", pos.x, pos.y, { buttons: 0 });
@@ -848,7 +848,7 @@ test("Chromium Rule 2 & 3: split press (same meaning & changed meaning) for form
   assert.equal(await page.evaluate('window.__savedEl === window.__broamTest.getRoot().querySelector(\'[data-action="edit-budget-remove"]\')'), true);
   const ovBeforeRemove = overviewCount;
   await page.mouse("mouseReleased", pos.x, pos.y, { buttons: 0 });
-  await waitFor(page, 'window.__broamTest.getRoot().querySelector("form.b-detail") === null');
+  await waitFor(page, 'window.__broamTest.getRoot().querySelector("form.b-place") === null');
   await waitForOverviewAfter(ovBeforeRemove);
   assert.equal(recorded.filter((r) => r.action === "budget.remove").length, 1);
 

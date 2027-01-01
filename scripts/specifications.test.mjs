@@ -141,7 +141,7 @@ suite("the HTTP API", () => {
   });
 
   test("takes a change ID with every change, and none with a read", () => {
-    const reads = ["budgets", "budget", "choices", "environments", "notifications", "report", "thread", "threads", "turn.check", "shares.preview", "budget.preview"];
+    const reads = ["budgets", "budget", "choices", "environments", "notifications", "report", "thread", "threads", "turn.check", "shares.preview", "budget.preview", "label.preview"];
     for (const { action, payload, result } of actions) {
       assert.equal((resolve(payload).required ?? []).includes("change-id"), !reads.includes(action), action);
       assert.equal((resolve(result).required ?? []).includes("undo-until"), !reads.includes(action), action);

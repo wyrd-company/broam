@@ -683,7 +683,7 @@ test("before anyone has set a budget, a provider that was never read says only t
 for (const [owner, isFree] of [["storefront/search-epic", ({ budgets }) => budgets.find(({ id }) => id === "storefront")["share-beside-epics"]], ["archive/import-epic", ({ budgets }) => budgets.find(({ id }) => id === "unassigned").share]]) {
   test(`a planned epic's form says what is free in its project, and in Unassigned when that has no budget: ${owner}`, async (t) => {
     const overview = makeOverview({ planned: [{ owner, name: "Search", estimate: { tasks: 12, "finished-tasks": 0, "offers-share": null, pools: [] } }] });
-    const { root } = await mountPage(t, async () => ({ result: { result: overview } }));
+    const { root } = await mountPage(t, async ({ action }) => ({ result: action === "budget.preview" ? { refused: { code: "invalid-call", message: "No preview." } } : { result: overview } }));
     await settle();
     root.querySelector('[data-focus="tab-notifications"]').click();
     await settle();
@@ -692,6 +692,6 @@ for (const [owner, isFree] of [["storefront/search-epic", ({ budgets }) => budge
     await settle();
     [...root.querySelectorAll(".n-list > li")].find((one) => one.textContent.includes("Search")).querySelector("button").click();
     await settle();
-    assert.equal(root.querySelector("#af-says").textContent.trim(), `${isFree(overview.division)}% free`);
+    assert.equal(root.querySelector("#af-share-most").textContent, `of ${isFree(overview.division)}% free`);
   });
 }

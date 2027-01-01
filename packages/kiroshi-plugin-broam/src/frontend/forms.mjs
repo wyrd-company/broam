@@ -5,6 +5,8 @@ import { callBroam } from "./api.mjs";
 import { renderBar, renderProviderTabs, renderStrip } from "./bar.mjs";
 import { renderCovers } from "./covers.mjs";
 import { controlIdentityKey, createIcon, patchChildren, patchWhenChanged, reuseButton, syncInputValue, syncSelectOptions } from "./dom.mjs";
+import { kindOfCovers, nameOf, PLACES, renderFormSwitches, renderLastWeek, renderShareField, suggestedName, turnCovers, WORK_TYPES } from "./form-fields.mjs";
+import { loweredLines } from "./old-limit.mjs";
 import { andList, directCoverOwner, DIVISION_CHANGED_MESSAGE, parsePercentInput, payloadSignature, pct, poolNameById, rebaseField, reconcileChoiceField, renderEffectLines, sameShareState, sameTrimmed, shareFieldState, sourceKey, startingShareOf, targetKey, targetName } from "./format.mjs";
 
 export const MAX_REVISION_SYNC = 2;
@@ -23,8 +25,32 @@ function availableSourcesMap(overview) {
     const tgSrc = { kind: "thread-group", "thread-group": tg.id };
     byKey.set(sourceKey(tgSrc), tgSrc);
   }
+  for (const { "work-type": type } of overview?.["work-types"] ?? []) {
+    const source = { kind: "work-type", "work-type": type };
+    byKey.set(sourceKey(source), source);
+  }
   return byKey;
 }
+
+/** What a new budget's share can be at most: what its product has beside its epics, or what Unassigned has. */
+function roomFor(form, division) {
+  // A planned epic has only its owner, which begins with its project. Without a budget there, its share comes from Unassigned.
+  const productId = form.product || (form.owner?.includes("/") ? form.owner.split("/")[0] : null);
+  const product = division.budgets.find((b) => b.id === productId);
+  const unassigned = division.budgets.find((b) => b.id === "unassigned");
+  return product ? product["share-beside-epics"] : unassigned?.share ?? 0;
+}
+
+/** What an epic can be a part of. A budget for types of work has no epics. */
+const productsIn = (overview) => (overview?.division?.budgets ?? []).filter((b) => b.product === null && b.id !== "unassigned" && kindOfCovers(b.covers) === PLACES);
+
+/** A new budget starts with this share, or with what is left when that is less. */
+const FIRST_SHARE = 5;
+
+/** Where a person goes on when nothing is covered yet: the search, or the first type of work. */
+const coversFocus = (prefix, form) => (form.by === WORK_TYPES ? [`${prefix}-by-${WORK_TYPES}`] : [`${prefix}-search`]);
+
+const isEpicForm = (form) => form.by === PLACES && Boolean(form.product || form.owner?.includes("/"));
 
 export function createFormsController({ host, signal, state, clearDraft, canSendChange, hasOpenPress, startPress, revisionForPress, setPendingFocus, loadOverview, render }) {
   let addPreviewController = null;
@@ -42,13 +68,18 @@ export function createFormsController({ host, signal, state, clearDraft, canSend
     editPreviewTimer = null;
   };
 
-  function openAddForm({ key, name = "", product = null, owner = null, shareText = "", covers = [], exceptions = [], first = false, plan = null }) {
+  /** Everything that a form opens beside goes: the other form, a share that was being changed, and the one provider. */
+  function beginForm() {
     addPreviewController?.abort();
     clearAddTimer();
     editPreviewController?.abort();
     clearEditTimer();
-    state.editForm = null;
+    Object.assign(state, { addForm: null, editForm: null, splitForm: null, selectedPoolId: null });
     clearDraft({ restoreReturnFocus: false });
+  }
+
+  function openAddForm({ key, name = "", product = null, owner = null, shareText = "", covers = [], exceptions = [], neverBorrows = false, lowered = [], first = false, plan = null }) {
+    beginForm();
     const returnFocusKey = key.startsWith("project:") ? `add-proj-${key.slice("project:".length).replace("/", "-")}` : "add-budget-btn";
     state.addForm = {
       key,
@@ -58,6 +89,10 @@ export function createFormsController({ host, signal, state, clearDraft, canSend
       product,
       owner,
       shareText: String(shareText ?? ""),
+      by: kindOfCovers(covers),
+      lends: true,
+      neverBorrows,
+      lowered,
       reserveText: String(state.overview?.division?.reserve?.share ?? 10),
       exceptions: [...exceptions],
       covers: [...covers],
@@ -77,6 +112,8 @@ export function createFormsController({ host, signal, state, clearDraft, canSend
       rebasePending: false,
       error: null,
     };
+    const form = state.addForm;
+    if (form.shareText === "") form.shareText = String(Math.min(FIRST_SHARE, roomFor(form, state.overview.division)));
     setPendingFocus(owner || key.startsWith("project:") ? "af-share" : "af-name");
     scheduleAddPreview(true);
     render();
@@ -106,7 +143,7 @@ export function createFormsController({ host, signal, state, clearDraft, canSend
     form.exceptions = form.exceptions.filter((ex) => validPools.has(ex.pool));
 
     if (!form.owner) {
-      const productIds = (nextOverview?.division?.budgets ?? []).filter((b) => b.product === null && b.id !== "unassigned").map((b) => b.id);
+      const productIds = productsIn(nextOverview).map((b) => b.id);
       const prodRes = reconcileChoiceField({
         current: form.product ?? "",
         saved: form.baseProduct ?? "",
@@ -138,7 +175,7 @@ export function createFormsController({ host, signal, state, clearDraft, canSend
   function reconcileAddSelectOnOverview(nextOverview) {
     const form = state.addForm;
     if (!form || form.owner) return false;
-    const productIds = (nextOverview?.division?.budgets ?? []).filter((b) => b.product === null && b.id !== "unassigned").map((b) => b.id);
+    const productIds = productsIn(nextOverview).map((b) => b.id);
     const prodRes = reconcileChoiceField({
       current: form.product ?? "",
       saved: form.baseProduct ?? "",
@@ -167,12 +204,14 @@ export function createFormsController({ host, signal, state, clearDraft, canSend
     const shareParsed = parsePercentInput(form.shareText);
     if (!shareParsed.ok) return { ok: false, shareError: shareParsed.message };
     const payload = {
-      name: form.name.trim() || "This budget",
+      name: nameOf(form, state.overview) || "This budget",
       product: form.owner ? null : form.product || null,
       ...(form.owner ? { owner: form.owner } : {}),
       share: shareParsed.value,
       ...(form.exceptions.length ? { exceptions: form.exceptions } : {}),
       covers: form.covers,
+      ...(form.lends ? {} : { lends: false }),
+      ...(form.neverBorrows ? { "never-borrows": true } : {}),
     };
     if (form.first) {
       const reserveParsed = parsePercentInput(form.reserveText);
@@ -182,9 +221,11 @@ export function createFormsController({ host, signal, state, clearDraft, canSend
     return { ok: true, budget: payload };
   }
 
-  function scheduleAddPreview(immediate = false, { keepConflict = false, resetSync = true } = {}) {
+  function scheduleAddPreview(immediate = false, { keepConflict = false, resetSync = true, keepShown = false } = {}) {
     const form = state.addForm;
     if (!form) return;
+    // While the slider moves, the bar and the table stay with the last preview, all of it, until the next one is there.
+    form.shown = keepShown ? form.effect ?? form.shown : null;
     addPreviewController?.abort();
     clearAddTimer();
     if (resetSync) form.syncAttempts = 0;
@@ -282,9 +323,8 @@ export function createFormsController({ host, signal, state, clearDraft, canSend
   function canSubmitAddForm(form = state.addForm) {
     if (!canSendChange() || !form || hasOpenPress("budget.add") || form.previewing || form.refusal || !form.effect) return false;
     if (form.rowsRevision === null || form.effect.division.revision !== form.rowsRevision) return false;
-    const isEpic = Boolean(form.product || (form.owner && form.owner.includes("/")));
-    if (!form.name.trim()) return false;
-    if (!isEpic && form.covers.length === 0) return false;
+    if (!nameOf(form, state.overview)) return false;
+    if (!isEpicForm(form) && form.covers.length === 0) return false;
     const built = buildNewBudgetPayload(form);
     if (!built.ok) return false;
     return form.previewedKey === payloadSignature({ budget: built.budget });
@@ -301,20 +341,19 @@ export function createFormsController({ host, signal, state, clearDraft, canSend
     const form = state.addForm;
     if (!canSendChange() || !form || hasOpenPress("budget.add")) return;
     form.tried = true;
-    const isEpic = Boolean(form.product || (form.owner && form.owner.includes("/")));
     const built = buildNewBudgetPayload(form);
-    if (!form.name.trim()) {
-      setPendingFocus("af-name");
-      render();
-      return;
-    }
     if (!built.ok || form.refusal) {
       setPendingFocus(built.reserveError ? "af-res" : "af-share");
       render();
       return;
     }
-    if (!isEpic && form.covers.length === 0) {
-      setPendingFocus("add-cov-search");
+    if (!isEpicForm(form) && form.covers.length === 0) {
+      setPendingFocus(...coversFocus("add-cov", form));
+      render();
+      return;
+    }
+    if (!nameOf(form, state.overview)) {
+      setPendingFocus("af-name");
       render();
       return;
     }
@@ -364,7 +403,17 @@ export function createFormsController({ host, signal, state, clearDraft, canSend
     const nextKeys = new Set((form.covers ?? []).map(sourceKey));
     if (baseKeys.size !== nextKeys.size) return true;
     for (const k of baseKeys) if (!nextKeys.has(k)) return true;
-    return false;
+    return Object.keys(changedFields(form, budget)).length > 0;
+  }
+
+  /** The share and the switches that the person changed. What stays as it is, is not sent, so that somebody else's change of it holds. */
+  function changedFields(form, budget) {
+    const share = parsePercentInput(form.shareText);
+    return {
+      ...(share.ok && share.value !== budget.share ? { share: share.value } : {}),
+      ...(form.lends === budget.lends ? {} : { lends: form.lends }),
+      ...(form.neverBorrows === budget["never-borrows"] ? {} : { "never-borrows": form.neverBorrows }),
+    };
   }
 
   function rebaseEditForm(form, nextOverview) {
@@ -386,6 +435,11 @@ export function createFormsController({ host, signal, state, clearDraft, canSend
     });
     form.name = nameRes.value;
     if (nameRes.conflict) hadConflict = true;
+    for (const [field, key, show] of [["shareText", "share", String], ["lends", "lends", Boolean], ["neverBorrows", "never-borrows", Boolean]]) {
+      const res = rebaseField({ prevBase: show((prevBudget ?? nextBudget)[key]), nextBase: show(nextBudget[key]), current: form[field] });
+      form[field] = res.value;
+      if (res.conflict) hadConflict = true;
+    }
 
     const sourcesByKey = availableSourcesMap(nextOverview);
     for (const src of nextBudget.covers ?? []) {
@@ -407,7 +461,7 @@ export function createFormsController({ host, signal, state, clearDraft, canSend
           : prevOwner;
       const res = rebaseField({ prevBase: prevOwner, nextBase: nextOwner, current: currentOwner });
       if (res.conflict) hadConflict = true;
-      if (res.value === form.budgetId) nextCovers.push(src);
+      if (res.value === form.budgetId && (src.kind === "work-type") === (form.by === WORK_TYPES)) nextCovers.push(src);
     }
     form.covers = nextCovers;
 
@@ -422,6 +476,7 @@ export function createFormsController({ host, signal, state, clearDraft, canSend
       budget: form.budgetId,
       name: form.name.trim() || budget?.name || "",
       covers: form.covers,
+      ...(budget ? changedFields(form, budget) : {}),
     };
   }
 
@@ -438,13 +493,15 @@ export function createFormsController({ host, signal, state, clearDraft, canSend
   }
 
   function openEditForm(budget) {
-    editPreviewController?.abort();
-    clearEditTimer();
-    clearDraft({ restoreReturnFocus: false });
+    beginForm();
     state.editForm = {
       budgetId: budget.id,
       name: budget.name,
       covers: [...(budget.covers ?? [])],
+      by: kindOfCovers(budget.covers),
+      shareText: String(budget.share),
+      lends: budget.lends,
+      neverBorrows: budget["never-borrows"],
       rowsOverview: state.overview,
       rowsRevision: state.overview?.division?.revision ?? null,
       syncAttempts: 0,
@@ -473,9 +530,10 @@ export function createFormsController({ host, signal, state, clearDraft, canSend
     render();
   }
 
-  function scheduleEditPreview(immediate = false, { keepConflict = false, resetSync = true } = {}) {
+  function scheduleEditPreview(immediate = false, { keepConflict = false, resetSync = true, keepShown = false } = {}) {
     const form = state.editForm;
     if (!form) return;
+    form.shown = keepShown ? form.effect ?? form.shown : null;
     editPreviewController?.abort();
     clearEditTimer();
     if (resetSync) form.syncAttempts = 0;
@@ -498,7 +556,7 @@ export function createFormsController({ host, signal, state, clearDraft, canSend
     }
 
     const built = buildEditBudgetPayload(form, baseOverview);
-    if (!built.name) {
+    if (!built.name || !parsePercentInput(form.shareText).ok) {
       form.previewing = false;
       form.refusal = null;
       render();
@@ -579,7 +637,7 @@ export function createFormsController({ host, signal, state, clearDraft, canSend
     const budget = baseOverview?.division?.budgets.find((b) => b.id === form.budgetId);
     if (!budget || hasOpenPress(`budget.edit:${budget.id}`)) return false;
     const isEpic = Boolean(budget.product || budget.id.includes("/"));
-    if (!form.name.trim()) return false;
+    if (!form.name.trim() || !parsePercentInput(form.shareText).ok) return false;
     const covers = form.covers;
     if (!isEpic && covers.length === 0) return false;
     if (!hasEditChanges(form, baseOverview)) return false;
@@ -592,7 +650,7 @@ export function createFormsController({ host, signal, state, clearDraft, canSend
     const baseOverview = form.rowsOverview ?? state.overview;
     const budget = baseOverview?.division?.budgets.find((b) => b.id === form.budgetId);
     if (!budget) return null;
-    return { revision: revisionForPress(form), budget: budget.id, name: form.name.trim(), covers: form.covers };
+    return { revision: revisionForPress(form), ...buildEditBudgetPayload(form, baseOverview), name: form.name.trim() };
   }
 
   async function submitEditForm(expectedPayload = null) {
@@ -608,9 +666,13 @@ export function createFormsController({ host, signal, state, clearDraft, canSend
       render();
       return;
     }
-    const covers = form.covers;
-    if (!isEpic && covers.length === 0) {
-      setPendingFocus(`edit-${budget.id}-search`);
+    if (!parsePercentInput(form.shareText).ok || form.refusal?.limit) {
+      setPendingFocus(`ef-share-${budget.id}`);
+      render();
+      return;
+    }
+    if (!isEpic && form.covers.length === 0) {
+      setPendingFocus(...coversFocus(`edit-${budget.id}`, form));
       render();
       return;
     }
@@ -622,7 +684,7 @@ export function createFormsController({ host, signal, state, clearDraft, canSend
 
     form.error = null;
     form.conflictMessage = null;
-    const payload = expectedPayload ?? { revision: revisionForPress(form), budget: budget.id, name: form.name.trim(), covers };
+    const payload = expectedPayload ?? buildEditSubmitPayload(form);
     const savedName = payload.name;
     await startPress({
       scopeKey,
@@ -889,7 +951,7 @@ export function renderDivided(ctx, { baseDivision, displayDivision, columns, fre
   const header = reuseNode("section-header:shares", () => h("header"));
   patchChildren(header, [
     head,
-    hasNamedBudgets && !state.loading && !state.addForm
+    hasNamedBudgets && !state.loading
       ? renderProviderTabs({
           doc,
           h,
@@ -924,8 +986,9 @@ export function renderDivided(ctx, { baseDivision, displayDivision, columns, fre
         typing: state.draft?.typing ?? null,
         texts,
         badKeys,
-        disabled: mutationsDisabled() || disableEditing || Boolean(state.addForm),
+        disabled: mutationsDisabled() || disableEditing || Boolean(state.addForm || state.editForm),
         freshBudgetId,
+        formBudgetId: state.editForm?.budgetId ?? freshBudgetId,
         dragState: state.drag,
         registerActiveDrag,
         onDragStart,
@@ -949,7 +1012,7 @@ export function renderDivided(ctx, { baseDivision, displayDivision, columns, fre
       });
 
   const saysNode =
-    !state.loading && (!isUnreachable() || Boolean(state.draft)) && !state.addForm && hasNamedBudgets && state.draft?.typing?.at !== "row"
+    !state.loading && (!isUnreachable() || Boolean(state.draft)) && !state.addForm && !state.editForm && hasNamedBudgets && state.draft?.typing?.at !== "row"
       ? renderSays(ctx, {
           baseDivision,
           target: state.draft?.typing?.target ?? null,
@@ -977,7 +1040,7 @@ export function renderDivided(ctx, { baseDivision, displayDivision, columns, fre
 }
 
 export function renderAddBudget(ctx) {
-  const { doc, h, root, reuseNode, state, getPress, scheduleAddPreview, buildAddSubmitPayload, canSubmitAddForm, submitAddForm, closeAddForm, revisionForPress, render } = ctx;
+  const { doc, h, root, reuseNode, state, getPress, scheduleAddPreview, buildAddSubmitPayload, canSubmitAddForm, submitAddForm, closeAddForm, canSendChange, revisionForPress, render } = ctx;
   const form = state.addForm;
   const overview = state.overview;
   if (!form || !overview) return null;
@@ -986,17 +1049,16 @@ export function renderAddBudget(ctx) {
   const addBusy = addPress?.stage === "saving" || addPress?.stage === "checking";
   const baseDivision = rowsOverview.division;
   const displayDivision = form.effect?.division ?? baseDivision;
-  const products = overview.division.budgets.filter((b) => b.product === null && b.id !== "unassigned");
-  const isEpic = Boolean(form.product || (form.owner && form.owner.includes("/")));
+  const products = productsIn(overview);
+  const isEpic = isEpicForm(form);
   const shareParsed = form.shareText.trim() === "" ? null : parsePercentInput(form.shareText);
   const shareInvalid = Boolean((form.tried && form.shareText.trim() === "") || (shareParsed && !shareParsed.ok) || form.refusal);
   const coversWrong = form.tried && !isEpic && form.covers.length === 0;
 
-  // A planned epic has only its owner, which begins with its project. Without a budget there, its share comes from Unassigned.
-  const productId = form.product || (form.owner?.includes("/") ? form.owner.split("/")[0] : null);
-  const product = baseDivision.budgets.find((b) => b.id === productId);
-  const roomBudget = product ?? baseDivision.budgets.find((b) => b.id === "unassigned");
-  const roomValue = product ? product["share-beside-epics"] : roomBudget?.share ?? 0;
+  // The first budget's form sets the reserve too, and what that gives back is free.
+  const reserve = form.first ? parsePercentInput(form.reserveText) : null;
+  const roomValue = Math.max(0, roomFor(form, baseDivision) + (reserve?.ok ? baseDivision.reserve.share - reserve.value : 0));
+  const name = nameOf(form, overview);
 
   const fk = form.key;
   const saysNodes = [];
@@ -1023,21 +1085,15 @@ export function renderAddBudget(ctx) {
     );
   }
 
-  if (form.shareText.trim() === "" && !form.tried) {
-    const text = `${pct(roomValue)} free`;
-    saysNodes.push(
-      reuseNode(`add-share-msg:${fk}`, () => h("p"), (el) => {
-        el.className = "b-dim";
-        if (el.textContent !== text) el.textContent = text;
-      }),
-    );
-  } else if (form.shareText.trim() === "" && form.tried) {
-    saysNodes.push(
-      reuseNode(`add-share-msg:${fk}`, () => h("p"), (el) => {
-        el.className = "b-error";
-        if (el.textContent !== "Enter a share.") el.textContent = "Enter a share.";
-      }),
-    );
+  if (form.shareText.trim() === "") {
+    if (form.tried) {
+      saysNodes.push(
+        reuseNode(`add-share-msg:${fk}`, () => h("p"), (el) => {
+          el.className = "b-error";
+          if (el.textContent !== "Enter a share.") el.textContent = "Enter a share.";
+        }),
+      );
+    }
   } else if (shareParsed && !shareParsed.ok) {
     saysNodes.push(
       reuseNode(`add-share-msg:${fk}`, () => h("p"), (el) => {
@@ -1065,12 +1121,19 @@ export function renderAddBudget(ctx) {
     patchChildren(p, [msgNode, limitBtn]);
     saysNodes.push(p);
   } else if (form.effect) {
-    const ch = form.effect.changes?.[0];
+    const lowered = loweredLines(form, displayDivision);
+    if (lowered.length > 0) {
+      saysNodes.push(patchWhenChanged(reuseNode(`add-lowered-p:${fk}`, () => h("p")), lowered.join("\0"), () => `${lowered.join(". ")}.`));
+    }
+    // What the form lowered for a limit is said there already.
+    const saidOf = new Set(lowered.length > 0 ? form.lowered.map(({ pool }) => pool) : []);
+    const effect = { ...form.effect, notes: form.effect.notes.filter((note) => !saidOf.has(note.pool)) };
+    const ch = form.effect.changes?.find(({ target, pool }) => target.kind === "budget" && pool === null);
     const leftText = ch?.left ? `${pct(ch.left.share)} left in ${ch.left.budget.name}.` : null;
     const effSig = JSON.stringify([form.effect, leftText]);
     saysNodes.push(
       patchWhenChanged(reuseNode(`add-effect-p:${fk}`, () => h("p")), effSig, () => [
-        renderEffectLines({ h, division: displayDivision, effect: form.effect, primaryTargetKey: form.effect.budget ? `budget:${form.effect.budget}` : null }),
+        renderEffectLines({ h, division: displayDivision, effect, primaryTargetKey: form.effect.budget ? `budget:${form.effect.budget}` : null }),
         leftText ? doc.createTextNode(leftText) : null,
       ]),
     );
@@ -1143,7 +1206,8 @@ export function renderAddBudget(ctx) {
     },
     (el) => {
       syncInputValue(root, el, form.name);
-      if (form.tried && !form.name.trim()) el.setAttribute("aria-invalid", "true");
+      el.placeholder = suggestedName(form, overview);
+      if (form.tried && !name && !coversWrong) el.setAttribute("aria-invalid", "true");
       else el.removeAttribute("aria-invalid");
       el._onInput = (e) => {
         form.name = e.currentTarget.value;
@@ -1155,13 +1219,13 @@ export function renderAddBudget(ctx) {
   patchChildren(nameField, [
     nameField.firstChild,
     nameInput,
-    form.tried && !form.name.trim()
+    form.tried && !name && !coversWrong
       ? reuseNode(`add-name-err:${fk}`, () => h("span", { class: "b-error b-line", role: "alert" }, createIcon(doc, "circle-alert"), "Name missing"))
       : null,
   ]);
 
   let partOfField = null;
-  if (!form.first && !form.owner) {
+  if (!form.first && !form.owner && form.by === PLACES) {
     const prodSelect = reuseNode(
       "af-in",
       () => {
@@ -1186,38 +1250,16 @@ export function renderAddBudget(ctx) {
     patchChildren(partOfField, [partOfField.firstChild, prodSelect]);
   }
 
-  const shareInput = reuseNode(
-    "af-share",
-    () => {
-      const el = h("input", {
-        id: "af-share",
-        "data-focus": "af-share",
-        type: "text",
-        inputmode: "decimal",
-        autocomplete: "off",
-        "aria-describedby": "af-says",
-      });
-      el.addEventListener("input", (e) => el._onInput?.(e));
-      return el;
-    },
-    (el) => {
-      syncInputValue(root, el, form.shareText);
-      if (shareInvalid) el.setAttribute("aria-invalid", "true");
-      else el.removeAttribute("aria-invalid");
-      el._onInput = (e) => {
-        form.shareText = e.currentTarget.value;
-        scheduleAddPreview(false);
-      };
-    },
-  );
-  const shareBox = reuseNode(`add-share-box:${fk}`, () => h("span", { class: "b-field" }, shareInput, h("span", null, "%")));
-  patchChildren(shareBox, [shareInput, shareBox.lastChild]);
-  const shareLine = reuseNode(`add-share-line:${fk}`, () => h("div", { class: "b-share-line" }, shareBox, h("span", { class: "b-dim" }, "of every provider’s week")));
-  patchChildren(shareLine, [shareBox, shareLine.lastChild]);
+  const onShare = (keepShown) => (text) => {
+    form.shareText = text;
+    scheduleAddPreview(false, { keepShown });
+  };
+  const shareLine = renderShareField(ctx, { id: "af-share", focusId: "af-share", fk: `add:${fk}`, text: form.shareText, least: 0, most: roomValue, invalid: shareInvalid, saysId: "af-says", onText: onShare(false), onSlide: onShare(true) });
   const afSays = reuseNode(`add-says:${fk}`, () => h("div", { id: "af-says", role: "status", "aria-live": "polite", class: "b-says" }));
   patchChildren(afSays, saysNodes);
   const shareField = reuseNode(`add-f-share:${fk}`, () => h("div", { class: "b-f" }, h("label", { for: "af-share" }, "Share")));
   patchChildren(shareField, [shareField.firstChild, shareLine, renderStrip({ h, reuseNode, stripKey: `add-strip:${fk}`, division: displayDivision, freshBudgetId: form.effect?.budget ?? null }), afSays]);
+  const switches = renderFormSwitches(ctx, form, { fk: `add:${fk}`, onChange: () => scheduleAddPreview(true) });
 
   let reserveField = null;
   if (form.first) {
@@ -1245,7 +1287,7 @@ export function renderAddBudget(ctx) {
   }
 
   const fieldsCol = reuseNode(`add-fields:${fk}`, () => h("div", { class: "b-fields" }));
-  patchChildren(fieldsCol, [nameField, partOfField, shareField, reserveField]);
+  patchChildren(fieldsCol, [nameField, partOfField, shareField, reserveField, switches]);
 
   const coversNode = renderCovers({
     doc,
@@ -1269,10 +1311,23 @@ export function renderAddBudget(ctx) {
       render();
     },
     idPrefix: "add-cov",
+    by: form.by,
+    onBy: (by) => {
+      turnCovers(form, by);
+      scheduleAddPreview(true);
+    },
+    epicOwner: form.owner,
+    onEpic: form.first ? null : (owner) => {
+      const epic = overview.planned.find((one) => one.owner === owner) ?? null;
+      Object.assign(form, { owner, product: null, plan: epic?.estimate ? epic : null });
+      const offer = epic?.estimate?.["offers-share"];
+      if (offer) form.shareText = String(offer);
+      scheduleAddPreview(true);
+    },
   });
 
   const grid = reuseNode(`add-grid:${fk}`, () => h("div", { class: "b-place-grid" }));
-  patchChildren(grid, [fieldsCol, coversNode]);
+  patchChildren(grid, [fieldsCol, coversNode, renderLastWeek(ctx, form, { fk: `add:${fk}` })]);
 
   const addCanSend = canSubmitAddForm(form);
   const addPayload = buildAddSubmitPayload(form);
@@ -1282,7 +1337,7 @@ export function renderAddBudget(ctx) {
       : {
           disabled: true,
           revision: revisionForPress(form),
-          name: form.name.trim(),
+          name,
           share: form.shareText,
           covers: form.covers,
           product: form.product,
@@ -1294,7 +1349,8 @@ export function renderAddBudget(ctx) {
     type: "submit",
     className: "b-btn b-primary",
     attrs: { "data-action": "add-budget-submit" },
-    disabled: !addCanSend,
+    // What is missing is said after a press.
+    disabled: !addCanSend && !(canSendChange() && !addBusy && !addPress && (!name || (!isEpic && form.covers.length === 0) || !shareParsed)),
     payload: addCanSend ? addPayload : null,
     iconName: addBusy ? "loader-circle" : null,
     iconCls: addBusy ? "spin" : "",
@@ -1302,7 +1358,8 @@ export function renderAddBudget(ctx) {
   });
 
   const cancelBtn = reuseButton(doc, h, reuseNode, `add-cancel:${fk}`, {
-    className: "b-btn b-ghost",
+    className: "b-btn",
+    attrs: { "data-action": "cancel-form" },
     focusId: null,
     disabled: addBusy,
     text: "Cancel",
@@ -1337,19 +1394,22 @@ export function renderAddBudget(ctx) {
   return formEl;
 }
 
-export function renderEditBudget(ctx, budget) {
+export function renderEditBudget(ctx) {
   const { doc, h, root, reuseNode, state, canSendChange, getPress, mutationsDisabled, closeEditForm, toggleEditCover, scheduleEditPreview, buildEditSubmitPayload, canSubmitEditForm, submitEditForm, startPress, revisionForPress, render } = ctx;
   const overview = state.overview;
   const editing = state.editForm;
   const rowsOverview = editing.rowsOverview ?? overview;
-  const formBudget = rowsOverview.division.budgets.find((b) => b.id === editing.budgetId) ?? budget;
+  const formBudget = rowsOverview.division.budgets.find((b) => b.id === editing.budgetId);
+  if (!formBudget) return null;
+  const budget = formBudget;
   const currentCovers = editing.covers;
   const editPress = getPress(`budget.edit:${formBudget.id}`);
   const removePress = getPress(`rm-budget-${formBudget.id}`);
   const editBusy = editPress?.stage === "saving" || editPress?.stage === "checking";
   const removeBusy = removePress?.stage === "saving" || removePress?.stage === "checking";
   const isEpic = Boolean(formBudget.product || formBudget.id.includes("/"));
-  const coversWrong = editing.tried && !isEpic && currentCovers.length === 0;
+  const coversMissing = !isEpic && currentCovers.length === 0;
+  const coversWrong = editing.tried && coversMissing;
   const displayDivision = editing.effect?.division ?? rowsOverview.division;
 
   const bid = formBudget.id;
@@ -1361,14 +1421,34 @@ export function renderEditBudget(ctx, budget) {
       }),
     );
   }
-  if (editing.refusal) {
+  const shareParsed = parsePercentInput(editing.shareText);
+  if (!shareParsed.ok) {
     saysNodes.push(
-      reuseNode(`edit-refusal-p:${bid}`, () => h("p", { class: "b-error", role: "alert" }), (el) => {
-        if (el.textContent !== editing.refusal.message) el.textContent = editing.refusal.message;
+      reuseNode(`edit-share-p:${bid}`, () => h("p", { class: "b-error" }), (el) => {
+        if (el.textContent !== shareParsed.message) el.textContent = shareParsed.message;
       }),
     );
+  } else if (editing.refusal) {
+    const { message, limit } = editing.refusal;
+    const p = reuseNode(`edit-refusal-p:${bid}`, () => h("p", { class: "b-error", role: "alert" }, doc.createTextNode("")));
+    const lead = limit ? `${message} ` : message;
+    if (p.firstChild.nodeValue !== lead) p.firstChild.nodeValue = lead;
+    patchChildren(p, [p.firstChild, limit
+      ? reuseButton(doc, h, reuseNode, `edit-use-limit:${bid}`, {
+          className: "b-link b-strong",
+          focusId: null,
+          text: `Use ${pct(limit.share)}`,
+          onclick: () => {
+            editing.shareText = String(limit.share);
+            scheduleEditPreview(true);
+          },
+        })
+      : null]);
+    saysNodes.push(p);
   } else if (editing.effect) {
     const lines = renderEffectLines({ h, division: displayDivision, effect: editing.effect, primaryTargetKey: `budget:${budget.id}` });
+    const left = editing.effect.changes?.[0]?.left;
+    if (left) lines.push(doc.createTextNode(`${pct(left.share)} left in ${left.budget.name}.`));
     if (lines.length > 0) {
       saysNodes.push(
         patchWhenChanged(reuseNode(`edit-effect-p:${bid}`, () => h("p")), JSON.stringify(editing.effect), () => lines),
@@ -1425,14 +1505,22 @@ export function renderEditBudget(ctx, budget) {
       : null,
   ]);
 
-  let saysEl = null;
-  if (saysNodes.length > 0) {
-    saysEl = reuseNode(`edit-says:${bid}`, () => h("div", { class: "b-says", role: "status", "aria-live": "polite" }));
-    patchChildren(saysEl, saysNodes);
-  }
+  const saysEl = reuseNode(`edit-says:${bid}`, () => h("div", { id: `ef-says-${bid}`, class: "b-says", role: "status", "aria-live": "polite" }));
+  patchChildren(saysEl, saysNodes);
+  const onShare = (keepShown) => (text) => {
+    editing.shareText = text;
+    scheduleEditPreview(false, { keepShown });
+  };
+  const shareField = reuseNode(`edit-f-share:${bid}`, () => h("div", { class: "b-f" }, h("label", { for: `ef-share-${bid}` }, "Share")));
+  patchChildren(shareField, [shareField.firstChild, renderShareField(ctx, {
+    id: `ef-share-${bid}`, focusId: `ef-share-${bid}`, fk: `edit:${bid}`, text: editing.shareText,
+    least: formBudget.least, most: formBudget.most, invalid: !shareParsed.ok || Boolean(editing.refusal?.limit), saysId: `ef-says-${bid}`,
+    onText: onShare(false), onSlide: onShare(true),
+  }), saysEl]);
+  const switches = renderFormSwitches(ctx, editing, { fk: `edit:${bid}`, onChange: () => scheduleEditPreview(true) });
 
   const fieldsCol = reuseNode(`edit-fields:${bid}`, () => h("div", { class: "b-fields" }));
-  patchChildren(fieldsCol, [nameField, saysEl]);
+  patchChildren(fieldsCol, [nameField, shareField, switches]);
 
   const coversNode = renderCovers({
     doc,
@@ -1455,24 +1543,30 @@ export function renderEditBudget(ctx, budget) {
       render();
     },
     idPrefix: `edit-${budget.id}`,
+    by: editing.by,
+    // An epic's budget covers no types of work, and nor does one with epics inside.
+    onBy: isEpic || rowsOverview.division.budgets.some((b) => b.product === bid) ? null : (by) => {
+      turnCovers(editing, by);
+      scheduleEditPreview(true);
+    },
   });
 
   const grid = reuseNode(`edit-grid:${bid}`, () => h("div", { class: "b-place-grid" }));
-  patchChildren(grid, [fieldsCol, coversNode]);
+  patchChildren(grid, [fieldsCol, coversNode, renderLastWeek(ctx, editing, { fk: `edit:${bid}` })]);
 
   const editCanSend = canSubmitEditForm(editing);
   const editPayload = buildEditSubmitPayload(editing);
   const editKeyPayload =
     editCanSend && editPayload
       ? editPayload
-      : { disabled: true, revision: revisionForPress(editing), budget: bid, name: editing.name.trim(), covers: currentCovers };
+      : { disabled: true, ...editPayload, revision: revisionForPress(editing) };
   const editKey = controlIdentityKey("edit-budget-submit", editKeyPayload);
 
   const saveBtn = reuseButton(doc, h, reuseNode, editKey, {
     type: "submit",
     className: "b-btn b-primary",
     attrs: { "data-action": "edit-budget-submit", "data-budget-id": bid },
-    disabled: !editCanSend,
+    disabled: !editCanSend && !(canSendChange() && !editPress && (!editing.name.trim() || coversMissing)),
     payload: editCanSend ? editPayload : null,
     iconName: editBusy ? "loader-circle" : null,
     iconCls: editBusy ? "spin" : "",
@@ -1480,7 +1574,8 @@ export function renderEditBudget(ctx, budget) {
   });
 
   const cancelBtn = reuseButton(doc, h, reuseNode, `edit-cancel:${bid}`, {
-    className: "b-btn b-ghost",
+    className: "b-btn",
+    attrs: { "data-action": "cancel-form" },
     focusId: null,
     disabled: editBusy || removeBusy,
     text: "Cancel",
@@ -1489,7 +1584,7 @@ export function renderEditBudget(ctx, budget) {
 
   const removePayload = { revision: revisionForPress(editing), budget: bid };
   const removeBtn = reuseButton(doc, h, reuseNode, controlIdentityKey("edit-budget-remove", removePayload), {
-    className: "b-btn b-ghost b-danger b-end",
+    className: "b-btn b-ghost b-end",
     attrs: { "data-action": "edit-budget-remove", "data-budget-id": bid },
     disabled: Boolean(editPress) || Boolean(removePress) || mutationsDisabled(),
     iconName: removeBusy ? "loader-circle" : "trash-2",
@@ -1534,7 +1629,7 @@ export function renderEditBudget(ctx, budget) {
   const formEl = reuseNode(
     `edit-form:${bid}`,
     () => {
-      const el = h("form", { class: "b-detail", novalidate: true });
+      const el = h("form", { class: "b-place", novalidate: true });
       el.addEventListener("keydown", (e) => {
         if (e.key === "Escape") {
           e.preventDefault();

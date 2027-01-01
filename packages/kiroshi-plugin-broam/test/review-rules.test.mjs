@@ -132,7 +132,7 @@ test("Rule A: open press survives leaving page, changed draft never reuses old I
   nameInput.value = "Name A";
   nameInput.dispatchEvent(new env1.win.Event("input", { bubbles: true }));
   await waitTick(180);
-  env1.root.querySelector("form.b-detail").dispatchEvent(new env1.win.Event("submit", { bubbles: true, cancelable: true }));
+  env1.root.querySelector("form.b-place").dispatchEvent(new env1.win.Event("submit", { bubbles: true, cancelable: true }));
   await waitTick(60);
 
   const editCalls1 = seen.filter((c) => c.action === "budget.edit");
@@ -148,7 +148,7 @@ test("Rule A: open press survives leaving page, changed draft never reuses old I
   await waitTick(15);
 
   // Attempting to submit the form for Name B must NOT start a new press or reuse A's ID with B's payload.
-  env1.root.querySelector("form.b-detail").dispatchEvent(new env1.win.Event("submit", { bubbles: true, cancelable: true }));
+  env1.root.querySelector("form.b-place").dispatchEvent(new env1.win.Event("submit", { bubbles: true, cancelable: true }));
   await waitTick(40);
   const callsAfterB = seen.filter((c) => c.action === "budget.edit");
   assert.equal(callsAfterB.length, 2, "must not send Name B while Name A's outcome is still open");
@@ -262,7 +262,7 @@ test("Rule B: Add budget and shares cannot save when preview failed or is stale,
   assert.equal(env.root.querySelector('form.b-place button[type="submit"]').disabled, false);
 
   // Close Add budget and verify Enter on shares input also refuses to save when shares.preview failed.
-  env.root.querySelector("form.b-place button.b-ghost").click();
+  env.root.querySelector("form.b-place [data-action=cancel-form]").click();
   await waitTick(20);
   failPreview = true;
   env.root.querySelector('[data-focus="bar-share-budget:billing"]').click();
@@ -587,7 +587,10 @@ test("Rule H: Covers never guesses before preview and displays Broam's resolved 
   await waitTick(30);
   assert.doesNotMatch(env.root.textContent, /Moves to Unassigned/i, "unticking must not guess Unassigned");
   assert.doesNotMatch(env.root.textContent, /Moves to /i, "unticking must guess nothing without a preview");
-  assert.equal(env.root.querySelector('form.b-detail button[type="submit"]').disabled, true, "Save stays disabled without preview");
+  // Nothing is covered any more, which a press says instead of saving.
+  env.root.querySelector('form.b-place button[type="submit"]').click();
+  await waitTick(10);
+  assert.match(env.root.querySelector("form.b-place").textContent, /Choose what this budget covers\./);
   assert.ok(env.root.querySelector('[data-focus="retry-edit-preview-btn-storefront"]'), "Retry preview offered when edit preview fails");
 
   // Once Broam previews, unticking project-store shows Broam's resolved fallback ("Moves to Billing · 8.4% of Claude") and ticking project-billing shows "Moves from Billing · 10.5% of Claude".
@@ -597,7 +600,7 @@ test("Rule H: Covers never guesses before preview and displays Broam's resolved 
   assert.match(env.root.textContent, /Moves to Billing · 8\.4% of Claude/);
   assert.match(env.root.textContent, /Moves from Billing · 10\.5% of Claude/);
   assert.match(env.root.textContent, /Moves 18\.9% of Claude this week\./);
-  assert.equal(env.root.querySelector('form.b-detail button[type="submit"]').disabled, false, "Save enables once exact draft is previewed");
+  assert.equal(env.root.querySelector('form.b-place button[type="submit"]').disabled, false, "Save enables once exact draft is previewed");
 });
 
 test("Round 2 Rule 1: settings refresh keeps open press and same change-id; only null settings or unauthenticated ends session", async (t) => {
@@ -785,7 +788,7 @@ test("Round 2 Rule 2: single mutation guard blocks open editors when unreachable
   env.setVisibility("hidden");
   env.setVisibility("visible");
   await waitTick(40);
-  env.root.querySelector("form.b-place button.b-ghost").click();
+  env.root.querySelector("form.b-place [data-action=cancel-form]").click();
   await waitTick(15);
   env.root.querySelector('[data-focus="twist-billing"]').click();
   await waitTick(15);
@@ -795,8 +798,8 @@ test("Round 2 Rule 2: single mutation guard blocks open editors when unreachable
   env.setVisibility("hidden");
   env.setVisibility("visible");
   await waitTick(40);
-  assert.equal(env.root.querySelector('form.b-detail button[type="submit"]').disabled, true, "Edit budget submit must disable while unreachable");
-  env.root.querySelector("form.b-detail").dispatchEvent(new env.win.Event("submit", { bubbles: true, cancelable: true }));
+  assert.equal(env.root.querySelector('form.b-place button[type="submit"]').disabled, true, "Edit budget submit must disable while unreachable");
+  env.root.querySelector("form.b-place").dispatchEvent(new env.win.Event("submit", { bubbles: true, cancelable: true }));
   await waitTick(30);
   assert.equal(editSaves, 0, "Edit budget handler must not send while unreachable");
 
@@ -1635,12 +1638,12 @@ test("Division revision: saves send the preview's revision (never a newer overvi
   serverOverview.workspaces[0].projects.find((p) => p.id === "project-deps")["covered-by"] = "storefront";
 
   // Person A presses Save -> sends rev 6 -> refused -> sees refusal in Edit form and preserves Person B's added project-deps on rev 7!
-  env.root.querySelector('form.b-detail button[type="submit"]').click();
+  env.root.querySelector('form.b-place button[type="submit"]').click();
   await waitTick(80);
   const editSaves1 = seen.filter((c) => c.action === "budget.edit");
   assert.equal(editSaves1.length, 1, "page must NOT auto-resend budget.edit after refusal");
   assert.equal(editSaves1[0].payload.revision, 6);
-  const editText = env.root.querySelector("form.b-detail")?.textContent ?? "";
+  const editText = env.root.querySelector("form.b-place")?.textContent ?? "";
   assert.match(editText, /The division of the week changed since you saw it\./);
   assert.equal(
     env.root.querySelector(`[data-focus="edit-storefront-chk-pr:${WS}/project-deps"]`)?.checked,
@@ -1649,7 +1652,7 @@ test("Division revision: saves send the preview's revision (never a newer overvi
   );
 
   // Person A presses Save again -> sends rev 7 WITH project-deps intact and succeeds.
-  env.root.querySelector('form.b-detail button[type="submit"]').click();
+  env.root.querySelector('form.b-place button[type="submit"]').click();
   await waitTick(60);
   const editSaves2 = seen.filter((c) => c.action === "budget.edit");
   assert.equal(editSaves2.length, 2);
@@ -1973,13 +1976,13 @@ test("Session and preview guards: remount hides cached figures/presses/Undo unti
   const depsChk = envBob.root.querySelector(`[data-focus="edit-storefront-chk-pr:${WS}/project-deps"]`);
   assert.equal(depsChk.checked, false, "project owned by Billing in choices must NOT appear checked as inherited");
   assert.equal(depsChk.disabled, false, "project owned by Billing in choices must NOT appear disabled as inherited");
-  assert.match(envBob.root.querySelector("form.b-detail").textContent, /Stays in Billing/);
+  assert.match(envBob.root.querySelector("form.b-place").textContent, /Stays in Billing/);
   // Unticked multi-route thread group renders each resolved route cleanly.
-  assert.match(envBob.root.querySelector("form.b-detail").textContent, /Moves to Billing · 3% of Claude, Storefront · 2% of Claude/);
+  assert.match(envBob.root.querySelector("form.b-place").textContent, /Moves to Billing · 3% of Claude, Storefront · 2% of Claude/);
   // Ticking that thread group renders each origin route cleanly.
   envBob.root.querySelector('[data-focus="edit-storefront-chk-tg:g-search"]').click();
   await waitTick(50);
-  assert.match(envBob.root.querySelector("form.b-detail").textContent, /Moves from Billing · 3% of Claude, Unassigned · 2% of Claude/);
+  assert.match(envBob.root.querySelector("form.b-place").textContent, /Moves from Billing · 3% of Claude, Unassigned · 2% of Claude/);
 
   // 5. Environment Remove sends revision and displays refusal inline where pressed.
   envBob.root.querySelector('[data-focus="tab-environments"]').click();
@@ -2138,10 +2141,10 @@ test("Draft as delta and form-revision alignment: new environment on rename, con
   const newBoxChk = env.root.querySelector(`[data-focus="edit-storefront-chk-ws:${WS_NEW}"]`);
   assert.ok(newBoxChk, "new-box row must appear in Covers after syncing overview");
   assert.equal(newBoxChk.checked, true, "rename alone must keep new-box checked");
-  assert.doesNotMatch(env.root.querySelector("form.b-detail").textContent, /Moves to Unassigned/);
-  assert.equal(env.root.querySelector('form.b-detail button[type="submit"]').disabled, false);
+  assert.doesNotMatch(env.root.querySelector("form.b-place").textContent, /Moves to Unassigned/);
+  assert.equal(env.root.querySelector('form.b-place button[type="submit"]').disabled, false);
 
-  env.root.querySelector('form.b-detail button[type="submit"]').click();
+  env.root.querySelector('form.b-place button[type="submit"]').click();
   await waitTick(60);
   const edit1 = seen.filter((c) => c.action === "budget.edit").at(-1);
   assert.equal(edit1.payload.revision, 6);
@@ -2166,7 +2169,7 @@ test("Draft as delta and form-revision alignment: new environment on rename, con
 
   assert.equal(env.root.querySelector(`[data-focus="edit-storefront-chk-pr:${WS}/project-deps"]`)?.checked, true, "added cover kept");
   assert.equal(env.root.querySelector(`[data-focus="edit-storefront-chk-pr:${WS}/project-store"]`)?.checked, false, "removed cover stays unchecked");
-  env.root.querySelector('form.b-detail button[type="submit"]').click();
+  env.root.querySelector('form.b-place button[type="submit"]').click();
   await waitTick(60);
   const edit2 = seen.filter((c) => c.action === "budget.edit").at(-1);
   assert.equal(edit2.payload.revision, revForAddRemove);
@@ -2183,13 +2186,13 @@ test("Draft as delta and form-revision alignment: new environment on rename, con
   env.root.querySelector(`[data-focus="edit-storefront-chk-pr:${WS}/project-store"]`).click();
   await waitTick(100);
   assert.equal(env.root.querySelector(`[data-focus="edit-storefront-chk-pr:${WS}/project-store"]`)?.checked, false, "concurrent cover takeover drops tick on rebuild");
-  assert.match(env.root.querySelector("form.b-detail").textContent, /The division of the week changed since you saw it\./);
+  assert.match(env.root.querySelector("form.b-place").textContent, /The division of the week changed since you saw it\./);
 
   // Re-ticking project-store after seeing it belongs to Billing now counts as a deliberate change and previews Moves from Billing.
   env.root.querySelector(`[data-focus="edit-storefront-chk-pr:${WS}/project-store"]`).click();
   await waitTick(80);
   assert.equal(env.root.querySelector(`[data-focus="edit-storefront-chk-pr:${WS}/project-store"]`)?.checked, true, "re-tick after rebuild stays checked");
-  assert.match(env.root.querySelector("form.b-detail").textContent, /Moves from Billing/);
+  assert.match(env.root.querySelector("form.b-place").textContent, /Moves from Billing/);
 
   // 4. Gone project drops silently from the draft when its project disappears meanwhile.
   serverOverview.workspaces[0].projects = serverOverview.workspaces[0].projects.filter((p) => p.id !== "project-store");
@@ -2201,8 +2204,8 @@ test("Draft as delta and form-revision alignment: new environment on rename, con
   nameInput3.dispatchEvent(new env.win.Event("input", { bubbles: true }));
   await waitTick(260);
   assert.equal(Boolean(env.root.querySelector(`[data-focus="edit-storefront-chk-pr:${WS}/project-store"]`)), false, "gone project dropped from checklist");
-  assert.equal(env.root.querySelector('form.b-detail button[type="submit"]').disabled, false, "form recovers cleanly without gone project");
-  env.root.querySelector('form.b-detail button[type="submit"]').click();
+  assert.equal(env.root.querySelector('form.b-place button[type="submit"]').disabled, false, "form recovers cleanly without gone project");
+  env.root.querySelector('form.b-place button[type="submit"]').click();
   await waitTick(60);
   const edit3 = seen.filter((c) => c.action === "budget.edit").at(-1);
   assert.equal(edit3.payload.revision, revAfterGone);
@@ -2220,9 +2223,9 @@ test("Draft as delta and form-revision alignment: new environment on rename, con
   alwaysAdvancePreview = false;
   const stormPreviews = seen.filter((c) => c.action === "budget.preview").length - previewsBeforeStorm;
   assert.ok(stormPreviews >= 2 && stormPreviews <= 4, `expected bounded preview sync attempts, got ${stormPreviews}`);
-  assert.equal(env.root.querySelector('form.b-detail button[type="submit"]').disabled, true, "Save stays off while preview and overview revisions disagree");
+  assert.equal(env.root.querySelector('form.b-place button[type="submit"]').disabled, true, "Save stays off while preview and overview revisions disagree");
   assert.ok(env.root.querySelector('[data-focus="retry-edit-preview-btn-storefront"]'), "Retry preview offered when sync stops");
-  env.root.querySelector('form.b-detail button.b-ghost').click();
+  env.root.querySelector('form.b-place [data-action=cancel-form]').click();
   await waitTick(20);
 
   // 6. Shares draft while another budget is added meanwhile: syncs overview, keeps only the user's changed share, never touches the new budget!
@@ -2357,7 +2360,7 @@ test("Remove budget names the form's row revision even while edit preview is pen
   await waitTick(50);
 
   // Press Remove budget while the form's rows are still from rev 4 -> MUST send rev 4, NOT rev 6!
-  const rmBtn = [...env.root.querySelectorAll("form.b-detail button")].find((b) => /Remove budget/.test(b.textContent));
+  const rmBtn = [...env.root.querySelectorAll("form.b-place button")].find((b) => /Remove budget/.test(b.textContent));
   assert.ok(rmBtn);
   rmBtn.click();
   await waitTick(60);
@@ -2365,7 +2368,7 @@ test("Remove budget names the form's row revision even while edit preview is pen
   const firstRemove = seen.filter((c) => c.action === "budget.remove")[0];
   assert.equal(firstRemove?.payload.revision, 4, "Remove budget must name the form's row revision (4), not newer state.overview (6)");
   assert.equal(serverOverview.division.budgets.some((b) => b.id === "storefront"), true, "Storefront must stay intact on stale revision refusal");
-  assert.match(env.root.querySelector("form.b-detail")?.textContent ?? "", /The division of the week changed since you saw it\./);
+  assert.match(env.root.querySelector("form.b-place")?.textContent ?? "", /The division of the week changed since you saw it\./);
 
   // Release the stale preview; the rebase onto rev 6 shows the unseen new-box cover inside the form.
   releasePreview();
@@ -2374,7 +2377,7 @@ test("Remove budget names the form's row revision even while edit preview is pen
   assert.equal(env.root.querySelector(`[data-focus="edit-storefront-chk-ws:${WS_NEW}"]`)?.checked, true, "rebased form reveals unseen cover from rev 6");
 
   // Pressing Remove budget again now sends rev 6 and succeeds.
-  const rmBtn2 = [...env.root.querySelectorAll("form.b-detail button")].find((b) => /Remove budget/.test(b.textContent));
+  const rmBtn2 = [...env.root.querySelectorAll("form.b-place button")].find((b) => /Remove budget/.test(b.textContent));
   rmBtn2.click();
   await waitTick(60);
   const secondRemove = seen.filter((c) => c.action === "budget.remove")[1];
@@ -2462,18 +2465,18 @@ test("Changes are detected by comparing against starting values: reverted name a
   await waitTick(10);
   env.root.querySelector('[data-focus="edit-btn-storefront"]').click();
   await waitTick(40);
-  assert.equal(env.root.querySelector('form.b-detail button[type="submit"]').disabled, true, "Save must stay disabled when nothing changed");
+  assert.equal(env.root.querySelector('form.b-place button[type="submit"]').disabled, true, "Save must stay disabled when nothing changed");
 
   const nameInput = env.root.querySelector('[data-focus="ef-name-storefront"]');
   nameInput.value = "Temp";
   nameInput.dispatchEvent(new env.win.Event("input", { bubbles: true }));
   await waitTick(180);
-  assert.equal(env.root.querySelector('form.b-detail button[type="submit"]').disabled, false, "Save enabled when name differs from starting name");
+  assert.equal(env.root.querySelector('form.b-place button[type="submit"]').disabled, false, "Save enabled when name differs from starting name");
 
   nameInput.value = "Storefront";
   nameInput.dispatchEvent(new env.win.Event("input", { bubbles: true }));
   await waitTick(180);
-  assert.equal(env.root.querySelector('form.b-detail button[type="submit"]').disabled, true, "restoring starting name counts as no change and disables Save");
+  assert.equal(env.root.querySelector('form.b-place button[type="submit"]').disabled, true, "restoring starting name counts as no change and disables Save");
 
   // Another session renames Storefront -> "Shop Core" (rev 5); user ticks project-deps -> sync adopts "Shop Core" instead of overwriting it!
   serverOverview.division.budgets.find((b) => b.id === "storefront").name = "Shop Core";
@@ -2481,8 +2484,8 @@ test("Changes are detected by comparing against starting values: reverted name a
   env.root.querySelector(`[data-focus="edit-storefront-chk-pr:${WS}/project-deps"]`).click();
   await waitTick(120);
   assert.equal(env.root.querySelector('[data-focus="ef-name-storefront"]').value, "Shop Core", "reverted name adopts concurrent rename");
-  assert.equal(env.root.querySelector('form.b-detail button[type="submit"]').disabled, false);
-  env.root.querySelector('form.b-detail button[type="submit"]').click();
+  assert.equal(env.root.querySelector('form.b-place button[type="submit"]').disabled, false);
+  env.root.querySelector('form.b-place button[type="submit"]').click();
   await waitTick(60);
   const editCall = seen.filter((c) => c.action === "budget.edit").at(-1);
   assert.equal(editCall.payload.revision, 5);
@@ -2639,7 +2642,7 @@ test("Every revision-sending press names the revision drawn at that place when a
   env.root.querySelector('form.b-place button[type="submit"]').click();
   await waitTick(60);
   assert.equal(seen.filter((c) => c.action === "budget.add").at(-1).payload.revision, 10, "Add budget names form revision (10), not overview (12)");
-  env.root.querySelector('form.b-place button.b-ghost').click();
+  env.root.querySelector('form.b-place [data-action=cancel-form]').click();
   await waitTick(20);
 
   // 4. Edit budget Save (budget.edit): built at rev 12, overview advances to rev 14 -> Save sends rev 12.
@@ -2652,7 +2655,7 @@ test("Every revision-sending press names the revision drawn at that place when a
   editName.dispatchEvent(new env.win.Event("input", { bubbles: true }));
   await waitTick(200);
   await advanceAndRefreshOverview(14);
-  env.root.querySelector('form.b-detail button[type="submit"]').click();
+  env.root.querySelector('form.b-place button[type="submit"]').click();
   await waitTick(60);
   assert.equal(seen.filter((c) => c.action === "budget.edit").at(-1).payload.revision, 12, "Edit budget Save names form revision (12), not overview (14)");
 
@@ -2664,13 +2667,13 @@ test("Every revision-sending press names the revision drawn at that place when a
   editName2.dispatchEvent(new env.win.Event("input", { bubbles: true }));
   await waitTick(180);
   await advanceAndRefreshOverview(16);
-  const rmBtn = [...env.root.querySelectorAll("form.b-detail button")].find((b) => /Remove budget/.test(b.textContent));
+  const rmBtn = [...env.root.querySelectorAll("form.b-place button")].find((b) => /Remove budget/.test(b.textContent));
   rmBtn.click();
   await waitTick(60);
   assert.equal(seen.filter((c) => c.action === "budget.remove").at(-1).payload.revision, 14, "Remove budget names form revision (14), not overview (16)");
   releaseEditPreview?.();
   await waitTick(80);
-  env.root.querySelector('form.b-detail button.b-ghost').click();
+  env.root.querySelector('form.b-place [data-action=cancel-form]').click();
   await waitTick(20);
 
   // 6b. Lending switch outside any form (lending.save): drawn overview is rev 16, server advances to rev 18 -> sends rev 16.
@@ -2814,7 +2817,7 @@ test("Field-by-field rebuild table: name, cover (project, environment, group), s
         env.setVisibility("visible");
         await waitTick(40);
         // Trigger form rebuild via ticking/unticking or typing current value (or clicking Save if enabled).
-        const save = env.root.querySelector('form.b-detail button[type="submit"]');
+        const save = env.root.querySelector('form.b-place button[type="submit"]');
         if (save && !save.disabled) {
           save.click();
           await waitTick(100);
@@ -2825,10 +2828,10 @@ test("Field-by-field rebuild table: name, cover (project, environment, group), s
         }
       },
       readDisplay: ({ env }) => env.root.querySelector('[data-focus="ef-name-storefront"]').value,
-      readConflict: ({ env }) => env.root.querySelector("form.b-detail")?.textContent ?? "",
-      canSave: ({ env }) => !env.root.querySelector('form.b-detail button[type="submit"]').disabled,
+      readConflict: ({ env }) => env.root.querySelector("form.b-place")?.textContent ?? "",
+      canSave: ({ env }) => !env.root.querySelector('form.b-place button[type="submit"]').disabled,
       saveAndReadSaved: async ({ env, seen }) => {
-        env.root.querySelector('form.b-detail button[type="submit"]').click();
+        env.root.querySelector('form.b-place button[type="submit"]').click();
         await waitTick(60);
         return seen.filter((c) => c.action === "budget.edit").at(-1)?.payload.name;
       },
@@ -2878,7 +2881,7 @@ test("Field-by-field rebuild table: name, cover (project, environment, group), s
         triggerRebuild: async ({ env }) => {
           env.setVisibility("visible");
           await waitTick(40);
-          const save = env.root.querySelector('form.b-detail button[type="submit"]');
+          const save = env.root.querySelector('form.b-place button[type="submit"]');
           if (save && !save.disabled) {
             save.click();
             await waitTick(100);
@@ -2890,10 +2893,10 @@ test("Field-by-field rebuild table: name, cover (project, environment, group), s
         },
         readDisplay: ({ env }) => (env.root.querySelector(`[data-focus="${chk}"]`)?.checked ? "storefront" : "not-storefront"),
         expectedDisplay: (val) => (val === "storefront" ? "storefront" : "not-storefront"),
-        readConflict: ({ env }) => env.root.querySelector("form.b-detail")?.textContent ?? "",
-        canSave: ({ env }) => !env.root.querySelector('form.b-detail button[type="submit"]').disabled,
+        readConflict: ({ env }) => env.root.querySelector("form.b-place")?.textContent ?? "",
+        canSave: ({ env }) => !env.root.querySelector('form.b-place button[type="submit"]').disabled,
         saveAndReadSaved: async ({ env, seen }) => {
-          env.root.querySelector('form.b-detail button[type="submit"]').click();
+          env.root.querySelector('form.b-place button[type="submit"]').click();
           await waitTick(60);
           const covers = seen.filter((c) => c.action === "budget.edit").at(-1)?.payload.covers ?? [];
           return covers.some((c) => sameSrc(c, src)) ? "storefront" : "unassigned";
@@ -3135,11 +3138,11 @@ test("Concurrent rebuild reproductions: edit name reverted after rebase and work
   env.root.querySelector(`[data-focus="edit-storefront-chk-pr:${WS}/project-deps"]`).click();
   await waitTick(120);
   assert.equal(env.root.querySelector('[data-focus="ef-name-storefront"]').value, "Shop Core", "rebase drops temporary name and shows peer's rename");
-  assert.match(env.root.querySelector("form.b-detail").textContent, /The division of the week changed since you saw it\./);
+  assert.match(env.root.querySelector("form.b-place").textContent, /The division of the week changed since you saw it\./);
   assert.equal(env.root.querySelector(`[data-focus="edit-storefront-chk-pr:${WS}/project-deps"]`).checked, true, "untouched cover change is kept");
-  assert.equal(env.root.querySelector('form.b-detail button[type="submit"]').disabled, false);
+  assert.equal(env.root.querySelector('form.b-place button[type="submit"]').disabled, false);
 
-  env.root.querySelector('form.b-detail button[type="submit"]').click();
+  env.root.querySelector('form.b-place button[type="submit"]').click();
   await waitTick(60);
   const editCall = seen.filter((c) => c.action === "budget.edit").at(-1);
   assert.equal(editCall.payload.revision, 5);
