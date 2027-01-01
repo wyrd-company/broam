@@ -216,7 +216,7 @@ There are no budgets yet, so nothing waits now.
 T3 Code takes the new tools into open threads, and that has a price once, when you join or update from `0.1.0` or `0.1.1`. Later updates of the hook leave open threads alone.
 
 - **Claude threads with work in the background,** such as a command that runs on or a subagent, take no messages until that work has ended. T3 Code answers "Claude has background or scheduled work that this model or setting change would cancel." `setup` names these threads. It can't name one that is in the middle of a turn. Let the work end, then send the message again: T3 Code doesn't send a refused message by itself. That goes for messages from other threads too. **Stop** also frees the thread, but it ends the work, and with it the tasks that the thread has delegated.
-- **Codex and Antigravity threads** go on, but Broam's tools can fail in one that had them already. A Codex thread has them again after a few minutes at rest, and both have them after T3 Code is started again.
+- **Codex and Antigravity threads** go on, but Broam's tools fail in one that had them already, until its agent session starts again. `setup` doesn't name these threads. To get the tools back, open the thread when its agent has finished, press `Ctrl+K` (`⌘K` on a Mac), choose **Restart agent session**, and send your next message. The conversation is kept. A Codex thread also has the tools again after a few minutes at rest, and every thread has them after T3 Code is started again.
 
 If you can choose the moment, run `setup` when no Claude thread has work in the background. `remove` changes the list as well, so the same goes for it.
 
