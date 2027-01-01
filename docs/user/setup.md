@@ -207,7 +207,7 @@ Expected output:
 ✓ Tools              in T3 Code's list, for every coding agent
 ✓ Trial question answered by Broam in 42 ms
 
-my-workspace has joined. The budget page shows each agent as "holds threads" once its hook has asked, at its next turn.
+my-workspace has joined. Broam's Environments page says when each agent last asked, from its next turn on.
 There are no budgets yet, so nothing waits now.
 ```
 
@@ -301,7 +301,7 @@ Look up the message printed by Broam, `broam-hook`, or one of its pages below:
 | `<agent>: found no gateway in ...` | `setup` found no Xolotl gateway configuration in the instance's environment or global config files (project-level settings are not read). Supply the key with `--key-file <instance>=<path>` (or at the hidden prompt), or configure the agent for Xolotl first and re-run `setup`. |
 | `Claude has background or scheduled work that this model or setting change would cancel.` (T3 Code, in a Claude thread) | T3 Code's list of tools changed while Claude had work in the background, as when `setup` added Broam's tools. See [Threads that are open when you join](#threads-that-are-open-when-you-join). |
 | `Cannot install machine-wide: ... Run again with --user to install in each provider's home folder instead.` | A system destination such as `/usr/local` or `/etc` is not owned by the administrator (`uid 0`) or is writable by other users, so `broam-hook setup` refuses to write machine-wide hooks there. Re-run with `--user` (and approve `broam-hook` in Codex via `/hooks` if you use Codex). |
-| `The Xolotl key <client-id> already belongs to the server "<name>". If that one is gone, remove it on the budget page and run this again.` | Another joined workspace already owns that Xolotl client key. Either issue a separate Xolotl key for this workspace, or open the old workspace under **Environments** in Broam, press **Disconnect**, and re-run `setup`. |
+| `The Xolotl key <client-id> already belongs to the server "<name>". If that one is gone, disconnect it on Broam's Environments page and run this again.` | Another joined workspace already owns that Xolotl client key. Either issue a separate Xolotl key for this workspace, or open the old workspace under **Environments** in Broam, press **Disconnect**, and re-run `setup`. |
 | `<N> turns since <time> started without asking` (under **Environments** and **Notifications**) | A coding agent ran turns without calling `broam-hook`. Press **Copy repair command** there, and run it in that workspace. For Codex, run `/hooks` and approve any Broam hooks that still need review. For Antigravity, make sure the `Broam` hook group is enabled in its `config/hooks.json`. |
 | `state-dir: /data is from a preview of Broam, and no released version takes it over.` | The volume was used by a preview from before the first release. Run `docker compose stop broam`, move its files aside with `docker compose run --rm --entrypoint sh broam -c 'mkdir -p /data/preview && mv /data/broam.db* /data/turns.db* /data/preview/'`, start Broam, run `setup` again in each workspace, and set your budgets again. |
 | `state-dir: another Broam uses /data.` | Two Broam processes tried to open the same SQLite database in `state-dir`. Stop the existing container before starting a new one. |

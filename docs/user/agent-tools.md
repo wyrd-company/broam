@@ -120,7 +120,7 @@ Sends the work that a whole epic is expected to take, so that people can give it
 With `{"epic":"storefront/checkout-epic","name":"Checkout","tasks":24,"finished_tasks":17,"work":[{"provider":"claude","work_type":"building","usd":300,"finished_usd":210},{"provider":"antigravity","model":"gemini-3.8-flash","work_type":"review","usd":40,"finished_usd":25}]}` it can answer:
 
 ```text
-Kept. The Budget page compares it with the epic's budget. Send all of it again as tasks finish.
+Kept. The Budgets page compares it with the epic's budget. Send all of it again as tasks finish.
 ```
 
 ## finish_epic
@@ -134,5 +134,5 @@ Says that the epic this thread runs is finished. Say it once, when all of the ep
 With `{"epic":"storefront/checkout-epic"}` it can answer:
 
 ```text
-Checkout is finished. Its share of 40%, and 20% on Codex, is back in Storefront, and people see that on the Budget page. 2 other threads of Checkout are still running and 1 waits. They and this thread go on, and count for Storefront now.
+Checkout is finished. Its share of 40%, and 20% on Codex, is back in Storefront, and people see that on the Budgets page. 2 other threads of Checkout are still running and 1 waits. They and this thread go on, and count for Storefront now.
 ```

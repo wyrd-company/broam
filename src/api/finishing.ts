@@ -110,7 +110,7 @@ export class Finishing {
       if (history.ancestorsOf(workspace, thread).slice(1).some((one) => ownerOf(one) === epic)) return refused(422, "epic-run-by-another", `Another thread of ${name} started this one, and that thread reports the end of the epic. Tell it that your part is done.`);
       const used = store.usedIn(workspace, thread);
       // A thread whose use never reaches Broam would report for ever.
-      if (used.length === 0) return refused(409, "epic-not-counted", `Broam has counted nothing that this thread used yet. Report it once more in ten minutes. If this is the answer again, tell the person that they can finish ${name} on the Budget page.`);
+      if (used.length === 0) return refused(409, "epic-not-counted", `Broam has counted nothing that this thread used yet. Report it once more in ten minutes. If this is the answer again, tell the person that they can finish ${name} on the Budgets page.`);
       // It has worked for the epic when it used something in an interval at whose end it was for the epic already. To whom that is charged now says nothing of it.
       if (!used.some((interval) => history.ownerThen({ workspace, thread }, interval) === epic)) return refused(409, "epic-not-counted", `Broam has not counted yet what this thread used for ${name}. Report it again in ten minutes.`);
 

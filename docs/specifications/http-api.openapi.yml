@@ -221,7 +221,7 @@ paths:
         3. **`thread`:** whom that thread is for by itself or by the thread that started it.
         4. **`for-thread`, of a `delegated` start:** what that thread is for now, wherever it has that from, because T3 Code records it as the one that started the delegate.
         5. **`work-type`:** the budget that covers it, if there is one.
-        6. **The place,** which is that of `thread`, or else `project`: what a person set under **Covers** on the budget page for that T3 Code project of this workspace, or else for the workspace.
+        6. **The place,** which is that of `thread`, or else `project`: what a person set under **Covers** on the Budgets page for that T3 Code project of this workspace, or else for the workspace.
 
         Work that nothing says an owner for counts in Unassigned. An `owner` that has no budget, and whose product has none, counts in the budget that covers the work type, or else in Unassigned. A request with nothing but a `work-type` is refused.
 
@@ -444,7 +444,7 @@ paths:
         - Budgets
       summary: Read what each budget has left
       description: |-
-        Every budget with what it has of every weekly pool beside its epics, what a new start could set aside of that now, and whether its gate is open. The share and the use are those of the budget page, and what is left is the figure by which Broam decides a start.
+        Every budget with what it has of every weekly pool beside its epics, what a new start could set aside of that now, and whether its gate is open. The share and the use are those of the Budgets page, and what is left is the figure by which Broam decides a start.
 
         With `thread`, the answer also says which budget that thread counts in, and what the thread is for. A coding agent asks this about its own thread.
 
@@ -594,7 +594,7 @@ paths:
         - Labels and estimates
       summary: Say what an epic needs
       description: |-
-        Planning sends the work that the whole epic is expected to take, for each provider that could do it and each work type. The budget page turns it into a percentage of each pool and compares it with the epic's budget. An epic that has no budget is shown there as planned.
+        Planning sends the work that the whole epic is expected to take, for each provider that could do it and each work type. The Budgets page turns it into a percentage of each pool and compares it with the epic's budget. An epic that has no budget is planned, and stands on the Notifications page.
 
         While the epic runs, its orchestrator sends the whole estimate again as tasks finish, with `finished-usd` for the part of it that the finished tasks were to take. Each one replaces the one before. Broam works out what is left from the finished part and what it measured, and takes that part as it is sent.
 
@@ -676,7 +676,7 @@ paths:
               example:
                 error:
                   code: epic-finished
-                  message: Checkout is finished, so it takes no estimate. A person can open it again on the Budget page.
+                  message: Checkout is finished, so it takes no estimate. A person can open it again on the Budgets page.
         '422':
           description: A line belongs to no weekly pool, so it could not be compared with a budget. Nothing of the estimate is kept.
           content:
@@ -773,7 +773,7 @@ paths:
         - Epics
       summary: Say that an epic is finished
       description: |-
-        The agent that runs an epic says this once, when all of its work is done. In the same step the epic's share goes back to its product's budget, or to Unassigned when the product has none, and its estimate, its mark as ready work and what is left of its releases end. What the epic used stays on record. A person sees it on the budget page and can put it back.
+        The agent that runs an epic says this once, when all of its work is done. In the same step the epic's share goes back to its product's budget, or to Unassigned when the product has none, and its estimate, its mark as ready work and what is left of its releases end. What the epic used stays on record. A person sees it on the Budgets page and can put it back.
 
         Nothing is stopped. The epic stays the owner of its threads, the one that reports this included, and what they used in the present weeks goes with the share, to `counts-in`. What they use from now on counts there too. Only when that is `unassigned`, work of a type that a budget covers counts in that budget from now on. A held one is decided again at once. New work in the epic's name counts in the same way, and does not open the epic again.
 
@@ -789,7 +789,7 @@ paths:
         | The epic is finished | 200 with `already`, and who finished it |
         | A person has put it back after an agent's report | 409 `epic-kept-open`, until a person finishes it or gives it a budget again. Do not send it again |
         | Another thread that works for the epic has started this one | 422 `epic-run-by-another`. Whoever started the thread reports the end |
-        | Broam has counted no use of this thread in an interval at whose end it worked for the epic already. Use from before its label or before the epic covered it proves nothing | 409 `epic-not-counted`. Send the same report again in ten minutes. When Broam has counted nothing of the thread at all by then, a person can finish the epic on the budget page |
+        | Broam has counted no use of this thread in an interval at whose end it worked for the epic already. Use from before its label or before the epic covered it proves nothing | 409 `epic-not-counted`. Send the same report again in ten minutes. When Broam has counted nothing of the thread at all by then, a person can finish the epic on the Budgets page |
         | None of these | 200, and the epic is finished |
 
         Only a finish is kept, so a report that was refused can be sent again with the same ID. Other threads of the epic that still run or wait do not stop a report. The answer counts them.
@@ -881,7 +881,7 @@ paths:
                   value:
                     error:
                       code: epic-not-counted
-                      message: Broam has counted nothing that this thread used yet. Report it once more in ten minutes. If this is the answer again, tell the person that they can finish Checkout on the Budget page.
+                      message: Broam has counted nothing that this thread used yet. Report it once more in ten minutes. If this is the answer again, tell the person that they can finish Checkout on the Budgets page.
                 epic-not-counted:
                   summary: The thread's use is not counted yet, or it has used nothing for the epic
                   value:
@@ -973,7 +973,7 @@ paths:
                   code: unknown-client-key
                   message: Xolotl does not know the key that Claude Code and Codex use here.
         '409':
-          description: A client key belongs to another server that has joined. A person can remove that one on the budget page.
+          description: A client key belongs to another server that has joined. A person can disconnect that one on the Environments page.
           content:
             application/json:
               schema:
@@ -981,7 +981,7 @@ paths:
               example:
                 error:
                   code: client-key-taken
-                  message: The Xolotl key agents/build-box already belongs to the server "old-build-box". If that one is gone, remove it on the budget page and run this again.
+                  message: The Xolotl key agents/build-box already belongs to the server "old-build-box". If that one is gone, disconnect it on Broam's Environments page and run this again.
         '422':
           description: Broam reaches the T3 Code server at none of the addresses, or the server refuses the pairing code.
           content:
@@ -2044,7 +2044,7 @@ components:
           $ref: '#/components/schemas/UnreadProviders'
         budgets:
           type: array
-          description: In the order of the budget page, each product with its epics after it and Unassigned last.
+          description: In the order of the Budgets page, each product with its epics after it and Unassigned last.
           items:
             type: object
             required:
@@ -2064,7 +2064,7 @@ components:
                   - type: 'null'
               pools:
                 type: array
-                description: One entry for each weekly pool, in the order of the budget page.
+                description: One entry for each weekly pool, in the order of the Budgets page.
                 items:
                   $ref: '#/components/schemas/BudgetRoom'
     UnreadProviders:
@@ -2147,7 +2147,7 @@ components:
           $ref: '#/components/schemas/EpicPath'
         name:
           type: string
-          description: What the budget page calls it, or the last part of its path.
+          description: What the Budgets page calls it, or the last part of its path.
         finished:
           description: '`null` while it goes on.'
           anyOf:
@@ -2189,7 +2189,7 @@ components:
           enum:
             - agent
             - person
-          description: '`agent`: a workspace reported it. `person`: somebody finished it on the budget page.'
+          description: '`agent`: a workspace reported it. `person`: somebody finished it on the Budgets page.'
     FinishRequest:
       type: object
       required:
@@ -2221,7 +2221,7 @@ components:
           $ref: '#/components/schemas/EpicPath'
         name:
           type: string
-          description: What the budget page called it, or the last part of its path.
+          description: What the Budgets page called it, or the last part of its path.
         finished:
           $ref: '#/components/schemas/EpicEnd'
         already:
@@ -2717,7 +2717,7 @@ components:
         name:
           type: string
           description: What a person called it. "Unassigned" for `unassigned`.
-    # ---- People: the budget page ----
+    # ---- People: the Budgets page ----
     DivisionRevision:
       type: integer
       minimum: 0

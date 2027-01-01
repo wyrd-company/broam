@@ -298,13 +298,13 @@ export interface BudgetList {
     readonly budget: BudgetRef;
   } | null;
   readonly "unread-providers": UnreadProviders;
-  /** In the order of the budget page, each product with its epics after it and Unassigned last. */
+  /** In the order of the Budgets page, each product with its epics after it and Unassigned last. */
   readonly budgets: readonly ({
     readonly id: BudgetId;
     readonly name: string;
     /** The budget that this epic's is taken out of. `null` for a product, for an epic whose product has no budget, and for Unassigned. */
     readonly product: BudgetId | null;
-    /** One entry for each weekly pool, in the order of the budget page. */
+    /** One entry for each weekly pool, in the order of the Budgets page. */
     readonly pools: readonly BudgetRoom[];
   })[];
 }
@@ -337,7 +337,7 @@ export interface BudgetRoom {
 
 export interface Epic {
   readonly epic: EpicPath;
-  /** What the budget page calls it, or the last part of its path. */
+  /** What the Budgets page calls it, or the last part of its path. */
   readonly name: string;
   /** `null` while it goes on. */
   readonly finished: EpicEnd | null;
@@ -356,7 +356,7 @@ export interface Epic {
 /** When an epic was finished, and by whom. */
 export interface EpicEnd {
   readonly at: Time;
-  /** `agent`: a workspace reported it. `person`: somebody finished it on the budget page. */
+  /** `agent`: a workspace reported it. `person`: somebody finished it on the Budgets page. */
   readonly by: "agent" | "person";
 }
 
@@ -369,7 +369,7 @@ export interface FinishRequest {
 
 export interface EpicFinished {
   readonly epic: EpicPath;
-  /** What the budget page called it, or the last part of its path. */
+  /** What the Budgets page called it, or the last part of its path. */
   readonly name: string;
   readonly finished: EpicEnd;
   /** Whether it was finished before this report, which then changed nothing. */

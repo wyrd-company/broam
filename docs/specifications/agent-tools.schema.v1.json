@@ -611,7 +611,7 @@
               }
             ]
           },
-          "text": "Kept. The Budget page compares it with the epic's budget. Send all of it again as tasks finish."
+          "text": "Kept. The Budgets page compares it with the epic's budget. Send all of it again as tasks finish."
         },
         {
           "when": "A line belongs to no limit",
@@ -641,7 +641,7 @@
             ]
           },
           "error": true,
-          "text": "Checkout is finished, so it takes no estimate. A person can open it again on the Budget page."
+          "text": "Checkout is finished, so it takes no estimate. A person can open it again on the Budgets page."
         },
         {
           "when": "Broam does not answer",
@@ -687,21 +687,21 @@
           "arguments": {
             "epic": "storefront/checkout-epic"
           },
-          "text": "Checkout is finished. Its share of 40%, and 20% on Codex, is back in Storefront, and people see that on the Budget page. 2 other threads of Checkout are still running and 1 waits. They and this thread go on, and count for Storefront now."
+          "text": "Checkout is finished. Its share of 40%, and 20% on Codex, is back in Storefront, and people see that on the Budgets page. 2 other threads of Checkout are still running and 1 waits. They and this thread go on, and count for Storefront now."
         },
         {
           "when": "It had no budget",
           "arguments": {
             "epic": "storefront/checkout-epic"
           },
-          "text": "Checkout is finished, and people see that on the Budget page. This thread goes on, and counts for Storefront."
+          "text": "Checkout is finished, and people see that on the Budgets page. This thread goes on, and counts for Storefront."
         },
         {
           "when": "Its project has no budget",
           "arguments": {
             "epic": "storefront/checkout-epic"
           },
-          "text": "Checkout is finished. Its share of 40% is back in Unassigned, and people see that on the Budget page. This thread goes on, and counts as work without a budget, or in the budget for its type where there is one."
+          "text": "Checkout is finished. Its share of 40% is back in Unassigned, and people see that on the Budgets page. This thread goes on, and counts as work without a budget, or in the budget for its type where there is one."
         },
         {
           "when": "It was finished before",
@@ -747,7 +747,7 @@
             "epic": "storefront/checkout-epic"
           },
           "error": true,
-          "text": "Broam has counted nothing that this thread used yet. Report it once more in ten minutes. If this is the answer again, tell the person that they can finish Checkout on the Budget page."
+          "text": "Broam has counted nothing that this thread used yet. Report it once more in ten minutes. If this is the answer again, tell the person that they can finish Checkout on the Budgets page."
         },
         {
           "when": "Its use for the epic is not counted yet",

@@ -830,7 +830,7 @@ function inReadyOrder(overview, { items, "ready-revision": revision }) {
 }
 
 /**
- * Session-scoped store shared between the budget page and thread fields (and future details/composer).
+ * Session-scoped store shared between the Budgets page and thread fields (and future details/composer).
  * Holds immutable open press records (action, exact payload, change-id, sessionId) and independent
  * Undo entries (each alive until its own `undo-until`) so they outlast draft edits, closed forms,
  * settings refreshes, and leaving the page.
@@ -1272,7 +1272,7 @@ function canonicalIdentityValue(value) {
 }
 
 /**
- * Single control-identity builder shared by the Budget page and thread details:
+ * Single control-identity builder shared by the Budgets page and thread details:
  * derives a control's key from everything its press does (its exact outgoing Broam payload
  * and any pools it spends on) so nothing can be omitted for one control.
  */

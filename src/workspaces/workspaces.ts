@@ -342,7 +342,7 @@ export class Workspaces {
 
   #taken(server: string, keys: readonly { readonly "client-id": string }[]): JoinRefusal | null {
     const owner = this.#store.ownerOf(keys.map((key) => key["client-id"]), server);
-    return owner === null ? null : { status: 409, error: { code: "client-key-taken", message: `The Xolotl key ${owner.client} already belongs to the server "${owner.name}". If that one is gone, remove it on the budget page and run this again.` } };
+    return owner === null ? null : { status: 409, error: { code: "client-key-taken", message: `The Xolotl key ${owner.client} already belongs to the server "${owner.name}". If that one is gone, disconnect it on Broam's Environments page and run this again.` } };
   }
 
   #follow(workspace: Workspace): void {

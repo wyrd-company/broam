@@ -249,7 +249,7 @@ export class Tasks {
   /** Keeps what an epic takes, or says what is wrong with it and keeps nothing. */
   estimate(workspace: string, owner: Owner, request: EstimateRequest): ReturnType<typeof problemWith> {
     const end = this.#store.finished().find(({ epic }) => epic === owner);
-    if (end !== undefined) return { code: "epic-finished", message: `${end.name} is finished, so it takes no estimate. A person can open it again on the Budget page.` };
+    if (end !== undefined) return { code: "epic-finished", message: `${end.name} is finished, so it takes no estimate. A person can open it again on the Budgets page.` };
     const estimate = estimateFrom(request);
     const problem = problemWith(estimate, this.#store.limits(), this.#corrections);
     if (problem !== null) return problem;

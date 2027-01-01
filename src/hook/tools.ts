@@ -235,7 +235,7 @@ const TOOLS: Tools = {
     };
     const answer = await confirmed(tell(`${ownerPath(epic)}/estimate`, request));
     if (answer === null) return UNCONFIRMED;
-    return answer.status === 0 ? refused(answer) : say("Kept. The Budget page compares it with the epic's budget. Send all of it again as tasks finish.");
+    return answer.status === 0 ? refused(answer) : say("Kept. The Budgets page compares it with the epic's budget. Send all of it again as tasks finish.");
   },
 
   async finish_epic({ epic }, { thread, ask }) {
@@ -254,7 +254,7 @@ const TOOLS: Tools = {
     // The answer was lost, and a person was quicker than the same report sent again.
     if (putBack !== null) return say(`${name} was finished, and a person has put it back on ${when(putBack)}. It is open again until a person finishes it. Do not report it again.`);
     if (already) return say(`${name} was finished already, by ${finished.by === "agent" ? "an agent" : "a person"} on ${when(finished.at)}. Nothing has changed.`);
-    const seen = "and people see that on the Budget page.";
+    const seen = "and people see that on the Budgets page.";
     const share = returned === null ? null : [`${returned.share}%`, ...(returned.exceptions.length === 0 ? [] : [`and ${listed(returned.exceptions.map(({ pool, share: there }) => `${there}% on ${calledOf(pool)}`))},`])].join(", ");
     const goOn = running + waiting === 0 ? `This thread goes on, and counts ${countedAfter(into)}.` : `${others(name, running, waiting)} They and this thread go on, and count ${countedAfter(into, " now")}.`;
     return say(`${share === null ? `${name} is finished, ${seen}` : `${name} is finished. Its share of ${share} is back in ${into.name}, ${seen}`} ${goOn}`);

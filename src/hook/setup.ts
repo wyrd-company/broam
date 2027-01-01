@@ -1480,9 +1480,9 @@ export async function runSetup(args: readonly string[], deps: SetupDeps = {}): P
     out(`${icons.warn} ${label.padEnd(18)} skipped (pass --key-file ${issue.instanceId}=<path> to include it)`);
   }
   out(`${icons.ok} Trial question answered by Broam in ${trialMs} ms\n`);
-  out(`${joined.workspace.name} has joined. The budget page shows each agent as "holds threads" once its hook has asked, at its next turn.`);
+  out(`${joined.workspace.name} has joined. Broam's Environments page says when each agent last asked, from its next turn on.`);
   if (!joined["limits-set"]) out("There are no budgets yet, so nothing waits now.");
-  else if (!joined.held) out('This workspace is set to "Measured only" on the budget page.');
+  else if (!joined.held) out("It is only measured, because \"Held to budgets\" is off for it on Broam's Environments page.");
   return tools.isDone ? 0 : DONE_IN_PART;
 }
 
@@ -1768,6 +1768,6 @@ export async function runRemove(args: readonly string[], deps: SetupDeps = {}): 
     return isDone ? 0 : DONE_IN_PART;
   }
   for (const item of removed) out(`${icons.ok} Removed ${item}`);
-  out("\nBroam's hook and settings have been removed. To remove this workspace from Broam itself, press Remove beside it on the budget page.");
+  out("\nBroam's hook and settings have been removed. To remove this workspace from Broam itself, open it on Broam's Environments page and press Disconnect.");
   return isDone ? 0 : DONE_IN_PART;
 }

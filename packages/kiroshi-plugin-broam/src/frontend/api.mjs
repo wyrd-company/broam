@@ -224,7 +224,7 @@ function inReadyOrder(overview, { items, "ready-revision": revision }) {
 }
 
 /**
- * Session-scoped store shared between the budget page and thread fields (and future details/composer).
+ * Session-scoped store shared between the Budgets page and thread fields (and future details/composer).
  * Holds immutable open press records (action, exact payload, change-id, sessionId) and independent
  * Undo entries (each alive until its own `undo-until`) so they outlast draft edits, closed forms,
  * settings refreshes, and leaving the page.

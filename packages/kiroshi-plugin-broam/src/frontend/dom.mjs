@@ -131,7 +131,7 @@ export function canonicalIdentityValue(value) {
 }
 
 /**
- * Single control-identity builder shared by the Budget page and thread details:
+ * Single control-identity builder shared by the Budgets page and thread details:
  * derives a control's key from everything its press does (its exact outgoing Broam payload
  * and any pools it spends on) so nothing can be omitted for one control.
  */

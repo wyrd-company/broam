@@ -8,7 +8,7 @@ description: |-
 
   Each tool asks Broam through the [HTTP API](http-api.yml), and every figure and every reason in an answer comes from there. The [technical design](../technical-designs/architecture.yml) says how a tool knows its thread, how long it waits and how the tools reach the coding agents. Workflows call the HTTP API themselves.
 
-  A figure is written as the budget page writes it, a time in UTC as `Wed 10 Mar 09:00 UTC`, with "about" before an estimate, and a reason or an error of Broam's in Broam's own words. An agent reads every answer as text.
+  A figure is written as the Budgets page writes it, a time in UTC as `Wed 10 Mar 09:00 UTC`, with "about" before an estimate, and a reason or an error of Broam's in Broam's own words. An agent reads every answer as text.
 format: json-schema
 validation-criteria: >-
   `task check` shows that each entry is a valid JSON Schema without references, that the arguments of each example fit it, that every text is as long as an agent is shown, and that the generated types are those of the definition. The command conforms when it lists exactly these tools with these descriptions, inputs and hints, when it gives the answer of each example for what the example says, and when no answer, no error and nothing that it writes holds the workspace's token.

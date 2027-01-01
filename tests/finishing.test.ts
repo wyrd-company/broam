@@ -119,7 +119,7 @@ suite("the end of an epic", () => {
     await broam.thread("late");
     await label("late", CHECKOUT);
     const { error } = await report("late", "b", CHECKOUT, 409);
-    assert.deepEqual([error.code, error.message], ["epic-not-counted", "Broam has counted nothing that this thread used yet. Report it once more in ten minutes. If this is the answer again, tell the person that they can finish Checkout on the Budget page."]);
+    assert.deepEqual([error.code, error.message], ["epic-not-counted", "Broam has counted nothing that this thread used yet. Report it once more in ten minutes. If this is the answer again, tell the person that they can finish Checkout on the Budgets page."]);
     await broam.work(MONDAY + DAY + 2 * HOUR, { late: 0.5 });
     assert.equal((await report("late", "b")).already, false);
 
@@ -255,7 +255,7 @@ suite("the end of an epic", () => {
   test("a finished epic takes no estimate and no ready mark, and new work in its name leaves it finished", async () => {
     await running();
     await report("steer");
-    assert.deepEqual((await estimate(CHECKOUT, 409)).error, { code: "epic-finished", message: "Checkout is finished, so it takes no estimate. A person can open it again on the Budget page." });
+    assert.deepEqual((await estimate(CHECKOUT, 409)).error, { code: "epic-finished", message: "Checkout is finished, so it takes no estimate. A person can open it again on the Budgets page." });
     assert.equal((await refusal("ready.add", { item: { kind: "owner", owner: CHECKOUT } }))[0], "not-found");
     await broam.thread("new");
     await label("new", CHECKOUT);

@@ -21,7 +21,7 @@ suite("what a budget has left, as a workspace asks it", () => {
     const [product, name] = path.split("/") as [string, string];
     return broam.automation("GET", "/v1/owners/{product}/{epic}", undefined, { product, epic: name }, status);
   };
-  /** Checks each figure against the budget page's own, and gives what each budget has left of Claude's week. */
+  /** Checks each figure against the Budgets page's own, and gives what each budget has left of Claude's week. */
   const asOnThePage = async (): Promise<Record<string, number | null>> => {
     const [{ budgets, at }, { division }] = [await list(), await broam.overview()];
     assert.equal(at, new Date(broam.clock.now * 1000).toISOString().replace(".000Z", "Z"));

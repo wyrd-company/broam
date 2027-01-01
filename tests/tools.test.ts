@@ -227,7 +227,7 @@ suite("the tools of a coding agent", { concurrency: false }, () => {
     send_estimate: {
       "It is kept": () => ({ status: 204 }),
       "A line belongs to no limit": () => refusal(422, "model-needed", "Name a model for antigravity: its limits are for families of models, and each line has to say which it counts on."),
-      "The epic is finished": () => refusal(409, "epic-finished", "Checkout is finished, so it takes no estimate. A person can open it again on the Budget page."),
+      "The epic is finished": () => refusal(409, "epic-finished", "Checkout is finished, so it takes no estimate. A person can open it again on the Budgets page."),
       "Broam does not answer": () => null,
     },
     finish_epic: {
@@ -239,7 +239,7 @@ suite("the tools of a coding agent", { concurrency: false }, () => {
       "A person has put it back while the answer was on its way": () => ended({ returned: { share: 40, exceptions: [] }, "put-back-at": "2027-03-07T08:05:00Z" }),
       "The thread works for a project": () => refusal(422, "epic-not-this-thread", "This thread works for storefront, and not for storefront/checkout-epic. If it runs that epic, label it with the epic first."),
       "Another thread of the epic started this one": () => refusal(422, "epic-run-by-another", "Another thread of Checkout started this one, and that thread reports the end of the epic. Tell it that your part is done."),
-      "Broam has counted nothing of the thread": () => refusal(409, "epic-not-counted", "Broam has counted nothing that this thread used yet. Report it once more in ten minutes. If this is the answer again, tell the person that they can finish Checkout on the Budget page."),
+      "Broam has counted nothing of the thread": () => refusal(409, "epic-not-counted", "Broam has counted nothing that this thread used yet. Report it once more in ten minutes. If this is the answer again, tell the person that they can finish Checkout on the Budgets page."),
       "Its use for the epic is not counted yet": () => refusal(409, "epic-not-counted", "Broam has not counted yet what this thread used for Checkout. Report it again in ten minutes."),
       "The session is no thread": () => null,
       "Broam does not answer": () => null,
@@ -369,7 +369,7 @@ suite("the tools of a coding agent", { concurrency: false }, () => {
       answer = () => ended({ returned: { share: 40, exceptions: [] }, ...more });
       return (await use("finish_epic", { epic: "storefront/checkout-epic" })).text;
     };
-    assert.equal(await finish({}), "Checkout is finished. Its share of 40% is back in Storefront, and people see that on the Budget page. This thread goes on, and counts for Storefront.");
+    assert.equal(await finish({}), "Checkout is finished. Its share of 40% is back in Storefront, and people see that on the Budgets page. This thread goes on, and counts for Storefront.");
     assert.match(await finish({ running: 1 }), / 1 other thread of Checkout is still running\. They and this thread go on, and count for Storefront now\.$/u);
     assert.match(await finish({ waiting: 2 }), / 2 other threads of Checkout wait\. They/u);
 
