@@ -36,17 +36,14 @@
   "kiroshi": {
     "pluginId": "wyrd.broam",
     "hostApi": "^1.0.0",
+    "icon": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 48 48\"><rect width=\"48\" height=\"48\" rx=\"11\" fill=\"#0b0e1a\"/><g transform=\"translate(9 9) scale(1.25)\" fill=\"none\" stroke=\"#f6c556\"><path d=\"M13.19 1.57A10.5 10.5 0 0 1 19.42 4.57M20.9 6.42A10.5 10.5 0 0 1 22.44 13.16M21.91 15.48A10.5 10.5 0 0 1 17.6 20.88M15.46 21.92A10.5 10.5 0 0 1 8.54 21.92M6.4 20.88A10.5 10.5 0 0 1 2.09 15.48\" stroke-width=\"2.5\"/><path d=\"M1.56 13.16A10.5 10.5 0 0 1 3.1 6.42M4.58 4.57A10.5 10.5 0 0 1 10.81 1.57\" stroke-width=\"1.25\"/><path d=\"M12 4.6L16.8 10.8L14.9 15.2L12 19.4L9.1 15.2L7.2 10.8Z\" fill=\"#f6c556\" stroke=\"none\"/></g></svg>",
     "places": [
       "controller"
     ],
-    "access": {
-      "required": [
-        "connection.call:wyrd.broam.service"
-      ],
-      "optional": [
-        "message.check"
-      ]
-    },
+    "uses": [
+      "connection.call:wyrd.broam.service",
+      "message.check"
+    ],
     "configuration": {
       "title": "Broam",
       "description": "Shows and divides each AI provider's weekly allowance between budgets in T3 Code.",
@@ -96,7 +93,7 @@
     "backend": {
       "runtime": "javascript",
       "module": "src/backend.mjs",
-      "backendContract": "1.5",
+      "backendContract": "1.6",
       "operations": [
         {
           "name": "wyrd.broam/v1/call",

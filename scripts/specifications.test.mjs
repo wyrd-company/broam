@@ -132,12 +132,12 @@ suite("the HTTP API", () => {
 
   test("gives the plugin a declaration with every action", () => {
     const [, block] = /```json\n([\s\S]*?)```/u.exec(api.paths["/v1/people"].post.description);
-    const { pluginId, access, connections, backend } = JSON.parse(block);
+    const { pluginId, uses, connections, backend } = JSON.parse(block);
     const { connection, caller } = api.components.schemas.SignedCall.properties;
     const [{ name, actions: declared, ...rest }] = connections;
     assert.deepEqual(declared, actions.map(({ action }) => action));
-    assert.deepEqual([`${pluginId}.${name}`, pluginId, access.required], [connection.const, caller.properties.pluginId.const, [`connection.call:${connection.const}`]]);
-    assert.deepEqual([rest.credential, rest.signed, rest.personOnly, rest.controllerOnly, backend.backendContract], [false, true, true, true, "1.5"]);
+    assert.deepEqual([`${pluginId}.${name}`, pluginId, uses], [connection.const, caller.properties.pluginId.const, [`connection.call:${connection.const}`]]);
+    assert.deepEqual([rest.credential, rest.signed, rest.personOnly, rest.controllerOnly, backend.backendContract], [false, true, true, true, "1.6"]);
   });
 
   test("takes a change ID with every change, and none with a read", () => {

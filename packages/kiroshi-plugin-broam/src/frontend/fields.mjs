@@ -1,32 +1,31 @@
-// Thread list fields: Budget (display, group, filter) and Type of work (group, filter).
+// Thread list fields: Budget (display, group, filter) and Type of work (group, filter), and the entry in a thread's
+// menu that sets its budget. A thread without a budget has no value, so nothing stands on its row.
 // Shares one Broam `threads` fetcher across both observers, chunks requests by count and bytes,
 // and only calls `sink.setChoices` with the complete list after all chunks return.
-import { broamStore, fetchThreads } from "./api.mjs";
+import { broamStore, callBroam, fetchThreads } from "./api.mjs";
 import { BUDGET_FIELD_ICON, FALLBACK_WORK_TYPE_CHOICES, MAX_FIELD_CHOICES, WORK_TYPE_FIELD_ICON } from "./constants.mjs";
 import { workTypeLabel } from "./format.mjs";
 
 const threadRefKey = (ref) => `${ref.environmentId}\0${ref.threadId}`;
 const broamRefKey = (ref) => `${ref.workspace}\0${ref.thread}`;
-const DEFAULT_BUDGET_CHOICES = Object.freeze([{ value: "unassigned", label: "Unassigned" }]);
+/** Kiroshi takes no empty list. No thread has this value. */
+const DEFAULT_BUDGET_CHOICES = Object.freeze([{ value: "unassigned", label: "None" }]);
 const DEFAULT_WORK_TYPE_CHOICES = Object.freeze([...FALLBACK_WORK_TYPE_CHOICES]);
 const defaultChoicesFor = (fieldId) => (fieldId === "thread-budget" ? DEFAULT_BUDGET_CHOICES : DEFAULT_WORK_TYPE_CHOICES);
 
-/** Builds a valid Kiroshi choice list for Budget (1..50 items, preserving Unassigned). */
+const ASK_AGAIN_MS = 15_000;
+
+/** Builds a valid Kiroshi choice list for Budget (1..50 items). Kiroshi adds None for the threads without one. */
 export function buildBudgetChoices(budgets) {
   const seen = new Set();
   const choices = [];
   for (const item of budgets ?? []) {
-    if (!item?.id || seen.has(item.id)) continue;
+    if (!item?.id || item.id === "unassigned" || seen.has(item.id)) continue;
     seen.add(item.id);
     choices.push({ value: item.id, label: (item.name || item.id).slice(0, 60) });
+    if (choices.length >= MAX_FIELD_CHOICES) break;
   }
-  if (!seen.has("unassigned")) {
-    choices.push({ value: "unassigned", label: "Unassigned" });
-  }
-  if (choices.length <= MAX_FIELD_CHOICES) return choices;
-  const unassigned = choices.find((c) => c.value === "unassigned");
-  const head = choices.filter((c) => c.value !== "unassigned").slice(0, MAX_FIELD_CHOICES - 1);
-  return unassigned ? [...head, unassigned] : choices.slice(0, MAX_FIELD_CHOICES);
+  return choices.length > 0 ? choices : [...DEFAULT_BUDGET_CHOICES];
 }
 
 /** Builds a valid Kiroshi choice list for Type of work (1..50 items, falls back if empty). */
@@ -56,6 +55,8 @@ const fieldCoordinator = {
   requestSeq: 0,
   controller: null,
   timer: null,
+  retryTimer: null,
+  known: null, // { budgets, byThread } of the last answer, for a thread's menu, which cannot wait for one
 
   scheduleRefresh() {
     if (this.timer !== null) return;
@@ -70,6 +71,7 @@ const fieldCoordinator = {
     const active = [...this.observers.values()].filter((obs) => !obs.signal.aborted && typeof obs.callOperation === "function");
     if (active.length === 0) return;
 
+    clearTimeout(this.retryTimer);
     this.controller?.abort();
     const controller = new AbortController();
     this.controller = controller;
@@ -93,6 +95,13 @@ const fieldCoordinator = {
         this.scheduleRefresh();
         return;
       }
+      // Broam can be away for a moment, as when it starts again, and Kiroshi stops a field that says it failed until
+      // the person starts it again. So the list keeps what it shows meanwhile.
+      if (answer.kind === "unreachable") {
+        this.retryTimer = setTimeout(() => void this.refresh(), ASK_AGAIN_MS);
+        this.retryTimer?.unref?.();
+        return;
+      }
       if (answer.kind !== "cancelled") {
         const message =
           answer.kind === "denied"
@@ -114,6 +123,7 @@ const fieldCoordinator = {
 
     const { threads: entries, budgets, "work-types": workTypes } = answer.result;
     const byThread = new Map(entries.map((entry) => [broamRefKey(entry.thread), entry]));
+    this.known = { budgets, byThread };
     const budgetChoices = buildBudgetChoices(budgets);
     const budgetValid = new Set(budgetChoices.map((c) => c.value));
     const workTypeChoices = buildWorkTypeChoices(workTypes);
@@ -166,6 +176,7 @@ const fieldCoordinator = {
       if (reason === "session") {
         this.controller?.abort();
         this.controller = null;
+        this.known = null;
         this.requestSeq += 1;
         const defaults = defaultChoicesFor(fieldId);
         if (!obs.signal.aborted) {
@@ -176,6 +187,10 @@ const fieldCoordinator = {
         if (detail?.callerChanged) this.scheduleRefresh();
       } else if (reason === "change") {
         this.scheduleRefresh();
+      } else if (reason === "thread-read") {
+        // The open thread is read every few seconds, so its row in the list need not be older.
+        const entry = this.known?.byThread.get(broamRefKey(detail.thread));
+        if (entry && (entry.budget !== detail.budget.id || entry["work-type"] !== detail.label["work-type"].value)) this.scheduleRefresh();
       }
     });
     const cleanup = () => {
@@ -185,6 +200,8 @@ const fieldCoordinator = {
       if (this.observers.size === 0) {
         this.controller?.abort();
         this.controller = null;
+        this.known = null;
+        clearTimeout(this.retryTimer);
         if (this.timer !== null) {
           clearTimeout(this.timer);
           this.timer = null;
@@ -202,6 +219,50 @@ const fieldCoordinator = {
     };
   },
 };
+
+/** Sets the budget of a thread from its menu, in which nothing else says how that went. */
+async function setBudget({ thread, host, signal }, shown, budget) {
+  const ref = { workspace: thread.environmentId, thread: thread.threadId };
+  const say = (description) => host.notify({ type: "error", title: "Budget not changed", description });
+  const read = await callBroam(host, "thread", { thread: ref }, { signal });
+  if (!read.ok) return say(read.refused?.message ?? read.message);
+  if (read.result.budget.id !== shown) {
+    fieldCoordinator.scheduleRefresh();
+    return say("The thread's budget changed since you saw it.");
+  }
+  const scopeKey = `thread:menu:${threadRefKey(thread)}`;
+  const answer = await broamStore.startPress({
+    host,
+    scopeKey,
+    action: "thread.label",
+    payload: { thread: ref, saw: read.result.label, "whole-period": true, owner: budget.id },
+    label: "Change budget and move this week’s use",
+    signal,
+  });
+  if (answer.ok) return;
+  broamStore.dismissPress(scopeKey, host);
+  if (answer.kind === "refused") say(answer.refused.message);
+  else host.notify({ type: "warning", title: "Broam didn’t answer", description: "The thread’s budget may have changed. Look at it before you set it again." });
+}
+
+/** Kiroshi asks for the entries without time to look, so a thread that Broam has not told of has none. */
+export function budgetMenuItems({ scope: { thread }, host, signal }) {
+  const { known } = fieldCoordinator;
+  const entry = known?.byThread.get(threadRefKey(thread));
+  if (!entry) return [];
+  const budgets = [...known.budgets.filter(({ id }) => id !== "unassigned"), { id: "unassigned", name: "None" }];
+  if (budgets.length === 1) return [];
+  return [
+    {
+      title: "Set budget",
+      icon: BUDGET_FIELD_ICON,
+      items: budgets.map((budget) => {
+        const checked = budget.id === entry.budget;
+        return { title: budget.name, checked, run: () => (checked ? undefined : setBudget({ thread, host, signal }, entry.budget, budget)) };
+      }),
+    },
+  ];
+}
 
 export function createThreadFieldContributions() {
   return [

@@ -37,6 +37,7 @@
   </main>
   <script type="module">
     import plugin from "/frontend.mjs";
+    import { cardIn, createParts } from "/details-card.mjs";
     const query = new URLSearchParams(location.search);
     document.documentElement.classList.toggle("dark", query.get("theme") === "dark");
     const box = document.querySelector("#message");
@@ -153,7 +154,7 @@
     if (query.has("details")) {
       const card = document.createElement("div");
       document.querySelector("#card").append(card);
-      plugin.contributions.find(({ point }) => point === "thread-details-widget").mount({ element: card, scope: { thread, project, isServerThread: true }, host: base, signal: new AbortController().signal });
+      plugin.contributions.find(({ point }) => point === "thread-details-widget").mount({ element: card, scope: { thread, project, isServerThread: true }, host: { ...base, parts: createParts(document) }, signal: new AbortController().signal });
     }
 
     const root = () => element.shadowRoot;
@@ -165,7 +166,7 @@
       focused: () => root().activeElement,
       stockNoticeShown: () => !document.querySelector("#stock").hidden,
       endTurn: end,
-      details: () => document.querySelector("#card > div")?.shadowRoot.querySelector(".broam").textContent,
+      details: () => cardIn(document.querySelector("#card > div")).text,
       anotherCheck: () => runCheck(Object.freeze({ messageId: "message-elsewhere", thread: { ...thread, threadId: "thread-elsewhere" }, project, isServerThread: true, providerInstanceId: "claudeAgent", model: "claude-opus-5-6", delivery: "new-turn" })),
     };
   </script>

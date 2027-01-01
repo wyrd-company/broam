@@ -4,7 +4,8 @@ import { test } from "node:test";
 
 import { buildSource } from "../scripts/build.mjs";
 import definition, { buildBudgetChoices, buildWorkTypeChoices, chunkThreads } from "../src/frontend.mjs";
-import { createBackendCallOperation, WS_BUILD } from "./fixtures.mjs";
+import { createBackendCallOperation, makeThreadView, WS_BUILD } from "./fixtures.mjs";
+import { frontendExtensions } from "./kiroshi-contracts.mjs";
 
 const manifest = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")).kiroshi;
 
@@ -13,15 +14,17 @@ const settle = async () => {
   await new Promise((resolve) => setTimeout(resolve, 15));
 };
 
-test("frontend bundle is self-contained, up to date, and conforms to Kiroshi contract 1.3", () => {
+test("frontend bundle is self-contained, up to date, and conforms to Kiroshi contract 1.4", () => {
   const source = readFileSync(new URL("../src/frontend.mjs", import.meta.url), "utf8");
   assert.equal(source, buildSource(), "src/frontend.mjs must match build.mjs output");
   assert.doesNotMatch(source, /^\s*import\b|\bimport\s*\(|\brequire\(/mu);
   assert.doesNotMatch(source, /(?:window|document)\.addEventListener/u);
 
   assert.equal(definition.pluginId, manifest.pluginId);
-  assert.equal(definition.contractVersion, "1.3");
-  assert.equal(definition.contributions.length, 5);
+  assert.equal(definition.contractVersion, "1.4");
+  const { diagnostics } = frontendExtensions.createRegistry([{ source: "test", definition, granted: manifest.uses }]);
+  assert.deepEqual(diagnostics, []);
+  assert.equal(definition.contributions.length, 6);
   assert.equal(new Set(definition.contributions.map((c) => c.id)).size, definition.contributions.length, "contribution ids must be unique across the plugin");
 
   const page = definition.contributions.find((c) => c.point === "sidebar-page");
@@ -34,13 +37,12 @@ test("frontend bundle is self-contained, up to date, and conforms to Kiroshi con
 
   const details = definition.contributions.find((c) => c.point === "thread-details-widget");
   assert.equal(details.id, "thread-details");
-  assert.equal(details.title, "Budget");
+  assert.equal(details.title, "Thread details", "Kiroshi names the switch of this place with it");
   assert.equal(typeof details.mount, "function");
 
   const check = definition.contributions.find((c) => c.point === "message-check");
   assert.equal(check.title, "Budget");
   assert.equal(check.progress, "Checking the budget");
-  assert.deepEqual(manifest.access.optional, ["message.check"], "the rest of the plugin works without this permission");
 
   const fields = definition.contributions.filter((c) => c.point === "thread-field");
   assert.deepEqual(
@@ -78,11 +80,14 @@ test("chunkThreads splits by 100-thread cap and 60,000-byte UTF-8 payload cap", 
   assert.equal(byBytes.flat().length, 20);
 });
 
-test("choice builders keep unassigned, cap at 50, and never emit empty choices", () => {
+test("choice builders leave Unassigned out, cap at 50, and never emit empty choices", () => {
   const budgets = Array.from({ length: 60 }, (_, i) => ({ id: `b-${i}`, name: `Budget ${i}` }));
-  const built = buildBudgetChoices(budgets);
+  const unassigned = { id: "unassigned", name: "Unassigned" };
+  const built = buildBudgetChoices([unassigned, ...budgets]);
   assert.equal(built.length, 50);
-  assert.equal(built.at(-1).value, "unassigned");
+  assert.equal(built.at(-1).value, "b-49");
+  assert.equal(buildBudgetChoices([unassigned]).length, 1);
+  assert.doesNotMatch(JSON.stringify([built, buildBudgetChoices([unassigned])]), /Unassigned/u);
 
   assert.ok(buildWorkTypeChoices([]).length >= 1);
   assert.deepEqual(buildWorkTypeChoices(["dependency-updates", "review"]), [
@@ -168,7 +173,7 @@ test("budget and work-type fields share one chunked fetch and call setChoices on
   assert.equal(budgetChoicesCalls.length, 1);
   assert.deepEqual(
     budgetChoicesCalls[0].map((c) => c.value),
-    ["storefront", "billing", "unassigned"],
+    ["storefront", "billing"],
   );
   assert.equal(workChoicesCalls.length, 1);
   assert.deepEqual(
@@ -258,4 +263,137 @@ test("an overview that was asked for before an answer was taken over is not show
   } finally {
     broamStore.overview = null;
   }
+});
+
+/** Both fields in one window, with a Broam that knows `budgets` of the threads. */
+function openList(t, { budgets, onAction = () => null }) {
+  const calls = [];
+  const values = [];
+  const notes = [];
+  const stop = new AbortController();
+  t.after(() => stop.abort());
+  const callOperation = createBackendCallOperation(async ({ action, payload }) => {
+    calls.push({ action, payload });
+    const answer = onAction(action, payload);
+    if (answer) return answer;
+    if (action === "thread") return { result: { result: viewOf(payload.thread.thread) } };
+    if (action === "thread.label") {
+      budgets[payload.thread.thread] = payload.owner;
+      return { result: { result: { "undo-until": null } } };
+    }
+    return {
+      result: {
+        result: {
+          caller: "caller-ana-opaque-key-0001",
+          threads: Object.entries(budgets).map(([thread, budget]) => ({ thread: { workspace: WS_BUILD, thread }, budget, "work-type": "review", held: false })),
+          budgets: [{ id: "storefront", name: "Storefront" }, { id: "billing", name: "Billing" }, { id: "unassigned", name: "Unassigned" }],
+          "work-types": ["review"],
+        },
+      },
+    };
+  });
+  const viewOf = (thread) => makeThreadView({ thread: { workspace: WS_BUILD, thread }, state: "free", "held-run": null, blocked: null, budget: { id: budgets[thread], name: budgets[thread] } });
+  const threads = Object.keys(budgets).map((threadId) => ({ environmentId: WS_BUILD, threadId }));
+  const host = { callOperation, getSettings: () => Object.freeze({}), notify: (note) => notes.push(note) };
+  const observer = definition.contributions.find(({ id }) => id === "thread-budget").observe({ ...host, threads, signal: stop.signal, sink: { setChoices: () => {}, set: (entries) => values.push(...entries), fail: assert.fail } });
+  const menu = definition.contributions.find(({ point }) => point === "thread-menu");
+  return {
+    calls,
+    notes,
+    observer,
+    viewOf,
+    of: (action) => calls.filter((call) => call.action === action).map(({ payload }) => payload),
+    shown: (threadId) => values.findLast(({ thread }) => thread.threadId === threadId)?.value,
+    entries: (threadId) => menu.items({ scope: { thread: { environmentId: WS_BUILD, threadId } }, host, signal: new AbortController().signal }),
+  };
+}
+
+test("a thread without a budget has nothing on its row in the list, and gets one from its menu", async (t) => {
+  const list = openList(t, { budgets: { "thread-a": "storefront", "thread-b": "unassigned" } });
+  assert.deepEqual(list.entries("thread-a"), [], "before Broam has answered there is nothing to choose from");
+  await settle();
+  assert.equal(list.shown("thread-a"), "storefront");
+  assert.equal(list.shown("thread-b"), null);
+  assert.deepEqual(list.entries("thread-unknown"), []);
+
+  const [entry] = list.entries("thread-b");
+  assert.equal(entry.title, "Set budget");
+  assert.deepEqual(entry.items.map(({ title, checked }) => [title, checked]), [["Storefront", false], ["Billing", false], ["None", true]]);
+  await entry.items[2].run();
+  assert.equal(list.of("thread.label").length, 0, "the choice it has already changes nothing");
+
+  await entry.items[1].run();
+  await settle();
+  const [sent] = list.of("thread.label");
+  assert.equal(sent.owner, "billing");
+  assert.deepEqual(sent.saw, list.viewOf("thread-b").label);
+  assert.equal(list.shown("thread-b"), "billing");
+  assert.deepEqual(list.notes, []);
+});
+
+test("setting a budget from the menu writes nothing over what somebody else changed, and says when it failed", async (t) => {
+  const budgets = { "thread-a": "storefront" };
+  let refusal = null;
+  const list = openList(t, { budgets, onAction: (action) => (action === "thread.label" ? refusal : null) });
+  await settle();
+  const [entry] = list.entries("thread-a");
+  budgets["thread-a"] = "billing";
+  await entry.items[2].run();
+  assert.equal(list.of("thread.label").length, 0);
+  assert.match(list.notes[0].description, /changed since you saw it/u);
+  await settle();
+  assert.equal(list.shown("thread-a"), "billing");
+
+  refusal = { result: { refused: { code: "label-changed", message: "The thread's budget changed since you saw it." } } };
+  await list.entries("thread-a")[0].items[0].run();
+  assert.equal(list.notes[1].description, "The thread's budget changed since you saw it.");
+
+  refusal = { error: { code: "timeout", message: "Timed out." } };
+  await list.entries("thread-a")[0].items[0].run();
+  const [, first, second] = list.of("thread.label");
+  assert.equal(first["change-id"], second["change-id"]);
+  assert.match(list.notes[2].description, /may have changed/u);
+});
+
+test("the list follows the thread that is open, and asks a Broam that was away again by itself", async (t) => {
+  const { broamStore } = await import("../src/frontend/api.mjs");
+  const { createThreadFieldContributions } = await import("../src/frontend/fields.mjs");
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const pass = async (ms) => {
+    t.mock.timers.tick(ms);
+    for (let turn = 0; turn < 80; turn += 1) await Promise.resolve();
+  };
+  const budgets = { "thread-a": "storefront" };
+  let isAway = true;
+  let asked = 0;
+  const values = [];
+  const stop = new AbortController();
+  t.after(() => stop.abort());
+  createThreadFieldContributions()[0].observe({
+    threads: [{ environmentId: WS_BUILD, threadId: "thread-a" }],
+    signal: stop.signal,
+    getSettings: () => Object.freeze({}),
+    callOperation: createBackendCallOperation(async () => {
+      asked += 1;
+      if (isAway) return { error: { code: "backend_failed", message: "External connection failed to answer." } };
+      return { result: { result: { caller: "caller-ana-opaque-key-0001", threads: [{ thread: { workspace: WS_BUILD, thread: "thread-a" }, budget: budgets["thread-a"], "work-type": null, held: false }], budgets: [{ id: "storefront", name: "Storefront" }, { id: "billing", name: "Billing" }], "work-types": [] } } };
+    }),
+    sink: { setChoices: () => {}, set: ([entry]) => values.push(entry.value), fail: assert.fail },
+  });
+  await pass(1);
+  assert.equal(asked, 1);
+  isAway = false;
+  await pass(15_000);
+  assert.deepEqual(values, ["storefront"]);
+  await pass(60_000);
+  assert.equal(asked, 2, "no timer while Broam answers");
+
+  const view = (budget) => ({ thread: { workspace: WS_BUILD, thread: "thread-a" }, budget: { id: budget }, label: { "work-type": { value: null } } });
+  broamStore.notify("thread-read", view("storefront"));
+  await pass(1);
+  assert.equal(asked, 2);
+  budgets["thread-a"] = "billing";
+  broamStore.notify("thread-read", view("billing"));
+  await pass(1);
+  assert.deepEqual(values, ["storefront", "billing"]);
 });

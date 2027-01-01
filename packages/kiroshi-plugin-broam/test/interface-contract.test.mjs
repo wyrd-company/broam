@@ -7,6 +7,7 @@ import { test } from "node:test";
 
 import { ACTIONS, invoke, resume } from "../src/backend.mjs";
 import { makeOverview, makeThreadView } from "./fixtures.mjs";
+import { serviceContract } from "./kiroshi-contracts.mjs";
 import { getSpecEnums, getSpecPluginDeclaration, SPEC_ACTIONS, SPEC_API, validatePeopleAnswer, validatePeoplePayload } from "./openapi.mjs";
 
 const PKG_DIR = new URL("../", import.meta.url);
@@ -24,8 +25,9 @@ test("backend ACTIONS and package.json manifest match docs/specifications/http-a
   assert.deepEqual([...ACTIONS], [...SPEC_ACTIONS], "src/backend.mjs ACTIONS drifted from http-api.openapi.yml PeopleCall");
   assert.equal(pkg.kiroshi.pluginId, declared.pluginId);
   assert.equal(pkg.kiroshi.pluginId, caller.properties.pluginId.const);
-  assert.deepEqual(pkg.kiroshi.access.required, declared.access.required);
-  assert.deepEqual(pkg.kiroshi.access.required, [`connection.call:${connection.const}`]);
+  assert.deepEqual(serviceContract.validatePluginManifest(pkg).issues ?? [], []);
+  assert.deepEqual(declared.uses, [`connection.call:${connection.const}`]);
+  assert.deepEqual(pkg.kiroshi.uses, [...declared.uses, "message.check"], "Broam has agent tools of its own, so the plugin has none");
 
   const [conn] = pkg.kiroshi.connections;
   const [specConn] = declared.connections;

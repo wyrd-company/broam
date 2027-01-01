@@ -1057,9 +1057,7 @@ paths:
         ```json
         {
           "pluginId": "wyrd.broam",
-          "access": {
-            "required": ["connection.call:wyrd.broam.service"]
-          },
+          "uses": ["connection.call:wyrd.broam.service"],
           "connections": [
             {
               "name": "service",
@@ -1072,7 +1070,7 @@ paths:
             }
           ],
           "backend": {
-            "backendContract": "1.5"
+            "backendContract": "1.6"
           }
         }
         ```
