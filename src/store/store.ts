@@ -1309,7 +1309,7 @@ export class Store {
         this.#run("INSERT INTO workspace VALUES (?, ?, NULL, NULL)", workspace, now);
       } else if (before["removed_at"] !== null) {
         const order = this.#nextNumber();
-        this.#run("UPDATE workspace SET joined_at = ?, removed_at = NULL WHERE id = ?", now, workspace);
+        this.#run("UPDATE workspace SET joined_at = ?, removed_at = NULL, silent_since = NULL WHERE id = ?", now, workspace);
         this.#run("UPDATE workspace_removal SET rejoined_at = ?, rejoined_number = ? WHERE workspace = ? AND undone_at IS NULL AND rejoined_at IS NULL", now, order, workspace);
         this.#run("UPDATE thread_move SET ended_at = ? WHERE workspace = ? AND ended_at IS NULL", now, workspace);
         this.#run("DELETE FROM thread_model WHERE workspace = ?", workspace);
@@ -1584,9 +1584,9 @@ export class Store {
   threadsToTrace(workspace: string, since: Seconds, limit: number): string[] {
     return this.#all("SELECT id FROM thread WHERE workspace = ? AND latest_run_at >= ? AND parent IS NULL AND scheduled IS NULL ORDER BY latest_run_at DESC LIMIT ?", workspace, since, limit).map(({ id }) => id as string);
   }
-  /** Keeps whether a workflow's start or a scheduled task of T3 Code began a thread. */
+  /** Keeps whether a workflow's start or a scheduled task of T3 Code began a thread, once, because what says so can be gone later. */
   saveScheduled(workspace: string, thread: string, isScheduled: boolean): void {
-    this.#run("UPDATE thread SET scheduled = ? WHERE workspace = ? AND id = ?", isScheduled ? 1 : 0, workspace, thread);
+    this.#run("UPDATE thread SET scheduled = ? WHERE workspace = ? AND id = ? AND scheduled IS NULL", isScheduled ? 1 : 0, workspace, thread);
   }
   /** The threads that one of them began, each as `JSON.stringify([workspace, thread])`. */
   scheduledThreads(): ReadonlySet<string> {

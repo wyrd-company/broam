@@ -417,7 +417,7 @@ export class Workspaces {
       for (let thread = threads.shift(); thread !== undefined; thread = threads.shift()) {
         const { sessions, beganWith } = await server.lookInto(thread.id);
         await this.#writer.saveSessions(id, thread.id, thread.run, sessions);
-        await this.#keepBeginning(id, thread.id, beganWith);
+        if (beganWith !== null) await this.#keepBeginning(id, thread.id, beganWith);
       }
     };
     await Promise.all(Array.from({ length: READERS }, read));

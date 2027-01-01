@@ -30,7 +30,7 @@ export interface StoodAll {
   readonly budgets: readonly Stood[];
 }
 
-/** Works out once how each budget stood at the end of a week, from its charges with what paid for them. `parts` is what each lent as the loans grew. Before anybody had set a limit, nothing stopped at a share, so nothing was borrowed. */
+/** Works out once how each budget stood at the end of a week, from its charges with what paid for them. `parts` is what each of the budgets that are there now lent as the loans grew. Before anybody had set a limit, nothing stopped at a share, so nothing was borrowed. */
 export function stoodAt<One extends MeasuredPeriod["charges"][number]>({ divided, charges }: Pick<MeasuredPeriod, "divided"> & { readonly charges: readonly One[] }, { parts, drawn }: Pick<Noted, "parts" | "drawn">, division: Division, pool: PoolId, budgetOf: (charge: One) => BudgetId, isLimited: boolean): StoodAll {
   const sums = sumsOf(charges, budgetOf as Parameters<typeof sumsOf>[1]);
   const extra = new Map<BudgetId, number>();
