@@ -583,13 +583,13 @@ test("a time a week or more away has its date beside the weekday", async () => {
   assert.match(describeClaim({ pool: "claude/7d", "claim-by": "2027-02-16T12:00:00Z", because: "expires" }, { pools: [] }, "2027-01-12T15:00:00Z").when, /^by \w{3} 1[67] February \d\d:00$/u);
 });
 
-test("what a Broam before 0.1.2 says of a held reset asks for no claim before the week is down to its reserve", async () => {
+test("a Broam before 0.1.2, which takes every reset for one of the whole week, asks for a claim only before the reset expires", async () => {
   const { describeClaim, resetName } = await import("../src/frontend/format.mjs");
-  const reset = { provider: { id: "claude", name: "Claude" }, count: 1, "expires-at": "2027-03-19T12:00:00Z", "claim-by": "2027-03-09T12:00:00Z", because: "runs-out", pool: "claude/7d" };
+  const reset = { provider: { id: "claude", name: "Claude" }, count: 1, "expires-at": "2027-03-19T12:00:00Z", "claim-by": "2027-03-07T09:00:00Z", because: "runs-out", pool: "claude/7d" };
   const division = { pools: [{ id: "claude/7d", name: "Claude" }] };
   assert.equal(resetName(reset), "Claude reset");
   assert.equal(describeClaim(reset, division, "2027-03-07T09:00:00Z"), null);
-  assert.deepEqual(describeClaim(reset, division, "2027-03-09T12:00:00Z"), { when: "now", why: "Claude is down to its reserve" });
+  assert.equal(describeClaim({ ...reset, "claim-by": reset["expires-at"], because: "expires" }, division, "2027-03-19T09:00:00Z").why, "It expires then");
 });
 
 test("a thread that waits for another run to end has no time", async () => {

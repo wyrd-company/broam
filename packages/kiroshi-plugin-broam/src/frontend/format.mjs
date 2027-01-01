@@ -311,8 +311,8 @@ export const resetName = (reset) => reset.name ?? `${reset.provider.name} reset`
 export function describeClaim(reset, division, nowIso) {
   if (!reset["claim-by"]) return null;
   if (reset.because === "expires") return { when: `by ${formatShortTime(reset["claim-by"], { nowMs: Date.parse(nowIso) })}`, why: "It expires then" };
-  // A Broam before 0.1.2 says it days ahead, and a claim before then throws away what is left.
-  if (Date.parse(reset["claim-by"]) > Date.parse(nowIso)) return null;
+  // A Broam before 0.1.2 does not say what the reset refills, and takes each for one of the whole week.
+  if (!reset.refills) return null;
   return { when: "now", why: `${poolNameById(division, reset.pool)} is down to its reserve` };
 }
 
