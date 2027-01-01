@@ -183,7 +183,7 @@ suite("a turn", () => {
       mock.timers.tick(60_000);
       await turns.renew();
       await sleep(20);
-      assert.deepEqual({ ...store.asking("box")[0] }, { instance: "claudeAgent", unasked: 1, since });
+      assert.deepEqual({ ...store.asking("box")[0] }, { instance: "claudeAgent", at: 0, unasked: 1, since, latest: since });
       // What was in progress when Broam came can have begun while it was away.
       has("two", run("2"));
       turns.heard("box", [seen("one"), seen("two")], true);

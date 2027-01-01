@@ -146,3 +146,12 @@ suite("what is kept of turns", () => {
     assert.deepEqual(store.runSpans(), []);
   });
 });
+
+test("the first and the last turn that went ahead are kept until a hook asks again", () => {
+  const store = new TurnStore(null);
+  for (const began of [200, 100, 300]) store.wentAhead("box", "codex", began);
+  assert.deepEqual(store.asking("box"), [{ instance: "codex", at: 0, unasked: 3, since: 100, latest: 300 }]);
+  store.hookAsked("box", "codex", 400_000);
+  assert.deepEqual(store.asking("box"), [{ instance: "codex", at: 400_000, unasked: 0, since: null, latest: null }]);
+  store.close();
+});
