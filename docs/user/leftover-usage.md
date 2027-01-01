@@ -17,6 +17,8 @@ Ready work goes on past its budget when a provider is on course to leave more th
 
 Broam gives the first in the list up to 2% of the provider's week, then the next one, until nothing would be left over. When one has used its part and there is still room, it gets another. The arrows change the order, and the cross takes work out of it.
 
+While an expected reset is up to two hours late, Broam can start giving out what is left even when it is less than 2%.
+
 What the work uses counts in its own budget and never comes out of the reserve. A limit by type of work holds it all the same, and so do the provider's shorter limits. Nothing is given while the page says **Not enough data**.
 
 ### What begins the work
@@ -40,6 +42,12 @@ The line below the work says where it stands. Without a line, it waits because n
 | **Waits for NATS since Mon 05:00** | Check that Broam can reach the NATS server. |
 | **Last seen on garden, which can’t be reached, so it starts nowhere else** | Bring that environment back. If it is gone for good, press **Show** and remove it, or take the work out of the list. |
 
+## When a provider announces an early reset
+
+An expected reset tells Broam how much time is left to use the week. Budgets may lend more and ready work may start sooner. A held thread can show the expected time as an estimate. The reserve stays in place, and the announcement alone never starts a new week.
+
+If the reset is late, Broam allows two hours for it to come. During that time the forecast allows for no further growth. After two hours Broam plans toward the provider's usual reset again. A reading must show that the same week is still in use before Broam calls the reset missed. If Broam cannot read the provider, the outcome is unknown. Whenever a reading shows the new week, even days late, the entry goes.
+
 ## Record a promotion
 
 When a provider raises its limit for some days, Broam notices from its readings, and shares and forecasts follow. It cannot know when the promotion ends. Tell it, so that the forecast expects the drop:
@@ -48,7 +56,7 @@ When a provider raises its limit for some days, Broam notices from its readings,
 2. Choose how much the limit is raised: **1.5× limit**, **2× limit** or **3× limit**.
 3. Set the last day of the promotion, and press **Save**.
 
-The column then says **2× until 19 January**. Press that to change it or to **Remove** it. The date changes the forecast only when the promotion ends before the provider's next reset. No share changes.
+The column then says **2× until 19 January**. Press that to change it or to **Remove** it. The date changes the forecast only when the promotion ends before the reset Broam is planning toward. No share changes.
 
 ## Claim a reset in time
 
@@ -62,6 +70,8 @@ At the top of the page Broam says when to claim one:
 | **Claim a Claude reset by Mon 00:00.** It expires then. | The reset is gone within a day. |
 
 A forecast alone never asks for a claim. A reset with **Limit unknown** is due only before it expires, because claiming it may not help a week that runs out. Look at the provider's own page to see what it is for.
+
+While Broam expects an announced reset, including the two hours it allows for a delay, it leaves the limits that reset would refill out of its advice. If the announcement covers every weekly limit a claim could refill, Broam also leaves out the reminder about its expiry.
 
 Claim it with the provider itself. Broam never does that, because a claim cannot be taken back. What follows depends on what the reset refills:
 
