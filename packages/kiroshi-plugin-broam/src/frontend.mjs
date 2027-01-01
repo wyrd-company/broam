@@ -393,13 +393,16 @@ function poolNameById(division, poolId) {
   return division?.pools?.find((p) => p.id === poolId)?.name ?? "provider";
 }
 
-/** By when a person has to claim a held reset, and why then. `null` while Broam does not say. */
+/** What a held reset is called. A Broam before 0.1.2 says only whose it is. */
+const resetName = (reset) => reset.name ?? `${reset.provider.name} reset`;
+
+/** When a person has to claim a held reset, and why then. `null` while it is not due. */
 function describeClaim(reset, division, nowIso) {
   if (!reset["claim-by"]) return null;
-  const isNow = Date.parse(reset["claim-by"]) <= Date.parse(nowIso);
-  const when = isNow ? "now" : `by ${formatShortTime(reset["claim-by"], { nowMs: Date.parse(nowIso) })}`;
-  if (reset.because === "expires") return { when, why: "It expires then" };
-  return { when, why: `${poolNameById(division, reset.pool)} is down to its reserve${isNow ? "" : " then"}` };
+  if (reset.because === "expires") return { when: `by ${formatShortTime(reset["claim-by"], { nowMs: Date.parse(nowIso) })}`, why: "It expires then" };
+  // A Broam before 0.1.2 says it days ahead, and a claim before then throws away what is left.
+  if (Date.parse(reset["claim-by"]) > Date.parse(nowIso)) return null;
+  return { when: "now", why: `${poolNameById(division, reset.pool)} is down to its reserve` };
 }
 
 /** Summarizes a budget's `covers` array in words using the workspaces and thread groups from `overview`. */
@@ -3651,9 +3654,9 @@ function renderBanners(ctx) {
     const claim = isCurrent() ? describeClaim(reset, overview.division, overview.at) : null;
     if (claim === null) continue;
     out.push(
-      makeAlert(`banner-claim:${reset.provider.id}:${reset["expires-at"]}`, {
+      makeAlert(`banner-claim:${reset.provider.id}:${resetName(reset)}:${reset.refills}:${reset["expires-at"]}`, {
         iconName: "ticket",
-        lead: `Claim a ${reset.provider.name} reset ${claim.when}. `,
+        lead: `Claim a ${resetName(reset)} ${claim.when}. `,
         body: `${claim.why}.`,
       }),
     );
@@ -4150,8 +4153,8 @@ function renderResets(ctx) {
   const list = reuseNode("resets-list", () => h("ul", { class: "b-list" }));
   patchWhenChanged(list, JSON.stringify(resets.map((r) => [r, claimOf(r)])), () =>
     resets.map((reset) => {
-      const label = `${reset.count} ${reset.provider.name} ${reset.count === 1 ? "reset" : "resets"}`;
-      const expiry = reset["expires-at"] ? `Expires ${formatDate(reset["expires-at"])}` : "Does not expire";
+      const label = `${reset.count} ${resetName(reset)}${reset.count === 1 ? "" : "s"}`;
+      const expiry = `${reset["expires-at"] ? `Expires ${formatDate(reset["expires-at"])}` : "Does not expire"}${reset.refills ? "" : ". Limit unknown"}`;
       const claim = claimOf(reset);
       return h(
         "li",

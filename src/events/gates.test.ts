@@ -299,7 +299,7 @@ suite("gate events persistence and publisher", () => {
   test("says a notice once, with the same ID after a lost answer, and never one that is not so any more", async () => {
     const store = new TurnStore(null);
     const nats = new NatsStandIn();
-    const notice = (id: string): ResetEvent => ({ id, type: "broam.reset.due", at: "2027-03-01T09:00:00Z", provider: { id: "claude", name: "Claude" }, because: "expires", "claim-by": "2027-03-02T09:00:00Z", "expires-at": "2027-03-02T09:00:00Z", pool: null });
+    const notice = (id: string): ResetEvent => ({ id, type: "broam.reset.due", at: "2027-03-01T09:00:00Z", provider: { id: "claude", name: "Claude" }, name: "Claude reset", refills: null, because: "expires", "claim-by": "2027-03-02T09:00:00Z", "expires-at": "2027-03-02T09:00:00Z", pool: null });
     let [now, notices]: [Seconds, ResetEvent[]] = [MONDAY, [notice("one"), notice("two")]];
     const events = new GateEvents({ store, sink: nats, standing: () => standing(keeping({ a: 40 }), []), notices: () => notices, now: () => now, log: SILENT_LOG, url: "nats://test", retryMs: 20 });
     nats.isSilent = true;
@@ -327,7 +327,7 @@ suite("gate events persistence and publisher", () => {
   test("says since when no event goes out once that has lasted a minute, also when NATS answers and takes none or went away unnoticed", async () => {
     const store = new TurnStore(null);
     const nats = new NatsStandIn();
-    const notice = (id: string): ResetEvent => ({ id, type: "broam.reset.due", at: "2027-03-01T09:00:00Z", provider: { id: "claude", name: "Claude" }, because: "expires", "claim-by": "2027-03-02T09:00:00Z", "expires-at": "2027-03-02T09:00:00Z", pool: null });
+    const notice = (id: string): ResetEvent => ({ id, type: "broam.reset.due", at: "2027-03-01T09:00:00Z", provider: { id: "claude", name: "Claude" }, name: "Claude reset", refills: null, because: "expires", "claim-by": "2027-03-02T09:00:00Z", "expires-at": "2027-03-02T09:00:00Z", pool: null });
     let [now, worked, notices]: [Seconds, number, ResetEvent[]] = [MONDAY, 0, [notice("one")]];
     const events = new GateEvents({ store, sink: nats, standing: () => standing(keeping({ a: 40 }), []), notices: () => notices, now: () => now, log: SILENT_LOG, url: "nats://test", retryMs: 5, checkMs: 10, onWorks: () => void worked++ });
     const said = (): unknown[] => [events.works, events.stoppedSince, worked];
@@ -386,7 +386,7 @@ suite("gate events persistence and publisher", () => {
   test("reads what there is to say when it says it: a notice that went meanwhile is not sent, and one that waits has its latest text", async () => {
     const store = new TurnStore(null);
     const nats = new NatsStandIn();
-    const notice = (id: string, claimBy: string, at = "2027-03-01T09:00:00Z"): ResetEvent => ({ id, type: "broam.reset.due", at, provider: { id: "claude", name: "Claude" }, because: "expires", "claim-by": claimBy, "expires-at": claimBy, pool: null });
+    const notice = (id: string, claimBy: string, at = "2027-03-01T09:00:00Z"): ResetEvent => ({ id, type: "broam.reset.due", at, provider: { id: "claude", name: "Claude" }, name: "Claude reset", refills: null, because: "expires", "claim-by": claimBy, "expires-at": claimBy, pool: null });
     let notices = [notice("one", "2027-03-02T09:00:00Z"), notice("two", "2027-03-02T09:00:00Z")];
     // A gate is closed, and is said first. While NATS takes its time with that, the first reset is claimed.
     const events = new GateEvents({ store, sink: nats, standing: () => standing(keeping({ a: 40 }), [poolOf(CLAUDE, { by: { a: 40 }, resetsIn: 3.5 * DAY })]), notices: () => notices, now: () => MONDAY, log: SILENT_LOG, url: "nats://test", retryMs: 20 });

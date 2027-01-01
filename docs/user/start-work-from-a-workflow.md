@@ -129,7 +129,7 @@ Broam publishes to NATS JetStream, in the stream `BROAM`. It creates the stream 
 | `broam.gate.opened`, `broam.gate.narrowed`, `broam.gate.closed` | The gate of a budget changed on one provider. |
 | `broam.gate.removed` | A budget is gone, or its epic is finished. |
 | `broam.ready.released` | Work that a person marked as ready may begin. |
-| `broam.reset.due` | A provider holds a reset that is worth claiming. Tell people. |
+| `broam.reset.due` | A provider holds a reset that is worth claiming. `name` says what it is for. Tell people. |
 
 Every environment hears every event. For a workflow that is to run as ready work, add a consumer of its own to the stream once, and take events from it:
 
@@ -160,7 +160,7 @@ One of each:
 ```
 
 ```json
-{"id":"reset:claude:1804809600:expires","type":"broam.reset.due","at":"2027-03-11T00:00:00Z","provider":{"id":"claude","name":"Claude"},"because":"expires","claim-by":"2027-03-12T00:00:00Z","expires-at":"2027-03-12T00:00:00Z","pool":null}
+{"id":"reset:claude:1804809600:7d-fable:expires","type":"broam.reset.due","at":"2027-03-11T00:00:00Z","provider":{"id":"claude","name":"Claude"},"name":"Fable reset","refills":["claude/7d-fable"],"because":"expires","claim-by":"2027-03-12T00:00:00Z","expires-at":"2027-03-12T00:00:00Z","pool":null}
 ```
 
 `broam.gate.opened` and `broam.gate.narrowed` look like the first one, with their own `state`.

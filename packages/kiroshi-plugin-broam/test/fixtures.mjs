@@ -614,7 +614,7 @@ export function makeOverview(overrides = {}) {
       { workspace: { id: WS_BUILD, name: "build-box" }, workflow: "accessibility-pass", owner: "storefront" },
     ],
     resets: [
-      { provider: { id: "codex", name: "Codex" }, count: 1, "expires-at": "2027-03-19T00:00:00Z", "claim-by": null, because: null, pool: null },
+      { provider: { id: "codex", name: "Codex" }, name: "Codex reset", refills: ["codex/5h", "codex/7d"], count: 1, "expires-at": "2027-03-19T00:00:00Z", "claim-by": null, because: null, pool: null },
     ],
     overrides: [
       {

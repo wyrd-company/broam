@@ -28,7 +28,8 @@ export interface Read {
   readonly provider: string;
   readonly account?: string;
   readonly windows: readonly { readonly name: string; readonly used: number; readonly resetsAt: number | null; readonly length: number | null }[];
-  readonly heldResets?: readonly { readonly expiresAt: number | null; readonly count: number }[];
+  /** One without `refills` is as a Xolotl before 0.9.6 gives it. */
+  readonly heldResets?: readonly { readonly expiresAt: number | null; readonly count: number; readonly refills?: readonly string[] | null; readonly givesBackWeekly?: boolean | null }[];
 }
 
 /** Stands in for Xolotl's budget endpoints, as its API reference describes them, on a clock that the test holds. */
@@ -116,7 +117,7 @@ export class XolotlStandIn {
         const window = read?.windows.find((one) => one.name === name);
         return window === undefined ? [] : [{ name, used_percent: window.used, resets_at: window.resetsAt, window_secs: window.length, fetched_at: read!.at }];
       });
-      const heldResets = last.heldResets?.map(({ expiresAt, count }) => ({ expires_at: expiresAt, count })) ?? null;
+      const heldResets = last.heldResets?.map(({ expiresAt, count, refills, givesBackWeekly = refills === null ? null : false }) => ({ expires_at: expiresAt, count, ...(refills === undefined ? {} : { refills, gives_back_weekly: givesBackWeekly }) })) ?? null;
       // An account that was never read has `null`.
       return [{ account_id: account, provider: last.provider, windows: windows.length === 0 ? null : windows, ...(isLatest ? { held_resets: heldResets } : {}) }];
     });

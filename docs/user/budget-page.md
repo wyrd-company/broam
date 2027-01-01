@@ -86,7 +86,7 @@ The time at the top left of the table is when these figures were worked out. The
 | **Xolotl isn’t answering.** | Nothing is measured, and budgets are not applied until it answers. |
 | **Claude on garden isn’t held.** | A coding agent ran turns without asking Broam. **Show** leads to the command that repairs it. |
 | **Other accounts not measured.** | Broam measures one account of each provider. What went through another one is in no figure on the page. |
-| **Claim a Claude reset by Wed 02:56.** | The provider holds a reset for you. See [Claim a reset in time](leftover-usage.md#claim-a-reset-in-time). |
+| **Claim a Fable reset now.** | The provider holds a reset for you that is worth claiming. See [Claim a reset in time](leftover-usage.md#claim-a-reset-in-time). |
 | **Checkout is finished.** | An agent or a person finished the epic, and its share is back with its project. See [What happens when an epic is finished](projects-and-epics.md#what-happens-when-an-epic-is-finished). |
 | **Outcome unknown** | Broam did not answer a change that you made. **Try again** sends the same change, and Broam applies it only once. |
 

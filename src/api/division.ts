@@ -1,13 +1,12 @@
 import { boundsOf, epicsOf, inOrder, productOf, RESERVE, shareOf, shareOn, sharesOf, sliceOn, UNASSIGNED } from "../budgets/division.ts";
-import { isDownToReserve, isUsedUp, leavesUnused } from "../budgets/payments.ts";
+import { isDownToReserve, isUsedUp, leavesUnused, usableOf } from "../budgets/payments.ts";
 import { tenth } from "../budgets/tenths.ts";
 import { remainsOf } from "../decisions/claims.ts";
 import { capGateOf, gateOf, openNow } from "../decisions/decisions.ts";
 import type { PoolNow, Standing } from "../decisions/standing.ts";
 import type { Budget, BudgetId, BudgetOnPool, Loan, Percent, Pool as PoolView, PoolId, ShareTarget, Slice, Division as View, Window } from "../interface/http-api.generated.ts";
 import { sourceOf, type Covers } from "../labels/labels.ts";
-import { elapsed, reaches, type Course } from "../pools/forecast.ts";
-import { runsOutAt } from "../pools/held-resets.ts";
+import { elapsed, poolReaches, reaches, type Course } from "../pools/forecast.ts";
 import { drawsOn, isShortOf, kindOf, nameOf, providerName, windowNameOf, type Corrections } from "../pools/limits.ts";
 import type { Pool } from "../pools/pools.ts";
 import type { Seconds } from "../pools/types.ts";
@@ -25,6 +24,13 @@ export interface Drawn {
 
 const NONE: Course = { used: 0, ordinary: 0, pace: 0, heading: 0, forecast: 0 };
 const sum = (percents: readonly Percent[]): Percent => tenth(percents.reduce((total, percent) => total + percent, 0));
+
+/** When a weekly pool is forecast to be down to what is left of its reserve, or `null` when it is already, or not before its reset. */
+function reachesReserveAt(pool: PoolNow, now: Seconds): Seconds | null {
+  if (pool.forecast === null || pool.reserveLeft === null || isDownToReserve(pool)) return null;
+  const at = poolReaches(pool.forecast, usableOf(pool.reserveLeft));
+  return at === null ? null : Math.max(now, Math.floor(at));
+}
 
 /** How every week is divided, with what follows from it: as it is, or as a change would make it. */
 export function divisionView(drawn: Drawn, estimates = estimateViews(drawn)): View {
@@ -56,7 +62,7 @@ export function divisionView(drawn: Drawn, estimates = estimateViews(drawn)): Vi
       "even-pace": present === null ? null : tenth((100 - reserve) * elapsed(present, now)),
       forecast: tenthOrNull(forecast?.pool.forecast ?? null),
       "above-reserve": tenthOrNull(leavesUnused(stands)),
-      "reaches-reserve-at": timeOrNull(isDownToReserve(stands) ? null : runsOutAt(stands, now)),
+      "reaches-reserve-at": timeOrNull(reachesReserveAt(stands, now)),
       outside: stands.shown.outside,
       "before-measuring": stands.shown.before,
       "not-divided": stands.shown.notDivided,

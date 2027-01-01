@@ -57,7 +57,8 @@ CREATE TABLE IF NOT EXISTS reported_reading (
   at INTEGER NOT NULL, used REAL NOT NULL, resets_at INTEGER, known INTEGER NOT NULL,
   PRIMARY KEY (provider, account, window, at)
 ) STRICT, WITHOUT ROWID;
-CREATE TABLE IF NOT EXISTS held_reset (provider TEXT NOT NULL, expires_at INTEGER, count INTEGER NOT NULL) STRICT;
+-- "refills" is a JSON list of the names of usage windows, or NULL when nobody knows what the resets refill.
+CREATE TABLE IF NOT EXISTS held_reset (provider TEXT NOT NULL, expires_at INTEGER, count INTEGER NOT NULL, refills TEXT) STRICT;
 -- A period that is over and settled. It is written once, with what each conversation was charged in it and what that was for when the period ended. Nothing changes a row of it. "latest" is the last interval of what is added up.
 CREATE TABLE IF NOT EXISTS period (
   provider TEXT NOT NULL, account TEXT NOT NULL, window TEXT NOT NULL, start INTEGER NOT NULL, end INTEGER NOT NULL,
@@ -218,7 +219,7 @@ CREATE TABLE IF NOT EXISTS state (name TEXT PRIMARY KEY, value INTEGER) STRICT;
 CREATE TABLE IF NOT EXISTS secret (name TEXT PRIMARY KEY, value BLOB NOT NULL) STRICT;
 `;
 /** A change of a table above also needs a migration here, as `Tables` says. */
-export const TABLES: Tables = { name: "broam.db", mark: 0x42726d53, schema: SCHEMA, migrations: [] };
+export const TABLES: Tables = { name: "broam.db", mark: 0x42726d53, schema: SCHEMA, migrations: ["ALTER TABLE held_reset ADD COLUMN refills TEXT"] };
 
 /** The state that has the time of a pool's first reading. */
 const firstReadingOf = ({ provider, account, window }: Pool): `first-reading ${string}` => `first-reading ${provider}/${account}/${window}`;
@@ -227,6 +228,8 @@ export interface HeldReset {
   readonly provider: Limit["provider"];
   readonly expiresAt: Seconds | null;
   readonly count: number;
+  /** The names of the usage windows that one refills, or `null` when nobody knows. */
+  readonly refills: readonly string[] | null;
 }
 
 /** A limit with what the provider said about it. */
@@ -879,12 +882,12 @@ export class Store {
   setHeldResets(provider: Limit["provider"], resets: readonly Omit<HeldReset, "provider">[]): void {
     this.transaction(() => {
       this.#run("DELETE FROM held_reset WHERE provider = ?", provider);
-      for (const { expiresAt, count } of resets) this.#run("INSERT INTO held_reset VALUES (?, ?, ?)", provider, expiresAt, count);
+      for (const { expiresAt, count, refills } of resets) this.#run("INSERT INTO held_reset VALUES (?, ?, ?, ?)", provider, expiresAt, count, refills === null ? null : JSON.stringify(refills));
     });
   }
 
   heldResets(): HeldReset[] {
-    return this.#all("SELECT provider, expires_at AS expiresAt, count FROM held_reset ORDER BY provider, expires_at IS NULL, expires_at") as unknown as HeldReset[];
+    return this.#all("SELECT provider, expires_at AS expiresAt, count, refills FROM held_reset ORDER BY provider, expires_at IS NULL, expires_at, refills").map((row) => ({ ...(row as unknown as HeldReset), refills: row["refills"] === null ? null : (JSON.parse(row["refills"] as string) as string[]) }));
   }
 
   /** Where the last settled period of a pool left off. */

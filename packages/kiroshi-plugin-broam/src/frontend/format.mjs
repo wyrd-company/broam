@@ -304,13 +304,16 @@ export function poolNameById(division, poolId) {
   return division?.pools?.find((p) => p.id === poolId)?.name ?? "provider";
 }
 
-/** By when a person has to claim a held reset, and why then. `null` while Broam does not say. */
+/** What a held reset is called. A Broam before 0.1.2 says only whose it is. */
+export const resetName = (reset) => reset.name ?? `${reset.provider.name} reset`;
+
+/** When a person has to claim a held reset, and why then. `null` while it is not due. */
 export function describeClaim(reset, division, nowIso) {
   if (!reset["claim-by"]) return null;
-  const isNow = Date.parse(reset["claim-by"]) <= Date.parse(nowIso);
-  const when = isNow ? "now" : `by ${formatShortTime(reset["claim-by"], { nowMs: Date.parse(nowIso) })}`;
-  if (reset.because === "expires") return { when, why: "It expires then" };
-  return { when, why: `${poolNameById(division, reset.pool)} is down to its reserve${isNow ? "" : " then"}` };
+  if (reset.because === "expires") return { when: `by ${formatShortTime(reset["claim-by"], { nowMs: Date.parse(nowIso) })}`, why: "It expires then" };
+  // A Broam before 0.1.2 says it days ahead, and a claim before then throws away what is left.
+  if (Date.parse(reset["claim-by"]) > Date.parse(nowIso)) return null;
+  return { when: "now", why: `${poolNameById(division, reset.pool)} is down to its reserve` };
 }
 
 /** Summarizes a budget's `covers` array in words using the workspaces and thread groups from `overview`. */

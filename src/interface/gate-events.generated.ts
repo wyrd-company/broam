@@ -62,13 +62,17 @@ export interface ResetEvent {
   readonly type: "broam.reset.due";
   readonly at: Time;
   readonly provider: ProviderRef;
-  /** `runs-out`: `pool` is forecast to be down to its reserve before its reset. `expires`: the held reset is gone within a day. */
+  /** What to call it by what it refills, such as "Fable reset", or "Claude reset" for the whole week. It has the provider's name alone when Broam does not know. */
+  readonly name: string;
+  /** The pools that it refills, or `null` when Broam does not know. Do not take that for a reset of the whole week. */
+  readonly refills: readonly PoolId[] | null;
+  /** `runs-out`: `pool` is down to its reserve. `expires`: the held reset is gone within a day. */
   readonly because: "runs-out" | "expires";
-  /** When the pool runs out or the held reset expires. */
+  /** When the held reset expires, with `expires`. With `runs-out` it is the time of this event, because a claim is worth most from now on. */
   readonly "claim-by": Time;
   /** When the held reset expires, or `null` when it does not. */
   readonly "expires-at": Time | null;
-  /** With `runs-out`, the pool that it would refill. `null` otherwise. */
+  /** With `runs-out`, the weekly pool that is down to its reserve and that it would refill. `null` otherwise. */
   readonly pool: PoolId | null;
 }
 
