@@ -27,13 +27,14 @@ import { divisionView, type Drawn } from "./division.ts";
 import { isHeldAutomation, needOfThread, overrideView, presentOverrides, presentWaitRunOf, providerForInstance, questionOf, threadView, turnCheckView, waitRunOf } from "./overrides.ts";
 import { budgetsPage, type Known as KnownPage } from "./budgets-page.ts";
 import { choices, typesOf, type Known as KnownChoices } from "./choices.ts";
-import type { KnownWorkspace } from "./environments.ts";
-import { estimateViews, openEpics } from "./estimates.ts";
+import { environmentsPage, type KnownWorkspace } from "./environments.ts";
+import { estimateViews, openEpics, plannedEpics, saidSince } from "./estimates.ts";
 import { heldCounts, heldViews, type Held } from "./held.ts";
 import { openBudget } from "./open-budget.ts";
 import { overview } from "./overview.ts";
 import { readyViews } from "./ready.ts";
-import { lastWeekByType } from "./report.ts";
+import { downSinceOf, notificationList } from "./notifications.ts";
+import { lastWeekByType, report } from "./report.ts";
 import type { Actions } from "./server.ts";
 import { inUse } from "./use.ts";
 
@@ -221,6 +222,33 @@ export function peopleActions({ store, budgets, labels, changes, standings, fini
       }, budget, after);
     },
     choices: ({ after }) => choices(choicesNow(now()), after),
+    environments: ({ after }, call, address) => {
+      const standing = current();
+      return environmentsPage({ now: drawn().now, caller: store.callerKey(by(call)), revision: store.divisionRevision(), xolotlSilentSince: store.state("xolotl-silent-since"), address, unread: standing.measured.unread, workspaces: front().workspaces, use: inUse(standing, store.threads()) }, after);
+    },
+    notifications: (_payload, call, address) => {
+      const state = now();
+      const { standing } = state;
+      const estimates = store.estimates();
+      return notificationList({
+        now: state.now,
+        caller: store.callerKey(by(call)),
+        revision: state.revision,
+        xolotlSilentSince: store.state("xolotl-silent-since"),
+        address,
+        heldResets: dueResets(store.heldResets(), standing.pools.values(), state.now),
+        downSince: ({ pool: id }) => {
+          const pool = standing.pools.get(id)!;
+          return downSinceOf(pool, store.readingsOf(pool.limit, pool.beganAt ?? 0), standing.at);
+        },
+        workspaces: front().workspaces,
+        // Both come with what they are about: an expected reset, and the limits by type of work from before 0.2.0.
+        missedResets: [],
+        oldLimits: [],
+        planned: plannedEpics(standing.division, standing.estimates, estimateViews(state)).map((epic) => ({ epic, since: saidSince(estimates.filter(({ of }) => of === epic.owner)) })),
+      });
+    },
+    report: ({ by: rows, after }, call) => report({ now: drawn().now, caller: store.callerKey(by(call)), xolotlSilentSince: store.state("xolotl-silent-since"), pools: standings.now.measured.pools, corrections: drawn().corrections, store }, rows, after),
     overview: (_payload, call, address) => {
       const state = now();
       return overview({ ...pageNow(state, call), ...choicesNow(state), workspaces: front().workspaces, heldThreads: heldViews(held(), state.standing, needOf(state)), overrides: overridesNow(state), finished: finishing.views(), address });

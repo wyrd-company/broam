@@ -2,9 +2,9 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { afterEach, beforeEach, suite, test } from "node:test";
 
-import type { Budget, EpicFinished, ErrorAnswer, FinishedEpic, NewBudget, Overview, Refusal } from "../src/interface/http-api.generated.ts";
+import type { Budget, EpicFinished, ErrorAnswer, FinishedEpic, NewBudget, Refusal } from "../src/interface/http-api.generated.ts";
 import { DAY, HOUR, INTERVAL, MINUTE, WEEK } from "../src/pools/types.ts";
-import { Serving } from "./serving.ts";
+import { Serving, type Overview } from "./serving.ts";
 import { T3CodeStandIn } from "./stand-ins/t3code.ts";
 import { MONDAY } from "./told.ts";
 
@@ -21,7 +21,7 @@ suite("the end of an epic", () => {
 
   const project = (id: string) => ({ kind: "project", workspace: broam.box.id, project: id }) as const;
   const add = (name: string, share: number, rest: Partial<NewBudget> = {}): Promise<unknown> => broam.change("budget.add", { budget: { name, product: null, share, covers: [], ...rest } });
-  const page = (): Promise<Overview> => broam.person("overview", {});
+  const page = (): Promise<Overview> => broam.overview();
   const budget = async (id: string): Promise<Budget | undefined> => (await page()).division.budgets.find((one) => one.id === id);
   const label = (thread: string, owner: string | null, type?: string): Promise<unknown> => broam.automation("PUT", "/v1/threads/{thread}/label", { owner, ...(type === undefined ? {} : { "work-type": type }) }, { thread });
   const report = (thread: string, id = "done", path = CHECKOUT, status = 200, token = broam.token): Promise<EpicFinished & ErrorAnswer> => {
@@ -236,6 +236,7 @@ suite("the end of an epic", () => {
     assert.deepEqual(await refusal("epic.finish", { epic: CHECKOUT, revision: now }), ["not-found", "This epic is finished already."]);
     assert.equal((await refusal("epic.finish", { epic: "storefront/nothing", revision: now }))[0], "not-found");
     // A planned one has only its estimate.
+    broam.clock.now += 1;
     await broam.change("epic.finish", { epic: "docs/search-epic" });
     const after = await page();
     assert.deepEqual([after.planned, after.finished.map(({ name, returned }) => [name, returned?.share]), after.division.revision], [[], [["Checkout", undefined], ["Checkout", 30]], now], "it had no share, so the division is the same");

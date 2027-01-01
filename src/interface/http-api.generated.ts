@@ -511,6 +511,15 @@ export type PeopleCall = SignedCall & ({
   readonly action: "choices";
   readonly payload: ChoicesPayload;
 } | {
+  readonly action: "environments";
+  readonly payload: EnvironmentsPayload;
+} | {
+  readonly action: "notifications";
+  readonly payload: NotificationsPayload;
+} | {
+  readonly action: "report";
+  readonly payload: ReportPayload;
+} | {
   readonly action: "overview";
   readonly payload: OverviewPayload;
 } | {
@@ -609,6 +618,7 @@ export interface Refusal {
    * |---|---|
    * | `unknown-kiroshi`, `cannot-check`, `other-caller`, `not-a-person`, `wrong-time` | The call failed a check of the operation |
    * | `invalid-call` | Broam has no such action, or the payload is not as its schema says |
+   * | `page-outdated` | The action is `overview`, which the plugin of Broam 0.1 asks for, and this Broam has it no more. The message says to update the plugin |
    * | `share-too-large`, `share-too-small` | What the share is taken from has too little left, or the epics inside have more. `limit` says which share and the most or the least that it can be |
    * | `budget-exists` | The owner has a budget |
    * | `not-found` | There is no such thing, or no longer |
@@ -623,7 +633,7 @@ export interface Refusal {
    * | `label-changed` | Somebody else or another window changed the thread's budget or work type since the person saw it |
    * | `ready-already` | The work is in the order of ready work already |
    */
-  readonly code: "unknown-kiroshi" | "cannot-check" | "other-caller" | "not-a-person" | "wrong-time" | "invalid-call" | "share-too-large" | "share-too-small" | "budget-exists" | "not-found" | "provider-limit" | "no-weekly-pool" | "not-held" | "no-room" | "no-price" | "time-not-possible" | "cannot-undo" | "division-changed" | "label-changed" | "ready-already" | (string & {});
+  readonly code: "unknown-kiroshi" | "cannot-check" | "other-caller" | "not-a-person" | "wrong-time" | "invalid-call" | "page-outdated" | "share-too-large" | "share-too-small" | "budget-exists" | "not-found" | "provider-limit" | "no-weekly-pool" | "not-held" | "no-room" | "no-price" | "time-not-possible" | "cannot-undo" | "division-changed" | "label-changed" | "ready-already" | (string & {});
   /** The same in words for a person. */
   readonly message: string;
   /** Comes with `share-too-large` and `share-too-small`, and with nothing else. */
@@ -885,6 +895,163 @@ export interface Choices {
     }[];
   }[];
   readonly next: Next;
+}
+
+export interface EnvironmentsPayload {
+  readonly after?: After;
+}
+
+export interface EnvironmentsPage {
+  readonly at: Time;
+  readonly caller: Caller;
+  /** Send it with `workspace.hold` and `workspace.remove`. */
+  readonly revision: DivisionRevision;
+  readonly "xolotl-silent-since": XolotlSilentSince;
+  /** The command that makes a workspace join or its hook work again, with the address that this call came to. */
+  readonly "join-command": string;
+  /** The providers that were never read. Their agents are not held to budgets until they are, whatever their `state` is. */
+  readonly "unread-providers": UnreadProviders;
+  /** The workspaces that have joined, those with a problem first and then by name. A problem is that it does not answer, or that an agent of a held one is `not-asking`. */
+  readonly environments: readonly Workspace[];
+  /** The client keys that were used and whose workspace has not joined, each with its use as one figure. It counts in Unassigned and is never blocked. */
+  readonly unjoined: readonly {
+    /** What Xolotl calls the key. */
+    readonly "client-id": string;
+    readonly used: UsedByPool;
+  }[];
+  readonly next: Next;
+}
+
+/** Nothing. Send `{}`. */
+export type NotificationsPayload = Readonly<Record<string, unknown>>;
+
+/** What needs a person, the same for everybody. The sidebar icon has its dot while there is an entry. An entry is here for as long as its cause is so, and nobody can dismiss one. */
+export interface NotificationList {
+  readonly at: Time;
+  readonly caller: Caller;
+  /** Send it with `limit.end` and `epic.finish`. */
+  readonly revision: DivisionRevision;
+  readonly "xolotl-silent-since": XolotlSilentSince;
+  /** In the order in which to show them, by kind and then the oldest first. Broam ends the list at 200 entries or at 200 KiB, whichever comes first. */
+  readonly notifications: readonly Notification[];
+  /** How many there are beyond these. */
+  readonly more: number;
+}
+
+export interface Notification {
+  /** The same for as long as its cause is so. */
+  readonly id: string;
+  /**
+   * What it is about, with the member that has the details. More can come. Show one that you do not know with its `text` and no action.
+   *
+   * | Kind | When | Member | What a person can do |
+   * |---|---|---|---|
+   * | `reset-due` | A held reset is due. Those that refill the same and expire together are one entry | `reset` | Claim one with the provider. The next reading ends the entry |
+   * | `agent-not-asking` | An agent of a held workspace ran a turn without asking within the last day, or more than one since it last asked | `environment`, `agent`, `join-command` | Run `join-command` there. Its next question ends the entry |
+   * | `environment-away` | A workspace has not answered for a day. Its agents then have no entries | `environment` | Bring it back, or remove it with `workspace.remove` |
+   * | `reset-missed` | An expected reset did not come within two hours. The entry goes when it comes after all | `pool`, `expected-at`, `resets-at` | `reset.expect` with another time, or with `null` |
+   * | `old-limit` | A limit by type of work from before 0.2.0 still holds | `limit` | `budget.add` for the type, or `limit.end` |
+   * | `epic-planned` | An epic has an estimate and no budget | `epic` | `budget.add` for its `owner`, or `epic.finish` |
+   */
+  readonly kind: "reset-due" | "agent-not-asking" | "environment-away" | "reset-missed" | "old-limit" | "epic-planned" | (string & {});
+  /** What it is about, in words for a person, without a full stop. The icon says it when there is one entry alone. */
+  readonly text: string;
+  /** Since when its cause is so. */
+  readonly since: Time;
+  /** What to show of why to claim it and when it expires. With `runs-out`, say no time, because a claim is worth most now. */
+  readonly reset?: HeldReset;
+  readonly environment?: WorkspaceRef;
+  readonly agent?: CodingAgentState;
+  /** The command that repairs the agent, to run in `environment`. */
+  readonly "join-command"?: string;
+  /** The pool that the reset was entered for. */
+  readonly pool?: PoolRef;
+  readonly "expected-at"?: Time;
+  /** The week's own reset, by which everything goes again. */
+  readonly "resets-at"?: Time;
+  readonly limit?: OldLimit;
+  readonly epic?: PlannedEpic;
+}
+
+/** A limit on one work type across every budget, set before Broam 0.2.0. It holds until a person ends it, and none can be set. A budget that covers the type ends it too. Begin the form of such a budget with these shares, lowered to what is free on each pool, and with `never-borrows`. */
+export interface OldLimit {
+  readonly "work-type": WorkType;
+  /** What a page calls the type. */
+  readonly name: string;
+  /** The most of every pool. `null` for a limit that was set for some pools alone. Then the others have none. */
+  readonly share: Share | null;
+  /** The pools on which it is another share, or with `share` `null` those on which it is one at all. */
+  readonly exceptions: readonly {
+    readonly pool: PoolId;
+    readonly share: Share;
+  }[];
+}
+
+export interface ReportPayload {
+  /** What the rows are. */
+  readonly by: "budgets" | "work-types" | "people";
+  readonly after?: After;
+}
+
+/** The last six finished weeks of each pool, as they were settled. No later change of a budget, a label or a person reaches them. */
+export interface Report {
+  readonly at: Time;
+  readonly caller: Caller;
+  readonly "xolotl-silent-since": XolotlSilentSince;
+  /** The weekly pools in the order in which to show them, without those that are `inside` another. A part of an answer has whole pools. */
+  readonly pools: readonly ({
+    readonly pool: PoolRef;
+    /** The own reset of the present week, at which the next week is finished. `null` when that week has not begun. */
+    readonly "resets-at": Time | null;
+    /** The newest first. Empty until the first one is finished. */
+    readonly weeks: readonly FinishedWeek[];
+  })[];
+  readonly next: Next;
+}
+
+/** The use of the rows without a `product`, `elsewhere` and `before-measuring` add up to `used`, but for the rounding. */
+export interface FinishedWeek {
+  readonly "began-at": Time;
+  /** Its reset. A week that the provider or a claim reset early is shorter. */
+  readonly "ended-at": Time;
+  /** The provider's last reading in it. */
+  readonly used: Percent;
+  /** What was left at its reset. */
+  readonly expired: Percent;
+  /** What never passed through a workspace. `null` when that was not known. */
+  readonly elsewhere: Percent | null;
+  /** What was used before Broam began to measure the pool. */
+  readonly "before-measuring": Percent;
+  /** The reserve at the end of the week, and what was left of it. `null` for a week that was settled before Broam 0.2.0. */
+  readonly reserve: {
+    readonly share: Share;
+    readonly left: Percent;
+  } | null;
+  /** Those that used something or had a share. With `budgets`, each product with its epics after it and Unassigned last. With the others, the largest first, and work without a type or a person last. */
+  readonly rows: readonly ReportRow[];
+}
+
+export interface ReportRow {
+  /** `scheduled`: what a workflow or a scheduled task of T3 Code began and nobody is registered for. `nobody`: other work that nobody is registered for. In a week that was settled before Broam 0.2.0, `scheduled` is a part of `nobody`. */
+  readonly kind: "budget" | "work-type" | "no-work-type" | "operator" | "scheduled" | "nobody";
+  /** The budget, the work type or the operator, by which to find the same row in another week. `null` for the kinds that have one row. */
+  readonly id: string | null;
+  /** What it was called when the week was settled. */
+  readonly name: string;
+  /** The product whose row includes this epic's. `null` for any other row. */
+  readonly product: BudgetId | null;
+  /** Everything charged to it. For a product, that of its epics included. */
+  readonly used: Percent;
+  /** The part of `used` that overrides paid. `null` for a week that was settled before Broam 0.2.0. */
+  readonly extra: Percent | null;
+  /** The budget's share at the end of the week. `null` for a work type or a person, and like the three after it for a week that was settled before Broam 0.2.0. */
+  readonly share: Share | null;
+  /** What it used beyond its share. For a product, the sum of its own and its epics', like the two after it. */
+  readonly borrowed: Percent | null;
+  /** What others borrowed of its share. */
+  readonly lent: Percent | null;
+  /** What of its share neither it nor anybody else used. */
+  readonly expired: Percent | null;
 }
 
 /** Where an answer goes on. Broam makes it and nobody else reads it. */
@@ -1201,12 +1368,13 @@ export interface Workspace {
   readonly "client-ids": readonly string[];
   /** Whether it is held to budgets. `false` when a person set it to be measured only. */
   readonly held: boolean;
-  /** Since when its T3 Code server has not answered, or `null`. New turns there go ahead meanwhile. */
+  /** Since when its T3 Code server has not answered, or `null`. New turns there go ahead meanwhile. After a day it is a notification. */
   readonly "unreachable-since": Time | null;
-  readonly "covered-by": CoveredBy;
+  /** Only `overview` has it, as `projects`. */
+  readonly "covered-by"?: CoveredBy;
   /** Each provider instance of its T3 Code server that Broam can hold. */
   readonly "coding-agents": readonly CodingAgentState[];
-  readonly projects: readonly {
+  readonly projects?: readonly {
     readonly id: ProjectId;
     readonly name: string;
     readonly "covered-by": CoveredBy;
@@ -1229,6 +1397,10 @@ export interface CodingAgentState {
   readonly "turns-without-asking": number;
   /** With `not-asking`, when the first of them began. `null` otherwise. */
   readonly since: Time | null;
+  /** When its hook last asked Broam, or `null` when it has not since the workspace joined. */
+  readonly "last-asked-at"?: Time | null;
+  /** With `not-asking`, when the last of them began. `null` otherwise. */
+  readonly "last-without-asking-at"?: Time | null;
 }
 
 export interface HeldThread {
@@ -1895,6 +2067,9 @@ export interface PeopleActions {
   readonly "budgets": { readonly payload: BudgetsPayload; readonly result: BudgetsPage };
   readonly "budget": { readonly payload: BudgetPayload; readonly result: OpenBudget };
   readonly "choices": { readonly payload: ChoicesPayload; readonly result: Choices };
+  readonly "environments": { readonly payload: EnvironmentsPayload; readonly result: EnvironmentsPage };
+  readonly "notifications": { readonly payload: NotificationsPayload; readonly result: NotificationList };
+  readonly "report": { readonly payload: ReportPayload; readonly result: Report };
   readonly "overview": { readonly payload: OverviewPayload; readonly result: Overview };
   readonly "thread": { readonly payload: ThreadPayload; readonly result: ThreadView };
   readonly "threads": { readonly payload: ThreadsPayload; readonly result: ThreadList };

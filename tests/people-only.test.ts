@@ -40,7 +40,7 @@ suite("what is reserved for people", () => {
     const view = (thread: string) => serving.person("thread", { thread: ref(thread) });
     const heldRun = async (thread: string): Promise<string> => (await view(thread))["held-run"]!;
     const press = () => ({ "change-id": randomUUID() });
-    const pressOn = async () => ({ ...press(), revision: (await serving.person("overview", {})).division.revision });
+    const pressOn = async () => ({ ...press(), revision: (await serving.person("budgets", {})).division.revision });
     const budget = (name: string, owner: string, share: number) => ({ name, product: null, owner, share, covers: [] });
 
     // Three threads are held on Claude, and one of them can go on with Codex.
@@ -62,6 +62,9 @@ suite("what is reserved for people", () => {
       "budgets": () => ({}),
       "budget": () => ({ budget: "storefront" }),
       "choices": () => ({}),
+      "environments": () => ({}),
+      "notifications": () => ({}),
+      "report": () => ({ by: "budgets" }),
       "overview": () => ({}),
       "thread": () => ({ thread: ref(ASKS) }),
       "threads": () => ({ threads: [ref(ASKS)] }),
@@ -98,7 +101,7 @@ suite("what is reserved for people", () => {
 
     /** What only people change, without what is measured meanwhile. */
     const reserved = async (): Promise<unknown> => {
-      const { division, finished, ready, overrides, workspaces, "thread-groups": groups, "ready-revision": readyRevision } = await serving.person("overview", {});
+      const { division, finished, ready, overrides, workspaces, "thread-groups": groups, "ready-revision": readyRevision } = await serving.overview();
       return {
         revision: division.revision,
         budgets: division.budgets.map(({ id, name, share, lends, covers, pools }) => [id, name, share, lends, covers, pools.map((one) => one.share)]),

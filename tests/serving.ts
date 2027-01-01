@@ -6,7 +6,7 @@ import { join } from "node:path";
 
 import { DatabaseSync } from "node:sqlite";
 import { loadService } from "../src/configuration/service.ts";
-import type { JoinAnswer, PeopleActions, Refusal } from "../src/interface/http-api.generated.ts";
+import type { Budget, BudgetsPage, Choices, Division, EnvironmentsPage, OpenBudget, PeopleActions, PlannedEpic, ProviderColumn, Refusal, Source, Estimate, JoinAnswer } from "../src/interface/http-api.generated.ts";
 import { DAY, INTERVAL, MINUTE, WEEK, type Seconds } from "../src/pools/types.ts";
 import { Service } from "../src/service.ts";
 import type { EventSink } from "../src/sources/nats.ts";
@@ -20,6 +20,51 @@ import { T3CodeStandIn, type StandInThread } from "./stand-ins/t3code.ts";
 import { XolotlStandIn } from "./stand-ins/xolotl.ts";
 import { MONDAY } from "./told.ts";
 import { until } from "./until.ts";
+
+/** What the Budgets page with each of its rows and its form, and the Environments page have together. */
+export interface Overview extends Omit<BudgetsPage, "division" | "environments" | "providers">, Pick<Choices, "work-types" | "thread-groups" | "workflows">, Pick<EnvironmentsPage, "unjoined" | "join-command" | "unread-providers">, Pick<OpenBudget, "finished" | "held-threads"> {
+  readonly division: Omit<Division, "budgets"> & { readonly budgets: readonly (Budget & { readonly covers: readonly Source[] })[] };
+  readonly workspaces: readonly (EnvironmentsPage["environments"][number] & Pick<Choices["environments"][number], "covered-by"> & { readonly projects: Choices["environments"][number]["projects"] })[];
+  readonly planned: readonly (PlannedEpic & { readonly estimate: Estimate })[];
+  readonly overrides: OpenBudget["extra-usage"];
+  readonly resets: ProviderColumn["resets"];
+  readonly models: ProviderColumn["models"];
+  /** By the provider, those that left some out. */
+  readonly "accounts-left-out": readonly { readonly provider: { readonly id: string; readonly name: string }; readonly accounts: number }[];
+}
+
+type Ask = <Action extends keyof PeopleActions>(action: Action, payload: PeopleActions[Action]["payload"]) => Promise<{ readonly result?: PeopleActions[Action]["result"]; readonly refused?: Refusal }>;
+/** Puts an overview together from the answers that have its parts. */
+export async function overviewOf(ask: Ask): Promise<Overview> {
+  const result = async <Action extends keyof PeopleActions>(action: Action, payload: PeopleActions[Action]["payload"]): Promise<PeopleActions[Action]["result"]> => {
+    const { result: found, refused } = await ask(action, payload);
+    return found ?? assert.fail(JSON.stringify(refused));
+  };
+  const { environments: _, providers, division, ...page } = await result("budgets", {});
+  // A budget can go between two answers.
+  const rows = new Map((await Promise.all(division.budgets.map(async ({ id }) => [id, (await ask("budget", { budget: id })).result] as const))).flatMap(([id, row]) => (row === undefined ? [] : [[id, row]])));
+  const all = <Name extends "finished" | "held-threads" | "extra-usage">(name: Name): OpenBudget[Name][number][] => [...rows.values()].flatMap((row) => row[name] as readonly OpenBudget[Name][number][]);
+  const [offered, there] = [await result("choices", {}), await result("environments", {})];
+  const numberOf = ({ id }: OpenBudget["extra-usage"][number]): number => Number(id.split("-").at(-1));
+  return {
+    ...page,
+    division: { ...division, budgets: division.budgets.map((budget) => ({ ...budget, covers: budget.id === "unassigned" ? [] : (rows.get(budget.id)?.covers.map(({ source }) => source) ?? []) })) },
+    planned: offered.epics.filter((epic): epic is PlannedEpic & { readonly estimate: Estimate } => epic.estimate !== null),
+    finished: all("finished").toSorted((one, other) => Date.parse(other.at) - Date.parse(one.at)),
+    "held-threads": all("held-threads"),
+    overrides: all("extra-usage").toSorted((one, other) => numberOf(other) - numberOf(one)),
+    "work-types": offered["work-types"],
+    "thread-groups": offered["thread-groups"],
+    workflows: offered.workflows,
+    workspaces: there.environments.flatMap((one) => offered.environments.filter(({ id }) => id === one.id).map((other) => ({ ...one, "covered-by": other["covered-by"], projects: other.projects }))),
+    unjoined: there.unjoined,
+    "join-command": there["join-command"],
+    "unread-providers": there["unread-providers"],
+    resets: providers.flatMap(({ resets }) => resets),
+    models: providers.flatMap(({ models }) => models),
+    "accounts-left-out": providers.flatMap(({ id, name, "accounts-left-out": accounts }) => (accounts === 0 ? [] : [{ provider: { id, name }, accounts }])),
+  };
+}
 
 /** Broam with stand-ins for everything around it, on a clock that the test holds or on the real one, and one workspace that has joined. Every answer is checked against the definition. */
 export class Serving {
@@ -187,6 +232,10 @@ export class Serving {
     const { result, refused } = await this.asked(action, payload, changed);
     return result ?? assert.fail(JSON.stringify(refused));
   }
+  /** Everything that a person sees of the present week, from each of the answers that have it. */
+  overview(changed?: Record<string, unknown>): Promise<Overview> {
+    return overviewOf((action, payload) => this.asked(action, payload, changed));
+  }
   /** Makes a change with an ID of its own. Fills in `revision`, `saw`, or `held-run` from the current view unless the caller names one. */
   async change<Action extends keyof PeopleActions>(
     action: Action,
@@ -199,7 +248,7 @@ export class Serving {
     changed?: Record<string, unknown>,
   ): Promise<PeopleActions[Action]["result"]> {
     const needsRevision = action === "shares.save" || action === "budget.add" || action === "budget.edit" || action === "budget.remove" || action === "epic.finish" || action === "lending.save" || action === "workspace.hold" || action === "workspace.remove";
-    const revision = needsRevision && !("revision" in payload) ? { revision: (await this.person("overview", {})).division.revision } : {};
+    const revision = needsRevision && !("revision" in payload) ? { revision: (await this.person("budgets", {})).division.revision } : {};
     let extra: Record<string, unknown> = {};
     if (action === "thread.label" && !("saw" in payload)) {
       const ref = (payload as { readonly thread: { readonly workspace: string; readonly thread: string } }).thread;
@@ -226,7 +275,7 @@ export class Serving {
     this.clock.now = to;
     await this.broam.look();
     // Whose the conversations are is known once the threads were read.
-    await until(async () => (await this.broam.look(), (await this.person("overview", {})).workspaces[0]!["without-thread"].length === 0));
+    await until(async () => (await this.broam.look(), (await this.overview()).workspaces[0]!["without-thread"].length === 0));
   }
 
   /** The provider begins a week. */
