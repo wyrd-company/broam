@@ -119,17 +119,29 @@ test("one provider share previews and saves every pool, including the inner one"
   assert.deepEqual(calls.find(({ action }) => action === "shares.save").payload.changes, preview.payload.changes);
 });
 
-test("a share set only on the inner pool can be restored for the provider", async (t) => {
-  const page = example("BudgetsPage");
-  Object.assign(page.division.budgets[1].pools[1], { share: 43, differs: true });
-  const { find, root, calls } = await mount(t, { respond(action) {
-    if (action === "budgets") return { result: { result: page } };
-    if (action === "shares.preview") return { result: { result: example("Effect") } };
+for (const scope of ["provider", "budget"]) {
+  test("a share set only on the inner pool can be restored for the " + scope, async (t) => {
+    const page = example("BudgetsPage");
+    Object.assign(page.division.budgets[1].pools[1], { share: 43, differs: true });
+    const { find, root, calls } = await mount(t, { respond(action) {
+      if (action === "budgets") return { result: { result: page } };
+      if (action === "shares.preview") return { result: { result: example("Effect") } };
+    } });
+    find("pool-tab-claude/7d").click();
+    if (scope === "budget") find("bar-share-budget:" + checkout).click();
+    const label = scope === "budget" ? "Same as everywhere" : "Same shares as every provider";
+    const reset = [...root.querySelectorAll("button")].find((b) => b.textContent.startsWith(label));
+    reset.click();
+    await tick();
+    const preview = calls.find(({ action }) => action === "shares.preview");
+    assert.deepEqual(preview.payload.changes, ["claude/7d", "claude/7d-fable"].map((pool) => ({ pool, target: { kind: "budget", budget: checkout }, share: null })));
+  });
+}
+
+test("a service from before the four pages tells the person what to update", async (t) => {
+  const { root, calls } = await mount(t, { path: "", respond() {
+    return { result: { refused: { code: "invalid-call", message: "No such action" } } };
   } });
-  find("pool-tab-claude/7d").click();
-  const reset = [...root.querySelectorAll("button")].find((b) => b.textContent === "Same shares as every provider");
-  reset.click();
-  await tick();
-  const preview = calls.find(({ action }) => action === "shares.preview");
-  assert.deepEqual(preview.payload.changes, ["claude/7d", "claude/7d-fable"].map((pool) => ({ pool, target: { kind: "budget", budget: checkout }, share: null })));
+  assert.deepEqual(calls.map((call) => call.action), ["notifications", "budgets"]);
+  assert.match(root.textContent, /Update the Broam service/u);
 });

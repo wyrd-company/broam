@@ -688,14 +688,8 @@ export function renderSays(ctx, { baseDivision, hint = null, target = null, extr
   const hasChanges = Boolean(draft && draft.entries.size > 0);
   const saysScope = target ? targetKey(target) : "bar";
 
-  const canResetTarget = (() => {
-    if (!target || !poolId) return false;
-    if (target.kind === "reserve") return Boolean(baseDivision.reserve.pools.find((rp) => rp.pool === poolId)?.differs);
-    if (target.kind === "budget") {
-      return Boolean(baseDivision.budgets.find((b) => b.id === target.budget)?.pools.find((bp) => bp.pool === poolId)?.differs);
-    }
-    return false;
-  })();
+  const canResetTarget = target && poolId && providerPools(baseDivision, poolId).some((id) =>
+    startingShareOf(baseDivision, target, id).differs);
 
   const commonShareText = (() => {
     if (!target) return "";
