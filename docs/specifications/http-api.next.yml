@@ -592,37 +592,6 @@ components:
               release: null
               next-try-at: null
           ready-revision: 2
-    OpenBudget:
-      examples:
-        - at: '2027-03-07T10:00:00Z'
-          budget: {id: storefront/checkout-epic, name: Checkout}
-          covers:
-            - {source: {kind: thread-group, thread-group: g-checkout}, name: Checkout, environment: null, used: [{pool: claude/7d, used: 42.2}]}
-          finished: []
-          held-threads:
-            - thread: {workspace: 3e1f0a52-7c4b-4d19-8a26-5b9d0c7e4f11, thread: thread-8b71}
-              title: Address form validation
-              budget: storefront/checkout-epic
-              work-type: review
-              pool: {id: claude/7d, provider: claude, name: Claude}
-              since: '2027-03-07T09:12:44Z'
-              state: waiting
-              reasons:
-                - {kind: budget, text: "Checkout has used its 40% of Claude's week, and a reset is expected before its own", pool: claude/7d}
-              reopens: {at: '2027-03-08T16:00:00Z', about: true, expected: true}
-              need: {low: 1, high: 2}
-          extra-usage:
-            - id: override-31
-              thread: {workspace: 3e1f0a52-7c4b-4d19-8a26-5b9d0c7e4f11, thread: thread-4c02}
-              title: Refund webhook retries
-              budget: {id: storefront/checkout-epic, name: Checkout}
-              by: Ben Ito
-              at: '2027-03-06T18:12:00Z'
-              amount: 1
-              state: used
-              pools:
-                - {pool: {id: claude/7d, provider: claude, name: Claude}, used: 1, until: '2027-03-10T09:00:00Z'}
-          next: null
 
     # ---- People: the Environments page ----
     Workspace:
