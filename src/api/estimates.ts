@@ -3,6 +3,8 @@ import { boundsOf, shareOn, type Division } from "../budgets/division.ts";
 import { roundedParts, tenth } from "../budgets/tenths.ts";
 import type { Owner, PlannedEpic, PoolId, WorkType, Estimate as View } from "../interface/http-api.generated.ts";
 import { stillTakes } from "../pools/forecast.ts";
+import type { Seconds } from "../pools/types.ts";
+import type { Since } from "../store/store.ts";
 import type { Drawn } from "./division.ts";
 
 type ByType = ReadonlyMap<WorkType | null, number>;
@@ -52,6 +54,9 @@ const lastOf = (epic: Owner): string => epic.split("/").at(-1)!;
 /** The epics that have an estimate and no budget. */
 export const plannedEpics = <Planned extends Estimate>({ budgets }: Pick<Division, "budgets">, estimates: readonly Planned[], views: ReturnType<typeof estimateViews>): PlannedEpic[] =>
   byName(estimates.filter(({ of }) => !budgets.has(of)).map(({ of, name }) => ({ owner: of, name: name ?? lastOf(of), estimate: views.get(of)! })));
+
+/** Since when an epic has had an estimate, from all that it had in their order: one that took the place of another changes nothing. */
+export const saidSince = (all: readonly Since[]): Seconds => all.reduce((since, { at }, index) => (index > 0 && all[index - 1]!.goneAt === at ? since : at), 0);
 
 /** The epics that can get a budget: those that are planned, and those without an estimate that something worked for in the present week. None that is finished. */
 export function openEpics({ division, estimates }: Pick<Drawn["standing"], "division" | "estimates">, views: ReturnType<typeof estimateViews>, owners: readonly (Owner | null)[]): PlannedEpic[] {

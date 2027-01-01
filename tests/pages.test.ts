@@ -1,11 +1,17 @@
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import { mkdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, suite, test } from "node:test";
 
-import type { NewBudget } from "../src/interface/http-api.generated.ts";
+import type { AdmittedStart, NewBudget, PeopleActions } from "../src/interface/http-api.generated.ts";
 import { DAY, HOUR, MINUTE, WEEK } from "../src/pools/types.ts";
 import { sessionDigest } from "../src/sources/sessions.ts";
+import { Store } from "../src/store/store.ts";
 import { Holding } from "./holding.ts";
 import { Serving } from "./serving.ts";
+import { T3CodeStandIn, type StandInRun } from "./stand-ins/t3code.ts";
 import { MONDAY } from "./told.ts";
 import { until } from "./until.ts";
 
@@ -107,3 +113,207 @@ test("a closed row counts the threads that are held, and the open one has them",
   await broam.open();
   await until(async () => JSON.stringify(await counts()) === JSON.stringify([["storefront", 0], ["unassigned", 0]]));
 }));
+
+suite("what the other three pages read", () => {
+  let broam: Serving;
+  beforeEach(async () => {
+    broam = await Serving.start();
+  });
+  afterEach(() => broam.stop());
+  const budget = (name: string, share: number, rest: Partial<NewBudget> = {}): NewBudget => ({ name, product: null, share, covers: [], ...rest });
+  const project = (id: string) => ({ kind: "project", workspace: broam.box.id, project: id }) as const;
+  const run = (id: string, message: string, rest: Partial<StandInRun> = {}): StandInRun => ({ id, status: "completed", askedAt: MONDAY * 1000, startedAt: MONDAY * 1000, endedAt: (MONDAY + 60) * 1000, model: { instance: "claudeAgent", model: "claude-opus-5-6" }, conversation: id, message, ...rest });
+  const kinds = async (): Promise<string[]> => (await broam.person("notifications", {})).notifications.map(({ kind }) => kind);
+
+  test("a finished week has what each budget, type of work and person had in it, and no later change reaches it", async () => {
+    const { clock } = broam;
+    const started = await broam.automation<AdmittedStart>("POST", "/v1/starts", { "request-id": "nightly-1", project: "docs", "work-type": "dependency-updates", workflow: "nightly", models: [{ "provider-instance": "claudeAgent", model: "claude-opus-5-6" }] });
+    await broam.thread("one");
+    await broam.thread("task", { project: "docs", runs: [run("task", "m-task", { scheduledTaskId: "every-night" })] });
+    await broam.thread("child", { project: "docs", parent: "task" });
+    const flow = started["thread-id"];
+    await broam.thread(flow, { project: "docs", runs: [run(flow, started["message-id"])] });
+    await broam.thread("plain", { project: "docs" });
+    await broam.automation("PUT", "/v1/threads/{thread}/label", { operator: "ana", "work-type": "building" }, { thread: "one" });
+    await broam.change("budget.add", { budget: budget("Storefront", 30, { covers: [project("shop")] }) });
+    await broam.change("budget.add", { budget: budget("Checkout", 10, { product: "storefront", owner: "storefront/checkout-epic" }) });
+    assert.deepEqual((await broam.person("report", { by: "budgets" })).pools, [], "nothing was read yet");
+
+    await broam.work(MONDAY + 2 * DAY, { one: 0.5, task: 0.05, child: 0.05, [flow]: 0.05, plain: 0.05 });
+    const first = await broam.person("report", { by: "budgets" });
+    assert.deepEqual(first.pools.map(({ pool, weeks, "resets-at": resets }) => [pool.id, weeks, resets]), [[CLAUDE, [], "2027-03-08T09:00:00Z"]]);
+    await broam.change("override.grant", { thread: { workspace: broam.box.id, thread: "one" }, "provider-instance": "claudeAgent", model: "claude-opus-5-6", amount: 5 });
+    await broam.work(MONDAY + 3 * DAY, { one: 0.5, task: 0.05, child: 0.05, [flow]: 0.05, plain: 0.05 });
+    // It is another week now, and what was lent, paid and scheduled in the last one is written with it.
+    broam.reset();
+    clock.now = MONDAY + WEEK;
+    await broam.work(MONDAY + WEEK + HOUR, { plain: 1 });
+
+    const weekBy = async (by: "budgets" | "work-types" | "people") => (await broam.person("report", { by })).pools[0]!.weeks;
+    const [[week], [types], [people]] = [await weekBy("budgets"), await weekBy("work-types"), await weekBy("people")];
+    assert.deepEqual([week!["began-at"], week!["ended-at"], week!.reserve!.share], ["2027-03-01T09:00:00Z", "2027-03-08T09:00:00Z", 10]);
+    const [storefront, checkout, unassigned] = week!.rows;
+    assert.deepEqual(week!.rows.map(({ id, name, product, share }) => [id, name, product, share]), [["storefront", "Storefront", null, 30], ["storefront/checkout-epic", "Checkout", "storefront", 10], ["unassigned", "Unassigned", null, 60]]);
+    assert.ok(Math.abs(storefront!.used - 36) < 1 && storefront!.extra === 5 && Math.abs(storefront!.borrowed! - (storefront!.used - 25)) < 0.11 && storefront!.lent! > 0, JSON.stringify(storefront));
+    assert.ok(Math.abs(checkout!.lent! + checkout!.expired! - 10) < 0.11 && unassigned!.lent! > 0 && Math.abs(unassigned!.used + unassigned!.lent! + unassigned!.expired! - 60) < 0.11, JSON.stringify([checkout, unassigned]));
+    assert.ok(Math.abs(week!.reserve!.left - 5) < 0.01, "the override took the rest of it");
+    assert.deepEqual(types!.rows.map(({ kind, name }) => [kind, name]), [["work-type", "Building"], ["no-work-type", "No type"], ["work-type", "Dependency updates"]].sort((one, other) => Number(one[0] === "no-work-type") - Number(other[0] === "no-work-type")));
+    assert.deepEqual(people!.rows.map(({ kind, id, extra }) => [kind, id, extra]), [["operator", "ana", 5], ["scheduled", null, 0], ["nobody", null, 0]]);
+    const [, scheduled, nobody] = people!.rows;
+    assert.ok(Math.abs(scheduled!.used - 3 * nobody!.used) < 1.5, `a scheduled task, what it started, and a workflow: ${JSON.stringify(people!.rows)}`);
+
+    const before = JSON.stringify([week, types, people]);
+    await broam.automation("PUT", "/v1/threads/{thread}/label", { operator: "ben", "work-type": "review", owner: "docs" }, { thread: "one" });
+    await broam.change("budget.edit", { budget: "storefront", name: "Shop", covers: [] });
+    for (const id of ["storefront/checkout-epic", "storefront"]) await broam.change("budget.remove", { budget: id });
+    await broam.change("workspace.remove", { workspace: broam.box.id });
+    await broam.restart();
+    assert.equal(JSON.stringify([(await weekBy("budgets"))[0], (await weekBy("work-types"))[0], (await weekBy("people"))[0]]), before);
+  });
+
+  test("an environment that does not answer is first on its page, a notification after a day, and both go once it does", async () => {
+    const other = await new T3CodeStandIn("a-box").start();
+    try {
+      broam.xolotl.keys.set("xol_other", "agents/a-box");
+      const { token } = await broam.join(other, "xol_other");
+      await broam.automation("POST", "/v1/turns", { "coding-agent": "claude-code", conversation: "broam-hook-setup", "waits-for": 2000, trial: true }, {}, 200, token);
+      await until(async () => (await broam.broam.look(), (await broam.person("environments", {})).environments.length === 2));
+      const names = async () => (await broam.person("environments", {})).environments.map(({ name, "unreachable-since": since }) => [name, since]);
+      assert.deepEqual(await names(), [["a-box", null], ["build-box", null]]);
+
+      await broam.box.stop();
+      broam.clock.now += HOUR;
+      await until(async () => (await broam.broam.look(), (await names())[0]![0] === "build-box"));
+      const [[, since]] = (await names()) as [[string, string]];
+      assert.deepEqual(await kinds(), []);
+      broam.clock.now += DAY;
+      await broam.restart();
+      assert.deepEqual([await names(), await kinds()], [[["build-box", since], ["a-box", null]], ["environment-away"]], "a restart changes neither");
+      await broam.broam.look();
+      const list = await broam.person("notifications", {});
+      assert.deepEqual(list.notifications.map(({ text, since: from, environment }) => [text, from, environment!.id]), [["build-box can’t be reached", since, broam.box.id]]);
+      await broam.change("workspace.remove", { workspace: broam.box.id, revision: list.revision });
+      assert.deepEqual([await names(), await kinds()], [[["a-box", null]], []]);
+    } finally {
+      await other.stop();
+    }
+  });
+
+  test("a planned epic and a reset that is about to expire are there from when they are so until they are dealt with", async () => {
+    await broam.thread("one");
+    await broam.work(MONDAY + DAY, { one: 0.5 });
+    const epic = { product: "storefront", epic: "search-epic" };
+    const plan = (tasks: number): Promise<unknown> => broam.automation("PUT", "/v1/owners/{product}/{epic}/estimate", { name: "Search", tasks, work: [{ provider: "claude", "work-type": "building", usd: 100 }] }, epic, 204);
+    await plan(3);
+    const since = new Date(broam.clock.now * 1000).toISOString().replace(".000", "");
+    broam.clock.now += HOUR;
+    await plan(4);
+    const list = await broam.person("notifications", {});
+    assert.deepEqual(list.notifications.map(({ id, since: from, text, epic: of }) => [id, from, text, of!.estimate!.tasks]), [["epic-planned:storefront/search-epic", since, "Search is planned and has no budget", 4]]);
+
+    const held = (expiresAt: number | null): void => void broam.xolotl.reads.push({ at: broam.clock.now - MINUTE, provider: "claude", windows: [{ name: "7d", used: 12, resetsAt: MONDAY + WEEK, length: WEEK }], ...(expiresAt === null ? { heldResets: [] } : { heldResets: [{ expiresAt, count: 2, refills: ["7d"] }] }) });
+    held(broam.clock.now + DAY + HOUR);
+    await broam.broam.look();
+    assert.deepEqual(await kinds(), ["epic-planned"]);
+    broam.clock.now += 2 * HOUR;
+    assert.deepEqual(await kinds(), ["reset-due", "epic-planned"]);
+    broam.xolotl.isSilent = true;
+    await broam.broam.look().catch(() => undefined);
+    assert.deepEqual(await kinds(), ["reset-due", "epic-planned"], "only a reading ends it");
+    broam.xolotl.isSilent = false;
+    broam.clock.now += HOUR;
+    held(null);
+    await broam.broam.look();
+    assert.deepEqual(await kinds(), ["epic-planned"]);
+    await broam.change("budget.add", { budget: budget("Search", 20, { owner: "storefront/search-epic" }), revision: (await broam.person("notifications", {})).revision });
+    assert.deepEqual(await kinds(), []);
+  });
+});
+
+test("a store that Broam 0.1.3 wrote shows its finished week without what nobody kept, and the week that was open then with everything", async () => {
+  const broam = await Serving.start(false, (serving) => {
+    mkdirSync(serving.dataDir(), { recursive: true });
+    for (const name of ["broam", "turns"]) {
+      const db = new DatabaseSync(join(serving.dataDir(), `${name}.db`));
+      db.exec(readFileSync(new URL(`releases/0.1.3/${name}.sql`, import.meta.url), "utf8"));
+      db.close();
+    }
+    // The workspace of then is gone, and the one of this test has another key.
+    serving.xolotl.keys.set("xol_box", "agents/other-box");
+    serving.clock.now = MONDAY + WEEK + 6 * HOUR;
+    serving.xolotl.reads.push({ at: serving.clock.now - MINUTE, provider: "claude", windows: [{ name: "7d", used: 6, resetsAt: MONDAY + 2 * WEEK, length: WEEK }] });
+  });
+  try {
+    const weeks = async (by: "budgets" | "work-types" | "people") => (await broam.person("report", { by })).pools[0]!.weeks;
+    const unknown = { extra: null, share: null, borrowed: null, lent: null, expired: null };
+    const [old] = await weeks("budgets");
+    assert.deepEqual(old, { "began-at": "2027-03-01T09:00:00Z", "ended-at": "2027-03-08T09:00:00Z", used: 39, expired: 61, elsewhere: 0, "before-measuring": 0, reserve: null, rows: [
+      { kind: "budget", id: "storefront", name: "storefront", product: null, used: 30.7, ...unknown },
+      { kind: "budget", id: "storefront/checkout-epic", name: "checkout-epic", product: "storefront", used: 14.2, ...unknown },
+      { kind: "budget", id: "unassigned", name: "Unassigned", product: null, used: 8.3, ...unknown },
+    ] });
+    assert.deepEqual((await weeks("people"))[0]!.rows.map(({ kind, id, used, extra }) => [kind, id, used, extra]), [["operator", "ana", 16.6, null], ["nobody", null, 22.4, null]]);
+    assert.deepEqual((await weeks("work-types"))[0]!.rows.map(({ name, used }) => [name, used]), [["Building", 16.5], ["Review", 14.2], ["No type", 8.3]]);
+
+    // The week goes on where it was, with its override, and ends.
+    const { budgets } = (await broam.person("budgets", {})).division;
+    assert.deepEqual(budgets.map(({ id, share }) => [id, share]), [["storefront", 40], ["storefront/checkout-epic", 10], ["unassigned", 50]]);
+    broam.xolotl.reads.push({ at: MONDAY + 2 * WEEK - HOUR, provider: "claude", windows: [{ name: "7d", used: 6, resetsAt: MONDAY + 2 * WEEK, length: WEEK }] });
+    broam.clock.now = MONDAY + 2 * WEEK + HOUR;
+    broam.xolotl.reads.push({ at: broam.clock.now - MINUTE, provider: "claude", windows: [{ name: "7d", used: 1, resetsAt: MONDAY + 3 * WEEK, length: WEEK }] });
+    await broam.broam.look();
+    const [latest, ...rest] = await weeks("budgets");
+    assert.deepEqual(rest, [old]);
+    const [storefront] = latest!.rows;
+    assert.deepEqual([latest!.reserve!.share, storefront!.name, storefront!.share, storefront!.extra! > 1, latest!.rows.at(-1)!.expired! > 30], [10, "Storefront", 40, true, true], JSON.stringify(latest));
+  } finally {
+    await broam.stop();
+  }
+});
+
+test("a large installation is read in parts that Kiroshi passes on, which have everything once", async () => {
+  const [ENVIRONMENTS, PROJECTS, BUDGETS] = [200, 30, 60];
+  const broam = await Serving.start(false, (serving) => {
+    const store = new Store(serving.dataDir());
+    store.transaction(() => {
+      for (let index = 0; index < ENVIRONMENTS; index++) {
+        const workspace = randomUUID();
+        store.join({ workspace, name: `environment-${index}`, address: `http://environment-${index}.example.com:3773`, clients: [`agents/environment-${index}`], token: workspace, session: "{}" }, MONDAY);
+        store.saveProjects(Array.from({ length: PROJECTS }, (_, number) => ({ workspace, id: `${workspace}-project-${number}`, name: `Project ${number} of environment ${index}` })));
+      }
+    });
+    store.close();
+  });
+  try {
+    for (const provider of ["claude", "codex"]) broam.xolotl.reads.push({ at: MONDAY, provider, windows: [{ name: "7d", used: 5, resetsAt: MONDAY + WEEK, length: WEEK }, ...(provider === "claude" ? [{ name: "7d-fable", used: 5, resetsAt: MONDAY + WEEK, length: WEEK }] : [])] });
+    broam.box.limits = { readAt: MONDAY, windows: ["gemini-weekly", "3p-weekly"].map((id) => ({ id, minutes: WEEK / MINUTE, used: 5, resetsAt: MONDAY + WEEK })) };
+    await until(async () => (await broam.broam.look(), (await broam.person("budgets", {})).division.pools.length === 5));
+    for (let index = 0; index < BUDGETS - 1; index++) await broam.change("budget.add", { budget: { name: `Product with a long name ${index}`, product: null, share: 1, covers: [] } });
+
+    const sizes: [string, number][] = [];
+    /** Reads every part of an answer, and gives what each of its lists has. */
+    const whole = async <Action extends "budget" | "choices" | "environments" | "report">(action: Action, payload: PeopleActions[Action]["payload"]): Promise<Record<string, unknown[]>> => {
+      const all: Record<string, unknown[]> = {};
+      for (let after: string | undefined; ; ) {
+        const part = await broam.person(action, { ...payload, ...(after === undefined ? {} : { after }) } as never);
+        sizes.push([action, Buffer.byteLength(JSON.stringify({ result: part }))]);
+        for (const [name, value] of Object.entries(part)) if (Array.isArray(value)) (all[name] ??= []).push(...value);
+        if (part.next === null) return all;
+        after = part.next;
+      }
+    };
+    const unassigned = await whole("budget", { budget: "unassigned" });
+    assert.equal(new Set(unassigned["covers"]!.map((one) => JSON.stringify((one as { source: unknown }).source))).size, ENVIRONMENTS * PROJECTS);
+    assert.equal(unassigned["covers"]!.length, ENVIRONMENTS * PROJECTS);
+    for (const [action, name] of [["choices", "environments"], ["environments", "environments"]] as const) {
+      const { [name]: found } = await whole(action, {});
+      assert.deepEqual([found!.length, new Set(found!.map((one) => (one as { id: string }).id)).size], [ENVIRONMENTS + 1, ENVIRONMENTS + 1], action);
+    }
+    await whole("report", { by: "budgets" });
+    sizes.push(["budgets", Buffer.byteLength(JSON.stringify(await broam.person("budgets", {})))], ["notifications", Buffer.byteLength(JSON.stringify(await broam.person("notifications", {})))]);
+    assert.ok(sizes.filter(([action]) => action === "choices").length > 3, JSON.stringify(sizes));
+    for (const [action, size] of sizes) assert.ok(size <= 205 * 1024, `${action} has ${size} bytes`);
+  } finally {
+    await broam.stop();
+  }
+});

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import { divisionView } from "../src/api/division.ts";
+import { report } from "../src/api/report.ts";
 import { isSound, Refused, withEditedBudget, withFinished, withNewBudget, withoutOne, withShares, type Budgeting, type There } from "../src/budgets/budgets.ts";
 import { boundsOf, budgetFor, shareOf, UNASSIGNED } from "../src/budgets/division.ts";
 import { gateOf } from "../src/decisions/decisions.ts";
@@ -286,6 +287,26 @@ for (const [seed, isFinishing] of [[8, false], [13, false], [2, true]] as const)
       }
       return sums;
     };
+    /** Each finished week as each view first showed it. */
+    const reported = new Map<string, string>();
+    /** Each view of a finished week adds up to what the provider said, and nothing that happens later changes it. */
+    const checkReports = (what: string): void => {
+      for (const pool of standings.now.measured.pools) for (const by of ["budgets", "work-types", "people"] as const) {
+        const { pools: [view] } = report({ now, caller: "", xolotlSilentSince: null, pools: [pool], corrections: [], store }, by, undefined);
+        for (const week of view!.weeks) {
+          const tenths = (percents: readonly number[]): number => percents.reduce((sum, one) => sum + Math.round(one * 10), 0);
+          assert.equal(tenths([...week.rows.filter(({ product }) => product === null).map((row) => row.used), week.elsewhere ?? 0, week["before-measuring"]]), tenths([week.used]), what);
+          if (by === "budgets") {
+            const outer = week.rows.filter(({ product }) => product === null);
+            assert.equal(tenths([...outer.map((row) => row.share!), week.reserve!.share]), 1000, what);
+            assert.ok(tenths(outer.map((row) => row.lent!)) <= tenths(outer.map((row) => row.borrowed!)) + outer.length, what);
+            for (const row of outer) assert.ok(row.expired! <= row.share! && row.extra! <= row.used, what);
+          }
+          const key = `${pool.id} ${by} ${week["ended-at"]}`;
+          assert.equal(reported.getOrInsertComputed(key, () => JSON.stringify(week)), JSON.stringify(week), what);
+        }
+      }
+    };
     /** Every interval by itself, from the whole record: what Broam keeps adds them up. */
     const measured = (): ReturnType<typeof measure>[] => {
       const usage = store.usageOf(LIMITS[0], 0);
@@ -296,6 +317,7 @@ for (const [seed, isFinishing] of [[8, false], [13, false], [2, true]] as const)
       const { division, covers } = budgets.now();
       assert.ok(isSound({ division, covers }), what);
       assert.equal(store.divisionRevision(), expectedRevision, what);
+      checkReports(what);
       const view = divisionView({ now, corrections: [], standing: standings.now, covers, revision: store.divisionRevision() });
       assert.equal(view.revision, expectedRevision, what);
       for (const [index, limit] of LIMITS.entries()) {
@@ -352,5 +374,6 @@ for (const [seed, isFinishing] of [[8, false], [13, false], [2, true]] as const)
     }
     for (const kind of ["share", "add", "edit", "remove", "label", "move", "project", "undo", "stale", "repeat", "A week in which this was changed is over.", "A thread that this covers was labelled or moved since.", ...(isFinishing ? ["finish", "put back", "This epic was opened again since."] : [])]) assert.ok(happened.has(kind), `${kind} never happened`);
     assert.ok(LIMITS.every((limit) => store.periodsOf(limit).length > 0), "a week was settled");
+    assert.ok([...reported.values()].some((week) => JSON.stringify(JSON.parse(week).rows).includes('"borrowed":') && JSON.parse(week).rows.some((row: { readonly lent: number | null }) => (row.lent ?? 0) > 0)), "something was lent in a finished week");
   });
 }

@@ -8,7 +8,7 @@ import { after, afterEach, before, beforeEach, suite, test } from "node:test";
 
 import { ConfigurationError } from "../src/configuration/configuration.ts";
 import { loadService } from "../src/configuration/service.ts";
-import type { JoinAnswer, Overview, PeopleAnswer } from "../src/interface/http-api.generated.ts";
+import type { JoinAnswer, PeopleAnswer } from "../src/interface/http-api.generated.ts";
 import type { Log } from "../src/log.ts";
 import { DAY, HOUR, INTERVAL, MINUTE, WEEK } from "../src/pools/types.ts";
 import { Service } from "../src/service.ts";
@@ -17,6 +17,7 @@ import { TurnStore } from "../src/store/turn-store.ts";
 import { VERSION } from "../src/version.ts";
 import { sessionDigest } from "../src/sources/sessions.ts";
 import { assertDefined, assertResult } from "./definition.ts";
+import { overviewOf, type Overview } from "./serving.ts";
 import { KiroshiStandIn } from "./stand-ins/kiroshi.ts";
 import { T3CodeStandIn } from "./stand-ins/t3code.ts";
 import { XolotlStandIn } from "./stand-ins/xolotl.ts";
@@ -78,12 +79,11 @@ suite("Broam with stand-ins for Xolotl, Kiroshi and T3 Code", () => {
     assertDefined("POST", path, answer.status, body);
     return body;
   };
-  const read = async (): Promise<Overview> => {
-    const answer = await people(kiroshi.signed("overview"));
-    assert.ok("result" in answer, JSON.stringify(answer));
-    assertResult("overview", answer.result);
-    return answer.result as unknown as Overview;
-  };
+  const read = (): Promise<Overview> => overviewOf(async (action, payload) => {
+    const answer = await people(kiroshi.signed(action, payload));
+    if ("result" in answer) assertResult(action, answer.result);
+    return answer as never;
+  });
   const refusedCode = (answer: PeopleAnswer): string | undefined => ("refused" in answer ? answer.refused.code : undefined);
 
   /** Claude's week as Xolotl reads it: whole percents, a minute before each interval ends. */
@@ -164,12 +164,12 @@ suite("Broam with stand-ins for Xolotl, Kiroshi and T3 Code", () => {
     await broam.look();
     const page = await read();
     assert.deepEqual([page.division.pools, page["unread-providers"]], [[], [{ provider: { id: "claude", name: "Claude" }, since: "2027-03-01T09:00:00Z" }]]);
-    assert.deepEqual(page.models.map(({ model, "draws-on-a-pool": draws }) => [model, draws]).sort(), [["claude-opus-5-6", null], ["glm-5.2-air", false]]);
+    assert.deepEqual(page.models.map(({ model, "draws-on-a-pool": draws }) => [model, draws]).sort(), [["claude-opus-5-6", null]], "what is used from no subscription has no column");
 
     xolotl.reads.push({ at: clock.now - 1, provider: "claude", windows: [{ name: "7d", used: 12, resetsAt: MONDAY + WEEK, length: WEEK }] });
     await broam.look();
     const then = await read();
-    assert.deepEqual([then["unread-providers"], then.division.pools.map(({ name, used }) => [name, used]), then.models.map(({ model }) => model)], [[], [["Claude", 12]], ["glm-5.2-air"]]);
+    assert.deepEqual([then["unread-providers"], then.division.pools.map(({ name, used }) => [name, used]), then.models], [[], [["Claude", 12]], []]);
   });
 
   test("a stop of an hour changes nothing that a person sees once Broam is back", async () => {
@@ -321,15 +321,15 @@ suite("Broam with stand-ins for Xolotl, Kiroshi and T3 Code", () => {
   });
 
   test("a call is taken at the bare address too, and none that Kiroshi did not sign for a person", async () => {
-    assert.ok("result" in (await people(kiroshi.signed("overview"), "/")));
-    const signed = kiroshi.signed("overview");
+    assert.ok("result" in (await people(kiroshi.signed("budgets"), "/")));
+    const signed = kiroshi.signed("budgets");
     assert.equal(refusedCode(await people({ ...signed, headers: { "content-type": "application/json" } })), "unknown-kiroshi");
     assert.equal(refusedCode(await people({ ...signed, body: signed.body.replace("Ana", "Bob") })), "unknown-kiroshi");
     assert.equal(refusedCode(await people(kiroshi.signed("shares.save"))), "invalid-call");
     assert.equal(refusedCode(await people(kiroshi.signed("constructor"))), "invalid-call");
     assert.equal((await fetch(`${broam.url}/`)).status, 404);
     assert.equal(await (await fetch(`${broam.url}/healthz`)).text(), "ok");
-    const proxied = await people(kiroshi.signed("overview"), "/", { "x-forwarded-proto": "https", "x-forwarded-host": "broam.example.com" });
+    const proxied = await people(kiroshi.signed("environments"), "/", { "x-forwarded-proto": "https", "x-forwarded-host": "broam.example.com" });
     assert.ok("result" in proxied);
     assert.equal(proxied.result["join-command"], "npx @wyrd-company/broam-hook setup https://broam.example.com");
   });
