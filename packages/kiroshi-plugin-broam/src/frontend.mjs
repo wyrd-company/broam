@@ -9885,23 +9885,31 @@ function mountThreadDetails({ element, scope, host, signal, pollIdleMs = POLL_ID
     return Boolean(now && now.key === origin.key);
   };
 
-  function resetSessionLocalState() {
+  function clearThread() {
     threadController?.abort();
     choicesController?.abort();
     pollTimer = clearTimer(pollTimer);
     elapsed.stop();
     activePressFocus.clear();
     nodeCache.clear();
-    state.callerVerified = false;
     state.threadView = null;
     state.drawnThread = null;
     state.fetchedAt = null;
+    state.transport = null;
     state.placeError = null;
     state.otherForm = null;
     state.labelForm = null;
-    state.choices = null;
     state.lastWithdrawn = false;
+    state.isOpen = false;
+    hadOpenPress = false;
     amountOrder.reset();
+  }
+
+  /** Nothing of this session stays. */
+  function resetSessionLocalState() {
+    clearThread();
+    state.callerVerified = false;
+    state.choices = null;
   }
 
   function reconcileLabelForm(nextView) {
@@ -11160,24 +11168,8 @@ function mountThreadDetails({ element, scope, host, signal, pollIdleMs = POLL_ID
         if (state.transport) void loadThread({ silent: true });
         return;
       }
-      threadController?.abort();
-      choicesController?.abort();
-      pollTimer = clearTimer(pollTimer);
-      elapsed.stop();
-      activePressFocus.clear();
-      nodeCache.clear();
+      clearThread();
       state.loading = Boolean(state.scope.isServerThread && nextRef);
-      state.threadView = null;
-      state.drawnThread = null;
-      state.fetchedAt = null;
-      state.transport = null;
-      state.placeError = null;
-      state.otherForm = null;
-      state.labelForm = null;
-      state.lastWithdrawn = false;
-      state.isOpen = false;
-      hadOpenPress = false;
-      amountOrder.reset();
       render();
       if (state.scope.isServerThread && nextRef && isVisible()) {
         void loadThread();
@@ -11863,6 +11855,15 @@ const fieldCoordinator = {
     }, 0);
   },
 
+  /** Nothing of this session, no read under way and none to come. */
+  reset() {
+    this.controller?.abort();
+    clearTimeout(this.timer);
+    clearTimeout(this.retryTimer);
+    this.controller = this.timer = this.retryTimer = this.known = null;
+    this.requestSeq += 1;
+  },
+
   async refresh() {
     if (this.observers.size === 0) return;
     const active = [...this.observers.values()].filter((obs) => !obs.signal.aborted && typeof obs.callOperation === "function");
@@ -11971,10 +11972,7 @@ const fieldCoordinator = {
     const unsubSettings = broamStore.subscribeHost(obs, context.signal);
     const unsubStore = broamStore.subscribe(context.signal, (reason, detail) => {
       if (reason === "session") {
-        this.controller?.abort();
-        this.controller = null;
-        this.known = null;
-        this.requestSeq += 1;
+        this.reset();
         const defaults = defaultChoicesFor(fieldId);
         if (!obs.signal.aborted) {
           obs.sink.setChoices?.(defaults);
@@ -11986,24 +11984,18 @@ const fieldCoordinator = {
         this.scheduleRefresh();
       } else if (reason === "thread-read") {
         // The open thread is read every few seconds, so its row in the list need not be older.
-        const entry = this.known?.byThread.get(broamRefKey(detail.thread));
-        if (entry && (entry.budget !== detail.budget.id || entry["work-type"] !== detail.label["work-type"].value)) this.scheduleRefresh();
+        // A thread that has just begun is listed before Broam knows it.
+        const key = broamRefKey(detail.thread);
+        if (!this.known || !obs.threads.some((ref) => threadRefKey(ref) === key)) return;
+        const entry = this.known.byThread.get(key);
+        if (entry?.budget !== detail.budget.id || entry["work-type"] !== detail.label["work-type"].value) this.scheduleRefresh();
       }
     });
     const cleanup = () => {
       unsubSettings();
       unsubStore();
       if (this.observers.get(fieldId) === obs) this.observers.delete(fieldId);
-      if (this.observers.size === 0) {
-        this.controller?.abort();
-        this.controller = null;
-        this.known = null;
-        clearTimeout(this.retryTimer);
-        if (this.timer !== null) {
-          clearTimeout(this.timer);
-          this.timer = null;
-        }
-      }
+      if (this.observers.size === 0) this.reset();
     };
     context.signal.addEventListener("abort", cleanup, { once: true });
     this.scheduleRefresh();
@@ -12021,7 +12013,9 @@ const fieldCoordinator = {
 async function setBudget({ thread, host, signal }, shown, budget) {
   const ref = { workspace: thread.environmentId, thread: thread.threadId };
   const say = (description) => host.notify({ type: "error", title: "Budget not changed", description });
+  const isOver = ({ kind }) => kind === "cancelled" || kind === "session_changed";
   const read = await callBroam(host, "thread", { thread: ref }, { signal });
+  if (isOver(read)) return;
   if (!read.ok) return say(read.refused?.message ?? read.message);
   if (read.result.budget.id !== shown) {
     fieldCoordinator.scheduleRefresh();
@@ -12036,9 +12030,11 @@ async function setBudget({ thread, host, signal }, shown, budget) {
     label: "Change budget and move this week’s use",
     signal,
   });
-  if (answer.ok) return;
+  // No card shows this press, so it must not wait for one. A press that is still under way stays.
   broamStore.dismissPress(scopeKey, host);
-  if (answer.kind === "refused") say(answer.refused.message);
+  if (answer.ok || isOver(answer)) return;
+  if (answer.kind === "blocked") say("The change before this one is still under way.");
+  else if (answer.kind !== "unreachable") say(answer.refused?.message ?? answer.message);
   else host.notify({ type: "warning", title: "Broam didn’t answer", description: "The thread’s budget may have changed. Look at it before you set it again." });
 }
 

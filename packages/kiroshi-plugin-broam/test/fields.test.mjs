@@ -304,7 +304,7 @@ function openList(t, { budgets, onAction = () => null }) {
     viewOf,
     of: (action) => calls.filter((call) => call.action === action).map(({ payload }) => payload),
     shown: (threadId) => values.findLast(({ thread }) => thread.threadId === threadId)?.value,
-    entries: (threadId) => menu.items({ scope: { thread: { environmentId: WS_BUILD, threadId } }, host, signal: new AbortController().signal }),
+    entries: (threadId, signal = new AbortController().signal) => menu.items({ scope: { thread: { environmentId: WS_BUILD, threadId } }, host, signal }),
   };
 }
 
@@ -353,6 +353,100 @@ test("setting a budget from the menu writes nothing over what somebody else chan
   const [, first, second] = list.of("thread.label");
   assert.equal(first["change-id"], second["change-id"]);
   assert.match(list.notes[2].description, /may have changed/u);
+});
+
+test("setting a budget from the menu tells each way of not ending from a Broam that did not answer", async (t) => {
+  let answer = null;
+  const list = openList(t, { budgets: { "thread-a": "storefront" }, onAction: (action) => (action === "thread.label" ? answer : null) });
+  await settle();
+  const set = (signal) => list.entries("thread-a", signal)[0].items[1].run();
+
+  let respond;
+  answer = new Promise((resolve) => (respond = resolve));
+  const first = set();
+  await settle();
+  await set();
+  assert.deepEqual(list.notes.map(({ description }) => description), ["The change before this one is still under way."]);
+  respond({ result: { result: { "undo-until": null } } });
+  await first;
+  assert.equal(list.notes.length, 1, "the change that was under way ends as if nobody had pressed again");
+  assert.equal(list.of("thread.label").length, 1);
+
+  const stop = new AbortController();
+  // As Kiroshi ends a call that is taken back.
+  answer = new Promise((resolve) => stop.signal.addEventListener("abort", () => resolve({ error: { code: "cancelled", message: "Cancelled." } })));
+  const ended = set(stop.signal);
+  await settle();
+  stop.abort();
+  await ended;
+  assert.equal(list.notes.length, 1, "nothing is said of a change that the person's own sign-out ended");
+
+  answer = { error: { code: "denied", message: "Broam is not connected." } };
+  await set();
+  assert.deepEqual(list.notes.at(-1), { type: "error", title: "Budget not changed", description: "Broam is not connected." });
+});
+
+/** A list of its own, made of the sources, with a clock that the test turns. */
+async function openClockedList(t, { threads, answer }) {
+  const { broamStore } = await import("../src/frontend/api.mjs");
+  const { budgetMenuItems, createThreadFieldContributions } = await import("../src/frontend/fields.mjs");
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const values = [];
+  const stop = new AbortController();
+  t.after(() => stop.abort());
+  const window = { asked: 0, settings: null };
+  const host = { callOperation: createBackendCallOperation(async () => (window.asked += 1, answer())), getSettings: () => Object.freeze({}) };
+  createThreadFieldContributions()[0].observe({
+    ...host,
+    threads: threads.map((threadId) => ({ environmentId: WS_BUILD, threadId })),
+    signal: stop.signal,
+    onSettingsChange: (listener) => ((window.settings = listener), () => {}),
+    sink: { setChoices: () => {}, set: (entries) => values.push(...entries.map(({ value }) => value)), fail: assert.fail },
+  });
+  const pass = async (ms) => {
+    t.mock.timers.tick(ms);
+    for (let turn = 0; turn < 80; turn += 1) await Promise.resolve();
+  };
+  await pass(1);
+  return Object.assign(window, {
+    values,
+    pass,
+    read: (threadId, budget) => broamStore.notify("thread-read", { thread: { workspace: WS_BUILD, thread: threadId }, budget: { id: budget }, label: { "work-type": { value: null } } }),
+    entries: (threadId) => budgetMenuItems({ scope: { thread: { environmentId: WS_BUILD, threadId } }, host, signal: stop.signal }),
+  });
+}
+
+const listAnswer = (budgets) => ({ result: { result: { caller: "caller-ana-opaque-key-0001", threads: Object.entries(budgets).map(([thread, budget]) => ({ thread: { workspace: WS_BUILD, thread }, budget, "work-type": null, held: false })), budgets: [{ id: "storefront", name: "Storefront" }], "work-types": [] } } });
+
+test("a thread that has just begun gets its budget in the list and its menu as soon as Broam knows it", async (t) => {
+  const budgets = {};
+  const list = await openClockedList(t, { threads: ["thread-new"], answer: () => listAnswer(budgets) });
+  assert.deepEqual(list.values, [null]);
+  assert.deepEqual(list.entries("thread-new"), []);
+
+  budgets["thread-new"] = "unassigned";
+  list.read("thread-new", "unassigned");
+  await list.pass(1);
+  assert.equal(list.asked, 2);
+  assert.equal(list.entries("thread-new")[0]?.title, "Set budget", "also without a budget, because only the menu gives it one");
+
+  budgets["thread-new"] = "storefront";
+  list.read("thread-new", "storefront");
+  await list.pass(1);
+  assert.equal(list.values.at(-1), "storefront");
+  list.read("thread-elsewhere", "storefront");
+  await list.pass(1);
+  assert.equal(list.asked, 3, "a thread that is not listed changes nothing");
+});
+
+test("nothing is asked for a list after its session has ended", async (t) => {
+  let isAway = true;
+  const list = await openClockedList(t, { threads: ["thread-a"], answer: () => (isAway ? { error: { code: "backend_failed", message: "External connection failed to answer." } } : listAnswer({})) });
+  assert.equal(list.asked, 1);
+  list.settings(null);
+  isAway = false;
+  await list.pass(60_000);
+  assert.equal(list.asked, 1);
 });
 
 test("the list follows the thread that is open, and asks a Broam that was away again by itself", async (t) => {

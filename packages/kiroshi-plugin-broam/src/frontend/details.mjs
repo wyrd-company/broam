@@ -249,23 +249,31 @@ export function mountThreadDetails({ element, scope, host, signal, pollIdleMs = 
     return Boolean(now && now.key === origin.key);
   };
 
-  function resetSessionLocalState() {
+  function clearThread() {
     threadController?.abort();
     choicesController?.abort();
     pollTimer = clearTimer(pollTimer);
     elapsed.stop();
     activePressFocus.clear();
     nodeCache.clear();
-    state.callerVerified = false;
     state.threadView = null;
     state.drawnThread = null;
     state.fetchedAt = null;
+    state.transport = null;
     state.placeError = null;
     state.otherForm = null;
     state.labelForm = null;
-    state.choices = null;
     state.lastWithdrawn = false;
+    state.isOpen = false;
+    hadOpenPress = false;
     amountOrder.reset();
+  }
+
+  /** Nothing of this session stays. */
+  function resetSessionLocalState() {
+    clearThread();
+    state.callerVerified = false;
+    state.choices = null;
   }
 
   function reconcileLabelForm(nextView) {
@@ -1524,24 +1532,8 @@ export function mountThreadDetails({ element, scope, host, signal, pollIdleMs = 
         if (state.transport) void loadThread({ silent: true });
         return;
       }
-      threadController?.abort();
-      choicesController?.abort();
-      pollTimer = clearTimer(pollTimer);
-      elapsed.stop();
-      activePressFocus.clear();
-      nodeCache.clear();
+      clearThread();
       state.loading = Boolean(state.scope.isServerThread && nextRef);
-      state.threadView = null;
-      state.drawnThread = null;
-      state.fetchedAt = null;
-      state.transport = null;
-      state.placeError = null;
-      state.otherForm = null;
-      state.labelForm = null;
-      state.lastWithdrawn = false;
-      state.isOpen = false;
-      hadOpenPress = false;
-      amountOrder.reset();
       render();
       if (state.scope.isServerThread && nextRef && isVisible()) {
         void loadThread();

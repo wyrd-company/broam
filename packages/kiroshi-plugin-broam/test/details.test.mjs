@@ -1168,3 +1168,25 @@ test("a press that Broam has not answered opens the row", async (t) => {
   await waitTick();
   assert.equal(env.card.isOpen, false, "a person can close it all the same");
 });
+
+test("the end of a session leaves no row behind, and the next person begins with a closed one", async (t) => {
+  let answer = { error: { code: "backend_failed", message: "External connection failed to answer." } };
+  const env = createDetailsEnv(async () => answer, { scope: threadScope("thread-row-5") });
+  t.after(() => env.cleanup());
+  await waitTick();
+  assert.match(env.text(), /Broam can’t be reached/u);
+  env.signOut();
+  assert.equal(env.el.childElementCount, 0);
+
+  env.setSettings(Object.freeze({ again: 1 }), { notify: true });
+  answer = { result: { result: makeThreadView() } };
+  env.setVisibility("visible");
+  await waitTick();
+  env.card.main().click();
+  assert.equal(env.card.isOpen, true);
+  answer = { result: { result: makeThreadView({ caller: "caller-of-ben" }) } };
+  env.setVisibility("visible");
+  await waitTick(60);
+  assert.match(env.text(), /^Checkout/u);
+  assert.equal(env.card.isOpen, false);
+});
