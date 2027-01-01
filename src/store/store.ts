@@ -1635,6 +1635,16 @@ export class Store {
     return this.#all("SELECT * FROM (SELECT number, name, value, at, lead(at) OVER (PARTITION BY name ORDER BY number) AS goneAt FROM recorded WHERE substr(name, 1, ?1) = ?2) WHERE value IS NOT NULL ORDER BY number", kind.length, kind).map(({ name, value, at, goneAt }) => ({ ...(JSON.parse(value as string) as Value), of: (name as string).slice(kind.length), at: at as Seconds, goneAt: goneAt as Seconds | null }));
   }
 
+  /** What people entered, including edits and undo, as it stood at each interval end. */
+  recordedResets(): (Announcement & Since & { readonly of: PoolId })[] {
+    return this.#recorded<Announcement>(EXPECTED_RESET(""));
+  }
+
+  /** A reading changes what is shown. Its processing time is never a change to the history of what people entered. */
+  resolveExpectedReset(pool: PoolId, entry: Announcement | null): void {
+    this.#run("UPDATE setting SET value = ?, change = 'reading' WHERE name = ?", entry === null ? null : JSON.stringify(entry), EXPECTED_RESET(pool));
+  }
+
   /** The entries that still belong to an open week, including those that were missed. */
   expectedResets(): Map<PoolId, Announcement> {
     const prefix = EXPECTED_RESET("");

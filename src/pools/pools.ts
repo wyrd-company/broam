@@ -3,11 +3,11 @@ import { WEEKS_BEFORE, type PastWeek } from "../budgets/waiting.ts";
 import type { KnownProvider, PoolId } from "../interface/http-api.generated.ts";
 import type { AccountsThere } from "../sources/t3code.ts";
 import type { AccountNow, AccountReadings, IntervalRead, Xolotl } from "../sources/xolotl.ts";
-import { EXPECTED_RESET, type Account, type Purpose, type Store } from "../store/store.ts";
+import type { Account, Purpose, Store } from "../store/store.ts";
 import { afterReadings } from "./expected-resets.ts";
 import { isFirstDay, WEEK_MEASURED } from "./forecast.ts";
-import { kindOf, type Corrections } from "./limits.ts";
-import { measure, summed, type Charge, type EndedPeriod, type MeasuredPeriod, type PoolState, type Recorded } from "./measure.ts";
+import { drawsOn, kindOf, type Corrections } from "./limits.ts";
+import { firstWorkOf, measure, summed, type Charge, type EndedPeriod, type MeasuredPeriod, type PoolState, type Recorded } from "./measure.ts";
 import { periodsOf } from "./periods.ts";
 import { promotionsOf } from "./promotions.ts";
 import { DAY, endOf, INTERVAL, intervalAt, intervalFrom, poolId, WEEK, type Limit, type Reading, type Seconds, type UsageIn } from "./types.ts";
@@ -340,7 +340,7 @@ export class Pools {
       const entry = entries.get(id);
       if (entry !== undefined) {
         const next = entry.account === limit.account && present !== null ? afterReadings(entry, prevEnd, found.accepted ?? []) : null;
-        if (next !== entry) this.#store.transaction(() => this.#store.changeSettings(new Map([[EXPECTED_RESET(id), next]]), "reading", now));
+        if (next !== entry) this.#store.resolveExpectedReset(id, next);
       }
       const firstReadAt = beginning === null ? this.#store.firstReadingAt(own) : null;
       if (kindOf(limit) !== "weekly" || present === null || !isFirstDay(present)) return { id, limit, state, latest: null, previous: null, endedAt, prevEnd, firstReadAt, charges, noted, before };
@@ -437,7 +437,7 @@ export class Pools {
         const { ended: [first], state } = own === settled && time === to ? found : measured(time, own);
         return { limits: measured.limitsBy(time), ...(first === undefined ? { period: state.present, used: state.used ?? 0 } : { period: first.period, used: first.period.divided }) };
       };
-      return { start, from, end, prevEnd, resetsAt, asOf, before: this.#before(limit, periods.slice(0, index), start, (end) => knownAt(to, end)) };
+      return { start, from, end, prevEnd, resetsAt, asOf, outerEndAt: measured.outerEndAt, before: this.#before(limit, periods.slice(0, index), start, (end) => knownAt(to, end)) };
     });
   }
 
@@ -456,7 +456,16 @@ export class Pools {
       const used = ownIn(usage.slice(0, usage.findLastIndex(({ interval }) => interval < time) + 1), time);
       return measure(limit, limitsBy(time), this.#corrections, { ...settled, readings: readings.filter(({ known }) => known < time), usage: workspaceOf === null ? used : used.map((one) => ({ ...one, workspace: workspaceOf(one) })), through: time, promotions, isOver: goneAt !== undefined }, goneAt ?? time);
     };
-    return Object.assign(measured, { limitsBy, hasReadingIn: (interval: Seconds): boolean => read().readings.some(({ known }) => known >= interval && known < interval + INTERVAL) });
+    // A whole-account week can end before the inner one. A later pass may already have settled it.
+    // Look only at retained readings known by this interval, never at the current entry or the time of the pass.
+    const outerReadings = new Map<Limit, ReturnType<Store["knownReadings"]>>();
+    const outerEndAt = (outer: Limit, time: Seconds): Seconds => {
+      const readings = outerReadings.getOrInsertComputed(outer, () => this.#store.knownReadings(outer, 0)).filter(({ known }) => known < time);
+      const known = limitsBy(time);
+      const work = firstWorkOf(ownIn(usage.filter(({ interval }) => interval < time), time), ({ model }) => drawsOn(outer, model, known, this.#corrections));
+      return periodsOf(null, readings, outer.length!, time, work).at(-2)?.end ?? 0;
+    };
+    return Object.assign(measured, { limitsBy, outerEndAt, hasReadingIn: (interval: Seconds): boolean => read().readings.some(({ known }) => known >= interval && known < interval + INTERVAL) });
   }
 
   /** Reads what was done in the weeks before one that began at a time: those that are settled, and those that are over and not settled yet, as they would be. */
@@ -491,6 +500,7 @@ interface MeasuredBy {
   (time: Seconds, settled: Settled, goneAt?: Seconds): Measurement;
   /** The limits that were found by a time. */
   readonly limitsBy: (time: Seconds) => readonly Limit[];
+  readonly outerEndAt: OpenWeek["outerEndAt"];
   /** Whether a reading became known in an interval. */
   readonly hasReadingIn: (interval: Seconds) => boolean;
 }

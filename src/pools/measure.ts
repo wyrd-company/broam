@@ -338,7 +338,8 @@ export function measure(limit: Limit & { readonly length: Seconds }, limits: rea
 
 const learnedOf = (rate: Rate | undefined): Learned | null => (rate === undefined ? null : { since: rate.since, stretches: rate.stretches.slice(-LEARNED_FROM), low: [...rate.low] });
 
-function firstWorkOf(usage: readonly UsageIn[], draws: (usage: UsageIn) => boolean): FirstWork {
+/** Finds the first measured work for a pool when deciding whether an unused week moved. */
+export function firstWorkOf(usage: readonly UsageIn[], draws: (usage: UsageIn) => boolean): FirstWork {
   let worked: Seconds[] | undefined;
   return (since) => {
     worked ??= [...new Set(usage.filter((one) => (one.price > 0 || one.unpricedTokens > 0) && draws(one)).map(({ interval }) => interval))];

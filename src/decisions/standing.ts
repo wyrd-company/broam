@@ -10,7 +10,7 @@ import { roundedParts, tenth } from "../budgets/tenths.ts";
 import { expectedIn, waitingOn, type Expected, type Held, type HeldFor } from "../budgets/waiting.ts";
 import type { BudgetId, Percent, PoolId, Share, WorkType } from "../interface/http-api.generated.ts";
 import type { History, Labels, There } from "../labels/labels.ts";
-import { expectedFor, GRACE, live, type Announcement, type Expected as ExpectedReset } from "../pools/expected-resets.ts";
+import { expectedFor, GRACE, horizonOf, live, type Announcement, type Expected as ExpectedReset } from "../pools/expected-resets.ts";
 import { elapsed, forecastOf, lasting, type Forecast } from "../pools/forecast.ts";
 import { kindOf, type Corrections, type LimitKind } from "../pools/limits.ts";
 import type { Charge, MeasuredPeriod } from "../pools/measure.ts";
@@ -268,8 +268,7 @@ function dividedOf(pool: Pool, { at, division, expected, corrections, limitedSin
   }
 
   const expects = expected(pool);
-  // Once due, there is no time left to forecast, even if the latest complete interval predates the announcement.
-  const horizon = planUntil === null || planUntil === resetsAt ? undefined : planUntil > planAt ? planUntil : Math.min(planUntil, present!.to);
+  const horizon = present === null ? undefined : horizonOf(expectedReset, present.to);
   const { own, courses, spareAt } = weigh(state, previous, budgetOf, division, id, waitingOn(limit, expects, held, division, limits, corrections), { ...(horizon === undefined ? {} : { planUntil: horizon }), promotions: promotionsOf(promotions, limit), left: leftOn(estimates, limit, limits, corrections, division) });
 
   // Until somebody has set a limit, nothing stops at a share, and so nothing is borrowed.
