@@ -17,7 +17,7 @@ Divide each AI provider's week between your products, epics and types of work, a
 ## Packages
 
 - [`packages/broam-hook`](packages/broam-hook/README.md) (`@wyrd-company/broam-hook`) — coding-agent hook and workspace setup command.
-- [`packages/kiroshi-plugin-broam`](packages/kiroshi-plugin-broam/README.md) (`@wyrd-company/kiroshi-plugin-broam`) — Kiroshi plugin (`wyrd.broam`) that adds the Budget page, thread details card, and thread list fields in T3 Code Desktop.
+- [`packages/kiroshi-plugin-broam`](packages/kiroshi-plugin-broam/README.md) (`@wyrd-company/kiroshi-plugin-broam`) — Kiroshi plugin (`wyrd.broam`) that adds the Budget page, a row in the thread details, and thread list fields in T3 Code Desktop.
 
 ## Documentation
 
