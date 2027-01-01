@@ -166,6 +166,16 @@ export class Tasks {
     this.#store.saveSessions(workspace, thread, run, sessions, this.now);
   }
 
+  /** Keeps whether a workflow or a scheduled task began a thread. */
+  saveScheduled(workspace: string, thread: string, isScheduled: boolean): void {
+    this.#store.saveScheduled(workspace, thread, isScheduled);
+  }
+
+  /** Keeps since when the T3 Code server of a workspace has not answered, or with `null` that it does. */
+  setSilent(workspace: string, since: Seconds | null): void {
+    this.#store.setSilent(workspace, since);
+  }
+
   /** Records an automatic move before dispatch, returning the durable row or `null` if another active move owns that held run. */
   recordMove(move: Omit<StoredMove, "number" | "ranAt" | "endedAt">, endedMove?: number): StoredMove | null {
     return this.#store.addMove(move, endedMove);

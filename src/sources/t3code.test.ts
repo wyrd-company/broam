@@ -60,7 +60,7 @@ suite("a T3 Code server", () => {
   });
 
   test("gives the sessions of a thread's conversations, for the coding agents that Broam measures", async () => {
-    assert.deepEqual(await client.sessionsOf("t1"), [sessionDigest("claude-code", "conversation-1"), sessionDigest("codex", "conversation-2")]);
+    assert.deepEqual((await client.lookInto("t1")).sessions, [sessionDigest("claude-code", "conversation-1"), sessionDigest("codex", "conversation-2")]);
   });
 
   test("gives Antigravity's limits as it reads them, and reads them again when it is asked", async () => {
@@ -346,7 +346,7 @@ suite("a T3 Code server", () => {
     // 1. Lost renewal response after the server accepts the write: no second POST /oauth/token and zero GETs across read, sessionsOf, and check.
     for (const [label, run] of [
       ["read", async (t3: T3Code) => assert.rejects(t3.read("t1", AbortSignal.timeout(5000)))],
-      ["sessionsOf", async (t3: T3Code) => assert.rejects(t3.sessionsOf("t1"))],
+      ["lookInto", async (t3: T3Code) => assert.rejects(t3.lookInto("t1"))],
       ["check", async (t3: T3Code) => assert.equal(await t3.check(), "silent")],
     ] as const) {
       const env = await makeDueClient();

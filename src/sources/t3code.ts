@@ -495,17 +495,19 @@ export class T3Code {
     }
   }
 
-  /** The sessions by which Xolotl knows a thread's conversations. A thread that is gone, or that this version cannot read, has none. */
-  async sessionsOf(thread: string): Promise<string[]> {
+  /** The sessions by which Xolotl knows a thread's conversations, and what began it: its first message, with the scheduled task of T3 Code that sent that. A thread that is gone, or that this version cannot read, has neither. */
+  async lookInto(thread: string): Promise<{ readonly sessions: readonly string[]; readonly beganWith: { readonly message: string; readonly scheduledTaskId: string | null } | null }> {
     const signal = AbortSignal.timeout(30_000);
     const detail = await this.#read(() => this.#client.threads.detail(thread as ThreadId, signal), signal).catch((error: unknown) => {
       if (error instanceof T3NotFoundError || error instanceof T3DecodeError) return null;
       throw error;
     });
-    return (detail?.projection.providerThreads ?? []).flatMap(({ driver, nativeThreadRef }) => {
+    const sessions = (detail?.projection.providerThreads ?? []).flatMap(({ driver, nativeThreadRef }) => {
       const agent = DRIVERS[driver]?.agent;
       return agent === undefined || !nativeThreadRef?.nativeId ? [] : [sessionDigest(agent, nativeThreadRef.nativeId)];
     });
+    const first = (detail?.projection.messages ?? []).filter(({ role }) => role === "user").sort((one, other) => Date.parse(one.createdAt) - Date.parse(other.createdAt))[0];
+    return { sessions, beganWith: first === undefined ? null : { message: first.id, scheduledTaskId: first.scheduledTaskId ?? null } };
   }
 
   /** Renews any due session outside the retry loop, bounded by the read's signal, then retries only the GET on a lost connection. */

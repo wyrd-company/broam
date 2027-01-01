@@ -8,7 +8,7 @@ import type { Corrections } from "../pools/limits.ts";
 import type { KnownAt } from "../pools/pools.ts";
 import { promotionsOf } from "../pools/promotions.ts";
 import { DAY, INTERVAL, intervalAt, intervalFrom, poolId, type Limit, type Seconds } from "../pools/types.ts";
-import type { Counted, PaidBack, Store, StoredOverride, WorkspaceRemoval } from "../store/store.ts";
+import type { Counted, PaidBack, SettledCharge, Store, StoredOverride, WorkspaceRemoval } from "../store/store.ts";
 import { isAdmittedAskSpan, needsIn } from "../turns/need.ts";
 import type { StoredRunSpan } from "../turns/types.ts";
 import type { Budgets } from "./budgets.ts";
@@ -16,6 +16,7 @@ import { budgetFor, reserveOn, type Division } from "./division.ts";
 import { estimatesBy, leftOn } from "./estimates.ts";
 import { borrowedOf, comesBack, inProportion, lendersOf, lentOf, loansOf, totalOf, weigh, type Percents, type Weighed } from "./lending.ts";
 import { isDownToReserve, NEARLY, pay, reserveLeft } from "./payments.ts";
+import { stoodAt, type StoodAll } from "./settling.ts";
 import { expectedIn, waitingOn, type HeldFor, type PastWeek } from "./waiting.ts";
 
 /** An open period of a weekly pool, or one that is over and not settled. */
@@ -78,12 +79,17 @@ export function withPaid<One extends Charge>(charges: readonly One[], paid: read
   if (charges.some((charge) => charge.paid !== undefined)) throw new Error("withPaid takes raw charges and all of their payments at once.");
   if (paid.length === 0) return charges;
   const keyOf = ({ interval, client, session, model }: Pick<Charge, "interval" | "client" | "session" | "model">): string => JSON.stringify([interval, client, session, model]);
-  const parts = new Map<string, number>();
-  for (const one of paid) parts.set(keyOf(one), (parts.get(keyOf(one)) ?? 0) + one.percent);
+  const [parts, extra] = [new Map<string, number>(), new Map<string, number>()];
+  for (const one of paid) {
+    parts.set(keyOf(one), (parts.get(keyOf(one)) ?? 0) + one.percent);
+    if (one.kind === "override") extra.set(keyOf(one), (extra.get(keyOf(one)) ?? 0) + one.percent);
+  }
   const intervals = new Set(paid.map(({ interval }) => interval));
   return charges.map((charge) => {
     const part = intervals.has(charge.interval) ? parts.get(keyOf(charge)) : undefined;
-    return part === undefined ? charge : { ...charge, paid: Math.min(part, charge.percent) };
+    if (part === undefined) return charge;
+    const own = extra.get(keyOf(charge));
+    return { ...charge, paid: Math.min(part, charge.percent), ...(own === undefined ? {} : { extra: Math.min(own, charge.percent) }) };
   });
 }
 
@@ -116,6 +122,13 @@ export class Counting {
       overrideUsed: sumsOf(paid.filter(({ kind, allowance }) => kind === "override" && allowance !== null).map(({ allowance, percent }) => [allowance!, percent])),
       paid,
     };
+  }
+
+  /** How each budget and the reserve stood at the end of a week that is settled now, from its charges with what each was for and what paid for it. */
+  stood(limit: Limit, period: MeasuredPeriod & { readonly charges: readonly SettledCharge[] }): StoodAll {
+    const { budgets } = this.#known;
+    const { division } = budgets.now();
+    return stoodAt(period, this.noted(limit, period), division, poolId(limit), (charge) => budgetFor(division, charge.owner), budgets.limitedSince() !== null);
   }
 
   /** Reads what is the same for each interval of a pool, and gives what counts them. `null` while nobody has set a limit or granted an override, and then nothing stays written down. */

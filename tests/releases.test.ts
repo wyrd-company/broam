@@ -85,7 +85,7 @@ for (const release of readdirSync(RELEASES)) {
         const [workspace] = store.workspaces();
         assert.equal(workspace!.name, "build-box");
         assert.deepEqual(store.overrides().map(({ workspace: of, thread, amount, by }) => [of, thread, amount, by.name]), [[workspace!.id, "storefront-1", 5, "Ana Lee"]]);
-        assert.equal(store.usageOf({ provider: "claude", account: "claude-1" }, 0).length, 24);
+        assert.equal(store.usageOf({ provider: "claude", account: "claude-1" }, 0).length, { "0.1.0": 24, "0.1.3": 246 }[release]);
         assert.equal(turns.startByRequest(workspace!.id, "task-1")!.status, "admitted");
         for (const one of [store, turns]) one.close();
       }

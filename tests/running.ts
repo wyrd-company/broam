@@ -14,7 +14,7 @@ import type { Told } from "./told.ts";
 export const NOTHING = { owner: null, "work-type": null, operator: null };
 
 /** Where nobody has set a budget. */
-export const NOBODY_LENDS = { counter: () => null, noted: () => NOTHING_NOTED };
+export const NOBODY_LENDS = { counter: () => null, noted: () => NOTHING_NOTED, stood: () => ({ reserve: 0, reserveLeft: 0, budgets: [] }) };
 
 export interface Running {
   readonly pools: Pools;

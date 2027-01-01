@@ -14,6 +14,7 @@ import { parseStoredNeedAnswer, type ParsedNeed, type RequestSample } from "../t
 import { Database, type Access, type Row, type Tables } from "./database.ts";
 import type { Estimate } from "../budgets/estimates.ts";
 import type { Announcement } from "../pools/expected-resets.ts";
+import type { Stood, StoodAll } from "../budgets/settling.ts";
 import type { RecordedPromotion } from "../pools/promotions.ts";
 
 const SCHEMA = `
@@ -64,16 +65,26 @@ CREATE TABLE IF NOT EXISTS period (
   provider TEXT NOT NULL, account TEXT NOT NULL, window TEXT NOT NULL, start INTEGER NOT NULL, end INTEGER NOT NULL,
   resets_at INTEGER NOT NULL, measured_from INTEGER NOT NULL, measured_to INTEGER NOT NULL,
   used REAL NOT NULL, before REAL NOT NULL, outside REAL, work_per_percent REAL,
+  -- Of a week, the reserve at its end and what was left of that. NULL for one that was settled before Broam 0.2.0, which has no "period_budget" either.
+  reserve REAL, reserve_left REAL,
   PRIMARY KEY (provider, account, window, end)
 ) STRICT;
 CREATE TABLE IF NOT EXISTS period_charge (
   provider TEXT NOT NULL, account TEXT NOT NULL, window TEXT NOT NULL, end INTEGER NOT NULL,
   latest INTEGER NOT NULL, workspace TEXT, client TEXT, session TEXT, model TEXT, owner TEXT, work_type TEXT, operator TEXT, work REAL NOT NULL, percent REAL NOT NULL,
-  -- What of "percent" an allowance paid, and not the budget's share or a loan.
-  paid REAL NOT NULL,
+  -- What of "percent" an allowance paid, and not the budget's share or a loan. Then what of that overrides paid, and whether a workflow or a scheduled task had begun the thread. Both are NULL before Broam 0.2.0.
+  paid REAL NOT NULL, extra REAL, scheduled INTEGER,
   FOREIGN KEY (provider, account, window, end) REFERENCES period ON DELETE CASCADE
 ) STRICT;
 CREATE INDEX IF NOT EXISTS charge_of_period ON period_charge (provider, account, window, end);
+-- How each budget stood beside its epics when a week was settled, in the order of a page: its share, what it was charged, what overrides paid of that, what it borrowed and lent, and what of its share nobody used.
+CREATE TABLE IF NOT EXISTS period_budget (
+  provider TEXT NOT NULL, account TEXT NOT NULL, window TEXT NOT NULL, end INTEGER NOT NULL,
+  budget TEXT NOT NULL, name TEXT NOT NULL, product TEXT,
+  share REAL NOT NULL, used REAL NOT NULL, extra REAL NOT NULL, borrowed REAL NOT NULL, lent REAL NOT NULL, expired REAL NOT NULL,
+  FOREIGN KEY (provider, account, window, end) REFERENCES period ON DELETE CASCADE
+) STRICT;
+CREATE INDEX IF NOT EXISTS budget_of_period ON period_budget (provider, account, window, end);
 -- Each interval of a weekly pool's open period as it stood when the interval was counted: in which period, how much of the pool was used, what all budgets together had borrowed, and who could lend what that grew by, as JSON: {budget: percent}. It is kept until the period is settled, because nobody can tell later who could lend then.
 CREATE TABLE IF NOT EXISTS counted (
   provider TEXT NOT NULL, account TEXT NOT NULL, window TEXT NOT NULL, interval INTEGER NOT NULL,
@@ -108,7 +119,8 @@ CREATE INDEX IF NOT EXISTS override_of_pool ON override_pool (provider, account,
 CREATE TABLE IF NOT EXISTS borrower (pool TEXT PRIMARY KEY, borrower TEXT NOT NULL) STRICT;
 -- Budgets whose gate is currently narrowed on each weekly pool, as JSON: {periodStart, budgets: [budget]}.
 CREATE TABLE IF NOT EXISTS narrowed (pool TEXT PRIMARY KEY, narrowed TEXT NOT NULL) STRICT;
-CREATE TABLE IF NOT EXISTS workspace (id TEXT PRIMARY KEY, joined_at INTEGER NOT NULL, removed_at INTEGER) STRICT;
+-- "silent_since" is since when its T3 Code server has not answered, or NULL.
+CREATE TABLE IF NOT EXISTS workspace (id TEXT PRIMARY KEY, joined_at INTEGER NOT NULL, removed_at INTEGER, silent_since INTEGER) STRICT;
 -- Each time that a workspace joined, with the digest of its token and everything that came with it. The first that is left is in effect. The first use of a token deletes those before it, and puts what came with it into effect.
 CREATE TABLE IF NOT EXISTS joining (
   number INTEGER PRIMARY KEY AUTOINCREMENT, workspace TEXT NOT NULL REFERENCES workspace ON DELETE CASCADE,
@@ -130,7 +142,7 @@ CREATE TABLE IF NOT EXISTS workspace_removal (
 CREATE TABLE IF NOT EXISTS removed_charge (
   change TEXT NOT NULL REFERENCES workspace_removal ON DELETE CASCADE,
   interval INTEGER NOT NULL, client TEXT NOT NULL, session TEXT NOT NULL,
-  workspace TEXT NOT NULL, thread TEXT, owner TEXT, work_type TEXT, operator TEXT,
+  workspace TEXT NOT NULL, thread TEXT, owner TEXT, work_type TEXT, operator TEXT, scheduled INTEGER,
   PRIMARY KEY (change, interval, client, session)
 ) STRICT, WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS project (workspace TEXT NOT NULL REFERENCES workspace ON DELETE CASCADE, id TEXT NOT NULL, name TEXT NOT NULL, PRIMARY KEY (workspace, id)) STRICT;
@@ -140,6 +152,8 @@ CREATE TABLE IF NOT EXISTS thread (
   project TEXT NOT NULL, title TEXT NOT NULL, parent TEXT, thread_group TEXT,
   latest_run TEXT, latest_run_at INTEGER, sessions_read_for TEXT,
   provider_instance TEXT, model TEXT,
+  -- Whether a workflow's start or a scheduled task of T3 Code began it, or NULL while nobody has looked.
+  scheduled INTEGER,
   PRIMARY KEY (workspace, id)
 ) STRICT;
 -- The last model that a thread had on each provider, so offering another provider names what it used there before.
@@ -219,7 +233,23 @@ CREATE TABLE IF NOT EXISTS state (name TEXT PRIMARY KEY, value INTEGER) STRICT;
 CREATE TABLE IF NOT EXISTS secret (name TEXT PRIMARY KEY, value BLOB NOT NULL) STRICT;
 `;
 /** A change of a table above also needs a migration here, as `Tables` says. */
-export const TABLES: Tables = { name: "broam.db", mark: 0x42726d53, schema: SCHEMA, migrations: [] };
+export const TABLES: Tables = { name: "broam.db", mark: 0x42726d53, schema: SCHEMA, migrations: [
+  // 0.2.0: how budgets stood at the end of a week, what was scheduled, and since when a workspace is silent.
+  `ALTER TABLE period ADD COLUMN reserve REAL;
+   ALTER TABLE period ADD COLUMN reserve_left REAL;
+   ALTER TABLE period_charge ADD COLUMN extra REAL;
+   ALTER TABLE period_charge ADD COLUMN scheduled INTEGER;
+   CREATE TABLE period_budget (
+     provider TEXT NOT NULL, account TEXT NOT NULL, window TEXT NOT NULL, end INTEGER NOT NULL,
+     budget TEXT NOT NULL, name TEXT NOT NULL, product TEXT,
+     share REAL NOT NULL, used REAL NOT NULL, extra REAL NOT NULL, borrowed REAL NOT NULL, lent REAL NOT NULL, expired REAL NOT NULL,
+     FOREIGN KEY (provider, account, window, end) REFERENCES period ON DELETE CASCADE
+   ) STRICT;
+   CREATE INDEX budget_of_period ON period_budget (provider, account, window, end);
+   ALTER TABLE workspace ADD COLUMN silent_since INTEGER;
+   ALTER TABLE removed_charge ADD COLUMN scheduled INTEGER;
+   ALTER TABLE thread ADD COLUMN scheduled INTEGER;`,
+] };
 
 /** The state that has the time of a pool's first reading. */
 const firstReadingOf = ({ provider, account, window }: Pool): `first-reading ${string}` => `first-reading ${provider}/${account}/${window}`;
@@ -323,6 +353,8 @@ export interface RemovedCharge {
   readonly workspace: string;
   readonly thread: string | null;
   readonly purpose: Purpose;
+  /** Whether a workflow or a scheduled task had begun the thread. */
+  readonly scheduled: boolean;
 }
 
 /** What a workspace sends when it joins, with what Broam made for it. */
@@ -401,7 +433,7 @@ export type LabelPart = (typeof LABEL_PARTS)[number];
 /** What some work was for. */
 export type Purpose = Readonly<Record<LabelPart, string | null>>;
 /** A charge of a period that is settled, with what it was for when that ended. */
-export type SettledCharge = Charge & Purpose;
+export type SettledCharge = Charge & Purpose & { /** Whether a workflow or a scheduled task had begun its thread. */ readonly scheduled?: boolean };
 export type SettledPeriod = Omit<MeasuredPeriod, "charges"> & { readonly charges: readonly SettledCharge[] };
 
 /** A settled period as a whole: when it was, and how much of the pool was used in it, before Broam measured it and outside of any workspace. */
@@ -412,10 +444,18 @@ export interface FinishedPeriod extends Pool {
   readonly before: number;
   /** `null` when it was not known. */
   readonly outside: number | null;
+  /** The reserve at its end and what was left of that. `null` for one that was settled before Broam 0.2.0. */
+  readonly reserve: number | null;
+  readonly reserveLeft: number | null;
 }
+/** What all of one kind was charged in a settled period. */
 export interface ChargedIn {
   readonly name: string | null;
+  /** Whether a workflow or a scheduled task had begun it. That is `false` too where nobody knows, before Broam 0.2.0. */
+  readonly scheduled: boolean;
   readonly percent: number;
+  /** What of that overrides paid. `null` where nobody knows. */
+  readonly extra: number | null;
 }
 
 /** Where T3 Code has a thread: its project, the thread that started it, and its group. */
@@ -573,6 +613,9 @@ const NAMED_AT = `max(
   coalesce((SELECT min(since) FROM client_key AS key WHERE key.client = usage.client AND key.workspace = usage.workspace AND (until IS NULL OR until > start)), 0),
   coalesce((SELECT min(since) FROM workspace_account AS own WHERE own.workspace = usage.workspace AND own.provider = usage.provider AND (until IS NULL OR until >= start + ${INTERVAL})), 0),
   coalesce((SELECT max(undone_at) FROM workspace_removal WHERE workspace = usage.workspace AND at <= start AND undone_at IS NOT NULL), 0))`;
+
+/** The charges of a settled period that are written as one row each. */
+const addedUp = (charges: readonly SettledCharge[]): SettledCharge[] => summed(charges, (one) => `${one.owner}\n${one["work-type"]}\n${one.operator}\n${one.scheduled ?? false}`);
 
 /** What was measured, what people set, and what T3 Code's servers have. One connection writes it, and others can read it meanwhile. */
 export class Store {
@@ -933,12 +976,15 @@ export class Store {
   }
 
   /** Writes a period that is over, once, with what each charge was for and where the next period goes on from. Nothing of it is worked out again. */
-  settle({ provider, account, window }: Pool, { period, next, learned }: EndedPeriod, purposeOf: (charge: Charge) => Purpose, settledOf?: (charge: Charge) => { readonly workspace: string; readonly purpose: Purpose } | null): void {
+  settle({ provider, account, window }: Pool, { period, next, learned }: Omit<EndedPeriod, "period"> & { readonly period: SettledPeriod }, stood: StoodAll | null): void {
     const { start, end, resetsAt, from, to, divided, before, outside, workPerPercent } = period;
     this.transaction(() => {
-      this.#run("INSERT INTO period VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", provider, account, window, start, end, resetsAt, from, to, divided, before, outside, workPerPercent);
-      for (const { interval, workspace, client, session, model, owner, "work-type": type, operator, work, percent, paid = 0 } of this.settledCharges(period, purposeOf, settledOf)) {
-        this.#run("INSERT INTO period_charge VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", provider, account, window, end, interval, workspace, client, session, model, owner, type, operator, work, percent, paid);
+      this.#run("INSERT INTO period VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", provider, account, window, start, end, resetsAt, from, to, divided, before, outside, workPerPercent, stood?.reserve ?? null, stood?.reserveLeft ?? null);
+      for (const { interval, workspace, client, session, model, owner, "work-type": type, operator, work, percent, paid = 0, extra = 0, scheduled = false } of addedUp(period.charges)) {
+        this.#run("INSERT INTO period_charge VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", provider, account, window, end, interval, workspace, client, session, model, owner, type, operator, work, percent, paid, extra, scheduled ? 1 : 0);
+      }
+      for (const { budget, name, product, share, used, extra, borrowed, lent, expired } of stood?.budgets ?? []) {
+        this.#run("INSERT INTO period_budget VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", provider, account, window, end, budget, name, product, share, used, extra, borrowed, lent, expired);
       }
       this.#run(
         `UPDATE override_pool
@@ -1050,18 +1096,19 @@ export class Store {
     return this.#all('SELECT latest AS interval, workspace, client, session, model, work, work_type AS "work-type" FROM period_charge WHERE provider = ? AND account = ? AND window = ? AND end = ? ORDER BY rowid', provider, account, window, end) as unknown as SettledCharge[];
   }
 
-  /** The charges of a period that is over as they are written when it is settled, each with what it was for. */
-  settledCharges({ end, charges }: MeasuredPeriod, purposeOf: (charge: Charge) => Purpose, settledOf?: (charge: Charge) => { readonly workspace: string; readonly purpose: Purpose } | null): SettledCharge[] {
+  /** The charges of a period that is over, each of one interval and with what it was for. */
+  chargesOf({ end, charges }: MeasuredPeriod, purposeOf: (charge: Charge) => Purpose, settledOf?: (charge: Charge) => { readonly workspace: string; readonly purpose: Purpose } | null): SettledCharge[] {
     const workspaceOf = this.workspacesBy()(end!);
-    return summed(
-      charges.map((charge): SettledCharge => {
-        const fixed = settledOf?.(charge);
-        if (fixed !== null && fixed !== undefined) return { ...charge, workspace: fixed.workspace, ...fixed.purpose };
-        const mapped = workspaceOf === null ? charge : { ...charge, workspace: workspaceOf(charge) };
-        return { ...mapped, ...purposeOf(mapped) };
-      }),
-      (one) => `${one.owner}\n${one["work-type"]}\n${one.operator}`,
-    );
+    return charges.map((charge): SettledCharge => {
+      const fixed = settledOf?.(charge);
+      if (fixed !== null && fixed !== undefined) return { ...charge, workspace: fixed.workspace, ...fixed.purpose };
+      const mapped = workspaceOf === null ? charge : { ...charge, workspace: workspaceOf(charge) };
+      return { ...mapped, ...purposeOf(mapped) };
+    });
+  }
+  /** The same added up, as they are written when it is settled. */
+  settledCharges(...given: Parameters<Store["chargesOf"]>): SettledCharge[] {
+    return addedUp(this.chargesOf(...given));
   }
 
   /** Whose what was used with a key is, as it was known at a time. What nobody had the key for then is nobody's, also when a workspace has joined with it since or its removal was undone since. Where none has, it gives `null`. */
@@ -1114,7 +1161,7 @@ export class Store {
 
   /** Every settled charge of a removed workspace. */
   removedCharges(): RemovedCharge[] {
-    return this.#all("SELECT change, interval, client, session, workspace, thread, owner, work_type AS workType, operator FROM removed_charge").map(({ change, interval, client, session, workspace, thread, owner, workType, operator }) => ({
+    return this.#all("SELECT change, interval, client, session, workspace, thread, owner, work_type AS workType, operator, scheduled FROM removed_charge").map(({ change, interval, client, session, workspace, thread, owner, workType, operator, scheduled }) => ({
       change: change as string,
       interval: interval as Seconds,
       client: client as string,
@@ -1122,6 +1169,7 @@ export class Store {
       workspace: workspace as string,
       thread: thread as string | null,
       purpose: { owner: owner as string | null, "work-type": workType as string | null, operator: operator as string | null },
+      scheduled: scheduled === 1,
     }));
   }
 
@@ -1133,8 +1181,8 @@ export class Store {
   /** Writes settled charges for a workspace removal once, and advances its settled watermark when given. */
   recordRemovedCharges(change: string, settledTo: Seconds | null, rows: readonly Omit<RemovedCharge, "change">[]): void {
     this.transaction(() => {
-      for (const { interval, client, session, workspace, thread, purpose } of rows) {
-        this.#run("INSERT INTO removed_charge VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING", change, interval, client, session, workspace, thread, purpose.owner, purpose["work-type"], purpose.operator);
+      for (const { interval, client, session, workspace, thread, purpose, scheduled } of rows) {
+        this.#run("INSERT INTO removed_charge VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING", change, interval, client, session, workspace, thread, purpose.owner, purpose["work-type"], purpose.operator, scheduled ? 1 : 0);
       }
       if (settledTo !== null) this.#run("UPDATE workspace_removal SET settled_to = max(coalesce(settled_to, 0), ?) WHERE change = ?", settledTo, change);
     });
@@ -1150,12 +1198,16 @@ export class Store {
 
   /** The settled periods of a pool that ended last, the latest first, whichever account that was. */
   lastPeriods({ provider, window }: Pick<Limit, "provider" | "window">, limit: number): FinishedPeriod[] {
-    return this.#all("SELECT provider, account, window, start, end, used, before, outside FROM period WHERE provider = ? AND window = ? ORDER BY end DESC LIMIT ?", provider, window, limit) as unknown as FinishedPeriod[];
+    return this.#all("SELECT provider, account, window, start, end, used, before, outside, reserve, reserve_left AS reserveLeft FROM period WHERE provider = ? AND window = ? ORDER BY end DESC LIMIT ?", provider, window, limit) as unknown as FinishedPeriod[];
   }
-  /** What each owner, work type or operator was charged in a settled period, and with `null` what had none. */
+  /** How each budget stood when a period was settled, in the order of a page. Empty for one from before Broam 0.2.0. */
+  stoodIn({ provider, account, window, end }: Pick<FinishedPeriod, "provider" | "account" | "window" | "end">): Stood[] {
+    return this.#all("SELECT budget, name, product, share, used, extra, borrowed, lent, expired FROM period_budget WHERE provider = ? AND account = ? AND window = ? AND end = ? ORDER BY rowid", provider, account, window, end) as unknown as Stood[];
+  }
+  /** What each owner, work type or operator was charged in a settled period, and with `null` what had none, apart what was scheduled. */
   chargedIn({ provider, account, window, end }: Pick<FinishedPeriod, "provider" | "account" | "window" | "end">, by: LabelPart): ChargedIn[] {
     const column = { owner: "owner", "work-type": "work_type", operator: "operator" }[by];
-    return this.#all(`SELECT ${column} AS name, sum(percent) AS percent FROM period_charge WHERE provider = ? AND account = ? AND window = ? AND end = ? GROUP BY ${column} ORDER BY ${column}`, provider, account, window, end) as unknown as ChargedIn[];
+    return this.#all(`SELECT ${column} AS name, coalesce(scheduled, 0) AS scheduled, sum(percent) AS percent, sum(extra) AS extra FROM period_charge WHERE provider = ? AND account = ? AND window = ? AND end = ? GROUP BY 1, 2 ORDER BY 1, 2`, provider, account, window, end).map((row) => ({ ...(row as unknown as ChargedIn), scheduled: row["scheduled"] === 1 }));
   }
 
   /** When the last settled week ended, of any provider and account, or `null`. */
@@ -1254,7 +1306,7 @@ export class Store {
       const before = this.#get("SELECT removed_at FROM workspace WHERE id = ?", workspace);
       const isFirst = before === undefined || before["removed_at"] !== null;
       if (before === undefined) {
-        this.#run("INSERT INTO workspace VALUES (?, ?, NULL)", workspace, now);
+        this.#run("INSERT INTO workspace VALUES (?, ?, NULL, NULL)", workspace, now);
       } else if (before["removed_at"] !== null) {
         const order = this.#nextNumber();
         this.#run("UPDATE workspace SET joined_at = ?, removed_at = NULL WHERE id = ?", now, workspace);
@@ -1345,7 +1397,7 @@ export class Store {
         isMoved ||= this.#get("SELECT 1 FROM thread WHERE workspace = ? AND id = ? AND project = ? AND parent IS ? AND thread_group IS ?", workspace, id, project, parent, group?.id ?? null) === undefined;
         if (group !== null) this.#run("INSERT INTO thread_group VALUES (?, ?) ON CONFLICT DO UPDATE SET name = excluded.name", group.id, group.name);
         this.#run(
-          `INSERT INTO thread VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)
+          `INSERT INTO thread VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, NULL)
            ON CONFLICT DO UPDATE SET project = excluded.project, title = excluded.title, parent = excluded.parent, thread_group = excluded.thread_group, latest_run = excluded.latest_run, latest_run_at = excluded.latest_run_at, provider_instance = coalesce(excluded.provider_instance, provider_instance), model = coalesce(excluded.model, model)`,
           workspace, id, project, title, parent, group?.id ?? null, latestRun, latestRunAt, model?.instance ?? null, model?.model ?? null,
         );
@@ -1526,6 +1578,27 @@ export class Store {
   /** The threads that ran since a time and whose conversations were not read since, the latest first. */
   threadsToRead(workspace: string, since: Seconds): { readonly id: string; readonly run: string }[] {
     return this.#all("SELECT id, latest_run AS run FROM thread WHERE workspace = ? AND latest_run_at >= ? AND latest_run IS NOT sessions_read_for ORDER BY latest_run_at DESC", workspace, since) as unknown as { id: string; run: string }[];
+  }
+
+  /** The threads that ran since a time, were started by no other, and of which nobody has looked what began them, the latest first. */
+  threadsToTrace(workspace: string, since: Seconds, limit: number): string[] {
+    return this.#all("SELECT id FROM thread WHERE workspace = ? AND latest_run_at >= ? AND parent IS NULL AND scheduled IS NULL ORDER BY latest_run_at DESC LIMIT ?", workspace, since, limit).map(({ id }) => id as string);
+  }
+  /** Keeps whether a workflow's start or a scheduled task of T3 Code began a thread. */
+  saveScheduled(workspace: string, thread: string, isScheduled: boolean): void {
+    this.#run("UPDATE thread SET scheduled = ? WHERE workspace = ? AND id = ?", isScheduled ? 1 : 0, workspace, thread);
+  }
+  /** The threads that one of them began, each as `JSON.stringify([workspace, thread])`. */
+  scheduledThreads(): ReadonlySet<string> {
+    return new Set(this.#all("SELECT workspace, id FROM thread WHERE scheduled = 1").map(({ workspace, id }) => JSON.stringify([workspace, id])));
+  }
+
+  /** Since when the T3 Code server of each workspace has not answered, of those that do not. */
+  silentSince(): ReadonlyMap<string, Seconds> {
+    return new Map(this.#all("SELECT id, silent_since AS since FROM workspace WHERE silent_since IS NOT NULL").map(({ id, since }) => [id as string, since as Seconds]));
+  }
+  setSilent(workspace: string, since: Seconds | null): void {
+    this.#run("UPDATE workspace SET silent_since = ? WHERE id = ?", since, workspace);
   }
 
   /** Keeps the sessions of a thread's conversations, beside those it had before, and since when that is known. A session that a thread shares with its child is the thread's. */

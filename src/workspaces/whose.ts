@@ -66,7 +66,7 @@ function changesBy(sessions: readonly KnownSession[], byWorkspaceRemovals: Reado
  * earlier intervals). Each settled charge records whose it was and what it was for at the removal, so nothing later
  * changes it.
  */
-export function settleRemovals(store: Pick<Store, "removals" | "removedCharges" | "usageEntries" | "recordRemovedCharges" | "threadSessions" | "workspacesBefore">, labels: Pick<Labels, "historyBefore">, until: Seconds, onlyFrom?: Seconds): void {
+export function settleRemovals(store: Pick<Store, "removals" | "removedCharges" | "usageEntries" | "recordRemovedCharges" | "threadSessions" | "workspacesBefore" | "scheduledThreads">, labels: Pick<Labels, "historyBefore">, until: Seconds, onlyFrom?: Seconds): void {
   if (until <= 0) return;
   const removals = store.removals();
   if (removals.length === 0) return;
@@ -90,11 +90,13 @@ export function settleRemovals(store: Pick<Store, "removals" | "removedCharges" 
     const whoOf = whoseBy(sessions.filter(({ sinceNumber }) => sinceNumber < rem.number), Map.groupBy(earlier, ({ workspace }) => workspace), { beforeNumber: rem.number });
     const history = labels.historyBefore(rem.number);
     const rows: Omit<RemovedCharge, "change">[] = [];
+    const scheduled = store.scheduledThreads();
     for (const entry of store.usageEntries(from, to)) {
       if (settledBefore.has(chargeKey(entry))) continue;
       const who = whoOf({ ...entry, workspace: workspaceOf(entry) });
       if (who.workspace !== rem.workspace) continue;
-      rows.push({ interval: entry.interval, client: entry.client ?? "", session: entry.session ?? "", workspace: who.workspace, thread: who.thread, purpose: history.at(who, entry.interval) });
+      const isScheduled = who.thread !== null && history.ancestorsOf(rem.workspace, who.thread).some((id) => scheduled.has(JSON.stringify([rem.workspace, id])));
+      rows.push({ scheduled: isScheduled, interval: entry.interval, client: entry.client ?? "", session: entry.session ?? "", workspace: who.workspace, thread: who.thread, purpose: history.at(who, entry.interval) });
     }
     store.recordRemovedCharges(rem.change, onlyFrom === undefined ? to : null, rows);
     for (const row of rows) allCharges.push({ change: rem.change, ...row });
@@ -102,13 +104,14 @@ export function settleRemovals(store: Pick<Store, "removals" | "removedCharges" 
 }
 
 /** Finds what measured use is for, by whose it is. Settled charges of removed workspaces come first, before all other lookups. */
-export const purposesOf = (store: Pick<Store, "threadSessions" | "removals" | "removedCharges" | "removedNow">, labels: Pick<Labels, "histories">): Purposes => {
+export const purposesOf = (store: Pick<Store, "threadSessions" | "removals" | "removedCharges" | "removedNow" | "scheduledThreads">, labels: Pick<Labels, "histories">): Purposes => {
   let kept: { readonly now: string | null; readonly removals: WorkspaceRemoval[]; readonly removedAll: RemovedCharge[]; readonly byKey: Map<string, Map<string, RemovedCharge>> } | undefined;
   return () => {
     const now = store.removedNow();
     if (now === null || kept?.now !== now) kept = { now, removals: store.removals(), removedAll: store.removedCharges(), byKey: new Map() };
     const { removals, removedAll, byKey } = kept;
     const [historyBy, sessions] = [labels.histories(), store.threadSessions()];
+    let scheduled: ReadonlySet<string> | undefined;
     /** Mostly nothing became known from one time to the next that is asked for. */
     let last: { readonly history: History; readonly count: number; readonly remKey: string; readonly known: KnownBy } | undefined;
     return (time, said = time) => {
@@ -137,7 +140,14 @@ export const purposesOf = (store: Pick<Store, "threadSessions" | "removals" | "r
           const fixed = settledOf(charge);
           return fixed === null ? history.at(fallbackWho(charge), charge.interval) : fixed.purpose;
         };
-        last = { history, count, remKey, known: { whoseOf, apart, purposeOf, ancestorsOf: (workspace, thread) => history.ancestorsOf(workspace, thread), settledOf } };
+        const isScheduled: KnownBy["isScheduled"] = (charge) => {
+          const fixed = settledOf(charge) as RemovedCharge | null;
+          if (fixed !== null) return fixed.scheduled;
+          const { workspace, thread } = fallbackWho(charge);
+          scheduled ??= store.scheduledThreads();
+          return workspace !== null && thread !== null && history.ancestorsOf(workspace, thread).some((id) => scheduled!.has(JSON.stringify([workspace, id])));
+        };
+        last = { history, count, remKey, known: { whoseOf, apart, purposeOf, ancestorsOf: (workspace, thread) => history.ancestorsOf(workspace, thread), settledOf, isScheduled } };
       }
       return last.known;
     };

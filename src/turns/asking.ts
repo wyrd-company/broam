@@ -14,7 +14,11 @@ export interface InstanceSeen {
   readonly provider: string;
   readonly state: "waiting" | "holding" | "not-asking";
   readonly unasked: number;
+  /** When the first and the last of these began. */
   readonly since: Seconds | null;
+  readonly latest: Seconds | null;
+  /** When its hook asked last, or `null` when it has not since the setup command ran. */
+  readonly askedAt: Seconds | null;
 }
 
 export interface Parts {
@@ -93,8 +97,8 @@ export class Asking {
   of(workspace: string): InstanceSeen[] {
     const known = new Map(this.#parts.store.asking(workspace).map((one) => [one.instance, one]));
     return (this.#parts.server(workspace)?.instances ?? []).map((one) => {
-      const { unasked = 0, since = null } = known.get(one.instance) ?? {};
-      return { ...one, state: !known.has(one.instance) ? "waiting" : unasked === 0 ? "holding" : "not-asking", unasked, since };
+      const { unasked = 0, since = null, latest = null, at = 0 } = known.get(one.instance) ?? {};
+      return { ...one, state: !known.has(one.instance) ? "waiting" : unasked === 0 ? "holding" : "not-asking", unasked, since, latest, askedAt: at === 0 ? null : Math.floor(at / 1000) };
     });
   }
 
