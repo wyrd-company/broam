@@ -6,7 +6,7 @@ import { renderProjects, renderRows } from "./budgets.mjs";
 import { captureFocus, controlIdentityKey, createElements, createNodeCache, createRoot, focusByKey, patchChildren, renderSection, restoreFocus, reuseButton } from "./dom.mjs";
 import { PAGES, readParts, pageData, renderNavigation, renderOtherPage, withChoices } from "./pages.mjs";
 import { providerColumns, providerPools } from "./providers.mjs";
-import { andList, coveredByEpic, DIVISION_CHANGED_MESSAGE, formatLongTime, isUnchangedShare, parsePercentInput, payloadSignature, pct, poolNameById, rebaseField, sameShareState, shareFieldState, startingShareOf, targetKey, targetName } from "./format.mjs";
+import { andList, coveredByEpic, DIVISION_CHANGED_MESSAGE, formatLongTime, isUnchangedShare, parsePercentInput, payloadSignature, pct, rebaseField, sameShareState, shareFieldState, startingShareOf, targetKey, targetName } from "./format.mjs";
 import { createFormsController, MAX_REVISION_SYNC, renderAddBudget, renderDivided } from "./forms.mjs";
 import { renderReady } from "./lists.mjs";
 import { enforcementMode } from "./status.mjs";
@@ -395,7 +395,7 @@ export function mountBudgetPage({ element, host, signal, scope }) {
       state.overview = null;
       clearPendingRebases(answer.message);
     } else if (answer.kind === "refused") {
-      state.transport = { kind: "refused", code: answer.refused.code, message: state.page === "budgets" && answer.refused.code === "invalid-call" ? "Update the Broam service to use this page." : answer.refused.message };
+      state.transport = { kind: "refused", code: answer.refused.code, message: answer.refused.code === "invalid-call" ? "Update the Broam service to use this page." : answer.refused.message };
       clearPendingRebases(answer.refused.message);
     } else if (answer.kind !== "cancelled") {
       state.transport = { kind: answer.kind, code: answer.code, message: answer.message };
@@ -515,16 +515,16 @@ export function mountBudgetPage({ element, host, signal, scope }) {
   }
 
   function buildShareChanges(draft) {
-    const changes = [];
+    const targets = [];
     const parseErrors = new Map();
     for (const [key, entry] of draft.entries.entries()) {
       const parsed = entry.clear ? { ok: true, value: null } : parsePercentInput(entry.text);
       if (!parsed.ok) parseErrors.set(key, parsed.message);
-      else for (const pool of providerPools(draft.rowsOverview.division, draft.poolId)) {
-        changes.push({ target: entry.target, pool, share: parsed.value });
-      }
+      else targets.push({ target: entry.target, share: parsed.value });
     }
-    return { changes, parseErrors };
+    const pools = providerPools(draft.rowsOverview.division, draft.poolId);
+    const changes = targets.flatMap(({ target, share }) => pools.map((pool) => ({ target, pool, share })));
+    return { changes, targets, parseErrors };
   }
 
   function scheduleDraftPreview(immediate = false, { keepConflict = false, resetSync = true } = {}) {
@@ -922,12 +922,14 @@ export function mountBudgetPage({ element, host, signal, scope }) {
     const draft = state.draft;
     if (!canSaveDraft(draft)) return;
 
-    const { changes } = buildShareChanges(draft);
+    const { changes, targets } = buildShareChanges(draft);
     const division = draft.effect.division ?? state.overview?.division;
     const poolId = draft.poolId;
     const returnKey = lastShareReturnFocus ?? (changes[0] ? shareControlFocusKey(changes[0].target, "bar", poolId) : "add-budget-btn");
     lastActionReturnFocus = returnKey;
-    const label = `${andList(changes.map((c) => `${targetName(division, c.target)} ${c.share === null ? "same as everywhere" : pct(c.share)}`))}${poolId ? ` on ${poolNameById(division, poolId)}` : ""}`;
+    const provider = state.overview.providers.find((p) => p.pools.includes(poolId));
+    const items = targets.map(({ target, share }) => `${targetName(division, target)} ${share === null ? "same as everywhere" : pct(share)}`);
+    const label = andList(items) + (provider ? " on " + provider.name : "");
     draft.saveError = null;
     draft.conflictMessage = null;
 
@@ -1120,7 +1122,8 @@ export function mountBudgetPage({ element, host, signal, scope }) {
     pendingAllowFocusEntry = false;
 
     const overview = state.overview;
-    const children = [renderNavigation(ctx), ...renderBanners(ctx)];
+    const title = nodeCache.reuseNode("page-title:" + state.page, () => h("h1", { class: "b-sr" }, PAGES[state.page]));
+    const children = [title, renderNavigation(ctx), ...renderBanners(ctx)];
     if (state.choosing) {
       const { error, open } = state.choosing;
       children.push(h("div", { class: "b-line", role: error ? "alert" : "status" }, error || "Loading choices…",

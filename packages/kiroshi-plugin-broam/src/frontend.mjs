@@ -507,7 +507,7 @@ function enforcementMode(state) {
 function describeState(kind, item, mode, opts = {}) {
   if (kind === "budget") {
     const slice = item;
-    const parts = [`${pct(slice.used)} used of ${pct(slice.share)}`];
+    const parts = [`${pct(slice.used)} used of ${pct(slice.share)}${opts.unit ?? ""}`];
     if (slice.line !== null && slice.line !== undefined) parts.push(`even pace ${pct(slice.line)}`);
     if (slice.forecast !== null && slice.forecast !== undefined) parts.push(`forecast ${pct(slice.forecast)}`);
 
@@ -1975,7 +1975,7 @@ input, select, textarea { font: inherit; color: inherit; }
 .d-field { inline-size: 68px; min-block-size: 28px; padding-inline-end: 7px; }
 .d-field input { padding: 3px 2px 3px 7px; }
 .d-num {
-  display: inline-flex; align-items: center; min-block-size: 24px; margin-inline: -5px; padding: 1px 5px;
+  display: inline-flex; white-space: nowrap; align-items: center; min-block-size: 24px; margin-inline: -5px; padding: 1px 5px;
   border-radius: 6px; font: inherit; font-weight: 600; font-variant-numeric: tabular-nums;
   cursor: pointer; text-decoration: underline dotted color-mix(in srgb, currentColor 55%, transparent); text-underline-offset: 4px;
 }
@@ -4265,12 +4265,9 @@ function renderOverrides(ctx, overrides, budgetId) {
     return row;
   });
   patchChildren(list, rows);
-  return renderSection(h, {
-    id: "overrides-" + budgetId,
-    title: "Extra usage",
-    children: list,
-    reuseNode,
-  });
+  const wrapper = reuseNode("detail-overrides:" + budgetId, () => h("div", { id: "overrides-" + budgetId }, h("h3", null, "Extra usage")));
+  patchChildren(wrapper, [wrapper.firstChild, list]);
+  return wrapper;
 }
 
 function renderPeople(ctx) {
@@ -6100,8 +6097,8 @@ function renderSliceStatus(ctx, slice) {
   return h("span", { class: `b-state b-${badge.tone}` }, createIcon(doc, badge.icon, badge.iconCls ?? ""), badge.text);
 }
 
-function spokenSlice(slice, mode = "confirmed") {
-  return describeState("budget", slice, mode).spoken;
+function spokenSlice(slice, mode = "confirmed", unit = "") {
+  return describeState("budget", slice, mode, { unit }).spoken;
 }
 
 function renderCourse(ctx, budget, division) {
@@ -6447,7 +6444,8 @@ function renderBudgetCell(ctx, budget, pool, column, open) {
   const bar = renderMini(h, { used: bp.used, share: bp.share, line: bp.own.line != null && bp.own.share ? bp.share * bp.own.line / bp.own.share : null, forecast: expanded ? bp.forecast : null });
   bar.style.inlineSize = (pool.inside?.part ?? 100) + "%";
   bar.setAttribute("role", "img");
-  const summary = pool.name + ": " + pct(used) + " of " + pct(share) + unit + ", " + spokenSlice(slice, mode);
+  const total = bp.used === bp.own.used && bp.share === bp.own.share ? "" : pct(used) + " of " + pct(share) + unit + ", own ";
+  const summary = pool.name + ": " + total + spokenSlice(slice, mode, total ? "" : unit);
   bar.setAttribute("aria-label", summary);
   bar.title = summary;
   patchWhenChanged(cell, JSON.stringify([label, bp, summary, outlook, expanded, pool["began-at"], pool.inside, column.pools.length]), () => [
@@ -6474,7 +6472,7 @@ function renderRows(ctx, { baseDivision, displayDivision, columns }) {
   const heldCount = (id) => mode === "not-applied" ? 0 : baseDivision.budgets.find((b) => b.id === id)?.held ?? 0;
   const out = [];
 
-  const emitRow = ({ id, name, target = null, sub = false, dim = false, shareValue = null, twist = false, keeps = false, count = 0, title = null, renderCell, detailNode = null }) => {
+  const emitRow = ({ id, name, target = null, sub = false, dim = false, shareValue = null, twist = false, count = 0, title = null, renderCell, detailNode = null }) => {
     const key = target ? targetKey(target) : null;
     const typing = key && state.draft?.typing?.at === "row" && state.draft.typing.key === key ? state.draft.typing : null;
     const open = state.rows.has(id);
@@ -6538,7 +6536,6 @@ function renderRows(ctx, { baseDivision, displayDivision, columns }) {
                 if (el.textContent !== t) el.textContent = t;
               });
 
-    const keepsTag = keeps ? reuseNode(`row-keeps:${id}`, () => h("span", { class: "b-tag" }, "Keeps")) : null;
     const countTag =
       count > 0
         ? reuseNode(`row-count:${id}`, () => h("span"), (el) => {
@@ -6568,7 +6565,7 @@ function renderRows(ctx, { baseDivision, displayDivision, columns }) {
       const topEl = reuseNode(`c-top:${id}`, () => h("div", { class: "c-top" }));
       const endEl = reuseNode(`c-end:${id}`, () => h("span", { class: "b-end" }));
       patchChildren(endEl, [shareNode]);
-      patchChildren(topEl, [labelNode, keepsTag, countTag, endEl]);
+      patchChildren(topEl, [labelNode, countTag, endEl]);
 
       const usesEl = reuseNode(`c-uses:${id}`, () => h("div", { class: "c-uses" }));
       const useChildren = [];
@@ -6601,7 +6598,7 @@ function renderRows(ctx, { baseDivision, displayDivision, columns }) {
           else el.removeAttribute("class");
         },
       );
-      patchChildren(thEl, [labelNode, keepsTag, countTag]);
+      patchChildren(thEl, [labelNode, countTag]);
 
       const shareTd = reuseNode(`row-share-td:${id}`, () => h("td", { class: "b-share-cell" }));
       patchChildren(shareTd, [shareNode]);
@@ -7102,7 +7099,7 @@ function poolLane(ctx, pool, column, division) {
     open && pool.forecast != null && (warning || pool.inside || pool["above-reserve"] >= 0.5) ? h("span", { class: "b-sub" }, percent(pool.forecast) + forecastEnd(pool)) : null,
     expected,
     pool["resets-at"] && (!pool.inside || open) ? h("span", { class: "b-sub" }, "Resets " + formatShortTime(pool["resets-at"])) : null,
-    open ? pool.short.map((limit) => h("span", { class: "b-sub" }, limit.name, " ", limit.used == null ? "No reading" : pct(limit.used) + " used",
+    open && !pool.inside ? pool.short.map((limit) => h("span", { class: "b-sub" }, limit.name, " ", limit.used == null ? "No reading" : pct(limit.used) + " used",
       limit["resets-at"] && " · Resets " + formatShortTime(limit["resets-at"]))) : null,
   ]);
   return lane;
@@ -7548,7 +7545,7 @@ function mountBudgetPage({ element, host, signal, scope }) {
       state.overview = null;
       clearPendingRebases(answer.message);
     } else if (answer.kind === "refused") {
-      state.transport = { kind: "refused", code: answer.refused.code, message: state.page === "budgets" && answer.refused.code === "invalid-call" ? "Update the Broam service to use this page." : answer.refused.message };
+      state.transport = { kind: "refused", code: answer.refused.code, message: answer.refused.code === "invalid-call" ? "Update the Broam service to use this page." : answer.refused.message };
       clearPendingRebases(answer.refused.message);
     } else if (answer.kind !== "cancelled") {
       state.transport = { kind: answer.kind, code: answer.code, message: answer.message };
@@ -7668,16 +7665,16 @@ function mountBudgetPage({ element, host, signal, scope }) {
   }
 
   function buildShareChanges(draft) {
-    const changes = [];
+    const targets = [];
     const parseErrors = new Map();
     for (const [key, entry] of draft.entries.entries()) {
       const parsed = entry.clear ? { ok: true, value: null } : parsePercentInput(entry.text);
       if (!parsed.ok) parseErrors.set(key, parsed.message);
-      else for (const pool of providerPools(draft.rowsOverview.division, draft.poolId)) {
-        changes.push({ target: entry.target, pool, share: parsed.value });
-      }
+      else targets.push({ target: entry.target, share: parsed.value });
     }
-    return { changes, parseErrors };
+    const pools = providerPools(draft.rowsOverview.division, draft.poolId);
+    const changes = targets.flatMap(({ target, share }) => pools.map((pool) => ({ target, pool, share })));
+    return { changes, targets, parseErrors };
   }
 
   function scheduleDraftPreview(immediate = false, { keepConflict = false, resetSync = true } = {}) {
@@ -8075,12 +8072,14 @@ function mountBudgetPage({ element, host, signal, scope }) {
     const draft = state.draft;
     if (!canSaveDraft(draft)) return;
 
-    const { changes } = buildShareChanges(draft);
+    const { changes, targets } = buildShareChanges(draft);
     const division = draft.effect.division ?? state.overview?.division;
     const poolId = draft.poolId;
     const returnKey = lastShareReturnFocus ?? (changes[0] ? shareControlFocusKey(changes[0].target, "bar", poolId) : "add-budget-btn");
     lastActionReturnFocus = returnKey;
-    const label = `${andList(changes.map((c) => `${targetName(division, c.target)} ${c.share === null ? "same as everywhere" : pct(c.share)}`))}${poolId ? ` on ${poolNameById(division, poolId)}` : ""}`;
+    const provider = state.overview.providers.find((p) => p.pools.includes(poolId));
+    const items = targets.map(({ target, share }) => `${targetName(division, target)} ${share === null ? "same as everywhere" : pct(share)}`);
+    const label = andList(items) + (provider ? " on " + provider.name : "");
     draft.saveError = null;
     draft.conflictMessage = null;
 
@@ -8273,7 +8272,8 @@ function mountBudgetPage({ element, host, signal, scope }) {
     pendingAllowFocusEntry = false;
 
     const overview = state.overview;
-    const children = [renderNavigation(ctx), ...renderBanners(ctx)];
+    const title = nodeCache.reuseNode("page-title:" + state.page, () => h("h1", { class: "b-sr" }, PAGES[state.page]));
+    const children = [title, renderNavigation(ctx), ...renderBanners(ctx)];
     if (state.choosing) {
       const { error, open } = state.choosing;
       children.push(h("div", { class: "b-line", role: error ? "alert" : "status" }, error || "Loading choices…",

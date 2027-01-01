@@ -34,8 +34,8 @@ export function renderSliceStatus(ctx, slice) {
   return h("span", { class: `b-state b-${badge.tone}` }, createIcon(doc, badge.icon, badge.iconCls ?? ""), badge.text);
 }
 
-export function spokenSlice(slice, mode = "confirmed") {
-  return describeState("budget", slice, mode).spoken;
+export function spokenSlice(slice, mode = "confirmed", unit = "") {
+  return describeState("budget", slice, mode, { unit }).spoken;
 }
 
 function renderCourse(ctx, budget, division) {
@@ -381,7 +381,8 @@ function renderBudgetCell(ctx, budget, pool, column, open) {
   const bar = renderMini(h, { used: bp.used, share: bp.share, line: bp.own.line != null && bp.own.share ? bp.share * bp.own.line / bp.own.share : null, forecast: expanded ? bp.forecast : null });
   bar.style.inlineSize = (pool.inside?.part ?? 100) + "%";
   bar.setAttribute("role", "img");
-  const summary = pool.name + ": " + pct(used) + " of " + pct(share) + unit + ", " + spokenSlice(slice, mode);
+  const total = bp.used === bp.own.used && bp.share === bp.own.share ? "" : pct(used) + " of " + pct(share) + unit + ", own ";
+  const summary = pool.name + ": " + total + spokenSlice(slice, mode, total ? "" : unit);
   bar.setAttribute("aria-label", summary);
   bar.title = summary;
   patchWhenChanged(cell, JSON.stringify([label, bp, summary, outlook, expanded, pool["began-at"], pool.inside, column.pools.length]), () => [
@@ -408,7 +409,7 @@ export function renderRows(ctx, { baseDivision, displayDivision, columns }) {
   const heldCount = (id) => mode === "not-applied" ? 0 : baseDivision.budgets.find((b) => b.id === id)?.held ?? 0;
   const out = [];
 
-  const emitRow = ({ id, name, target = null, sub = false, dim = false, shareValue = null, twist = false, keeps = false, count = 0, title = null, renderCell, detailNode = null }) => {
+  const emitRow = ({ id, name, target = null, sub = false, dim = false, shareValue = null, twist = false, count = 0, title = null, renderCell, detailNode = null }) => {
     const key = target ? targetKey(target) : null;
     const typing = key && state.draft?.typing?.at === "row" && state.draft.typing.key === key ? state.draft.typing : null;
     const open = state.rows.has(id);
@@ -472,7 +473,6 @@ export function renderRows(ctx, { baseDivision, displayDivision, columns }) {
                 if (el.textContent !== t) el.textContent = t;
               });
 
-    const keepsTag = keeps ? reuseNode(`row-keeps:${id}`, () => h("span", { class: "b-tag" }, "Keeps")) : null;
     const countTag =
       count > 0
         ? reuseNode(`row-count:${id}`, () => h("span"), (el) => {
@@ -502,7 +502,7 @@ export function renderRows(ctx, { baseDivision, displayDivision, columns }) {
       const topEl = reuseNode(`c-top:${id}`, () => h("div", { class: "c-top" }));
       const endEl = reuseNode(`c-end:${id}`, () => h("span", { class: "b-end" }));
       patchChildren(endEl, [shareNode]);
-      patchChildren(topEl, [labelNode, keepsTag, countTag, endEl]);
+      patchChildren(topEl, [labelNode, countTag, endEl]);
 
       const usesEl = reuseNode(`c-uses:${id}`, () => h("div", { class: "c-uses" }));
       const useChildren = [];
@@ -535,7 +535,7 @@ export function renderRows(ctx, { baseDivision, displayDivision, columns }) {
           else el.removeAttribute("class");
         },
       );
-      patchChildren(thEl, [labelNode, keepsTag, countTag]);
+      patchChildren(thEl, [labelNode, countTag]);
 
       const shareTd = reuseNode(`row-share-td:${id}`, () => h("td", { class: "b-share-cell" }));
       patchChildren(shareTd, [shareNode]);

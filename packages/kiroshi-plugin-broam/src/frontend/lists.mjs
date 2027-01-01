@@ -359,12 +359,9 @@ export function renderOverrides(ctx, overrides, budgetId) {
     return row;
   });
   patchChildren(list, rows);
-  return renderSection(h, {
-    id: "overrides-" + budgetId,
-    title: "Extra usage",
-    children: list,
-    reuseNode,
-  });
+  const wrapper = reuseNode("detail-overrides:" + budgetId, () => h("div", { id: "overrides-" + budgetId }, h("h3", null, "Extra usage")));
+  patchChildren(wrapper, [wrapper.firstChild, list]);
+  return wrapper;
 }
 
 export function renderPeople(ctx) {

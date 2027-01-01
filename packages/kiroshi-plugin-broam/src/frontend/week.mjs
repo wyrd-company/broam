@@ -303,7 +303,7 @@ function poolLane(ctx, pool, column, division) {
     open && pool.forecast != null && (warning || pool.inside || pool["above-reserve"] >= 0.5) ? h("span", { class: "b-sub" }, percent(pool.forecast) + forecastEnd(pool)) : null,
     expected,
     pool["resets-at"] && (!pool.inside || open) ? h("span", { class: "b-sub" }, "Resets " + formatShortTime(pool["resets-at"])) : null,
-    open ? pool.short.map((limit) => h("span", { class: "b-sub" }, limit.name, " ", limit.used == null ? "No reading" : pct(limit.used) + " used",
+    open && !pool.inside ? pool.short.map((limit) => h("span", { class: "b-sub" }, limit.name, " ", limit.used == null ? "No reading" : pct(limit.used) + " used",
       limit["resets-at"] && " · Resets " + formatShortTime(limit["resets-at"]))) : null,
   ]);
   return lane;

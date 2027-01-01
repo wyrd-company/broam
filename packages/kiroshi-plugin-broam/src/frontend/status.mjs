@@ -21,7 +21,7 @@ export function enforcementMode(state) {
 export function describeState(kind, item, mode, opts = {}) {
   if (kind === "budget") {
     const slice = item;
-    const parts = [`${pct(slice.used)} used of ${pct(slice.share)}`];
+    const parts = [`${pct(slice.used)} used of ${pct(slice.share)}${opts.unit ?? ""}`];
     if (slice.line !== null && slice.line !== undefined) parts.push(`even pace ${pct(slice.line)}`);
     if (slice.forecast !== null && slice.forecast !== undefined) parts.push(`forecast ${pct(slice.forecast)}`);
 

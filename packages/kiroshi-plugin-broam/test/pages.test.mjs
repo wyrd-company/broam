@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { Window } from "happy-dom";
-import { createBackendCallOperation } from "./fixtures.mjs";
+import { createBackendCallOperation, makeOverview } from "./fixtures.mjs";
+import { pageFixture } from "./page-fixture.mjs";
 import { formatClockTime, formatShortTime } from "../src/frontend/format.mjs";
 import { SPEC_API } from "./openapi.mjs";
 
@@ -59,6 +60,35 @@ test("the sidebar takes the count including more, and explicit addresses and Bac
   assert.ok(root.querySelector(".b-small"));
 });
 
+test("each address has one top-level heading, including after navigation", async (t) => {
+  const { root, find } = await mount(t);
+  for (const name of ["Budgets", "Notifications", "Environments", "Reporting"]) {
+    if (name !== "Budgets") {
+      find("tab-" + name.toLowerCase()).click();
+      await tick();
+    }
+    assert.deepEqual([...root.querySelectorAll("h1")].map((el) => el.textContent), [name]);
+    assert.ok(root.querySelector("h1").classList.contains("b-sr"));
+  }
+});
+
+test("a short limit shared with Fable appears once in Claude's open column", async (t) => {
+  const page = example("BudgetsPage");
+  page.division.pools[1].short = page.division.pools[0].short;
+  const { root, find } = await mount(t, { respond(action) {
+    if (action === "budgets") return { result: { result: page } };
+  } });
+  find("provider-open-claude").click();
+  assert.equal(root.querySelector(".b-pool").textContent.match(/5-hour limit/gu)?.length, 1);
+});
+
+test("a budget announces usage once and a product distinguishes its own share", async (t) => {
+  const { root } = await mount(t);
+  const label = (id) => root.getElementById("row-" + id).querySelector(".b-mini").getAttribute("aria-label");
+  assert.match(label(checkout), /^Claude: 42\.2% used of 40%, even pace/u);
+  assert.match(label("storefront"), /^Claude: 50\.6% of 55%, own 8\.4% used of 15%, even pace/u);
+});
+
 test("only an open row reads the held threads and extra usage, all parts or a retry", async (t) => {
   let fail = true;
   const { root, calls, find } = await mount(t, { path: "", respond(action, payload) {
@@ -86,6 +116,9 @@ test("only an open row reads the held threads and extra usage, all parts or a re
   await tick();
   assert.deepEqual(calls.at(-1).payload, { budget: checkout, after: "next part" });
   assert.match(root.textContent, /Held threads.*Extra usage/u);
+  assert.deepEqual([...root.querySelectorAll(".b-detail h2, .b-detail h3")].map((el) => [el.localName, el.textContent]), [
+    ["h3", "Held threads"], ["h3", "Extra usage"],
+  ]);
   assert.equal(root.querySelectorAll(".b-line-btn").length, 1);
   find("twist-" + checkout).click();
   assert.doesNotMatch(root.textContent, /Held threads|Extra usage/u);
@@ -181,7 +214,7 @@ test("one provider share previews and saves every pool, including the inner one"
       for (const pool of effect.division.budgets[1].pools) Object.assign(pool, { share: 42, differs: true });
       return { result: { result: effect } };
     }
-    if (action === "shares.save") return { result: { result: { "undo-until": null, division: page.division } } };
+    if (action === "shares.save") return { result: { result: { "undo-until": new Date(Date.now() + 600_000).toISOString(), division: page.division } } };
   } });
   find("pool-tab-claude/7d").click();
   const key = "bar-share-budget:" + checkout;
@@ -196,6 +229,50 @@ test("one provider share previews and saves every pool, including the inner one"
   root.querySelector("[data-action=save-shares]").click();
   await tick();
   assert.deepEqual(calls.find(({ action }) => action === "shares.save").payload.changes, preview.payload.changes);
+  assert.equal(root.querySelector("[data-action=toast-undo]").getAttribute("aria-label"), "Undo Checkout 42% on Claude");
+});
+
+test("a saved Antigravity difference is visible before a reset, in its preview and in one Undo", async (t) => {
+  const data = makeOverview();
+  const { pools, budgets, reserve } = data.division;
+  const other = "antigravity/3p-weekly";
+  pools.splice(2, 0, { ...pools[2], id: other, window: "3p-weekly", name: "Antigravity, other models" });
+  reserve.pools.splice(2, 0, { ...reserve.pools[2], pool: other });
+  for (const budget of budgets) budget.pools.splice(2, 0, { ...structuredClone(budget.pools[2]), pool: other });
+  const billing = budgets.find((b) => b.id === "billing");
+  billing.pools[2].share = billing.pools[2].own.share = 25;
+  billing.pools[2].differs = true;
+  const page = pageFixture(data, "budgets");
+  page.caller = example("NotificationList").caller;
+  const effect = example("Effect");
+  effect.division = structuredClone(page.division);
+  const reset = effect.division.budgets.find((b) => b.id === "billing");
+  effect.changes = reset.pools.slice(2).map((p) => ({
+    target: { kind: "budget", budget: reset.id }, pool: p.pool, from: p.share, to: reset.share, left: null,
+  }));
+  reset.pools[2].share = reset.pools[2].own.share = reset.share;
+  reset.pools[2].differs = false;
+  const { root, find, calls } = await mount(t, { respond(action) {
+    if (action === "budgets") return { result: { result: page } };
+    if (action === "shares.preview") return { result: { result: effect } };
+    if (action === "shares.save") {
+      page.division = effect.division;
+      return { result: { result: { "undo-until": new Date(Date.now() + 600_000).toISOString(), division: page.division } } };
+    }
+  } });
+  assert.match(root.getElementById("row-billing").textContent, /Antigravity, other models.*of 25%.*Gemini.*of 15%/u);
+  find("pool-tab-" + other).click();
+  find("bar-share-budget:billing").click();
+  [...root.querySelectorAll("button")].find((b) => b.textContent.startsWith("Same as everywhere")).click();
+  await tick();
+  assert.match(root.querySelector(".d-says").textContent, /Billing on Antigravity, other models 25%.*15%.*Billing on Gemini 15%.*15%/u);
+  assert.ok(!calls.some(({ action }) => action === "shares.save"));
+  root.querySelector("[data-action=save-shares]").click();
+  await tick();
+  const changes = calls.find(({ action }) => action === "shares.save").payload.changes;
+  assert.deepEqual(changes, calls.find(({ action }) => action === "shares.preview").payload.changes);
+  assert.deepEqual(changes.map(({ pool, share }) => [pool, share]), [[other, null], ["antigravity/gemini-weekly", null]]);
+  assert.equal(root.querySelector("[data-action=toast-undo]").getAttribute("aria-label"), "Undo Billing same as everywhere on Antigravity");
 });
 
 for (const scope of ["provider", "budget"]) {
@@ -224,3 +301,13 @@ test("a service from before the four pages tells the person what to update", asy
   assert.deepEqual(calls.map((call) => call.action), ["notifications", "budgets"]);
   assert.match(root.textContent, /Update the Broam service/u);
 });
+
+for (const path of ["notifications", "environments", "reporting"]) {
+  test("an older service gives update instructions on " + path, async (t) => {
+    const { root } = await mount(t, { path, respond(action) {
+      return { result: { refused: { code: "invalid-call", message: "This Broam has no action " + action + "." } } };
+    } });
+    assert.match(root.textContent, /Update the Broam service to use this page\./u);
+    assert.doesNotMatch(root.textContent, /has no action/u);
+  });
+}

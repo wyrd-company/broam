@@ -201,7 +201,7 @@ input, select, textarea { font: inherit; color: inherit; }
 .d-field { inline-size: 68px; min-block-size: 28px; padding-inline-end: 7px; }
 .d-field input { padding: 3px 2px 3px 7px; }
 .d-num {
-  display: inline-flex; align-items: center; min-block-size: 24px; margin-inline: -5px; padding: 1px 5px;
+  display: inline-flex; white-space: nowrap; align-items: center; min-block-size: 24px; margin-inline: -5px; padding: 1px 5px;
   border-radius: 6px; font: inherit; font-weight: 600; font-variant-numeric: tabular-nums;
   cursor: pointer; text-decoration: underline dotted color-mix(in srgb, currentColor 55%, transparent); text-underline-offset: 4px;
 }

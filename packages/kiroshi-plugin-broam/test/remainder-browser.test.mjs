@@ -137,6 +137,19 @@ describe("the time to come, on the budget page", () => {
     return s;
   }
 
+  test("a long unbroken product name keeps the share and percent sign together", async (t) => {
+    const overview = makeOverview();
+    overview.division.budgets[0].name = "Storefront".repeat(12);
+    const { page } = await open(t, overview, { width: 1280 });
+    const lines = await page.evaluate(`(() => {
+      const share = page.root.querySelector(".d-top .d-num");
+      const range = document.createRange();
+      range.selectNodeContents(share);
+      return [...range.getClientRects()].map((rect) => rect.top);
+    })()`);
+    assert.equal(lines.length, 1);
+  });
+
   test("work is marked as ready, put in order and taken out, each with undo", async (t) => {
     const overview = makeOverview({ ready: [], planned: [{ owner: "storefront/search-epic", name: "Search", estimate: { tasks: 12, "finished-tasks": 0, "offers-share": 20, pools: [] } }] });
     const names = { billing: "Billing", "storefront/search-epic": "Search" };
