@@ -1,4 +1,4 @@
-# What Broam 0.2.0 makes of http-api.openapi.yml, as a JSON merge patch (RFC 7386): an object here is merged into the one of
+# What Broam 0.2.0 makes of http-api.openapi.yml as 0.1.3 has it, as a JSON merge patch (RFC 7386): an object here is merged into the one of
 # the same name there, `null` takes a member away, and everything else, a list included, takes the place of what is there.
 # The task that builds a part moves it into the definition and takes it out here. `Blocker`, `Reopening`, `Owner`
 # and `PoolId` are also in gate-events.schema.v1.json and change there in the same step, as `task generate` checks. The last
@@ -54,7 +54,8 @@ paths:
 
         - Only a workspace that has the work asks. For a workflow, that is the one that the event names.
         - Broam first checks the request against the item: the owner when the request names one, the workflow and its workspace when the item is a workflow, and that a named model is of a provider that the item may use when a person named those. One that does not pass gets the error `launch-mismatch`. A request that is refused, for this or anything else, takes nothing, so the launch stays free for the workspace that has the work.
-        - The first start that is admitted has the launch until a run of it has begun, its workspace withdraws it or its workspace is removed. After ten minutes only the usage that is set aside for it is free again. As long as it has the launch, another request ID of the same workspace gets the answer of that start, and any other workspace gets the error `launch-taken` and stops. A start that waits has nothing yet.
+        - The first start that is admitted has the launch until a run of it has begun, its workspace withdraws it, its workspace is removed, or another workspace gets it as the next point says. After ten minutes only the usage that is set aside for it is free again. As long as it has the launch, another request ID of the same workspace gets the answer of that start, and any other workspace gets the error `launch-taken` and stops. A start that waits has nothing yet.
+        - When its workspace has not asked for that start for a day, the next workspace that is admitted for the launch gets it. The first then gets `launch-taken`, and when it sends the old command all the same, Broam refuses the turn that this begins, for good. When the work is offered again after that, the first can ask with the same request ID, and gets a start with other IDs. A launch goes to no other workspace when Broam could not do that: when budgets do not hold the first one, or when its start is `delegated`.
         - Take the launch ID as the first request ID too, so that an event that comes twice asks for the same start.
         - While it waits, wait like for any other, or stop asking. The next release is announced with the same launch ID.
 
@@ -196,6 +197,8 @@ components:
       properties:
         kind:
           description: '`provider-limit`: the provider''s own limit is reached. `short-pool`: a pool shorter than a day is nearly full. `reserve`: the pool is down to its reserve. `type-cap`: the work type has used what an old limit allows it, one that was set before Broam 0.2.0 and that nobody has ended. `budget`: the budget has used its share and cannot borrow. `narrowed`: other automated work has the budget''s one place. More can come, and `text` says each in words.'
+        text:
+          description: The reason in words for a person, without a full stop. For work without a budget it says so, as in "Work without a budget has used its 10% of Codex's week", and never names `unassigned`.
     Reopening:
       properties:
         expected:
@@ -222,6 +225,55 @@ components:
             properties:
               cap:
                 description: What its work type used in every budget, of what an old limit allows it. `null` when it has none.
+      examples:
+        - caller: 4f8k2mQ9xL7pN1vR3sT6uW8yZ0aB2cD4eF6gH8iJ0kL
+          thread: {workspace: 3e1f0a52-7c4b-4d19-8a26-5b9d0c7e4f11, thread: thread-8b71}
+          model: {provider-instance: claudeAgent, model: claude-opus-5-6}
+          label: {owner: {value: storefront/checkout-epic, from: thread-group}, work-type: {value: review, from: thread}, operator: {value: ana, from: thread}}
+          budget: {id: storefront/checkout-epic, name: Checkout}
+          state: held
+          held-run: run-4a19
+          running: false
+          blocked:
+            reasons:
+              - {kind: budget, text: "Checkout has used its 40% of Claude's week and 2.2% borrowed", pool: claude/7d}
+            reopens: {at: '2027-03-10T09:00:00Z', about: false}
+            another-provider: {pool: {id: antigravity/gemini-weekly, provider: antigravity, name: Gemini}, provider-instance: antigravity, provider-name: Antigravity, model: gemini-3.8-flash, model-name: Gemini 3.8 Flash, left: 25}
+            override: {amounts: [2, 1, 3], reserve-left: 10, minutes-for-each-percent: 70, until: '2027-03-10T09:00:00Z'}
+            ask: null
+            need: {state: given, low: 1, high: 2, what: 'the error text, a check at phone width', how: 6–9 requests at 0.2%}
+            small-threads: null
+          used:
+            - pool: {id: claude/7d, provider: claude, name: Claude}
+              thread: 1.3
+              budget: {used: 42.2, share: 40}
+              cap: null
+              estimated: false
+              read-at: '2027-03-07T09:58:10Z'
+          overrides: []
+          moved: null
+          continued: null
+          release: null
+        - caller: 4f8k2mQ9xL7pN1vR3sT6uW8yZ0aB2cD4eF6gH8iJ0kL
+          thread: {workspace: 3e1f0a52-7c4b-4d19-8a26-5b9d0c7e4f11, thread: thread-51aa}
+          model: {provider-instance: codex, model: gpt-6.2-sol}
+          label: {owner: {value: unassigned, from: thread}, work-type: {value: null, from: null}, operator: {value: null, from: null}}
+          budget: {id: unassigned, name: Unassigned}
+          state: free
+          held-run: null
+          running: true
+          blocked: null
+          used:
+            - pool: {id: codex/7d, provider: codex, name: Codex}
+              thread: 0.6
+              budget: {used: 6.2, share: 20}
+              cap: null
+              estimated: false
+              read-at: '2027-03-07T09:58:12Z'
+          overrides: []
+          moved: {from: {id: claude/7d, provider: claude, name: Claude}, to: {id: codex/7d, provider: codex, name: Codex}, at: '2027-03-06T15:10:00Z', text: Claude closed for work without a budget}
+          continued: null
+          release: null
     FinishedEpic:
       properties:
         counts-in:
@@ -503,7 +555,7 @@ components:
               unread-since: null
               accounts-left-out: 0
               resets:
-                - {provider: {id: claude, name: Claude}, count: 1, expires-at: '2027-03-12T00:00:00Z', claim-by: null, because: null, pool: null}
+                - {provider: {id: claude, name: Claude}, name: Claude reset, refills: [claude/5h, claude/7d, claude/7d-fable], count: 1, expires-at: '2027-03-12T00:00:00Z', claim-by: null, because: null, pool: null}
               models:
                 - {model: glm-5.2-air, requests: 212, draws-on-a-pool: false, has-a-price: true}
             - id: codex
@@ -696,7 +748,7 @@ components:
             - due
             - unknown
             - missed
-          description: '`expected`: its time is to come. `due`: it has come, less than an hour ago, and no reading shows the reset yet. `unknown`: an hour has passed, and no reading was taken since that hour was over. `missed`: a reading from then or later still shows the old week. With the last two, everything goes by `resets-at` again. It is gone once the week in which it was entered is over.'
+          description: '`expected`: its time is to come. `due`: it has come, less than two hours ago, and no reading shows the reset yet. `unknown`: two hours have passed, and no reading was taken since they were over. `missed`: a reading from then or later still shows the old week. With the last two, everything goes by `resets-at` again. It is gone once the week in which it was entered is over, also when the reset comes after it was `missed`.'
         pool:
           description: The pool that it was entered for. Name it in `reset.expect`.
           $ref: '#/components/schemas/PoolId'
@@ -1186,11 +1238,11 @@ components:
           revision: 4
           xolotl-silent-since: null
           notifications:
-            - id: reset-due:claude:2027-03-08T14:00:00Z
+            - id: reset-due:claude:7d-fable:2027-03-08T09:40:00Z
               kind: reset-due
-              text: Claim a Claude reset
+              text: Claim a Fable reset
               since: '2027-03-07T09:40:00Z'
-              reset: {provider: {id: claude, name: Claude}, count: 1, expires-at: '2027-03-08T14:00:00Z', claim-by: '2027-03-08T14:00:00Z', because: expires, pool: null}
+              reset: {provider: {id: claude, name: Claude}, name: Fable reset, refills: [claude/7d-fable], count: 1, expires-at: '2027-03-08T09:40:00Z', claim-by: '2027-03-08T09:40:00Z', because: expires, pool: null}
             - id: agent-not-asking:3e1f0a52-7c4b-4d19-8a26-5b9d0c7e4f11:codex
               kind: agent-not-asking
               text: Codex on build-box isn’t held to budgets
@@ -1208,7 +1260,7 @@ components:
               text: The Codex reset did not come
               since: '2027-03-07T09:03:00Z'
               pool: {id: codex/7d, provider: codex, name: Codex}
-              expected-at: '2027-03-07T08:00:00Z'
+              expected-at: '2027-03-07T07:00:00Z'
               resets-at: '2027-03-08T12:30:00Z'
             - id: old-limit:dependency-updates
               kind: old-limit
@@ -1256,10 +1308,10 @@ components:
 
             | Kind | When | Member | What a person can do |
             |---|---|---|---|
-            | `reset-due` | A held reset is due | `reset` | Claim it with the provider. The next reading ends the entry |
+            | `reset-due` | A held reset is due. Those that refill the same and expire together are one entry | `reset` | Claim one with the provider. The next reading ends the entry |
             | `agent-not-asking` | An agent of a held workspace ran a turn without asking within the last day, or more than one since it last asked | `environment`, `agent`, `join-command` | Run `join-command` there. Its next question ends the entry |
             | `environment-away` | A workspace has not answered for a day. Its agents then have no entries | `environment` | Bring it back, or remove it with `workspace.remove` |
-            | `reset-missed` | An expected reset did not come | `pool`, `expected-at`, `resets-at` | `reset.expect` with another time, or with `null` |
+            | `reset-missed` | An expected reset did not come within two hours. The entry goes when it comes after all | `pool`, `expected-at`, `resets-at` | `reset.expect` with another time, or with `null` |
             | `old-limit` | A limit by type of work from before 0.2.0 still holds | `limit` | `budget.add` for the type, or `limit.end` |
             | `epic-planned` | An epic has an estimate and no budget | `epic` | `budget.add` for its `owner`, or `epic.finish` |
         text:
@@ -1269,7 +1321,7 @@ components:
           description: Since when its cause is so.
           $ref: '#/components/schemas/Time'
         reset:
-          description: What to show of when to claim it and when it expires. `text` names what it is for, so nothing has to be made of the ID in `pool`.
+          description: What to show of why to claim it and when it expires. With `runs-out`, say no time, because a claim is worth most now.
           $ref: '#/components/schemas/HeldReset'
         environment:
           $ref: '#/components/schemas/WorkspaceRef'
