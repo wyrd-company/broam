@@ -7641,6 +7641,8 @@ function openResetForm(ctx, column, pool = null) {
   const [first] = refillsOf(column, pool);
   if (!first) return;
   const entry = pool && ownEntry(column.pools.find(({ id }) => id === pool));
+  // What a person works in does not close by itself, as when nothing in it is about to run out any more.
+  state.columns.set(column.id, true);
   const isAhead = entry && Date.parse(entry.at) > now;
   Object.assign(state, {
     promoForm: null,
@@ -7927,6 +7929,7 @@ function renderSplitLines(ctx, column) {
       update: (el) => patchWhenChanged(el, text, () => [h("span", null, text)]),
       onclick: () => {
         separateShares.open(column, target);
+        state.columns.set(column.id, true);
         setPendingFocus(`split-${column.groups[0][0].id}`);
         render();
       },
@@ -8167,6 +8170,8 @@ function renderPromotion(ctx, pool, pools) {
       onclick: () => {
         const fields = promotionFields(pool.promotion);
         Object.assign(state, { resetForm: null, splitForm: null });
+        // What a person works in does not close by itself, as when nothing in it is about to run out any more.
+        state.columns.set(pool.id.split("/")[0], true);
         state.promoForm = { poolId: pool.id, recorded: JSON.stringify(pool.promotion), base: fields, ...fields, error: null };
         setPendingFocus(`promo-factor-${pool.id}`);
         render();
@@ -8422,6 +8427,7 @@ function renderProviderHead(ctx, column, division) {
           ofPromotion(),
           canSeparate(column, state.overview) && !state.addForm && !state.editForm ? link(separateSharesKey(column), "Separate shares", () => {
             ctx.separateShares.open(column);
+            state.columns.set(id, true);
             ctx.setPendingFocus("split-target-" + id);
             render();
           }) : null,

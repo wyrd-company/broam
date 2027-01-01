@@ -48,6 +48,8 @@ export function openResetForm(ctx, column, pool = null) {
   const [first] = refillsOf(column, pool);
   if (!first) return;
   const entry = pool && ownEntry(column.pools.find(({ id }) => id === pool));
+  // What a person works in does not close by itself, as when nothing in it is about to run out any more.
+  state.columns.set(column.id, true);
   const isAhead = entry && Date.parse(entry.at) > now;
   Object.assign(state, {
     promoForm: null,

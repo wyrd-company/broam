@@ -48,6 +48,18 @@ An expected reset tells Broam how much time is left to use the week. Budgets may
 
 If the reset is late, Broam allows two hours for it to come. During that time the forecast allows for no further growth. After two hours Broam plans toward the provider's usual reset again. A reading must show that the same week is still in use before Broam calls the reset missed. If Broam cannot read the provider, the outcome is unknown. Whenever a reading shows the new week, even days late, the entry goes.
 
+## Expect an announced reset
+
+A provider sometimes announces a reset for everybody. What is left at that time is lost, so tell Broam when it comes:
+
+1. Open the provider's column and press **Expect a reset**.
+2. Choose the day, and enter the **Time**. For Claude, choose under **Refills** whether the whole week or only Fable resets, and for Antigravity which of its two allowances, or **Both**.
+3. Press **Save**.
+
+Until then Broam plans toward that time: budgets lend more, and ready work starts before it. Shares and the reserve stay as they are. The column says **Reset expected today 18:00**. Press that to change the time or to **Remove** it.
+
+When no reading shows the reset two hours after its time, it stands under **Notifications**, and everything goes by the week's own reset again. Press **Set a new time** or **Remove** there.
+
 ## Record a promotion
 
 When a provider raises its limit for some days, Broam notices from its readings, and shares and forecasts follow. It cannot know when the promotion ends. Tell it, so that the forecast expects the drop:

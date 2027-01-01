@@ -433,5 +433,3 @@ components:
             - {work-type: dependency-updates, name: Dependency updates, share: 3, exceptions: []}
     EpicFinishPayload:
       description: The epic's share goes back to where it was taken from, and its estimate, its ready mark and what is left of its releases end. It works for an epic without a share too. One that has none of these, or that is finished already, is refused as `not-found`. `undo-until` of the answer is later than after other changes, and until then the epic is in `finished` of the budget that it counts in.
-
-    # ---- Every action ----

@@ -92,7 +92,7 @@ The time at the top left of the table is when these figures were worked out. The
 
 ## Below the table
 
-- **Limits by type of work** caps one kind of work across all budgets. See [Limit a type of work](divide-the-week.md#limit-a-type-of-work).
+- **Type of work** in a budget's form gives one kind of work a share across all projects. See [Give a type of work its own share](divide-the-week.md#give-a-type-of-work-its-own-share).
 - **Other limits** lists limits of a provider that are neither a week long nor belong to one, with their use.
 - **Held threads** lists the threads that wait, in the order in which they go on. Press one to open it. See [Continue a held thread](held-threads.md).
 - **Ready work** and **Resets to claim** are for [what the week would leave over](leftover-usage.md).

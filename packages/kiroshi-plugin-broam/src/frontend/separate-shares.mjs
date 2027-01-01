@@ -105,6 +105,7 @@ export function renderSplitLines(ctx, column) {
       update: (el) => patchWhenChanged(el, text, () => [h("span", null, text)]),
       onclick: () => {
         separateShares.open(column, target);
+        state.columns.set(column.id, true);
         setPendingFocus(`split-${column.groups[0][0].id}`);
         render();
       },
