@@ -233,7 +233,7 @@ test("Chromium browser test: drag share, refused share with limit recovery, lost
             opens: [{ target: ch.target, pool: "claude/7d", until: null }],
             closes: [],
             covers: [],
-            offers: [],
+            offers: [], "ends-limits": [],
           },
         },
       };
@@ -388,7 +388,7 @@ test("Chromium browser test: rules A (remount retry), C (status + unreachable), 
             opens: [],
             closes: [],
             covers: [],
-            offers: [],
+            offers: [], "ends-limits": [],
           },
         },
       };
@@ -537,7 +537,7 @@ test("Chromium browser test: round 2 rules (settings refresh, unreachable guard 
             opens: [],
             closes: [],
             covers: [],
-            offers: [],
+            offers: [], "ends-limits": [],
           },
         },
       };
@@ -709,7 +709,7 @@ test("Chromium browser test: round 3 (confirmed save settles immediately before 
             opens: [],
             closes: [],
             covers: [],
-            offers: [],
+            offers: [], "ends-limits": [],
           },
         },
       };
@@ -857,7 +857,7 @@ test("Chromium browser test: edit preview with environment fallback, stale-revis
       }
       return {
         result: {
-          result: { division: next, budget: payload.budget, changes: [], notes: [], opens: [], closes: [], covers, offers: [] },
+          result: { division: next, budget: payload.budget, changes: [], notes: [], opens: [], closes: [], covers, offers: [], "ends-limits": [] },
         },
       };
     }
@@ -1303,7 +1303,7 @@ test("Chromium browser test: server-returned committed division powers back-to-b
             opens: [],
             closes: [],
             covers: [],
-            offers: [],
+            offers: [], "ends-limits": [],
           },
         },
       };
@@ -1507,7 +1507,7 @@ async function openFinishing(t, width = 1280) {
       overview.finished = [];
       return answered({ "undo-until": null });
     }
-    if (action === "budget.preview") return answered({ division: structuredClone(overview.division), budget: "name" in payload ? payload.budget : payload.budget.owner, changes: [], notes: [], opens: [], closes: [], covers: [], offers: [] });
+    if (action === "budget.preview") return answered({ division: structuredClone(overview.division), budget: "name" in payload ? payload.budget : payload.budget.owner, changes: [], notes: [], opens: [], closes: [], covers: [], offers: [], "ends-limits": [] });
     return { result: { refused: { code: "invalid-call", message: `Unsupported ${action}` } } };
   });
   let browser = null;

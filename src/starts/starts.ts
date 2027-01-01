@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
 
-import { budgetFor, UNASSIGNED } from "../budgets/division.ts";
+import { budgetFor, UNASSIGNED, type WorkFor } from "../budgets/division.ts";
 import type { Held } from "../budgets/waiting.ts";
 import { isCurrentStanding, type TurnStartContext } from "../decisions/blockers.ts";
 import { isOfPeriod, liveClaims } from "../decisions/claims.ts";
@@ -113,8 +113,8 @@ export function delegatedRequestIdOf(threadId: string): string | null {
   }
 }
 
-/** What says whom a start is for when nobody named that: its thread, or where that will be. T3 Code records the one that delegates as its parent. */
-const thereOf = ({ id, threadId, requestedThread, project, delegated, forThread }: StoredStart): There => ({ thread: threadId ?? requestedThread ?? id, project, parent: delegated ? forThread : null });
+/** What says whom a start is for when nobody named that: its thread, or else its type of work, or where the thread will be. T3 Code records the one that delegates as its parent. */
+const thereOf = ({ id, threadId, requestedThread, workType, project, delegated, forThread }: StoredStart): There => ({ thread: threadId ?? requestedThread ?? id, type: workType, project, parent: delegated ? forThread : null });
 
 /** Active waiting ordinary starts as `Held[]` for `going.held` (lending spare and borrowing turns), also right after a restart. */
 export function waitingStartsOf(
@@ -175,6 +175,7 @@ export function startClaimsOf(
       beganAt: start.runBeganAt,
       endedAt: start.runEndedAt,
       budget: start.owner,
+      "work-type": start.workType,
       ...(start.isNamed ? {} : { follows: thereOf(start) }),
       parts: start.reserved,
       releases: start.releases,
@@ -320,7 +321,7 @@ export class Starts {
         thread: start.threadId ?? "",
         run: start.runId,
         at: start.admittedAt,
-        budget: budgetFor(standing.division, this.#asOfNow(start).owner),
+        budget: budgetFor(standing.division, workFor(this.#asOfNow(start))),
         pools,
       });
     }
@@ -1191,7 +1192,7 @@ export class Starts {
     }
 
     if (open.length > 0) {
-      const budget = budgetFor(standing.division, start.owner);
+      const budget = budgetFor(standing.division, workFor(start));
       const picked = furthestBehind(standing, budget, open, corrections)!;
       const aside =
         picked.provider === null
@@ -1249,9 +1250,10 @@ export class Starts {
   }
 
   /** What an answer says of any start: what it was decided for, and the budget that this counts in. */
-  #answered({ id, requestId, owner }: StoredStart): Pick<WaitingStart, "start" | "request-id" | "owner" | "budget"> {
+  #answered(start: StoredStart): Pick<WaitingStart, "start" | "request-id" | "owner" | "budget"> {
     const { division } = this.#parts.standing();
-    const budget = budgetFor(division, owner);
+    const { id, requestId, owner } = start;
+    const budget = budgetFor(division, workFor(start));
     return { start: id, "request-id": requestId, owner, budget: { id: budget, name: budgetName(division, budget) } };
   }
 
@@ -1268,6 +1270,9 @@ export class Starts {
     return { ...this.#answered(start), status: "waiting", reasons, reopens };
   }
 }
+
+/** What says the budget of a start. */
+const workFor = ({ owner, workType }: Pick<StoredStart, "owner" | "workType">): WorkFor => ({ owner, "work-type": workType });
 
 /** What the first turn of a start's thread is decided as before its label is written. An owner that nobody named is what holds for the thread. */
 const labelOf = ({ isNamed, owner, workType }: StoredStart): NonNullable<TurnStartContext["label"]> => ({ ...(isNamed ? { owner } : {}), workType });

@@ -280,7 +280,7 @@ class PlainOracle {
     const beforeSettings = this.#coverSettings(this.covers);
     const nextCovers = new Map([...this.covers].filter(([key]) => {
       const source = sourceOf(key);
-      return source.kind === "thread-group" || source.workspace !== workspace;
+      return !("workspace" in source) || source.workspace !== workspace;
     }));
     const afterSettings = this.#coverSettings(nextCovers);
     const write = new Map<string, unknown>();
@@ -353,7 +353,7 @@ class PlainOracle {
     }
     for (const key of nextCovers.keys()) {
       const source = sourceOf(key);
-      if (source.kind !== "thread-group" && !nextJoined.has(source.workspace as WorkspaceId)) return false;
+      if ("workspace" in source && !nextJoined.has(source.workspace as WorkspaceId)) return false;
     }
 
     // Apply undo!
@@ -705,7 +705,7 @@ async function play(seed: number): Promise<Record<string, number>> {
       for (const tok of activeTokens.get(ws) ?? []) assert.equal(store.isKnown(tok), null, `token ${tok} still accepted for removed ${ws} (${context})`);
       for (const key of covers.keys()) {
         const source = sourceOf(key);
-        assert.ok(source.kind === "thread-group" || source.workspace !== ws, `cover ${key} still references removed ${ws} (${context})`);
+        assert.ok(!("workspace" in source) || source.workspace !== ws, `cover ${key} still references removed ${ws} (${context})`);
       }
       assert.equal(turnStore.claims().some((c) => c.workspace === ws), false, `turnStore claim left for removed ${ws} (${context})`);
       assert.equal(standings.now.claims.some((c) => c.workspace === ws), false, `standing claim left for removed ${ws} (${context})`);
@@ -731,14 +731,14 @@ async function play(seed: number): Promise<Record<string, number>> {
         const expected = new Map<string, number>();
         for (const charge of raw.state.present.charges) {
           const { owner } = evalOpen(charge.client!, charge.session!, charge.interval);
-          const budget = budgetFor(division, owner);
+          const budget = budgetFor(division, { owner });
           expected.set(budget, (expected.get(budget) ?? 0) + charge.percent);
         }
         for (const [budget, slice] of poolNow.slices) {
           if (Math.abs(slice.used - (expected.get(budget) ?? 0)) > 0.0005) {
             const diffs = raw.state.present.charges.flatMap((c) => {
-              const b = budgetFor(division, standings.now.workOf(c).purpose.owner);
-              const o = budgetFor(division, evalOpen(c.client!, c.session!, c.interval).owner);
+              const b = budgetFor(division, standings.now.workOf(c).purpose, c.interval);
+              const o = budgetFor(division, { owner: evalOpen(c.client!, c.session!, c.interval).owner }, c.interval);
               return b === o ? [] : [{ c, b, o, broamWho: standings.now.workOf(c), oracleWho: evalOpen(c.client!, c.session!, c.interval) }];
             });
             assert.fail(`${context} counts=${JSON.stringify(counts)} budget=${budget}: actual=${slice.used} expected=${expected.get(budget) ?? 0} diffs=${JSON.stringify(diffs.slice(0, 3))}`);
@@ -754,12 +754,12 @@ async function play(seed: number): Promise<Record<string, number>> {
       const expected = new Map<string, number>();
       for (const charge of rawEnded.charges) {
         const { owner } = evalEnd(charge.client!, charge.session!, charge.interval);
-        const budget = budgetFor(division, owner);
+        const budget = budgetFor(division, { owner });
         expected.set(budget, (expected.get(budget) ?? 0) + charge.percent);
       }
       const actual = new Map<string, number>();
       for (const charge of settled.charges) {
-        const budget = budgetFor(division, charge.owner);
+        const budget = budgetFor(division, { owner: charge.owner });
         actual.set(budget, (actual.get(budget) ?? 0) + charge.percent);
       }
       for (const budget of new Set([...expected.keys(), ...actual.keys()])) {
@@ -889,7 +889,7 @@ async function play(seed: number): Promise<Record<string, number>> {
     } else if (op === "coverEdit" && joined.length > 0) {
       const budget = oneOf(BUDGETS);
       const available = ALL_SOURCES.filter((source) =>
-        source.kind === "thread-group" ? joined.includes("w1") || joined.includes("w2") : joined.includes(source.workspace as WorkspaceId),
+        !("workspace" in source) ? joined.includes("w1") || joined.includes("w2") : joined.includes(source.workspace as WorkspaceId),
       );
       // Sometimes save an empty or identical cover list to exercise Rule C.
       const chosen = random() < 0.25 ? [] : available.filter(() => random() < 0.35);
@@ -912,7 +912,7 @@ async function play(seed: number): Promise<Record<string, number>> {
     } else if (op === "loanClaim" && joined.length > 0) {
       const ws = oneOf(joined);
       const thread = oneOf(THREADS.filter((t) => t.workspace === ws));
-      const budget = budgetFor(budgets.now().division, labels.labelOf(ws, thread.id).owner.value);
+      const budget = budgetFor(budgets.now().division, { owner: labels.labelOf(ws, thread.id).owner.value });
       const run = random() < 0.5 ? null : `loan-run-${++seq}`;
       claims.make({ workspace: ws, thread: thread.id, run, after: null }, { budget, loans: { [POOL]: 0.6 } });
       if (run !== null) runningRuns.add(`${ws}:${run}`);

@@ -2,16 +2,16 @@ import { randomUUID } from "node:crypto";
 
 import { removalOf } from "../allowances/overrides.ts";
 import { isDone, isSameWork, readyItems, type EventsStopped, type ReadyItem, type ReadyMark, type WaitsFor } from "../allowances/ready.ts";
-import { withEditedBudget, withLending, withNewBudget, withoutOne, withoutWorkspace, withShares, Refused, type Budgets, type Changed, type There } from "../budgets/budgets.ts";
+import { withEditedBudget, withLending, withNewBudget, withoutLimit, withoutOne, withoutWorkspace, withShares, Refused, type Budgets, type Changed, type There } from "../budgets/budgets.ts";
 import { boundsOf, budgetFor, inOrder, UNASSIGNED } from "../budgets/division.ts";
 import { isUsedUp, NEARLY } from "../budgets/payments.ts";
 import { tenth } from "../budgets/tenths.ts";
 import type { Changes } from "../changes/changes.ts";
 import { blockersOf, roomOnOf } from "../decisions/blockers.ts";
-import { budgetName, capGateOf, drawnOn, gateOf, type NarrowedHolder } from "../decisions/decisions.ts";
+import { budgetName, drawnOn, gateOf, type NarrowedHolder } from "../decisions/decisions.ts";
 import type { Going, PoolNow, Standing, Standings } from "../decisions/standing.ts";
 import type { BudgetAdded, BudgetId, BudgetPreviewPayload, BudgetRef, BudgetRemoved, Changed as Made, CoverChange, Effect, GateChange, Label, NeedAskPayload, PoolId, ReadyAdded, ReadyOrdered, ReadyItemId, Override, OverrideGrantPayload, OverrideGranted, OverrideWithdrawPayload, SignedCall, Source, ThreadLabelPayload, ThreadList, ThreadMovePayload } from "../interface/http-api.generated.ts";
-import { effectiveCover, sourceKey, sourceOf, type Covers, type History, type Labels } from "../labels/labels.ts";
+import { effectiveCover, purposeBy, sourceKey, sourceOf, type Covers, type History, type Labels } from "../labels/labels.ts";
 import type { Announcement } from "../pools/expected-resets.ts";
 import { dueResets } from "../pools/held-resets.ts";
 import { kindOf, nameOf } from "../pools/limits.ts";
@@ -23,7 +23,7 @@ import { canPressQuestion, heldRunForView, mayGrantHeldRun } from "../turns/ques
 import type { ContinuedThread, HeldThread } from "../turns/turns.ts";
 import type { Finishing } from "./finishing.ts";
 import type { Question } from "../turns/types.ts";
-import { divisionView, type Drawn } from "./division.ts";
+import { divisionView, oldLimitsOf, type Drawn } from "./division.ts";
 import { isHeldAutomation, needOfThread, overrideView, poolRefOf, presentOverrides, presentWaitRunOf, providerForInstance, questionOf, threadView, turnCheckView, waitRunOf } from "./overrides.ts";
 import { budgetsPage, type HeldResets, type Known as KnownPage } from "./budgets-page.ts";
 import { choices, typesOf, type Known as KnownChoices } from "./choices.ts";
@@ -123,8 +123,8 @@ export function peopleActions({ store, budgets, labels, changes, standings, fini
     "name" in wanted
       ? {
           action: "budget.edit",
-          setsLimit: false,
-          apply: () => ({ ...withEditedBudget(budgets.now(), wanted.budget, wanted.name, wanted.covers, there()), budget: wanted.budget, changes: [], notes: [] }),
+          setsLimit: wanted.share !== undefined,
+          apply: () => ({ ...withEditedBudget(budgets.now(), wanted.budget, wanted.name, wanted.covers, there(), wanted), budget: wanted.budget }),
         }
       : {
           action: "budget.add",
@@ -137,7 +137,7 @@ export function peopleActions({ store, budgets, labels, changes, standings, fini
     store.tried(() => {
       const revision = store.divisionRevision();
       const before = current();
-      const beforeCovers = budgets.now().covers;
+      const { covers: beforeCovers, division } = budgets.now();
       const beforeHistory = labels.history();
       const changed = change();
       changes.make(randomUUID(), action, { issuer: "", subject: "", name: null }, () => ({ settings: budgets.settingsFor(changed), setsLimit }), revision);
@@ -155,6 +155,7 @@ export function peopleActions({ store, budgets, labels, changes, standings, fini
         closes,
         covers,
         offers: action === "budget.add" && budget !== null ? offersFor(after, budget, changed) : [],
+        "ends-limits": oldLimitsOf(new Map([...division.caps].filter(([type]) => !changed.division.caps.has(type)))),
       };
     });
   /** What the agent of each held thread said that it needs. */
@@ -273,7 +274,7 @@ export function peopleActions({ store, budgets, labels, changes, standings, fini
         caller: store.callerKey(by(call)),
         threads: threads.filter(({ workspace, thread }) => isKnown.has(JSON.stringify([workspace, thread]))).map((thread) => {
           const label = present(thread.workspace, thread.thread);
-          return { thread, budget: budgetFor(division, label.owner.value), "work-type": label["work-type"].value, held: isHeld.has(JSON.stringify([thread.workspace, thread.thread])) };
+          return { thread, budget: budgetFor(division, purposeBy(label)), "work-type": label["work-type"].value, held: isHeld.has(JSON.stringify([thread.workspace, thread.thread])) };
         }),
         budgets: inOrder(division).map((id) => ({ id, name: budgetName(division, id) })),
         "work-types": typesOf({ workTypes: store.workTypes(), standing: standings.now }),
@@ -292,18 +293,19 @@ export function peopleActions({ store, budgets, labels, changes, standings, fini
         return { answer: { budget: changed.budget }, settings: budgets.settingsFor(changed), setsLimit: plan.setsLimit };
       }, revision);
     },
-    "budget.edit": ({ "change-id": id, revision, budget, name, covers }, call) => {
-      const plan = planBudgetChange({ budget, name, covers });
+    "budget.edit": ({ "change-id": id, revision, ...wanted }, call) => {
+      const plan = planBudgetChange(wanted);
       return make<Made>(id, plan.action, call, () => ({ settings: budgets.settingsFor(plan.apply()), setsLimit: plan.setsLimit }), revision);
     },
     "budget.remove": ({ "change-id": id, revision, budget }, call) =>
       make<BudgetRemoved>(id, "budget.remove", call, () => {
-        const changed = withoutOne(budgets.now(), budget);
+        const changed = withoutOne(budgets.now(), budget, drawn().now);
         return { answer: { "counts-in": { id: changed.into, name: budgetName(changed.division, changed.into) } }, settings: budgets.settingsFor(changed) };
       }, revision),
     "epic.finish": ({ "change-id": id, revision, epic }, call) => make<BudgetRemoved>(id, "epic.finish", call, () => finishing.byPerson(epic, id), revision),
     "epic.dismiss": ({ "change-id": id, finish }, call) => make<Made>(id, "epic.dismiss", call, () => finishing.dismiss(finish)),
-    "lending.save": ({ "change-id": id, revision, budget, lends }, call) => make<Made>(id, "lending.save", call, () => ({ settings: budgets.settingsFor(withLending(budgets.now(), budget, lends)) }), revision),
+    "lending.save": ({ "change-id": id, revision, budget, ...switches }, call) => make<Made>(id, "lending.save", call, () => ({ settings: budgets.settingsFor(withLending(budgets.now(), budget, switches)) }), revision),
+    "limit.end": ({ "change-id": id, revision, "work-type": type }, call) => make<Made>(id, "limit.end", call, () => ({ settings: budgets.settingsFor(withoutLimit(budgets.now(), type)) }), revision),
     "ready.add": ({ "change-id": id, item: work, providers }, call) =>
       make<ReadyAdded>(id, "ready.add", call, () => {
         if (work.kind === "workflow" && !store.workflows().some((one) => one.workspace === work.workspace && one.workflow === work.workflow)) throw new Refused("not-found", "Broam knows no such workflow. It offers those that have asked for a start.");
@@ -565,13 +567,12 @@ function gatesBetween(before: Standing, after: Standing): Pick<Effect, "opens" |
   const closes: GateChange[] = [];
   for (const { id: pool, kind } of after.pools.values()) {
     if (kind !== "weekly") continue;
-    const compare = (target: GateChange["target"], isThere: (standing: Standing) => boolean, gate: (standing: Standing) => ReturnType<typeof capGateOf> | ReturnType<typeof gateOf>): void => {
-      const [was, is] = [before, after].map((standing) => (isThere(standing) ? gate(standing) : null));
+    for (const budget of inOrder(after.division)) {
+      const target = { kind: "budget", budget } as const;
+      const [was, is] = [before, after].map((standing) => (budget === UNASSIGNED || standing.division.budgets.has(budget) ? gateOf(standing, budget, pool) : null));
       if (was?.state !== "closed" && is?.state === "closed") closes.push({ target, pool, until: is.reopens });
       if (was?.state === "closed" && is?.state !== "closed") opens.push({ target, pool, until: null });
-    };
-    for (const budget of inOrder(after.division)) compare({ kind: "budget", budget }, ({ division }) => budget === UNASSIGNED || division.budgets.has(budget), (standing) => gateOf(standing, budget, pool));
-    for (const type of new Set([...before.division.caps.keys(), ...after.division.caps.keys()])) compare({ kind: "type-cap", "work-type": type }, ({ division }) => division.caps.has(type), (standing) => capGateOf(standing, type, pool));
+    }
   }
   return { opens, closes };
 }
@@ -587,7 +588,7 @@ function offersFor(after: Standing, budget: BudgetId, changed: Changed): Effect[
   });
 }
 
-/** Every workspace, project and thread group whose effective budget changes, with each resolved budget-to-budget route and what of this week's use moves along it. */
+/** Every workspace, project, thread group and work type whose effective budget changes, with each resolved budget-to-budget route and what of this week's use moves along it. */
 function coverChangesBetween(store: Store, before: Standing, beforeCovers: Covers, beforeHistory: History, after: Standing, afterCovers: Covers, afterHistory: History): CoverChange[] {
   const allSources: Source[] = [];
   const seen = new Set<string>();
@@ -615,20 +616,20 @@ function coverChangesBetween(store: Store, before: Standing, beforeCovers: Cover
   const changedKeys = new Set<string>();
   for (const source of allSources) {
     const key = sourceKey(source);
-    if (source.kind === "thread-group") {
+    if (source.kind === "thread-group" || source.kind === "work-type") {
       const beforeDirect = beforeCovers.get(key) ?? null;
       const afterDirect = afterCovers.get(key) ?? null;
       if (beforeDirect === afterDirect) continue;
       changedKeys.add(key);
       if (beforeDirect !== null && afterDirect !== null) {
-        const from = budgetFor(before.division, beforeDirect);
-        const to = budgetFor(after.division, afterDirect);
+        const from = budgetFor(before.division, { owner: beforeDirect });
+        const to = budgetFor(after.division, { owner: afterDirect });
         if (from !== to) addRoute(source, from, to);
       }
       continue;
     }
-    const from = budgetFor(before.division, effectiveCover(source, beforeCovers));
-    const to = budgetFor(after.division, effectiveCover(source, afterCovers));
+    const from = budgetFor(before.division, { owner: effectiveCover(source, beforeCovers) });
+    const to = budgetFor(after.division, { owner: effectiveCover(source, afterCovers) });
     if (from === to) continue;
     changedKeys.add(key);
     addRoute(source, from, to);
@@ -638,11 +639,11 @@ function coverChangesBetween(store: Store, before: Standing, beforeCovers: Cover
   for (const thread of store.threads()) {
     if (!joined.has(thread.workspace)) continue;
     const worker = { workspace: thread.workspace, thread: thread.id };
-    const from = budgetFor(before.division, beforeHistory.present(worker).owner.value);
-    const to = budgetFor(after.division, afterHistory.present(worker).owner.value);
+    const from = budgetFor(before.division, purposeBy(beforeHistory.present(worker)));
+    const to = budgetFor(after.division, purposeBy(afterHistory.present(worker)));
     if (from === to) continue;
     const governing = afterHistory.sourcesAt(worker, Infinity).find((source) => changedKeys.has(sourceKey(source)));
-    if (governing?.kind === "thread-group") addRoute(governing, from, to);
+    if (governing?.kind === "thread-group" || governing?.kind === "work-type") addRoute(governing, from, to);
   }
 
   const weeklyPools = after.measured.pools.filter(({ limit }) => kindOf(limit) === "weekly");
@@ -650,8 +651,8 @@ function coverChangesBetween(store: Store, before: Standing, beforeCovers: Cover
     for (const charge of state?.present?.charges ?? []) {
       const beforeWork = before.workOf(charge);
       const afterWork = after.workOf(charge);
-      const from = budgetFor(before.division, beforeWork.purpose.owner);
-      const to = budgetFor(after.division, afterWork.purpose.owner);
+      const from = budgetFor(before.division, beforeWork.purpose, charge.interval);
+      const to = budgetFor(after.division, afterWork.purpose, charge.interval);
       if (from === to) continue;
       const governing = afterHistory.sourcesAt(afterWork, charge.interval).find((source) => changedKeys.has(sourceKey(source)));
       if (governing === undefined) continue;

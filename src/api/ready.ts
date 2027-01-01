@@ -26,7 +26,7 @@ export function readyViews(items: readonly ReadyItem[], releases: readonly Store
   return items.filter(({ id, owner }) => owner !== null && !isDone(releases, id)).map(({ id, work, owner, providers }): View => {
     const own = releases.filter(({ item }) => item === id);
     const [open, retry] = [own.findLast(({ endedAt }) => endedAt === null), retryAt(own, id, now)];
-    const budget = budgetFor(standing.division, owner);
+    const budget = budgetFor(standing.division, { owner });
     const estimate = work.kind === "owner" ? estimates.get(work.owner) : undefined;
     const base = {
       id,

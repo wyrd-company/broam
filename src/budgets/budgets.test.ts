@@ -4,7 +4,7 @@ import { suite, test } from "node:test";
 import type { NewBudget, ShareChange, Source } from "../interface/http-api.generated.ts";
 import { sourceKey } from "../labels/labels.ts";
 import { Store } from "../store/store.ts";
-import { Budgets, isSound, Refused, withEditedBudget, withNewBudget, withoutOne, withShares, type Budgeting, type There } from "./budgets.ts";
+import { Budgets, isSound, Refused, withEditedBudget, withFinished, withLending, withNewBudget, withoutOne, withShares, withoutLimit, type Budgeting, type Changed, type There } from "./budgets.ts";
 import { RESERVE, shareOn, sliceOn, UNASSIGNED, UNDIVIDED } from "./division.ts";
 
 const GEMINI = "antigravity/gemini-weekly";
@@ -13,6 +13,8 @@ const BOX = { kind: "workspace", workspace: "box" } as const;
 const GROUP = { kind: "thread-group", "thread-group": "g" } as const;
 const there: There = { pools: new Map([["claude/7d", "Claude"], [GEMINI, "Gemini"]]), sources: new Set([SHOP, BOX, GROUP].map(sourceKey)) };
 
+/** Some seconds after the beginning of an interval. */
+const NOW = 1_772_355_600 + 17;
 const NOTHING: Budgeting = { division: UNDIVIDED, covers: new Map() };
 const budget = (name: string, share: number, rest: Partial<NewBudget> = {}): NewBudget => ({ name, product: null, share, covers: [], ...rest });
 const week = [budget("Storefront", 55, { covers: [SHOP], exceptions: [{ pool: GEMINI, share: 25 }] }), budget("Checkout", 40, { product: "storefront", covers: [GROUP] }), budget("Billing", 15)].reduce<Budgeting>((before, wanted) => withNewBudget(before, wanted, there), NOTHING);
@@ -58,12 +60,68 @@ suite("what a person changes about budgets", () => {
     assert.deepEqual(codes, ["not-found", "invalid-call", "invalid-call", "not-found"]);
   });
 
-  test("a type cap is set and taken away, and a budget's share is never taken from it", () => {
-    const cap = { kind: "type-cap", "work-type": "review" } as const;
-    const set = withShares(week, [{ target: cap, pool: null, share: 20 }], there);
-    assert.deepEqual(set.changes, [{ target: cap, pool: null, from: null, to: 20, left: null }]);
-    const gone = withShares(set, [{ target: cap, pool: null, share: null }], there);
-    assert.deepEqual([gone.changes[0]!.from, gone.changes[0]!.to, gone.division.caps.size], [20, null, 0]);
+  const type = (name: string): Source => ({ kind: "work-type", "work-type": name });
+  const why = (work: () => unknown): unknown => {
+    const { code, message } = refused(work) as { code: string; message: string };
+    return [code, message];
+  };
+
+  test("a budget covers types of work or places, and never both", () => {
+    const updates = withNewBudget(week, budget("Updates", 10, { covers: [type("dependency-updates"), type("review")] }), there);
+    assert.deepEqual([...updates.division.types], [["dependency-updates", "updates"], ["review", "updates"]], "nobody has to set a type up");
+    const mixed = "Updates can cover types of work, or environments, projects and thread groups, and not both.";
+    assert.deepEqual(why(() => withNewBudget(week, budget("Updates", 10, { covers: [type("review"), SHOP] }), there)), ["cannot-cover", mixed]);
+    assert.deepEqual(why(() => withEditedBudget(updates, "updates", "Updates", [type("review"), BOX], there)), ["cannot-cover", mixed]);
+    // From one to the other its list is a new one.
+    const places = withEditedBudget(updates, "updates", "Updates", [BOX], there);
+    assert.deepEqual([coveredBy(places, BOX), places.division.types.size], ["updates", 0]);
+    assert.equal(withEditedBudget(places, "updates", "Updates", [type("review")], there).division.types.get("review"), "updates");
+    // A type moves from the budget that has it, like everything else.
+    assert.deepEqual([...withNewBudget(updates, budget("Reviews", 5, { covers: [type("review")] }), there).division.types], [["dependency-updates", "updates"], ["review", "reviews"]]);
+  });
+
+  test("no epic is in a budget for types of work, and none has one", () => {
+    const updates = withNewBudget(week, budget("Updates", 10, { covers: [type("review")] }), there);
+    assert.deepEqual(why(() => withNewBudget(updates, budget("Libraries", 5, { product: "updates" }), there)), ["cannot-cover", "Updates covers types of work, so no epic can be a part of it."]);
+    assert.deepEqual(why(() => withEditedBudget(week, "storefront", "Storefront", [type("review")], there)), ["cannot-cover", "Storefront covers types of work, so no epic can be a part of it."]);
+    assert.deepEqual(why(() => withEditedBudget(week, "storefront/checkout", "Checkout", [type("review")], there)), ["cannot-cover", "Checkout is an epic's budget, which covers no types of work."]);
+    const epic = withNewBudget(NOTHING, budget("Invoices", 5, { owner: "docs/invoices" }), there);
+    assert.equal((why(() => withNewBudget(epic, budget("Docs", 10, { covers: [type("review")] }), there)) as string[])[0], "cannot-cover", "its epic is there already");
+  });
+
+  test("a form sets the share and both switches too, and what it leaves out stays", () => {
+    const made = withNewBudget(week, budget("Updates", 10, { covers: [type("review")], lends: false, "never-borrows": true }), there);
+    const switches = ({ division }: Budgeting): unknown => [shareOn(division, "updates", null), division.keeps.has("updates"), division.neverBorrows.has("updates")];
+    assert.deepEqual(switches(made), [10, true, true]);
+    assert.deepEqual(switches(withEditedBudget(made, "updates", "Updates", [type("review")], there)), [10, true, true]);
+    const edited = withEditedBudget(made, "updates", "Updates", [type("review")], there, { share: 12, lends: true, "never-borrows": false });
+    assert.deepEqual([switches(edited), edited.changes.map(({ from, to, left }) => [from, to, left?.share])], [[12, false, false], [[10, 12, 8]]]);
+    assert.equal((refused(() => withEditedBudget(made, "updates", "Updates", [type("review")], there, { share: 31 })) as { code: string }).code, "share-too-large");
+    assert.deepEqual([...withLending(made, UNASSIGNED, { "never-borrows": true }).division.neverBorrows], ["updates", UNASSIGNED]);
+    assert.deepEqual([...withoutOne(made, "updates", NOW).division.neverBorrows], [], "the next budget of that name begins anew");
+  });
+
+  test("an old limit ends by itself once a budget covers its type, or when a person drops it, and none is set", () => {
+    const limited: Budgeting = { ...week, division: { ...week.division, caps: new Map([["review", { share: 20, only: new Map() }], ["building", { share: 100, only: new Map([[GEMINI, 5]]) }]]) } };
+    const left = ({ division }: Budgeting): string[] => [...division.caps.keys()];
+    assert.deepEqual(left(withNewBudget(limited, budget("Reviews", 10, { covers: [type("review")] }), there)), ["building"]);
+    assert.deepEqual(left(withEditedBudget(limited, "billing", "Billing", [type("building")], there)), ["review"]);
+    assert.deepEqual(left(withNewBudget(limited, budget("Docs", 10, { covers: [SHOP] }), there)), ["review", "building"]);
+    assert.deepEqual(left(withoutLimit(limited, "review")), ["building"]);
+    assert.deepEqual(why(() => withoutLimit(limited, "orchestration")), ["not-found", "This limit has ended already."]);
+    assert.equal((why(() => withShares(limited, [{ target: { kind: "type-cap", "work-type": "review" }, pool: null, share: 5 }], there)) as string[])[0], "invalid-call");
+  });
+
+  test("what a budget was charged stays with its share in Unassigned, until its owner has one again", () => {
+    const at = ({ division }: Budgeting, owner: string): number | undefined => division.gone.get(owner);
+    const begun = NOW - 17;
+    const gone = withoutOne(week, "billing", NOW);
+    assert.equal(at(gone, "billing"), begun, "from the interval that is under way");
+    assert.equal(at(withNewBudget(gone, budget("Billing", 5), there), "billing"), undefined);
+    assert.equal(at(withoutOne(week, "storefront/checkout", NOW), "storefront/checkout"), undefined, "its product has the share, and the type is not asked");
+    const alone = withoutOne(week, "storefront", NOW);
+    assert.equal(at(withFinished(alone, "storefront/checkout", NOW), "storefront/checkout"), begun);
+    assert.equal(at(withFinished(alone, "storefront/search", NOW), "storefront/search"), undefined, "it had no share");
   });
 
   test("a new budget gets an ID from its name, or is for the owner that is named", () => {
@@ -98,23 +156,24 @@ suite("what a person changes about budgets", () => {
   });
 
   test("a budget that goes gives back its share and what it covers, and says where its use counts then", () => {
-    const epic = withoutOne(week, "storefront/checkout");
+    const epic = withoutOne(week, "storefront/checkout", NOW);
     assert.deepEqual([epic.into, sliceOn(epic.division, "storefront", null), coveredBy(epic, GROUP)], ["storefront", 55, undefined]);
-    const product = withoutOne(week, "storefront");
+    const product = withoutOne(week, "storefront", NOW);
     assert.deepEqual([product.into, shareOn(product.division, "storefront/checkout", null), sliceOn(product.division, UNASSIGNED, null), coveredBy(product, GROUP)], [UNASSIGNED, 40, 35, "storefront/checkout"]);
-    assert.equal((refused(() => withoutOne(week, "docs")) as { code: string }).code, "not-found");
+    assert.equal((refused(() => withoutOne(week, "docs", NOW)) as { code: string }).code, "not-found");
   });
 
   test("what is kept is read back as it was, and only what differs is set", () => {
     const store = new Store(null);
     const budgets = new Budgets(store);
-    const capped = withShares(week, [{ target: { kind: "type-cap", "work-type": "review" }, pool: GEMINI, share: 20 }, { target: RESERVE, pool: GEMINI, share: 12 }], there);
+    const reserved = withShares(week, [{ target: RESERVE, pool: GEMINI, share: 12 }], there);
+    const capped: Changed = { ...reserved, division: { ...reserved.division, caps: new Map([["review", { share: 100, only: new Map([[GEMINI, 20]]) }]]), neverBorrows: new Set(["billing"]), gone: new Map([["docs", 600]]) } };
     assert.deepEqual(budgets.now(), NOTHING);
     store.changeSettings(budgets.settingsFor(capped), "one");
     const { division, covers } = capped;
     assert.deepEqual(budgets.now(), { division, covers });
     assert.ok(isSound(budgets.now()));
     assert.deepEqual([...budgets.settingsFor(withShares(capped, [share("billing", 20)], there))], [["share:budget:billing", 20]]);
-    assert.deepEqual([...budgets.settingsFor(withoutOne(capped, "billing"))].map(([, value]) => value), [null, null, null]);
+    assert.deepEqual([...budgets.settingsFor(withoutOne(capped, "billing", NOW))].toSorted().map(([name, value]) => [name, value]), [["budget:billing", null], ["covers:billing", null], ["gone:billing", 1_772_355_600], ["never-borrows:billing", null], ["share:budget:billing", null]]);
   });
 });

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { suite, test } from "node:test";
 
+import { UNDIVIDED } from "../budgets/division.ts";
 import { withNewBudget, type There } from "../budgets/budgets.ts";
 import { waitingOn } from "../budgets/waiting.ts";
 import { blockersOf } from "../decisions/blockers.ts";
@@ -112,7 +113,7 @@ suite("starts pure helpers and store rules", () => {
     assert.equal(held.length, 3);
     assert.ok(held.every((one) => one.id === "start-multi" && one.goesOn === true && one.label?.owner.value === "storefront" && one.label["work-type"].value === "building"));
 
-    const division = withNewBudget({ division: { reserve: { share: 10, only: new Map() }, budgets: new Map(), caps: new Map(), keeps: new Set(), finished: new Set() }, covers: new Map() }, { name: "Storefront", owner: "storefront", product: null, share: 30, covers: [] }, { pools: new Map([[CLAUDE, "Claude"], [FABLE, "Claude Fable"], [CODEX, "Codex"]]), sources: new Set() }).division;
+    const division = withNewBudget({ division: UNDIVIDED, covers: new Map() }, { name: "Storefront", owner: "storefront", product: null, share: 30, covers: [] }, { pools: new Map([[CLAUDE, "Claude"], [FABLE, "Claude Fable"], [CODEX, "Codex"]]), sources: new Set() }).division;
     const heldFor = held.map((one) => ({ ...one, label: one.label! }));
     const claudeWaiting = waitingOn(CLAUDE_LIMIT, new Map(), heldFor, division, [CLAUDE_LIMIT, FABLE_LIMIT, CODEX_LIMIT], []);
     assert.equal(claudeWaiting.get("storefront"), 0.5, "two Claude models on one waiting start count once on claude/7d");
@@ -139,7 +140,7 @@ suite("starts pure helpers and store rules", () => {
     store.join({ workspace: "ws-1", name: "box", address: "http://box", clients: ["agents/box"], token: "t", session: "{}" }, MONDAY);
     const there: There = { pools: new Map([[CLAUDE, "Claude"], [CODEX, "Codex"]]), sources: new Set() };
     const division = withNewBudget(
-      { division: { reserve: { share: 10, only: new Map() }, budgets: new Map(), caps: new Map(), keeps: new Set(), finished: new Set() }, covers: new Map() },
+      { division: UNDIVIDED, covers: new Map() },
       { name: "Storefront", owner: "storefront", product: null, share: 10, covers: [] },
       there,
     ).division;
@@ -291,7 +292,7 @@ suite("starts pure helpers and store rules", () => {
     );
     assert.deepEqual(syncDecision.reasons, [], "synchronous start.label.owner admits under Checkout without waiting for broam.db write");
 
-    // And synchronous start.label.workType enforces a closed type cap even with a live reservation and before broam.db is written.
+    // And synchronous start.label.workType enforces a closed old limit even with a live reservation and before broam.db is written.
     const cappedDiv = { ...checkoutDiv.division, caps: new Map([["review", { share: 0, only: new Map() }]]), keeps: new Set(["unassigned", "storefront", "storefront/checkout"]) };
     const cappedStanding = standingOf({
       measured,
@@ -317,7 +318,7 @@ suite("starts pure helpers and store rules", () => {
       },
       { workspace: "ws-1", thread: "unlabelled-cap-thread", provider: "claude", model: "claude-opus-5-6", start: { reservedPools: new Set([CLAUDE]), label: { owner: "storefront/checkout", workType: "review" } } },
     );
-    assert.deepEqual(syncCap.reasons.map(({ kind }) => kind), ["type-cap"], "synchronous start.label.workType enforces closed type cap without waiting for broam.db write");
+    assert.deepEqual(syncCap.reasons.map(({ kind }) => kind), ["type-cap"], "synchronous start.label.workType enforces a closed old limit without waiting for broam.db write");
 
     // On Codex (1% used vs 10% * 3/7 line), furthestBehind picks Codex even when listed last, and reserveFor sets aside 0.5%.
     const picked = furthestBehind(standing, "storefront", [{ provider: "claude", model: "claude-opus-5-6" }, { provider: "codex", model: "gpt-6.2-sol" }], []);
@@ -410,7 +411,7 @@ suite("starts pure helpers and store rules", () => {
     const there: There = { pools: new Map([[CLAUDE, "Claude"], [CODEX, "Codex"]]), sources: new Set() };
     const makeStanding = () => {
       const base = withNewBudget(
-        { division: { reserve: { share: 10, only: new Map() }, budgets: new Map(), caps: new Map(), keeps: new Set(["unassigned", "storefront"]), finished: new Set() }, covers: new Map() },
+        { division: { ...UNDIVIDED, keeps: new Set(["unassigned", "storefront"]) }, covers: new Map() },
         { name: "Storefront", owner: "storefront", product: null, share: claudeShare, covers: [] },
         there,
       ).division;
@@ -723,7 +724,7 @@ suite("starts pure helpers and store rules", () => {
       beganAt: MONDAY,
       lending: { can: 0.5, borrower: "storefront", next: null },
       charged: new Map<string, number>(),
-      slices: new Map([["storefront", { share: 10, used: 10, ordinary: 10, back: 0, byReset: 0, shown: { used: 10, borrowed: 0, from: [], lent: 0 } }]]),
+      slices: new Map([["storefront", { share: 10, used: 10, ordinary: 10, borrows: true, back: 0, byReset: 0, shown: { used: 10, borrowed: 0, from: [], lent: 0 } }]]),
     } as unknown as Parameters<typeof openNow>[0];
     const runningRes: Claim = { ...begunShared, endedAt: null };
     assert.equal(openNow(poolNow, { claims: [unbegun] }, "storefront", { workspace: "ws-1", thread: "t-reuse" }), 0, "unbegun reservation on thread still counts against openNow without ownRun");

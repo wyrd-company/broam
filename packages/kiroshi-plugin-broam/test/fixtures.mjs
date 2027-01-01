@@ -122,6 +122,7 @@ export function makeOverview(overrides = {}) {
           most: 75,
           "share-beside-epics": 15,
           lends: true,
+          "never-borrows": false,
           covers: [{ kind: "project", workspace: WS_BUILD, project: "project-store" }],
           estimate: null,
           pools: [
@@ -205,6 +206,7 @@ export function makeOverview(overrides = {}) {
           most: 55,
           "share-beside-epics": 40,
           lends: true,
+          "never-borrows": false,
           covers: [{ kind: "thread-group", "thread-group": "g-checkout" }],
           estimate: {
             tasks: 24,
@@ -328,6 +330,7 @@ export function makeOverview(overrides = {}) {
           most: 35,
           "share-beside-epics": 15,
           lends: true,
+          "never-borrows": false,
           covers: [{ kind: "project", workspace: WS_BUILD, project: "project-billing" }],
           estimate: null,
           pools: [
@@ -411,6 +414,7 @@ export function makeOverview(overrides = {}) {
           most: null,
           "share-beside-epics": 20,
           lends: true,
+          "never-borrows": false,
           covers: [],
           estimate: null,
           pools: [

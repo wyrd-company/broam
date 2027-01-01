@@ -97,21 +97,18 @@ suite("dividing the week, as a person and an agent do it", () => {
     assert.equal((await division()).budgets[1]!.share, 35, "the change that came again changed nothing");
   });
 
-  test("a type of work is limited in every budget, and that limit is taken away", async () => {
+  test("an old limit holds a type of work in every budget, and is no share that a person can set", async () => {
     await broam.thread("one");
     await broam.thread("two", { project: "docs" });
     await broam.work(MONDAY + DAY, { one: 0.25, two: 0.25 });
     for (const thread of ["one", "two"]) await broam.automation<Label>("PUT", "/v1/threads/{thread}/label", { "work-type": "dependency-updates" }, { thread });
-    const cap = { kind: "type-cap", "work-type": "dependency-updates" } as const;
-    const preview = await broam.person("shares.preview", { changes: [{ target: cap, pool: null, share: 3 }] });
-    assert.deepEqual(preview.closes, [{ target: cap, pool: CLAUDE, until: { at: "2027-03-08T09:00:00Z", about: false } }]);
-    await broam.change("shares.save", { changes: [{ target: cap, pool: null, share: 3 }] });
+    await broam.oldLimit("dependency-updates", 3);
     const page = await broam.overview();
-    assert.deepEqual(page.division.caps.map(({ share, pools: [claude] }) => [share, claude!.state]), [[3, "closed"]]);
+    assert.deepEqual([page["limits-set"], page.division.caps.map(({ share, pools: [claude] }) => [share, claude!.state])], [true, [[3, "closed"]]]);
     near(page["work-types"].find((type) => type["work-type"] === "dependency-updates")!.used[0]!.used, 12);
-    assert.equal(page.division.budgets[0]!.pools[0]!.own.state, "open", "a gate says nothing about type caps");
-    const away = await broam.person("shares.preview", { changes: [{ target: cap, pool: null, share: null }] });
-    assert.deepEqual([away.opens, away.changes[0]!.to, away.division.caps], [[{ target: cap, pool: CLAUDE, until: null }], null, []]);
+    assert.equal(page.division.budgets[0]!.pools[0]!.own.state, "open", "a gate says nothing about old limits");
+    const cap = { kind: "type-cap", "work-type": "dependency-updates" } as const;
+    for (const share of [50, null]) assert.equal((await broam.asked("shares.preview", { changes: [{ target: cap, pool: null, share }] })).refused!.code, "invalid-call");
   });
 
   test("an agent says what its thread is for, and a person moves the week to it", async () => {
@@ -322,8 +319,7 @@ suite("dividing the week, as a person and an agent do it", () => {
       return id;
     };
     const undo = async (id: string): Promise<string | undefined> => (await broam.asked("change.undo", { "change-id": randomUUID(), undo: id })).refused?.message;
-    const review = { kind: "type-cap", "work-type": "review" } as const;
-    for (const [of, pool, share] of [[target("storefront"), null, 40], [target("storefront"), CLAUDE, 30], [target("storefront"), CLAUDE, null], [{ kind: "reserve" }, null, 10], [review, null, 20], [review, null, null]] as const) {
+    for (const [of, pool, share] of [[target("storefront"), null, 40], [target("storefront"), CLAUDE, 30], [target("storefront"), CLAUDE, null], [{ kind: "reserve" }, null, 10]] as const) {
       const what = JSON.stringify([of, pool, share]);
       const [one, other] = [await save(of, pool, share), await save(of, pool, share)];
       assert.equal(await undo(one), "Something newer changed the same.", what);
@@ -342,7 +338,7 @@ suite("dividing the week, as a person and an agent do it", () => {
     await broam.work(MONDAY + HOUR, {});
     broam.read(95, broam.clock.now);
     await broam.broam.look();
-    const changes = [{ target: { kind: "type-cap", "work-type": "review" }, pool: null, share: null }, { target: { kind: "reserve" }, pool: CLAUDE, share: null }] as const;
+    const changes = [{ target: { kind: "reserve" }, pool: CLAUDE, share: null }] as const;
     assert.deepEqual((await broam.person("shares.preview", { changes })).closes, []);
     await broam.change("shares.save", { changes });
     const page = await broam.overview();
@@ -815,7 +811,7 @@ suite("dividing the week, as a person and an agent do it", () => {
     assert.equal(added.division.revision, startRev + 1);
     assert.deepEqual(added.division, await division());
 
-    // 2. Back-to-back mixed change without calling overview: shares.save (budget share, reserve, type cap) uses added.division.revision!
+    // 2. Back-to-back mixed change without calling overview: shares.save (budget share, reserve) uses added.division.revision!
     const shareId = randomUUID();
     const shared = await broam.person("shares.save", {
       "change-id": shareId,
@@ -823,14 +819,12 @@ suite("dividing the week, as a person and an agent do it", () => {
       changes: [
         { target: target("storefront"), pool: null, share: 45 },
         { target: { kind: "reserve" }, pool: null, share: 12 },
-        { target: { kind: "type-cap", "work-type": "review" }, pool: null, share: 25 },
       ],
     });
     assert.ok(shared.division, "shares.save must return committed division");
     assert.equal(shared.division.revision, startRev + 2);
     assert.equal(shared.division.budgets.find(({ id }) => id === "storefront")?.share, 45);
     assert.equal(shared.division.reserve.share, 12);
-    assert.equal(shared.division.caps.find((c) => c["work-type"] === "review")?.share, 25);
     assert.deepEqual(shared.division, await division());
 
     // 3. Back-to-back lending.save using shared.division.revision (no intervening overview!).

@@ -1,6 +1,7 @@
 import { budgetFor } from "../budgets/division.ts";
 import type { Standing } from "../decisions/standing.ts";
 import type { BudgetId, HeldThread as View, KnownProvider, Label, Need } from "../interface/http-api.generated.ts";
+import { purposeBy } from "../labels/labels.ts";
 import { nameOf, providerName } from "../pools/limits.ts";
 import type { HeldThread } from "../turns/turns.ts";
 import { time } from "./words.ts";
@@ -11,7 +12,7 @@ export type Held = HeldThread & { readonly label: Label };
 /** Whether a page lists a held thread. One that nothing blocks is about to go on, unless Broam left it to a person. */
 const isListed = ({ hold, after }: HeldThread): boolean => isLeft(hold) || after.reasons.length > 0;
 const isLeft = (hold: HeldThread["hold"]): boolean => hold.kind === "after-run" && hold.isLeft;
-const budgetOf = ({ division }: Pick<Standing, "division">, { label }: Held): BudgetId => budgetFor(division, label.owner.value);
+const budgetOf = ({ division }: Pick<Standing, "division">, { label }: Held): BudgetId => budgetFor(division, purposeBy(label));
 
 /** How many threads of each budget are held, as a page lists them. */
 export function heldCounts(held: readonly Held[], standing: Pick<Standing, "division">): ReadonlyMap<BudgetId, number> {

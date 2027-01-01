@@ -719,7 +719,7 @@ async function play(seed: number): Promise<Reached> {
       const historyAtEnd = steady.labels.history(endOfIv);
       const budgetOfCharge = (c: { readonly workspace: string | null; readonly client?: string | null; readonly session: string | null; readonly interval: Seconds }): string => {
         const fixed = removedOf(c);
-        return budgetFor(division, (fixed === null ? historyAtEnd.at(whoAt(c), c.interval) : fixed.purpose).owner);
+        return budgetFor(division, fixed === null ? historyAtEnd.at(whoAt(c), c.interval) : fixed.purpose, c.interval);
       };
 
       // 2. Step 1: independent override payment order & end rules (own before parent, older before newer, active in [grantAt, withdrawAt/removalAt), capped at remaining amount).
@@ -819,7 +819,7 @@ async function play(seed: number): Promise<Reached> {
           const partsBefore = new Map<string, number>();
           for (let j = 0; j < idx; j++) {
             for (const [id, part] of counted[j]!.lent) {
-              const b = budgetFor(division, id);
+              const b = budgetFor(division, { owner: id });
               partsBefore.set(b, (partsBefore.get(b) ?? 0) + part);
             }
           }

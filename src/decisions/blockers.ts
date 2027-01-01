@@ -1,6 +1,6 @@
 import { NEARLY } from "../budgets/payments.ts";
 import type { KnownProvider, PoolId, StartId, WorkType } from "../interface/http-api.generated.ts";
-import { ancestorsFrom, labelNow, type Covers } from "../labels/labels.ts";
+import { ancestorsFrom, asIfSaid, labelNow, type Covers, type Facts } from "../labels/labels.ts";
 import type { Corrections } from "../pools/limits.ts";
 import { MINUTE, type Seconds } from "../pools/types.ts";
 import type { LabelPart, Place } from "../store/store.ts";
@@ -35,6 +35,10 @@ export interface TurnStartContext {
   readonly label?: { readonly owner?: string | null; readonly workType: WorkType | null };
 }
 
+/** What a start says of its thread counts before it is written there. When it names no owner, its type of work and its place say one. */
+export const withStart = (facts: Facts, workspace: string, thread: string, start: TurnStartContext | null | undefined): Facts =>
+  start?.label === undefined ? facts : asIfSaid(facts, workspace, thread, { ...(start.label.owner === undefined ? {} : { owner: start.label.owner }), "work-type": start.label.workType });
+
 /**
  * One answer to "what blocks this thread now", shared by the hook, holds, going on, `turn.check`, and `thread`.
  * Nothing blocks when no limits are set, when the workspace is not held to budgets, when what Broam knows is at
@@ -45,13 +49,13 @@ export function blockersOf(
   { workspace, thread, provider, model, start }: { readonly workspace: string; readonly thread: string; readonly provider: KnownProvider | null; readonly model: string | null; readonly start?: TurnStartContext },
 ): Decision {
   if (provider === null || !standing.isLimited || !held.has(workspace) || !isCurrentStanding(standing, now)) return NOTHING;
-  const { owner, "work-type": type } = labelNow(workspace, thread, { covers, place, said });
+  const { owner, "work-type": type } = labelNow(workspace, thread, withStart({ covers, place, said }, workspace, thread, start));
   const ancestors = ancestorsFrom(workspace, thread, place);
   return decide(
     standing,
     {
-      owner: start?.label?.owner !== undefined ? start.label.owner : owner.value,
-      "work-type": start?.label !== undefined ? start.label.workType : type.value,
+      owner: owner.value,
+      "work-type": type.value,
       provider,
       model,
       isHeld: true,

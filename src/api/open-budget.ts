@@ -1,6 +1,6 @@
 import { Refused } from "../budgets/budgets.ts";
 import { budgetFor, UNASSIGNED } from "../budgets/division.ts";
-import { budgetName } from "../decisions/decisions.ts";
+import { budgetName, typeName } from "../decisions/decisions.ts";
 import type { Standing } from "../decisions/standing.ts";
 import type { After, BudgetId, FinishedEpic, HeldThread, OpenBudget, Override, Source, UsedByPool } from "../interface/http-api.generated.ts";
 import { effectiveCover, sourceKey, sourceOf, type Covers } from "../labels/labels.ts";
@@ -50,6 +50,7 @@ function coveredBy({ standing: { division }, covers, workspaces, projects, threa
       switch (source.kind) {
         case "workspace": return [nameOf(workspaces, source.workspace), null, use.workspaces.of(source.workspace)];
         case "project": return [nameOf(projects.filter(({ workspace }) => workspace === source.workspace), source.project), nameOf(workspaces, source.workspace), use.projects.of(within(source.workspace, source.project))];
+        case "work-type": return [typeName(source["work-type"]), null, use.workTypes.of(source["work-type"])];
         case "thread-group": return [nameOf(threadGroups, source["thread-group"]), null, use.threadGroups.of(source["thread-group"])];
       }
     })();
@@ -58,7 +59,7 @@ function coveredBy({ standing: { division }, covers, workspaces, projects, threa
   if (budget !== UNASSIGNED) return [...covers].filter(([, owner]) => owner === budget).map(([key]) => view(sourceOf(key)));
   return projects
     .map(({ workspace, id }) => ({ source: { kind: "project", workspace, project: id } as const, sum: use.projects.sumOf(within(workspace, id)) }))
-    .filter(({ source }) => budgetFor(division, effectiveCover(source, covers)) === UNASSIGNED)
+    .filter(({ source }) => budgetFor(division, { owner: effectiveCover(source, covers) }) === UNASSIGNED)
     .sort((one, other) => other.sum - one.sum)
     .map(({ source }) => view(source));
 }

@@ -86,6 +86,7 @@
           "promotion.remove",
           "workspace.hold",
           "workspace.remove",
+          "limit.end",
           "change.undo"
         ],
         "credential": false,
@@ -145,6 +146,7 @@
                   "promotion.remove",
                   "workspace.hold",
                   "workspace.remove",
+                  "limit.end",
                   "change.undo"
                 ]
               },

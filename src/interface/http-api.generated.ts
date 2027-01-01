@@ -12,7 +12,7 @@ export type Share = number;
 /** Lowercase letters and digits, in runs joined by a hyphen, a dot or an underscore. */
 export type Slug = string;
 
-/** The product or epic that work is for, as a path, such as `storefront` or `storefront/checkout-epic`. `GET /v1/gates` lists the owners that have a budget. One without a budget is fine, and nothing has to be registered. The work of an epic then counts in its product's budget, and otherwise in Unassigned. */
+/** The product or epic that work is for, as a path, such as `storefront` or `storefront/checkout-epic`. A budget for types of work counts as an owner like a product. `GET /v1/gates` lists the owners that have a budget. One without a budget is fine, and nothing has to be registered. The work of an epic then counts in its product's budget. When that has none either, the work counts in the budget that covers its work type, and otherwise in Unassigned. */
 export type Owner = string;
 
 /** The path of an epic, with its product, such as `storefront/checkout-epic`. A product alone does not fit, because a product has no end. */
@@ -62,9 +62,9 @@ export type GateState = "open" | "narrowed" | "closed";
 
 /** One thing that blocks a start or a turn. */
 export interface Blocker {
-  /** `provider-limit`: the provider's own limit is reached. `short-pool`: a pool shorter than a day is nearly full. `reserve`: the pool is down to its reserve. `type-cap`: the work type has used its share. `budget`: the budget has used its share and cannot borrow. `narrowed`: other automated work has the budget's one place. More can come, and `text` says each in words. */
+  /** `provider-limit`: the provider's own limit is reached. `short-pool`: a pool shorter than a day is nearly full. `reserve`: the pool is down to its reserve. `type-cap`: the work type has used what an old limit allows it, one that was set before Broam 0.2.0 and that nobody has ended. `budget`: the budget has used its share and cannot borrow. `narrowed`: other automated work has the budget's one place. More can come, and `text` says each in words. */
   readonly kind: "provider-limit" | "short-pool" | "reserve" | "type-cap" | "budget" | "narrowed" | (string & {});
-  /** The reason in words for a person, without a full stop. */
+  /** The reason in words for a person, without a full stop. For work without a budget it says so, as in "Work without a budget has used its 10% of Codex's week", and never names `unassigned`. */
   readonly text: string;
   readonly pool: PoolId;
 }
@@ -108,8 +108,8 @@ export interface Label {
   };
 }
 
-/** Which of these says it, the first that does: the `thread` itself, the `parent-thread` that started it, its `thread-group`, its `project` or its `workspace`. `null` when none does. Only what the thread itself says is taken away with `null`. */
-export type LabelSource = "thread" | "parent-thread" | "thread-group" | "project" | "workspace" | null;
+/** Which of these says it, the first that does: the `thread` itself, the `parent-thread` that started it, its `work-type` when a budget covers that, its `thread-group`, its `project` or its `workspace`. `null` when none does. Only what the thread itself says is taken away with `null`. `work-type` says an owner alone, and the owner is then the ID of that budget. */
+export type LabelSource = "thread" | "parent-thread" | "work-type" | "thread-group" | "project" | "workspace" | null;
 
 /** An owner, or `unassigned` for a thread that belongs to none, whatever its project or anything else gives it. */
 export type OwnerLabel = Owner | "unassigned";
@@ -196,10 +196,11 @@ export interface GoOn {
 export interface StartRequest {
   /** Your ID for this piece of work, the same each time you ask for it. It is your workspace's own, and two workspaces can use the same one. T3 Code takes it as a `clientRequestId`. */
   readonly "request-id": string;
-  /** Whom the work is for, or `unassigned` for none. The new thread gets it as its own. Leave it out to have the work count where a person said on the budget page, by `thread`, `for-thread` or `project`. */
+  /** Whom the work is for, or `unassigned` for none. The new thread gets it as its own, before any budget that covers its work type. Leave it out to have the work count where a person said on the Budgets page, by `thread`, `for-thread`, `work-type` or `project`. */
   readonly owner?: OwnerLabel;
-  /** The T3 Code project of this workspace in which the new thread will be. It says whom the work is for when nothing before it does. */
+  /** The T3 Code project of this workspace in which the new thread will be. It says whom the work is for when nothing before it does, not even a budget that covers the work type. */
   readonly project?: ProjectId;
+  /** The kind of work, such as `building`, `review`, `orchestration` or `dependency-updates`. A budget can cover it, and then pays for the work when nothing closer says whom it is for. A new one needs no setting up. */
   readonly "work-type": WorkType;
   /** The models that may do the work, in your order of preference, by the names that T3 Code has for them in this workspace. A name that T3 Code does not have there is refused. Before that Broam has T3 Code look once more, for three seconds at most, and without an answer it takes the name as it is. Broam takes one that nothing blocks, on the provider where the budget is furthest behind its line, and of one provider's the first you named. Name models of several providers only when Broam may also move the thread between them later, while it is held. For `thread`, name only models that it can go on with. */
   readonly models: readonly ModelChoice[];
@@ -288,7 +289,7 @@ export interface GateList {
 
 export interface BudgetList {
   readonly at: Time;
-  /** Whether a person has set a share, a type cap or the reserve yet. Until then nothing is blocked. */
+  /** Whether a person has set a share or the reserve yet, or had set a limit by type of work in Broam 0.1. Until then nothing is blocked. */
   readonly "limits-set": boolean;
   /** What the named thread is for and the budget that it counts in. `null` when the call named none. */
   readonly thread: {
@@ -598,6 +599,9 @@ export type PeopleCall = SignedCall & ({
   readonly action: "workspace.remove";
   readonly payload: WorkspaceRemovePayload;
 } | {
+  readonly action: "limit.end";
+  readonly payload: LimitEndPayload;
+} | {
   readonly action: "change.undo";
   readonly payload: ChangeUndoPayload;
 });
@@ -621,6 +625,7 @@ export interface Refusal {
    * | `page-outdated` | The action is `overview`, which the plugin of Broam 0.1 asks for, and this Broam has it no more. The message says to update the plugin |
    * | `share-too-large`, `share-too-small` | What the share is taken from has too little left, or the epics inside have more. `limit` says which share and the most or the least that it can be |
    * | `budget-exists` | The owner has a budget |
+   * | `cannot-cover` | The budget would cover work types beside something else, or work types although it is an epic's or has epics, or it would be an epic's inside one that covers work types |
    * | `not-found` | There is no such thing, or no longer |
    * | `provider-limit` | The provider's own limit is reached, and no override passes that |
    * | `no-weekly-pool` | The model draws on no weekly pool, so there is nothing to override |
@@ -633,7 +638,7 @@ export interface Refusal {
    * | `label-changed` | Somebody else or another window changed the thread's budget or work type since the person saw it |
    * | `ready-already` | The work is in the order of ready work already |
    */
-  readonly code: "unknown-kiroshi" | "cannot-check" | "other-caller" | "not-a-person" | "wrong-time" | "invalid-call" | "page-outdated" | "share-too-large" | "share-too-small" | "budget-exists" | "not-found" | "provider-limit" | "no-weekly-pool" | "not-held" | "no-room" | "no-price" | "time-not-possible" | "cannot-undo" | "division-changed" | "label-changed" | "ready-already" | (string & {});
+  readonly code: "unknown-kiroshi" | "cannot-check" | "other-caller" | "not-a-person" | "wrong-time" | "invalid-call" | "page-outdated" | "share-too-large" | "share-too-small" | "budget-exists" | "cannot-cover" | "not-found" | "provider-limit" | "no-weekly-pool" | "not-held" | "no-room" | "no-price" | "time-not-possible" | "cannot-undo" | "division-changed" | "label-changed" | "ready-already" | (string & {});
   /** The same in words for a person. */
   readonly message: string;
   /** Comes with `share-too-large` and `share-too-small`, and with nothing else. */
@@ -695,7 +700,7 @@ export interface Overview {
   readonly at: Time;
   /** An opaque key for the signed-in person. It stays the same for one person across restarts, differs between two people, and reveals nothing about who they are. When it changes, drop everything held for the person before. */
   readonly caller: string;
-  /** Whether a person has set a share, a type cap or the reserve yet. Until then nothing is blocked, and the page shows the week so far by project. */
+  /** Whether a person has set a share or the reserve yet, or had set a limit by type of work in Broam 0.1. Until then nothing is blocked, and the page shows the week so far by project. */
   readonly "limits-set": boolean;
   /** Since when Xolotl has not answered, or `null`. Until it does, budgets are not applied and no conversation is held. */
   readonly "xolotl-silent-since": Time | null;
@@ -1192,6 +1197,13 @@ export interface TypeCap {
   })[];
 }
 
+/** Ends an old limit. What it held goes on where its budget has room. */
+export interface LimitEndPayload {
+  readonly "change-id": ChangeId;
+  readonly revision: DivisionRevision;
+  readonly "work-type": WorkType;
+}
+
 export interface Budget {
   readonly id: BudgetId;
   readonly name: string;
@@ -1205,6 +1217,8 @@ export interface Budget {
   readonly "share-beside-epics": Share;
   /** Whether it lends what it is not on course to use. `false` when a person had it keep its share. */
   readonly lends: boolean;
+  /** Whether a person had it close at its share while others would lend. */
+  readonly "never-borrows": boolean;
   /** How many of its threads are held. `budget` lists them, with what the budget covers. */
   readonly held?: number;
   /** What a person gave it. Unassigned has whatever nothing else covers, and lists nothing. Only `overview` has it. */
@@ -1262,14 +1276,14 @@ export interface Slice {
 }
 
 export interface Loan {
-  /** What it has used beyond its share. 0 before it has borrowed anything. */
+  /** What it has used beyond its share. 0 before it has borrowed anything. A budget that never borrows can have a little, from the last turn of its share. */
   readonly borrowed: Percent;
   /** Who lent that. When somebody did, the parts add up to `borrowed`. A budget that went past its share while nobody lent has a loan without parts. */
   readonly from: readonly {
     readonly budget: BudgetId;
     readonly lent: Percent;
   }[];
-  /** What it can borrow now. 0 when it is not its turn or nothing is lent. */
+  /** What it can borrow now. 0 when it is not its turn, nothing is lent or it never borrows. */
   readonly "open-now": Percent;
   /** About how much more it can borrow until the pool's `plan-until`, `open-now` included. */
   readonly "by-the-reset": Percent;
@@ -1325,14 +1339,14 @@ export interface FinishedEpic {
   readonly workspace: WorkspaceRef | null;
   /** The share that it had. `null` when it had none. The form that gives the epic a budget again begins with it. */
   readonly returned: ReturnedShare | null;
-  /** Where the share went, and what the epic's work counts in. */
+  /** Where the share went, with what the epic was charged in the present week until then. */
   readonly "counts-in": BudgetRef;
   /** Until when it can be put back. */
   readonly "undo-until": Time;
 }
 
-/** Where threads get their owner from. The closest one decides, a thread group before a project and a project before its workspace. A workspace covers its projects, also those added later. */
-export type Source = WorkspaceSource | ProjectSource | ThreadGroupSource;
+/** Where threads get their owner from, when neither they nor what started them say it. The closest one decides, a work type before a thread group, that before a project, and a project before its workspace. A workspace covers its projects, also those added later. A work type is covered in every workspace. */
+export type Source = WorkspaceSource | ProjectSource | ThreadGroupSource | WorkTypeSource;
 
 export interface WorkspaceSource {
   readonly kind: "workspace";
@@ -1348,6 +1362,11 @@ export interface ProjectSource {
 export interface ThreadGroupSource {
   readonly kind: "thread-group";
   readonly "thread-group": ThreadGroupId;
+}
+
+export interface WorkTypeSource {
+  readonly kind: "work-type";
+  readonly "work-type": WorkType;
 }
 
 /** A project's ID in T3 Code. */
@@ -1566,7 +1585,7 @@ export interface ThreadView {
     readonly thread: Percent;
     /** What its budget used beside its epics, of what share. */
     readonly budget: UsedOf;
-    /** What its work type used in every budget. `null` when that has no cap. */
+    /** What its work type used in every budget, of what an old limit allows it. `null` when it has none. */
     readonly cap: UsedOf | null;
     /** Whether the pool's reading is old and its use is carried forward. */
     readonly estimated: boolean;
@@ -1696,7 +1715,7 @@ export interface ThreadList {
   })[];
   /** Every budget, each product with its epics after it, and Unassigned last. */
   readonly budgets: readonly BudgetRef[];
-  /** The usual work types (`building`, `review`, `orchestration`, `dependency-updates`) together with every other work type that Broam has seen or that has a cap. */
+  /** The usual work types (`building`, `review`, `orchestration`, `dependency-updates`) together with every other work type that Broam has seen, that a budget covers or that has an old limit. */
   readonly "work-types": readonly WorkType[];
 }
 
@@ -1823,7 +1842,7 @@ export interface SharesSavePayload {
   readonly changes: ShareChanges;
 }
 
-/** One resolved budget-to-budget move for a workspace, project or thread group whose effective budget changes. */
+/** One resolved budget-to-budget move for a workspace, project, thread group or work type whose effective budget changes. */
 export interface CoverRoute {
   /** Where it went before. */
   readonly from: BudgetRef;
@@ -1833,10 +1852,10 @@ export interface CoverRoute {
   readonly used: UsedByPool;
 }
 
-/** One workspace, project or thread group that changes hands when a budget is added or edited. */
+/** One workspace, project, thread group or work type that changes hands when a budget is added or edited. */
 export interface CoverChange {
   readonly source: Source;
-  /** Each resolved budget-to-budget move for this source, with what of this week's use moves along it. A thread group can leave to or come from several budgets. */
+  /** Each resolved budget-to-budget move for this source, with what of this week's use moves along it. A thread group and a work type can leave to or come from several budgets. */
   readonly routes: readonly CoverRoute[];
 }
 
@@ -1850,11 +1869,11 @@ export interface Effect {
   readonly changes: readonly ({
     readonly target: ShareTarget;
     readonly pool: PoolId | null;
-    /** `null` when it had none. */
+    /** `null` for a new budget. */
     readonly from: Share | null;
-    /** `null` when it is taken away. */
+    /** What it is afterwards. */
     readonly to: Share | null;
-    /** What the budget that it is taken from has left. `null` for a type cap. */
+    /** What the budget that it is taken from has left. */
     readonly left: {
       readonly budget: BudgetRef;
       readonly share: Share;
@@ -1869,17 +1888,19 @@ export interface Effect {
     /** What it has there. */
     readonly share: Share;
   })[];
-  /** Each budget and type cap that would open, and where. */
+  /** Each budget that would open, and where. */
   readonly opens: readonly GateChange[];
-  /** Each budget and type cap that would close, and where. */
+  /** Each budget that would close, and where. */
   readonly closes: readonly GateChange[];
-  /** Each workspace, project and thread group that changes hands, with where it goes from and to and what of this week's use moves with it. Empty for `shares.preview`. */
+  /** Each workspace, project, thread group and work type that changes hands, with where it goes from and to and what of this week's use moves with it. A work type can come from many budgets. Empty for `shares.preview`. */
   readonly covers: readonly CoverChange[];
   /** With `budget.preview` for a new budget, a share for one pool on which the new budget would otherwise be closed at once or borrow, and that keeps it open there. Send it in `exceptions`. Empty when editing a budget or previewing shares. */
   readonly offers: readonly {
     readonly pool: PoolId;
     readonly share: Share;
   }[];
+  /** The old limits that would end, because the budget covers their types. */
+  readonly "ends-limits": readonly OldLimit[];
 }
 
 export interface GateChange {
@@ -1904,20 +1925,28 @@ export interface NewBudget {
     readonly share: Share;
   }[];
   readonly covers: Covers;
+  /** Whether it lends what it is not on course to use. */
+  readonly lends?: boolean;
+  /** Whether it closes at its share while others would lend. */
+  readonly "never-borrows"?: boolean;
   /** The reserve of every weekly pool, which the first budget's form also asks for. */
   readonly reserve?: Share;
 }
 
-/** Everything that the budget covers itself. What another budget or a finished epic covers exactly moves from that one, so name such a thing only when the person has ticked it. What the threads there used in the present week moves with it, on every pool. It can be empty for an epic, whose threads are labelled with it. */
+/** Everything that the budget covers itself, which is either work types or workspaces, projects and thread groups, and never both. A mixture is refused as `cannot-cover`, and so are work types for an epic and for a product whose epics have budgets. What another budget or a finished epic covers exactly moves from that one, so name such a thing only when the person has ticked it. What the threads there used in the present week moves with it, on every pool. It can be empty for an epic, whose threads are labelled with it. */
 export type Covers = readonly Source[];
 
-/** Either a new budget to add, or an existing budget's new name and covers. */
+/** Either a new budget to add, or what the form of an existing one would set. What is left out stays as it is. */
 export type BudgetPreviewPayload = {
   readonly budget: NewBudget;
 } | {
   readonly budget: BudgetId;
   readonly name: string;
   readonly covers: Covers;
+  /** Its share of every pool. */
+  readonly share?: Share;
+  readonly lends?: boolean;
+  readonly "never-borrows"?: boolean;
 };
 
 export interface BudgetAddPayload {
@@ -1933,13 +1962,17 @@ export interface BudgetAdded {
   readonly division?: Division;
 }
 
-/** Sets both. */
+/** Sets everything in the form in one change. `name` and `covers` are always whole, and of the others what is left out stays as it is. */
 export interface BudgetEditPayload {
   readonly "change-id": ChangeId;
   readonly revision: DivisionRevision;
   readonly budget: BudgetId;
   readonly name: string;
   readonly covers: Covers;
+  /** Its share of every pool. A pool with a share of its own keeps that. */
+  readonly share?: Share;
+  readonly lends?: boolean;
+  readonly "never-borrows"?: boolean;
 }
 
 /** The share goes back to where it was taken from, with what was charged. A product's epics keep theirs. */
@@ -1951,7 +1984,7 @@ export interface BudgetRemovePayload {
 
 export interface BudgetRemoved {
   readonly "undo-until": UndoUntil;
-  /** The budget that its use counts in from now on. */
+  /** Where the share went, with what was charged in the present week until then. Later use counts where the next of the order says. */
   readonly "counts-in": BudgetRef;
   /** The division of the week as it is after the change, with its new `revision`. */
   readonly division?: Division;
@@ -1971,13 +2004,16 @@ export interface EpicDismissPayload {
   readonly finish: ChangeId;
 }
 
+/** Sets one of the two switches of a budget, or both. */
 export interface LendingSavePayload {
   readonly "change-id": ChangeId;
   readonly revision: DivisionRevision;
   /** Any budget, `unassigned` included. */
   readonly budget: BudgetId;
-  /** `false` has it keep its share. */
-  readonly lends: boolean;
+  /** `false` has it keep its share. Without it, that stays as it is. */
+  readonly lends?: boolean;
+  /** `true` has it close at its share. Without it, that stays as it is. */
+  readonly "never-borrows"?: boolean;
 }
 
 /** Puts work at the end of the order. An epic that is finished is refused as `not-found`, until a person puts it back or gives it a budget. */
@@ -2096,5 +2132,6 @@ export interface PeopleActions {
   readonly "promotion.remove": { readonly payload: PromotionRemovePayload; readonly result: Changed };
   readonly "workspace.hold": { readonly payload: WorkspaceHoldPayload; readonly result: Changed };
   readonly "workspace.remove": { readonly payload: WorkspaceRemovePayload; readonly result: Changed };
+  readonly "limit.end": { readonly payload: LimitEndPayload; readonly result: Changed };
   readonly "change.undo": { readonly payload: ChangeUndoPayload; readonly result: Changed };
 }

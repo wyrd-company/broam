@@ -249,18 +249,18 @@ suite("each interval of a week is counted once", () => {
     use(now + INTERVAL, { a: 25, [UNASSIGNED]: 45 });
     count((now += INTERVAL));
     assert.deepEqual(parts(), { [UNASSIGNED]: 1, b: 1 }, "Unassigned's pace takes it past its own share by now");
-    change((before) => withLending(before, "b", false));
+    change((before) => withLending(before, "b", { lends: false }));
     use(now + INTERVAL, { a: 26 });
     count((now += INTERVAL));
     assert.deepEqual(parts(), { [UNASSIGNED]: 1, b: 1 });
     // A shorter share makes the loan grow as well, at the next interval.
-    change((before) => withLending(before, "b", true));
+    change((before) => withLending(before, "b", { lends: true }));
     share("a", 19);
     assert.deepEqual(parts(), { [UNASSIGNED]: 1, b: 1 });
     count((now += INTERVAL));
     assert.deepEqual(parts(), { [UNASSIGNED]: 1, b: 2 });
     // The use of a budget that is gone is its product's or Unassigned's, and so is what it lent.
-    change((before) => withoutOne(before, "b"));
+    change((before) => withoutOne(before, "b", now));
     assert.deepEqual(slice(stands(now), "a").shown.from.map((one) => one.budget), [UNASSIGNED]);
   });
 

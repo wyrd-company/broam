@@ -6,9 +6,10 @@ import { MONDAY } from "../../tests/told.ts";
 import { UNASSIGNED, withShare } from "../budgets/division.ts";
 import type { Budgets } from "../budgets/budgets.ts";
 import type { ShareTarget } from "../interface/http-api.generated.ts";
-import { History, type Labels } from "../labels/labels.ts";
+import { History, sourceKey, type Labels } from "../labels/labels.ts";
 import { DAY, HOUR, type Seconds } from "../pools/types.ts";
 import { Store, type StoredOverride } from "../store/store.ts";
+import { blockersOf } from "./blockers.ts";
 import { decide, gateOf, otherProvider, roomOn, type Asked, type NarrowedHolder } from "./decisions.ts";
 import { asTimePasses, Standings, type Standing, type StoredNarrowed } from "./standing.ts";
 
@@ -52,10 +53,19 @@ suite("what blocks a start or a turn", () => {
 
   test("work without an owner, and of an owner without a budget, meets Unassigned, also when that has nothing left", () => {
     const stands = standing(keeping({ storefront: 90 }), [poolOf(CLAUDE, { by: { storefront: 1 } })]);
-    for (const owner of [null, "docs", "docs/site", UNASSIGNED]) assert.deepEqual(says(stands, asked(owner)), [["budget", "Unassigned has no share of Claude's week"]]);
+    for (const owner of [null, "docs", "docs/site", UNASSIGNED]) assert.deepEqual(says(stands, asked(owner)), [["budget", "Work without a budget has no share of Claude's week"]]);
   });
 
-  test("a type cap adds up every budget, and blocks only its own work type", () => {
+  test("the first turn of a start is decided by its type of work and its owner before its thread is labelled", () => {
+    const division = { ...keeping({ reviews: 5, storefront: 50 }), types: new Map([["review", "reviews"]]) };
+    const stands = standing(division, [poolOf(CLAUDE, { by: { storefront: 1 } })]);
+    const covers = new Map([[sourceKey({ kind: "work-type", "work-type": "review" }), "reviews"], [sourceKey({ kind: "workspace", workspace: "box" }), "storefront"]]);
+    const budgetOf = (label?: { readonly owner?: string; readonly workType: string }): unknown =>
+      blockersOf({ standing: stands, covers, now: MONDAY, held: new Set(["box"]), place: () => undefined, said: () => undefined, corrections: [] }, { workspace: "box", thread: "new", provider: "claude", model: "claude-opus-5-6", ...(label === undefined ? {} : { start: { label } }) }).budget;
+    assert.deepEqual([budgetOf(), budgetOf({ workType: "building" }), budgetOf({ workType: "review" }), budgetOf({ owner: "billing", workType: "review" }), budgetOf({ owner: UNASSIGNED, workType: "review" })], ["storefront", "storefront", "reviews", "reviews", UNASSIGNED]);
+  });
+
+  test("an old limit adds up every budget, and blocks only its own work type", () => {
     const stands = standing(week, [poolOf(CLAUDE, { by: { "storefront/checkout:review": 11, "billing:review": 4, "none:review": 5 } })]);
     assert.deepEqual(says(stands, asked("billing", { "work-type": "review" })), [["type-cap", "Review has used its 20% of Claude's week"]]);
     assert.deepEqual(says(stands, asked("billing", { "work-type": "building" })), []);

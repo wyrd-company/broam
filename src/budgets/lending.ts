@@ -27,6 +27,8 @@ export interface Own {
   readonly spare: number;
   /** What it lends of that by now. */
   readonly lends: number;
+  /** Whether it borrows once its share is used, as every budget does that a person did not set otherwise. */
+  readonly borrows: boolean;
 }
 export interface Weighed {
   readonly own: ReadonlyMap<BudgetId, Own>;
@@ -86,14 +88,14 @@ export function weigh(state: Pick<PoolState, "present" | "used"> | null, previou
   const own = new Map([...shares].map(([id, share]) => {
     const { used, ordinary } = sums.get(id) ?? { used: 0, ordinary: 0 };
     const spare = spareOn(id, passed);
-    return [id, { share, used, ordinary, spare, lends: spare * passed ** 2 }] as const;
+    return [id, { share, used, ordinary, spare, lends: spare * passed ** 2, borrows: !division.neverBorrows.has(id) }] as const;
   }));
   const spareAt = (then: number): number => totalOf([...own.keys()].map((id) => spareOn(id, then)));
   return { own, courses, spareAt };
 }
 
-/** Whether a loan is what a budget needs to go on, and can be had: it has used its share, and has one. A budget without a share on a pool borrows nothing there, and waits for the reset. */
-export const mayBorrow = ({ share, ordinary }: Pick<Own, "share" | "ordinary">): boolean => share > 0 && isUsedUp({ share, ordinary });
+/** Whether a loan is what a budget needs to go on, and can be had: it has used its share, and has one. A budget without a share on a pool borrows nothing there, and neither does one that never borrows. Both wait for the reset. */
+export const mayBorrow = ({ share, ordinary, borrows }: Pick<Own, "share" | "ordinary" | "borrows">): boolean => borrows && share > 0 && isUsedUp({ share, ordinary });
 
 /** What every budget has borrowed, of those that did. */
 export const loansOf = (own: Weighed["own"]): Percents => new Map([...own].flatMap(([id, one]) => (borrowedOf(one) > 0 ? [[id, borrowedOf(one)]] : [])));

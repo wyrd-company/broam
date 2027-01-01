@@ -1,4 +1,5 @@
 import type { BudgetId, Effect, Owner, PoolId, Share, ShareLimit, ShareTarget, WorkType } from "../interface/http-api.generated.ts";
+import type { Seconds } from "../pools/types.ts";
 
 /** One share of every weekly pool, and another on some of them. */
 export interface Shares {
@@ -10,15 +11,28 @@ export interface Shares {
 export interface Division {
   readonly reserve: Shares;
   readonly budgets: ReadonlyMap<BudgetId, Shares & { readonly name: string }>;
-  /** A second limit on use that budgets already count, so nothing is taken from anything for one. */
+  /** The budget that covers each work type, where one does. */
+  readonly types: ReadonlyMap<WorkType, BudgetId>;
+  /**
+   * The limits by type of work that were set before 0.2.0, each until a person ends it: a second limit on use that
+   * budgets already count, so nothing is taken from anything for one. One that was set for some pools alone has 100 for
+   * the others.
+   */
   readonly caps: ReadonlyMap<WorkType, Shares>;
   /** The budgets that a person set to keep their share. Every other lends what it is not on course to use. */
   readonly keeps: ReadonlySet<BudgetId>;
+  /** The budgets that a person set to close at their share while others would lend. */
+  readonly neverBorrows: ReadonlySet<BudgetId>;
   /** The epics that are finished. None has a budget. */
   readonly finished: ReadonlySet<Owner>;
+  /** The owners whose share went back to Unassigned, each from which interval on. What they were charged before that stays with it. */
+  readonly gone: ReadonlyMap<Owner, Seconds>;
 }
 
-export type Note = Effect["notes"][number];
+/** What a share can be set for. */
+export type Target = Exclude<ShareTarget, { readonly kind: "type-cap" }>;
+
+export type Note = Omit<Effect["notes"][number], "target"> & { readonly target: Target };
 export interface Divided {
   readonly division: Division;
   /** Where a share for every pool comes out otherwise. */
@@ -33,7 +47,7 @@ export interface OutOfBounds {
 export const UNASSIGNED = "unassigned";
 export const RESERVE = { kind: "reserve" } as const;
 /** Before a person has set anything, only the reserve is kept back. */
-export const UNDIVIDED: Division = { reserve: { share: 10, only: new Map() }, budgets: new Map(), caps: new Map(), keeps: new Set(), finished: new Set() };
+export const UNDIVIDED: Division = { reserve: { share: 10, only: new Map() }, budgets: new Map(), types: new Map(), caps: new Map(), keeps: new Set(), neverBorrows: new Set(), finished: new Set(), gone: new Map() };
 
 // Shares are tenths of a percent. They are added up as whole tenths, so that nothing is lost and equal shares are equal.
 const tenths = (share: Share): number => Math.round(share * 10);
@@ -54,12 +68,23 @@ export function inOrder(division: Division): BudgetId[] {
 }
 const outermost = (division: Division): BudgetId[] => [...division.budgets.keys()].filter((id) => productOf(division, id) === null);
 
-/** The budget that an owner's work falls in: its own, or else its product's, or else Unassigned. */
-export function budgetFor({ budgets }: Pick<Division, "budgets">, owner: string | null): BudgetId {
-  if (owner === null) return UNASSIGNED;
+/** What says which budget some work falls in. Without a type it is the one that the owner's share went to. */
+export interface WorkFor {
+  readonly owner: string | null;
+  readonly "work-type"?: WorkType | null;
+}
+/**
+ * The budget that some work falls in: the owner's, or else its product's, or else the one that covers its type, or else
+ * Unassigned. `interval` is when it was done, or nothing for work that is done now.
+ */
+export function budgetFor({ budgets, types, gone }: Pick<Division, "budgets" | "types" | "gone">, { owner, "work-type": type = null }: WorkFor, interval: Seconds = Infinity): BudgetId {
+  // What covers the type of work that nobody named an owner for is its owner already.
+  if (owner === null || owner === UNASSIGNED) return UNASSIGNED;
   if (budgets.has(owner)) return owner;
-  const [product] = owner.split("/");
-  return budgets.has(product!) ? product! : UNASSIGNED;
+  const product = owner.split("/")[0]!;
+  if (budgets.has(product)) return product;
+  if (type === null || [owner, product].some((one) => interval < (gone.get(one) ?? -Infinity))) return UNASSIGNED;
+  return types.get(type) ?? UNASSIGNED;
 }
 
 const onlyOn = ({ share, only }: Shares, pool: PoolId | null): Share => (pool === null ? undefined : only.get(pool)) ?? share;
@@ -84,19 +109,18 @@ export function shareOn(division: Division, id: BudgetId, pool: PoolId | null): 
 /** What a budget has beside its epics. Its own use, gate, line and forecast are about this. */
 export const sliceOn = (division: Division, id: BudgetId, pool: PoolId | null): Share => less(shareOn(division, id, pool), id === UNASSIGNED ? [] : epicsOf(division, id).map((epic) => shareOn(division, epic, pool)));
 
-/** The budget that a share is taken from, or `null` for a type cap. */
-export const takenFrom = (division: Division, target: ShareTarget): BudgetId | null => (target.kind === "type-cap" ? null : target.kind === "budget" ? (productOf(division, target.budget) ?? UNASSIGNED) : UNASSIGNED);
+/** The budget that a share is taken from. */
+export const takenFrom = (division: Division, target: Target): BudgetId => (target.kind === "budget" ? (productOf(division, target.budget) ?? UNASSIGNED) : UNASSIGNED);
 
-export const sharesOf = ({ reserve, budgets, caps }: Division, target: ShareTarget): Shares | null => (target.kind === "reserve" ? reserve : target.kind === "budget" ? budgets.get(target.budget) : caps.get(target["work-type"])) ?? null;
+export const sharesOf = ({ reserve, budgets }: Division, target: Target): Shares | null => (target.kind === "reserve" ? reserve : budgets.get(target.budget)) ?? null;
 /** What a target has of a pool, or `null` when it has no share at all. */
-export function shareOf(division: Division, target: ShareTarget, pool: PoolId | null): Share | null {
+export function shareOf(division: Division, target: Target, pool: PoolId | null): Share | null {
   if (target.kind === "budget") return target.budget === UNASSIGNED || division.budgets.has(target.budget) ? shareOn(division, target.budget, pool) : null;
-  return target.kind === "reserve" ? reserveOn(division, pool) : capOn(division, target["work-type"], pool);
+  return reserveOn(division, pool);
 }
 
 /** All that is there for a target on a pool: what it has, and what the budget that it is taken from has left. */
-function roomFor(division: Division, target: ShareTarget, pool: PoolId | null): Share {
-  if (target.kind === "type-cap") return 100;
+function roomFor(division: Division, target: Target, pool: PoolId | null): Share {
   const product = target.kind === "budget" ? productOf(division, target.budget) : null;
   const isOther = (id: BudgetId): boolean => target.kind !== "budget" || id !== target.budget;
   if (product !== null) return less(shareOn(division, product, pool), epicsOf(division, product).filter(isOther).map((epic) => shareOn(division, epic, pool)));
@@ -107,7 +131,7 @@ function roomFor(division: Division, target: ShareTarget, pool: PoolId | null): 
 const including = (division: Division, id: BudgetId, name = ""): Division => (division.budgets.has(id) ? division : { ...division, budgets: new Map(division.budgets).set(id, { name, share: 0, only: new Map() }) });
 
 /** The least and the most that a share can be, also that of a budget to come. A product has at least what its epics have. On one pool that is what they have of their own there, because the others have a part of what the product has. */
-export function boundsOf(before: Division, target: ShareTarget, pool: PoolId | null): { readonly least: Share; readonly most: Share } {
+export function boundsOf(before: Division, target: Target, pool: PoolId | null): { readonly least: Share; readonly most: Share } {
   const division = target.kind === "budget" ? including(before, target.budget) : before;
   const inside = target.kind === "budget" ? epicsOf(division, target.budget).map((epic) => division.budgets.get(epic)!) : [];
   return { least: sum(inside.map(({ share, only }) => (pool === null ? share : (only.get(pool) ?? 0)))), most: roomFor(division, target, pool) };
@@ -116,12 +140,11 @@ export function boundsOf(before: Division, target: ShareTarget, pool: PoolId | n
 /** The pools on which something differs. Every other is divided by the common shares, also one that comes later. */
 const poolsWithExceptions = ({ reserve, budgets }: Division): PoolId[] => [...new Set([reserve, ...budgets.values()].flatMap(({ only }) => [...only.keys()]))].sort();
 
-function withShares(division: Division, target: ShareTarget, shares: Shares): Division {
+function withShares(division: Division, target: Target, shares: Shares): Division {
   if (target.kind === "reserve") return { ...division, reserve: shares };
-  if (target.kind === "budget") return { ...division, budgets: new Map(division.budgets).set(target.budget, { ...division.budgets.get(target.budget)!, ...shares }) };
-  return { ...division, caps: new Map(division.caps).set(target["work-type"], shares) };
+  return { ...division, budgets: new Map(division.budgets).set(target.budget, { ...division.budgets.get(target.budget)!, ...shares }) };
 }
-function withOnly(division: Division, target: ShareTarget, pool: PoolId, share: Share | null): Division {
+function withOnly(division: Division, target: Target, pool: PoolId, share: Share | null): Division {
   const { share: common, only: before } = sharesOf(division, target)!;
   const only = new Map(before);
   if (share === null) only.delete(pool);
@@ -130,8 +153,7 @@ function withOnly(division: Division, target: ShareTarget, pool: PoolId, share: 
 }
 
 /** Has a target with no exception on a pool fit there: never more than there is for it, and for a product never less than its epics have, as far as that is there. */
-function fitted(division: Division, target: ShareTarget, pool: PoolId): Divided {
-  if (target.kind === "type-cap") return { division, notes: [] };
+function fitted(division: Division, target: Target, pool: PoolId): Divided {
   const { share } = sharesOf(division, target)!;
   const isFollowing = target.kind === "budget" && division.budgets.get(productOf(division, target.budget) ?? "")?.only.has(pool);
   if (isFollowing) {
@@ -151,13 +173,8 @@ export const isWhole = (division: Division): boolean =>
  * Sets the share of a target for every pool, or with a pool for that one, where `null` gives the common share back.
  * A share for every pool is refused by the common division alone. Where an exception leaves less, the target gets what is left.
  */
-export function withShare(division: Division, target: ShareTarget, pool: PoolId | null, given: Share | null): Divided | OutOfBounds {
+export function withShare(division: Division, target: Target, pool: PoolId | null, given: Share | null): Divided | OutOfBounds {
   const share = given === null ? null : roundShare(given);
-  if (target.kind === "type-cap" && sharesOf(division, target) === null) {
-    if (share === null) return { division, notes: [] };
-    // A cap for one pool alone limits nothing elsewhere.
-    division = withShares(division, target, { share: pool === null ? share : 100, only: new Map() });
-  }
   if (share !== null) {
     const { least, most } = boundsOf(division, target, pool);
     if (share > most) return { code: "share-too-large", limit: { target, pool, share: most } };
@@ -169,12 +186,7 @@ export function withShare(division: Division, target: ShareTarget, pool: PoolId 
     // The same share as everywhere is no exception.
     return common.notes.length === 0 && shareOf(common.division, target, pool) === share ? common : { division: withOnly(division, target, pool, share), notes: [] };
   }
-  if (share === null) {
-    if (target.kind !== "type-cap") throw new TypeError("A share for every pool can only be taken from a type cap.");
-    const caps = new Map(division.caps);
-    caps.delete(target["work-type"]);
-    return { division: { ...division, caps }, notes: [] };
-  }
+  if (share === null) throw new TypeError("A share for every pool has to be a number.");
   const { only } = sharesOf(division, target)!;
   let next = withShares(division, target, { share, only });
   const notes: Note[] = [...only].filter(([, there]) => there !== share).map(([one, there]) => ({ target, pool: one, kind: "keeps", share: there }));
@@ -199,8 +211,9 @@ export function withoutBudget(division: Division, id: BudgetId): Division {
       if (there !== division.budgets.get(epic)!.share) next = withOnly(next, { kind: "budget", budget: epic }, pool, there);
     }
   }
-  const [budgets, keeps] = [new Map(next.budgets), new Set(next.keeps)];
+  const [budgets, keeps, neverBorrows] = [new Map(next.budgets), new Set(next.keeps), new Set(next.neverBorrows)];
   budgets.delete(id);
   keeps.delete(id);
-  return { ...next, budgets, keeps };
+  neverBorrows.delete(id);
+  return { ...next, budgets, keeps, neverBorrows };
 }

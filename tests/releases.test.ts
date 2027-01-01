@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 
+import { Budgets } from "../src/budgets/budgets.ts";
 import { check, OtherVersionError } from "../src/store/database.ts";
 import { Store, TABLES } from "../src/store/store.ts";
 import { TABLES as TURN_TABLES, TurnStore } from "../src/store/turn-store.ts";
@@ -75,6 +76,23 @@ function refuses(folder: string, name: string, kind: OtherVersionError["kind"]):
   if (process.platform === "linux") assert.ok(!readdirSync("/proc/self/fd").some((fd) => existsSync(`/proc/self/fd/${fd}`) && readlinkSync(`/proc/self/fd/${fd}`).startsWith(folder)), "nothing is held open");
 }
 
+/** A short test left these: an override, some usage and a start. */
+function hasWork(store: Store, turns: TurnStore, usage: number): void {
+  const [workspace] = store.workspaces();
+  assert.deepEqual(store.overrides().map(({ workspace: of, thread, amount, by }) => [of, thread, amount, by.name]), [[workspace!.id, "storefront-1", 5, "Ana Lee"]]);
+  assert.equal(store.usageOf({ provider: "claude", account: "claude-1" }, 0).length, usage);
+  assert.equal(turns.startByRequest(workspace!.id, "task-1")!.status, "admitted");
+}
+/** What each release left in its files. */
+const LEFT: Readonly<Record<string, (store: Store, turns: TurnStore) => void>> = {
+  "0.1.0": (store, turns) => hasWork(store, turns, 24),
+  "0.1.3": (store, turns) => hasWork(store, turns, 246),
+  // The limits by type of work that 0.1.3 had. `work-types.test.ts` has what Broam makes of them.
+  "0.1.3-limits": (store) => {
+    const { division } = new Budgets(store).now();
+    assert.deepEqual([[...division.budgets.keys()], [...division.caps].map(([type, { share, only }]) => [type, share, [...only]])], [["storefront"], [["dependency-updates", 10, []], ["review", 100, [["claude/7d", 15]]], ["orchestration", 0, []], ["building", 60, []], ["accessibility", 30, []]]]);
+  },
+};
 for (const release of readdirSync(RELEASES)) {
   test(`the files that Broam ${release} left open with what is in them, and have the tables of a new one`, () =>
     inFolder((folder) => {
@@ -82,11 +100,8 @@ for (const release of readdirSync(RELEASES)) {
       // Twice, because the first time can convert them.
       for (const _ of [1, 2]) {
         const [turns, store] = [new TurnStore(folder), new Store(folder)];
-        const [workspace] = store.workspaces();
-        assert.equal(workspace!.name, "build-box");
-        assert.deepEqual(store.overrides().map(({ workspace: of, thread, amount, by }) => [of, thread, amount, by.name]), [[workspace!.id, "storefront-1", 5, "Ana Lee"]]);
-        assert.equal(store.usageOf({ provider: "claude", account: "claude-1" }, 0).length, { "0.1.0": 24, "0.1.3": 246 }[release]);
-        assert.equal(turns.startByRequest(workspace!.id, "task-1")!.status, "admitted");
+        assert.equal(store.workspaces()[0]!.name, "build-box");
+        LEFT[release]!(store, turns);
         for (const one of [store, turns]) one.close();
       }
       const fresh = join(folder, "fresh");

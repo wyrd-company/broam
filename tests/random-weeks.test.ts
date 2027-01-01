@@ -3,14 +3,15 @@ import { test } from "node:test";
 
 import { divisionView } from "../src/api/division.ts";
 import { report } from "../src/api/report.ts";
-import { isSound, Refused, withEditedBudget, withFinished, withNewBudget, withoutOne, withShares, type Budgeting, type There } from "../src/budgets/budgets.ts";
-import { boundsOf, budgetFor, shareOf, UNASSIGNED } from "../src/budgets/division.ts";
+import { isSound, Refused, withEditedBudget, withFinished, withNewBudget, withoutLimit, withoutOne, withShares, type Budgeting, type There } from "../src/budgets/budgets.ts";
+import { boundsOf, budgetFor, shareOf, UNASSIGNED, type Target } from "../src/budgets/division.ts";
 import { gateOf } from "../src/decisions/decisions.ts";
-import type { ShareTarget, Source } from "../src/interface/http-api.generated.ts";
+import type { Source } from "../src/interface/http-api.generated.ts";
 import { sourceKey } from "../src/labels/labels.ts";
 import { measure, type Charge } from "../src/pools/measure.ts";
 import { DAY, HOUR, INTERVAL, MINUTE, poolId, WEEK, type Limit, type Seconds, type Usage } from "../src/pools/types.ts";
 import { Store, type Person } from "../src/store/store.ts";
+import { setOldLimit } from "./old-limits.ts";
 import { asXolotl, close } from "./running.ts";
 import { MONDAY, told, used, type Told } from "./told.ts";
 import { wired } from "./wired.ts";
@@ -21,9 +22,11 @@ const PERSON: Person = { issuer: "https://id.example.com", subject: "1", name: "
 /** The threads with their projects and who started them. The last conversation belongs to none. */
 const THREADS = [{ id: "a", project: "shop", parent: null }, { id: "b", project: "docs", parent: null }, { id: "c", project: "docs", parent: "a" }] as const;
 const SESSIONS = ["a", "b", "c", "terminal"];
-const SOURCES: readonly Source[] = [{ kind: "workspace", workspace: "box" }, { kind: "project", workspace: "box", project: "shop" }, { kind: "project", workspace: "box", project: "docs" }];
-const OWNERS = ["shop", "shop/one", "shop/two", "docs", "docs/site"];
+const PLACES: readonly Source[] = [{ kind: "workspace", workspace: "box" }, { kind: "project", workspace: "box", project: "shop" }, { kind: "project", workspace: "box", project: "docs" }];
 const TYPES = ["building", "review"];
+const KINDS: readonly Source[] = TYPES.map((type) => ({ kind: "work-type", "work-type": type }));
+const SOURCES = [...PLACES, ...KINDS];
+const OWNERS = ["shop", "shop/one", "shop/two", "docs", "docs/site"];
 
 type Random = () => number;
 
@@ -62,6 +65,26 @@ const parentOf = (thread: string): string | null => THREADS.find(({ id }) => id 
 class Count {
   #events: Event[] = [];
   readonly #known = new Map<string, string | null>();
+  /** Whether what was charged before a share went to Unassigned stayed there although a budget covers its type. */
+  hasStayed = false;
+  /** When owners got a budget, and when one went, each until that is undone. */
+  #budgets: { readonly owner: string; readonly endedAt: Seconds | null; readonly change: string }[] = [];
+
+  /** Notes that an owner got a budget, or that its share went back to Unassigned. */
+  budget(owner: string, endedAt: Seconds | null, change: string): void {
+    this.#budgets.push({ owner, endedAt, change });
+  }
+  /** The budget that work falls in: the owner's, its product's, or the one for its type. What was charged before a share went to Unassigned stays there. */
+  budgetOf(has: Budgeting, owner: string | null, type: string | null, interval = Infinity): string {
+    if (owner === null || owner === UNASSIGNED) return UNASSIGNED;
+    const line = owner.includes("/") ? [owner, owner.split("/")[0]!] : [owner];
+    const own = line.find((one) => has.division.budgets.has(one));
+    if (own !== undefined) return own;
+    const isBefore = line.some((one) => interval < intervalOf(this.#budgets.findLast((last) => last.owner === one)?.endedAt ?? -Infinity));
+    const ofType = type === null ? UNASSIGNED : (has.covers.get(sourceKey({ kind: "work-type", "work-type": type })) ?? UNASSIGNED);
+    if (isBefore && ofType !== UNASSIGNED) this.hasStayed = true;
+    return isBefore ? UNASSIGNED : ofType;
+  }
 
   add(event: Event): void {
     this.#events.push(event);
@@ -78,6 +101,7 @@ class Count {
   }
   forget(change: string): void {
     this.#events = this.#events.filter((event) => event.kind !== "covered" || event.change !== change);
+    this.#budgets = this.#budgets.filter((one) => one.change !== change);
     this.#known.clear();
   }
 
@@ -87,10 +111,13 @@ class Count {
     this.#events.forEach((event, index) => event.kind === "covered" && event.at < end && (event.isWhole || index < known) && covers.set(event.source, event.budget));
     return covers;
   }
-  #coverOf(thread: string, known: number, covers: ReadonlyMap<string, string | null>): string | null {
+  #coverOf(thread: string, known: number, covers: ReadonlyMap<string, string | null>, typeOf: (thread: string) => string | null): string | null {
     const parent = parentOf(thread);
-    const inherited = parent === null ? null : this.#coverOf(parent, known, covers);
+    const inherited = parent === null ? null : this.#coverOf(parent, known, covers, typeOf);
     if (inherited !== null) return inherited;
+    const type = typeOf(thread);
+    const ofType = type === null ? null : (covers.get(sourceKey({ kind: "work-type", "work-type": type })) ?? null);
+    if (ofType !== null) return ofType;
     let project = THREADS.find(({ id }) => id === thread)?.project as string | undefined;
     this.#events.forEach((event, index) => { if (event.kind === "project" && event.thread === thread && index < known) project = event.project; });
     return (project === undefined ? null : covers.get(sourceKey({ kind: "project", workspace: "box", project }))) ?? covers.get(sourceKey(SOURCES[0]!)) ?? null;
@@ -111,7 +138,7 @@ class Count {
   }
   /** The first label counts for what was before it when the thread was for nothing at any time until then. */
   #isFirst(thread: string, part: string, first: number): boolean {
-    const wasFor = (then: number): string | null => this.#lastSaid(thread, part, then) ?? (part === "owner" ? this.#coverOf(thread, then, this.#coversThen(then)) : null);
+    const wasFor = (then: number): string | null => this.#lastSaid(thread, part, then) ?? (part === "owner" ? this.#coverOf(thread, then, this.#coversThen(then), (of) => this.#lastSaid(of, "type", then)) : null);
     return this.#known.getOrInsertComputed(`first ${thread} ${part}`, () => String(Array.from({ length: first + 1 }, (_, then) => wasFor(then)).every((was) => was === null))) === "true";
   }
   /** Whether a thread that a change covers, or one that started it, was labelled or moved after the change. */
@@ -122,6 +149,7 @@ class Count {
       const [line, places] = [[id, parentOf(id)], new Set<string>([sourceKey(SOURCES[0]!)])];
       for (const { id: of, project } of THREADS) if (line.includes(of)) places.add(sourceKey({ kind: "project", workspace: "box", project }));
       for (const event of this.#events) if (event.kind === "project" && line.includes(event.thread)) places.add(sourceKey({ kind: "project", workspace: "box", project: event.project }));
+      for (const event of this.#events) if (event.kind === "said" && event.part === "type" && event.value !== null && line.includes(event.thread)) places.add(sourceKey({ kind: "work-type", "work-type": event.value }));
       return sources.some((source) => places.has(source)) && this.#events.some((event, index) => index > since && event.kind !== "covered" && line.includes(event.thread));
     });
   }
@@ -138,13 +166,14 @@ class Count {
     const starts = this.#events.map(({ at }) => intervalOf(at));
     return (interval) => {
       const known = Math.max(Math.min(starts.findLastIndex((start) => start <= interval) + 1, there), move);
-      return this.#known.getOrInsertComputed(`${worker} ${part} ${end} ${known}`, () => this.#saidOf(worker, part, known, there) ?? (part === "owner" ? this.#coverOf(worker, known, this.#covers(known, until)) : null));
+      return this.#known.getOrInsertComputed(`${worker} ${part} ${end} ${known}`, () => this.#saidOf(worker, part, known, there) ?? (part === "owner" ? this.#coverOf(worker, known, this.#covers(known, until), (of) => this.#saidOf(of, "type", known, there)) : null));
     };
   }
 }
 
 // In both of these every kind of change and both of the rarer refusals happen.
-for (const [seed, isFinishing] of [[8, false], [13, false], [2, true]] as const) {
+const ASKED = process.env["SEEDS"]?.split(",").map(Number);
+for (const [seed, isFinishing] of ASKED?.map((seed) => [seed, seed % 2 === 0] as const) ?? ([[73, false], [83, false], [70, true]] as const)) {
   test(`whatever people change in random weeks, the budgets add up to the provider's figure and each has what was for it${isFinishing ? ", also when epics end" : ""} ${seed}`, async () => {
     let state = seed * 7919;
     const random: Random = () => (state = (state * 48271) % 2147483647) / 2147483647;
@@ -156,12 +185,15 @@ for (const [seed, isFinishing] of [[8, false], [13, false], [2, true]] as const)
     store.saveThreads(THREADS.map((thread) => ({ ...thread, workspace: "box", title: thread.id, group: null, latestRun: "run", latestRunAt: now })));
     for (const { id } of THREADS) store.saveSessions("box", id, "run", [id], now);
     labels.follow();
+    // Broam 0.1 had a limit for each type of work.
+    setOldLimit(store, now, "building", 30);
+    setOldLimit(store, now, "review", 10, poolId(LIMITS[1]));
 
     const count = new Count();
-    const there: There = { pools: new Map(LIMITS.map((limit) => [poolId(limit), limit.window])), sources: new Set(SOURCES.map(sourceKey)) };
+    const there: There = { pools: new Map(LIMITS.map((limit) => [poolId(limit), limit.window])), sources: new Set(PLACES.map(sourceKey)) };
     const undoable: { readonly id: string; readonly at: Seconds; readonly finish?: { readonly revises: boolean } }[] = [];
     const saved: { readonly id: string; readonly action: string; readonly revision: number; readonly answer: unknown }[] = [];
-    let expectedRevision = 1;
+    let expectedRevision = store.divisionRevision();
     let raws: ReturnType<typeof measured> = [];
     /** Why an undo has to be refused, by the test's own count, or `null` when only something newer or its shares can stand in its way. */
     const refusalOf = ({ id, at, finish }: (typeof undoable)[number]): string | null => {
@@ -172,7 +204,11 @@ for (const [seed, isFinishing] of [[8, false], [13, false], [2, true]] as const)
       return count.isTouchedSince(id) ? "A thread that this covers was labelled or moved since." : null;
     };
     const happened = new Map<string, number>();
-    const someCovers = (): readonly Source[] => SOURCES.filter(() => random() < 0.3);
+    /** Places or types of work, and now and then a mixture, which is refused. */
+    const someCovers = (): readonly Source[] => {
+      const which = random();
+      return (which < 0.1 ? SOURCES : which < 0.5 ? KINDS : PLACES).filter(() => random() < 0.4);
+    };
 
     let revState = seed * 104729;
     const revRandom: Random = () => (revState = (revState * 48271) % 2147483647) / 2147483647;
@@ -181,7 +217,7 @@ for (const [seed, isFinishing] of [[8, false], [13, false], [2, true]] as const)
       const before = budgets.now();
       const id = `change-${step}`;
       const has = [...before.division.budgets.keys()];
-      const kind = oneOf(["share", "share", "add", "add", "edit", "remove", "label", "label", "move", "project", "undo", "undo", ...(isFinishing ? ["finish", "finish", "undo"] : [])]);
+      const kind = oneOf(["share", "share", "add", "add", "edit", "remove", "label", "label", "move", "project", "undo", "undo", "end a limit", ...(isFinishing ? ["finish", "finish", "undo"] : [])]);
       const make = (action: string, changed: () => Budgeting): void => {
         const usedRevision = expectedRevision;
         const answer = changes.make(id, action, PERSON, () => ({ settings: budgets.settingsFor(changed()), setsLimit: action !== "budget.edit" }), usedRevision);
@@ -211,7 +247,7 @@ for (const [seed, isFinishing] of [[8, false], [13, false], [2, true]] as const)
       }
       try {
         if (kind === "share") {
-          const target: ShareTarget = random() < 0.2 ? { kind: "reserve" } : random() < 0.2 ? { kind: "type-cap", "work-type": oneOf(TYPES) } : { kind: "budget", budget: oneOf([...has, "shop"]) };
+          const target: Target = random() < 0.2 ? { kind: "reserve" } : { kind: "budget", budget: oneOf([...has, "shop"]) };
           const pool = random() < 0.4 ? oneOf([...there.pools.keys()]) : null;
           const { least, most } = shareOf(before.division, target, pool) === null ? { least: 0, most: 100 } : boundsOf(before.division, target, pool);
           make("shares.save", () => withShares(before, [{ target, pool, share: pool !== null && random() < 0.3 ? null : least + random() * (most - least) }], there));
@@ -219,17 +255,27 @@ for (const [seed, isFinishing] of [[8, false], [13, false], [2, true]] as const)
           const owner = oneOf(OWNERS);
           const { least, most } = boundsOf(before.division, { kind: "budget", budget: owner }, null);
           make("budget.add", () => withNewBudget(before, { name: owner, owner, product: null, share: least + random() * 0.6 * (most - least), covers: someCovers() }, there));
+          count.budget(owner, null, id);
         } else if (kind === "edit") make("budget.edit", () => withEditedBudget(before, oneOf([...has, "none"]), `Name ${step}`, someCovers(), there));
-        else if (kind === "remove" && random() < 0.4) make("budget.remove", () => withoutOne(before, oneOf([...has, "none"])));
+        else if (kind === "remove" && random() < 0.4) {
+          const gone = oneOf([...has, "none"]);
+          make("budget.remove", () => withoutOne(before, gone, now));
+          if (!before.division.budgets.has(gone.split("/")[0]!) || !gone.includes("/")) count.budget(gone, now, id);
+        } else if (kind === "end a limit") {
+          const type = oneOf(TYPES);
+          make("limit.end", () => withoutLimit(before, type));
+          assert.equal(budgets.now().division.caps.has(type), false);
+        }
         else if (kind === "finish") {
           const epic = oneOf(OWNERS.filter((owner) => owner.includes("/")));
           if (before.division.finished.has(epic)) return;
           const revises = before.division.budgets.has(epic);
           changes.make(id, "epic.finish", null, () => {
             store.addFinish({ change: id, epic, name: epic, returned: null, report: null });
-            return { settings: budgets.settingsFor(withFinished(before, epic)), revises, undoUntil: now + 14 * DAY };
+            return { settings: budgets.settingsFor(withFinished(before, epic, now)), revises, undoUntil: now + 14 * DAY };
           });
           if (revises) expectedRevision += 1;
+          if (revises && !before.division.budgets.has(epic.split("/")[0]!)) count.budget(epic, now, id);
           undoable.push({ id, at: now, finish: { revises } });
         } else if (kind === "undo" && undoable.length > 0) {
           // Mostly one that can still be undone.
@@ -257,7 +303,7 @@ for (const [seed, isFinishing] of [[8, false], [13, false], [2, true]] as const)
           count.place(now, thread.id, project);
         } else if (kind === "label" || kind === "move") {
           const { id: thread } = oneOf(THREADS);
-          const said = random() < 0.7 ? ({ part: "owner", value: random() < 0.2 ? null : oneOf([...OWNERS, UNASSIGNED]) } as const) : ({ part: "type", value: oneOf(TYPES) } as const);
+          const said = random() < 0.5 ? ({ part: "owner", value: random() < 0.2 ? null : oneOf([...OWNERS, UNASSIGNED]) } as const) : ({ part: "type", value: oneOf(TYPES) } as const);
           if (kind === "label" || random() < 0.5) {
             labels.say("box", thread, said.part === "owner" ? { owner: said.value } : { "work-type": said.value }, PERSON);
             count.add({ at: now, kind: "said", thread, ...said });
@@ -269,7 +315,7 @@ for (const [seed, isFinishing] of [[8, false], [13, false], [2, true]] as const)
         } else return;
       } catch (error) {
         if (!(error instanceof Refused)) throw error;
-        happened.set("refused", (happened.get("refused") ?? 0) + 1);
+        for (const what of ["refused", error.refusal.code]) happened.set(what, (happened.get(what) ?? 0) + 1);
         return;
       }
       happened.set(kind, (happened.get(kind) ?? 0) + 1);
@@ -277,12 +323,13 @@ for (const [seed, isFinishing] of [[8, false], [13, false], [2, true]] as const)
 
     /** What each budget or work type should have of a pool's charges, by the test's own count. */
     const expected = (charges: readonly Charge[], part: "owner" | "type", end: Seconds | null = null): Map<string, number> => {
-      const { division } = budgets.now();
+      const has = budgets.now();
       const sums = new Map<string, number>();
-      const at = new Map(SESSIONS.map((session) => [session, count.of(session, part, end)]));
+      const at = new Map(SESSIONS.map((session) => [session, [count.of(session, "owner", end), count.of(session, "type", end)] as const]));
       for (const { session, interval, percent } of charges) {
-        const value = at.get(session!)!(interval);
-        const who = part === "owner" ? budgetFor(division, value) : (value ?? "none");
+        const [owner, type] = at.get(session!)!.map((of) => of(interval)) as [string | null, string | null];
+        // A settled week has only the owner and the type of each charge, so it is read by those alone.
+        const who = part === "type" ? (type ?? "none") : count.budgetOf(has, owner, type, end === null ? interval : undefined);
         sums.set(who, (sums.get(who) ?? 0) + percent);
       }
       return sums;
@@ -330,6 +377,10 @@ for (const [seed, isFinishing] of [[8, false], [13, false], [2, true]] as const)
           close([...slices.values()].reduce((sum, slice) => sum + slice.used, 0) + present.before + (present.outside ?? 0) + notDivided, percent!, 0.0001);
           const own = expected(raw.state.present!.charges, "owner");
           for (const [budget, slice] of slices) close(slice.used, own.get(budget) ?? 0, 0.0001);
+          for (const [type, budget] of division.types) {
+            if ((own.get(budget) ?? 0) > 0) happened.set("a type was paid for", 1);
+            assert.equal(division.caps.has(type), false, "a type with a budget has no limit");
+          }
           const byType = expected(raw.state.present!.charges, "type");
           for (const [type, { used: sum }] of types) close(sum, byType.get(type) ?? 0, 0.0001);
         }
@@ -345,7 +396,7 @@ for (const [seed, isFinishing] of [[8, false], [13, false], [2, true]] as const)
           const { charges } = raw.ended.find((one) => one.period.end === period.end)!.period;
           const kept = new Map<string, number>();
           for (const charge of period.charges) {
-            const budget = budgetFor(division, charge.owner);
+            const budget = budgetFor(division, charge);
             kept.set(budget, (kept.get(budget) ?? 0) + charge.percent);
           }
           const own = expected(charges, "owner", period.end);
@@ -367,12 +418,16 @@ for (const [seed, isFinishing] of [[8, false], [13, false], [2, true]] as const)
       raws = measured();
       check(raws, `after a pass, step ${step}`);
       for (let one = 0; one < (isNear ? 20 : 5); one++) {
+        const before = pools.latest;
         changeOne(step * 100 + one);
+        // An undo looks at the pools again, and a week can have ended since the pass.
+        if (pools.latest !== before) raws = measured();
         check(raws, `after a change, step ${step}`);
         now += Math.floor(random() * MINUTE);
       }
     }
-    for (const kind of ["share", "add", "edit", "remove", "label", "move", "project", "undo", "stale", "repeat", "A week in which this was changed is over.", "A thread that this covers was labelled or moved since.", ...(isFinishing ? ["finish", "put back", "This epic was opened again since."] : [])]) assert.ok(happened.has(kind), `${kind} never happened`);
+    if (count.hasStayed) happened.set("a charge stayed with its share", 1);
+    for (const kind of ["share", "add", "edit", "remove", "label", "move", "project", "undo", "stale", "repeat", "end a limit", "cannot-cover", "a type was paid for", "A week in which this was changed is over.", "A thread that this covers was labelled or moved since.", ...(isFinishing ? ["a charge stayed with its share", "finish", "put back", "This epic was opened again since."] : [])]) assert.ok(happened.has(kind), `${kind} never happened`);
     assert.ok(LIMITS.every((limit) => store.periodsOf(limit).length > 0), "a week was settled");
     assert.ok([...reported.values()].some((week) => JSON.stringify(JSON.parse(week).rows).includes('"borrowed":') && JSON.parse(week).rows.some((row: { readonly lent: number | null }) => (row.lent ?? 0) > 0)), "something was lent in a finished week");
   });

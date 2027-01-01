@@ -9,7 +9,7 @@ import { elapsed } from "../pools/forecast.ts";
 import { drawsOn, isShortOf, nameOf, windowNameOf, type Corrections } from "../pools/limits.ts";
 import type { Limit, Seconds } from "../pools/types.ts";
 import type { Claim } from "../turns/types.ts";
-import { isOfPeriod, remainsOf, setAsideOf } from "./claims.ts";
+import { budgetOfClaim, isOfPeriod, remainsOf, setAsideOf } from "./claims.ts";
 import type { PoolNow, Standing } from "./standing.ts";
 
 /** An admitted start, running automated/uninspected turn, or pending sent continuation holding a narrowed budget's one place on its weekly pools. */
@@ -24,7 +24,7 @@ export interface NarrowedHolder {
   /** Dispatched message ID for a pending Broam send that has not yet begun; its place hands over only to the run carrying this message. */
   readonly messageId?: string | null;
   readonly at: Seconds;
-  /** Budget or owner, resolved against `standing.division`. */
+  /** What it is of, resolved against `standing.division` again in case that is gone. */
   readonly budget: BudgetId;
   /** Weekly pools this holder draws on. */
   readonly pools: readonly PoolId[];
@@ -102,6 +102,11 @@ function its(limit: Limit, what = ""): string {
 export const typeName = (type: WorkType): string => `${type.charAt(0).toUpperCase()}${type.slice(1)}`.replaceAll("-", " ");
 export const budgetName = ({ budgets }: Standing["division"], budget: BudgetId): string => (budget === UNASSIGNED ? "Unassigned" : (budgets.get(budget)?.name ?? budget));
 
+/** What a sentence says that somebody reads at a thread, where "Unassigned" means nothing. */
+const workFor = (division: Standing["division"], budget: BudgetId): string => (budget === UNASSIGNED ? "Work without a budget" : budgetName(division, budget));
+/** Says that a gate opened or closed, for the work of a budget. */
+export const gateMoved = (division: Standing["division"], budget: BudgetId, what: "opened" | "closed", where: string): string => (budget === UNASSIGNED ? `${where} ${what} for work without a budget` : `${budgetName(division, budget)} ${what} on ${where}`);
+
 const usedAll = (who: string, share: number, limit: Limit, more = ""): string => (share === 0 ? `${who} has no share of ${its(limit, "week")}${more}` : `${who} has used its ${tenth(share)} of ${its(limit, "week")}${more}`);
 
 /** What a budget can borrow of a pool at this moment. Only the one whose turn it is can, and what runs have claimed is gone. */
@@ -134,7 +139,7 @@ export function overridesFor(standing: Pick<Stands, "overrides">, weekly: readon
 
 /**
  * The ready release that pays for some work on each pool where one is open for it: its owner's, its workflow's, or its
- * launch's. It lets the work past its budget and a narrowed gate, and never past the reserve, a type cap, a short pool
+ * launch's. It lets the work past its budget and a narrowed gate, and never past the reserve, an old limit, a short pool
  * or the provider's own limit. What starts and runs have set aside of it is gone for every other.
  */
 export function releasesFor(standing: Pick<Stands, "releases" | "claims" | "pools">, { owner, thread, ancestors, readyPools, startId, run }: Partial<Pick<Asked, "owner" | "thread" | "ancestors" | "readyPools" | "startId" | "run">>): ReadonlyMap<PoolId, string> {
@@ -165,7 +170,7 @@ const overriddenPoolsOf = (overrides: readonly ActiveOverride[]): Set<PoolId> =>
 /** What live reservations have set aside of a pool for a budget. */
 const reservedOn = ({ id, beganAt, charged }: PoolNow, { claims, division }: Pick<Stands, "claims" | "division">, budget: BudgetId): number =>
   claims
-    .filter((claim) => claim.isReservation === true && isOfPeriod(claim, beganAt) && budgetFor(division, claim.budget) === budget)
+    .filter((claim) => claim.isReservation === true && isOfPeriod(claim, beganAt) && budgetOfClaim(division, claim) === budget)
     .reduce((sum, claim) => sum + remainsOf(claim, id, charged), 0);
 
 /** What a pool has above its reserve, or no end of it while nothing is known of its use. */
@@ -174,14 +179,14 @@ const aboveReserve = ({ used, reserveLeft: left }: PoolNow): number => (used ===
 /**
  * What a new start could set aside of a weekly pool for a budget, by the same figures that decide one: what reservations
  * leave of its share, or what it can borrow after every claim once that is used, and what it may have back once the pool
- * is down to its reserve. It says nothing about a type cap or a narrowed gate's place.
+ * is down to its reserve. It says nothing about an old limit or a narrowed gate's place.
  */
 export function leftForStart(pool: PoolNow, standing: Stands, budget: BudgetId): { readonly left: number; readonly borrows: boolean } {
-  const { share, ordinary, back } = pool.slices.get(budget)!;
+  const { share, ordinary, back, borrows } = pool.slices.get(budget)!;
   const own = { share, ordinary: ordinary + reservedOn(pool, standing, budget) };
   if (pool.reserve > 0 && isDownToReserve(pool)) return { left: Math.max(0, Math.min(back, share - own.ordinary)), borrows: false };
-  const borrows = isUsedUp(own);
-  return { left: Math.min(borrows ? openNow(pool, standing, budget) : share - own.ordinary, aboveReserve(pool)), borrows };
+  const isUsed = isUsedUp(own);
+  return { left: Math.min(isUsed ? openNow(pool, standing, budget) : share - own.ordinary, aboveReserve(pool)), borrows: isUsed && borrows };
 }
 
 type On = PoolNow & { readonly resetsAt: Seconds };
@@ -223,7 +228,7 @@ function blockersOn(
   const usedUp = isUsedUp({ share: slice.share, ordinary: slice.ordinary + reserved });
   if (!isOverridden && !isReady && !poolReserved && usedUp && openNow(pool, standing, budget, isStart ? undefined : thread, isStart ? undefined : run) <= NEARLY) {
     const { borrowed, from } = slice.shown;
-    add("budget", usedAll(budgetName(division, budget), slice.share, limit, `${epicsOf(division, budget).length === 0 ? "" : " beside its epics"}${slice.share > 0 && borrowed > 0 && from.length > 0 ? ` and ${tenth(borrowed)} borrowed` : ""}`));
+    add("budget", usedAll(workFor(division, budget), slice.share, limit, `${epicsOf(division, budget).length === 0 ? "" : " beside its epics"}${slice.share > 0 && borrowed > 0 && from.length > 0 ? ` and ${tenth(borrowed)} borrowed` : ""}`));
   }
   if (!isOverridden && !isReady && (isAutomation || isStart) && pool.narrowed.has(budget)) {
     const isPlaceholder = (holder: NarrowedHolder): boolean =>
@@ -242,10 +247,10 @@ function blockersOn(
       (holder) =>
         holder.pools.includes(id) &&
         (holder.run !== null || isPlaceholder(holder) || isOfPeriod(holder, pool.beganAt)) &&
-        budgetFor(division, holder.budget) === budget &&
+        budgetFor(division, { owner: holder.budget }) === budget &&
         !isOwnHolder(holder),
     );
-    if (heldByOther) add("narrowed", `Another automated run holds ${budgetName(division, budget)}'s one place on ${its(limit, "week")}`);
+    if (heldByOther) add("narrowed", `Another automated run holds ${budget === UNASSIGNED ? "the one place for work without a budget" : `${budgetName(division, budget)}'s one place`} on ${its(limit, "week")}`);
   }
   return found;
 }
@@ -297,9 +302,9 @@ export const NOTHING: Decision = { reasons: [], reopens: null, budget: null, loa
  * Broam decides that: gates are what it says of one budget on one pool, and the page, the hook and the composer show it.
  */
 export function decide(standing: Stands, asked: Asked, corrections: Corrections): Decision {
-  const { owner, "work-type": type, provider, model, isHeld } = asked;
+  const { "work-type": type, provider, model, isHeld } = asked;
   if (!standing.isLimited || !isHeld) return NOTHING;
-  const budget = budgetFor(standing.division, owner);
+  const budget = budgetFor(standing.division, asked);
   const pools = drawnOn(standing, provider, model, corrections).filter(canBlock);
   const weekly = pools.filter(({ kind }) => kind === "weekly");
   const overrides = overridesFor(standing, weekly, asked.thread, asked.ancestors);
@@ -341,7 +346,7 @@ const usedUpOn = <Of extends PoolNow>(pools: readonly Of[], budget: BudgetId): O
 
 /** The pools on which some work waits for its budget to borrow. `null` when it is blocked on any pool by something that no loan can change, so that a turn to borrow would be of no use to it. */
 export function loansFor(standing: Stands, { owner, "work-type": type, provider, model, thread, ancestors }: Omit<Asked, "isHeld">, corrections: Corrections): PoolId[] | null {
-  const budget = budgetFor(standing.division, owner);
+  const budget = budgetFor(standing.division, { owner, "work-type": type });
   const pools = drawnOn(standing, provider, model, corrections).filter(canBlock);
   const weekly = pools.filter(({ kind }) => kind === "weekly");
   const overridden = overriddenPoolsOf(overridesFor(standing, weekly, thread, ancestors));
@@ -364,7 +369,7 @@ export function behindLine(standing: Stands, budget: BudgetId, provider: KnownPr
   if (provider === null) return 0;
   const distances = drawnOn(standing, provider, model, corrections).filter(({ kind }) => kind === "weekly").map(({ id, slices, beganAt, planUntil: resetsAt, charged }) => {
     const { share, ordinary } = slices.get(budget)!;
-    const claimed = standing.claims.filter((claim) => isOfPeriod(claim, beganAt) && budgetFor(standing.division, claim.budget) === budget).reduce((sum, claim) => sum + remainsOf(claim, id, charged), 0);
+    const claimed = standing.claims.filter((claim) => isOfPeriod(claim, beganAt) && budgetOfClaim(standing.division, claim) === budget).reduce((sum, claim) => sum + remainsOf(claim, id, charged), 0);
     return share * (beganAt === null || resetsAt === null ? 0 : elapsed({ start: beganAt, resetsAt }, standing.at)) - ordinary - claimed;
   });
   return distances.length === 0 ? 0 : Math.min(...distances);
@@ -390,7 +395,7 @@ export function roomOn(
   if (decision.reasons.length > 0) return null;
   const weekly = drawnOn(standing, asked.provider, asked.model, corrections).filter(({ kind }) => kind === "weekly");
   if (weekly.length === 0) return null;
-  const budget = budgetFor(standing.division, asked.owner);
+  const budget = budgetFor(standing.division, asked);
   const ready = releasesFor(standing, asked);
   let least: { readonly pool: PoolNow; readonly left: number } | null = null;
   for (const pool of weekly) {
@@ -416,7 +421,7 @@ export function otherProvider<One extends { readonly provider: KnownProvider; re
   minLeft: number = 1,
 ): (One & { readonly pool: PoolNow; readonly left: number; readonly decision: Decision }) | null {
   if (!standing.isLimited) return null;
-  const budget = budgetFor(standing.division, asked.owner);
+  const budget = budgetFor(standing.division, asked);
   const open = candidates.flatMap((one) => {
     if (one.provider === currentProvider) return [];
     const room = roomOn(standing, { ...asked, provider: one.provider, model: one.model }, corrections, minLeft);
@@ -435,14 +440,14 @@ export function gateOf(standing: Stands, budget: BudgetId, id: PoolId): Gate {
       budget,
       pool: id,
       state: "narrowed",
-      reasons: [{ kind: "narrowed", text: `${budgetName(standing.division, budget)} is narrowed to one automated run at a time on ${its(pool.limit, "week")}`, pool: id }],
+      reasons: [{ kind: "narrowed", text: `${workFor(standing.division, budget)} is narrowed to one automated run at a time on ${its(pool.limit, "week")}`, pool: id }],
       reopens: null,
     };
   }
   return { budget, pool: id, state: "open", reasons: [], reopens: null };
 }
 
-/** Whether a type cap blocks its work on a weekly pool, and until when. */
+/** Whether an old limit blocks the work of its type on a weekly pool, and until when. */
 export function capGateOf(standing: Stands, type: WorkType, id: PoolId): { readonly state: "open" | "closed"; readonly reopens: Reopening | null } {
   const pool = standing.pools.get(id)!;
   const { reasons, reopens } = decided(standing.isLimited && canBlock(pool) ? typeBlocker(pool, type) : [], standing, null);

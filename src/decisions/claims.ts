@@ -1,5 +1,6 @@
 import { endOf, intervalAt, MINUTE, type Seconds } from "../pools/types.ts";
-import type { PoolId } from "../interface/http-api.generated.ts";
+import { budgetFor, type Division } from "../budgets/division.ts";
+import type { BudgetId, PoolId } from "../interface/http-api.generated.ts";
 import type { Claim } from "../turns/types.ts";
 
 /** After how long a claim ends whose run has not begun. */
@@ -7,6 +8,9 @@ const BEGINS_WITHIN = 10 * MINUTE;
 
 /** Names a claim in what was worked out from it. Its run can become known after that. */
 export const claimKey = ({ id, workspace, thread, at }: Pick<Claim, "id" | "workspace" | "thread" | "at">): string => id ?? `${workspace}\n${thread}\n${at}`;
+
+/** The budget that a claim is of now. */
+export const budgetOfClaim = (division: Pick<Division, "budgets" | "types" | "gone">, { budget, "work-type": type }: Pick<Claim, "budget" | "work-type">): BudgetId => budgetFor(division, { owner: budget, "work-type": type ?? null });
 
 /** The claims that count at a time. `through` is the end of the last interval that is measured. */
 export const liveClaims = <One extends Claim>(claims: readonly One[], through: Seconds, now: Seconds): One[] => claims.filter(({ run, at, endedAt }) => (run === null ? now < at + BEGINS_WITHIN : endedAt === null || endOf({ start: intervalAt(endedAt) }) > through));

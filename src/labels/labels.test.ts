@@ -57,6 +57,104 @@ suite("what threads are for", () => {
     for (const source of [WORKSPACE, PROJECT, GROUP]) assert.deepEqual(sourceOf(sourceKey(source)), source);
   });
 
+  const updates: Source = { kind: "work-type", "work-type": "dependency-updates" };
+  const typed = (id: string, type: string | null): void => labels.say("box", id, { "work-type": type }, BY);
+
+  test("what covers a type of work comes after the thread and the one that started it, and before its group, project and workspace", () => {
+    thread("root", { group: { id: "g", name: "Checkout" } });
+    thread("child", { parent: "root", project: "docs" });
+    thread("alone");
+    for (const source of [WORKSPACE, PROJECT, GROUP]) cover(source, "storefront");
+    cover(updates, "updates");
+    labels.follow();
+    assert.deepEqual([owner("root"), owner("alone")], [["storefront", "thread-group"], ["storefront", "project"]], "work without a type goes past it");
+    typed("child", "dependency-updates");
+    assert.deepEqual(owner("child"), ["storefront", "parent-thread"], "a person's thread pays for its delegate");
+    for (const id of ["root", "alone"]) typed(id, "dependency-updates");
+    assert.deepEqual([owner("root"), owner("child"), owner("alone")], [["updates", "work-type"], ["updates", "parent-thread"], ["updates", "work-type"]]);
+    // A delegate of another type stays with the one that started it, whatever covers that.
+    cover({ kind: "work-type", "work-type": "review" }, "reviews");
+    labels.follow();
+    typed("child", "review");
+    assert.deepEqual([owner("child"), labels.labelOf("box", "child")["work-type"]], [["updates", "parent-thread"], { value: "review", from: "thread" }]);
+    labels.say("box", "root", { owner: "billing" }, BY);
+    assert.deepEqual([owner("root"), owner("child")], [["billing", "thread"], ["billing", "parent-thread"]]);
+    labels.say("box", "alone", { owner: "unassigned" }, BY);
+    assert.deepEqual(owner("alone"), ["unassigned", "thread"]);
+    for (const source of [updates, GROUP]) assert.deepEqual(sourceOf(sourceKey(source)), source);
+  });
+
+  test("a thread has the type of the one that started it, and what covers that pays for it when nothing says whom the other is for", () => {
+    thread("root", { project: "tools" });
+    thread("child", { parent: "root", project: "tools" });
+    typed("root", "dependency-updates");
+    cover(updates, "updates");
+    labels.follow();
+    assert.deepEqual([owner("child"), labels.labelOf("box", "child")["work-type"].from], [["updates", "parent-thread"], "parent-thread"]);
+    typed("child", "review");
+    cover(updates, null);
+    cover({ kind: "work-type", "work-type": "review" }, "reviews");
+    labels.follow();
+    assert.deepEqual([owner("root"), owner("child")], [[null, null], ["reviews", "work-type"]]);
+  });
+
+  test("the first type of a thread counts for its whole week, whether it comes before or after its owner and whatever covers its place, and a later one from its interval on", () => {
+    for (const id of ["typed", "first", "second"]) thread(id);
+    cover(PROJECT, "storefront");
+    cover(updates, "updates");
+    labels.follow("set", true);
+    now = MONDAY + DAY;
+    typed("typed", "dependency-updates");
+    typed("first", "dependency-updates");
+    labels.say("box", "second", { owner: "billing" }, BY);
+    now += INTERVAL;
+    labels.say("box", "first", { owner: "billing" }, BY);
+    typed("second", "dependency-updates");
+    assert.deepEqual([ownerAt("typed", MONDAY), ownerAt("typed", now)], ["updates", "updates"]);
+    assert.deepEqual([ownerAt("first", MONDAY), ownerAt("first", now - INTERVAL), ownerAt("first", now)], ["updates", "updates", "billing"], "an owner that comes after it counts from then on");
+    assert.deepEqual([ownerAt("second", MONDAY), ownerAt("second", now)], ["updates", "billing"], "its type counts for what was before the owner that somebody named, and no further");
+
+    now = MONDAY + 2 * DAY;
+    typed("typed", "building");
+    assert.deepEqual([ownerAt("typed", MONDAY), ownerAt("typed", now - INTERVAL), ownerAt("typed", now)], ["updates", "updates", "storefront"]);
+    labels.movePeriod("box", "typed", BY);
+    assert.deepEqual([ownerAt("typed", MONDAY), ownerAt("typed", now)], ["storefront", "storefront"], "a person had the week moved");
+    assert.deepEqual([ownerAt("typed", MONDAY - INTERVAL, MONDAY), ownerAt(null, now)], [null, null]);
+  });
+
+  test("a type that a budget covers brings its week along, also when it leaves for another, and keeps it when the budget goes", () => {
+    thread("one");
+    cover(PROJECT, "storefront");
+    labels.follow("place", true);
+    typed("one", "dependency-updates");
+    now = MONDAY + DAY;
+    cover(updates, "updates");
+    labels.follow("add", true);
+    assert.deepEqual([ownerAt("one", MONDAY), ownerAt("one", now)], ["updates", "updates"]);
+    now = MONDAY + 2 * DAY;
+    cover(updates, "other");
+    labels.follow("edit", true);
+    assert.deepEqual([ownerAt("one", MONDAY), ownerAt("one", now)], ["other", "other"]);
+    now = MONDAY + 3 * DAY;
+    cover(updates, null);
+    labels.follow("remove");
+    assert.deepEqual([ownerAt("one", MONDAY), ownerAt("one", now - INTERVAL), ownerAt("one", now)], ["other", "other", "storefront"]);
+    assert.ok(labels.history().changes({ workspace: "box", thread: "one" }).includes(now), "what is added up is apart there");
+    assert.deepEqual(labels.history().sourcesAt({ workspace: "box", thread: "one" }, now), [updates, PROJECT, WORKSPACE]);
+  });
+
+  test("a change of what covers a type is followed by what a thread of that type says, and not by one of another", () => {
+    for (const id of ["one", "two"]) thread(id);
+    typed("one", "dependency-updates");
+    typed("two", "review");
+    cover(updates, "updates");
+    labels.follow("add", true);
+    typed("two", "building");
+    assert.equal(labels.history().isChangedSince("add"), false);
+    labels.say("box", "one", { owner: "billing" }, BY);
+    assert.equal(labels.history().isChangedSince("add"), true);
+  });
+
   test("a change names only the parts that change, and only an owner comes from a source", () => {
     thread("one");
     cover(PROJECT, "storefront");

@@ -6,7 +6,7 @@ import { DAY, WEEK, type Limit, type Seconds } from "../pools/types.ts";
 import type { SettledCharge } from "../store/store.ts";
 import { budgetFor, type Division } from "./division.ts";
 import type { Percents } from "./lending.ts";
-import type { There } from "../labels/labels.ts";
+import { purposeBy, type There } from "../labels/labels.ts";
 
 // What work is expected to use, and what waits. Everything here comes from what it is given, and nothing is kept.
 
@@ -96,7 +96,7 @@ export function waitingOn(limit: Limit, expected: Expected, held: readonly HeldF
       if (seen.has(id)) continue;
       seen.add(id);
     }
-    const budget = budgetFor(division, label.owner.value);
+    const budget = budgetFor(division, purposeBy(label));
     waiting.set(budget, (waiting.get(budget) ?? 0) + expectedOf(expected, label["work-type"].value, model));
   }
   return waiting;

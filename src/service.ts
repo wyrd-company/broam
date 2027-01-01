@@ -19,15 +19,15 @@ import { trust } from "./configuration/authorities.ts";
 import { ConfigurationError } from "./configuration/configuration.ts";
 import { readSecret, SecretError } from "./configuration/secrets.ts";
 import type { Configuration } from "./configuration/service.ts";
-import { blockersOf, isCurrentStanding, otherProviderOf, roomOnOf, type BlockersFacts } from "./decisions/blockers.ts";
-import { budgetName, drawnOn, gateOf } from "./decisions/decisions.ts";
+import { blockersOf, isCurrentStanding, otherProviderOf, roomOnOf, withStart, type BlockersFacts } from "./decisions/blockers.ts";
+import { drawnOn, gateMoved, gateOf } from "./decisions/decisions.ts";
 import { asTimePasses, nextPlanChange, nextReset, type Going } from "./decisions/standing.ts";
 import { GateEvents } from "./events/gates.ts";
 import { resetEvents } from "./events/resets.ts";
 import type { Secret } from "./interface/configuration.generated.ts";
 import type { PeopleAnswer } from "./interface/http-api.generated.ts";
 import { consoleLog, onChange, type Log } from "./log.ts";
-import { ancestorsFrom, labelNow, labelThere, type Facts } from "./labels/labels.ts";
+import { ancestorsFrom, labelNow, labelThere, purposeBy, type Facts } from "./labels/labels.ts";
 import { kindOf, nameOf, partsInVain, providerName, windowNameOf } from "./pools/limits.ts";
 import { poolId, type Seconds } from "./pools/types.ts";
 import { NEARLY } from "./budgets/payments.ts";
@@ -179,7 +179,7 @@ export class Service {
       const text = first === undefined
         ? `Moved to ${nameOf(toPool.limit)}`
         : first.kind === "budget" && budget !== null
-          ? `${budgetName(stands.division, budget)} closed on ${where}`
+          ? gateMoved(stands.division, budget, "closed", where)
           : first.kind === "type-cap"
             ? `${first.text.split(" has ")[0]} closed on ${where}`
             : first.text;
@@ -228,8 +228,7 @@ export class Service {
       startsHeard: (workspace, seen, isWhole, gone) => this.#starts.heard(workspace, seen, isWhole, gone),
       drawnPools: (provider, model) => drawnOn(asTimePasses(background.stands, now()), provider, model, configuration.pools).filter(({ kind, resetsAt }) => kind === "weekly" && resetsAt !== null).map(({ id }) => id),
       budgetOf: (workspace, id) => {
-        const { owner } = labelNow(workspace, id, labelFacts());
-        return budgetFor(background.stands.division, owner.value);
+        return budgetFor(background.stands.division, purposeBy(labelNow(workspace, id, labelFacts())));
       },
       narrowedGates: () => {
         const current = asTimePasses(background.stands, now());
@@ -275,7 +274,7 @@ export class Service {
       if ([...pictures.values()].includes("catching-up")) return null;
       const { covers, place, said } = facts();
       const of = (workspace: string, thread: string, run: string | null): Working[] =>
-        !pictures.has(workspace) ? [] : [{ workspace, isSilent: pictures.get(workspace) !== "current", lineage: ancestorsFrom(workspace, thread, place), isRunning: run !== null, owner: (run === null ? undefined : this.#starts.startContext(workspace, thread, run)?.label?.owner) ?? labelNow(workspace, thread, { covers, place, said }).owner.value }];
+        !pictures.has(workspace) ? [] : [{ workspace, isSilent: pictures.get(workspace) !== "current", lineage: ancestorsFrom(workspace, thread, place), isRunning: run !== null, owner: labelNow(workspace, thread, withStart({ covers, place, said }, workspace, thread, run === null ? undefined : this.#starts.startContext(workspace, thread, run))).owner.value }];
       const isLetThrough = (workspace: string, run: string): boolean => !["refused", "paused"].includes(turnStore.decided(workspace, run)?.decision ?? "");
       return [
         ...this.#turns.running().filter(({ workspace, run }) => isLetThrough(workspace, run)).flatMap(({ workspace, thread, run }) => of(workspace, thread, run)),

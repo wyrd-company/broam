@@ -6,60 +6,6 @@
 info:
   version: 0.2.0
 paths:
-  /v1/gates:
-    get:
-      description: |-
-        The gate of every budget on every weekly pool. Read it again before you act on a gate event.
-
-        The work of an owner meets the gates of its own budget. An epic without one meets its product's. The work of an owner whose product has none meets those of the budget that covers its work type, or else those of `unassigned`. A gate says nothing about old limits by type of work and short pools, which only a start or a turn meets, so ask for a start to know whether work can begin.
-  /v1/budgets:
-    get:
-      description: |-
-        Every budget with what it has of every weekly pool beside its epics, what a new start could set aside of that now, and whether its gate is open. The share and the use are those of the budget page, and what is left is the figure by which Broam decides a start.
-
-        With `thread`, the answer also says which budget that thread counts in, and what the thread is for. A coding agent asks this about its own thread.
-
-        A gate says nothing about old limits by type of work and short pools, which only a start or a turn meets, so ask for a start to know whether work can begin.
-  /v1/starts:
-    post:
-      description: |-
-        A workflow, or an agent about to dispatch a task, asks this before it creates a thread or sends the message that begins the work. Broam answers at once.
-
-        1. **Ask,** with a request ID that is the same each time this piece of work is asked for. The same request ID from the same workspace is the same start, whatever else the call says. A request that is refused makes none, so correct it and send it again with its ID. Broam derives the start ID and its T3 Code IDs deterministically from the workspace ID and the request ID, so a repeat after any time, a cleanup or an empty store yields the exact same command ID and T3 Code runs it once.
-        2. **`admitted`, with `dispatch` `caller`:** start the work with the `model` of the answer and its three IDs. With `t3c` from version 0.3.5 on, that is `t3c thread start --thread-id <thread-id>` for a new thread, or `t3c thread start --thread <thread-id>` for one that the request named, each with `--provider <provider-instance> --model <model> --command-id <command-id> --message-id <message-id>`. T3 Code runs a command ID once, so a repeat after a lost answer joins the same run.
-        3. **`waiting`:** ask `GET /v1/starts/{start}?wait=50` again and again until it is admitted. Waiting is a decision and not a failure. A start whose caller has not asked for ten minutes stops waiting. Asking again, by its ID or with the same request, puts it behind those that wait by then, with the same IDs.
-
-        **Who the work is for.** The first of these that the request has says it:
-
-        1. **`owner`,** a product or an epic, or `unassigned` for none.
-        2. **`launch-id`,** when it is of an owner's ready work, or when the request has nothing that comes after this: the owner of the ready work.
-        3. **`thread`:** whom that thread is for by itself or by the thread that started it.
-        4. **`for-thread`, of a `delegated` start:** what that thread is for now, wherever it has that from, because T3 Code records it as the one that started the delegate.
-        5. **`work-type`:** the budget that covers it, if there is one.
-        6. **The place,** which is that of `thread`, or else `project`: what a person set under **Covers** on the budget page for that T3 Code project of this workspace, or else for the workspace.
-
-        Work that nothing says an owner for counts in Unassigned. An `owner` that has no budget, and whose product has none, counts in the budget that covers the work type, or else in Unassigned. A request with nothing but a `work-type` is refused.
-
-        So a workflow whose work should count in the budget for its type leaves `owner` out and sends `project`. An `owner` that has a budget comes first.
-
-        **What the thread gets.** The work type always becomes its own. The owner does only with the first two. With the others the thread has no owner of its own: it goes on following what it follows, such as its work type or its project, also when a person changes that later. While such a start waits, and while usage is set aside for it, it counts in the budget that holds at that moment. The answer has the `owner` that it was decided for and the `budget` that this counts in now, which is the product's once an epic is finished.
-
-        **When Broam cannot be reached, ordinary work starts anyway:** when this first request has no answer within five seconds, twice, or when no later one has an answer for two minutes. The caller then takes the first model that it listed and IDs of its own. Ready work never does this.
-
-        **Begin within ten minutes.** The usage that is set aside for an admitted start is free again when Broam has not seen a run begin within ten minutes on its own clock. Once released, it does not return: a run that appears later is decided like any other.
-
-        **For a delegate** that an agent starts with T3 Code's own tool, send `delegated` and `for-thread`, and pass the request ID as the tool's `clientRequestId`. The answer has `dispatch` `delegation` and no `command-id` or `message-id`, because T3 Code makes the delegate's. As soon as Broam has seen the delegate begin, a repeated request includes its `thread-id`; a caller that gets a `thread-id` back does not delegate again. Broam keeps that `thread-id` for as long as T3 Code still has the child thread or until the workspace is removed.
-
-        **For ready work,** which an event `broam.ready.released` announces, send its `launch-id`, and its `workflow` when the item is one, with `project` or `thread` for a run that is to count where a person said. The `owner` can be left out. **It begins only when it is admitted.** When Broam does not answer, give up, because another workspace may have the same event and nothing else keeps the two from doing the work twice. Broam offers the item again later.
-
-        - Only a workspace that has the work asks. For a workflow, that is the one that the event names.
-        - Broam first checks the request against the item: the owner when the request names one, the workflow and its workspace when the item is a workflow, and that a named model is of a provider that the item may use when a person named those. One that does not pass gets the error `launch-mismatch`. A request that is refused, for this or anything else, takes nothing, so the launch stays free for the workspace that has the work.
-        - The first start that is admitted has the launch until a run of it has begun, its workspace withdraws it, its workspace is removed, or another workspace gets it as the next point says. After ten minutes only the usage that is set aside for it is free again. As long as it has the launch, another request ID of the same workspace gets the answer of that start, and any other workspace gets the error `launch-taken` and stops. A start that waits has nothing yet.
-        - When its workspace has not asked for that start for a day, the next workspace that is admitted for the launch gets it. The first then gets `launch-taken`, and when it sends the old command all the same, Broam refuses the turn that this begins, for good. When the work is offered again after that, the first can ask with the same request ID, and gets a start with other IDs. A launch goes to no other workspace when Broam could not do that: when budgets do not hold the first one, or when its start is `delegated`.
-        - Take the launch ID as the first request ID too, so that an event that comes twice asks for the same start.
-        - While it waits, wait like for any other, or stop asking. The next release is announced with the same launch ID.
-
-        **When T3 Code refuses the command for good,** such as for an ID that is taken, which `t3c` reports with the exit code 11, ask again with a new request ID. Its answer has IDs of its own. For ready work, first withdraw the start with `DELETE /v1/starts/{start}`, because only the caller knows that it can never begin, and Broam gives the launch to one start at a time. Then send the same `launch-id` with the new request ID, and make that from it, such as `<launch-id>-2`.
   /v1/people:
     post:
       description: |-
@@ -154,125 +100,8 @@ paths:
 components:
   schemas:
     # ---- What a thread is for ----
-    LabelSource:
-      description: 'Which of these says it, the first that does: the `thread` itself, the `parent-thread` that started it, its `work-type` when a budget covers that, its `thread-group`, its `project` or its `workspace`. `null` when none does. Only what the thread itself says is taken away with `null`. `work-type` says an owner alone, and the owner is then the ID of that budget.'
-      enum:
-        - thread
-        - parent-thread
-        - work-type
-        - thread-group
-        - project
-        - workspace
-        - null
-    Source:
-      description: Where threads get their owner from, when neither they nor what started them say it. The closest one decides, a work type before a thread group, that before a project, and a project before its workspace. A workspace covers its projects, also those added later. A work type is covered in every workspace.
-      oneOf:
-        - $ref: '#/components/schemas/WorkspaceSource'
-        - $ref: '#/components/schemas/ProjectSource'
-        - $ref: '#/components/schemas/ThreadGroupSource'
-        - $ref: '#/components/schemas/WorkTypeSource'
-    WorkTypeSource:
-      type: object
-      required:
-        - kind
-        - work-type
-      properties:
-        kind:
-          const: work-type
-        work-type:
-          $ref: '#/components/schemas/WorkType'
-    Covers:
-      description: Everything that the budget covers itself, which is either work types or workspaces, projects and thread groups, and never both. A mixture is refused as `cannot-cover`, and so are work types for an epic and for a product whose epics have budgets. What another budget or a finished epic covers exactly moves from that one, so name such a thing only when the person has ticked it. What the threads there used in the present week moves with it, on every pool. It can be empty for an epic, whose threads are labelled with it.
-    StartRequest:
-      properties:
-        owner:
-          description: Whom the work is for, or `unassigned` for none. The new thread gets it as its own, before any budget that covers its work type. Leave it out to have the work count where a person said on the Budgets page, by `thread`, `for-thread`, `work-type` or `project`.
-        project:
-          description: The T3 Code project of this workspace in which the new thread will be. It says whom the work is for when nothing before it does, not even a budget that covers the work type.
-        work-type:
-          description: The kind of work, such as `building`, `review`, `orchestration` or `dependency-updates`. A budget can cover it, and then pays for the work when nothing closer says whom it is for. A new one needs no setting up.
-    Blocker:
-      properties:
-        kind:
-          description: '`provider-limit`: the provider''s own limit is reached. `short-pool`: a pool shorter than a day is nearly full. `reserve`: the pool is down to its reserve. `type-cap`: the work type has used what an old limit allows it, one that was set before Broam 0.2.0 and that nobody has ended. `budget`: the budget has used its share and cannot borrow. `narrowed`: other automated work has the budget''s one place. More can come, and `text` says each in words.'
-        text:
-          description: The reason in words for a person, without a full stop. For work without a budget it says so, as in "Work without a budget has used its 10% of Codex's week", and never names `unassigned`.
-    Owner:
-      description: The product or epic that work is for, as a path, such as `storefront` or `storefront/checkout-epic`. A budget for types of work counts as an owner like a product. `GET /v1/gates` lists the owners that have a budget. One without a budget is fine, and nothing has to be registered. The work of an epic then counts in its product's budget. When that has none either, the work counts in the budget that covers its work type, and otherwise in Unassigned.
     PoolId:
       description: One limit of one provider, as the provider and the name of its usage window, such as `claude/7d`, `claude/7d-fable` or `antigravity/gemini-weekly`. `GET /v1/gates` and `budgets` list those there are.
-    BudgetList:
-      properties:
-        limits-set:
-          description: Whether a person has set a share or the reserve yet, or had set a limit by type of work in Broam 0.1. Until then nothing is blocked.
-    ThreadList:
-      properties:
-        work-types:
-          description: The usual work types (`building`, `review`, `orchestration`, `dependency-updates`) together with every other work type that Broam has seen, that a budget covers or that has an old limit.
-    ThreadView:
-      properties:
-        used:
-          items:
-            properties:
-              cap:
-                description: What its work type used in every budget, of what an old limit allows it. `null` when it has none.
-      examples:
-        - caller: 4f8k2mQ9xL7pN1vR3sT6uW8yZ0aB2cD4eF6gH8iJ0kL
-          thread: {workspace: 3e1f0a52-7c4b-4d19-8a26-5b9d0c7e4f11, thread: thread-8b71}
-          model: {provider-instance: claudeAgent, model: claude-opus-5-6}
-          label: {owner: {value: storefront/checkout-epic, from: thread-group}, work-type: {value: review, from: thread}, operator: {value: ana, from: thread}}
-          budget: {id: storefront/checkout-epic, name: Checkout}
-          state: held
-          held-run: run-4a19
-          running: false
-          blocked:
-            reasons:
-              - {kind: budget, text: "Checkout has used its 40% of Claude's week and 2.2% borrowed", pool: claude/7d}
-            reopens: {at: '2027-03-10T09:00:00Z', about: false}
-            another-provider: {pool: {id: antigravity/gemini-weekly, provider: antigravity, name: Gemini}, provider-instance: antigravity, provider-name: Antigravity, model: gemini-3.8-flash, model-name: Gemini 3.8 Flash, left: 25}
-            override: {amounts: [2, 1, 3], reserve-left: 10, minutes-for-each-percent: 70, until: '2027-03-10T09:00:00Z'}
-            ask: null
-            need: {state: given, low: 1, high: 2, what: 'the error text, a check at phone width', how: 6–9 requests at 0.2%}
-            small-threads: null
-          used:
-            - pool: {id: claude/7d, provider: claude, name: Claude}
-              thread: 1.3
-              budget: {used: 42.2, share: 40}
-              cap: null
-              estimated: false
-              read-at: '2027-03-07T09:58:10Z'
-          overrides: []
-          moved: null
-          continued: null
-          release: null
-        - caller: 4f8k2mQ9xL7pN1vR3sT6uW8yZ0aB2cD4eF6gH8iJ0kL
-          thread: {workspace: 3e1f0a52-7c4b-4d19-8a26-5b9d0c7e4f11, thread: thread-51aa}
-          model: {provider-instance: codex, model: gpt-6.2-sol}
-          label: {owner: {value: unassigned, from: thread}, work-type: {value: null, from: null}, operator: {value: null, from: null}}
-          budget: {id: unassigned, name: Unassigned}
-          state: free
-          held-run: null
-          running: true
-          blocked: null
-          used:
-            - pool: {id: codex/7d, provider: codex, name: Codex}
-              thread: 0.6
-              budget: {used: 6.2, share: 20}
-              cap: null
-              estimated: false
-              read-at: '2027-03-07T09:58:12Z'
-          overrides: []
-          moved: {from: {id: claude/7d, provider: claude, name: Claude}, to: {id: codex/7d, provider: codex, name: Codex}, at: '2027-03-06T15:10:00Z', text: Claude closed for work without a budget}
-          continued: null
-          release: null
-    FinishedEpic:
-      properties:
-        counts-in:
-          description: Where the share went, with what the epic was charged in the present week until then.
-    BudgetRemoved:
-      properties:
-        counts-in:
-          description: Where the share went, with what was charged in the present week until then. Later use counts where the next of the order says.
 
     # ---- People: the Budgets page ----
     OverviewPayload: null
@@ -327,18 +156,9 @@ components:
         - estimate
         - pools
       properties:
-        never-borrows:
-          type: boolean
-          description: Whether a person had it close at its share while others would lend.
         covers: null
     Slice:
       description: What a budget has of one pool beside its epics, and how it stands there. The row of a product shows the totals beside `own`, and its state, its words and its colour go by this. The open row names this part, and the share bar has a block for it. It has no row of its own.
-    Loan:
-      properties:
-        borrowed:
-          description: What it has used beyond its share. 0 before it has borrowed anything. A budget that never borrows can have a little, from the last turn of its share.
-        open-now:
-          description: What it can borrow now. 0 when it is not its turn, nothing is lent or it never borrows.
     ReadyItem:
       required:
         - id
@@ -619,22 +439,6 @@ components:
         - last-without-asking-at
 
     # ---- People: the Notifications page and the dot ----
-    LimitEndPayload:
-      type: object
-      description: Ends an old limit. What it held goes on where its budget has room.
-      required:
-        - change-id
-        - revision
-        - work-type
-      properties:
-        change-id:
-          $ref: '#/components/schemas/ChangeId'
-        revision:
-          $ref: '#/components/schemas/DivisionRevision'
-        work-type:
-          $ref: '#/components/schemas/WorkType'
-      examples:
-        - {change-id: 5d6e7f80-91a2-4b3c-8d4e-5f60718293a4, revision: 4, work-type: dependency-updates}
 
     # ---- People: dividing the week ----
     Refusal:
@@ -719,37 +523,6 @@ components:
             - {target: {kind: budget, budget: billing}, pool: codex/7d, share: 30}
             - {target: {kind: reserve}, pool: null, share: 12}
     Effect:
-      required:
-        - division
-        - budget
-        - changes
-        - notes
-        - opens
-        - closes
-        - covers
-        - offers
-        - ends-limits
-      properties:
-        changes:
-          items:
-            properties:
-              from:
-                description: '`null` for a new budget.'
-              to:
-                description: What it is afterwards.
-              left:
-                description: What the budget that it is taken from has left.
-        opens:
-          description: Each budget that would open, and where.
-        closes:
-          description: Each budget that would close, and where.
-        covers:
-          description: Each workspace, project, thread group and work type that changes hands, with where it goes from and to and what of this week's use moves with it. A work type can come from many budgets. Empty for `shares.preview`.
-        ends-limits:
-          type: array
-          description: The old limits that would end, because the budget covers their types.
-          items:
-            $ref: '#/components/schemas/OldLimit'
       examples:
         - division: {revision: 4, pools: [], other-windows: [], budgets: [], reserve: {share: 10, least: 0, most: 35, pools: []}}
           budget: null
@@ -791,112 +564,8 @@ components:
           offers: []
           ends-limits:
             - {work-type: dependency-updates, name: Dependency updates, share: 3, exceptions: []}
-    CoverRoute:
-      description: One resolved budget-to-budget move for a workspace, project, thread group or work type whose effective budget changes.
-    CoverChange:
-      description: One workspace, project, thread group or work type that changes hands when a budget is added or edited.
-      properties:
-        routes:
-          description: Each resolved budget-to-budget move for this source, with what of this week's use moves along it. A thread group and a work type can leave to or come from several budgets.
-    NewBudget:
-      properties:
-        lends:
-          type: boolean
-          default: true
-          description: Whether it lends what it is not on course to use.
-        never-borrows:
-          type: boolean
-          default: false
-          description: Whether it closes at its share while others would lend.
-    BudgetPreviewPayload:
-      description: Either a new budget to add, or what the form of an existing one would set. What is left out stays as it is.
-      oneOf:
-        - type: object
-          required:
-            - budget
-          properties:
-            budget:
-              $ref: '#/components/schemas/NewBudget'
-        - type: object
-          required:
-            - budget
-            - name
-            - covers
-          properties:
-            budget:
-              $ref: '#/components/schemas/BudgetId'
-            name:
-              type: string
-              minLength: 1
-              maxLength: 100
-            covers:
-              $ref: '#/components/schemas/Covers'
-            share:
-              description: Its share of every pool.
-              $ref: '#/components/schemas/Share'
-            lends:
-              type: boolean
-            never-borrows:
-              type: boolean
-      examples:
-        - budget:
-            name: Invoices
-            product: null
-            owner: billing/invoices-epic
-            share: 12
-            covers: []
-        - budget:
-            name: Dependency updates
-            product: null
-            share: 10
-            never-borrows: true
-            covers:
-              - {kind: work-type, work-type: dependency-updates}
-        - budget: storefront
-          name: Shop
-          share: 50
-          covers:
-            - {kind: project, workspace: 3e1f0a52-7c4b-4d19-8a26-5b9d0c7e4f11, project: project-store}
-    BudgetEditPayload:
-      description: Sets everything in the form in one change. `name` and `covers` are always whole, and of the others what is left out stays as it is.
-      properties:
-        share:
-          description: Its share of every pool. A pool with a share of its own keeps that.
-          $ref: '#/components/schemas/Share'
-        lends:
-          type: boolean
-        never-borrows:
-          type: boolean
-      examples:
-        - change-id: 3d1e7b20-6c0a-4f7e-9f6e-7a8b9c0d1e2f
-          revision: 4
-          budget: storefront
-          name: Shop
-          share: 50
-          lends: true
-          never-borrows: false
-          covers:
-            - {kind: project, workspace: 3e1f0a52-7c4b-4d19-8a26-5b9d0c7e4f11, project: project-store}
     EpicFinishPayload:
       description: The epic's share goes back to where it was taken from, and its estimate, its ready mark and what is left of its releases end. It works for an epic without a share too. One that has none of these, or that is finished already, is refused as `not-found`. `undo-until` of the answer is later than after other changes, and until then the epic is in `finished` of the budget that it counts in.
-    LendingSavePayload:
-      description: Sets one of the two switches of a budget, or both.
-      required:
-        - change-id
-        - revision
-        - budget
-      anyOf:
-        - {properties: {lends: true}, required: [lends]}
-        - {properties: {never-borrows: true}, required: [never-borrows]}
-      properties:
-        lends:
-          description: '`false` has it keep its share. Without it, that stays as it is.'
-        never-borrows:
-          type: boolean
-          description: '`true` has it close at its share. Without it, that stays as it is.'
-      examples:
-        - {change-id: 4b5c6d7e-8f90-4a1b-8c2d-3e4f5a6b7c8d, revision: 4, budget: unassigned, lends: false}
-        - {change-id: 4b5c6d7e-8f90-4a1b-8c2d-3e4f5a6b7c8e, revision: 4, budget: dependency-updates, never-borrows: true}
 
     # ---- People: promotions ----
     PromotionSavePayload:

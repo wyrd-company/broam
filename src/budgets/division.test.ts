@@ -1,8 +1,7 @@
 import assert from "node:assert/strict";
 import { suite, test } from "node:test";
 
-import type { ShareTarget } from "../interface/http-api.generated.ts";
-import { boundsOf, budgetFor, epicsOf, isWhole, productOf, RESERVE, reserveOn, shareOf, shareOn, sharesOf, sliceOn, UNASSIGNED, UNDIVIDED, withBudget, withoutBudget, withShare, type Divided, type Division, type OutOfBounds } from "./division.ts";
+import { boundsOf, budgetFor, epicsOf, isWhole, productOf, RESERVE, reserveOn, shareOf, shareOn, sharesOf, sliceOn, UNASSIGNED, UNDIVIDED, withBudget, withoutBudget, withShare, type Divided, type Division, type OutOfBounds, type Target } from "./division.ts";
 
 const CLAUDE = "claude/7d";
 const CODEX = "codex/7d";
@@ -10,17 +9,15 @@ const GEMINI = "antigravity/gemini-weekly";
 const POOLS = [CLAUDE, CODEX, GEMINI];
 const LATER = "grok/7d";
 
-const budget = (id: string): ShareTarget => ({ kind: "budget", budget: id });
+const budget = (id: string): Target => ({ kind: "budget", budget: id });
 const done = (outcome: Divided | OutOfBounds): Division => ("code" in outcome ? assert.fail(JSON.stringify(outcome)) : outcome.division);
 const notesOf = (outcome: Divided | OutOfBounds): unknown => ("code" in outcome ? outcome : outcome.notes.map(({ pool, kind, share }) => [pool, kind, share]));
 const refusal = (outcome: Divided | OutOfBounds): unknown => ("code" in outcome ? [outcome.code, outcome.limit.share] : "taken");
 /** Shares by budget, with those of single pools. */
 const divided = (shares: Record<string, readonly [number, Record<string, number>?]>, reserve = 10): Division => ({
+  ...UNDIVIDED,
   reserve: { share: reserve, only: new Map() },
   budgets: new Map(Object.entries(shares).map(([id, [share, only = {}]]) => [id, { name: id, share, only: new Map(Object.entries(only)) }])),
-  caps: new Map(),
-  keeps: new Set(),
-  finished: new Set(),
 });
 const week = divided({ storefront: [55, { [GEMINI]: 25 }], "storefront/checkout": [40], billing: [15] });
 /** What everybody has of a pool, each beside its epics. */
@@ -47,8 +44,20 @@ suite("dividing the week", () => {
     assert.deepEqual([shareOn(division, "shop/one", CODEX), shareOn(division, "shop/two", CODEX), sliceOn(division, "shop", CODEX)], [10, 20, 0]);
   });
 
+  const OWNERS = ["storefront/checkout", "storefront/search", "storefront", "billing/invoices", "docs", "docs/site", null, UNASSIGNED];
+
   test("an owner's work falls in its own budget, or else its product's, or else Unassigned", () => {
-    assert.deepEqual(["storefront/checkout", "storefront/search", "storefront", "billing/invoices", "docs", "docs/site", null, UNASSIGNED].map((owner) => budgetFor(week, owner)), ["storefront/checkout", "storefront", "storefront", "billing", UNASSIGNED, UNASSIGNED, UNASSIGNED, UNASSIGNED]);
+    assert.deepEqual(OWNERS.map((owner) => budgetFor(week, { owner })), ["storefront/checkout", "storefront", "storefront", "billing", UNASSIGNED, UNASSIGNED, UNASSIGNED, UNASSIGNED]);
+  });
+
+  test("the work of an owner without a budget falls in the one that covers its type, and what somebody put in Unassigned stays there", () => {
+    const division: Division = { ...week, types: new Map([["review", "reviews"]]) };
+    assert.deepEqual(OWNERS.map((owner) => budgetFor(division, { owner, "work-type": "review" })), ["storefront/checkout", "storefront", "storefront", "billing", "reviews", "reviews", UNASSIGNED, UNASSIGNED]);
+    assert.deepEqual(OWNERS.map((owner) => budgetFor(division, { owner, "work-type": "building" })), OWNERS.map((owner) => budgetFor(week, { owner })));
+    // The share of the docs went to Unassigned with what they were charged until then, and those of an epic and its product at two times.
+    const ended: Division = { ...division, gone: new Map([["docs", 600], ["shop", 900], ["shop/one", 300]]) };
+    assert.deepEqual([["docs", 300], ["docs", 600], ["docs/site", 300], ["docs/site", 600], ["shop/one", 600], ["shop/one", 900]].map(([owner, interval]) => budgetFor(ended, { owner: owner as string, "work-type": "review" }, interval as number)), [UNASSIGNED, "reviews", UNASSIGNED, "reviews", UNASSIGNED, "reviews"]);
+    assert.equal(budgetFor(ended, { owner: "docs", "work-type": "review" }), "reviews", "what is done now");
   });
 
   test("an epic cannot have more than its product has left, and a product no less than its epics have", () => {
@@ -121,15 +130,6 @@ suite("dividing the week", () => {
     assert.deepEqual([shareOn(division, "storefront/checkout", CLAUDE), shareOn(division, "storefront/checkout", GEMINI)], [40, 18]);
     assert.deepEqual([sliceOn(division, UNASSIGNED, null), sliceOn(division, UNASSIGNED, GEMINI)], [35, 57]);
     assert.equal(sliceOn(withoutBudget(week, "storefront/checkout"), "storefront", null), 55);
-  });
-
-  test("a type cap takes nothing from anyone, and one for a single pool limits nothing elsewhere", () => {
-    const cap = { kind: "type-cap", "work-type": "review" } as const;
-    const division = done(withShare(week, cap, null, 20));
-    assert.equal(sliceOn(division, UNASSIGNED, null), 20);
-    assert.equal(shareOf(done(withShare(division, cap, CODEX, 35)), cap, CODEX), 35);
-    assert.equal(shareOf(done(withShare(division, cap, null, null)), cap, null), null);
-    assert.deepEqual([null, CODEX, CLAUDE].map((pool) => shareOf(done(withShare(week, cap, CODEX, 35)), cap, pool)), [100, 35, 100]);
   });
 
   for (const seed of [1, 2, 3, 4]) {

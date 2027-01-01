@@ -383,7 +383,7 @@ export interface Change {
   readonly at: Seconds;
   /** `null` for a workspace's. */
   readonly by: Person | null;
-  /** Whether it set a share, a type cap or the reserve. */
+  /** Whether it set a share or the reserve. In Broam 0.1 that was so of a limit by type of work too. */
   readonly setsLimit: boolean;
   /** Whether it revised the division of the week. */
   readonly revises: boolean;
@@ -1697,6 +1697,11 @@ export class Store {
   /** Replaces the stored answer of a change just committed in the same transaction, once post-change views have been built. */
   setChangeAnswer(id: string, answer: Readonly<Record<string, unknown>>): void {
     this.#run("UPDATE change SET answer = ? WHERE id = ?", JSON.stringify(answer), id);
+  }
+
+  /** When each budget was taken away or its epic finished, also where that was put back. */
+  budgetEnds(): Seconds[] {
+    return this.#all("SELECT at FROM change WHERE action IN ('budget.remove', 'epic.finish') ORDER BY at").map(({ at }) => at as Seconds);
   }
 
   /** When the first change was made that set a limit and still stands, or `null`. */

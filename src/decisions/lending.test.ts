@@ -12,7 +12,7 @@ import { DAY, HOUR, MINUTE, WEEK, type Seconds } from "../pools/types.ts";
 import { Store } from "../store/store.ts";
 import type { Claim } from "../turns/types.ts";
 import type { Borrower } from "./borrowers.ts";
-import { behindLine, decide, furthestBehind, gateOf, openNow } from "./decisions.ts";
+import { behindLine, decide, furthestBehind, gateOf, leftForStart, openNow } from "./decisions.ts";
 import { asTimePasses, Standings, type GoingClaim, type SliceNow, type Standing } from "./standing.ts";
 
 const POOL = "claude/7d";
@@ -63,6 +63,30 @@ suite("what budgets lend each other", () => {
     // A pace of some hours says as little when Broam has only measured for so long.
     assert.equal(lending(standing(divided({ checkout: 40 }), [{ ...rest, id, state: { ...was!, present: { ...was!.present!, from: MONDAY - DAY + 1 } } }])).can, 0);
     assert.ok(lending(standing(divided({ checkout: 40 }), [{ ...rest, id, state: { ...was!, present: { ...was!.present!, from: MONDAY - DAY } } }])).can > 0);
+  });
+
+  test("one that never borrows closes at its share until the reset, asks for no turn, and can lend all the same", () => {
+    const never = (budget: string, rest: Partial<Given> = {}): Standing => {
+      const { shares, passed, keeps = [], week, ...around } = friday({ held: [waits("checkout")], ...rest });
+      return standing({ ...divided(shares, {}, keeps), neverBorrows: new Set([budget]) }, [poolOf(CLAUDE, { resetsIn: left(passed), ...week })], around);
+    };
+    // It had the turn when a person set that, and runs in progress that had claimed a part of it.
+    const stand = never("checkout", { borrowers: { [POOL]: turn("checkout") }, claims: [claim("checkout", 0.3)] });
+    const pool = stand.pools.get(POOL)!;
+    assert.deepEqual([state(stand, "checkout"), opens(stand, "checkout"), openNow(pool, stand, "checkout"), slice(stand, "checkout").byReset, lending(stand).borrower], ["closed", "at the reset", 0, 0, null]);
+    close(slice(stand, "checkout").shown.borrowed, 1.4, 0.05);
+    assert.ok(pool.forecast!.budgets.get("checkout")!.forecast <= 41.4 + 1e-9, "on course for no more than it has");
+    assert.deepEqual(leftForStart(pool, stand, "checkout"), { left: 0, borrows: false });
+    // Another gets the turn that it cannot use, and it lends what it is not on course to use.
+    const other = never("billing", { borrowers: {} });
+    assert.equal(lending(other).borrower, "checkout");
+    close(lending(other).can, lending(stands(friday({ held: [waits("checkout")] }))).can, 1e-9);
+    // An override lets one of its threads on.
+    const override = standing({ ...divided({ checkout: 40, rest: 15, billing: 15 }), neverBorrows: new Set(["checkout"]) }, [poolOf(CLAUDE, { resetsIn: left(55 / 168), by: { checkout: 41.4 } })]);
+    const pools = new Map([[POOL, { limit: CLAUDE, left: 2, until: MONDAY + DAY }]]);
+    const granted = { ...override, overrides: [{ number: 1, id: "o", changeId: "o", workspace: "box", thread: "t", amount: 2, at: MONDAY, pools }] };
+    assert.deepEqual(decide(granted, asked("checkout", { thread: { workspace: "box", thread: "t" } }), []).reasons, []);
+    assert.equal(decide(granted, asked("checkout", { thread: { workspace: "box", thread: "other" } }), []).reasons.length, 1);
   });
 
   test("what waits is not lent, by what threads of its kind have used", () => {

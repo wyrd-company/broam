@@ -227,7 +227,7 @@ suite("holding a workspace to budgets, only measuring it, or removing it", { con
     assert.deepEqual(page.workspaces.map(({ id }) => id), [other.box.id]);
     assert.deepEqual(page["held-threads"].map(({ thread }) => thread.thread), ["other-held"]);
     const storefront = page.division.budgets.find(({ id }) => id === "storefront")!;
-    assert.equal(storefront.covers!.some((source) => source.kind !== "thread-group" && source.workspace === workspace), false);
+    assert.equal(storefront.covers!.some((source) => "workspace" in source && source.workspace === workspace), false);
 
     // Its conversations are off hold in Xolotl, while the other workspace's stay on hold.
     await until(() => !broam.isOnHold("held", "claude-code") && !broam.isOnHold("idle-codex", "codex"));

@@ -130,7 +130,7 @@ export class Counting {
     const { division } = budgets.now();
     const { parts, drawn } = this.noted(limit, period);
     // A budget can have gone since it lent. What it lent is that of the one that has its share.
-    return stoodAt(period, { parts: byBudget(division, parts), drawn }, division, poolId(limit), (charge) => budgetFor(division, charge.owner), budgets.limitedSince() !== null);
+    return stoodAt(period, { parts: byBudget(division, parts), drawn }, division, poolId(limit), (charge) => budgetFor(division, { owner: charge.owner }), budgets.limitedSince() !== null);
   }
 
   /** Reads what is the same for each interval of a pool, and gives what counts them. `null` while nobody has set a limit or granted an override, and then nothing stays written down. */
@@ -185,7 +185,7 @@ export class Counting {
     const end = interval + INTERVAL;
     const { period, used, limits } = asOf(end);
     const { whoseOf, apart, purposeOf, ancestorsOf } = knownAt(end);
-    const budgetOf: BudgetOf = (charge) => budgetFor(division, purposeOf(charge).owner);
+    const budgetOf: BudgetOf = (charge) => budgetFor(division, purposeOf(charge), charge.interval);
     const ahead = { promotions: promotionsOf(promotions, limit, end), left: leftOn(estimatesBy(estimates, end), limit, limits, corrections, division) };
     const stand = (all: readonly Charge[], planUntil?: Seconds): Weighed["own"] => {
       const present = period && { ...period, charges: summed(all, apart) };
@@ -257,7 +257,7 @@ const sumsOf = (parts: Iterable<readonly [BudgetId, number]>): Percents => {
   return sums;
 };
 /** Has what was written down of a budget that is gone count for the one that has its share and its charges now. */
-export const byBudget = (division: Division, parts: Percents): Percents => sumsOf([...parts].map(([id, part]) => [budgetFor(division, id), part]));
+export const byBudget = (division: Division, parts: Percents): Percents => sumsOf([...parts].map(([id, part]) => [budgetFor(division, { owner: id }), part]));
 
 /** What the allowances of lenders pay of the charges of an interval that began with the pool down to its reserve, after overrides drew from it. */
 function backIn(charges: readonly Charge[], { own, last, division, pool, budgetOf, parts, back, drawnBefore, overrideNow }: { readonly own: Weighed["own"]; readonly last: Counted; readonly division: Division; readonly pool: PoolId; readonly budgetOf: BudgetOf; readonly drawnBefore: number; readonly overrideNow: number } & Pick<Noted, "parts" | "back">): PaidBack[] {

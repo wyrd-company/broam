@@ -50,7 +50,7 @@
         {
           "when": "The thread works for nothing that has a name",
           "arguments": {},
-          "text": "This thread works for no project or epic, so it counts for Unassigned.\nClaude: open, 28% of the week left for a new start. It has used 12% of its 40%. Resets Wed 10 Mar 09:00 UTC."
+          "text": "This thread works for no project or epic, so it counts as work without a budget.\nClaude: open, 28% of the week left for a new start. It has used 12% of its 40%. Resets Wed 10 Mar 09:00 UTC."
         },
         {
           "when": "A finished epic",

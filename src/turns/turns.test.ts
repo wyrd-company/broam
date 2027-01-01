@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { afterEach, beforeEach, mock, suite, test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 
+import { UNDIVIDED } from "../budgets/division.ts";
 import { until } from "../../tests/until.ts";
 import type { ActiveOverride } from "../allowances/overrides.ts";
 import type { Decision } from "../decisions/decisions.ts";
@@ -1980,7 +1981,7 @@ suite("a turn", () => {
       store,
       known: { workspaces: () => [{ id: "box", name: "box", address: "", held: true, joinedAt: 0, clients: ["agents/box"] }], workflows: () => [], saidOf: () => undefined, latestSaidAt: () => null },
       server: () => undefined,
-      standing: () => ({ at: 100, through: 100, isLimited: true, unread: [], division: { budgets: new Map(), caps: new Map(), reserve: { share: 10, only: new Map() }, keeps: new Set(), finished: new Set() }, pools: new Map(), claims: [], borrowers: new Map(), overrides: [], releases: [], released: new Map() }),
+      standing: () => ({ at: 100, through: 100, isLimited: true, unread: [], division: UNDIVIDED, pools: new Map(), claims: [], borrowers: new Map(), overrides: [], releases: [], released: new Map() }),
       through: () => 100,
       corrections: [],
       place: () => undefined,

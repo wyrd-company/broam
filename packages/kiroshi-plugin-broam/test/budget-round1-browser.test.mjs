@@ -314,7 +314,7 @@ test("Chromium Rule 1 (r5091613234): focused <select> aligns value after option 
             opens: [],
             closes: [],
             covers: [],
-            offers: [],
+            offers: [], "ends-limits": [],
           },
         },
       };
@@ -334,7 +334,7 @@ test("Chromium Rule 1 (r5091613234): focused <select> aligns value after option 
             opens: [],
             closes: [],
             covers: [],
-            offers: [],
+            offers: [], "ends-limits": [],
           },
         },
       };
@@ -691,7 +691,7 @@ test("Chromium Rule 2 (r5091613391, r5091613534): pointer drag & keyboard move v
             opens: [],
             closes: [],
             covers: [],
-            offers: [],
+            offers: [], "ends-limits": [],
           },
         },
       };
@@ -1085,7 +1085,7 @@ test("Chromium Rule 3 (r5091613717): renderFirstRun repro + full state-walk DOM-
               opens: [],
               closes: [],
               covers: [],
-              offers: previewMode === "offer" ? [{ pool: "claude/7d", share: 18 }] : [],
+              offers: previewMode === "offer" ? [{ pool: "claude/7d", share: 18 }] : [], "ends-limits": [],
             },
           },
         };
@@ -1101,7 +1101,7 @@ test("Chromium Rule 3 (r5091613717): renderFirstRun repro + full state-walk DOM-
               opens: [],
               closes: [],
               covers: [],
-              offers: [],
+              offers: [], "ends-limits": [],
             },
           },
         };

@@ -18,7 +18,8 @@ In the thread list a held thread shows **Limited**. **Held threads** on the **Bu
 | Reason | What opens it |
 | --- | --- |
 | **Checkout has used its 40% of Claude's week** | The reset, a larger share, or enough lent by other budgets |
-| **Dependency updates has used its 3% of Codex's week** | The reset, or a higher limit for that type of work |
+| **Dependency updates has used its 3% of Codex's week** | The reset, a larger share or enough lent, when that type of work has a budget. For a limit by type of work from before Broam 0.2.0, the reset or the end of the limit |
+| **Work without a budget has used its 10% of Codex's week** | The same as for a budget. It is the work that no budget covers |
 | **Claude is down to its reserve, 10%** | The reset, or a smaller reserve |
 | **Claude's 5-hour limit is nearly full, at 96%** | The reset of that shorter limit |
 | **Another automated run holds Docs's one place on Codex's week** | The end of that run. This holds automated work only, never a message of yours |

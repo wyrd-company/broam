@@ -196,6 +196,8 @@ export interface Claim {
   readonly endedAt: Seconds | null;
   /** The budget (or owner, resolved against the current division) that borrows or reserved. */
   readonly budget: BudgetId;
+  /** With an owner, the type of its work, which says the budget when the owner has none. */
+  readonly "work-type"?: string;
   /** Percent of each pool on which it reserves room or goes on a loan. */
   readonly parts: Readonly<Record<PoolId, number>>;
   /** The ready release that each of some pools is reserved against, in the place of the budget's share. */

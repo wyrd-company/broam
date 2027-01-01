@@ -6,7 +6,7 @@ type Answer = Readonly<Record<string, unknown>>;
 /** What a change does. With `settings`, it can be undone. */
 export interface Made {
   readonly answer?: Answer;
-  /** Whether it sets a share, a type cap or the reserve. */
+  /** Whether it sets a share or the reserve. */
   readonly setsLimit?: boolean;
   /** Whether it revises the division of the week. Defaults to `true` when `expectedRevision` is given. */
   readonly revises?: boolean;

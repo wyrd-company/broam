@@ -5,10 +5,10 @@ import { NEARLY } from "../budgets/payments.ts";
 import { tenth } from "../budgets/tenths.ts";
 import { WEEKS_BEFORE } from "../budgets/waiting.ts";
 import { blockersOf, otherProviderOf, type BlockersFacts } from "../decisions/blockers.ts";
-import { budgetName, drawnOn, typeName, type Decision } from "../decisions/decisions.ts";
+import { budgetName, drawnOn, gateMoved, typeName, type Decision } from "../decisions/decisions.ts";
 import type { PoolNow, Standing } from "../decisions/standing.ts";
 import type { AnotherProvider, AskOffer, Blocked, KnownProvider, Need, Override, OverrideOffer, PoolRef, ThreadView, TurnCheck } from "../interface/http-api.generated.ts";
-import { ancestorsFrom, type Covers, type Labels } from "../labels/labels.ts";
+import { ancestorsFrom, purposeBy, type Covers, type Labels } from "../labels/labels.ts";
 import { kindOf, nameOf, providerName, windowNameOf, type Corrections } from "../pools/limits.ts";
 import type { Pool } from "../pools/pools.ts";
 import { DAY, INTERVAL, poolId, WEEK, type Limit, type Seconds } from "../pools/types.ts";
@@ -69,7 +69,7 @@ export function overrideView(one: StoredOverride, standing: Standing, labels: La
         : "used";
   const thread = threads.get(`${one.workspace}\n${one.thread}`);
   const label = labels.present()(one.workspace, one.thread);
-  const budgetId = budgetFor(standing.division, label.owner.value);
+  const budgetId = budgetFor(standing.division, purposeBy(label));
   return {
     id: one.id,
     thread: { workspace: one.workspace, thread: one.thread },
@@ -303,7 +303,7 @@ function continuedView(
     const label = workType !== null ? typeName(workType) : first.text.split(" has ")[0]!;
     return { at: time(entry.at), text: `${label} opened on ${poolLabel}` };
   }
-  return { at: time(entry.at), text: `${budgetName(standing.division, budgetId)} opened on ${poolLabel}` };
+  return { at: time(entry.at), text: gateMoved(standing.division, budgetId, "opened", poolLabel) };
 }
 
 /** What blocks a thread's next turn and the ways on. */
@@ -400,7 +400,7 @@ export function threadView({ caller, store, labels, standing, covers, correction
   const provider = providerForInstance(workspaceInfo, instance);
   const held = new Set(front.workspaces.filter((one) => one.held).map(({ id }) => id));
   const label = labels.labelOf(workspace, thread);
-  const budgetId = budgetFor(standing.division, label.owner.value);
+  const budgetId = budgetFor(standing.division, purposeBy(label));
   const facts: BlockersFacts = { standing: { ...standing, narrowedHolders: front.narrowedHolders ?? [] }, covers, now, held, place: (ws, id) => store.thread(ws, id), said: (ws, id, part) => store.saidOf(ws, id, part), corrections };
   const heldEntry = front.held.find(({ after }) => after.workspace === workspace && after.thread === thread);
   const decision = blockersOf(facts, { workspace, thread, provider, model, start: { isAutomation: isHeldAutomation(heldEntry) } });

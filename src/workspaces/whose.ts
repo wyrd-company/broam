@@ -45,10 +45,11 @@ function whoseBy(sessions: readonly KnownSession[], byWorkspaceRemovals: Readonl
   };
 }
 
-/** When what a charge was for can have changed, also across removal and rejoin gaps for an unregistered key. */
-function changesBy(sessions: readonly KnownSession[], byWorkspaceRemovals: ReadonlyMap<string, readonly WorkspaceRemoval[]>, time: Seconds, history: History): ChangesOf {
+/** When what a charge was for can have changed, also across removal and rejoin gaps for an unregistered key, and when a budget ended, from which on the work of its owner can count by its type. */
+function changesBy(sessions: readonly KnownSession[], byWorkspaceRemovals: ReadonlyMap<string, readonly WorkspaceRemoval[]>, time: Seconds, history: History, ends: readonly Seconds[]): ChangesOf {
   const { byWorkspace, bySession } = indexSessions(sessions);
-  return ({ workspace, session }) => {
+  const withEnds = (times: readonly Seconds[]): readonly Seconds[] => (ends.length === 0 ? times : [...new Set([...times, ...ends])].sort((one, other) => one - other));
+  const own = ({ workspace, session }: Parameters<ChangesOf>[0]): readonly Seconds[] => {
     if (session === null) return history.changes({ workspace, thread: null });
     if (workspace !== null) return history.changes(byWorkspace.get(`${workspace}/${session}`) ?? { workspace, thread: null });
     const candidates = bySession.get(session);
@@ -59,6 +60,7 @@ function changesBy(sessions: readonly KnownSession[], byWorkspaceRemovals: Reado
     ]);
     return [...new Set(times)].sort((one, other) => one - other);
   };
+  return (charge) => withEnds(own(charge));
 }
 
 /**
@@ -104,13 +106,13 @@ export function settleRemovals(store: Pick<Store, "removals" | "removedCharges" 
 }
 
 /** Finds what measured use is for, by whose it is. Settled charges of removed workspaces come first, before all other lookups. */
-export const purposesOf = (store: Pick<Store, "threadSessions" | "removals" | "removedCharges" | "removedNow" | "scheduledThreads">, labels: Pick<Labels, "histories">): Purposes => {
+export const purposesOf = (store: Pick<Store, "threadSessions" | "removals" | "removedCharges" | "removedNow" | "scheduledThreads" | "budgetEnds">, labels: Pick<Labels, "histories">): Purposes => {
   let kept: { readonly now: string | null; readonly removals: WorkspaceRemoval[]; readonly removedAll: RemovedCharge[]; readonly byKey: Map<string, Map<string, RemovedCharge>> } | undefined;
   return () => {
     const now = store.removedNow();
     if (now === null || kept?.now !== now) kept = { now, removals: store.removals(), removedAll: store.removedCharges(), byKey: new Map() };
     const { removals, removedAll, byKey } = kept;
-    const [historyBy, sessions] = [labels.histories(), store.threadSessions()];
+    const [historyBy, sessions, ends] = [labels.histories(), store.threadSessions(), [...new Set(store.budgetEnds().map(intervalAt))]];
     let scheduled: ReadonlySet<string> | undefined;
     /** Mostly nothing became known from one time to the next that is asked for. */
     let last: { readonly history: History; readonly count: number; readonly remKey: string; readonly known: KnownBy } | undefined;
@@ -131,7 +133,7 @@ export const purposesOf = (store: Pick<Store, "threadSessions" | "removals" | "r
           const fixed = settledOf(charge);
           return fixed === null ? fallbackWho(charge) : { workspace: fixed.workspace, thread: fixed.thread };
         };
-        const baseApart = between(changesBy(knownSessions, byWorkspace, time, history));
+        const baseApart = between(changesBy(knownSessions, byWorkspace, time, history, ends));
         const apart: KnownBy["apart"] = (charge) => {
           const fixed = settledOf(charge);
           return fixed === null ? baseApart(charge) : `r:${fixed.change}\n${fixed.workspace}\n${fixed.thread ?? ""}\n${fixed.purpose.owner ?? ""}\n${fixed.purpose["work-type"] ?? ""}\n${fixed.purpose.operator ?? ""}`;

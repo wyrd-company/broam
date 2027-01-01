@@ -54,10 +54,11 @@ suite("what is reserved for people", () => {
       await broam.isHeld(thread);
     }
     await serving.change("budget.add", { budget: budget("Checkout", CHECKOUT, 10) });
+    await serving.oldLimit("review", 25);
     const other = (await serving.change("ready.add", { item: { kind: "owner", owner: "docs/later-epic" } })).item;
 
     let [override, item, finish] = ["", "", ""];
-    const shares = [{ target: { kind: "budget", budget: CHECKOUT }, pool: null, share: 15 }, { target: { kind: "reserve" }, pool: null, share: 8 }, { target: { kind: "type-cap", "work-type": "review" }, pool: null, share: 3 }] as const;
+    const shares = [{ target: { kind: "budget", budget: CHECKOUT }, pool: null, share: 15 }, { target: { kind: "reserve" }, pool: null, share: 8 }] as const;
     const payloads: Payloads = {
       "budgets": () => ({}),
       "budget": () => ({ budget: "storefront" }),
@@ -81,6 +82,7 @@ suite("what is reserved for people", () => {
       "budget.edit": async () => ({ ...(await pressOn()), budget: SEARCH, name: "Search relevance", covers: [] }),
       "budget.remove": async () => ({ ...(await pressOn()), budget: SEARCH }),
       "lending.save": async () => ({ ...(await pressOn()), budget: CHECKOUT, lends: false }),
+      "limit.end": async () => ({ ...(await pressOn()), "work-type": "review" }),
       "ready.add": () => ({ ...press(), item: { kind: "owner", owner: CHECKOUT } }),
       "ready.order": () => ({ ...press(), item, side: "before", other }),
       "ready.remove": () => ({ ...press(), item: other }),
@@ -104,7 +106,7 @@ suite("what is reserved for people", () => {
       const { division, finished, ready, overrides, workspaces, "thread-groups": groups, "ready-revision": readyRevision } = await serving.overview();
       return {
         revision: division.revision,
-        budgets: division.budgets.map(({ id, name, share, lends, covers, pools }) => [id, name, share, lends, covers, pools.map((one) => one.share)]),
+        budgets: division.budgets.map(({ id, name, share, lends, "never-borrows": neverBorrows, covers, pools }) => [id, name, share, lends, neverBorrows, covers, pools.map((one) => one.share)]),
         reserve: [division.reserve.share, division.reserve.pools.map(({ share }) => share)],
         caps: division.caps.map(({ "work-type": type, share, pools }) => [type, share, pools.map((one) => one.share)]),
         resets: division.pools.map((pool) => pool["expected-reset"]),

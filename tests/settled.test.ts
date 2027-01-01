@@ -63,10 +63,10 @@ for (const seed of [1, 2]) {
       const says = (): Record<string, string | null> => ({ [oneOf(["owner", "work-type", "operator"])]: random() < 0.2 ? null : oneOf(OWNERS) });
 
       const happenings: Record<string, () => void | Promise<void>> = {
-        "a person sets a share": () => change("shares.save", (before) => withShares(before, [{ target: oneOf([{ kind: "reserve" }, { kind: "budget", budget: oneOf(OWNERS) }, { kind: "type-cap", "work-type": "shop" }] as const), pool: random() < 0.3 ? "claude/7d" : null, share: Math.floor(random() * 30) }], there)),
+        "a person sets a share": () => change("shares.save", (before) => withShares(before, [{ target: oneOf([{ kind: "reserve" }, { kind: "budget", budget: oneOf(OWNERS) }] as const), pool: random() < 0.3 ? "claude/7d" : null, share: Math.floor(random() * 30) }], there)),
         "a person adds a budget": () => change("budget.add", (before) => withNewBudget(before, { name: "New", owner: oneOf(OWNERS), product: null, share: Math.floor(random() * 20), covers: covers() }, there)),
         "a person changes what a budget covers": () => change("budget.edit", (before) => withEditedBudget(before, oneOf(OWNERS), "Other", covers(), there)),
-        "a person takes a budget away": () => change("budget.remove", (before) => withoutOne(before, oneOf(OWNERS))),
+        "a person takes a budget away": () => change("budget.remove", (before) => withoutOne(before, oneOf(OWNERS), now)),
         "a person undoes a change": () => void broam.changes.undo(`undo ${now} ${random()}`, undoable.pop() ?? "none", PERSON),
         "somebody labels a thread, also one that nobody has seen": () => broam.labels.say(oneOf(WORKSPACES), oneOf([...THREADS, "unseen"]), says(), PERSON),
         "a person moves the week of a thread": () => broam.labels.movePeriod(oneOf(WORKSPACES), oneOf(THREADS), PERSON),

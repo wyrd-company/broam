@@ -1,10 +1,10 @@
-import { boundsOf, epicsOf, inOrder, productOf, RESERVE, shareOf, shareOn, sharesOf, sliceOn, UNASSIGNED } from "../budgets/division.ts";
+import { boundsOf, epicsOf, inOrder, productOf, RESERVE, shareOn, sharesOf, sliceOn, UNASSIGNED, type Division, type Target } from "../budgets/division.ts";
 import { isDownToReserve, isUsedUp, leavesUnused, usableOf } from "../budgets/payments.ts";
 import { tenth } from "../budgets/tenths.ts";
 import { remainsOf } from "../decisions/claims.ts";
-import { capGateOf, gateOf, openNow } from "../decisions/decisions.ts";
+import { capGateOf, gateOf, openNow, typeName } from "../decisions/decisions.ts";
 import type { PoolNow, Standing } from "../decisions/standing.ts";
-import type { Budget, BudgetId, BudgetOnPool, Loan, Percent, Pool as PoolView, PoolId, ShareTarget, Slice, Division as View, Window } from "../interface/http-api.generated.ts";
+import type { Budget, BudgetId, BudgetOnPool, Loan, Percent, Pool as PoolView, OldLimit, PoolId, Slice, Division as View, Window } from "../interface/http-api.generated.ts";
 import type { Covers } from "../labels/labels.ts";
 import { elapsed, poolReaches, reaches, type Course } from "../pools/forecast.ts";
 import { drawsOn, insideOf, isShortOf, kindOf, nameOf, providerName, windowNameOf, type Corrections } from "../pools/limits.ts";
@@ -80,8 +80,8 @@ export function divisionView(drawn: Drawn, estimates = estimateViews(drawn)): Vi
     return { id: pool.id, view, slices };
   });
 
-  const bounds = (target: ShareTarget, pool: PoolId | null): { readonly least: Percent; readonly most: Percent } => boundsOf(division, target, pool);
-  const differs = (target: ShareTarget, pool: PoolId): boolean => sharesOf(division, target)?.only.has(pool) ?? false;
+  const bounds = (target: Target, pool: PoolId | null): { readonly least: Percent; readonly most: Percent } => boundsOf(division, target, pool);
+  const differs = (target: Target, pool: PoolId): boolean => sharesOf(division, target)?.only.has(pool) ?? false;
   return {
     revision,
     pools: views.map(({ view }) => view),
@@ -98,6 +98,7 @@ export function divisionView(drawn: Drawn, estimates = estimateViews(drawn)): Vi
         ...(isLeft ? { least: null, most: null } : bounds(target, null)),
         "share-beside-epics": sliceOn(division, id, null),
         lends: !division.keeps.has(id),
+        "never-borrows": division.neverBorrows.has(id),
         held: held.get(id) ?? 0,
         estimate: estimates.get(id) ?? null,
         pools: views.map(({ id: pool, slices }): BudgetOnPool => {
@@ -122,17 +123,21 @@ export function divisionView(drawn: Drawn, estimates = estimateViews(drawn)): Vi
         return { pool, share: reserve, differs: differs(RESERVE, pool), ...bounds(RESERVE, pool), left: tenthOrNull(reserveLeft) };
       }),
     },
-    caps: [...division.caps.keys()].map((type) => {
-      const target = { kind: "type-cap", "work-type": type } as const;
+    caps: [...division.caps].map(([type, { share, only }]) => {
+      const bounds = { least: 0, most: 100 };
       return {
         "work-type": type,
-        share: shareOf(division, target, null)!,
-        ...bounds(target, null),
-        pools: views.map(({ id: pool }) => ({ pool, share: shareOf(division, target, pool)!, differs: differs(target, pool), ...bounds(target, pool), used: tenth(standing.pools.get(pool)!.types.get(type)?.used ?? 0), ...capGateOf(standing, type, pool) })),
+        share,
+        ...bounds,
+        pools: views.map(({ id: pool }) => ({ pool, share: only.get(pool) ?? share, differs: only.has(pool), ...bounds, used: tenth(standing.pools.get(pool)!.types.get(type)?.used ?? 0), ...capGateOf(standing, type, pool) })),
       };
     }),
   };
 }
+
+/** The limits by type of work that are left from before 0.2.0, or some of them. One that holds on some pools alone has 100 for the others, and no share for every pool. */
+export const oldLimitsOf = (caps: Division["caps"]): OldLimit[] =>
+  [...caps].map(([type, { share, only }]) => ({ "work-type": type, name: typeName(type), share: share === 100 && only.size > 0 ? null : share, exceptions: [...only].map(([pool, there]) => ({ pool, share: there })) }));
 
 /** What a budget has of a pool beside its epics, and how it stands there. */
 function sliceView(standing: Standing, pool: PoolNow, budget: BudgetId, passed: number | null): Slice {

@@ -21,7 +21,7 @@ import type { Purpose, Store, StoredOverride, WorkspaceRemoval } from "../store/
 import type { StoredRelease } from "../store/turn-store.ts";
 import type { Claim, StoredRunSpan } from "../turns/types.ts";
 import { borrowersOf, type Borrower, type Work as WaitingWork } from "./borrowers.ts";
-import { chargeShareOf, claimKey, isOfPeriod, liveClaims, remainsOf } from "./claims.ts";
+import { budgetOfClaim, chargeShareOf, claimKey, isOfPeriod, liveClaims, remainsOf } from "./claims.ts";
 import { loansFor } from "./decisions.ts";
 
 /** What a budget has of a weekly pool beside its epics, and what it used of that. */
@@ -31,6 +31,8 @@ export interface SliceNow {
   readonly used: number;
   /** The part that its share and loans paid. Its gate is about this alone. */
   readonly ordinary: number;
+  /** Whether it borrows once its share is used. */
+  readonly borrows: boolean;
   /** What it may have back from the reserve now that the pool is down to that, or would if it were. */
   readonly back: number;
   /** What it could borrow until the reset by the forecast, before what runs have claimed. */
@@ -109,7 +111,7 @@ export interface Standing {
   readonly through: Seconds;
   /** What it was worked out from. */
   readonly measured: Measured;
-  /** Whether a person has set a share, a type cap or the reserve. Until then nothing is blocked. */
+  /** Whether a person has set a share or the reserve, or had set a limit by type of work in Broam 0.1. Until then nothing is blocked. */
   readonly isLimited: boolean;
   readonly division: Division;
   readonly pools: ReadonlyMap<PoolId, PoolNow>;
@@ -224,9 +226,9 @@ export function standingOf({ measured, history, purposeOf, going, borrowers, nar
       ...(lineageThread === undefined ? {} : { thread: { workspace, thread: lineageThread }, ancestors: history.ancestorsOf(workspace, lineageThread) }),
     };
     const pools = goesOn ? loansFor(before, asked, corrections) : null;
-    return pools === null || pools.length === 0 ? [] : [{ budget: budgetFor(division, asked.owner), pools }];
+    return pools === null || pools.length === 0 ? [] : [{ budget: budgetFor(division, asked), pools }];
   });
-  const underBudgetsNow = (all: readonly GoingClaim[]): GoingClaim[] => all.map((claim) => ({ ...claim, budget: budgetFor(division, claim.budget) }));
+  const underBudgetsNow = (all: readonly GoingClaim[]): GoingClaim[] => all.map((claim) => ({ ...claim, budget: budgetOfClaim(division, claim) }));
   const own = underBudgetsNow(claims);
   const claimedOn = ({ id, beganAt, charged }: Pick<PoolNow, "id" | "beganAt" | "charged">, budget?: BudgetId): number => own.filter((claim) => isOfPeriod(claim, beganAt) && (budget === undefined || claim.budget === budget)).reduce((sum, claim) => sum + remainsOf(claim, id, charged), 0);
 
@@ -260,7 +262,7 @@ function dividedOf(pool: Pool, { at, division, expected, corrections, limitedSin
 
   const purposes = new Map<Work, Purpose>();
   const purposeOf = (charge: Work): Purpose => purposes.getOrInsertComputed(charge, () => workOf(charge).purpose);
-  const budgetOf = (charge: Work): BudgetId => budgetFor(division, purposeOf(charge).owner);
+  const budgetOf = (charge: Work): BudgetId => budgetFor(division, purposeOf(charge), charge.interval);
   const types = new Map<WorkType, number>([...division.caps.keys()].map((type) => [type, 0]));
   for (const charge of present?.charges ?? []) {
     const type = purposeOf(charge)["work-type"];
@@ -290,12 +292,12 @@ function dividedOf(pool: Pool, { at, division, expected, corrections, limitedSin
   const more = shareOut(onCourse, [...own].map(([budget, one]) => {
     const course = courses?.budgets.get(budget);
     const heading = course === undefined ? 0 : course.ordinary + course.heading - course.used;
-    return { id: budget, share: one.share, borrowed: borrowedOf(one), wants: heading - Math.max(one.share, one.ordinary) };
+    return { id: budget, share: one.share, borrowed: borrowedOf(one), wants: one.borrows ? heading - Math.max(one.share, one.ordinary) : 0 };
   }));
   const forecast = courses === null ? null : { ...forecastOf(courses, closing(more)), borrowing: totalOf(more) };
 
   const { slices: shown, ...rest } = shownOf(pool, own, lenders, used);
-  const slices = new Map([...own].map(([budget, { share, used: all, ordinary }]): [BudgetId, SliceNow] => [budget, { share, used: all, ordinary, back: back.get(budget)!, byReset: share > 0 ? onCourse - totalOf(more) + (more.get(budget) ?? 0) : 0, shown: shown.get(budget)! }]));
+  const slices = new Map([...own].map(([budget, { share, used: all, ordinary, borrows }]): [BudgetId, SliceNow] => [budget, { share, used: all, ordinary, borrows, back: back.get(budget)!, byReset: borrows && share > 0 ? onCourse - totalOf(more) + (more.get(budget) ?? 0) : 0, shown: shown.get(budget)! }]));
   const charged = chargedTo(claims, charges, whoseOf);
   const narrowed = narrowedOf({ isLimited, present, forecast, alone, left, own, division, poolId: id, claims, charged, at, previous: previousNarrowed.get(id) });
   return {
@@ -356,7 +358,7 @@ function narrowedOf({
     const passed = elapsed({ start: present.start, resetsAt: forecast.resetsAt }, at);
     const claimedFor = (budget: BudgetId): number =>
       claims
-        .filter((claim) => isOfPeriod(claim, present.start) && budgetFor(division, claim.budget) === budget)
+        .filter((claim) => isOfPeriod(claim, present.start) && budgetOfClaim(division, claim) === budget)
         .reduce((sum, claim) => sum + remainsOf(claim, poolId, charged), 0);
     const order = inOrder(division);
     const orderIndex = new Map(order.map((budget, index) => [budget, index]));
@@ -500,7 +502,7 @@ export function asTimePasses<Stands extends Pick<Standing, "pools" | "overrides"
       const current = isDue(pool) ? { ...pool, expectedReset: { ...pool.expectedReset!, state: "due" as const } } : pool;
       return [id, isLate(pool) ? { ...current, lending: { ...pool.lending!, next: opens < pool.planUntil! ? { ...pool.lending!.next!, at: opens } : null } } : current];
     }
-    const slices = new Map([...pool.slices].map(([budget, { share }]) => [budget, { share, used: 0, ordinary: 0, back: 0, byReset: 0, shown: { used: 0, borrowed: 0, from: [], lent: 0 } }] as const));
+    const slices = new Map([...pool.slices].map(([budget, { share, borrows }]) => [budget, { share, borrows, used: 0, ordinary: 0, back: 0, byReset: 0, shown: { used: 0, borrowed: 0, from: [], lent: 0 } }] as const));
     const types = new Map([...pool.types].map(([type, { cap }]) => [type, { cap, used: 0 }] as const));
     return [id, { ...pool, used: 0, beganAt: null, resetsAt: null, expectedReset: null, planUntil: null, reserveLeft: pool.reserveLeft === null ? null : reserveLeft({ reserve: pool.reserve, drawn: 0, used: 0 }), slices, types, forecast: null, lending: null, narrowed: new Set(), charged: new Map(), shown: { outside: 0, before: 0, notDivided: 0 } }];
   }));

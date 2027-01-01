@@ -573,8 +573,8 @@ suite("automated work asks before it starts (/v1/starts)", () => {
       await srv.change("shares.save", { changes: [{ target: { kind: "budget", budget: "alpha" }, pool: null, share: 9.5 }] });
       await srv.change("lending.save", { budget: "beta", lends: true });
       const loanBefore = (await srv.person("budgets", {})).division.budgets.find((b) => b.id === "alpha")!.pools[0]!.own.loan!;
-      // Block Beta's review start by type cap on review (9% < ~9.6% used -> waits on review) so Beta's review start counts in waitingOn!
-      await srv.change("shares.save", { changes: [{ target: { kind: "type-cap", "work-type": "review" }, pool: null, share: 9 }] });
+      // Block Beta's review start by an old limit on review (9% < ~9.6% used -> waits on review) so Beta's review start counts in waitingOn!
+      await srv.oldLimit("review", 9);
       const betaWait = (await askStart(srv, {
         "request-id": "beta-wait-dedup",
         owner: "beta",
@@ -808,7 +808,7 @@ suite("automated work asks before it starts (/v1/starts)", () => {
     try {
       await srv.broam.look();
       await srv.change("budget.add", { budget: { name: "Storefront", product: null, share: 10, covers: [{ kind: "workspace", workspace: srv.box.id }] } });
-      await srv.change("shares.save", { changes: [{ target: { kind: "type-cap", "work-type": "review" }, pool: null, share: 2 }] });
+      await srv.oldLimit("review", 2);
       await srv.thread("seed", { conversations: [{ driver: "claudeAgent", id: "seed" }] });
       await workOn(srv, "claude", MONDAY, MONDAY + HOUR, [{ thread: "seed", percent: 9.0 }], 9.0);
       await srv.broam.look();
@@ -867,7 +867,7 @@ suite("automated work asks before it starts (/v1/starts)", () => {
       // Test type-cap closing between admission and run: reservation bypasses budget ONLY, never type-cap!
       const capStart = (await askStart(srv, { "request-id": "cap-race", owner: "storefront", "work-type": "review", models: [CODEX_MODEL] })) as AdmittedStart;
       assert.equal(capStart.status, "admitted");
-      await srv.change("shares.save", { changes: [{ target: { kind: "type-cap", "work-type": "review" }, pool: null, share: 0 }] });
+      await srv.oldLimit("review", 0);
       srv.box.setThread({
         id: capStart["thread-id"],
         project: "shop",
@@ -1588,7 +1588,7 @@ suite("automated work asks before it starts (/v1/starts)", () => {
     const { serving: srv } = broam;
     // 1. Delegated start whose review type-cap closes before its child begins: even if T3 Code emits subscribeShell
     // with active run (hasBegun: false) BEFORE the hook asks, #takeRunning must NOT admit it under Unassigned!
-    await srv.change("shares.save", { changes: [{ target: { kind: "type-cap", "work-type": "review" }, pool: null, share: 10 }] });
+    await srv.oldLimit("review", 10);
     desk.open("orch-race", "claude-code");
     const delAdmitted = (await askStart(srv, {
       "request-id": "del-race-cap",
@@ -1600,7 +1600,7 @@ suite("automated work asks before it starts (/v1/starts)", () => {
     })) as AdmittedDelegation;
     assert.equal(delAdmitted.status, "admitted");
     // Close review type cap BEFORE the delegated child runs!
-    await srv.change("shares.save", { changes: [{ target: { kind: "type-cap", "work-type": "review" }, pool: null, share: 0 }] });
+    await srv.oldLimit("review", 0);
 
     const childId = delegatedThreadId("del-race-cap");
     const childConv = "conv-del-race";
@@ -1619,7 +1619,7 @@ suite("automated work asks before it starts (/v1/starts)", () => {
     assert.equal(srv.xolotl.holds.held.includes(sessionDigest("claude-code", childConv)), true, "delegated child is held by closed type cap rather than pre-admitted by #takeRunning");
 
     // 2. Reused-thread start on a thread with an unconfirmed pending auto move retires the move instead of falsely setting ThreadView.moved!
-    await srv.change("shares.save", { changes: [{ target: { kind: "type-cap", "work-type": "review" }, pool: null, share: 10 }] });
+    await srv.oldLimit("review", 10);
     await broam.shareOn("claude/7d", 10);
     await broam.shareOn("codex/7d", 0);
     const autoStart = (await askStart(srv, {

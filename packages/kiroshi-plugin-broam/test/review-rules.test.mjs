@@ -96,7 +96,7 @@ test("Rule A: open press survives leaving page, changed draft never reuses old I
             opens: [],
             closes: [],
             covers: [],
-            offers: [],
+            offers: [], "ends-limits": [],
           },
         },
       };
@@ -212,7 +212,7 @@ test("Rule B: Add budget and shares cannot save when preview failed or is stale,
             opens: [],
             closes: [],
             covers: [],
-            offers: [],
+            offers: [], "ends-limits": [],
           },
         },
       };
@@ -223,7 +223,7 @@ test("Rule B: Add budget and shares cannot save when preview failed or is stale,
     }
     if (action === "shares.preview") {
       if (failPreview) return { error: { code: "backend_failed", message: "Preview failed." } };
-      return { result: { result: { division: overview.division, budget: null, changes: [], notes: [], opens: [], closes: [], covers: [], offers: [] } } };
+      return { result: { result: { division: overview.division, budget: null, changes: [], notes: [], opens: [], closes: [], covers: [], offers: [], "ends-limits": [] } } };
     }
     if (action === "shares.save") {
       shareSaveCalled += 1;
@@ -441,7 +441,7 @@ test("Rule E: pointercancel, blur, Escape cancel drag without preview; fractiona
     if (action === "overview") return { result: { result: overview } };
     if (action === "shares.preview") {
       previewCalls.push(payload.changes);
-      return { result: { result: { division: overview.division, budget: null, changes: [], notes: [], opens: [], closes: [], covers: [], offers: [] } } };
+      return { result: { result: { division: overview.division, budget: null, changes: [], notes: [], opens: [], closes: [], covers: [], offers: [], "ends-limits": [] } } };
     }
     return { result: { refused: { code: "invalid-call", message: action } } };
   });
@@ -477,7 +477,7 @@ test("Rule F: focus returns to usable control on Escape cancel and Enter save (t
   const env = createPageEnv(async ({ action }) => {
     if (action === "overview") return { result: { result: overview } };
     if (action === "shares.preview") {
-      return { result: { result: { division: overview.division, budget: null, changes: [], notes: [], opens: [], closes: [], covers: [], offers: [] } } };
+      return { result: { result: { division: overview.division, budget: null, changes: [], notes: [], opens: [], closes: [], covers: [], offers: [], "ends-limits": [] } } };
     }
     if (action === "shares.save") {
       return { result: { result: { "undo-until": new Date(Date.now() + 60_000).toISOString() } } };
@@ -564,7 +564,7 @@ test("Rule H: Covers never guesses before preview and displays Broam's resolved 
       }
       return {
         result: {
-          result: { division: overview.division, budget: payload.budget, changes: [], notes: [], opens: [], closes: [], covers, offers: [] },
+          result: { division: overview.division, budget: payload.budget, changes: [], notes: [], opens: [], closes: [], covers, offers: [], "ends-limits": [] },
         },
       };
     }
@@ -688,10 +688,10 @@ test("Round 2 Rule 2: single mutation guard blocks open editors when unreachable
     }
     if (action === "shares.preview") {
       if (previewDown) return { error: { code: "unavailable", message: "Preview timed out." } };
-      return { result: { result: { division: overview.division, budget: null, changes: [], notes: [], opens: [], closes: [], covers: [], offers: [] } } };
+      return { result: { result: { division: overview.division, budget: null, changes: [], notes: [], opens: [], closes: [], covers: [], offers: [], "ends-limits": [] } } };
     }
     if (action === "budget.preview") {
-      return { result: { result: { division: overview.division, budget: "docs", changes: [], notes: [], opens: [], closes: [], covers: [], offers: [] } } };
+      return { result: { result: { division: overview.division, budget: "docs", changes: [], notes: [], opens: [], closes: [], covers: [], offers: [], "ends-limits": [] } } };
     }
     if (action === "shares.save") {
       if (payload.changes?.[0]?.target?.kind === "type-cap") capSaves += 1;
@@ -825,7 +825,7 @@ test("Round 2 Rule 3: delayed async reply never steals focus moved outside the p
   const env = createPageEnv(async ({ action }) => {
     if (action === "overview") return { result: { result: overview } };
     if (action === "shares.preview") {
-      return { result: { result: { division: overview.division, budget: null, changes: [], notes: [], opens: [], closes: [], covers: [], offers: [] } } };
+      return { result: { result: { division: overview.division, budget: null, changes: [], notes: [], opens: [], closes: [], covers: [], offers: [], "ends-limits": [] } } };
     }
     if (action === "shares.save") {
       await new Promise((resolve) => {
@@ -981,7 +981,7 @@ test("Round 3: confirmed save settles draft, Undo, and focus immediately before 
       return { result: { result: overview1 } };
     }
     if (action === "shares.preview") {
-      return { result: { result: { division: overview2.division, budget: null, changes: [], notes: [], opens: [], closes: [], covers: [], offers: [] } } };
+      return { result: { result: { division: overview2.division, budget: null, changes: [], notes: [], opens: [], closes: [], covers: [], offers: [], "ends-limits": [] } } };
     }
     if (action === "shares.save") {
       return { result: { result: { "undo-until": new Date(Date.now() + 600_000).toISOString() } } };
@@ -1515,7 +1515,7 @@ test("Division revision: saves send the preview's revision (never a newer overvi
             opens: [],
             closes: [],
             covers: [],
-            offers: [],
+            offers: [], "ends-limits": [],
           },
         },
       };
@@ -1561,7 +1561,7 @@ test("Division revision: saves send the preview's revision (never a newer overvi
       }
       return {
         result: {
-          result: { division: next, budget: payload.budget, changes: [], notes: [], opens: [], closes: [], covers, offers: [] },
+          result: { division: next, budget: payload.budget, changes: [], notes: [], opens: [], closes: [], covers, offers: [], "ends-limits": [] },
         },
       };
     }
@@ -1689,7 +1689,7 @@ test("Division revision: lost answer retry keeps exact change-id and old revisio
     if (action === "shares.preview") {
       return {
         result: {
-          result: { division: structuredClone(serverOverview.division), budget: null, changes: [], notes: [], opens: [], closes: [], covers: [], offers: [] },
+          result: { division: structuredClone(serverOverview.division), budget: null, changes: [], notes: [], opens: [], closes: [], covers: [], offers: [], "ends-limits": [] },
         },
       };
     }
@@ -1900,7 +1900,7 @@ test("Session and preview guards: remount hides cached figures/presses/Undo unti
       }
       return {
         result: {
-          result: { division: next, budget: payload.budget, changes: [], notes: [], opens: [], closes: [], covers, offers: [] },
+          result: { division: next, budget: payload.budget, changes: [], notes: [], opens: [], closes: [], covers, offers: [], "ends-limits": [] },
         },
       };
     }
@@ -2043,7 +2043,7 @@ test("Draft as delta and form-revision alignment: new environment on rename, con
       b.covers = structuredClone(payload.covers);
       return {
         result: {
-          result: { division: next, budget: payload.budget, changes: [], notes: [], opens: [], closes: [], covers, offers: [] },
+          result: { division: next, budget: payload.budget, changes: [], notes: [], opens: [], closes: [], covers, offers: [], "ends-limits": [] },
         },
       };
     }
@@ -2080,7 +2080,7 @@ test("Draft as delta and form-revision alignment: new environment on rename, con
             opens: [],
             closes: [],
             covers: [],
-            offers: [],
+            offers: [], "ends-limits": [],
           },
         },
       };
@@ -2303,7 +2303,7 @@ test("Remove budget names the form's row revision even while edit preview is pen
       }
       return {
         result: {
-          result: { division: next, budget: payload.budget, changes: [], notes: [], opens: [], closes: [], covers: [], offers: [] },
+          result: { division: next, budget: payload.budget, changes: [], notes: [], opens: [], closes: [], covers: [], offers: [], "ends-limits": [] },
         },
       };
     }
@@ -2397,7 +2397,7 @@ test("Changes are detected by comparing against starting values: reverted name, 
       }
       return {
         result: {
-          result: { division: next, budget: payload.budget, changes: [], notes: [], opens: [], closes: [], covers: [], offers: [] },
+          result: { division: next, budget: payload.budget, changes: [], notes: [], opens: [], closes: [], covers: [], offers: [], "ends-limits": [] },
         },
       };
     }
@@ -2434,7 +2434,7 @@ test("Changes are detected by comparing against starting values: reverted name, 
             opens: [],
             closes: [],
             covers: [],
-            offers: [],
+            offers: [], "ends-limits": [],
           },
         },
       };
@@ -2585,7 +2585,7 @@ test("Every revision-sending press names the revision drawn at that place when a
             opens: [],
             closes: [],
             covers: [],
-            offers: [],
+            offers: [], "ends-limits": [],
           },
         },
       };
@@ -2600,7 +2600,7 @@ test("Every revision-sending press names the revision drawn at that place when a
       const next = structuredClone(serverOverview.division);
       return {
         result: {
-          result: { division: next, budget: payload.budget?.name ? "docs" : payload.budget, changes: [], notes: [], opens: [], closes: [], covers: [], offers: [] },
+          result: { division: next, budget: payload.budget?.name ? "docs" : payload.budget, changes: [], notes: [], opens: [], closes: [], covers: [], offers: [], "ends-limits": [] },
         },
       };
     }
@@ -2760,7 +2760,7 @@ test("Field-by-field rebuild table: name, cover (project, environment, group), s
         }
         return {
           result: {
-            result: { division: next, budget: payload.budget, changes: [], notes: [], opens: [], closes: [], covers: [], offers: [] },
+            result: { division: next, budget: payload.budget, changes: [], notes: [], opens: [], closes: [], covers: [], offers: [], "ends-limits": [] },
           },
         };
       }
@@ -2799,7 +2799,7 @@ test("Field-by-field rebuild table: name, cover (project, environment, group), s
               opens: [],
               closes: [],
               covers: [],
-              offers: [],
+              offers: [], "ends-limits": [],
             },
           },
         };
@@ -3161,7 +3161,7 @@ test("Concurrent rebuild reproductions: edit name reverted after rebase and work
       }
       return {
         result: {
-          result: { division: next, budget: payload.budget, changes: [], notes: [], opens: [], closes: [], covers: [], offers: [] },
+          result: { division: next, budget: payload.budget, changes: [], notes: [], opens: [], closes: [], covers: [], offers: [], "ends-limits": [] },
         },
       };
     }
@@ -3195,7 +3195,7 @@ test("Concurrent rebuild reproductions: edit name reverted after rebase and work
             opens: [],
             closes: [],
             covers: [],
-            offers: [],
+            offers: [], "ends-limits": [],
           },
         },
       };

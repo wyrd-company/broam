@@ -4,7 +4,7 @@ import { test } from "node:test";
 import { divisionView } from "../src/api/division.ts";
 import { withLending, withNewBudget, withShares, Refused, type Budgeting, type There } from "../src/budgets/budgets.ts";
 import { budgetFor, sliceOn, UNASSIGNED } from "../src/budgets/division.ts";
-import type { Held } from "../src/budgets/waiting.ts";
+import { expectedOf, type Held } from "../src/budgets/waiting.ts";
 import { isDownToReserve } from "../src/budgets/payments.ts";
 import { decide, gateOf, openNow } from "../src/decisions/decisions.ts";
 import type { GoingClaim, SliceNow, Standing } from "../src/decisions/standing.ts";
@@ -56,11 +56,14 @@ interface Run {
   readonly until: Seconds;
 }
 
-for (const seed of (process.env["SEEDS"] ?? "3,6").split(",").map(Number)) {
+for (const seed of (process.env["SEEDS"] ?? "6,11").split(",").map(Number)) {
   test(`in random weeks what is lent is what is borrowed, once, and never what its lender needs ${seed}`, async () => {
     let state = seed * 7919;
     const random = (): number => (state = (state * 48271) % 2147483647) / 2147483647;
     const oneOf = <Item>(items: readonly Item[]): Item => items[Math.floor(random() * items.length)]!;
+    let otherState = seed * 104729;
+    /** For what came to this test later, so that the rest goes as it did. */
+    const otherRandom = (): number => (otherState = (otherState * 48271) % 2147483647) / 2147483647;
     let now = MONDAY;
     const provider = new Provider();
     let claims: GoingClaim[] = [];
@@ -84,11 +87,13 @@ for (const seed of (process.env["SEEDS"] ?? "3,6").split(",").map(Number)) {
       }
     };
     for (const [owner, share] of Object.entries(SHARES)) change(all, (before) => withNewBudget(before, { name: owner, owner, product: null, share, covers: [] }, THERE));
-    for (const owner of OWNERS) change([keeping], (before) => withLending(before, owner, false));
+    for (const owner of OWNERS) change([keeping], (before) => withLending(before, owner, { lends: false }));
 
     let runs: Run[] = [];
     let threads = 0;
     const seen = new Set<string>();
+    /** How far each budget that never borrows can go past its share: what it was past that when it closed, and what its runs in progress could still use. */
+    const kept = new Map<string, { readonly share: number; readonly most: number }>();
     /** How much each owner asks for: some more than their share, some much less. */
     const demand = new Map(OWNERS.map((owner) => [owner, random() < 0.5 ? 0.3 : 1.6]));
     const begin = (owner: string, thread: string): boolean => {
@@ -121,11 +126,16 @@ for (const seed of (process.env["SEEDS"] ?? "3,6").split(",").map(Number)) {
           if (random() < 0.5) change(all, (before) => withShares(before, [{ target: { kind: "budget", budget: oneOf(["docs", "tools", "shop/one"]) }, pool: null, share: Math.floor(5 + random() * 20) }], THERE));
           else {
             const [owner, lends] = [oneOf(OWNERS), random() < 0.7];
-            change([steady], (before) => withLending(before, owner, lends));
+            change([steady], (before) => withLending(before, owner, { lends }));
           }
         } catch (error) {
           if (!(error instanceof Refused)) throw error;
         }
+      }
+      if (otherRandom() < 0.02) {
+        // One that borrows keeps what it has, and gets no more of it.
+        const [owner, neverBorrows] = [OWNERS[Math.floor(otherRandom() * OWNERS.length)]!, otherRandom() < 0.6];
+        change([steady], (before) => withLending(before, owner, { "never-borrows": neverBorrows }));
       }
       check(steady, `step ${step}`);
 
@@ -155,7 +165,7 @@ for (const seed of (process.env["SEEDS"] ?? "3,6").split(",").map(Number)) {
         assert.ok([...(without?.slices.values() ?? [])].every(({ shown, back }) => shown.lent === 0 && back === 0));
       }
     }
-    for (const what of ["a loan", "a loan of two", "a lender that came back", "a turn that ended", "a time that is an estimate", "a new week"]) assert.ok(seen.has(what), `${what} never happened`);
+    for (const what of ["a loan", "a loan of two", "a lender that came back", "a turn that ended", "a time that is an estimate", "a budget that never borrows closed", "a new week"]) assert.ok(seen.has(what), `${what} never happened`);
 
     function check({ standings, budgets, store }: Wired, what: string): void {
       const stand: Standing = standings.now;
@@ -184,13 +194,13 @@ for (const seed of (process.env["SEEDS"] ?? "3,6").split(",").map(Number)) {
       const { to, from } = measured.state!.present!;
       const passed = (to - beganAt!) / WEEK;
       const waiting = new Map<string, number>();
-      for (const one of held) waiting.set(budgetFor(division, one.owner), (waiting.get(budgetFor(division, one.owner)) ?? 0) + 0.5);
+      for (const one of held) waiting.set(budgetFor(division, { owner: one.owner }), (waiting.get(budgetFor(division, { owner: one.owner })) ?? 0) + expectedOf(pool.expected, null, one.model));
       let [canLend, loans] = [0, 0];
       for (const [budget, slice] of pool.slices) {
         const share = sliceOn(division, budget, POOL);
         const { ordinary } = slice;
         loans += Math.max(0, ordinary - share);
-        const work = measured.charges.filter(({ session }) => budgetFor(division, session!.split("#")[0]!) === budget).reduce((sum, charge) => sum + charge.work * (1 - (charge.paid ?? 0) / charge.percent || 1), 0);
+        const work = measured.charges.filter(({ session }) => budgetFor(division, { owner: session!.split("#")[0]! }) === budget).reduce((sum, charge) => sum + charge.work * (1 - (charge.paid ?? 0) / charge.percent || 1), 0);
         const needs = to === from ? 0 : (work / measured.state!.present!.workPerPercent!) * ((resetsAt - to) / (to - from));
         const expected = Math.max(0, share - ordinary - needs - (waiting.get(budget) ?? 0));
         if (to - from >= DAY && !division.keeps.has(budget)) canLend += expected * passed ** 2;
@@ -207,6 +217,21 @@ for (const seed of (process.env["SEEDS"] ?? "3,6").split(",").map(Number)) {
       for (const { budget, state: gate, reopens } of gates) {
         const slice: SliceNow = pool.slices.get(budget)!;
         const isOpen: boolean = (slice.ordinary < slice.share - 1e-9 || openNow(pool, stand, budget) > 1e-9) && (!isDown || slice.back > 1e-9);
+        if (division.neverBorrows.has(budget)) {
+          assert.equal(openNow(pool, stand, budget), 0, `${what}: ${budget} never borrows`);
+          if (gate === "closed" && reopens !== null) assert.equal(reopens.about, false, `${what}: ${budget} opens at the reset`);
+          assert.notEqual(lending.borrower, budget, what);
+          if (slice.ordinary >= slice.share) seen.add("a budget that never borrows closed");
+          // Nothing begins in it once its share is used, so it goes past that by what its last turns still use.
+          const beyond = Math.max(0, slice.ordinary - slice.share);
+          const running = runs.filter(({ owner }) => budgetFor(division, { owner }) === budget).reduce((sum, { pace, until }) => sum + (pace * 1.5 * (until - now)) / INTERVAL, 0);
+          const before = kept.get(budget);
+          const most = before?.share === slice.share ? before.most : beyond + running;
+          // A provider says whole percents, so what was charged is off by as much until the next one.
+          assert.ok(beyond <= most + 1, `${what}: ${budget} is ${beyond} past its share, and ${most} was under way`);
+          if (slice.ordinary < slice.share) kept.delete(budget);
+          else kept.set(budget, { share: slice.share, most });
+        } else kept.delete(budget);
         assert.equal(gate, !isOpen ? "closed" : pool.narrowed.has(budget) ? "narrowed" : "open", `${what}: ${budget}`);
         if (reopens === null) continue;
         const at = Date.parse(reopens.at) / 1000;

@@ -621,7 +621,7 @@ test("Chromium Rule 2 & 3: split press (same meaning & changed meaning) for form
             opens: [],
             closes: [],
             covers: [],
-            offers: [],
+            offers: [], "ends-limits": [],
           },
         },
       };
@@ -641,7 +641,7 @@ test("Chromium Rule 2 & 3: split press (same meaning & changed meaning) for form
             opens: [],
             closes: [],
             covers: [],
-            offers: [],
+            offers: [], "ends-limits": [],
           },
         },
       };
@@ -915,7 +915,7 @@ test("Chromium Rule 3: renewal during share drag, during typing in fields, and d
             opens: [],
             closes: [],
             covers: [],
-            offers: [],
+            offers: [], "ends-limits": [],
           },
         },
       };
@@ -931,7 +931,7 @@ test("Chromium Rule 3: renewal during share drag, during typing in fields, and d
             opens: [],
             closes: [],
             covers: [],
-            offers: [],
+            offers: [], "ends-limits": [],
           },
         },
       };

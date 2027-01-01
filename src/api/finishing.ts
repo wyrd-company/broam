@@ -50,7 +50,7 @@ export class Finishing {
   #finish(epic: Owner, change: string, report: Finish["report"]): Made & { readonly name: string; readonly returned: Shared | null; readonly into: BudgetRef } {
     const { store, budgets, standings, now } = this.#parts;
     const before = budgets.now();
-    const changed = withFinished(before, epic);
+    const changed = withFinished(before, epic, now());
     const own = before.division.budgets.get(epic) ?? null;
     const settings = budgets.settingsFor(changed);
     if (this.#estimateOf(epic) !== undefined) settings.set(ESTIMATE(epic), null);
@@ -104,7 +104,7 @@ export class Finishing {
       const { division } = budgets.now();
       const others = this.#others(epic, { workspace, thread }, ownerOf);
       const ended = store.finished().find((one) => one.epic === epic);
-      if (ended !== undefined) return { epic, name: ended.name, finished: endView(ended), already: true, "put-back-at": null, returned: null, "counts-in": refTo(division, budgetFor(division, epic)), ...others };
+      if (ended !== undefined) return { epic, name: ended.name, finished: endView(ended), already: true, "put-back-at": null, returned: null, "counts-in": refTo(division, budgetFor(division, { owner: epic })), ...others };
       const name = this.#nameOf(epic);
       if (store.endOf(epic) === "kept-open") return refused(409, "epic-kept-open", `A person put ${name} back after an agent had finished it. It stays open until a person finishes it. Do not report it again.`);
       if (history.ancestorsOf(workspace, thread).slice(1).some((one) => ownerOf(one) === epic)) return refused(422, "epic-run-by-another", `Another thread of ${name} started this one, and that thread reports the end of the epic. Tell it that your part is done.`);
@@ -157,7 +157,7 @@ export class Finishing {
       // One that was removed since has only its ID.
       workspace: report === null ? null : { id: report.workspace, name: workspaces.get(report.workspace) ?? report.workspace },
       returned: this.#returned(returned),
-      "counts-in": refTo(division, budgetFor(division, epic)),
+      "counts-in": refTo(division, budgetFor(division, { owner: epic })),
       "undo-until": time(until),
     }));
   }

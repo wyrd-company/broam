@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 
 import definition from "../../docs/specifications/agent-tools.schema.v1.json" with { type: "json" };
 import type { ToolInputs } from "../interface/agent-tools.generated.ts";
-import type { BudgetList, BudgetRoom, Epic, EpicFinished, ErrorAnswer, EstimateRequest, FinishRequest, Label, ModelChoice, StartAnswer, StartRequest, Time } from "../interface/http-api.generated.ts";
+import type { BudgetList, BudgetRef, BudgetRoom, Epic, EpicFinished, ErrorAnswer, EstimateRequest, FinishRequest, Label, ModelChoice, StartAnswer, StartRequest, Time } from "../interface/http-api.generated.ts";
 import { validator, type JsonSchema } from "../interface/definitions.ts";
 
 /** What Broam said to a question. */
@@ -86,6 +86,9 @@ function endOf({ finished, estimate }: Epic, called: string): string {
   return estimate?.tasks == null ? `${called} is not finished.` : `${called} is not finished: ${estimate["finished-tasks"]} of ${estimate.tasks} tasks are.`;
 }
 
+/** What work counts for, in a sentence about a thread, where "Unassigned" means nothing. */
+const counted = ({ id, name }: BudgetRef): string => (id === "unassigned" ? "as work without a budget" : `for ${name}`);
+
 const begin = (request: string, { "provider-instance": instance, model }: ModelChoice): string => `call delegate_task with clientRequestId ${request}, provider instance ${instance} and model ${model}`;
 const ASKS_ITSELF = "The new thread asks Broam itself before its first turn.";
 /** What a start's state asks of the agent. */
@@ -121,7 +124,7 @@ async function showEpic(epic: string, caller: Caller): Promise<Said> {
   if (found.status !== 200) return found.status === 0 ? refused(found) : fail(NO_BUDGETS);
   if (budgets.status !== 200) return budgets.status === 0 ? refused(budgets) : fail(NO_BUDGETS);
   const { name, finished, "counts-in": countsIn } = found.body;
-  const where = finished !== null ? ` Its work counts for ${countsIn.name} now.` : countsIn.id === epic ? "" : ` It has no budget of its own, so its work counts for ${countsIn.name}.`;
+  const where = finished !== null ? ` Its work counts ${counted(countsIn)} now.` : countsIn.id === epic ? "" : ` It has no budget of its own, so its work counts ${counted(countsIn)}.`;
   const rooms = budgets.body.budgets.find(({ id }) => id === countsIn.id)?.pools ?? [];
   return say([`${endOf(found.body, `${name} (${epic})`)}${where}`, ...(budgets.body["limits-set"] ? roomsOf(rooms, budgets.body) : [NO_BUDGETS])].join("\n"));
 }
@@ -148,9 +151,9 @@ const TOOLS: Tools = {
     const owner = label.owner.value === "unassigned" ? null : label.owner.value;
     const type = label["work-type"].value === null ? "" : `, as ${label["work-type"].value}`;
     const head =
-      owner === null ? `This thread works for no project or epic, so it counts for ${budget.name}${type}.`
+      owner === null ? `This thread works for no project or epic, so it counts ${counted(budget)}${type}.`
       : owner === budget.id ? `This thread counts for ${budget.name} (${owner})${type}.`
-      : `This thread works for ${owner}, which has no budget of its own and counts for ${budget.name}${type}.`;
+      : `This thread works for ${owner}, which has no budget of its own and counts ${counted(budget)}${type}.`;
     const found = isEpic(owner) ? await askEpic(owner, caller) : null;
     return say([head, ...roomsOf(budgets.find(({ id }) => id === budget.id)!.pools, answer.body), ...(found?.status === 200 ? [endOf(found.body, found.body.name)] : [])].join("\n"));
   },
@@ -240,14 +243,14 @@ const TOOLS: Tools = {
       return say(`${error.message}, so the epic may not be finished there yet. Nothing waits for it: try again before you end your work.`);
     }
     if (answer.status !== 200) return answer.status === 0 ? refused(answer) : fail("Broam finished nothing.");
-    const { name, finished, already, "put-back-at": putBack, returned, "counts-in": { name: into }, running, waiting } = answer.body;
+    const { name, finished, already, "put-back-at": putBack, returned, "counts-in": into, running, waiting } = answer.body;
     // The answer was lost, and a person was quicker than the same report sent again.
     if (putBack !== null) return say(`${name} was finished, and a person has put it back on ${when(putBack)}. It is open again until a person finishes it. Do not report it again.`);
     if (already) return say(`${name} was finished already, by ${finished.by === "agent" ? "an agent" : "a person"} on ${when(finished.at)}. Nothing has changed.`);
     const seen = "and people see that on the Budget page.";
     const share = returned === null ? null : [`${returned.share}%`, ...(returned.exceptions.length === 0 ? [] : [`and ${listed(returned.exceptions.map(({ pool, share: there }) => `${there}% on ${pool.name}`))},`])].join(", ");
-    const goOn = running + waiting === 0 ? `This thread goes on, and counts for ${into}.` : `${others(name, running, waiting)} They and this thread go on, and count for ${into} now.`;
-    return say(`${share === null ? `${name} is finished, ${seen}` : `${name} is finished. Its share of ${share} is back in ${into}, ${seen}`} ${goOn}`);
+    const goOn = running + waiting === 0 ? `This thread goes on, and counts ${counted(into)}.` : `${others(name, running, waiting)} They and this thread go on, and count ${counted(into)} now.`;
+    return say(`${share === null ? `${name} is finished, ${seen}` : `${name} is finished. Its share of ${share} is back in ${into.name}, ${seen}`} ${goOn}`);
   },
 };
 

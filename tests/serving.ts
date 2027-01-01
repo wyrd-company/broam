@@ -18,6 +18,7 @@ import { assertDefined, assertResult } from "./definition.ts";
 import { KiroshiStandIn } from "./stand-ins/kiroshi.ts";
 import { T3CodeStandIn, type StandInThread } from "./stand-ins/t3code.ts";
 import { XolotlStandIn } from "./stand-ins/xolotl.ts";
+import { setOldLimit } from "./old-limits.ts";
 import { MONDAY } from "./told.ts";
 import { until } from "./until.ts";
 
@@ -183,6 +184,14 @@ export class Serving {
     return count;
   }
 
+  /** Has a limit by type of work that a person set in Broam 0.1, on every pool or on one. */
+  async oldLimit(type: string, share: number, pool: string | null = null): Promise<void> {
+    const store = new Store(join(this.#folder, "data"), "write");
+    setOldLimit(store, this.clock.now, type, share, pool);
+    store.close();
+    await this.broam.look();
+  }
+
   /** What Broam keeps of turns. It has to be halted, because it has that file alone. */
   turns(): TurnStore {
     return new TurnStore(join(this.#folder, "data"));
@@ -247,7 +256,7 @@ export class Serving {
     id: string = randomUUID(),
     changed?: Record<string, unknown>,
   ): Promise<PeopleActions[Action]["result"]> {
-    const needsRevision = action === "shares.save" || action === "budget.add" || action === "budget.edit" || action === "budget.remove" || action === "epic.finish" || action === "lending.save" || action === "workspace.hold" || action === "workspace.remove";
+    const needsRevision = action === "shares.save" || action === "budget.add" || action === "budget.edit" || action === "budget.remove" || action === "epic.finish" || action === "lending.save" || action === "limit.end" || action === "workspace.hold" || action === "workspace.remove";
     const revision = needsRevision && !("revision" in payload) ? { revision: (await this.person("budgets", {})).division.revision } : {};
     let extra: Record<string, unknown> = {};
     if (action === "thread.label" && !("saw" in payload)) {

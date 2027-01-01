@@ -38,6 +38,7 @@ export const ACTIONS = Object.freeze([
   "promotion.remove",
   "workspace.hold",
   "workspace.remove",
+  "limit.end",
   "change.undo",
 ]);
 

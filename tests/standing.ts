@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 
 import { NOTHING_NOTED, type Noted } from "../src/budgets/counting.ts";
-import { UNDIVIDED, withBudget, withShare, type Divided, type Division, type OutOfBounds } from "../src/budgets/division.ts";
+import { UNDIVIDED, withBudget, type Divided, type Division, type OutOfBounds } from "../src/budgets/division.ts";
 import { totalOf } from "../src/budgets/lending.ts";
 import type { Borrower } from "../src/decisions/borrowers.ts";
 import type { Asked, NarrowedHolder, Stands } from "../src/decisions/decisions.ts";
@@ -19,7 +19,7 @@ export const CLAUDE = limit("claude", "7d");
 export const done = (outcome: Divided | OutOfBounds): Division => ("code" in outcome ? assert.fail(JSON.stringify(outcome)) : outcome.division);
 export const divided = (shares: Record<string, number>, caps: Record<string, number> = {}, keeps: readonly string[] = []): Division => {
   const budgets = Object.entries(shares).reduce((division, [id, share]) => done(withBudget(division, id, id.split("/").at(-1)!.replace(/^./u, (first) => first.toUpperCase()), share)), UNDIVIDED);
-  return { ...Object.entries(caps).reduce((division, [type, share]) => done(withShare(division, { kind: "type-cap", "work-type": type }, null, share)), budgets), keeps: new Set(keeps) };
+  return { ...budgets, caps: new Map(Object.entries(caps).map(([type, share]) => [type, { share, only: new Map() }])), keeps: new Set(keeps) };
 };
 
 export interface Used {

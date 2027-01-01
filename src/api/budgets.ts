@@ -3,6 +3,7 @@ import type { Estimate } from "../budgets/estimates.ts";
 import { tenth } from "../budgets/tenths.ts";
 import { budgetName, gateOf, leftForStart, type Stands } from "../decisions/decisions.ts";
 import type { BudgetId, BudgetList, BudgetRef, BudgetRoom, Epic, Label, ThreadId } from "../interface/http-api.generated.ts";
+import { purposeBy } from "../labels/labels.ts";
 import { nameOf } from "../pools/limits.ts";
 import type { Seconds } from "../pools/types.ts";
 import type { StoredFinish } from "../store/store.ts";
@@ -16,7 +17,7 @@ export function budgetList(standing: Stands, now: Seconds, thread: { readonly th
   return {
     at: time(now),
     "limits-set": standing.isLimited,
-    thread: thread === null ? null : { ...thread, budget: refOf(standing, budgetFor(division, thread.label.owner.value)) },
+    thread: thread === null ? null : { ...thread, budget: refOf(standing, budgetFor(division, purposeBy(thread.label))) },
     "unread-providers": unreadView(standing.unread),
     budgets: inOrder(division).map((id) => ({
       ...refOf(standing, id),
@@ -60,7 +61,7 @@ export function epicView(standing: Stands, epic: string, { estimate, finish, isK
     name: hasBudget ? budgetName(standing.division, epic) : (finish?.name ?? estimate?.name ?? epic.slice(epic.indexOf("/") + 1)),
     finished: finish === null ? null : endView(finish),
     "kept-open": isKeptOpen,
-    "counts-in": refOf(standing, budgetFor(standing.division, epic)),
+    "counts-in": refOf(standing, budgetFor(standing.division, { owner: epic })),
     estimate: estimate === null ? null : { tasks: estimate.tasks, "finished-tasks": estimate.finishedTasks },
   };
 }

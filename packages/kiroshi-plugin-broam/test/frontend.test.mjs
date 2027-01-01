@@ -137,7 +137,7 @@ test("typing a share previews via Broam, recovers from refusal with limit, and r
             opens: [{ target: ch.target, pool: "claude/7d", until: null }],
             closes: [],
             covers: [],
-            offers: [],
+            offers: [], "ends-limits": [],
           },
         },
       };
@@ -251,7 +251,7 @@ test("Covers list, AddBudget, lending switch, loan without parts, and workspace 
             opens: [],
             closes: [],
             covers,
-            offers: [{ pool: "antigravity/gemini-weekly", share: 35 }],
+            offers: [{ pool: "antigravity/gemini-weekly", share: 35 }], "ends-limits": [],
           },
         },
       };
@@ -455,6 +455,7 @@ test("slow budget.preview keeps bar and table on base division until preview arr
         most: 20,
         "share-beside-epics": share,
         lends: true,
+        "never-borrows": false,
         covers: payload.budget.covers,
         estimate: null,
         pools: next.pools.map((p, idx) => ({
@@ -489,7 +490,7 @@ test("slow budget.preview keeps bar and table on base division until preview arr
                 ],
               },
             ],
-            offers: [],
+            offers: [], "ends-limits": [],
           },
         },
       };
