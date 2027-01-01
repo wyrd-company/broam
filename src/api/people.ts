@@ -249,8 +249,7 @@ export function peopleActions({ store, budgets, labels, changes, standings, fini
           const pool = standing.pools.get(id);
           return missedAt === null || pool?.limit.account !== account || pool.resetsAt === null ? [] : [{ pool: poolRefOf(pool.limit), expectedAt, resetsAt: pool.resetsAt, since: missedAt }];
         }),
-        // These come with the limits by type of work from before 0.2.0.
-        oldLimits: [],
+        oldLimits: oldLimitsOf(standing.division.caps).map((limit) => ({ limit, since: store.state("old-limits-since") ?? state.now })),
         planned: plannedEpics(standing.division, standing.estimates, estimateViews(state)).map((epic) => ({ epic, since: saidSince(estimates.filter(({ of }) => of === epic.owner)) })),
       });
     },

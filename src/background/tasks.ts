@@ -111,6 +111,8 @@ export class Tasks {
     this.#changes.forget();
     this.#store.forgetWorkflows(this.now - 5 * WEEK);
     this.#pools.pass();
+    // Limits by type of work are from before 0.2.0, so the first pass that finds one is that of the update.
+    if (this.#store.state("old-limits-since") === null && this.#budgets.now().division.caps.size > 0) this.#store.setState("old-limits-since", this.now);
     this.#standings.refresh();
     return { accountsLeftOut: this.#pools.latest.accountsLeftOut };
   }

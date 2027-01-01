@@ -30,7 +30,7 @@ const withProjects = (work: (broam: Serving) => Promise<void>, prepare: (broam: 
     await broam.stop();
   }
 };
-const division = async (broam: Serving): Promise<Division> => (await broam.person("overview", {})).division;
+const division = async (broam: Serving): Promise<Division> => (await broam.person("budgets", {})).division;
 /** What each budget used of Claude's week beside its epics. */
 const used = async (broam: Serving): Promise<Record<string, number>> => Object.fromEntries((await division(broam)).budgets.map(({ id, pools }) => [id, pools.find(({ pool }) => pool === CLAUDE)!.own.used]));
 const near = (actual: number | undefined, expected: number, by = 0.3): void => assert.ok(Math.abs(actual! - expected) <= by, `${actual} is not about ${expected}`);
@@ -180,10 +180,39 @@ suite("budgets by type of work", () => {
     await broam.change("budget.add", { budget: updates() });
     await broam.change("budget.edit", { budget: "dependency-updates", name: "Updates", share: 12, lends: false, "never-borrows": true, covers: [UPDATES, { kind: "work-type", "work-type": "building" }] });
     const edited = (await division(broam)).budgets.find((one) => one.id === "dependency-updates")!;
-    assert.deepEqual([edited.name, edited.share, edited.lends, edited["never-borrows"], edited.covers!.length], ["Updates", 12, false, true, 2]);
+    assert.deepEqual([edited.name, edited.share, edited.lends, edited["never-borrows"], (await broam.person("budget", { budget: edited.id })).covers.length], ["Updates", 12, false, true, 2]);
     near((await used(broam))["dependency-updates"], 7);
     const mixed = await broam.asked("budget.preview", { budget: "dependency-updates", name: "Updates", covers: [UPDATES, { kind: "workspace", workspace: broam.box.id }] });
     assert.equal(mixed.refused!.code, "cannot-cover");
+  }));
+
+  test("the open row, the form and a finished week know a budget for types of work", withProjects(async (broam) => {
+    await broam.change("budget.add", { budget: updates({ "never-borrows": true }) });
+    for (const [thread, project] of [["one", "shop"], ["two", "tools"]] as const) {
+      await broam.thread(thread, { project });
+      await broam.automation("PUT", "/v1/threads/{thread}/label", { "work-type": "dependency-updates" }, { thread });
+    }
+    await broam.thread("three");
+    // Nobody gave its owner a budget.
+    await broam.automation("PUT", "/v1/threads/{thread}/label", { owner: "billing" }, { thread: "two" });
+    await broam.work(MONDAY + DAY, { one: 4 / 23, two: 2 / 23, three: 1 / 23 });
+    const { covers, budget } = await broam.person("budget", { budget: "dependency-updates" });
+    assert.deepEqual([budget.name, covers.map(({ source, name, environment }) => [source, name, environment])], ["Dependency updates", [[UPDATES, "Dependency updates", null]]]);
+    near(covers[0]!.used[0]!.used, 6);
+    const types = (await broam.person("choices", {}))["work-types"];
+    assert.deepEqual(types.map((one) => [one["work-type"], one["covered-by"]]), [["building", null], ["dependency-updates", "dependency-updates"], ["orchestration", null], ["review", null]]);
+
+    broam.clock.now = MONDAY + WEEK + INTERVAL;
+    broam.reset();
+    broam.read(0, broam.clock.now - MINUTE);
+    await broam.broam.look();
+    const rows = async (): Promise<Record<string, readonly [string, number, number | null]>> => Object.fromEntries((await broam.person("report", { by: "budgets" })).pools[0]!.weeks[0]!.rows.map(({ id, name, used: sum, share }) => [id!, [name, sum, share]]));
+    const week = await rows();
+    assert.deepEqual([week["dependency-updates"]![0], week["dependency-updates"]![2]], ["Dependency updates", 10]);
+    near(week["dependency-updates"]![1], 6);
+    near(week["storefront"]![1], 1);
+    await broam.change("budget.remove", { budget: "dependency-updates" });
+    assert.deepEqual(await rows(), week, "it stays as it was");
   }));
 
   test("a budget that goes leaves what it was charged in Unassigned with its share, and only later work counts by its type", withProjects(async (broam) => {
@@ -301,6 +330,29 @@ suite("the limits by type of work of an installation that is updated from 0.1.3"
     await broam.broam.look();
     assert.deepEqual(await heldBy(broam, "dependency-updates"), []);
     assert.deepEqual(await limits(broam), Object.keys(LIMITS));
+  }));
+
+  test("each is a notification from the update on, until it ends", updated(async (broam) => {
+    const told = async (): Promise<unknown[]> => (await broam.person("notifications", {})).notifications.filter(({ kind }) => kind === "old-limit").map(({ text, since, limit }) => [text, since, limit]);
+    const since = "2027-03-01T17:00:00Z";
+    const all = [
+      ["Accessibility is still limited to 30%", since, LIMITS["accessibility"]],
+      ["Building is still limited to 60%", since, LIMITS["building"]],
+      ["Dependency updates is still limited to 10%", since, LIMITS["dependency-updates"]],
+      ["Orchestration is still limited to 0%", since, LIMITS["orchestration"]],
+      ["Review is still limited on some providers", since, LIMITS["review"]],
+    ];
+    assert.deepEqual(await told(), all);
+    broam.clock.now += HOUR;
+    await broam.restart();
+    await broam.broam.look();
+    assert.deepEqual(await told(), all, "the time stays that of the update");
+    const id = "55555555-2222-4333-8444-555555555555";
+    await broam.change("budget.add", { budget: updates({ share: 5 }) }, id);
+    await broam.change("limit.end", { "work-type": "review" });
+    assert.deepEqual(await told(), [all[0], all[1], all[3]]);
+    await broam.change("change.undo", { undo: id });
+    assert.deepEqual((await told()).length, 4);
   }));
 
   test("a person drops each, and an undo brings it back", updated(async (broam) => {

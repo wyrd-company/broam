@@ -31,7 +31,7 @@ export function choices({ now, covers, workspaces, projects, threadGroups, use, 
   return {
     ...beside,
     ...inParts({
-      "work-types": list(workTypes.map((type) => ({ "work-type": type, "covered-by": null, used: use.workTypes.of(type), "last-week": lastWeekOf(type) })), (one) => one["work-type"]),
+      "work-types": list(workTypes.map((type) => ({ "work-type": type, "covered-by": coveredBy({ kind: "work-type", "work-type": type }), used: use.workTypes.of(type), "last-week": lastWeekOf(type) })), (one) => one["work-type"]),
       epics: list(epics, ({ owner }) => owner),
       "thread-groups": list(threadGroups.map(({ id, name }) => ({ id, name, "covered-by": coveredBy({ kind: "thread-group", "thread-group": id }) })), ({ id }) => id),
       workflows: list(workflowViews(workflows, workspaces), ({ workspace, workflow }) => within(workspace.id, workflow)),
@@ -52,9 +52,9 @@ export const workflowViews = (workflows: readonly StoredWorkflow[], workspaces: 
     return found === undefined ? [] : [{ workspace: { id: found.id, name: found.name }, workflow, owner }];
   });
 
-/** The usual work types that Broam always lists alongside any it has seen or that have a cap. */
+/** The usual work types that Broam always lists alongside any others. */
 const USUAL_WORK_TYPES: readonly WorkType[] = ["building", "review", "orchestration", "dependency-updates"];
 
-/** The usual work types together with every work type that Broam has seen or that has a cap, in the order in which a page names them. */
+/** The usual work types together with every work type that Broam has seen, that a budget covers or that has an old limit, in the order in which a page names them. */
 export const typesOf = ({ workTypes, standing }: { readonly workTypes: readonly string[]; readonly standing: Pick<Standing, "division"> }): WorkType[] =>
-  [...new Set([...USUAL_WORK_TYPES, ...workTypes, ...standing.division.caps.keys()])].sort((one, other) => typeName(one).localeCompare(typeName(other), "en"));
+  [...new Set([...USUAL_WORK_TYPES, ...workTypes, ...standing.division.types.keys(), ...standing.division.caps.keys()])].sort((one, other) => typeName(one).localeCompare(typeName(other), "en"));

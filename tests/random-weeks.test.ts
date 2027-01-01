@@ -173,7 +173,7 @@ class Count {
 
 // In both of these every kind of change and both of the rarer refusals happen.
 const ASKED = process.env["SEEDS"]?.split(",").map(Number);
-for (const [seed, isFinishing] of ASKED?.map((seed) => [seed, seed % 2 === 0] as const) ?? ([[73, false], [83, false], [70, true]] as const)) {
+for (const [seed, isFinishing] of ASKED?.map((seed) => [seed, seed % 2 === 0] as const) ?? ([[73, false], [85, false], [70, true]] as const)) {
   test(`whatever people change in random weeks, the budgets add up to the provider's figure and each has what was for it${isFinishing ? ", also when epics end" : ""} ${seed}`, async () => {
     let state = seed * 7919;
     const random: Random = () => (state = (state * 48271) % 2147483647) / 2147483647;
@@ -322,14 +322,14 @@ for (const [seed, isFinishing] of ASKED?.map((seed) => [seed, seed % 2 === 0] as
     };
 
     /** What each budget or work type should have of a pool's charges, by the test's own count. */
-    const expected = (charges: readonly Charge[], part: "owner" | "type", end: Seconds | null = null): Map<string, number> => {
+    const expected = (charges: readonly Charge[], part: "owner" | "type", end: Seconds | null = null, isSettling = end === null): Map<string, number> => {
       const has = budgets.now();
       const sums = new Map<string, number>();
       const at = new Map(SESSIONS.map((session) => [session, [count.of(session, "owner", end), count.of(session, "type", end)] as const]));
       for (const { session, interval, percent } of charges) {
         const [owner, type] = at.get(session!)!.map((of) => of(interval)) as [string | null, string | null];
-        // A settled week has only the owner and the type of each charge, so it is read by those alone.
-        const who = part === "type" ? (type ?? "none") : count.budgetOf(has, owner, type, end === null ? interval : undefined);
+        // Once it is settled, a week has only the owner and the type of each charge, so it is read by those alone.
+        const who = part === "type" ? (type ?? "none") : count.budgetOf(has, owner, type, isSettling ? interval : undefined);
         sums.set(who, (sums.get(who) ?? 0) + percent);
       }
       return sums;
@@ -352,6 +352,22 @@ for (const [seed, isFinishing] of ASKED?.map((seed) => [seed, seed % 2 === 0] as
           const key = `${pool.id} ${by} ${week["ended-at"]}`;
           assert.equal(reported.getOrInsertComputed(key, () => JSON.stringify(week)), JSON.stringify(week), what);
         }
+      }
+    };
+    /** What was written down of each budget as its week was settled is what it had then. A budget that went in that week left its charges where its share went. */
+    const settled = new Set<string>();
+    const checkSettled = (raws: readonly ReturnType<typeof measure>[] | null): void => {
+      for (const [index, limit] of LIMITS.entries()) for (const period of store.periodsOf(limit)) {
+        const key = `${poolId(limit)} ${period.end}`;
+        if (settled.has(key)) continue;
+        settled.add(key);
+        if (raws === null) continue;
+        const own = expected(raws[index]!.ended.find((one) => one.period.end === period.end)!.period.charges, "owner", period.end, true);
+        for (const { budget, used: sum } of store.stoodIn({ ...limit, end: period.end! })) {
+          close(sum, own.get(budget) ?? 0, 0.0001);
+          if (sum > 0 && KINDS.some((kind) => budgets.now().covers.get(sourceKey(kind)) === budget)) happened.set("a finished week has a budget for a type", 1);
+        }
+        happened.set("a week was compared", 1);
       }
     };
     /** Every interval by itself, from the whole record: what Broam keeps adds them up. */
@@ -416,18 +432,21 @@ for (const [seed, isFinishing] of ASKED?.map((seed) => [seed, seed % 2 === 0] as
       await pools.read();
       pools.pass();
       raws = measured();
+      checkSettled(raws);
       check(raws, `after a pass, step ${step}`);
       for (let one = 0; one < (isNear ? 20 : 5); one++) {
         const before = pools.latest;
         changeOne(step * 100 + one);
         // An undo looks at the pools again, and a week can have ended since the pass.
         if (pools.latest !== before) raws = measured();
+        // What an undo settled went by what was so before it.
+        checkSettled(null);
         check(raws, `after a change, step ${step}`);
         now += Math.floor(random() * MINUTE);
       }
     }
     if (count.hasStayed) happened.set("a charge stayed with its share", 1);
-    for (const kind of ["share", "add", "edit", "remove", "label", "move", "project", "undo", "stale", "repeat", "end a limit", "cannot-cover", "a type was paid for", "A week in which this was changed is over.", "A thread that this covers was labelled or moved since.", ...(isFinishing ? ["a charge stayed with its share", "finish", "put back", "This epic was opened again since."] : [])]) assert.ok(happened.has(kind), `${kind} never happened`);
+    for (const kind of ["share", "add", "edit", "remove", "label", "move", "project", "undo", "stale", "repeat", "end a limit", "cannot-cover", "a type was paid for", "a week was compared", "A week in which this was changed is over.", "A thread that this covers was labelled or moved since.", ...(isFinishing ? ["a charge stayed with its share", "finish", "put back", "This epic was opened again since."] : ["a finished week has a budget for a type"])]) assert.ok(happened.has(kind), `${kind} never happened`);
     assert.ok(LIMITS.every((limit) => store.periodsOf(limit).length > 0), "a week was settled");
     assert.ok([...reported.values()].some((week) => JSON.stringify(JSON.parse(week).rows).includes('"borrowed":') && JSON.parse(week).rows.some((row: { readonly lent: number | null }) => (row.lent ?? 0) > 0)), "something was lent in a finished week");
   });
