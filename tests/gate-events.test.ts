@@ -4,7 +4,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 
 import { isKnownEvent } from "../src/interface/gate-events.ts";
 import type { AdmittedStart, GateList, StartAnswer, StartRequest, TurnAnswer } from "../src/interface/http-api.generated.ts";
-import { DAY, INTERVAL, MINUTE, WEEK } from "../src/pools/types.ts";
+import { DAY, HOUR, INTERVAL, intervalAt, MINUTE, WEEK } from "../src/pools/types.ts";
 import { sessionDigest } from "../src/sources/sessions.ts";
 import { assertGateEvent } from "./definition.ts";
 import { Serving } from "./serving.ts";
@@ -201,6 +201,47 @@ suite("gate events end to end", () => {
       assert.equal(turn.action, "begin");
       await until(() => nats.consumerState().get(`storefront\n${POOL}`) === "closed");
       assert.equal(nats.consumerState().get(`storefront\n${POOL}`), "closed", "turn hook loan claim taking last room publishes closed event immediately");
+    } finally {
+      await srv.stop();
+    }
+  });
+
+  test("the live clock opens borrowing when a reset is due and closes it two hours later without another reading", async () => {
+    const nats = new NatsStandIn();
+    const srv = await Serving.start(true, (one) => {
+      one.events = nats;
+      one.box.limits = undefined;
+      const end = intervalAt(one.clock.now);
+      one.clockOffset = end + MINUTE - one.clock.now;
+      const start = end - 4 * DAY;
+      one.xolotl.availableFrom = start;
+      const read = (at: number, used: number) => ({ at, provider: "claude", windows: [{ name: "7d", used, resetsAt: start + WEEK, length: WEEK }] });
+      one.xolotl.reads.length = 0;
+      one.xolotl.reads.push(read(start, 0), read(end - MINUTE, 89));
+      one.xolotl.log.push({ at: end - 2 * INTERVAL + 10, price: 890 });
+    });
+    try {
+      // Unassigned has used 89% on a share of 50%. Only when Store lends all 40% can it borrow one more point.
+      await srv.change("budget.add", { budget: { name: "Store", product: null, share: 40, covers: [] } });
+      const state = () => nats.consumerState().get(`unassigned\n${POOL}`);
+      const gate = async () => (await gatesOf(srv)).gates.find((one) => one.budget === "unassigned" && one.pool === POOL)!;
+      await until(() => state() === "closed");
+      const at = srv.clock.now + 2;
+      await srv.change("reset.expect", { resets: [{ pool: POOL, at: new Date(at * 1000).toISOString() }] });
+      assert.equal((await gate()).state, "closed");
+      await until(() => state() === "open", 3500);
+      assert.equal((await gate()).state, "open");
+
+      // Restart just before the second deadline. During each wait only the event consumer runs.
+      await srv.halt();
+      srv.clockOffset += at + 2 * HOUR - 3 - srv.clock.now;
+      await srv.restart();
+      await until(async () => state() === "open" && (await gate()).state === "open", 2000);
+      await until(() => state() === "closed", 4500);
+      assert.equal((await gate()).state, "closed");
+      const latest = nats.stream.findLast(({ event }) => "gate" in event && event.gate.budget === "unassigned" && event.gate.pool === POOL)!;
+      assert.equal(latest.subject, "broam.gate.closed");
+      assert.ok(Date.parse(latest.event.at) >= (at + 2 * HOUR) * 1000);
     } finally {
       await srv.stop();
     }
