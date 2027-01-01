@@ -33,7 +33,7 @@ proposed-design:
     |---|---|---|
     | Budgets | `budgets`, and `budget` for each open row | When it opens, every 30 seconds, and after a change |
     | A form on it | `choices`, and the previews | When the form opens, and as the person changes it |
-    | Notifications, its count and the dot | `notifications` | Every minute, also while no page is open, and after a change |
+    | Notifications, its count and the dot | `notifications` | Once a minute for all three, also while no page is open, and after a change |
     | Environments | `environments` | When it opens, every 30 seconds, and after a change |
     | Reporting | `report` | When it opens, and when its view changes |
 
@@ -82,7 +82,7 @@ proposed-design:
     | A budget that is closed | `state` |
     | A share that is nearly used up: at least 90% of it, and it runs out before the end of the plan | `used`, `share` and `runs-out-at` of `own` |
     | A provider's limit that stops work before the end of the plan | `reaches-reserve-at`, or a pool that is down to its reserve |
-    | An agent that is not held, and an environment that cannot be reached | The two entries of that kind |
+    | An agent that is not held, and an environment that cannot be reached | The two entries of that kind. A single turn that did not ask, and an environment that has been away for less than a day, are grey |
     | An expected reset that did not come | `state` |
 
     Everything else is grey, use and forecast included. The end of the plan is `plan-until`, so a budget that would run out only after an expected reset is grey. Each amber thing has an icon and a word beside its colour.
@@ -90,21 +90,23 @@ proposed-design:
     | Entry | From when | Until | What a person does there |
     |---|---|---|---|
     | A held reset is due, one entry for those that refill the same and expire together | The [rule for held resets](architecture.yml) says so, and no [expected reset](expected-resets.yml) makes the claim pointless | A reading no longer has it, or it is not due any more | **Open Claude** opens Budgets with that provider's column. The claim itself is made with the provider |
-    | An agent is not held to budgets | It ran a turn without asking within the last day, or two or more since it last asked | Its hook asks, or its environment is only measured | **Copy repair command** |
+    | An agent is not held to budgets | It let two or more turns go ahead since it last asked | Its hook asks, or its environment is only measured | **Copy repair command** |
     | An environment cannot be reached | A day after it last answered | It answers or is disconnected | **Open environment**, where **Disconnect** is |
     | An expected reset did not come | Two hours after its time, by a reading | A new time, its removal, or a reset, also the announced one when it comes after all | **Set a new time**, **Remove** |
     | An old limit by type of work holds | The update | The limit ends | **Add budget**, **Drop the limit** |
     | A planned epic has no budget | It has an estimate | It has a budget, is finished, or its estimate is gone | **Add budget**, **Finish epic** |
 
-    They stand in this order and, within one kind, the oldest first. The agents of an environment that has an entry of its own have none, because they cannot be repaired until it is back. An agent that let a single turn go more than a day ago has none, and Environments shows it. Held threads, extra usage and finished epics have none, because nothing waits for a person there.
+    They stand in this order and, within one kind, the oldest first. The agents of an environment that has an entry of its own have none, because they cannot be repaired until it is back. An agent that let a single turn go has none, because that says nothing about its next turn and would be gone before anybody came. Environments shows it, in grey. Held threads, extra usage and finished epics have none, because nothing waits for a person there.
 
     A held reset is due since a day before it expires, or since the first of the latest readings that all show the pool down to its reserve. What nobody has read for a while is not over: while Xolotl does not answer, its entries stay.
 
-    After **Copy repair command** the entry says that it waits for the agent's next turn. It goes by itself, and so does a reset once a reading shows that it was claimed. Entries are the same for everybody and are worked out from the present state at each question, so there is nothing to mark as read, and a restart changes none.
+    After **Copy repair command** the entry says where to run it and that it waits for the agent's next turn. When the browser does not let the plugin copy, the command itself shows. An entry that leads to a form on Budgets has its ID in the address, as `from`, and the form begins with what the entry has. When the entry is gone by then, the address opens Budgets alone. It goes by itself, and so does a reset once a reading shows that it was claimed. Entries are the same for everybody and are worked out from the present state at each question, so there is nothing to mark as read, and a restart changes none.
 
-    **The dot.** The page's contribution observes `notifications` for as long as T3 Code runs, and sets the dot while there is an entry. Its words are the text of a single entry, and otherwise how many things need the person. When Broam or Kiroshi does not answer, the dot stays as it was. Kiroshi takes the dot from `observeDot` beside the page's `mount`, and runs it also while the page is closed.
+    **The dot.** The page's contribution observes `notifications` for as long as T3 Code runs, and sets the dot while there is an entry. Its words are the text of a single entry, and otherwise how many things need the person. Kiroshi takes the dot from `observeDot` beside the page's `mount`, and runs it also while the page is closed.
+
+    Every open window of T3 Code asks, so one window asks once a minute at most, whatever it shows: the dot, the count and the page take the same answer. It asks at once after a change that was made in it, and when Kiroshi says that its connection is back. A window that nobody can see asks nothing, and asks when it is seen again. When Broam or Kiroshi does not answer, or Broam refuses for a reason that passes, the dot stays as it was, so it does not blink. It goes when the person signs out or Broam's connection is taken away.
   environments-page: >-
-    One line for each environment, those with a problem first, as Broam sends them: its name, the problem in words, the marks of its agents, and the switch **Held to budgets**. The switch is `workspace.hold`, and what only measuring means is unchanged. An open line has each agent with when it last asked, or with how many turns went ahead and **Copy repair command**, the address of its T3 Code server, the names of its keys in Xolotl, and what was used there outside of any thread, when there is some. **Disconnect** stands apart at its end and asks once in place: its agents are no longer held, and what they use from then on counts in Unassigned. It is `workspace.remove`. Below the environments stand the keys that nobody has joined with, each with its use, and the command that joins an environment, which is alone on the page while there is none.
+    One line for each environment, those with a problem first, as Broam sends them: its name, the problem in words, the marks of its agents, and the switch **Held to budgets**. The switch is `workspace.hold`, and what only measuring means is unchanged. The address of a page can name an environment, whose line is then open. An open line has each agent with when it last asked, or with how many turns went ahead and **Copy repair command**, the address of its T3 Code server, the names of its keys in Xolotl, and what was used there outside of any thread, when there is some. **Disconnect** stands apart at its end and asks once in place: its agents are no longer held, and what they use from then on counts in Unassigned. It is `workspace.remove`. Below the environments stand the keys that nobody has joined with, each with its use, and the command that joins an environment, which is alone on the page while there is none.
   reporting-page: |-
     Three views, **Budgets**, **Types of work** and **People**, each with a column for every weekly pool that is inside no other, and six finished weeks. A pool's weeks end at its own resets, so each column names its own dates, and a week that was reset early is shorter. So is Claude's after a claimed Fable reset, which ends that week in Broam. The head of a column has what was used and what expired.
 

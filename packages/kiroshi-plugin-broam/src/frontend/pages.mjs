@@ -68,6 +68,11 @@ export function pageData(path, result) {
   return { ...result, division };
 }
 
+/** The shape of the lists on Notifications and Environments. */
+export function renderListSkeleton(h) {
+  return h("div", { "aria-busy": "true", "aria-label": "Loading", role: "status" }, [34, 26, 30].map((width) => h("div", { class: "e-skel" }, h("i", { class: "b-skel", style: `inline-size:${width}%` }))));
+}
+
 export function renderOtherPage(ctx) {
   if (ctx.state.page === "environments") return renderEnvironments(ctx);
   return renderNotifications(ctx);

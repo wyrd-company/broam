@@ -2330,7 +2330,7 @@ input, select, textarea { font: inherit; color: inherit; }
   --b-forecast: var(--b-soft);
   overflow-wrap: anywhere;
 }
-.b-tabs { display: flex; flex-wrap: wrap; gap: 0 22px; margin-block-end: 14px; border-block-end: 1px solid var(--border); background: var(--background); }
+.b-tabs { display: flex; flex-wrap: wrap; gap: 0 22px; margin-block-end: 14px; border-block-end: 1px solid var(--border); }
 .b-tabs button { min-block-size: 52px; display: inline-flex; align-items: center; gap: 7px; font-weight: 500; cursor: pointer; color: var(--muted-foreground); }
 .b-tabs button:hover, .b-tabs [aria-current] { color: var(--foreground); }
 .b-tabs [aria-current] { box-shadow: inset 0 -2px currentColor; }
@@ -2544,7 +2544,7 @@ const LIST_STYLES = `
 
 .e-top { display: flex; justify-content: flex-end; padding-block-end: 6px; font-size: 13px; color: var(--muted-foreground); }
 .e-item { border-block-start: 1px solid var(--border); }
-.e-line { display: grid; grid-template-columns: minmax(150px, 220px) minmax(200px, 1fr) 92px 98px; gap: 4px 20px; align-items: center; min-block-size: 48px; cursor: pointer; }
+.e-line { display: grid; grid-template-columns: minmax(150px, 220px) minmax(200px, 1fr) 92px 98px; gap: 4px 20px; align-items: center; min-block-size: 48px; padding-block: 6px; cursor: pointer; }
 .e-line:hover { background: color-mix(in srgb, var(--foreground) 3%, transparent); }
 .e-name { display: inline-flex; align-items: center; gap: 6px; justify-self: start; max-inline-size: 100%; min-block-size: 28px; font-weight: 500; text-align: start; border-radius: 6px; cursor: pointer; }
 .e-name .i { inline-size: 14px; block-size: 14px; color: var(--muted-foreground); }
@@ -2560,8 +2560,10 @@ const LIST_STYLES = `
 .e-leave { grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-block-start: 8px; padding-block-start: 10px; border-block-start: 1px solid var(--border); }
 .e-leave > .b-ghost { margin-inline-start: -10px; }
 .e-leave > span { max-inline-size: 75ch; margin-inline-end: 6px; }
-.e-error { padding: 0 0 10px 20px; }
-.e-list + .b-section, .e-list { margin-block-end: 0; }
+.broam .e-error { padding: 0 0 10px 20px; }
+.b-tabs + #join { padding-block-start: 10px; }
+.e-skel { display: flex; align-items: center; min-block-size: 56px; }
+.e-skel + .e-skel { border-block-start: 1px solid var(--border); }
 .e-keys > li { flex-wrap: wrap; gap: 2px 20px; }
 .e-keys b { font-weight: 500; min-inline-size: 200px; }
 
@@ -6585,7 +6587,7 @@ function factsOf(entry, { at: now, pools }) {
     const { because, count, pool, "expires-at": expires } = entry.reset;
     return [
       because === "runs-out" ? `${nameOf(pool)} is down to its reserve.` : null,
-      expires ? `${count > 1 ? `${count} expire` : "It expires"} ${formatWhen(expires, now)}.` : count > 1 ? `There are ${count}.` : null,
+      expires ? `${count > 1 ? `${count} resets expire` : "The reset expires"} ${formatWhen(expires, now)}.` : count > 1 ? `There are ${count} resets.` : null,
     ];
   }
   if (entry.agent) return [`${unaskedWords(entry.agent, now)}.`];
@@ -7288,6 +7290,11 @@ function pageData(path, result) {
     return { ...result, division, workspaces: result.environments };
   }
   return { ...result, division };
+}
+
+/** The shape of the lists on Notifications and Environments. */
+function renderListSkeleton(h) {
+  return h("div", { "aria-busy": "true", "aria-label": "Loading", role: "status" }, [34, 26, 30].map((width) => h("div", { class: "e-skel" }, h("i", { class: "b-skel", style: `inline-size:${width}%` }))));
 }
 
 function renderOtherPage(ctx) {
@@ -8805,7 +8812,7 @@ function mountBudgetPage({ element, host, signal, scope }) {
     } else if (state.loading && !overview) {
       state.drawnOverviewRevision = null;
       state.drawnDivisionRevision = null;
-      children.push(...renderLoadingSkeleton(h));
+      children.push(...(state.page === "notifications" || state.page === "environments" ? [renderListSkeleton(h)] : renderLoadingSkeleton(h)));
     } else if (overview && state.page !== "budgets") {
       state.drawnOverviewRevision = overview.revision;
       children.push(renderOtherPage(ctx));

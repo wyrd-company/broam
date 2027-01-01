@@ -556,7 +556,7 @@ input, select, textarea { font: inherit; color: inherit; }
   --b-forecast: var(--b-soft);
   overflow-wrap: anywhere;
 }
-.b-tabs { display: flex; flex-wrap: wrap; gap: 0 22px; margin-block-end: 14px; border-block-end: 1px solid var(--border); background: var(--background); }
+.b-tabs { display: flex; flex-wrap: wrap; gap: 0 22px; margin-block-end: 14px; border-block-end: 1px solid var(--border); }
 .b-tabs button { min-block-size: 52px; display: inline-flex; align-items: center; gap: 7px; font-weight: 500; cursor: pointer; color: var(--muted-foreground); }
 .b-tabs button:hover, .b-tabs [aria-current] { color: var(--foreground); }
 .b-tabs [aria-current] { box-shadow: inset 0 -2px currentColor; }

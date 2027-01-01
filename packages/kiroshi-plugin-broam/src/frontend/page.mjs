@@ -4,7 +4,7 @@ import { renderBanners, renderLoadingSkeleton, renderToasts } from "./banners.mj
 import { checkActiveDrag } from "./bar.mjs";
 import { renderProjects, renderRows } from "./budgets.mjs";
 import { captureFocus, controlIdentityKey, createElements, createNodeCache, createRoot, focusByKey, patchChildren, renderSection, restoreFocus, reuseButton } from "./dom.mjs";
-import { PAGES, readParts, pageData, renderNavigation, renderOtherPage, withChoices } from "./pages.mjs";
+import { PAGES, readParts, pageData, renderListSkeleton, renderNavigation, renderOtherPage, withChoices } from "./pages.mjs";
 import { providerColumns, providerPools } from "./providers.mjs";
 import { andList, coveredByEpic, DIVISION_CHANGED_MESSAGE, formatLongTime, isUnchangedShare, parsePercentInput, payloadSignature, pct, rebaseField, sameShareState, shareFieldState, startingShareOf, targetKey, targetName } from "./format.mjs";
 import { openFromNotice } from "./from-notice.mjs";
@@ -1162,7 +1162,7 @@ export function mountBudgetPage({ element, host, signal, scope }) {
     } else if (state.loading && !overview) {
       state.drawnOverviewRevision = null;
       state.drawnDivisionRevision = null;
-      children.push(...renderLoadingSkeleton(h));
+      children.push(...(state.page === "notifications" || state.page === "environments" ? [renderListSkeleton(h)] : renderLoadingSkeleton(h)));
     } else if (overview && state.page !== "budgets") {
       state.drawnOverviewRevision = overview.revision;
       children.push(renderOtherPage(ctx));

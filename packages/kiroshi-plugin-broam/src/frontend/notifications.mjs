@@ -16,7 +16,7 @@ function factsOf(entry, { at: now, pools }) {
     const { because, count, pool, "expires-at": expires } = entry.reset;
     return [
       because === "runs-out" ? `${nameOf(pool)} is down to its reserve.` : null,
-      expires ? `${count > 1 ? `${count} expire` : "It expires"} ${formatWhen(expires, now)}.` : count > 1 ? `There are ${count}.` : null,
+      expires ? `${count > 1 ? `${count} resets expire` : "The reset expires"} ${formatWhen(expires, now)}.` : count > 1 ? `There are ${count} resets.` : null,
     ];
   }
   if (entry.agent) return [`${unaskedWords(entry.agent, now)}.`];
