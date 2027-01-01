@@ -11,7 +11,7 @@ import { openFromNotice } from "./from-notice.mjs";
 import { createFormsController, MAX_REVISION_SYNC, renderAddBudget, renderDivided } from "./forms.mjs";
 import { renderReady } from "./lists.mjs";
 import { renderReporting, REPORT_STYLES, startReport } from "./reporting.mjs";
-import { beginNotices, isWatchingNotices, knownNotices, noticeCount, readNotices } from "./notices.mjs";
+import { isWatchingNotices, knownNotices, noticeCount, readNotices } from "./notices.mjs";
 import { openEnvironment } from "./environments.mjs";
 import { enforcementMode } from "./status.mjs";
 import { LIST_STYLES } from "./list-styles.mjs";
@@ -230,11 +230,27 @@ export function mountBudgetPage({ element, host, signal, scope }) {
     return known !== null && isWatchingNotices();
   };
 
+  /** Whether the open page needs no question of its own, because the dot asks, also after a change. */
+  const isTold = () => state.page === "notifications" && isWatchingNotices();
+
+  /** Shows what came of a question for the notifications, whoever in this window asked it. */
+  function takeNotices(answer) {
+    state.loading = false;
+    takeCount();
+    if (answer.ok) {
+      state.callerVerified = true;
+      state.overview = pageData("notifications", answer.result);
+      overviewReadAt = Date.now();
+      state.transport = null;
+    } else takeFailure(answer);
+    render();
+  }
+
   async function readCount(landing = false) {
     countController?.abort();
     if (!takeCount()) {
       const controller = countController = new AbortController();
-      const answer = await readNotices(host, { signal: controller.signal, viewSignal: signal });
+      const answer = await readNotices(host, { signal: controller.signal, viewSignal: signal }, { again: !isWatchingNotices() });
       if (controller.signal.aborted || signal.aborted || answer.kind === "session_changed") return;
     }
     if (landing && !currentLocation.path) navigate(state.notificationCount ? "notifications" : "budgets", {}, true);
@@ -354,7 +370,11 @@ export function mountBudgetPage({ element, host, signal, scope }) {
     const path = state.page;
     const wasFirstRun = state.overview?.["limits-set"] === false;
     const by = path === "reporting" ? state.report.view : null;
-    const takeNotices = path === "notifications" ? beginNotices() : null;
+    if (path === "notifications") {
+      const found = await readNotices(host, { signal: combined, viewSignal: signal }, { again: silent || Boolean(state.transport) });
+      if (!combined.aborted && found.kind !== "cancelled" && found.kind !== "session_changed") takeNotices(found);
+      return;
+    }
     const answer = await readParts(host, by ? "report" : path, by ? { by } : {}, { signal: combined, viewSignal: signal });
     if (signal?.aborted || answer.kind === "session_changed" || (controller.signal.aborted && answer.kind !== "unauthenticated")) return;
 
@@ -362,7 +382,6 @@ export function mountBudgetPage({ element, host, signal, scope }) {
     if (answer.ok) {
       const callerSync = broamStore.syncCaller(answer.result.caller, answer.sessionId);
       if (callerSync.changed) return;
-      takeNotices?.(answer.result, answer.sessionId);
       answer.result = pageData(path, answer.result);
       if (path === "budgets" && !broamStore.setOverview(answer.result, callerSync.sessionId, { answerGeneration })) return;
       state.callerVerified = true;
@@ -411,7 +430,12 @@ export function mountBudgetPage({ element, host, signal, scope }) {
       }
       if (!state.choosing && (state.addForm || state.editForm || state.readyForm)) void choose();
       if (currentLocation.search?.from && openedAt !== currentLocation) void openNotice(currentLocation.search.from);
-    } else if (answer.kind === "unauthenticated") {
+    } else takeFailure(answer);
+    render();
+  }
+
+  function takeFailure(answer) {
+    if (answer.kind === "unauthenticated") {
       state.transport = { kind: "unauthenticated", code: answer.code, message: answer.message };
       state.callerVerified = false;
       state.overview = null;
@@ -423,7 +447,6 @@ export function mountBudgetPage({ element, host, signal, scope }) {
       state.transport = { kind: answer.kind, code: answer.code, message: answer.message };
       clearPendingRebases(answer.message);
     }
-    render();
   }
 
   function clearPendingRebases(message) {
@@ -811,7 +834,7 @@ export function mountBudgetPage({ element, host, signal, scope }) {
       render();
       if (focusStillHere && hasOwnLine) awaitedFocus = { key: controlIdentityKey("finished-undo", { undo: press.id }), from: captureFocus(root)?.key ?? null };
       if (state.page !== "notifications" && !isWatchingNotices()) void readCount();
-      void loadOverview({ silent: true });
+      if (!isTold()) void loadOverview({ silent: true });
       return answer;
     }
 
@@ -1371,7 +1394,8 @@ export function mountBudgetPage({ element, host, signal, scope }) {
     if (reason === "notices") {
       const before = state.notificationCount;
       takeCount();
-      if (state.notificationCount !== before && currentLocation.path) render();
+      if (state.page === "notifications" && currentLocation.path) takeNotices(detail);
+      else if (state.notificationCount !== before && currentLocation.path) render();
       return;
     }
     if (reason === "session") {
@@ -1425,7 +1449,7 @@ export function mountBudgetPage({ element, host, signal, scope }) {
     if (signal?.aborted || !isPageVisible()) return;
     render();
     if (!currentLocation.path) void readCount(true);
-    else void loadOverview({ silent: true });
+    else if (!isTold()) void loadOverview({ silent: true });
   };
   doc.addEventListener("visibilitychange", onVisibilityChange);
 
@@ -1433,7 +1457,7 @@ export function mountBudgetPage({ element, host, signal, scope }) {
   refreshInterval = setInterval(() => {
     if (signal?.aborted || !isPageVisible()) return;
     if (++ticks % 2 === 0 && state.page !== "notifications" && !isWatchingNotices()) void readCount();
-    if (state.page === "budgets" || state.page === "environments" || (state.page === "notifications" && ticks % 2 === 0)) void loadOverview({ silent: true });
+    if (state.page === "budgets" || state.page === "environments" || (state.page === "notifications" && ticks % 2 === 0 && !isTold())) void loadOverview({ silent: true });
   }, REFRESH_INTERVAL_MS);
 
   const dispose = () => {

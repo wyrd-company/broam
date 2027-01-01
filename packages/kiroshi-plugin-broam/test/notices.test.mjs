@@ -37,12 +37,11 @@ async function start(t, { answer = () => null, settings = {} } = {}) {
     return (await answer(action, payload)) ?? { result: { result: example(EXAMPLES[action]) } };
   });
   const host = { callOperation, getSettings: () => settings, navigate: ({ path, search }, options) => locations.push([path, search, options.replace]) };
-  const listeners = [];
   const reads = () => calls.filter(({ action }) => action === "notifications").length;
   return {
     calls, dots, locations, controller, win, reads,
     observe: async (signal = controller.signal) => {
-      point.observeDot({ ...host, signal, setDot: (...all) => dots.push(all), onDataChange: (_of, listener) => listeners.push(listener) });
+      point.observeDot({ ...host, signal, setDot: (...all) => dots.push(all) });
       await settle();
     },
     mount: async (path, search = {}) => {
@@ -53,8 +52,8 @@ async function start(t, { answer = () => null, settings = {} } = {}) {
       const root = element.shadowRoot;
       return { view, root, press: async (selector) => { root.querySelector(selector).click(); await settle(); } };
     },
-    passes: async (ms) => { t.mock.timers.tick(ms); await settle(); },
-    reconnects: async () => { for (const listener of listeners) listener(); await settle(); },
+    // In steps, so that an answer comes before the next look at the clock, as it does in a window.
+    passes: async (ms) => { for (let left = ms; left > 0; left -= 5_000) { t.mock.timers.tick(5_000); await settle(); } },
     sees: async (visibilityState) => { doc.visibilityState = visibilityState; doc.dispatchEvent(new Event("visibilitychange")); await settle(); },
   };
 }
@@ -75,7 +74,7 @@ test("the dot is on while there is an entry and says what it is, and goes with t
   assert.equal(plugin.reads(), 4, "one question a minute");
 });
 
-test("while Broam or the connection is away the dot stays as it was, and it is right as soon as the connection is back", async (t) => {
+test("while Broam is away the dot stays as it was, a window still asks once a minute, and the dot is right with the next answer", async (t) => {
   let list = entries();
   let gone = false;
   const plugin = await start(t, { answer: () => (gone ? unreachable : answering(list)) });
@@ -83,9 +82,10 @@ test("while Broam or the connection is away the dot stays as it was, and it is r
   gone = true;
   for (let minute = 0; minute < 5; minute += 1) await plugin.passes(MINUTE);
   assert.deepEqual(plugin.dots, [[true, "6 things need you"]], "no change, so no blink");
+  assert.equal(plugin.reads(), 6, "a question that fails counts as asked");
   gone = false;
   list = [];
-  await plugin.reconnects();
+  await plugin.passes(MINUTE);
   assert.deepEqual(plugin.dots.at(-1), [false]);
 });
 
@@ -94,8 +94,8 @@ test("a refusal that passes, such as one after a start of Broam, leaves the dot,
   const plugin = await start(t, { answer: () => next });
   await plugin.observe();
   next = { result: { refused: { code: "cannot-check", message: "Broam cannot read the key yet." } } };
-  await plugin.passes(MINUTE);
-  assert.equal(plugin.dots.length, 1);
+  await plugin.passes(3 * MINUTE);
+  assert.deepEqual([plugin.dots.length, plugin.reads()], [1, 4]);
   next = { error: { code: "denied", message: "Broam is not connected." } };
   await plugin.passes(MINUTE);
   assert.deepEqual(plugin.dots.at(-1), [false]);
@@ -106,7 +106,6 @@ test("a window that nobody sees asks nothing, and asks when it is seen again", a
   await plugin.observe();
   await plugin.sees("hidden");
   await plugin.passes(30 * MINUTE);
-  await plugin.reconnects();
   assert.equal(plugin.reads(), 1);
   await plugin.sees("visible");
   assert.equal(plugin.reads(), 2);
@@ -118,16 +117,60 @@ test("a window that nobody sees asks nothing, and asks when it is seen again", a
   assert.equal(plugin.reads(), 2, "a dot that ended asks no more");
 });
 
-test("the answer to a later question wins over one that is late", async (t) => {
+test("a change asks at once, and the answer to an earlier question counts for nothing then", async (t) => {
   const waiting = [];
-  const plugin = await start(t, { answer: (action) => (action === "notifications" ? new Promise((resolve) => waiting.push(resolve)) : null) });
+  const plugin = await start(t, { answer(action) {
+    if (action === "notifications") return waiting.length ? new Promise((resolve) => waiting.push(resolve)) : (waiting.push(null), answering(entries()));
+    return action === "reset.expect" ? { result: { result: { "undo-until": "2027-03-07T10:10:00Z" } } } : null;
+  } });
   await plugin.observe();
-  await plugin.mount("notifications");
-  waiting[1](answering([]));
+  const { root, press } = await plugin.mount("notifications");
+  await plugin.passes(MINUTE);
+  await press('[data-action="reset.expect"]');
+  assert.equal(waiting.length, 3, "the change is asked about once, and not by the page and the dot each");
+  waiting[2](answering([]));
   await settle();
-  waiting[0](answering(entries()));
+  waiting[1](answering(entries()));
   await settle();
-  assert.deepEqual(plugin.dots, [[false]]);
+  assert.deepEqual([plugin.dots.at(-1), root.querySelectorAll(".n-list > li").length], [[false], 0]);
+});
+
+test("the open page and the dot show one answer, whoever it is for, and nothing that is over", async (t) => {
+  let list = entries();
+  let gone = false;
+  const plugin = await start(t, { answer: (action) => (gone ? unreachable : action === "notifications" ? answering(list) : null) });
+  await plugin.observe();
+  const { root, press } = await plugin.mount("notifications");
+  const shown = () => [plugin.dots.at(-1)[0], Number(root.querySelector(".b-badge")?.textContent ?? 0), root.querySelectorAll(".n-list > li").length];
+  assert.deepEqual([shown(), plugin.reads()], [[true, 6, 6], 1], "the page that opens takes what is known");
+  await plugin.passes(10 * MINUTE);
+  assert.equal(plugin.reads(), 11);
+  list = [];
+  await plugin.passes(MINUTE);
+  assert.deepEqual(shown(), [false, 0, 0]);
+  gone = true;
+  await plugin.passes(MINUTE);
+  assert.match(root.textContent, /Broam can’t be reached\./u, "a question that failed is told to the page too");
+  await plugin.passes(3 * MINUTE);
+  await plugin.sees("visible");
+  assert.equal(plugin.reads(), 16);
+  gone = false;
+  list = entries();
+  await press('[data-focus="retry-overview-btn"]');
+  assert.deepEqual([shown(), plugin.reads()], [[true, 6, 6], 17], "a person who presses Retry does not wait");
+  assert.doesNotMatch(root.textContent, /can’t be reached\./u);
+});
+
+test("opening Notifications or coming back to it asks nothing within the minute, also while Broam is away", async (t) => {
+  const plugin = await start(t, { answer: (action) => (action === "notifications" ? unreachable : null) });
+  await plugin.observe();
+  const { root, press } = await plugin.mount("notifications");
+  await press('[data-focus="tab-environments"]');
+  await press('[data-focus="tab-notifications"]');
+  await plugin.mount("");
+  assert.equal(plugin.reads(), 1);
+  assert.match(root.textContent, /Broam can’t be reached\./u);
+  assert.deepEqual(plugin.locations.at(-1), ["budgets", {}, true]);
 });
 
 test("another person who signs in gets a dot of their own, and a sign-out leaves none", async (t) => {
