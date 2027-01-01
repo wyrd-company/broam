@@ -10,7 +10,7 @@ import { measure } from "../src/pools/measure.ts";
 import type { Pool } from "../src/pools/pools.ts";
 import type { AccountReadings } from "../src/sources/xolotl.ts";
 import { DAY, HOUR, INTERVAL, intervalAt, MINUTE, poolId, WEEK, type Interval, type Limit, type Reading, type Seconds, type Usage, type UsageIn } from "../src/pools/types.ts";
-import { PROMOTION, Store, WORKSPACE_HELD, WORKSPACE_REMOVED, type PaidBack, type Person } from "../src/store/store.ts";
+import { EXPECTED_RESET, PROMOTION, Store, WORKSPACE_HELD, WORKSPACE_REMOVED, type PaidBack, type Person } from "../src/store/store.ts";
 import type { StoredRelease } from "../src/store/turn-store.ts";
 import { workedOut } from "./running.ts";
 import { MONDAY, used } from "./told.ts";
@@ -522,6 +522,23 @@ async function play(seed: number): Promise<Reached> {
     doings.push({ at, what: ({ store }) => void (store === often && releases.push(release)) });
     if (endedAt !== null) doings.push({ at: endedAt, what: ({ store }) => void (store === often && releases.splice(releases.findIndex(({ id }) => id === release.id), 1, { ...release, endedAt })) });
   }
+  // Only the two replays that skip passes hear the announcement. The interval-by-interval run is the control
+  // for the exact loans, reserve payments and settled charges, including through a restart.
+  const entered = extraTime(MONDAY + HOUR, MONDAY + 10 * HOUR);
+  const expectedAt = extraTime(MONDAY + 12 * HOUR, MONDAY + 30 * HOUR);
+  for (const [index, time] of [expectedAt, expectedAt + HOUR, null].entries()) {
+    const at = entered + index * INTERVAL;
+    doings.push({ at, what: ({ changes, store }) => {
+      // Undo advances the shared event sequence. Undo an empty change in the control to keep those numbers comparable.
+      const value = time === null ? null : { account: CLAUDE.account, week: weeks[0]!.resetsAt - WEEK, expectedAt: time, by: PERSON.name, missedAt: null };
+      changes.make(`expect-${index}`, "reset.expect", PERSON, () => ({ settings: new Map(store === often ? [] : [[EXPECTED_RESET(poolId(CLAUDE)), value]]) }));
+    } });
+  }
+  doings.push({ at: entered + 3 * INTERVAL, what: ({ changes, store }) => {
+    changes.undo("restore-reset", "expect-2", PERSON);
+    assert.equal(store.expectedResets().get(poolId(CLAUDE))?.expectedAt, store === often ? undefined : expectedAt + HOUR);
+  } });
+
   const promotionsKnown = (by: Seconds): { readonly factor: number; readonly until: Seconds }[] => {
     const known = promotionEvents.filter(({ at }) => at < by).sort((one, other) => one.at - other.at);
     return known.flatMap(({ value }, index) => (value === null || (index < known.length - 1 && known[index + 1]!.at < value.until) ? [] : [value]));

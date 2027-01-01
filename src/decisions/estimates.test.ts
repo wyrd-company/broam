@@ -41,6 +41,16 @@ suite("an epic with an estimate", () => {
     assert.ok(lends(plain) - lends(late) < 0.2 && lends(plain) - lends(late) > 0);
   });
 
+  test("the estimate falls toward the epic's pace as the announcement approaches", () => {
+    const withReset = (inHours: number) => at(84, { "shop/one": 10 }, { estimates: [takes(500)], announcements: new Map([[POOL, { account: CLAUDE.account, week: MONDAY - 84 * HOUR, expectedAt: MONDAY + inHours * HOUR, by: "Ana", missedAt: null }]]) });
+    const before = withReset(42);
+    const soon = withReset(1);
+    const given = (stand: Standing) => forecast(stand).budgets.get("shop/one")!.forecast;
+    assert.ok(given(before) > given(soon));
+    assert.ok(lends(soon) > lends(before));
+    assert.equal(given(withReset(0)), 10);
+  });
+
   test("goes faster after a promotion ends, because the same work takes more", () => {
     const promotions = [{ of: POOL, account: "claude-1", at: MONDAY - DAY, goneAt: null, factor: 2, until: MONDAY + 42 * HOUR }];
     // For half of the time that is left, a percent takes half the work.
