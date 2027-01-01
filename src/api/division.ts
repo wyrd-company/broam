@@ -60,6 +60,8 @@ export function divisionView(drawn: Drawn, estimates = estimateViews(drawn)): Vi
       "read-at": timeOrNull(pool.state?.readAt ?? null),
       "began-at": timeOrNull(present?.start ?? null),
       "resets-at": timeOrNull(present?.resetsAt ?? null),
+      "expected-reset": stands.expectedReset === null ? null : { ...stands.expectedReset, at: time(stands.expectedReset.at) },
+      "plan-until": timeOrNull(stands.planUntil),
       "even-pace": passed === null ? null : tenth((100 - reserve) * passed),
       forecast: tenthOrNull(forecast?.pool.forecast ?? null),
       "above-reserve": tenthOrNull(leavesUnused(stands)),

@@ -65,6 +65,29 @@ suite("ready work, from a person's mark to the work that a workspace begins", ()
     return desk.send(thread, { messageId: message, ...script });
   };
 
+  test("an announced reset releases ready work before the promotion ends, leaving the reserve whole", withNats(async (broam, desk) => {
+    const { serving } = broam;
+    const pool = "claude/7d";
+    const at = (hours: number) => new Date((serving.clock.now + hours * HOUR) * 1000).toISOString();
+    // All the measured pace belongs to Unassigned. Storefront has no share and can start only on a release.
+    await serving.change("budget.edit", { budget: "storefront", name: "Storefront", covers: [] });
+    await serving.change("promotion.save", { pool, promotion: { factor: 4, until: at(4) } });
+    await serving.change("ready.add", { item: OWNER, providers: ["claude"] });
+    await serving.broam.look();
+    const before = (await serving.person("overview", {})).division;
+    assert.equal(before.pools[0]!["above-reserve"], 0);
+    assert.deepEqual(events(), []);
+    await serving.change("reset.expect", { resets: [{ pool, at: at(2) }] });
+    await until(() => events().length === 1);
+    const after = (await serving.person("overview", {})).division;
+    assert.deepEqual(after.reserve, before.reserve);
+    assert.ok(after.pools[0]!["above-reserve"]! > 2);
+    const answer = await start(broam, asks(events()[0]!));
+    assert.equal(answer.status, "admitted");
+    const run = await begin(desk, answer, { requests: [10] });
+    assert.equal((await desk.over(answer["thread-id"], run)).status, "completed");
+  }));
+
   test("an owner's work is begun once by an event that comes twice, goes on past its budget, and is launched anew once that is done", withNats(async (broam, desk) => {
     const { serving } = broam;
     const id = randomUUID();

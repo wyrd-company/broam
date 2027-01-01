@@ -13,6 +13,8 @@ export interface Made {
   readonly settings?: ReadonlyMap<string, unknown>;
   /** Until when it can be undone, where that is another time than for most changes. No reset ends it. */
   readonly undoUntil?: Seconds;
+  /** When a value this change would restore expires, if sooner than the ordinary undo window. */
+  readonly undoBefore?: Seconds;
 }
 
 /** What a change depends on, and what follows from it. */
@@ -51,11 +53,11 @@ export class Changes {
       }
       const at = this.#now();
       this.#store.forgetReplaced(at);
-      const { answer = {}, settings, setsLimit = false, revises = expectedRevision !== undefined, undoUntil } = work();
+      const { answer = {}, settings, setsLimit = false, revises = expectedRevision !== undefined, undoUntil, undoBefore = Infinity } = work();
       const replaced = settings === undefined ? null : this.#store.changeSettings(settings, id, at);
       if (revises) this.#store.bumpDivisionRevision();
-      const until = undoUntil ?? Math.min(at + UNDOABLE, this.#around.nextReset() ?? Infinity);
-      const base = { "undo-until": replaced === null ? null : new Date(until * 1000).toISOString().replace(".000Z", "Z"), ...answer };
+      const until = undoUntil ?? Math.min(at + UNDOABLE, undoBefore, this.#around.nextReset() ?? Infinity);
+      const base = { "undo-until": replaced === null || until <= at ? null : new Date(until * 1000).toISOString().replace(".000Z", "Z"), ...answer };
       this.#store.addChange({ id, action, at, by, setsLimit, revises, answer: base, replaced, keptUntil: undoUntil ?? at + UNDOABLE });
       if (settings !== undefined) this.#around.follow(id, action);
       const extra = after?.(revises);
@@ -80,6 +82,7 @@ export class Changes {
       const finish = this.#store.finish(undone);
       if (change.replaced === null) refuse(finish === null ? "The ten minutes in which this can be put back are over." : "The time in which this can be put back is over.");
       if (finish === null) {
+        if (change.action === "reset.expect" && until <= this.#now()) refuse("The time to put this reset back is over.");
         // A reset can also have come ahead of its date.
         if ((until < change.at + UNDOABLE && until <= this.#now()) || this.#around.lastWeekEnd() > change.at) refuse("A week in which this was changed is over.");
         if (this.#around.isChangedSince(undone)) refuse("A thread that this covers was labelled or moved since.");

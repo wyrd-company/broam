@@ -1047,7 +1047,7 @@ paths:
 
         **Division revision.** `Division.revision` is one number for the whole division, raised by each change of the division (shares, budgets and what they cover, lending, limits, the reserve, workspaces, the end of an epic that had a budget, and an undo of any of them). Every save of the division (`shares.save`, `budget.add`, `budget.edit`, `budget.remove`, `epic.finish`, `lending.save`, `workspace.hold`, `workspace.remove`) names the `revision` that the person saw (from the preview when previewed, or from the overview otherwise). When the division has moved on, Broam refuses with `division-changed` and writes nothing, unless the `change-id` is already known, in which case it returns the first answer. Every action that revises the division — including `change.undo` when it undoes one — returns the resulting `division` (with its new `revision`) in its result, built the same way `overview` builds it, and a repeated `change-id` returns that first stored answer again.
 
-        **Undo.** For ten minutes, `change.undo` puts back what a change of shares, budgets, lending, ready work, promotions or workspaces replaced, and for longer the end of an epic. It covers none of the other changes. The answer to each change says until when, which is never after the end of a week in which it was made. Broam also refuses when it could not put it back exactly.
+        **Undo.** For ten minutes, `change.undo` puts back what a change of shares, budgets, lending, ready work, expected resets, promotions or workspaces replaced, and for longer the end of an epic. It covers none of the other changes. The answer to each change says until when, which is never after the end of a week in which it was made. Broam also refuses when it could not put it back exactly.
 
         **The end of an epic** has a rule of its own, whoever finished it. It can be put back while the epic is finished, until seven days after the last of the weekly resets that are known then, also after a reset and after a thread was labelled or moved. `finished` in the overview has every such end with its time. The share, the estimate and the ready mark come back, and no label changes. A week that is over by then stays as it is. It is refused when the share does not fit any more.
 
@@ -1065,7 +1065,7 @@ paths:
             {
               "name": "service",
               "title": "Broam",
-              "actions": ["overview", "thread", "threads", "turn.check", "shares.preview", "shares.save", "budget.preview", "budget.add", "budget.edit", "budget.remove", "epic.finish", "epic.dismiss", "lending.save", "thread.label", "override.grant", "override.withdraw", "need.ask", "thread.move", "ready.add", "ready.order", "ready.remove", "promotion.save", "promotion.remove", "workspace.hold", "workspace.remove", "change.undo"],
+              "actions": ["overview", "thread", "threads", "turn.check", "shares.preview", "shares.save", "budget.preview", "budget.add", "budget.edit", "budget.remove", "epic.finish", "epic.dismiss", "lending.save", "thread.label", "override.grant", "override.withdraw", "need.ask", "thread.move", "ready.add", "ready.order", "ready.remove", "reset.expect", "promotion.save", "promotion.remove", "workspace.hold", "workspace.remove", "change.undo"],
               "credential": false,
               "signed": true,
               "personOnly": true,
@@ -1094,6 +1094,7 @@ paths:
         | `need.ask` | Has the agent say what a message will take |
         | `thread.move` | Continues a held thread with another provider |
         | `ready.add`, `ready.order`, `ready.remove` | Mark work as ready, put it in order, and take it out |
+        | `reset.expect` | Enters, changes and removes the resets that a person expects because a provider announced them |
         | `promotion.save`, `promotion.remove` | Record that a provider has raised a limit for a while, and take that back |
         | `workspace.hold`, `workspace.remove` | Hold a workspace to budgets or only measure it, and remove it |
         | `change.undo` | Puts back what a change replaced |
@@ -2515,6 +2516,7 @@ components:
         - {title: ready.add, required: [action, payload], properties: {action: {const: ready.add}, payload: {$ref: '#/components/schemas/ReadyAddPayload'}}, x-result: {$ref: '#/components/schemas/ReadyAdded'}}
         - {title: ready.order, required: [action, payload], properties: {action: {const: ready.order}, payload: {$ref: '#/components/schemas/ReadyOrderPayload'}}, x-result: {$ref: '#/components/schemas/ReadyOrdered'}}
         - {title: ready.remove, required: [action, payload], properties: {action: {const: ready.remove}, payload: {$ref: '#/components/schemas/ReadyRemovePayload'}}, x-result: {$ref: '#/components/schemas/Changed'}}
+        - {title: reset.expect, required: [action, payload], properties: {action: {const: reset.expect}, payload: {$ref: '#/components/schemas/ResetExpectPayload'}}, x-result: {$ref: '#/components/schemas/Changed'}}
         - {title: promotion.save, required: [action, payload], properties: {action: {const: promotion.save}, payload: {$ref: '#/components/schemas/PromotionSavePayload'}}, x-result: {$ref: '#/components/schemas/Changed'}}
         - {title: promotion.remove, required: [action, payload], properties: {action: {const: promotion.remove}, payload: {$ref: '#/components/schemas/PromotionRemovePayload'}}, x-result: {$ref: '#/components/schemas/Changed'}}
         - {title: workspace.hold, required: [action, payload], properties: {action: {const: workspace.hold}, payload: {$ref: '#/components/schemas/WorkspaceHoldPayload'}}, x-result: {$ref: '#/components/schemas/Changed'}}
@@ -2560,6 +2562,7 @@ components:
                 - not-held
                 - no-room
                 - no-price
+                - time-not-possible
                 - cannot-undo
                 - division-changed
                 - label-changed
@@ -2580,6 +2583,7 @@ components:
             | `not-held` | The thread is not held, or changed since the person saw it |
             | `no-room` | Something blocks the thread on the other provider too, by now |
             | `no-price` | The thread has no requests yet, so an answer could not be turned into a percentage |
+            | `time-not-possible` | An expected reset is not later than now, or not before the week's own reset, or the week has not begun |
             | `cannot-undo` | The time or a week in which it was made is over, something newer changed the same thing or took what it would need, a thread that it covers was labelled or moved since, or it is a kind of change that cannot be put back |
             | `division-changed` | Somebody else or another window changed the division of the week since the person saw it |
             | `label-changed` | Somebody else or another window changed the thread's budget or work type since the person saw it |
@@ -2922,6 +2926,8 @@ components:
                 read-at: '2027-03-07T09:58:10Z'
                 began-at: '2027-03-03T09:00:00Z'
                 resets-at: '2027-03-10T09:00:00Z'
+                expected-reset: null
+                plan-until: '2027-03-10T09:00:00Z'
                 even-pace: 52
                 forecast: 88.2
                 above-reserve: 1.8
@@ -3201,8 +3207,8 @@ components:
       type: object
       description: One weekly limit of one provider, in its present period.
       if: {properties: {began-at: {type: 'null'}}}
-      then: {properties: {resets-at: {type: 'null'}, even-pace: {type: 'null'}, forecast: {type: 'null'}}}
-      else: {properties: {resets-at: {type: string}, even-pace: {type: number}}}
+      then: {properties: {resets-at: {type: 'null'}, expected-reset: {type: 'null'}, plan-until: {type: 'null'}, even-pace: {type: 'null'}, forecast: {type: 'null'}}}
+      else: {properties: {resets-at: {type: string}, plan-until: {type: string}, even-pace: {type: number}}}
       required:
         - id
         - provider
@@ -3213,6 +3219,8 @@ components:
         - read-at
         - began-at
         - resets-at
+        - expected-reset
+        - plan-until
         - even-pace
         - forecast
         - above-reserve
@@ -3254,17 +3262,27 @@ components:
             - $ref: '#/components/schemas/Time'
             - type: 'null'
         resets-at:
-          description: '`null` together with `began-at`.'
+          description: The week's own reset, as the provider named it. `null` together with `began-at`.
+          anyOf:
+            - $ref: '#/components/schemas/Time'
+            - type: 'null'
+        expected-reset:
+          description: The reset that a person expects, or `null`. It is the entry that `plan-until` goes by, and without one the pool's own that is `missed` or `unknown`, or else that of the pool that it is `inside`.
+          anyOf:
+            - $ref: '#/components/schemas/ExpectedReset'
+            - type: 'null'
+        plan-until:
+          description: The time that everything which looks ahead goes by, here and in the budgets. It is the earliest of `resets-at` and each entry that is `expected` or `due`, of this pool or of the one that it is `inside`. `null` together with `began-at`.
           anyOf:
             - $ref: '#/components/schemas/Time'
             - type: 'null'
         even-pace:
-          description: Where its use would be by now at the even pace that lands on the reserve at the reset. `null` when the week has not begun.
+          description: Where its use would be by now at the even pace that lands on the reserve at `plan-until`. `null` when the week has not begun.
           anyOf:
             - $ref: '#/components/schemas/Percent'
             - type: 'null'
         forecast:
-          description: What will be used at the reset. From 100 on, the pool runs out before. `null` while there is not enough data, and when the week has not begun.
+          description: What will be used at `plan-until`. From 100 on, the pool runs out before. `null` while there is not enough data, and when the week has not begun.
           anyOf:
             - $ref: '#/components/schemas/Percent'
             - type: 'null'
@@ -3274,7 +3292,7 @@ components:
             - 'null'
           description: What the forecast leaves unused above what is left of the reserve, and what ready work is released from. Below zero, it is how far the forecast goes into that. `null` without a forecast.
         reaches-reserve-at:
-          description: When the pool will be down to what is left of its reserve at this pace, or `null` when that is not before the reset.
+          description: When the pool will be down to what is left of its reserve at this pace, or `null` when that is not before `plan-until`.
           anyOf:
             - $ref: '#/components/schemas/Time'
             - type: 'null'
@@ -3326,6 +3344,30 @@ components:
           anyOf:
             - $ref: '#/components/schemas/Time'
             - type: 'null'
+    ExpectedReset:
+      type: object
+      description: A reset that a person expects because the provider announced it. It is no reading, so say "expected" beside its time.
+      required:
+        - at
+        - state
+        - pool
+        - by
+      properties:
+        at:
+          $ref: '#/components/schemas/Time'
+        state:
+          enum:
+            - expected
+            - due
+            - unknown
+            - missed
+          description: '`expected`: its time is to come. `due`: it has come, less than two hours ago, and no reading shows the reset yet. `unknown`: two hours have passed, and no reading was taken since they were over. `missed`: a reading from then or later still shows the old week. With the last two, everything goes by `resets-at` again. It is gone once the week in which it was entered is over, also when the reset comes after it was `missed`.'
+        pool:
+          description: The pool that it was entered for. Name it in `reset.expect`.
+          $ref: '#/components/schemas/PoolId'
+        by:
+          type: string
+          description: The name of the person who entered it.
     Promotion:
       type: object
       description: The provider multiplies the limit by `factor` until a time.
@@ -3530,7 +3572,7 @@ components:
         own:
           $ref: '#/components/schemas/Slice'
     BudgetForecast:
-      description: What will be charged to it at the reset. `null` while the pool has no forecast.
+      description: What will be charged to it at the pool's `plan-until`. `null` while the pool has no forecast.
       anyOf:
         - $ref: '#/components/schemas/Percent'
         - type: 'null'
@@ -3569,7 +3611,7 @@ components:
         forecast:
           $ref: '#/components/schemas/BudgetForecast'
         leaves:
-          description: What it will leave of its share at the reset. `null` without a forecast.
+          description: What it will leave of its share at the pool's `plan-until`. `null` without a forecast.
           anyOf:
             - $ref: '#/components/schemas/Percent'
             - type: 'null'
@@ -3586,7 +3628,7 @@ components:
             - $ref: '#/components/schemas/Reopening'
             - type: 'null'
         runs-out-at:
-          description: When it will have used its share at its own pace, or `null` when that is not before the reset or has happened.
+          description: When it will have used its share at its own pace, or `null` when that is not before the pool's `plan-until` or has happened.
           anyOf:
             - $ref: '#/components/schemas/Time'
             - type: 'null'
@@ -3629,7 +3671,7 @@ components:
           description: What it can borrow now. 0 when it is not its turn or nothing is lent.
           $ref: '#/components/schemas/Percent'
         by-the-reset:
-          description: About how much more it can borrow until the reset, `open-now` included.
+          description: About how much more it can borrow until the pool's `plan-until`, `open-now` included.
           $ref: '#/components/schemas/Percent'
     Estimate:
       type: object
@@ -5579,6 +5621,38 @@ components:
           $ref: '#/components/schemas/ReadyItemId'
       examples:
         - {change-id: 7e8f9012-3456-4d7e-9f80-8b9c0d1e2f3a, item: ready-1}
+    ResetExpectPayload:
+      type: object
+      description: Enters, changes and removes resets that a person expects, all in one change that one undo puts back. To move an entry to another pool, send the old one with `null` and the new one. A pool that is `inside` another goes by that one's entry too, so an entry for Claude's whole week is one for `claude/7d` alone.
+      required:
+        - change-id
+        - resets
+      properties:
+        change-id:
+          $ref: '#/components/schemas/ChangeId'
+        resets:
+          type: array
+          minItems: 1
+          description: Each pool at most once.
+          items:
+            type: object
+            required:
+              - pool
+              - at
+            properties:
+              pool:
+                $ref: '#/components/schemas/PoolId'
+              at:
+                description: When it is expected, later than now and before the pool's `resets-at`. `null` removes the entry, also one that is `missed`.
+                anyOf:
+                  - $ref: '#/components/schemas/Time'
+                  - type: 'null'
+      examples:
+        - change-id: 6e7f8091-a2b3-4c4d-9e5f-60718293a4b5
+          resets:
+            - {pool: antigravity/gemini-weekly, at: '2027-03-08T16:00:00Z'}
+            - {pool: antigravity/other-weekly, at: '2027-03-08T16:00:00Z'}
+        - {change-id: 6e7f8091-a2b3-4c4d-9e5f-60718293a4b6, resets: [{pool: codex/7d, at: null}]}
     PromotionSavePayload:
       type: object
       description: Records a promotion, in place of the one that the pool has.

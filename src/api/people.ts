@@ -12,11 +12,12 @@ import { budgetName, capGateOf, drawnOn, gateOf, type NarrowedHolder } from "../
 import type { Going, PoolNow, Standing, Standings } from "../decisions/standing.ts";
 import type { BudgetAdded, BudgetId, BudgetPreviewPayload, BudgetRef, BudgetRemoved, Changed as Made, CoverChange, Effect, GateChange, Label, NeedAskPayload, PoolId, ReadyAdded, ReadyOrdered, ReadyItemId, OverrideGrantPayload, OverrideGranted, OverrideWithdrawPayload, SignedCall, Source, ThreadLabelPayload, ThreadList, ThreadMovePayload } from "../interface/http-api.generated.ts";
 import { effectiveCover, sourceKey, sourceOf, type Covers, type History, type Labels } from "../labels/labels.ts";
+import type { Announcement } from "../pools/expected-resets.ts";
 import { dueResets } from "../pools/held-resets.ts";
 import { kindOf, nameOf } from "../pools/limits.ts";
 import type { PromotionOf } from "../pools/promotions.ts";
 import { WEEK } from "../pools/types.ts";
-import { PROMOTION, READY, READY_ORDER, WORKSPACE_HELD, WORKSPACE_REMOVED, type Person, type Store } from "../store/store.ts";
+import { EXPECTED_RESET, PROMOTION, READY, READY_ORDER, WORKSPACE_HELD, WORKSPACE_REMOVED, type Person, type Store } from "../store/store.ts";
 import { idsOfNeed, medianPercentPerRequest } from "../turns/need.ts";
 import { canPressQuestion, heldRunForView, mayGrantHeldRun } from "../turns/question.ts";
 import type { ContinuedThread, HeldThread } from "../turns/turns.ts";
@@ -235,6 +236,30 @@ export function peopleActions({ store, budgets, labels, changes, standings, fini
       make<Made>(id, "ready.remove", call, () => {
         if (!ready().some((one) => one.id === item)) throw new Refused("not-found", "This is not in the order any more.");
         return { settings: new Map([[READY(item), null]]) };
+      }),
+    "reset.expect": ({ "change-id": id, resets }, call) =>
+      make<Made>(id, "reset.expect", call, () => {
+        const person = by(call);
+        const now = drawn().now;
+        const entries = store.expectedResets();
+        const settings = new Map<string, Announcement | null>();
+        let undoBefore = Infinity;
+        for (const { pool, at } of resets) {
+          const key = EXPECTED_RESET(pool);
+          if (settings.has(key)) throw new Refused("invalid-call", "Name each limit only once.");
+          const { limit, beganAt, resetsAt } = weekly(pool);
+          const before = entries.get(pool);
+          if (before !== undefined) undoBefore = Math.min(undoBefore, before.expectedAt);
+          if (at === null) {
+            if (before === undefined) throw new Refused("not-found", "No reset was entered for this limit.");
+            settings.set(key, null);
+          } else {
+            const expectedAt = Date.parse(at) / 1000;
+            if (beganAt === null || resetsAt === null || !(now < expectedAt && expectedAt < resetsAt)) throw new Refused("time-not-possible", "Choose a time after now and before the end of a week that has begun.");
+            settings.set(key, { account: limit.account, week: beganAt, expectedAt, by: person.name ?? person.subject, missedAt: null });
+          }
+        }
+        return { settings, undoBefore };
       }),
     "promotion.save": ({ "change-id": id, pool, promotion: { factor, until: end } }, call) =>
       make<Made>(id, "promotion.save", call, () => {
