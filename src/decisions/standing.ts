@@ -253,8 +253,8 @@ function dividedOf(pool: Pool, { at, division, expected, corrections, limitedSin
   const present = state?.present ?? null;
   const used = state === null ? (latest?.used ?? null) : state.used;
   const resetsAt = present?.resetsAt ?? null;
-  const expectedReset = kind === "weekly" && resetsAt !== null ? expectedFor(announcements, limit, limits, planAt) : null;
-  const planUntil = resetsAt !== null && expectedReset !== null && live(expectedReset) ? Math.min(resetsAt, expectedReset.at) : resetsAt;
+  const expectedReset = kind === "weekly" && resetsAt !== null ? expectedFor(announcements, limit, limits, planAt, resetsAt) : null;
+  const planUntil = expectedReset !== null && live(expectedReset) ? expectedReset.at : resetsAt;
   const plain = { id, limit, kind, used, beganAt: present?.start ?? null, resetsAt, expectedReset, planUntil, promotion: promotionNow(promotions, limit, at), isNew: limitedSince !== null && firstReadAt !== null && firstReadAt > limitedSince };
   if (kind !== "weekly") return { pool: { ...plain, reserve: 0, reserveLeft: null, slices: new Map(), types: new Map(), forecast: null, narrowed: new Set(), expected: new Map(), charged: new Map(), shown: { outside: 0, before: 0, notDivided: 0 } }, toLend: null };
 

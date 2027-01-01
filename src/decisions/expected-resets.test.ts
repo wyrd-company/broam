@@ -4,6 +4,7 @@ import { test } from "node:test";
 import { asked, at, CLAUDE, divided, limit, poolOf, standing } from "../../tests/standing.ts";
 import { MONDAY } from "../../tests/told.ts";
 import { resetEvents } from "../events/resets.ts";
+import { dueResets } from "../pools/held-resets.ts";
 import { DAY, HOUR, WEEK } from "../pools/types.ts";
 import { behindLine, decide, gateOf } from "./decisions.ts";
 import { asTimePasses, nextPlanChange, nextReset } from "./standing.ts";
@@ -43,7 +44,9 @@ test("the reserve still holds, and an expected reopening never goes into the pas
   const held = decide(early, asked("a"), []);
   assert.deepEqual(held.reopens, { at: at(HOUR), about: true, expected: true });
   assert.match(held.reasons.find(({ kind }) => kind === "reserve")!.text, /and a reset is expected before its own$/u);
-  for (const now of [asTimePasses(early, MONDAY + HOUR), standing(week, pools, { announcements: announced(-HOUR) })]) {
+  const due = standing(week, pools, { announcements: announced(-HOUR) });
+  for (const now of [early, due]) assert.deepEqual(decide(now, asked("b"), []).reasons.map(({ kind }) => kind), ["reserve"]);
+  for (const now of [asTimePasses(early, MONDAY + HOUR), due]) {
     assert.deepEqual(decide(now, asked("a"), []).reopens, { at: at(3 * DAY), about: false });
     assert.equal(now.pools.get(main)!.lending!.can, 0);
     assert.equal(now.pools.get(main)!.reserveLeft, 10);
@@ -73,7 +76,9 @@ test("an outer announcement covers Fable, the earliest live entry wins, and a mi
     return [on.planUntil! - MONDAY, on.expectedReset?.pool];
   };
   assert.deepEqual(view(HOUR), [HOUR, main]);
-  assert.deepEqual(view(2 * DAY), [DAY, main]);
+  assert.deepEqual(view(2 * DAY), [DAY, undefined]);
+  assert.deepEqual(view(DAY, -3 * HOUR), [DAY, inner]);
+  assert.deepEqual(view(2 * DAY, -3 * HOUR), [DAY, inner]);
   assert.deepEqual(view(2 * HOUR, HOUR), [HOUR, inner]);
   assert.deepEqual(view(-3 * HOUR, HOUR), [HOUR, inner]);
   assert.deepEqual(view(HOUR, -3 * HOUR), [HOUR, main]);
@@ -83,7 +88,10 @@ test("an outer announcement covers Fable, the earliest live entry wins, and a mi
 test("held resets are still listed but only uncovered weeks or short limits give a reason for a claim", () => {
   const due = (on: string, when: number, refills: string[] | null, expires = 4 * DAY) => {
     const stands = standing(week, [poolOf(CLAUDE, { used: 90 }), poolOf(fable, { used: 90 })], { announcements: new Map([[on, announcement(when)]]) });
-    return resetEvents([{ provider: "claude", refills, count: 1, expiresAt: MONDAY + expires }], stands.pools.values(), MONDAY).map(({ because, pool }) => [because, pool]);
+    const reset = { provider: "claude", refills, count: 1, expiresAt: MONDAY + expires } as const;
+    const events = resetEvents([reset], stands.pools.values(), MONDAY);
+    if (events.length === 0) assert.deepEqual(dueResets([reset], stands.pools.values(), MONDAY).map(({ expiresAt, due }) => [expiresAt, due]), [[reset.expiresAt, null]]);
+    return events.map(({ because, pool }) => [because, pool]);
   };
   for (const when of [HOUR, -HOUR]) {
     for (const refills of [null, ["7d-fable"], ["7d", "7d-fable"]]) assert.deepEqual(due(main, when, refills, HOUR), []);
@@ -93,4 +101,22 @@ test("held resets are still listed but only uncovered weeks or short limits give
     assert.deepEqual(due(inner, when, ["7d-fable"]), []);
   }
   assert.deepEqual(due(main, -2 * HOUR, ["7d-fable"]), [["runs-out", inner]]);
+});
+
+test("an announcement at or after Fable's reset leaves both reasons for a Fable claim intact", () => {
+  for (const when of [DAY, 3 * DAY]) {
+    for (const used of [10, 90]) {
+      const stands = standing(week, [poolOf(CLAUDE, { resetsIn: 6 * DAY }), poolOf(fable, { used, resetsIn: DAY })], { announcements: announced(when) });
+      const [one] = dueResets([{ provider: "claude", refills: ["7d-fable"], count: 1, expiresAt: MONDAY + 12 * HOUR }], stands.pools.values(), MONDAY);
+      assert.equal(one!.due?.because, used === 90 ? "runs-out" : "expires");
+    }
+  }
+});
+
+test("an unbegun inner week adds no reason to claim an expiring reset", () => {
+  const stands = standing(week, [poolOf(CLAUDE, { used: 90 }), poolOf(fable, { hasBegun: false })], { announcements: announced(HOUR) });
+  for (const refills of [null, ["7d", "7d-fable"]]) {
+    const [one] = dueResets([{ provider: "claude", refills, count: 1, expiresAt: MONDAY + HOUR }], stands.pools.values(), MONDAY);
+    assert.equal(one!.due, null);
+  }
 });

@@ -51,7 +51,7 @@ export function dueResets<One extends HeldReset>(resets: readonly One[], pools: 
   return present.map((one) => {
     const { reset, own, weekly, name } = one;
     const pool = runsOut.get(one);
-    const refilled = all.filter(({ id, kind, limit }) => kind === "weekly" && limit.provider === reset.provider && (own === null || own.includes(id)));
+    const refilled = all.filter(({ id, kind, limit, beganAt }) => kind === "weekly" && beganAt !== null && limit.provider === reset.provider && (own === null || own.includes(id)));
     const covered = refilled.length > 0 && refilled.every((one) => live(one.expectedReset));
     const expires = !covered && reset.expiresAt !== null && reset.expiresAt - now <= DAY ? ({ because: "expires", claimBy: reset.expiresAt } as const) : null;
     return { ...reset, name, pools: own, due: pool === undefined ? expires : { because: "runs-out", claimBy: now, pool, week: weekly[0]!.beganAt! } };

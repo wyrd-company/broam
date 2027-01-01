@@ -38,12 +38,12 @@ export function expectation(pool: PoolId, { expectedAt: at, by, missedAt }: Anno
 export const live = (entry: Expected | null): boolean => entry?.state === "expected" || entry?.state === "due";
 
 /** The earliest live entry wins, with the pool's own first on a tie. An old warning never hides a live entry. */
-export function expectedFor(entries: ReadonlyMap<PoolId, Announcement>, limit: Limit, limits: readonly Limit[], now: Seconds): Expected | null {
+export function expectedFor(entries: ReadonlyMap<PoolId, Announcement>, limit: Limit, limits: readonly Limit[], now: Seconds, resetsAt: Seconds): Expected | null {
   const outer = outerOf(limit, limits);
   const all = (outer === null ? [limit] : [limit, outer]).flatMap((one) => {
     const id = poolId(one);
     const entry = entries.get(id);
-    return entry?.account === one.account ? [expectation(id, entry, now)] : [];
+    return entry?.account === one.account && entry.expectedAt < resetsAt ? [expectation(id, entry, now)] : [];
   });
   return all.filter(live).sort((a, b) => a.at - b.at)[0] ?? all[0] ?? null;
 }
