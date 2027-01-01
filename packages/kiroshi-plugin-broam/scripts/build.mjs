@@ -27,6 +27,7 @@ const MODULES = [
   "environments.mjs",
   "forms.mjs",
   "budgets.mjs",
+  "reporting.mjs",
   "pages.mjs",
   "week.mjs",
   "page.mjs",

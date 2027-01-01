@@ -56,8 +56,8 @@ test("the sidebar takes the count including more, and explicit addresses and Bac
   assert.equal(locations.length, 2, "a host update adds no history entry");
   find("tab-reporting").click();
   await tick();
-  assert.deepEqual(calls.at(-1), { action: "report", payload: { by: "people" } });
-  assert.ok(root.querySelector(".b-small"));
+  assert.deepEqual(calls.at(-1), { action: "report", payload: { by: "budgets" } });
+  assert.ok(root.querySelector(".h-table"));
 });
 
 test("each address has one top-level heading, including after navigation", async (t) => {

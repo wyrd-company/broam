@@ -1,4 +1,4 @@
-// Held threads, Ready work, Extra usage and the table by person.
+// Held threads, Ready work and Extra usage.
 import { controlIdentityKey, createIcon, createProviderMark, patchChildren, patchWhenChanged, renderSection, reuseButton, syncSelectOptions } from "./dom.mjs";
 import { andList, formatClockTime, formatShortTime, pct, poolNameById, reconcileChoiceField, round1 } from "./format.mjs";
 import { partOfWeek } from "./providers.mjs";
@@ -362,50 +362,4 @@ export function renderOverrides(ctx, overrides, budgetId) {
   const wrapper = reuseNode("detail-overrides:" + budgetId, () => h("div", { id: "overrides-" + budgetId }, h("h3", null, "Extra usage")));
   patchChildren(wrapper, [wrapper.firstChild, list]);
   return wrapper;
-}
-
-export function renderPeople(ctx) {
-  const { doc, h, reuseNode, state } = ctx;
-  const operators = state.overview.operators ?? [];
-  const pools = state.overview.division.pools ?? [];
-  const body =
-    operators.length > 0
-      ? patchWhenChanged(
-          reuseNode("people-table", () => h("table", { class: "b-small" })),
-          JSON.stringify([pools.map((p) => [p.id, p.provider, p.name]), operators]),
-          () => [
-            h(
-              "thead",
-              null,
-              h(
-                "tr",
-                null,
-                h("th", { scope: "col" }, "Person"),
-                pools.map((pool) => h("th", { scope: "col" }, createProviderMark(doc, pool.provider, 14), pool.name)),
-              ),
-            ),
-            h(
-              "tbody",
-              null,
-              operators.map((op) =>
-                h(
-                  "tr",
-                  null,
-                  h("th", { scope: "row" }, op.operator ?? "No person set"),
-                  pools.map((pool) => {
-                    const entry = op.used.find((u) => u.pool === pool.id);
-                    return h("td", null, entry && entry.used > 0 ? pct(entry.used) : "–");
-                  }),
-                ),
-              ),
-            ),
-          ],
-        )
-      : reuseNode("people-empty", () => h("p", { class: "b-empty" }, "None"));
-  return renderSection(h, {
-    id: "people",
-    title: "By person",
-    reuseNode,
-    children: body,
-  });
 }

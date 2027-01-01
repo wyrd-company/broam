@@ -4,7 +4,6 @@ import { callBroam } from "./api.mjs";
 import { controlIdentityKey, patchChildren, patchWhenChanged, renderCopyCommand, reuseButton } from "./dom.mjs";
 import { coveredByEpic } from "./format.mjs";
 import { renderEnvironments } from "./environments.mjs";
-import { renderPeople } from "./lists.mjs";
 import { renderFinishButton } from "./finished.mjs";
 
 export const PAGES = { budgets: "Budgets", notifications: "Notifications", environments: "Environments", reporting: "Reporting" };
@@ -58,23 +57,11 @@ export function withChoices(page, { choices, rows }) {
   return { ...data, division: { ...page.division, budgets } };
 }
 
-// Keep the existing environment controls and By person table while the other
-// three views move to their own renderers.
+// Keep the existing environment controls while the other views have their own
+// renderers.
 export function pageData(path, result) {
   if (path === "budgets") return result;
   const division = { revision: result.revision, budgets: [], pools: [] };
-  if (path === "reporting") {
-    const people = new Map();
-    for (const { pool, weeks } of result.pools) {
-      division.pools.push(pool);
-      for (const row of weeks[0]?.rows ?? []) {
-        const key = JSON.stringify([row.kind, row.id]);
-        if (!people.has(key)) people.set(key, { operator: row.name, used: [] });
-        people.get(key).used.push({ pool: pool.id, used: row.used });
-      }
-    }
-    return { ...result, division, operators: [...people.values()] };
-  }
   if (path === "environments") {
     const ids = new Set([...result.unjoined, ...result.environments.map((ws) => ({ used: ws["without-thread"] }))]
       .flatMap((entry) => entry.used.map(({ pool }) => pool)));
@@ -90,7 +77,6 @@ export function renderOtherPage(ctx) {
   if (state.page === "environments") {
     return [page.environments.length ? renderEnvironments(ctx) : null, renderCopyCommand(doc, h, { text: page["join-command"], copyId: "join", copied: state.copiedKey === "join", onCopy: copyCommand, reuseNode })];
   }
-  if (state.page === "reporting") return renderPeople(ctx);
   if (!page.notifications.length) return h("p", { class: "b-empty" }, "Nothing needs you");
   return page.notifications.map((entry) => {
     const { epic, reset, environment } = entry;

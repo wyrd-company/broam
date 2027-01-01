@@ -97,6 +97,22 @@ The time at the top left of the table is when these figures were worked out. The
 - **Held threads** lists the threads that wait, in the order in which they go on. Press one to open it. See [Continue a held thread](held-threads.md).
 - **Ready work** and **Resets to claim** are for [what the week would leave over](leftover-usage.md).
 - **Overrides this week** says who let which thread use more, how much, and what of it is used.
-- **By person** shows what each person's threads used, by the name that their environment registered for them.
 - **Environments** lists the T3 Code servers that have joined, and whether each coding agent asks Broam. See [Measure an environment without holding it](measure-only.md).
 - **Models** lists only models that are treated differently. A model with **No weekly limit** is measured and never held. An **Unpriced** one counts at the average price of its provider's other work. **Not read yet** marks the models of a provider without a reading.
+
+## Finished weeks
+
+**Reporting** shows up to six finished weeks of each provider, as they were when they ended. Choose **Budgets**, **Types of work** or **People** for the rows, and press a column or the arrows at the top to see another week. Each provider's weeks end at its own resets, so each has its own dates.
+
+| On the page | Meaning |
+| --- | --- |
+| Line across a column | The budget's share in that week. |
+| **Borrowed** | What the budget used beyond its share because others left it. A share that is often borrowed on is too small. |
+| **Lent** | What others borrowed of its share. |
+| **Expired** | What nobody used before the reset. A share of which much expires every week is too large. |
+| **Extra usage** | What people let single threads use beyond the limits, in the row of the budget and of the person whose threads used it. |
+| **Scheduled** | What workflows and scheduled tasks began and nobody is registered for. |
+| **Used elsewhere** | What never passed through Broam's environments. |
+| **Shares, loans and extra usage not known** | The week ended before you updated to Broam 0.2.0, which is the first version that writes these down. |
+
+Until the first week is over, the page says when it ends for each provider.

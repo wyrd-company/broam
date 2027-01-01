@@ -384,10 +384,6 @@ input, select, textarea { font: inherit; color: inherit; }
 .b-tools { display: inline-flex; align-items: center; margin-inline-start: auto; }
 .b-uses { display: inline-grid; grid-auto-flow: column; grid-auto-columns: 76px; gap: 8px; font-variant-numeric: tabular-nums; font-size: 13px; }
 .b-uses > span { display: inline-flex; gap: 6px; align-items: center; white-space: nowrap; }
-.b-small { inline-size: 100%; border-collapse: collapse; }
-.b-small :is(th, td) { font-weight: 400; text-align: start; padding: 7px 8px 7px 0; border-block-start: 1px solid var(--border, #e4e4e7); font-variant-numeric: tabular-nums; }
-.b-small thead th { color: var(--muted-foreground, #71717a); font-size: 12px; }
-.b-small thead th > * { display: inline; vertical-align: -2px; margin-inline-end: 5px; }
 .b-code { display: flex; align-items: center; gap: 4px; padding: 2px 2px 2px 10px; border-radius: 8px; background: color-mix(in srgb, var(--foreground, #18181b) 6%, transparent); inline-size: fit-content; max-inline-size: 100%; }
 .b-code code { font: 12px/18px ui-monospace, Menlo, Consolas, monospace; overflow-wrap: anywhere; }
 .b-join { display: grid; gap: 10px; max-inline-size: 66ch; }

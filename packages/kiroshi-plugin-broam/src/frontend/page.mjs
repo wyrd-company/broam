@@ -9,6 +9,7 @@ import { providerColumns, providerPools } from "./providers.mjs";
 import { andList, coveredByEpic, DIVISION_CHANGED_MESSAGE, formatLongTime, isUnchangedShare, parsePercentInput, payloadSignature, pct, rebaseField, sameShareState, shareFieldState, startingShareOf, targetKey, targetName } from "./format.mjs";
 import { createFormsController, MAX_REVISION_SYNC, renderAddBudget, renderDivided } from "./forms.mjs";
 import { renderReady } from "./lists.mjs";
+import { renderReporting, REPORT_STYLES, startReport } from "./reporting.mjs";
 import { enforcementMode } from "./status.mjs";
 import { STYLES } from "./styles.mjs";
 import { renderProviderHead } from "./week.mjs";
@@ -20,7 +21,7 @@ const NOTICE_MS = 8_000;
 export function mountBudgetPage({ element, host, signal, scope }) {
   const doc = element.ownerDocument;
   const win = doc.defaultView;
-  const root = createRoot(element, STYLES);
+  const root = createRoot(element, STYLES + REPORT_STYLES);
   const h = createElements(doc);
   const shell = h("div", { class: "broam" });
   root.append(shell);
@@ -51,6 +52,7 @@ export function mountBudgetPage({ element, host, signal, scope }) {
     draft: null,
     page: "budgets",
     notificationCount: null,
+    report: startReport(),
     wide: measureWidth() >= 1400,
     columns: new Map(),
     rows: new Map(),
@@ -331,8 +333,8 @@ export function mountBudgetPage({ element, host, signal, scope }) {
     const answerGeneration = broamStore.answerGeneration;
     const path = state.page;
     const wasFirstRun = state.overview?.["limits-set"] === false;
-    const reporting = path === "reporting";
-    const answer = await readParts(host, reporting ? "report" : path, reporting ? { by: "people" } : {}, { signal: combined, viewSignal: signal });
+    const by = path === "reporting" ? state.report.view : null;
+    const answer = await readParts(host, by ? "report" : path, by ? { by } : {}, { signal: combined, viewSignal: signal });
     if (signal?.aborted || answer.kind === "session_changed" || (controller.signal.aborted && answer.kind !== "unauthenticated")) return;
 
     state.loading = false;
@@ -343,6 +345,7 @@ export function mountBudgetPage({ element, host, signal, scope }) {
       if (path === "budgets" && !broamStore.setOverview(answer.result, callerSync.sessionId, { answerGeneration })) return;
       state.callerVerified = true;
       state.overview = answer.result;
+      if (by) state.report.seen[by] = answer.result;
       overviewReadAt = Date.now();
       state.transport = null;
       if (path === "notifications") state.notificationCount = answer.result.notifications.length + answer.result.more;
@@ -1135,7 +1138,9 @@ export function mountBudgetPage({ element, host, signal, scope }) {
         } })));
     }
 
-    if (state.loading && !overview) {
+    if (state.page === "reporting") {
+      children.push(renderReporting(ctx));
+    } else if (state.loading && !overview) {
       state.drawnOverviewRevision = null;
       state.drawnDivisionRevision = null;
       children.push(...renderLoadingSkeleton(h));
@@ -1354,6 +1359,7 @@ export function mountBudgetPage({ element, host, signal, scope }) {
       forms.dispose();
       clearReads();
       state.notificationCount = null;
+      state.report = startReport();
       state.columns.clear();
       state.plan = null;
       previewTimer = clearTimer(previewTimer);
