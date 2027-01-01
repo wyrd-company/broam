@@ -404,6 +404,20 @@ export type Purpose = Readonly<Record<LabelPart, string | null>>;
 export type SettledCharge = Charge & Purpose;
 export type SettledPeriod = Omit<MeasuredPeriod, "charges"> & { readonly charges: readonly SettledCharge[] };
 
+/** A settled period as a whole: when it was, and how much of the pool was used in it, before Broam measured it and outside of any workspace. */
+export interface FinishedPeriod extends Pool {
+  readonly start: Seconds;
+  readonly end: Seconds;
+  readonly used: number;
+  readonly before: number;
+  /** `null` when it was not known. */
+  readonly outside: number | null;
+}
+export interface ChargedIn {
+  readonly name: string | null;
+  readonly percent: number;
+}
+
 /** Where T3 Code has a thread: its project, the thread that started it, and its group. */
 export type Place = Pick<KnownThread, "project" | "parent" | "group">;
 /** Who said something of a thread: a person, or a workspace by its token. */
@@ -1132,6 +1146,16 @@ export class Store {
       ...(row as unknown as MeasuredPeriod),
       charges: this.#all('SELECT latest AS interval, workspace, client, session, model, owner, work_type AS "work-type", operator, work, percent, paid FROM period_charge WHERE provider = ? AND account = ? AND window = ? AND end = ? ORDER BY rowid', provider, account, window, row["end"]!) as unknown as SettledCharge[],
     }));
+  }
+
+  /** The settled periods of a pool that ended last, the latest first, whichever account that was. */
+  lastPeriods({ provider, window }: Pick<Limit, "provider" | "window">, limit: number): FinishedPeriod[] {
+    return this.#all("SELECT provider, account, window, start, end, used, before, outside FROM period WHERE provider = ? AND window = ? ORDER BY end DESC LIMIT ?", provider, window, limit) as unknown as FinishedPeriod[];
+  }
+  /** What each owner, work type or operator was charged in a settled period, and with `null` what had none. */
+  chargedIn({ provider, account, window, end }: Pick<FinishedPeriod, "provider" | "account" | "window" | "end">, by: LabelPart): ChargedIn[] {
+    const column = { owner: "owner", "work-type": "work_type", operator: "operator" }[by];
+    return this.#all(`SELECT ${column} AS name, sum(percent) AS percent FROM period_charge WHERE provider = ? AND account = ? AND window = ? AND end = ? GROUP BY ${column} ORDER BY ${column}`, provider, account, window, end) as unknown as ChargedIn[];
   }
 
   /** When the last settled week ended, of any provider and account, or `null`. */

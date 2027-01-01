@@ -227,7 +227,7 @@ suite("holding a workspace to budgets, only measuring it, or removing it", { con
     assert.deepEqual(page.workspaces.map(({ id }) => id), [other.box.id]);
     assert.deepEqual(page["held-threads"].map(({ thread }) => thread.thread), ["other-held"]);
     const storefront = page.division.budgets.find(({ id }) => id === "storefront")!;
-    assert.equal(storefront.covers.some((source) => source.kind !== "thread-group" && source.workspace === workspace), false);
+    assert.equal(storefront.covers!.some((source) => source.kind !== "thread-group" && source.workspace === workspace), false);
 
     // Its conversations are off hold in Xolotl, while the other workspace's stay on hold.
     await until(() => !broam.isOnHold("held", "claude-code") && !broam.isOnHold("idle-codex", "codex"));
@@ -242,7 +242,7 @@ suite("holding a workspace to budgets, only measuring it, or removing it", { con
     await serving.automation<GateList>("GET", "/v1/gates");
     const restored = await serving.person("overview", {});
     assert.equal(restored.workspaces.some(({ id, held }) => id === workspace && held === true), true);
-    assert.equal(restored.division.budgets.find(({ id }) => id === "storefront")!.covers.some((source) => source.kind === "workspace" && source.workspace === workspace), true);
+    assert.equal(restored.division.budgets.find(({ id }) => id === "storefront")!.covers!.some((source) => source.kind === "workspace" && source.workspace === workspace), true);
     await broam.isHeld("held");
     await until(() => broam.isOnHold("idle-codex", "codex"));
     assert.equal((await desk.over("running", inFlight)).status, "completed");

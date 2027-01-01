@@ -57,6 +57,9 @@
         "name": "service",
         "title": "Broam",
         "actions": [
+          "budgets",
+          "budget",
+          "choices",
           "overview",
           "thread",
           "threads",
@@ -110,6 +113,9 @@
             "properties": {
               "action": {
                 "enum": [
+                  "budgets",
+                  "budget",
+                  "choices",
                   "overview",
                   "thread",
                   "threads",

@@ -1,7 +1,7 @@
 import { tenth } from "../budgets/tenths.ts";
 import type { ServiceConfiguration } from "../interface/configuration.generated.ts";
-import type { KnownProvider } from "../interface/http-api.generated.ts";
-import { DAY, HOUR, MINUTE, WEEK, type Limit } from "./types.ts";
+import type { KnownProvider, PoolId } from "../interface/http-api.generated.ts";
+import { DAY, HOUR, MINUTE, poolId, WEEK, type Limit } from "./types.ts";
 
 export type Corrections = NonNullable<ServiceConfiguration["pools"]>;
 
@@ -32,7 +32,7 @@ const matches = (pattern: string, model: string): boolean => new RegExp(`^${patt
 /** Which limits a provider's model draws on. `limits` are all that were found, because one of them can be for the models of no other. */
 export function drawsOn(limit: Limit, model: string | null, limits: readonly Limit[], corrections: Corrections): boolean {
   const correction = corrections.find(({ provider, window }) => provider === limit.provider && window === limit.window);
-  if (correction !== undefined) return model !== null && correction.models.some((pattern) => matches(pattern, model));
+  if (correction?.models !== undefined) return model !== null && correction.models.some((pattern) => matches(pattern, model));
   const family = familyOf(limit);
   if (family === null) return true;
   if (model === null) return false;
@@ -44,6 +44,21 @@ export function drawsOn(limit: Limit, model: string | null, limits: readonly Lim
 /** A family's weekly limit also draws on the whole account's week, when there is one. */
 export const outerOf = (limit: Limit, limits: readonly Limit[]): Limit | null =>
   kindOf(limit) !== "weekly" || familyOf(limit) === null ? null : limits.find((other) => other.provider === limit.provider && other.account === limit.account && kindOf(other) === "weekly" && familyOf(other) === null) ?? null;
+
+/** How much of its provider's whole week a limit for one family of models is, in percent, where no reading names it. docs/assumptions/fable-has-half-of-claudes-week.yml has the source. */
+const PARTS: ReadonlyMap<PoolId, number> = new Map([["claude/7d-fable", 50]]);
+
+/** The weekly limit of a whole account that everything of a weekly limit for one family of models counts in as well, and how much of that one it is, or `null` while nobody knows. `null` for a limit that is inside no other. */
+export function insideOf(limit: Limit, limits: readonly Limit[], corrections: Corrections): { readonly pool: PoolId; readonly part: number | null } | null {
+  const outer = outerOf(limit, limits);
+  if (outer === null) return null;
+  const correction = corrections.find(({ provider, window }) => provider === limit.provider && window === limit.window);
+  return { pool: poolId(outer), part: correction?.part ?? PARTS.get(poolId(limit)) ?? null };
+}
+
+/** The limits that were found and that the configuration gives a part of another, although they are inside none. */
+export const partsInVain = (limits: readonly Limit[], corrections: Corrections): PoolId[] =>
+  limits.filter((limit) => corrections.some(({ provider, window, part }) => part !== undefined && provider === limit.provider && window === limit.window) && insideOf(limit, limits, corrections) === null).map(poolId);
 
 /** Whether a short limit is for the same models as a weekly one, or for all of its provider's. */
 export const isShortOf = (short: Limit, weekly: Limit): boolean => short.provider === weekly.provider && [null, familyOf(weekly)].includes(familyOf(short));

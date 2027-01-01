@@ -28,7 +28,7 @@ import type { Secret } from "./interface/configuration.generated.ts";
 import type { PeopleAnswer } from "./interface/http-api.generated.ts";
 import { consoleLog, onChange, type Log } from "./log.ts";
 import { ancestorsFrom, labelNow, labelThere, type Facts } from "./labels/labels.ts";
-import { kindOf, nameOf, providerName, windowNameOf } from "./pools/limits.ts";
+import { kindOf, nameOf, partsInVain, providerName, windowNameOf } from "./pools/limits.ts";
 import { poolId, type Seconds } from "./pools/types.ts";
 import { NEARLY } from "./budgets/payments.ts";
 import { NatsSink, type EventSink } from "./sources/nats.ts";
@@ -662,6 +662,7 @@ export class Service {
     let found = "";
     const bad = onChange((text) => this.#log.bad("Xolotl", text));
     const leftOut = onChange((text) => this.#log.bad("Limits", text));
+    const inVain = onChange((text) => this.#log.bad("Limits", text));
     const failed = onChange((text) => this.#log.bad("Broam", text));
     let passedAt = -Infinity;
     let key: string | null = null;
@@ -689,6 +690,7 @@ export class Service {
       if (performance.now() - passedAt >= EVERY) {
         passedAt = performance.now();
         const { accountsLeftOut } = await this.#pass().then((done) => (failed(""), done), (error: unknown) => (failed(String((error as Error).stack ?? error)), { accountsLeftOut: [] }));
+        inVain(partsInVain([...this.#background.stands.pools.values()].map(({ limit }) => limit), this.#configuration.pools).map((id) => `${id} has a part in pools of the configuration and is inside no other limit, so that changes nothing.`).join("\n"));
         leftOut(accountsLeftOut.map(({ provider, accounts }) => `${accounts} more ${providerName(provider)} ${accounts === 1 ? "account was" : "accounts were"} used this week than the one that Broam measures. What went through ${accounts === 1 ? "it" : "them"} counts in no figure.`).join("\n"));
       }
       await this.#sleep(wait);

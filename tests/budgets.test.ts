@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
 import { afterEach, beforeEach, suite, test } from "node:test";
 
-import type { Division, GateList, Label, NewBudget, ShareTarget } from "../src/interface/http-api.generated.ts";
+import type { Division, GateList, Label, NewBudget, OpenBudget, ShareTarget } from "../src/interface/http-api.generated.ts";
 import { DAY, HOUR, INTERVAL, MINUTE, WEEK } from "../src/pools/types.ts";
 import { sessionDigest } from "../src/sources/sessions.ts";
 import { Serving } from "./serving.ts";
@@ -24,7 +24,8 @@ suite("dividing the week, as a person and an agent do it", () => {
   const budget = (name: string, share: number, rest: Partial<NewBudget> = {}): NewBudget => ({ name, product: null, share, covers: [], ...rest });
   /** What each budget used of Claude's week beside its epics. */
   const used = ({ budgets }: Division): Record<string, number> => Object.fromEntries(budgets.map(({ id, pools }) => [id, pools[0]!.own.used]));
-  const division = async (): Promise<Division> => (await broam.person("overview", {})).division;
+  const division = async (): Promise<Division> => (await broam.person("budgets", {})).division;
+  const covers = async (budget: string): Promise<OpenBudget["covers"]> => (await broam.person("budget", { budget })).covers;
   /** Checks that what the budgets used is all that the provider says, and that they have all of it. */
   const addsUp = ({ budgets, pools: [claude], reserve }: Division): void => {
     const parts = [...budgets.map(({ pools }) => pools[0]!.own.used), claude!.outside ?? 0, claude!["before-measuring"], claude!["not-divided"]];
@@ -59,10 +60,10 @@ suite("dividing the week, as a person and an agent do it", () => {
     assert.deepEqual({ ...(await broam.person("overview", {})), at: "" }, { ...before, at: "" }, "a preview changes nothing");
 
     const added = await broam.change("budget.add", { budget: wanted });
-    const after = await broam.person("overview", {});
+    const after = await broam.person("budgets", {});
     assert.deepEqual(added, { "undo-until": "2027-03-03T09:10:00Z", budget: "storefront", division: after.division });
     assert.deepEqual(after.division, { ...preview.division, revision: preview.division.revision + 1 }, "a preview says what a save then does");
-    assert.deepEqual([after["limits-set"], after.workspaces[0]!.projects.map((project) => project["covered-by"])], [true, [null, "storefront"]]);
+    assert.deepEqual([after["limits-set"], (await broam.person("choices", {})).environments[0]!.projects.map((project) => project["covered-by"])], [true, [null, "storefront"]]);
     const { gates } = await broam.automation<GateList>("GET", "/v1/gates");
     assert.deepEqual(gates.map(({ budget: of, state, reasons, reopens }) => [of, state, reasons.map(({ text }) => text), reopens?.at]), [["storefront", "closed", ["Storefront has used its 20% of Claude's week"], closed!.until!.at], ["unassigned", "open", [], undefined]]);
     assert.equal((await broam.join())["limits-set"], true);
@@ -541,7 +542,7 @@ suite("dividing the week, as a person and an agent do it", () => {
     const afterConflict = await division();
     assert.equal(afterConflict.revision, rev2);
     assert.equal(afterConflict.budgets[0]!.name, "Storefront");
-    assert.equal(afterConflict.budgets[0]!.covers.length, 2, "Ben's cover change was not undone");
+    assert.equal((await covers("storefront")).length, 2, "Ben's cover change was not undone");
 
     // Two windows of the same person: both preview shares at rev2; Window 2 saves first, Window 1 is refused.
     const win1Preview = await broam.person("shares.preview", { changes: [{ target: target("storefront"), pool: null, share: 50 }] }, ana);
@@ -601,7 +602,7 @@ suite("dividing the week, as a person and an agent do it", () => {
     const staleRemove = await broam.asked("workspace.remove", { "change-id": randomUUID(), revision: revBeforeEnvBudget, workspace: broam.box.id }, ana);
     assert.deepEqual(staleRemove.refused, { code: "division-changed", message: "The division of the week changed since you saw it." });
     assert.equal((await broam.person("overview", {}, ana)).workspaces.length, 1, "environment stays joined after stale remove refusal");
-    assert.equal((await division()).budgets.find((b) => b.id === "envbudget")?.covers.length, 1, "new budget cover stays intact");
+    assert.equal((await covers("envbudget")).length, 1, "new budget cover stays intact");
 
     // Removing with the current revision succeeds and raises revision; repeating with old revision returns first answer; undo puts it back and raises revision.
     const rmId = randomUUID();

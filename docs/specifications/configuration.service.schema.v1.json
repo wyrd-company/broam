@@ -73,7 +73,7 @@
       }
     },
     "pools": {
-      "description": "Corrections only. Broam finds every limit your providers report, and which models draw on it. Name one here when the budget page shows it matched to the wrong models.",
+      "description": "Corrections only. Broam finds every limit your providers report, and which models draw on it. Name one here when the budget page shows it matched to the wrong models, or as the wrong part of another limit. What an entry leaves out stays as Broam finds it.",
       "type": "array",
       "default": [],
       "items": {
@@ -81,9 +81,9 @@
         "additionalProperties": false,
         "required": [
           "provider",
-          "window",
-          "models"
+          "window"
         ],
+        "minProperties": 3,
         "properties": {
           "provider": {
             "description": "The provider that has the limit.",
@@ -109,6 +109,12 @@
               "type": "string",
               "minLength": 1
             }
+          },
+          "part": {
+            "description": "How much of the provider's limit for all models this one is, in percent. Broam knows it for Claude's Fable limit alone, which is 50 by [Claude's help page](https://support.claude.com/en/articles/15424964-claude-fable-models-on-your-plan), and the budget page shows Fable's figures by it. What is held or let go never depends on it.",
+            "type": "number",
+            "exclusiveMinimum": 0,
+            "maximum": 100
           }
         }
       }

@@ -21,14 +21,16 @@ export interface ServiceConfiguration {
     /** The contents of a NATS `.creds` file, for a user with the rights that Broam needs. Leave it out for a server that asks for none. */
     readonly credentials?: Secret;
   };
-  /** Corrections only. Broam finds every limit your providers report, and which models draw on it. Name one here when the budget page shows it matched to the wrong models. */
+  /** Corrections only. Broam finds every limit your providers report, and which models draw on it. Name one here when the budget page shows it matched to the wrong models, or as the wrong part of another limit. What an entry leaves out stays as Broam finds it. */
   readonly pools?: readonly ({
     /** The provider that has the limit. */
     readonly provider: "claude" | "codex" | "antigravity";
     /** The limit, as the budget page names its window. */
     readonly window: string;
     /** The models that draw on it. `*` matches any text. */
-    readonly models: readonly string[];
+    readonly models?: readonly string[];
+    /** How much of the provider's limit for all models this one is, in percent. Broam knows it for Claude's Fable limit alone, which is 50 by [Claude's help page](https://support.claude.com/en/articles/15424964-claude-fable-models-on-your-plan), and the budget page shows Fable's figures by it. What is held or let go never depends on it. */
+    readonly part?: number;
   })[];
   /** The IP address and port Broam listens on. */
   readonly "listen-address"?: string;
