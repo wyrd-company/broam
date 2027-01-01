@@ -90,6 +90,48 @@ test("only an open row reads the held threads and extra usage, all parts or a re
   assert.doesNotMatch(root.textContent, /Held threads|Extra usage/u);
 });
 
+function checkBar(root, fable) {
+  const blocks = [...root.querySelectorAll(".d-lanes")].filter((el) => el.childElementCount);
+  assert.ok(blocks.length > 1);
+  for (const block of blocks) {
+    assert.equal(block.childElementCount, fable ? 2 : 1);
+    assert.equal(!!block.querySelector('.d-lane[title*="Fable"]'), fable);
+  }
+}
+
+test("Fable appears across the ordinary week's bar only while Claude's column is open", async (t) => {
+  const { root, find } = await mount(t);
+  checkBar(root, false);
+  find("provider-open-claude").click();
+  checkBar(root, true);
+  find("provider-open-claude").click();
+  checkBar(root, false);
+  find("pool-tab-claude/7d").click();
+  checkBar(root, false);
+});
+
+test("one budget running out on Fable first adds its line to every block", async (t) => {
+  const page = example("BudgetsPage");
+  page.division.budgets[1].pools[1].own["runs-out-at"] = "2027-03-08T10:00:00Z";
+  const { root, find } = await mount(t, { width: 390, respond(action) {
+    if (action === "budgets") return { result: { result: page } };
+  } });
+  checkBar(root, true);
+  find("pool-tab-claude/7d").click();
+  checkBar(root, true);
+});
+
+test("choosing Claude also shows Fable when the provider reaches that limit first", async (t) => {
+  const page = example("BudgetsPage");
+  page.division.pools[1]["reaches-reserve-at"] = "2027-03-08T10:00:00Z";
+  const { root, find } = await mount(t, { respond(action) {
+    if (action === "budgets") return { result: { result: page } };
+  } });
+  checkBar(root, false);
+  find("pool-tab-claude/7d").click();
+  checkBar(root, true);
+});
+
 test("one provider share previews and saves every pool, including the inner one", async (t) => {
   const page = example("BudgetsPage");
   const { find, root, calls, win } = await mount(t, { respond(action, payload) {

@@ -1,4 +1,4 @@
-import { partOfWeek, shareWarning } from "./providers.mjs";
+import { insideFirst, partOfWeek, shareWarning } from "./providers.mjs";
 // The week division bar: drag edges within Broam's [least, most] bounds, or press any number to type.
 // Never computes budget rules; reads all shares, bounds and usage from Broam's Division.
 import { pct, poolNameById, startingShareOf, targetKey } from "./format.mjs";
@@ -174,7 +174,12 @@ export function renderBar({
 }) {
   const selected = columns.find((column) => column.pools[0]?.id === poolId);
   const poolName = selected?.name;
-  const lanes = selected?.pools ?? columns.flatMap((column) => column.pools);
+  // Use the same lines in every block. Hidden limits still constrain share edits.
+  const lanes = (selected ? [selected] : columns).flatMap(({ pools, open }) =>
+    pools.filter((pool) => !pool.inside || open ||
+      (selected && insideFirst(pool, division)) ||
+      division.budgets.some((budget) => insideFirst(pool, division, budget))));
+
   const barEl = reuseNode("bar-root", () => h("div", { class: "d-bar", role: "group" }));
 
   const displayedShare = (target) => {
