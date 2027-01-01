@@ -230,6 +230,15 @@ test("each entry says what it is about and leads to where it is dealt with", asy
   ]);
 });
 
+test("no two buttons of the page have one name", async (t) => {
+  const epic = entries()[5];
+  const plugin = await start(t, { answer: (action) => (action === "notifications" ? answering([...entries(), { ...epic, id: "epic-planned:billing/refunds-epic", text: "Refunds is planned and has no budget", epic: { ...epic.epic, owner: "billing/refunds-epic", name: "Refunds" } }]) : null) });
+  const { root } = await plugin.mount("notifications");
+  const names = [...root.querySelectorAll(".n-list button")].map((button) => button.getAttribute("aria-label") ?? button.textContent);
+  assert.equal(new Set(names).size, names.length, names.join(" | "));
+  for (const button of root.querySelectorAll(".n-list button")) assert.ok(button.getAttribute("aria-label").startsWith(button.textContent), "the name begins with what can be read on it");
+});
+
 test("an entry goes when it was dealt with, and the dot with the last one", async (t) => {
   let list = entries().slice(3);
   const changed = [];

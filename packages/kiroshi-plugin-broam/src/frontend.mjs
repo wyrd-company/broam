@@ -6589,12 +6589,14 @@ function renderRepair(ctx, { environment, agent, command }) {
 function actionsOf(ctx, entry, repair) {
   const { doc, h, reuseNode, state, navigate, mutationsDisabled, hasOpenPress, runAction } = ctx;
   const page = state.overview;
+  // Each says to assistive technology what it is about, because several entries can have the same button.
   const go = (text, path, search, iconName = "arrow-right") =>
-    reuseButton(doc, h, reuseNode, `go:${entry.id}`, { attrs: { "data-action": "go" }, iconName, text, onclick: () => navigate(path, search) });
+    reuseButton(doc, h, reuseNode, `go:${entry.id}`, { attrs: { "data-action": "go" }, ariaLabel: `${text}: ${entry.text}`, iconName, text, onclick: () => navigate(path, search) });
   const change = ({ text, iconName, action, payload, summary }) => {
     const isOpen = hasOpenPress(entry.id);
     return reuseButton(doc, h, reuseNode, controlIdentityKey(`note:${action}`, payload), {
       attrs: { "data-action": action },
+      ariaLabel: `${text}: ${entry.text}`,
       iconName: isOpen ? "loader-circle" : iconName,
       iconCls: isOpen ? "spin" : "",
       text,
