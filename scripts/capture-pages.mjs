@@ -4,7 +4,7 @@ import { createServer } from "node:http";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
-import { DocsWeek, emptyInstallation } from "./docs-week.ts";
+import { DocsWeek, emptyInstallation, SHOWN } from "./docs-week.ts";
 import { launchBrowser } from "../packages/kiroshi-plugin-broam/test/cdp.mjs";
 
 const PLUGIN = new URL("../packages/kiroshi-plugin-broam/src/frontend.mjs", import.meta.url);
@@ -13,8 +13,16 @@ const SHELL = `<!doctype html><meta charset="utf-8"><title>Broam</title><style>
 @font-face { font-family: "Inter Variable"; font-weight: 100 900; src: url("/font.woff2"); }
 :root { --background: #fcfcfc; --foreground: #18181b; --card: #fff; --popover: #fff; --primary: oklch(48.8% .217 264); --primary-foreground: #fff; --muted: #fafafa; --muted-foreground: #71717b; --border: #e4e4e7; --ring: var(--primary); --info: #2b7fff; --info-foreground: #1447e6; --success: #00bc7d; --success-foreground: #007a55; --warning: #fe9a00; --warning-foreground: #bb4d00; --error: #fb2c36; --error-foreground: #c10007; --destructive: var(--error); --destructive-foreground: var(--error-foreground); }
 body { margin: 0; background: var(--background); color: var(--foreground); font: 14px/20px "Inter Variable", Inter, "Segoe UI", system-ui, sans-serif; -webkit-font-smoothing: antialiased; }
+#cards { display: none; gap: 20px; align-items: flex-start; padding: 20px; inline-size: max-content; }
+.card { inline-size: 280px; box-sizing: border-box; padding: 9px 20px 14px; border: 1px solid var(--border); border-radius: 16px; background: #fff; }
+.card .row { display: flex; align-items: center; gap: 10px; min-block-size: 32px; inline-size: 100%; padding: 0; border: 0; background: none; font: inherit; font-size: 13px; text-align: start; color: var(--muted-foreground); }
+.card .row > b { flex: 1; font-weight: 500; color: var(--foreground); }
+.card .row[data-tone="warning"] { color: var(--warning-foreground); }
+.card .row i { inline-size: 16px; block-size: 16px; background: currentColor; mask: var(--icon) center / contain no-repeat; }
+.card .row::after { content: ""; inline-size: 6px; block-size: 6px; border: solid var(--muted-foreground); border-width: 0 1.5px 1.5px 0; rotate: -45deg; }
+.card .row[aria-expanded="true"]::after { rotate: 45deg; }
 #page { padding: 20px 24px 24px; }
-</style><div id="page"></div>`;
+</style><div id="page"></div><div id="cards"></div>`;
 
 const wait = (ms) => new Promise((done) => setTimeout(done, ms));
 
@@ -55,6 +63,27 @@ export async function openPages(serving, { width = 1280, height = 900, scale = 2
       sidebar.mount({ element, scope: { location: { path, search } }, signal: closing.signal, host: { ...host, navigate: (to) => window.go(to.path ?? to, to.search ?? {}) } });
       window.root = element.shadowRoot;
     };
+    // A thread's details: the plugin says what its row has, and T3 Code draws it.
+    const parts = {
+      iconButton: () => document.createElement("button"),
+      row: ({ label, value, tone, activate, expanded }) => {
+        const row = Object.assign(document.createElement("button"), { className: "row" });
+        row.dataset.tone = tone ?? "";
+        row.setAttribute("aria-expanded", String(expanded));
+        row.addEventListener("click", activate);
+        const icon = document.createElement("i");
+        icon.style.setProperty("--icon", "url(data:image/svg+xml," + encodeURIComponent(sidebar.icon) + ")");
+        const name = Object.assign(document.createElement("b"), { textContent: label });
+        row.append(icon, name, value ?? "");
+        return row;
+      },
+    };
+    window.card = ({ workspace, thread }) => {
+      const element = Object.assign(document.createElement("div"), { className: "card" });
+      document.querySelector("#cards").append(element);
+      const scope = { thread: { environmentId: workspace, threadId: thread }, project: null, isServerThread: true };
+      plugin.contributions.find(({ point }) => point === "thread-details-widget").mount({ element, scope, signal: new AbortController().signal, host: { ...host, parts } });
+    };
   })()`);
   const settle = () => wait(900);
   const find = (selector, words) => `(() => { const all = [...window.root.querySelectorAll(${JSON.stringify(selector)})]; const one = ${words === undefined ? "all[0]" : `all.find((el) => el.textContent.trim() === ${JSON.stringify(words)}) ?? all.find((el) => (el.getAttribute("aria-label") ?? el.textContent).includes(${JSON.stringify(words)}))`}; if (!one) throw new Error(${JSON.stringify(`${selector} ${words ?? ""} is not there`)}); return one; })()`;
@@ -70,6 +99,20 @@ export async function openPages(serving, { width = 1280, height = 900, scale = 2
       const y = from === undefined ? 0 : Math.floor(await page.evaluate(`${find(from)}.getBoundingClientRect().top + scrollY`));
       const end = Math.ceil(await page.evaluate(to === undefined ? `document.querySelector("#page").getBoundingClientRect().bottom + scrollY` : `${find(to)}.getBoundingClientRect().bottom + scrollY`));
       const { data } = await page.send("Page.captureScreenshot", { format: "png", captureBeyondViewport: true, clip: { x: 0, y, width, height: end - y, scale: 1 } });
+      writeFileSync(path, Buffer.from(data, "base64"));
+      console.log(`Wrote ${path}`);
+    },
+    /** The row of each thread's budget in its details, as it is and opened. */
+    async cards(path, threads) {
+      await page.evaluate(`document.querySelector("#page").style.display = "none"; document.querySelector("#cards").style.display = "flex"`);
+      for (const { ref, isOpen } of threads) {
+        await page.evaluate(`window.card(${JSON.stringify(ref)})`);
+        await settle();
+        if (isOpen) await page.evaluate(`document.querySelector(".card:last-child .row").click()`);
+        await settle();
+      }
+      const { width: across, height: down } = await page.evaluate(`(({ width, height }) => ({ width, height }))(document.querySelector("#cards").getBoundingClientRect())`);
+      const { data } = await page.send("Page.captureScreenshot", { format: "png", captureBeyondViewport: true, clip: { x: 0, y: 0, width: Math.ceil(across), height: Math.ceil(down), scale: 1 } });
       writeFileSync(path, Buffer.from(data, "base64"));
       console.log(`Wrote ${path}`);
     },
@@ -114,6 +157,11 @@ export async function capturePages(out, { font = null } = {}) {
   await pages.press("button", "Expect a reset");
   await pages.fill(".x-time", "18:00");
   await pages.picture(at("expected-reset"), { from: ".b-pool-top", to: "#row-storefront" });
+  await pages.close();
+
+  pages = await openPages(week.serving, { font });
+  const [open, held] = [week.ref(SHOWN.open), week.ref(SHOWN.held)];
+  await pages.cards(at("budget-row"), [{ ref: open }, { ref: open, isOpen: true }, { ref: held }, { ref: held, isOpen: true }]);
   await pages.close();
 
   pages = await openPages(week.serving, { font, width: 1440 });

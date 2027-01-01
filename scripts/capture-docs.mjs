@@ -6,7 +6,7 @@
 //   node scripts/capture-docs.mjs --font ./inter.woff2
 //
 // It writes budgets.png, open-budget.png, budget-by-type.png, expected-reset.png, first-budget.png, notifications.png,
-// environments.png and reporting.png. `--font` is T3 Code's font, Inter Variable, as a WOFF2 file. Without it the text
+// environments.png, reporting.png and budget-row.png. `--font` is T3 Code's font, Inter Variable, as a WOFF2 file. Without it the text
 // is in a font of the machine.
 //
 // Those of T3 Code Desktop and Kiroshi need both:
@@ -30,7 +30,7 @@
 //     workspace's T3 Code server.
 //   - Playwright installed in a scratch directory passed via --playwright-pkg (default: /tmp/pw/package.json).
 //
-// No script takes budget-row.png and message-kept.png.
+// No script takes message-kept.png.
 import { mkdirSync } from "node:fs";
 import { createRequire } from "node:module";
 import { join, resolve } from "node:path";

@@ -58,13 +58,15 @@ const THREADS: readonly Work[] = [
   { id: "search", title: "Index the product descriptions", at: "garden", project: "storefront", on: "codex", type: "building", by: "Ben Okoro", used: [22, 20, 17, 12, 5] },
   { id: "totals", title: "Test the totals in three currencies", at: "studio", project: "storefront", on: "codex", type: "building", by: "Ana Lee", owner: "storefront/checkout-epic", used: [0, 12, 18, 22, 11] },
   { id: "screens", title: "Describe the new screens", at: "studio", project: "manual", on: "codex", type: "building", by: "Chidi Park", used: [14, 9, 7, 6, 3] },
-  { id: "updates-x", title: "Update the build images", at: "night-runner", project: "maintenance", on: "codex", type: "dependency-updates", isScheduled: true, used: [8, 9, 10, 10, 10.4] },
+  { id: "updates-x", title: "Update the build images", at: "night-runner", project: "maintenance", on: "codex", type: "dependency-updates", isScheduled: true, used: [8, 9, 10, 10, 10] },
   { id: "pictures", title: "Sort the product pictures", at: "garden", project: "storefront", on: "gemini", type: "building", by: "Ben Okoro", used: [12, 16, 18, 15, 12] },
   { id: "words", title: "Check the manual's wording", at: "studio", project: "manual", on: "gemini", type: "review", by: "Chidi Park", used: [20, 18, 14, 16, 11] },
   { id: "second-look", title: "Take a second look at the checkout", at: "studio", project: "storefront", on: "others", type: "review", by: "Ana Lee", owner: "storefront/checkout-epic", used: [0, 10, 18, 24, 21] },
   { id: "proof", title: "Proofread the release page", at: "studio", project: "manual", on: "others", type: "review", by: "Chidi Park", used: [6, 8, 9, 7, 5] },
 ];
 type Turned = Pick<Work, "id" | "title" | "at" | "project" | "on">;
+/** Threads that Broam knows in this week, for the pictures of a thread's details. */
+export const SHOWN = { open: "payment", held: "test-tools" };
 /** What its budget, which never borrows, has nothing left for. */
 const HELD: Turned = { id: "test-tools", title: "Update the test tools", at: "night-runner", project: "maintenance", on: "codex" };
 /** Most work is done by day, and a little of it at night and at the weekend. */
@@ -117,7 +119,7 @@ export class DocsWeek {
     return place === "studio" ? "agents/build-box" : `agents/${place}`;
   }
   ref(id: string): { readonly workspace: string; readonly thread: string } {
-    return { workspace: this.boxes[THREADS.find((one) => one.id === id)!.at].id, thread: id };
+    return { workspace: this.boxes[(id === HELD.id ? HELD : THREADS.find((one) => one.id === id)!).at].id, thread: id };
   }
 
   #run({ id, on, isScheduled }: Work, rest: Partial<StandInRun> = {}): StandInRun {

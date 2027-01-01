@@ -58,7 +58,7 @@ products:
         alt: The message box in T3 Code with an unsent message. Above it stand the reason, the time when the budget reopens, another provider, amounts for an override, and Send and wait.
       - src: assets/budget-row.png
         caption: A thread's details say in one line what its budget has used, or until when the thread waits. A press shows why, and the ways on.
-        alt: Four times the end of a thread's details in T3 Code, with the row of a budget that has used 12 of 40%, the same row open, a row that says Held until 18:00, and an open row that says Held for another run.
+        alt: Four times the row of a budget in a thread's details, with one that has used 34.6 of 30%, the same row open, one that says Held until Tue, and that row open with the reason, another provider and the amounts of an override.
     kinds:
       - kind: app
         install:

@@ -11,7 +11,7 @@ A thread is held when its next turn would go past a limit. A turn that runs is n
 
 The budget's row in the thread's details says until when the thread waits, such as **Held until 18:00**. Press it to see why, and what the budget and this thread have used. A thread that does not wait shows there how much of its share the budget has used this week. A thread without a budget has no such row, unless it waits.
 
-![Four times the end of a thread's details. Checkout 2.0 has used 12 of 40%. Pressed, its row shows the provider, this thread, the type of work and Change budget. Search is held until 18:00. Upkeep is held for another run, and its open row has the reason, Continue with Codex and the amounts of an override](assets/budget-row.png)
+![Four times the row of a budget in a thread's details. Checkout has used 34.6 of 30%. Pressed, its row shows the provider, this thread, the type of work and Change budget. Dependency updates is held until Tuesday, and its open row has the reason, Continue with Antigravity and the amounts of an override](assets/budget-row.png)
 
 In the thread list a held thread shows **Limited**. On **Budgets**, a budget counts its held threads beside its name, as in **2 held**. Press the name to see each with its reason and its time, and press a thread to open it. The reasons are:
 
