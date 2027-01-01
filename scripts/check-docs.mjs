@@ -16,6 +16,12 @@ import { guidesWith } from "./version-in-guides.mjs";
 const DOCS_DIR = join(ROOT, "docs", "user");
 /** The front matter that wyrd.foo takes. It refuses a page with any other field. */
 const FRONT_MATTER = new Set(["title", "product", "order", "install", "relationships"]);
+/** Headings that guides of earlier versions had, and that people may have linked. Each has to lead to its content still. */
+const PUBLISHED_FRAGMENTS = {
+  "budget-page": ["below-the-table", "notices-at-the-top"],
+  "divide-the-week": ["limit-a-type-of-work"],
+  "measure-only": ["environments-that-are-not-held-anyway", "hold-it-again", "only-measure-it"],
+};
 const FORBIDDEN_DESIGN_SEGMENTS = [
   "docs/specifications/",
   "docs/technical-designs/",
@@ -123,6 +129,10 @@ export function checkUserDocs() {
     assert.deepEqual(Object.keys(meta).filter((field) => !FRONT_MATTER.has(field)), [], `docs/user/${slug}.md front matter has a field that wyrd.foo does not allow.`);
     pageHeadings.set(filePath, headingsOf(body, `docs/user/${slug}.md`));
     pageLinks.set(filePath, linksOf(body));
+  }
+
+  for (const [slug, fragments] of Object.entries(PUBLISHED_FRAGMENTS)) {
+    for (const fragment of fragments) assert.ok(pageHeadings.get(join(DOCS_DIR, `${slug}.md`)).has(fragment), `docs/user/${slug}.md: a published link to #${fragment} leads nowhere.`);
   }
 
   const linkedAssets = new Set();

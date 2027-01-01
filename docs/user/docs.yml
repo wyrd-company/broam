@@ -2,9 +2,11 @@
 schemaVersion: 1
 assets:
   - assets/budget-by-type.png
+  - assets/budget-for-a-type.gif
   - assets/budget-row.png
   - assets/budgets.png
   - assets/environments.png
+  - assets/expect-a-reset.gif
   - assets/expected-reset.png
   - assets/first-budget.png
   - assets/held-thread.png

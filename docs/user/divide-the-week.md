@@ -82,11 +82,19 @@ A budget can cover a kind of work in every project, such as dependency updates a
 3. Set the **Share**. Turn on **Never borrows** to have the work stop at it.
 4. Press **Add budget**.
 
+![Recording: Add budget, Type of work and Review are pressed, the share goes up to 12%, Never borrows is turned on, and Add budget is pressed. The bar then has a block for Review, and a line below says Review added, 12%, with Undo](assets/budget-for-a-type.gif)
+
+The form shows what a share would change before you save it:
+
 ![The form of a new budget below the bar: the name Review, a share of 10% of the 15% that is free, both switches, and Review ticked under Type of work, with what it used last week on each provider](assets/budget-by-type.png)
 
 A budget covers types of work or projects, never both. A thread that somebody gave a budget of its own stays there, and so does one that another thread started: an epic's own dependency updates count in the epic.
 
 Broam has to know a thread's type of work. Automated work names it when it asks to begin, an agent can say it with [Broam's tools](agent-tools.md), and you can set it [in the thread's details](#move-a-thread-to-another-budget).
+
+### Limit a type of work
+
+To hold a kind of work to a part of the week, give it a budget as above and turn on **Never borrows**. The share is set aside for it, and what it leaves is lent to others while **Lends unused share** is on. A limit from Broam 0.1 that stands under **Notifications** is replaced in the same way: [Replace each limit by type of work](update-from-0-1.md#4-replace-each-limit-by-type-of-work) says what changes with that.
 
 ## Change what a budget covers
 

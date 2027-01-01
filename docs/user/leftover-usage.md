@@ -51,6 +51,8 @@ A provider sometimes announces a reset for everybody, before the week's own. Wha
 2. Choose the day, and enter the **Time**. For Claude, choose under **Refills** whether the whole week or only Fable resets, and for Antigravity which of its two allowances, or **Both**.
 3. Press **Save**.
 
+![Recording: Codex is pressed to open its column, then Expect a reset. 18:00 is entered as the time and saved. The column then says Reset expected today 18:00, and its forecast goes by that](assets/expect-a-reset.gif)
+
 ![Codex's column open with the form for an expected reset: Today, 18:00, Save and Cancel, below its forecast and the week's own reset on Tuesday](assets/expected-reset.png)
 
 The column then says **Reset expected today 18:00**. Press that to change the time or to **Remove** it.

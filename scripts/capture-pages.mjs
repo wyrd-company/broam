@@ -1,7 +1,9 @@
 // Takes the pictures of Broam's pages for the user guides. Broam's own service answers the plugin's built page, on the
 // made-up week of docs-week.ts, in a Chromium of its own. `capture-docs.mjs` calls it.
 import { createServer } from "node:http";
-import { readFileSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { DocsWeek, emptyInstallation, SHOWN } from "./docs-week.ts";
@@ -92,6 +94,17 @@ export async function openPages(serving, { width = 1280, height = 900, scale = 2
     go: async (path, search) => (await page.evaluate(`window.go(${JSON.stringify(path)}, ${JSON.stringify(search ?? {})})`), await settle()),
     press: async (selector, words) => (await page.evaluate(`${find(selector, words)}.click()`), await settle()),
     fill: async (selector, value) => (await page.evaluate(`(() => { const field = ${find(selector)}; field.value = ${JSON.stringify(value)}; for (const type of ["input", "change"]) field.dispatchEvent(new Event(type, { bubbles: true })); })()`), await settle()),
+    /** Draws a ring around what is about to be pressed, and brings it into view. Without a selector it takes the ring away. */
+    point: (selector, words) => page.evaluate(`(() => {
+      document.querySelector("#ring")?.remove();
+      if (${selector === null}) return;
+      const target = ${selector === null ? "null" : find(selector, words)};
+      target.scrollIntoView({ block: "nearest" });
+      const { x, y, width, height } = target.getBoundingClientRect();
+      const ring = Object.assign(document.createElement("div"), { id: "ring" });
+      ring.style.cssText = "position:fixed;z-index:9;pointer-events:none;border:3px solid #e11d48;border-radius:10px;left:" + (x - 5) + "px;top:" + (y - 5) + "px;width:" + (width + 4) + "px;height:" + (height + 4) + "px";
+      document.body.append(ring);
+    })()`),
     text: () => page.evaluate(`window.root.querySelector(".broam")?.innerText ?? window.root.textContent`),
     /** The page between the top of one element and the bottom of another, or all of it. */
     async picture(path, { from, to } = {}) {
@@ -177,5 +190,70 @@ export async function capturePages(out, { font = null } = {}) {
   await pages.press("button", "garden");
   await pages.picture(at("environments"));
   await pages.close();
+  await week.stop();
+}
+
+/** Writes the two recordings of the guides into a folder: a budget for a type of work, and a reset that was announced. */
+export async function captureRecordings(out, { font = null } = {}) {
+  const week = await DocsWeek.start();
+  await week.history();
+  await week.friday();
+  const record = async (name, play) => {
+    const pages = await openPages(week.serving, { font, width: 1120, height: 680, scale: 1 });
+    const folder = mkdtempSync(join(tmpdir(), "broam-recording-"));
+    try {
+      await pages.go("budgets");
+      const shots = [];
+      /** Keeps what the page shows for so many seconds. */
+      const show = async (seconds) => {
+        const { data } = await pages.page.send("Page.captureScreenshot", { format: "png" });
+        const file = join(folder, `${String(shots.length).padStart(3, "0")}.png`);
+        writeFileSync(file, Buffer.from(data, "base64"));
+        shots.push(`file '${file}'\nduration ${seconds}`);
+      };
+      await play(pages, show);
+      // The list needs the last one twice, or its time is lost.
+      writeFileSync(join(folder, "shots.txt"), `${[...shots, shots.at(-1)].join("\n")}\n`);
+      const path = join(out, `${name}.gif`);
+      execFileSync("ffmpeg", ["-v", "error", "-y", "-f", "concat", "-safe", "0", "-i", join(folder, "shots.txt"), "-vf", "split[a][b];[a]palettegen=max_colors=128[p];[b][p]paletteuse=dither=none", "-fps_mode", "vfr", path]);
+      console.log(`Wrote ${path}`);
+    } finally {
+      rmSync(folder, { recursive: true, force: true });
+      await pages.close();
+    }
+  };
+  /** Shows where the press goes before it is made. */
+  const press = async (pages, show, selector, words) => {
+    await pages.point(selector, words);
+    await show(0.9);
+    await pages.press(selector, words);
+    await pages.point(null);
+    await show(1.1);
+  };
+
+  await record("budget-for-a-type", async (pages, show) => {
+    await show(1.5);
+    await press(pages, show, "button", "Add budget");
+    await press(pages, show, "button", "Type of work");
+    await press(pages, show, "form label", "Review");
+    for (const share of [8, 10, 12]) {
+      await pages.fill("#af-share", String(share));
+      await show(0.5);
+    }
+    await press(pages, show, "form .b-switch", "Never borrows");
+    await press(pages, show, "form button[type=submit]", "Add budget");
+    await show(2.5);
+  });
+  await record("expect-a-reset", async (pages, show) => {
+    await show(1.5);
+    await press(pages, show, ".b-pool-top", "Codex");
+    await press(pages, show, "button", "Expect a reset");
+    for (const time of ["1", "18", "18:", "18:00"]) {
+      await pages.fill(".x-time", time);
+      await show(0.3);
+    }
+    await press(pages, show, ".x-form button", "Save");
+    await show(2.5);
+  });
   await week.stop();
 }

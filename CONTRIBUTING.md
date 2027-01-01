@@ -35,9 +35,10 @@ node src/main.ts serve --config ./config.yml
 
 ```sh
 node scripts/capture-docs.mjs --font ./inter.woff2
+node scripts/record-docs.mjs --font ./inter.woff2
 ```
 
-This takes every picture of Broam's pages in `docs/user/assets/`, on a made-up week that Broam's own service measures. Run it after a change that shows on them. The head of the script says what the pictures of T3 Code and Kiroshi need.
+The first takes every picture of Broam's pages in `docs/user/assets/`, and the second the two recordings, which needs `ffmpeg`. Both are on a made-up week that Broam's own service measures. Run them after a change that shows there. The head of the first says what the pictures of T3 Code and Kiroshi need.
 
 ## Checking a change
 

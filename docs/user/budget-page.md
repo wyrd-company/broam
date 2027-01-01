@@ -118,19 +118,19 @@ When an agent has sent an estimate for an epic, the open row compares it with th
 
 An epic that has an estimate and no budget is under **Notifications**, where you can give it one.
 
-## Ready work
+## Below the table
 
-The list below the table has the work that may start when a provider would leave something over. See [Mark work as ready](leftover-usage.md#mark-work-as-ready).
+**Ready work** lists the work that may start when a provider would leave something over. See [Mark work as ready](leftover-usage.md#mark-work-as-ready).
 
 ## How old the figures are
 
 The time at the top left of the table is when these figures were worked out. The page asks for new ones every 30 seconds while it is open. A provider's own figure follows the provider's readings. What a thread used reaches its budget about six minutes after it was used, and with Gemini sometimes a few minutes later. A turn that begins in between can take a budget a little past its share.
 
-## Lines at the top
+## Notices at the top
 
 These can stand at the top of each of the four pages, because they are about every figure:
 
-| Line | What it means for you |
+| Notice | What it means for you |
 | --- | --- |
 | **Broam can’t be reached.** | The page shows the last figures with their age, and you can change nothing. New work goes ahead: when Broam stops, it holds nothing any more after 15 seconds. If Broam is stopped behind a reverse proxy that still answers, each turn can take up to four seconds longer. |
 | **Xolotl isn’t answering.** | Nothing is measured, and budgets are not applied until it answers. |

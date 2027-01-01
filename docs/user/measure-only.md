@@ -24,15 +24,21 @@ One turn that did not ask shows in grey, and needs nothing unless it happens aga
 
 You can have Broam measure an environment without holding it, for example while you try out shares, or for work that must never wait.
 
+### Only measure it
+
 Turn off **Held to budgets** in its line. Its held threads go on, and every turn and start there goes ahead, also when a budget is closed.
 
 What it uses still counts in its budgets. So it can use up a share that another environment waits for. To keep its use apart, give the environment a budget of its own, with [the environment ticked under **Covers**](divide-the-week.md#add-a-budget).
 
-Turn the switch on again to hold it. From then on the next turn of each thread there is checked. Turns that run go on to their end.
+### Hold it again
 
-## When an environment can't be reached
+Turn the switch on again. From then on the next turn of each thread there is checked. Turns that run go on to their end.
+
+## Environments that are not held anyway
 
 **Not reached since Mon 05:00** means that Broam cannot reach the T3 Code server there. New turns go ahead until it answers again, and then budgets apply. After a day it is also a [notification](notifications.md).
+
+One that has not joined is not held either: [Join another environment](#join-another-environment) has the command.
 
 **Not held until its provider is read** beside an agent means that Broam does not know that provider's limits yet. [Set up Broam](setup.md#when-something-is-wrong) says what to check.
 
