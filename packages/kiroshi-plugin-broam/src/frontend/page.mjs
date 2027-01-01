@@ -1159,6 +1159,14 @@ export function mountBudgetPage({ element, host, signal, scope }) {
       const { division } = state.overview;
       forms.openAddForm({ key: `limit:${limit["work-type"]}`, ...formForLimit(limit, division), first: !state.overview["limits-set"] });
     }),
+    /** The form for another share of each of a provider's allowances, in its open column. What was being changed above it goes. */
+    openSeparateShares: (column, target = null) => {
+      clearDraft({ restoreReturnFocus: false });
+      separateShares.open(column, target);
+      state.columns.set(column.id, true);
+      setPendingFocus(target ? `split-${column.groups[0][0].id}` : `split-target-${column.id}`);
+      render();
+    },
     /** The form for the expected reset of a limit, in the open column of its provider. */
     openResetForm: ({ pool }) => {
       const provider = state.overview.providers.find(({ pools }) => pools.includes(pool));

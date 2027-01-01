@@ -49,7 +49,7 @@ Antigravity has two allowances, each with a week of its own. To give a budget an
 2. Choose the **Budget** and enter both shares.
 3. Press **Save**.
 
-The open column then has a line with both shares. Press it to change them.
+The open column then has a line with both shares. Press it to change them. With **Antigravity** chosen above the bar, the budget's block says both, such as **12% / 30%**, and a press on them leads to the same place. Its edge cannot be dragged there, and nor can the one before it.
 
 ## Change the reserve
 

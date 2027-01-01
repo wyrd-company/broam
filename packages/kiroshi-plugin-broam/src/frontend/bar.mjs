@@ -1,7 +1,7 @@
 import { insideFirst, partOfWeek, shareWarning } from "./providers.mjs";
 // The week division bar: drag edges within Broam's [least, most] bounds, or press any number to type.
 // Never computes budget rules; reads all shares, bounds and usage from Broam's Division.
-import { pct, poolNameById, startingShareOf, targetKey } from "./format.mjs";
+import { andList, pct, poolNameById, startingShareOf, targetKey } from "./format.mjs";
 import { createProviderMark, patchChildren, patchWhenChanged, reuseButton, syncInputValue } from "./dom.mjs";
 
 /** Single validator for an active pointer drag or keyboard share move across renewals and session changes. */
@@ -172,6 +172,8 @@ export function renderBar({
   onText,
   onSave,
   onCancel,
+  /** Leads to where the shares of one provider's allowances are set apart. */
+  onSeparate,
 }) {
   const selected = columns.find((column) => column.pools[0]?.id === poolId);
   const poolName = selected?.name;
@@ -180,6 +182,16 @@ export function renderBar({
     pools.filter((pool) => !pool.inside || open ||
       (selected && insideFirst(pool, division)) ||
       division.budgets.some((budget) => insideFirst(pool, division, budget))));
+
+  const sharesOn = (pools, target) => pools.map(({ id }) => readShareInfo(division, target, id).share);
+  const isOne = (shares) => new Set(shares).size <= 1;
+  /** With one provider chosen, an edge stands for one share. It rests beside a block that has more than one. */
+  const isMovable = (target) => !selected || isOne(sharesOn(selected.pools, target));
+  /** Both shares of a block whose allowances differ, such as "12% / 30%", or `null` for one that has a single share. */
+  const separate = (shares) => (isOne(shares) ? null : shares.map(pct).join(" / "));
+  const allowances = selected?.groups.map(([pool]) => pool) ?? [];
+  const separateOn = (target) => separate(sharesOn(allowances, target));
+  const separateOwn = (budget) => separate(allowances.map(({ id }) => readShareInfo(division, { kind: "budget", budget: budget.id }, id).ownShare));
 
   const barEl = reuseNode("bar-root", () => h("div", { class: "d-bar", role: "group" }));
 
@@ -221,7 +233,9 @@ export function renderBar({
 
   const roundTenths = (n) => Math.round(n * 10) / 10;
 
-  const makeEdge = ({ target, name, back = false }) => {
+  const makeEdge = ({ target, name, back = false, beside = true }) => {
+    if (!isMovable(target)) return null;
+    const isResting = disabled || !beside;
     const info = displayedShare(target);
     if (info.least === null || info.most === null) return null;
     const min = roundTenths(info.least);
@@ -240,7 +254,7 @@ export function renderBar({
     };
 
     const onPointerDown = (event) => {
-      if (disabled) return;
+      if (isResting) return;
       if (event.button !== undefined && event.button !== 0) return;
       event.preventDefault();
       event.stopPropagation();
@@ -369,7 +383,7 @@ export function renderBar({
       },
       (el) => {
         el.className = `d-edge${back ? " d-back" : ""}`;
-        el.disabled = Boolean(disabled);
+        el.disabled = Boolean(isResting);
         el.setAttribute("aria-orientation", vertical ? "vertical" : "horizontal");
         el.setAttribute("aria-label", `${name}’s share${poolName ? ` of ${poolName}` : ""}`);
         el.setAttribute("aria-valuemin", String(min));
@@ -378,7 +392,7 @@ export function renderBar({
         el.setAttribute("aria-valuetext", pct(now));
         el._onPointerDown = onPointerDown;
         el._onKeyDown = (event) => {
-          if (disabled) return;
+          if (isResting) return;
           if (event.key === "Enter") {
             event.preventDefault();
             onType(target, "bar", poolId);
@@ -403,7 +417,7 @@ export function renderBar({
     );
   };
 
-  const makeLeaf = ({ leafKey, target, name, value, cls = "", editable = true, differs = false, budget }) => {
+  const makeLeaf = ({ leafKey, target, name, value, cls = "", editable = true, differs = false, budget, both = null }) => {
     const key = target ? targetKey(target) : leafKey ?? name;
     const isTyping = Boolean(target && typing?.at === "bar" && typing.key === key);
     const tiny = isTyping ? " d-typing" : "";
@@ -423,7 +437,15 @@ export function renderBar({
     });
 
     const controlNode =
-      editable && target
+      editable && target && both
+        ? reuseButton(doc, h, reuseNode, `bar-separate-${key}`, {
+            className: "d-num d-both",
+            disabled,
+            ariaLabel: `${name}’s shares: ${andList(allowances.map((pool, at) => `${pct(sharesOn(allowances, target)[at])} of ${pool.name}`))}. Change`,
+            text: both,
+            onclick: () => onSeparate(target, selected),
+          })
+        : editable && target
         ? renderShareControl({
             doc,
             h,
@@ -443,9 +465,9 @@ export function renderBar({
           })
         : reuseNode(
             `bar-still:${key}`,
-            () => h("span", { class: "d-num d-still" }),
+            () => h("span", { class: "d-num d-still d-both" }),
             (el) => {
-              const t = pct(value);
+              const t = both ?? pct(value);
               if (el.textContent !== t) el.textContent = t;
             },
           );
@@ -476,7 +498,11 @@ export function renderBar({
   const topBudgets = division.budgets.filter((b) => b.product === null && b.id !== "unassigned");
   const parts = [];
 
-  for (const b of topBudgets) {
+  /** Whether the block after one in its row has a single share too. What Unassigned or a product has left is set by nobody. */
+  const isOneAfter = (row, at) => !row[at + 1] || isMovable({ kind: "budget", budget: row[at + 1].id });
+
+  for (const [at, b] of topBudgets.entries()) {
+    const beside = isOneAfter(topBudgets, at);
     const bTarget = { kind: "budget", budget: b.id };
     const bInfo = displayedShare(bTarget);
     const inner = division.budgets.filter((e) => e.product === b.id);
@@ -484,7 +510,7 @@ export function renderBar({
     const hasEdge = !isFresh;
 
     if (inner.length > 0) {
-      const innerNodes = inner.map((e) => {
+      const innerNodes = inner.map((e, place) => {
         const eTarget = { kind: "budget", budget: e.id };
         const eInfo = displayedShare(eTarget);
         const eFresh = e.id === freshBudgetId;
@@ -497,8 +523,8 @@ export function renderBar({
           },
         );
         patchChildren(ePart, [
-          makeLeaf({ target: eTarget, name: e.name, value: eInfo.share, cls: "d-epic", editable: !eFresh, differs: eInfo.differs, budget: e }),
-          !eFresh ? makeEdge({ target: eTarget, name: e.name }) : null,
+          makeLeaf({ target: eTarget, name: e.name, value: eInfo.share, cls: "d-epic", editable: !eFresh, differs: eInfo.differs, budget: e, both: separateOn(eTarget) }),
+          !eFresh ? makeEdge({ target: eTarget, name: e.name, beside: isOneAfter(inner, place) }) : null,
         ]);
         return ePart;
       });
@@ -508,7 +534,7 @@ export function renderBar({
         () => h("div", { class: "d-part" }),
         (el) => el.setAttribute("style", grow(restVal)),
       );
-      patchChildren(restPart, [makeLeaf({ leafKey: `${b.id}:rest`, target: null, name: "Everything else", value: restVal, editable: false, budget: b })]);
+      patchChildren(restPart, [makeLeaf({ leafKey: `${b.id}:rest`, target: null, name: "Everything else", value: restVal, editable: false, budget: b, both: separateOwn(b) })]);
       innerNodes.push(restPart);
 
       const innerWrap = reuseNode(`bar-inner:${b.id}`, () => h("div", { class: "d-inner" }));
@@ -523,9 +549,9 @@ export function renderBar({
         },
       );
       patchChildren(bPart, [
-        makeLeaf({ target: bTarget, name: b.name, value: bInfo.share, cls: "d-top", editable: !isFresh, differs: bInfo.differs }),
+        makeLeaf({ target: bTarget, name: b.name, value: bInfo.share, cls: "d-top", editable: !isFresh, differs: bInfo.differs, both: separateOn(bTarget) }),
         innerWrap,
-        hasEdge ? makeEdge({ target: bTarget, name: b.name }) : null,
+        hasEdge ? makeEdge({ target: bTarget, name: b.name, beside }) : null,
       ]);
       parts.push(bPart);
     } else {
@@ -538,8 +564,8 @@ export function renderBar({
         },
       );
       patchChildren(bPart, [
-        makeLeaf({ target: bTarget, name: b.name, value: bInfo.share, editable: !isFresh, differs: bInfo.differs, budget: b }),
-        hasEdge ? makeEdge({ target: bTarget, name: b.name }) : null,
+        makeLeaf({ target: bTarget, name: b.name, value: bInfo.share, editable: !isFresh, differs: bInfo.differs, budget: b, both: separateOn(bTarget) }),
+        hasEdge ? makeEdge({ target: bTarget, name: b.name, beside }) : null,
       ]);
       parts.push(bPart);
     }
@@ -550,7 +576,7 @@ export function renderBar({
     () => h("div", { class: "d-part" }),
     (el) => el.setAttribute("style", grow(unassignedShare)),
   );
-  patchChildren(unPart, [makeLeaf({ leafKey: "unassigned", target: null, name: "Unassigned", value: unassignedShare, cls: "d-un", editable: false, budget: division.budgets.find((b) => b.id === "unassigned") })]);
+  patchChildren(unPart, [makeLeaf({ leafKey: "unassigned", target: null, name: "Unassigned", value: unassignedShare, cls: "d-un", editable: false, budget: division.budgets.find((b) => b.id === "unassigned"), both: separateOn({ kind: "budget", budget: "unassigned" }) })]);
   parts.push(unPart);
 
   const reserveTarget = { kind: "reserve" };
@@ -563,7 +589,7 @@ export function renderBar({
   );
   patchChildren(resPart, [
     hasReserveEdge ? makeEdge({ target: reserveTarget, name: "Reserve", back: true }) : null,
-    makeLeaf({ target: reserveTarget, name: "Reserve", value: reserveInfo.share, cls: "d-res", editable: true, differs: reserveInfo.differs }),
+    makeLeaf({ target: reserveTarget, name: "Reserve", value: reserveInfo.share, cls: "d-res", editable: true, differs: reserveInfo.differs, both: separateOn(reserveTarget) }),
   ]);
   parts.push(resPart);
 

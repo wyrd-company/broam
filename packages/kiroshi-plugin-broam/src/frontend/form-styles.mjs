@@ -10,6 +10,7 @@ export const FORM_STYLES = `
 .f-share .b-field { flex: none; }
 .f-share [type="range"] { flex: 1; inline-size: 0; min-inline-size: 60px; min-block-size: 24px; margin: 0; accent-color: var(--primary, #2563eb); }
 .f-share [type="range"]:focus-visible { outline: 2px solid var(--ring, #2563eb); outline-offset: 2px; border-radius: 6px; }
+.d-both { white-space: normal; text-align: start; }
 .f-switches { display: grid; gap: 6px; justify-items: start; }
 .f-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 10px; min-block-size: 30px; }
 .f-head > span:first-child { font-weight: 500; }

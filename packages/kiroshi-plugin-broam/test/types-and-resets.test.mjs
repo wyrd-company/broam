@@ -38,7 +38,9 @@ async function mount(t, data, { preview = null, lastWeek = [] } = {}) {
     calls.push({ action, payload: structuredClone(payload) });
     if (action.endsWith(".preview")) {
       const { division } = pageFixture(data, "budgets");
-      const effect = { division, budget: null, changes: [], notes: [], opens: [], closes: [], covers: [], offers: [], "ends-limits": [], ...preview?.(payload) };
+      const { refused, ...given } = preview?.(payload) ?? {};
+      if (refused) return { result: { refused } };
+      const effect = { division, budget: null, changes: [], notes: [], opens: [], closes: [], covers: [], offers: [], "ends-limits": [], ...given };
       return { result: { result: effect } };
     }
     if (["budgets", "budget", "choices", "notifications"].includes(action)) {
@@ -239,4 +241,90 @@ test("each of Antigravity's allowances can have another share, and nothing shows
   await tick(200);
   await press("Save");
   assert.deepEqual(sent("shares.save").at(-1), { changes: [GEMINI, OTHER].map((pool) => ({ target: { kind: "budget", budget: "billing" }, pool, share: null })) });
+});
+
+/** Gives a budget another share of Antigravity's second allowance, as Broam then says it. */
+function separate(data, id, second) {
+  const budget = data.division.budgets.find((one) => one.id === id);
+  const on = budget.pools.find(({ pool }) => pool === OTHER);
+  Object.assign(on, { share: second, differs: true });
+  on.own.share = second - (budget.share - budget["share-beside-epics"]);
+  return budget.pools.find(({ pool }) => pool === GEMINI).share;
+}
+
+test("with Antigravity chosen, an edge moves only between budgets with one share, and a block with two says both and leads to them", async (t) => {
+  const data = makeWeek();
+  const tops = data.division.budgets.filter(({ id, product }) => !product && id !== "unassigned").map(({ id }) => id);
+  assert.deepEqual(tops, ["storefront", "billing"]);
+  const first = separate(data, "billing", 3);
+  const { root, find, press, sent } = await mount(t, data);
+  const edges = () => [...root.querySelectorAll("[role=slider]")].map((edge) => [edge.dataset.focus.replace(/^edge-(?:budget:)?/u, ""), edge.disabled]);
+  const all = [["storefront/checkout-epic", false], ["storefront", false], ["billing", false], ["reserve", false]];
+  assert.deepEqual(edges(), all, "the common share is one for every provider");
+  find("pool-tab-" + GEMINI).click();
+  await tick();
+  assert.deepEqual(edges(), [["storefront/checkout-epic", false], ["storefront", true], ["reserve", false]], "the edge before the two shares rests, and they have none");
+  for (const edge of root.querySelectorAll("[role=slider]")) {
+    const [min, now, max] = ["min", "now", "max"].map((name) => Number(edge.getAttribute("aria-value" + name)));
+    assert.ok(min <= now && now <= max, `${edge.dataset.focus}: ${min} ${now} ${max}`);
+  }
+  for (const key of ["ArrowRight", "ArrowLeft", "End"]) find("edge-budget:storefront").dispatchEvent(new (root.ownerDocument.defaultView.KeyboardEvent)("keydown", { key, bubbles: true }));
+  find("edge-budget:storefront").dispatchEvent(new (root.ownerDocument.defaultView.MouseEvent)("pointerdown", { bubbles: true, button: 0 }));
+  await tick(200);
+  assert.deepEqual(sent("shares.preview"), []);
+
+  assert.equal(find("bar-share-budget:billing"), null);
+  const both = find("bar-separate-budget:billing");
+  assert.equal(both.textContent, `${first}% / 3%`);
+  assert.equal(both.getAttribute("aria-label"), `Billing’s shares: ${first}% of Gemini and 3% of Antigravity, other models. Change`);
+  both.click();
+  await tick();
+  assert.equal(find("split-target-antigravity").value, "budget:billing");
+  assert.deepEqual([find("split-" + GEMINI).value, find("split-" + OTHER).value], [String(first), "3"]);
+  assert.equal(find("provider-open-antigravity").getAttribute("aria-expanded"), "true");
+
+  // With the same share again nothing of it is left.
+  separate(data, "billing", first);
+  await press("Cancel");
+  root.ownerDocument.dispatchEvent(new (root.ownerDocument.defaultView.Event)("visibilitychange"));
+  await tick(60);
+  assert.deepEqual(edges(), all);
+  assert.equal(root.querySelector('[data-focus^="bar-separate-"]'), null);
+});
+
+test("the largest share that fits keeps the provider that is chosen, also when its second allowance has less left", async (t) => {
+  const data = makeWeek();
+  const target = { kind: "budget", budget: "billing" };
+  const preview = ({ changes }) => {
+    const over = changes.find(({ pool, share }) => pool === OTHER && share > 22);
+    if (over) return { refused: { code: "share-too-large", message: "At most 22%", limit: { target, pool: OTHER, share: 22 } } };
+    return { changes: changes.map(({ pool, share }) => ({ target, pool, from: 15, to: share, left: null })) };
+  };
+  const { root, find, press, fill, sent } = await mount(t, data, { preview });
+  find("pool-tab-" + GEMINI).click();
+  await tick();
+  find("bar-share-budget:billing").click();
+  await tick();
+  await fill(find("bar-share-budget:billing-input"), "40");
+  await press("Use 22%");
+  assert.equal(find("pool-tab-" + GEMINI).getAttribute("aria-pressed"), "true");
+  assert.ok(root.querySelector(".d-one"), "the bar stays with the one provider");
+  await press("Save");
+  assert.deepEqual(sent("shares.save"), [{ changes: [GEMINI, OTHER].map((pool) => ({ target, pool, share: 22 })) }]);
+});
+
+test("a name that another budget has is said at the name, and a covered type still says where it is", async (t) => {
+  const data = makeWeek();
+  data["work-types"].find((type) => type["work-type"] === "dependency-updates")["covered-by"] = "billing";
+  const message = "There is a budget Dependency updates already.";
+  const { root, find, press } = await mount(t, data, { preview: ({ budget }) => (budget.name === "Dependency updates" ? { refused: { code: "budget-exists", message } } : {}) });
+  await press("Add budget");
+  await press("Type of work");
+  find("add-cov-chk-wt:dependency-updates").click();
+  await tick(60);
+  assert.equal(find("af-name").getAttribute("aria-invalid"), "true");
+  assert.equal(find("af-name").parentElement.querySelector("[role=alert]").textContent, message);
+  assert.equal(find("af-share").hasAttribute("aria-invalid"), false);
+  assert.doesNotMatch(root.querySelector("#af-says").textContent, /already/u);
+  assert.match(find("add-cov-chk-wt:dependency-updates").closest("li").textContent, /In Billing$/u);
 });

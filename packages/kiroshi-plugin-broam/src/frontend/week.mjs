@@ -354,12 +354,7 @@ export function renderProviderHead(ctx, column, division) {
         patchChildren(form, [
           canExpectReset(column) ? link("reset-add-" + id, "Expect a reset", () => openResetForm(ctx, column)) : null,
           ofPromotion(),
-          canSeparate(column, state.overview) && !state.addForm && !state.editForm ? link(separateSharesKey(column), "Separate shares", () => {
-            ctx.separateShares.open(column);
-            state.columns.set(id, true);
-            ctx.setPendingFocus("split-target-" + id);
-            render();
-          }) : null,
+          canSeparate(column, state.overview) && !state.addForm && !state.editForm ? link(separateSharesKey(column), "Separate shares", () => ctx.openSeparateShares(column)) : null,
         ]);
       }
     }

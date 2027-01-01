@@ -2548,6 +2548,7 @@ const FORM_STYLES = `
 .f-share .b-field { flex: none; }
 .f-share [type="range"] { flex: 1; inline-size: 0; min-inline-size: 60px; min-block-size: 24px; margin: 0; accent-color: var(--primary, #2563eb); }
 .f-share [type="range"]:focus-visible { outline: 2px solid var(--ring, #2563eb); outline-offset: 2px; border-radius: 6px; }
+.d-both { white-space: normal; text-align: start; }
 .f-switches { display: grid; gap: 6px; justify-items: start; }
 .f-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 10px; min-block-size: 30px; }
 .f-head > span:first-child { font-weight: 500; }
@@ -2789,7 +2790,7 @@ function renderCovers({
   const describeType = ({ source, ticked, staticOther }) => {
     const routes = changesByKey?.get(sourceKey(source))?.routes ?? [];
     const names = (side) => andList(routes.map((route) => route[side]).filter(({ id }) => id !== "unassigned").map(({ name }) => name));
-    if (ticked) return names("from") ? { moves: true, note: `Moves from ${names("from")}` } : { moves: false, note: "In every project" };
+    if (ticked) return names("from") ? { moves: true, note: `Moves from ${names("from")}` } : { moves: false, note: staticOther && !changesByKey ? `In ${staticOther}` : "In every project" };
     if (routes.length > 0) return { moves: true, note: `Moves to ${andList(routes.map(({ to }) => to.name))}` };
     return { moves: false, note: staticOther ? `In ${staticOther}` : null };
   };
@@ -3292,6 +3293,8 @@ function renderBar({
   onText,
   onSave,
   onCancel,
+  /** Leads to where the shares of one provider's allowances are set apart. */
+  onSeparate,
 }) {
   const selected = columns.find((column) => column.pools[0]?.id === poolId);
   const poolName = selected?.name;
@@ -3300,6 +3303,16 @@ function renderBar({
     pools.filter((pool) => !pool.inside || open ||
       (selected && insideFirst(pool, division)) ||
       division.budgets.some((budget) => insideFirst(pool, division, budget))));
+
+  const sharesOn = (pools, target) => pools.map(({ id }) => readShareInfo(division, target, id).share);
+  const isOne = (shares) => new Set(shares).size <= 1;
+  /** With one provider chosen, an edge stands for one share. It rests beside a block that has more than one. */
+  const isMovable = (target) => !selected || isOne(sharesOn(selected.pools, target));
+  /** Both shares of a block whose allowances differ, such as "12% / 30%", or `null` for one that has a single share. */
+  const separate = (shares) => (isOne(shares) ? null : shares.map(pct).join(" / "));
+  const allowances = selected?.groups.map(([pool]) => pool) ?? [];
+  const separateOn = (target) => separate(sharesOn(allowances, target));
+  const separateOwn = (budget) => separate(allowances.map(({ id }) => readShareInfo(division, { kind: "budget", budget: budget.id }, id).ownShare));
 
   const barEl = reuseNode("bar-root", () => h("div", { class: "d-bar", role: "group" }));
 
@@ -3341,7 +3354,9 @@ function renderBar({
 
   const roundTenths = (n) => Math.round(n * 10) / 10;
 
-  const makeEdge = ({ target, name, back = false }) => {
+  const makeEdge = ({ target, name, back = false, beside = true }) => {
+    if (!isMovable(target)) return null;
+    const isResting = disabled || !beside;
     const info = displayedShare(target);
     if (info.least === null || info.most === null) return null;
     const min = roundTenths(info.least);
@@ -3360,7 +3375,7 @@ function renderBar({
     };
 
     const onPointerDown = (event) => {
-      if (disabled) return;
+      if (isResting) return;
       if (event.button !== undefined && event.button !== 0) return;
       event.preventDefault();
       event.stopPropagation();
@@ -3489,7 +3504,7 @@ function renderBar({
       },
       (el) => {
         el.className = `d-edge${back ? " d-back" : ""}`;
-        el.disabled = Boolean(disabled);
+        el.disabled = Boolean(isResting);
         el.setAttribute("aria-orientation", vertical ? "vertical" : "horizontal");
         el.setAttribute("aria-label", `${name}’s share${poolName ? ` of ${poolName}` : ""}`);
         el.setAttribute("aria-valuemin", String(min));
@@ -3498,7 +3513,7 @@ function renderBar({
         el.setAttribute("aria-valuetext", pct(now));
         el._onPointerDown = onPointerDown;
         el._onKeyDown = (event) => {
-          if (disabled) return;
+          if (isResting) return;
           if (event.key === "Enter") {
             event.preventDefault();
             onType(target, "bar", poolId);
@@ -3523,7 +3538,7 @@ function renderBar({
     );
   };
 
-  const makeLeaf = ({ leafKey, target, name, value, cls = "", editable = true, differs = false, budget }) => {
+  const makeLeaf = ({ leafKey, target, name, value, cls = "", editable = true, differs = false, budget, both = null }) => {
     const key = target ? targetKey(target) : leafKey ?? name;
     const isTyping = Boolean(target && typing?.at === "bar" && typing.key === key);
     const tiny = isTyping ? " d-typing" : "";
@@ -3543,7 +3558,15 @@ function renderBar({
     });
 
     const controlNode =
-      editable && target
+      editable && target && both
+        ? reuseButton(doc, h, reuseNode, `bar-separate-${key}`, {
+            className: "d-num d-both",
+            disabled,
+            ariaLabel: `${name}’s shares: ${andList(allowances.map((pool, at) => `${pct(sharesOn(allowances, target)[at])} of ${pool.name}`))}. Change`,
+            text: both,
+            onclick: () => onSeparate(target, selected),
+          })
+        : editable && target
         ? renderShareControl({
             doc,
             h,
@@ -3563,9 +3586,9 @@ function renderBar({
           })
         : reuseNode(
             `bar-still:${key}`,
-            () => h("span", { class: "d-num d-still" }),
+            () => h("span", { class: "d-num d-still d-both" }),
             (el) => {
-              const t = pct(value);
+              const t = both ?? pct(value);
               if (el.textContent !== t) el.textContent = t;
             },
           );
@@ -3596,7 +3619,11 @@ function renderBar({
   const topBudgets = division.budgets.filter((b) => b.product === null && b.id !== "unassigned");
   const parts = [];
 
-  for (const b of topBudgets) {
+  /** Whether the block after one in its row has a single share too. What Unassigned or a product has left is set by nobody. */
+  const isOneAfter = (row, at) => !row[at + 1] || isMovable({ kind: "budget", budget: row[at + 1].id });
+
+  for (const [at, b] of topBudgets.entries()) {
+    const beside = isOneAfter(topBudgets, at);
     const bTarget = { kind: "budget", budget: b.id };
     const bInfo = displayedShare(bTarget);
     const inner = division.budgets.filter((e) => e.product === b.id);
@@ -3604,7 +3631,7 @@ function renderBar({
     const hasEdge = !isFresh;
 
     if (inner.length > 0) {
-      const innerNodes = inner.map((e) => {
+      const innerNodes = inner.map((e, place) => {
         const eTarget = { kind: "budget", budget: e.id };
         const eInfo = displayedShare(eTarget);
         const eFresh = e.id === freshBudgetId;
@@ -3617,8 +3644,8 @@ function renderBar({
           },
         );
         patchChildren(ePart, [
-          makeLeaf({ target: eTarget, name: e.name, value: eInfo.share, cls: "d-epic", editable: !eFresh, differs: eInfo.differs, budget: e }),
-          !eFresh ? makeEdge({ target: eTarget, name: e.name }) : null,
+          makeLeaf({ target: eTarget, name: e.name, value: eInfo.share, cls: "d-epic", editable: !eFresh, differs: eInfo.differs, budget: e, both: separateOn(eTarget) }),
+          !eFresh ? makeEdge({ target: eTarget, name: e.name, beside: isOneAfter(inner, place) }) : null,
         ]);
         return ePart;
       });
@@ -3628,7 +3655,7 @@ function renderBar({
         () => h("div", { class: "d-part" }),
         (el) => el.setAttribute("style", grow(restVal)),
       );
-      patchChildren(restPart, [makeLeaf({ leafKey: `${b.id}:rest`, target: null, name: "Everything else", value: restVal, editable: false, budget: b })]);
+      patchChildren(restPart, [makeLeaf({ leafKey: `${b.id}:rest`, target: null, name: "Everything else", value: restVal, editable: false, budget: b, both: separateOwn(b) })]);
       innerNodes.push(restPart);
 
       const innerWrap = reuseNode(`bar-inner:${b.id}`, () => h("div", { class: "d-inner" }));
@@ -3643,9 +3670,9 @@ function renderBar({
         },
       );
       patchChildren(bPart, [
-        makeLeaf({ target: bTarget, name: b.name, value: bInfo.share, cls: "d-top", editable: !isFresh, differs: bInfo.differs }),
+        makeLeaf({ target: bTarget, name: b.name, value: bInfo.share, cls: "d-top", editable: !isFresh, differs: bInfo.differs, both: separateOn(bTarget) }),
         innerWrap,
-        hasEdge ? makeEdge({ target: bTarget, name: b.name }) : null,
+        hasEdge ? makeEdge({ target: bTarget, name: b.name, beside }) : null,
       ]);
       parts.push(bPart);
     } else {
@@ -3658,8 +3685,8 @@ function renderBar({
         },
       );
       patchChildren(bPart, [
-        makeLeaf({ target: bTarget, name: b.name, value: bInfo.share, editable: !isFresh, differs: bInfo.differs, budget: b }),
-        hasEdge ? makeEdge({ target: bTarget, name: b.name }) : null,
+        makeLeaf({ target: bTarget, name: b.name, value: bInfo.share, editable: !isFresh, differs: bInfo.differs, budget: b, both: separateOn(bTarget) }),
+        hasEdge ? makeEdge({ target: bTarget, name: b.name, beside }) : null,
       ]);
       parts.push(bPart);
     }
@@ -3670,7 +3697,7 @@ function renderBar({
     () => h("div", { class: "d-part" }),
     (el) => el.setAttribute("style", grow(unassignedShare)),
   );
-  patchChildren(unPart, [makeLeaf({ leafKey: "unassigned", target: null, name: "Unassigned", value: unassignedShare, cls: "d-un", editable: false, budget: division.budgets.find((b) => b.id === "unassigned") })]);
+  patchChildren(unPart, [makeLeaf({ leafKey: "unassigned", target: null, name: "Unassigned", value: unassignedShare, cls: "d-un", editable: false, budget: division.budgets.find((b) => b.id === "unassigned"), both: separateOn({ kind: "budget", budget: "unassigned" }) })]);
   parts.push(unPart);
 
   const reserveTarget = { kind: "reserve" };
@@ -3683,7 +3710,7 @@ function renderBar({
   );
   patchChildren(resPart, [
     hasReserveEdge ? makeEdge({ target: reserveTarget, name: "Reserve", back: true }) : null,
-    makeLeaf({ target: reserveTarget, name: "Reserve", value: reserveInfo.share, cls: "d-res", editable: true, differs: reserveInfo.differs }),
+    makeLeaf({ target: reserveTarget, name: "Reserve", value: reserveInfo.share, cls: "d-res", editable: true, differs: reserveInfo.differs, both: separateOn(reserveTarget) }),
   ]);
   parts.push(resPart);
 
@@ -4849,7 +4876,7 @@ function createFormsController({ host, signal, state, clearDraft, canSendChange,
     form.tried = true;
     const built = buildNewBudgetPayload(form);
     if (!built.ok || form.refusal) {
-      setPendingFocus(built.reserveError ? "af-res" : "af-share");
+      setPendingFocus(built.reserveError ? "af-res" : form.refusal?.code === "budget-exists" ? "af-name" : "af-share");
       render();
       return;
     }
@@ -5365,7 +5392,7 @@ function renderSays(ctx, { baseDivision, hint = null, target = null, extra = nul
     ? reuseButton(doc, h, reuseNode, "use-limit-btn", {
         className: "b-btn b-primary",
         text: `Use ${pct(limit.share)}`,
-        onclick: () => setDraftEntry(limit.target, String(limit.share), limit.pool, { immediate: true }),
+        onclick: () => setDraftEntry(limit.target, String(limit.share), poolId, { immediate: true }),
       })
     : draft.previewError
       ? reuseButton(doc, h, reuseNode, "retry-shares-preview-btn", {
@@ -5515,6 +5542,7 @@ function renderDivided(ctx, { baseDivision, displayDivision, columns, freshBudge
         onText: (target, text, targetPoolId) => setDraftEntry(target, text, targetPoolId),
         onSave: () => void saveDraft(),
         onCancel: clearDraft,
+        onSeparate: (target, column) => ctx.openSeparateShares(column, target),
       });
 
   const saysNode =
@@ -5558,7 +5586,9 @@ function renderAddBudget(ctx) {
   const products = productsIn(overview);
   const isEpic = isEpicForm(form);
   const shareParsed = form.shareText.trim() === "" ? null : parsePercentInput(form.shareText);
-  const shareInvalid = Boolean((form.tried && form.shareText.trim() === "") || (shareParsed && !shareParsed.ok) || form.refusal);
+  const shareInvalid = Boolean((form.tried && form.shareText.trim() === "") || (shareParsed && !shareParsed.ok) || form.refusal?.limit);
+  // Another budget has the ID that the name makes, so the name is what to change.
+  const nameTaken = form.refusal?.code === "budget-exists" ? form.refusal.message : null;
   const coversWrong = form.tried && !isEpic && form.covers.length === 0;
 
   // The first budget's form sets the reserve too, and what that gives back is free.
@@ -5607,7 +5637,7 @@ function renderAddBudget(ctx) {
         if (el.textContent !== shareParsed.message) el.textContent = shareParsed.message;
       }),
     );
-  } else if (form.refusal) {
+  } else if (form.refusal && !nameTaken) {
     const limit = form.refusal.limit;
     const p = reuseNode(`add-refusal-p:${fk}`, () => h("p", { class: "b-error" }, doc.createTextNode("")));
     const msgNode = p.firstChild;
@@ -5713,7 +5743,7 @@ function renderAddBudget(ctx) {
     (el) => {
       syncInputValue(root, el, form.name);
       el.placeholder = suggestedName(form, overview);
-      if (form.tried && !name && !coversWrong) el.setAttribute("aria-invalid", "true");
+      if (nameTaken || (form.tried && !name && !coversWrong)) el.setAttribute("aria-invalid", "true");
       else el.removeAttribute("aria-invalid");
       el._onInput = (e) => {
         form.name = e.currentTarget.value;
@@ -5727,6 +5757,9 @@ function renderAddBudget(ctx) {
     nameInput,
     form.tried && !name && !coversWrong
       ? reuseNode(`add-name-err:${fk}`, () => h("span", { class: "b-error b-line", role: "alert" }, createIcon(doc, "circle-alert"), "Name missing"))
+      : null,
+    nameTaken
+      ? patchWhenChanged(reuseNode(`add-name-taken:${fk}`, () => h("span", { class: "b-error b-line", role: "alert" })), nameTaken, () => [createIcon(doc, "circle-alert"), h("span", null, nameTaken)])
       : null,
   ]);
 
@@ -7918,7 +7951,7 @@ function createSeparateShares({ host, signal, state, render }) {
 
 /** In an open column, each budget whose shares differ there. A press changes or ends that. */
 function renderSplitLines(ctx, column) {
-  const { h, doc, reuseNode, state, mutationsDisabled, separateShares, setPendingFocus, render } = ctx;
+  const { h, doc, reuseNode, state, mutationsDisabled, openSeparateShares } = ctx;
   if (!canSeparate(column, state.overview) || state.splitForm?.provider === column.id) return [];
   const { division } = state.overview;
   return targetsIn(division).flatMap((target) => {
@@ -7929,12 +7962,7 @@ function renderSplitLines(ctx, column) {
       className: "b-note b-expected",
       disabled: mutationsDisabled(),
       update: (el) => patchWhenChanged(el, text, () => [h("span", null, text)]),
-      onclick: () => {
-        separateShares.open(column, target);
-        state.columns.set(column.id, true);
-        setPendingFocus(`split-${column.groups[0][0].id}`);
-        render();
-      },
+      onclick: () => openSeparateShares(column, target),
     })];
   });
 }
@@ -8427,12 +8455,7 @@ function renderProviderHead(ctx, column, division) {
         patchChildren(form, [
           canExpectReset(column) ? link("reset-add-" + id, "Expect a reset", () => openResetForm(ctx, column)) : null,
           ofPromotion(),
-          canSeparate(column, state.overview) && !state.addForm && !state.editForm ? link(separateSharesKey(column), "Separate shares", () => {
-            ctx.separateShares.open(column);
-            state.columns.set(id, true);
-            ctx.setPendingFocus("split-target-" + id);
-            render();
-          }) : null,
+          canSeparate(column, state.overview) && !state.addForm && !state.editForm ? link(separateSharesKey(column), "Separate shares", () => ctx.openSeparateShares(column)) : null,
         ]);
       }
     }
@@ -9585,6 +9608,14 @@ function mountBudgetPage({ element, host, signal, scope }) {
       const { division } = state.overview;
       forms.openAddForm({ key: `limit:${limit["work-type"]}`, ...formForLimit(limit, division), first: !state.overview["limits-set"] });
     }),
+    /** The form for another share of each of a provider's allowances, in its open column. What was being changed above it goes. */
+    openSeparateShares: (column, target = null) => {
+      clearDraft({ restoreReturnFocus: false });
+      separateShares.open(column, target);
+      state.columns.set(column.id, true);
+      setPendingFocus(target ? `split-${column.groups[0][0].id}` : `split-target-${column.id}`);
+      render();
+    },
     /** The form for the expected reset of a limit, in the open column of its provider. */
     openResetForm: ({ pool }) => {
       const provider = state.overview.providers.find(({ pools }) => pools.includes(pool));

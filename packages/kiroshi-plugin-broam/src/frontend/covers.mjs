@@ -82,7 +82,7 @@ export function renderCovers({
   const describeType = ({ source, ticked, staticOther }) => {
     const routes = changesByKey?.get(sourceKey(source))?.routes ?? [];
     const names = (side) => andList(routes.map((route) => route[side]).filter(({ id }) => id !== "unassigned").map(({ name }) => name));
-    if (ticked) return names("from") ? { moves: true, note: `Moves from ${names("from")}` } : { moves: false, note: "In every project" };
+    if (ticked) return names("from") ? { moves: true, note: `Moves from ${names("from")}` } : { moves: false, note: staticOther && !changesByKey ? `In ${staticOther}` : "In every project" };
     if (routes.length > 0) return { moves: true, note: `Moves to ${andList(routes.map(({ to }) => to.name))}` };
     return { moves: false, note: staticOther ? `In ${staticOther}` : null };
   };

@@ -262,12 +262,16 @@ test("a saved Antigravity difference is visible before a reset, in its preview a
   } });
   assert.match(root.getElementById("row-billing").textContent, /Antigravity, other models.*of 25%.*Gemini.*of 15%/u);
   find("pool-tab-" + other).click();
-  find("bar-share-budget:billing").click();
-  [...root.querySelectorAll("button")].find((b) => b.textContent.startsWith("Same as everywhere")).click();
+  // Two shares are changed where each stands by itself.
+  find("bar-separate-budget:billing").click();
+  const form = root.querySelector(".x-form");
+  assert.deepEqual([...form.querySelectorAll("input")].map((input) => input.value), ["25", "15"]);
+  [...form.querySelectorAll("button")].find((b) => b.textContent === "Same shares as every provider").click();
   await tick();
-  assert.match(root.querySelector(".d-says").textContent, /Billing on Antigravity, other models 25%.*15%.*Billing on Gemini 15%.*15%/u);
+  assert.deepEqual([...form.querySelectorAll("input")].map((input) => input.value), ["15", "15"]);
+  assert.doesNotMatch(root.getElementById("row-billing").textContent, /of 25%/u, "the table shows the preview");
   assert.ok(!calls.some(({ action }) => action === "shares.save"));
-  root.querySelector("[data-action=save-shares]").click();
+  form.querySelector("[type=submit]").click();
   await tick();
   const changes = calls.find(({ action }) => action === "shares.save").payload.changes;
   assert.deepEqual(changes, calls.find(({ action }) => action === "shares.preview").payload.changes);

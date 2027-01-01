@@ -36,7 +36,7 @@ export function pageFixture(data, action, payload = {}) {
       "held-threads": held.filter((t) => t.budget === id), "extra-usage": data.overrides.filter((o) => o.budget.id === id), next: null };
   }
   if (action === "choices") {
-    return { at, "work-types": data["work-types"].map((t) => ({ ...t, "covered-by": null, "last-week": [] })), epics: data.planned,
+    return { at, "work-types": data["work-types"].map((t) => ({ "covered-by": null, "last-week": [], ...t })), epics: data.planned,
       "thread-groups": data["thread-groups"], workflows: data.workflows,
       environments: data.workspaces.map(({ id, name, projects, "covered-by": owner }) => ({ id, name, projects, "covered-by": owner })), next: null };
   }

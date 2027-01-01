@@ -92,7 +92,7 @@ export function createSeparateShares({ host, signal, state, render }) {
 
 /** In an open column, each budget whose shares differ there. A press changes or ends that. */
 export function renderSplitLines(ctx, column) {
-  const { h, doc, reuseNode, state, mutationsDisabled, separateShares, setPendingFocus, render } = ctx;
+  const { h, doc, reuseNode, state, mutationsDisabled, openSeparateShares } = ctx;
   if (!canSeparate(column, state.overview) || state.splitForm?.provider === column.id) return [];
   const { division } = state.overview;
   return targetsIn(division).flatMap((target) => {
@@ -103,12 +103,7 @@ export function renderSplitLines(ctx, column) {
       className: "b-note b-expected",
       disabled: mutationsDisabled(),
       update: (el) => patchWhenChanged(el, text, () => [h("span", null, text)]),
-      onclick: () => {
-        separateShares.open(column, target);
-        state.columns.set(column.id, true);
-        setPendingFocus(`split-${column.groups[0][0].id}`);
-        render();
-      },
+      onclick: () => openSeparateShares(column, target),
     })];
   });
 }

@@ -343,7 +343,7 @@ export function createFormsController({ host, signal, state, clearDraft, canSend
     form.tried = true;
     const built = buildNewBudgetPayload(form);
     if (!built.ok || form.refusal) {
-      setPendingFocus(built.reserveError ? "af-res" : "af-share");
+      setPendingFocus(built.reserveError ? "af-res" : form.refusal?.code === "budget-exists" ? "af-name" : "af-share");
       render();
       return;
     }
@@ -859,7 +859,7 @@ export function renderSays(ctx, { baseDivision, hint = null, target = null, extr
     ? reuseButton(doc, h, reuseNode, "use-limit-btn", {
         className: "b-btn b-primary",
         text: `Use ${pct(limit.share)}`,
-        onclick: () => setDraftEntry(limit.target, String(limit.share), limit.pool, { immediate: true }),
+        onclick: () => setDraftEntry(limit.target, String(limit.share), poolId, { immediate: true }),
       })
     : draft.previewError
       ? reuseButton(doc, h, reuseNode, "retry-shares-preview-btn", {
@@ -1009,6 +1009,7 @@ export function renderDivided(ctx, { baseDivision, displayDivision, columns, fre
         onText: (target, text, targetPoolId) => setDraftEntry(target, text, targetPoolId),
         onSave: () => void saveDraft(),
         onCancel: clearDraft,
+        onSeparate: (target, column) => ctx.openSeparateShares(column, target),
       });
 
   const saysNode =
@@ -1052,7 +1053,9 @@ export function renderAddBudget(ctx) {
   const products = productsIn(overview);
   const isEpic = isEpicForm(form);
   const shareParsed = form.shareText.trim() === "" ? null : parsePercentInput(form.shareText);
-  const shareInvalid = Boolean((form.tried && form.shareText.trim() === "") || (shareParsed && !shareParsed.ok) || form.refusal);
+  const shareInvalid = Boolean((form.tried && form.shareText.trim() === "") || (shareParsed && !shareParsed.ok) || form.refusal?.limit);
+  // Another budget has the ID that the name makes, so the name is what to change.
+  const nameTaken = form.refusal?.code === "budget-exists" ? form.refusal.message : null;
   const coversWrong = form.tried && !isEpic && form.covers.length === 0;
 
   // The first budget's form sets the reserve too, and what that gives back is free.
@@ -1101,7 +1104,7 @@ export function renderAddBudget(ctx) {
         if (el.textContent !== shareParsed.message) el.textContent = shareParsed.message;
       }),
     );
-  } else if (form.refusal) {
+  } else if (form.refusal && !nameTaken) {
     const limit = form.refusal.limit;
     const p = reuseNode(`add-refusal-p:${fk}`, () => h("p", { class: "b-error" }, doc.createTextNode("")));
     const msgNode = p.firstChild;
@@ -1207,7 +1210,7 @@ export function renderAddBudget(ctx) {
     (el) => {
       syncInputValue(root, el, form.name);
       el.placeholder = suggestedName(form, overview);
-      if (form.tried && !name && !coversWrong) el.setAttribute("aria-invalid", "true");
+      if (nameTaken || (form.tried && !name && !coversWrong)) el.setAttribute("aria-invalid", "true");
       else el.removeAttribute("aria-invalid");
       el._onInput = (e) => {
         form.name = e.currentTarget.value;
@@ -1221,6 +1224,9 @@ export function renderAddBudget(ctx) {
     nameInput,
     form.tried && !name && !coversWrong
       ? reuseNode(`add-name-err:${fk}`, () => h("span", { class: "b-error b-line", role: "alert" }, createIcon(doc, "circle-alert"), "Name missing"))
+      : null,
+    nameTaken
+      ? patchWhenChanged(reuseNode(`add-name-taken:${fk}`, () => h("span", { class: "b-error b-line", role: "alert" })), nameTaken, () => [createIcon(doc, "circle-alert"), h("span", null, nameTaken)])
       : null,
   ]);
 

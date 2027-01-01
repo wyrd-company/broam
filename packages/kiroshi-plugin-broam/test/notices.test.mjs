@@ -285,7 +285,7 @@ test("the address of a planned epic opens its form once, filled in, and one of a
   const plugin = await start(t, { answer: (action) => (action === "notifications" ? answering(list) : action === "budget.preview" ? unreachable : null) });
   const { root, press } = await plugin.mount("budgets", { from: "epic-planned:billing/invoices-epic" });
   assert.deepEqual([root.querySelector('[data-focus="af-name"]').value, root.querySelector('[data-focus="af-share"]').value], ["Invoices", "12"]);
-  await press('[data-focus="add-budget-cancel"], form .b-ghost');
+  await press("[data-action=cancel-form]");
   await plugin.passes(MINUTE);
   assert.equal(root.querySelector('[data-focus="af-name"]'), null, "reading the page again does not open it again");
   list = [];
