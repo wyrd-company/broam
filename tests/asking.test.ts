@@ -119,7 +119,13 @@ test("an agent that does not ask stays a notification after a start, also while 
   desk.open("one", "codex");
   aMinuteLater();
   desk.asksElsewhere.set("codex", "http://127.0.0.1:9");
-  await desk.over("one", desk.send("one"));
+  const turns = async (count: number): Promise<void> => {
+    await desk.over("one", desk.send("one"));
+    await until(async () => (await serving.person("environments", {})).environments[0]!["coding-agents"].some((one) => one["turns-without-asking"] === count));
+  };
+  await turns(1);
+  assert.deepEqual(await list(), [], "a single turn is none");
+  await turns(2);
   await until(async () => ((await list()) as unknown[]).length === 1);
   const before = await list();
   await serving.halt();

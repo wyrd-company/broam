@@ -2,9 +2,8 @@ import { NEARLY, usableOf } from "../budgets/payments.ts";
 import type { PoolNow } from "../decisions/standing.ts";
 import type { Notification, NotificationList, OldLimit, PlannedEpic, PoolRef } from "../interface/http-api.generated.ts";
 import { DAY, type Reading, type Seconds } from "../pools/types.ts";
-import type { InstanceSeen } from "../turns/asking.ts";
 import { resetView, type HeldResets } from "./budgets-page.ts";
-import { agentView, joinCommand, type KnownWorkspace } from "./environments.ts";
+import { agentView, isNotAsking, joinCommand, type KnownWorkspace } from "./environments.ts";
 import { ROOM, sizeOf } from "./parts.ts";
 import { time, timeOrNull } from "./words.ts";
 
@@ -35,6 +34,8 @@ export interface Known {
   readonly workspaces: readonly KnownWorkspace[];
   readonly missedResets: readonly MissedReset[];
   readonly oldLimits: readonly { readonly limit: OldLimit; readonly since: Seconds }[];
+  /** What to call the pools that an entry names. */
+  readonly pools: readonly PoolRef[];
   /** The epics with an estimate and no budget. */
   readonly planned: readonly { readonly epic: PlannedEpic; readonly since: Seconds }[];
 }
@@ -43,7 +44,7 @@ type Entry = Omit<Notification, "since"> & { readonly since: Seconds };
 /** What needs a person, by kind and then the oldest first. It follows from what is so now, so an entry goes with its cause and nobody has to dismiss one. */
 export function notificationList(known: Known): NotificationList {
   const all = [resetsDue, agentsNotAsking, environmentsAway, resetsMissed, limitsLeft, epicsPlanned].flatMap((entriesOf) => entriesOf(known).sort((one, other) => one.since - other.since || (one.id < other.id ? -1 : 1)));
-  const beside = { at: time(known.now), caller: known.caller, revision: known.revision, "xolotl-silent-since": timeOrNull(known.xolotlSilentSince) };
+  const beside = { at: time(known.now), caller: known.caller, revision: known.revision, "xolotl-silent-since": timeOrNull(known.xolotlSilentSince), pools: known.pools };
   const notifications: Notification[] = [];
   let left = ROOM - sizeOf({ ...beside, notifications, more: all.length });
   for (const { since, ...entry } of all.slice(0, MOST)) {
@@ -71,12 +72,10 @@ const resetsDue = ({ heldResets, downSince }: Known): Entry[] =>
   });
 
 const isAway = ({ unreachableSince }: KnownWorkspace, now: Seconds): boolean => unreachableSince !== null && unreachableSince <= now - DAY;
-/** A single turn that went ahead more than a day ago says nothing about the next one. */
-const isNotAsking = ({ state, unasked, latest }: InstanceSeen, now: Seconds): boolean => state === "not-asking" && (unasked > 1 || (latest !== null && latest > now - DAY));
 
 const agentsNotAsking = ({ workspaces, now, address }: Known): Entry[] =>
   // While its workspace is away, nobody can repair an agent.
-  workspaces.filter((workspace) => workspace.held && !isAway(workspace, now)).flatMap(({ id, name, instances }) => instances.filter((one) => isNotAsking(one, now)).map((one) => ({
+  workspaces.filter((workspace) => workspace.held && !isAway(workspace, now)).flatMap(({ id, name, instances }) => instances.filter(isNotAsking).map((one) => ({
     id: `agent-not-asking:${id}:${one.instance}`,
     kind: "agent-not-asking",
     text: `${one.name} on ${name} isn’t held to budgets`,

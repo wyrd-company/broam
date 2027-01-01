@@ -1,4 +1,4 @@
-import type { After, CodingAgentState, EnvironmentsPage, KnownProvider, Workspace as View } from "../interface/http-api.generated.ts";
+import type { After, CodingAgentState, EnvironmentsPage, KnownProvider, PoolRef, Workspace as View } from "../interface/http-api.generated.ts";
 import type { UnreadProvider } from "../pools/pools.ts";
 import type { Seconds } from "../pools/types.ts";
 import type { ProviderInstanceInfo } from "../sources/t3code.ts";
@@ -21,13 +21,18 @@ export interface Known {
   readonly unread: readonly UnreadProvider[];
   readonly workspaces: readonly KnownWorkspace[];
   readonly use: InUse;
+  /** What to call the pools of `use`. */
+  readonly pools: readonly PoolRef[];
 }
 
+/** A single turn that went ahead says nothing about the next one. From the second on, somebody has to look at the agent. */
+export const isNotAsking = ({ unasked }: InstanceSeen): boolean => unasked > 1;
+
 /** What the Environments page shows: first the environments with a problem, and then the others by name. */
-export function environmentsPage({ now, caller, revision, xolotlSilentSince, address, unread, workspaces, use }: Known, after: After | undefined): EnvironmentsPage {
-  const hasProblem = ({ unreachableSince, held, instances }: KnownWorkspace): boolean => unreachableSince !== null || (held && instances.some(({ state }) => state === "not-asking"));
+export function environmentsPage({ now, caller, revision, xolotlSilentSince, address, unread, workspaces, use, pools }: Known, after: After | undefined): EnvironmentsPage {
+  const hasProblem = ({ unreachableSince, held, instances }: KnownWorkspace): boolean => unreachableSince !== null || (held && instances.some(isNotAsking));
   const inOrder = workspaces.toSorted((one, other) => Number(hasProblem(other)) - Number(hasProblem(one)) || one.name.localeCompare(other.name, "en"));
-  const beside = { at: time(now), caller, revision, "xolotl-silent-since": timeOrNull(xolotlSilentSince), "join-command": joinCommand(address), "unread-providers": unreadView(unread) };
+  const beside = { at: time(now), caller, revision, "xolotl-silent-since": timeOrNull(xolotlSilentSince), "join-command": joinCommand(address), "unread-providers": unreadView(unread), pools };
   return {
     ...beside,
     ...inParts({

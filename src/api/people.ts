@@ -10,7 +10,7 @@ import type { Changes } from "../changes/changes.ts";
 import { blockersOf, roomOnOf } from "../decisions/blockers.ts";
 import { budgetName, drawnOn, gateOf, type NarrowedHolder } from "../decisions/decisions.ts";
 import type { Going, PoolNow, Standing, Standings } from "../decisions/standing.ts";
-import type { BudgetAdded, BudgetId, BudgetPreviewPayload, BudgetRef, BudgetRemoved, Changed as Made, CoverChange, Effect, GateChange, Label, NeedAskPayload, PoolId, ReadyAdded, ReadyOrdered, ReadyItemId, Override, OverrideGrantPayload, OverrideGranted, OverrideWithdrawPayload, SignedCall, Source, ThreadLabelPayload, ThreadList, ThreadMovePayload } from "../interface/http-api.generated.ts";
+import type { BudgetAdded, BudgetId, BudgetPreviewPayload, BudgetRef, BudgetRemoved, Changed as Made, CoverChange, Effect, GateChange, Label, NeedAskPayload, PoolId, PoolRef, ReadyAdded, ReadyOrdered, ReadyItemId, Override, OverrideGrantPayload, OverrideGranted, OverrideWithdrawPayload, SignedCall, Source, ThreadLabelPayload, ThreadList, ThreadMovePayload } from "../interface/http-api.generated.ts";
 import { effectiveCover, purposeBy, sourceKey, sourceOf, type Covers, type History, type Labels } from "../labels/labels.ts";
 import type { Announcement } from "../pools/expected-resets.ts";
 import { dueResets } from "../pools/held-resets.ts";
@@ -175,6 +175,7 @@ export function peopleActions({ store, budgets, labels, changes, standings, fini
     };
   };
   const resetsNow = ({ standing, now: at }: Drawn): HeldResets => dueResets(store.heldResets(), standing.pools.values(), at);
+  const poolRefs = ({ pools }: Standing): PoolRef[] => [...pools.values()].map(({ limit }) => poolRefOf(limit));
   const overridesNow = (state: Drawn): Override[] => presentOverrides(store.overrides(), state.standing, labels, store.threads(), (limit) => store.paidBack(limit), store.removals());
   /** What the Budgets page shows, and what its forms offer, as they are now. */
   const pageNow = (state: Drawn, call: SignedCall): KnownPage => {
@@ -231,7 +232,7 @@ export function peopleActions({ store, budgets, labels, changes, standings, fini
     choices: ({ after }) => choices(choicesNow(now()), after),
     environments: ({ after }, call, address) => {
       const standing = current();
-      return environmentsPage({ now: drawn().now, caller: store.callerKey(by(call)), revision: store.divisionRevision(), xolotlSilentSince: store.state("xolotl-silent-since"), address, unread: standing.measured.unread, workspaces: front().workspaces, use: inUse(standing, store.threads()) }, after);
+      return environmentsPage({ now: drawn().now, caller: store.callerKey(by(call)), revision: store.divisionRevision(), xolotlSilentSince: store.state("xolotl-silent-since"), address, unread: standing.measured.unread, workspaces: front().workspaces, use: inUse(standing, store.threads()), pools: poolRefs(standing) }, after);
     },
     notifications: (_payload, call, address) => {
       const state = now();
@@ -249,6 +250,7 @@ export function peopleActions({ store, budgets, labels, changes, standings, fini
           return downSinceOf(pool, standing.measured.pools.find((one) => one.id === id)!.noted.drawn, store.readingsOf(pool.limit, pool.beganAt ?? 0), standing.at);
         },
         workspaces: front().workspaces,
+        pools: poolRefs(standing),
         // One that came for its pool after all, or whose week is over by now, is none.
         missedResets: [...store.expectedResets()].flatMap(([id, { account, expectedAt, missedAt }]) => {
           const pool = standing.pools.get(id);

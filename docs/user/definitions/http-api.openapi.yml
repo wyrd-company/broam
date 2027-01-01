@@ -3335,6 +3335,7 @@ components:
         - xolotl-silent-since
         - join-command
         - unread-providers
+        - pools
         - environments
         - unjoined
         - next
@@ -3354,9 +3355,14 @@ components:
         unread-providers:
           description: The providers that were never read. Their agents are not held to budgets until they are, whatever their `state` is.
           $ref: '#/components/schemas/UnreadProviders'
+        pools:
+          type: array
+          description: The weekly pools, with what to call those that `used` and `without-thread` name.
+          items:
+            $ref: '#/components/schemas/PoolRef'
         environments:
           type: array
-          description: The workspaces that have joined, those with a problem first and then by name. A problem is that it does not answer, or that an agent of a held one is `not-asking`.
+          description: The workspaces that have joined, those with a problem first and then by name. A problem is that it does not answer, or that an agent of a held one let two or more turns go ahead since it last asked.
           items:
             $ref: '#/components/schemas/Workspace'
         unjoined:
@@ -3383,6 +3389,8 @@ components:
           join-command: npx @wyrd-company/broam-hook setup https://broam.example.com
           unread-providers:
             - {provider: {id: codex, name: Codex}, since: '2027-03-06T18:00:00Z'}
+          pools:
+            - {id: claude/7d, provider: claude, name: Claude}
           environments:
             - id: 3e1f0a52-7c4b-4d19-8a26-5b9d0c7e4f11
               name: build-box
@@ -3410,6 +3418,7 @@ components:
         - caller
         - revision
         - xolotl-silent-since
+        - pools
         - notifications
         - more
       properties:
@@ -3422,6 +3431,11 @@ components:
           $ref: '#/components/schemas/DivisionRevision'
         xolotl-silent-since:
           $ref: '#/components/schemas/XolotlSilentSince'
+        pools:
+          type: array
+          description: The weekly pools, with what to call those that an entry names by their ID.
+          items:
+            $ref: '#/components/schemas/PoolRef'
         notifications:
           type: array
           maxItems: 200
@@ -3437,6 +3451,10 @@ components:
           caller: 4f8k2mQ9xL7pN1vR3sT6uW8yZ0aB2cD4eF6gH8iJ0kL
           revision: 4
           xolotl-silent-since: null
+          pools:
+            - {id: claude/7d, provider: claude, name: Claude}
+            - {id: claude/7d-fable, provider: claude, name: Fable}
+            - {id: codex/7d, provider: codex, name: Codex}
           notifications:
             - id: reset-due:claude:7d-fable:2027-03-08T09:40:00Z
               kind: reset-due
@@ -3509,7 +3527,7 @@ components:
             | Kind | When | Member | What a person can do |
             |---|---|---|---|
             | `reset-due` | A held reset is due. Those that refill the same and expire together are one entry | `reset` | Claim one with the provider. The next reading ends the entry |
-            | `agent-not-asking` | An agent of a held workspace ran a turn without asking within the last day, or more than one since it last asked | `environment`, `agent`, `join-command` | Run `join-command` there. Its next question ends the entry |
+            | `agent-not-asking` | An agent of a held workspace let two or more turns go ahead since it last asked | `environment`, `agent`, `join-command` | Run `join-command` there. Its next question ends the entry |
             | `environment-away` | A workspace has not answered for a day. Its agents then have no entries | `environment` | Bring it back, or remove it with `workspace.remove` |
             | `reset-missed` | An expected reset did not come within two hours. The entry goes when it comes after all | `pool`, `expected-at`, `resets-at` | `reset.expect` with another time, or with `null` |
             | `old-limit` | A limit by type of work from before 0.2.0 still holds | `limit` | `budget.add` for the type, or `limit.end` |

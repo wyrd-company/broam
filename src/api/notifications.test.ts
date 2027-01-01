@@ -8,9 +8,9 @@ import type { KnownWorkspace } from "./environments.ts";
 import { downSinceOf, notificationList, type Known } from "./notifications.ts";
 
 const NOW = Date.parse("2027-03-07T10:00:00Z") / 1000;
-const NOTHING: Known = { now: NOW, caller: "k", revision: 4, xolotlSilentSince: null, address: "https://broam.example.com", heldResets: [], downSince: () => NOW - HOUR, workspaces: [], missedResets: [], oldLimits: [], planned: [] };
+const NOTHING: Known = { now: NOW, caller: "k", revision: 4, xolotlSilentSince: null, address: "https://broam.example.com", heldResets: [], downSince: () => NOW - HOUR, workspaces: [], missedResets: [], oldLimits: [], pools: [], planned: [] };
 const at = (time: Seconds): string => new Date(time * 1000).toISOString().replace(".000", "");
-const agent = (rest: object = {}) => ({ instance: "codex", name: "Codex", provider: "codex", state: "not-asking", unasked: 1, since: NOW - HOUR, latest: NOW - HOUR, askedAt: NOW - DAY, ...rest }) as KnownWorkspace["instances"][number];
+const agent = (rest: object = {}) => ({ instance: "codex", name: "Codex", provider: "codex", state: "not-asking", unasked: 2, since: NOW - HOUR, latest: NOW - HOUR, askedAt: NOW - DAY, ...rest }) as KnownWorkspace["instances"][number];
 const box = (id: string, rest: Partial<KnownWorkspace> = {}): KnownWorkspace => ({ id, name: id, address: "", held: true, joinedAt: 0, clients: [], unreachableSince: null, instances: [], drivers: {}, ...rest });
 const shown = (known: Partial<Known>): unknown => notificationList({ ...NOTHING, ...known }).notifications.map(({ id, since }) => [id, since]);
 
@@ -33,11 +33,11 @@ test("a pool is down to its reserve since the first of its latest readings that 
   assert.equal(downSinceOf({ reserve: 7 }, 0, readings, NOW), NOW, "only measured work shows it");
 });
 
-test("an agent that let a turn go is an entry within a day or from the second turn on, where budgets hold and somebody can repair it", () => {
+test("an agent is an entry from the second turn on that it let go, where budgets hold and somebody can repair it", () => {
   const cases: readonly (readonly [string, KnownWorkspace, boolean])[] = [
-    ["a turn in the last day", box("a", { instances: [agent()] }), true],
-    ["one turn long ago", box("a", { instances: [agent({ since: NOW - 2 * DAY, latest: NOW - 2 * DAY })] }), false],
-    ["two turns long ago", box("a", { instances: [agent({ unasked: 2, since: NOW - 3 * DAY, latest: NOW - 2 * DAY })] }), true],
+    ["a single turn", box("a", { instances: [agent({ unasked: 1 })] }), false],
+    ["two turns", box("a", { instances: [agent()] }), true],
+    ["two turns long ago", box("a", { instances: [agent({ since: NOW - 3 * DAY, latest: NOW - 2 * DAY })] }), true],
     ["one that asks", box("a", { instances: [agent({ state: "holding", unasked: 0, since: null, latest: null })] }), false],
     ["an environment that is only measured", box("a", { held: false, instances: [agent()] }), false],
     ["an environment that has been silent for an hour", box("a", { unreachableSince: NOW - HOUR, instances: [agent()] }), true],

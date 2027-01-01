@@ -832,7 +832,9 @@ export interface EnvironmentsPage {
   readonly "join-command": string;
   /** The providers that were never read. Their agents are not held to budgets until they are, whatever their `state` is. */
   readonly "unread-providers": UnreadProviders;
-  /** The workspaces that have joined, those with a problem first and then by name. A problem is that it does not answer, or that an agent of a held one is `not-asking`. */
+  /** The weekly pools, with what to call those that `used` and `without-thread` name. */
+  readonly pools: readonly PoolRef[];
+  /** The workspaces that have joined, those with a problem first and then by name. A problem is that it does not answer, or that an agent of a held one let two or more turns go ahead since it last asked. */
   readonly environments: readonly Workspace[];
   /** The client keys that were used and whose workspace has not joined, each with its use as one figure. It counts in Unassigned and is never blocked. */
   readonly unjoined: readonly {
@@ -853,6 +855,8 @@ export interface NotificationList {
   /** Send it with `limit.end` and `epic.finish`. */
   readonly revision: DivisionRevision;
   readonly "xolotl-silent-since": XolotlSilentSince;
+  /** The weekly pools, with what to call those that an entry names by their ID. */
+  readonly pools: readonly PoolRef[];
   /** In the order in which to show them, by kind and then the oldest first. Broam ends the list at 200 entries or at 200 KiB, whichever comes first. */
   readonly notifications: readonly Notification[];
   /** How many there are beyond these. */
@@ -868,7 +872,7 @@ export interface Notification {
    * | Kind | When | Member | What a person can do |
    * |---|---|---|---|
    * | `reset-due` | A held reset is due. Those that refill the same and expire together are one entry | `reset` | Claim one with the provider. The next reading ends the entry |
-   * | `agent-not-asking` | An agent of a held workspace ran a turn without asking within the last day, or more than one since it last asked | `environment`, `agent`, `join-command` | Run `join-command` there. Its next question ends the entry |
+   * | `agent-not-asking` | An agent of a held workspace let two or more turns go ahead since it last asked | `environment`, `agent`, `join-command` | Run `join-command` there. Its next question ends the entry |
    * | `environment-away` | A workspace has not answered for a day. Its agents then have no entries | `environment` | Bring it back, or remove it with `workspace.remove` |
    * | `reset-missed` | An expected reset did not come within two hours. The entry goes when it comes after all | `pool`, `expected-at`, `resets-at` | `reset.expect` with another time, or with `null` |
    * | `old-limit` | A limit by type of work from before 0.2.0 still holds | `limit` | `budget.add` for the type, or `limit.end` |
