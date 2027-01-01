@@ -221,7 +221,7 @@ function buildConfigMarkdown(service, hook) {
     "",
     "# Configuration reference",
     "",
-    "Broam has two programs with separate YAML configuration files: the Broam service (`broam serve`) and the workspace hook (`broam-hook`). Both are validated strictly against their JSON Schemas before anything starts. Budgets, shares, the reserve, workspaces, and people are runtime data managed from the Budget page in T3 Code rather than configuration settings.",
+    "Broam has two programs with separate YAML configuration files: the Broam service (`broam serve`) and the workspace hook (`broam-hook`). Both are validated strictly against their JSON Schemas before anything starts. Budgets, shares, the reserve, workspaces, and people are runtime data managed on Broam's pages in T3 Code rather than configuration settings.",
     "",
     "Downloadable definitions and validated starter examples:",
     "",

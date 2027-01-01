@@ -1,13 +1,19 @@
 # yaml-language-server: $schema=https://wyrd.foo/schemas/docs/v1.json
 schemaVersion: 1
 assets:
-  - assets/budget-page.png
+  - assets/budget-by-type.png
   - assets/budget-row.png
+  - assets/budgets.png
+  - assets/environments.png
+  - assets/expected-reset.png
   - assets/first-budget.png
   - assets/held-thread.png
   - assets/message-kept.png
   - assets/message-waits.png
+  - assets/notifications.png
+  - assets/open-budget.png
   - assets/plugin-connection.png
+  - assets/reporting.png
   - assets/logo.svg
   - assets/logo-dark.svg
   - assets/favicon.svg
@@ -26,7 +32,7 @@ products:
     version: 0.1.4
     docs-version: 0.1.3
     tagline: Divide each AI provider's weekly limit between your products, epics and types of work.
-    blurb: A self-hosted usage budget service for T3 Code workspaces that measures subscription usage through Xolotl, enforces shares and limits with a lightweight workspace hook, and puts budget controls inside T3 Code through a Kiroshi plugin.
+    blurb: A self-hosted usage budget service for T3 Code workspaces that measures subscription usage through Xolotl, holds work to its budget with a lightweight workspace hook, and puts budget controls inside T3 Code through a Kiroshi plugin.
     status: preview
     category: Agent Infrastructure
     logo: assets/logo.svg
@@ -34,14 +40,19 @@ products:
     favicon: assets/favicon.svg
     social-image: assets/social.png
     highlights:
-      - See each provider's weekly usage, reset date, and forecast on one Budget page in T3 Code.
-      - Divide each provider's week across products, epics, and a shared reserve, and cap types of work.
+      - See each provider's weekly usage, reset date, and forecast at a glance in T3 Code.
+      - Divide each provider's week across products, epics, types of work, and a shared reserve.
       - Hold threads at a closed gate before a turn begins and let them continue when the gate reopens or a person grants an override.
+      - See what needs a person, with a dot on the icon and what to do about each.
+      - Look back at six finished weeks to find the shares that were too small or too large.
       - Join a T3 Code workspace with one setup command that configures Claude Code, Codex, and Antigravity hooks without disturbing existing hooks.
     media:
-      - src: assets/budget-page.png
-        caption: The Budget page divides each provider's week and shows where it will end, who borrows and who lends.
-        alt: The Budget page in T3 Code Desktop with the bar of shares, a column each for Claude, Codex and Gemini, and the row of an epic that borrowed 4% of Claude's week from three other budgets.
+      - src: assets/budgets.png
+        caption: Budgets divides each provider's week and shows where it will end, who borrows and what is closed.
+        alt: Broam's Budgets page with the bar of shares, a column each for Claude, Codex and Antigravity, and a row for each budget. An epic has borrowed 4.6% of Claude's week, and the budget for dependency updates is closed on Codex until Tuesday.
+      - src: assets/reporting.png
+        caption: Reporting shows finished weeks, so that the next one can be divided better.
+        alt: Broam's Reporting page with a column chart of four finished weeks for each budget and provider, and what each budget used, borrowed, lent and left to expire in the chosen week.
       - src: assets/message-kept.png
         caption: A message that would have to wait stays in the message box, with the reason and the ways to go on.
         alt: The message box in T3 Code with an unsent message. Above it stand the reason, the time when the budget reopens, another provider, amounts for an override, and Send and wait.
@@ -70,7 +81,10 @@ products:
               - divide-the-week
               - held-threads
               - leftover-usage
+              - notifications
               - measure-only
+              - reporting
+              - update-from-0-1
           - group: Explanation
             pages:
               - budget-page
