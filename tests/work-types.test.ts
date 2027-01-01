@@ -120,6 +120,60 @@ suite("budgets by type of work", () => {
     assert.deepEqual([list.thread!.label.owner.value, list.thread!.budget.id], ["billing", "dependency-updates"]);
   }));
 
+  test("a delegate of another type stays with the budget of the one that started it, also beside a budget for its own", withProjects(async (broam) => {
+    await broam.change("budget.add", { budget: updates() });
+    await broam.change("budget.add", { budget: { name: "Reviews", product: null, share: 5, covers: [{ kind: "work-type", "work-type": "review" }] } });
+    await broam.thread("bump");
+    await broam.automation("PUT", "/v1/threads/{thread}/label", { "work-type": "dependency-updates" }, { thread: "bump" });
+    const review = { "work-type": "review", project: "shop" };
+    assert.equal((await ask(broam, "delegate", { ...review, delegated: true, "for-thread": "bump" })).budget.id, "dependency-updates");
+    assert.equal((await ask(broam, "alone", review)).budget.id, "reviews");
+    await broam.thread("reviewer", { parent: "bump" });
+    await broam.automation("PUT", "/v1/threads/{thread}/label", { "work-type": "review" }, { thread: "reviewer" });
+    const { label, budget } = await broam.person("thread", { thread: { workspace: broam.box.id, thread: "reviewer" } });
+    assert.deepEqual([label.owner, label["work-type"].value, budget.id], [{ value: "dependency-updates", from: "parent-thread" }, "review", "dependency-updates"]);
+  }));
+
+  for (const [what, owner] of [["a budget that is removed", "billing"], ["an epic that is finished", "billing/invoices"]] as const) test(`${what} leaves its share, its use and its loan together in Unassigned, beside a budget for the type of its threads`, withProjects(async (broam) => {
+    await broam.change("budget.add", { budget: updates() });
+    await broam.change("budget.add", { budget: { name: "Tools", product: null, share: 20, covers: [] } });
+    // Nothing is left for Unassigned.
+    await broam.change("budget.add", { budget: { name: "Invoices", owner, product: null, share: 10, covers: [] } });
+    await broam.thread("bill", { project: "tools" });
+    await broam.automation("PUT", "/v1/threads/{thread}/label", { owner, "work-type": "dependency-updates" }, { thread: "bill" });
+    await broam.work(MONDAY + 3 * DAY, { bill: 12 / 71 });
+    const own = async (id: string) => (await division(broam)).budgets.find((one) => one.id === id)!.pools[0]!.own;
+    const before = await own(owner);
+    near(before.used, 12);
+    near(before.loan!.borrowed, 2);
+    assert.ok(before.loan!.from.length > 1);
+    if (owner.includes("/")) await broam.change("epic.finish", { epic: owner });
+    else await broam.change("budget.remove", { budget: owner });
+    const after = await own("unassigned");
+    assert.deepEqual([after.share, after.used, after.loan!.borrowed, after.loan!.from], [10, before.used, before.loan!.borrowed, before.loan!.from]);
+    assert.equal((await own("dependency-updates")).used, 0);
+    await broam.work(MONDAY + 3 * DAY + HOUR, { bill: 1 });
+    near((await own("dependency-updates")).used, 1);
+    near((await own("unassigned")).used, before.used);
+  }));
+
+  test("what was charged before a budget went stays in Unassigned, also once the thread's workspace is removed", withProjects(async (broam) => {
+    await broam.change("budget.add", { budget: updates() });
+    await broam.change("budget.add", { budget: { name: "Billing", product: null, share: 20, covers: [] } });
+    await broam.thread("bill", { project: "tools" });
+    await broam.automation("PUT", "/v1/threads/{thread}/label", { owner: "billing", "work-type": "dependency-updates" }, { thread: "bill" });
+    await broam.work(MONDAY + DAY, { bill: 3 / 23 });
+    await broam.change("budget.remove", { budget: "billing" });
+    await broam.work(MONDAY + DAY + 2 * HOUR, { bill: 1 });
+    await broam.change("workspace.remove", { workspace: broam.box.id });
+    broam.clock.now += INTERVAL;
+    broam.read(5, broam.clock.now - MINUTE);
+    await broam.broam.look();
+    const now = await used(broam);
+    near(now["unassigned"], 3);
+    near(now["dependency-updates"], 2);
+  }));
+
   test("what a start sets aside is its type's, also while its thread has no label yet, and its first turn is decided so", withProjects(async (broam) => {
     await broam.change("budget.add", { budget: updates({ "never-borrows": true }) });
     const left = async (budget: string): Promise<number> => (await broam.automation<BudgetList>("GET", "/v1/budgets")).budgets.find(({ id }) => id === budget)!.pools[0]!.left!;
@@ -370,6 +424,34 @@ suite("the limits by type of work of an installation that is updated from 0.1.3"
     await broam.change("limit.end", { "work-type": "review" });
     const again = await broam.asked("limit.end", { "change-id": "33333333-2222-4333-8444-555555555555", revision: (await division(broam)).revision, "work-type": "review" });
     assert.equal(again.refused!.code, "not-found");
+  }));
+
+  test("a type never has a budget and its old limit together, in whichever order they end and come back", updated(async (broam) => {
+    const ids = { end: "66666661-2222-4333-8444-555555555555", add: "66666662-2222-4333-8444-555555555555", remove: "66666663-2222-4333-8444-555555555555" };
+    const undo = async (id: string): Promise<string | undefined> => (await broam.asked("change.undo", { "change-id": crypto.randomUUID(), undo: id })).refused?.message;
+    const has = async (): Promise<[boolean, boolean]> => [(await limits(broam)).includes("dependency-updates"), (await division(broam)).budgets.some(({ id }) => id === "dependency-updates")];
+    const both = "Dependency updates cannot have its old limit beside the budget Dependency updates, which covers it. Undo the newer change first.";
+    await broam.change("limit.end", { "work-type": "dependency-updates" }, ids.end);
+    await broam.change("budget.add", { budget: updates() }, ids.add);
+    assert.deepEqual([await undo(ids.end), await has()], [both, [false, true]]);
+    assert.deepEqual([await undo(ids.add), await has()], [undefined, [false, false]], "the change that made the budget is undone first");
+    assert.deepEqual([await undo(ids.end), await has()], [undefined, [true, false]]);
+
+    // One change gave the budget and ended the limit, and so does its undo with both.
+    await broam.change("budget.add", { budget: updates() }, ids.remove);
+    assert.deepEqual(await has(), [false, true]);
+    assert.deepEqual([await undo(ids.remove), await has()], [undefined, [true, false]]);
+    assert.deepEqual(await heldBy(broam, "dependency-updates"), [DAWDLES]);
+
+    // A budget that was there before comes to cover the type, and one that went cannot come back beside the limit.
+    const [end, edit, gone] = ["66666664-2222-4333-8444-555555555555", "66666665-2222-4333-8444-555555555555", "66666666-2222-4333-8444-555555555555"];
+    await broam.change("limit.end", { "work-type": "dependency-updates" }, end);
+    await broam.change("budget.add", { budget: updates({ covers: [{ kind: "work-type", "work-type": "libraries" }] }) });
+    await broam.change("budget.edit", { budget: "dependency-updates", name: "Dependency updates", covers: [UPDATES] }, edit);
+    assert.deepEqual([await undo(end), await has()], [both, [false, true]]);
+    await broam.change("budget.remove", { budget: "dependency-updates" }, gone);
+    assert.deepEqual([await undo(end), await has()], [undefined, [true, false]]);
+    assert.deepEqual([await undo(gone), await has()], [both, [true, false]]);
   }));
 
   test("a budget for the type ends each, as its preview says, and an undo brings the limit back", updated(async (broam) => {

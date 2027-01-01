@@ -6,6 +6,7 @@ import { isDownToReserve, isUsedUp, NEARLY } from "../budgets/payments.ts";
 import { expectedOf } from "../budgets/waiting.ts";
 import type { Blocker, BudgetId, Gate, KnownProvider, PoolId, Reopening, StartId, Time, WorkType } from "../interface/http-api.generated.ts";
 import { elapsed } from "../pools/forecast.ts";
+import { typeName } from "../labels/labels.ts";
 import { drawsOn, isShortOf, nameOf, windowNameOf, type Corrections } from "../pools/limits.ts";
 import type { Limit, Seconds } from "../pools/types.ts";
 import type { Claim } from "../turns/types.ts";
@@ -98,8 +99,6 @@ function its(limit: Limit, what = ""): string {
   const [name, rest] = nameOf(limit).split(", ");
   return `${name}${what === "" ? "" : `'s ${what}`}${rest === undefined ? "" : ` for ${rest}`}`;
 }
-/** What a page calls a work type, such as "Dependency updates". */
-export const typeName = (type: WorkType): string => `${type.charAt(0).toUpperCase()}${type.slice(1)}`.replaceAll("-", " ");
 export const budgetName = ({ budgets }: Standing["division"], budget: BudgetId): string => (budget === UNASSIGNED ? "Unassigned" : (budgets.get(budget)?.name ?? budget));
 
 /** What a sentence says that somebody reads at a thread, where "Unassigned" means nothing. */

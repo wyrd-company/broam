@@ -1,5 +1,5 @@
 import type { BudgetId, Effect, NewBudget, Owner, PoolId, Refusal, Share, ShareChange, Source, WorkType } from "../interface/http-api.generated.ts";
-import { sourceKey, sourceOf, type Covers } from "../labels/labels.ts";
+import { sourceKey, sourceOf, typeName, type Covers } from "../labels/labels.ts";
 import { intervalAt, type Seconds } from "../pools/types.ts";
 import { END, type Store } from "../store/store.ts";
 import { budgetFor, epicsOf, isWhole, productOf, RESERVE, shareOf, sharesOf, sliceOn, takenFrom, UNASSIGNED, UNDIVIDED, withBudget, withoutBudget, withShare, type Division, type Note, type OutOfBounds, type Shares, type Target } from "./division.ts";
@@ -233,15 +233,21 @@ export function withoutWorkspace({ division, covers }: Budgeting, workspace: str
   };
 }
 
-/** Whether everything fits, every source is covered by a budget that is there and may cover it or by an epic that is finished, and every workspace or project source belongs to a joined workspace when checked. */
-export function isSound({ division, covers }: Budgeting, isJoined?: (workspace: string) => boolean): boolean {
-  return isWhole(division) && [...division.budgets.keys()].every((budget) => problemWith({ division, covers }, budget) === null) && [...covers.entries()].every(([key, budget]) => {
+/** Why something cannot be put back that no longer fits. */
+export const NO_ROOM = "It does not fit any more. Something newer took what it would need.";
+
+/** Why some budgeting cannot be, for a person who would bring it back, or `null` for one that is sound: everything fits, every source is covered by a budget that is there and may cover it or by an epic that is finished, no type of work has a budget and an old limit, and every workspace or project source belongs to a joined workspace when checked. */
+export function unsound({ division, covers }: Budgeting, isJoined?: (workspace: string) => boolean): string | null {
+  for (const [type, budget] of division.types) if (division.caps.has(type)) return `${typeName(type)} cannot have its old limit beside the budget ${division.budgets.get(budget)?.name ?? budget}, which covers it. Undo the newer change first.`;
+  const isSound = isWhole(division) && [...division.budgets.keys()].every((budget) => problemWith({ division, covers }, budget) === null) && [...covers.entries()].every(([key, budget]) => {
     if (!division.budgets.has(budget) && !division.finished.has(budget)) return false;
     if (isJoined === undefined) return true;
     const source = sourceOf(key);
     return !("workspace" in source) || isJoined(source.workspace);
   });
+  return isSound ? null : NO_ROOM;
 }
+export const isSound = (...given: Parameters<typeof unsound>): boolean => unsound(...given) === null;
 
 // What is set, as the store keeps it: each thing that can be changed and undone by itself under a name of its own.
 

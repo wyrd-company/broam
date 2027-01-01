@@ -1,4 +1,4 @@
-import { Refused } from "../budgets/budgets.ts";
+import { NO_ROOM, Refused } from "../budgets/budgets.ts";
 import type { Seconds } from "../pools/types.ts";
 import { END, UNDOABLE, type Person, type Store } from "../store/store.ts";
 
@@ -19,8 +19,8 @@ export interface Made {
 
 /** What a change depends on, and what follows from it. */
 export interface Around {
-  /** Whether what is set fits together. */
-  readonly isSound: () => boolean;
+  /** Why what is set does not fit together, for a person who puts something back, or `null` when it does. */
+  readonly problem: () => string | null;
   /** Does what follows from new settings, as a part of the change. */
   readonly follow: (change: string, action: string) => void;
   /** When the first of the weeks that go on will end. */
@@ -89,7 +89,8 @@ export class Changes {
       }
       const back = this.#store.putBack(change, id, this.#now());
       if (back === "changed") refuse(finish === null ? "Something newer changed the same." : "This epic was opened again since.");
-      if (back === "taken" || !this.#around.isSound()) refuse("It does not fit any more. Something newer took what it would need.");
+      const problem = back === "taken" ? NO_ROOM : this.#around.problem();
+      if (problem !== null) refuse(problem);
       // A person has said that it goes on, and no agent says otherwise after that.
       if (finish?.report != null) this.#store.changeSettings(new Map([[END(finish.epic), "kept-open"]]), id, this.#now());
       return { revises: change.revises };

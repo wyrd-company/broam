@@ -287,7 +287,9 @@ for (const [seed, isFinishing] of ASKED?.map((seed) => [seed, seed % 2 === 0] as
           } catch (error) {
             const { message } = error as Error;
             const others = [undone.finish === undefined ? "Something newer changed the same." : "This epic was opened again since.", "It does not fit any more. Something newer took what it would need."];
-            assert.ok(error instanceof Refused && (why === null ? others.includes(message) : message === why), `${message}, and not ${why}`);
+            const isBoth = why === null && /^\w+ cannot have its old limit beside the budget .+, which covers it\. Undo the newer change first\.$/u.test(message);
+            if (isBoth) happened.set("a limit that cannot come back beside a budget", 1);
+            assert.ok(error instanceof Refused && (why === null ? others.includes(message) || isBoth : message === why), `${message}, and not ${why}`);
             assert.equal(store.divisionRevision(), expectedRevision, "refused undo must not raise revision");
             happened.set(message, (happened.get(message) ?? 0) + 1);
             throw error;

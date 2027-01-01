@@ -1,4 +1,4 @@
-import { Budgets, COVERING, isSound } from "../src/budgets/budgets.ts";
+import { Budgets, COVERING, unsound } from "../src/budgets/budgets.ts";
 import { Counting } from "../src/budgets/counting.ts";
 import { Changes } from "../src/changes/changes.ts";
 import { nextReset, Standings, type Going } from "../src/decisions/standing.ts";
@@ -26,7 +26,7 @@ export function wired(store: Store, source: Pick<Xolotl, "accounts" | "intervals
   const pools = new Pools(store, source, [], purposes, counting, now, (until, onlyFrom) => settleRemovals(store, labels, until, onlyFrom));
   const standings: Standings = new Standings({ pools, budgets, labels, store, purposes, going, corrections: [], clock: now });
   const changes = new Changes(store, {
-    isSound: () => isSound(budgets.now(), (workspace) => store.isJoined(workspace)),
+    problem: () => unsound(budgets.now(), (workspace) => store.isJoined(workspace)),
     follow: (change, action) => {
       labels.follow(change, COVERING.includes(action));
       if (action === "workspace.remove") pools.settleRemovals();

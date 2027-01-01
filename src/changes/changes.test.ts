@@ -25,7 +25,7 @@ suite("the changes that people make", () => {
     reset = MONDAY + DAY;
     ended = MONDAY;
     changedSince = null;
-    changes = new Changes(store, { isSound: () => isSound, follow: () => undefined, nextReset: () => reset, lastWeekEnd: () => ended, isChangedSince: (change) => change === changedSince }, () => now);
+    changes = new Changes(store, { problem: () => (isSound ? null : "It does not fit any more. Something newer took what it would need."), follow: () => undefined, nextReset: () => reset, lastWeekEnd: () => ended, isChangedSince: (change) => change === changedSince }, () => now);
   });
   const set = (id: string, settings: Record<string, unknown>): unknown => changes.make(id, "shares.save", ANA, () => ({ settings: new Map(Object.entries(settings)) }));
   const settings = (): unknown => Object.fromEntries(store.settings());

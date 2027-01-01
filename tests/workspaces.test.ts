@@ -498,7 +498,7 @@ suite("holding a workspace to budgets, only measuring it, or removing it", { con
     try {
       const budgets = new Budgets(store);
       const labels = new Labels(store, () => budgets.now().covers, () => serving.clock.now);
-      const changes = new Changes(store, { isSound: () => true, follow: (change) => labels.follow(change, false), nextReset: () => null, lastWeekEnd: () => 0, isChangedSince: () => false }, () => serving.clock.now);
+      const changes = new Changes(store, { problem: () => null, follow: (change) => labels.follow(change, false), nextReset: () => null, lastWeekEnd: () => 0, isChangedSince: () => false }, () => serving.clock.now);
       const found = store.workspaces().find(({ id }) => id === workspace)!;
       changes.make(removeId, "workspace.remove", { issuer: "https://id.example.com", subject: "1", name: "Ana" }, () => {
         const settings = budgets.settingsFor(withoutWorkspace(budgets.now(), workspace));

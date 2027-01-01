@@ -714,7 +714,7 @@ suite("going on with another provider", () => {
       try {
         const budgets = new Budgets(store);
         const labels = new Labels(store, () => budgets.now().covers, () => srv.clock.now);
-        const changes = new Changes(store, { isSound: () => true, follow: (change) => labels.follow(change, false), nextReset: () => null, lastWeekEnd: () => 0, isChangedSince: () => false }, () => srv.clock.now);
+        const changes = new Changes(store, { problem: () => null, follow: (change) => labels.follow(change, false), nextReset: () => null, lastWeekEnd: () => 0, isChangedSince: () => false }, () => srv.clock.now);
         const found = store.workspaces().find(({ id }) => id === srv.box.id)!;
         changes.make(remId, "workspace.remove", { issuer: "https://id.example.com", subject: "1", name: "Ana" }, () => {
           const settings = budgets.settingsFor(withoutWorkspace(budgets.now(), srv.box.id));

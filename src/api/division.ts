@@ -2,10 +2,10 @@ import { boundsOf, epicsOf, inOrder, productOf, RESERVE, shareOn, sharesOf, slic
 import { isDownToReserve, isUsedUp, leavesUnused, usableOf } from "../budgets/payments.ts";
 import { tenth } from "../budgets/tenths.ts";
 import { remainsOf } from "../decisions/claims.ts";
-import { capGateOf, gateOf, openNow, typeName } from "../decisions/decisions.ts";
+import { capGateOf, gateOf, openNow } from "../decisions/decisions.ts";
 import type { PoolNow, Standing } from "../decisions/standing.ts";
 import type { Budget, BudgetId, BudgetOnPool, Loan, Percent, Pool as PoolView, OldLimit, PoolId, Slice, Division as View, Window } from "../interface/http-api.generated.ts";
-import type { Covers } from "../labels/labels.ts";
+import { typeName, type Covers } from "../labels/labels.ts";
 import { elapsed, poolReaches, reaches, type Course } from "../pools/forecast.ts";
 import { drawsOn, insideOf, isShortOf, kindOf, nameOf, providerName, windowNameOf, type Corrections } from "../pools/limits.ts";
 import type { Pool } from "../pools/pools.ts";

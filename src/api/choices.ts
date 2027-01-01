@@ -1,7 +1,6 @@
 import type { After, Choices, PlannedEpic, Source, UsedByPool, WorkType } from "../interface/http-api.generated.ts";
-import { typeName } from "../decisions/decisions.ts";
 import type { Standing } from "../decisions/standing.ts";
-import { sourceKey, type Covers } from "../labels/labels.ts";
+import { sourceKey, typeName, type Covers } from "../labels/labels.ts";
 import type { Seconds } from "../pools/types.ts";
 import type { Project, StoredWorkflow } from "../store/store.ts";
 import { inParts, list } from "./parts.ts";

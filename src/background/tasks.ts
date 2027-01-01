@@ -1,7 +1,7 @@
 import { Finishing, type ReportRefused } from "../api/finishing.ts";
 import { peopleActions, type Front } from "../api/people.ts";
 import { readyItems, type ReadyItem } from "../allowances/ready.ts";
-import { Budgets, COVERING, isSound, Refused } from "../budgets/budgets.ts";
+import { Budgets, COVERING, unsound, Refused } from "../budgets/budgets.ts";
 import { Counting } from "../budgets/counting.ts";
 import { UNASSIGNED } from "../budgets/division.ts";
 import { estimateFrom, problemWith } from "../budgets/estimates.ts";
@@ -73,7 +73,7 @@ export class Tasks {
     // A stop can have come between a thread and what it is for.
     labels.follow();
     const changes = new Changes(store, {
-      isSound: () => isSound(budgets.now(), (workspace) => store.isJoined(workspace)),
+      problem: () => unsound(budgets.now(), (workspace) => store.isJoined(workspace)),
       follow: (change, action) => {
         labels.follow(change, COVERING.includes(action));
         if (action === "workspace.remove") pools.settleRemovals();

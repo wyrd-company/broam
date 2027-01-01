@@ -1,4 +1,4 @@
-import type { Label, LabelSource, Source } from "../interface/http-api.generated.ts";
+import type { Label, LabelSource, Source, WorkType } from "../interface/http-api.generated.ts";
 import { intervalAt, type Seconds } from "../pools/types.ts";
 import { LABEL_PARTS, type KnownEvent, type LabelPart, type Place, type Purpose, type Speaker, type Store } from "../store/store.ts";
 
@@ -21,6 +21,9 @@ export function effectiveCover(source: Source, covers: Covers): string | null {
   if (source.kind === "project") return covers.get(sourceKey(source)) ?? covers.get(sourceKey({ kind: "workspace", workspace: source.workspace })) ?? null;
   return covers.get(sourceKey(source)) ?? null;
 }
+
+/** What a page calls a work type, such as "Dependency updates". */
+export const typeName = (type: WorkType): string => `${type.charAt(0).toUpperCase()}${type.slice(1)}`.replaceAll("-", " ");
 
 /** Who did some work: a thread, or a workspace outside of any. */
 export interface Worker {
