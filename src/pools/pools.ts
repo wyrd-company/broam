@@ -3,7 +3,8 @@ import { WEEKS_BEFORE, type PastWeek } from "../budgets/waiting.ts";
 import type { KnownProvider, PoolId } from "../interface/http-api.generated.ts";
 import type { AccountsThere } from "../sources/t3code.ts";
 import type { AccountNow, AccountReadings, IntervalRead, Xolotl } from "../sources/xolotl.ts";
-import type { Account, Purpose, Store } from "../store/store.ts";
+import { EXPECTED_RESET, type Account, type Purpose, type Store } from "../store/store.ts";
+import { afterReadings } from "./expected-resets.ts";
 import { isFirstDay, WEEK_MEASURED } from "./forecast.ts";
 import { kindOf, type Corrections } from "./limits.ts";
 import { measure, summed, type Charge, type EndedPeriod, type MeasuredPeriod, type PoolState, type Recorded } from "./measure.ts";
@@ -315,6 +316,7 @@ export class Pools {
     const knownAt = this.#purposes();
     const { apart } = knownAt(Infinity);
 
+    const entries = this.#store.expectedResets();
     const pools = limits.map((limit): Pool => {
       const { length } = limit;
       const id = poolId(limit);
@@ -335,6 +337,11 @@ export class Pools {
       const before = this.#before(limit, found.ended.map(({ period }) => period), present?.start ?? now, (end) => knownAt(Infinity, end));
       const endedAt = last?.end ?? null;
       const prevEnd = endedAt ?? beginning?.at ?? 0;
+      const entry = entries.get(id);
+      if (entry !== undefined) {
+        const next = entry.account === limit.account && present !== null ? afterReadings(entry, prevEnd, found.accepted ?? []) : null;
+        if (next !== entry) this.#store.transaction(() => this.#store.changeSettings(new Map([[EXPECTED_RESET(id), next]]), "reading", now));
+      }
       const firstReadAt = beginning === null ? this.#store.firstReadingAt(own) : null;
       if (kindOf(limit) !== "weekly" || present === null || !isFirstDay(present)) return { id, limit, state, latest: null, previous: null, endedAt, prevEnd, firstReadAt, charges, noted, before };
       const open = found.ended.findLast(({ period: { from, to } }) => to - from >= WEEK_MEASURED)?.period;
