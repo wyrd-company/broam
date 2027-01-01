@@ -192,6 +192,9 @@ export function checkGuideVersions(version, read = (file) => readFileSync(join(R
   for (const [file, expected] of Object.entries(guidesWith(version, read))) {
     assert.ok(read(file) === expected, `${file} names another version of Broam than ${version}. Run: node scripts/version-in-guides.mjs`);
   }
+  for (const name of readdirSync(DOCS_DIR).filter((file) => file.endsWith(".md") && file !== "CHANGELOG.md")) {
+    for (const [image, named] of read(`docs/user/${name}`).matchAll(/ghcr\.io\/wyrd-company\/broam:(\d[\w.-]*)/gu)) assert.equal(named, version, `docs/user/${name} names the image ${image}. Name no version there, or add the place to scripts/version-in-guides.mjs.`);
+  }
 }
 
 /** Resolve container paths mounted by a Compose service's `volumes` and `secrets` entries. */

@@ -362,9 +362,11 @@ docker compose up -d broam
 
 ## Updating Broam
 
+The image, the hook in each workspace and the Kiroshi plugin belong to one release. Update all three to the same version.
+
 Broam keeps an exclusive lock on its SQLite database in `/data` and refuses to start a second container on the same state folder (`state-dir: another Broam uses /data.`).
 
-1. In `compose.yml`, update the `image:` tag to the release you want to move to (for example, change `ghcr.io/wyrd-company/broam:0.1.0` to `ghcr.io/wyrd-company/broam:0.2.0`), keeping the same Compose project directory and `broam-data` volume so your database stays intact.
+1. In `compose.yml`, change the version at the end of `image:` to the release you want to move to, keeping the same Compose project directory and `broam-data` volume so your database stays intact.
 2. Pull the new image, stop the running container, and then start the new one:
 
    ```sh
@@ -373,7 +375,9 @@ Broam keeps an exclusive lock on its SQLite database in `/data` and refuses to s
    docker compose up -d broam
    ```
 
-3. Verify the new version in `docker compose logs broam` and check `curl -fsS http://127.0.0.1:8420/healthz`. Workspaces keep working automatically; if you also want the latest workspace hook bundle, re-run `npx @wyrd-company/broam-hook@latest setup <Broam's address>` in each workspace. The first update from `0.1.0` or `0.1.1` reaches into open threads once: read [Threads that are open when you join](#threads-that-are-open-when-you-join) before it. If an update changes Broam's tools for agents, it can take up to four hours until new threads have the change.
+3. Verify the new version in `docker compose logs broam` and check `curl -fsS http://127.0.0.1:8420/healthz`. Workspaces keep working meanwhile.
+4. In each workspace, run `npx @wyrd-company/broam-hook@<version> setup <Broam's address>` with the version of the image. The first update from `0.1.0` or `0.1.1` reaches into open threads once: read [Threads that are open when you join](#threads-that-are-open-when-you-join) before it. If an update changes Broam's tools for agents, it can take up to four hours until new threads have the change.
+5. In your Kiroshi Controller's web interface, open **Plugins**, choose **Update to** with the version beside **Broam**, and choose it again on the page that says what is new.
 
 ## Taking a workspace out and removing Broam
 

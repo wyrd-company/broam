@@ -22,7 +22,9 @@ suite("user documentation", () => {
       const oneBehind = (name) => (name === file ? readFileSync(join(ROOT, name), "utf8") : next[name]);
       assert.throws(() => checkGuideVersions("7.8.9", oneBehind), new RegExp(`${file} names another version of Broam than 7\\.8\\.9`, "u"));
     }
-    checkGuideVersions("7.8.9", (name) => next[name]);
+    const written = (name) => next[name] ?? readFileSync(join(ROOT, name), "utf8");
+    checkGuideVersions("7.8.9", written);
+    assert.throws(() => checkGuideVersions("7.8.9", (name) => (name === "docs/user/held-threads.md" ? "`ghcr.io/wyrd-company/broam:0.1.0`" : written(name))), /held-threads\.md names the image/u);
     assert.throws(() => guidesWith("7.8.9", () => "nothing"), /has 0 lines/u);
     checkGuideVersions(releaseVersion());
 
