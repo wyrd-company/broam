@@ -5,9 +5,9 @@ import { remainsOf } from "../decisions/claims.ts";
 import { capGateOf, gateOf, openNow } from "../decisions/decisions.ts";
 import type { PoolNow, Standing } from "../decisions/standing.ts";
 import type { Budget, BudgetId, BudgetOnPool, Loan, Percent, Pool as PoolView, PoolId, ShareTarget, Slice, Division as View, Window } from "../interface/http-api.generated.ts";
-import { sourceOf, type Covers } from "../labels/labels.ts";
+import type { Covers } from "../labels/labels.ts";
 import { elapsed, poolReaches, reaches, type Course } from "../pools/forecast.ts";
-import { drawsOn, isShortOf, kindOf, nameOf, providerName, windowNameOf, type Corrections } from "../pools/limits.ts";
+import { drawsOn, insideOf, isShortOf, kindOf, nameOf, providerName, windowNameOf, type Corrections } from "../pools/limits.ts";
 import type { Pool } from "../pools/pools.ts";
 import type { Seconds } from "../pools/types.ts";
 import { estimateViews } from "./estimates.ts";
@@ -20,6 +20,8 @@ export interface Drawn {
   readonly standing: Standing;
   readonly covers: Covers;
   readonly revision: number;
+  /** How many threads of each budget are held. */
+  readonly held?: ReadonlyMap<BudgetId, number> | undefined;
 }
 
 const NONE: Course = { used: 0, ordinary: 0, pace: 0, heading: 0, forecast: 0 };
@@ -34,7 +36,7 @@ function reachesReserveAt(pool: PoolNow, now: Seconds): Seconds | null {
 
 /** How every week is divided, with what follows from it: as it is, or as a change would make it. */
 export function divisionView(drawn: Drawn, estimates = estimateViews(drawn)): View {
-  const { now, corrections, standing, covers, revision } = drawn;
+  const { now, corrections, standing, revision, held = new Map<BudgetId, number>() } = drawn;
   const { division, measured } = standing;
   const { pools, models } = measured;
   const limits = pools.map(({ limit }) => limit);
@@ -55,6 +57,7 @@ export function divisionView(drawn: Drawn, estimates = estimateViews(drawn)): Vi
       provider: pool.limit.provider,
       name: nameOf(pool.limit),
       window: pool.limit.window,
+      inside: insideOf(pool.limit, limits, corrections),
       used: tenthOrNull(stands.used),
       estimated: pool.state?.estimated ?? false,
       "read-at": timeOrNull(pool.state?.readAt ?? null),
@@ -95,7 +98,7 @@ export function divisionView(drawn: Drawn, estimates = estimateViews(drawn)): Vi
         ...(isLeft ? { least: null, most: null } : bounds(target, null)),
         "share-beside-epics": sliceOn(division, id, null),
         lends: !division.keeps.has(id),
-        covers: [...covers].filter(([, budget]) => budget === id).map(([key]) => sourceOf(key)),
+        held: held.get(id) ?? 0,
         estimate: estimates.get(id) ?? null,
         pools: views.map(({ id: pool, slices }): BudgetOnPool => {
           const all = [id, ...epics].map((one) => slices.get(one)!);

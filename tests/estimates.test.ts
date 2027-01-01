@@ -28,7 +28,7 @@ suite("what planning and people say of the time to come", () => {
     return broam.automation("PUT", "/v1/owners/{product}/{epic}/estimate", request, { product: product!, epic: epic! }, status);
   };
   const line = (type: string, usd: number, finished = 0) => ({ provider: "claude", "work-type": type, usd, "finished-usd": finished }) as const;
-  const planned = async (): Promise<readonly PlannedEpic[]> => (await broam.person("overview", {})).planned;
+  const planned = async (): Promise<readonly (PlannedEpic & { readonly estimate: Estimate })[]> => (await broam.person("overview", {})).planned as never;
   const estimate = async (): Promise<Estimate | null> => (await broam.person("overview", {})).division.budgets.find(({ id }) => id === CHECKOUT)!.estimate;
   const claude = async () => (await broam.person("overview", {})).division.pools[0]!;
   const near = (actual: number | null | undefined, expected: number, within = 1): void => assert.ok(typeof actual === "number" && Math.abs(actual - expected) <= within, `${actual} is not about ${expected}`);

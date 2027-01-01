@@ -10,7 +10,7 @@ import type { Changes } from "../changes/changes.ts";
 import { blockersOf, roomOnOf } from "../decisions/blockers.ts";
 import { budgetName, capGateOf, drawnOn, gateOf, type NarrowedHolder } from "../decisions/decisions.ts";
 import type { Going, PoolNow, Standing, Standings } from "../decisions/standing.ts";
-import type { BudgetAdded, BudgetId, BudgetPreviewPayload, BudgetRef, BudgetRemoved, Changed as Made, CoverChange, Effect, GateChange, Label, NeedAskPayload, PoolId, ReadyAdded, ReadyOrdered, ReadyItemId, OverrideGrantPayload, OverrideGranted, OverrideWithdrawPayload, SignedCall, Source, ThreadLabelPayload, ThreadList, ThreadMovePayload } from "../interface/http-api.generated.ts";
+import type { BudgetAdded, BudgetId, BudgetPreviewPayload, BudgetRef, BudgetRemoved, Changed as Made, CoverChange, Effect, GateChange, Label, NeedAskPayload, PoolId, ReadyAdded, ReadyOrdered, ReadyItemId, Override, OverrideGrantPayload, OverrideGranted, OverrideWithdrawPayload, SignedCall, Source, ThreadLabelPayload, ThreadList, ThreadMovePayload } from "../interface/http-api.generated.ts";
 import { effectiveCover, sourceKey, sourceOf, type Covers, type History, type Labels } from "../labels/labels.ts";
 import type { Announcement } from "../pools/expected-resets.ts";
 import { dueResets } from "../pools/held-resets.ts";
@@ -25,9 +25,17 @@ import type { Finishing } from "./finishing.ts";
 import type { Question } from "../turns/types.ts";
 import { divisionView, type Drawn } from "./division.ts";
 import { isHeldAutomation, needOfThread, overrideView, presentOverrides, presentWaitRunOf, providerForInstance, questionOf, threadView, turnCheckView, waitRunOf } from "./overrides.ts";
-import { overview, typesOf, type Known } from "./overview.ts";
+import { budgetsPage, type Known as KnownPage } from "./budgets-page.ts";
+import { choices, typesOf, type Known as KnownChoices } from "./choices.ts";
+import type { KnownWorkspace } from "./environments.ts";
+import { estimateViews, openEpics } from "./estimates.ts";
+import { heldCounts, heldViews, type Held } from "./held.ts";
+import { openBudget } from "./open-budget.ts";
+import { overview } from "./overview.ts";
 import { readyViews } from "./ready.ts";
+import { lastWeekByType } from "./report.ts";
 import type { Actions } from "./server.ts";
+import { inUse } from "./use.ts";
 
 export interface Parts {
   readonly store: Store;
@@ -36,7 +44,7 @@ export interface Parts {
   readonly changes: Changes;
   readonly standings: Standings;
   readonly finishing: Finishing;
-  readonly drawn: () => Omit<Drawn, "standing" | "covers" | "revision">;
+  readonly drawn: () => Pick<Drawn, "now" | "corrections">;
   readonly front: () => Front;
   /** Whether what Xolotl says is known as it is now. */
   readonly isPresent: () => boolean;
@@ -44,7 +52,7 @@ export interface Parts {
 
 /** What is known where the servers are followed and turns are decided. */
 export interface Front {
-  readonly workspaces: Known["workspaces"];
+  readonly workspaces: readonly KnownWorkspace[];
   /** The threads that are held, in the order in which they go on. */
   readonly held: readonly HeldThread[];
   /** The threads that have a run in progress. */
@@ -73,7 +81,13 @@ export function peopleActions({ store, budgets, labels, changes, standings, fini
   const by = ({ caller: { user } }: SignedCall): Person => ({ issuer: user.issuer, subject: user.subject, name: user.name });
   /** Where everything stands, with what runs have set aside by now. Those come between two refreshes. */
   const current = (): Standing => ({ ...standings.now, claims: front().going.claims });
-  const now = (): Drawn => ({ ...drawn(), standing: current(), covers: budgets.now().covers, revision: store.divisionRevision() });
+  /** The held threads with what they are for now. */
+  const held = (): Held[] => {
+    const present = labels.present();
+    return front().held.map((one) => ({ ...one, label: present(one.seen.workspace, one.seen.id) as Label }));
+  };
+  const drawnFrom = (standing: Standing, covers: Covers, revision: number): Drawn => ({ ...drawn(), standing, covers, revision, held: heldCounts(held(), standing) });
+  const now = (): Drawn => drawnFrom(current(), budgets.now().covers, store.divisionRevision());
   const there = (): There => ({
     pools: new Map([...standings.now.pools.values()].filter(({ kind }) => kind === "weekly").map(({ id, limit }) => [id, nameOf(limit)])),
     sources: new Set([
@@ -89,9 +103,9 @@ export function peopleActions({ store, budgets, labels, changes, standings, fini
     if (found?.kind !== "weekly") throw new Refused("not-found", `There is no weekly limit ${id}.`);
     return found;
   };
-  /** Builds the committed division right after a division-revising change, using the same view function as `overview`. */
+  /** Builds the committed division right after a division-revising change, using the same view function as `budgets`. */
   const afterDivision = (revises: boolean): { readonly division: ReturnType<typeof divisionView> } | undefined =>
-    revises ? { division: divisionView({ ...drawn(), standing: { ...standings.work(), claims: front().going.claims }, covers: budgets.now().covers, revision: store.divisionRevision() }) } : undefined;
+    revises ? { division: divisionView(drawnFrom({ ...standings.work(), claims: front().going.claims }, budgets.now().covers, store.divisionRevision())) } : undefined;
   /** Makes a change with what follows from it, and has everything decided by it at once. */
   const make = <Answer extends Made>(id: string, action: string, call: SignedCall, work: Parameters<Changes["make"]>[3], expectedRevision?: number, after: Parameters<Changes["make"]>[5] = afterDivision): Answer => {
     const answer = changes.make(id, action, by(call), work, expectedRevision, after);
@@ -132,7 +146,7 @@ export function peopleActions({ store, budgets, labels, changes, standings, fini
       const budget = changed.budget ?? null;
       const covers = action === "budget.add" || action === "budget.edit" ? coverChangesBetween(store, before, beforeCovers, beforeHistory, after, changed.covers, afterHistory) : [];
       return {
-        division: divisionView({ ...drawn(), standing: after, covers: changed.covers, revision }),
+        division: divisionView(drawnFrom(after, changed.covers, revision)),
         budget,
         changes: changed.changes,
         notes: changed.notes,
@@ -142,31 +156,74 @@ export function peopleActions({ store, budgets, labels, changes, standings, fini
         offers: action === "budget.add" && budget !== null ? offersFor(after, budget, changed) : [],
       };
     });
-  /** The held threads with what they are for now and any active need question/answer. */
-  const heldThreads = (state: Drawn): Known["held"] => {
-    const present = labels.present();
+  /** What the agent of each held thread said that it needs. */
+  const needOf = (state: Drawn): Parameters<typeof heldViews>[2] => {
     const measuredByPool = new Map(state.standing.measured.pools.map((pool) => [pool.id, pool]));
     const f = front();
-    return f.held.map((one) => {
-      const workspaceInfo = f.workspaces.find(({ id }) => id === one.seen.workspace);
-      const provider = providerForInstance(workspaceInfo, one.seen.model.instance);
-      const weekly = provider === null ? [] : drawnOn(state.standing, provider, one.seen.model.model, state.corrections).filter(({ kind }) => kind === "weekly");
-      const weeklyPools = weekly.flatMap(({ id }) => {
-        const p = measuredByPool.get(id);
-        return p === undefined ? [] : [p];
-      });
-      const { need } = needOfThread(store, state.standing, f, weeklyPools, one.seen.workspace, one.seen.id);
-      return { ...one, label: present(one.seen.workspace, one.seen.id) as Label, need };
-    });
+    return ({ seen }) => {
+      const provider = providerForInstance(f.workspaces.find(({ id }) => id === seen.workspace), seen.model.instance);
+      const weekly = provider === null ? [] : drawnOn(state.standing, provider, seen.model.model, state.corrections).filter(({ kind }) => kind === "weekly");
+      const weeklyPools = weekly.flatMap(({ id }) => measuredByPool.get(id) ?? []);
+      return needOfThread(store, state.standing, f, weeklyPools, seen.workspace, seen.id).need;
+    };
+  };
+  const overridesNow = (state: Drawn): Override[] => presentOverrides(store.overrides(), state.standing, labels, store.threads(), (limit) => store.paidBack(limit), store.removals());
+  /** What the Budgets page shows, and what its forms offer, as they are now. */
+  const pageNow = (state: Drawn, call: SignedCall): KnownPage => {
+    const f = front();
+    const estimates = estimateViews(state);
+    return {
+      ...state,
+      caller: store.callerKey(by(call)),
+      xolotlSilentSince: store.state("xolotl-silent-since"),
+      eventsStopped: f.eventsStopped ?? null,
+      environments: f.workspaces.length,
+      heldResets: dueResets(store.heldResets(), state.standing.pools.values(), state.now).map((one) => (isPresent() ? one : { ...one, due: null })),
+      estimates,
+      ready: readyViews(readyItems(store), f.going.releases ?? [], state.standing, estimates, state.now, f.waitsFor, f.workspaces),
+      readyRevision: store.readyRevision(),
+    };
+  };
+  const choicesNow = (state: Drawn): KnownChoices => {
+    const use = inUse(state.standing, store.threads());
+    const lastWeek = lastWeekByType(store, state.standing.measured.pools);
+    return {
+      now: state.now,
+      covers: state.covers,
+      workspaces: front().workspaces,
+      projects: store.projects(),
+      threadGroups: store.threadGroups(),
+      use,
+      workTypes: typesOf({ workTypes: store.workTypes(), standing: state.standing }),
+      lastWeekOf: (type) => lastWeek.get(type) ?? [],
+      epics: openEpics(state.standing, estimateViews(state), use.owners.names()),
+      workflows: store.workflows(state.now - 5 * WEEK),
+    };
   };
 
   const checkContext = (call: SignedCall) => ({ caller: store.callerKey(by(call)), store, labels, ...now(), front: front() });
 
   return {
+    budgets: (_payload, call) => budgetsPage(pageNow(now(), call)),
+    budget: ({ budget, after }) => {
+      const state = now();
+      return openBudget({
+        now: state.now,
+        standing: state.standing,
+        covers: state.covers,
+        workspaces: front().workspaces,
+        projects: store.projects(),
+        threadGroups: store.threadGroups(),
+        use: inUse(state.standing, store.threads()),
+        finished: finishing.views(),
+        held: heldViews(held(), state.standing, needOf(state), budget),
+        overrides: overridesNow(state),
+      }, budget, after);
+    },
+    choices: ({ after }) => choices(choicesNow(now()), after),
     overview: (_payload, call, address) => {
       const state = now();
-      const threads = store.threads();
-      return overview({ ...state, caller: store.callerKey(by(call)), workspaces: front().workspaces, projects: store.projects(), threads, threadGroups: store.threadGroups(), heldResets: dueResets(store.heldResets(), state.standing.pools.values(), state.now).map((one) => (isPresent() ? one : { ...one, due: null })), xolotlSilentSince: store.state("xolotl-silent-since"), workTypes: store.workTypes(), held: heldThreads(state), overrides: presentOverrides(store.overrides(), state.standing, labels, threads, (limit) => store.paidBack(limit), store.removals()), workflows: store.workflows(state.now - 5 * WEEK), finished: finishing.views(), readyRevision: store.readyRevision(), ready: readyViews(readyItems(store), front().going.releases ?? [], state.standing, state.now, front().waitsFor, front().workspaces), eventsStopped: front().eventsStopped ?? null, address });
+      return overview({ ...pageNow(state, call), ...choicesNow(state), workspaces: front().workspaces, heldThreads: heldViews(held(), state.standing, needOf(state)), overrides: overridesNow(state), finished: finishing.views(), address });
     },
     thread: ({ thread }, call) => {
       const found = threadView(checkContext(call), thread);

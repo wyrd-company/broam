@@ -1024,7 +1024,7 @@ paths:
 
         ## The answer
 
-        **Every answer has status 200,** and holds either `result` or `refused`. Kiroshi gives the plugin the body of an answer only with a status from 200 to 299. With any other status, the plugin gets Kiroshi's error `backend_failed`, and then Broam itself has failed or something between the two has answered. The same comes of an answer above 256 KiB, the most that Kiroshi hands to a plugin at once.
+        **Every answer has status 200,** and holds either `result` or `refused`. Kiroshi gives the plugin the body of an answer only with a status from 200 to 299. With any other status, the plugin gets Kiroshi's error `backend_failed`, and then Broam itself has failed or something between the two has answered. The same comes of an answer above 256 KiB, the most that Kiroshi hands to a plugin at once. So an answer that grows with the installation comes in parts, each with a `next`: `budget` and `choices`.
 
         Broam checks these before it looks at the action, and refuses the call when one is not so:
 
@@ -1063,7 +1063,7 @@ paths:
             {
               "name": "service",
               "title": "Broam",
-              "actions": ["overview", "thread", "threads", "turn.check", "shares.preview", "shares.save", "budget.preview", "budget.add", "budget.edit", "budget.remove", "epic.finish", "epic.dismiss", "lending.save", "thread.label", "override.grant", "override.withdraw", "need.ask", "thread.move", "ready.add", "ready.order", "ready.remove", "reset.expect", "promotion.save", "promotion.remove", "workspace.hold", "workspace.remove", "change.undo"],
+              "actions": ["budgets", "budget", "choices", "overview", "thread", "threads", "turn.check", "shares.preview", "shares.save", "budget.preview", "budget.add", "budget.edit", "budget.remove", "epic.finish", "epic.dismiss", "lending.save", "thread.label", "override.grant", "override.withdraw", "need.ask", "thread.move", "ready.add", "ready.order", "ready.remove", "reset.expect", "promotion.save", "promotion.remove", "workspace.hold", "workspace.remove", "change.undo"],
               "credential": false,
               "signed": true,
               "personOnly": true,
@@ -1078,7 +1078,10 @@ paths:
 
         | Action | What it does |
         |---|---|
-        | `overview` | Reads everything on the budget page |
+        | `budgets` | Reads the Budgets page: how the week is divided, each provider's column and the ready work |
+        | `budget` | Reads what stands in the open row of one budget |
+        | `choices` | Reads what a budget can cover and what can be marked as ready |
+        | `overview` | Reads everything on the one page that the plugin of Broam 0.1 has |
         | `thread` | Reads one thread: its label, what blocks it and the ways on |
         | `threads` | Reads the budget and the work type of many threads, and the choices there are |
         | `turn.check` | Says what would block the next turn of a thread or a draft, and the ways on. It records nothing |
@@ -2493,6 +2496,9 @@ components:
       allOf:
         - $ref: '#/components/schemas/SignedCall'
       oneOf:
+        - {title: budgets, required: [action, payload], properties: {action: {const: budgets}, payload: {$ref: '#/components/schemas/BudgetsPayload'}}, x-result: {$ref: '#/components/schemas/BudgetsPage'}}
+        - {title: budget, required: [action, payload], properties: {action: {const: budget}, payload: {$ref: '#/components/schemas/BudgetPayload'}}, x-result: {$ref: '#/components/schemas/OpenBudget'}}
+        - {title: choices, required: [action, payload], properties: {action: {const: choices}, payload: {$ref: '#/components/schemas/ChoicesPayload'}}, x-result: {$ref: '#/components/schemas/Choices'}}
         - {title: overview, required: [action, payload], properties: {action: {const: overview}, payload: {$ref: '#/components/schemas/OverviewPayload'}}, x-result: {$ref: '#/components/schemas/Overview'}}
         - {title: thread, required: [action, payload], properties: {action: {const: thread}, payload: {$ref: '#/components/schemas/ThreadPayload'}}, x-result: {$ref: '#/components/schemas/ThreadView'}}
         - {title: threads, required: [action, payload], properties: {action: {const: threads}, payload: {$ref: '#/components/schemas/ThreadsPayload'}}, x-result: {$ref: '#/components/schemas/ThreadList'}}
@@ -3154,6 +3160,616 @@ components:
             - {operator: null, used: [{pool: claude/7d, used: 2}]}
           models:
             - {model: glm-5.2-air, requests: 212, draws-on-a-pool: false, has-a-price: true}
+    Caller:
+      type: string
+      minLength: 1
+      description: An opaque key for the signed-in person. It stays the same for one person across restarts, differs between two people, and reveals nothing about who they are. When it changes, drop everything held for the person before.
+    XolotlSilentSince:
+      description: Since when Xolotl has not answered, or `null`. Until it does, budgets are not applied and no conversation is held.
+      anyOf:
+        - $ref: '#/components/schemas/Time'
+        - type: 'null'
+    BudgetsPayload:
+      type: object
+      description: Nothing. Send `{}`.
+      examples:
+        - {}
+    BudgetsPage:
+      type: object
+      description: What the Budgets page shows while no row is open and no form is. The plugin keeps the last one with its `at`, to show it while Broam cannot be reached.
+      required:
+        - at
+        - caller
+        - limits-set
+        - xolotl-silent-since
+        - events-stopped
+        - environments
+        - division
+        - providers
+        - ready
+        - ready-revision
+      properties:
+        at:
+          description: The time of these figures.
+          $ref: '#/components/schemas/Time'
+        caller:
+          $ref: '#/components/schemas/Caller'
+        limits-set:
+          type: boolean
+          description: Whether a person has set a share or the reserve yet, or had set a limit by type of work in Broam 0.1. Until then nothing is blocked, and `budget` of `unassigned` has the week so far by project.
+        xolotl-silent-since:
+          $ref: '#/components/schemas/XolotlSilentSince'
+        events-stopped:
+          description: That no event goes out, so that nothing that waits for one begins, or `null` while they do. Ready work that has to be launched says so itself in `waits-for`.
+          anyOf:
+            - $ref: '#/components/schemas/EventsStopped'
+            - type: 'null'
+        environments:
+          type: integer
+          minimum: 0
+          description: How many workspaces have joined.
+        division:
+          $ref: '#/components/schemas/Division'
+        providers:
+          type: array
+          description: One for each column, in the order in which to show them. One whose limits were never read has no pool.
+          items:
+            $ref: '#/components/schemas/ProviderColumn'
+        ready:
+          type: array
+          description: The ready work, in the order in which it is released.
+          items:
+            $ref: '#/components/schemas/ReadyItem'
+        ready-revision:
+          $ref: '#/components/schemas/ReadyRevision'
+      examples:
+        - at: '2027-03-07T10:00:00Z'
+          caller: 4f8k2mQ9xL7pN1vR3sT6uW8yZ0aB2cD4eF6gH8iJ0kL
+          limits-set: true
+          xolotl-silent-since: null
+          events-stopped: null
+          environments: 1
+          division:
+            revision: 4
+            pools:
+              - id: claude/7d
+                provider: claude
+                name: Claude
+                window: 7d
+                inside: null
+                used: 69.1
+                estimated: false
+                read-at: '2027-03-07T09:58:10Z'
+                began-at: '2027-03-03T09:00:00Z'
+                resets-at: '2027-03-10T09:00:00Z'
+                expected-reset: {at: '2027-03-08T16:00:00Z', state: expected, pool: claude/7d, by: Ana Lee}
+                plan-until: '2027-03-08T16:00:00Z'
+                even-pace: 68.7
+                forecast: 90
+                above-reserve: 0
+                reaches-reserve-at: null
+                outside: 0.8
+                before-measuring: 0
+                not-divided: 0.4
+                short:
+                  - {id: claude/5h, name: 5-hour limit, used: 34, resets-at: '2027-03-07T12:00:00Z'}
+                promotion: null
+                is-new: false
+                has-models: true
+              - id: claude/7d-fable
+                provider: claude
+                name: Claude Fable
+                window: 7d-fable
+                inside: {pool: claude/7d, part: 50}
+                used: 45.4
+                estimated: false
+                read-at: '2027-03-07T09:58:10Z'
+                began-at: '2027-03-03T09:00:00Z'
+                resets-at: '2027-03-10T09:00:00Z'
+                expected-reset: {at: '2027-03-08T16:00:00Z', state: expected, pool: claude/7d, by: Ana Lee}
+                plan-until: '2027-03-08T16:00:00Z'
+                even-pace: 68.7
+                forecast: 59.3
+                above-reserve: 30.7
+                reaches-reserve-at: null
+                outside: 1
+                before-measuring: 0
+                not-divided: 0.4
+                short: []
+                promotion: null
+                is-new: false
+                has-models: true
+            other-windows: []
+            reserve:
+              share: 10
+              least: 0
+              most: 35
+              pools:
+                - {pool: claude/7d, share: 10, differs: false, least: 0, most: 35, left: 10}
+                - {pool: claude/7d-fable, share: 10, differs: false, least: 0, most: 35, left: 10}
+            budgets:
+              - id: storefront
+                name: Storefront
+                product: null
+                share: 55
+                least: 40
+                most: 80
+                share-beside-epics: 15
+                lends: true
+                held: 0
+                estimate: null
+                pools:
+                  - pool: claude/7d
+                    share: 55
+                    differs: false
+                    least: 40
+                    most: 80
+                    used: 50.6
+                    forecast: 66
+                    own: {share: 15, used: 8.4, line: 11.5, forecast: 11, leaves: 4, state: open, reasons: [], reopens: null, runs-out-at: null, loan: null, lent: 0.5, back-from-reserve: 0.5}
+                  - pool: claude/7d-fable
+                    share: 55
+                    differs: false
+                    least: 40
+                    most: 80
+                    used: 32
+                    forecast: 41.9
+                    own: {share: 15, used: 2, line: 11.5, forecast: 2.6, leaves: 12.4, state: open, reasons: [], reopens: null, runs-out-at: null, loan: null, lent: 0, back-from-reserve: 0}
+              - id: storefront/checkout-epic
+                name: Checkout
+                product: storefront
+                share: 40
+                least: 0
+                most: 55
+                share-beside-epics: 40
+                lends: true
+                held: 1
+                estimate: null
+                pools:
+                  - pool: claude/7d
+                    share: 40
+                    differs: false
+                    least: 0
+                    most: 55
+                    used: 42.2
+                    forecast: 55
+                    own:
+                      share: 40
+                      used: 42.2
+                      line: 30.6
+                      forecast: 55
+                      leaves: 0
+                      state: open
+                      reasons: []
+                      reopens: null
+                      runs-out-at: null
+                      loan:
+                        borrowed: 2.2
+                        from:
+                          - {budget: storefront, lent: 0.5}
+                          - {budget: dependency-updates, lent: 1}
+                          - {budget: unassigned, lent: 0.7}
+                        open-now: 7.4
+                        by-the-reset: 12.8
+                      lent: 0
+                      back-from-reserve: 0
+                  - pool: claude/7d-fable
+                    share: 40
+                    differs: false
+                    least: 0
+                    most: 55
+                    used: 30
+                    forecast: 39.3
+                    own: {share: 40, used: 30, line: 30.6, forecast: 39.3, leaves: 0.7, state: open, reasons: [], reopens: null, runs-out-at: null, loan: null, lent: 0, back-from-reserve: 0}
+              - id: dependency-updates
+                name: Dependency updates
+                product: null
+                share: 10
+                least: 0
+                most: 35
+                share-beside-epics: 10
+                lends: true
+                held: 0
+                estimate: null
+                pools:
+                  - pool: claude/7d
+                    share: 10
+                    differs: false
+                    least: 0
+                    most: 35
+                    used: 2.1
+                    forecast: 2.7
+                    own: {share: 10, used: 2.1, line: 7.6, forecast: 2.7, leaves: 7.3, state: open, reasons: [], reopens: null, runs-out-at: null, loan: null, lent: 1, back-from-reserve: 1}
+                  - pool: claude/7d-fable
+                    share: 10
+                    differs: false
+                    least: 0
+                    most: 35
+                    used: 0
+                    forecast: 0
+                    own: {share: 10, used: 0, line: 7.6, forecast: 0, leaves: 10, state: open, reasons: [], reopens: null, runs-out-at: null, loan: null, lent: 0, back-from-reserve: 0}
+              - id: unassigned
+                name: Unassigned
+                product: null
+                share: 25
+                least: null
+                most: null
+                share-beside-epics: 25
+                lends: true
+                held: 0
+                estimate: null
+                pools:
+                  - pool: claude/7d
+                    share: 25
+                    differs: false
+                    least: null
+                    most: null
+                    used: 15.2
+                    forecast: 19.9
+                    own: {share: 25, used: 15.2, line: 19.1, forecast: 19.9, leaves: 5.1, state: open, reasons: [], reopens: null, runs-out-at: null, loan: null, lent: 0.7, back-from-reserve: 0.7}
+                  - pool: claude/7d-fable
+                    share: 25
+                    differs: false
+                    least: null
+                    most: null
+                    used: 12
+                    forecast: 15.7
+                    own: {share: 25, used: 12, line: 19.1, forecast: 15.7, leaves: 9.3, state: open, reasons: [], reopens: null, runs-out-at: null, loan: null, lent: 0, back-from-reserve: 0}
+            caps: []
+          providers:
+            - id: claude
+              name: Claude
+              pools: [claude/7d, claude/7d-fable]
+              unread-since: null
+              accounts-left-out: 0
+              resets:
+                - {provider: {id: claude, name: Claude}, name: Claude reset, refills: [claude/5h, claude/7d, claude/7d-fable], count: 1, expires-at: '2027-03-12T00:00:00Z', claim-by: null, because: null, pool: null}
+              models:
+                - {model: glm-5.2-air, requests: 212, draws-on-a-pool: false, has-a-price: true}
+            - id: codex
+              name: Codex
+              pools: []
+              unread-since: '2027-03-06T18:00:00Z'
+              accounts-left-out: 1
+              resets: []
+              models: []
+          ready:
+            - id: ready-1
+              item: {kind: owner, owner: storefront}
+              name: Storefront
+              budget: {id: storefront, name: Storefront}
+              needs: null
+              providers: null
+              state: running
+              waits-for: null
+              release: {pool: claude/7d, amount: 2, used: 0.8, at: '2027-03-07T09:12:00Z'}
+              next-try-at: null
+            - id: ready-2
+              item: {kind: workflow, workspace: 3e1f0a52-7c4b-4d19-8a26-5b9d0c7e4f11, workflow: accessibility-pass}
+              name: accessibility-pass
+              budget: {id: storefront, name: Storefront}
+              needs: null
+              providers: [{id: claude, name: Claude}, {id: codex, name: Codex}]
+              state: next
+              waits-for: null
+              release: null
+              next-try-at: null
+          ready-revision: 2
+    ProviderColumn:
+      type: object
+      description: One provider, with what stands in its open column beside its pools.
+      required:
+        - id
+        - name
+        - pools
+        - unread-since
+        - accounts-left-out
+        - resets
+        - models
+      properties:
+        id:
+          $ref: '#/components/schemas/Provider'
+        name:
+          type: string
+          description: What a page calls it, such as "Antigravity".
+        pools:
+          type: array
+          description: Its weekly pools, in the order in which to show them, one that is `inside` another after that one.
+          items:
+            $ref: '#/components/schemas/PoolId'
+        unread-since:
+          description: Since when Broam has measured it without a reading, or `null`. Budgets do not hold its work until the first one.
+          anyOf:
+            - $ref: '#/components/schemas/Time'
+            - type: 'null'
+        accounts-left-out:
+          type: integer
+          minimum: 0
+          description: How many other accounts of it were used in the present week. What went through those counts in no figure here.
+        resets:
+          type: array
+          description: The resets that it holds until someone claims them.
+          items:
+            $ref: '#/components/schemas/HeldReset'
+        models:
+          type: array
+          description: Its models in use that need a word of their own. The others are left out.
+          items:
+            type: object
+            required:
+              - model
+              - requests
+              - draws-on-a-pool
+              - has-a-price
+            properties:
+              model:
+                type: string
+              requests:
+                type: integer
+                minimum: 0
+                description: Its requests in the last seven days.
+              draws-on-a-pool:
+                type:
+                  - boolean
+                  - 'null'
+                description: '`false` when no limit covers it, and `null` while nobody knows, because the provider was never read. In both cases it is measured and not blocked.'
+              has-a-price:
+                type: boolean
+                description: '`false` when Xolotl has no price for it. It counts at the average price of its provider''s other requests.'
+    BudgetPayload:
+      type: object
+      required:
+        - budget
+      properties:
+        budget:
+          description: Any budget, `unassigned` included.
+          $ref: '#/components/schemas/BudgetId'
+        after:
+          $ref: '#/components/schemas/After'
+      examples:
+        - {budget: storefront/checkout-epic}
+    OpenBudget:
+      type: object
+      description: What stands in the open row of a budget and not in `budgets`.
+      required:
+        - at
+        - budget
+        - covers
+        - finished
+        - held-threads
+        - extra-usage
+        - next
+      properties:
+        at:
+          $ref: '#/components/schemas/Time'
+        budget:
+          $ref: '#/components/schemas/BudgetRef'
+        covers:
+          type: array
+          description: What it covers, by name. For `unassigned`, the projects that no budget covers, those with the most use first.
+          items:
+            type: object
+            required:
+              - source
+              - name
+              - environment
+              - used
+            properties:
+              source:
+                $ref: '#/components/schemas/Source'
+              name:
+                type: string
+                description: What a page calls it, such as "Dependency updates".
+              environment:
+                description: The name of the workspace that a project is in. `null` for anything else.
+                type:
+                  - string
+                  - 'null'
+              used:
+                description: What its threads used in the present week, whichever budget that counts in.
+                $ref: '#/components/schemas/UsedByPool'
+        finished:
+          type: array
+          description: The epics whose share came back to this budget, by an agent or a person, the newest first. Each is here until a person dismisses it or opens the epic again, or until its end can no longer be undone.
+          items:
+            $ref: '#/components/schemas/FinishedEpic'
+        held-threads:
+          type: array
+          description: Its threads that are held now, in the order in which they go on.
+          items:
+            $ref: '#/components/schemas/HeldThread'
+        extra-usage:
+          type: array
+          description: The overrides of the present periods whose threads count here, the newest first.
+          items:
+            $ref: '#/components/schemas/Override'
+        next:
+          $ref: '#/components/schemas/Next'
+      examples:
+        - at: '2027-03-07T10:00:00Z'
+          budget: {id: storefront/checkout-epic, name: Checkout}
+          covers:
+            - {source: {kind: thread-group, thread-group: g-checkout}, name: Checkout, environment: null, used: [{pool: claude/7d, used: 42.2}]}
+          finished: []
+          held-threads:
+            - thread: {workspace: 3e1f0a52-7c4b-4d19-8a26-5b9d0c7e4f11, thread: thread-8b71}
+              title: Address form validation
+              budget: storefront/checkout-epic
+              work-type: review
+              pool: {id: claude/7d, provider: claude, name: Claude}
+              since: '2027-03-07T09:12:44Z'
+              state: waiting
+              reasons:
+                - {kind: budget, text: "Checkout has used its 40% of Claude's week", pool: claude/7d}
+              reopens: {at: '2027-03-10T09:00:00Z', about: false}
+              need: {low: 1, high: 2}
+          extra-usage:
+            - id: override-31
+              thread: {workspace: 3e1f0a52-7c4b-4d19-8a26-5b9d0c7e4f11, thread: thread-4c02}
+              title: Refund webhook retries
+              budget: {id: storefront/checkout-epic, name: Checkout}
+              by: Ben Ito
+              at: '2027-03-06T18:12:00Z'
+              amount: 1
+              state: used
+              pools:
+                - {pool: {id: claude/7d, provider: claude, name: Claude}, used: 1, until: '2027-03-10T09:00:00Z'}
+          next: null
+    ChoicesPayload:
+      type: object
+      properties:
+        after:
+          $ref: '#/components/schemas/After'
+      examples:
+        - {}
+    Choices:
+      type: object
+      description: What a budget can cover and what can be marked as ready. Ask for it when a form opens.
+      required:
+        - at
+        - work-types
+        - epics
+        - thread-groups
+        - workflows
+        - environments
+        - next
+      properties:
+        at:
+          $ref: '#/components/schemas/Time'
+        work-types:
+          type: array
+          description: The usual work types (`building`, `review`, `orchestration`, `dependency-updates`) together with every other work type that Broam has seen, that a budget covers or that has an old limit, in the order in which to show them.
+          items:
+            type: object
+            required:
+              - work-type
+              - covered-by
+              - used
+              - last-week
+            properties:
+              work-type:
+                $ref: '#/components/schemas/WorkType'
+              covered-by:
+                $ref: '#/components/schemas/CoveredBy'
+              used:
+                description: What all work of this type used in the present week, whichever budget that counts in.
+                $ref: '#/components/schemas/UsedByPool'
+              last-week:
+                description: The same for the last finished week of each pool, as `report` has it.
+                $ref: '#/components/schemas/UsedByPool'
+        epics:
+          type: array
+          description: The epics without a budget that are not finished, those with an estimate and those that a thread worked for in the present week.
+          items:
+            $ref: '#/components/schemas/PlannedEpic'
+        thread-groups:
+          type: array
+          description: The thread groups of T3 Code, which can reach over several workspaces.
+          items:
+            type: object
+            required:
+              - id
+              - name
+              - covered-by
+            properties:
+              id:
+                $ref: '#/components/schemas/ThreadGroupId'
+              name:
+                type: string
+              covered-by:
+                $ref: '#/components/schemas/CoveredBy'
+        workflows:
+          type: array
+          description: The workflows that have named themselves in a start, to offer as ready work.
+          items:
+            type: object
+            required:
+              - workspace
+              - workflow
+              - owner
+            properties:
+              workspace:
+                $ref: '#/components/schemas/WorkspaceRef'
+              workflow:
+                type: string
+              owner:
+                description: What its last start was for.
+                $ref: '#/components/schemas/OwnerLabel'
+        environments:
+          type: array
+          description: The workspaces that have joined, each with all of its projects. A part of an answer has whole workspaces.
+          items:
+            type: object
+            required:
+              - id
+              - name
+              - covered-by
+              - projects
+            properties:
+              id:
+                $ref: '#/components/schemas/WorkspaceId'
+              name:
+                type: string
+              covered-by:
+                $ref: '#/components/schemas/CoveredBy'
+              projects:
+                type: array
+                items:
+                  type: object
+                  required:
+                    - id
+                    - name
+                    - covered-by
+                    - used
+                  properties:
+                    id:
+                      $ref: '#/components/schemas/ProjectId'
+                    name:
+                      type: string
+                    covered-by:
+                      $ref: '#/components/schemas/CoveredBy'
+                    used:
+                      description: What its threads used, whichever budget it counts in.
+                      $ref: '#/components/schemas/UsedByPool'
+        next:
+          $ref: '#/components/schemas/Next'
+      examples:
+        - at: '2027-03-07T10:00:00Z'
+          work-types:
+            - {work-type: building, covered-by: null, used: [{pool: claude/7d, used: 41.5}], last-week: [{pool: claude/7d, used: 40}]}
+            - {work-type: dependency-updates, covered-by: dependency-updates, used: [{pool: claude/7d, used: 2.6}], last-week: [{pool: claude/7d, used: 8}]}
+          epics:
+            - owner: billing/invoices-epic
+              name: Invoices
+              estimate:
+                tasks: 9
+                finished-tasks: 0
+                offers-share: 12
+                pools:
+                  - {pool: claude/7d, estimated: 12, needs: 12, still-needs: 12, short: 12, used: []}
+            - {owner: storefront/search-epic, name: search-epic, estimate: null}
+          thread-groups:
+            - {id: g-checkout, name: Checkout, covered-by: storefront/checkout-epic}
+          workflows:
+            - {workspace: {id: 3e1f0a52-7c4b-4d19-8a26-5b9d0c7e4f11, name: build-box}, workflow: accessibility-pass, owner: storefront}
+          environments:
+            - id: 3e1f0a52-7c4b-4d19-8a26-5b9d0c7e4f11
+              name: build-box
+              covered-by: null
+              projects:
+                - {id: project-store, name: Storefront, covered-by: storefront, used: [{pool: claude/7d, used: 50.6}]}
+                - {id: project-docs, name: Docs site, covered-by: null, used: [{pool: claude/7d, used: 13.2}]}
+          next: null
+    After:
+      type: string
+      minLength: 1
+      maxLength: 500
+      description: Where an answer goes on. Broam makes it and nobody else reads it.
+    Next:
+      description: Send it as `after` for the next part, and put the lists of the parts together. `null` in the last. A part holds as much as fits into 200 KiB. The parts are of different moments, so go by the IDs in them, and begin again without `after` to refresh.
+      anyOf:
+        - $ref: '#/components/schemas/After'
+        - type: 'null'
     UsedByPool:
       type: array
       description: The use of each weekly pool in its present period. A pool that is left out was not used.
@@ -3241,6 +3857,24 @@ components:
         window:
           type: string
           description: What the provider's usage window is called, for `pools` in Broam's configuration.
+        inside:
+          description: For a limit of one family of models beside a limit of the whole account, such as Fable's, the pool that all of its use counts in as well. `null` for any other.
+          anyOf:
+            - type: object
+              required:
+                - pool
+                - part
+              properties:
+                pool:
+                  $ref: '#/components/schemas/PoolId'
+                part:
+                  description: How much of that pool's week this limit is, in percent, such as 50 for Fable. It is a known fact or comes from Broam's configuration, because no reading names it. Every figure of a pool is percent of the pool itself, here too. The Budgets page multiplies them by `part` to show this one as a part of the other's week. `null` when it is not known. Then show the pool's own percent and say so.
+                  anyOf:
+                    - type: number
+                      exclusiveMinimum: 0
+                      maximum: 100
+                    - type: 'null'
+            - type: 'null'
         used:
           description: '`null` when there has been no reading.'
           anyOf:
@@ -3488,7 +4122,6 @@ components:
         - most
         - share-beside-epics
         - lends
-        - covers
         - estimate
         - pools
       properties:
@@ -3514,9 +4147,13 @@ components:
         lends:
           type: boolean
           description: Whether it lends what it is not on course to use. `false` when a person had it keep its share.
+        held:
+          type: integer
+          minimum: 0
+          description: How many of its threads are held. `budget` lists them, with what the budget covers.
         covers:
           type: array
-          description: What a person gave it. Unassigned has whatever nothing else covers, and lists nothing.
+          description: What a person gave it. Unassigned has whatever nothing else covers, and lists nothing. Only `overview` has it.
           items:
             $ref: '#/components/schemas/Source'
         estimate:
@@ -3738,6 +4375,7 @@ components:
                       $ref: '#/components/schemas/Percent'
     PlannedEpic:
       type: object
+      description: An epic without a budget that is not finished.
       required:
         - owner
         - name
@@ -3749,7 +4387,10 @@ components:
         name:
           type: string
         estimate:
-          $ref: '#/components/schemas/Estimate'
+          description: '`null` for one that threads work for and that nobody sent an estimate for.'
+          anyOf:
+            - $ref: '#/components/schemas/Estimate'
+            - type: 'null'
     FinishedEpic:
       type: object
       description: An epic that is finished. The page says so, with Undo and Dismiss.
@@ -4067,6 +4708,14 @@ components:
         name:
           type: string
           description: What a page calls it.
+        budget:
+          description: The budget that its work counts in.
+          $ref: '#/components/schemas/BudgetRef'
+        needs:
+          description: What the estimate of an epic still asks for on each pool. `null` for work without an estimate.
+          anyOf:
+            - $ref: '#/components/schemas/UsedByPool'
+            - type: 'null'
         providers:
           description: The providers that it may use, or `null` for all.
           anyOf:

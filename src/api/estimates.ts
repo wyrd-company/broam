@@ -1,7 +1,7 @@
 import { workOn, type Estimate } from "../budgets/estimates.ts";
-import { boundsOf, shareOn } from "../budgets/division.ts";
+import { boundsOf, shareOn, type Division } from "../budgets/division.ts";
 import { roundedParts, tenth } from "../budgets/tenths.ts";
-import type { PlannedEpic, PoolId, WorkType, Estimate as View } from "../interface/http-api.generated.ts";
+import type { Owner, PlannedEpic, PoolId, WorkType, Estimate as View } from "../interface/http-api.generated.ts";
 import { stillTakes } from "../pools/forecast.ts";
 import type { Drawn } from "./division.ts";
 
@@ -46,6 +46,16 @@ export function estimateViews({ standing, corrections }: Drawn): ReadonlyMap<str
   }));
 }
 
+const byName = (epics: PlannedEpic[]): PlannedEpic[] => epics.sort((one, other) => one.name.localeCompare(other.name, "en"));
+const lastOf = (epic: Owner): string => epic.split("/").at(-1)!;
+
 /** The epics that have an estimate and no budget. */
-export const plannedEpics = ({ standing: { division, estimates } }: Drawn, views: ReturnType<typeof estimateViews>): PlannedEpic[] =>
-  estimates.filter(({ of }) => !division.budgets.has(of)).map(({ of, name }: Estimate) => ({ owner: of, name: name ?? of.split("/").at(-1)!, estimate: views.get(of)! })).sort((one, other) => one.name.localeCompare(other.name, "en"));
+export const plannedEpics = <Planned extends Estimate>({ budgets }: Pick<Division, "budgets">, estimates: readonly Planned[], views: ReturnType<typeof estimateViews>): PlannedEpic[] =>
+  byName(estimates.filter(({ of }) => !budgets.has(of)).map(({ of, name }) => ({ owner: of, name: name ?? lastOf(of), estimate: views.get(of)! })));
+
+/** The epics that can get a budget: those that are planned, and those without an estimate that something worked for in the present week. None that is finished. */
+export function openEpics({ division, estimates }: Pick<Drawn["standing"], "division" | "estimates">, views: ReturnType<typeof estimateViews>, owners: readonly (Owner | null)[]): PlannedEpic[] {
+  const planned = plannedEpics(division, estimates, views);
+  const worked = owners.filter((owner): owner is Owner => owner !== null && owner.includes("/") && !division.budgets.has(owner) && !division.finished.has(owner) && !planned.some((one) => one.owner === owner));
+  return byName([...planned, ...worked.map((owner) => ({ owner, name: lastOf(owner), estimate: null }))]);
+}

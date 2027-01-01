@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { drawsOn, isLimit, isShortOf, kindOf, nameOf, windowNameOf } from "./limits.ts";
+import { drawsOn, insideOf, isLimit, isShortOf, kindOf, nameOf, partsInVain, windowNameOf } from "./limits.ts";
 import { DAY, HOUR, MINUTE, WEEK, type Limit } from "./types.ts";
 
 const limit = (provider: Limit["provider"], window: string, length: number | null = WEEK): Limit => ({ provider, account: "one", window, length });
@@ -54,4 +54,15 @@ test("a short window belongs to the weekly ones of the same models", () => {
 test("each weekly pool has a name of its own", () => {
   assert.deepEqual(ALL.filter((one) => kindOf(one) === "weekly").map(nameOf), ["Claude", "Claude Fable", "Codex", "Gemini", "Antigravity, other models"]);
   assert.deepEqual([windowNameOf(CLAUDE[0]!), windowNameOf(limit("codex", "monthly", 30 * DAY)), windowNameOf(limit("codex", "tertiary", null))], ["5-hour limit", "30-day limit", "tertiary limit"]);
+});
+
+test("a limit for one family of models is inside that of the whole account, as a part that is known, set or not known", () => {
+  const [week, fable, myth, hours] = [limit("claude", "7d"), limit("claude", "7d-fable"), limit("claude", "7d-myth"), limit("claude", "5h", 5 * HOUR)];
+  const antigravity = [limit("antigravity", "gemini-weekly"), limit("antigravity", "3p-weekly")];
+  const limits = [week, fable, myth, hours, ...antigravity];
+  assert.deepEqual(limits.map((one) => insideOf(one, limits, [])), [null, { pool: "claude/7d", part: 50 }, { pool: "claude/7d", part: null }, null, null, null]);
+  assert.deepEqual([insideOf(fable, limits, [{ provider: "claude", window: "7d-fable", part: 40 }])!.part, insideOf(fable, limits, [{ provider: "claude", window: "7d-fable", models: ["x"] }])!.part, insideOf(myth, limits, [{ provider: "claude", window: "7d-myth", part: 20 }])!.part], [40, 50, 20]);
+  assert.equal(insideOf(fable, [fable], []), null, "the limit of the whole account was not read");
+  assert.equal(drawsOn(fable, "claude-fable-5-2", limits, [{ provider: "claude", window: "7d-fable", part: 40 }]), true, "a part says nothing of the models");
+  assert.deepEqual(partsInVain(limits, [{ provider: "claude", window: "7d-fable", part: 40 }, { provider: "claude", window: "7d", part: 40 }, { provider: "codex", window: "7d", part: 40 }, { provider: "antigravity", window: "3p-weekly", models: ["x"] }]), ["claude/7d"]);
 });

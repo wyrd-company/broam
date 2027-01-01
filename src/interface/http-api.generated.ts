@@ -502,6 +502,15 @@ export interface SignedCall {
 
 /** What each action takes, and as `x-result` what it gives. */
 export type PeopleCall = SignedCall & ({
+  readonly action: "budgets";
+  readonly payload: BudgetsPayload;
+} | {
+  readonly action: "budget";
+  readonly payload: BudgetPayload;
+} | {
+  readonly action: "choices";
+  readonly payload: ChoicesPayload;
+} | {
   readonly action: "overview";
   readonly payload: OverviewPayload;
 } | {
@@ -748,6 +757,142 @@ export interface Overview {
   })[];
 }
 
+/** An opaque key for the signed-in person. It stays the same for one person across restarts, differs between two people, and reveals nothing about who they are. When it changes, drop everything held for the person before. */
+export type Caller = string;
+
+/** Since when Xolotl has not answered, or `null`. Until it does, budgets are not applied and no conversation is held. */
+export type XolotlSilentSince = Time | null;
+
+/** Nothing. Send `{}`. */
+export type BudgetsPayload = Readonly<Record<string, unknown>>;
+
+/** What the Budgets page shows while no row is open and no form is. The plugin keeps the last one with its `at`, to show it while Broam cannot be reached. */
+export interface BudgetsPage {
+  /** The time of these figures. */
+  readonly at: Time;
+  readonly caller: Caller;
+  /** Whether a person has set a share or the reserve yet, or had set a limit by type of work in Broam 0.1. Until then nothing is blocked, and `budget` of `unassigned` has the week so far by project. */
+  readonly "limits-set": boolean;
+  readonly "xolotl-silent-since": XolotlSilentSince;
+  /** That no event goes out, so that nothing that waits for one begins, or `null` while they do. Ready work that has to be launched says so itself in `waits-for`. */
+  readonly "events-stopped": EventsStopped | null;
+  /** How many workspaces have joined. */
+  readonly environments: number;
+  readonly division: Division;
+  /** One for each column, in the order in which to show them. One whose limits were never read has no pool. */
+  readonly providers: readonly ProviderColumn[];
+  /** The ready work, in the order in which it is released. */
+  readonly ready: readonly ReadyItem[];
+  readonly "ready-revision": ReadyRevision;
+}
+
+/** One provider, with what stands in its open column beside its pools. */
+export interface ProviderColumn {
+  readonly id: Provider;
+  /** What a page calls it, such as "Antigravity". */
+  readonly name: string;
+  /** Its weekly pools, in the order in which to show them, one that is `inside` another after that one. */
+  readonly pools: readonly PoolId[];
+  /** Since when Broam has measured it without a reading, or `null`. Budgets do not hold its work until the first one. */
+  readonly "unread-since": Time | null;
+  /** How many other accounts of it were used in the present week. What went through those counts in no figure here. */
+  readonly "accounts-left-out": number;
+  /** The resets that it holds until someone claims them. */
+  readonly resets: readonly HeldReset[];
+  /** Its models in use that need a word of their own. The others are left out. */
+  readonly models: readonly ({
+    readonly model: string;
+    /** Its requests in the last seven days. */
+    readonly requests: number;
+    /** `false` when no limit covers it, and `null` while nobody knows, because the provider was never read. In both cases it is measured and not blocked. */
+    readonly "draws-on-a-pool": boolean | null;
+    /** `false` when Xolotl has no price for it. It counts at the average price of its provider's other requests. */
+    readonly "has-a-price": boolean;
+  })[];
+}
+
+export interface BudgetPayload {
+  /** Any budget, `unassigned` included. */
+  readonly budget: BudgetId;
+  readonly after?: After;
+}
+
+/** What stands in the open row of a budget and not in `budgets`. */
+export interface OpenBudget {
+  readonly at: Time;
+  readonly budget: BudgetRef;
+  /** What it covers, by name. For `unassigned`, the projects that no budget covers, those with the most use first. */
+  readonly covers: readonly ({
+    readonly source: Source;
+    /** What a page calls it, such as "Dependency updates". */
+    readonly name: string;
+    /** The name of the workspace that a project is in. `null` for anything else. */
+    readonly environment: string | null;
+    /** What its threads used in the present week, whichever budget that counts in. */
+    readonly used: UsedByPool;
+  })[];
+  /** The epics whose share came back to this budget, by an agent or a person, the newest first. Each is here until a person dismisses it or opens the epic again, or until its end can no longer be undone. */
+  readonly finished: readonly FinishedEpic[];
+  /** Its threads that are held now, in the order in which they go on. */
+  readonly "held-threads": readonly HeldThread[];
+  /** The overrides of the present periods whose threads count here, the newest first. */
+  readonly "extra-usage": readonly Override[];
+  readonly next: Next;
+}
+
+export interface ChoicesPayload {
+  readonly after?: After;
+}
+
+/** What a budget can cover and what can be marked as ready. Ask for it when a form opens. */
+export interface Choices {
+  readonly at: Time;
+  /** The usual work types (`building`, `review`, `orchestration`, `dependency-updates`) together with every other work type that Broam has seen, that a budget covers or that has an old limit, in the order in which to show them. */
+  readonly "work-types": readonly {
+    readonly "work-type": WorkType;
+    readonly "covered-by": CoveredBy;
+    /** What all work of this type used in the present week, whichever budget that counts in. */
+    readonly used: UsedByPool;
+    /** The same for the last finished week of each pool, as `report` has it. */
+    readonly "last-week": UsedByPool;
+  }[];
+  /** The epics without a budget that are not finished, those with an estimate and those that a thread worked for in the present week. */
+  readonly epics: readonly PlannedEpic[];
+  /** The thread groups of T3 Code, which can reach over several workspaces. */
+  readonly "thread-groups": readonly {
+    readonly id: ThreadGroupId;
+    readonly name: string;
+    readonly "covered-by": CoveredBy;
+  }[];
+  /** The workflows that have named themselves in a start, to offer as ready work. */
+  readonly workflows: readonly {
+    readonly workspace: WorkspaceRef;
+    readonly workflow: string;
+    /** What its last start was for. */
+    readonly owner: OwnerLabel;
+  }[];
+  /** The workspaces that have joined, each with all of its projects. A part of an answer has whole workspaces. */
+  readonly environments: readonly {
+    readonly id: WorkspaceId;
+    readonly name: string;
+    readonly "covered-by": CoveredBy;
+    readonly projects: readonly {
+      readonly id: ProjectId;
+      readonly name: string;
+      readonly "covered-by": CoveredBy;
+      /** What its threads used, whichever budget it counts in. */
+      readonly used: UsedByPool;
+    }[];
+  }[];
+  readonly next: Next;
+}
+
+/** Where an answer goes on. Broam makes it and nobody else reads it. */
+export type After = string;
+
+/** Send it as `after` for the next part, and put the lists of the parts together. `null` in the last. A part holds as much as fits into 200 KiB. The parts are of different moments, so go by the IDs in them, and begin again without `after` to refresh. */
+export type Next = After | null;
+
 /** The use of each weekly pool in its present period. A pool that is left out was not used. */
 export type UsedByPool = readonly {
   readonly pool: PoolId;
@@ -775,6 +920,12 @@ export interface Pool {
   readonly name: string;
   /** What the provider's usage window is called, for `pools` in Broam's configuration. */
   readonly window: string;
+  /** For a limit of one family of models beside a limit of the whole account, such as Fable's, the pool that all of its use counts in as well. `null` for any other. */
+  readonly inside?: {
+    readonly pool: PoolId;
+    /** How much of that pool's week this limit is, in percent, such as 50 for Fable. It is a known fact or comes from Broam's configuration, because no reading names it. Every figure of a pool is percent of the pool itself, here too. The Budgets page multiplies them by `part` to show this one as a part of the other's week. `null` when it is not known. Then show the pool's own percent and say so. */
+    readonly part: number | null;
+  } | null;
   /** `null` when there has been no reading. */
   readonly used: Percent | null;
   /** Whether `used` is carried forward from measured work, because readings fail. `read-at` says since when. */
@@ -887,8 +1038,10 @@ export interface Budget {
   readonly "share-beside-epics": Share;
   /** Whether it lends what it is not on course to use. `false` when a person had it keep its share. */
   readonly lends: boolean;
-  /** What a person gave it. Unassigned has whatever nothing else covers, and lists nothing. */
-  readonly covers: readonly Source[];
+  /** How many of its threads are held. `budget` lists them, with what the budget covers. */
+  readonly held?: number;
+  /** What a person gave it. Unassigned has whatever nothing else covers, and lists nothing. Only `overview` has it. */
+  readonly covers?: readonly Source[];
   /** `null` for a budget whose owner has sent none. */
   readonly estimate: Estimate | null;
   /** One entry for each weekly pool, in the order of `pools`. */
@@ -982,11 +1135,13 @@ export interface Estimate {
   })[];
 }
 
+/** An epic without a budget that is not finished. */
 export interface PlannedEpic {
   /** Send it as the `owner` of `budget.add`. */
   readonly owner: Owner;
   readonly name: string;
-  readonly estimate: Estimate;
+  /** `null` for one that threads work for and that nobody sent an estimate for. */
+  readonly estimate: Estimate | null;
 }
 
 /** An epic that is finished. The page says so, with Undo and Dismiss. */
@@ -1119,6 +1274,10 @@ export interface ReadyItem {
   readonly item: ReadyWork;
   /** What a page calls it. */
   readonly name: string;
+  /** The budget that its work counts in. */
+  readonly budget?: BudgetRef;
+  /** What the estimate of an epic still asks for on each pool. `null` for work without an estimate. */
+  readonly needs?: UsedByPool | null;
   /** The providers that it may use, or `null` for all. */
   readonly providers: readonly ProviderRef[] | null;
   /** `next`: the next release is its. `waiting`: others come first. `released`: it may begin, and has not yet. `running`: it works on its release. `not-picked-up`: no workspace began it, and Broam tries again at `next-try-at`. */
@@ -1733,6 +1892,9 @@ export interface ChangeUndoPayload {
 
 /** Each action of `POST /v1/people`, with what it takes and what it gives. */
 export interface PeopleActions {
+  readonly "budgets": { readonly payload: BudgetsPayload; readonly result: BudgetsPage };
+  readonly "budget": { readonly payload: BudgetPayload; readonly result: OpenBudget };
+  readonly "choices": { readonly payload: ChoicesPayload; readonly result: Choices };
   readonly "overview": { readonly payload: OverviewPayload; readonly result: Overview };
   readonly "thread": { readonly payload: ThreadPayload; readonly result: ThreadView };
   readonly "threads": { readonly payload: ThreadsPayload; readonly result: ThreadList };

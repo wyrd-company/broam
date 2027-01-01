@@ -6,6 +6,9 @@ const CONNECTION = `${PLUGIN_ID}.service`;
 const OPERATION = `${PLUGIN_ID}/v1/call`;
 
 export const ACTIONS = Object.freeze([
+  "budgets",
+  "budget",
+  "choices",
   "overview",
   "thread",
   "threads",
