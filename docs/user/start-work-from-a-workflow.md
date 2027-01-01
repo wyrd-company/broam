@@ -122,7 +122,7 @@ Ready work is the exception: without an admission it never begins.
 
 ## Listen to events
 
-Broam publishes to NATS JetStream, in the stream `BROAM`. It creates the stream when there is none, for the subjects `broam.>`. The subject of a message is the event's `type`, and its data is the event as JSON. Sign in to NATS with credentials of your own that may read the stream. Broam's token is not for NATS.
+Broam publishes to NATS JetStream, in the stream `BROAM`. It creates the stream when there is none, for the subjects `broam.>`. You can also [make it yourself](configuration.md#nats-rights-and-the-stream), with limits of your own. The subject of a message is the event's `type`, and its data is the event as JSON. Sign in to NATS with credentials of your own that may read the stream. Broam's token is not for NATS.
 
 | Subject | It says |
 | --- | --- |

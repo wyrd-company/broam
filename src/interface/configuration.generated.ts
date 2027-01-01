@@ -16,9 +16,9 @@ export interface ServiceConfiguration {
   };
   /** Where Broam publishes gate events. Without it, budgets and holds work, workflows that wait for an event are not woken, and ready work is not launched. */
   readonly nats?: {
-    /** The NATS server, with JetStream on. Broam creates its stream, `BROAM`. */
+    /** The NATS server, with JetStream on. Broam publishes to the stream `BROAM`, and creates it when there is none. */
     readonly url: string;
-    /** The contents of a NATS `.creds` file that may publish to `broam.>` and create the stream. Leave it out for a server that asks for none. */
+    /** The contents of a NATS `.creds` file, for a user with the rights that Broam needs. Leave it out for a server that asks for none. */
     readonly credentials?: Secret;
   };
   /** Corrections only. Broam finds every limit your providers report, and which models draw on it. Name one here when the budget page shows it matched to the wrong models. */
