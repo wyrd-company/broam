@@ -8,8 +8,8 @@ export const used = (session: string, price: number, rest: Partial<Usage> = {}):
 export interface Story {
   readonly from: Seconds;
   readonly to: Seconds;
-  /** When the provider resets, on its date or ahead of it, each with the reset it names from then on. The first is the period that `from` is in. */
-  readonly weeks: readonly { readonly start: Seconds; readonly resetsAt?: Seconds; readonly used?: number }[];
+  /** When the provider resets, on its date or ahead of it, each with the reset it names from then on. The first is the period that `from` is in. `used` is what is used then, by what was used before. */
+  readonly weeks: readonly { readonly start: Seconds; readonly resetsAt?: Seconds; readonly used?: number | ((before: number) => number) }[];
   /** What each interval holds, by its start. */
   readonly work?: (start: Seconds) => readonly Usage[];
   /** Percent used in an interval that never passed Xolotl. */
@@ -42,8 +42,9 @@ export function told({ from, to, weeks, work = () => [], outside = () => 0, take
   for (let start = from; start < to; start += INTERVAL) {
     const at = start + INTERVAL - MINUTE;
     const reach = (time: Seconds): void => {
-      while (weeks[week + 1] !== undefined && weeks[week + 1]!.start <= time) level = weeks[++week]!.used ?? 0;
+      while (weeks[week + 1] !== undefined && weeks[week + 1]!.start <= time) level = usedAt(weeks[++week]!.used ?? 0);
     };
+    const usedAt = (left: number | ((before: number) => number)): number => (typeof left === "number" ? left : left(level));
     const read = (time: Seconds): Reading => ({ at: time, used: Math.min(100, Math.floor(level + 1e-9)), resetsAt: weeks[week]!.resetsAt ?? weeks[week]!.start + length });
     reach(start + 2 * MINUTE);
     if (week >= 0 && isRead(start + 2 * MINUTE)) between.push(read(start + 2 * MINUTE));

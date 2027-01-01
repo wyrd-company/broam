@@ -5,7 +5,7 @@ import type { AccountsThere } from "../sources/t3code.ts";
 import type { AccountNow, AccountReadings, IntervalRead, Xolotl } from "../sources/xolotl.ts";
 import type { Account, Purpose, Store } from "../store/store.ts";
 import { isFirstDay, WEEK_MEASURED } from "./forecast.ts";
-import { kindOf, type Corrections } from "./limits.ts";
+import { insideOf, kindOf, type Corrections } from "./limits.ts";
 import { measure, summed, type Charge, type EndedPeriod, type MeasuredPeriod, type PoolState, type Recorded } from "./measure.ts";
 import { periodsOf } from "./periods.ts";
 import { promotionsOf } from "./promotions.ts";
@@ -322,7 +322,7 @@ export class Pools {
       const own = { ...limit, length };
       const work = (): Measurement => {
         const settled = this.#store.settledUntil(own);
-        return measure(own, limits, this.#corrections, { ...settled, readings: this.#store.readingsOf(own, settled.beginning?.at), usage: ownIn(usageOf(own)), through, promotions: promotionsOf(this.#store.promotions(), own) }, now);
+        return measure(own, limits, this.#corrections, { ...settled, readings: this.#store.readingsOf(own, settled.beginning?.at), usage: ownIn(usageOf(own)), through, promotions: promotionsOf(this.#store.promotions(), own), inside: new Map(insideOf(own, limits).map((one) => [one.window, this.#store.readingsOf(one, settled.beginning?.at)])) }, now);
       };
       let found = work();
       if (this.#goOn(own, this.#measuredBy(own, limits, usageOf(own), through), through, found.ended[0]?.period.end ?? null, knownAt)) found = work();
@@ -439,15 +439,16 @@ export class Pools {
     const read = lazy(() => {
       const known = new Map(limits.map((one) => [one, this.#store.knownSince(one).known ?? Infinity]));
       // Of a promotion only its end says something here, and only when it was there by then, so none has to be left out for an earlier time.
-      return { known, readings: this.#store.knownReadings(limit, this.#store.settledUntil(limit).beginning?.at ?? 0), workspacesBy: this.#store.workspacesBy(), promotions: promotionsOf(this.#store.promotions(), limit) };
+      const since = this.#store.settledUntil(limit).beginning?.at ?? 0;
+      return { known, readings: this.#store.knownReadings(limit, since), inside: insideOf(limit, limits).map((one) => [one.window, this.#store.knownReadings(one, since)] as const), workspacesBy: this.#store.workspacesBy(), promotions: promotionsOf(this.#store.promotions(), limit) };
     });
     // A limit that nobody had read yet did not say which models draw on the others.
     const limitsBy = (time: Seconds): Limit[] => limits.filter((one) => poolId(one) === poolId(limit) || read().known.get(one)! < time);
     const measured = (time: Seconds, settled: Settled, goneAt?: Seconds): Measurement => {
-      const { readings, workspacesBy, promotions } = read();
+      const { readings, inside, workspacesBy, promotions } = read();
       const workspaceOf = workspacesBy(time);
       const used = ownIn(usage.slice(0, usage.findLastIndex(({ interval }) => interval < time) + 1), time);
-      return measure(limit, limitsBy(time), this.#corrections, { ...settled, readings: readings.filter(({ known }) => known < time), usage: workspaceOf === null ? used : used.map((one) => ({ ...one, workspace: workspaceOf(one) })), through: time, promotions, isOver: goneAt !== undefined }, goneAt ?? time);
+      return measure(limit, limitsBy(time), this.#corrections, { ...settled, readings: readings.filter(({ known }) => known < time), usage: workspaceOf === null ? used : used.map((one) => ({ ...one, workspace: workspaceOf(one) })), through: time, promotions, inside: new Map(inside.map(([window, own]) => [window, own.filter(({ known }) => known < time)])), isOver: goneAt !== undefined }, goneAt ?? time);
     };
     return Object.assign(measured, { limitsBy, hasReadingIn: (interval: Seconds): boolean => read().readings.some(({ known }) => known >= interval && known < interval + INTERVAL) });
   }

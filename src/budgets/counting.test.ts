@@ -307,7 +307,7 @@ suite("each interval of a week is counted once", () => {
       const known = [week(first, MONDAY, 0), week(MONDAY, null, MONDAY)];
       count(MONDAY + 36 * HOUR, [week(first)]);
       assert.ok(store.counted(CLAUDE).every(({ start }) => start === first));
-      assert.deepEqual(counting.noted(CLAUDE, { start: MONDAY, from: MONDAY }).parts, new Map(), "nothing of the old week counts in the new one before that");
+      assert.deepEqual(counting.noted(CLAUDE, { start: MONDAY, from: MONDAY, charges: [] }).parts, new Map(), "nothing of the old week counts in the new one before that");
       count(MONDAY + 36 * HOUR, known);
       const moved = all();
       store.uncountFrom(CLAUDE, 0);
@@ -315,8 +315,8 @@ suite("each interval of a week is counted once", () => {
       assert.deepEqual(all(), moved);
       assert.deepEqual([...new Set(store.counted(CLAUDE).map(({ start }) => start))], [first, MONDAY]);
       // The week before keeps its own.
-      assert.equal(counting.noted(CLAUDE, { start: first, from: first }).parts.size, 0);
-      assert.ok(counting.noted(CLAUDE, { start: MONDAY, from: MONDAY }).parts.size > 0);
+      assert.equal(counting.noted(CLAUDE, { start: first, from: first, charges: [] }).parts.size, 0);
+      assert.ok(counting.noted(CLAUDE, { start: MONDAY, from: MONDAY, charges: [] }).parts.size > 0);
     });
   });
 
@@ -435,6 +435,26 @@ suite("each interval of a week is counted once", () => {
     // Interval 1 had 1.5% charged (all paid by override), interval 2 had 1% charged (not paid by override).
     close(slice(stand, "a").used, 22.5);
     close(slice(stand, "a").ordinary, 21);
+  });
+
+  test("the reserve has again what a claimed reset gave back of an override's use, and the override does not", () => {
+    budget("a", 30);
+    const at = MONDAY + 30 * HOUR;
+    grant("a", 5, at, MONDAY);
+    use(at, { a: 30 });
+    use(at + INTERVAL, { a: 34 });
+    use(at + 3 * INTERVAL, { a: 34.5, b: 1 });
+    count(at + 2 * INTERVAL);
+    assert.equal(counting.noted(CLAUDE, period(at + 2 * INTERVAL)).drawn, 4);
+    const given = (to: Seconds): MeasuredPeriod => {
+      const is = period(to);
+      const charges = is.charges.map((charge) => (charge.session === "a" && charge.interval < at + INTERVAL ? { ...charge, percent: charge.percent / 4, givenBack: (charge.percent * 3) / 4 } : charge));
+      return { ...is, charges, divided: charges.reduce((sum, { percent }) => sum + percent, 0) };
+    };
+    count(at + 3 * INTERVAL, [{ ...week(), asOf: (to) => ({ period: given(to), used: given(to).divided, limits: [CLAUDE] }) }]);
+    const noted = counting.noted(CLAUDE, given(at + 3 * INTERVAL));
+    close(noted.drawn, 1.5);
+    assert.deepEqual([...noted.overrideUsed.values()], [4.5]);
   });
 
   test("an override covers a thread and its descendants, stacks with a second grant, and ends when withdrawn", () => {

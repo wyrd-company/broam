@@ -67,6 +67,9 @@ export interface Counter {
   readonly count: (weeks: readonly OpenWeek[], through: Seconds) => void;
 }
 
+/** Names the charge that a payment is about. */
+const keyOf = ({ interval, client, session, model }: Pick<Charge, "interval" | "client" | "session" | "model">): string => JSON.stringify([interval, client, session, model]);
+
 /**
  * Marks what all allowances paid of some raw charges, each of one interval. Takes every payment of those charges at
  * once and refuses charges that already carry a `paid` part, so partial payment lists can never overwrite each other.
@@ -74,7 +77,6 @@ export interface Counter {
 export function withPaid<One extends Charge>(charges: readonly One[], paid: readonly PaidBack[]): readonly One[] {
   if (charges.some((charge) => charge.paid !== undefined)) throw new Error("withPaid takes raw charges and all of their payments at once.");
   if (paid.length === 0) return charges;
-  const keyOf = ({ interval, client, session, model }: Pick<Charge, "interval" | "client" | "session" | "model">): string => JSON.stringify([interval, client, session, model]);
   const parts = new Map<string, number>();
   for (const one of paid) parts.set(keyOf(one), (parts.get(keyOf(one)) ?? 0) + one.percent);
   const intervals = new Set(paid.map(({ interval }) => interval));
@@ -82,6 +84,12 @@ export function withPaid<One extends Charge>(charges: readonly One[], paid: read
     const part = intervals.has(charge.interval) ? parts.get(keyOf(charge)) : undefined;
     return part === undefined ? charge : { ...charge, paid: Math.min(part, charge.percent) };
   });
+}
+
+/** What allowances paid without what the provider gave back of it. That is in the pool again, and so in its reserve, while an allowance never gets back what it paid. */
+function withoutGivenBack(paid: readonly PaidBack[], charges: readonly Charge[]): readonly PaidBack[] {
+  const stays = new Map(charges.flatMap((charge) => (charge.givenBack === undefined ? [] : [[keyOf(charge), charge.percent / (charge.percent + charge.givenBack)] as const])));
+  return stays.size === 0 ? paid : paid.map((one) => ({ ...one, percent: one.percent * (stays.get(keyOf(one)) ?? 1) }));
 }
 
 /**
@@ -102,14 +110,15 @@ export class Counting {
   }
 
   /** What was written down for one period, by the intervals that were counted in it. */
-  noted(limit: Limit, { start, from }: Pick<MeasuredPeriod, "start" | "from">): Noted {
+  noted(limit: Limit, { start, from, charges }: Pick<MeasuredPeriod, "start" | "from" | "charges">): Noted {
     const own = this.#store.counted(limit).filter((one) => one.start === start && one.from === from);
     const intervals = new Set(own.map(({ interval }) => interval));
     const paid = this.#store.paidBack(limit).filter(({ interval }) => intervals.has(interval));
+    const kept = withoutGivenBack(paid, charges);
     return {
       parts: sumsOf(own.flatMap(({ lent }) => [...lent])),
-      back: sumsOf(paid.filter(({ kind }) => kind === "returning").map(({ budget, percent }) => [budget, percent])),
-      drawn: paid.filter(({ kind }) => kind === "override" || kind === "need" || kind === "returning").reduce((sum, { percent }) => sum + percent, 0),
+      back: sumsOf(kept.filter(({ kind }) => kind === "returning").map(({ budget, percent }) => [budget, percent])),
+      drawn: kept.filter(({ kind }) => kind === "override" || kind === "need" || kind === "returning").reduce((sum, { percent }) => sum + percent, 0),
       overrideUsed: sumsOf(paid.filter(({ kind, allowance }) => kind === "override" && allowance !== null).map(({ allowance, percent }) => [allowance!, percent])),
       paid,
     };
@@ -196,9 +205,10 @@ export class Counting {
     let own = stand(afterReleases);
     const last = before.at(-1);
     // 3. Returning lenders pay with whatever of the reserve overrides and need answers left.
-    const drawnBefore = paid.filter(({ kind }) => kind === "override" || kind === "need" || kind === "returning").reduce((sum, { percent }) => sum + percent, 0);
+    const kept = withoutGivenBack(paid, raw);
+    const drawnBefore = kept.filter(({ kind }) => kind === "override" || kind === "need" || kind === "returning").reduce((sum, { percent }) => sum + percent, 0);
     const overrideNow = overridePaid.reduce((sum, { percent }) => sum + percent, 0) + needPaid.reduce((sum, { percent }) => sum + percent, 0);
-    const backBefore = sumsOf(paid.filter(({ kind }) => kind === "returning").map((one) => [one.budget, one.percent]));
+    const backBefore = sumsOf(kept.filter(({ kind }) => kind === "returning").map((one) => [one.budget, one.percent]));
     const back = last === undefined ? [] : backIn(afterReleases.filter((charge) => charge.interval === interval), { own, last, division, pool, budgetOf, parts: sumsOf(before.flatMap(({ lent }) => [...lent])), back: backBefore, drawnBefore, overrideNow });
     if (back.length > 0) own = stand(withPaid(raw, [...paidAfterReleases, ...back]));
     const loans = totalOf(loansOf(own));
