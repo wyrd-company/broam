@@ -6,7 +6,7 @@ import { XolotlStandIn } from "../../tests/stand-ins/xolotl.ts";
 import { MONDAY, told, used, type Told } from "../../tests/told.ts";
 import type { AccountsThere } from "../sources/t3code.ts";
 import { Xolotl, XolotlError } from "../sources/xolotl.ts";
-import { WORKSPACE_HELD, WORKSPACE_REMOVED } from "../store/store.ts";
+import { EXPECTED_RESET, WORKSPACE_HELD, WORKSPACE_REMOVED } from "../store/store.ts";
 import type { MeasuredPeriod } from "./measure.ts";
 import { DAY, HOUR, INTERVAL, MINUTE, WEEK, type Limit, type Seconds, type Usage } from "./types.ts";
 
@@ -274,8 +274,10 @@ suite("an account that is gone", () => {
     live(1);
     await broam.look();
     assert.equal(stateOf(broam).used, 5);
+    broam.store.changeSettings(new Map([[EXPECTED_RESET("claude/7d"), { account: A.account, week: MONDAY, expectedAt: MONDAY + DAY, by: "Ana", missedAt: null }]]), "person", clock.now);
     live(2);
     await broam.look();
+    assert.equal(broam.store.expectedResets().size, 0);
     const [last] = broam.store.periodsOf(A);
     assert.deepEqual([last!.start, last!.end, last!.divided, last!.charges.map(({ session }) => session)], [MONDAY, goes, 9, ["first"]]);
     close(total(last!), 9);
