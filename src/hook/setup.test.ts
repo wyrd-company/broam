@@ -1120,6 +1120,25 @@ describe("broam-hook setup and remove", () => {
     await remove();
     assert.equal(readFileSync(config, "utf8"), `ca-file: ${others}\n`);
 
+    // Setup stops between its record of another path and the file that has the first one still.
+    rmSync(config);
+    await setup(certificates);
+    broam.setToken("brm_fourth");
+    const stops = (step: string): void => {
+      if (step === "user:token-digest-add") throw new Error("stopped");
+    };
+    assert.equal(await runSetup([broam.url, "--user", "--no-color"], { ...withEnv(others), onStep: stops }), 1);
+    assert.match(readFileSync(config, "utf8"), new RegExp(`ca-file: ${certificates}`, "u"));
+    await remove();
+    assert.equal(existsSync(config), false);
+    // When it does not stop, only the one that it wrote last is its own.
+    await setup(certificates);
+    broam.setToken("brm_fifth");
+    await setup(others);
+    writeFileSync(config, readFileSync(config, "utf8").replace(others, certificates));
+    await remove();
+    assert.equal(readFileSync(config, "utf8"), `ca-file: ${certificates}\n`);
+
     // One that a person puts in the place of setup's.
     rmSync(config);
     await setup(certificates);

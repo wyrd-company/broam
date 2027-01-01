@@ -1373,11 +1373,12 @@ export async function runSetup(args: readonly string[], deps: SetupDeps = {}): P
     // The certificates' path is ours when this run changes it or an earlier one is known to have written it. Any other is a person's.
     const caFileBefore = caFileIn(tryReadFile(paths.configFile)?.toString("utf8") ?? null, paths.configFile);
     const caFileAfter = caFileToWrite ?? caFileBefore;
-    const marks = caFileAfter !== undefined && (caFileAfter !== caFileBefore || hasMark(paths.tokenDigestFile, caFileMark(caFileAfter))) ? [caFileMark(caFileAfter)] : [];
+    const marksBefore = caFileBefore !== undefined && hasMark(paths.tokenDigestFile, caFileMark(caFileBefore)) ? [caFileMark(caFileBefore)] : [];
+    const marks = caFileAfter === caFileBefore ? marksBefore : [caFileMark(caFileAfter!)];
     const digestDir = dirname(paths.tokenDigestFile);
     if (!recordedDigests.has(newDigest)) {
       mkdirSync(digestDir, { recursive: true, mode: 0o755 });
-      writeTempAndRename(paths.tokenDigestFile, formatTokenDigests(dualDigests, marks), 0o600, deps.writeSyncImpl ?? writeSync);
+      writeTempAndRename(paths.tokenDigestFile, formatTokenDigests(dualDigests, [...marksBefore, ...marks]), 0o600, deps.writeSyncImpl ?? writeSync);
       deps.onStep?.("user:token-digest-add");
     }
 
