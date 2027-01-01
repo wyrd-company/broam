@@ -1,4 +1,5 @@
 import type { CodingAgent } from "../interface/http-api.generated.ts";
+import { providerName } from "../pools/limits.ts";
 import type { Seconds } from "../pools/types.ts";
 import type { T3Code } from "../sources/t3code.ts";
 import type { TurnStore } from "../store/turn-store.ts";
@@ -22,7 +23,7 @@ export interface InstanceSeen {
 }
 
 export interface Parts {
-  readonly store: Pick<TurnStore, "hookAsked" | "setupRan" | "wentAhead" | "lastAsked" | "asking">;
+  readonly store: Pick<TurnStore, "hookAsked" | "setupRan" | "wentAhead" | "lastAsked" | "asking" | "workspaceDrivers">;
   readonly server: (workspace: string) => { readonly agentOf: T3Code["agentOf"]; readonly instances: readonly Pick<T3Code["instances"][number], "instance" | "name" | "provider">[] } | undefined;
   readonly read: (workspace: string, thread: string) => Promise<ThreadRead | null>;
 }
@@ -93,10 +94,12 @@ export class Asking {
     if (isDue && isSilent(found.instance)) this.#parts.store.wentAhead(workspace, found.instance, Math.floor(saw / 1000));
   }
 
-  /** Every provider instance of a workspace that Broam can hold, as its server has them now. */
+  /** Every provider instance of a workspace that Broam can hold, as its server has them now. Until that has said so, such as after a start, those of which something is kept, by the name of their provider. */
   of(workspace: string): InstanceSeen[] {
     const known = new Map(this.#parts.store.asking(workspace).map((one) => [one.instance, one]));
-    return (this.#parts.server(workspace)?.instances ?? []).map((one) => {
+    const there = this.#parts.server(workspace)?.instances ?? [];
+    const kept = (): typeof there => Object.entries(this.#parts.store.workspaceDrivers(workspace)).filter(([instance]) => known.has(instance)).map(([instance, provider]) => ({ instance, provider, name: providerName(provider) }));
+    return (there.length > 0 ? there : kept()).map((one) => {
       const { unasked = 0, since = null, latest = null, at = 0 } = known.get(one.instance) ?? {};
       return { ...one, state: !known.has(one.instance) ? "waiting" : unasked === 0 ? "holding" : "not-asking", unasked, since, latest, askedAt: at === 0 ? null : Math.floor(at / 1000) };
     });

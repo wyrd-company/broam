@@ -113,6 +113,23 @@ test("a provider instance shows whether its hook asks", Holding.with(async (broa
   await are("waiting", "holding", "waiting");
 }));
 
+test("an agent that does not ask stays a notification after a start, also while its environment has not answered yet", Holding.with(async (broam, desk) => {
+  const { serving } = broam;
+  const list = async (): Promise<unknown> => (await serving.person("notifications", {})).notifications.map(({ id, text, since }) => [id, text, since]);
+  desk.open("one", "codex");
+  aMinuteLater();
+  desk.asksElsewhere.set("codex", "http://127.0.0.1:9");
+  await desk.over("one", desk.send("one"));
+  await until(async () => ((await list()) as unknown[]).length === 1);
+  const before = await list();
+  await serving.halt();
+  await serving.box.stop();
+  await serving.restart();
+  assert.deepEqual(await list(), before);
+  const [{ "coding-agents": agents }] = (await serving.person("environments", {})).environments as unknown as [{ readonly "coding-agents": readonly { readonly name: string; readonly state: string }[] }];
+  assert.ok(agents.some(({ name, state }) => name === "Codex" && state === "not-asking"), JSON.stringify(agents));
+}));
+
 for (const [clock, ahead] of [["ahead", 3_600_000], ["behind", -3_600_000], ["right", 0]] as const) {
   test(`a provider instance shows as not asking when that is so and not before, with a list that is late and a server whose clock is ${clock}`, Holding.with(async (broam, desk) => {
     const { serving } = broam;
