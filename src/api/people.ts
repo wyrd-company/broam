@@ -239,7 +239,7 @@ export function peopleActions({ store, budgets, labels, changes, standings, fini
         heldResets: dueResets(store.heldResets(), standing.pools.values(), state.now),
         downSince: ({ pool: id }) => {
           const pool = standing.pools.get(id)!;
-          return downSinceOf(pool, store.readingsOf(pool.limit, pool.beganAt ?? 0), standing.at);
+          return downSinceOf(pool, standing.measured.pools.find((one) => one.id === id)!.noted.drawn, store.readingsOf(pool.limit, pool.beganAt ?? 0), standing.at);
         },
         workspaces: front().workspaces,
         // Both come with what they are about: an expected reset, and the limits by type of work from before 0.2.0.
