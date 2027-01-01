@@ -199,13 +199,6 @@ components:
           description: '`provider-limit`: the provider''s own limit is reached. `short-pool`: a pool shorter than a day is nearly full. `reserve`: the pool is down to its reserve. `type-cap`: the work type has used what an old limit allows it, one that was set before Broam 0.2.0 and that nobody has ended. `budget`: the budget has used its share and cannot borrow. `narrowed`: other automated work has the budget''s one place. More can come, and `text` says each in words.'
         text:
           description: The reason in words for a person, without a full stop. For work without a budget it says so, as in "Work without a budget has used its 10% of Codex's week", and never names `unassigned`.
-    Reopening:
-      properties:
-        expected:
-          type: boolean
-          default: false
-          description: Whether the time is that of a reset that a person expects. `about` is then true, and the text of the reason says that a reset is expected.
-
     Owner:
       description: The product or epic that work is for, as a path, such as `storefront` or `storefront/checkout-epic`. A budget for types of work counts as an owner like a product. `GET /v1/gates` lists the owners that have a budget. One without a budget is fine, and nothing has to be registered. The work of an epic then counts in its product's budget. When that has none either, the work counts in the budget that covers its work type, and otherwise in Unassigned.
     PoolId:

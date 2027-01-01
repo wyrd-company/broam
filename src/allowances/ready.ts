@@ -203,7 +203,7 @@ export class Ready {
       const { id: pool, limit, kind, resetsAt } = stand;
       const over = leavesUnused(stand);
       if (kind !== "weekly" || resetsAt === null || over === null) continue;
-      if (over <= PART + NEARLY && !going.has(pool)) continue;
+      if (over <= PART + NEARLY && stand.expectedReset?.state !== "due" && !going.has(pool)) continue;
       let room = over - this.open(stands).reduce((sum, one) => (one.pool === pool ? sum + one.left : sum), 0);
       for (const { id: item, work, owner, providers } of items) {
         if (room < LEAST) break;

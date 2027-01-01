@@ -2,10 +2,11 @@ import { isDownToReserve } from "../budgets/payments.ts";
 import type { PoolNow } from "../decisions/standing.ts";
 import type { PoolId } from "../interface/http-api.generated.ts";
 import type { HeldReset } from "../store/store.ts";
+import { live } from "./expected-resets.ts";
 import { resetNameOf } from "./limits.ts";
 import { DAY, poolId, type Seconds } from "./types.ts";
 
-type Known = Pick<PoolNow, "id" | "limit" | "kind" | "used" | "beganAt" | "reserveLeft">;
+type Known = Pick<PoolNow, "id" | "limit" | "kind" | "used" | "beganAt" | "reserveLeft" | "expectedReset">;
 
 /** Why a held reset is worth claiming, and until when. */
 export type Due =
@@ -42,7 +43,7 @@ export function dueResets<One extends HeldReset>(resets: readonly One[], pools: 
 
   const runsOut = new Map<(typeof present)[number], PoolId>();
   // A provider's whole week comes before the one for a family of models inside it, which a reset of the whole refills too.
-  for (const { id } of all.filter(isDownToReserve).sort((one, other) => (one.id < other.id ? -1 : 1))) {
+  for (const { id } of all.filter((pool) => isDownToReserve(pool) && !live(pool.expectedReset)).sort((one, other) => (one.id < other.id ? -1 : 1))) {
     const refilling = present.filter(({ weekly }) => weekly.some((pool) => pool.id === id));
     if (refilling.length === 0 || refilling.some((one) => runsOut.has(one))) continue;
     runsOut.set(refilling.reduce((best, one) => (one.weekly.length < best.weekly.length ? one : best)), id);
@@ -50,7 +51,9 @@ export function dueResets<One extends HeldReset>(resets: readonly One[], pools: 
   return present.map((one) => {
     const { reset, own, weekly, name } = one;
     const pool = runsOut.get(one);
-    const expires = reset.expiresAt !== null && reset.expiresAt - now <= DAY ? ({ because: "expires", claimBy: reset.expiresAt } as const) : null;
+    const refilled = all.filter(({ id, kind, limit }) => kind === "weekly" && limit.provider === reset.provider && (own === null || own.includes(id)));
+    const covered = refilled.length > 0 && refilled.every((one) => live(one.expectedReset));
+    const expires = !covered && reset.expiresAt !== null && reset.expiresAt - now <= DAY ? ({ because: "expires", claimBy: reset.expiresAt } as const) : null;
     return { ...reset, name, pools: own, due: pool === undefined ? expires : { because: "runs-out", claimBy: now, pool, week: weekly[0]!.beganAt! } };
   });
 }

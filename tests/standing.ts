@@ -45,7 +45,7 @@ export function poolOf(one: Limit, { by = {}, used, resetsIn = 3 * DAY, hasBegun
   return { id: poolId(one), limit: one, latest: null, previous: null, endedAt: null, prevEnd: 0, firstReadAt: null, charges, before: () => [], noted: { ...NOTHING_NOTED, ...lent, drawn, paid: paidRows }, state: { status: hasBegun ? "begun" : "not-begun", used: whole, estimated: false, readAt: MONDAY, notDivided: 0, present: hasBegun ? present : null } };
 }
 
-export interface Around extends Partial<Going>, Partial<Pick<Known, "promotions" | "estimates">> {
+export interface Around extends Partial<Going>, Partial<Pick<Known, "promotions" | "announcements" | "estimates">> {
   readonly limitedSince?: Seconds | null;
   /** Whose turn it is to borrow. */
   readonly borrowers?: Readonly<Record<string, Borrower>>;
@@ -56,7 +56,7 @@ export interface Around extends Partial<Going>, Partial<Pick<Known, "promotions"
   readonly overrides?: readonly StoredOverride[];
 }
 /** Where everything stands when each session is a thread that says what it is for. */
-export const standing = (division: Division, pools: readonly Pool[], { limitedSince = 0, held = [], claims = [], releases = [], borrowers = {}, narrowed = {}, narrowedHolders, expected = new Map(), overrides = [], promotions = [], estimates = [] }: Around = {}): Standing & Pick<Stands, "narrowedHolders"> => {
+export const standing = (division: Division, pools: readonly Pool[], { limitedSince = 0, held = [], claims = [], releases = [], borrowers = {}, narrowed = {}, narrowedHolders, expected = new Map(), overrides = [], announcements = new Map(), promotions = [], estimates = [] }: Around = {}): Standing & Pick<Stands, "narrowedHolders"> => {
   const threads = [...new Set([...pools.flatMap(({ state }) => state?.present?.charges ?? []).map(({ session }) => session!), ...held.map(({ thread }) => thread)])];
   const built = standingOf({
     measured: { at: MONDAY, through: MONDAY, pools, models: [], accountsLeftOut: [], unread: [] },
@@ -73,6 +73,7 @@ export const standing = (division: Division, pools: readonly Pool[], { limitedSi
     borrowers: new Map(Object.entries(borrowers)),
     narrowed: new Map(Object.entries(narrowed)),
     overrides,
+    announcements,
     promotions,
     estimates,
     corrections: [],
