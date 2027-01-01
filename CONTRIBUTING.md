@@ -31,6 +31,14 @@ node src/main.ts serve --config ./config.yml
 
 `docs/user/examples/config-minimal.yml` has what Broam needs, and `node src/main.ts --help` every option. The hook that a coding agent runs is `node src/hook/main.ts`, with its settings in `~/.config/broam/hook.yml`.
 
+## Taking the guides' pictures
+
+```sh
+node scripts/capture-docs.mjs --font ./inter.woff2
+```
+
+This takes every picture of Broam's pages in `docs/user/assets/`, on a made-up week that Broam's own service measures. Run it after a change that shows on them. The head of the script says what the pictures of T3 Code and Kiroshi need.
+
 ## Checking a change
 
 ```sh
