@@ -6,7 +6,7 @@ import type { Borrower } from "../decisions/borrowers.ts";
 import type { StoredNarrowed } from "../decisions/standing.ts";
 import type { Amount, BudgetId, KnownProvider, OverrideId, Owner, PoolId, ReadyItemId, Share } from "../interface/http-api.generated.ts";
 import { isLimit } from "../pools/limits.ts";
-import { summed, type Charge, type EndedPeriod, type Learned, type MeasuredPeriod } from "../pools/measure.ts";
+import { summed, type Charge, type Claimed, type EndedPeriod, type Learned, type MeasuredPeriod } from "../pools/measure.ts";
 import type { Beginning } from "../pools/periods.ts";
 import { DAY, endOf, HOUR, INTERVAL, MINUTE, type Interval, type Limit, type Reading, type Seconds, type Usage, type UsageIn } from "../pools/types.ts";
 import { DRIVERS } from "../sources/sessions.ts";
@@ -57,8 +57,10 @@ CREATE TABLE IF NOT EXISTS reported_reading (
   at INTEGER NOT NULL, used REAL NOT NULL, resets_at INTEGER, known INTEGER NOT NULL,
   PRIMARY KEY (provider, account, window, at)
 ) STRICT, WITHOUT ROWID;
--- "refills" is a JSON list of the names of usage windows, or NULL when nobody knows what the resets refill.
-CREATE TABLE IF NOT EXISTS held_reset (provider TEXT NOT NULL, expires_at INTEGER, count INTEGER NOT NULL, refills TEXT) STRICT;
+-- "refills" is a JSON list of the names of usage windows, or NULL when nobody knows what the resets refill. "gives_back" is 1 for one that also gives back a part of the week, and "read_at" when the provider's list was read.
+CREATE TABLE IF NOT EXISTS held_reset (provider TEXT NOT NULL, expires_at INTEGER, count INTEGER NOT NULL, refills TEXT, gives_back INTEGER, read_at INTEGER) STRICT;
+-- The resets that give back a part of the week and went from the list before they expired, so that somebody claimed them: what they refill, and when the list had one last and was first without it.
+CREATE TABLE IF NOT EXISTS claimed_reset (provider TEXT NOT NULL, refills TEXT NOT NULL, had INTEGER NOT NULL, gone INTEGER NOT NULL) STRICT;
 -- A period that is over and settled. It is written once, with what each conversation was charged in it and what that was for when the period ended. Nothing changes a row of it. "latest" is the last interval of what is added up.
 CREATE TABLE IF NOT EXISTS period (
   provider TEXT NOT NULL, account TEXT NOT NULL, window TEXT NOT NULL, start INTEGER NOT NULL, end INTEGER NOT NULL,
@@ -219,7 +221,12 @@ CREATE TABLE IF NOT EXISTS state (name TEXT PRIMARY KEY, value INTEGER) STRICT;
 CREATE TABLE IF NOT EXISTS secret (name TEXT PRIMARY KEY, value BLOB NOT NULL) STRICT;
 `;
 /** A change of a table above also needs a migration here, as `Tables` says. */
-export const TABLES: Tables = { name: "broam.db", mark: 0x42726d53, schema: SCHEMA, migrations: ["ALTER TABLE held_reset ADD COLUMN refills TEXT"] };
+export const TABLES: Tables = { name: "broam.db", mark: 0x42726d53, schema: SCHEMA, migrations: [
+  `ALTER TABLE held_reset ADD COLUMN refills TEXT;
+   ALTER TABLE held_reset ADD COLUMN gives_back INTEGER;
+   ALTER TABLE held_reset ADD COLUMN read_at INTEGER;
+   CREATE TABLE claimed_reset (provider TEXT NOT NULL, refills TEXT NOT NULL, had INTEGER NOT NULL, gone INTEGER NOT NULL) STRICT;`,
+] };
 
 /** The state that has the time of a pool's first reading. */
 const firstReadingOf = ({ provider, account, window }: Pool): `first-reading ${string}` => `first-reading ${provider}/${account}/${window}`;
@@ -230,6 +237,8 @@ export interface HeldReset {
   readonly count: number;
   /** The names of the usage windows that one refills, or `null` when nobody knows. */
   readonly refills: readonly string[] | null;
+  /** Whether one also gives back a part of the provider's week, which goes on. */
+  readonly givesBack: boolean;
 }
 
 /** A limit with what the provider said about it. */
@@ -769,7 +778,7 @@ export class Store {
         const before = Math.min(at, Number.MAX_SAFE_INTEGER);
         this.#run(`DELETE FROM usage WHERE provider = ?1 AND start < ?3 AND (account IN (?2, '') OR ${NAMED_AT} >= ?3)`, provider, id, before);
       }
-      this.#run("DELETE FROM held_reset WHERE provider = ?", provider);
+      for (const table of ["held_reset", "claimed_reset"]) this.#run(`DELETE FROM ${table} WHERE provider = ?`, provider);
       this.#run("DELETE FROM account WHERE provider = ?", provider);
     });
   }
@@ -878,16 +887,25 @@ export class Store {
     if (noted === null || at < noted) this.setState(firstReadingOf(pool), Math.min(at, this.firstReadingAt(pool) ?? at));
   }
 
-  /** Puts these in the place of all that a provider had. */
-  setHeldResets(provider: Limit["provider"], resets: readonly Omit<HeldReset, "provider">[]): void {
+  /** Puts these in the place of all that a provider had, and writes down which of those that give back a part of the week were claimed since. */
+  setHeldResets(provider: Limit["provider"], resets: readonly Omit<HeldReset, "provider">[], now: Seconds): void {
     this.transaction(() => {
+      for (const { expiresAt, count, refills, had } of this.#all("SELECT expires_at AS expiresAt, count, refills, read_at AS had FROM held_reset WHERE provider = ? AND gives_back = 1 AND (expires_at IS NULL OR expires_at > ?)", provider, now)) {
+        const left = resets.find((one) => one.givesBack && one.expiresAt === expiresAt && JSON.stringify(one.refills) === refills)?.count ?? 0;
+        if (left < (count as number)) this.#run("INSERT INTO claimed_reset VALUES (?, ?, ?, ?)", provider, refills!, had!, now);
+      }
       this.#run("DELETE FROM held_reset WHERE provider = ?", provider);
-      for (const { expiresAt, count, refills } of resets) this.#run("INSERT INTO held_reset VALUES (?, ?, ?, ?)", provider, expiresAt, count, refills === null ? null : JSON.stringify(refills));
+      for (const { expiresAt, count, refills, givesBack } of resets) this.#run("INSERT INTO held_reset VALUES (?, ?, ?, ?, ?, ?)", provider, expiresAt, count, refills === null ? null : JSON.stringify(refills), givesBack ? 1 : 0, now);
     });
   }
 
   heldResets(): HeldReset[] {
-    return this.#all("SELECT provider, expires_at AS expiresAt, count, refills FROM held_reset ORDER BY provider, expires_at IS NULL, expires_at, refills").map((row) => ({ ...(row as unknown as HeldReset), refills: row["refills"] === null ? null : (JSON.parse(row["refills"] as string) as string[]) }));
+    return this.#all("SELECT provider, expires_at AS expiresAt, count, refills, gives_back AS givesBack FROM held_reset ORDER BY provider, expires_at IS NULL, expires_at, refills").map((row) => ({ ...(row as unknown as HeldReset), refills: row["refills"] === null ? null : (JSON.parse(row["refills"] as string) as string[]), givesBack: row["givesBack"] === 1 }));
+  }
+
+  /** The resets of a provider that were claimed and gave back a part of its week, in their order. */
+  claimedResets({ provider }: Pick<Limit, "provider">): Claimed[] {
+    return this.#all("SELECT refills, had, gone FROM claimed_reset WHERE provider = ? ORDER BY gone, rowid", provider).map(({ refills, ...row }) => ({ ...(row as unknown as Omit<Claimed, "windows">), windows: JSON.parse(refills as string) as string[] }));
   }
 
   /** Where the last settled period of a pool left off. */
@@ -1144,6 +1162,7 @@ export class Store {
       this.#run("DELETE FROM reported_reading WHERE known < ?", until);
       this.#run("DELETE FROM recorded WHERE EXISTS (SELECT 1 FROM recorded AS next WHERE next.name = recorded.name AND next.number > recorded.number AND next.at < ?)", until);
       this.#run("DELETE FROM interval WHERE start < ?", until);
+      this.#run("DELETE FROM claimed_reset WHERE gone < ?", until);
       this.#run("DELETE FROM measured_session WHERE latest < ?", until);
       this.#run("DELETE FROM measured_model WHERE hour < ?", until);
       this.#run("DELETE FROM thread_move WHERE at < ?", until);

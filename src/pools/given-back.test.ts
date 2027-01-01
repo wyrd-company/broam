@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { suite, test } from "node:test";
 
-import { asXolotl, charged, close, running, stateOf, total, workedOut } from "../../tests/running.ts";
+import { asXolotl, close, running, stateOf, total, workedOut, type Running } from "../../tests/running.ts";
 import { MONDAY, told, used, type Story, type Told } from "../../tests/told.ts";
 import { coursesOf, forecastOf, sumsOf } from "./forecast.ts";
 import type { MeasuredPeriod } from "./measure.ts";
@@ -41,10 +41,13 @@ function toldOf({ claims = [CLAIM], work = WORK, elsewhere = 0, leaves, ...story
     [FABLE, told({ ...common, work: ofFable(work), weeks: [{ start: MONDAY }, ...claims.map((start) => ({ start })), ...(claims.length === 0 ? [{ start: MONDAY + WEEK }] : [])], outside: () => 2 * elsewhere, takes: () => TAKES / 2 })],
   ]);
 }
+/** The list of held resets of an account that had three Fable resets before somebody claimed some. */
+const listOf = (claims: readonly Seconds[] = [CLAIM]) => (at: Seconds) => [{ expiresAt: null, count: 3 - claims.filter((one) => one <= at).length, refills: ["7d-fable"], givesBack: true }];
+const broamOn = (stories: ReadonlyMap<Limit, Told>, now: () => Seconds, held = listOf()): Running => running(asXolotl(stories, now, undefined, held), now);
 /** Claude's week as Broam has it at a time. */
-async function weekAt(stories: ReadonlyMap<Limit, Told>, now: Seconds) {
+async function weekAt(stories: ReadonlyMap<Limit, Told>, now: Seconds, held = listOf()) {
   let at = MONDAY + HOUR;
-  const broam = running(asXolotl(stories, () => at), () => at);
+  const broam = broamOn(stories, () => at, held);
   await broam.look();
   at = now;
   await broam.look();
@@ -61,7 +64,7 @@ const landing = (state: Awaited<ReturnType<typeof weekAt>>["state"]) => {
 suite("after a claimed Fable reset, Claude's week", () => {
   for (const [name, now] of [["in the interval of the claim", CLAIM + 3 * 60], ["a day later", CLAIM + DAY], ["just before its reset", MONDAY + WEEK - HOUR]] as const) {
     test(`goes on without what Fable had used, ${name}`, async () => {
-      const [claimed, without] = [await weekAt(toldOf(), now), await weekAt(toldOf({ claims: [] }), now)];
+      const [claimed, without] = [await weekAt(toldOf(), now), await weekAt(toldOf({ claims: [] }), now, listOf([]))];
       const gone = without.state.used! - claimed.state.used!;
       assert.ok(Math.abs(gone - 18.5) <= 1, `${gone} points were given back`);
       assert.deepEqual([claimed.week.start, claimed.week.from, claimed.week.resetsAt], [without.week.start, without.week.from, without.week.resetsAt]);
@@ -87,7 +90,7 @@ suite("after a claimed Fable reset, Claude's week", () => {
 
   test("gives back twice when two resets are claimed", async () => {
     const claims = [CLAIM, CLAIM + 2 * DAY];
-    const { week, state } = await weekAt(toldOf({ claims }), claims[1]! + DAY);
+    const { week, state } = await weekAt(toldOf({ claims }), claims[1]! + DAY, listOf(claims));
     assert.equal(week.start, MONDAY);
     close(of(week, "a"), 0.25 * (6 * 24 + 2), 1.5);
     close(of(week, "b"), 0.25 * 24, 1.5);
@@ -110,8 +113,10 @@ suite("after a claimed Fable reset, Claude's week", () => {
     const isRead = (at: Seconds): boolean => at < CLAIM - HOUR || at > CLAIM + 6 * HOUR;
     const { week } = await weekAt(toldOf({ isRead }), CLAIM + DAY);
     assert.equal(week.start, MONDAY);
-    close(of(week, "a"), 0.25 * 98, 1.5);
-    close(of(week, "b"), 0.25 * 24, 1.5);
+    // What was done meanwhile hides as much of the fall, so that much of Fable's use is not seen to be given back.
+    const hidden = 0.5 * 7;
+    close(of(week, "a"), 0.25 * 98, hidden / 2 + 1);
+    close(of(week, "b"), 0.25 * 24, hidden / 2 + 1);
     close(week.workPerPercent!, TAKES, 0.5);
   });
 
@@ -128,7 +133,7 @@ suite("after a claimed Fable reset, Claude's week", () => {
   test("is settled as one week, and comes out the same however often Broam looks", async () => {
     const stories = toldOf();
     let now = CLAIM - HOUR;
-    const [steady, away] = [running(asXolotl(stories, () => now), () => now), running(asXolotl(stories, () => now), () => now)];
+    const [steady, away] = [broamOn(stories, () => now), broamOn(stories, () => now)];
     await Promise.all([steady.look(), away.look()]);
     for (; now < CLAIM + HOUR; now += INTERVAL / 2) await steady.look();
     for (; now < MONDAY + WEEK + HOUR; now += 5 * HOUR) await steady.look();
@@ -149,25 +154,91 @@ suite("after a claimed Fable reset, Claude's week", () => {
   });
 });
 
-suite("Claude's week begins anew", () => {
-  const anew = async (stories: ReadonlyMap<Limit, Told>, now = CLAIM + HOUR): Promise<void> => {
-    const { week, broam } = await weekAt(stories, now);
-    assert.ok(week.start >= CLAIM && week.start <= CLAIM + INTERVAL, `it began ${week.start - CLAIM} seconds after the reset`);
-    assert.ok(charged(week) <= 1.5);
+suite("without a claim that explains it, Claude's week begins anew", () => {
+  const NOT_CLAIMED = listOf([]);
+  const anew = async (stories: ReadonlyMap<Limit, Told>, held = NOT_CLAIMED, now = CLAIM + HOUR, at = CLAIM): Promise<void> => {
+    const { week, broam } = await weekAt(stories, now, held);
+    assert.ok(week.start >= at && week.start <= at + INTERVAL, `it began ${week.start - at} seconds after the reset`);
     assert.deepEqual(broam.store.periodsOf(CLAUDE).map(({ start }) => start), [MONDAY]);
   };
 
   test("when the provider refills everything and goes on naming the same reset", () => anew(toldOf({ leaves: 0 })));
+  test("when no reset left the list, as with a Xolotl that does not say what each refills", async () => {
+    await anew(toldOf());
+    await anew(toldOf(), () => []);
+  });
+  test("when a claim leaves the list, and the week falls by more than Fable had", () => anew(toldOf({ work: () => [used("a", 5 / 12), fable("b", 0.2 / 12)], leaves: 0 }), listOf()));
+  test("when the claim was hours before", async () => {
+    let now = MONDAY + HOUR;
+    const broam = broamOn(toldOf(), () => now, listOf([CLAIM - 2 * HOUR]));
+    for (const at of [now, CLAIM - 3 * HOUR, CLAIM - HOUR, CLAIM + HOUR]) {
+      now = at;
+      await broam.look();
+    }
+    assert.ok(stateOf(broam).present!.start >= CLAIM);
+  });
 
-  test("when it falls and Fable's does not", async () => {
-    const stories = toldOf({ leaves: 0.5 });
-    await anew(stories.set(FABLE, toldOf({ claims: [] }).get(FABLE)!));
+  test("when it was reset while nobody could read the provider, and work from elsewhere followed", async () => {
+    const work = (start: Seconds): Usage[] => [used("a", (start < CLAIM ? 5.2 : 4) / 12), ...(start < MONDAY + 4 * HOUR ? [fable("b", 4 / 12)] : [])];
+    const isRead = (at: Seconds): boolean => at < CLAIM || at > CLAIM + 5 * HOUR;
+    await anew(toldOf({ work, leaves: 3.6, isRead }), NOT_CLAIMED, CLAIM + 8 * HOUR, CLAIM + 5 * HOUR);
   });
 
   test("when a reset of the whole week is claimed", async () => {
     const weeks = [{ start: MONDAY }, { start: CLAIM }];
     const common = { from: MONDAY, to: MONDAY + WEEK, weeks };
-    await anew(new Map<Limit, Told>([[CLAUDE, told({ ...common, work: WORK })], [FABLE, told({ ...common, work: () => [fable("b", 4 / 12)], takes: () => TAKES / 2 })]]));
+    await anew(new Map<Limit, Told>([[CLAUDE, told({ ...common, work: WORK })], [FABLE, told({ ...common, work: () => [fable("b", 2.5 / 12)], takes: () => TAKES / 2 })]]));
+  });
+});
+
+suite("the list, Claude's week and Fable's own can show a claim in any order", () => {
+  const LAG = 2 * INTERVAL;
+  /** Claude's week and Fable's as read, each so much later than the provider had it from the claim on. */
+  const late = (told: Told, lag: Seconds): Told => {
+    const before = told.readings.findLast(({ at }) => at < CLAIM)!;
+    const hold = (readings: Told["readings"]): Told["readings"] => readings.map((one) => (one.at >= CLAIM && one.at < CLAIM + lag ? { ...one, used: before.used, resetsAt: before.resetsAt } : one));
+    return { ...told, readings: hold(told.readings), between: hold(told.between) };
+  };
+  for (const [list, claude, own] of [[0, 1, 1], [1, 0, 1], [1, 1, 0], [0, 0, 1], [0, 1, 0], [1, 0, 0]] as const) {
+    test(`with ${[...(list ? ["the list"] : []), ...(claude ? ["Claude's"] : []), ...(own ? ["Fable's"] : [])].join(" and ")} ten minutes later`, async () => {
+      const all = toldOf();
+      const stories = new Map<Limit, Told>([[CLAUDE, late(all.get(CLAUDE)!, claude * LAG)], [FABLE, late(all.get(FABLE)!, own * LAG)]]);
+      const held = listOf([CLAIM + list * LAG]);
+      let now = CLAIM - HOUR;
+      const [steady, away] = [broamOn(stories, () => now, held), broamOn(stories, () => now, held)];
+      await Promise.all([steady.look(), away.look()]);
+      for (; now < CLAIM + 2 * HOUR; now += INTERVAL / 2) {
+        await steady.look();
+        assert.deepEqual([stateOf(steady).present!.start, steady.store.periodsOf(CLAUDE)], [MONDAY, []]);
+      }
+      await Promise.all([steady.look(), away.look()]);
+      assert.deepEqual(workedOut(away), workedOut(steady), "one that was stopped meanwhile finds the same");
+      close(of(stateOf(steady).present!, "a"), 0.25 * 76, 1.5);
+      close(of(stateOf(steady).present!, "b"), 0.25 * 2, 1.5);
+    });
+  }
+
+  test("and that is waited for also when the week ends meanwhile", async () => {
+    const early = MONDAY + WEEK - 2 * INTERVAL;
+    let now = MONDAY + WEEK - HOUR;
+    const broam = broamOn(toldOf({ claims: [early] }), () => now, listOf([]));
+    for (; now < MONDAY + WEEK + HOUR; now += INTERVAL / 2) await broam.look();
+    const [last, first] = broam.store.periodsOf(CLAUDE);
+    assert.deepEqual([first!.start, last!.end], [MONDAY, MONDAY + WEEK]);
+    assert.ok(last!.start >= early && last!.start === first!.end);
+  });
+
+  test("and nothing is settled before the quarter of an hour is over in which they can", async () => {
+    let now = CLAIM - HOUR;
+    const broam = broamOn(toldOf(), () => now, listOf([]));
+    await broam.look();
+    now = CLAIM + 15 * 60;
+    await broam.look();
+    assert.deepEqual([stateOf(broam).present!.start, broam.store.periodsOf(CLAUDE)], [MONDAY, []]);
+    now = CLAIM + 5 * INTERVAL;
+    await broam.look();
+    assert.ok(stateOf(broam).present!.start >= CLAIM);
+    assert.equal(broam.store.periodsOf(CLAUDE).length, 1);
   });
 });
 
@@ -182,7 +253,7 @@ test("whatever is given back and whenever it is read, everything adds up, and th
     const elsewhere = round % 2 === 0 ? 0 : random() * 0.01;
     const stories = toldOf({ claims, work: (start) => usage.get(start) ?? [], elsewhere, isRead: (at) => at < lost || at > lost + 5 * HOUR });
     let now = MONDAY + 5 * HOUR;
-    const broam = running(asXolotl(stories, () => now), () => now);
+    const broam = broamOn(stories, () => now, listOf(claims));
     for (; now < MONDAY + WEEK; now += 7 * HOUR) {
       await broam.look();
       const state = stateOf(broam);

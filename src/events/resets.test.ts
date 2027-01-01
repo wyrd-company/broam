@@ -9,7 +9,7 @@ import type { HeldReset } from "../store/store.ts";
 import { resetEvents } from "./resets.ts";
 
 const said = (claude: number, fable: number, held: Partial<HeldReset>, resetsIn = 3.5 * DAY): ResetEvent[] =>
-  resetEvents([{ provider: "claude", expiresAt: null, count: 1, refills: ["7d", "7d-fable"], ...held }], standing(divided({ a: 90 }), [poolOf(CLAUDE, { by: { a: claude }, resetsIn }), poolOf(limit("claude", "7d-fable"), { by: { a: fable }, resetsIn: 3 * DAY })]).pools.values(), MONDAY);
+  resetEvents([{ provider: "claude", expiresAt: null, count: 1, refills: ["7d", "7d-fable"], givesBack: false, ...held }], standing(divided({ a: 90 }), [poolOf(CLAUDE, { by: { a: claude }, resetsIn }), poolOf(limit("claude", "7d-fable"), { by: { a: fable }, resetsIn: 3 * DAY })]).pools.values(), MONDAY);
 
 test("a held reset is said once in a week for the same reason, whichever limit is down to its reserve first", () => {
   const [first, second] = [said(92, 60, {})[0]!, said(60, 93, {})[0]!];

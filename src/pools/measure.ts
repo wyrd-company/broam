@@ -1,5 +1,6 @@
+import { ordinaryWorkOf } from "./forecast.ts";
 import { drawsOn, insideOf, type Corrections } from "./limits.ts";
-import { periodsOf, type Beginning, type FirstWork, type LeftOf, type Period } from "./periods.ts";
+import { periodsOf, type Beginning, type FirstWork, type GivenBy, type Period } from "./periods.ts";
 import { DAY, INTERVAL, intervalFrom, MINUTE, WEEK, type Limit, type Promotion, type Reading, type Seconds, type UsageIn } from "./types.ts";
 
 /** What one session did with one model in one interval, and what that is of the pool. Several of one session can be added up. */
@@ -21,6 +22,8 @@ export interface Charge {
   readonly paid?: number;
   /** What of the pool it took beside `percent`, which the provider gave back. Absent where it gave nothing back. */
   readonly givenBack?: number;
+  /** The work that the share or a loan paid, of a charge that was given back and that an allowance paid in part. Of any other, `percent` and `paid` say it. */
+  readonly ordinaryWork?: number;
 }
 
 /** One period of a pool, divided. `before`, `outside` and the charges add up to `divided`. */
@@ -100,6 +103,17 @@ export interface Recorded {
   readonly promotions?: readonly Promotion[];
   /** The readings of each limit that is inside this one, by its window. */
   readonly inside?: ReadonlyMap<string, readonly Reading[]>;
+  /** The claimed resets that gave back a part of this pool. */
+  readonly claims?: readonly Claimed[];
+}
+
+/** A held reset that was claimed and gave back a part of its provider's week, by what the provider's list showed. */
+export interface Claimed {
+  /** The windows that it refilled. */
+  readonly windows: readonly string[];
+  /** When the list had it last, and when it was first without it. */
+  readonly had: Seconds;
+  readonly gone: Seconds;
 }
 
 /** How far a pool has to rise before the work behind the rise says how much one percent takes. */
@@ -120,8 +134,8 @@ const SAME_AT_LEAST = 0.95;
 const ENDS_WITHIN = WEEK;
 /** The part of a stretch's tokens that can be without a price while its work still says how much one percent takes. */
 const UNPRICED_AT_MOST = 0.1;
-/** What a pool can show beyond the measured work right after a reset, by rounding and by work that is not measured yet. */
-const NEW_AT_MOST = 2;
+/** How far apart a claim can show in the list of held resets and in the readings. Xolotl reads both every five minutes, and a reading can come ahead with any request. */
+export const CLAIM_SHOWS_WITHIN = 15 * MINUTE;
 /** After how long without a reading use is carried forward. */
 export const READING_LOST = 10 * MINUTE;
 
@@ -224,7 +238,7 @@ function take(rates: Rate[], stretch: Stretch, promotions: readonly Promotion[],
 }
 
 /** Learns from a period what one percent takes, by the priced work behind each five points of rise, and where the provider changed it. */
-function learn(rates: Rate[], { from, end, readings }: Part, through: Seconds, work: readonly Work[], promotions: readonly Promotion[], elsewhere: Elsewhere): void {
+function learn(rates: Rate[], { from, end, readings, work }: Part, through: Seconds, promotions: readonly Promotion[], elsewhere: Elsewhere): void {
   let before = { at: from.at, used: from.used };
   let done = { price: 0, tokens: 0, unpricedTokens: 0 };
   let used = from.used;
@@ -253,16 +267,18 @@ function learn(rates: Rate[], { from, end, readings }: Part, through: Seconds, w
   }
 }
 
-/** A part of a period in which its use only rose: from its beginning, or from where some was given back, until the next such time. */
-type Part = Omit<Period, "givenBack">;
-const partsOf = ({ givenBack, ...period }: Period): Part[] =>
-  [...givenBack, null].map((next, index) => {
+/** A part of a period in which its use only rose, with the work that was done in it: from its beginning, or from where some was given back, until the next such time. */
+interface Part extends Omit<Period, "givenBack"> {
+  readonly work: readonly Work[];
+}
+function partsOf({ givenBack, ...period }: Period, work: readonly Work[]): Part[] {
+  if (givenBack.length === 0) return [{ ...period, work }];
+  return [...givenBack, null].map((next, index) => {
     const from = givenBack[index - 1] ?? period.from;
-    return { ...period, from, end: next?.at ?? period.end, readings: givenBack.length === 0 ? period.readings : period.readings.filter(({ at }) => (index === 0 || at > from.at) && at <= (next?.at ?? Infinity)) };
+    const isIn = (at: Seconds): boolean => (index === 0 || at >= from.at) && at < (next?.at ?? Infinity);
+    return { ...period, from, end: next?.at ?? period.end, readings: period.readings.filter(({ at }) => isIn(at)), work: work.filter(({ usage }) => isIn(usage.interval)) };
   });
-/** Divides work between the parts that it was done in. */
-const workOf = (parts: readonly Part[], work: readonly Work[]): (readonly Work[])[] =>
-  parts.map((_, index) => (parts.length === 1 ? work : work.filter(({ usage: { interval } }) => (index === 0 || interval >= parts[index]!.from.at) && interval < (parts[index + 1]?.from.at ?? Infinity))));
+}
 
 /** What a period's use is made of. */
 interface Divided {
@@ -287,14 +303,13 @@ function giveBack({ before, outside, charges }: Divided, left: number, isGiven: 
   return { before: before * ofBefore, outside: outside * ofOutside, charges: charges.map((charge) => less(charge, isGiven(charge) ? ofGiven : ofOthers)) };
 }
 
-/** Divides what a pool rose in a period between the sessions that worked in it. `givenBy` names the models whose use was given back at a time. */
-function divide(period: Period, work: readonly Work[], rates: readonly Rate[], length: Seconds, through: Seconds, now: Seconds, givenBy: (at: Seconds) => (model: string | null) => boolean): Pick<PoolState, "used" | "estimated" | "notDivided"> & { readonly measured: MeasuredPeriod } {
+/** Divides what a pool rose in a period between the sessions that worked in it. `drawsOnAny` says whether a model draws on one of some windows. */
+function divide(period: Period, parts: readonly Part[], work: readonly Work[], rates: readonly Rate[], length: Seconds, through: Seconds, now: Seconds, drawsOnAny: (windows: readonly string[], model: string | null) => boolean): Pick<PoolState, "used" | "estimated" | "notDivided"> & { readonly measured: MeasuredPeriod } {
   const to = Math.max(period.from.at, period.end === null ? through : intervalFrom(period.end));
   const figures = rates.map((rate) => ({ since: rate.since, figure: figureOf(rate) }));
   /** What some work is of the pool, by what one percent took when it was done. Until that is known, only the proportions are right. */
   const explained = ({ usage: { interval }, work: amount }: Work): number => amount / ((figures.findLast(({ since }) => since <= interval) ?? figures[0])?.figure ?? 1);
 
-  const parts = partsOf(period);
   const { from, readings } = parts.at(-1)!;
   const last = readings.at(-1);
   // The total of a period that is over stays at its last reading.
@@ -309,21 +324,19 @@ function divide(period: Period, work: readonly Work[], rates: readonly Rate[], l
     used = divided = Math.min(100, carried);
   }
 
-  const works = workOf(parts, work);
-  let all: Divided = { before: Math.min(period.from.used, divided), outside: 0, charges: [] };
+  let all: Divided = { before: 0, outside: 0, charges: [] };
   for (const [index, part] of parts.entries()) {
     const reached = index === parts.length - 1 ? divided : part.readings.at(-1)!.used;
     const begins = Math.min(part.from.used, reached);
-    const isGiven = index === 0 ? null : givenBy(part.from.at);
-    if (isGiven !== null) all = giveBack(all, begins, ({ model }) => isGiven(model));
+    const given = period.givenBack[index - 1]?.windows;
+    all = given === undefined ? { ...all, before: begins } : giveBack(all, begins, ({ model }) => drawsOnAny(given, model));
     const rise = reached - begins;
-    const own = works[index]!;
     let explainedRise = 0;
-    for (const one of own) explainedRise += explained(one);
+    for (const one of part.work) explainedRise += explained(one);
     // One point can be the provider's rounding. Where no figure is known, nobody can say what is from outside.
-    const outside = own.length === 0 ? rise : figures.length === 0 ? 0 : Math.max(0, rise - explainedRise - 1);
+    const outside = part.work.length === 0 ? rise : figures.length === 0 ? 0 : Math.max(0, rise - explainedRise - 1);
     const share = explainedRise === 0 ? 0 : (rise - outside) / explainedRise;
-    const charges = own.map((one): Charge => ({ interval: one.usage.interval, workspace: one.usage.workspace, client: one.usage.client, session: one.usage.session, model: one.usage.model, work: one.work, requests: one.usage.requests, percent: explained(one) * share }));
+    const charges = part.work.map((one): Charge => ({ interval: one.usage.interval, workspace: one.usage.workspace, client: one.usage.client, session: one.usage.session, model: one.usage.model, work: one.work, requests: one.usage.requests, percent: explained(one) * share }));
     all = { ...all, outside: all.outside + outside, charges: [...all.charges, ...charges] };
   }
 
@@ -342,42 +355,25 @@ function divide(period: Period, work: readonly Work[], rates: readonly Rate[], l
   return { measured, used, estimated, notDivided: used === null ? 0 : used - divided };
 }
 
-/** Says of a limit that has others inside, such as Claude's week with Fable's, what a claimed reset of one of those gave back. */
-function givenBackIn(limit: Limit, limits: readonly Limit[], corrections: Corrections, { usage, inside = new Map() }: Pick<Recorded, "usage" | "inside">, draws: (usage: UsageIn) => boolean): { readonly leftOf: LeftOf; readonly givenBy: (at: Seconds) => (model: string | null) => boolean } {
-  const all = insideOf(limit, limits);
-  /** Which of them it was: those whose own use fell with the first reading after that, and those that were not read since. */
-  const givenAt = (at: Seconds): readonly Limit[] =>
-    all.filter(({ window }) => {
-      const readings = inside.get(window) ?? [];
-      const next = readings.findIndex((one) => one.at > at);
-      return next < 1 || readings[next]!.used < readings[next - 1]!.used - 1;
-    });
-  const givenBy = (at: Seconds): ((model: string | null) => boolean) => {
-    const given = givenAt(at);
-    return (model) => given.some((one) => drawsOn(one, model, limits, corrections));
+/**
+ * Tells a claimed reset that gave back a part of a pool from one that began its week anew, as far as is known at a time.
+ * It was claimed when the list of held resets lost one of that kind about then and the pool fell by no more than the
+ * limits that it refills had. A limit inside a pool never holds more of it than it shows of itself. As long as the list
+ * can still show a claim the week goes on, so that nothing is settled too soon.
+ */
+function claimedBy(limit: Limit, limits: readonly Limit[], { inside = new Map(), claims = [] }: Pick<Recorded, "inside" | "claims">, now: Seconds): GivenBy {
+  const all = insideOf(limit, limits).map(({ window }) => window);
+  return (last, lower) => {
+    const since = last.at - CLAIM_SHOWS_WITHIN;
+    /** The most that a limit showed until then. Its own reading can have fallen before this one. */
+    const had = (window: string): number => {
+      const readings = (inside.get(window) ?? []).filter(({ at }) => at <= lower.at);
+      return Math.max(0, ...readings.slice(Math.max(0, readings.findLastIndex(({ at }) => at <= since))).map(({ used }) => used));
+    };
+    const explains = (windows: readonly string[]): boolean => last.used - lower.used <= windows.reduce((sum, window) => sum + had(window), 0) + 1;
+    const claim = claims.find((one) => one.gone >= since && one.had <= lower.at + CLAIM_SHOWS_WITHIN && explains(one.windows));
+    return claim?.windows ?? (now < lower.at + CLAIM_SHOWS_WITHIN && explains(all) ? all : null);
   };
-  // Where nothing has a price, all tokens count the same.
-  const isPriced = usage.some(({ price }) => price > 0);
-  const leftOf: LeftOf = (since, last, lower) => {
-    if (all.length === 0 || givenAt(last.at).length === 0) return null;
-    const isGiven = givenBy(last.at);
-    let [before, given, after] = [0, 0, 0];
-    for (const one of usage) {
-      if (one.interval < since.at || !draws(one)) continue;
-      if (one.interval >= lower.at) break;
-      const work = isPriced ? one.price : one.tokens;
-      if (one.interval >= last.at) after += work;
-      else {
-        before += work;
-        if (isGiven(one.model)) given += work;
-      }
-    }
-    const percent = before === 0 ? 0 : Math.max(0, last.used - since.used) / before;
-    const left = Math.max(0, lower.used - after * percent);
-    // A period that began anew shows only what was done since. When nearly all was given back it shows as little, and then what the others used tells, to the point that readings are rounded by.
-    return left > NEW_AT_MOST || Math.abs(last.used - given * percent - left) <= left + 1 ? left : null;
-  };
-  return { leftOf, givenBy };
 }
 
 /** Works out a pool from where its last settled period left off, as it stands at a time: the periods that ended since, and its state. The same record gives the same answer, however it came in. */
@@ -385,8 +381,8 @@ export function measure(limit: Limit & { readonly length: Seconds }, limits: rea
   const { usage, through, promotions = [], isOver = false } = recorded;
   const known = new Map<string | null, boolean>();
   const draws = ({ model }: UsageIn): boolean => known.getOrInsertComputed(model, () => drawsOn(limit, model, limits, corrections));
-  const { leftOf, givenBy } = givenBackIn(limit, limits, corrections, recorded, draws);
-  const periods = periodsOf(recorded.beginning, recorded.readings, limit.length, now, firstWorkOf(usage, draws), leftOf);
+  const periods = periodsOf(recorded.beginning, recorded.readings, limit.length, now, firstWorkOf(usage, draws), claimedBy(limit, limits, recorded, now));
+  const drawsOnAny = (windows: readonly string[], model: string | null): boolean => insideOf(limit, limits).some((one) => windows.includes(one.window) && drawsOn(one, model, limits, corrections));
   const last = periods.at(-1);
   if (isOver && last !== undefined) periods[periods.length - 1] = { ...last, end: now };
 
@@ -395,19 +391,19 @@ export function measure(limit: Limit & { readonly length: Seconds }, limits: rea
   let latest: ReturnType<typeof divide> | undefined;
   for (const [index, period] of periods.entries()) {
     const { work, isPriced } = workIn(period, usage, draws);
-    const parts = partsOf(period);
-    const works = workOf(parts, work);
+    const parts = partsOf(period, work);
     const elsewhere = { left: EXPLAINS * parts.reduce((sum, part) => sum + risenAtRest(part, usage, through), 0) };
-    for (const [at, part] of parts.entries()) learn(rates, part, through, works[at]!, promotions, elsewhere);
+    for (const part of parts) learn(rates, part, through, promotions, elsewhere);
     // Work that is counted in tokens is not explained by what is known of work in dollars.
-    latest = divide(period, work, isPriced ? rates : [], limit.length, through, now, givenBy);
+    latest = divide(period, parts, work, isPriced ? rates : [], limit.length, through, now, drawsOnAny);
     if (period.end === null) continue;
     // A pool that nobody has used since its last period has begun no other, so none is left when it is gone.
     if (period.next === null && period.resetsAt === null && work.length === 0) continue;
     const following = periods[index + 1];
     ended.push({
       period: latest.measured,
-      isConfirmed: following === undefined || following.readings.length > 0 || now >= period.end + DAY,
+      // What was given back last is only taken for that until a claim can no longer show.
+      isConfirmed: following === undefined || ((following.readings.length > 0 || now >= period.end + DAY) && now >= (period.givenBack.at(-1)?.at ?? -Infinity) + CLAIM_SHOWS_WITHIN),
       next: period.next,
       learned: learnedOf(rates.at(-1)),
     });
@@ -456,12 +452,13 @@ export function between(changesOf: ChangesOf): (charge: Charge) => string {
 
 /** Adds up the charges of each workspace, client key, session and model, apart where `apart` names them differently. */
 export function summed<One extends Charge>(charges: readonly One[], apart: (charge: One) => string = () => ""): One[] {
-  const sums = new Map<string, One & { interval: Seconds; work: number; requests?: number; percent: number; paid?: number; givenBack?: number }>();
+  const sums = new Map<string, One & { interval: Seconds; work: number; requests?: number; percent: number; paid?: number; givenBack?: number; ordinaryWork?: number }>();
   for (const charge of charges) {
     const key = `${charge.workspace}\n${charge.client}\n${charge.session}\n${charge.model}\n${apart(charge)}`;
     const sum = sums.get(key);
     if (sum === undefined) sums.set(key, { ...charge });
     else {
+      if (sum.ordinaryWork !== undefined || charge.ordinaryWork !== undefined) sum.ordinaryWork = ordinaryWorkOf(sum) + ordinaryWorkOf(charge);
       sum.interval = Math.max(sum.interval, charge.interval);
       sum.work += charge.work;
       if (charge.requests !== undefined) sum.requests = (sum.requests ?? 0) + charge.requests;

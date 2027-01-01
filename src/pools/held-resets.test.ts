@@ -16,7 +16,7 @@ suite("a held reset is due", () => {
   type Held = readonly [refills: readonly string[] | null, expiresIn: number | null];
   /** Half of Claude's week and of Fable's has passed, with so much used of each, and the short limit is used up. */
   const due = ([claude, fable]: readonly [number, number], ...held: readonly Held[]) =>
-    dueResets(held.map(([refills, expiresIn]): HeldReset => ({ provider: "claude", expiresAt: expiresIn === null ? null : MONDAY + expiresIn, count: 1, refills })), standing(divided({ a: 90 }), [poolOf(CLAUDE, { by: { a: claude }, resetsIn: 3.5 * DAY }), poolOf(FABLE, { by: { a: fable }, resetsIn: 3 * DAY }), poolOf(SHORT, { used: 100, resetsIn: HOUR }), poolOf(limit("codex", "7d"), { by: { a: 95 }, resetsIn: 3.5 * DAY })]).pools.values(), MONDAY)
+    dueResets(held.map(([refills, expiresIn]): HeldReset => ({ provider: "claude", expiresAt: expiresIn === null ? null : MONDAY + expiresIn, count: 1, refills, givesBack: false })), standing(divided({ a: 90 }), [poolOf(CLAUDE, { by: { a: claude }, resetsIn: 3.5 * DAY }), poolOf(FABLE, { by: { a: fable }, resetsIn: 3 * DAY }), poolOf(SHORT, { used: 100, resetsIn: HOUR }), poolOf(limit("codex", "7d"), { by: { a: 95 }, resetsIn: 3.5 * DAY })]).pools.values(), MONDAY)
       .map(({ due: one }) => (one === null ? null : one.because === "runs-out" ? [one.pool, one.claimBy - MONDAY] : [(one.claimBy - MONDAY) / HOUR]));
 
   test("when a limit that it refills is down to its reserve, and not when that is only forecast", () => {
@@ -50,7 +50,7 @@ suite("a held reset is due", () => {
 
   test("against what is left of the reserve, where ordinary work stops", () => {
     // An override paid 5 percent out of the reserve, so 95 is where the pool is down to it.
-    const after = (used: number) => dueResets([{ provider: "claude", expiresAt: null, count: 1, refills: ["7d"] }], standing(divided({ a: 90 }), [poolOf(CLAUDE, { by: { a: used }, paid: { a: 5 }, lent: { overrideUsed: new Map([["override-1", 5]]) }, resetsIn: 3.5 * DAY })]).pools.values(), MONDAY)[0]!.due;
+    const after = (used: number) => dueResets([{ provider: "claude", expiresAt: null, count: 1, refills: ["7d"], givesBack: false }], standing(divided({ a: 90 }), [poolOf(CLAUDE, { by: { a: used }, paid: { a: 5 }, lent: { overrideUsed: new Map([["override-1", 5]]) }, resetsIn: 3.5 * DAY })]).pools.values(), MONDAY)[0]!.due;
     assert.deepEqual([after(92), after(95)?.because], [null, "runs-out"]);
   });
 });

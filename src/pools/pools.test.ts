@@ -163,7 +163,7 @@ suite("reading Xolotl", () => {
     clock.now += MINUTE;
     const { pools, store } = running(xolotl, () => clock.now);
     await pools.read();
-    assert.deepEqual(store.heldResets(), [{ provider: "codex", expiresAt: RESET + WEEK, count: 2, refills: null }, { provider: "codex", expiresAt: null, count: 1, refills: null }]);
+    assert.deepEqual(store.heldResets(), [{ provider: "codex", expiresAt: RESET + WEEK, count: 2, refills: null, givesBack: false }, { provider: "codex", expiresAt: null, count: 1, refills: null, givesBack: false }]);
     xolotl.reads.push({ at: RESET + 2, provider: "codex", windows: [] });
     await pools.read();
     assert.deepEqual(store.heldResets(), []);
@@ -285,7 +285,7 @@ suite("an account that is gone", () => {
     close(present!.charges[0]!.work, 20);
     close(present!.workPerPercent!, 2, 0.2);
     assert.deepEqual(broam.pools.latest.accountsLeftOut, [], "what A used is in A's own figures");
-    assert.deepEqual(broam.store.heldResets(), [{ provider: "claude", expiresAt: null, count: 2, refills: null }]);
+    assert.deepEqual(broam.store.heldResets(), [{ provider: "claude", expiresAt: null, count: 2, refills: null, givesBack: false }]);
     assert.deepEqual(broam.store.periodsOf(B), []);
   });
 

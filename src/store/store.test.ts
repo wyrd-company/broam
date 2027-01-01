@@ -727,3 +727,22 @@ suite("workspaces", () => {
     assert.deepEqual(store.needs(), []);
   });
 });
+
+test("a held reset that gives back a part of the week and goes from the list before it expires was claimed", () => {
+  const store = new Store(null);
+  const fable = { expiresAt: START + 1000, count: 2, refills: ["7d-fable"], givesBack: true };
+  const whole = { expiresAt: null, count: 1, refills: ["5h", "7d"], givesBack: false };
+  const claims = () => store.claimedResets({ provider: "claude" }).map(({ windows, had, gone }) => [windows, had - START, gone - START]);
+  store.setHeldResets("claude", [fable, whole], START);
+  store.setHeldResets("claude", [fable, whole], START + 60);
+  assert.deepEqual(claims(), []);
+  store.setHeldResets("claude", [{ ...fable, count: 1 }], START + 120);
+  assert.deepEqual(claims(), [[["7d-fable"], 60, 120]], "one of two, and none for the whole week");
+  store.setHeldResets("claude", [], START + 1000);
+  assert.deepEqual(claims().length, 1, "the other one expired");
+  store.setHeldResets("claude", [fable], START + 180);
+  store.setHeldResets("claude", [], START + 240);
+  assert.deepEqual(claims().at(-1), [["7d-fable"], 180, 240], "the last one too");
+  assert.deepEqual(store.claimedResets({ provider: "codex" }), []);
+  store.close();
+});

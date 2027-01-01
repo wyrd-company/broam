@@ -34,8 +34,8 @@ const IntervalPage = z.object({
     }),
   ),
 });
-/** `refills` is not there before Xolotl 0.9.6, and `null` for a kind that Xolotl does not know. */
-const HeldResetThere = z.object({ expires_at: z.int().nullable(), count: z.int(), refills: z.array(z.string()).nullish() });
+/** The last two are not there before Xolotl 0.9.6, and `null` for a kind that Xolotl does not know. */
+const HeldResetThere = z.object({ expires_at: z.int().nullable(), count: z.int(), refills: z.array(z.string()).nullish(), gives_back_weekly: z.boolean().nullish() });
 const Accounts = z.array(Account.extend({ held_resets: z.array(HeldResetThere).nullable() }));
 const HoldsAnswer = z.object({ holds: z.array(z.object({ id: z.string(), status: z.enum(["held", "busy", "late"]) })), now_ms: z.int().optional() });
 /** Xolotl also lists the requests that it refused after one of them. Broam does not need them, and none comes after this one. */
@@ -261,10 +261,11 @@ export class Xolotl {
 /** The held resets of an account, with those added up that refill the same and expire at the same time. */
 function heldIn(resets: readonly z.infer<typeof HeldResetThere>[]): Omit<HeldReset, "provider">[] {
   const sums = new Map<string, Omit<HeldReset, "provider">>();
-  for (const { expires_at: expiresAt, count, refills: windows } of resets) {
+  for (const { expires_at: expiresAt, count, refills: windows, gives_back_weekly: back } of resets) {
     const refills = windows == null || windows.length === 0 ? null : [...new Set(windows)].sort();
-    const key = JSON.stringify([expiresAt, refills]);
-    sums.set(key, { expiresAt, count: (sums.get(key)?.count ?? 0) + count, refills });
+    const givesBack = refills !== null && back === true;
+    const key = JSON.stringify([expiresAt, refills, givesBack]);
+    sums.set(key, { expiresAt, count: (sums.get(key)?.count ?? 0) + count, refills, givesBack });
   }
   return [...sums.values()];
 }

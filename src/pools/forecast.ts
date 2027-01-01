@@ -43,6 +43,10 @@ export type BudgetOf = (charge: Pick<Charge, "workspace" | "session" | "interval
 /** The part of a charge that its budget's share and loans paid. */
 export const ordinaryOf = ({ percent, paid = 0 }: Pick<Charge, "percent" | "paid">): number => Math.max(0, percent - paid);
 
+/** The work behind that part. */
+export const ordinaryWorkOf = (charge: Pick<Charge, "percent" | "paid" | "work" | "ordinaryWork">): number =>
+  charge.ordinaryWork ?? (charge.paid ? (charge.work * ordinaryOf(charge)) / charge.percent : charge.work);
+
 /** What a budget used in a period: all of it, the part that its share and loans paid, and the work behind that part, in US dollars at list price. */
 export interface Sum {
   readonly used: number;
@@ -55,7 +59,7 @@ export function sumsOf(charges: readonly Charge[], budgetOf: BudgetOf): Readonly
     const sum = sums.getOrInsertComputed(budgetOf(charge), () => ({ used: 0, ordinary: 0, work: 0 }));
     sum.used += charge.percent;
     sum.ordinary += ordinaryOf(charge);
-    sum.work += charge.paid ? (charge.work * ordinaryOf(charge)) / charge.percent : charge.work;
+    sum.work += ordinaryWorkOf(charge);
   }
   return sums;
 }

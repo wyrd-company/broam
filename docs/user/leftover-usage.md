@@ -68,5 +68,5 @@ Claim it with the provider itself. Broam never does that, because a claim cannot
 | Reset | After the claim |
 | --- | --- |
 | The whole week, such as **Claude reset** | The provider's week begins anew, and every budget counts from zero on it. |
-| One model's limit, such as **Fable reset** | Fable's own week begins anew. Claude's week goes on to the same reset, and Broam takes out what Fable had used of it. So only budgets whose threads used Fable have more left there. |
+| One model's limit, such as **Fable reset** | Fable's own week begins anew. Claude's week goes on to the same reset, and Broam takes out what Fable had used of it. So only budgets whose threads used Fable have more left there. This needs Xolotl 0.9.6. With an older one every budget counts from zero on Claude. |
 | A shorter limit, such as **Claude 5-hour reset** | That limit is free again. No budget changes. |

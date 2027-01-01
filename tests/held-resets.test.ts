@@ -147,6 +147,9 @@ for (const [name, isPlaced] of [["Xolotl 0.9.6", true], ["an older Xolotl", fals
       assert.deepEqual(await resets(), [{ ...listed, count: 1 }]);
       assert.deepEqual([(await pool())["began-at"], (await pool()).used], [began, 55]);
 
+      for (let times = 0; times < 4; times++) await look(56, 1);
+      assert.equal((await pool())["began-at"] === began, isPlaced, "without the list nothing shows that it was claimed");
+
       broam.clock.now = expires - DAY;
       await look(60, 5);
       assert.deepEqual(await resets(), [{ ...listed, count: 1, because: "expires" }]);

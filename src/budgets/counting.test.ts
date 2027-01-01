@@ -9,7 +9,8 @@ import { decide, gateOf } from "../decisions/decisions.ts";
 import { standingOf, type Standing } from "../decisions/standing.ts";
 import type { Amount } from "../interface/http-api.generated.ts";
 import { History } from "../labels/labels.ts";
-import type { Charge, MeasuredPeriod } from "../pools/measure.ts";
+import { sumsOf } from "../pools/forecast.ts";
+import { summed, type Charge, type MeasuredPeriod } from "../pools/measure.ts";
 import type { KnownAt } from "../pools/pools.ts";
 import { HOUR, INTERVAL, MINUTE, WEEK, type Seconds } from "../pools/types.ts";
 import { Store } from "../store/store.ts";
@@ -456,6 +457,28 @@ suite("each interval of a week is counted once", () => {
     close(noted.drawn, 1.5);
     assert.deepEqual([...noted.overrideUsed.values()], [4.5]);
   });
+
+  for (const [name, granted, stays] of [["in part", 2, 0.5], ["in part", 2, 0], ["in full", 5, 0.25], ["in full", 5, 0]] as const) {
+    test(`what an override paid ${name} of a charge is as much of what stays of it, with ${stays * 100}% left`, () => {
+      const at = MONDAY + 30 * HOUR;
+      grant("a", granted, at, MONDAY);
+      use(at + INTERVAL, { a: 4 });
+      count(at + INTERVAL);
+      const before = period(at + INTERVAL);
+      const given = before.charges.map((charge) => ({ ...charge, percent: charge.percent * stays, givenBack: charge.percent * (1 - stays) }));
+      const noted = counting.noted(CLAUDE, { ...before, charges: given });
+      const paid = withPaid(given, noted.paid);
+      const part = Math.min(granted, 4) / 4;
+      const sum = sumsOf(paid, () => "a").get("a")!;
+      close(sum.used, 4 * stays);
+      close(sum.ordinary, 4 * stays * (1 - part));
+      close(noted.drawn, sum.used - sum.ordinary);
+      close(sum.work, 4 * (1 - part), 1e-9);
+      assert.deepEqual(sumsOf(summed(paid), () => "a").get("a"), sum, "also when charges are added up");
+      // The work counts for the pace as it did before the claim.
+      close(sum.work, sumsOf(withPaid(before.charges, noted.paid), () => "a").get("a")!.work);
+    });
+  }
 
   test("an override covers a thread and its descendants, stacks with a second grant, and ends when withdrawn", () => {
     budget("a", 20);

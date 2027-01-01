@@ -82,7 +82,11 @@ export function withPaid<One extends Charge>(charges: readonly One[], paid: read
   const intervals = new Set(paid.map(({ interval }) => interval));
   return charges.map((charge) => {
     const part = intervals.has(charge.interval) ? parts.get(keyOf(charge)) : undefined;
-    return part === undefined ? charge : { ...charge, paid: Math.min(part, charge.percent) };
+    if (part === undefined) return charge;
+    if (charge.givenBack === undefined) return { ...charge, paid: Math.min(part, charge.percent) };
+    // What was given back was paid by each as much as the rest.
+    const of = Math.min(1, part / (charge.percent + charge.givenBack));
+    return { ...charge, paid: charge.percent * of, ordinaryWork: charge.work * (1 - of) };
   });
 }
 

@@ -5,7 +5,7 @@ import type { PastWeek } from "../src/budgets/waiting.ts";
 import type { MeasuredPeriod, PoolState } from "../src/pools/measure.ts";
 import { Pools, type Measured, type Pool } from "../src/pools/pools.ts";
 import { INTERVAL, type Limit, type Seconds } from "../src/pools/types.ts";
-import { Xolotl, type AccountReadings } from "../src/sources/xolotl.ts";
+import { Xolotl, type AccountNow, type AccountReadings } from "../src/sources/xolotl.ts";
 import { Store } from "../src/store/store.ts";
 import { XolotlStandIn } from "./stand-ins/xolotl.ts";
 import type { Told } from "./told.ts";
@@ -44,8 +44,8 @@ function latestBy(readings: Told["readings"], at: Seconds): Told["readings"][num
   return readings[from - 1];
 }
 
-/** Gives what was told as Xolotl would, without a network. The first story of each account has what went through it. */
-export function asXolotl(stories: ReadonlyMap<Limit, Told>, now: () => Seconds, isThere: (account: string, at: Seconds) => boolean = () => true): Pick<Xolotl, "accounts" | "intervals"> {
+/** Gives what was told as Xolotl would, without a network. The first story of each account has what went through it. `held` is what the list of held resets has at a time. */
+export function asXolotl(stories: ReadonlyMap<Limit, Told>, now: () => Seconds, isThere: (account: string, at: Seconds) => boolean = () => true, held: (at: Seconds) => AccountNow["heldResets"] = () => null): Pick<Xolotl, "accounts" | "intervals"> {
   const accounts = (at: Seconds, isNow = false): AccountReadings[] =>
     [...Map.groupBy(stories, ([{ account }]) => account)].filter(([account]) => isThere(account, at)).map(([account, own]) => ({
       provider: own[0]![0].provider,
@@ -59,7 +59,7 @@ export function asXolotl(stories: ReadonlyMap<Limit, Told>, now: () => Seconds, 
     }));
   const [first, ...others] = [...Map.groupBy(stories, ([{ account }]) => account).values()].map((own) => own[0]![1].intervals);
   return {
-    accounts: async () => accounts(now(), true).map((one) => ({ ...one, heldResets: null })),
+    accounts: async () => accounts(now(), true).map((one) => ({ ...one, heldResets: held(now()) })),
     intervals: async (since) => {
       const from = Math.max(0, (since - first![0]!.start) / INTERVAL);
       const closed = first!.slice(from, from + 288).filter(({ start }) => start + INTERVAL <= now());

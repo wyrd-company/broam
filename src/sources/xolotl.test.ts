@@ -155,12 +155,12 @@ test("held resets that refill the same and expire together are one entry, and wh
   try {
     const fable = { expiresAt: 900, count: 1, refills: ["7d-fable"], givesBackWeekly: true };
     assert.deepEqual(await held([fable, fable, { ...fable, expiresAt: 901 }, { expiresAt: 900, count: 2, refills: ["7d", "5h"] }, { expiresAt: 900, count: 1, refills: ["5h", "7d"] }, { expiresAt: 900, count: 1, refills: null }]), [
-      { expiresAt: 900, count: 2, refills: ["7d-fable"] },
-      { expiresAt: 901, count: 1, refills: ["7d-fable"] },
-      { expiresAt: 900, count: 3, refills: ["5h", "7d"] },
-      { expiresAt: 900, count: 1, refills: null },
+      { expiresAt: 900, count: 2, refills: ["7d-fable"], givesBack: true },
+      { expiresAt: 901, count: 1, refills: ["7d-fable"], givesBack: true },
+      { expiresAt: 900, count: 3, refills: ["5h", "7d"], givesBack: false },
+      { expiresAt: 900, count: 1, refills: null, givesBack: false },
     ]);
-    assert.deepEqual(await held([{ expiresAt: 900, count: 1 }, { expiresAt: 900, count: 1 }]), [{ expiresAt: 900, count: 2, refills: null }]);
+    assert.deepEqual(await held([{ expiresAt: 900, count: 1 }, { expiresAt: 900, count: 1 }]), [{ expiresAt: 900, count: 2, refills: null, givesBack: false }]);
   } finally {
     await gateway.stop();
   }
