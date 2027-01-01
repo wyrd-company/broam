@@ -5823,8 +5823,8 @@ function renderAddBudget(ctx) {
       scheduleAddPreview(true);
     },
     epicOwner: form.owner,
-    onEpic: form.first ? null : (owner) => {
-      const epic = overview.planned.find((one) => one.owner === owner) ?? null;
+    onEpic: (owner) => {
+      const epic = (overview.planned ?? []).find((one) => one.owner === owner) ?? null;
       Object.assign(form, { owner, product: null, plan: epic?.estimate ? epic : null });
       const offer = epic?.estimate?.["offers-share"];
       if (offer) form.shareText = String(offer);
