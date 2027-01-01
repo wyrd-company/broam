@@ -70,7 +70,7 @@ function makeHostHtml() {
     import plugin from "/frontend.mjs";
     import { cardIn, createParts } from "/details-card.mjs";
     const settings = Object.freeze({ effective: {}, revisions: { baseRevision: 1, personalRevision: 1 } });
-    const settled = { budgets: 0, threads: 0, thread: 0, "lending.save": 0 };
+    const settled = { budgets: 0, notifications: 0, threads: 0, thread: 0, "lending.save": 0 };
     const host = {
       parts: createParts(document),
       getSettings: () => settings,
@@ -1250,8 +1250,11 @@ test("Chromium Rule 3 (r5091613717): renderFirstRun repro + full state-walk DOM-
   // State 14: Denied, unauthenticated, refused transport banners (remount clean so no cached overview)
   for (const transportMode of ["denied", "unauthenticated", "refused"]) {
     mode = transportMode;
-    await page.evaluate('window.__broamTest.remountPage()');
-    await waitFor(page, 'window.__broamTest.getRoot().querySelector(".b-alert") !== null');
+    // The banner and the tab count come from separate reads. Snapshot the
+    // settled page even when the banner wins the race on a fresh mount.
+    const countBefore = await page.evaluate("window.__broamTest.settled.notifications");
+    await page.evaluate("window.__broamTest.remountPage()");
+    await waitFor(page, `window.__broamTest.settled.notifications > ${countBefore} && window.__broamTest.getRoot().querySelector(".b-alert") !== null`);
     await assertAllElementsStableAcrossTwoRenewals(`transport-${transportMode}`);
   }
 });
