@@ -1,4 +1,4 @@
-# What Broam 0.2.0 makes of http-api.openapi.yml as 0.1.3 has it, as a JSON merge patch (RFC 7386): an object here is merged into the one of
+# What Broam 0.2.0 makes of http-api.openapi.yml as 0.1.4 has it, as a JSON merge patch (RFC 7386): an object here is merged into the one of
 # the same name there, `null` takes a member away, and everything else, a list included, takes the place of what is there.
 # The task that builds a part moves it into the definition and takes it out here. `Blocker`, `Reopening`, `Owner`
 # and `PoolId` are also in gate-events.schema.v1.json and change there in the same step, as `task generate` checks. The last
@@ -103,9 +103,7 @@ paths:
         ```json
         {
           "pluginId": "wyrd.broam",
-          "access": {
-            "required": ["connection.call:wyrd.broam.service"]
-          },
+          "uses": ["connection.call:wyrd.broam.service"],
           "connections": [
             {
               "name": "service",
@@ -118,7 +116,7 @@ paths:
             }
           ],
           "backend": {
-            "backendContract": "1.5"
+            "backendContract": "1.6"
           }
         }
         ```

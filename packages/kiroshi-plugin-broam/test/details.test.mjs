@@ -1107,6 +1107,24 @@ test("the row says the budget and one thing about it, and says nothing where the
   assert.doesNotMatch(env.text(), /Unassigned/u);
 });
 
+test("a thread that waits for an expected reset says about when, and why in the open row, also without a budget", async (t) => {
+  const at = new Date(Date.now() + 2 * 86_400_000);
+  const day = at.toLocaleDateString("en-GB", { weekday: "short" });
+  const waits = (text) => ({ ...makeThreadView().blocked, reasons: [{ kind: "budget", text, pool: "claude/7d" }], reopens: { at: at.toISOString().replace(/\.\d+/u, ""), about: true, expected: true } });
+  const none = { budget: { id: "unassigned", name: "Unassigned" }, label: { ...makeThreadView().label, owner: { value: null, from: null } } };
+  for (const [thread, name, row, reason] of [
+    ["thread-expected-1", {}, `Checkout Held until about ${day}`, "Checkout has used its 40% of Claude's week, and a reset is expected before its own"],
+    ["thread-expected-2", none, `Held until about ${day}`, "Work without a budget has used its 10% of Claude's week, and a reset is expected before its own"],
+  ]) {
+    const env = createDetailsEnv(async () => ({ result: { result: makeThreadView({ ...name, blocked: waits(reason) }) } }), { scope: threadScope(thread) });
+    t.after(() => env.cleanup());
+    await waitTick();
+    assert.equal(env.card.main().textContent.trim(), row);
+    assert.equal(env.root.querySelector(".w-why").textContent, reason);
+    assert.doesNotMatch(env.text(), /Unassigned/u);
+  }
+});
+
 test("the row opens on a press, stays as it is while figures change, and closes for another thread", async (t) => {
   let view = makeThreadView({ state: "free", "held-run": null, blocked: null });
   const env = createDetailsEnv(async () => ({ result: { result: structuredClone(view) } }), { scope: threadScope("thread-row-2") });
