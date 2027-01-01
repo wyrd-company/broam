@@ -366,7 +366,7 @@ The image, the hook in each workspace and the Kiroshi plugin belong to one relea
 
 Broam keeps an exclusive lock on its SQLite database in `/data` and refuses to start a second container on the same state folder (`state-dir: another Broam uses /data.`).
 
-1. In `compose.yml`, change the version at the end of `image:` to the release you want to move to, keeping the same Compose project directory and `broam-data` volume so your database stays intact.
+1. In `compose.yml`, change the version at the end of `image:` to the release you want to move to, keeping the same Compose project directory and the same volume at `/data`, so your database stays intact.
 2. Pull the new image, stop the running container, and then start the new one:
 
    ```sh
@@ -404,21 +404,20 @@ Broam keeps an exclusive lock on its SQLite database in `/data` and refuses to s
 ### Remove all of Broam
 
 1. Remove each joined workspace as above, confirming `t3 auth session list` no longer lists any `client: Broam` session.
-2. On the machine running Broam, stop and remove the container while keeping the `broam-data` database volume:
+2. On the machine running Broam, write down where its state is, while the container is still there:
+
+   ```sh
+   docker inspect --format '{{range .Mounts}}{{if eq .Destination "/data"}}{{.Type}} {{or .Name .Source}}{{end}}{{end}}' "$(docker compose ps -aq broam)"
+   ```
+
+   It prints `volume` or `bind`, and then the name of the volume or the path of the folder.
+3. Stop and remove the container. This keeps the state:
 
    ```sh
    docker compose down
    ```
 
-   Confirm `docker compose ps` lists no Broam container.
-
-3. If you also want to delete Broam's stored data permanently (all budgets, shares, override history, and measured usage history—this cannot be undone), remove the `broam-data` volume as well:
-
-   ```sh
-   docker compose down -v
-   ```
-
-   Confirm `docker volume ls` no longer lists `broam-data`. After an update from Broam 0.1, the state is in a volume that Compose does not remove: delete it with `docker volume rm broam-data-0.2`.
+   Confirm `docker compose ps -a` lists no Broam container. To delete the state too, see [Delete Broam's stored data](#delete-broams-stored-data).
 
 4. Delete the local Xolotl budget key file and revoke Broam's key in Xolotl (or remove Broam's OpenBao AppRole and policy if you configured `xolotl.key.vault`):
 
@@ -429,3 +428,18 @@ Broam keeps an exclusive lock on its SQLite database in `/data` and refuses to s
    In Xolotl's web UI, open **Client keys** and revoke `budget/broam` (or run `xolotl keys revoke budget/broam` with `XOLOTL_URL` and `XOLOTL_ADMIN_TOKEN` loaded). Confirm `budget/broam` is revoked in Xolotl and `xolotl-key` is gone.
 
 5. Remove the **Broam** plugin in Kiroshi: open `https://<kiroshi-host>/controller` → **Plugins** → **Broam** → **Versions**, press **Remove Broam**, and confirm. Verify **Broam** is no longer listed under **Plugins** and Broam's icon disappears from T3 Code Desktop's sidebar.
+
+### Delete Broam's stored data
+
+This deletes budgets, shares, overrides and measured usage for good. An installation can have left its state in more than one place:
+
+| Where | What it is |
+| --- | --- |
+| The volume `<folder>_broam-data`, with the name of the folder in which `compose.yml` is | The state since you set Broam up, or that of Broam 0.1 when you updated from it |
+| The volume `broam-data-0.2`, or another name that you gave a copy | A copy from the [update from Broam 0.1](update-from-0-1.md) |
+| A folder of your own, and copies beside it such as `state-0.2` | The same, when `compose.yml` mounts a folder at `/data` |
+
+1. See which one Broam uses now, with the `docker inspect` command of [Remove all of Broam](#remove-all-of-broam). Keep that one unless you remove Broam.
+2. List the volumes with `docker volume ls`. When another Broam runs on this machine, its volumes are there too. Leave every one that you cannot place.
+3. Delete each that you want to be rid of by its own name, with `docker volume rm <name>`. Docker refuses one that a container still uses. Delete a folder with `sudo rm -r <folder>`.
+4. List them again, and confirm that only what you want to keep is left.

@@ -94,7 +94,7 @@ Broam has to know a thread's type of work. Automated work names it when it asks 
 
 ### Limit a type of work
 
-To hold a kind of work to a part of the week, give it a budget as above and turn on **Never borrows**. The share is set aside for it, and what it leaves is lent to others while **Lends unused share** is on. A limit from Broam 0.1 that stands under **Notifications** is replaced in the same way: [Replace each limit by type of work](update-from-0-1.md#4-replace-each-limit-by-type-of-work) says what changes with that.
+To hold a kind of work to a part of the week, give it a budget as above and turn on **Never borrows**. The share is set aside for it, and what it leaves is lent to others while **Lends unused share** is on. A limit from Broam 0.1 that stands under **Notifications** is replaced in the same way: [Replace each limit by type of work](update-from-0-1.md#5-replace-each-limit-by-type-of-work) says what changes with that.
 
 ## Change what a budget covers
 
