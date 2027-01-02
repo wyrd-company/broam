@@ -3,12 +3,12 @@ import { suite, test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 
 import { isKnownEvent } from "../src/interface/gate-events.ts";
-import type { GateList, StartAnswer, StartRequest, TurnAnswer } from "../src/interface/v0-2/http-api.generated.ts";
+import type { GateList, StartAnswer, StartRequest, TurnAnswer } from "../src/interface/http-api.generated.ts";
 import { DAY, INTERVAL, intervalAt, MINUTE, WEEK } from "../src/pools/types.ts";
 import type { StreamEvent } from "../src/sources/nats.ts";
 import { sessionDigest } from "../src/sources/sessions.ts";
 import { assertGateEvent } from "./definition.ts";
-import { Serving } from "./serving.ts";
+import { rules, Serving } from "./serving.ts";
 import { NatsStandIn } from "./stand-ins/nats.ts";
 import { MONDAY } from "./told.ts";
 import { until } from "./until.ts";
@@ -26,7 +26,10 @@ const gatesOf = (srv: Serving): Promise<GateList> =>
   srv.automation<GateList>("GET", "/v1/gates");
 
 /** What a reader of the events knows of the gate of a budget. */
-const heard = (nats: NatsStandIn, srv: Serving, path: string): string | undefined => nats.consumerState().get(path === "unassigned" ? "bdg_unassigned" : srv.budgetId(path));
+const heard = (nats: NatsStandIn, srv: Serving, nameOrId: string): string | undefined => {
+  const id = nameOrId === "unassigned" || nameOrId === "bdg_unassigned" ? "bdg_unassigned" : nameOrId.startsWith("bdg_") ? nameOrId : srv.budgetId(nameOrId);
+  return nats.consumerState().get(id);
+};
 const isAbout = (id: string) => ({ event }: { readonly event: StreamEvent }): boolean => "gate" in event && event.gate.kind === "budget" && event.gate.budget === id;
 const isRemovalOf = (id: string) => ({ event }: { readonly event: StreamEvent }): boolean => event.type === "broam.gate.removed" && "budget" in event && event.budget === id;
 
@@ -48,15 +51,14 @@ async function setupBase(srv: Serving): Promise<void> {
   srv.xolotl.reads.push({ at: MONDAY + DAY - MINUTE, provider: "claude", windows: [{ name: "7d", used: 0, resetsAt, length: WEEK }] });
   await srv.broam.look();
 
-  await srv.change("budget.add", { budget: { name: "Storefront", product: null, share: 40, covers: [] } });
-  await srv.change("budget.add", { budget: { name: "Billing", product: null, share: 30, covers: [] } });
-  await srv.change("lending.save", { budget: "storefront", lends: false });
-  await srv.change("lending.save", { budget: "billing", lends: false });
-  await srv.change("lending.save", { budget: "unassigned", lends: false });
+  await srv.apply([
+    { op: "budget.create", ref: "storefront", name: "Storefront", kind: "ongoing", share: 40, lends: false, rules: rules({ projects: [{ workspace: srv.box.id, project: "shop" }] }) },
+    { op: "budget.create", ref: "billing", name: "Billing", kind: "ongoing", share: 30, lends: false, rules: rules({ projects: [{ workspace: srv.box.id, project: "billing" }] }) },
+    { op: "budget.update", budget: "bdg_unassigned", lends: false },
+  ]);
 
-  for (const [id, owner, title] of [["t-sf", "storefront", "SECRET-THREAD-TITLE-SF"], ["t-bill", "billing", "SECRET-THREAD-TITLE-BILL"], ["t-un", null, "SECRET-THREAD-TITLE-UN"]] as const) {
-    await srv.thread(id, { title, conversations: [{ driver: "claudeAgent", id }] });
-    if (owner !== null) await srv.automation("PUT", "/v1/threads/{thread}/label", { owner }, { thread: id });
+  for (const [id, project, title] of [["t-sf", "shop", "SECRET-THREAD-TITLE-SF"], ["t-bill", "billing", "SECRET-THREAD-TITLE-BILL"], ["t-un", "other", "SECRET-THREAD-TITLE-UN"]] as const) {
+    await srv.thread(id, { project, title, conversations: [{ driver: "claudeAgent", id }] });
   }
   const entries = [
     { thread: "t-sf", percent: 30 },
@@ -82,7 +84,7 @@ async function setupBase(srv: Serving): Promise<void> {
   srv.clock.now = half;
   await srv.broam.look();
   await srv.learn();
-  await until(async () => (await srv.broam.look(), (await srv.overview()).workspaces[0]!["without-thread"].length === 0));
+  await until(async () => (await srv.broam.look(), (await srv.overview()).workspaces[0]!["without-thread-7d-usd"] === 0));
 }
 
 suite("gate events end to end", () => {
@@ -100,11 +102,11 @@ suite("gate events end to end", () => {
 
       // Storefront comes close to its share while all together come close to the reserve.
       await spend(srv, 81, { "t-sf": 8, "t-bill": 8, "t-un": 12 });
-      await until(() => heard(nats, srv, "storefront") === "narrowed");
+      await until(() => heard(nats, srv, "Storefront") === "narrowed");
       await spend(srv, 83.5, { "t-sf": 2.5 });
-      await until(() => heard(nats, srv, "storefront") === "closed");
-      await srv.change("shares.save", { changes: [{ target: { kind: "budget", budget: "storefront" }, pool: null, share: 50 }] });
-      await until(() => heard(nats, srv, "storefront") === "open");
+      await until(() => heard(nats, srv, "Storefront") === "closed");
+      await srv.apply([{ op: "budget.update", budget: srv.budgetId("Storefront"), share: 50 }]);
+      await until(() => heard(nats, srv, "Storefront") === "open");
 
       // Validate every emitted message against JSON Schema, isKnownEvent, and privacy rules.
       assert.ok(nats.stream.length >= 3);
@@ -118,8 +120,10 @@ suite("gate events end to end", () => {
         assert.doesNotMatch(msg.body, /SECRET-THREAD-TITLE|Ana Lee|issuer|subject|prompt/iu);
       }
       const apiGates = await gatesOf(srv);
-      for (const g of apiGates.gates) {
-        assert.equal(heard(nats, srv, g.budget) ?? "open", g.state, `a reader knows of ${g.budget} what GET /v1/gates says`);
+      for (const g of apiGates.budgets) {
+        if (g.kind === "budget") {
+          assert.equal(heard(nats, srv, g.budget) ?? "open", g.state, `a reader knows of ${g.budget} what GET /v1/gates says`);
+        }
       }
     } finally {
       await srv.stop();
@@ -133,43 +137,43 @@ suite("gate events end to end", () => {
       one.eventRetryMs = 20;
     });
     const start = async (id: string): Promise<string> => {
-      const answer = await askStart(srv, { "request-id": id, owner: "storefront", "work-type": "building", models: [CLAUDE_MODEL] });
+      const answer = await askStart(srv, { "request-id": id, owner: srv.budgetId("Storefront"), "work-type": "building", models: [CLAUDE_MODEL] });
       assert.equal(answer.status, "admitted", id);
       return answer.start;
     };
     try {
       await setupBase(srv);
       await spend(srv, 72, { "t-sf": 9.2, "t-bill": 9.8 });
-      assert.equal(heard(nats, srv, "storefront") ?? "open", "open");
+      assert.equal(heard(nats, srv, "Storefront") ?? "open", "open");
 
       // Each is expected to use half a percent, and 0.8 are left of the share.
       const first = await start("first");
       await sleep(30);
-      assert.equal(heard(nats, srv, "storefront") ?? "open", "open");
+      assert.equal(heard(nats, srv, "Storefront") ?? "open", "open");
       const second = await start("second");
-      await until(() => heard(nats, srv, "storefront") === "closed");
+      await until(() => heard(nats, srv, "Storefront") === "closed");
       await deleteStart(srv, second);
-      await until(() => heard(nats, srv, "storefront") === "open");
+      await until(() => heard(nats, srv, "Storefront") === "open");
       await start("second again");
-      await until(() => heard(nats, srv, "storefront") === "closed");
+      await until(() => heard(nats, srv, "Storefront") === "closed");
       await deleteStart(srv, first);
-      await until(() => heard(nats, srv, "storefront") === "open");
+      await until(() => heard(nats, srv, "Storefront") === "open");
 
       // The share is used up, and half of what Billing has left can be borrowed, which a start has done. A turn takes the rest.
-      await srv.change("lending.save", { budget: "billing", lends: true });
+      await srv.apply([{ op: "budget.update", budget: srv.budgetId("Billing"), lends: true }]);
       await spend(srv, 73, { "t-sf": 1 });
       const model = { instance: "claudeAgent", model: "claude-opus-5-6" };
+      const storefrontId = srv.budgetId("Storefront");
       const thread = { id: "t-claim", project: "shop", title: "a turn on a loan", model, ranAt: srv.clock.now, conversations: [{ driver: "claudeAgent", id: "conv-claim" }], runs: [] };
       srv.box.setThread(thread);
-      await srv.automation("PUT", "/v1/threads/{thread}/label", { owner: "storefront" }, { thread: "t-claim" });
-      const gate = async (): Promise<string> => (await gatesOf(srv)).gates.find((one) => one.budget === "storefront" && one.pool === POOL)!.state;
+      const gate = async (): Promise<string> => (await gatesOf(srv)).budgets.find((one) => one.kind === "budget" && one.budget === storefrontId)!.state;
       srv.broam.checkGates();
-      await until(() => heard(nats, srv, "storefront") === "open");
+      await until(() => heard(nats, srv, "Storefront") === "open");
       assert.equal(await gate(), "open", "on a loan");
       srv.box.setThread({ ...thread, runs: [{ id: "r-claim", status: "running", askedAt: srv.clock.now, startedAt: srv.clock.now, endedAt: null, model, conversation: "conv-claim", message: "m-claim" }] });
       const turn = await srv.automation<TurnAnswer>("POST", "/v1/turns", { "coding-agent": "claude-code", conversation: "conv-claim", thread: "t-claim", model: "claude-opus-5-6", "waits-for": 1500 });
       assert.equal(turn.action, "begin");
-      await until(() => heard(nats, srv, "storefront") === "closed");
+      await until(() => heard(nats, srv, "Storefront") === "closed");
       assert.equal(await gate(), "closed");
     } finally {
       await srv.stop();
@@ -192,7 +196,7 @@ suite("gate events end to end", () => {
       const resetAt = now + 2;
       srv.xolotl.reads.push({ at: now, provider: "claude", windows: [{ name: "7d", used: 100, resetsAt: resetAt, length: WEEK }] });
       await srv.broam.look();
-      await srv.change("budget.add", { budget: { name: "Storefront", product: null, share: 40, covers: [] } });
+      await srv.apply([{ op: "budget.create", name: "Storefront", kind: "ongoing", share: 40, rules: rules() }]);
       await until(() => nats.consumerState().get(POOL) === "closed");
       // Nothing is asked and no pass is made. Broam wakes by itself at the reset, well before its next look.
       await until(() => nats.consumerState().get(POOL) === "open", 3500);
@@ -217,14 +221,14 @@ suite("gate events end to end", () => {
       await setupBase(srv);
       // Hook, start, and pass all complete swiftly despite slow/unreachable NATS!
       const t0 = performance.now();
-      const s = await askStart(srv, { "request-id": "fast-1", owner: "storefront", "work-type": "building", models: [CLAUDE_MODEL] });
+      const s = await askStart(srv, { "request-id": "fast-1", owner: srv.budgetId("Storefront"), "work-type": "building", models: [CLAUDE_MODEL] });
       assert.equal(s.status, "admitted");
       await srv.broam.look();
       assert.ok(performance.now() - t0 < 400, "silent/slow NATS never blocks starts or passes");
 
       // The gate closes, opens and closes while NATS is away: nothing piles up.
       await spend(srv, 64, { "t-sf": 11 });
-      await srv.change("shares.save", { changes: [{ target: { kind: "budget", budget: "storefront" }, pool: null, share: 45 }] });
+      await srv.apply([{ op: "budget.update", budget: srv.budgetId("Storefront"), share: 45 }]);
       await spend(srv, 70, { "t-sf": 6 });
       assert.equal(nats.stream.length, 0);
 
@@ -232,7 +236,7 @@ suite("gate events end to end", () => {
       nats.delayMs = 0;
       nats.loseAck = true;
       nats.isSilent = false;
-      const isStorefront = isAbout(srv.budgetId("storefront"));
+      const isStorefront = isAbout(srv.budgetId("Storefront"));
       await until(() => nats.stream.some(isStorefront));
       const beforeRestart = nats.stream.find(isStorefront)!;
       assert.equal(nats.stream.filter(isStorefront).length, 1, "coalesced rapid transitions into single present-state event");
@@ -242,13 +246,13 @@ suite("gate events end to end", () => {
       await until(() => nats.attempts.some((a) => a.msgId === beforeRestart.msgId && a.duplicate));
       await sleep(50);
       assert.equal(nats.stream.filter(isStorefront).length, 1, "post-restart retry used exact same Nats-Msg-Id and deduplicated");
-      assert.equal(heard(nats, srv, "storefront"), "closed");
+      assert.equal(heard(nats, srv, "Storefront"), "closed");
     } finally {
       await srv.stop();
     }
   });
 
-  test("Round 1 r5093120982: budget.remove emits broam.gate.removed with retry and restart dedup, and change.undo announces the gate anew", async () => {
+  test("Round 1 r5093120982: budget.close emits broam.gate.removed with retry and restart dedup, and budget.reopen announces the gate anew", async () => {
     const nats = new NatsStandIn();
     const srv = await Serving.start(false, (one) => {
       one.events = nats;
@@ -259,13 +263,12 @@ suite("gate events end to end", () => {
       await until(() => nats.readyCount >= 1);
 
       await spend(srv, 66, { "t-bill": 13 });
-      const billing = srv.budgetId("billing");
+      const billing = srv.budgetId("Billing");
       await until(() => nats.consumerState().get(billing) === "closed");
 
-      // Remove billing while NATS loses acknowledgements, restart Broam, then allow acks -> single deduplicated broam.gate.removed!
+      // Close billing while NATS loses acknowledgements, restart Broam, then allow acks -> single deduplicated broam.gate.removed!
       nats.loseAck = true;
-      const removeId = "remove-billing-event-1";
-      await srv.change("budget.remove", { budget: "billing" }, removeId);
+      await srv.apply([{ op: "budget.close", budget: billing }]);
       await until(() => nats.attempts.filter(isRemovalOf(billing)).length >= 2);
       const beforeRestart = nats.stream.find(isRemovalOf(billing))!;
       assert.ok(beforeRestart !== undefined);
@@ -281,13 +284,13 @@ suite("gate events end to end", () => {
       assertGateEvent(removedMsgs[0]!.event);
       assert.doesNotMatch(removedMsgs[0]!.body, /SECRET-THREAD-TITLE|Ana Lee|issuer|subject|prompt/iu);
       assert.equal(nats.consumerState().has(billing), false, "consumer drops removed budget's gate");
-      assert.equal((await gatesOf(srv)).gates.some((g) => g.budget === "billing"), false);
+      assert.equal((await gatesOf(srv)).budgets.some((g) => g.kind === "budget" && g.budget === billing), false);
 
-      // Undo the removal -> announces billing's present gate state anew with a fresh monotonic ID!
-      await srv.change("change.undo", { undo: removeId });
+      // Reopen billing -> announces billing's present gate state anew with a fresh monotonic ID!
+      await srv.apply([{ op: "budget.reopen", budget: billing, share: 30 }]);
       await until(() => nats.consumerState().has(billing));
-      const expectedBilling = (await gatesOf(srv)).gates.find((g) => g.budget === "billing" && g.pool === POOL)!;
-      assert.equal(nats.consumerState().get(billing), expectedBilling.state, "change.undo announces restored budget's present gate state");
+      const expectedBilling = (await gatesOf(srv)).budgets.find((g) => g.kind === "budget" && g.budget === billing)!;
+      assert.equal(nats.consumerState().get(billing), expectedBilling.state, "budget.reopen announces restored budget's present gate state");
       const lastBilling = nats.stream.findLast(isAbout(billing))!;
       assert.notEqual(lastBilling.msgId, beforeRestart.msgId);
       assertGateEvent(lastBilling.event);
@@ -301,7 +304,7 @@ suite("gate events end to end", () => {
     try {
       assert.ok(srv.noted.some((line) => line === "Events: off, because nats is not set"), `expected off log, got: ${JSON.stringify(srv.noted)}`);
       await setupBase(srv);
-      const s = await askStart(srv, { "request-id": "no-nats-1", owner: "storefront", "work-type": "building", models: [CLAUDE_MODEL] });
+      const s = await askStart(srv, { "request-id": "no-nats-1", owner: srv.budgetId("Storefront"), "work-type": "building", models: [CLAUDE_MODEL] });
       assert.equal(s.status, "admitted");
     } finally {
       await srv.stop();
