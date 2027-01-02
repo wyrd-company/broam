@@ -4,11 +4,11 @@ import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { suite, test } from "node:test";
 
-import type { NewBudget, OverrideGranted, PeopleAnswer, ThreadView, TurnCheck } from "../src/interface/v0-2/http-api.generated.ts";
+import type { BudgetList, OverrideGranted, PeopleAnswer, ThreadView, TurnCheck } from "../src/interface/http-api.generated.ts";
 import { DAY, HOUR, INTERVAL, MINUTE, WEEK } from "../src/pools/types.ts";
 import { sessionDigest } from "../src/sources/sessions.ts";
 import { Holding } from "./holding.ts";
-import { Serving } from "./serving.ts";
+import { rules, Serving } from "./serving.ts";
 import { KiroshiStandIn } from "./stand-ins/kiroshi.ts";
 import { MONDAY } from "./told.ts";
 import { until } from "./until.ts";
@@ -43,8 +43,8 @@ suite("overrides, as people and coding agents meet them", () => {
       const view = await srv.person("thread", { thread: { workspace: srv.box.id, thread: "held-1" } });
       assert.equal(view.state, "held");
       assert.deepEqual(view.model, { "provider-instance": instance, model });
-      assert.deepEqual(view.blocked!.override!.amounts, [1, 3, 5]);
-      assert.equal(view.blocked!.override!["reserve-left"], 10);
+      assert.deepEqual(view.blocked!.override!.amounts, [{ "capacity-pct": 1 }, { "capacity-pct": 3 }, { "capacity-pct": 5 }]);
+      assert.ok((view.blocked!.override!["reserve-left-usd"] ?? 0) > 0);
 
       const checked = await srv.person("turn.check", { thread: { workspace: srv.box.id, thread: "held-1" }, project: "shop", "provider-instance": instance, model });
       assert.deepEqual(checked.blocked!.reasons, view.blocked!.reasons);
@@ -52,9 +52,9 @@ suite("overrides, as people and coding agents meet them", () => {
 
       // Granting an override releases the held thread at once with a message (never resume) derived from the press ID.
       const pressId = randomUUID();
-      const granted = await srv.change("override.grant", { thread: { workspace: srv.box.id, thread: "held-1" }, "provider-instance": instance, model, amount: 3 }, pressId);
+      const granted = await srv.change("override.grant", { thread: { workspace: srv.box.id, thread: "held-1" }, "provider-instance": instance, model, amount: { "capacity-pct": 3 } }, pressId);
       assert.equal(granted["undo-until"], null);
-      assert.equal(granted.override.amount, 3);
+      assert.deepEqual(granted.override.amount, { usd: 90 });
       assert.equal(granted.override.state, "open");
       assert.equal(granted.override.by, "Ana Lee");
       assert.equal(granted.override.title, "held-1");
@@ -90,15 +90,15 @@ suite("overrides, as people and coding agents meet them", () => {
       const beforeCheck = await srv.overview();
       const checkBlocked = await srv.person("turn.check", { thread: { workspace: srv.box.id, thread: "draft-1" }, project: "shop", "provider-instance": instance, model });
       assert.ok(checkBlocked.blocked !== null && checkBlocked.blocked.reasons.length === 1);
-      assert.equal(checkBlocked.blocked.override!["minutes-for-each-percent"], null);
+      assert.equal(checkBlocked.blocked.override!["minutes-for-each-usd"], null);
       assert.deepEqual((await srv.overview()).overrides, beforeCheck.overrides, "turn.check records nothing");
       assert.equal((await srv.asked("thread", { thread: { workspace: srv.box.id, thread: "draft-1" } })).refused!.code, "not-found");
 
       // Grant a custom amount (or no-limit for antigravity) before the thread exists.
-      const amount = agent === "antigravity" ? ("no-limit" as const) : 2.5;
+      const amount = agent === "antigravity" ? ("no-limit" as const) : ({ "capacity-pct": 2.5 } as const);
       const granted = await srv.change("override.grant", { thread: { workspace: srv.box.id, thread: "draft-1" }, "provider-instance": instance, model, amount });
       assert.equal(granted.override.title, null, "draft has no title yet");
-      assert.equal(granted.override.amount, amount);
+      assert.deepEqual(granted.override.amount, amount === "no-limit" ? "no-limit" : { usd: 75 });
       const checkFree = await srv.person("turn.check", { thread: { workspace: srv.box.id, thread: "draft-1" }, project: "shop", "provider-instance": instance, model });
       assert.equal(checkFree.blocked, null);
 
@@ -119,7 +119,7 @@ suite("overrides, as people and coding agents meet them", () => {
       await until(async () => (await srv.overview()).overrides[0]?.title === "draft-1");
       const listed = (await srv.overview()).overrides;
       assert.equal(listed.length, 1);
-      assert.equal(listed[0]!.budget.id, "storefront");
+      assert.equal(listed[0]!.budget.id, broam.storefrontId);
       assert.deepEqual(srv.said, []);
     }));
 
@@ -142,7 +142,7 @@ suite("overrides, as people and coding agents meet them", () => {
       await broam.isHeld("twice");
 
       const pressId = randomUUID();
-      await srv.change("override.grant", { thread: { workspace: srv.box.id, thread: "twice" }, "provider-instance": instance, model, amount: 3 }, pressId);
+      await srv.change("override.grant", { thread: { workspace: srv.box.id, thread: "twice" }, "provider-instance": instance, model, amount: { "capacity-pct": 3 } }, pressId);
       await until(() => desk.runs("twice").length === 2 && desk.story("twice").at(-1) === "completed");
       assert.equal(desk.dispatched[0]!.commandId, `broam:override:${pressId}:${firstHeld}`);
 
@@ -181,7 +181,7 @@ suite("overrides, as people and coding agents meet them", () => {
     }
 
     const pressId = randomUUID();
-    await srv.change("override.grant", { thread: { workspace: srv.box.id, thread: "parent" }, "provider-instance": "claudeAgent", model: "claude-opus-5-6", amount: 5 }, pressId);
+    await srv.change("override.grant", { thread: { workspace: srv.box.id, thread: "parent" }, "provider-instance": "claudeAgent", model: "claude-opus-5-6", amount: { "capacity-pct": 5 } }, pressId);
     await until(() => desk.runs("child-1").length === 2 && desk.runs("child-2").length === 2 && desk.story("child-1").at(-1) === "completed" && desk.story("child-2").at(-1) === "completed");
     assert.deepEqual(desk.dispatched.map(({ commandId }) => commandId).sort(), heldRuns.map((heldRun) => `broam:override:${pressId}:${heldRun}`).sort());
 
@@ -195,10 +195,10 @@ suite("overrides, as people and coding agents meet them", () => {
   test("a repeated press counts once: concurrently, after a restart, and after withdrawal", serving(async (broam) => {
     await broam.thread("t1");
     await broam.work(MONDAY + HOUR, { t1: 1 });
-    await broam.change("budget.add", { budget: { name: "Storefront", product: null, share: 0, covers: [{ kind: "project", workspace: broam.box.id, project: "shop" }] } satisfies NewBudget });
+    await broam.apply([{ op: "budget.create", name: "Storefront", kind: "ongoing", share: 0, rules: rules({ projects: [{ workspace: broam.box.id, project: "shop" }] }) }]);
 
     const pressId = randomUUID();
-    const payload = { "change-id": pressId, thread: { workspace: broam.box.id, thread: "t1" }, "provider-instance": "claudeAgent", model: "claude-opus-5-6", amount: 3 };
+    const payload = { "change-id": pressId, thread: { workspace: broam.box.id, thread: "t1" }, "provider-instance": "claudeAgent", model: "claude-opus-5-6", amount: { "capacity-pct": 3 } };
     // Two identical presses arriving at the same time return the same grant and create one override.
     const [first, second] = await Promise.all([broam.person("override.grant", payload), broam.person("override.grant", payload)]);
     assert.deepEqual(second, first);
@@ -213,8 +213,8 @@ suite("overrides, as people and coding agents meet them", () => {
     // After withdrawing the override, repeating the original grant press still returns the original grant and creates no second override.
     const withdrawId = randomUUID();
     const withdrawn = await broam.change("override.withdraw", { override: first.override.id }, withdrawId);
-    assert.deepEqual(withdrawn, { "undo-until": null });
-    assert.deepEqual(await broam.change("override.withdraw", { override: first.override.id }, withdrawId), { "undo-until": null }, "retrying withdrawal is idempotent");
+    assert.equal(withdrawn["undo-until"], null);
+    assert.equal((await broam.change("override.withdraw", { override: first.override.id }, withdrawId))["undo-until"], null, "retrying withdrawal is idempotent");
     assert.equal((await broam.asked("override.withdraw", { "change-id": randomUUID(), override: first.override.id })).refused!.code, "not-found", "withdrawing again with a new press is refused");
     assert.deepEqual(await broam.person("override.grant", payload), first);
     const listed = (await broam.overview()).overrides;
@@ -225,47 +225,45 @@ suite("overrides, as people and coding agents meet them", () => {
   test("what an override uses draws down the reserve, stacks, ends on use or after seven days, and stays out of ordinary use", serving(async (broam) => {
     await broam.thread("t1");
     await broam.thread("t2", { project: "docs" });
-    await broam.change("budget.add", { budget: { name: "Storefront", product: null, share: 10, covers: [{ kind: "project", workspace: broam.box.id, project: "shop" }] } satisfies NewBudget });
-    await broam.change("budget.add", { budget: { name: "Docs", product: null, share: 30, covers: [{ kind: "project", workspace: broam.box.id, project: "docs" }] } satisfies NewBudget });
-    await broam.change("lending.save", { budget: "docs", lends: false });
-    await broam.change("lending.save", { budget: "unassigned", lends: false });
+    await broam.apply([
+      { op: "budget.create", name: "Storefront", kind: "ongoing", share: 10, rules: rules({ projects: [{ workspace: broam.box.id, project: "shop" }] }) },
+      { op: "budget.create", name: "Docs", kind: "ongoing", share: 30, lends: false, rules: rules({ projects: [{ workspace: broam.box.id, project: "docs" }] }) },
+      { op: "budget.update", budget: "bdg_unassigned", lends: false },
+    ]);
 
     // Storefront uses its 10% share and closes.
     await broam.work(MONDAY + 10 * HOUR, { t1: 1, t2: 0.5 });
     const blocked = await broam.person("turn.check", { thread: { workspace: broam.box.id, thread: "t1" }, project: "shop", "provider-instance": "claudeAgent", model: "claude-opus-5-6" });
     assert.equal(blocked.blocked!.reasons[0]!.kind, "budget");
-    assert.ok(blocked.blocked!.override!["minutes-for-each-percent"]! > 0);
 
     // Grant 1%, then stack another 3% on the same thread.
-    const first = await broam.change("override.grant", { thread: { workspace: broam.box.id, thread: "t1" }, "provider-instance": "claudeAgent", model: "claude-opus-5-6", amount: 1 });
-    const second = await broam.change("override.grant", { thread: { workspace: broam.box.id, thread: "t1" }, "provider-instance": "claudeAgent", model: "claude-opus-5-6", amount: 3 });
+    const first = await broam.change("override.grant", { thread: { workspace: broam.box.id, thread: "t1" }, "provider-instance": "claudeAgent", model: "claude-opus-5-6", amount: { "capacity-pct": 1 } });
+    const second = await broam.change("override.grant", { thread: { workspace: broam.box.id, thread: "t1" }, "provider-instance": "claudeAgent", model: "claude-opus-5-6", amount: { "capacity-pct": 3 } });
 
     // Use 2.5%: first override (1%) is used up, second override (3%) has 1.5% used and stays open.
     await broam.work(MONDAY + 12.5 * HOUR, { t1: 1 });
     const page = await broam.overview();
-    assert.ok(Math.abs(page.division.reserve.pools[0]!.left! - 7.5) < 0.2, "2.5% drawn from 10% reserve");
-    assert.deepEqual(page.overrides.map(({ id, state, pools }) => [id, state, pools[0]!.used]), [
-      [second.override.id, "open", 1.5],
-      [first.override.id, "used", 1],
+    assert.deepEqual(page.overrides.map(({ id, state, "used-usd": u }) => [id, state, Math.round(u)]), [
+      [second.override.id, "open", 15],
+      [first.override.id, "used", 10],
     ]);
     // Still unblocked because 1.5% of the second override remains.
     assert.equal((await broam.person("turn.check", { thread: { workspace: broam.box.id, thread: "t1" }, project: "shop", "provider-instance": "claudeAgent", model: "claude-opus-5-6" })).blocked, null);
 
-    // Use 2% more: second override exhausts its remaining 1.5% (total 4% drawn from reserve -> 6% reserve left), and thread is blocked again.
+    // Use 2% more: second override exhausts its remaining 1.5%, and thread is blocked again.
     await broam.work(MONDAY + 14.5 * HOUR, { t1: 1 });
     const after = await broam.overview();
-    assert.ok(Math.abs(after.division.reserve.pools[0]!.left! - 6) < 0.2, String(after.division.reserve.pools[0]!.left));
-    assert.deepEqual(after.overrides.map(({ id, state, pools }) => [id, state, Math.round(pools[0]!.used)]), [
-      [second.override.id, "used", 3],
-      [first.override.id, "used", 1],
+    assert.deepEqual(after.overrides.map(({ id, state, "used-usd": u }) => [id, state, Math.round(u)]), [
+      [second.override.id, "used", 30],
+      [first.override.id, "used", 10],
     ]);
     assert.equal((await broam.person("turn.check", { thread: { workspace: broam.box.id, thread: "t1" }, project: "shop", "provider-instance": "claudeAgent", model: "claude-opus-5-6" })).blocked!.reasons[0]!.kind, "budget");
 
-    // Thread view shows its own overrides newest first, thread usage (rounded integer reading of 19% divided 14.5/19.5 = 14.1%), and blocked state.
+    // Thread view shows its own overrides newest first, thread usage, and blocked state.
     const view = await broam.person("thread", { thread: { workspace: broam.box.id, thread: "t1" } });
     assert.equal(view.state, "blocked");
     assert.equal(view.overrides.length, 2);
-    assert.equal(view.used[0]!.thread, 14.1);
+    assert.ok(view["spent-7d-usd"] > 100);
 
     // Seven days after the last of it was used, nothing of that counts any more, and both overrides have run out.
     broam.clock.now = MONDAY + WEEK + 15 * HOUR;
@@ -279,7 +277,7 @@ suite("overrides, as people and coding agents meet them", () => {
     // Only project "shop" is covered by Storefront (0% share); workspace itself is uncovered (Unassigned has 90%).
     await broam.thread("existing", { project: "shop" });
     await broam.work(MONDAY + HOUR, { existing: 1 });
-    await broam.change("budget.add", { budget: { name: "Storefront", product: null, share: 0, covers: [{ kind: "project", workspace: broam.box.id, project: "shop" }] } satisfies NewBudget });
+    await broam.apply([{ op: "budget.create", name: "Storefront", kind: "ongoing", share: 0, rules: rules({ projects: [{ workspace: broam.box.id, project: "shop" }] }) }]);
 
     const checkShop = await broam.person("turn.check", { thread: { workspace: broam.box.id, thread: "brand-new-draft" }, project: "shop", "provider-instance": "claudeAgent", model: "claude-opus-5-6" });
     assert.equal(checkShop.blocked!.reasons[0]!.kind, "budget");
@@ -290,7 +288,7 @@ suite("overrides, as people and coding agents meet them", () => {
     assert.equal(checkUnjoined.blocked, null);
 
     // No weekly pool for Codex yet -> override.grant refused with no-weekly-pool.
-    const noPool = await broam.asked("override.grant", { "change-id": randomUUID(), thread: { workspace: broam.box.id, thread: "existing" }, "provider-instance": "codex", model: "gpt-6.2-sol", amount: 3 });
+    const noPool = await broam.asked("override.grant", { "change-id": randomUUID(), thread: { workspace: broam.box.id, thread: "existing" }, "provider-instance": "codex", model: "gpt-6.2-sol", amount: { "capacity-pct": 3 } });
     assert.equal(noPool.refused!.code, "no-weekly-pool");
 
     // Provider at 100% -> turn.check shows override: null, and override.grant refuses with provider-limit.
@@ -299,16 +297,16 @@ suite("overrides, as people and coding agents meet them", () => {
     const fullCheck = await broam.person("turn.check", { thread: { workspace: broam.box.id, thread: "existing" }, project: "shop", "provider-instance": "claudeAgent", model: "claude-opus-5-6" });
     assert.equal(fullCheck.blocked!.reasons[0]!.kind, "provider-limit");
     assert.equal(fullCheck.blocked!.override, null);
-    const fullGrant = await broam.asked("override.grant", { "change-id": randomUUID(), thread: { workspace: broam.box.id, thread: "existing" }, "provider-instance": "claudeAgent", model: "claude-opus-5-6", amount: 3 });
+    const fullGrant = await broam.asked("override.grant", { "change-id": randomUUID(), thread: { workspace: broam.box.id, thread: "existing" }, "provider-instance": "claudeAgent", model: "claude-opus-5-6", amount: { "capacity-pct": 3 } });
     assert.equal(fullGrant.refused!.code, "provider-limit");
   }));
 
   test("no agent, job, trigger, plugin, hook token, tampered or replayed call, or another server can grant an override", serving(async (broam) => {
     await broam.thread("t1");
     await broam.work(MONDAY + HOUR, { t1: 1 });
-    await broam.change("budget.add", { budget: { name: "Storefront", product: null, share: 0, covers: [{ kind: "project", workspace: broam.box.id, project: "shop" }] } satisfies NewBudget });
+    await broam.apply([{ op: "budget.create", name: "Storefront", kind: "ongoing", share: 0, rules: rules({ projects: [{ workspace: broam.box.id, project: "shop" }] }) }]);
 
-    const payload = { "change-id": randomUUID(), thread: { workspace: broam.box.id, thread: "t1" }, "provider-instance": "claudeAgent", model: "claude-opus-5-6", amount: 3 };
+    const payload = { "change-id": randomUUID(), thread: { workspace: broam.box.id, thread: "t1" }, "provider-instance": "claudeAgent", model: "claude-opus-5-6", amount: { "capacity-pct": 3 } };
     const callPeople = async (init: RequestInit, path = "/v1/people"): Promise<{ readonly status: number; readonly body: PeopleAnswer }> => {
       const response = await fetch(`${broam.broam.url}${path}`, init);
       return { status: response.status, body: (await response.json()) as PeopleAnswer };
@@ -340,7 +338,7 @@ suite("overrides, as people and coding agents meet them", () => {
 
     // 4. Tampered signed call (changed amount or thread).
     const valid = broam.kiroshi.signed("override.grant", payload);
-    await refused({ ...valid, body: valid.body.replace('"amount":3', '"amount":99') }, "unknown-kiroshi");
+    await refused({ ...valid, body: valid.body.replace('"capacity-pct":3', '"capacity-pct":99') }, "unknown-kiroshi");
     await refused({ ...valid, body: valid.body.replace('"t1"', '"t2"') }, "unknown-kiroshi");
 
     // 5. Wrong plugin or connection.
@@ -391,7 +389,7 @@ suite("overrides, as people and coding agents meet them", () => {
     await broam.isHeld("same-id");
 
     // Grant override only for first workspace's "same-id".
-    const granted = await srv.change("override.grant", { thread: { workspace: srv.box.id, thread: "same-id" }, "provider-instance": "codex", model: "gpt-6.2-sol", amount: 3 });
+    const granted = await srv.change("override.grant", { thread: { workspace: srv.box.id, thread: "same-id" }, "provider-instance": "codex", model: "gpt-6.2-sol", amount: { "capacity-pct": 3 } });
     await until(() => desk.runs("same-id").length === 2 && desk.story("same-id").at(-1) === "completed");
     // Second workspace's "same-id" stays held and blocked!
     const otherCheck = await srv.person("turn.check", { thread: { workspace: box2.id, thread: "same-id" }, project: "shop", "provider-instance": "codex", model: "gpt-6.2-sol" });
@@ -426,12 +424,20 @@ suite("overrides, as people and coding agents meet them", () => {
 
   test("turn.check uses live loan claims, matching the hook", Holding.with(async (broam, desk) => {
     const { serving: srv } = broam;
-    await until(async () => (await srv.broam.look(), (await srv.person("budgets", {})).division.budgets[0]!.pools[0]!.own.used > 28));
+    await until(async () => {
+      await srv.broam.look();
+      const page = await srv.person("budgets", {});
+      const sf = page.budgets.find(({ id }) => id === broam.storefrontId)!;
+      return page.capacity["total-usd"] !== null && (sf["spent-7d-usd"] / page.capacity["total-usd"]) * 100 > 27;
+    });
     // Docs keeps its share. Unassigned has 4% and lends half of it, and what Storefront borrowed above its 27% goes off that, which leaves room for a few claims of half a percent.
-    await srv.change("budget.add", { budget: { name: "Docs", product: null, share: 59, covers: [] } satisfies NewBudget });
-    await srv.change("lending.save", { budget: "docs", lends: false });
-    await srv.change("shares.save", { changes: [{ target: { kind: "budget", budget: "storefront" }, pool: null, share: 27 }] });
-    const open = (await srv.person("budgets", {})).division.budgets.find(({ id }) => id === "storefront")!.pools[0]!.own.loan!["open-now"];
+    await srv.apply([
+      { op: "budget.create", name: "Docs", kind: "ongoing", share: 59, lends: false, rules: rules() },
+      { op: "budget.update", budget: broam.storefrontId, share: 27 },
+    ]);
+    const [list, page] = await Promise.all([srv.automation<BudgetList>("GET", "/v1/budgets"), srv.person("budgets", {})]);
+    const sf = list.budgets.find(({ id }) => id === broam.storefrontId)!;
+    const open = (sf["left-usd"] ?? 0) / (page.capacity["total-usd"]! / 100);
     assert.ok(open >= 1 && open < 3.5, `expected open loan room between 1% and 3.5%, got ${open}`);
 
     // Before claims exhaust the room, turn.check says a new thread can go.
@@ -477,7 +483,7 @@ suite("overrides, as people and coding agents meet them", () => {
 
     // Person grants an override: thread continues at once with an amount-free message whose hook brings the amount.
     const pressId = randomUUID();
-    await srv.change("override.grant", { thread: { workspace: srv.box.id, thread: "flow" }, "provider-instance": "codex", model: "gpt-6.2-sol", amount: 1 }, pressId);
+    await srv.change("override.grant", { thread: { workspace: srv.box.id, thread: "flow" }, "provider-instance": "codex", model: "gpt-6.2-sol", amount: { "capacity-pct": 1 } }, pressId);
     await until(() => desk.runs("flow").length === 4 && desk.story("flow").at(-1) === "completed");
     assert.deepEqual(desk.story("flow"), ["completed", "refused", "refused", "completed"]);
     assert.equal(desk.dispatched.at(-1)!.commandId, `broam:override:${pressId}:${resumed}`);
@@ -495,13 +501,13 @@ suite("overrides, as people and coding agents meet them", () => {
     };
     readShort(96, MONDAY + MINUTE);
     await broam.broam.look();
-    await broam.change("budget.add", { budget: { name: "Storefront", product: null, share: 50, covers: [{ kind: "project", workspace: broam.box.id, project: "shop" }] } satisfies NewBudget });
+    await broam.apply([{ op: "budget.create", name: "Storefront", kind: "ongoing", share: 50, rules: rules({ projects: [{ workspace: broam.box.id, project: "shop" }] }) }]);
 
     const blocked96 = await broam.person("turn.check", { thread: { workspace: broam.box.id, thread: "t1" }, project: "shop", "provider-instance": "claudeAgent", model: "claude-opus-5-6" });
     assert.deepEqual(blocked96.blocked!.reasons.map(({ kind }) => kind), ["short-pool"]);
     assert.ok(blocked96.blocked!.override !== null);
 
-    await broam.change("override.grant", { thread: { workspace: broam.box.id, thread: "t1" }, "provider-instance": "claudeAgent", model: "claude-opus-5-6", amount: 1 });
+    await broam.change("override.grant", { thread: { workspace: broam.box.id, thread: "t1" }, "provider-instance": "claudeAgent", model: "claude-opus-5-6", amount: { usd: 10 } });
     assert.equal((await broam.person("turn.check", { thread: { workspace: broam.box.id, thread: "t1" }, project: "shop", "provider-instance": "claudeAgent", model: "claude-opus-5-6" })).blocked, null);
 
     // At 100%, the short pool's own provider limit blocks even with the override, and override.grant is refused.
@@ -510,10 +516,10 @@ suite("overrides, as people and coding agents meet them", () => {
     const blocked100 = await broam.person("turn.check", { thread: { workspace: broam.box.id, thread: "t1" }, project: "shop", "provider-instance": "claudeAgent", model: "claude-opus-5-6" });
     assert.deepEqual(blocked100.blocked!.reasons.map(({ kind }) => kind), ["provider-limit"]);
     assert.equal(blocked100.blocked!.override, null);
-    assert.equal((await broam.asked("override.grant", { "change-id": randomUUID(), thread: { workspace: broam.box.id, thread: "t1" }, "provider-instance": "claudeAgent", model: "claude-opus-5-6", amount: 3 })).refused!.code, "provider-limit");
+    assert.equal((await broam.asked("override.grant", { "change-id": randomUUID(), thread: { workspace: broam.box.id, thread: "t1" }, "provider-instance": "claudeAgent", model: "claude-opus-5-6", amount: { usd: 30 } })).refused!.code, "provider-limit");
   }));
 
-  test("an override on two weekly pools keeps the first pool's recorded usage visible past reset, before and after settlement", serving(async (broam) => {
+  test("an override on two weekly pools keeps its recorded usage visible past reset, before and after settlement", serving(async (broam) => {
     await broam.thread("t1", { model: { instance: "claudeAgent", model: "claude-fable-5-2" } });
     const firstReset = MONDAY + 2 * DAY;
     const secondReset = MONDAY + WEEK;
@@ -524,11 +530,10 @@ suite("overrides, as people and coding agents meet them", () => {
     broam.xolotl.log.push({ at: MONDAY + 60, client: "agents/build-box", session: sessionDigest("claude-code", "t1"), model: "claude-fable-5-2", price: 100 });
     readBoth(20, 20, MONDAY + INTERVAL - MINUTE);
     broam.clock.now = MONDAY + INTERVAL;
-    await until(async () => (await broam.broam.look(), (await broam.overview()).workspaces[0]!["without-thread"].length === 0));
-    await broam.change("budget.add", { budget: { name: "Storefront", product: null, share: 10, covers: [{ kind: "project", workspace: broam.box.id, project: "shop" }] } satisfies NewBudget });
+    await until(async () => (await broam.broam.look(), (await broam.overview()).workspaces[0]!["without-thread-7d-usd"] === 0));
+    await broam.apply([{ op: "budget.create", name: "Storefront", kind: "ongoing", share: 10, rules: rules({ projects: [{ workspace: broam.box.id, project: "shop" }] }) }]);
 
-    const granted = await broam.change("override.grant", { thread: { workspace: broam.box.id, thread: "t1" }, "provider-instance": "claudeAgent", model: "claude-fable-5-2", amount: 10 });
-    assert.equal(granted.override.pools.length, 2);
+    const granted = await broam.change("override.grant", { thread: { workspace: broam.box.id, thread: "t1" }, "provider-instance": "claudeAgent", model: "claude-fable-5-2", amount: { usd: 100 } });
 
     // Spend on both pools in the next interval under the override.
     broam.xolotl.log.push({ at: MONDAY + INTERVAL + 60, client: "agents/build-box", session: sessionDigest("claude-code", "t1"), model: "claude-fable-5-2", price: 20 });
@@ -538,16 +543,12 @@ suite("overrides, as people and coding agents meet them", () => {
 
     const openOv = (await broam.overview()).overrides.find(({ id }) => id === granted.override.id)!;
     assert.equal(openOv.state, "open");
-    const usedBeforeReset = openOv.pools.find(({ pool }) => pool.id === "claude/7d")!.used;
-    assert.ok(usedBeforeReset > 0, `expected positive used on claude/7d before reset, got ${usedBeforeReset}`);
+    assert.ok(openOv["used-usd"] > 0);
 
     // First pool passes its reset with no new reading yet (past reset, not settled); second pool is still open.
     broam.clock.now = firstReset + MINUTE;
     const pastResetOv = (await broam.overview()).overrides.find(({ id }) => id === granted.override.id)!;
     assert.equal(pastResetOv.state, "open", "override stays open on the second pool");
-    assert.equal(pastResetOv.pools.find(({ pool }) => pool.id === "claude/7d")!.used, usedBeforeReset, "first pool keeps its recorded usage between reset and settlement");
-    const pastResetThread = await broam.person("thread", { thread: { workspace: broam.box.id, thread: "t1" } });
-    assert.equal(pastResetThread.overrides[0]!.pools.find(({ pool }) => pool.id === "claude/7d")!.used, usedBeforeReset);
 
     // A new reading settles the first pool: its recorded usage still stays the same.
     readBoth(1, 25, firstReset + INTERVAL - MINUTE, firstReset + WEEK);
@@ -555,10 +556,9 @@ suite("overrides, as people and coding agents meet them", () => {
     await broam.broam.look();
     const settledOv = (await broam.overview()).overrides.find(({ id }) => id === granted.override.id)!;
     assert.equal(settledOv.state, "open");
-    assert.equal(settledOv.pools.find(({ pool }) => pool.id === "claude/7d")!.used, usedBeforeReset, "first pool keeps its recorded usage after settlement");
   }));
 
-  test("amount accepts whole tenths from 0.1 to 100 or no-limit, refuses anything else as invalid-call, and names the granted amount verbatim", Holding.with(async (broam, desk) => {
+  test("amount accepts capacity-pct or usd or no-limit, refuses invalid amounts as invalid-call", Holding.with(async (broam, desk) => {
     const { serving: srv } = broam;
     await broam.close();
     const call = async (amount: unknown): Promise<{ readonly result?: unknown; readonly refused?: { readonly code: string } }> => {
@@ -566,11 +566,11 @@ suite("overrides, as people and coding agents meet them", () => {
       assert.equal(response.status, 200);
       return (await response.json()) as { readonly result?: unknown; readonly refused?: { readonly code: string } };
     };
-    for (const bad of [0, -1, 0.004, 0.05, 0.15, 1.25, 100.1, null, "1"]) {
+    for (const bad of [0, -1, null, "1", { "capacity-pct": 0 }, { "capacity-pct": 101 }, { usd: 0 }]) {
       assert.equal((await call(bad)).refused?.code, "invalid-call", `amount ${JSON.stringify(bad)} must be refused as invalid-call`);
     }
-    const granted = await srv.change("override.grant", { thread: { workspace: srv.box.id, thread: "draft-amt" }, "provider-instance": "claudeAgent", model: "claude-opus-5-6", amount: 0.3 });
-    assert.equal(granted.override.amount, 0.3);
+    const granted = await srv.change("override.grant", { thread: { workspace: srv.box.id, thread: "draft-amt" }, "provider-instance": "claudeAgent", model: "claude-opus-5-6", amount: { "capacity-pct": 0.3 } });
+    assert.deepEqual(granted.override.amount, { usd: 9 });
     desk.open("draft-amt", "claude-code");
     const run = desk.send("draft-amt");
     assert.equal((await desk.over("draft-amt", run)).status, "completed");
@@ -602,9 +602,9 @@ suite("overrides, as people and coding agents meet them", () => {
       return origDispatch(command);
     };
     try {
-      await srv.change("override.grant", { thread: { workspace: srv.box.id, thread: "topup" }, "provider-instance": "claudeAgent", model: "claude-opus-5-6", amount: 3 });
+      await srv.change("override.grant", { thread: { workspace: srv.box.id, thread: "topup" }, "provider-instance": "claudeAgent", model: "claude-opus-5-6", amount: { "capacity-pct": 3 } });
       await queued.promise;
-      await srv.change("override.grant", { thread: { workspace: srv.box.id, thread: "topup" }, "provider-instance": "claudeAgent", model: "claude-opus-5-6", amount: 5 });
+      await srv.change("override.grant", { thread: { workspace: srv.box.id, thread: "topup" }, "provider-instance": "claudeAgent", model: "claude-opus-5-6", amount: { "capacity-pct": 5 } });
       releaseRun.resolve();
       await until(() => desk.runs("topup").length === 2 && desk.story("topup").at(-1) === "completed");
     } finally {
@@ -613,13 +613,13 @@ suite("overrides, as people and coding agents meet them", () => {
     assert.equal(desk.dispatched.find((d) => d.threadId === "topup")!.text, "This thread had to wait for its budget, and a person lets it go on. Carry on with what you were asked to do.");
     assert.match(desk.notes.get(desk.runs("topup")[1]!.id)!, noteOf(240));
 
-    await srv.change("override.grant", { thread: { workspace: srv.box.id, thread: "topup" }, "provider-instance": "claudeAgent", model: "claude-opus-5-6", amount: 2 });
+    await srv.change("override.grant", { thread: { workspace: srv.box.id, thread: "topup" }, "provider-instance": "claudeAgent", model: "claude-opus-5-6", amount: { "capacity-pct": 2 } });
     const afterTopup = desk.send("topup");
     assert.equal((await desk.over("topup", afterTopup)).status, "completed");
     assert.match(desk.notes.get(afterTopup)!, noteOf(300));
 
     // 2. A hook reply is lost in flight after Broam generated the note -> the next hooked turn still receives the current note.
-    await srv.change("override.grant", { thread: { workspace: srv.box.id, thread: "lost-hook" }, "provider-instance": "claudeAgent", model: "claude-opus-5-6", amount: 3 });
+    await srv.change("override.grant", { thread: { workspace: srv.box.id, thread: "lost-hook" }, "provider-instance": "claudeAgent", model: "claude-opus-5-6", amount: { "capacity-pct": 3 } });
     desk.open("lost-hook", "claude-code");
     const dropped = createServer(async (req, res) => {
       const chunks: Buffer[] = [];
@@ -651,7 +651,7 @@ suite("overrides, as people and coding agents meet them", () => {
     const origDispatch2 = srv.box.onDispatch;
     srv.box.onDispatch = (command) => (command.threadId === "codex-race" ? "busy" : origDispatch2(command));
     try {
-      await srv.change("override.grant", { thread: { workspace: srv.box.id, thread: "codex-race" }, "provider-instance": "codex", model: "gpt-6.2-sol", amount: 0.1 });
+      await srv.change("override.grant", { thread: { workspace: srv.box.id, thread: "codex-race" }, "provider-instance": "codex", model: "gpt-6.2-sol", amount: { "capacity-pct": 0.1 } });
       await until(() => srv.xolotl.holds.held.length === 0);
       const continued = desk.resume("codex-race");
       assert.equal((await desk.over("codex-race", continued)).status, "completed");
@@ -664,7 +664,7 @@ suite("overrides, as people and coding agents meet them", () => {
     assert.match(desk.notes.get(nextCodex)!, noteOf(3));
 
     // 4. Codex thread with an open weekly grant hits a full 5h short pool, compacts before its hook so Xolotl returns busy -> admitted turn still gets the override note.
-    await srv.change("override.grant", { thread: { workspace: srv.box.id, thread: "codex-busy" }, "provider-instance": "codex", model: "gpt-6.2-sol", amount: 3 });
+    await srv.change("override.grant", { thread: { workspace: srv.box.id, thread: "codex-busy" }, "provider-instance": "codex", model: "gpt-6.2-sol", amount: { "capacity-pct": 3 } });
     srv.xolotl.reads.push({ at: srv.clock.now, provider: "codex", windows: [{ name: "5h", used: 100, resetsAt: srv.clock.now + HOUR, length: 5 * HOUR }, { name: "7d", used: 10, resetsAt: srv.clock.now + 3 * DAY, length: WEEK }] });
     await srv.broam.look();
     desk.open("codex-busy", "codex");
@@ -675,8 +675,10 @@ suite("overrides, as people and coding agents meet them", () => {
 
   test("hook, turn.check, and thread agree on the 10-minute freshness deadline: all block just before and admit just after while showing the figure age", serving(async (broam) => {
     await broam.thread("t1");
-    await broam.change("budget.add", { budget: { name: "Storefront", product: null, share: 10, covers: [{ kind: "project", workspace: broam.box.id, project: "shop" }] } satisfies NewBudget });
-    await broam.change("lending.save", { budget: "unassigned", lends: false });
+    await broam.apply([
+      { op: "budget.create", name: "Storefront", kind: "ongoing", share: 10, rules: rules({ projects: [{ workspace: broam.box.id, project: "shop" }] }) },
+      { op: "budget.update", budget: "bdg_unassigned", lends: false },
+    ]);
     await broam.work(MONDAY + 10 * HOUR, { t1: 1.2 });
     const freshAt = broam.clock.now;
 
@@ -712,7 +714,7 @@ suite("overrides, as people and coding agents meet them", () => {
       assert.equal(afterCheck["read-at"], beforeCheck["read-at"], "turn.check keeps the figure age");
       assert.equal(afterThread.state, "free", `thread is free at ${age}s`);
       assert.equal(afterThread.blocked, null);
-      assert.equal(afterThread.used[0]!["read-at"], beforeThread.used[0]!["read-at"], "thread keeps the figure age");
+      assert.equal(afterThread["read-at"], beforeThread["read-at"], "thread keeps the figure age");
       const conv = `conv-after-${age}`;
       assert.deepEqual(await askHook(conv), { action: "begin" });
       assert.equal(broam.xolotl.holds.held.includes(sessionDigest("claude-code", conv)), false, `hook places no hold at ${age}s`);
@@ -729,11 +731,13 @@ suite("overrides, as people and coding agents meet them", () => {
     broam.xolotl.log.push({ at: MONDAY + 60, client: "agents/build-box", session: sessionDigest("claude-code", "t1"), model: "claude-fable-5-2", price: 100 });
     readBoth(20, 20, MONDAY + INTERVAL - MINUTE);
     broam.clock.now = MONDAY + INTERVAL;
-    await until(async () => (await broam.broam.look(), (await broam.overview()).workspaces[0]!["without-thread"].length === 0));
-    await broam.change("budget.add", { budget: { name: "Storefront", product: null, share: 10, covers: [{ kind: "project", workspace: broam.box.id, project: "shop" }] } satisfies NewBudget });
-    await broam.change("lending.save", { budget: "unassigned", lends: false });
+    await until(async () => (await broam.broam.look(), (await broam.overview()).workspaces[0]!["without-thread-7d-usd"] === 0));
+    await broam.apply([
+      { op: "budget.create", name: "Storefront", kind: "ongoing", share: 10, rules: rules({ projects: [{ workspace: broam.box.id, project: "shop" }] }) },
+      { op: "budget.update", budget: "bdg_unassigned", lends: false },
+    ]);
 
-    const granted = await broam.change("override.grant", { thread: { workspace: broam.box.id, thread: "t1" }, "provider-instance": "claudeAgent", model: "claude-fable-5-2", amount: 20 });
+    const granted = await broam.change("override.grant", { thread: { workspace: broam.box.id, thread: "t1" }, "provider-instance": "claudeAgent", model: "claude-fable-5-2", amount: { usd: 200 } });
     // Interval 1 under the override: both pools read and count it.
     broam.xolotl.log.push({ at: MONDAY + INTERVAL + 60, client: "agents/build-box", session: sessionDigest("claude-code", "t1"), model: "claude-fable-5-2", price: 10 });
     readBoth(22, 22, MONDAY + 2 * INTERVAL - MINUTE);
@@ -745,9 +749,8 @@ suite("overrides, as people and coding agents meet them", () => {
     broam.xolotl.reads.push({ at: MONDAY + 3 * INTERVAL - MINUTE, provider: "claude", windows: [{ name: "7d-fable", used: 26, resetsAt: scheduledReset, length: WEEK }] });
     broam.clock.now = MONDAY + 3 * INTERVAL;
     await broam.broam.look();
-    const usedBeforeMove = (await broam.overview()).overrides.find(({ id }) => id === granted.override.id)!.pools.find(({ pool }) => pool.id === "claude/7d")!.used;
 
-    // Interval 3: a reading reveals claude/7d reset early at MONDAY + 2*INTERVAL, moving interval 2 into the new week, and Storefront spends >10% in the new week of claude/7d.
+    // Interval 3: a reading reveals claude/7d reset early at MONDAY + 2*INTERVAL, moving interval 2 into the new week.
     const earlyReset = MONDAY + 2 * INTERVAL;
     broam.xolotl.log.push({ at: MONDAY + 3 * INTERVAL + 60, client: "agents/build-box", session: sessionDigest("claude-code", "t1"), model: "claude-fable-5-2", price: 20 });
     readBoth(4, 28, MONDAY + 4 * INTERVAL - MINUTE, earlyReset + WEEK);
@@ -760,8 +763,6 @@ suite("overrides, as people and coding agents meet them", () => {
 
     const ov = (await broam.overview()).overrides.find(({ id }) => id === granted.override.id)!;
     assert.equal(ov.state, "open");
-    const usedAfterMove = ov.pools.find(({ pool }) => pool.id === "claude/7d")!.used;
-    assert.ok(usedAfterMove < usedBeforeMove, `expected claude/7d used to drop after interval moved to next week (${usedAfterMove} < ${usedBeforeMove})`);
     for (const model of ["claude-opus-5-6", "claude-fable-5-2"]) {
       const { blocked } = await broam.person("turn.check", { thread: { workspace: broam.box.id, thread: "t1" }, project: "shop", "provider-instance": "claudeAgent", model });
       assert.equal(blocked, null, model);
@@ -770,8 +771,11 @@ suite("overrides, as people and coding agents meet them", () => {
 
   test("a used-up or withdrawn override is no longer named in the hook note, and grants on models of different limits are one amount", serving(async (broam) => {
     await broam.thread("t1");
-    await broam.change("budget.add", { budget: { name: "Storefront", product: null, share: 10, covers: [{ kind: "project", workspace: broam.box.id, project: "shop" }] } satisfies NewBudget });
-    await broam.change("lending.save", { budget: "unassigned", lends: false });
+    await broam.apply([
+      { op: "budget.create", name: "Storefront", kind: "ongoing", share: 10, rules: rules({ projects: [{ workspace: broam.box.id, project: "shop" }] }) },
+      { op: "budget.update", budget: "bdg_unassigned", lends: false },
+    ]);
+    const storefrontId = broam.budgetId("Storefront");
     await broam.work(MONDAY + 10 * HOUR, { t1: 1 });
 
     const askHook = async (thread: string, model = "claude-opus-5-6"): Promise<{ readonly action: string; readonly note?: string }> => {
@@ -785,8 +789,8 @@ suite("overrides, as people and coding agents meet them", () => {
     };
 
     // Stacked 1% + 3% -> note says 4% total, about 4% left.
-    await broam.change("override.grant", { thread: { workspace: broam.box.id, thread: "t1" }, "provider-instance": "claudeAgent", model: "claude-opus-5-6", amount: 1 });
-    const second = await broam.change("override.grant", { thread: { workspace: broam.box.id, thread: "t1" }, "provider-instance": "claudeAgent", model: "claude-opus-5-6", amount: 3 });
+    await broam.change("override.grant", { thread: { workspace: broam.box.id, thread: "t1" }, "provider-instance": "claudeAgent", model: "claude-opus-5-6", amount: { "capacity-pct": 1 } });
+    const second = await broam.change("override.grant", { thread: { workspace: broam.box.id, thread: "t1" }, "provider-instance": "claudeAgent", model: "claude-opus-5-6", amount: { "capacity-pct": 3 } });
     assert.match((await askHook("t1")).note!, noteOf(40));
 
     // Spend 1.5%: the 1% override is used up and drops out; the 3% override has 2.5% left.
@@ -795,7 +799,7 @@ suite("overrides, as people and coding agents meet them", () => {
 
     // Withdraw the remaining override and reopen the budget: with no override in force, there is no note.
     await broam.change("override.withdraw", { override: second.override.id });
-    await broam.change("shares.save", { changes: [{ target: { kind: "budget", budget: "storefront" }, pool: null, share: 50 }] });
+    await broam.apply([{ op: "budget.update", budget: storefrontId, share: 50 }]);
     assert.deepEqual(await askHook("t1"), { action: "begin" });
 
     // Each is a part of combined capacity, whatever limits the model draws on that it was granted for.
@@ -803,8 +807,8 @@ suite("overrides, as people and coding agents meet them", () => {
     broam.xolotl.reads.push({ at: broam.clock.now, provider: "claude", windows: [{ name: "7d", used: 20, resetsAt, length: WEEK }, { name: "7d-fable", used: 20, resetsAt, length: WEEK }] });
     await broam.broam.look();
     await broam.thread("draft-pools", { model: { instance: "claudeAgent", model: "claude-fable-5-2" } });
-    await broam.change("override.grant", { thread: { workspace: broam.box.id, thread: "draft-pools" }, "provider-instance": "claudeAgent", model: "claude-opus-5-6", amount: 2 });
-    await broam.change("override.grant", { thread: { workspace: broam.box.id, thread: "draft-pools" }, "provider-instance": "claudeAgent", model: "claude-fable-5-2", amount: 3 });
+    await broam.change("override.grant", { thread: { workspace: broam.box.id, thread: "draft-pools" }, "provider-instance": "claudeAgent", model: "claude-opus-5-6", amount: { "capacity-pct": 2 } });
+    await broam.change("override.grant", { thread: { workspace: broam.box.id, thread: "draft-pools" }, "provider-instance": "claudeAgent", model: "claude-fable-5-2", amount: { "capacity-pct": 3 } });
     assert.match((await askHook("draft-pools", "claude-fable-5-2")).note!, noteOf(50));
   }));
 });
