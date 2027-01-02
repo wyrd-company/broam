@@ -297,6 +297,7 @@ export function threadView(context: CheckContext, ref: ThreadRef): ThreadView | 
     now,
   );
   const continuedEntry = front.continued?.find((c) => c.workspace === ref.workspace && c.thread === ref.thread) ?? null;
+  const release = releaseOf(front.going.releases ?? [], standing, drawn);
 
   return {
     caller,
@@ -312,8 +313,8 @@ export function threadView(context: CheckContext, ref: ThreadRef): ThreadView | 
     estimated,
     "read-at": timeOrNull(readAt),
     overrides: ownOverrides,
-    continued: continuedEntry === null ? null : { at: time(continuedEntry.at), text: continuedEntry.kind === "override" ? "Override granted" : "Budget opened" },
-    release: releaseOf(front.going.releases ?? [], standing, drawn),
+    continued: continuedEntry === null ? null : { at: time(continuedEntry.at), text: continuedEntry.kind === "override" ? "Override granted" : release !== null ? "It is ready work" : "Budget opened" },
+    release,
   };
 }
 

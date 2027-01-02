@@ -3,10 +3,10 @@ import { suite, test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 
 import type { ReadyEvent } from "../src/interface/gate-events.generated.ts";
-import type { AdmittedStart, GateList, StartAnswer, StartRequest, TurnAnswer, WaitingStart } from "../src/interface/v0-2/http-api.generated.ts";
+import type { AdmittedStart, GateList, StartAnswer, StartRequest, TurnAnswer, WaitingStart } from "../src/interface/http-api.generated.ts";
 import { DAY, HOUR, INTERVAL, MINUTE, WEEK } from "../src/pools/types.ts";
 import { sessionDigest } from "../src/sources/sessions.ts";
-import { Serving } from "./serving.ts";
+import { rules, Serving } from "./serving.ts";
 import { NatsStandIn } from "./stand-ins/nats.ts";
 import { T3CodeStandIn, type Dispatched } from "./stand-ins/t3code.ts";
 import { MONDAY } from "./told.ts";
@@ -27,8 +27,10 @@ const deleteStart = (srv: Serving, id: string): Promise<void> =>
 const gatesOf = (srv: Serving): Promise<GateList> =>
   srv.automation<GateList>("GET", "/v1/gates");
 
-const gate = (all: GateList, budget: string, pool: string) =>
-  all.gates.find((one) => one.budget === budget && one.pool === pool)!;
+const gate = (all: GateList, srv: Serving, budget: string) => {
+  const id = budget === "unassigned" ? "bdg_unassigned" : srv.budgetId(budget);
+  return all.budgets.find((one) => one.kind === "budget" && one.budget === id)!;
+};
 
 /**
  * Sets up the middle of a week of Claude, which takes $1,000 beside next to nothing for Codex. Of combined capacity
@@ -45,16 +47,17 @@ async function setupNarrowed(srv: Serving, used: Readonly<Record<keyof typeof NA
   srv.xolotl.reads.push({ at: MONDAY + DAY - MINUTE, provider: "codex", windows: [{ name: "7d", used: 0, resetsAt, length: WEEK }] });
   await srv.broam.look();
 
-  await srv.change("budget.add", { budget: { name: "Storefront", product: null, share: 40, covers: [] } });
-  await srv.change("budget.add", { budget: { name: "Billing", product: null, share: 30, covers: [] } });
-  await srv.change("lending.save", { budget: "storefront", lends: false });
-  await srv.change("lending.save", { budget: "billing", lends: false });
-  await srv.change("lending.save", { budget: "unassigned", lends: false });
+  await srv.apply([
+    { op: "budget.create", name: "Storefront", kind: "ongoing", share: 40, lends: false, rules: rules({ projects: [{ workspace: srv.box.id, project: "shop" }] }) },
+    { op: "budget.create", name: "Billing", kind: "ongoing", share: 30, lends: false, rules: rules({ projects: [{ workspace: srv.box.id, project: "billing" }] }) },
+    { op: "budget.update", budget: "bdg_unassigned", lends: false },
+  ]);
+  srv.alias("storefront", srv.budgetId("Storefront"));
+  srv.alias("billing", srv.budgetId("Billing"));
 
   // Create one thread per budget so measured intervals attribute cleanly to each budget.
-  for (const [id, owner] of [["t-sf", "storefront"], ["t-bill", "billing"], ["t-un", null]] as const) {
-    await srv.thread(id, { conversations: [{ driver: "claudeAgent", id }] });
-    if (owner !== null) await srv.automation("PUT", "/v1/threads/{thread}/label", { owner }, { thread: id });
+  for (const [id, project] of [["t-sf", "shop"], ["t-bill", "billing"], ["t-un", "other"]] as const) {
+    await srv.thread(id, { project, conversations: [{ driver: "claudeAgent", id }] });
   }
 
   const entries = Object.entries(used).map(([thread, percent]) => ({ thread, percent }));
@@ -80,7 +83,7 @@ async function setupNarrowed(srv: Serving, used: Readonly<Record<keyof typeof NA
   await srv.broam.look();
   await srv.learn(10, "claude");
   await srv.learn(0.1, "codex");
-  await until(async () => (await srv.broam.look(), (await srv.overview()).workspaces[0]!["without-thread"].length === 0));
+  await until(async () => (await srv.broam.look(), (await srv.overview()).workspaces[0]!["without-thread-7d-usd"] === 0));
 }
 
 /** Sets a Claude run in T3 Code and asks Broam's turn hook for it. */
@@ -129,21 +132,10 @@ async function askTurn(
     ...(opts.scheduledTaskId == null ? {} : { scheduledTaskId: opts.scheduledTaskId }),
     ...(opts.isWake === true ? { isWake: true } : {}),
   };
-  if (opts.owner !== undefined) {
-    srv.box.setThread({
-      id: thread,
-      project: "shop",
-      title: thread,
-      model: { instance: driver, model },
-      ranAt: nowSec,
-      conversations: [{ driver, id: conv }],
-      runs: prior,
-    });
-    await srv.automation("PUT", "/v1/threads/{thread}/label", { owner: opts.owner }, { thread });
-  }
+  const project = opts.owner === "billing" ? "billing" : opts.owner === "storefront" || opts.owner === undefined ? "shop" : "other";
   srv.box.setThread({
     id: thread,
-    project: "shop",
+    project,
     title: thread,
     model: { instance: driver, model },
     ranAt: nowSec,
@@ -159,10 +151,10 @@ suite("narrowed gates end to end", () => {
     try {
       await setupNarrowed(srv);
       const gates = await gatesOf(srv);
-      assert.equal(gate(gates, "storefront", "claude/7d").state, "narrowed");
-      assert.equal(gate(gates, "storefront", "claude/7d").reopens, null);
-      assert.equal(gate(gates, "storefront", "claude/7d").reasons[0]!.kind, "narrowed");
-      assert.equal(gate(gates, "billing", "claude/7d").state, "open");
+      assert.equal(gate(gates, srv, "storefront").state, "narrowed");
+      assert.equal(gate(gates, srv, "storefront").reopens, null);
+      assert.equal(gate(gates, srv, "storefront").reasons[0]!.kind, "narrowed");
+      assert.equal(gate(gates, srv, "billing").state, "open");
 
       // Two concurrent starts for narrowed storefront on Claude: exactly one admitted, one waits with kind "narrowed".
       const [a1, a2] = await Promise.all([
@@ -227,7 +219,7 @@ suite("narrowed gates end to end", () => {
     const srv = await Serving.start(false);
     try {
       await setupNarrowed(srv);
-      assert.equal(gate(await gatesOf(srv), "storefront", "claude/7d").state, "narrowed");
+      assert.equal(gate(await gatesOf(srv), srv, "storefront").state, "narrowed");
 
       // Admit S1 and begin its run so it holds the narrowed place a day later and across a restart.
       const s1 = (await askStart(srv, { "request-id": "hys-1", owner: "storefront", "work-type": "building", models: [CLAUDE_MODEL] })) as AdmittedStart;
@@ -241,18 +233,18 @@ suite("narrowed gates end to end", () => {
 
       await srv.restart();
       const afterRestart = await gatesOf(srv);
-      assert.equal(gate(afterRestart, "storefront", "claude/7d").state, "narrowed", "it is narrowed as before");
+      assert.equal(gate(afterRestart, srv, "storefront").state, "narrowed", "it is narrowed as before");
       const s2 = (await askStart(srv, { "request-id": "hys-2", owner: "storefront", "work-type": "building", models: [CLAUDE_MODEL] })) as WaitingStart;
       assert.equal(s2.status, "waiting");
       assert.equal(s2.reasons[0]!.kind, "narrowed", "S1's active run still holds the narrowed place across restart");
 
       // The reset of Claude's week ends nothing of that. Seven days after it was used, it counts no more.
       srv.clock.now = resetsAt + 10;
-      assert.equal(gate(await gatesOf(srv), "storefront", "claude/7d").state, "narrowed");
+      assert.equal(gate(await gatesOf(srv), srv, "storefront").state, "narrowed");
       srv.clock.now = MONDAY + 3.5 * DAY + WEEK + INTERVAL;
       srv.xolotl.reads.push({ at: srv.clock.now - 60, provider: "claude", windows: [{ name: "7d", used: 0, resetsAt: resetsAt + WEEK, length: WEEK }] });
       await srv.broam.look();
-      assert.equal(gate(await gatesOf(srv), "storefront", "claude/7d").state, "open");
+      assert.equal(gate(await gatesOf(srv), srv, "storefront").state, "open");
       const s2Admitted = (await readStart(srv, s2.start, 0)) as AdmittedStart;
       assert.equal(s2Admitted.status, "admitted");
     } finally {
@@ -296,7 +288,7 @@ suite("narrowed gates end to end", () => {
       const ref = { workspace: srv.box.id, thread: "sched-2" };
       const view = await srv.person("thread", { thread: ref });
       assert.deepEqual([view.state, view["held-run"], view.blocked?.reasons, view.blocked?.reopens, view.blocked?.ask], ["held", "r-sched-2", listed!.reasons, null, null]);
-      assert.deepEqual(view.blocked?.override?.amounts, [1, 3, 5]);
+      assert.deepEqual(view.blocked?.override?.amounts, [{ "capacity-pct": 1 }, { "capacity-pct": 3 }, { "capacity-pct": 5 }]);
       const checked = await srv.person("turn.check", { thread: ref, project: "shop", "provider-instance": "claudeAgent", model: "claude-opus-5-6" });
       assert.equal(checked.blocked, null, "a person's message to that thread goes");
 
@@ -345,7 +337,7 @@ suite("narrowed gates end to end", () => {
       const t2 = srv.box.threads.get("sched-2")!;
       srv.box.setThread({ ...t2, runs: [{ ...t2.runs![0]!, status: "failed", endedAt: srv.clock.now + 1, failure: { class: "usage_limit", message: "Held", resetsAt: MONDAY + WEEK } }] });
       await srv.broam.look();
-      await srv.change("override.grant", { thread: { workspace: srv.box.id, thread: "sched-2" }, "provider-instance": "claudeAgent", model: "claude-opus-5-6", amount: 1, "held-run": "r-sched-2" });
+      await srv.change("override.grant", { thread: { workspace: srv.box.id, thread: "sched-2" }, "provider-instance": "claudeAgent", model: "claude-opus-5-6", amount: { usd: 10 }, "held-run": "r-sched-2" });
       await until(() => dispatches.some((d) => d.threadId === "sched-2"));
     } finally {
       await srv.stop();
@@ -377,13 +369,12 @@ suite("narrowed gates end to end", () => {
       assert.equal((await askStart(srv, { "request-id": "route-again", owner: "storefront", "work-type": "building", models: [CLAUDE_MODEL] })).status, "admitted");
 
       // 3. Delegated start under an overridden parent thread passes the narrowed gate on Claude.
-      await srv.thread("orch", { conversations: [{ driver: "claudeAgent", id: "conv-orch" }] });
-      await srv.automation("PUT", "/v1/threads/{thread}/label", { owner: "storefront" }, { thread: "orch" });
+      await srv.thread("orch", { project: "shop", conversations: [{ driver: "claudeAgent", id: "conv-orch" }] });
       await srv.change("override.grant", {
         thread: { workspace: srv.box.id, thread: "orch" },
         "provider-instance": "claudeAgent",
         model: "claude-opus-5-6",
-        amount: 3,
+        amount: { usd: 30 },
       });
       const del = await askStart(srv, { "request-id": "route-del", owner: "storefront", "work-type": "building", "for-thread": "orch", delegated: true, models: [CLAUDE_MODEL] });
       assert.equal(del.status, "admitted", "override on for-thread passes narrowed gate for delegated start");
@@ -391,10 +382,10 @@ suite("narrowed gates end to end", () => {
       // 4. Ready work passes it on its release, while the same without one waits.
       srv.launch = () => null;
       assert.equal((await askStart(srv, { "request-id": "route-waits", owner: "storefront", "work-type": "building", models: [CLAUDE_MODEL] })).status, "waiting");
-      await srv.change("ready.add", { item: { kind: "owner", owner: "storefront" } });
+      await srv.apply([{ op: "ready.upsert", work: { kind: "budget", budget: srv.budgetId("Storefront") } }]);
       await until(async () => (await srv.broam.look(), nats.stream.some(({ event }) => event.type === "broam.ready.released")));
       const { "launch-id": launch } = nats.stream.find(({ event }) => event.type === "broam.ready.released")!.event as ReadyEvent;
-      assert.equal((await askStart(srv, { "request-id": "route-ready", owner: "storefront", "work-type": "building", "launch-id": launch, models: [CLAUDE_MODEL] })).status, "admitted");
+      assert.equal((await askStart(srv, { "request-id": "route-ready", owner: srv.budgetId("Storefront"), "work-type": "building", "launch-id": launch, models: [CLAUDE_MODEL] })).status, "admitted");
     } finally {
       await srv.stop();
     }
@@ -406,7 +397,7 @@ suite("narrowed gates end to end", () => {
     srv.box.onDispatch = (sent) => (dispatches.push(sent), null);
     try {
       await setupNarrowed(srv, { "t-sf": 30, "t-bill": 18, "t-un": 5 });
-      assert.equal(gate(await gatesOf(srv), "storefront", "claude/7d").state, "open");
+      assert.equal(gate(await gatesOf(srv), srv, "storefront").state, "open");
 
       // Admit S1 while open and begin its run.
       const s1 = (await askStart(srv, { "request-id": "open-then-narrow-1", owner: "storefront", "work-type": "building", models: [CLAUDE_MODEL] })) as AdmittedStart;
@@ -418,7 +409,7 @@ suite("narrowed gates end to end", () => {
       srv.clock.now += INTERVAL;
       srv.xolotl.reads.push({ at: srv.clock.now - MINUTE, provider: "claude", windows: [{ name: "7d", used: 81.2, resetsAt: MONDAY + WEEK, length: WEEK }] });
       await srv.broam.look();
-      assert.equal(gate(await gatesOf(srv), "storefront", "claude/7d").state, "narrowed");
+      assert.equal(gate(await gatesOf(srv), srv, "storefront").state, "narrowed");
 
       // Now S2 arrives -> blocked because S1's already-running run holds storefront's one place!
       const s2 = (await askStart(srv, { "request-id": "open-then-narrow-2", owner: "storefront", "work-type": "building", models: [CLAUDE_MODEL] })) as WaitingStart;
@@ -472,11 +463,9 @@ suite("narrowed gates end to end", () => {
       await setupNarrowed(srv);
       // Cover a project under storefront so even brand-new threads created during an outage belong to storefront immediately on reconnect.
       await srv.thread("t-outage-seed", { project: "outage-proj", conversations: [] });
-      await srv.change("budget.edit", {
-        budget: "storefront",
-        name: "Storefront",
-        covers: [{ kind: "project", workspace: srv.box.id, project: "outage-proj" }],
-      });
+      await srv.apply([
+        { op: "budget.update", budget: srv.budgetId("Storefront"), rules: rules({ projects: [{ workspace: srv.box.id, project: "shop" }, { workspace: srv.box.id, project: "outage-proj" }] }) },
+      ]);
 
       // 1. Halt Broam, start an unhooked scheduled-task run during the outage, and gate its detail read on reconnect.
       await srv.halt();
@@ -682,7 +671,7 @@ suite("narrowed gates end to end", () => {
         conversations: [{ driver: "claudeAgent", id: "conv-early" }],
         runs: [prevAgentRun],
       });
-      await srv.automation("PUT", "/v1/threads/{thread}/label", { owner: "storefront" }, { thread: "t-early" });
+      await srv.apply([{ op: "thread.reattribute", threads: [{ workspace: srv.box.id, thread: "t-early" }], budget: srv.budgetId("Storefront") }]);
 
       // 1. Hook asks before T3 Code creates the new run -> origin unknown -> must pass narrowed gate with zero holds!
       const earlyHook = await srv.automation<TurnAnswer>("POST", "/v1/turns", {
@@ -742,7 +731,7 @@ suite("narrowed gates end to end", () => {
         conversations: [{ driver: "claudeAgent", id: "conv-sched-b2" }],
         runs: [],
       });
-      await srv.automation("PUT", "/v1/threads/{thread}/label", { owner: "storefront" }, { thread: "t-sched-b2" }, 200, joined2.token);
+      await srv.apply([{ op: "thread.reattribute", threads: [{ workspace: box2.id, thread: "t-sched-b2" }], budget: srv.budgetId("Storefront") }]);
       await sleep(30);
 
       let releaseSnapshot!: () => void;
@@ -834,7 +823,7 @@ suite("narrowed gates end to end", () => {
         conversations: [{ driver: "claudeAgent", id: "conv-replay-b2" }],
         runs: [],
       });
-      await srv.automation("PUT", "/v1/threads/{thread}/label", { owner: "storefront" }, { thread: "t-replay-b2" }, 200, joined2.token);
+      await srv.apply([{ op: "thread.reattribute", threads: [{ workspace: box2.id, thread: "t-replay-b2" }], budget: srv.budgetId("Storefront") }]);
       await sleep(30);
 
       // Disconnect box2 with replay delayed; start scheduled run during outage; box1 MUST wait before synchronized!
@@ -951,7 +940,7 @@ suite("narrowed gates end to end", () => {
         conversations: [{ driver: "claudeAgent", id: "conv-b2-active" }],
         runs: [b2Run],
       });
-      await srv.automation("PUT", "/v1/threads/{thread}/label", { owner: "storefront" }, { thread: "t-b2-active" }, 200, joined2.token);
+      await srv.apply([{ op: "thread.reattribute", threads: [{ workspace: box2.id, thread: "t-b2-active" }], budget: srv.budgetId("Storefront") }]);
       await sleep(60);
 
       // Confirm b2Run blocks box1 while box2 is current.
@@ -1079,11 +1068,13 @@ suite("narrowed gates end to end", () => {
       srv.xolotl.reads.push({ at: MONDAY, provider: "claude", windows: [{ name: "7d", used: 10, resetsAt: week1Reset, length: WEEK }] });
       srv.clock.now = week1Reset - 120;
       await srv.broam.look();
-      await srv.change("budget.add", { budget: { name: "Storefront", product: null, share: 40, covers: [] } });
-      await srv.change("budget.add", { budget: { name: "Billing", product: null, share: 30, covers: [] } });
-      await srv.change("lending.save", { budget: "storefront", lends: false });
-      await srv.change("lending.save", { budget: "billing", lends: false });
-      await srv.change("lending.save", { budget: "unassigned", lends: false });
+      await srv.apply([
+        { op: "budget.create", name: "Storefront", kind: "ongoing", share: 40, lends: false, rules: rules({ projects: [{ workspace: srv.box.id, project: "shop" }] }) },
+        { op: "budget.create", name: "Billing", kind: "ongoing", share: 30, lends: false, rules: rules({ projects: [{ workspace: srv.box.id, project: "billing" }] }) },
+        { op: "budget.update", budget: "bdg_unassigned", lends: false },
+      ]);
+      srv.alias("storefront", srv.budgetId("Storefront"));
+      srv.alias("billing", srv.budgetId("Billing"));
 
       const s1 = (await askStart(srv, { "request-id": "cross-reset-1", owner: "storefront", "work-type": "building", models: [CLAUDE_MODEL] })) as AdmittedStart;
       assert.equal(s1.status, "admitted");
@@ -1115,11 +1106,9 @@ suite("narrowed gates end to end", () => {
       const week2Start = week1Reset;
       const week2Reset = week2Start + WEEK;
       const week2Half = week2Start + 3.5 * DAY;
-      await srv.thread("t-sf-w2", { conversations: [{ driver: "claudeAgent", id: "t-sf-w2" }] });
-      await srv.automation("PUT", "/v1/threads/{thread}/label", { owner: "storefront" }, { thread: "t-sf-w2" });
-      await srv.thread("t-bill-w2", { conversations: [{ driver: "claudeAgent", id: "t-bill-w2" }] });
-      await srv.automation("PUT", "/v1/threads/{thread}/label", { owner: "billing" }, { thread: "t-bill-w2" });
-      await srv.thread("t-none-w2", { conversations: [{ driver: "claudeAgent", id: "t-none-w2" }] });
+      await srv.thread("t-sf-w2", { project: "shop", conversations: [{ driver: "claudeAgent", id: "t-sf-w2" }] });
+      await srv.thread("t-bill-w2", { project: "billing", conversations: [{ driver: "claudeAgent", id: "t-bill-w2" }] });
+      await srv.thread("t-none-w2", { project: "other", conversations: [{ driver: "claudeAgent", id: "t-none-w2" }] });
       srv.xolotl.reads.push({ at: week2Start + DAY - MINUTE, provider: "claude", windows: [{ name: "7d", used: 0, resetsAt: week2Reset, length: WEEK }] });
       const from = week2Half - 4 * INTERVAL;
       for (let i = 0; i < 4; i++) {
@@ -1133,8 +1122,8 @@ suite("narrowed gates end to end", () => {
       srv.clock.now = week2Half;
       await srv.broam.look();
       await srv.learn();
-      await until(async () => (await srv.broam.look(), (await srv.overview()).workspaces[0]!["without-thread"].length === 0));
-      assert.equal((await gatesOf(srv)).gates.find((g) => g.budget === "storefront" && g.pool === "claude/7d")!.state, "narrowed");
+      await until(async () => (await srv.broam.look(), (await srv.overview()).workspaces[0]!["without-thread-7d-usd"] === 0));
+      assert.equal((await gatesOf(srv)).budgets.find((g) => g.kind === "budget" && g.budget === srv.budgetId("Storefront"))!.state, "narrowed");
 
       // Second start in Week 2 MUST wait while r-cross-reset (begun in Week 1) is still running!
       const s2 = await askStart(srv, { "request-id": "cross-reset-2", owner: "storefront", "work-type": "building", models: [CLAUDE_MODEL] });
@@ -1181,7 +1170,7 @@ suite("narrowed gates end to end", () => {
         conversations: [{ driver: "claudeAgent", id: "conv-cfg-fail" }],
         runs: [schedRun],
       });
-      await srv.automation("PUT", "/v1/threads/{thread}/label", { owner: "storefront" }, { thread: "t-cfg-fail" }, 200, joined2.token);
+      await srv.apply([{ op: "thread.reattribute", threads: [{ workspace: box2.id, thread: "t-cfg-fail" }], budget: srv.budgetId("Storefront") }]);
       await sleep(60);
 
       // Start on box1 waits behind box2's active scheduled run.
@@ -1269,7 +1258,7 @@ suite("narrowed gates end to end", () => {
         conversations: [{ driver: "claudeAgent", id: "conv-shell-recover" }],
         runs: [schedRun],
       });
-      await srv.automation("PUT", "/v1/threads/{thread}/label", { owner: "storefront" }, { thread: "t-shell-recover" }, 200, joined2.token);
+      await srv.apply([{ op: "thread.reattribute", threads: [{ workspace: box2.id, thread: "t-shell-recover" }], budget: srv.budgetId("Storefront") }]);
       box2.onSubscribeShell = () => undefined;
       releaseShell();
       await until(() => box2.isFollowed, 5000);

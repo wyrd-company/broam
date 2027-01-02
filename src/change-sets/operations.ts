@@ -413,11 +413,19 @@ export function executeOperations(ctx: ExecutionContext, operations: readonly Op
       }
 
       case "ready.upsert": {
+        const storedWork: ReadyMark["work"] =
+          op.work.kind === "budget"
+            ? { kind: "owner", owner: resolveTarget(op.work.budget, refs) }
+            : op.work;
+        if (storedWork.kind === "owner") {
+          const b = books.budget(storedWork.owner);
+          if (b === null || b.closedAt !== null) throw new CannotApply([`Budget ${storedWork.owner} is not active`]);
+        }
         const current = readyItems(store);
-        const existing = current.find((item) => JSON.stringify(item.work) === JSON.stringify(op.work));
+        const existing = current.find((item) => JSON.stringify(item.work) === JSON.stringify(storedWork));
         const itemId: ReadyItemId = existing?.id ?? `ready_${ulid(now)}`;
         const mark: ReadyMark = {
-          work: op.work as ReadyMark["work"],
+          work: storedWork,
           providers: op.providers === undefined ? (existing?.providers ?? null) : (op.providers === null ? null : [...new Set(op.providers)]),
         };
         books.setSetting(READY(itemId), mark, changeSetId);
@@ -434,8 +442,8 @@ export function executeOperations(ctx: ExecutionContext, operations: readonly Op
           order.push(itemId);
           books.setSetting(READY_ORDER, order, changeSetId);
         }
-        changes.push({ target: { kind: "ready-work", id: itemId, name: op.work.kind === "workflow" ? op.work.workflow : op.work.budget }, field: "ready", before: existing !== undefined, after: true });
-        resolvedOps.push(op);
+        changes.push({ target: { kind: "ready-work", id: itemId, name: storedWork.kind === "workflow" ? storedWork.workflow : storedWork.owner }, field: "ready", before: existing !== undefined, after: true });
+        resolvedOps.push(op.work.kind === "budget" ? { ...op, work: { kind: "budget", budget: storedWork.kind === "owner" ? storedWork.owner : op.work.budget } } : op);
         break;
       }
 

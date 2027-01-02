@@ -253,6 +253,16 @@ export class Serving {
     await this.broam.look();
   }
 
+  /** Registers a direct legacy 0.2 owner path alias for a 0.3 budget ID (as created by migration from 0.2). */
+  alias(legacyOwner: string, budgetId: string): void {
+    const db = new DatabaseSync(join(this.#folder, "data", "broam.db"));
+    try {
+      db.prepare("INSERT OR REPLACE INTO budget_alias (legacy_owner, budget_id, is_direct) VALUES (?, ?, 1)").run(legacyOwner, budgetId);
+    } finally {
+      db.close();
+    }
+  }
+
   /** The ID of a budget by its legacy owner path or current active name. */
   budgetId(nameOrPath: string): string {
     const db = new DatabaseSync(join(this.#folder, "data", "broam.db"), { readOnly: true });

@@ -92,7 +92,7 @@ export function budgetsPage({
     const modelEntries = [...byModel.entries()].flatMap(([model, rows]) => {
       const hasPrice = rows.some((r) => r.price > 0 || r.unpriced === 0);
       const draws = unreadSince !== null && !hasPools ? null : limits.some((l) => l.provider === provider && kindOf(l) !== "other" && drawsOn(l, model, limits, corrections));
-      if (hasPrice && draws !== false) return [];
+      if (hasPrice && draws === true) return [];
       return [{ model, requests: rows.length, "draws-on-a-pool": draws, "has-a-price": hasPrice }];
     });
     return [
