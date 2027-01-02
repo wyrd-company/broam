@@ -1,8 +1,6 @@
 import { Budgets, COVERING, unsound } from "../src/budgets/budgets.ts";
 import { Combining } from "../src/budgets/combining.ts";
 import { Counting } from "../src/budgets/counting.ts";
-import { estimatesBy } from "../src/budgets/estimates.ts";
-import { followDivision } from "../src/budgets/from-owners.ts";
 import { Reporting } from "../src/budgets/reporting.ts";
 import { Changes } from "../src/changes/changes.ts";
 import { nextReset, Standings, type Going } from "../src/decisions/standing.ts";
@@ -36,10 +34,6 @@ export function wired(store: Store, source: Pick<Xolotl, "accounts" | "intervals
     follow: (change, action) => {
       labels.follow(change, COVERING.includes(action));
       if (action === "workspace.remove") pools.settleRemovals();
-    },
-    mirror: () => {
-      const { division, covers } = budgets.now();
-      followDivision(store, division, covers, estimatesBy(store.estimates()), now());
     },
     nextReset: () => nextReset(standings.now),
     lastWeekEnd: () => pools.lastWeekEnd(),

@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { withNewBudget, type There } from "../src/budgets/budgets.ts";
+import { change } from "../src/budgets/catalog.ts";
 import { Reporting, weekOf } from "../src/budgets/reporting.ts";
+import { attribute } from "../src/labels/declaring.ts";
 import { DAY, HOUR, WEEK, type Limit, type Seconds } from "../src/pools/types.ts";
-import { Store, type Person } from "../src/store/store.ts";
+import { Store } from "../src/store/store.ts";
 import { asXolotl, close } from "./running.ts";
 import { MONDAY, told, used, type Told } from "./told.ts";
 import { wired, type Wired } from "./wired.ts";
@@ -12,8 +13,6 @@ import { wired, type Wired } from "./wired.ts";
 // What whole passes count of combined capacity, as the service makes them: every hour, and with most of them left out.
 
 const LIMIT = { provider: "claude", account: "claude-1", window: "7d", length: WEEK } as const satisfies Limit;
-const THERE: There = { pools: new Map([["claude/7d", "Claude"]]), sources: new Set([JSON.stringify(["workspace", "box"])]) };
-const PERSON: Person = { issuer: "https://id.example.com", subject: "1", name: "Ana Lee" };
 /** US dollars that one percent takes. */
 const TAKES = 14;
 
@@ -23,14 +22,14 @@ function twoOf(story: Told, now: () => Seconds, isThere?: (account: string, at: 
   return [0, 1].map(() => {
     const broam = wired(new Store(null), source, now);
     broam.store.join({ workspace: "box", name: "build-box", address: "http://box", clients: ["agents/box"], token: "t", session: "{}" }, now());
-    for (const [name, share] of [["shop", 40], ["tools", 30]] as const) {
-      broam.changes.make(name, "", PERSON, () => ({ settings: broam.budgets.settingsFor(withNewBudget(broam.budgets.now(), { name, owner: name, product: null, share, covers: name === "tools" ? [{ kind: "workspace", workspace: "box" }] : [] }, THERE)), setsLimit: true }));
-    }
+    const shopId = change(broam.store, now(), (edit) => {
+      const s = edit.create({ kind: "ongoing", name: "shop", share: 40 });
+      edit.create({ kind: "ongoing", name: "tools", share: 30, rules: { "work-types": [], "thread-groups": [], repos: [], projects: [], workspaces: ["box"], operator: null } });
+      return s;
+    });
     broam.store.saveThreads([{ workspace: "box", id: "shop", project: "p", title: "Shop", parent: null, group: null, latestRun: "run", latestRunAt: now() }]);
     broam.store.saveSessions("box", "shop", "run", ["shop"], now());
-    broam.labels.say("box", "shop", { owner: "shop" }, PERSON);
-    // As the service has a label count for the budgets of 0.3.
-    broam.changes.make("again", "", PERSON, () => ({ settings: new Map() }));
+    attribute(broam.store, [{ workspace: "box", thread: "shop" }], shopId, "cs_init", now());
     return broam;
   }) as unknown as readonly [Wired, Wired];
 }

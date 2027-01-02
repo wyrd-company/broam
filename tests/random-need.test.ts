@@ -672,7 +672,7 @@ suite("random sequences of need.ask against an independent oracle", () => {
     const dir = mkdtempSync(join(tmpdir(), "broam-rnd-fault-"));
     const by = { issuer: "https://id.example.com", subject: "1", name: "Ana" };
     const LIMIT = { message: "Storefront has used its 10% of Claude's week", resetsAt: 2000 };
-    const BLOCKED = { reasons: [{ kind: "budget" as const, text: "Storefront has used its 10%", pool: "claude/7d" }], reopens: { at: "2027-03-06T00:00:00Z", about: false }, budget: "storefront", aside: null, overrides: [] };
+    const BLOCKED = { reasons: [{ kind: "budget" as const, text: "Storefront has used its 10%", pool: null, reservation: null }], reopens: { at: "2027-03-06T00:00:00Z", about: false }, budget: "storefront", aside: null, overrides: [] };
     const OPEN = { reasons: [], reopens: null, budget: "storefront", aside: null, overrides: [] };
 
     try {
@@ -1061,7 +1061,7 @@ suite("random sequences of need.ask against an independent oracle", () => {
 
     const dir = mkdtempSync(join(tmpdir(), "broam-rnd-r3-"));
     const by = { issuer: "https://id.example.com", subject: "1", name: "Ana" };
-    const BLOCKED = { reasons: [{ kind: "budget" as const, text: "Storefront has used its 10%", pool: "claude/7d" }], reopens: { at: "2027-03-06T00:00:00Z", about: false }, budget: "storefront", aside: null, overrides: [] };
+    const BLOCKED = { reasons: [{ kind: "budget" as const, text: "Storefront has used its 10%", pool: null, reservation: null }], reopens: { at: "2027-03-06T00:00:00Z", about: false }, budget: "storefront", aside: null, overrides: [] };
     const OPEN = { reasons: [], reopens: null, budget: "storefront", aside: null, overrides: [] };
 
     try {
