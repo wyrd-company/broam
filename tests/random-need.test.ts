@@ -94,7 +94,7 @@ suite("random sequences of need.ask against an independent oracle", () => {
         await srv.broam.look();
         for (const agent of AGENTS) {
           const view = await srv.asked("thread", { thread: { workspace: srv.box.id, thread: `t-${agent}` } });
-          if (view.result === undefined || !view.result.used.some((u) => u.thread > 0)) return false;
+          if (view.result === undefined || view.result["spent-7d-usd"] <= 0) return false;
         }
         return true;
       });
@@ -293,28 +293,25 @@ suite("random sequences of need.ask against an independent oracle", () => {
           acceptedAskPresses.add(pressId);
           await until(async () => desk.runs(threadId).some((r) => r.message === expectedMsg && r.status === "running") && (await srv.person("thread", { thread: { workspace: srv.box.id, thread: threadId } })).state === "answering");
           const [g1, g2] = await Promise.all([
-            srv.asked("override.grant", { "change-id": randomUUID(), thread: { workspace: srv.box.id, thread: threadId }, "provider-instance": current.instance, model: current.model, amount: 1, "held-run": heldRun }),
-            srv.asked("override.grant", { "change-id": randomUUID(), thread: { workspace: srv.box.id, thread: threadId }, "provider-instance": current.instance, model: current.model, amount: 2, "held-run": heldRun }),
+            srv.asked("override.grant", { "change-id": randomUUID(), thread: { workspace: srv.box.id, thread: threadId }, "provider-instance": current.instance, model: current.model, amount: { usd: 10 }, "held-run": heldRun }),
+            srv.asked("override.grant", { "change-id": randomUUID(), thread: { workspace: srv.box.id, thread: threadId }, "provider-instance": current.instance, model: current.model, amount: { usd: 20 }, "held-run": heldRun }),
           ]);
           assert.notEqual(g1.result, undefined, `seed ${seed}: first concurrent grant while answering must succeed`);
           assert.notEqual(g2.result, undefined, `seed ${seed}: second concurrent grant while answering must succeed`);
           hasOverride = true;
           const openOvs = (await srv.person("thread", { thread: { workspace: srv.box.id, thread: threadId } })).overrides.filter((o) => o.state === "open");
-          assert.equal(openOvs.reduce((sum, o) => sum + (typeof o.amount === "number" ? o.amount : 0), 0), 3, `seed ${seed}: concurrent grants must add up to 3`);
+          assert.equal(openOvs.reduce((sum, o) => sum + (typeof o.amount === "object" && "usd" in o.amount && o.amount.usd !== undefined ? o.amount.usd : 0), 0), 30, `seed ${seed}: concurrent grants must add up to 30`);
           holdAsk.resolve();
           await until(() => desk.dispatched.slice(dispatchedBeforeSeed).some((d) => d.threadId === threadId && d.text === OVERRIDE_AFTER_ASK_CARRY_ON));
           await until(() => desk.runs(threadId).every((r) => r.endedAt !== null));
           desk.onDispatchedScript = undefined;
           hit.twoGrantsAtOnce++;
         } else if (special === 4) {
-          // Scenario D: move after an answer -> sends AFTER_ASK_CARRY_ON as a message on target provider, NEVER resumes the ask run!
+          // Scenario D: thread.move was removed in 0.3; grant override after answer instead.
           const current = currentOf();
-          const targetAgent: Agent = current.provider === "claude" ? "codex" : "claude-code";
-          const target = INSTANCE[targetAgent];
           const view = await srv.person("thread", { thread: { workspace: srv.box.id, thread: threadId } });
           const heldRun = view["held-run"]!;
           const pressId = randomUUID();
-          const expectedMsg = `broam:need:${pressId}:${heldRun}:message`;
           const res = await srv.asked("need.ask", { "change-id": pressId, thread: { workspace: srv.box.id, thread: threadId }, "provider-instance": current.instance, model: current.model, "held-run": heldRun });
           assert.notEqual(res.result, undefined);
           acceptedAskPresses.add(pressId);
@@ -322,21 +319,15 @@ suite("random sequences of need.ask against an independent oracle", () => {
             const v = await srv.person("thread", { thread: { workspace: srv.box.id, thread: threadId } });
             return v.state === "held" && v.blocked?.need?.state === "given";
           });
-          // Open ONLY the target provider so current provider remains held while target has room.
-          await openOnly(target.provider);
-          const viewBeforeMove = await srv.person("thread", { thread: { workspace: srv.box.id, thread: threadId } });
-          const beforeMoveDisp = desk.dispatched.length;
-          await srv.change("thread.move", {
+          const beforeGrantDisp = desk.dispatched.length;
+          await srv.change("override.grant", {
             thread: { workspace: srv.box.id, thread: threadId },
-            "provider-instance": target.instance,
-            model: target.model,
-            "held-run": viewBeforeMove["held-run"]!,
+            "provider-instance": current.instance,
+            model: current.model,
+            amount: { usd: 20 },
           });
-          await until(() => desk.dispatched.slice(beforeMoveDisp).some((d) => d.threadId === threadId && d.commandId.startsWith("broam:asked:")));
-          const moveDisp = desk.dispatched.slice(beforeMoveDisp).find((d) => d.threadId === threadId && d.commandId.startsWith("broam:asked:"))!;
-          assert.equal(moveDisp.manualContinuationOfRunId, undefined, `seed ${seed}: move after answer must NOT resume the estimate run`);
-          assert.equal(moveDisp.text, AFTER_ASK_CARRY_ON, `seed ${seed}: move after answer must send AFTER_ASK_CARRY_ON`);
-          assert.equal(moveDisp.modelSelection?.instanceId, target.instance);
+          hasOverride = true;
+          await until(() => desk.dispatched.slice(beforeGrantDisp).some((d) => d.threadId === threadId && d.text === OVERRIDE_AFTER_ASK_CARRY_ON));
           await until(() => desk.runs(threadId).every((r) => r.endedAt !== null));
           await broam.close();
           await clearShorts();
@@ -462,23 +453,7 @@ suite("random sequences of need.ask against an independent oracle", () => {
             }
             await sleep(30);
           } else if (roll < 0.45) {
-            // Press thread.move when held (opening an alternate provider if needed), exercising move acceptance + owed-after-failed-queue!
-            const viewNow = await srv.person("thread", { thread: { workspace: srv.box.id, thread: threadId } });
-            if (viewNow.state === "held" && viewNow["held-run"] !== null) {
-              const targetAgent: Agent = current.provider === "claude" ? "codex" : "claude-code";
-              const target = INSTANCE[targetAgent];
-              if (!budgetOpen) await openOnly(target.provider);
-              const freshView = await srv.person("thread", { thread: { workspace: srv.box.id, thread: threadId } });
-              if (freshView.state === "held" && freshView["held-run"] !== null) {
-                const moveId = randomUUID();
-                const atDisp = desk.dispatched.length;
-                const atRuns = desk.runs(threadId).length;
-                const moveRes = await srv.asked("thread.move", { "change-id": moveId, thread: { workspace: srv.box.id, thread: threadId }, "provider-instance": target.instance, model: target.model, "held-run": freshView["held-run"] });
-                if (moveRes.result !== undefined) {
-                  acceptedMoves.push({ changeId: moveId, heldRun: freshView["held-run"], toInstance: target.instance, toModel: target.model, atDisp, atRuns });
-                }
-              }
-            }
+            // thread.move was removed in 0.3; wait briefly instead.
             await sleep(30);
           } else if (roll < 0.50) {
             const queued = desk.runs(threadId).filter((r) => r.status === "queued");
@@ -504,7 +479,7 @@ suite("random sequences of need.ask against an independent oracle", () => {
               markUnblocked();
               const atDisp = desk.dispatched.length;
               const atRuns = desk.runs(threadId).length;
-              const granted = await srv.change("override.grant", { thread: { workspace: srv.box.id, thread: threadId }, "provider-instance": current.instance, model: current.model, amount: 2 });
+              const granted = await srv.change("override.grant", { thread: { workspace: srv.box.id, thread: threadId }, "provider-instance": current.instance, model: current.model, amount: { usd: 20 } });
               acceptedGrants.push({ overrideId: granted.override.id, atDisp, atRuns });
               hasOverride = true;
             } else {

@@ -53,7 +53,7 @@ suite("epic closure, reopen, and legacy finish compatibility", () => {
     // Different thread without grant -> stages a closure proposal.
     const staged = await broam.automation<CloseAnswer>("POST", "/v1/budgets/{budget}/close", { thread: "worker", rationale: "Worker done" }, { budget: epicId });
     assert.equal(staged.outcome, "proposed");
-    assert.ok(staged["change-set"] !== null);
+    assert.ok(typeof staged["change-set-id"] === "string");
 
     // Granted thread -> closes immediately.
     const closed = await broam.automation<CloseAnswer>("POST", "/v1/budgets/{budget}/close", { thread: "lead", rationale: "Lead done" }, { budget: epicId });
