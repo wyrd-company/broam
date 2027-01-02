@@ -11,7 +11,9 @@ import type { Beginning } from "../pools/periods.ts";
 import { DAY, endOf, HOUR, INTERVAL, MINUTE, type Interval, type Limit, type Reading, type Seconds, type Usage, type UsageIn } from "../pools/types.ts";
 import { DRIVERS } from "../sources/sessions.ts";
 import { parseStoredNeedAnswer, type ParsedNeed, type RequestSample } from "../turns/need.ts";
+import { BUDGET_TABLES, FIRST_BUDGET } from "./budget-tables.ts";
 import { Database, type Access, type Row, type Tables } from "./database.ts";
+import { takeStore } from "./from-0-2.ts";
 import type { Estimate } from "../budgets/estimates.ts";
 import type { Announcement } from "../pools/expected-resets.ts";
 import type { Stood, StoodAll } from "../budgets/settling.ts";
@@ -94,7 +96,9 @@ CREATE TABLE IF NOT EXISTS counted (
 -- What an allowance (an override, a ready release or a lender that came back) paid of a charge in an interval of an open period. It is never less later, also when the charge is.
 CREATE TABLE IF NOT EXISTS paid (
   provider TEXT NOT NULL, account TEXT NOT NULL, window TEXT NOT NULL, interval INTEGER NOT NULL,
-  client TEXT, session TEXT, model TEXT, budget TEXT NOT NULL, kind TEXT NOT NULL, allowance TEXT, percent REAL NOT NULL
+  client TEXT, session TEXT, model TEXT, budget TEXT NOT NULL, kind TEXT NOT NULL, allowance TEXT, percent REAL NOT NULL,
+  -- The same budget by its ID in "budget", and what was paid in US dollars. "usd" is NULL on a limit that is inside another, where the same payment stands too, and where nobody knows what a percent takes.
+  budget_id TEXT, usd REAL
 ) STRICT;
 CREATE INDEX IF NOT EXISTS paid_of_pool ON paid (provider, account, window, interval);
 -- Each override that a person granted, with who, which thread, how much and when. "amount" is JSON: a number or "no-limit".
@@ -104,7 +108,9 @@ CREATE TABLE IF NOT EXISTS override (
   workspace TEXT NOT NULL, thread TEXT NOT NULL, provider TEXT NOT NULL, model TEXT NOT NULL,
   amount TEXT NOT NULL, at INTEGER NOT NULL,
   issuer TEXT NOT NULL, subject TEXT NOT NULL, name TEXT,
-  withdrawn_at INTEGER, withdrawn_number INTEGER
+  withdrawn_at INTEGER, withdrawn_number INTEGER,
+  -- What it may pay of combined capacity in all, in US dollars. What its "paid" rows have in "usd" is gone of that. NULL for "no-limit", and where nobody knows what a percent takes. Both are NULL for one that had ended before 0.3.0.
+  usd REAL, expires_at INTEGER
 ) STRICT;
 CREATE INDEX IF NOT EXISTS override_of_thread ON override (workspace, thread);
 -- Each weekly pool that an override counts on, with its period when granted and what it paid once that period is settled.
@@ -231,7 +237,7 @@ CREATE INDEX IF NOT EXISTS recorded_of_name ON recorded (name, number);
 CREATE TABLE IF NOT EXISTS state (name TEXT PRIMARY KEY, value INTEGER) STRICT;
 -- Secrets generated once for this store, such as the HMAC key that derives opaque caller keys.
 CREATE TABLE IF NOT EXISTS secret (name TEXT PRIMARY KEY, value BLOB NOT NULL) STRICT;
-`;
+${BUDGET_TABLES}${FIRST_BUDGET}`;
 /** A change of a table above also needs a migration here, as `Tables` says. */
 export const TABLES: Tables = { name: "broam.db", mark: 0x42726d53, schema: SCHEMA, migrations: [
   // 0.2.0: how budgets stood at the end of a week, what was scheduled, and since when a workspace is silent.
@@ -249,6 +255,8 @@ export const TABLES: Tables = { name: "broam.db", mark: 0x42726d53, schema: SCHE
    ALTER TABLE workspace ADD COLUMN silent_since INTEGER;
    ALTER TABLE removed_charge ADD COLUMN scheduled INTEGER;
    ALTER TABLE thread ADD COLUMN scheduled INTEGER;`,
+  // 0.3.0: budgets with IDs, in US dollars of all providers together.
+  (db, { now }) => takeStore(db, now),
 ] };
 
 /** The state that has the time of a pool's first reading. */
@@ -622,7 +630,7 @@ export class Store {
   readonly #db: Database;
   #callerSecret: Uint8Array | undefined;
 
-  constructor(folder: string | null, access: Exclude<Access, "alone"> = "write") {
+  constructor(folder: string | null, access: Exclude<Access, "alone"> = "write", now?: () => Seconds) {
     if (folder !== null) mkdirSync(folder, { recursive: true, mode: 0o700 });
     this.#db = new Database(folder, TABLES, access);
     if (access === "write") this.#run("INSERT INTO secret VALUES ('caller', ?) ON CONFLICT DO NOTHING", randomBytes(32));
@@ -1017,7 +1025,7 @@ export class Store {
   keepCounted({ provider, account, window }: Pool, { interval, start, from, used, loans, lent }: Counted, paid: readonly PaidBack[]): void {
     this.transaction(() => {
       this.#run("INSERT INTO counted VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", provider, account, window, interval, start, from, used, loans, JSON.stringify(Object.fromEntries(lent)));
-      for (const { client, session, model, budget, kind, allowance, percent } of paid) this.#run("INSERT INTO paid VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", provider, account, window, interval, client, session, model, budget, kind, allowance, percent);
+      for (const { client, session, model, budget, kind, allowance, percent } of paid) this.#run("INSERT INTO paid (provider, account, window, interval, client, session, model, budget, kind, allowance, percent) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", provider, account, window, interval, client, session, model, budget, kind, allowance, percent);
     });
   }
 

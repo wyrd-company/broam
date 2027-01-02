@@ -8,8 +8,9 @@ import type { StartStatus, StoredStart } from "../starts/types.ts";
 import { classifyRunSpan, runOriginOf, type QuestionHeldRunOf } from "../turns/origin.ts";
 import type { Claim, Decided, Hold, Milliseconds, Model, PendingSend, Question, RunOrigin, RunSpan, RunSpanKind, StoredRunSpan, ThreadRead, Wait } from "../turns/types.ts";
 import { Database, type Row, type Tables } from "./database.ts";
+import { takeTurns } from "./from-0-2.ts";
 import type { Notice } from "../sources/nats.ts";
-import type { StoredNeed } from "./store.ts";
+import { TABLES as STORE_TABLES, type StoredNeed } from "./store.ts";
 
 /** A release with what is known of the work that it was made for. */
 export interface StoredRelease extends Release {
@@ -226,12 +227,20 @@ CREATE TABLE IF NOT EXISTS start (
   labelled_at INTEGER,
   withdrawn_at INTEGER,
   child_gone INTEGER NOT NULL DEFAULT 0,
+  -- What is set aside for it of combined capacity, in US dollars. How often its thread was woken for it, how often in vain although it was told, when last, and from when on it is tried again.
+  expected_usd REAL,
+  wake_attempt INTEGER NOT NULL DEFAULT 0,
+  delivered_unused_attempts INTEGER NOT NULL DEFAULT 0,
+  woken_at INTEGER,
+  next_try_at INTEGER,
   UNIQUE (workspace, request_id)
 ) STRICT;
 CREATE INDEX IF NOT EXISTS start_of_thread ON start (workspace, thread_id) WHERE thread_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS start_of_message ON start (workspace, message_id) WHERE message_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS start_of_launch ON start (launch_id) WHERE launch_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS start_waiting ON start (created_at) WHERE status = 'waiting';
+-- Those of a thread that is woken when there is room.
+CREATE INDEX IF NOT EXISTS start_queued ON start (created_at) WHERE status = 'queued';
 CREATE INDEX IF NOT EXISTS start_waiting_active ON start (last_asked_at, created_at) WHERE status = 'waiting';
 CREATE INDEX IF NOT EXISTS start_reserved ON start (admitted_at) WHERE status = 'admitted' AND reserved <> '{}';
 CREATE INDEX IF NOT EXISTS start_delegated_unmatched ON start (workspace, for_thread, request_id) WHERE delegated = 1 AND status = 'admitted' AND thread_id IS NULL;
@@ -259,6 +268,7 @@ CREATE TABLE IF NOT EXISTS question (
   PRIMARY KEY (workspace, thread)
 ) STRICT, WITHOUT ROWID;
 -- Present state of each budget's gate on each weekly pool and what was last acknowledged by NATS.
+-- From 0.3.0 on a budget has one gate for all pools, whose "pool" is empty, and a pool's guard has an empty "budget". "gate" is NULL until the first pass has found a gate that an update took over.
 -- One row per (budget, pool), updated in the transaction that finds a change so pending events never pile up.
 CREATE TABLE IF NOT EXISTS gate_state (
   budget TEXT NOT NULL,
@@ -285,6 +295,15 @@ CREATE TABLE IF NOT EXISTS notice (id TEXT PRIMARY KEY, at INTEGER NOT NULL, eve
 export const TABLES: Tables = { name: "turns.db", mark: 0x42726d54, schema: SCHEMA, migrations: [
   // 0.2.0: when the last turn began that did not ask. Before, only the first was kept.
   "ALTER TABLE asking ADD COLUMN latest INTEGER; UPDATE asking SET latest = since;",
+  // 0.3.0: budgets by their IDs, which `broam.db` has. So that one comes first, also when nobody has opened it yet.
+  (db, { folder, now }) => {
+    const store = new Database(folder, STORE_TABLES, "write", () => now);
+    try {
+      takeTurns(db, store, now);
+    } finally {
+      store.close();
+    }
+  },
 ] };
 
 /**
@@ -294,9 +313,9 @@ export const TABLES: Tables = { name: "turns.db", mark: 0x42726d54, schema: SCHE
 export class TurnStore {
   readonly #db: Database;
 
-  constructor(folder: string | null) {
+  constructor(folder: string | null, now?: () => Seconds) {
     if (folder !== null) mkdirSync(folder, { recursive: true, mode: 0o700 });
-    this.#db = new Database(folder, TABLES, "alone");
+    this.#db = new Database(folder, TABLES, "alone", now);
   }
 
   close(): void {
