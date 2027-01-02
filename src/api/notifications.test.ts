@@ -8,7 +8,7 @@ import type { KnownWorkspace } from "./environments.ts";
 import { downSinceOf, notificationList, type Known } from "./notifications.ts";
 
 const NOW = Date.parse("2027-03-07T10:00:00Z") / 1000;
-const NOTHING: Known = { now: NOW, caller: "k", revision: 4, xolotlSilentSince: null, address: "https://broam.example.com", heldResets: [], downSince: () => NOW - HOUR, workspaces: [], missedResets: [], oldLimits: [], pools: [], planned: [] };
+const NOTHING: Known = { now: NOW, caller: "k", xolotlSilentSince: null, address: "https://broam.example.com", heldResets: [], downSince: () => NOW - HOUR, workspaces: [], missedResets: [], oldLimits: [] };
 const at = (time: Seconds): string => new Date(time * 1000).toISOString().replace(".000", "");
 const agent = (rest: object = {}) => ({ instance: "codex", name: "Codex", provider: "codex", state: "not-asking", unasked: 2, since: NOW - HOUR, latest: NOW - HOUR, askedAt: NOW - DAY, ...rest }) as KnownWorkspace["instances"][number];
 const box = (id: string, rest: Partial<KnownWorkspace> = {}): KnownWorkspace => ({ id, name: id, address: "", held: true, joinedAt: 0, clients: [], unreachableSince: null, instances: [], drivers: {}, ...rest });
@@ -47,17 +47,22 @@ test("an agent is an entry from the second turn on that it let go, where budgets
 });
 
 test("they stand by kind and then the oldest first, what is left out is counted, and every kind has what it is about", () => {
-  const epic = (owner: string, since: Seconds) => ({ epic: { owner, name: owner, estimate: null }, since });
   const limit = { "work-type": "review", name: "Review", share: null, exceptions: [{ pool: "codex/7d", share: 20 }] };
   const known: Partial<Known> = {
-    planned: [epic("a/new", NOW - 1), epic("a/old", NOW - 2)],
+    pendingChangeSets: [{ id: "cs_2", rationale: "Newer", since: NOW - 1 }, { id: "cs_1", rationale: "Older", since: NOW - 2 }],
     oldLimits: [{ limit: { ...limit, share: 3 }, since: NOW }, { limit: { ...limit, "work-type": "building", name: "Building" }, since: NOW }],
     missedResets: [{ pool: { id: "codex/7d", provider: "codex", name: "Codex", "full-name": "Codex" }, expectedAt: NOW - 3 * HOUR, resetsAt: NOW + DAY, since: NOW - HOUR }],
   };
   const list = notificationList({ ...NOTHING, ...known });
-  assert.deepEqual(list.notifications.map(({ id, text }) => [id, text]), [["reset-missed:codex/7d", "The Codex reset did not come"], ["old-limit:building", "Building is still limited on some providers"], ["old-limit:review", "Review is still limited to 3%"], ["epic-planned:a/old", "a/old is planned and has no budget"], ["epic-planned:a/new", "a/new is planned and has no budget"]]);
-  const many = notificationList({ ...NOTHING, planned: Array.from({ length: 250 }, (_, index) => epic(`a/${index}`, NOW - index)) });
-  assert.deepEqual([many.notifications.length, many.more, many.notifications[0]!.id], [200, 50, "epic-planned:a/249"]);
+  assert.deepEqual(list.notifications.map(({ id, text }) => [id, text]), [
+    ["reset-missed:codex/7d", "The Codex reset did not come"],
+    ["old-limit:building", "Building is still limited on some providers"],
+    ["old-limit:review", "Review is still limited to 3%"],
+    ["change-set-pending:cs_1", "Change set waiting: Older"],
+    ["change-set-pending:cs_2", "Change set waiting: Newer"],
+  ]);
+  const many = notificationList({ ...NOTHING, pendingChangeSets: Array.from({ length: 250 }, (_, index) => ({ id: `cs_${index}`, rationale: `Proposal ${index}`, since: NOW - index })) });
+  assert.deepEqual([many.notifications.length, many.more, many.notifications[0]!.id], [200, 50, "change-set-pending:cs_249"]);
 });
 
 test("an estimate that took the place of another began with the first of them, and not with one that was taken away", () => {

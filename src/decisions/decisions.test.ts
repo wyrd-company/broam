@@ -27,7 +27,7 @@ suite("what blocks a start or a turn", () => {
 
   test("a budget blocks its own work once it has used its rolling share, and nobody else's", () => {
     const stand = week({ by: { a: 40 } }, { budgets: { a: { opensAt: MONDAY + DAY } } });
-    assert.deepEqual(decide(stand, asked("a"), []), { ...NOTHING, budget: "a", reasons: [{ kind: "budget", text: "A has used its 40% rolling share", pool: "claude/7d" }], reopens: { at: at(DAY), about: true } });
+    assert.deepEqual(decide(stand, asked("a"), []), { ...NOTHING, budget: "a", reasons: [{ kind: "budget", text: "A has used its 40% rolling share", pool: null, reservation: null }], reopens: { at: at(DAY), about: true } });
     assert.deepEqual([kinds(stand, asked("b")), kinds(week({ by: { a: 39.9 } }), asked("a"))], [[], []]);
   });
 
@@ -59,7 +59,7 @@ suite("what blocks a start or a turn", () => {
   });
 
   test("the reserve is kept from everybody, and nothing passes the provider's own limit", () => {
-    const reserve = { kind: "reserve", text: "Claude is down to its reserve, 10%", pool: "claude/7d" };
+    const reserve = { kind: "reserve", text: "Claude is down to its reserve, 10%", pool: "claude/7d", reservation: null };
     assert.deepEqual(decide(week({ used: 90 }), asked("b"), []).reasons, [reserve]);
     assert.deepEqual(kinds(week({ used: 89.9 }), asked("b")), []);
     assert.deepEqual(texts(week({ used: 100 }), asked("b")), ["Claude's own limit is reached"]);
@@ -215,19 +215,19 @@ suite("time reservations", () => {
   });
 
   test("give back what their budget used already", () => {
-    assert.deepEqual(kinds(short(80, { short: shortNow({ b: 15 }) }), asked("a")), ["short-pool"]);
+    assert.deepEqual(kinds(short(80, { short: shortNow({ b: 15 }) }), asked("a")), ["time-reservation"]);
     assert.deepEqual(kinds(short(79.9, { short: shortNow({ b: 15 }) }), asked("a")), []);
   });
 
   test("hold before they begin, as far as what is used now would still count then", () => {
     const ahead = (startAt: number): string[] => kinds(short(70, { reservations: [reservation({ startAt } as Partial<Reservation>)] }), asked("a"));
-    assert.deepEqual([ahead(MONDAY + 2 * HOUR), ahead(MONDAY + 3 * HOUR)], [["short-pool"], []]);
+    assert.deepEqual([ahead(MONDAY + 2 * HOUR), ahead(MONDAY + 3 * HOUR)], [["time-reservation"], []]);
   });
 
   test("are crossed by an override only when the person confirmed it", () => {
     const thread = { thread: { workspace: "box", thread: "t" } };
     const by = (confirmsReservations: boolean, used = 70): string[] => kinds(short(used, { overrides: [override("t", 5, { confirmsReservations })] }), asked("a", thread));
-    assert.deepEqual([by(false), by(true), by(true, 99)], [["short-pool"], [], ["provider-limit"]]);
+    assert.deepEqual([by(false), by(true), by(true, 99)], [["time-reservation"], [], ["provider-limit"]]);
   });
 
   test("for a sub-slice are for the work in it", () => {
@@ -241,7 +241,7 @@ suite("time reservations", () => {
     const start = asked("a", { isStart: true });
     // It would take 25 percent of what begins with it, and 15 are left beside the reservation.
     const { reasons, reopens, crosses } = decide(idle(), start, []);
-    assert.deepEqual(reasons, [{ kind: "short-pool", text: "Claude's 5-hour limit reserves 80% remaining for B until 2027-03-01 12:00 UTC", pool: "claude/5h" }]);
+    assert.deepEqual(reasons, [{ kind: "time-reservation", text: "Claude's 5-hour limit reserves 80% remaining for B until 2027-03-01 12:00 UTC", pool: "claude/5h", reservation: "tr_1" }]);
     assert.deepEqual([reopens, crosses], [{ at: at(3 * HOUR), about: true }, { id: "tr_1", name: "Lesson", budget: "b", until: MONDAY + 3 * HOUR }]);
     assert.deepEqual([kinds(idle(), asked("b", { isStart: true })), kinds(idle(), asked("a"))], [[], []], "its own budget, and a turn on an unused limit");
     assert.deepEqual(kinds(idle({ reservations: [reservation({ reservedPct: 80, startAt: MONDAY + 5 * HOUR } as Partial<Reservation>)] }), start), [], "it begins after the limit would have reset");
@@ -253,7 +253,7 @@ suite("time reservations", () => {
     const begun = short(85, { reservations: [reservation({ reservedPct: 80, durationMin: 600 })], short: shortNow({ b: 80 }, 100), expected: new Map([[JSON.stringify([null, "claude-opus-5-6"]), 25]]) });
     const reset = asTimePasses(begun, MONDAY + 3 * HOUR);
     assert.equal(reset.pools.get("claude/5h")!.resetsAt, null);
-    assert.deepEqual([kinds(begun, asked("a")), kinds(reset, asked("a")), kinds({ ...reset, now: MONDAY + 3 * HOUR }, asked("a", { isStart: true }))], [[], [], ["short-pool"]]);
+    assert.deepEqual([kinds(begun, asked("a")), kinds(reset, asked("a")), kinds({ ...reset, now: MONDAY + 3 * HOUR }, asked("a", { isStart: true }))], [[], [], ["time-reservation"]]);
   });
 
   test("an unused limit alone holds nothing, also not a start that is larger than all of it", () => {
@@ -307,7 +307,7 @@ suite("gates", () => {
     const stand = week({ by: { a: 40 }, used: 91 });
     assert.deepEqual([budgetGate(stand, "a").state, budgetGate(stand, "b").state, guardOf(stand, stand.pools.get("claude/7d")!).state], ["closed", "open", "closed"]);
     const guard = (used: number) => guardOf(week({ used }), week({ used }).pools.get("claude/7d")!);
-    assert.deepEqual([guard(84.9).state, guard(85), guard(90).state], ["open", { state: "narrowed", reasons: [{ kind: "reserve", text: "Claude is within 5 points of its reserve, 10%", pool: "claude/7d" }], reopens: null }, "closed"]);
+    assert.deepEqual([guard(84.9).state, guard(85), guard(90).state], ["open", { state: "narrowed", reasons: [{ kind: "reserve", text: "Claude is within 5 points of its reserve, 10%", pool: "claude/7d", reservation: null }], reopens: null }, "closed"]);
   });
 
   test("0.2 is told both as one for each week, and always a time", () => {

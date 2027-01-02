@@ -13,16 +13,20 @@ import type {
   AdmittedStart,
   Blocker,
   CodingAgent,
+  EndedStart,
   KnownProvider,
-  Label,
-  Owner,
+  QueuedStart,
   Reopening,
   StartAnswer,
   StartId,
   StartRequest,
   WaitingStart,
+  Warning,
   WorkType,
-} from "../interface/v0-2/http-api.generated.ts";
+} from "../interface/http-api.generated.ts";
+import type { Label, Owner } from "../interface/v0-2/http-api.generated.ts";
+import { UNASSIGNED_BUDGET } from "../store/budget-tables.ts";
+import { unknownType, workTypeNames } from "../work-types/work-types.ts";
 import type { StartFacts } from "../labels/attribution.ts";
 import { ancestorsFrom, type There } from "../labels/labels.ts";
 import type { Log } from "../log.ts";
@@ -216,7 +220,7 @@ export interface StartServer {
 
 export interface Parts {
   readonly store: TurnStore;
-  readonly known: Pick<Store, "workspaces" | "workflows" | "saidOf" | "latestSaidAt"> & Partial<Pick<Store, "needsOf">>;
+  readonly known: Pick<Store, "workspaces" | "workflows" | "saidOf" | "latestSaidAt"> & Partial<Pick<Store, "needsOf" | "books">>;
   readonly server: (workspace: string) => StartServer | undefined;
   /** Where everything stands. What is set aside is always that of the moment in it, also after another start was admitted. */
   readonly standing: () => Stands;
@@ -250,13 +254,9 @@ type Evaluated =
   | ({ readonly admitted: true; readonly chosen: Model } & Pick<StoredStart, "isReserved" | "expectedUsd" | "release">)
   | { readonly admitted: false; readonly reasons: readonly Blocker[]; readonly reopens: Reopening | null };
 
-/** A request of an agent can ask to be woken, which the routes of 0.2 do not know. */
-export type Request = StartRequest & { readonly wake?: boolean };
-/** A start whose thread is woken when it can begin. */
-export type QueuedStart = Omit<WaitingStart, "status"> & { readonly status: "queued"; readonly "queued-at": string };
-/** A start that nobody is woken for any more. Asked for again, it is queued at the end. */
-export type EndedStart = Pick<WaitingStart, "start" | "request-id" | "owner" | "budget"> & { readonly status: "expired" | "cancelled"; readonly text: string };
-export type Answered = StartAnswer | QueuedStart | EndedStart;
+export type Request = StartRequest;
+export type { EndedStart, QueuedStart };
+export type Answered = StartAnswer;
 
 /** Admits automated work, holds waiting starts and reservations, and hands each start's label and models to its run. */
 export class Starts {
@@ -561,6 +561,12 @@ export class Starts {
       }
 
       let owner = request.owner;
+      if (owner !== undefined && owner.startsWith("bdg_") && owner !== UNASSIGNED_BUDGET) {
+        const found = this.#parts.known.books?.budget(owner);
+        if (found === null) {
+          return { status: 422, error: { code: "unknown-budget", message: `Broam has no budget ${owner}. Take its ID from show_budget.` } };
+        }
+      }
       if (request["launch-id"] !== undefined) {
         const checked = this.#checkLaunch(workspace, owner ?? null, request.workflow ?? null, models, request["launch-id"]);
         if ("status" in checked) return checked;
@@ -1183,7 +1189,7 @@ export class Starts {
       const provider = this.#providerOf(start.workspace, choice.instance);
       if (start.launchId === null && provider === null) {
         if (!isHeld || hasCatalog) return { admitted: true, chosen: choice, ...NOT_RESERVED };
-        block([{ kind: "budget", text: "Waiting for this workspace's provider list", pool: "unknown/7d" }], null);
+        block([{ kind: "budget", text: "Waiting for this workspace's provider list", pool: null, reservation: null }], null);
         continue;
       }
       if (provider === null || (allowed !== null && !allowed.has(provider))) continue;
@@ -1193,7 +1199,7 @@ export class Starts {
         const isReleased = isCurrent && week?.resetsAt != null && (launch?.open ?? []).some(({ id, pool }) => (pool === null || pool === week.id) && standing.releases.some((one) => one.id === id && roomOf(standing, one) > NEARLY));
         if (!isReleased) {
           // It waits for one whatever else is over, and nobody knows whether and when one opens.
-          block([...decision.reasons, { kind: "budget", text: "No ready release is open on this provider right now", pool: week?.id ?? `${provider}/7d` }], null);
+          block([...decision.reasons, { kind: "budget", text: "No ready release is open on this provider right now", pool: week?.id ?? `${provider}/7d`, reservation: null }], null);
           continue;
         }
       }
@@ -1211,7 +1217,7 @@ export class Starts {
       const [a, b] = [Date.parse(one.at), Date.parse(best.at)];
       return a < b || (a === b && !one.about && best.about) ? one : best;
     });
-    if (blockedReasons.size === 0) block([{ kind: "budget", text: "No listed model is open for this ready work right now", pool: "unknown/7d" }], null);
+    if (blockedReasons.size === 0) block([{ kind: "budget", text: "No listed model is open for this ready work right now", pool: null, reservation: null }], null);
     return { admitted: false, reasons: [...blockedReasons.values()], reopens: earliest };
   }
 
@@ -1235,12 +1241,24 @@ export class Starts {
     }
   }
 
-  /** What an answer says of any start: what it was decided for, and the budget that this counts in. */
-  #answered(start: StoredStart): Pick<WaitingStart, "start" | "request-id" | "owner" | "budget"> {
-    const { division } = this.#parts.standing();
-    const { id, requestId, owner } = start;
-    const budget = budgetFor(division, workFor(start));
-    return { start: id, "request-id": requestId, owner, budget: { id: budget, name: budgetName(division, budget) } };
+  /** What an answer says of any start: what it was decided for, the budget that this counts in, and any warnings. */
+  #answered(start: StoredStart): Pick<WaitingStart, "start" | "request-id" | "budget" | "warnings"> {
+    const { combined } = this.#parts.standing();
+    const { id, requestId } = start;
+    const budgetId = this.#parts.placeOf !== undefined ? this.#parts.placeOf(start.workspace, factsOf(start)).budget : combined.paths.get(start.owner) ?? UNASSIGNED_BUDGET;
+    const name = combined.budgets.get(budgetId)?.name ?? (budgetId === UNASSIGNED_BUDGET ? "Unassigned" : budgetId);
+    const warnings: Warning[] = [];
+    const books = this.#parts.known.books;
+    if (books !== undefined) {
+      if (start.workType !== "") {
+        const wtWarning = unknownType(start.workType, workTypeNames(books));
+        if (wtWarning !== null) warnings.push(wtWarning);
+      }
+      if (start.isNamed && start.owner !== "" && start.owner !== "unassigned" && !start.owner.startsWith("bdg_") && books.alias(start.owner) === null) {
+        warnings.push({ kind: "unknown-owner", text: `Broam has no budget for "${start.owner}".` });
+      }
+    }
+    return { start: id, "request-id": requestId, budget: { id: budgetId, name }, warnings };
   }
 
   #admittedAnswer(start: StoredStart): AdmittedStart | AdmittedDelegation {

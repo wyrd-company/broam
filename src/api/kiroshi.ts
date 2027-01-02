@@ -1,7 +1,7 @@
 import { createPublicKey, verify, type KeyObject } from "node:crypto";
 import { z } from "zod";
 
-import type { Refusal, SignedCall } from "../interface/v0-2/http-api.generated.ts";
+import type { Refusal, SignedCall } from "../interface/http-api.generated.ts";
 import { below, isConnectionReset, retryLostRead, whyNoAnswer } from "../sources/reach.ts";
 
 const SigningKey = z.object({ fingerprint: z.string(), publicKey: z.string() });

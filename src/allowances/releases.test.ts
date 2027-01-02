@@ -51,7 +51,7 @@ suite("what is released for ready work", () => {
     const releases = [release("one", { owner: "a" })];
     assert.deepEqual(reasons(week(releases, { used: 90 })), ["reserve"]);
     assert.deepEqual(reasons(week(releases, { used: 100 })), ["provider-limit"]);
-    assert.deepEqual(reasons(week(releases, { by: { a: 20, "a:review": 20 } }), { "work-type": "review" }), ["type-cap"]);
+    assert.deepEqual(reasons(week(releases, { by: { a: 20, "a:review": 20 } }), { "work-type": "review" }), ["old-limit"]);
   });
 
   test("is reserved by each start that is admitted on it, so that several at once do not count the same", () => {

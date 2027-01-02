@@ -1,6 +1,6 @@
 import { NEARLY, usableOf } from "../budgets/payments.ts";
 import type { PoolNow } from "../decisions/standing.ts";
-import type { Notification, NotificationList, OldLimit, PlannedEpic, PoolRef } from "../interface/v0-2/http-api.generated.ts";
+import type { BudgetRef, ChangeSetId, Notification, NotificationList, OldLimit, PoolRef, WorkType } from "../interface/http-api.generated.ts";
 import { DAY, type Reading, type Seconds } from "../pools/types.ts";
 import { resetView, type HeldResets } from "./budgets-page.ts";
 import { agentView, isNotAsking, joinCommand, type KnownWorkspace } from "./environments.ts";
@@ -24,7 +24,6 @@ export interface MissedReset {
 export interface Known {
   readonly now: Seconds;
   readonly caller: string;
-  readonly revision: number;
   readonly xolotlSilentSince: Seconds | null;
   /** The address that the call came to. */
   readonly address: string;
@@ -34,17 +33,18 @@ export interface Known {
   readonly workspaces: readonly KnownWorkspace[];
   readonly missedResets: readonly MissedReset[];
   readonly oldLimits: readonly { readonly limit: OldLimit; readonly since: Seconds }[];
-  /** What to call the pools that an entry names. */
-  readonly pools: readonly PoolRef[];
-  /** The epics with an estimate and no budget. */
-  readonly planned: readonly { readonly epic: PlannedEpic; readonly since: Seconds }[];
+  readonly pendingChangeSets?: readonly { readonly id: ChangeSetId; readonly rationale: string; readonly since: Seconds }[];
+  readonly blockedSchedules?: readonly { readonly id: string; readonly budgets: readonly BudgetRef[]; readonly effectiveAt: Seconds }[];
+  readonly reviewWorkTypes?: readonly { readonly name: WorkType; readonly since: Seconds }[];
 }
 type Entry = Omit<Notification, "since"> & { readonly since: Seconds };
 
 /** What needs a person, by kind and then the oldest first. It follows from what is so now, so an entry goes with its cause and nobody has to dismiss one. */
 export function notificationList(known: Known): NotificationList {
-  const all = [resetsDue, agentsNotAsking, environmentsAway, resetsMissed, limitsLeft, epicsPlanned].flatMap((entriesOf) => entriesOf(known).sort((one, other) => one.since - other.since || (one.id < other.id ? -1 : 1)));
-  const beside = { at: time(known.now), caller: known.caller, revision: known.revision, "xolotl-silent-since": timeOrNull(known.xolotlSilentSince), pools: known.pools };
+  const all = [resetsDue, agentsNotAsking, environmentsAway, resetsMissed, limitsLeft, pendingProposals, blockedShares, workTypesToReview].flatMap((entriesOf) =>
+    entriesOf(known).sort((one, other) => one.since - other.since || (one.id < other.id ? -1 : 1)),
+  );
+  const beside = { at: time(known.now), caller: known.caller, "xolotl-silent-since": timeOrNull(known.xolotlSilentSince) };
   const notifications: Notification[] = [];
   let left = ROOM - sizeOf({ ...beside, notifications, more: all.length });
   for (const { since, ...entry } of all.slice(0, MOST)) {
@@ -74,33 +74,78 @@ const resetsDue = ({ heldResets, downSince }: Known): Entry[] =>
 const isAway = ({ unreachableSince }: KnownWorkspace, now: Seconds): boolean => unreachableSince !== null && unreachableSince <= now - DAY;
 
 const agentsNotAsking = ({ workspaces, now, address }: Known): Entry[] =>
-  // While its workspace is away, nobody can repair an agent.
-  workspaces.filter((workspace) => workspace.held && !isAway(workspace, now)).flatMap(({ id, name, instances }) => instances.filter(isNotAsking).map((one) => ({
-    id: `agent-not-asking:${id}:${one.instance}`,
-    kind: "agent-not-asking",
-    text: `${one.name} on ${name} isn’t held to budgets`,
-    since: one.since!,
-    environment: { id, name },
-    agent: agentView(one),
-    "join-command": joinCommand(address),
-  })));
+  workspaces.filter((workspace) => workspace.held && !isAway(workspace, now)).flatMap(({ id, name, instances }) =>
+    instances.filter(isNotAsking).map((one) => ({
+      id: `agent-not-asking:${id}:${one.instance}`,
+      kind: "agent-not-asking",
+      text: `${one.name} on ${name} isn’t held to budgets`,
+      since: one.since!,
+      environment: { id, name },
+      agent: agentView(one),
+      "join-command": joinCommand(address),
+    })),
+  );
 
 const environmentsAway = ({ workspaces, now }: Known): Entry[] =>
-  workspaces.filter((workspace) => isAway(workspace, now)).map(({ id, name, unreachableSince }) => ({ id: `environment-away:${id}`, kind: "environment-away", text: `${name} can’t be reached`, since: unreachableSince!, environment: { id, name } }));
+  workspaces.filter((workspace) => isAway(workspace, now)).map(({ id, name, unreachableSince }) => ({
+    id: `environment-away:${id}`,
+    kind: "environment-away",
+    text: `${name} can’t be reached`,
+    since: unreachableSince!,
+    environment: { id, name },
+  }));
 
 const resetsMissed = ({ missedResets }: Known): Entry[] =>
-  missedResets.map(({ pool, expectedAt, resetsAt, since }) => ({ id: `reset-missed:${pool.id}`, kind: "reset-missed", text: `The ${pool.name === pool["full-name"] ? `${pool.name} reset` : `reset for ${pool["full-name"]}`} did not come`, since, pool, "expected-at": time(expectedAt), "resets-at": time(resetsAt) }));
+  missedResets.map(({ pool, expectedAt, resetsAt, since }) => ({
+    id: `reset-missed:${pool.id}`,
+    kind: "reset-missed",
+    text: `The ${pool.name === pool["full-name"] ? `${pool.name} reset` : `reset for ${pool["full-name"]}`} did not come`,
+    since,
+    pool,
+    "expected-at": time(expectedAt),
+    "resets-at": time(resetsAt),
+  }));
 
 const limitsLeft = ({ oldLimits }: Known): Entry[] =>
-  oldLimits.map(({ limit, since }) => ({ id: `old-limit:${limit["work-type"]}`, kind: "old-limit", text: `${limit.name} is still limited ${limit.share === null ? "on some providers" : `to ${limit.share}%`}`, since, limit }));
+  oldLimits.map(({ limit, since }) => ({
+    id: `old-limit:${limit["work-type"]}`,
+    kind: "old-limit",
+    text: `${limit.name} is still limited ${limit.share === null ? "on some providers" : `to ${limit.share}%`}`,
+    since,
+    limit,
+  }));
 
-const epicsPlanned = ({ planned }: Known): Entry[] =>
-  planned.map(({ epic, since }) => ({ id: `epic-planned:${epic.owner}`, kind: "epic-planned", text: `${epic.name} is planned and has no budget`, since, epic }));
+const pendingProposals = ({ pendingChangeSets = [] }: Known): Entry[] =>
+  pendingChangeSets.map(({ id, rationale, since }) => ({
+    id: `change-set-pending:${id}`,
+    kind: "change-set-pending",
+    text: rationale ? `Change set waiting: ${rationale}` : `Change set ${id} waits for review`,
+    since,
+    "change-set-id": id,
+  }));
+
+const blockedShares = ({ blockedSchedules = [] }: Known): Entry[] =>
+  blockedSchedules.map(({ id, budgets, effectiveAt }) => ({
+    id: `share-blocked:${id}`,
+    kind: "share-blocked",
+    text: `Scheduled shares for ${budgets.map(({ name }) => name).join(", ")} did not fit`,
+    since: effectiveAt,
+    budgets,
+    "effective-at": time(effectiveAt),
+  }));
+
+const workTypesToReview = ({ reviewWorkTypes = [] }: Known): Entry[] =>
+  reviewWorkTypes.map(({ name, since }) => ({
+    id: `work-type-review:${name}`,
+    kind: "work-type-review",
+    text: `Review migrated work type ${name}`,
+    since,
+    "work-type": name,
+  }));
 
 /**
  * Since when a pool is down to its reserve, of which overrides and lenders have drawn a part: the first of its latest
- * readings that all show it, or `now` when only measured work does. What is left of the reserve says nothing of that,
- * because it gets less with what the pool uses.
+ * readings that all show it, or `now` when only measured work does.
  */
 export const downSinceOf = ({ reserve }: Pick<PoolNow, "reserve">, drawn: number, readings: readonly Reading[], now: Seconds): Seconds =>
   readings[readings.findLastIndex(({ used }) => used < usableOf(Math.max(0, reserve - drawn)) - NEARLY) + 1]?.at ?? now;

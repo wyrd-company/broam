@@ -1,4 +1,5 @@
-import type { Blocker, BudgetId, CodingAgent, KnownProvider, PoolId, Reopening } from "../interface/v0-2/http-api.generated.ts";
+import type { Blocker } from "../interface/http-api.generated.ts";
+import type { BudgetId, CodingAgent, KnownProvider, PoolId, Reopening } from "../interface/v0-2/http-api.generated.ts";
 import type { Seconds } from "../pools/types.ts";
 import type { Thread } from "../store/store.ts";
 

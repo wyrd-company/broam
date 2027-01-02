@@ -1,6 +1,6 @@
 import type { ActiveOverride } from "../allowances/overrides.ts";
 import type { Decision } from "../decisions/decisions.ts";
-import type { Blocker, Reopening } from "../interface/v0-2/http-api.generated.ts";
+import type { Blocker, Reopening } from "../interface/http-api.generated.ts";
 import type { Seconds } from "../pools/types.ts";
 
 /** Everything that blocks a turn, as one text. Each reason can hold a comma. */

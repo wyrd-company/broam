@@ -36,10 +36,20 @@ export interface There {
 
 /** Stops a change that cannot be made, with what the person is told. Nothing of it is kept. */
 export class Refused extends Error {
-  readonly refusal: Refusal;
-  constructor(code: Refusal["code"], message: string, limit?: Refusal["limit"]) {
+  readonly refusal: Refusal & { readonly problems?: readonly { readonly operation: number | null; readonly text: string }[] };
+  constructor(
+    code: Refusal["code"],
+    message: string,
+    extra?: Refusal["limit"] | { readonly problems?: readonly { readonly operation: number | null; readonly text: string }[] },
+  ) {
     super(message);
-    this.refusal = { code, message, ...(limit === undefined ? {} : { limit }) };
+    if (extra !== undefined && "problems" in extra) {
+      this.refusal = { code, message, ...(extra.problems === undefined ? {} : { problems: extra.problems }) };
+    } else if (extra !== undefined) {
+      this.refusal = { code, message, limit: extra as NonNullable<Refusal["limit"]> };
+    } else {
+      this.refusal = { code, message };
+    }
   }
 }
 

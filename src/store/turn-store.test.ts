@@ -6,7 +6,7 @@ import { TurnStore } from "./turn-store.ts";
 
 const AT = Date.UTC(2027, 2, 5, 16) / 1000;
 const decided = (run: string, rest: Partial<Decided> = {}): Decided => ({ workspace: "env-1", thread: "one", run, decision: "refused", at: AT, why: null, clearSince: null, ...rest });
-const wait = (run: string, rest: Partial<Wait> = {}): Wait => ({ workspace: "env-1", thread: "one", run, began: AT * 1000, state: "waiting", since: AT, pool: "claude/7d", reasons: [{ kind: "budget", text: "Checkout has used its 40% of Claude's week", pool: "claude/7d" }], model: "claude-opus-5-6", reopens: { at: "2027-03-10T09:00:00Z", about: false }, ...rest });
+const wait = (run: string, rest: Partial<Wait> = {}): Wait => ({ workspace: "env-1", thread: "one", run, began: AT * 1000, state: "waiting", since: AT, pool: "claude/7d", reasons: [{ kind: "budget", text: "Checkout has used its 40% of Claude's week", pool: null, reservation: null }], model: "claude-opus-5-6", reopens: { at: "2027-03-10T09:00:00Z", about: false }, ...rest });
 const hold = (id: string, rest: Partial<Hold> = {}): Hold => ({ id, workspace: "env-1", thread: "one", agent: "codex", session: `session of ${id}`, clients: ["agents/box"], model: null, pool: "codex/7d", reason: "no", reopensAt: AT, quietSince: null, waitsUntil: null, askedAt: 0, isUp: true, ...rest });
 
 suite("what is kept of turns", () => {

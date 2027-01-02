@@ -1,27 +1,61 @@
-import { Finishing, type ReportRefused } from "../api/finishing.ts";
+import { budgetList, epicStanding } from "../api/budgets.ts";
+import { heldCounts } from "../api/held.ts";
+import { inParts, list } from "../api/parts.ts";
 import { peopleActions, type Front } from "../api/people.ts";
+import { attributionView, threadPage } from "../api/threads.ts";
 import { readyItems, type ReadyItem } from "../allowances/ready.ts";
-import { Budgets, COVERING, unsound, Refused } from "../budgets/budgets.ts";
-import { Counting } from "../budgets/counting.ts";
+import { KynesVerifier } from "../auth/kynes.ts";
+import { betOf, sendEstimate, sendEstimateByPath } from "../budgets/bets.ts";
+import { Budgets, COVERING, Refused, unsound } from "../budgets/budgets.ts";
+import { CannotApply } from "../budgets/catalog.ts";
+import { closeEpic, finishEpicByPath, type CloseError } from "../budgets/closing.ts";
 import { Combining } from "../budgets/combining.ts";
-import { followDivision, followLabels } from "../budgets/from-owners.ts";
-import { Reporting } from "../budgets/reporting.ts";
+import { Counting } from "../budgets/counting.ts";
+import { Reporting, weekOf } from "../budgets/reporting.ts";
 import { applyDue } from "../budgets/schedules.ts";
-import { estimateFrom, estimatesBy, problemWith } from "../budgets/estimates.ts";
 import { Changes } from "../changes/changes.ts";
+import { ChangeSets } from "../change-sets/change-sets.ts";
+import { OperationNotAllowed } from "../change-sets/operations.ts";
 import { readSecret } from "../configuration/secrets.ts";
 import type { Configuration } from "../configuration/service.ts";
+import { blockersOf } from "../decisions/blockers.ts";
 import type { Stands as Decidable } from "../decisions/decisions.ts";
 import { nextReset, Standings } from "../decisions/standing.ts";
-import type { EpicFinished, EstimateRequest, FinishRequest, Label, LabelRequest, Owner, PeopleActions, Refusal, SignedCall } from "../interface/v0-2/http-api.generated.ts";
-import { followPlaces } from "../labels/declaring.ts";
+import type {
+  After,
+  Attribution,
+  BudgetId,
+  BudgetList,
+  ChangeSetId,
+  CloseAnswer,
+  CloseRequest,
+  Day,
+  EpicFinished,
+  EpicStanding,
+  EstimateRequest,
+  FinishRequest,
+  LabelRequest,
+  PathEstimateRequest,
+  PeopleActions,
+  ProposalRequest,
+  Proposed,
+  Refusal,
+  Report,
+  SignedCall,
+  ThreadFilter,
+  ThreadId,
+  WorkspaceId,
+} from "../interface/http-api.generated.ts";
+import { attributions } from "../labels/attribution.ts";
+import { declareOwner, followPlaces, label as declareLabel } from "../labels/declaring.ts";
 import { Labels, type Covers } from "../labels/labels.ts";
 import type { Corrections } from "../pools/limits.ts";
 import { Pools, type Measured } from "../pools/pools.ts";
-import type { Seconds } from "../pools/types.ts";
+import { DAY, WEEK, type Seconds } from "../pools/types.ts";
 import type { AccountsThere } from "../sources/t3code.ts";
 import { Xolotl, type AccountNow } from "../sources/xolotl.ts";
 import { KEPT, Store, type Joining, type Project, type Thread } from "../store/store.ts";
+import type { StoredChangeSet, StoredSubscriber } from "../store/books.ts";
 import type { ParsedNeed } from "../turns/need.ts";
 import { purposesOf, settleRemovals } from "../workspaces/whose.ts";
 
@@ -54,10 +88,13 @@ export class Tasks {
   readonly #budgets: Budgets;
   readonly #labels: Labels;
   readonly #changes: Changes;
+  readonly #combining: Combining;
   readonly #standings: Standings;
-  readonly #finishing: Finishing;
+  readonly #changeSets: ChangeSets;
+  readonly #kynes: KynesVerifier;
   readonly #actions: ReturnType<typeof peopleActions>;
   #front: Front = { workspaces: [], held: [], running: [], going: { held: [], claims: [] } };
+  #pendingWorkTypeRenames: (readonly [string, string])[] = [];
 
   constructor({ configuration, keyFolder }: Setup, now: Seconds, stands: (stands: Stands) => void) {
     this.now = now;
@@ -79,67 +116,95 @@ export class Tasks {
       budgets,
       lent: (from, to) => new Map([...combining.capacities.lent(from, to)].map(([id, usd]) => [store.books.pathOf(id), usd])),
     });
-    /** What is deleted stays in the report, and in what its budgets used in all. */
     const pruning = (at: Seconds): ReturnType<Reporting["pruning"]> => new Reporting(store, combining.capacities).pruning(at);
     const pools = new Pools(store, xolotl, configuration.pools, purposes, counting, combining, time, (until, onlyFrom) => settleRemovals(store, labels, until, onlyFrom), pruning);
-    const standings: Standings = new Standings({ pools, budgets, labels, combining, store, purposes, going: () => this.#front.going, corrections: configuration.pools, clock: time, refreshed: () => {
-      const { workOf: _, measured: __, estimates: ___, ...standing } = standings.now;
-      stands({ ...standing, covers: budgets.now().covers, isPresent: pools.isPresent, ready: readyItems(store) });
-    } });
-    // A stop can have come between a thread and what it is for.
-    labels.follow();
-    followPlaces(store, placesOf(store), now);
-    const changes = new Changes(store, {
-      problem: () => unsound(budgets.now(), (workspace) => store.isJoined(workspace)),
-      follow: (change, action) => {
-        labels.follow(change, COVERING.includes(action));
-        if (action === "workspace.remove") pools.settleRemovals();
-      },
-      mirror: () => {
-        const { division, covers } = budgets.now();
-        followDivision(store, division, covers, estimatesBy(store.estimates()), this.now);
-      },
-      nextReset: () => nextReset(standings.now),
-      lastWeekEnd: () => pools.lastWeekEnd(),
-      isChangedSince: (change) => labels.history().isChangedSince(change),
-    }, time);
-    const finishing = new Finishing({ store, budgets, labels, changes, standings, front: () => this.#front, now: time });
-    [this.#store, this.#pools, this.#budgets, this.#labels, this.#changes, this.#standings, this.#finishing] = [store, pools, budgets, labels, changes, standings, finishing];
-    this.#actions = peopleActions({
-      store,
+    const standings: Standings = new Standings({
+      pools,
       budgets,
       labels,
-      standings,
+      combining,
+      store,
+      purposes,
+      going: () => this.#front.going,
+      corrections: configuration.pools,
+      clock: time,
+      refreshed: () => {
+        const { workOf: _, measured: __, estimates: ___, ...standing } = standings.now;
+        stands({ ...standing, covers: budgets.now().covers, isPresent: pools.isPresent, ready: readyItems(store) });
+      },
+    });
+    labels.follow();
+    followPlaces(store, placesOf(store), now);
+    const changes = new Changes(
+      store,
+      {
+        problem: () => unsound(budgets.now(), (workspace) => store.isJoined(workspace)),
+        follow: (change, action) => {
+          labels.follow(change, COVERING.includes(action));
+          if (action === "workspace.remove") pools.settleRemovals();
+        },
+        nextReset: () => nextReset(standings.now),
+        lastWeekEnd: () => pools.lastWeekEnd(),
+        isChangedSince: (change) => labels.history().isChangedSince(change),
+      },
+      time,
+    );
+    const changeSets = new ChangeSets({
+      store,
+      now: time,
+      combinedNow: () => standings.work().combined,
+      heldKeys: () => new Set(this.#front.held.map(({ after }) => `${after.workspace}\n${after.thread}`)),
+      onWorkTypeRenames: (renames) => {
+        this.#pendingWorkTypeRenames.push(...renames);
+      },
+    });
+    const kynes = new KynesVerifier({
+      config: configuration.kynes,
+      stateDir: configuration["state-dir"],
+      ...(configuration["ca-file"] === undefined ? {} : { caFile: configuration["ca-file"] }),
+    });
+    [this.#store, this.#pools, this.#budgets, this.#labels, this.#changes, this.#combining, this.#standings, this.#changeSets, this.#kynes] = [
+      store,
+      pools,
+      budgets,
+      labels,
       changes,
-      finishing,
+      combining,
+      standings,
+      changeSets,
+      kynes,
+    ];
+    this.#actions = peopleActions({
+      store,
+      changes,
+      changeSets,
+      combining,
+      standings,
       drawn: () => ({ now: this.now, corrections: configuration.pools }),
       front: () => this.#front,
       isPresent: () => pools.isPresent,
     });
   }
+
   close(): void {
     this.#store.close();
   }
 
-  /** Asks Xolotl for everything since the last time. */
   read(): Promise<readonly AccountNow[]> {
     return this.#pools.read();
   }
 
-  /** Works out where the pools stand, and then what every budget has of them. `front` is what is known where the servers are followed and turns are decided. */
   pass(front?: Front): Pick<Measured, "accountsLeftOut"> {
     if (front !== undefined) this.#front = this.#filteredFront(front);
     this.#changes.forget();
     this.#store.forgetWorkflows(this.now - KEPT);
     applyDue(this.#store, this.now);
     this.#pools.pass();
-    // Limits by type of work are from before 0.2.0, so the first pass that finds one is that of the update.
     if (this.#store.state("old-limits-since") === null && this.#budgets.now().division.caps.size > 0) this.#store.setState("old-limits-since", this.now);
     this.#standings.refresh();
     return { accountsLeftOut: this.#pools.latest.accountsLeftOut };
   }
 
-  /** Works out what every budget has of the pools again with what changed in the front, such as a workspace that was held, measured only or removed. */
   refresh(front: Front): void {
     this.#front = this.#filteredFront(front);
     this.#standings.refresh();
@@ -160,14 +225,11 @@ export class Tasks {
     this.#pools.takeLimits(workspace, there);
   }
 
-  // What comes from the T3 Code servers and the workspaces.
-
   saveProjects(projects: readonly Project[]): void {
     this.#store.saveProjects(projects);
     followPlaces(this.#store, placesOf(this.#store), this.now);
   }
 
-  /** Keeps threads, and since when each is for something else. */
   saveThreads(threads: readonly Thread[], drivers?: Readonly<Record<string, "claude" | "codex" | "antigravity">>): void {
     if (!this.#store.saveThreads(threads, drivers)) return;
     this.#labels.follow();
@@ -178,37 +240,30 @@ export class Tasks {
     this.#store.saveSessions(workspace, thread, run, sessions, this.now);
   }
 
-  /** Keeps whether a workflow or a scheduled task began a thread. */
   saveScheduled(workspace: string, thread: string, isScheduled: boolean): void {
     this.#store.saveScheduled(workspace, thread, isScheduled);
   }
 
-  /** Keeps since when the T3 Code server of a workspace has not answered, or with `null` that it does. */
   setSilent(workspace: string, since: Seconds | null): void {
     this.#store.setSilent(workspace, since);
   }
 
-  /** Ends one unrun move. */
   endMove(number: number, endedAt: Seconds): boolean {
     return this.#store.endMove(number, endedAt);
   }
 
-  /** Ends unrun moves of a thread (archived, deleted, or measured-only), bounded by `upTo` when given. */
   endMovesOf(workspace: string, thread: string, endedAt: Seconds, upTo?: number): number {
     return this.#store.endMovesOf(workspace, thread, endedAt, upTo);
   }
 
-  /** Records the run ID and begin time of a question turn for history/paying only. */
   markNeedRun(number: number, askRun: string, askBeganAt: Seconds): boolean {
     return this.#store.markNeedRun(number, askRun, askBeganAt);
   }
 
-  /** Records the parsed bounded answer of a question turn once read from T3 Code (display/paying only). */
   recordNeedAnswer(number: number, askRun: string, askBeganAt: Seconds, answeredAt: Seconds, answer: ParsedNeed): boolean {
     return this.#store.recordNeedAnswer(number, askRun, askBeganAt, answeredAt, answer);
   }
 
-  /** Keeps whose a conversation is, as its hook says. `thread` is one that nothing has shown before. */
   meet(workspace: string, id: string, session: string, thread: Thread | null): void {
     if (thread !== null && this.#store.thread(workspace, id) === undefined) this.saveThreads([thread]);
     this.#store.saveSession(workspace, session, id, this.now);
@@ -218,7 +273,6 @@ export class Tasks {
     this.#store.join(joining, this.now);
   }
 
-  /** The workspace that a token belongs to. The first use of a new one puts what came with it into effect. */
   workspaceOf(token: string): ReturnType<Store["workspaceOf"]> {
     return this.#store.workspaceOf(token, this.now);
   }
@@ -227,66 +281,256 @@ export class Tasks {
     return this.#store.renewSession(number, previous, renewed);
   }
 
-  // What agents and people ask.
+  // 0.3 Automation endpoints
 
-  /** Changes what a thread of a joined workspace says it is for, and gives what it is for then. */
-  label(workspace: string, thread: string, parts: LabelRequest): Label {
-    if (this.#store.isJoined(workspace)) {
-      this.#store.transaction(() => {
-        this.#labels.say(workspace, thread, parts, { workspace });
-        if (parts.owner !== undefined) followLabels(this.#store, this.now, { workspace, thread });
-      });
-      this.#standings.refresh();
+  budgets(workspace: WorkspaceId, thread: ThreadId | null, front: Front): BudgetList | null {
+    this.#front = this.#filteredFront(front);
+    const standing = { ...this.#standings.now, claims: this.#front.going.claims };
+    const byAttr = attributions(this.#store);
+    let threadInfo: Parameters<typeof budgetList>[0]["thread"] = null;
+    if (thread !== null) {
+      const known = this.#store.thread(workspace, thread);
+      if (known === undefined) return null;
+      const ws = this.#front.workspaces.find((w) => w.id === workspace);
+      const provider = known.model == null ? null : (ws?.drivers[known.model.instance] ?? null);
+      const heldWs = new Set(this.#store.workspaces().filter((w) => w.held).map((w) => w.id));
+      const decision = blockersOf(
+        { standing: { ...standing, narrowedHolders: this.#front.narrowedHolders ?? [] }, now: this.now, held: standing.isLimited ? heldWs : new Set(), place: (w, id) => this.#store.thread(w, id), by: byAttr, corrections: this.#corrections },
+        { workspace, thread, provider, model: known.model?.model ?? null },
+      );
+      threadInfo = {
+        workspace,
+        thread,
+        attribution: attributionView(this.#store, byAttr, workspace, thread),
+        reasons: decision.reasons,
+        reopens: decision.reopens,
+      };
     }
-    return this.#labels.labelOf(workspace, thread);
+    return budgetList({
+      store: this.#store,
+      standing,
+      corrections: this.#corrections,
+      heldByBudget: heldCounts(this.#front.held, byAttr),
+      pendingChangeSets: this.#changeSets.pendingForAgent(),
+      thread: threadInfo,
+      now: this.now,
+    });
   }
 
-  /** Finishes an epic for the agent that runs it, or says why not. */
-  finish(workspace: string, epic: Owner, request: FinishRequest, front: Front): EpicFinished | ReportRefused {
-    this.#front = front;
-    const answer = this.#finishing.report(workspace, epic, request);
+  threads(filter: ThreadFilter, limit: number, after: After | undefined, front: Front): ReturnType<typeof threadPage> {
+    this.#front = this.#filteredFront(front);
+    const heldKeys = new Set(this.#front.held.map(({ after: a }) => `${a.workspace}\n${a.thread}`));
+    return threadPage({ store: this.#store, filter, heldKeys, now: this.now, limit, ...(after === undefined ? {} : { after }) });
+  }
+
+  report(from?: Day, to?: Day, after?: After): Report {
+    const fromSec = from === undefined ? weekOf(this.now) - 5 * WEEK : Math.floor(Date.parse(`${from}T00:00:00Z`) / 1000);
+    const toSec = to === undefined ? Math.floor(this.now / DAY) * DAY + DAY : Math.floor(Date.parse(`${to}T00:00:00Z`) / 1000);
+    const full = new Reporting(this.#store, this.#combining.capacities).report({ from: fromSec, to: toSec, now: this.now });
+    const beside = { at: full.at, from: full.from, to: full.to, ongoing: full.ongoing, epics: full.epics, leakage: full.leakage, "old-weeks": full["old-weeks"] };
+    const paged = inParts({ weeks: list(full.weeks, (w) => w["week-start"]) }, after, beside);
+    return { ...full, weeks: paged.weeks, next: paged.next };
+  }
+
+  label(workspace: WorkspaceId, thread: ThreadId, request: LabelRequest): Attribution | CloseError {
+    try {
+      const warnings = declareLabel(
+        this.#store,
+        { workspace, thread },
+        {
+          ...(request["declared-epic"] === undefined ? {} : { epic: request["declared-epic"] }),
+          ...(request["work-type"] === undefined ? {} : { workType: request["work-type"] }),
+          ...(request.operator === undefined ? {} : { operator: request.operator }),
+        },
+        { workspace },
+        this.now,
+      );
+      this.#standings.refresh();
+      return attributionView(this.#store, attributions(this.#store), workspace, thread, warnings);
+    } catch (error) {
+      if (error instanceof CannotApply) {
+        return { status: 422, error: { code: error.code, message: error.message } };
+      }
+      throw error;
+    }
+  }
+
+  /** Used by `Starts` when an admitted start begins its run to record its declared owner & work-type. */
+  labelStart(workspace: WorkspaceId, thread: ThreadId, parts: { readonly owner?: string; readonly "work-type"?: string }): void {
+    if (!this.#store.isJoined(workspace)) return;
+    this.#store.transaction(() => {
+      if (parts.owner !== undefined) {
+        try {
+          declareOwner(this.#store, { workspace, thread }, parts.owner, this.now);
+        } catch {
+          // ignore unknown budget on already-admitted start
+        }
+      }
+      if (parts["work-type"] !== undefined && parts["work-type"] !== "") {
+        declareLabel(this.#store, { workspace, thread }, { workType: parts["work-type"] }, { workspace }, this.now);
+      }
+    });
+    this.#standings.refresh();
+  }
+
+  estimate(workspace: WorkspaceId, budget: BudgetId, request: EstimateRequest): EpicStanding | CloseError {
+    if (this.#store.thread(workspace, request.thread) === undefined) {
+      return { status: 404, error: { code: "unknown-thread", message: "Broam does not know this thread yet. Ask again in a minute." } };
+    }
+    try {
+      sendEstimate({ store: this.#store, attributions: attributions(this.#store), workspace, bet: betOf(request), now: this.now }, budget, request.thread);
+      this.#standings.refresh();
+      return epicStanding(this.#store, this.#standings.now, budget, this.now)!;
+    } catch (error) {
+      if (error instanceof CannotApply) {
+        const status = error.code === "unknown-budget" ? 404 : error.code === "epic-closed" ? 409 : error.code === "epic-not-this-thread" ? 403 : 422;
+        return { status: status as CloseError["status"], error: { code: error.code, message: error.message } };
+      }
+      throw error;
+    }
+  }
+
+  estimateByPath(workspace: WorkspaceId, owner: string, request: PathEstimateRequest): CloseError | null {
+    try {
+      sendEstimateByPath({ store: this.#store, attributions: attributions(this.#store), workspace, bet: betOf(request), now: this.now }, owner);
+      this.#standings.refresh();
+      return null;
+    } catch (error) {
+      if (error instanceof CannotApply) {
+        const status = error.code === "no-epic-budget" ? 404 : error.code === "epic-not-this-workspace" ? 403 : error.code === "epic-closed" ? 409 : 422;
+        return { status: status as CloseError["status"], error: { code: error.code, message: error.message } };
+      }
+      throw error;
+    }
+  }
+
+  async closeEpic(workspace: WorkspaceId, budget: BudgetId, request: CloseRequest, front: Front): Promise<CloseAnswer | CloseError> {
+    this.#front = this.#filteredFront(front);
+    const answer = await closeEpic(
+      {
+        store: this.#store,
+        changeSets: this.#changeSets,
+        kynes: this.#kynes,
+        now: () => this.now,
+        hasThread: (w, t) => this.#store.thread(w, t) !== undefined,
+      },
+      workspace,
+      budget,
+      request,
+    );
+    if (!("status" in answer) && answer.outcome === "closed") this.#standings.refresh();
+    return answer;
+  }
+
+  async finishByPath(workspace: WorkspaceId, owner: string, request: FinishRequest, front: Front): Promise<EpicFinished | CloseError> {
+    this.#front = this.#filteredFront(front);
+    const byAttr = attributions(this.#store);
+    const answer = await finishEpicByPath(
+      {
+        store: this.#store,
+        changeSets: this.#changeSets,
+        kynes: this.#kynes,
+        now: () => this.now,
+        hasThread: (w, t) => this.#store.thread(w, t) !== undefined,
+        countsFor: (id) => ({
+          running: this.#front.running.filter((r) => byAttr.of(r.workspace, r.thread).budget.id === id).length,
+          waiting: this.#front.held.filter((h) => byAttr.of(h.seen.workspace, h.seen.id).budget.id === id).length,
+        }),
+      },
+      workspace,
+      owner,
+      request,
+    );
     if (!("status" in answer)) this.#standings.refresh();
     return answer;
   }
 
-  /** Keeps what an epic takes, or says what is wrong with it and keeps nothing. */
-  estimate(workspace: string, owner: Owner, request: EstimateRequest): ReturnType<typeof problemWith> {
-    const end = this.#store.finished().find(({ epic }) => epic === owner);
-    if (end !== undefined) return { code: "epic-finished", message: `${end.name} is finished, so it takes no estimate. A person can open it again on the Budgets page.` };
-    const estimate = estimateFrom(request);
-    const problem = problemWith(estimate, this.#store.limits(), this.#corrections);
-    if (problem !== null) return problem;
-    this.#store.transaction(() => {
-      this.#store.setEstimate(owner, estimate, workspace, this.now);
-      const { division, covers } = this.#budgets.now();
-      followDivision(this.#store, division, covers, estimatesBy(this.#store.estimates()), this.now);
-    });
-    this.#standings.refresh();
-    return null;
+  proposeChangeSet(workspace: WorkspaceId, request: ProposalRequest, front: Front): Proposed | CloseError {
+    this.#front = this.#filteredFront(front);
+    if (this.#store.thread(workspace, request.thread) === undefined) {
+      return { status: 404, error: { code: "unknown-thread", message: "Broam does not know this thread yet. Ask again in a minute." } };
+    }
+    try {
+      return this.#changeSets.propose(workspace, request.thread, request);
+    } catch (error) {
+      if (error instanceof OperationNotAllowed) {
+        return { status: 403 as CloseError["status"], error: { code: error.code, message: error.message } };
+      }
+      if (error instanceof CannotApply) {
+        return { status: 422, error: { code: "cannot-apply", message: error.message, problems: error.problems.map((text) => ({ operation: null, text })) } };
+      }
+      if (error instanceof Refused) {
+        const status = error.refusal.code === "not-your-change-set" ? 403 : error.refusal.code === "change-set-decided" ? 409 : 404;
+        return { status: status as CloseError["status"], error: { code: error.refusal.code === "not-found" ? "unknown-change-set" : error.refusal.code, message: error.refusal.message } };
+      }
+      throw error;
+    }
   }
 
-  /** Records a workflow that named itself in a start, updating its owner to the latest start's. */
-  recordWorkflow(workspace: string, workflow: string, owner: Owner, at?: Seconds): void {
+  withdrawChangeSet(workspace: WorkspaceId, changeSetId: ChangeSetId, thread: ThreadId): CloseError | null {
+    try {
+      this.#changeSets.withdrawAgent(workspace, thread, changeSetId);
+      return null;
+    } catch (error) {
+      if (error instanceof Refused) {
+        const status = error.refusal.code === "not-your-change-set" ? 403 : error.refusal.code === "change-set-decided" ? 409 : 404;
+        return { status: status as CloseError["status"], error: { code: error.refusal.code === "not-found" ? "unknown-change-set" : error.refusal.code, message: error.refusal.message } };
+      }
+      throw error;
+    }
+  }
+
+  /** Subscriber wakeup helpers so `broam.db` keeps a single writer (the background worker). */
+  dueSubscribers(): { readonly sub: StoredSubscriber; readonly cs: StoredChangeSet }[] {
+    return this.#store.books.dueSubscribers(this.now).flatMap((sub) => {
+      const cs = this.#store.books.changeSet(sub.changeSetId);
+      return cs === null ? [] : [{ sub, cs }];
+    });
+  }
+
+  settleSubscriber(
+    changeSetId: ChangeSetId,
+    workspace: WorkspaceId,
+    thread: ThreadId,
+    outcome: { readonly kind: "delete" } | { readonly kind: "clear-notice" } | { readonly kind: "notified"; readonly at: Seconds } | { readonly kind: "retry"; readonly attempt: number; readonly nextTryAt: Seconds },
+  ): void {
+    const { books } = this.#store;
+    if (outcome.kind === "delete") books.deleteSubscriber(changeSetId, workspace, thread);
+    else if (outcome.kind === "clear-notice") books.clearSubscriberNotice(changeSetId, workspace, thread);
+    else if (outcome.kind === "notified") books.markSubscriberNotified(changeSetId, workspace, thread, outcome.at);
+    else books.updateSubscriberRetry(changeSetId, workspace, thread, outcome.attempt, outcome.nextTryAt);
+  }
+
+  recordWorkflow(workspace: string, workflow: string, owner: string, at?: Seconds): void {
     this.#store.recordWorkflow(workspace, workflow, owner, at ?? this.now);
   }
 
-  /** The actions that this version of Broam has. */
   actions(): readonly string[] {
     return Object.keys(this.#actions);
   }
 
-  /** What a person's call gives, or why it is refused. */
-  act(name: string, payload: unknown, call: SignedCall, address: string, front: Front): { readonly result: object } | { readonly refused: Refusal } {
-    this.#front = front;
+  async act(
+    name: string,
+    payload: unknown,
+    call: SignedCall,
+    address: string,
+    front: Front,
+  ): Promise<{ readonly result: object; readonly workTypeRenames?: readonly (readonly [string, string])[] } | { readonly refused: Refusal }> {
+    this.#front = this.#filteredFront(front);
     try {
-      const action = this.#actions[name as keyof PeopleActions] as (payload: unknown, call: SignedCall, address: string) => object;
-      return { result: action(payload, call, address) };
+      const action = this.#actions[name as keyof PeopleActions] as (payload: unknown, call: SignedCall, address: string) => object | Promise<object>;
+      const result = await action(payload, call, address);
+      const renames = this.#pendingWorkTypeRenames.splice(0);
+      return { result, ...(renames.length === 0 ? {} : { workTypeRenames: renames }) };
     } catch (error) {
-      if (error instanceof Refused) return { refused: error.refusal };
+      if (error instanceof Refused) return { refused: error.refusal as Refusal };
+      if (error instanceof CannotApply) {
+        return { refused: { code: "cannot-apply", message: error.message, problems: error.problems.map((text) => ({ operation: null, text })) } };
+      }
       throw error;
     }
   }
 }
 
-/** The projects with their repositories, as T3 Code said last. */
-const placesOf = (store: Pick<Store, "projects">): Parameters<typeof followPlaces>[1] => store.projects().flatMap(({ workspace, id, repo }) => (repo == null ? [] : [{ workspace, id, name: repo }]));
+const placesOf = (store: Pick<Store, "projects">): Parameters<typeof followPlaces>[1] =>
+  store.projects().flatMap(({ workspace, id, repo }) => (repo == null ? [] : [{ workspace, id, name: repo }]));
