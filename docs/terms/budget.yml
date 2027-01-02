@@ -1,4 +1,4 @@
 $schema: https://refinery.systems/ontology/term
 title: Budget
 description: >-
-  What an [owner](owner.yml), or one or more [types of work](work-type.yml), may use of every weekly [pool](pool.yml), as one [share](share.yml) of each. A person sets it. An epic's budget is taken out of its product's, or out of [Unassigned](unassigned.yml) when its product has none, so budgets never overlap.
+  A named allocation with a permanent ID and a [share](share.yml) of combined rolling capacity, set by an [operator](operator.yml). A budget is either ongoing or an [epic](epic.yml), can hold [sub-slices](sub-slice.yml) when ongoing, and can be closed and reopened reversibly.

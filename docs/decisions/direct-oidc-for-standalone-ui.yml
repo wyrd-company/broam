@@ -1,0 +1,24 @@
+$schema: https://refinery.systems/ontology/decision-record
+relationships:
+  contextualizes:
+    - standalone-mobile-ui
+description: >-
+  Mobile T3 Code clients do not host custom Kiroshi plugin front ends, so operators need a mobile-first web interface served directly by `broam serve` that preserves signed-in person identity and audit trails.
+considered-options:
+  "1": >-
+    **Delegate standalone UI sign-in through Kiroshi.** Route browser authentication through Kiroshi's existing OIDC session so Broam registers no OIDC client of its own.
+  "2": >-
+    **Direct OIDC in `broam serve` alongside Kiroshi signed calls.** Configure OIDC directly in `broam serve` against the same identity provider Kiroshi uses, producing the same `(issuer, subject, name)` person identity while keeping Kiroshi's signed plugin calls unchanged for desktop T3 Code.
+decision-outcome:
+  chosen-option: 2
+  justification: >-
+    Direct OIDC keeps Broam's standalone mobile interface reachable and usable independently of whether Kiroshi is exposed to mobile networks, while matching the same OIDC issuer and subject claims used by Kiroshi for audit entries when both use the same IdP with non-pairwise subjects. Personal budgets match workspace-reported operator handles rather than OIDC subjects.
+expected-outcomes:
+  positive:
+    - >-
+        Standalone mobile web UI works directly in a phone browser with full person identity and auditability.
+    - >-
+        Desktop Kiroshi plugin calls stay unchanged.
+  negative:
+    - >-
+        Operators enabling the standalone UI register an OIDC client for Broam in their identity provider and configure its settings in `/etc/broam/config.yml`.

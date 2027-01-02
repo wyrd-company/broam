@@ -1,4 +1,4 @@
 $schema: https://refinery.systems/ontology/term
 title: Loan
 description: >-
-  What a [budget](budget.yml) uses of a [pool](pool.yml) beyond its [share](share.yml), because other budgets are not on course to use theirs. A budget that a person set to never borrow has none. The lender keeps its share, and can take what it lent from the [reserve](reserve.yml) when the pool is down to that.
+  What a [budget](budget.yml) uses of combined rolling capacity beyond its [share](share.yml), drawn from spare capacity that other budgets lend. A budget set to never borrow has none. A lender keeps its share and can draw on the [reserve](reserve.yml) up to what it lent when a provider pool is down to its reserve.

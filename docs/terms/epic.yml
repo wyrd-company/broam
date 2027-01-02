@@ -1,0 +1,4 @@
+$schema: https://refinery.systems/ontology/term
+title: Epic
+description: >-
+  A standalone [budget](budget.yml) for a finite initiative with stated outcomes, a GitHub issue or project link, a dedicated thread group, and an effort estimate that acts as a yardstick and completion ETA without gating work. Closing an epic frees its [share](share.yml) and can be delegated to an authorized agent.

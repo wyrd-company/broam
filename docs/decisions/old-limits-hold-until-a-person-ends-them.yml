@@ -1,7 +1,7 @@
 $schema: https://refinery.systems/ontology/decision-record
 relationships:
   contextualizes:
-    - budgets-by-type-of-work
+    - unified-budgets-and-attribution
 description: >-
   Broam 0.1 has limits by type of work: a second limit on work that budgets already count, which sets nothing aside. Broam 0.2.0 has budgets for types of work instead. An installation that is updated can have such limits, and people rely on them while nobody watches. The update may change no share by itself, and no work may run without a limit that it had before a person knows.
 considered-options:

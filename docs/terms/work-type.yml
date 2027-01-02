@@ -1,4 +1,4 @@
 $schema: https://refinery.systems/ontology/term
 title: Work type
 description: >-
-  The kind of work a [thread](thread.yml) does, whatever its [owner](owner.yml): building, review, orchestration, dependency updates or another type a person defines. A [budget](budget.yml) can cover it.
+  An entry in the operator-maintained list of recurring work categories—each with a name and description—such as dependency updates or backlog triage, distinct from reporting step tags like building, review or orchestration.

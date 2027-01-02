@@ -1,0 +1,30 @@
+$schema: https://refinery.systems/ontology/decision-record
+relationships:
+  contextualizes:
+    - combined-capacity-and-pacing
+description: >-
+  Subscriptions across providers differ in how much real work each weekly quota yields, and API list prices differ across model tiers and vendors. Broam combines independent weekly provider pools into one total capacity so each budget holds a single percentage share across all providers rather than identical per-provider slices.
+considered-options:
+  "1": >-
+    **Per-provider percentage slices.** Each budget gets the same percentage of every provider pool separately, with per-pool exceptions and cross-provider thread moving when one pool fills.
+  "2": >-
+    **Weighted provider percentages.** Each independent weekly pool receives a manual weight such as monthly subscription cost, and spending a percentage of a pool consumes that weighted fraction of total capacity.
+  "3": >-
+    **List-price work capacity (USD).** Total weekly capacity is the sum of each independent weekly pool's learned `100% × work_per_percent` in list-price USD (keeping combined dollar capacity as `unknown` and combined budget gates open until the first weekly pool records its first five points of rise, while provider-local percentage guards stay active). Every request drains its budget by its list-price work regardless of provider.
+decision-outcome:
+  chosen-option: 3
+  justification: >-
+    Broam already computes list-price USD for Claude, Codex and Antigravity via Xolotl intervals and learns `work_per_percent` for each pool. Summing learned list-price capacity discovers how much real work each subscription actually delivers, adapts automatically to hidden allowance changes and promotions, rewards right-sized model selection, and keeps budget shares, epic effort bets and completion ETAs in one consistent unit.
+expected-outcomes:
+  positive:
+    - >-
+        Eliminates per-provider share exceptions, per-pool borrowing matrices and automatic cross-provider thread moving.
+    - >-
+        Expands combined capacity automatically when a provider raises allowances or runs a promotion.
+    - >-
+        Lets orchestrating agents select providers freely from live provider pacing signals.
+  negative:
+    - >-
+        Inherits modest vendor list-price differences across flagship models from different providers.
+    - >-
+        Requires Xolotl pricing coverage for every active provider model so unpriced fallback stays rare.

@@ -1,0 +1,4 @@
+$schema: https://refinery.systems/ontology/term
+title: Sub-slice
+description: >-
+  A nested cap inside an ongoing [budget](budget.yml) defined by an intersection of its parent's attribution rules and narrower selectors, such as specific environments or projects, that bounds how much of the parent's [share](share.yml) that subset may use.

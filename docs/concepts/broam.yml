@@ -4,65 +4,61 @@ relationships:
     - percentages-follow-list-price
 description:
   - >-
-      Broam budgets AI provider subscription usage for people whose agents work in T3 Code. It shows where each provider's week will end, divides that week between products, epics and types of work, and opens and closes gates so that the work stays inside its budget.
+      Broam budgets AI provider subscription usage for operators and agents working in T3 Code. It combines independent provider subscriptions into one rolling seven-day capacity pool, divides that capacity across unified ongoing budgets and standalone epics, exposes live provider pacing so agents pick models intentionally, and enforces fair gates without cutting off turns halfway.
   - >-
-      A limit applies to everyone. A person who types in an over-budget thread is refused like any workflow, and goes past the limit with an override that records who they are and how much they chose to take.
+      A limit applies to everyone. A person who types in an over-budget thread is held like any workflow and goes past the limit with a deliberate, recorded override. Shared policy changes—budgets, shares, attribution rules, managed work types and time reservations—pass through staged change sets that operators or agents prepare and operators preview and apply atomically.
   - >-
-      Broam also works the other way: when a provider is on course to reset with usage left over, work that a person marked as ready starts by itself.
+      Broam serves both a Kiroshi desktop plugin and a standalone mobile-first web interface so operators can inspect budgets, review agent proposals and reassign threads from any phone browser.
 properties:
-  weekly-shares: >-
-    Budgets written as one percentage of every provider's week, with everything unallotted held by a budget named Unassigned, so the shares always add up to the whole week.
-  gates: >-
-    One decision for each budget and pool, open, narrowed or closed, that follows from measured usage and takes effect when a turn begins.
-  one-count: >-
-    Usage that is counted once, in one budget, whether or not anyone labelled it.
+  combined-rolling-shares: >-
+    Budgets expressed as percentages of combined rolling seven-day list-price capacity across all independent weekly provider pools, with unallocated room held in Unassigned so top-level shares, Unassigned and the reserve always sum to 100%.
+  unified-budgets-and-epics: >-
+    One budget entity with a permanent ID, reversible close and reopen, and optional epic fields (outcomes, GitHub issue or project link, dedicated thread group, effort bet and delegated closure authority).
+  effort-yardstick: >-
+    Epic effort estimates tracked cumulatively across weeks as a progress yardstick, live completion ETA and over-bet signal that never hard-blocks work.
+  provider-pacing: >-
+    Live supply state per provider pool—used percentage, reset time, pace vs even line, active promotions, held resets, shorter limits and surplus urgency—consumed directly by operators and orchestrating agents.
+  deterministic-attribution: >-
+    Every request counted once in exactly one budget, inferred from thread facts in strict precedence order with nested sub-slices on ongoing budgets and retroactive repair through staged change sets.
+  staged-change-sets: >-
+    Multi-operation drafts and agent proposals previewed together and applied atomically under signed-in person identity with a full audit trail.
+  short-window-reservations: >-
+    Scheduled recurring or one-off reservations holding back a percentage of a provider's shorter limit for a protected budget.
   honest-readings: >-
-    Readings with the time they were taken, where a missing one is unknown and never zero.
-  close-figures: >-
-    Charges that are close and at most about six minutes behind, worked out from five minutes of usage at a time.
+    Readings carrying their timestamp where missing readings or prices stay unknown and never zero.
   recorded-overrides: >-
-    Overrides that each name a person, a thread, a pool, an amount and a time.
+    Overrides naming the person, thread, amount and time, applied against the reserve.
 features:
-  show-the-week: >-
-    Shows each pool's use, reset time and forecast, beside the pace that would use it exactly.
-  divide-the-week: >-
-    Lets a person divide the week once between products, epics and types of work, for every provider together.
-  lend-what-is-left: >-
-    Lets a budget that has used its share go on with what the others are not on course to use, a little early in the week and nearly all at its end, unless a person set a budget to keep its share, or to never borrow.
-  choose-the-provider: >-
-    Starts the next task with the provider where its budget is furthest behind an even pace, and lets a held thread go on with another provider that has room.
-  hold-automation: >-
-    Holds a workflow or an epic's next task while every provider it named is closed, and lets it go when a gate opens.
-  hold-conversations: >-
-    Refuses the next turn of a Claude Code, Codex or Antigravity thread whose gate is closed, however the turn begins, with the reason and the time it reopens, and continues the thread when it does. An Antigravity thread that its own background work wakes is asked to stop instead, after one short request.
+  show-capacity-and-pacing: >-
+    Shows combined rolling capacity, every budget's share and spend, and each provider pool's live usage, reset time, promotions, held resets and surplus or scarcity urgency.
+  divide-and-fix-budgets: >-
+    Lets operators and agents stage multi-change sets to create, edit, convert (ongoing and epic), merge, re-parent, schedule effective dates for, close, reopen or delete unused budgets, and apply them atomically.
+  slice-ongoing-budgets: >-
+    Caps subsets of an ongoing budget with nested intersection sub-slices combining parent work types with narrower environments or projects.
+  track-epic-bets-and-eta: >-
+    Tracks cumulative epic spend against its effort bet across weeks, projects live completion ETA at the epic's share and alerts on over-bet risk without stopping work.
+  lend-and-expand-windfalls: >-
+    Lends unused combined-pool capacity across budgets and temporarily expands combined capacity when a provider pool has large expiring surplus so agents can burn surprise resets before they vanish.
+  infer-and-repair-attribution: >-
+    Infers each thread's budget from factual declarations (thread group, managed work type, environment, project, repo, operator) and supports single and bulk retroactive reattribution.
+  protect-short-windows: >-
+    Reserves a scheduled percentage of a provider's shorter limit for a chosen budget, holding other work early when it would encroach on that margin.
+  hold-and-wake-threads: >-
+    Refuses turns before their first request when a budget gate or provider pool guard is closed, queues automated starts with thread identity, and wakes waiting or proposing threads directly through T3 Code when room opens or a change set is decided.
   ask-before-sending: >-
-    Keeps a message in Kiroshi's composer when its thread would be held, and lets the person choose another provider, override the gate, have the agent say what it needs, or send the message to wait.
-  override-a-gate: >-
-    Lets a person continue a thread at once and choose how much more it may use, from 1% of the week to no limit until the reset.
-  follow-resets-and-promotions: >-
-    Notices a reset or a changed allowance from the readings alone, and corrects every forecast.
-  plan-toward-an-announced-reset: >-
-    Lets a person enter a reset that a provider announced, and has the work use by then what would be lost, without touching the reserve.
-  track-held-resets: >-
-    Shows resets waiting to be claimed, when they expire and when claiming one gains the most.
-  use-the-remainder: >-
-    Starts ready work when a pool is on course to leave more than its reserve unused.
-  estimate-an-epic: >-
-    Compares an epic's estimate with its budget before it starts, and shows its building, review and orchestration apart while it runs.
-  finish-an-epic: >-
-    Gives an epic's share back to its product by itself when the agent that runs the epic says that it is done, or when a person does, and lets a person put it back.
-  tell-the-agents: >-
-    Gives coding agents tools with which they ask before they hand work on, see what their budget has left, say what they work for, and report an epic's estimate and its end.
-  say-what-needs-a-person: >-
-    Lists what only a person can put right, each with its action, and shows a dot while there is something.
-  look-back: >-
-    Shows what finished weeks were used for, by budget, type of work and person, and what of them expired.
+    Warns in Kiroshi's composer when a message would wait and offers an override, an agent need estimate or sending to wait.
+  propose-from-agents: >-
+    Gives agents compact MCP tools to read the full live picture, inspect threads and reporting, declare thread facts, send estimates, close authorized epics and submit staged change sets for operator approval.
+  operate-on-mobile: >-
+    Serves a direct-OIDC mobile-first web interface from `broam serve` for viewing budgets, epics and provider pacing, reviewing change sets, and inspecting and reassigning threads from a phone browser.
+  report-and-audit: >-
+    Reports calendar-week ongoing share utilization, cumulative epic actual-vs-bet accuracy, Unassigned and override leakage, and the full audit log of who changed what and when.
 exclusions:
   - >-
-      Approval requests. People set budgets, and gates act on them.
+      Hard-gating work when an epic crosses its effort estimate. Estimates are a yardstick and ETA; rolling share is the gate.
   - >-
-      Claiming held resets. Broam says when, and a person claims.
+      Approval prompts on running turns. Gates decide turns automatically; staged change sets require approval only for shared policy changes.
   - >-
-      Money. List prices only compare one request with another.
+      Claiming provider held resets automatically. Broam surfaces timing and operators claim them.
   - >-
-      Gating usage that does not pass through the gateway, such as a provider's own app. It appears on a line of its own.
+      Gating usage that bypasses the gateway. Outside usage is reported separately.
